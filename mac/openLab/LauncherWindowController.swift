@@ -96,7 +96,8 @@ private final class RecentCell: NSTableCellView {
     /// A selected row draws white text (the selection's own colour); a recent on a disk that is not answering is dimmed.
     private func recolor() {
         let selected = backgroundStyle == .emphasized
-        name.textColor = selected ? .alternateSelectedControlTextColor : (unreachable ? .secondaryLabelColor : .labelColor)
+        name.textColor =
+            selected ? .alternateSelectedControlTextColor : (unreachable ? .secondaryLabelColor : .labelColor)
         folder.textColor = selected ? .alternateSelectedControlTextColor : .secondaryLabelColor
         icon.contentTintColor =
             selected ? .alternateSelectedControlTextColor : (unreachable ? .systemOrange : .secondaryLabelColor)
