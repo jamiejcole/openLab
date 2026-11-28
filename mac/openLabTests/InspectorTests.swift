@@ -1064,7 +1064,12 @@ final class NetworkInspectorTests: XCTestCase {
     func testADeletedDestinationShowsAsDeletedOnTheSettingsTab() async throws {
         try await setMessageAndWait("/lights/go 5")
         await assertEventually { self.kind?["destination"]?.stringValue == self.patch1.raw }
-        guard case .success = await store.send(command: .removeNetworkPatch(patch1)) else { return XCTFail("remove") }
+        // Removed while a cue uses it, as another client or an old file can leave it.
+        let remove = Command(
+            .object([
+                "type": .string("remove_network_patch"), "id": .string(patch1.raw), "even_if_used": .bool(true),
+            ]))
+        guard case .success = await store.send(command: remove) else { return XCTFail("remove") }
         await assertEventually { self.isBroken(self.net) }
         let popup = inspector.networkPatchPopup
         await assertEventually { popup.titleOfSelectedItem == loc("inspector.network.gone") }
