@@ -1298,11 +1298,11 @@ final class InspectorWindowFrameTests: XCTestCase {
         XCTAssertLessThanOrEqual(field.frame.height, wc.inspector.hotkeyClear.frame.height + 4, "one line tall")
     }
 
-    /// The Geometry tab's preview draws its stage (and the black round it) in the stage's shape, inside
-    /// the view, whatever the view's own shape.
+    /// The Geometry tab's preview draws its stage in the stage's shape, inside the view, whatever the
+    /// view's own shape.
     private func assertStageShape(_ t: GeometryThumbnail, tab: String, line: UInt = #line) throws {
         let aspect = t.stage.width / t.stage.height
-        for (name, r) in [("stage", t.stageRect), ("backdrop", t.backdropRect)] {
+        for (name, r) in [("stage", t.stageRect)] {
             XCTAssertGreaterThan(r.height, 0, "\(tab): the \(name) is drawn", line: line)
             XCTAssertEqual(
                 r.width / max(r.height, 1), aspect, accuracy: 0.05, "\(tab): the \(name) keeps the stage's shape",
@@ -1310,7 +1310,6 @@ final class InspectorWindowFrameTests: XCTestCase {
             let inside = t.bounds.insetBy(dx: -0.5, dy: -0.5).contains(r)
             XCTAssertTrue(inside, "\(tab): the \(name) is inside the view", line: line)
         }
-        XCTAssertTrue(t.backdropRect.contains(t.stageRect), "\(tab): the stage is on its black", line: line)
     }
 
     /// Where `view`'s visible children (down `depth` levels) run past it on the left or right, or lie
