@@ -30,7 +30,7 @@ extension AppController {
 
     /// `openWorkspace(url:)` without the wait for the engine: what the launch choice itself uses.
     func openNow(url: URL, onFailure: ((EngineError) -> Void)? = nil) async {
-        let result = await opened(onFailure: onFailure) {
+        let result = await opened(name: Self.fileName(url), onFailure: onFailure) {
             let first = await self.session.open(path: url.path)
             // An autosave newer than the file (NFR-05): the engine opened nothing; ask, then open.
             guard case .failure(.recoveryOffered(_, let stored, let modified)) = first else { return first }
@@ -58,7 +58,8 @@ extension AppController {
     /// unsaved is in the way.
     @discardableResult
     func opened(
-        onFailure: ((EngineError) -> Void)? = nil, _ call: () async -> Result<ModelID, EngineError>
+        name: String? = nil, onFailure: ((EngineError) -> Void)? = nil,
+        _ call: () async -> Result<ModelID, EngineError>
     ) async -> Result<ModelID, EngineError> {
         let result = await call()
         switch result {
@@ -68,7 +69,7 @@ extension AppController {
             if let onFailure {
                 onFailure(e)
             } else {
-                gatedAlerts.showError(String(format: loc("error.openFailed"), describe(e)))
+                gatedAlerts.showError(FailureText.message(.open, name: name, e))
             }
         }
         return result
@@ -103,10 +104,10 @@ extension AppController {
         case .success?:
             dropWindow(ObjectIdentifier(store))
         case .failure(let e)?:
-            raise(String(format: loc("error.closeFailed"), describe(e)), from: store)
+            raise(FailureText.message(.close, name: name(of: doc), e), from: store)
             return false
         case nil:
-            raise(String(format: loc("error.closeFailed"), loc("error.detail.timeout")), from: store)
+            raise(FailureText.message(.close, name: name(of: doc), .timeout), from: store)
             return false
         }
         showLauncherIfNoWindows()
@@ -232,24 +233,19 @@ extension AppController {
         }
     }
 
-    func describe(_ e: EngineError) -> String {
-        switch e {
-        case .notConnected, .disconnected: return loc("error.detail.notConnected")
-        case .engine(_, let message) where !message.isEmpty: return message
-        case .timeout: return loc("error.detail.timeout")
-        default:
-            engineLog.error("engine call failed: \(String(describing: e), privacy: .public)")
-            return loc("error.detail.generic")
-        }
-    }
+    func describe(_ e: EngineError) -> String { FailureText.detail(e) }
 
     /// Any live cue: paused and waiting ones would lose their place on a close or quit too.
     private func isPlaying(_ store: WorkspaceStore) -> Bool {
         store.cueStates.values.contains { $0.state.isActive }
     }
 
+    /// A file as the operator names it: without its extension.
+    static func fileName(_ url: URL) -> String { url.deletingPathExtension().lastPathComponent }
+
     private func name(of doc: ModelID) -> String {
-        session.workspaces.first { $0.doc == doc }?.name ?? session.stores[doc]?.model?.name ?? ""
+        let named = session.workspaces.first { $0.doc == doc }?.name ?? session.stores[doc]?.model?.name ?? ""
+        return named.isEmpty ? loc("engine.alarm.untitled") : named
     }
 
     /// The unsaved-changes prompt. nil: cancelled (or the save failed or was cancelled). Otherwise
@@ -418,7 +414,9 @@ extension AppController {
                     url = inside
                     copyMedia = true
                 case .failure(let e):
-                    raise(String(format: loc("error.saveFailed"), e.localizedDescription), from: store)
+                    raise(
+                        FailureText.message(.save, name: name, .engine(code: .io, message: e.localizedDescription)),
+                        from: store)
                     return false
                 }
             }
@@ -444,9 +442,9 @@ extension AppController {
             }
             return true
         case .failure(let e)?:
-            raise(String(format: loc("error.saveFailed"), describe(e)), from: store)
+            raise(FailureText.message(.save, name: name, e), from: store)
         case nil:
-            raise(String(format: loc("error.saveFailed"), loc("error.detail.timeout")), from: store)
+            raise(FailureText.message(.save, name: name, .timeout), from: store)
         }
         return false
     }

@@ -10,7 +10,7 @@ use openlab_core::protocol::{
     DeviceState, DeviceStatus, LogEntry, LogKind, LogLevel, OutputStatus, RuntimeChange,
     ServerMessage, TransportAction, WireCueState,
 };
-use openlab_core::{CueId, CueListId};
+use openlab_core::{Cue, CueId, CueListId};
 
 use super::devices::OutputKey;
 use super::{Control, ControlConfig, DocCx, DocId, Engine};
@@ -583,10 +583,7 @@ impl DocCx<'_> {
     /// `cue 5 "Storm"`, for log lines.
     pub(super) fn cue_label(&self, id: CueId) -> String {
         match self.doc.model.ws().find_cue(id) {
-            Some(cue) => match &cue.number {
-                Some(n) if !n.is_empty() => format!("cue {n} \"{}\"", cue.name),
-                _ => format!("cue \"{}\"", cue.name),
-            },
+            Some(cue) => cue_label_of(cue),
             None => format!("cue {id}"),
         }
     }
@@ -720,5 +717,13 @@ fn wire_device_state(d: &super::devices::Device) -> DeviceState {
         DeviceState::Lost
     } else {
         DeviceState::Ok
+    }
+}
+
+/// How a log line names a cue: its number and name, or its name alone when it has no number.
+pub(super) fn cue_label_of(cue: &Cue) -> String {
+    match &cue.number {
+        Some(n) if !n.is_empty() => format!("cue {n} \"{}\"", cue.name),
+        _ => format!("cue \"{}\"", cue.name),
     }
 }

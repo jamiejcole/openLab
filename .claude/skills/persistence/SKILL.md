@@ -20,6 +20,7 @@ The show-file JSON schema and the stored media-path spelling are in `docs/file-f
 - **Backups are ordered by the time in the file name, never by mtime**; names not in the backup form are never deleted.
 - **The engine never writes `settings.json` when it could not read or preserve it.**
 - **One show file is open in at most one doc.**
+- **A show file from a newer openLab opens nothing and answers `show_file_too_new`** (`open`, `open_recovery`); any other file that cannot be loaded answers `bad_show_file`. The app words them differently (update openLab, or damaged), so the code must not be merged back.
 
 ## Folder layout
 `<app-support>` is `~/Library/Application Support` (macOS) or `%APPDATA%` (Windows), from `dirs`.
@@ -74,7 +75,8 @@ Details of the replace:
 - `restore` opens the autosave bound to the show path and dirty; the autosave file stays until a save (or the next autosave) replaces it, so a crash right after restoring loses nothing.
 - `ignore` opens the saved file and leaves the autosave in place (offered again next time).
 - `close` with `discard_changes` over unsaved edits removes the autosave this doc wrote of the dropped edits through the writer, after any autosave write in flight. One restored into the doc and not written since, and files moved aside, stay and are offered again. There is no `revert`, and `new`/`open` replace nothing.
-- Notices: `recovery_other_copies`, `recovery_unusable`, and `load_repair` for load repairs (at most 50, then a summary).
+- Notices: `recovery_other_copies`, `recovery_unusable`, and `load_repair` for load repairs (at most 50, then a summary pointing to the log). A repair that is also its cue's problem (a target, patch, destination or stage gone: `ValidationIssue::is_cue_problem`) is not a notice, since the cue's own problem says it.
+  - Every repair, those included, is logged once the doc is installed (info, kind `document`, "on opening, <cue label>: <what>"). Refusals word the same issues as `as_refusal` (what is wrong, never a repair or a value kept).
 
 ### When the show file cannot be loaded
 `check_recovery` needs the workspace id, which comes from the show file. When that file is corrupt or gone, `scan_recovery(dirs, max_entries)` lists `Recovery/` instead.

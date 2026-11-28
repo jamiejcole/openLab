@@ -35,6 +35,9 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
     /// The Geometry thumbnail's read in flight (`loadMediaFrame`).
     var mediaFrameTask: Task<Void, Never>?
     let cueListView = CueListInspectorView()
+    /// The pins of `cueListView` to the inspector: active only while it is shown, since a hidden view's
+    /// constraints still count and its content's height held the inspector above its least.
+    var cueListPins: [NSLayoutConstraint] = []
     /// The type whose remembered tab the tab view is showing (the shown cue's kind).
     var shownKind = ""
     /// The cue whose tabs the tab view is showing, to tell a kind change on it from another cue.
@@ -142,6 +145,9 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
     var outputPatchNames: [String] = []
     /// The patch menu ends with a separator and "none" (built for a Video cue).
     var outputPatchHasNone = false
+    /// The output-patch pop-up ends with an item for a patch the shown cue names and the
+    /// workspace no longer has.
+    var outputPatchGone = false
     let networkMessageField = NSTextField()
     let networkSendButton = NSButton(title: loc("inspector.network.send"), target: nil, action: nil)
     var networkPatchIDs: [ModelID?] = []
@@ -548,11 +554,13 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         }
         cueListView.isHidden = true
         wireCueListView()
-        NSLayoutConstraint.activate([
+        cueListPins = [
             cueListView.topAnchor.constraint(equalTo: root.topAnchor, constant: 4),
             cueListView.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 4),
             cueListView.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -4),
             cueListView.bottomAnchor.constraint(equalTo: messageLabel.topAnchor, constant: -2),
+        ]
+        NSLayoutConstraint.activate([
             emptyLabel.centerXAnchor.constraint(equalTo: root.centerXAnchor),
             emptyLabel.centerYAnchor.constraint(equalTo: root.centerYAnchor),
             tabBar.topAnchor.constraint(equalTo: root.topAnchor, constant: 4),

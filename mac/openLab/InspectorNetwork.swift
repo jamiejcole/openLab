@@ -59,13 +59,19 @@ extension InspectorViewController {
         return item
     }
 
-    /// The patch pop-up follows the model: every network patch, then "no patch". Rebuilt only when
-    /// the list changes, so an open menu is not disturbed.
+    /// The destination pop-up follows the model: every network destination, then "no destination",
+    /// and a destination the cue names that the workspace no longer has as a last item, chosen, so
+    /// the tab shows what its problem says. Rebuilt only when the list changes, so an open menu is
+    /// not disturbed.
     func renderNetwork(_ cue: Cue, model: WorkspaceModel) {
         guard cue.kindType == "network" else { return }
         let patches = model.networkPatches
+        let destination = cue.raw["kind"]?["destination"]?.stringValue
+        let gone = destination.map { d in d != ModelID.unpatched.raw && !patches.contains { $0.id.raw == d } } ?? false
         let names = patches.map { $0.raw["name"]?.stringValue ?? "" }
-        let ids: [ModelID?] = patches.map { $0.id } + (patches.isEmpty ? [] : [nil]) + [nil]
+        var ids: [ModelID?] = patches.map { $0.id } + (patches.isEmpty ? [] : [nil]) + [nil]
+        // Choosing the gone item again sends nothing: it stands for the cue's own value.
+        if gone, let destination { ids += [nil, ModelID(destination)] }
         if ids != networkPatchIDs || names != networkPatchNames {
             networkPatchIDs = ids
             networkPatchNames = names
@@ -76,15 +82,22 @@ extension InspectorViewController {
             if !patches.isEmpty { networkPatchPopup.menu?.addItem(.separator()) }
             networkPatchPopup.menu?.addItem(
                 NSMenuItem(title: loc("inspector.network.unpatched"), action: nil, keyEquivalent: ""))
+            if gone {
+                networkPatchPopup.menu?.addItem(.separator())
+                networkPatchPopup.menu?.addItem(
+                    NSMenuItem(title: loc("inspector.network.gone"), action: nil, keyEquivalent: ""))
+            }
         }
-        let destination = cue.raw["kind"]?["destination"]?.stringValue
-        let chosen = patches.firstIndex { $0.id.raw == destination } ?? (ids.count - 1)
+        let unpatched = (patches.isEmpty ? 0 : patches.count + 1)
+        let chosen = patches.firstIndex { $0.id.raw == destination } ?? (gone ? ids.count - 1 : unpatched)
         if networkPatchPopup.indexOfSelectedItem != chosen { networkPatchPopup.selectItem(at: chosen) }
     }
 
     @objc func networkPatchChosen() {
         let i = networkPatchPopup.indexOfSelectedItem
-        guard networkPatchIDs.indices.contains(i) else { return }
+        guard networkPatchIDs.indices.contains(i), networkPatchPopup.selectedItem?.isSeparatorItem != true else {
+            return
+        }
         let id = networkPatchIDs[i] ?? .unpatched
         sendEach(key: "destination") { cue in
             guard cue.kindType == "network", id.raw != (cue.raw["kind"]?["destination"]?.stringValue ?? "") else {

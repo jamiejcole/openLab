@@ -398,7 +398,7 @@ final class QlabNotesController: NSObject, NSTableViewDataSource, NSTableViewDel
     /// Told when saving failed.
     var onError: @MainActor (String) -> Void = { _ in }
     let saveButton = NSButton(title: loc("qlab.notes.save"), target: nil, action: nil)
-    let okButton = NSButton(title: loc("alert.ok"), target: nil, action: nil)
+    let okButton = NSButton(title: loc("alert.done"), target: nil, action: nil)
     let table = NSTableView()
     private let rows: [QlabNotesInfo.Row]
     /// The icon column, and the least width of the text column, which fills the rest: the window does

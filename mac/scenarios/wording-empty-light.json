@@ -1,0 +1,52 @@
+{
+  "about": "#776: the empty states in light: an empty cue list, the Logs page with its filter hiding every record, the output patches table and the network destinations table with none. Then the same in light and in the least window.",
+  "show": "wording-empty/Empty.openlab",
+  "appearance": "light",
+  "steps": [
+    {
+      "shot": "cue-list-empty"
+    },
+    {
+      "focus": "status"
+    },
+    {
+      "tab": "logs"
+    },
+    {
+      "shot": "logs"
+    },
+    {
+      "focus": "workspace"
+    },
+    {
+      "focus": "settings"
+    },
+    {
+      "tab": "audio"
+    },
+    {
+      "shot": "patches-empty"
+    },
+    {
+      "tab": "network"
+    },
+    {
+      "shot": "destinations-empty"
+    },
+    {
+      "resize": [
+        808,
+        552
+      ]
+    },
+    {
+      "shot": "destinations-least"
+    },
+    {
+      "tab": "audio"
+    },
+    {
+      "shot": "patches-least"
+    }
+  ]
+}

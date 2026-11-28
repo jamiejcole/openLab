@@ -21,7 +21,7 @@
 //! own with a slot of its own (one walk at a time), so a walk that takes its whole time budget
 //! never holds up an `open` or a `scan_recovery`.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -38,17 +38,20 @@ use openlab_core::protocol::{
     RelinkReport, Request, RequestId, ResultData, ServerMessage, WireWarning,
 };
 use openlab_core::{
-    Action, CueEngine, CueListId, EngineConfig, History, Input, LoadedShow, MAX_SHOW_FILE_BYTES,
-    MediaRef, PatchId, PathStyle, RecoveryDecision, Relink, Workspace, WorkspaceId, autosave_due,
-    decide_recovery, is_absolute, load_show, media_of_cues, portable_ref, recovery_show_path,
-    relink_command,
+    Action, CueEngine, CueListId, EngineConfig, History, Input, LoadError, LoadedShow,
+    MAX_SHOW_FILE_BYTES, MediaRef, PatchId, PathStyle, RecoveryDecision, Relink, Workspace,
+    WorkspaceId, autosave_due, decide_recovery, is_absolute, load_show, media_of_cues,
+    portable_ref, recovery_show_path, relink_command,
 };
-use openlab_core::{AmbiguousRelink, Command, CommandError, CueId, MediaPaths, RelinkPlan};
+use openlab_core::{
+    AmbiguousRelink, Command, CommandError, CueId, MediaPaths, RelinkPlan, ValidationIssue,
+};
 
 use super::checks::{NoProbes, PlanChecks};
 use super::inbox::reply;
 use super::media::{Indexed, MediaCatalog, index_workspace};
 use super::model::DocModel;
+use super::observe::cue_label_of;
 use super::qlab::{self, ImportedDevices, QlabChoices};
 use super::{
     Control, ControlConfig, ControlError, Doc, DocCx, DocId, Engine, Inbox, MAX_DOCS, ReplyTx,
@@ -155,6 +158,9 @@ pub struct Loaded {
     /// Has changes the show file lacks (restored from an autosave).
     dirty: bool,
     notices: Vec<WireWarning>,
+    /// Every repair the load made, logged when the doc is installed (the notices show at most
+    /// [`MAX_LOAD_NOTICES`] and point to the log for the rest).
+    repairs: Vec<ValidationIssue>,
     /// The autosave set aside from its file that this was restored from: the operator has taken
     /// its contents, so the first save of the doc removes it.
     restored_from: Option<PathBuf>,
@@ -167,6 +173,7 @@ impl Loaded {
     pub(super) fn imported(
         workspace: Workspace,
         notices: Vec<WireWarning>,
+        repairs: Vec<ValidationIssue>,
         devices: ImportedDevices,
     ) -> Self {
         Self {
@@ -174,6 +181,7 @@ impl Loaded {
             path: None,
             dirty: true,
             notices,
+            repairs,
             restored_from: None,
             devices: Some(devices),
         }
@@ -190,6 +198,7 @@ pub struct DocParts {
     /// Has changes the show file lacks (restored from an autosave).
     dirty: bool,
     notices: Vec<WireWarning>,
+    repairs: Vec<ValidationIssue>,
     /// ... and what it said doing so, carried out when the doc is installed.
     actions: Vec<Action>,
     /// The media catalog's reading of the workspace.
@@ -218,6 +227,7 @@ fn build_parts(loaded: Loaded, config: EngineConfig) -> DocParts {
         path,
         dirty,
         notices,
+        repairs,
         restored_from,
         devices,
     } = loaded;
@@ -237,6 +247,7 @@ fn build_parts(loaded: Loaded, config: EngineConfig) -> DocParts {
         path,
         dirty,
         notices,
+        repairs,
         actions,
         indexed,
         checks,
@@ -946,7 +957,14 @@ fn read_show_text(path: &Path) -> Result<String, (ErrorCode, String)> {
 }
 
 fn load_show_text(path: &Path, text: &str) -> Result<LoadedShow, (ErrorCode, String)> {
-    load_show(text).map_err(|e| (ErrorCode::BadShowFile, format!("{}: {e}", path.display())))
+    load_show(text).map_err(|e| {
+        // A file from a newer openLab is not damaged: the app tells the operator to update.
+        let code = match e {
+            LoadError::TooNew { .. } => ErrorCode::ShowFileTooNew,
+            _ => ErrorCode::BadShowFile,
+        };
+        (code, format!("{}: {e}", path.display()))
+    })
 }
 
 /// Reads and loads a show file; the error carries the protocol code.
@@ -954,18 +972,29 @@ fn read_show(path: &Path) -> Result<LoadedShow, (ErrorCode, String)> {
     load_show_text(path, &read_show_text(path)?)
 }
 
+/// The repairs a load made, as notices for the Warnings list. A repair that is also one of its
+/// cue's problems (a target, patch, destination or stage gone) is left out: the cue's own entry
+/// says it.
 pub(super) fn load_notices(shown: &LoadedShow) -> Vec<WireWarning> {
-    let mut notices: Vec<WireWarning> = shown
+    let told: Vec<&ValidationIssue> = shown
         .warnings
+        .iter()
+        .filter(|issue| !issue.is_cue_problem())
+        .collect();
+    let mut notices: Vec<WireWarning> = told
         .iter()
         .take(MAX_LOAD_NOTICES)
         .map(|issue| notice("load_repair", issue.to_string(), issue.cue_id))
         .collect();
-    let more = shown.warnings.len().saturating_sub(MAX_LOAD_NOTICES);
+    let more = told.len().saturating_sub(MAX_LOAD_NOTICES);
     if more > 0 {
         notices.push(notice(
             "load_repair",
-            format!("{more} more problem(s) were found in the show file"),
+            if more == 1 {
+                "1 more problem was found in this workspace's file; see the log".to_owned()
+            } else {
+                format!("{more} more problems were found in this workspace's file; see the log")
+            },
             None,
         ));
     }
@@ -983,6 +1012,7 @@ fn open(
         Err((code, message)) => return failed(ticket, code, message),
     };
     let mut notices = load_notices(&shown);
+    let mut repairs = shown.warnings;
     let mut workspace = shown.workspace;
     let mut dirty = false;
     if let Some(dirs) = dirs {
@@ -999,6 +1029,7 @@ fn open(
                 }
                 Some(RecoveryChoice::Restore) => {
                     notices = load_notices(&offer.loaded);
+                    repairs = offer.loaded.warnings;
                     workspace = offer.loaded.workspace;
                     dirty = true;
                 }
@@ -1027,6 +1058,7 @@ fn open(
             path: Some(path.to_path_buf()),
             dirty,
             notices,
+            repairs,
             restored_from: None,
             devices: None,
         }),
@@ -1093,6 +1125,7 @@ fn open_recovery(
         ticket,
         loaded: Box::new(Loaded {
             notices,
+            repairs: shown.warnings,
             workspace: shown.workspace,
             path,
             dirty: true,
@@ -2352,6 +2385,7 @@ impl Control {
                         path: None,
                         dirty: false,
                         notices: Vec::new(),
+                        repairs: Vec::new(),
                         restored_from: None,
                         devices: None,
                     }),
@@ -2695,6 +2729,7 @@ impl Control {
             path,
             mut dirty,
             notices,
+            repairs,
             actions,
             indexed,
             checks,
@@ -2755,6 +2790,40 @@ impl Control {
                 None => "workspace opened: untitled".to_owned(),
             },
         );
+        // Every repair, the ones past the Warnings list's share included, one line each. Labels
+        // come from one walk of the cues: a lookup per repair would cost repairs x cues on the
+        // control thread, which a large damaged show turns into seconds without GO.
+        let wanted: HashSet<CueId> = repairs.iter().filter_map(|issue| issue.cue_id).collect();
+        let labels: HashMap<CueId, String> = if wanted.is_empty() {
+            HashMap::new()
+        } else {
+            cx.doc
+                .model
+                .ws()
+                .cues()
+                .filter(|cue| wanted.contains(&cue.id))
+                .map(|cue| (cue.id, cue_label_of(cue)))
+                .collect()
+        };
+        for issue in &repairs {
+            let message = match issue.cue_id {
+                Some(cue) => {
+                    let label = labels
+                        .get(&cue)
+                        .cloned()
+                        .unwrap_or_else(|| format!("cue {cue}"));
+                    format!("on opening, {label}: {}", issue.described())
+                }
+                None => format!("on opening: {}", issue.described()),
+            };
+            cx.record(
+                LogKind::Document,
+                LogLevel::Info,
+                message,
+                issue.cue_id,
+                None,
+            );
+        }
         if duplicate {
             cx.log(
                 LogLevel::Info,

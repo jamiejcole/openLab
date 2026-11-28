@@ -15,6 +15,7 @@ Behaviour, ordering and limits are in `docs/protocol.md` (read the sections for 
 5. Control-loop and server handling, plus a test over a real socket or the control-loop test harness.
 
 ## Version rule
+- Error codes are for the client to act on, not to show: the app words each one itself (skill `mac-app`, `FailureText`). `show_file_too_new` is `open`/`open_recovery` of a file from a newer openLab; any other unloadable file is `bad_show_file`.
 - Unknown fields are ignored; unknown message types and nested variants are errors.
 - Removing, renaming or re-typing a field, or changing its meaning, bumps `PROTOCOL_VERSION` (`protocol/mod.rs`). An added optional field does not.
 - Bumping: update the constant and the line `PROTOCOL_VERSION is **N**` in `docs/protocol.md`. `scripts/check-repo.sh` (check `versions`) fails unless that exact line matches the constant, and fails on any `PROTOCOL_VERSION is/stays N` or `(now **N**` with another number. Write "stayed N" for past versions, never "stays N".
