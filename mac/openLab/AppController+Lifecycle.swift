@@ -349,8 +349,7 @@ extension AppController {
         let gone = rememberedRecents.filter { old in
             guard !system.contains(old) else { return false }
             switch recentChecker.state(of: old) {
-            case .found: return false
-            case .checking, .unreachable: return true
+            case .found, .checking, .unreachable: return true
             case .missing:
                 guard let now = recentChecker.probes[old]?.movedTo else { return true }
                 // Moved (listed at its new place), or in the Trash, which is deleted; the system's
@@ -365,9 +364,11 @@ extension AppController {
             if let made = recentChecker.probes[url]?.newBookmark { marks[url.path] = made }
         }
         recentBookmarks = marks.filter { key, _ in all.contains { $0.path == key } }
+        // A recent whose file is missing is not listed (it stays remembered, so it shows again once the
+        // file is back).
+        let shown = all.filter { !isMissingRecent($0) }
         launcher.reload(
-            recents: all, missing: Set(all.filter(isMissingRecent)),
-            unreachable: Set(all.filter { recentChecker.state(of: $0) == .unreachable }))
+            recents: shown, unreachable: Set(shown.filter { recentChecker.state(of: $0) == .unreachable }))
     }
 
     /// A recent workspace the operator cannot open: its file is gone, or it is in the Trash. The

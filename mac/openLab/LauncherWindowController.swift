@@ -29,6 +29,13 @@ struct LauncherRecent: Equatable {
 /// Return opens the selected recent workspace, as a double-click does.
 private final class RecentsTable: NSTableView {
     var onReturn: (() -> Void)?
+    /// The right-click menu for the row at `row`; nil for the empty area (nothing to clear there).
+    var menuForRow: ((Int) -> NSMenu?)?
+    override func menu(for event: NSEvent) -> NSMenu? {
+        let row = self.row(at: convert(event.locationInWindow, from: nil))
+        guard row >= 0 else { return nil }
+        return menuForRow?(row)
+    }
     override func keyDown(with event: NSEvent) {
         if event.keyCode == 36 || event.keyCode == 76 { onReturn?() } else { super.keyDown(with: event) }
     }
@@ -375,6 +382,7 @@ final class LauncherWindowController: NSWindowController, NSTableViewDataSource,
         table.target = self
         table.doubleAction = #selector(rowActivated)
         table.onReturn = { [weak self] in self?.openSelected() }
+        table.menuForRow = { [weak self] row in self?.menu(forRow: row) }
         table.setAX(AX.launcherRecents)
         scroll.documentView = table
         scroll.hasVerticalScroller = true
@@ -563,6 +571,23 @@ final class LauncherWindowController: NSWindowController, NSTableViewDataSource,
     }
 
     var recentsTable: NSTableView { table }
+
+    /// The row's right-click menu: Clear Recent Show forgets only that workspace.
+    private func menu(forRow row: Int) -> NSMenu? {
+        guard recents.indices.contains(row) else { return nil }
+        let menu = NSMenu()
+        let item = NSMenuItem(
+            title: loc("launcher.recent.clearOne"), action: #selector(clearOneClicked(_:)), keyEquivalent: "")
+        item.target = self
+        item.representedObject = recents[row].url
+        menu.addItem(item)
+        return menu
+    }
+
+    @objc private func clearOneClicked(_ sender: NSMenuItem) {
+        guard let url = sender.representedObject as? URL else { return }
+        onForgetRecent?(url)
+    }
 
     // MARK: Table
 

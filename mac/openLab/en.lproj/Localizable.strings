@@ -21,7 +21,7 @@
 "menu.file.open" = "Open…";
 "menu.file.openRecent" = "Open Recent";
 "menu.file.openRecent.none" = "No Recent Workspaces";
-"menu.file.openRecent.clear" = "Clear Menu";
+"menu.file.openRecent.clear" = "Clear Recent Workspaces";
 "menu.file.save" = "Save";
 "menu.file.saveAs" = "Save As…";
 
@@ -149,6 +149,7 @@
 "launcher.recent.unreachable" = "Not reachable: %@";
 "launcher.unreachable" = "“%@” is on a disk that is not answering. It may open when the disk comes back.";
 "launcher.remove" = "Remove from List";
+"launcher.recent.clearOne" = "Clear Recent Show";
 "launcher.missing" = "“%@” could not be found. It may have been moved or deleted.";
 "launcher.starting" = "Starting the engine…";
 "launcher.starting.detail" = "New, Open and the recent workspaces are ready in a moment.";

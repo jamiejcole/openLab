@@ -164,10 +164,11 @@ enum MainMenu {
             let none = NSMenuItem(title: localized("menu.file.openRecent.none"), action: nil, keyEquivalent: "")
             none.isEnabled = false
             menu.addItem(none)
-        } else {
-            menu.addItem(.separator())
-            menu.addItem(item("menu.file.openRecent.clear", #selector(AppDelegate.clearRecents(_:))))
         }
+        menu.addItem(.separator())
+        let clear = item("menu.file.openRecent.clear", #selector(AppDelegate.clearRecents(_:)))
+        clear.isEnabled = !urls.isEmpty
+        menu.addItem(clear)
     }
 
     /// Edit > Undo or Redo, named after the step it would apply when the engine names it
