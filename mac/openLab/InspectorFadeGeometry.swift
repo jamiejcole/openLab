@@ -156,7 +156,12 @@ final class FadeGeometryPanel: NSObject, NSTextFieldDelegate {
             path.onRefuse = onRefuse
         }
     }
-    var onHold: ((Bool) -> Void)? { didSet { rotation.onHold = onHold } }
+    var onHold: ((Bool) -> Void)? {
+        didSet {
+            rotation.onHold = onHold
+            path.onHold = onHold
+        }
+    }
     private(set) var shown = FadeGeometryValues()
     private(set) var pathOn = false
     private var relative = false
@@ -572,6 +577,7 @@ extension InspectorViewController {
         let picture = target.flatMap { store.mediaDurations[$0.id]?.picture }.map {
             CGSize(width: $0.width, height: $0.height)
         }
+        fadeGeometry.path.cueID = cue.id
         fadeGeometry.show(
             kind: kind, target: target.map { VideoGeometry(kind: $0.raw["kind"]) }, stage: stage, picture: picture)
         fadeGeometry.thumbnail.label = target?.displayName ?? ""

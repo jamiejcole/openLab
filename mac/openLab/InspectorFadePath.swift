@@ -65,22 +65,117 @@ struct FadePathModel: Equatable {
     }
 }
 
+/// A button of the canvas's tool strip: blue when its tool is on, its symbol drawn white.
+final class PathToolButton: NSButton {
+    static let on = NSColor(srgbRed: 0.086, green: 0.486, blue: 0.886, alpha: 1)
+    static let off = NSColor(srgbRed: 0.2, green: 0.2, blue: 0.2, alpha: 1)
+
+    var lit = false { didSet { needsDisplay = true } }
+
+    convenience init(symbol: String, id: String, tip: String) {
+        self.init(frame: .zero)
+        setAX(id, label: tip)
+        toolTip = tip
+        image = NSImage(systemSymbolName: symbol, accessibilityDescription: tip)
+        if image == nil { title = String(tip.prefix(1)) }
+        imagePosition = .imageOnly
+        isBordered = false
+        setButtonType(.momentaryChange)
+        translatesAutoresizingMaskIntoConstraints = false
+        widthAnchor.constraint(equalToConstant: 34).isActive = true
+        let tall = heightAnchor.constraint(equalToConstant: 28)
+        tall.priority = .defaultHigh
+        tall.isActive = true
+        heightAnchor.constraint(greaterThanOrEqualToConstant: 16).isActive = true
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        (lit ? Self.on : Self.off).setFill()
+        NSBezierPath(roundedRect: bounds, xRadius: 4, yRadius: 4).fill()
+        guard let image else { return }
+        let size = NSSize(width: 17, height: 17)
+        let r = NSRect(
+            x: bounds.midX - size.width / 2, y: bounds.midY - size.height / 2, width: size.width, height: size.height)
+        let alpha: CGFloat = isEnabled ? 1 : 0.3
+        // A symbol takes the colour it is filled with, so the strip looks the same in light and dark.
+        let tinted = NSImage(size: size, flipped: false) { rect in
+            image.draw(in: rect)
+            NSColor.white.withAlphaComponent(alpha).setFill()
+            rect.fill(using: .sourceAtop)
+            return true
+        }
+        tinted.draw(in: r)
+    }
+}
+
 /// A Fade's Path mode (QLab 5 manual pp. 243-245; UI map `inspector.fade.geometry`, its path demo
-/// captures): the Parameters pop-up the left column holds, and in the middle and right of the tab the
-/// canvas with its tool strip and the path's settings. Each change goes out through `onEdit` as the
-/// parts of `path` it changed (a drag's moves with one coalesce key).
+/// captures): the Parameters pop-up the left column holds, and in the middle and right of the tab
+/// the custom parameters' column when asked for, the canvas with its tool strip and the path's
+/// settings. Each change goes out through `onEdit` as the parts of `path` it changed (a drag's moves
+/// with one coalesce key).
 @MainActor
-final class FadePathPanel: NSObject {
+final class FadePathPanel: NSObject, NSTextFieldDelegate {
     let view = GeometryFieldsView()
     let parametersPopup = NSPopUpButton()
+    let xAxisPopup = NSPopUpButton()
+    let yAxisPopup = NSPopUpButton()
+    let canvas = FadePathCanvas()
+    let toolButtons: [PathToolButton]
+    let flipVerticalButton: PathToolButton
+    let flipHorizontalButton: PathToolButton
+    let turnButton: PathToolButton
+    let reverseButton: PathToolButton
+    let originPopup = NSPopUpButton()
+    let helpButton = NSButton()
+    let widthField = GeometryField()
+    let heightField = GeometryField()
+    let mergeField = GeometryField()
+    let smoothCheck = NSButton(checkboxWithTitle: loc("inspector.fadePath.smooth"), target: nil, action: nil)
+    let loopCheck = NSButton(checkboxWithTitle: loc("inspector.fadePath.loop"), target: nil, action: nil)
+    let zoomOutButton = NSButton()
+    let zoomInButton = NSButton()
+    let resetPointsButton = NSButton()
+    let pointXField = GeometryField()
+    let pointYField = GeometryField()
     var onEdit: (([String: JSONValue], _ coalesce: String?) -> Void)?
     var onRefuse: ((String) -> Void)?
+    var onHold: ((Bool) -> Void)? {
+        didSet { canvas.onHold = onHold }
+    }
+    /// The Fade shown; another one forgets the selection and a chosen "custom".
+    var cueID: ModelID? {
+        didSet {
+            guard cueID != oldValue else { return }
+            customChosen = false
+            canvas.endDrag()
+            canvas.select([])
+        }
+    }
     private(set) var path = FadePathModel()
+    private var customChosen = false
+    /// The box being typed in: a redraw leaves its text alone until the edit ends.
+    private var typing: NSTextField?
+    private let customColumn = NSView()
+    private var customWidth: NSLayoutConstraint?
+    private(set) var helpPopover: NSPopover?
+    static let customColumnWidth: CGFloat = 172
+    static let settingsWidth: CGFloat = 148
     var isLocked = false {
-        didSet { parametersPopup.isEnabled = !isLocked }
+        didSet {
+            canvas.isLocked = isLocked
+            applyEnabled()
+        }
     }
 
     override init() {
+        func tool(_ symbol: String, _ key: String) -> PathToolButton {
+            PathToolButton(symbol: symbol, id: "fade-path-tool-\(key)", tip: loc("inspector.fadePath.tool.\(key)"))
+        }
+        toolButtons = [tool("rectangle.dashed", "select"), tool("pencil", "draw"), tool("circle", "circle")]
+        flipVerticalButton = tool("arrow.up.and.down.righttriangle.up.righttriangle.down", "flipVertical")
+        flipHorizontalButton = tool("arrow.left.and.right.righttriangle.left.righttriangle.right", "flipHorizontal")
+        turnButton = tool("arrow.clockwise", "turn")
+        reverseButton = tool("arrow.left.and.right", "reverse")
         super.init()
         parametersPopup.setAX("fade-path-parameters", label: loc("inspector.fadePath.parameters"))
         parametersPopup.controlSize = .small
@@ -90,21 +185,405 @@ final class FadePathPanel: NSObject {
         }
         parametersPopup.target = self
         parametersPopup.action = #selector(parametersChosen)
+        buildPieces()
+        layOut()
+        applyEnabled()
     }
+
+    private func buildPieces() {
+        for (popup, id, key) in [(xAxisPopup, "fade-path-x-axis", "x"), (yAxisPopup, "fade-path-y-axis", "y")] {
+            popup.setAX(id, label: loc("inspector.fadePath.\(key)Axis"))
+            popup.controlSize = .small
+            popup.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+            for a in FadePathModel.axes { popup.addItem(withTitle: loc("inspector.fadePath.axis.\(a)")) }
+            popup.target = self
+            popup.action = #selector(axisChosen(_:))
+        }
+        originPopup.setAX("fade-path-origin", label: loc("inspector.fadePath.origin"))
+        originPopup.controlSize = .mini
+        originPopup.font = .systemFont(ofSize: NSFont.systemFontSize(for: .mini))
+        for o in FadePathModel.origins { originPopup.addItem(withTitle: loc("inspector.fadePath.origin.\(o)")) }
+        originPopup.target = self
+        originPopup.action = #selector(originChosen)
+        for (i, b) in toolButtons.enumerated() {
+            b.tag = i
+            b.target = self
+            b.action = #selector(toolChosen(_:))
+        }
+        let actions: [(PathToolButton, Selector)] = [
+            (flipVerticalButton, #selector(flipVertical)), (flipHorizontalButton, #selector(flipHorizontal)),
+            (turnButton, #selector(turnPressed)), (reverseButton, #selector(reversePressed)),
+        ]
+        for (b, action) in actions {
+            b.target = self
+            b.action = action
+        }
+        helpButton.bezelStyle = .helpButton
+        helpButton.title = ""
+        helpButton.setAX("fade-path-help", label: loc("inspector.fadePath.help"))
+        helpButton.toolTip = loc("inspector.fadePath.help")
+        helpButton.target = self
+        helpButton.action = #selector(helpPressed)
+        let fields: [(GeometryField, String, String)] = [
+            (widthField, "fade-path-width", "width"), (heightField, "fade-path-height", "height"),
+            (mergeField, "fade-path-merge", "merge"), (pointXField, "fade-path-point-x", "pointX"),
+            (pointYField, "fade-path-point-y", "pointY"),
+        ]
+        for (f, id, key) in fields {
+            f.setAX(id, label: loc("inspector.fadePath.\(key)"))
+            f.delegate = self
+            f.alignment = .right
+            f.controlSize = .small
+            f.font = .monospacedDigitSystemFont(ofSize: NSFont.smallSystemFontSize, weight: .regular)
+        }
+        let checks: [(NSButton, String, Selector)] = [
+            (smoothCheck, "fade-path-smooth", #selector(smoothToggled)), (loopCheck, "fade-path-loop", #selector(loopToggled)),
+        ]
+        for (c, id, action) in checks {
+            c.setAX(id, label: c.title)
+            c.controlSize = .small
+            c.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+            c.target = self
+            c.action = action
+        }
+        let buttons: [(NSButton, String, String, String, Selector)] = [
+            (zoomOutButton, "minus.circle", "fade-path-zoom-out", "zoomOut", #selector(zoomOut)),
+            (zoomInButton, "plus.circle", "fade-path-zoom-in", "zoomIn", #selector(zoomIn)),
+            (resetPointsButton, "arrow.counterclockwise", "fade-path-reset-points", "resetPoints", #selector(resetPoints)),
+        ]
+        for (b, symbol, id, key, action) in buttons {
+            let tip = loc("inspector.fadePath.\(key)")
+            b.image = NSImage(systemSymbolName: symbol, accessibilityDescription: tip)
+            b.imagePosition = .imageOnly
+            b.isBordered = false
+            b.bezelStyle = .inline
+            b.toolTip = tip
+            b.setAX(id, label: tip)
+            b.target = self
+            b.action = action
+        }
+        canvas.onPoints = { [weak self] points, coalesce in
+            self?.onEdit?(["points": FadePathModel.pointsJSON(points)], coalesce)
+            self?.refreshPointFields()
+            self?.applyEnabled()
+        }
+        canvas.onSelection = { [weak self] in self?.refreshPointFields() }
+        canvas.onTool = { [weak self] _ in self?.refreshTools() }
+        canvas.onRefuse = { [weak self] message in self?.onRefuse?(message) }
+        refreshTools()
+    }
+
+    private func layOut() {
+        view.translatesAutoresizingMaskIntoConstraints = false
+        let settingsRule = GeometryRule()
+        let customRule = GeometryRule()
+        let settings = NSView()
+        for v in [customColumn, canvas, settings, settingsRule] as [NSView] {
+            v.translatesAutoresizingMaskIntoConstraints = false
+            view.addSubview(v)
+        }
+        // The custom parameters' column: a heading and a pop-up each for the two axes.
+        let heading = GeometryColumns.label("inspector.fadePath.custom.title")
+        heading.alignment = .left
+        let xRow = GeometryColumns.line([GeometryColumns.label("inspector.fadePath.xAxis"), xAxisPopup])
+        let yRow = GeometryColumns.line([GeometryColumns.label("inspector.fadePath.yAxis"), yAxisPopup])
+        let customStack = GeometryColumns.stack([heading, xRow, yRow])
+        customStack.translatesAutoresizingMaskIntoConstraints = false
+        customRule.translatesAutoresizingMaskIntoConstraints = false
+        customColumn.addSubview(customStack)
+        customColumn.addSubview(customRule)
+        customColumn.clipsToBounds = true
+        for p in [xAxisPopup, yAxisPopup] { p.widthAnchor.constraint(equalToConstant: 96).isActive = true }
+        let cw = customColumn.widthAnchor.constraint(equalToConstant: 0)
+        customWidth = cw
+        // The settings column.
+        let label = GeometryColumns.label
+        let percent = label("inspector.fadePath.merge.percent")
+        percent.alignment = .left
+        for f in [widthField, heightField] { f.widthAnchor.constraint(equalToConstant: 66).isActive = true }
+        mergeField.widthAnchor.constraint(equalToConstant: 49).isActive = true
+        let rows = NSGridView(views: [
+            [label("inspector.fadePath.width"), widthField],
+            [label("inspector.fadePath.height"), heightField],
+            [label("inspector.fadePath.merge"), GeometryColumns.line([mergeField, percent])],
+        ])
+        rows.rowSpacing = 8
+        rows.columnSpacing = 6
+        rows.rowAlignment = .firstBaseline
+        rows.column(at: 0).xPlacement = .trailing
+        let checks = NSStackView(views: [smoothCheck, loopCheck])
+        checks.orientation = .vertical
+        checks.alignment = .leading
+        checks.spacing = 6
+        let top = GeometryColumns.stack([rows, checks])
+        let foot = NSStackView(views: [zoomOutButton, zoomInButton, NSView(), resetPointsButton])
+        foot.spacing = 4
+        for v in [top, foot] as [NSView] {
+            v.translatesAutoresizingMaskIntoConstraints = false
+            settings.addSubview(v)
+        }
+        settingsRule.translatesAutoresizingMaskIntoConstraints = false
+        // The canvas's overlays: the tool strip, the origin pop-up, help, and the selected point's boxes.
+        let strip = NSStackView(
+            views: toolButtons + [flipVerticalButton, flipHorizontalButton, turnButton, reverseButton])
+        strip.orientation = .vertical
+        strip.spacing = 3
+        // A short canvas squeezes the strip's buttons rather than let it run under the help button.
+        strip.distribution = .fillEqually
+        let pointFields = NSStackView(views: [pointXField, pointYField])
+        pointFields.spacing = 8
+        for f in [pointXField, pointYField] { f.widthAnchor.constraint(equalToConstant: 64).isActive = true }
+        for v in [strip, originPopup, helpButton, pointFields] as [NSView] {
+            v.translatesAutoresizingMaskIntoConstraints = false
+            canvas.addSubview(v)
+        }
+        NSLayoutConstraint.activate([
+            customColumn.topAnchor.constraint(equalTo: view.topAnchor),
+            customColumn.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            customColumn.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            cw,
+            customStack.topAnchor.constraint(equalTo: customColumn.topAnchor, constant: 12),
+            customStack.leadingAnchor.constraint(equalTo: customColumn.leadingAnchor, constant: 12),
+            customRule.topAnchor.constraint(equalTo: customColumn.topAnchor),
+            customRule.bottomAnchor.constraint(equalTo: customColumn.bottomAnchor),
+            customRule.trailingAnchor.constraint(equalTo: customColumn.trailingAnchor),
+            customRule.widthAnchor.constraint(equalToConstant: 1),
+            canvas.topAnchor.constraint(equalTo: view.topAnchor),
+            canvas.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            canvas.leadingAnchor.constraint(equalTo: customColumn.trailingAnchor),
+            canvas.trailingAnchor.constraint(equalTo: settingsRule.leadingAnchor),
+            settingsRule.topAnchor.constraint(equalTo: view.topAnchor),
+            settingsRule.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            settingsRule.widthAnchor.constraint(equalToConstant: 1),
+            settingsRule.trailingAnchor.constraint(equalTo: settings.leadingAnchor),
+            settings.topAnchor.constraint(equalTo: view.topAnchor),
+            settings.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            settings.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            settings.widthAnchor.constraint(equalToConstant: Self.settingsWidth),
+            top.topAnchor.constraint(equalTo: settings.topAnchor, constant: 12),
+            top.leadingAnchor.constraint(equalTo: settings.leadingAnchor, constant: 8),
+            foot.leadingAnchor.constraint(equalTo: settings.leadingAnchor, constant: 10),
+            foot.trailingAnchor.constraint(equalTo: settings.trailingAnchor, constant: -10),
+            foot.bottomAnchor.constraint(equalTo: settings.bottomAnchor, constant: -10),
+            strip.topAnchor.constraint(equalTo: canvas.topAnchor, constant: 3),
+            strip.leadingAnchor.constraint(equalTo: canvas.leadingAnchor, constant: 3),
+            strip.bottomAnchor.constraint(lessThanOrEqualTo: helpButton.topAnchor, constant: -4),
+            originPopup.topAnchor.constraint(equalTo: canvas.topAnchor, constant: 4),
+            originPopup.trailingAnchor.constraint(equalTo: canvas.trailingAnchor, constant: -8),
+            helpButton.leadingAnchor.constraint(equalTo: canvas.leadingAnchor, constant: 8),
+            helpButton.bottomAnchor.constraint(equalTo: canvas.bottomAnchor, constant: -8),
+            pointFields.trailingAnchor.constraint(equalTo: canvas.trailingAnchor, constant: -8),
+            pointFields.bottomAnchor.constraint(equalTo: canvas.bottomAnchor, constant: -8),
+            canvas.widthAnchor.constraint(greaterThanOrEqualToConstant: 120),
+        ])
+        canvas.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(1), for: .horizontal)
+    }
+
+    // MARK: Showing
 
     /// Shows a Fade's `kind` aimed at a picture of geometry `target` (nil: no Video target) on a
     /// stage of `stage` pixels.
     func show(kind: JSONValue, target: VideoGeometry?, stage: CGSize?) {
         path = FadePathModel(kind: kind)
-        parametersPopup.selectItem(at: path.parameters)
+        let relative = kind["mode"]?.stringValue == "relative"
+        let custom = customChosen || path.parameters == 2
+        parametersPopup.selectItem(at: custom ? 2 : path.parameters)
+        showCustomColumn(custom)
+        xAxisPopup.selectItem(at: FadePathModel.axes.firstIndex(of: path.x) ?? 0)
+        yAxisPopup.selectItem(at: FadePathModel.axes.firstIndex(of: path.y) ?? 0)
+        originPopup.selectItem(at: FadePathModel.origins.firstIndex(of: path.origin) ?? 0)
+        canvas.show(path)
+        // A relative Fade adds the path to the target's values, so its place on the canvas is the
+        // origin; an absolute one starts from the target's own values on the two axes.
+        canvas.home = target.map { t in
+            relative ? .zero : CGPoint(x: Self.value(of: path.x, in: t), y: Self.value(of: path.y, in: t))
+        }
+        for f in [widthField, heightField, mergeField] where f !== typing && f.stringValue != reading(f) {
+            f.stringValue = reading(f)
+        }
+        smoothCheck.state = path.smooth ? .on : .off
+        loopCheck.state = path.looped ? .on : .off
+        refreshPointFields()
+        applyEnabled()
     }
+
+    /// The target's value the path's `axis` stands for (a turn is not read back: 0).
+    static func value(of axis: String, in g: VideoGeometry) -> Double {
+        switch axis {
+        case "translation_x": return g.translation.x
+        case "translation_y": return g.translation.y
+        case "scale_x": return g.scale.x
+        case "scale_y": return g.scale.y
+        default: return 0
+        }
+    }
+
+    private func showCustomColumn(_ on: Bool) {
+        customWidth?.constant = on ? Self.customColumnWidth : 0
+        customColumn.isHidden = !on
+        view.needsLayout = true
+    }
+
+    private func refreshTools() {
+        for b in toolButtons { b.lit = PathTool(rawValue: b.tag) == canvas.tool }
+    }
+
+    /// The selected points' boxes: x and y ("(mixed)" for points that differ); none with nothing selected.
+    private func refreshPointFields() {
+        let chosen = canvas.selection.compactMap { canvas.points.indices.contains($0) ? canvas.points[$0] : nil }
+        pointXField.isHidden = chosen.isEmpty
+        pointYField.isHidden = chosen.isEmpty
+        func text(_ values: [CGFloat]) -> String {
+            guard let f = values.first else { return "" }
+            return values.allSatisfy({ $0 == f }) ? String(format: "%.1f", f) : loc("inspector.fadePath.mixed")
+        }
+        for (f, t) in [(pointXField, text(chosen.map(\.x))), (pointYField, text(chosen.map(\.y)))]
+        where f !== typing { f.stringValue = t }
+    }
+
+    private func applyEnabled() {
+        let on = !isLocked
+        let controls: [NSControl] = [
+            parametersPopup, xAxisPopup, yAxisPopup, originPopup, widthField, heightField, mergeField, smoothCheck,
+            loopCheck, zoomOutButton, zoomInButton, resetPointsButton, pointXField, pointYField,
+        ]
+        for c in controls { c.isEnabled = on }
+        let shapes = [flipVerticalButton, flipHorizontalButton, turnButton, reverseButton]
+        for b in toolButtons { b.isEnabled = on }
+        for b in shapes { b.isEnabled = on && !canvas.points.isEmpty }
+        for b in toolButtons + shapes { b.needsDisplay = true }
+    }
+
+    // MARK: Actions
 
     @objc private func parametersChosen() {
         guard !isLocked else { return }
         switch parametersPopup.indexOfSelectedItem {
-        case 0: onEdit?(["x": .string("none"), "y": .string("none")], nil)
-        case 1: onEdit?(["x": .string("translation_x"), "y": .string("translation_y")], nil)
+        case 0:
+            customChosen = false
+            onEdit?(["x": .string("none"), "y": .string("none")], nil)
+        case 1:
+            customChosen = false
+            onEdit?(["x": .string("translation_x"), "y": .string("translation_y")], nil)
+        default:
+            // Custom: the axes' own pop-ups come up, with what the axes are now.
+            customChosen = true
+            showCustomColumn(true)
+        }
+    }
+
+    @objc private func axisChosen(_ sender: NSPopUpButton) {
+        guard !isLocked else { return }
+        let i = sender.indexOfSelectedItem
+        guard FadePathModel.axes.indices.contains(i) else { return }
+        onEdit?([sender === xAxisPopup ? "x" : "y": .string(FadePathModel.axes[i])], nil)
+    }
+
+    @objc private func originChosen() {
+        guard !isLocked else { return }
+        let i = originPopup.indexOfSelectedItem
+        guard FadePathModel.origins.indices.contains(i), FadePathModel.origins[i] != path.origin else { return }
+        onEdit?(["origin": .string(FadePathModel.origins[i])], nil)
+    }
+
+    @objc private func toolChosen(_ sender: NSButton) {
+        guard !isLocked, let t = PathTool(rawValue: sender.tag) else { return }
+        canvas.tool = t
+    }
+
+    @objc private func flipVertical() { canvas.apply(.flipVertical) }
+    @objc private func flipHorizontal() { canvas.apply(.flipHorizontal) }
+    @objc private func reversePressed() { canvas.apply(.reverse) }
+    @objc private func zoomOut() { canvas.zoomBy(1 / 1.25) }
+    @objc private func zoomIn() { canvas.zoomBy(1.25) }
+    @objc private func resetPoints() { canvas.resetPoints() }
+
+    /// A quarter turn clockwise; with Option held, the other way.
+    @objc private func turnPressed() {
+        let other = NSApp?.currentEvent?.modifierFlags.contains(.option) ?? false
+        canvas.apply(.turn(clockwise: !other))
+    }
+
+    @objc private func smoothToggled() {
+        guard !isLocked else { return }
+        onEdit?(["smooth": .bool(smoothCheck.state == .on)], nil)
+    }
+
+    @objc private func loopToggled() {
+        guard !isLocked else { return }
+        onEdit?(["loop": .bool(loopCheck.state == .on)], nil)
+    }
+
+    /// The keys, in a popover (QLab 5 has one too; ours lists what this canvas does).
+    @objc private func helpPressed() {
+        if let p = helpPopover, p.isShown {
+            p.close()
+            return
+        }
+        let lines = NSTextField(wrappingLabelWithString: loc("inspector.fadePath.help.text"))
+        lines.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        lines.preferredMaxLayoutWidth = 300
+        lines.setAX("fade-path-help-text")
+        let title = NSTextField(labelWithString: loc("inspector.fadePath.help.title"))
+        title.font = .boldSystemFont(ofSize: NSFont.smallSystemFontSize)
+        let stack = NSStackView(views: [title, lines])
+        stack.orientation = .vertical
+        stack.alignment = .leading
+        stack.spacing = 8
+        stack.edgeInsets = NSEdgeInsets(top: 12, left: 12, bottom: 12, right: 12)
+        let controller = NSViewController()
+        controller.view = stack
+        let popover = NSPopover()
+        popover.contentViewController = controller
+        popover.behavior = .transient
+        popover.show(relativeTo: helpButton.bounds, of: helpButton, preferredEdge: .maxY)
+        helpPopover = popover
+    }
+
+    // MARK: Typed values
+
+    func controlTextDidBeginEditing(_ obj: Notification) { typing = obj.object as? NSTextField }
+
+    func controlTextDidEndEditing(_ obj: Notification) {
+        typing = nil
+        guard let f = obj.object as? NSTextField, !isLocked else { return }
+        let text = f.stringValue.trimmingCharacters(in: .whitespaces)
+        let number = Double(text)
+        // Left as it reads (clicked into and out of, "---" included) is no edit.
+        if [widthField, heightField, mergeField].contains(f), text == reading(f) { return }
+        func refuse(_ key: String) {
+            onRefuse?(loc(key))
+            f.stringValue = reading(f)
+        }
+        switch f {
+        case widthField, heightField:
+            guard let v = number, v.isFinite, (1...FadePathModel.maxValue).contains(v) else {
+                return refuse("inspector.fadePath.badSize")
+            }
+            onEdit?([f === widthField ? "width" : "height": .double(v)], nil)
+        case mergeField:
+            guard let v = number, v.isFinite, (0...100).contains(v) else { return refuse("inspector.fadePath.badMerge") }
+            onEdit?(["merge": .double(v / 100)], nil)
+        case pointXField, pointYField:
+            // "(mixed)" left as it is is no edit.
+            if number == nil, text == loc("inspector.fadePath.mixed") || text.isEmpty { return refreshPointFields() }
+            guard let v = number, v.isFinite, abs(v) <= FadePathModel.maxValue else {
+                onRefuse?(loc("inspector.fadePath.badPoint"))
+                return refreshPointFields()
+            }
+            if f === pointXField { canvas.moveSelected(x: v) } else { canvas.moveSelected(y: v) }
         default: break
+        }
+    }
+
+    /// What `field` shows for the path as it is.
+    private func reading(_ f: NSTextField) -> String {
+        switch f {
+        case widthField: return GeometryControls.number(path.width)
+        case heightField: return GeometryControls.number(path.height)
+        default:
+            return path.points.count < 2
+                ? loc("inspector.fadePath.merge.none") : GeometryControls.number((path.merge * 100).rounded())
         }
     }
 }
