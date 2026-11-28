@@ -322,7 +322,10 @@ fn opening_a_show_from_a_newer_openlab_answers_its_own_code() {
     let newer = r.env.show_dir().join("newer.openlab");
     fs::write(
         &newer,
-        format!(r#"{{"format_version": {}}}"#, openlab_core::FORMAT_VERSION + 1),
+        format!(
+            r#"{{"format_version": {}}}"#,
+            openlab_core::FORMAT_VERSION + 1
+        ),
     )
     .unwrap();
     assert_eq!(

@@ -372,18 +372,28 @@ impl fmt::Display for ValidationIssue {
                 write!(f, "its target no longer exists; choose a new one")
             }
             IssueKind::TargetWrongKind { .. } => {
-                write!(f, "its target is a kind of cue it cannot act on; choose another")
+                write!(
+                    f,
+                    "its target is a kind of cue it cannot act on; choose another"
+                )
             }
             IssueKind::TargetSelf => write!(f, "it targets itself; choose another target"),
             IssueKind::TriggerCycle => write!(
                 f,
                 "it would start itself again through a chain of cues; remove one Start or Go To cue from the chain"
             ),
-            IssueKind::PatchMissing { .. } => write!(f, "its audio patch no longer exists; choose another"),
-            IssueKind::NetworkPatchMissing { .. } => {
-                write!(f, "its network destination no longer exists; choose another")
+            IssueKind::PatchMissing { .. } => {
+                write!(f, "its audio patch no longer exists; choose another")
             }
-            IssueKind::StageMissing { .. } => write!(f, "its stage no longer exists; choose another"),
+            IssueKind::NetworkPatchMissing { .. } => {
+                write!(
+                    f,
+                    "its network destination no longer exists; choose another"
+                )
+            }
+            IssueKind::StageMissing { .. } => {
+                write!(f, "its stage no longer exists; choose another")
+            }
             IssueKind::InvalidTime { field } => write!(
                 f,
                 "its {} was outside the allowed range, so it was set to the nearest allowed time",
@@ -414,7 +424,9 @@ impl fmt::Display for ValidationIssue {
                     "the slice marker at {time} s was outside the trim points, so it was removed"
                 )
             }
-            IssueKind::DuplicateSlice { time } => write!(f, "a second slice marker at {time} s was removed"),
+            IssueKind::DuplicateSlice { time } => {
+                write!(f, "a second slice marker at {time} s was removed")
+            }
             IssueKind::SliceMoved { from, to } => write!(
                 f,
                 "the slice marker at {from} s made a slice shorter than {} ms, so it was moved to {to} s",
@@ -425,7 +437,10 @@ impl fmt::Display for ValidationIssue {
                 "the slice marker at {time} s made a slice shorter than {} ms, so it was removed",
                 MIN_SLICE_SECONDS * 1000.0
             ),
-            IssueKind::SlicesUnsorted => write!(f, "its slice markers were out of order, so they were sorted"),
+            IssueKind::SlicesUnsorted => write!(
+                f,
+                "its slice markers were out of order, so they were sorted"
+            ),
             IssueKind::TooManySlices { count } => write!(
                 f,
                 "{count} slice markers beyond the limit of {MAX_SLICE_MARKERS} were removed"
