@@ -54,6 +54,8 @@ struct Facts {
     video: Option<VideoFacts>,
     /// Fade cues: the fade sets no level, so there is nothing to fade (QLab F4).
     nothing_to_fade: bool,
+    /// Fade cues in Path mode whose path has fewer than two points.
+    path_too_short: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -954,6 +956,9 @@ fn combine(cue: CueId, f: &Facts, p: &Problems) -> Vec<CueProblem> {
     if f.nothing_to_fade {
         found.push(CueProblem::NothingToFade);
     }
+    if f.path_too_short {
+        found.push(CueProblem::PathTooShort);
+    }
     if let Some(a) = &f.audio {
         match &a.media {
             None => found.push(CueProblem::NoMedia),
@@ -1294,17 +1299,22 @@ fn facts_of<'w>(
         Some(t) => matches!(t.kind, CueKind::Video { .. }),
         None => true,
     };
-    let nothing_to_fade = matches!(&cue.kind, CueKind::Fade { levels, geometry, target, .. }
+    // A path to follow is something to fade too; in Path mode one with fewer than two points
+    // cannot be followed (QLab 5 shows such a Fade broken).
+    let nothing_to_fade = matches!(&cue.kind, CueKind::Fade { levels, geometry, target, path, .. }
         if levels.master_db.is_none()
             && levels.output_db.iter().all(Option::is_none)
             && levels.crosspoints.is_empty()
-            && !(geometry.any() && pictured(target)));
+            && !((geometry.any() || path.on) && pictured(target)));
+    let path_too_short = matches!(&cue.kind, CueKind::Fade { path, target, .. }
+        if path.on && !path.followable() && pictured(target));
     (target.is_some()
         || new_target.is_some()
         || audio.is_some()
         || network.is_some()
         || video.is_some()
-        || nothing_to_fade)
+        || nothing_to_fade
+        || path_too_short)
         .then_some(Facts {
             target,
             new_target,
@@ -1312,5 +1322,6 @@ fn facts_of<'w>(
             network,
             video,
             nothing_to_fade,
+            path_too_short,
         })
 }

@@ -530,6 +530,31 @@
                   "z": 0.0
                 },
                 "rotation": 120.0
+              },
+              "path": {
+                "on": true,
+                "x": "translation_x",
+                "y": "rotation_z",
+                "points": [
+                  {
+                    "x": 0.0,
+                    "y": 0.0
+                  },
+                  {
+                    "x": 480.0,
+                    "y": 90.0
+                  },
+                  {
+                    "x": -120.5,
+                    "y": -30.0
+                  }
+                ],
+                "width": 1920.0,
+                "height": 720.0,
+                "origin": "bottom_left",
+                "merge": 0.5,
+                "smooth": true,
+                "loop": true
               }
             }
           },

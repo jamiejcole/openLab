@@ -956,6 +956,7 @@ mod tests {
                 frames: 144_000,
                 curve: crate::FadeCurve::SCurve.into(),
                 turn: None,
+                path: None,
             },
         };
         let good = ramp(PictureParam::TranslationX, -300.5, 1200.0);
@@ -978,9 +979,37 @@ mod tests {
                 axis: [0.0, 2.0, 0.0],
             });
         }
+        // A path reads back with its ramp; one that does not hold together is refused.
+        let mut along = ramp(PictureParam::TranslationX, 0.0, 300.0);
+        if let ToStage::Ramp { ramp, .. } = &mut along {
+            ramp.path = Some(crate::PathRamp::new(
+                vec![[0.0, 0.0], [300.0, 0.0], [300.0, 100.0]],
+                true,
+                false,
+                0,
+                48_000,
+                0.0,
+                0.25,
+            ));
+        }
+        let line = encode(&along).unwrap();
+        assert_eq!(decode_to_stage(line.as_bytes()).unwrap(), along);
+        let mut bad_path = along.clone();
+        if let ToStage::Ramp { ramp, .. } = &mut bad_path {
+            ramp.path = Some(crate::PathRamp::new(
+                vec![[0.0, 0.0]],
+                false,
+                false,
+                0,
+                48_000,
+                0.0,
+                0.0,
+            ));
+        }
         for bad in [
+            bad_path,
             ramp(PictureParam::Opacity, 1.0, 1.01),
-            ramp(PictureParam::Rotation, 361.0, 0.0),
+            ramp(PictureParam::Rotation, 100_001.0, 0.0),
             ramp(PictureParam::ScaleY, 1.0, -101.0),
             bad_turn,
         ] {

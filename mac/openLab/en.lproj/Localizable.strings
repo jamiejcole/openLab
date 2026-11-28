@@ -910,6 +910,7 @@
 "problem.target_self" = "It targets itself.";
 "problem.target_wrong_kind" = "Its target, {target}, is the wrong kind of cue.";
 "problem.nothing_to_fade" = "It sets no level or picture value to fade.";
+"problem.path_too_short" = "Its path needs at least two points.";
 "problem.no_media" = "No media file is chosen.";
 "problem.media_missing" = "Media file not found: {media}";
 "problem.media_unsupported" = "Media file cannot be played: {media}";

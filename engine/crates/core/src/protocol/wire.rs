@@ -148,6 +148,7 @@ pub enum WireProblem {
         target: CueId,
     },
     NothingToFade,
+    PathTooShort,
     NoMedia,
     MediaMissing {
         media: MediaRef,
@@ -219,6 +220,7 @@ impl From<&CueProblem> for WireProblem {
                 Self::NewTargetUnnumbered { target: *target }
             }
             CueProblem::NothingToFade => Self::NothingToFade,
+            CueProblem::PathTooShort => Self::PathTooShort,
             CueProblem::NoMedia => Self::NoMedia,
             CueProblem::MediaMissing { media } => Self::MediaMissing {
                 media: media.clone(),
@@ -631,7 +633,7 @@ impl RuntimeChange {
             | Action::PauseVoice { .. }
             | Action::ResumeVoice { .. }
             | Action::Ramp { .. }
-            | Action::Turn { .. }
+            | Action::Picture { .. }
             | Action::DevampVoice { .. }
             | Action::DuckVoice { .. }
             | Action::SetArmed { .. }

@@ -28,6 +28,7 @@ fn fade_to(
             stop_target_when_done: stop,
             mode: Default::default(),
             geometry: Default::default(),
+            path: Default::default(),
         },
     )
 }
@@ -181,6 +182,7 @@ fn curved_fade(n: u128, db: f64, curve: FadeCueCurve) -> Cue {
             stop_target_when_done: false,
             mode: Default::default(),
             geometry: Default::default(),
+            path: Default::default(),
         },
     )
 }
@@ -645,6 +647,7 @@ fn fade_with_missing_or_wrong_targets_is_broken() {
                 stop_target_when_done: false,
                 mode: Default::default(),
                 geometry: Default::default(),
+                path: Default::default(),
             },
         ),
         fade_to(4, 99, 1.0, FadeCurve::Linear, master(0.0), true),
@@ -881,6 +884,7 @@ fn in_progress_ramps_can_be_read_back_for_a_restart() {
             end: 4000,
             curve: RampCurve::from(FadeCurve::Linear),
             turn: None,
+            path: None,
         }]
     );
     rig.pause(1000, 2);
@@ -893,6 +897,7 @@ fn in_progress_ramps_can_be_read_back_for_a_restart() {
             end: 1000,
             curve: RampCurve::from(FadeCurve::Linear),
             turn: None,
+            path: None,
         }]
     );
     assert!(rig.engine.fade_ramps(id(2), 2000).is_empty());

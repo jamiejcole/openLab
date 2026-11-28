@@ -30,6 +30,7 @@ fn fade_master(n: u128, target: u128, seconds: f64, db: f64) -> Cue {
             stop_target_when_done: false,
             mode: Default::default(),
             geometry: Default::default(),
+            path: Default::default(),
         },
     )
 }
@@ -223,6 +224,7 @@ fn two_level_fade(stop: bool) -> Vec<Cue> {
             stop_target_when_done: stop,
             mode: Default::default(),
             geometry: Default::default(),
+            path: Default::default(),
         },
     );
     vec![
@@ -334,6 +336,7 @@ fn an_edit_during_a_group_fade_out_and_stop_stops_no_child() {
             stop_target_when_done: true,
             mode: Default::default(),
             geometry: Default::default(),
+            path: Default::default(),
         },
     );
     let mut rig = Rig::new(vec![group, fade]);
@@ -515,6 +518,7 @@ fn fade_output0(n: u128, target: u128, db: f64) -> Cue {
             stop_target_when_done: false,
             mode: Default::default(),
             geometry: Default::default(),
+            path: Default::default(),
         },
     )
 }

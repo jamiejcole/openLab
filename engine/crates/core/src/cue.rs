@@ -849,6 +849,10 @@ pub enum CueKind {
         /// Absent in a file: nothing.
         #[serde(default)]
         geometry: Box<crate::video_geometry::FadeGeometry>,
+        /// Its 2D path (VID-05), followed instead of the curve while `path.on`. Absent in a
+        /// file: the default line, off.
+        #[serde(default)]
+        path: Box<crate::fade_path::FadePath>,
     },
     Group {
         mode: GroupMode,

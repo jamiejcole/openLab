@@ -403,6 +403,7 @@ fn a_fade_cue_ramps_a_playing_video_cues_levels() {
             stop_target_when_done: false,
             mode: FadeMode::default(),
             geometry: Default::default(),
+            path: Default::default(),
         },
     );
     let mut rig = rig(vec![sounding_on(1, Some(patch_id(1))), fade]);
@@ -448,6 +449,7 @@ fn picture_fade(
             stop_target_when_done: false,
             mode,
             geometry: Box::new(geometry),
+            path: Default::default(),
         },
     )
 }
@@ -465,12 +467,12 @@ fn turns(actions: &[Action]) -> Vec<(Turn, f32, f32)> {
     actions
         .iter()
         .filter_map(|a| match a {
-            Action::Turn {
-                turn,
+            Action::Picture {
+                turn: Some(turn),
                 from,
-                degrees,
+                to,
                 ..
-            } => Some((*turn, *from, *degrees)),
+            } => Some((*turn, *from, *to)),
             _ => None,
         })
         .collect()
@@ -603,6 +605,186 @@ fn an_orientation_edit_takes_a_turn_over() {
     let (turn, from, degrees) = t[0];
     assert_eq!((from, degrees), (0.0, 0.0));
     assert_eq!(turn.base, edited);
+}
+
+/// A Fade of 4 s (4000 samples) in Path mode on cue 1 along `points`.
+fn path_fade(
+    n: u128,
+    mode: FadeMode,
+    points: &[(f64, f64)],
+    set: impl FnOnce(&mut FadePath),
+) -> Cue {
+    let mut c = picture_fade(n, 1, 4.0, FadeCurve::SCurve, mode, |_| {});
+    if let CueKind::Fade { path, .. } = &mut c.kind {
+        path.on = true;
+        path.points = points.iter().map(|&(x, y)| Pair { x, y }).collect();
+        set(path);
+    }
+    c
+}
+
+const TX: LevelParam = LevelParam::Picture(PictureParam::TranslationX);
+const TY: LevelParam = LevelParam::Picture(PictureParam::TranslationY);
+
+/// #870 "Run along the path": a three-point path in translation, absolute, no merge: the
+/// picture follows it at an even speed by length (the curve's S shape not used), at half the
+/// path's length halfway, at the end at the end.
+#[test]
+fn a_path_fade_moves_the_picture_along_its_path_evenly() {
+    // 300 right, then 100 up: 400 long.
+    let fade = path_fade(
+        2,
+        FadeMode::Absolute,
+        &[(0.0, 0.0), (300.0, 0.0), (300.0, 100.0)],
+        |_| {},
+    );
+    let mut rig = rig(vec![video_on(1, Some(stage_id(1))), fade]);
+    rig.start(0, 1);
+    let go = rig.start(0, 2);
+    let shaped: Vec<PictureParam> = go
+        .iter()
+        .filter_map(|a| match a {
+            Action::Picture {
+                param,
+                path: Some(_),
+                ..
+            } => Some(*param),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        shaped,
+        vec![PictureParam::TranslationX, PictureParam::TranslationY]
+    );
+    assert_eq!(rig.level(1, TX, 1000), Some(100.0));
+    assert_eq!(rig.level(1, TX, 2000), Some(200.0));
+    assert_eq!(rig.level(1, TY, 3500), Some(50.0));
+    assert_eq!(
+        (rig.level(1, TX, 4000), rig.level(1, TY, 4000)),
+        (Some(300.0), Some(100.0))
+    );
+    rig.tick(4000);
+    assert_eq!(rig.state(2), CueState::Idle);
+    assert_eq!(rig.level(1, TY, 9000), Some(100.0), "it stays at the end");
+}
+
+/// #870 "Merge": with merge a quarter, the picture comes onto the path from where it is, on it
+/// a quarter of the way through at the point a quarter along.
+#[test]
+fn a_path_fade_with_merge_comes_onto_the_path_from_where_the_picture_is() {
+    let mut target = video_on(1, Some(stage_id(1)));
+    if let CueKind::Video { geometry, .. } = &mut target.kind {
+        geometry.translation = Pair { x: -400.0, y: 0.0 };
+    }
+    let fade = path_fade(2, FadeMode::Absolute, &[(0.0, 0.0), (400.0, 0.0)], |p| {
+        p.merge = 0.25
+    });
+    let mut rig = rig(vec![target, fade]);
+    rig.start(0, 1);
+    rig.start(0, 2);
+    assert_eq!(rig.level(1, TX, 0), Some(-400.0));
+    assert_eq!(
+        rig.level(1, TX, 1000),
+        Some(100.0),
+        "on the path a quarter along"
+    );
+    assert_eq!(rig.level(1, TX, 2000), Some(200.0));
+}
+
+/// #870 "Relative path": each point is added to the picture's translation (a scale
+/// multiplied, a turn turned on from its own); run again it adds again.
+#[test]
+fn a_relative_path_adds_its_points_to_where_the_picture_is() {
+    let mut target = video_on(1, Some(stage_id(1)));
+    if let CueKind::Video { geometry, .. } = &mut target.kind {
+        geometry.translation = Pair { x: 200.0, y: 100.0 };
+    }
+    let fade = path_fade(2, FadeMode::Relative, &[(0.0, 0.0), (50.0, -20.0)], |_| {});
+    let mut rig = rig(vec![target, fade]);
+    rig.start(0, 1);
+    rig.start(0, 2);
+    rig.tick(4000);
+    assert_eq!(
+        (rig.level(1, TX, 4000), rig.level(1, TY, 4000)),
+        (Some(250.0), Some(80.0))
+    );
+    rig.start(5000, 2);
+    assert_eq!(
+        (rig.level(1, TX, 9000), rig.level(1, TY, 9000)),
+        (Some(300.0), Some(60.0))
+    );
+}
+
+/// #870 "Axes pop-up": custom axes, x a turn about Z and y a scale x: the turn goes from
+/// upright by the path's x, the scale by its y; translation is not moved.
+#[test]
+fn a_path_on_custom_axes_turns_and_scales_the_picture() {
+    let fade = path_fade(2, FadeMode::Absolute, &[(0.0, 1.0), (90.0, 2.0)], |p| {
+        p.x = PathAxis::RotationZ;
+        p.y = PathAxis::ScaleX;
+    });
+    let mut rig = rig(vec![video_on(1, Some(stage_id(1))), fade]);
+    rig.start(0, 1);
+    let go = rig.start(0, 2);
+    let (turn, _, end) = turns(&go)[0];
+    assert_eq!(end, 90.0);
+    assert!(
+        turn.at(90.0)
+            .near(Orientation::about_axis(Axis::Z, 90.0), 1e-9)
+    );
+    assert_eq!(
+        rig.level(1, LevelParam::Picture(PictureParam::ScaleX), 2000),
+        Some(1.5)
+    );
+    assert_eq!(rig.level(1, TX, 2000), None, "translation is not moved");
+}
+
+/// #870 "Loop": a looping path's Fade has no end; it goes round each duration until stopped,
+/// and a stop holds the picture where it is.
+#[test]
+fn a_looping_path_goes_round_until_its_fade_is_stopped() {
+    let fade = path_fade(2, FadeMode::Absolute, &[(0.0, 0.0), (400.0, 0.0)], |p| {
+        p.looped = true;
+    });
+    let mut rig = rig(vec![video_on(1, Some(stage_id(1))), fade]);
+    rig.start(0, 1);
+    rig.start(0, 2);
+    rig.tick(9000);
+    assert_eq!(rig.state(2), CueState::Running, "past its duration");
+    assert_eq!(
+        rig.level(1, TX, 9000),
+        Some(100.0),
+        "a quarter into its third pass"
+    );
+    rig.stop(9000, 2);
+    assert_eq!(rig.state(2), CueState::Idle);
+    assert_eq!(rig.level(1, TX, 11_000), Some(100.0), "held where it was");
+}
+
+/// #870 "Path is not built" no more; a Path-mode Fade whose path has fewer than two points is
+/// broken until it has two (QLab 5: a new path has none).
+#[test]
+fn a_path_mode_fade_with_fewer_than_two_points_is_broken() {
+    let fade = path_fade(2, FadeMode::Absolute, &[(0.0, 0.0)], |_| {});
+    let rig = rig(vec![video_on(1, Some(stage_id(1))), fade]);
+    assert_eq!(rig.problems(2), vec![CueProblem::PathTooShort]);
+    let fine = path_fade(3, FadeMode::Absolute, &[(0.0, 0.0), (1.0, 0.0)], |_| {});
+    let rig = self::rig(vec![video_on(1, Some(stage_id(1))), fine]);
+    assert!(rig.problems(3).is_empty(), "a path is something to fade");
+}
+
+/// A pause holds a path where it is; the resume goes on along it from there.
+#[test]
+fn a_paused_path_fade_goes_on_from_where_it_was() {
+    let fade = path_fade(2, FadeMode::Absolute, &[(0.0, 0.0), (400.0, 0.0)], |_| {});
+    let mut rig = rig(vec![video_on(1, Some(stage_id(1))), fade]);
+    rig.start(0, 1);
+    rig.start(0, 2);
+    rig.pause(1000, 2);
+    assert_eq!(rig.level(1, TX, 3000), Some(100.0));
+    rig.resume(3000, 2);
+    assert_eq!(rig.level(1, TX, 4000), Some(200.0));
+    assert_eq!(rig.level(1, TX, 6000), Some(400.0));
 }
 
 /// Each picture ramp: (cue, param, at, to, frames, curve).

@@ -1553,6 +1553,7 @@ impl Converter<'_, '_> {
                 FadeMode::Absolute
             },
             geometry: Box::new(geometry),
+            path: Box::default(),
         })
     }
 

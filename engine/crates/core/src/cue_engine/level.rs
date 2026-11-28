@@ -11,6 +11,7 @@ use crate::cue::{
     SILENCE_DB,
 };
 use crate::fade_curve::RampCurve;
+use crate::fade_path::PathRamp;
 use crate::model::{CueId, Workspace};
 use crate::video_geometry::{Orientation, PictureParam, Turn};
 
@@ -43,32 +44,31 @@ impl LevelParam {
     }
 }
 
-/// `action` (a `Ramp`) as the binary is to carry it out: a picture's turn angle with its turn
-/// goes as a `Turn` from `from`; anything else is left as it is.
-pub(super) fn with_turn(action: Action, turn: Option<Turn>, from: f32) -> Action {
-    match (action, turn) {
-        (
-            Action::Ramp {
-                cue,
-                run,
-                at,
-                param: LevelParam::Picture(PictureParam::Rotation),
-                gain,
-                frames,
-                curve,
-            },
-            Some(turn),
-        ) => Action::Turn {
+/// `action` (a `Ramp`) as the binary is to carry it out: a picture value with a turn or a path
+/// (`level`'s) goes as a `Picture` from `from`; anything else is left as it is.
+pub(super) fn with_shape(action: Action, level: &Level, from: f32) -> Action {
+    match action {
+        Action::Ramp {
             cue,
             run,
             at,
-            turn,
-            from,
-            degrees: gain,
+            param: LevelParam::Picture(param),
+            gain,
             frames,
             curve,
+        } if level.turn.is_some() || level.path.is_some() => Action::Picture {
+            cue,
+            run,
+            at,
+            param,
+            from,
+            to: gain,
+            frames,
+            curve,
+            turn: level.turn,
+            path: level.path.clone(),
         },
-        (action, _) => action,
+        action => action,
     }
 }
 
@@ -282,6 +282,8 @@ pub struct LevelRamp {
     pub curve: RampCurve,
     /// A picture's turn angle's turn (`Picture(Rotation)` only).
     pub turn: Option<Turn>,
+    /// The path a picture value follows.
+    pub path: Option<PathRamp>,
 }
 
 /// A gain a Fade cue has set or is moving: a ramp from `from` on sample `start` to `to` on
@@ -297,6 +299,9 @@ pub(super) struct Level {
     pub frames: SampleTime,
     pub curve: RampCurve,
     pub turn: Option<Turn>,
+    /// A Fade's path the value follows while it moves (`frames` above 0); held (0 frames), the
+    /// share of the way along it was held at, for a resume.
+    pub path: Option<PathRamp>,
 }
 
 impl Level {
@@ -309,6 +314,7 @@ impl Level {
             frames: 0,
             curve: RampCurve::LINEAR,
             turn: None,
+            path: None,
         }
     }
 
@@ -323,6 +329,12 @@ impl Level {
         // own sample, where a ramp would still be on its start value.
         if self.frames == 0 && at >= self.start {
             return self.to;
+        }
+        if let Some(path) = &self.path {
+            if at < self.start {
+                return self.from;
+            }
+            return path.value(f64::from(self.from), at - self.start) as f32;
         }
         self.curve.gain(
             self.from,

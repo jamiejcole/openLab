@@ -251,9 +251,12 @@ impl CueEngine {
                 run.voice = Voice::None;
             }
         }
+        // A Fade following a looping path goes round until it is stopped: no end.
+        let loops = matches!(&model.kind, CueKind::Fade { path, .. } if path.on && path.looped);
         run.phase = Phase::Action {
             start: at,
             end: match act {
+                Act::Fade(_) if loops => None,
                 Act::Silent(d) | Act::Fade(d) => Some(at.saturating_add(d.saturating_sub(offset))),
                 Act::Control | Act::Send => Some(at),
                 Act::Voice | Act::Group => None,

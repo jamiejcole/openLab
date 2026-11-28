@@ -875,7 +875,7 @@ impl DocCx<'_> {
             | Action::PauseVoice { cue, .. }
             | Action::ResumeVoice { cue, .. }
             | Action::Ramp { cue, .. }
-            | Action::Turn { cue, .. }
+            | Action::Picture { cue, .. }
             | Action::DuckVoice { cue, .. }
             | Action::DevampVoice { cue, .. } => *cue,
             _ => return false,
@@ -1182,29 +1182,29 @@ impl DocCx<'_> {
             } => self.ramp_picture(
                 run,
                 param,
-                at,
+                (at, frames),
                 (None, f64::from(gain)),
-                frames,
                 curve.clone(),
-                None,
+                (None, None),
             ),
-            Action::Turn {
+            Action::Picture {
                 run,
                 at,
-                turn,
+                param,
                 from,
-                degrees,
+                to,
                 frames,
                 ref curve,
+                turn,
+                ref path,
                 ..
             } => self.ramp_picture(
                 run,
-                PictureParam::Rotation,
-                at,
-                (Some(f64::from(from)), f64::from(degrees)),
-                frames,
+                param,
+                (at, frames),
+                (Some(f64::from(from)), f64::from(to)),
                 curve.clone(),
-                Some(turn),
+                (turn, path.clone()),
             ),
             // Levels and ducks act on its sound.
             _ => self.sound_action(action, fx),
@@ -1745,16 +1745,14 @@ impl DocCx<'_> {
     /// on `at`, the last ramp's value then, else the cue's own) to `to` over `frames` with
     /// `curve`; a turn's angle (`Rotation`) turns its `turn`. A run whose picture waits for its
     /// probe has none yet: it is given the Fade's values when it loads (`seed_picture_ramps`).
-    #[allow(clippy::too_many_arguments)]
     fn ramp_picture(
         &mut self,
         run: RunId,
         param: PictureParam,
-        at: SampleTime,
+        (at, frames): (SampleTime, SampleTime),
         (from, to): (Option<f64>, f64),
-        frames: SampleTime,
         curve: RampCurve,
-        turn: Option<openlab_core::Turn>,
+        (turn, path): (Option<openlab_core::Turn>, Option<openlab_core::PathRamp>),
     ) {
         let Some(id) = self.eng.pictures.find(self.doc.id, run) else {
             return;
@@ -1775,6 +1773,7 @@ impl DocCx<'_> {
             frames,
             curve,
             turn,
+            path,
         };
         live.ramps.insert(param, ramp.clone());
         if !live.held_back {
@@ -1806,6 +1805,7 @@ impl DocCx<'_> {
                         frames: if moving { l.end - now } else { 0 },
                         curve: l.curve,
                         turn: l.turn,
+                        path: l.path,
                     },
                 ))
             })

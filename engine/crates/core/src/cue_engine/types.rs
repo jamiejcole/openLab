@@ -369,6 +369,8 @@ pub enum CueProblem {
     },
     /// A Fade cue that sets no level to fade (QLab: "No parameters set to fade").
     NothingToFade,
+    /// A Fade cue in Path mode whose path has fewer than two points (VID-05).
+    PathTooShort,
     /// An Audio or Video cue with no media file.
     NoMedia,
     /// A Video cue whose stage is "none" (QLab 5 manual p. 209: a Video cue must have a stage).
@@ -462,6 +464,7 @@ impl fmt::Display for CueProblem {
                 write!(f, "new target {target} has no number")
             }
             Self::NothingToFade => write!(f, "no levels or picture values set to fade"),
+            Self::PathTooShort => write!(f, "its path needs at least two points"),
             Self::NoMedia => write!(f, "no media file"),
             Self::NoStage => write!(f, "no stage"),
             Self::StageMissing { stage } => write!(f, "stage {} does not exist", stage.0),
@@ -687,19 +690,22 @@ pub enum Action {
         frames: SampleTime,
         curve: RampCurve,
     },
-    /// Turn the run's picture (a Video cue's, VID-05): from `at` its orientation is `turn`
-    /// turned by an angle that ramps from `from` to `degrees` over `frames` samples with
-    /// `curve` (0 frames: `degrees` from `at`). The ramp of `Picture(Rotation)`, its turn beside
-    /// it.
-    Turn {
+    /// Move one value of the run's picture (a Video cue's, VID-05) from `from` on `at` to `to`
+    /// over `frames` samples with `curve` (0 frames: `to` from `at`), or along `path` (then `to`
+    /// is its end); a `Rotation` value is the angle of `turn`, the picture's orientation being
+    /// `turn`'s base turned by it. Sent instead of a `Ramp` for a picture value with a turn or a
+    /// path; the binary keeps it as the value's ramp.
+    Picture {
         cue: CueId,
         run: RunId,
         at: SampleTime,
-        turn: crate::video_geometry::Turn,
+        param: crate::video_geometry::PictureParam,
         from: f32,
-        degrees: f32,
+        to: f32,
         frames: SampleTime,
         curve: RampCurve,
+        turn: Option<crate::video_geometry::Turn>,
+        path: Option<crate::fade_path::PathRamp>,
     },
     /// Set the duck gain of the run's voice (the mixer's separate per-voice `Duck` stage, which
     /// multiplies the rest of its gains) to `gain` (linear) with a ramp of `frames` samples from

@@ -386,6 +386,7 @@ fn build(specs: &[Spec]) -> Vec<Cue> {
                     rotation: 90.0,
                     ..FadeGeometry::default()
                 }),
+                path: Default::default(),
             },
             _ => CueKind::Group {
                 mode: group_mode(s.group_mode),
@@ -417,6 +418,7 @@ fn build(specs: &[Spec]) -> Vec<Cue> {
                     stop_target_when_done: s.flag,
                     mode: Default::default(),
                     geometry: Default::default(),
+                    path: Default::default(),
                 },
                 29 | 40 => CueKind::Stop {
                     target: Some(cue_id(sound)),
@@ -3747,6 +3749,7 @@ proptest! {
                 stop_target_when_done: false,
                 mode: Default::default(),
                 geometry: Default::default(),
+                path: Default::default(),
             },
         };
         let timed = matches!(kind, CueKind::Wait { .. } | CueKind::Fade { .. });

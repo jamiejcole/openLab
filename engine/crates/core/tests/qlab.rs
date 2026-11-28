@@ -1082,6 +1082,7 @@ fn fade_levels_modes_curves_and_domains_convert() {
             stop_target_when_done,
             mode,
             geometry,
+            ..
         } => {
             assert_eq!(
                 *target,

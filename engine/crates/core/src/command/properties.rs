@@ -247,7 +247,7 @@ fn blank_cue(id: CueId) -> Cue {
 }
 
 /// Kind fields whose value is an object a `KindFields` edit may give only some parts of.
-const PARTIAL_FIELDS: [&str; 5] = ["translation", "scale", "anchor", "crop", "geometry"];
+const PARTIAL_FIELDS: [&str; 6] = ["translation", "scale", "anchor", "crop", "geometry", "path"];
 
 /// The cue's kind with `fields` set, every other field as it is now.
 fn merge_kind_fields(

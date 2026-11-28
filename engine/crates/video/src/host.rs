@@ -447,7 +447,8 @@ impl Pic {
                     None => continue,
                 },
             };
-            param.set(&mut g, value, turn);
+            // A path may run past a value's range: the picture stops at its limit (Q876).
+            param.set(&mut g, PictureParam::clamp(*param, value), turn);
         }
         g
     }
@@ -2551,6 +2552,7 @@ pub(crate) mod tests {
                 frames,
                 curve: openlab_core::RampCurve::from(openlab_core::FadeCurve::Linear),
                 turn: None,
+                path: None,
             },
         }
     }

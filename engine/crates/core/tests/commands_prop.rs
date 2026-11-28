@@ -222,6 +222,7 @@ fn kind(ws: &Workspace, p: &Pick) -> CueKind {
                 stop_target_when_done: false,
                 mode: Default::default(),
                 geometry: Default::default(),
+                path: Default::default(),
             }
         }
         5 if p.d.is_multiple_of(2) => CueKind::Arm {

@@ -296,7 +296,7 @@ fn regive_levels(cue: CueId, run: &mut Run, at: SampleTime, cx: &mut Ctx) {
             frames: 0,
             curve: RampCurve::LINEAR,
         };
-        cx.out.push(level::with_turn(held, level.turn, now));
+        cx.out.push(level::with_shape(held, level, now));
         if let Some(frames) = moving(level, at) {
             let rest = Action::Ramp {
                 cue,
@@ -307,7 +307,13 @@ fn regive_levels(cue: CueId, run: &mut Run, at: SampleTime, cx: &mut Ctx) {
                 frames,
                 curve: level.curve.clone(),
             };
-            cx.out.push(level::with_turn(rest, level.turn, now));
+            // A path goes on from the share of the way it has come.
+            let on = Level {
+                path: (level.path.as_ref())
+                    .map(|p| p.resumed(p.share_at(at.saturating_sub(level.start)))),
+                ..level.clone()
+            };
+            cx.out.push(level::with_shape(rest, &on, now));
         }
     }
     let duck = run.duck;

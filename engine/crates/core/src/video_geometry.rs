@@ -20,14 +20,16 @@ pub const DEFAULT_CUE_LAYER: u16 = MAX_CUE_LAYER;
 pub const MAX_TRANSLATION: f64 = 65_536.0;
 /// Largest scale either way (a negative scale mirrors the picture).
 pub const MAX_SCALE: f64 = 100.0;
-/// Largest turn either way, in degrees: a Fade's single-axis turn, a turn's ramp.
-pub const MAX_ROTATION: f64 = 360.0;
+/// Largest turn either way, in degrees: a Fade's single-axis turn, a turn's ramp (QLab 5 takes
+/// as much in a Fade's single-axis box).
+pub const MAX_ROTATION: f64 = 100_000.0;
 /// How far a stored orientation's squared length may be from 1 and still be taken as a unit
 /// quaternion: any rounding of turns composed in the app or the engine is far inside it.
 const ORIENTATION_TOLERANCE: f64 = 1e-6;
-/// The eye looking at a stage is this many stage diagonals in front of its centre: the
-/// perspective a picture turned about X or Y is seen in (our own choice: QLab gives no numbers).
-pub const EYE_DISTANCE_DIAGONALS: f64 = 2.0;
+/// The eye looking at a stage is this many stage heights in front of its centre: the
+/// perspective a picture turned about X or Y is seen in (QLab 5's drawing measured against a
+/// pinhole: about 2160 pixels for a 1920 x 1080 stage).
+pub const EYE_DISTANCE_HEIGHTS: f64 = 2.0;
 /// A corner nearer the eye than this share of its distance is not drawn: a picture turned so
 /// far toward the audience is left out rather than blown up past any display.
 const NEAREST_DEPTH: f64 = 0.05;
@@ -781,6 +783,10 @@ pub struct PictureRamp {
     /// A `rotation` ramp's turn: the picture's orientation is this turned by the ramp's value.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub turn: Option<Turn>,
+    /// A Fade's path (VID-05): the value follows it from `at` (coming onto it from `from`)
+    /// instead of going to `to` along `curve`; `to` is where it ends (its last point).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<crate::fade_path::PathRamp>,
 }
 
 impl PictureRamp {
@@ -793,6 +799,7 @@ impl PictureRamp {
             frames: 0,
             curve: crate::fade_curve::RampCurve::LINEAR,
             turn: None,
+            path: None,
         }
     }
 
@@ -801,13 +808,26 @@ impl PictureRamp {
         if self.frames == 0 && t >= self.at {
             return self.to;
         }
+        if let Some(path) = &self.path {
+            if t < self.at {
+                return self.from;
+            }
+            return path.value(self.from, t - self.at);
+        }
         self.curve
             .value(self.from, self.to, t.saturating_sub(self.at), self.frames)
     }
 
-    /// Whether both ends are values `param` may hold, and its turn (if any) is one.
+    /// Whether both ends are values `param` may hold, its turn (if any) is one and its path
+    /// (if any) holds together.
     pub fn ok(&self, param: PictureParam) -> bool {
-        param.ok(self.from) && param.ok(self.to) && self.turn.as_ref().is_none_or(Turn::is_valid)
+        param.ok(self.from)
+            && param.ok(self.to)
+            && self.turn.as_ref().is_none_or(Turn::is_valid)
+            && self
+                .path
+                .as_ref()
+                .is_none_or(crate::fade_path::PathRamp::is_valid)
     }
 }
 
@@ -875,7 +895,7 @@ pub fn quad(geometry: &VideoGeometry, picture: (u32, u32), stage: (u32, u32)) ->
     }
     let a = geometry.anchor;
     let turn = geometry.orientation;
-    let eye = EYE_DISTANCE_DIAGONALS * sw.hypot(sh);
+    let eye = EYE_DISTANCE_HEIGHTS * sh;
     let place = |x: f64, y: f64| {
         // Scaled and turned about the anchor, then the anchor moved by the translation.
         let (dx, dy) = ((x - a.x) * geometry.scale.x, (y - a.y) * geometry.scale.y);
@@ -1212,7 +1232,7 @@ mod tests {
         assert_eq!(PictureParam::ScaleX.relative(60.0, 2.0), Some(MAX_SCALE));
         assert_eq!(PictureParam::TranslationY.relative(0.0, -10.0), Some(-10.0));
         assert_eq!(
-            PictureParam::Rotation.relative(350.0, 20.0),
+            PictureParam::Rotation.relative(MAX_ROTATION - 10.0, 20.0),
             Some(MAX_ROTATION)
         );
         assert_eq!(PictureParam::Rotation.clamp(f64::NAN), 0.0);
@@ -1238,6 +1258,7 @@ mod tests {
             frames: 400,
             curve: FadeCurve::SCurve.into(),
             turn: None,
+            path: None,
         };
         assert_eq!(r.value(0), 100.0);
         assert_eq!(r.value(1000), 100.0);

@@ -945,7 +945,7 @@ fn every_path_refuses_a_fade_cues_picture_values_out_of_range() {
             "geometry.translation.x",
         ),
         (json!({"scale": {"y": -101}}), "geometry.scale.y"),
-        (json!({"rotation": 361}), "geometry.rotation"),
+        (json!({"rotation": 100_001}), "geometry.rotation"),
         (
             json!({"orientation": {"w": 0.5, "x": 0, "y": 0, "z": 0}}),
             "geometry.orientation",
@@ -993,6 +993,89 @@ fn every_path_refuses_a_fade_cues_picture_values_out_of_range() {
     refused_value(
         ws.apply(set(3, CueProperty::Kind { value: bad().kind })),
         "geometry.scale.x",
+    );
+    assert_eq!(ws, before);
+}
+
+/// A Fade's path (#870, Q874, Q877): a setting may be sent alone and is one undo step; more
+/// than 1000 points, a value past the path's limit or a merge past 100 % is refused on every
+/// path that makes or changes a Fade, and nothing changes.
+#[test]
+fn a_fades_path_is_edited_by_its_parts_and_refused_past_its_limits_on_every_path() {
+    use serde_json::json;
+    let mut ws = ws();
+    let at = Position {
+        list: list_id(1),
+        parent: None,
+        index: 0,
+    };
+    ws.apply(Command::AddCue {
+        at: at.clone(),
+        cue: cue(4, fade(1)),
+        auto_number: false,
+    })
+    .unwrap();
+    let path = |ws: &Workspace| match &ws.find_cue(cue_id(4)).unwrap().kind {
+        CueKind::Fade { path, .. } => (**path).clone(),
+        other => panic!("{other:?}"),
+    };
+    assert!(path(&ws).points.is_empty(), "a new path has no points");
+    let points = json!([{"x": 0, "y": 0}, {"x": 300, "y": 0}, {"x": 300, "y": 100}]);
+    ws.apply(set(
+        4,
+        fields(&[("path", json!({"on": true, "points": points}))]),
+    ))
+    .unwrap();
+    let undo = ws
+        .apply(set(4, fields(&[("path", json!({"smooth": true}))])))
+        .unwrap();
+    let p = path(&ws);
+    assert!(
+        p.on && p.smooth && p.points.len() == 3,
+        "the other parts kept"
+    );
+    ws.apply(undo).unwrap();
+    assert!(!path(&ws).smooth);
+    let before = ws.clone();
+    let many: Vec<_> = (0..=MAX_PATH_POINTS)
+        .map(|i| json!({"x": i, "y": 0}))
+        .collect();
+    for (value, field) in [
+        (json!({"points": many}), "path.points"),
+        (
+            json!({"points": [{"x": 0, "y": 0}, {"x": 1e8, "y": 0}]}),
+            "path.points",
+        ),
+        (json!({"merge": 1.5}), "path.merge"),
+        (json!({"width": 0}), "path.width"),
+    ] {
+        refused_value(ws.apply(set(4, fields(&[("path", value)]))), field);
+    }
+    let bad = || {
+        let mut c = cue(10, fade(1));
+        if let CueKind::Fade { path, .. } = &mut c.kind {
+            path.points = vec![Pair { x: 0.0, y: 0.0 }; MAX_PATH_POINTS + 1];
+        }
+        c
+    };
+    refused_value(
+        ws.apply(Command::AddCue {
+            at: at.clone(),
+            cue: bad(),
+            auto_number: false,
+        }),
+        "path.points",
+    );
+    refused_value(
+        ws.apply(Command::Paste {
+            at: at.clone(),
+            cues: vec![bad()],
+        }),
+        "path.points",
+    );
+    refused_value(
+        ws.apply(set(3, CueProperty::Kind { value: bad().kind })),
+        "path.points",
     );
     assert_eq!(ws, before);
 }

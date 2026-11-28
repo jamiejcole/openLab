@@ -3215,6 +3215,11 @@ fn set_geometry(s: &mut OfflineShow, n: u128, fields: serde_json::Value) -> Vec<
     replies
 }
 
+/// An orientation as a kind field: `degrees` about `axis`.
+fn turned(axis: openlab_core::Axis, degrees: f64) -> serde_json::Value {
+    serde_json::to_value(openlab_core::Orientation::about_axis(axis, degrees)).unwrap()
+}
+
 fn colours(s: &mut OfflineShow, points: &[[f32; 2]]) -> Vec<[u8; 4]> {
     probe_at(s, points).1
 }
@@ -3314,14 +3319,16 @@ fn geometry_tab_custom_mode_with_position_scale_rotation_crop_and_anchor() {
     set_geometry(
         &mut s,
         1,
-        serde_json::json!({"scale": {"x": 1, "y": 1}, "rotation": 180}),
+        serde_json::json!({"scale": {"x": 1, "y": 1},
+            "orientation": turned(openlab_core::Axis::Z, 180.0)}),
     );
     assert_eq!(colours(&mut s, &row(540.0)), vec![BLACK, YELLOW, RED]);
     // A quarter turn about the middle of its left end: it stands up from there.
     set_geometry(
         &mut s,
         1,
-        serde_json::json!({"rotation": 90, "anchor": {"x": -200, "y": 0}}),
+        serde_json::json!({"orientation": turned(openlab_core::Axis::Z, 90.0),
+            "anchor": {"x": -200, "y": 0}}),
     );
     assert_eq!(
         colours(
@@ -3338,7 +3345,8 @@ fn geometry_tab_custom_mode_with_position_scale_rotation_crop_and_anchor() {
     set_geometry(
         &mut s,
         1,
-        serde_json::json!({"rotation": 0, "anchor": {"x": 0, "y": 0},
+        serde_json::json!({"orientation": turned(openlab_core::Axis::Z, 0.0),
+            "anchor": {"x": 0, "y": 0},
             "crop": {"top": 0, "bottom": 0, "left": 100, "right": 0}}),
     );
     assert_eq!(
@@ -3471,7 +3479,9 @@ fn geometry_values_outside_their_ranges_are_refused() {
         serde_json::json!({"opacity": 1.5}),
         serde_json::json!({"layer": 1001}),
         serde_json::json!({"crop": {"top": -1, "bottom": 0, "left": 0, "right": 0}}),
-        serde_json::json!({"rotation": 400}),
+        serde_json::json!({"orientation": {"w": 2, "x": 0, "y": 0, "z": 0}}),
+        // The orientation is the stored form: a rotation in degrees is no field of it.
+        serde_json::json!({"rotation": 40}),
     ] {
         let replies = set_geometry(&mut s, 1, fields.clone());
         assert!(
@@ -3503,7 +3513,8 @@ fn geometry_edited_while_up_survives_a_stage_host_relaunch() {
     set_geometry(
         &mut s,
         1,
-        serde_json::json!({"rotation": 180, "fill_stage": false}),
+        serde_json::json!({"orientation": turned(openlab_core::Axis::Z, 180.0),
+            "fill_stage": false}),
     );
     kill_stage_host(&mut s);
     s.run(samples(0.5));
@@ -6460,6 +6471,7 @@ fn a_fade_cue_fades_a_video_cues_sound() {
                 stop_target_when_done: stop,
                 mode: Default::default(),
                 geometry: Default::default(),
+                path: Default::default(),
             },
         )
     };
@@ -8088,6 +8100,7 @@ fn picture_fade(
             stop_target_when_done: false,
             mode,
             geometry: Box::new(geometry),
+            path: Default::default(),
         },
     )
 }
@@ -10246,4 +10259,147 @@ fn problems_none_failed(s: &OfflineShow) -> bool {
     let errors = (s.control().show_log().tail(400).iter())
         .any(|e| e.level == openlab_core::protocol::LogLevel::Error);
     !failed && !errors
+}
+
+// ---------------------------------------------------------------------------------------------
+// Turns in 3D and paths (#870; QLab 5 manual pp. 213, 242-245). The 400 x 100 `wide-png` (red,
+// green, blue, yellow bands left to right) on the 1920 x 1080 stage, scaled 2: 800 x 200 in the
+// middle, x 560 to 1360, y 440 to 640.
+
+fn doubled() -> VideoGeometry {
+    VideoGeometry {
+        fill_stage: false,
+        scale: openlab_core::Pair { x: 2.0, y: 2.0 },
+        ..VideoGeometry::default()
+    }
+}
+
+fn px(x: f32, y: f32) -> [f32; 2] {
+    [x / 1920.0, y / 1080.0]
+}
+
+/// #870 "Video rotation about X and Y": turned 60 degrees about Y the picture is seen in
+/// perspective on the stage (its left, nearer end taller and further out, its right end
+/// shorter and nearer the middle: by the eye two stage heights away); turned 180 it is
+/// mirrored. Typed as an orientation, as the app sends it.
+#[test]
+fn video_rotation_about_y_is_drawn_in_perspective_on_the_stage() {
+    let dir = tempfile::tempdir().unwrap();
+    let wide = make(dir.path(), "wide.png", "wide-png", None);
+    let mut s = video_show(vec![placed_still(1, &wide, doubled())]);
+    go(&mut s);
+    s.run(samples(0.3));
+    // Flat: blue at x 1110, nothing above y 440.
+    assert_eq!(
+        colours(&mut s, &[px(760.0, 432.0), px(1110.0, 500.0)]),
+        vec![BLACK, BLUE]
+    );
+    set_geometry(
+        &mut s,
+        1,
+        serde_json::json!({"orientation": turned(openlab_core::Axis::Y, 60.0)}),
+    );
+    // Left end x 722, y 421 to 659; the yellow band x 1053 to 1132, y about 452 to 628.
+    assert_eq!(
+        colours(
+            &mut s,
+            &[
+                px(760.0, 432.0),
+                px(1110.0, 445.0),
+                px(1110.0, 500.0),
+                px(1250.0, 540.0)
+            ]
+        ),
+        vec![RED, BLACK, YELLOW, BLACK],
+        "{}",
+        seen(&s)
+    );
+    set_geometry(
+        &mut s,
+        1,
+        serde_json::json!({"orientation": turned(openlab_core::Axis::Y, 180.0)}),
+    );
+    assert_eq!(
+        colours(&mut s, &[px(600.0, 540.0), px(1320.0, 540.0)]),
+        vec![YELLOW, RED]
+    );
+}
+
+/// #870 "Fade rotation, single axis": a Fade turning Z by 90 over 1 s, aimed at the playing
+/// picture: it ends standing up on the stage (anticlockwise: its right, yellow, end at the top),
+/// and the target keeps playing.
+#[test]
+fn fade_rotation_single_axis_turns_the_picture_on_the_stage() {
+    let dir = tempfile::tempdir().unwrap();
+    let wide = make(dir.path(), "wide.png", "wide-png", None);
+    let fade = picture_fade(
+        2,
+        1,
+        1.0,
+        openlab_core::FadeCurve::Linear,
+        openlab_core::FadeMode::Absolute,
+        |g| {
+            g.fade_rotation = true;
+            g.rotation_type = openlab_core::RotationType::Z;
+            g.rotation = 90.0;
+        },
+    );
+    let mut s = video_show(vec![placed_still(1, &wide, doubled()), fade]);
+    let at = start(&mut s, 1);
+    run_to(&mut s, at + samples(0.3));
+    let faded = start(&mut s, 2);
+    run_to(&mut s, faded + samples(1.3));
+    assert_eq!(
+        colours(
+            &mut s,
+            &[px(960.0, 200.0), px(960.0, 880.0), px(600.0, 540.0)]
+        ),
+        vec![YELLOW, RED, BLACK],
+        "{}",
+        seen(&s)
+    );
+    expect_state(&s, 1, CueState::Running, "the target plays on");
+}
+
+/// #870 "Run along the path": a 2 s Fade in Path mode along a straight line 600 px to the right
+/// moves the playing picture along it at an even speed: halfway at half way, at the end at the
+/// end.
+#[test]
+fn run_along_the_path_moves_the_picture_on_the_stage() {
+    let dir = tempfile::tempdir().unwrap();
+    let wide = make(dir.path(), "wide.png", "wide-png", None);
+    let mut fade = picture_fade(
+        2,
+        1,
+        2.0,
+        openlab_core::FadeCurve::SCurve,
+        openlab_core::FadeMode::Absolute,
+        |_| {},
+    );
+    if let CueKind::Fade { path, .. } = &mut fade.kind {
+        path.on = true;
+        path.points = vec![
+            openlab_core::Pair { x: 0.0, y: 0.0 },
+            openlab_core::Pair { x: 600.0, y: 0.0 },
+        ];
+    }
+    let mut s = video_show(vec![placed_still(1, &wide, doubled()), fade]);
+    assert_eq!(problems(&s, 2), vec![]);
+    let at = start(&mut s, 1);
+    run_to(&mut s, at + samples(0.3));
+    let faded = start(&mut s, 2);
+    // Halfway: 300 right, the red band x 860 to 1060.
+    run_to(&mut s, faded + samples(1.0));
+    assert_eq!(
+        colours(&mut s, &[px(700.0, 540.0), px(900.0, 540.0)]),
+        vec![BLACK, RED],
+        "{}",
+        seen(&s)
+    );
+    run_to(&mut s, faded + samples(2.5));
+    assert_eq!(
+        colours(&mut s, &[px(1100.0, 540.0), px(1200.0, 540.0)]),
+        vec![BLACK, RED]
+    );
+    expect_state(&s, 1, CueState::Running, "the target plays on at the end");
 }

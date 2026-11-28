@@ -149,15 +149,17 @@ impl CueEngine {
                 if let Some(was) = run.levels.insert(turned, held) {
                     ended.extend(was.owner);
                 }
-                cx.out.push(Action::Turn {
+                cx.out.push(Action::Picture {
                     cue: *id,
                     run: run.run,
                     at,
-                    turn,
+                    param: PictureParam::Rotation,
                     from: 0.0,
-                    degrees: 0.0,
+                    to: 0.0,
                     frames: 0,
                     curve: RampCurve::LINEAR,
+                    turn: Some(turn),
+                    path: None,
                 });
             }
             for p in PictureParam::ALL {
@@ -179,6 +181,7 @@ impl CueEngine {
                         frames,
                         curve: RampCurve::LINEAR,
                         turn: None,
+                        path: None,
                     };
                 }
                 cx.out.push(Action::Ramp {
@@ -260,6 +263,7 @@ impl CueEngine {
                         frames,
                         curve: RampCurve::LINEAR,
                         turn: held.turn,
+                        path: None,
                     };
                     if first_stop != to {
                         // Then the rest of the way, on the fade's own time. It may be dated past
@@ -275,6 +279,7 @@ impl CueEngine {
                             frames: rest,
                             curve: curve_left,
                             turn: held.turn,
+                            path: None,
                         };
                         last = last.max(on);
                     }
@@ -295,6 +300,7 @@ impl CueEngine {
                         frames: span,
                         curve,
                         turn: held.turn,
+                        path: None,
                     };
                 }
             }

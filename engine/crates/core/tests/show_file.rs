@@ -37,11 +37,15 @@ fn example_older() -> Workspace {
     let mut ws = load_show(EXAMPLE).unwrap().workspace;
     for cue in ws.cue_lists.iter_mut().flat_map(|l| l.cues.iter_mut()) {
         if let CueKind::Fade {
-            curve, geometry, ..
+            curve,
+            geometry,
+            path,
+            ..
         } = &mut cue.kind
         {
             *curve = FadeCueCurve::like(FadeCurve::Logarithmic);
             **geometry = FadeGeometry::default();
+            **path = FadePath::default();
         }
     }
     ws.stages.clear();
@@ -1220,6 +1224,7 @@ fn fade_kind() -> impl Strategy<Value = CueKind> {
                         openlab_core::FadeMode::Absolute
                     },
                     geometry: Box::new(geometry),
+                    path: Default::default(),
                 }
             },
         )
