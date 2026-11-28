@@ -329,6 +329,7 @@ impl CueEngine {
                 ) = (run.fade.as_mut(), run.phase)
             {
                 fade.retimed = true;
+                fade.taken_over = true;
                 // The edit is the operator taking the level over: the target plays on.
                 fade.stop_target = None;
                 run.phase = Phase::Action {

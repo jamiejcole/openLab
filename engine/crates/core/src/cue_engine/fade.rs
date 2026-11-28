@@ -95,6 +95,7 @@ impl CueEngine {
             curve: level_curve.clone(),
             picture_curve: picture_curve.clone(),
             retimed: false,
+            taken_over: false,
         };
         let offset = match self.slots.get(&cue) {
             Some(Slot::Active(run)) => run.action_offset,
@@ -268,9 +269,21 @@ impl CueEngine {
         }
         if fade.retimed {
             // Shortened while it ran (QLab 5 keeps the rate): a level still on its way stays
-            // where its curve has got to now.
+            // where its curve has got to now. Taken over by an edit of its target: the picture
+            // values it still moves go on to their ends on their own (Q524).
             let when = at.max(cx.now);
-            return self.hold_fade(cue, seq, &fade, when, false, cx);
+            let mut held = fade.clone();
+            if fade.taken_over {
+                held.ramps.retain(|r| r.param.picture().is_none());
+                for r in fade.ramps.iter().filter(|r| r.param.picture().is_some()) {
+                    if let Some(level) = self.level_mut(r.cue, r.seq, r.param)
+                        && level.owner == Some((cue, seq))
+                    {
+                        level.owner = None;
+                    }
+                }
+            }
+            return self.hold_fade(cue, seq, &held, when, false, cx);
         }
         for r in &fade.ramps {
             if let Some(level) = self.level_mut(r.cue, r.seq, r.param)

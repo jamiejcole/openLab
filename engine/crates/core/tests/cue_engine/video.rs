@@ -607,6 +607,36 @@ fn an_orientation_edit_takes_a_turn_over() {
     assert_eq!(turn.base, edited);
 }
 
+/// #870 "Editing while it fades" (Q524): an edit of one value a Fade moves takes it over and
+/// ends the Fade at once without stopping the target; the other picture values it moves go on
+/// to where they were going.
+#[test]
+fn an_edit_taking_one_picture_value_over_leaves_the_others_fading_on() {
+    let fade = picture_fade(2, 1, 4.0, FadeCurve::Linear, FadeMode::Absolute, |g| {
+        g.fade_opacity = true;
+        g.opacity = 0.0;
+        g.fade_translation = true;
+        g.translation = Pair { x: 400.0, y: 0.0 };
+    });
+    let mut rig = rig(vec![video_on(1, Some(stage_id(1))), fade]);
+    rig.start(0, 1);
+    rig.start(0, 2);
+    if let CueKind::Video { geometry, .. } = &mut rig.find_mut(1).kind {
+        geometry.opacity = 0.8;
+    }
+    rig.engine.model_changed();
+    rig.tick(1000);
+    assert_eq!(rig.state(2), CueState::Idle, "the Fade is over");
+    assert_eq!(rig.state(1), CueState::Running, "the target plays on");
+    assert_eq!(
+        rig.level(1, TX, 2000),
+        Some(200.0),
+        "the position still moving"
+    );
+    assert_eq!(rig.level(1, TX, 4000), Some(400.0), "to where it was going");
+    assert_eq!(rig.level(1, OPACITY, 4000), Some(0.8), "the edit holds");
+}
+
 /// A Fade of 4 s (4000 samples) in Path mode on cue 1 along `points`.
 fn path_fade(
     n: u128,
