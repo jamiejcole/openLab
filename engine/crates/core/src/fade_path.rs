@@ -366,7 +366,14 @@ impl PathRamp {
         start: f64,
         merge: f64,
     ) -> Self {
-        let track = Arc::new(PathTrack::new(&points, smooth));
+        // A path past its limit is refused by `is_valid`; it is not followed, so nothing of its
+        // size is built (a hostile link line could hold hundreds of thousands of points).
+        let followed: &[[f64; 2]] = if points.len() <= MAX_PATH_POINTS {
+            &points
+        } else {
+            &[]
+        };
+        let track = Arc::new(PathTrack::new(followed, smooth));
         Self {
             points,
             smooth,
@@ -617,6 +624,17 @@ mod tests {
             ..FadePath::default()
         };
         assert!(far.problems().is_empty());
+    }
+
+    /// A link line holding far more points than a path may (a hostile or broken peer) is read
+    /// without building a track of its size, and refused.
+    #[test]
+    fn a_path_ramp_past_its_limit_builds_nothing_of_its_size_and_is_refused() {
+        let many = vec![[1.0, 2.0]; MAX_PATH_POINTS * 100];
+        let r = PathRamp::new(many, true, false, 0, 1000, 0.0, 0.0);
+        assert!(r.track().points().len() <= 1, "no track of its size");
+        assert!(!r.is_valid());
+        assert_eq!(r.value(5.0, 10), 0.0, "not followed");
     }
 
     #[test]
