@@ -600,16 +600,18 @@ final class CueListTests: XCTestCase {
         XCTAssertEqual(try icon(H.door).accessibilityLabel(), loc("cue.state.loaded"))
         XCTAssertEqual(try icon(H.rain).accessibilityLabel(), loc("cue.state.paused"))
         XCTAssertEqual(try icon(H.radio).accessibilityLabel(), loc("cue.state.broken"))
-        XCTAssertEqual(try icon(H.radio).toolTip, "\(loc("cue.state.broken")): \(loc("broken.device_lost"))")
+        // The tooltip names the cue first, then the state and the reason.
+        XCTAssertEqual(
+            try icon(H.radio).toolTip, "Cue 2.3 “Radio”\n\(loc("cue.state.broken")): \(loc("broken.device_lost"))")
         // Static problems break a cue even without a state entry (the fixture's fade cue).
         XCTAssertEqual(try icon(H.fade).accessibilityLabel(), loc("cue.state.broken"))
         // The tooltip reads as the Warnings list does: fields filled in, never a raw `{target}`.
         let tip = try XCTUnwrap(try icon(H.fade).toolTip)
         XCTAssertFalse(tip.contains("{"), tip)
-        // Its target is in no workspace, so it has no name: words stand in, never the internal id.
-        XCTAssertTrue(tip.contains(loc("warnings.unknownItem")), tip)
+        // Its target is in no workspace, so the words say it no longer exists: never the internal id.
+        XCTAssertTrue(tip.contains(loc("problem.target_missing")), tip)
         XCTAssertFalse(tip.contains("00000000-0000-0000-0000-000000000063"), tip)
-        // A problem type this build has no words for still shows its type, not nothing.
+        // A problem type this build has no words for says so in plain words, never the wire type.
         let unknown = try ServerMessage.decode(
             #"{"type":"runtime","seq":1,"changes":[{"type":"problems","cue":"\#(H.fade)","problems":[{"type":"brand_new"}]}]}"#
         )
@@ -618,7 +620,8 @@ final class CueListTests: XCTestCase {
         }
         let raw = try XCTUnwrap(
             CueStateStyle.brokenDetail(reason: nil, problems: list, groupWarning: false, label: \.raw))
-        XCTAssertTrue(raw.contains("brand_new") && !raw.contains("{"), raw)
+        XCTAssertEqual(raw, loc("problem.unknown"))
+        XCTAssertFalse(raw.contains("brand_new"), raw)
         XCTAssertTrue(try XCTUnwrap(h.cell("status", H.group)).images[1].isHidden, "idle shows no icon")
     }
 

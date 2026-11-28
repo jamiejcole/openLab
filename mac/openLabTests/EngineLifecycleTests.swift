@@ -2026,7 +2026,7 @@ final class EngineCrashFlowTests: XCTestCase {
         // computer, and a spawn error says to quit and reopen.
         let reasons = [
             loc("engine.alarm.crashLoop"), loc("engine.alarm.unkillable"),
-            String(format: loc("engine.alarm.spawnFailed"), "2"),
+            loc("engine.alarm.spawnFailed"),
         ]
         for reason in reasons {
             supervisor.alarms.send(.cannotStart(reason))

@@ -196,7 +196,7 @@
 "error.detail.generic" = "Something unexpected went wrong. Try again; if it keeps happening, check the log.";
 "error.openFailed" = "Could not open the workspace: %@";
 "error.saveFailed" = "Could not save the workspace: %@";
-"error.transportFailed" = "That command did not reach the engine (%@). Try it again.";
+"error.transportFailed" = "That command did not reach the engine. %@";
 "error.closeFailed" = "Could not close the workspace: %@";
 "menu.window.bringAllToFront" = "Bring All to Front";
 

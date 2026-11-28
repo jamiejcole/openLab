@@ -829,7 +829,7 @@ final class AppControllerTests: XCTestCase {
         XCTAssertEqual(beeps, 1)
         let errors = store.logEntries.filter { $0.level == .error }.map(\.message)
         XCTAssertEqual(errors.count, 1, "\(errors)")
-        XCTAssertTrue(errors.first?.hasPrefix("Transport command failed") == true, "\(errors)")
+        XCTAssertTrue(errors.first?.hasPrefix("That command did not reach the engine.") == true, "\(errors)")
     }
 
     func testSuccessfulTransportDoesNotBeep() async throws {
