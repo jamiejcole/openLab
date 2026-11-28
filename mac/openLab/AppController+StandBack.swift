@@ -10,21 +10,30 @@ extension AppController {
     /// covered; one not answered by the next ask counts as not answering.
     static let engineWatchEvery = 1.0
 
+    /// The app's black on the display with the menu bar stands back at once (it goes under the
+    /// stage's window, which follows it down), but comes back over the display only once the
+    /// engine has answered that the stage's window covers it again (`sendStandBack`): raised
+    /// first, it was over the picture until the stage host moved, a black frame after a Cancel.
     func questionsChanged(_ asking: Bool) {
-        backstop.asking = asking
+        if asking { backstop.asking = true }
         sendStandBack(asking)
     }
 
     /// Tells the engine whether a question is up (`on`, as it was when it changed): one send after
     /// another, so an on and the off that follows it arrive in that order however short the
     /// question. Also sent, as it is then, each time the app's connection comes back (a relaunched
-    /// engine starts with no question up).
+    /// engine starts with no question up). The engine answers an off once the stage host's window
+    /// covers its display again (at once with none up), or the send fails (no engine, so no stage
+    /// host either): then the app's black covers the display again too, unless a question went up
+    /// meanwhile.
     func sendStandBack(_ on: Bool = StandBack.shared.isAsking) {
         let previous = standBackSend
         let client = session.appClient
-        standBackSend = Task {
+        standBackSend = Task { [weak self] in
             await previous?.value
             _ = await client.send { .request(id: $0, .setStandBack(on: on)) }
+            guard !on, let self, !StandBack.shared.isAsking else { return }
+            self.backstop.asking = false
         }
     }
 

@@ -736,7 +736,7 @@ final class BlackBackstopTests: XCTestCase {
         XCTAssertEqual(whenAsked?.asking, true, "the question stood the stage back")
         XCTAssertEqual(whenAsked?.back, true, "the app's black under the app's windows while asked")
         XCTAssertFalse(StandBack.shared.isAsking)
-        XCTAssertEqual(menuBarBlackStandsBack, false, "over everything again")
+        await assertEventually("over everything again") { self.menuBarBlackStandsBack == false }
         await settle()
         XCTAssertEqual(store.cueStates[cue]?.state.isActive, true, "the show plays on")
         // The engine heard it: its stage host stood the stage back for the question, then covered.
@@ -746,6 +746,78 @@ final class BlackBackstopTests: XCTestCase {
     }
 
     private func stage2Of(_ store: WorkspaceStore) -> ModelID? { store.model?.stages.last?.id }
+
+    /// #795 S7: a Video cue playing on a stage on the only display (the stage keeps black, so the
+    /// app holds its black under the picture), Cmd-Q → the question for the playing cue shows →
+    /// Cancel → the cue plays on with no black frame on the stage. The app's black goes back over
+    /// the display only once the stage host's window covers it again (the engine has the stage
+    /// host's word for it before it answers the app), never over the picture meanwhile; the stage
+    /// window is never taken down, the black never goes, and the picture runs on throughout.
+    func testS7AVideoCuePlayingOnAStageCmdQThenCancelPlaysOnWithNoBlackFlash() async throws {
+        let (store, _, stage2) = try await start()
+        let movie = engine.folder.appendingPathComponent("s7-\(UUID().uuidString).mov")
+        try writeTestMedia(movie, seconds: 60)
+        let list = try XCTUnwrap(store.model?.cueLists.first?.id)
+        let cue = ModelID(UUID().uuidString.lowercased())
+        let json = try XCTUnwrap(NewCueKind.video.cueJSON(id: cue, patch: nil, stage: stage2))
+        guard case .success = await store.send(command: .addCue(json, list: list, parent: nil, index: 0)),
+            case .success = await store.send(command: .setProperty(cue, .media(movie.path)))
+        else { throw TestEngineError.refused("a Video cue") }
+        await pushed("the movie was read") { store.mediaDurations[cue]?.picture != nil }
+        guard case .success = await store.transport(.start(cue: cue)) else { throw TestEngineError.refused("GO") }
+        // What the display with the menu bar shows: the movie's frame (nil: black or nothing).
+        func frameOnV2() async -> UInt16? {
+            guard case .success(let ok) = await engine.request(.displayProbe(display: "V2", points: [[0.5, 0.5]])),
+                case .stageProbe(let frame, _)? = ok.data
+            else { return nil }
+            return frame
+        }
+        var before: UInt16?
+        await pushed("the movie covers the only display, the app's black under it") {
+            before = await frameOnV2()
+            return store.cueStates[cue]?.state.isActive == true && self.state(store, stage2) == "shown"
+                && self.app.backstop.windows["V2"] != nil && before != nil
+        }
+        let window = try XCTUnwrap(app.backstop.windows["V2"])
+        XCTAssertEqual(window.level, BlackBackstop.level, "over everything, under the stage's window")
+
+        let alerts = ScriptedAlerts()
+        app.alerts = alerts
+        alerts.quitPlaying = false
+        var whenAsked: Bool?
+        alerts.onAsk = { whenAsked = self.menuBarBlackStandsBack }
+        let quit = await app.prepareToQuit()
+        XCTAssertFalse(quit, "Cancel")
+        XCTAssertEqual(alerts.log, ["quitPlaying"])
+        XCTAssertEqual(whenAsked, true, "the question shows over the stage")
+        XCTAssertFalse(StandBack.shared.isAsking)
+        // The stage host has not covered again yet: raised now, the black would be over the picture.
+        XCTAssertEqual(menuBarBlackStandsBack, true, "the app's black waits under the stage's window")
+        var takenDown = false
+        let rose = await eventually {
+            if self.app.backstop.windows["V2"] !== window || !window.isVisible { takenDown = true }
+            if self.state(store, stage2) != "shown" { takenDown = true }
+            return window.level == BlackBackstop.level
+        }
+        XCTAssertTrue(rose, "the app's black covers again")
+        // It rose only after the stage host said its window covers the display again.
+        guard case .success(let ok) = await engine.request(.logTail(max: nil)),
+            case .logTail(let entries, _, _)? = ok.data
+        else { return XCTFail("log tail") }
+        let lines = entries.map(\.message)
+        let back = lines.lastIndex { $0.contains(standsBack) }
+        let covered = lines.lastIndex { $0.contains(coversAgain) }
+        XCTAssertNotNil(back, "\(lines.suffix(20))")
+        XCTAssertNotNil(covered, "the stage covered before the app's black rose: \(lines.suffix(20))")
+        if let back, let covered { XCTAssertLessThan(back, covered) }
+        XCTAssertFalse(takenDown, "the stage's window and the app's black stayed up throughout")
+        try await engine.advance(seconds: 0.5)
+        let after = await frameOnV2()
+        XCTAssertNotNil(after, "the picture plays on")
+        if let before, let after { XCTAssertGreaterThan(after, before, "and runs on") }
+        XCTAssertEqual(store.cueStates[cue]?.state.isActive, true, "the cue plays on")
+        XCTAssertEqual(store.videoOutputs.stages.first { $0.stage == stage2 }?.panicked, false, "no panic")
+    }
 
     /// #708 flow: a save that fails while a stage covers the only display → the alert is visible over
     /// the picture (the stage and the app's black stand back while it is up) and answering it brings
@@ -765,7 +837,7 @@ final class BlackBackstopTests: XCTestCase {
         XCTAssertEqual(whenAsked?.asking, true)
         XCTAssertEqual(whenAsked?.back, true)
         XCTAssertFalse(StandBack.shared.isAsking)
-        XCTAssertEqual(menuBarBlackStandsBack, false, "the cover is back")
+        await assertEventually("the cover is back") { self.menuBarBlackStandsBack == false }
         XCTAssertEqual(store.cueStates[cue]?.state.isActive, true)
         let said = await eventuallyLogged([standsBack, coversAgain])
         XCTAssertTrue(said, "the stage host stood back for the alert and covered again")
