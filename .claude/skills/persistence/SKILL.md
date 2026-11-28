@@ -20,6 +20,7 @@ The show-file JSON schema and the stored media-path spelling are in `docs/file-f
 - **Backups are ordered by the time in the file name, never by mtime**; names not in the backup form are never deleted.
 - **The engine never writes `settings.json` when it could not read or preserve it.**
 - **One show file is open in at most one doc.**
+- **A show file from a newer openLab opens nothing and answers `show_file_too_new`** (`open`, `open_recovery`); any other file that cannot be loaded answers `bad_show_file`. The app words them differently (update openLab, or damaged), so the code must not be merged back.
 
 ## Folder layout
 `<app-support>` is `~/Library/Application Support` (macOS) or `%APPDATA%` (Windows), from `dirs`.

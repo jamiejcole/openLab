@@ -174,7 +174,6 @@
 "prefs.audio.clockNext" = "clock device after a restart";
 "prefs.audio.buffer" = "Buffer size of %@";
 "error.restoreAutosave" = "“%@” was not reopened because it has a newer autosave. Open it from File > Open and choose whether to restore the autosave.";
-"error.restoreFailed" = "Could not reopen %@ at launch: %@";
 "menu.app.preferences" = "openLab Preferences…";
 "alert.closePlaying.title" = "Close “%@” and stop its cues?";
 "alert.closePlaying.message" = "Its cues are playing. Closing the workspace stops them.";
@@ -191,13 +190,8 @@
 "alert.quitAnyway" = "Quit Anyway";
 "alert.quitDisconnected.title" = "Quit while the engine is not answering?";
 "alert.quitDisconnected.message" = "Sound that is playing keeps playing, because the engine keeps running. openLab may start again by itself.";
-"error.detail.notConnected" = "openLab cannot reach its engine right now.";
-"error.detail.timeout" = "The engine did not answer in time.";
 "error.detail.generic" = "Something unexpected went wrong. Try again; if it keeps happening, check the log.";
-"error.openFailed" = "Could not open the workspace: %@";
-"error.saveFailed" = "Could not save the workspace: %@";
 "error.transportFailed" = "That command did not reach the engine. %@";
-"error.closeFailed" = "Could not close the workspace: %@";
 "menu.window.bringAllToFront" = "Bring All to Front";
 
 "masthead.go" = "GO";
@@ -971,8 +965,6 @@
 /* Recover autosaves; Find Missing Files folder panel (WS-03) */
 "menu.file.recover" = "Recover Autosaves…";
 "recover.none" = "There are no autosaves to recover.";
-"error.discardAutosaveFailed" = "The autosave could not be deleted: %@";
-"error.recoverFailed" = "The autosaves could not be listed: %@";
 "relink.panel.message" = "Choose the folder that holds the missing media. Sub-folders are searched.";
 "relink.panel.prompt" = "Search";
 

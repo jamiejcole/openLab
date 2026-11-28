@@ -3645,6 +3645,95 @@ final class AppControllerTests: XCTestCase {
         XCTAssertTrue(app.windows["1"] === before)
     }
 
+    /// A file that is not a workspace: the alert says which workspace was not opened and what to do,
+    /// with a Dismiss button, and none of the engine's own text (paths, parser messages).
+    func testOpeningADamagedShowSaysItWasNotOpenedAndWhatToDo() async throws {
+        let url = real.folder.appendingPathComponent("Broken.openlab")
+        try "this is not a show".write(to: url, atomically: true, encoding: .utf8)
+        guard case .failure(.engine(.badShowFile, let engineText)) = await app.session.open(path: url.path) else {
+            return XCTFail("the engine should call it a bad show file")
+        }
+        let windows = app.windows.count
+        await app.openWorkspace(url: url)
+        XCTAssertEqual(alerts.errors.count, 1, "\(alerts.errors)")
+        let shown = alerts.errors[0]
+        let spec = AlertSpec.notice(shown)
+        XCTAssertEqual(spec.title, "“Broken” was not opened.")
+        XCTAssertEqual(spec.message, loc("error.open.damaged"))
+        XCTAssertEqual(spec.buttons, ["Dismiss"])
+        XCTAssertFalse(shown.contains(engineText), "the engine's own text is for the log: \(shown)")
+        XCTAssertFalse(shown.contains(url.path), shown)
+        XCTAssertEqual(app.windows.count, windows, "nothing was opened")
+    }
+
+    /// A show saved by a newer openLab is not opened, and the alert says to update, not that it is damaged.
+    func testOpeningAShowFromANewerOpenLabSaysToUpdateOpenLab() async throws {
+        let url = try showFile("Newer")
+        var show = try XCTUnwrap(JSONValue.parse(try String(contentsOf: url, encoding: .utf8)))
+        show.set("format_version", .int(1_000_000))
+        try show.text().write(to: url, atomically: true, encoding: .utf8)
+        let windows = app.windows.count
+        await app.openWorkspace(url: url)
+        XCTAssertEqual(alerts.errors.count, 1, "\(alerts.errors)")
+        let spec = AlertSpec.notice(alerts.errors[0])
+        XCTAssertEqual(spec.title, "“Newer” was not opened.")
+        XCTAssertEqual(spec.message, loc("error.open.tooNew"))
+        XCTAssertEqual(spec.buttons, ["Dismiss"])
+        XCTAssertFalse(spec.message.contains("damaged"))
+        XCTAssertEqual(app.windows.count, windows)
+    }
+
+    /// A refused edit keeps the engine's own reason, which says what is wrong with that edit; the
+    /// app adds no generic line over it.
+    func testARefusedEditKeepsTheEnginesReason() async throws {
+        let store = try XCTUnwrap(app.session.stores["1"])
+        let gone = ModelID("00000000-0000-0000-0000-0000000000f0")
+        guard case .failure(let e) = await store.send(command: .setProperty(gone, .notes("x"))) else {
+            return XCTFail("an edit of a cue that is not there should be refused")
+        }
+        guard case .engine(.commandRefused, let reason) = e else { return XCTFail("\(e)") }
+        XCTAssertFalse(reason.isEmpty)
+        XCTAssertEqual(app.describe(e), reason)
+        XCTAssertEqual(e.detailText, reason)
+    }
+
+    /// What the close and quit confirmations say: the workspace by name, what is stopped or lost, and
+    /// Cancel first (the Return key) wherever a stray key could stop a show.
+    func testCloseAndQuitConfirmationsNameWhatIsStoppedAndDefaultToCancel() {
+        let close = AlertSpec.closePlaying(workspace: "Hamlet")
+        XCTAssertEqual(close.title, "Close “Hamlet” and stop its cues?")
+        XCTAssertEqual(close.buttons, ["Cancel", "Close and Stop Cues"])
+        XCTAssertEqual(AlertSpec.quitPlaying.buttons, ["Cancel", "Quit and Stop Cues"])
+        XCTAssertEqual(AlertSpec.closeShowMode(workspace: "Hamlet").buttons.first, "Cancel")
+        XCTAssertTrue(AlertSpec.closeShowMode(workspace: "Hamlet").title.contains("Hamlet"))
+        XCTAssertEqual(AlertSpec.quitShowMode.buttons.first, "Cancel")
+        XCTAssertEqual(AlertSpec.quitDisconnected.buttons, ["Cancel", "Quit Anyway"])
+        XCTAssertEqual(AlertSpec.deleteAutosave(name: "Hamlet").buttons.first, "Cancel")
+        let unsaved = AlertSpec.unsaved(workspace: "Hamlet")
+        XCTAssertEqual(unsaved.title, "Do you want to save changes to “Hamlet”?")
+        XCTAssertTrue(unsaved.message.contains("lost"), "it says what is lost: \(unsaved.message)")
+        XCTAssertEqual(unsaved.buttons, ["Save", "Cancel", "Don’t Save"])
+        let alert = AppKitAlerts.alert(close)
+        XCTAssertEqual(alert.messageText, close.title)
+        XCTAssertEqual(alert.informativeText, close.message)
+        XCTAssertEqual(alert.buttons.map(\.title), close.buttons)
+        for spec in [close, AlertSpec.quitPlaying, AlertSpec.quitShowMode, AlertSpec.quitDisconnected] {
+            XCTAssertFalse(spec.buttons.contains("OK"), "buttons say the action: \(spec)")
+            XCTAssertFalse(spec.message.isEmpty)
+        }
+    }
+
+    func testAnErrorAlertsHeadlineAndNextStepAreSeparateAndItsButtonSaysDismiss() {
+        let text = FailureText.message(.save, name: "Hamlet", .engine(code: .io, message: "os error 28 /Volumes/x"))
+        let spec = AlertSpec.notice(text)
+        XCTAssertEqual(spec.title, "“Hamlet” was not saved.")
+        XCTAssertEqual(spec.message, loc("error.save.unreadable"))
+        XCTAssertEqual(spec.buttons, ["Dismiss"])
+        XCTAssertFalse(text.contains("os error"))
+        XCTAssertFalse(FailureText.oneLine(text).contains("\n"), "the footer and the log take one line")
+        XCTAssertEqual(AlertSpec.notice("Plain sentence.").message, "")
+    }
+
     func testAlreadyOpenFromTheLauncherFrontsTheExistingWindowWithoutAnError() async throws {
         let url = try showFile("A")
         await app.openWorkspace(url: url)

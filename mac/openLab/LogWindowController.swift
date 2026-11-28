@@ -317,7 +317,7 @@ final class LogWindowController: NSWindowController, NSTableViewDataSource, NSTa
         scroll.documentView = table
         scroll.hasVerticalScroller = true
         scroll.borderType = .bezelBorder
-        emptyLabel = EmptyState.label(loc("log.empty"), over: scroll, top: 40, identifier: "log-empty")
+        emptyLabel = EmptyState.label(loc("log.empty"), over: scroll, top: 48, identifier: "log-empty")
 
         let root = NSStackView(views: [bar, scroll])
         root.orientation = .vertical

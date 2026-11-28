@@ -1025,6 +1025,28 @@ final class EngineCrashFlowTests: XCTestCase {
         await assertEventually { !self.presenter.isVisible }
     }
 
+    /// The engine alarms say whether playback is still going, what openLab does and what the operator
+    /// does, in plain words: no process ids, signals or file names.
+    func testEngineAlarmTextsSayWhatHappenedToPlaybackAndWhatToDo() {
+        let keys = [
+            "restarting", "restartedMessage", "back", "notRespondingMessage", "newEngineNotAnswering",
+            "stillStoppingMessage", "startTimeout", "version", "crashLoop", "unkillable", "spawnFailed",
+        ]
+        for key in keys {
+            let text = loc("engine.alarm.\(key)")
+            XCTAssertTrue(text.hasSuffix("."), "\(key): \(text)")
+            XCTAssertFalse(text.contains("%"), "\(key): a placeholder is left in \(text)")
+            for jargon in ["pid", "SIGKILL", "signal", "engine.json", "exit code", "port "] {
+                XCTAssertFalse(text.contains(jargon), "\(key) mentions \(jargon): \(text)")
+            }
+        }
+        XCTAssertTrue(loc("engine.alarm.restarting").contains("have stopped"), "a crash says cues stopped")
+        XCTAssertTrue(loc("engine.alarm.restarting").contains("Check the cue list"), "and what to do")
+        XCTAssertTrue(loc("engine.alarm.notRespondingMessage").contains("sound may still be playing"))
+        XCTAssertTrue(loc("engine.alarm.newEngineNotAnswering").contains("Nothing is playing"))
+        XCTAssertTrue(loc("engine.alarm.version").contains("no show can play"))
+    }
+
     func testEngineCrashAlarmsStartsANewEngineReattachesAndOffersRecovery() async throws {
         try await launch()
         try await openShows()
@@ -1035,6 +1057,7 @@ final class EngineCrashFlowTests: XCTestCase {
         let back = await pump { self.presenter.detail.contains(loc("engine.alarm.back")) }
         XCTAssertTrue(back, "alarm, new engine and reattach")
         XCTAssertEqual(presenter.shown.first?.title, loc("engine.alarm.crashed"))
+        XCTAssertEqual(presenter.shown.first?.message, loc("engine.alarm.restarting"))
         guard case .success(let newInfo) = processes.readInfo() else { return XCTFail() }
         XCTAssertNotEqual(newInfo.pid, oldInfo.pid, "a new engine was started")
         XCTAssertNotEqual(newInfo.token, oldInfo.token)

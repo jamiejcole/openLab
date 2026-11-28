@@ -625,6 +625,46 @@ final class CueListTests: XCTestCase {
         XCTAssertTrue(try XCTUnwrap(h.cell("status", H.group)).images[1].isHidden, "idle shows no icon")
     }
 
+    /// A cue list with no cue says what belongs there and how to add one, only while it is empty.
+    func testAnEmptyCueListShowsItsSentenceAndAddingACueHidesIt() async throws {
+        let h = try await H(snapshot: TestSnapshots.show("Second"))
+        let label = try XCTUnwrap(h.vc.emptyLabel)
+        XCTAssertEqual(h.vc.roots.count, 0)
+        XCTAssertFalse(label.isHidden)
+        XCTAssertEqual(label.stringValue, loc("cuelist.empty"))
+        let list = try XCTUnwrap(h.store.model?.cueLists.first?.id)
+        let json = TestSnapshots.cueJSON(
+            id: "00000000-0000-0000-0000-0000000000a1", number: nil, name: "First",
+            kind: TestSnapshots.audioKind("media/x.wav"))
+        try h.receive(
+            #"{"type":"model_changed","revision":\#(h.store.revision + 1),"upserts":[{"type":"cue","list":"\#(list)","parent":null,"index":0,"cue":\#(try json.text())}],"deletes":[]}"#
+        )
+        XCTAssertEqual(h.vc.roots.count, 1)
+        XCTAssertTrue(label.isHidden)
+        try h.change(deletes: [ModelID("00000000-0000-0000-0000-0000000000a1")])
+        XCTAssertFalse(label.isHidden, "the sentence is back when the last cue goes")
+    }
+
+    /// The words that name a cue in a sentence: number and name, either alone, and its kind when it has neither.
+    func testACueIsNamedByNumberAndNameThenByKindWhenItHasNeither() async throws {
+        let h = try await H()
+        func cue(_ number: String?, _ name: String, kind: JSONValue = TestSnapshots.groupKind([])) throws -> Cue {
+            try Cue(json: TestSnapshots.cueJSON(
+                id: "00000000-0000-0000-0000-0000000000b1", number: number, name: name, kind: kind))
+        }
+        func label(_ c: Cue) -> String { WarningRows.cueLabel(c, name: h.store.model?.listName(c) ?? "") }
+        XCTAssertEqual(label(try cue("4", "Thunder")), "Cue 4 “Thunder”")
+        XCTAssertEqual(label(try cue("4", "")), "Cue 4")
+        XCTAssertEqual(label(try cue(nil, "Thunder")), "Cue “Thunder”")
+        let bare = try cue(nil, "")
+        let kind = CueKindStyle.kindLabel(bare.kindType)
+        XCTAssertEqual(label(bare), String(format: loc("warning.cue.untitled"), kind))
+        XCTAssertEqual(WarningRows.cueTitle(bare, name: ""), String(format: loc("warning.cue.untitled"), kind))
+        // A file cue with no name of its own is shown by its file's name, as the list shows it.
+        let file = try cue("7", "", kind: TestSnapshots.audioKind("media/x.wav"))
+        XCTAssertEqual(label(file), "Cue 7 “x.wav”")
+    }
+
     func testPreviewingRowHasItsOwnLabelledMark() async throws {
         let h = try await H()
         func mark() throws -> NSImageView { try XCTUnwrap(h.cell("status", H.intro)).images[2] }

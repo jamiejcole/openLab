@@ -39,7 +39,7 @@ extension WorkspaceSettingsWindowController {
         ])
         scroll.setAX(AX.settingsPatchTable, label: loc("settings.audio.patches"))
         patchEmptyLabel = EmptyState.label(
-            loc("settings.audio.empty"), over: scroll, top: 24, identifier: AX.settingsPatchTable + "-empty")
+            loc("settings.audio.empty"), over: scroll, top: 48, identifier: AX.settingsPatchTable + "-empty")
 
         // The volume limits sit beside the table, as in QLab.
         maxLimitField.setAX(AX.settingsLimitMax, label: loc("settings.audio.limitMax"))
