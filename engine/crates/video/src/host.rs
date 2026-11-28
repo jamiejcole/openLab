@@ -1167,7 +1167,7 @@ impl<P: Platform> Host<P> {
                 }
                 return Flow::Quit;
             }
-            ToStage::StandBack { on } => {
+            ToStage::StandBack { on, seq } => {
                 if std::mem::replace(&mut self.stand_back, on) != on
                     && let Some(display) = self.platform.menu_bar_display()
                 {
@@ -1183,6 +1183,9 @@ impl<P: Platform> Host<P> {
                     });
                 }
                 self.apply(out);
+                // Only now: the app holds its own black on that display under the window until
+                // this answer, so the black never covers the picture before the window does.
+                out.push(FromStage::StoodBack { seq });
             }
             ToStage::App { connected, pid } => {
                 self.platform.set_operator(pid);
@@ -2923,13 +2926,27 @@ pub(crate) mod tests {
     fn the_menu_bars_window_stands_back_while_the_app_asks_and_covers_again_after() {
         let mut h = menu_bar_host();
         assert_eq!(h.platform.stood_back, None);
-        let out = send(&mut h, ToStage::StandBack { on: true });
+        let out = send(&mut h, ToStage::StandBack { on: true, seq: 1 });
         assert_eq!(h.platform.stood_back.as_deref(), Some("M"));
         assert_eq!(h.platform.shown.get("M"), Some(&vec![id(1)]), "still drawn");
         assert_eq!(h.platform.shown.get("D"), Some(&vec![id(2)]));
         assert!(states(&out).is_empty(), "no stage changed: {out:?}");
-        send(&mut h, ToStage::StandBack { on: false });
+        assert_eq!(
+            out.last(),
+            Some(&FromStage::StoodBack { seq: 1 }),
+            "{out:?}"
+        );
+        let out = send(&mut h, ToStage::StandBack { on: false, seq: 2 });
         assert_eq!(h.platform.stood_back, None);
+        // #795 S7: answered last, once the window covers again (the app's black waits for it).
+        assert_eq!(
+            out.last(),
+            Some(&FromStage::StoodBack { seq: 2 }),
+            "{out:?}"
+        );
+        // The same again changes nothing but is answered all the same.
+        let out = send(&mut h, ToStage::StandBack { on: false, seq: 3 });
+        assert_eq!(out, vec![FromStage::StoodBack { seq: 3 }]);
     }
 
     /// #795: the app gone (force-quit) → every stage window comes down, its stage hidden, said

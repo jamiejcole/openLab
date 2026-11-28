@@ -656,11 +656,85 @@ fn set_stand_back_reaches_the_stage_host_and_a_relaunched_one() {
         said(&mut s, "stands back for the app's question"),
         "told again"
     );
+    // #795 S7: answered only once the stage host has covered again (it says so in the show log
+    // first): the app raises its own black on that display only then, so the black is never
+    // over the picture for a frame. Nothing else is unsettled here, so the stages settle the
+    // moment the answer goes.
+    let covered_when_answered = std::cell::Cell::new(None);
+    let id = s.request_id();
+    let replies = s.send_until(
+        ClientMessage::Request {
+            id,
+            request: Request::SetStandBack { on: false },
+        },
+        |c| {
+            let settled = c.stages_settled();
+            if settled && covered_when_answered.get().is_none() {
+                covered_when_answered.set(Some(log_says(c, "covers its display again")));
+            }
+            settled
+        },
+    );
+    assert!(answered(&replies, id), "{replies:?}");
+    assert_eq!(
+        covered_when_answered.get(),
+        Some(true),
+        "answered only after the stage host covered again"
+    );
+}
+
+/// Whether the show log has a line containing `text`.
+fn log_says(c: &openlab_engine::control::Control, text: &str) -> bool {
+    c.show_log()
+        .tail(2000)
+        .into_iter()
+        .any(|e| e.message.contains(text))
+}
+
+/// Whether `replies` hold an `ok` answer to request `id`.
+fn answered(replies: &[ServerMessage], id: openlab_core::protocol::RequestId) -> bool {
+    replies.iter().any(
+        |m| matches!(m, ServerMessage::Result { id: got, outcome: Outcome::Ok(_) } if *got == id),
+    )
+}
+
+/// #795 S7: `set_stand_back` is answered at once when nothing changes (the app's engine watch
+/// asks that every second); one whose stage host hung before doing it is answered when the
+/// supervisor kills that stage host, never left waiting.
+#[test]
+fn set_stand_back_is_answered_at_once_when_nothing_changes_and_when_its_stage_host_is_killed() {
+    let hand = HandClock::new();
+    let mut s = menu_bar_show(&hand, &[]);
     assert!(matches!(
-        request(&mut s, Request::SetStandBack { on: false }),
+        request(&mut s, Request::SetStandBack { on: true }),
         Outcome::Ok(_)
     ));
-    assert!(said(&mut s, "covers its display again"));
+    let id = s.request_id();
+    let replies = s.send(ClientMessage::Request {
+        id,
+        request: Request::SetStandBack { on: true },
+    });
+    assert!(answered(&replies, id), "the same again: answered at once");
+    let first = s.control().stage_host_pid().expect("a stage host runs");
+    let queued = s.control_mut().hang_stage_host();
+    assert!(s.wait_for(|_| queued.load(std::sync::atomic::Ordering::SeqCst)));
+    let id = s.request_id();
+    let replies = s.send(ClientMessage::Request {
+        id,
+        request: Request::SetStandBack { on: false },
+    });
+    assert!(!answered(&replies, id), "waits for the stage host");
+    // Its clock moved on until it is killed as not answering; then the answer goes.
+    assert!(
+        s.wait_for(|c| {
+            if c.stage_host_pid() == Some(first) {
+                hand.nudge(c);
+            }
+            c.stage_host_pid().is_some_and(|p| p != first) && c.stages_settled()
+        }),
+        "answered once the hung stage host was replaced"
+    );
+    assert!(!alive(first), "the hung stage host was killed");
 }
 
 /// A stage host slow to start (here a second of real time before it runs, while the

@@ -384,6 +384,16 @@ impl Platform for Mac {
 
     fn stand_back(&mut self, display: Option<&str>) {
         self.standing_back = display.map(str::to_owned);
+        // Every open window takes its level now, whether or not it is presented this poll (a
+        // display starved of drawables is not): the engine is told it is done right after.
+        if let Some(windows) = &self.windows {
+            for (id, w) in &windows.open {
+                let level = level_for(self.standing_back.as_deref() == Some(id.as_str()));
+                if w.window.level() != level {
+                    w.window.setLevel(level);
+                }
+            }
+        }
     }
 
     fn set_operator(&mut self, pid: Option<u32>) {
@@ -571,6 +581,9 @@ pub struct Presentation {
     pub ordered_front_at: Vec<isize>,
     /// Its level after each of the three presents: covering, standing back, covering again.
     pub levels: [isize; 3],
+    /// Its level right after each change, before the next present: standing back, covering
+    /// again.
+    pub at_once: [isize; 2],
     /// Its frame after the first present is the screen's whole frame.
     pub frame_is_the_screens: bool,
     /// That frame holds all of the screen's visible frame, and more where the menu bar and the
@@ -614,9 +627,11 @@ fn presented_on_main(mtm: MainThreadMarker) -> Option<Presentation> {
     let _ = mac.present(&display, &[], &[]);
     let covering = window(&mac);
     mac.stand_back(Some(&display.id));
+    let back_at_once = window(&mac);
     let _ = mac.present(&display, &[], &[]);
     let standing_back = window(&mac);
     mac.stand_back(None);
+    let covering_at_once = window(&mac);
     let _ = mac.present(&display, &[], &[]);
     let covering_again = window(&mac);
     mac.close(&display.id);
@@ -632,6 +647,7 @@ fn presented_on_main(mtm: MainThreadMarker) -> Option<Presentation> {
     Some(Presentation {
         ordered_front_at,
         levels: [level, standing_back?.0, covering_again?.0],
+        at_once: [back_at_once?.0, covering_at_once?.0],
         frame_is_the_screens: same(got, whole),
         holds_the_visible_frame: got.origin.x <= visible.origin.x
             && got.origin.y <= visible.origin.y

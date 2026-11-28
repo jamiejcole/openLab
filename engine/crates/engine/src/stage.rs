@@ -127,6 +127,10 @@ pub enum StageEvent {
         /// killed by the supervisor or from outside: something it was doing may have caused it.
         crashed: bool,
     },
+    /// The stage host did the `stand_back` with this `seq` (and every one before it).
+    StoodBack {
+        seq: u64,
+    },
     /// For the show log.
     Log {
         level: LinkLevel,
@@ -592,6 +596,7 @@ impl Supervisor {
                 }
                 return;
             }
+            FromStage::StoodBack { seq } => StageEvent::StoodBack { seq },
             FromStage::Displays { displays } => StageEvent::Displays(displays),
             // Only the routes it was given: an id it made up is dropped, so what it sends cannot
             // grow the engine's memory.
