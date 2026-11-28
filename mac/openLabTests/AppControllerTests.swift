@@ -3185,7 +3185,7 @@ final class AppControllerTests: XCTestCase {
         let (waits, held) = holdBack(stuck)
         app.showLauncher()
         XCTAssertEqual(held.count, 1, "the stuck check never returned")
-        XCTAssertEqual(app.launcher.recents.map(\.name), ["Present", "Stuck"], "the rows are there at once, Gone hidden")
+        XCTAssertEqual(app.launcher.recents.map(\.name), ["Present", "Stuck"], "there at once, Gone hidden")
         XCTAssertEqual(app.launcher.recents.map(\.unreachable), [false, false])
         XCTAssertFalse(app.isMissingRecent(stuck), "the unanswered row is usable")
         await waitsStarted(waits)
