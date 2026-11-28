@@ -114,7 +114,7 @@ final class VideoSettingsPane: NSObject, NSTextFieldDelegate {
     private(set) var grid = NSGridView()
     /// The column titles, above the scrolling rows so they stay in sight.
     let header: NSGridView
-    let holder = FlippedView()
+    let holder = RowsHolder()
     let scroll = NSScrollView()
     /// The flexible columns' widths: what the table's width leaves after the other columns goes
     /// to the display (or devices) column first, then to the name.
@@ -288,9 +288,7 @@ final class VideoSettingsPane: NSObject, NSTextFieldDelegate {
         selectionBox.cornerRadius = 4
         selectionBox.isHidden = true
         selectionBox.setAX(Self.id + "-selection")
-        let click = NSClickGestureRecognizer(target: self, action: #selector(rowsClicked(_:)))
-        click.delaysPrimaryMouseButtonEvents = false
-        holder.addGestureRecognizer(click)
+        holder.onPress = { [weak self] point in self?.rowsPressed(at: point) }
         NSLayoutConstraint.activate([
             holder.topAnchor.constraint(equalTo: scroll.contentView.topAnchor),
             holder.leadingAnchor.constraint(equalTo: scroll.contentView.leadingAnchor),
@@ -1050,8 +1048,8 @@ final class VideoSettingsPane: NSObject, NSTextFieldDelegate {
     }
 
     /// A click among the rows (not on a control that takes it) selects the row under it.
-    @objc private func rowsClicked(_ sender: NSClickGestureRecognizer) {
-        let y = sender.location(in: holder).y
+    private func rowsPressed(at point: NSPoint) {
+        let y = point.y
         let pad = grid.rowSpacing / 2
         let hit = nameFields.firstIndex { field in
             let f = field.convert(field.bounds, to: holder)
@@ -1353,6 +1351,14 @@ final class VideoSettingsPane: NSObject, NSTextFieldDelegate {
         }
     }
 
+    /// Return in a name field ends its editing, which commits the text: with no handler the key
+    /// goes on to the window's Done button, which closes Workspace Settings.
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+        guard selector == #selector(NSResponder.insertNewline(_:)) else { return false }
+        view.window?.makeFirstResponder(nil)
+        return true
+    }
+
     func controlTextDidEndEditing(_ notification: Notification) {
         guard let field = notification.object as? NSTextField, let row = row(field.tag) else { return }
         let text = field.stringValue
@@ -1424,6 +1430,18 @@ final class GuideSwatch: NSButton {
         guard let c = colour.usingColorSpace(.sRGB) else { return nil }
         let byte = { (v: CGFloat) in Int((min(max(v, 0), 1) * 255).rounded()) }
         return String(format: "#%02x%02x%02x", byte(c.redComponent), byte(c.greenComponent), byte(c.blueComponent))
+    }
+}
+
+/// The scrolled holder of a Video page's rows: a press on the empty space among the controls
+/// (one on a control never reaches it) is reported, in the holder's own coordinates. Not a
+/// gesture recogniser on the holder, which takes the press from the buttons in the rows.
+final class RowsHolder: NSView {
+    var onPress: ((NSPoint) -> Void)?
+    nonisolated override var isFlipped: Bool { true }
+
+    override func mouseDown(with event: NSEvent) {
+        onPress?(convert(event.locationInWindow, from: nil))
     }
 }
 

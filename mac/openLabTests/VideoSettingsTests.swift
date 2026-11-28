@@ -3267,3 +3267,156 @@ extension VideoSettingsTests {
         XCTAssertEqual(sc.videoPane.deviceCells.first?.stringValue, "Virtual V1")
     }
 }
+
+// MARK: #869: the Video pages answer a real click and Return
+
+extension VideoSettingsTests {
+    /// A press and release of the left button at the middle of `view`, sent through its window as
+    /// the window server would: a view drawn over the control, or a table or recogniser taking the
+    /// press, leaves the control unpressed. The release is queued first, as the control's own
+    /// tracking loop takes it.
+    private func userClick(_ view: NSView, file: StaticString = #filePath, line: UInt = #line) throws {
+        let window = try XCTUnwrap(view.window, file: file, line: line)
+        window.contentView?.layoutSubtreeIfNeeded()
+        let p = view.convert(NSPoint(x: view.bounds.midX, y: view.bounds.midY), to: nil)
+        func mouse(_ type: NSEvent.EventType) throws -> NSEvent {
+            try XCTUnwrap(
+                NSEvent.mouseEvent(
+                    with: type, location: p, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                    windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1),
+                file: file, line: line)
+        }
+        let hit = window.contentView?.hitTest(window.contentView?.superview?.convert(p, from: nil) ?? p)
+        XCTAssertTrue(
+            hit === view || hit?.isDescendant(of: view) == true, "the click lands on \(String(describing: hit))",
+            file: file, line: line)
+        NSApp.postEvent(try mouse(.leftMouseUp), atStart: false)
+        window.sendEvent(try mouse(.leftMouseDown))
+        _ = NSApp.nextEvent(matching: .leftMouseUp, until: .distantPast, inMode: .default, dequeue: true)
+    }
+
+    /// A key press of Return as the window receives it: key equivalents first, then the responder chain.
+    private func pressReturn(in window: NSWindow) throws {
+        let event = try XCTUnwrap(
+            NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
+                context: nil, characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36))
+        if !window.performKeyEquivalent(with: event) { window.sendEvent(event) }
+    }
+
+    /// Video Outputs, a row selected or not: a click on Edit opens that stage's editor.
+    func testClickingAStageRowsEditButtonOpensItsEditorSelectedOrNot() async throws {
+        let (_, sc) = try await openThree()
+        let pane = sc.videoPane
+        sc.tabs.selectTabViewItem(withIdentifier: "video")
+        await settled(sc) { pane.editButtons.count == 3 }
+        try userClick(pane.editButtons[1])  // not selected
+        XCTAssertNotNil(sc.stageEditors[ModelID(stageB)], "an unselected row's Edit")
+        pane.select(ModelID(stageC))
+        pane.fitColumns()
+        try userClick(pane.editButtons[2])  // selected
+        XCTAssertNotNil(sc.stageEditors[ModelID(stageC)], "a selected row's Edit")
+    }
+
+    /// A click on a row's text among its controls selects the row (what the row highlight is for).
+    func testClickingAStageRowsTextSelectsTheRow() async throws {
+        let (_, sc) = try await openThree()
+        let pane = sc.videoPane
+        sc.tabs.selectTabViewItem(withIdentifier: "video")
+        await settled(sc) { pane.sizeLabels.count == 3 }
+        try userClick(pane.sizeLabels[1])
+        XCTAssertEqual(pane.selectedRow, ModelID(stageB))
+    }
+
+    /// A click on Monitor opens the stage's monitor, on a selected row and an unselected one.
+    func testClickingAStageRowsMonitorButtonOpensItsMonitorSelectedOrNot() async throws {
+        let (rig, sc) = try await openThree()
+        let pane = sc.videoPane
+        sc.tabs.selectTabViewItem(withIdentifier: "video")
+        await settled(sc) { pane.monitorButtons.count == 3 }
+        try userClick(pane.monitorButtons[1])
+        await settled(sc) { rig.store.videoOutputs.stage(ModelID(self.stageB))?.monitor == true }
+        pane.select(ModelID(stageC))
+        try userClick(pane.monitorButtons[2])
+        await settled(sc) { rig.store.videoOutputs.stage(ModelID(self.stageC))?.monitor == true }
+    }
+
+    /// A click on a stage row's remove button removes the stage, selected row or not.
+    func testClickingAStageRowsRemoveButtonRemovesItSelectedOrNot() async throws {
+        let (rig, sc) = try await openThree()
+        let pane = sc.videoPane
+        sc.tabs.selectTabViewItem(withIdentifier: "video")
+        await settled(sc) { pane.removeButtons.count == 3 }
+        try userClick(pane.removeButtons[2])
+        await settled(sc) { rig.store.model?.stages.count == 2 && pane.removeButtons.count == 2 }
+        pane.select(ModelID(stageB))
+        try userClick(pane.removeButtons[1])
+        await settled(sc) {
+            rig.store.model?.stages.map(\.id) == [ModelID(self.stageA)] && pane.removeButtons.count == 1
+        }
+    }
+
+    /// Output Routing: Guides' box, Edit and remove each act on a click, selected row or not.
+    func testClickingARouteRowsGuidesEditAndRemoveActsSelectedOrNot() async throws {
+        let (rig, sc) = try await openG4()
+        let routing = sc.videoRoutingPane
+        sc.tabs.selectTabViewItem(withIdentifier: "videoRouting")
+        await settled(sc) { routing.guideChecks.count == 2 && routing.editButtons.count == 2 }
+        try userClick(routing.guideChecks[0])
+        await settled(sc) { rig.store.videoOutputs.route(ModelID(self.route1))?.guides == true }
+        routing.select(ModelID(route2))
+        try userClick(routing.guideChecks[1])
+        await settled(sc) { rig.store.videoOutputs.route(ModelID(self.route2))?.guides == true }
+        try userClick(routing.editButtons[0])
+        XCTAssertNotNil(sc.routeEditor, "an unselected row's Edit")
+        sc.endRouteEditor()
+        try userClick(routing.editButtons[1])
+        XCTAssertNotNil(sc.routeEditor, "a selected row's Edit")
+        sc.endRouteEditor()
+        try userClick(routing.removeButtons[1])
+        await settled(sc) { rig.store.model?.routes.count == 1 }
+        routing.select(ModelID(route1))
+        try userClick(routing.removeButtons[0])
+        await settled(sc) { rig.store.model?.routes.isEmpty == true }
+    }
+
+    /// Type a new name in a stage's name field and press Return: the name is saved, the field
+    /// ends editing and the settings window stays open.
+    func testReturnInANameFieldSavesItAndKeepsWorkspaceSettingsOpen() async throws {
+        let (rig, sc) = try await openThree()
+        let pane = sc.videoPane
+        sc.tabs.selectTabViewItem(withIdentifier: "video")
+        await settled(sc) { pane.nameFields.count == 3 }
+        let window = try XCTUnwrap(sc.window)
+        window.makeKeyAndOrderFront(nil)
+        defer { window.orderOut(nil) }
+        let field = pane.nameFields[1]
+        XCTAssertTrue(window.makeFirstResponder(field))
+        let editor = try XCTUnwrap(field.currentEditor())
+        editor.string = "Cyclorama"
+        try pressReturn(in: window)
+        XCTAssertTrue(window.isVisible, "Workspace Settings stays open")
+        XCTAssertNil(field.currentEditor(), "the field ended editing")
+        await settled(sc) { rig.store.model?.stages.first { $0.id == ModelID(self.stageB) }?.raw["name"]?.stringValue == "Cyclorama" }
+    }
+
+    /// The same for a route's name on Output Routing.
+    func testReturnInARouteNameFieldSavesItAndKeepsWorkspaceSettingsOpen() async throws {
+        let (rig, sc) = try await openG4()
+        let routing = sc.videoRoutingPane
+        sc.tabs.selectTabViewItem(withIdentifier: "videoRouting")
+        await settled(sc) { routing.nameFields.count == 2 }
+        let window = try XCTUnwrap(sc.window)
+        window.makeKeyAndOrderFront(nil)
+        defer { window.orderOut(nil) }
+        let field = routing.nameFields[0]
+        XCTAssertTrue(window.makeFirstResponder(field))
+        try XCTUnwrap(field.currentEditor()).string = "Front"
+        try pressReturn(in: window)
+        XCTAssertTrue(window.isVisible, "Workspace Settings stays open")
+        XCTAssertNil(field.currentEditor())
+        await settled(sc) {
+            rig.store.model?.routes.first { $0.id == ModelID(self.route1) }?.raw["name"]?.stringValue == "Front"
+        }
+    }
+}
