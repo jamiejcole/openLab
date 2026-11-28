@@ -43,7 +43,9 @@ use openlab_core::{
     WorkspaceId, autosave_due, decide_recovery, is_absolute, load_show, media_of_cues,
     portable_ref, recovery_show_path, relink_command,
 };
-use openlab_core::{AmbiguousRelink, Command, CommandError, CueId, MediaPaths, RelinkPlan};
+use openlab_core::{
+    AmbiguousRelink, Command, CommandError, CueId, MediaPaths, RelinkPlan, ValidationIssue,
+};
 
 use super::checks::{NoProbes, PlanChecks};
 use super::inbox::reply;
@@ -155,6 +157,9 @@ pub struct Loaded {
     /// Has changes the show file lacks (restored from an autosave).
     dirty: bool,
     notices: Vec<WireWarning>,
+    /// Every repair the load made, logged when the doc is installed (the notices show at most
+    /// [`MAX_LOAD_NOTICES`] and point to the log for the rest).
+    repairs: Vec<ValidationIssue>,
     /// The autosave set aside from its file that this was restored from: the operator has taken
     /// its contents, so the first save of the doc removes it.
     restored_from: Option<PathBuf>,
@@ -167,6 +172,7 @@ impl Loaded {
     pub(super) fn imported(
         workspace: Workspace,
         notices: Vec<WireWarning>,
+        repairs: Vec<ValidationIssue>,
         devices: ImportedDevices,
     ) -> Self {
         Self {
@@ -174,6 +180,7 @@ impl Loaded {
             path: None,
             dirty: true,
             notices,
+            repairs,
             restored_from: None,
             devices: Some(devices),
         }
@@ -190,6 +197,7 @@ pub struct DocParts {
     /// Has changes the show file lacks (restored from an autosave).
     dirty: bool,
     notices: Vec<WireWarning>,
+    repairs: Vec<ValidationIssue>,
     /// ... and what it said doing so, carried out when the doc is installed.
     actions: Vec<Action>,
     /// The media catalog's reading of the workspace.
@@ -218,6 +226,7 @@ fn build_parts(loaded: Loaded, config: EngineConfig) -> DocParts {
         path,
         dirty,
         notices,
+        repairs,
         restored_from,
         devices,
     } = loaded;
@@ -237,6 +246,7 @@ fn build_parts(loaded: Loaded, config: EngineConfig) -> DocParts {
         path,
         dirty,
         notices,
+        repairs,
         actions,
         indexed,
         checks,
@@ -961,14 +971,21 @@ fn read_show(path: &Path) -> Result<LoadedShow, (ErrorCode, String)> {
     load_show_text(path, &read_show_text(path)?)
 }
 
+/// The repairs a load made, as notices for the Warnings list. A repair that is also one of its
+/// cue's problems (a target, patch, destination or stage gone) is left out: the cue's own entry
+/// says it.
 pub(super) fn load_notices(shown: &LoadedShow) -> Vec<WireWarning> {
-    let mut notices: Vec<WireWarning> = shown
+    let told: Vec<&ValidationIssue> = shown
         .warnings
+        .iter()
+        .filter(|issue| !issue.is_cue_problem())
+        .collect();
+    let mut notices: Vec<WireWarning> = told
         .iter()
         .take(MAX_LOAD_NOTICES)
         .map(|issue| notice("load_repair", issue.to_string(), issue.cue_id))
         .collect();
-    let more = shown.warnings.len().saturating_sub(MAX_LOAD_NOTICES);
+    let more = told.len().saturating_sub(MAX_LOAD_NOTICES);
     if more > 0 {
         notices.push(notice(
             "load_repair",
@@ -994,6 +1011,7 @@ fn open(
         Err((code, message)) => return failed(ticket, code, message),
     };
     let mut notices = load_notices(&shown);
+    let mut repairs = shown.warnings;
     let mut workspace = shown.workspace;
     let mut dirty = false;
     if let Some(dirs) = dirs {
@@ -1010,6 +1028,7 @@ fn open(
                 }
                 Some(RecoveryChoice::Restore) => {
                     notices = load_notices(&offer.loaded);
+                    repairs = offer.loaded.warnings;
                     workspace = offer.loaded.workspace;
                     dirty = true;
                 }
@@ -1038,6 +1057,7 @@ fn open(
             path: Some(path.to_path_buf()),
             dirty,
             notices,
+            repairs,
             restored_from: None,
             devices: None,
         }),
@@ -1104,6 +1124,7 @@ fn open_recovery(
         ticket,
         loaded: Box::new(Loaded {
             notices,
+            repairs: shown.warnings,
             workspace: shown.workspace,
             path,
             dirty: true,
@@ -2363,6 +2384,7 @@ impl Control {
                         path: None,
                         dirty: false,
                         notices: Vec::new(),
+                        repairs: Vec::new(),
                         restored_from: None,
                         devices: None,
                     }),
@@ -2706,6 +2728,7 @@ impl Control {
             path,
             mut dirty,
             notices,
+            repairs,
             actions,
             indexed,
             checks,
@@ -2766,6 +2789,20 @@ impl Control {
                 None => "workspace opened: untitled".to_owned(),
             },
         );
+        // Every repair, the ones past the Warnings list's share included, one line each.
+        for issue in &repairs {
+            let message = match issue.cue_id {
+                Some(cue) => format!("on opening, {}: {}", cx.cue_label(cue), issue.described()),
+                None => format!("on opening: {}", issue.described()),
+            };
+            cx.record(
+                LogKind::Document,
+                LogLevel::Info,
+                message,
+                issue.cue_id,
+                None,
+            );
+        }
         if duplicate {
             cx.log(
                 LogLevel::Info,

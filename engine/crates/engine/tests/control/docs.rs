@@ -25,8 +25,8 @@ use std::thread;
 use crate::common::{Env, env, names, set_mtime};
 use crate::show::*;
 use openlab_core::protocol::{
-    ClientMessage, ErrorCode, OkBody, Outcome, RecoveryChoice, Request, RequestId, ResultData,
-    ServerMessage, Snapshot, WireCueState, WireProblem,
+    ClientMessage, ErrorCode, LogLevel, OkBody, Outcome, RecoveryChoice, Request, RequestId,
+    ResultData, ServerMessage, Snapshot, WireCueState, WireProblem, WireWarning,
 };
 use openlab_core::{Command, CueKind, CueProperty, MediaRef, Workspace, load_show, save_show};
 use openlab_engine::control::offline::OfflineShow;
@@ -333,6 +333,78 @@ fn opening_a_show_from_a_newer_openlab_answers_its_own_code() {
         ErrorCode::ShowFileTooNew
     );
     assert_eq!(r.s.control().workspace().name, "keep");
+}
+
+/// A show with more repairs than the Warnings list holds: the list shows the first ones and a
+/// line saying how many more, and the show log has every repair, one plain line each, naming
+/// its cue. A gone target is the Fade's own problem, so the list does not repeat it as a repair.
+#[test]
+fn every_repair_on_opening_is_logged_and_a_cue_problem_is_not_listed_twice() {
+    let mut r = rig(memo_ws("keep", &[1]));
+    let mut ws = memo_ws("many", &(1..=52).collect::<Vec<_>>());
+    for cue in &mut ws.cue_lists[0].cues {
+        cue.pre_wait = -1.0;
+    }
+    ws.cue_lists[0].cues.push(cue(
+        60,
+        CueKind::Fade {
+            target: Some(id(99)),
+            duration: 1.0,
+            curve: openlab_core::FadeCueCurve::like(openlab_core::FadeCurve::Linear),
+            levels: openlab_core::FadeLevels {
+                master_db: Some(-10.0),
+                output_db: vec![],
+                crosspoints: vec![],
+            },
+            stop_target_when_done: false,
+            mode: Default::default(),
+            geometry: Default::default(),
+        },
+    ));
+    let path = r.env.show_dir().join("many.openlab");
+    fs::write(&path, save_show(&ws).unwrap()).unwrap();
+    let replies = request(&mut r.s, open(&path));
+    ok_result(&replies);
+    let repairs: Vec<String> = snapshot(&replies)
+        .warnings
+        .iter()
+        .filter_map(|w| match w {
+            WireWarning::Notice { code, message, .. } if code == "load_repair" => {
+                Some(message.clone())
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(repairs.len(), 51, "{repairs:?}");
+    assert_eq!(
+        repairs.last().map(String::as_str),
+        Some("2 more problems were found in this workspace's file; see the log")
+    );
+    assert!(!repairs.iter().any(|m| m.contains("target")), "{repairs:?}");
+    let logged: Vec<_> =
+        r.s.control()
+            .show_log()
+            .tail(500)
+            .into_iter()
+            .filter(|e| e.level == LogLevel::Info && e.message.contains("on opening"))
+            .collect();
+    assert_eq!(logged.len(), 53, "{logged:?}");
+    let first = &logged[0];
+    assert_eq!(first.cue, Some(id(1)));
+    assert!(
+        first.message.ends_with(
+            "on opening, cue 1 \"cue 1\": its pre-wait was outside the allowed range, so it was set \
+             to the nearest allowed time"
+        ),
+        "{}",
+        first.message
+    );
+    assert!(
+        logged
+            .iter()
+            .any(|e| e.cue == Some(id(60)) && e.message.contains("its target no longer exists")),
+        "{logged:?}"
+    );
 }
 
 #[test]

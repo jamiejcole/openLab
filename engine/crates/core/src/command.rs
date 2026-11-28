@@ -518,10 +518,11 @@ pub enum CommandError {
     Internal,
 }
 
+/// A refused edit's issues, worded as refusals: nothing was repaired or kept.
 fn join(issues: &[ValidationIssue]) -> String {
     issues
         .iter()
-        .map(ToString::to_string)
+        .map(|issue| issue.as_refusal().to_string())
         .collect::<Vec<_>>()
         .join("; ")
 }
