@@ -1,5 +1,5 @@
 {
- "about": "target cell tips, network settings tab of a broken cue, fade with no target",
+ "about": "#776: the Target cell's missing-file tip, the Network tab of a cue whose destination was deleted or whose address is bad, a Fade with no target.",
  "show": "wording-problems/Problems.openlab",
  "steps": [
   {
@@ -36,16 +36,6 @@
   },
   {
    "shot": "fade-no-target"
-  },
-  {
-   "click": "cue-list",
-   "at": [
-    0.5,
-    0.97
-   ]
-  },
-  {
-   "shot": "deselected"
   }
  ]
 }

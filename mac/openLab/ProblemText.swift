@@ -174,12 +174,15 @@ enum ProblemText {
         return out
     }
 
-    /// The engine's own sentence of a notice that names what ours cannot, for the line under ours;
-    /// nil for any other notice.
+    /// The engine's own sentence of a notice that names what ours cannot, for the line under ours,
+    /// less the system's error number ("(os error 61)"); nil for any other notice.
     static func namedDetail(_ w: WireWarning) -> String? {
         guard w.type == "notice", detailQuotingNotices.contains(w.json["code"]?.stringValue ?? ""),
-            let message = w.json["message"]?.stringValue, !message.isEmpty
+            var message = w.json["message"]?.stringValue, !message.isEmpty
         else { return nil }
+        while let r = message.range(of: #"\s*\(os error -?\d+\)"#, options: .regularExpression) {
+            message.removeSubrange(r)
+        }
         return sentence(message)
     }
 

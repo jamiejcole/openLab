@@ -641,7 +641,7 @@ final class WarningsTests: XCTestCase {
         ].map { #"{"type":"notice","code":"\#($0.0)","message":"\#($0.1)"}"# }
         try receive(#"{"type":"warnings","warnings":[\#(notices.joined(separator: ","))]}"#)
         try runtime(
-            #"{"type":"warning","warning":{"type":"notice","code":"network_send_failed","message":"message to Desk not sent: connection refused","cue":"\#(rain)"}}"#
+            #"{"type":"warning","warning":{"type":"notice","code":"network_send_failed","message":"message to Desk not sent: Connection refused (os error 61)","cue":"\#(rain)"}}"#
         )
         let details = side.rows.map(\.detail)
         for expected in [
@@ -655,7 +655,7 @@ final class WarningsTests: XCTestCase {
         XCTAssertEqual(side.rows.filter { $0.title == loc("warning.notice.audio_fault") }.count, 2)
         let sent = try XCTUnwrap(side.rows.first { $0.cue == rain })
         XCTAssertEqual(
-            sent.detail, loc("warning.notice.network_send_failed") + "\nMessage to Desk not sent: connection refused.")
+            sent.detail, loc("warning.notice.network_send_failed") + "\nMessage to Desk not sent: Connection refused.")
         for row in side.rows {
             let text = row.title + " " + row.detail
             XCTAssertFalse(text.contains("switched off"), text)

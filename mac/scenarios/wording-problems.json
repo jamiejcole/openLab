@@ -1,5 +1,5 @@
 {
- "about": "Broken cues in the inspector, the Warnings page, then a TCP send failing and the device lost while Intro plays.",
+ "about": "#776: broken cues in the inspector (missing file, gone target, gone destination, gone patch), the Warnings and Logs pages after loading, then a TCP send failing and the device lost.",
  "show": "wording-problems/Problems.openlab",
  "steps": [
   {
@@ -55,17 +55,6 @@
   },
   {
    "shot": "tcp-sent"
-  },
-  {
-   "hover": "cue-list",
-   "row": "6",
-   "at": [
-    0.025,
-    0.5
-   ]
-  },
-  {
-   "shot": "tcp-tip"
   },
   {
    "select": "1"

@@ -2055,6 +2055,15 @@ final class EngineCrashFlowTests: XCTestCase {
             supervisor.alarms.send(.cannotStart(reason))
             let shown = launcherTexts(root)
             XCTAssertTrue(shown.contains(loc("launcher.failed")))
+            // D13: the title says what it means for the operator, not the reason again, and shows
+            // whole at the launcher's least size.
+            launcher.window?.setContentSize(LauncherWindowController.leastSize)
+            root.layoutSubtreeIfNeeded()
+            func walk(_ v: NSView) -> [NSView] { [v] + v.subviews.flatMap(walk) }
+            let title = try XCTUnwrap(
+                walk(root).compactMap { $0 as? NSTextField }.first { $0.stringValue == loc("launcher.failed") })
+            XCTAssertLessThanOrEqual(title.intrinsicContentSize.width, title.frame.width + 1, "the title is cut")
+            XCTAssertFalse(reason.contains(loc("launcher.failed")))
             XCTAssertTrue(shown.contains(reason), "\(shown)")
             let advice = loc("engine.alarm.spawnFailed").components(separatedBy: ". ").last ?? "-"
             XCTAssertEqual(

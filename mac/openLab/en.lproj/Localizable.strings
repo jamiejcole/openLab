@@ -152,7 +152,7 @@
 "launcher.missing" = "“%@” could not be found. It may have been moved or deleted.";
 "launcher.starting" = "Starting the engine…";
 "launcher.starting.detail" = "New, Open and the recent workspaces are ready in a moment.";
-"launcher.failed" = "Workspaces cannot be opened right now";
+"launcher.failed" = "Workspaces cannot open";
 "launcher.notResponding" = "An engine is running but has not answered. Wait a moment; if it stays stuck, quit openlab-engine in Activity Monitor and open openLab again.";
 "prefs.title" = "Preferences";
 "prefs.general" = "General";
