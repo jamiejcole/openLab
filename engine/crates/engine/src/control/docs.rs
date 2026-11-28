@@ -38,7 +38,7 @@ use openlab_core::protocol::{
     RelinkReport, Request, RequestId, ResultData, ServerMessage, WireWarning,
 };
 use openlab_core::{
-    Action, CueEngine, CueListId, EngineConfig, History, Input, LoadedShow, MAX_SHOW_FILE_BYTES,
+    Action, CueEngine, CueListId, EngineConfig, History, Input, LoadError, LoadedShow, MAX_SHOW_FILE_BYTES,
     MediaRef, PatchId, PathStyle, RecoveryDecision, Relink, Workspace, WorkspaceId, autosave_due,
     decide_recovery, is_absolute, load_show, media_of_cues, portable_ref, recovery_show_path,
     relink_command,
@@ -946,7 +946,14 @@ fn read_show_text(path: &Path) -> Result<String, (ErrorCode, String)> {
 }
 
 fn load_show_text(path: &Path, text: &str) -> Result<LoadedShow, (ErrorCode, String)> {
-    load_show(text).map_err(|e| (ErrorCode::BadShowFile, format!("{}: {e}", path.display())))
+    load_show(text).map_err(|e| {
+        // A file from a newer openLab is not damaged: the app tells the operator to update.
+        let code = match e {
+            LoadError::TooNew { .. } => ErrorCode::ShowFileTooNew,
+            _ => ErrorCode::BadShowFile,
+        };
+        (code, format!("{}: {e}", path.display()))
+    })
 }
 
 /// Reads and loads a show file; the error carries the protocol code.

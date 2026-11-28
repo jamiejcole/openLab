@@ -317,6 +317,22 @@ fn open_errors_are_clear_and_change_nothing() {
 }
 
 #[test]
+fn opening_a_show_from_a_newer_openlab_answers_its_own_code() {
+    let mut r = rig(memo_ws("keep", &[1]));
+    let newer = r.env.show_dir().join("newer.openlab");
+    fs::write(
+        &newer,
+        format!(r#"{{"format_version": {}}}"#, openlab_core::FORMAT_VERSION + 1),
+    )
+    .unwrap();
+    assert_eq!(
+        error_code(&request(&mut r.s, open(&newer))),
+        ErrorCode::ShowFileTooNew
+    );
+    assert_eq!(r.s.control().workspace().name, "keep");
+}
+
+#[test]
 fn discarding_edits_removes_their_autosave_so_it_is_not_offered_later() {
     let mut r = saved_rig(memo_ws("one", &[1]));
     let path = r.env.show_path();
