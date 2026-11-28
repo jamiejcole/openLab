@@ -7,12 +7,6 @@
     {"focus": "launcher", "recents": ["Hamlet", "A Very Long Show Name That Keeps Going And Going Past The Edge Of The List", "Macbeth"], "size": [560, 380]},
     {"shot": "launcher-one-cleared-dark"},
     {"focus": "launcher", "recents": [], "size": [560, 380]},
-    {"shot": "launcher-all-cleared-dark"},
-    {"focus": "launcher", "recents": ["Hamlet", "Lear", "Macbeth"], "size": [560, 380]},
-    {"shot": "launcher-before-clear-light"},
-    {"focus": "launcher", "recents": ["Hamlet", "Macbeth"], "size": [560, 380]},
-    {"shot": "launcher-one-cleared-light"},
-    {"focus": "launcher", "recents": [], "size": [560, 380]},
-    {"shot": "launcher-all-cleared-light"}
+    {"shot": "launcher-all-cleared-dark"}
   ]
 }
