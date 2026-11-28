@@ -359,6 +359,7 @@ fn every_repair_on_opening_is_logged_and_a_cue_problem_is_not_listed_twice() {
             stop_target_when_done: false,
             mode: Default::default(),
             geometry: Default::default(),
+            path: Default::default(),
         },
     ));
     let path = r.env.show_dir().join("many.openlab");
