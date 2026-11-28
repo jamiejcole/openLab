@@ -3031,6 +3031,7 @@ final class AppControllerTests: XCTestCase {
         app.recentExists = { _ in true }
         app.showLauncher()
         XCTAssertEqual(app.launcher.recents.map(\.name), ["Present", "Other", "Moved Away"])
+        XCTAssertEqual(app.existingRecentURLs(), [good, other, gone], "Open Recent lists it again too")
     }
 
     /// Checklist: Several recents -> File > Open Recent ends with a separator and the clear item -> choose
@@ -3047,8 +3048,10 @@ final class AppControllerTests: XCTestCase {
         let clear = try XCTUnwrap(menu.items.last)
         XCTAssertEqual(clear.title, loc("menu.file.openRecent.clear"))
         XCTAssertEqual(clear.title, "Clear Recent Workspaces")
-        XCTAssertTrue(clear.isEnabled)
+        let delegate = menuDelegate()
+        XCTAssertTrue(delegate.validateMenuItem(clear), "on with recents listed")
         app.clearRecents()
+        XCTAssertFalse(delegate.validateMenuItem(clear), "off once nothing is listed")
         XCTAssertEqual(app.existingRecentURLs(), [])
         MainMenu.fillRecent(menu, app.existingRecentURLs())
         XCTAssertEqual(menu.items.first?.title, loc("menu.file.openRecent.none"))
@@ -3111,7 +3114,7 @@ final class AppControllerTests: XCTestCase {
         for u in [hamlet, lear] { try "x".write(to: u, atomically: true, encoding: .utf8) }
         recents = [hamlet, lear]
         app.showLauncher()
-        XCTAssertEqual(app.launcher.recents.map(\.missing), [false, false])
+        XCTAssertEqual(app.launcher.recents.count, 2)
         // Hamlet is moved (the system follows it); Lear is deleted (the system drops it).
         let moved = b.appendingPathComponent("Hamlet.openlab")
         try FileManager.default.moveItem(at: hamlet, to: moved)

@@ -149,7 +149,7 @@ enum MainMenu {
         return top
     }
 
-    /// The items of the Open Recent submenu for `urls`: one per workspace, then Clear Menu.
+    /// The items of the Open Recent submenu for `urls`: one per workspace, then Clear Recent Workspaces.
     static func fillRecent(_ menu: NSMenu, _ urls: [URL]) {
         menu.removeAllItems()
         for url in urls.prefix(10) {

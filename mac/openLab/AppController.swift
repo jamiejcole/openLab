@@ -170,7 +170,7 @@ final class AppController {
     /// (`afterLaunch`) wait while it is true.
     var awaitingLaunch = false
     /// The recents the launcher last listed, kept with `launchDefaults`: the system list drops a
-    /// deleted file, and the launcher keeps it (marked missing) until the operator removes it.
+    /// deleted file, and the launcher hides it and lists it again once the file is back, until the operator clears it.
     var rememberedRecents: [URL] {
         get { launchDefaults?.stringArray(forKey: "launcher-recents")?.map { URL(fileURLWithPath: $0) } ?? memory }
         set {
@@ -237,9 +237,9 @@ final class AppController {
         launcher.onOpen = { [weak self] in Task { await self?.openWorkspace() } }
         launcher.onOpenRecent = { [weak self] url in
             guard let self else { return }
-            // The file may have gone since the list was drawn: say so, and leave the launcher up.
-            if isMissingRecent(url) || recentChecker.state(of: url) == .unreachable {
-                launcher.showMissing(url, unreachable: recentChecker.state(of: url) == .unreachable)
+            // The disk may have stopped answering since the list was drawn: say so, and leave the launcher up.
+            if recentChecker.state(of: url) == .unreachable {
+                launcher.showUnreachable(url)
                 return
             }
             Task { await self.openWorkspace(url: url) }

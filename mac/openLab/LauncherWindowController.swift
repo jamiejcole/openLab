@@ -20,7 +20,6 @@ enum LauncherEngineState: Equatable {
 /// A recent workspace as the launcher lists it; `missing`: its file is no longer where it was.
 struct LauncherRecent: Equatable {
     var url: URL
-    var missing = false
     /// The file's volume did not answer in time: it may still open once it does.
     var unreachable = false
     var name: String { url.deletingPathExtension().lastPathComponent }
@@ -46,7 +45,7 @@ private final class RecentCell: NSTableCellView {
     let name = NSTextField(labelWithString: "")
     let folder = NSTextField(labelWithString: "")
     let icon = NSImageView()
-    private var missing = false
+    private var unreachable = false
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -80,14 +79,12 @@ private final class RecentCell: NSTableCellView {
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
     func configure(_ recent: LauncherRecent) {
-        missing = recent.missing || recent.unreachable
+        unreachable = recent.unreachable
         name.stringValue = recent.name
         let folderPath = (recent.url.deletingLastPathComponent().path as NSString).abbreviatingWithTildeInPath
         folder.stringValue =
-            recent.unreachable
-            ? String(format: loc("launcher.recent.unreachable"), folderPath)
-            : recent.missing ? String(format: loc("launcher.recent.missing"), folderPath) : folderPath
-        let symbol = missing ? "exclamationmark.triangle" : "doc"
+            recent.unreachable ? String(format: loc("launcher.recent.unreachable"), folderPath) : folderPath
+        let symbol = unreachable ? "exclamationmark.triangle" : "doc"
         icon.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
         recolor()
     }
@@ -96,13 +93,13 @@ private final class RecentCell: NSTableCellView {
         didSet { recolor() }
     }
 
-    /// A selected row draws white text (the selection's own colour); a missing file is dimmed.
+    /// A selected row draws white text (the selection's own colour); a recent on a disk that is not answering is dimmed.
     private func recolor() {
         let selected = backgroundStyle == .emphasized
-        name.textColor = selected ? .alternateSelectedControlTextColor : (missing ? .secondaryLabelColor : .labelColor)
+        name.textColor = selected ? .alternateSelectedControlTextColor : (unreachable ? .secondaryLabelColor : .labelColor)
         folder.textColor = selected ? .alternateSelectedControlTextColor : .secondaryLabelColor
         icon.contentTintColor =
-            selected ? .alternateSelectedControlTextColor : (missing ? .systemOrange : .secondaryLabelColor)
+            selected ? .alternateSelectedControlTextColor : (unreachable ? .systemOrange : .secondaryLabelColor)
     }
 }
 
@@ -179,7 +176,7 @@ final class LauncherWindowController: NSWindowController, NSTableViewDataSource,
     var onNew: (() -> Void)?
     var onOpen: (() -> Void)?
     var onOpenRecent: ((URL) -> Void)?
-    /// The notice's Remove from List button: forget this recent workspace.
+    /// The notice's Clear Recent Show button: forget this recent workspace.
     var onForgetRecent: ((URL) -> Void)?
 
     private let table = RecentsTable()
@@ -204,7 +201,7 @@ final class LauncherWindowController: NSWindowController, NSTableViewDataSource,
 
     // Notice (right column, under the list).
     private let noticeBox = NSStackView()
-    private let removeButton = NSButton(title: loc("launcher.remove"), target: nil, action: nil)
+    private let removeButton = NSButton(title: loc("launcher.recent.clearOne"), target: nil, action: nil)
     private var missingURL: URL?
     /// `reload` has drawn a list at least once.
     private var listed = false
@@ -499,7 +496,7 @@ final class LauncherWindowController: NSWindowController, NSTableViewDataSource,
         statusDetail.isHidden = statusDetail.stringValue.isEmpty
     }
 
-    /// A line under the list; `nil` hides it. `removing`: the recent workspace the Remove from List
+    /// A line under the list; `nil` hides it. `removing`: the recent workspace the Clear Recent Show
     /// button forgets.
     func showNotice(_ text: String?, removing url: URL? = nil) {
         noticeLabel.stringValue = text ?? ""
@@ -509,26 +506,23 @@ final class LauncherWindowController: NSWindowController, NSTableViewDataSource,
         removeButton.isHidden = missingURL == nil
     }
 
-    /// The recent workspace's file is not where it was: say so and offer to forget it.
-    func showMissing(_ url: URL, unreachable: Bool = false) {
+    /// The recent workspace's disk is not answering: say so and offer to forget it.
+    func showUnreachable(_ url: URL) {
         let name = url.deletingPathExtension().lastPathComponent
-        showNotice(
-            String(format: loc(unreachable ? "launcher.unreachable" : "launcher.missing"), name), removing: url)
+        showNotice(String(format: loc("launcher.unreachable"), name), removing: url)
     }
 
-    /// Hides a missing-file notice (one that offers Remove from List); any other notice stays.
+    /// Hides an unreachable-disk notice (one that offers Clear Recent Show); any other notice stays.
     func clearMissingNotice() {
         if missingURL != nil { showNotice(nil) }
     }
 
-    func reload(recents urls: [URL], missing: Set<URL> = [], unreachable: Set<URL> = []) {
-        let next = urls.prefix(10).map {
-            LauncherRecent(url: $0, missing: missing.contains($0), unreachable: unreachable.contains($0))
-        }
+    func reload(recents urls: [URL], unreachable: Set<URL> = []) {
+        let next = urls.prefix(10).map { LauncherRecent(url: $0, unreachable: unreachable.contains($0)) }
         // A late answer that changes nothing leaves the list, its selection and its notice alone.
         if listed, next == recents { return }
         listed = true
-        // A missing-file notice is about the list as it was.
+        // An unreachable-disk notice is about the list as it was.
         clearMissingNotice()
         recents = next
         table.reloadData()
