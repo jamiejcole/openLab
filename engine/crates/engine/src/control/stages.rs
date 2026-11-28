@@ -33,6 +33,10 @@ enum ProbeTarget {
 /// in a burst cannot flood them.
 const PUSH_EVERY_MS: i64 = 100;
 
+/// Most `set_stand_back` answers held for the stage host at once: past it the oldest is answered
+/// early, so a client flipping it while the stage host is hung cannot grow the engine's memory.
+const MAX_STAND_BACK_ANSWERS: usize = 64;
+
 /// The least time between two words to the supervisor that the control thread runs: a quarter
 /// of its ping period, so a running engine never misses a ping.
 const ALIVE_EVERY_MS: i64 = 250;
@@ -244,8 +248,8 @@ impl Engine {
 
     /// `set_stand_back`: told to the stage host now, and again to each one that starts. The
     /// app's request (`answer`) that changes it is answered only once the stage host has moved
-    /// its window: the app lowers or raises its own black on that display then, so its black is
-    /// never over the stage's picture (#795). At once when no stage host is up to wait for.
+    /// its window: the app raises its own black on that display only then, so its black is never
+    /// over the stage's picture (#795). At once when no stage host is up to wait for.
     pub(super) fn set_stand_back(&mut self, on: bool, answer: Option<(RequestId, ReplyTx)>) {
         let changed = std::mem::replace(&mut self.stages.stand_back, on) != on;
         let s = &mut self.stages;
@@ -260,6 +264,10 @@ impl Engine {
         };
         if let Some((id, to)) = answer {
             if sent && changed {
+                if s.stand_back_answers.len() >= MAX_STAND_BACK_ANSWERS {
+                    let (_, id, to) = s.stand_back_answers.remove(0);
+                    reply(&to, ok(id, None));
+                }
                 s.stand_back_answers.push((seq, id, to));
             } else {
                 reply(&to, ok(id, None));
@@ -1300,6 +1308,11 @@ impl Control {
     /// Whether `stage`'s monitor window is open, as the engine keeps it.
     pub fn monitor_open(&self, stage: StageId) -> bool {
         self.eng.stages.monitors.contains(&stage)
+    }
+
+    /// How many `set_stand_back` answers wait for the stage host (bounded).
+    pub fn stand_back_answers_held(&self) -> usize {
+        self.eng.stages.stand_back_answers.len()
     }
 
     /// How many routes the engine holds a state for (bounded by the routes it sent).

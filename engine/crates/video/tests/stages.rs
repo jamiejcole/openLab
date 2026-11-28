@@ -724,6 +724,17 @@ fn set_stand_back_is_answered_at_once_when_nothing_changes_and_when_its_stage_ho
         request: Request::SetStandBack { on: false },
     });
     assert!(!answered(&replies, id), "waits for the stage host");
+    assert_eq!(s.control().stand_back_answers_held(), 1);
+    // A client flipping it again and again meanwhile: answers held are bounded, the oldest
+    // answered early.
+    for n in 0..100 {
+        let id = s.request_id();
+        s.send(ClientMessage::Request {
+            id,
+            request: Request::SetStandBack { on: n % 2 == 0 },
+        });
+    }
+    assert_eq!(s.control().stand_back_answers_held(), 64);
     // Its clock moved on until it is killed as not answering; then the answer goes.
     assert!(
         s.wait_for(|c| {
@@ -734,6 +745,7 @@ fn set_stand_back_is_answered_at_once_when_nothing_changes_and_when_its_stage_ho
         }),
         "answered once the hung stage host was replaced"
     );
+    assert_eq!(s.control().stand_back_answers_held(), 0);
     assert!(!alive(first), "the hung stage host was killed");
 }
 
