@@ -85,7 +85,9 @@ final class LaunchTests: XCTestCase {
     /// Cmd-W, confirming if the app asks (a workspace with a cue playing asks first).
     private func closeFrontWorkspace(_ app: XCUIApplication) {
         app.typeKey("w", modifierFlags: .command)
-        let close = app.dialogs.buttons["Close"]
+        // The confirming button names its action: "Close and Stop Cues", or "Close Workspace" in
+        // Show Mode.
+        let close = app.dialogs.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Close'")).firstMatch
         if close.waitForExistence(timeout: 2) { close.click() }
     }
 }

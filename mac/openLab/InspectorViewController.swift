@@ -142,6 +142,9 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
     var outputPatchNames: [String] = []
     /// The patch menu ends with a separator and "none" (built for a Video cue).
     var outputPatchHasNone = false
+    /// The output-patch pop-up ends with an item for a patch the shown cue names and the
+    /// workspace no longer has.
+    var outputPatchGone = false
     let networkMessageField = NSTextField()
     let networkSendButton = NSButton(title: loc("inspector.network.send"), target: nil, action: nil)
     var networkPatchIDs: [ModelID?] = []

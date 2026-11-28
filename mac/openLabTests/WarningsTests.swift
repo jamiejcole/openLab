@@ -149,7 +149,7 @@ final class WarningsTests: XCTestCase {
                     .utf8))
         XCTAssertEqual(
             ProblemText.problem(p, label: { _ in "Main" }),
-            "Patch Main has no audio device chosen. Choose one in Workspace Settings, Audio Outputs.")
+            "Patch Main has no audio device chosen. Choose one in Workspace Settings > Audio.")
     }
 
     /// An older engine may still send the removed `unsupported` warning: the message
@@ -615,14 +615,79 @@ final class WarningsTests: XCTestCase {
         let list = try (Self.pathNotices + [repair]).map { try $0.text() }.joined(separator: ",")
         try receive(#"{"type":"warnings","warnings":[\#(list)]}"#)
         let details = side.rows.map(\.detail)
-        XCTAssertTrue(details.contains("\(Self.uuidFile): 2 damaged part(s); they play as silence"), "\(details)")
-        XCTAssertTrue(details.contains { $0.contains("volume \"\(Self.uuidVolume)\"") }, "\(details)")
+        XCTAssertTrue(details.contains("\(Self.uuidFile): 2 damaged part(s); they play as silence."), "\(details)")
+        XCTAssertTrue(details.contains { $0.hasPrefix("Volume “\(Self.uuidVolume)”") }, "\(details)")
         let titles = side.rows.map(\.title)
         XCTAssertTrue(
             titles.contains {
                 $0.hasPrefix("Region Cue 2.2 “Rain”: its output route \(loc("warnings.unknownItem")) was not found")
             }, "\(titles)")
         XCTAssertFalse(titles.contains { $0.contains("6c1e43d2") }, "\(titles)")
+    }
+
+    /// M1: a notice whose engine sentence names what ours cannot (the patch, the destination and
+    /// the system's reason, what an audio fault did) keeps it on the line under ours, a cue's
+    /// entry included; ours never claims more than happened (nothing "switched off", no restart).
+    func testNoticesKeepTheNamesAndReasonsOnlyTheEngineKnows() async throws {
+        try await make()
+        let notices = [
+            (
+                "audio_fault",
+                #"patch \"Main\" failed in the audio engine and was reset: its cues may have dropped out briefly"#
+            ),
+            ("audio_fault", "the audio engine's master stage kept failing and is bypassed; levels are unaffected"),
+            ("patch_no_device", #"patch \"Main\" has no audio device: its cues cannot play"#),
+            ("mixer_patches_exhausted", #"patch \"Spare\" cannot play: all 64 mixer patches are in use"#),
+        ].map { #"{"type":"notice","code":"\#($0.0)","message":"\#($0.1)"}"# }
+        try receive(#"{"type":"warnings","warnings":[\#(notices.joined(separator: ","))]}"#)
+        try runtime(
+            #"{"type":"warning","warning":{"type":"notice","code":"network_send_failed","message":"message to Desk not sent: connection refused","cue":"\#(rain)"}}"#
+        )
+        let details = side.rows.map(\.detail)
+        for expected in [
+            "Patch “Main” failed in the audio engine and was reset: its cues may have dropped out briefly.",
+            "The audio engine's master stage kept failing and is bypassed; levels are unaffected.",
+            "Patch “Main” has no audio device: its cues cannot play.",
+            "Patch “Spare” cannot play: all 64 mixer patches are in use.",
+        ] {
+            XCTAssertTrue(details.contains(expected), "\(expected) in \(details)")
+        }
+        XCTAssertEqual(side.rows.filter { $0.title == loc("warning.notice.audio_fault") }.count, 2)
+        let sent = try XCTUnwrap(side.rows.first { $0.cue == rain })
+        XCTAssertEqual(
+            sent.detail, loc("warning.notice.network_send_failed") + "\nMessage to Desk not sent: connection refused.")
+        for row in side.rows {
+            let text = row.title + " " + row.detail
+            XCTAssertFalse(text.contains("switched off"), text)
+            XCTAssertFalse(text.contains("Restart openLab"), text)
+            XCTAssertFalse(text.contains("Audio Outputs"), text)
+        }
+    }
+
+    /// D1, D10: a load repair of a cue that has its own entry (here broken by a lost device) is a
+    /// line of that entry, not an entry of its own; a cue with only a repair gets one entry. Each
+    /// repair reads as a sentence: curly quotes, a capital and a full stop.
+    func testALoadRepairOfACueWithItsOwnEntryIsToldOnThatEntry() async throws {
+        try await make()
+        let base = side.rows.count
+        func repair(_ cue: ModelID, _ text: String) -> String {
+            #"{"type":"notice","code":"load_repair","message":"\#(cue): \#(text)","cue":"\#(cue)"}"#
+        }
+        try receive(
+            #"{"type":"warnings","warnings":[\#(repair(radio, "its pre-wait was outside the allowed range, so it was set to the nearest allowed time")),\#(repair(rain, #"its number \"1\" was already used by \#(radio), so it was removed; give it a new number"#))]}"#
+        )
+        XCTAssertEqual(side.rows.count, base + 1, "\(side.rows)")
+        let radios = side.rows.filter { $0.cue == radio }
+        XCTAssertEqual(radios.count, 1)
+        XCTAssertEqual(
+            radios.first?.detail,
+            loc("broken.device_lost")
+                + "\nIts pre-wait was outside the allowed range, so it was set to the nearest allowed time.")
+        let rains = side.rows.filter { $0.cue == rain }
+        XCTAssertEqual(rains.count, 1)
+        XCTAssertEqual(
+            rains.first?.detail,
+            "Its number “1” was already used by Cue 2.3 “Radio”, so it was removed; give it a new number.")
     }
 
     func testGOPressedFiveTimesOnTheSameBrokenCueIsOneEntryForThatCue() async throws {

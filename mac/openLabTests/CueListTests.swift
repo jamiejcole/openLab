@@ -6512,6 +6512,13 @@ final class DeviceLossRowTests: XCTestCase {
         XCTAssertFalse(WarningRows.make(store: h.store).contains { $0.cue == nil }, "the device is back")
         let row = try XCTUnwrap(WarningRows.make(store: h.store).first { $0.cue == H.intro })
         XCTAssertEqual(row.detail, loc("paused.device_lost"))
+        // D2: the words hold with the device back: they say it cannot be resumed and how to play
+        // it again (the playhead on it, then GO, which plays the standby cue), never to reconnect
+        // a device that is connected, and do not repeat the state's own name.
+        let words = loc("paused.device_lost")
+        XCTAssertFalse(words.lowercased().contains("reconnect"), words)
+        XCTAssertFalse(words.hasPrefix(loc("cue.state.paused")), words)
+        XCTAssertTrue(words.contains("playhead") && words.contains("cannot be resumed"), words)
     }
 
     func testACueRoutedToThatDeviceThatWasNotPlayingShowsBrokenWithTheDeviceReason() async throws {

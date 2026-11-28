@@ -6,7 +6,8 @@ import Foundation
 /// text comes from `Localizable.strings`, looked up by `problem.<type>` / `warning.<type>`, with
 /// `.<reason>` (or `.<resolution type>`) appended when that more specific key exists. `{field}`
 /// in a string is replaced by the variant's field of that name; ids show as cue or patch names.
-/// A type this build has no text for shows its raw type name, never nothing.
+/// A type this build has no text for reads as having no description (`problem.unknown`,
+/// `warning.unknown`), never as its raw type name and never as nothing.
 enum ProblemText {
     typealias Label = (ModelID) -> String
 
@@ -49,8 +50,8 @@ enum ProblemText {
                     message.removeFirst(cue.count + 2)
                 }
                 guard idQuotingNotices.contains(code) else { return message }
-                let named = namingIDs(message, label)
-                return named.prefix(1).uppercased() + named.dropFirst()
+                // Quotes first, so a cue name put in by the naming keeps its own.
+                return sentence(namingIDs(curlyQuotes(message), label), quotes: false)
             }
         }
         return render("warning", w.type, specific: w.json["reason"]?.stringValue, fields: w.json, label: label)
@@ -141,10 +142,46 @@ enum ProblemText {
     /// Notice codes whose engine text quotes cue, list, patch or stage ids: the show file's repairs.
     static let idQuotingNotices: Set<String> = ["load_repair"]
 
-    /// Notice codes about a file or a drive: the engine's text names which, and the app's words cannot.
+    /// Notice codes whose engine text names what the app's words cannot (a file, a drive, a
+    /// patch, a destination and the system's reason, what an audio fault hit and did): shown as
+    /// a second line under ours.
     static let detailQuotingNotices: Set<String> = [
         "damaged_media", "preload_over_budget", "preload_failed", "media_volume_not_responding", "media_watch_stopped",
+        "audio_fault", "patch_no_device", "mixer_patches_exhausted", "network_send_failed",
     ]
+
+    /// Straight double quotes in the engine's English made curly, in pairs, as the app's own text
+    /// quotes names.
+    static func curlyQuotes(_ text: String) -> String {
+        var opening = true
+        return String(
+            text.map { c -> Character in
+                guard c == "\"" else { return c }
+                defer { opening.toggle() }
+                return opening ? "\u{201C}" : "\u{201D}"
+            })
+    }
+
+    /// The engine's English as a sentence of the list: quotes made curly (`quotes`), a first word
+    /// in lower case capitalised (a file's name or "openLab" is left as it is), and a full stop.
+    static func sentence(_ text: String, quotes: Bool = true) -> String {
+        var out = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !out.isEmpty else { return out }
+        if quotes { out = curlyQuotes(out) }
+        let word = out.prefix { !$0.isWhitespace && $0 != ":" && $0 != "," && $0 != ";" }
+        if word.allSatisfy({ $0.isLetter && $0.isLowercase }) { out = out.prefix(1).uppercased() + out.dropFirst() }
+        if let last = out.last, !".!?".contains(last) { out += "." }
+        return out
+    }
+
+    /// The engine's own sentence of a notice that names what ours cannot, for the line under ours;
+    /// nil for any other notice.
+    static func namedDetail(_ w: WireWarning) -> String? {
+        guard w.type == "notice", detailQuotingNotices.contains(w.json["code"]?.stringValue ?? ""),
+            let message = w.json["message"]?.stringValue, !message.isEmpty
+        else { return nil }
+        return sentence(message)
+    }
 
     private static let idPattern = try? NSRegularExpression(
         pattern: "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
@@ -212,6 +249,13 @@ enum WarningRows {
             list.map { (prefix, $0) }
         }
         var refusals: [ModelID: Int] = [:]
+        // A load repair of a cue that has its own entry is told there, one entry per cue.
+        var repairs: [ModelID: [String]] = [:]
+        for (_, w) in notices where w.type == "notice" && w.json["code"]?.stringValue == "load_repair" {
+            guard let id = w.json["cue"]?.stringValue.map({ ModelID($0) }) else { continue }
+            repairs[id, default: []].append(ProblemText.warning(w, label: label))
+        }
+        var folded: Set<ModelID> = []
         // Why a cue's picture broke it, in the engine's words: told on that cue's entry in place
         // of the general reason, never as an entry of its own (one failure, one warning).
         var pictureFailures: [ModelID: String] = [:]
@@ -232,6 +276,10 @@ enum WarningRows {
                         reasons.append(why)
                     } else if let reason {
                         reasons.append(ProblemText.reason(reason, state: run?.state))
+                    }
+                    if let told = repairs[cue.id] {
+                        reasons += told
+                        folded.insert(cue.id)
                     }
                     if let n = refusals[cue.id] {
                         reasons.append(
@@ -258,6 +306,11 @@ enum WarningRows {
         for (prefix, w) in notices {
             // Told on the broken cue's own entry, or past: the cue plays again.
             if w.type == "cue_broken" || isPictureFailure(w) { continue }
+            if w.json["code"]?.stringValue == "load_repair", let id = w.json["cue"]?.stringValue,
+                folded.contains(ModelID(id))
+            {
+                continue
+            }
             // The system output with no output device selected: one entry, as a device's, titled
             // as the patch pop-up names that choice, the reason under it in our words.
             if w.type == "notice", w.json["code"]?.stringValue == "patch_no_system_output" {
@@ -383,17 +436,18 @@ enum WarningRows {
             let title =
                 cue.map { cueTitle($0, name: model?.listName($0) ?? CueKindStyle.kindLabel($0.kindType)) }
                 ?? loc("warnings.cueGone")
+            // What only the engine's sentence names (the destination and the reason a message was
+            // not sent, what an audio fault did) goes on the line under ours.
+            let detail = [counted(ProblemText.warningDetail(w, label: label)), ProblemText.namedDetail(w)]
             return WarningRow(
                 id: key, cue: cue == nil ? nil : id, title: title,
-                detail: counted(ProblemText.warningDetail(w, label: label)), canRelink: false)
+                detail: detail.compactMap { $0 }.joined(separator: "\n"), canRelink: false)
         }
-        // The few notices that are about a file or a drive keep the engine's sentence under ours:
-        // it is the only place the file's or the drive's name is told.
-        let code = w.json["code"]?.stringValue ?? ""
-        let names = w.type == "notice" && ProblemText.detailQuotingNotices.contains(code)
+        // The notices that are about a file, a drive or a patch keep the engine's sentence under
+        // ours: it is the only place the file's, drive's or patch's name is told.
         return WarningRow(
             id: key, cue: nil, title: counted(ProblemText.warning(w, label: label)),
-            detail: names ? (w.json["message"]?.stringValue ?? "") : "", canRelink: false)
+            detail: ProblemText.namedDetail(w) ?? "", canRelink: false)
     }
 
     /// Why an output route cannot be seen, in a few words for the Warnings list; nil for one that

@@ -1058,6 +1058,31 @@ final class NetworkInspectorTests: XCTestCase {
         XCTAssertTrue(silent, "the broken cue sent nothing")
     }
 
+    /// D5: a destination deleted under its cue reads the same on the tab as in the cue's problem:
+    /// the pop-up's label says Destination, and it shows the deleted one chosen, not "no destination"
+    /// or a blank; choosing that item again changes nothing.
+    func testADeletedDestinationShowsAsDeletedOnTheSettingsTab() async throws {
+        try await setMessageAndWait("/lights/go 5")
+        await assertEventually { self.kind?["destination"]?.stringValue == self.patch1.raw }
+        guard case .success = await store.send(command: .removeNetworkPatch(patch1)) else { return XCTFail("remove") }
+        await assertEventually { self.isBroken(self.net) }
+        let popup = inspector.networkPatchPopup
+        await assertEventually { popup.titleOfSelectedItem == loc("inspector.network.gone") }
+        XCTAssertEqual(
+            popup.itemArray.filter { !$0.isSeparatorItem }.map(\.title),
+            ["Network 2", loc("inspector.network.unpatched"), loc("inspector.network.gone")])
+        func walk(_ v: NSView) -> [NSView] { [v] + v.subviews.flatMap(walk) }
+        let labels = walk(inspector.view).compactMap { ($0 as? NSTextField)?.stringValue }
+        XCTAssertTrue(labels.contains(loc("inspector.network.patch")), "\(labels)")
+        XCTAssertEqual(loc("inspector.network.patch"), "Destination")
+        let tip = try XCTUnwrap(status(net, 1)?.toolTip)
+        XCTAssertTrue(tip.contains(loc("problem.network_patch_missing")), tip)
+        choosePatch(at: popup.numberOfItems - 1)
+        let silent = try await quiet()
+        XCTAssertTrue(silent)
+        XCTAssertEqual(kind?["destination"]?.stringValue, patch1.raw, "the gone item stands for the cue's own value")
+    }
+
     func testTypeAMessageAndTestSendIt() async throws {
         try typeMessage("/lights/go 5")
         XCTAssertTrue(inspector.dirty.contains(.message))
@@ -1556,6 +1581,11 @@ final class CueTargetFlowTests: XCTestCase {
             return missing()
         }
         await assertEventually { glyph()?.label == loc("cuelist.target.fileMissing") }
+        // D4: the tip gives the whole next step, then the file's name; nothing is cut short.
+        let tip = try XCTUnwrap(cell("target", Self.intro)?.chooseButton.toolTip)
+        XCTAssertEqual(tip, loc("cuelist.target.fileMissing") + "\nmedia/a.wav")
+        XCTAssertTrue(tip.contains("Find Missing Files."), tip)
+        XCTAssertFalse(tip.contains("…"), tip)
         XCTAssertNotEqual(glyph()?.image, present.image, "a different glyph is drawn")
         try FileManager.default.moveItem(at: away, to: file)
         await assertEventually("the watch reports the file back") {
@@ -1783,6 +1813,10 @@ final class CueTargetFlowTests: XCTestCase {
 
     func testATargetThatWasDeletedCanBeClearedButNotJumpedTo() async throws {
         await deleteFadesTarget()
+        // The inspector gives the reason in the list's words, with what to do.
+        let reason = loc("inspector.target.missing").components(separatedBy: ".")[0]
+        XCTAssertTrue(loc("problem.target_missing").hasPrefix(reason), reason)
+        XCTAssertTrue(loc("inspector.target.missing").contains("Choose"))
         XCTAssertEqual(inspector.targetField.stringValue, "", "an empty field, not clipped text")
         XCTAssertEqual(targetCell(Self.fade), "?")
         XCTAssertFalse(inspector.jumpTargetButton.isEnabled)
@@ -2100,6 +2134,7 @@ final class UserTestFlowTests: XCTestCase {
         wc.window?.layoutIfNeeded()
         let note = inspector.targetNote
         XCTAssertEqual(note.stringValue, loc("inspector.target.fileMissing"))
+        XCTAssertTrue(note.stringValue.contains("Choose it again"), "the next step shows, not only the reason")
         XCTAssertEqual(note.alphaValue, 1)
         let noteFrame = note.convert(note.bounds, to: nil)
         let path = inspector.targetPath.convert(inspector.targetPath.bounds, to: nil)

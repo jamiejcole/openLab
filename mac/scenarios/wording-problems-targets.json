@@ -1,0 +1,51 @@
+{
+ "about": "target cell tips, network settings tab of a broken cue, fade with no target",
+ "show": "wording-problems/Problems.openlab",
+ "steps": [
+  {
+   "hover": "cue-list",
+   "row": "2",
+   "at": [
+    0.741,
+    0.5
+   ]
+  },
+  {
+   "shot": "target-tip-missing-file"
+  },
+  {
+   "select": "5"
+  },
+  {
+   "tab": "network"
+  },
+  {
+   "shot": "network-tab-gone-destination"
+  },
+  {
+   "select": "11"
+  },
+  {
+   "tab": "network"
+  },
+  {
+   "shot": "network-tab-bad-address"
+  },
+  {
+   "select": "4"
+  },
+  {
+   "shot": "fade-no-target"
+  },
+  {
+   "click": "cue-list",
+   "at": [
+    0.5,
+    0.97
+   ]
+  },
+  {
+   "shot": "deselected"
+  }
+ ]
+}

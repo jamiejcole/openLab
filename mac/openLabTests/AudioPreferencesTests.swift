@@ -201,7 +201,8 @@ final class AudioPreferencesTests: XCTestCase {
         prefs.renderAudio()
         let kept = try await listed()
         XCTAssertNil(kept.selected)
-        XCTAssertEqual(prefs.audioMessage.stringValue, loc("error.common.notFound"))
+        // The refusal names the device and says it is not connected: it is not a file error.
+        XCTAssertEqual(prefs.audioMessage.stringValue, String(format: loc("error.device.notFound"), "Scarlett"))
         XCTAssertFalse(prefs.audioMessage.isHidden)
     }
 

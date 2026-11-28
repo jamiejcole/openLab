@@ -1,0 +1,115 @@
+{
+ "about": "Broken cues in the inspector, the Warnings page, then a TCP send failing and the device lost while Intro plays.",
+ "show": "wording-problems/Problems.openlab",
+ "steps": [
+  {
+   "select": "2"
+  },
+  {
+   "shot": "insp-missing-file"
+  },
+  {
+   "select": "3"
+  },
+  {
+   "shot": "insp-gone-target"
+  },
+  {
+   "select": "5"
+  },
+  {
+   "shot": "insp-gone-destination"
+  },
+  {
+   "select": "7"
+  },
+  {
+   "tab": "io"
+  },
+  {
+   "shot": "insp-gone-patch"
+  },
+  {
+   "focus": "status"
+  },
+  {
+   "shot": "warnings-loaded"
+  },
+  {
+   "tab": "logs"
+  },
+  {
+   "shot": "logs-loaded"
+  },
+  {
+   "focus": "workspace"
+  },
+  {
+   "select": "6"
+  },
+  {
+   "key": "space"
+  },
+  {
+   "advance": 2
+  },
+  {
+   "shot": "tcp-sent"
+  },
+  {
+   "hover": "cue-list",
+   "row": "6",
+   "at": [
+    0.025,
+    0.5
+   ]
+  },
+  {
+   "shot": "tcp-tip"
+  },
+  {
+   "select": "1"
+  },
+  {
+   "key": "space"
+  },
+  {
+   "advance": 2
+  },
+  {
+   "device": "lose"
+  },
+  {
+   "advance": 1
+  },
+  {
+   "shot": "device-lost-playing"
+  },
+  {
+   "hover": "cue-list",
+   "row": "1",
+   "at": [
+    0.025,
+    0.5
+   ]
+  },
+  {
+   "shot": "device-lost-tip"
+  },
+  {
+   "focus": "status"
+  },
+  {
+   "tab": "warnings"
+  },
+  {
+   "shot": "warnings-after"
+  },
+  {
+   "tab": "logs"
+  },
+  {
+   "shot": "logs-after"
+  }
+ ]
+}

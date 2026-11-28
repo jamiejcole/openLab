@@ -16,8 +16,11 @@ final class ScriptedAlerts: WorkspaceAlerts {
     var onAsk: (@MainActor () -> Void)?
     private(set) var log: [String] = [] { didSet { onAsk?() } }
     private(set) var errors: [String] = [] { didSet { onAsk?() } }
+    /// The workspace each close confirmation named, in the order asked.
+    private(set) var closeNamed: [String] = []
 
     func confirmCloseWhilePlaying(workspace: String) -> Bool {
+        closeNamed.append(workspace)
         log.append("closePlaying")
         return closePlaying
     }
@@ -28,6 +31,7 @@ final class ScriptedAlerts: WorkspaceAlerts {
     }
 
     func confirmCloseInShowMode(workspace: String) -> Bool {
+        closeNamed.append(workspace)
         log.append("closeShowMode")
         return closeShowMode
     }
@@ -2043,6 +2047,10 @@ final class AppControllerTests: XCTestCase {
         let closed = await app.closeWorkspace(second)
         XCTAssertTrue(closed)
         XCTAssertEqual(alerts.log, ["closeShowMode", "closeShowMode"])
+        // Both questions name the workspace in Show Mode, never the other one.
+        XCTAssertEqual(alerts.closeNamed.count, 2)
+        XCTAssertFalse(alerts.closeNamed.contains("Demo"), "\(alerts.closeNamed)")
+        XCTAssertFalse(alerts.closeNamed.contains(""), "\(alerts.closeNamed)")
     }
 
     func testCloseWhilePlayingInShowModeIsOnePrompt() async throws {
@@ -2156,6 +2164,7 @@ final class AppControllerTests: XCTestCase {
         let closed = await app.closeWorkspace("1")
         XCTAssertTrue(closed)
         XCTAssertEqual(alerts.log, ["closePlaying", "unsaved:Demo"])
+        XCTAssertEqual(alerts.closeNamed, ["Demo"], "the question names the workspace being closed")
         XCTAssertEqual(closeMessages().map(\.discard), [true])
         XCTAssertNil(app.windows["1"])
     }
