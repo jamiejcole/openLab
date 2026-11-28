@@ -17,7 +17,7 @@ enum LauncherEngineState: Equatable {
     case failed(String)
 }
 
-/// A recent workspace as the launcher lists it; `missing`: its file is no longer where it was.
+/// A recent workspace as the launcher lists it.
 struct LauncherRecent: Equatable {
     var url: URL
     /// The file's volume did not answer in time: it may still open once it does.

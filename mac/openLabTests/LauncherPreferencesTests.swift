@@ -112,7 +112,7 @@ final class LauncherPreferencesTests: XCTestCase {
             for state in [LauncherEngineState.ready, .starting, .failed(loc("launcher.notResponding"))] {
                 launcher.apply(state: state)
                 launcher.showNotice(
-                    String(format: loc("launcher.missing"), "A long show name that wraps"),
+                    String(format: loc("launcher.unreachable"), "A long show name that wraps"),
                     removing: URL(fileURLWithPath: "/x"))
                 content.layoutSubtreeIfNeeded()
                 try assertInside(content, name: "\(name.rawValue) \(state)")
