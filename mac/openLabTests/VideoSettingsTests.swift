@@ -3397,7 +3397,9 @@ extension VideoSettingsTests {
         try pressReturn(in: window)
         XCTAssertTrue(window.isVisible, "Workspace Settings stays open")
         XCTAssertNil(field.currentEditor(), "the field ended editing")
-        await settled(sc) { rig.store.model?.stages.first { $0.id == ModelID(self.stageB) }?.raw["name"]?.stringValue == "Cyclorama" }
+        await settled(sc) {
+            rig.store.model?.stages.first { $0.id == ModelID(self.stageB) }?.raw["name"]?.stringValue == "Cyclorama"
+        }
     }
 
     /// The same for a route's name on Output Routing.
