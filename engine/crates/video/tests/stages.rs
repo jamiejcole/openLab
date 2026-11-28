@@ -698,11 +698,14 @@ fn answered(replies: &[ServerMessage], id: openlab_core::protocol::RequestId) ->
     )
 }
 
-/// #795 S7: `set_stand_back` is answered at once when nothing changes (the app's engine watch
-/// asks that every second); one whose stage host hung before doing it is answered when the
-/// supervisor kills that stage host, never left waiting.
+/// #795 S7: `set_stand_back` waits for the stage host to have done it even when nothing changes
+/// (the app's engine watch asks that every second: after a hung engine recovers, its answer must
+/// not come before the stage host, standing back for that silence, covers again); one whose
+/// stage host hung before doing it is answered when the supervisor kills that stage host, never
+/// left waiting; with no stage host it is answered at once.
 #[test]
-fn set_stand_back_is_answered_at_once_when_nothing_changes_and_when_its_stage_host_is_killed() {
+fn set_stand_back_waits_for_the_stage_host_when_nothing_changes_and_is_answered_when_it_is_killed()
+{
     let hand = HandClock::new();
     let mut s = menu_bar_show(&hand, &[]);
     assert!(matches!(
@@ -714,7 +717,15 @@ fn set_stand_back_is_answered_at_once_when_nothing_changes_and_when_its_stage_ho
         id,
         request: Request::SetStandBack { on: true },
     });
-    assert!(answered(&replies, id), "the same again: answered at once");
+    assert!(
+        !answered(&replies, id),
+        "the same again: waits for the stage host too"
+    );
+    assert_eq!(s.control().stand_back_answers_held(), 1);
+    assert!(
+        s.wait_for(|c| c.stand_back_answers_held() == 0),
+        "answered once the stage host did it"
+    );
     let first = s.control().stage_host_pid().expect("a stage host runs");
     let queued = s.control_mut().hang_stage_host();
     assert!(s.wait_for(|_| queued.load(std::sync::atomic::Ordering::SeqCst)));
@@ -747,6 +758,16 @@ fn set_stand_back_is_answered_at_once_when_nothing_changes_and_when_its_stage_ho
     );
     assert_eq!(s.control().stand_back_answers_held(), 0);
     assert!(!alive(first), "the hung stage host was killed");
+
+    // No stage host to wait for: answered at once.
+    let ws = with_stages(vec![], vec![stage(1)]);
+    let mut bare = show_patient(ws.clone(), config(&ws));
+    let id = bare.request_id();
+    let replies = bare.send(ClientMessage::Request {
+        id,
+        request: Request::SetStandBack { on: true },
+    });
+    assert!(answered(&replies, id), "{replies:?}");
 }
 
 /// A stage host slow to start (here a second of real time before it runs, while the

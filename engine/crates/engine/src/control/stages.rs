@@ -94,7 +94,7 @@ pub(super) struct Stages {
     pub(super) stand_back: bool,
     /// The last `stand_back` sent to a stage host's link (its `seq`).
     stand_back_seq: u64,
-    /// `set_stand_back` requests that changed it, each answered once the stage host has said it
+    /// `set_stand_back` requests, each answered once the stage host has said it
     /// did the `stand_back` with that `seq` or a later one (or stopped), oldest first.
     stand_back_answers: Vec<(u64, RequestId, ReplyTx)>,
     /// The operator's app as last heard (`set_app`): connected or not, and its process id.
@@ -247,11 +247,13 @@ impl Engine {
     }
 
     /// `set_stand_back`: told to the stage host now, and again to each one that starts. The
-    /// app's request (`answer`) that changes it is answered only once the stage host has moved
-    /// its window: the app raises its own black on that display only then, so its black is never
-    /// over the stage's picture (#795). At once when no stage host is up to wait for.
+    /// app's request (`answer`) is answered only once the stage host has done it: the app raises
+    /// its own black on that display only then, so its black is never over the stage's picture
+    /// (#795). That holds for one that changes nothing too: the app's engine watch asks it every
+    /// second, and its answer after a hung engine recovers must not come before a stage host
+    /// standing back for that silence covers again. At once when no stage host is up to wait for.
     pub(super) fn set_stand_back(&mut self, on: bool, answer: Option<(RequestId, ReplyTx)>) {
-        let changed = std::mem::replace(&mut self.stages.stand_back, on) != on;
+        self.stages.stand_back = on;
         let s = &mut self.stages;
         s.stand_back_seq = s.stand_back_seq.wrapping_add(1);
         let seq = s.stand_back_seq;
@@ -263,7 +265,7 @@ impl Engine {
             None => false,
         };
         if let Some((id, to)) = answer {
-            if sent && changed {
+            if sent {
                 if s.stand_back_answers.len() >= MAX_STAND_BACK_ANSWERS {
                     let (_, id, to) = s.stand_back_answers.remove(0);
                     reply(&to, ok(id, None));

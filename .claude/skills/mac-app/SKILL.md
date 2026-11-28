@@ -377,7 +377,7 @@ Stack rules (Swift 6, AppKit, macOS 12.0, no SwiftUI/Observation/third-party pac
 
 - Every `isFlipped` override is `nonisolated` (a constant): AppKit asks it from its display cycle, and the Swift 6 executor check an isolated override gets crashed the app there (#795 S5; `scripts/check-repo.sh` enforces it).
 - Every alert, sheet and panel goes through `StandBack.swift` (`StandBack.runModal`, `StandBack.beginSheet`; `AppController.alerts` wraps any `WorkspaceAlerts` in `StandingBackAlerts`); `scripts/check-repo.sh` fails on a site that does not. While one is up the stage and the app's black on the display with the menu bar stand back (skill `video`), so the operator sees it; Esc keeps AppKit's behaviour (a Cancel button takes it; an OK-only alert has none) after the key monitor's panic.
-  - Once it is answered the app's black comes back only after the engine says the stage covers again (skill `video`).
+  - Once it is answered the app's black comes back when the engine says the stage covers again, or at most `AppController.standBackLimit` (250 ms) after the off is sent (skill `video`).
 - The engine alarm (`EngineAlarmPanel`) and the notes notice (`NotesNoticePanel`) are standard `NSAlert` windows (`FloatingAlert`: critical style and app icon for the alarm, bold message, informative text, the detail as the accessory) shown without running them modally, with our own button actions. They float, never become key on their own (`becomesKeyOnlyIfNeeded`, text not selectable) and block nothing, so GO and Esc keep working.
   - The offer of autosaves after an unclean end is the same alert, ordinary style, with Restore Autosaves… and Not Now.
   - OutputOverrides is a palette (`NonKeyPanel`) and the media-copy notice a footer line, not alerts.
