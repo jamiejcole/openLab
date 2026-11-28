@@ -687,6 +687,20 @@ pub enum Action {
         frames: SampleTime,
         curve: RampCurve,
     },
+    /// Turn the run's picture (a Video cue's, VID-05): from `at` its orientation is `turn`
+    /// turned by an angle that ramps from `from` to `degrees` over `frames` samples with
+    /// `curve` (0 frames: `degrees` from `at`). The ramp of `Picture(Rotation)`, its turn beside
+    /// it.
+    Turn {
+        cue: CueId,
+        run: RunId,
+        at: SampleTime,
+        turn: crate::video_geometry::Turn,
+        from: f32,
+        degrees: f32,
+        frames: SampleTime,
+        curve: RampCurve,
+    },
     /// Set the duck gain of the run's voice (the mixer's separate per-voice `Duck` stage, which
     /// multiplies the rest of its gains) to `gain` (linear) with a ramp of `frames` samples from
     /// sample `at`, even in dB; `frames` 0 is the de-zipper, or at once on the voice's start

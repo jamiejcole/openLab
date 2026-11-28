@@ -331,7 +331,10 @@ fn geometry_fields_are_set_one_at_a_time_undone_and_redone() {
             fields(&[
                 ("fill_stage", json!(false)),
                 ("translation", json!({"x": 10.0, "y": -20.0})),
-                ("rotation", json!(45)),
+                (
+                    "orientation",
+                    serde_json::to_value(Orientation::about_axis(Axis::Z, 45.0)).unwrap(),
+                ),
                 (
                     "crop",
                     json!({"top": 1, "bottom": 2, "left": 3, "right": 4}),
@@ -346,7 +349,7 @@ fn geometry_fields_are_set_one_at_a_time_undone_and_redone() {
     assert_eq!(g.opacity, 0.5);
     assert!(!g.fill_stage && !g.smooth);
     assert_eq!(g.translation, Pair { x: 10.0, y: -20.0 });
-    assert_eq!(g.rotation, 45.0);
+    assert_eq!(g.orientation, Orientation::about_axis(Axis::Z, 45.0));
     assert_eq!(g.crop.right, 4.0);
     assert_eq!(g.layer, 7);
     assert_eq!(g.fill_style, FillStyle::Stretch);
@@ -375,7 +378,11 @@ fn geometry_out_of_range_is_refused_field_by_field() {
         ("opacity", json!(1.01), "opacity"),
         ("opacity", json!(-0.01), "opacity"),
         ("layer", json!(1001), "layer"),
-        ("rotation", json!(360.5), "rotation"),
+        (
+            "orientation",
+            json!({"w": 1, "x": 1, "y": 0, "z": 0}),
+            "orientation",
+        ),
         ("scale", json!({"x": 101, "y": 1}), "scale.x"),
         ("scale", json!({"x": 1, "y": -101}), "scale.y"),
         ("translation", json!({"x": 0, "y": 70000}), "translation.y"),
@@ -389,6 +396,11 @@ fn geometry_out_of_range_is_refused_field_by_field() {
             "crop",
             json!({"top": 0, "bottom": 0, "left": 0, "right": 16385}),
             "crop.right",
+        ),
+        (
+            "orientation",
+            json!({"w": 3, "x": 4, "y": 0, "z": 0}),
+            "orientation",
         ),
     ] {
         refused_value(ws.apply(set(1, fields(&[(key, value)]))), field);
@@ -843,7 +855,7 @@ fn ganged_default_and_pasted_levels_are_a_video_cues_as_an_audio_cues() {
 
 fn fade_geometry(ws: &Workspace, n: u128) -> FadeGeometry {
     match &ws.find_cue(cue_id(n)).unwrap().kind {
-        CueKind::Fade { geometry, .. } => *geometry,
+        CueKind::Fade { geometry, .. } => **geometry,
         other => panic!("{other:?}"),
     }
 }
@@ -934,6 +946,10 @@ fn every_path_refuses_a_fade_cues_picture_values_out_of_range() {
         ),
         (json!({"scale": {"y": -101}}), "geometry.scale.y"),
         (json!({"rotation": 361}), "geometry.rotation"),
+        (
+            json!({"orientation": {"w": 0.5, "x": 0, "y": 0, "z": 0}}),
+            "geometry.orientation",
+        ),
     ] {
         refused_value(ws.apply(set(4, fields(&[("geometry", value)]))), field);
     }

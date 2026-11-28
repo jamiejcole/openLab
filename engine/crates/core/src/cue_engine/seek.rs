@@ -9,7 +9,7 @@ use crate::cue::CueKind;
 use crate::fade_curve::RampCurve;
 use crate::model::CueId;
 
-use super::level::Level;
+use super::level::{self, Level};
 use super::run::{DuckLevel, Loaded, Phase, Run, Slot, Voice};
 use super::time::SampleTime;
 use super::types::{Action, EngineWarning, RunId};
@@ -286,17 +286,19 @@ impl CueEngine {
 fn regive_levels(cue: CueId, run: &mut Run, at: SampleTime, cx: &mut Ctx) {
     let voice: RunId = run.run;
     for (&param, level) in &run.levels {
-        cx.out.push(Action::Ramp {
+        let now = level.value(at);
+        let held = Action::Ramp {
             cue,
             run: voice,
             at,
             param,
-            gain: level.value(at),
+            gain: now,
             frames: 0,
             curve: RampCurve::LINEAR,
-        });
+        };
+        cx.out.push(level::with_turn(held, level.turn, now));
         if let Some(frames) = moving(level, at) {
-            cx.out.push(Action::Ramp {
+            let rest = Action::Ramp {
                 cue,
                 run: voice,
                 at,
@@ -304,7 +306,8 @@ fn regive_levels(cue: CueId, run: &mut Run, at: SampleTime, cx: &mut Ctx) {
                 gain: level.to,
                 frames,
                 curve: level.curve.clone(),
-            });
+            };
+            cx.out.push(level::with_turn(rest, level.turn, now));
         }
     }
     let duck = run.duck;

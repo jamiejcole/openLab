@@ -631,6 +631,7 @@ impl RuntimeChange {
             | Action::PauseVoice { .. }
             | Action::ResumeVoice { .. }
             | Action::Ramp { .. }
+            | Action::Turn { .. }
             | Action::DevampVoice { .. }
             | Action::DuckVoice { .. }
             | Action::SetArmed { .. }

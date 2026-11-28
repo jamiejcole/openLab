@@ -12,7 +12,9 @@ use crate::cue::{
 };
 use crate::fade_curve::RampCurve;
 use crate::model::{CueId, Workspace};
-use crate::video_geometry::PictureParam;
+use crate::video_geometry::{Orientation, PictureParam, Turn};
+
+use super::types::Action;
 
 use super::time::SampleTime;
 
@@ -38,6 +40,35 @@ impl LevelParam {
             Self::Picture(p) => Some(p),
             _ => None,
         }
+    }
+}
+
+/// `action` (a `Ramp`) as the binary is to carry it out: a picture's turn angle with its turn
+/// goes as a `Turn` from `from`; anything else is left as it is.
+pub(super) fn with_turn(action: Action, turn: Option<Turn>, from: f32) -> Action {
+    match (action, turn) {
+        (
+            Action::Ramp {
+                cue,
+                run,
+                at,
+                param: LevelParam::Picture(PictureParam::Rotation),
+                gain,
+                frames,
+                curve,
+            },
+            Some(turn),
+        ) => Action::Turn {
+            cue,
+            run,
+            at,
+            turn,
+            from,
+            degrees: gain,
+            frames,
+            curve,
+        },
+        (action, _) => action,
     }
 }
 
@@ -249,10 +280,13 @@ pub struct LevelRamp {
     /// The sample the ramp ends on; at or before the sample asked about when it is not moving.
     pub end: SampleTime,
     pub curve: RampCurve,
+    /// A picture's turn angle's turn (`Picture(Rotation)` only).
+    pub turn: Option<Turn>,
 }
 
 /// A gain a Fade cue has set or is moving: a ramp from `from` on sample `start` to `to` on
-/// `start + frames`, then `to`.
+/// `start + frames`, then `to`. A picture's turn (`Picture(Rotation)`) holds the turn its
+/// angle turns.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Level {
     /// The Fade cue and run (`seq`) moving it, while that fade may still move it.
@@ -262,6 +296,7 @@ pub(super) struct Level {
     pub start: SampleTime,
     pub frames: SampleTime,
     pub curve: RampCurve,
+    pub turn: Option<Turn>,
 }
 
 impl Level {
@@ -273,7 +308,13 @@ impl Level {
             start: at,
             frames: 0,
             curve: RampCurve::LINEAR,
+            turn: None,
         }
+    }
+
+    /// The picture's orientation on sample `at` while it turns (`None`: not a turn).
+    pub fn orientation(&self, at: SampleTime) -> Option<Orientation> {
+        self.turn.map(|t| t.at(f64::from(self.value(at))))
     }
 
     /// The gain on sample `at` (the start value for a sample before the ramp starts).

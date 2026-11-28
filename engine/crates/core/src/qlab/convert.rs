@@ -39,7 +39,9 @@ use crate::validate::{
 use crate::video::{
     MAX_ROUTES, MAX_STAGES, OutputRoute, Region, RouteScaling, Stage, fill_guide_colours,
 };
-use crate::video_geometry::{Crop, FadeGeometry, FillStyle, Pair, VideoGeometry};
+use crate::video_geometry::{
+    Crop, FadeGeometry, FillStyle, Orientation, Pair, RotationType, VideoGeometry,
+};
 use crate::video_sound::VideoSound;
 use crate::video_timing::VideoTiming;
 use crate::{MAX_CUE_LAYER, OUTPUT_MAX_DB_RANGE, OUTPUT_MIN_DB_RANGE};
@@ -1522,6 +1524,14 @@ impl Converter<'_, '_> {
             },
             scale_locked: ar.boolean(f.get("preserveAspectRatio"))?.unwrap_or(true),
             fade_rotation: ar.boolean(f.get("doRotation"))?.unwrap_or(false),
+            // QLab's rotation types: 0 a 3D orientation, 1 to 3 one axis (OSC, manual p. 552).
+            rotation_type: match num(ar, f, "rotationType")? {
+                Some(1) => RotationType::X,
+                Some(2) => RotationType::Y,
+                Some(3) => RotationType::Z,
+                _ => RotationType::Orientation,
+            },
+            orientation: Orientation::UPRIGHT,
             rotation: ar.number(f.get("rotation"))?.unwrap_or(0.0),
         };
         if ar.boolean(f.get("doRate"))?.unwrap_or(false) {
@@ -1542,7 +1552,7 @@ impl Converter<'_, '_> {
             } else {
                 FadeMode::Absolute
             },
-            geometry,
+            geometry: Box::new(geometry),
         })
     }
 
@@ -1672,7 +1682,7 @@ impl Converter<'_, '_> {
                 y: ar.number(f.get("scaleY"))?.unwrap_or(1.0),
             },
             scale_locked: ar.boolean(f.get("preserveAspectRatio"))?.unwrap_or(true),
-            rotation: 0.0,
+            orientation: Orientation::UPRIGHT,
             crop: Crop {
                 top: number("cropTop")?,
                 bottom: number("cropBottom")?,

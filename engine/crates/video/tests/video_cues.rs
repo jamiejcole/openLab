@@ -8087,7 +8087,7 @@ fn picture_fade(
             },
             stop_target_when_done: false,
             mode,
-            geometry,
+            geometry: Box::new(geometry),
         },
     )
 }

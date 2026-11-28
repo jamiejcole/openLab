@@ -1093,7 +1093,7 @@ fn fade_levels_modes_curves_and_domains_convert() {
                 levels.clone(),
                 *stop_target_when_done,
                 *mode,
-                *geometry,
+                **geometry,
             )
         }
         other => panic!("{other:?}"),

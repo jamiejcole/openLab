@@ -13,7 +13,7 @@ use std::collections::BTreeSet;
 use crate::cue::{CueKind, LevelLimits};
 use crate::fade_curve::RampCurve;
 use crate::model::CueId;
-use crate::video_geometry::PictureParam;
+use crate::video_geometry::{PictureParam, Turn};
 
 use super::level::{self, Level, LevelEdit, LevelParam};
 use super::run::{Phase, Slot, Voice};
@@ -136,6 +136,30 @@ impl CueEngine {
                 continue;
             }
             run.geometry = Some(*now);
+            // A turn a Fade holds or makes, the orientation edited: the edit's orientation from
+            // now on, at once (a jump between two orientations has no one way to go).
+            let turned = LevelParam::Picture(PictureParam::Rotation);
+            if now.orientation != was.orientation && run.levels.contains_key(&turned) {
+                let at = run.commit(cx.now.max(started));
+                let turn = Turn::from(now.orientation);
+                let held = Level {
+                    turn: Some(turn),
+                    ..Level::held(0.0, at, None)
+                };
+                if let Some(was) = run.levels.insert(turned, held) {
+                    ended.extend(was.owner);
+                }
+                cx.out.push(Action::Turn {
+                    cue: *id,
+                    run: run.run,
+                    at,
+                    turn,
+                    from: 0.0,
+                    degrees: 0.0,
+                    frames: 0,
+                    curve: RampCurve::LINEAR,
+                });
+            }
             for p in PictureParam::ALL {
                 let param = LevelParam::Picture(p);
                 if p.of(now) == p.of(&was) || !run.levels.contains_key(&param) {
@@ -154,6 +178,7 @@ impl CueEngine {
                         start: at,
                         frames,
                         curve: RampCurve::LINEAR,
+                        turn: None,
                     };
                 }
                 cx.out.push(Action::Ramp {
@@ -234,6 +259,7 @@ impl CueEngine {
                         start: at,
                         frames,
                         curve: RampCurve::LINEAR,
+                        turn: held.turn,
                     };
                     if first_stop != to {
                         // Then the rest of the way, on the fade's own time. It may be dated past
@@ -248,6 +274,7 @@ impl CueEngine {
                             start: on,
                             frames: rest,
                             curve: curve_left,
+                            turn: held.turn,
                         };
                         last = last.max(on);
                     }
@@ -267,6 +294,7 @@ impl CueEngine {
                         start: at,
                         frames: span,
                         curve,
+                        turn: held.turn,
                     };
                 }
             }

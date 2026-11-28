@@ -350,6 +350,13 @@
                   },
                   "scale_locked": true,
                   "fade_rotation": false,
+                  "rotation_type": "orientation",
+                  "orientation": {
+                    "w": 1.0,
+                    "x": 0.0,
+                    "y": 0.0,
+                    "z": 0.0
+                  },
                   "rotation": 0.0
                 }
               }

@@ -109,6 +109,13 @@ impl CueEngine {
                     .collect(),
                 _ => Vec::new(),
             };
+            // Its turn, from the picture's own orientation where no Fade has turned it.
+            let turning = match &c.kind {
+                CueKind::Video { geometry, .. } if c.id == target => picture
+                    .turn_target(relative)
+                    .map(|t| (t, geometry.orientation)),
+                _ => None,
+            };
             let before = self.state(c.id);
             let Some(Slot::Active(run)) = self.slots.get_mut(&c.id) else {
                 continue;
@@ -173,6 +180,7 @@ impl CueEngine {
                         start,
                         frames: heard_frames,
                         curve: heard_curve.clone(),
+                        turn: None,
                     },
                 );
                 fade.ramps.push(FadeRamp {
@@ -223,6 +231,7 @@ impl CueEngine {
                         start,
                         frames,
                         curve: picture_curve.clone(),
+                        turn: None,
                     },
                 );
                 if run.geometry.is_none()
@@ -236,6 +245,53 @@ impl CueEngine {
                     param,
                     gain: to,
                     from,
+                    lead: start.saturating_sub(at).saturating_add(offset),
+                    frames,
+                });
+            }
+            if let Some((wanted, own)) = turning {
+                let param = LevelParam::Picture(PictureParam::Rotation);
+                // From where it is turned now (a turn under way, else its own): about one axis,
+                // the shortest way to a 3D orientation or the typed degrees about one axis.
+                let now = (run.levels.get(&param))
+                    .and_then(|l| l.orientation(start))
+                    .unwrap_or(own);
+                let (turn, degrees) = wanted.turn(now);
+                let degrees = PictureParam::Rotation.clamp(degrees) as f32;
+                moved = true;
+                cx.out.push(Action::Turn {
+                    cue: c.id,
+                    run: run.run,
+                    at: start,
+                    turn,
+                    from: 0.0,
+                    degrees,
+                    frames,
+                    curve: picture_curve.clone(),
+                });
+                run.levels.insert(
+                    param,
+                    Level {
+                        owner: Some((cue, seq)),
+                        from: 0.0,
+                        to: degrees,
+                        start,
+                        frames,
+                        curve: picture_curve.clone(),
+                        turn: Some(turn),
+                    },
+                );
+                if run.geometry.is_none()
+                    && let CueKind::Video { geometry, .. } = &c.kind
+                {
+                    run.geometry = Some(*geometry);
+                }
+                fade.ramps.push(FadeRamp {
+                    cue: c.id,
+                    seq: run.seq,
+                    param,
+                    gain: degrees,
+                    from: 0.0,
                     lead: start.saturating_sub(at).saturating_add(offset),
                     frames,
                 });
@@ -317,8 +373,12 @@ impl CueEngine {
             }
             run.committed = when;
             let gain = level.value(when);
-            *level = Level::held(gain, when, keep.then_some((cue, seq)));
-            cx.out.push(Action::Ramp {
+            let turn = level.turn;
+            *level = Level {
+                turn,
+                ..Level::held(gain, when, keep.then_some((cue, seq)))
+            };
+            let ramp = Action::Ramp {
                 cue: r.cue,
                 run: voice,
                 at: when,
@@ -326,7 +386,8 @@ impl CueEngine {
                 gain,
                 frames: 0,
                 curve: level.curve.clone(),
-            });
+            };
+            cx.out.push(level::with_turn(ramp, turn, gain));
         }
         self.unfade(cue, fade, at, cx);
     }
@@ -401,15 +462,18 @@ impl CueEngine {
                 (true, false) => level::limit_gain(limits, r.gain_at(length, curve)),
                 (false, _) => r.gain,
             };
+            let from = level.value(start);
+            let turn = level.turn;
             *level = Level {
                 owner: Some((cue, seq)),
-                from: level.value(start),
+                from,
                 to: gain,
                 start,
                 frames: heard_frames,
                 curve: heard_curve,
+                turn,
             };
-            cx.out.push(Action::Ramp {
+            let ramp = Action::Ramp {
                 cue: r.cue,
                 run: voice,
                 at: start,
@@ -417,7 +481,8 @@ impl CueEngine {
                 gain,
                 frames,
                 curve: curve.clone(),
-            });
+            };
+            cx.out.push(level::with_turn(ramp, turn, from));
             if frames > 0 {
                 moving.insert(r.cue);
             }
@@ -469,6 +534,7 @@ impl CueEngine {
                     to: if moving { l.to } else { l.value(at) },
                     end: l.end(),
                     curve: l.curve.clone(),
+                    turn: l.turn,
                 }
             })
             .collect()

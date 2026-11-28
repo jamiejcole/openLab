@@ -447,7 +447,7 @@ fn picture_fade(
             },
             stop_target_when_done: false,
             mode,
-            geometry,
+            geometry: Box::new(geometry),
         },
     )
 }
@@ -458,6 +458,151 @@ fn opacity_fade(n: u128, seconds: f64, to: f64) -> Cue {
         g.fade_opacity = true;
         g.opacity = to;
     })
+}
+
+/// Each turn: (turn, from, degrees).
+fn turns(actions: &[Action]) -> Vec<(Turn, f32, f32)> {
+    actions
+        .iter()
+        .filter_map(|a| match a {
+            Action::Turn {
+                turn,
+                from,
+                degrees,
+                ..
+            } => Some((*turn, *from, *degrees)),
+            _ => None,
+        })
+        .collect()
+}
+
+fn turn_fade(
+    n: u128,
+    rotation_type: RotationType,
+    mode: FadeMode,
+    set: impl FnOnce(&mut FadeGeometry),
+) -> Cue {
+    picture_fade(n, 1, 2.0, FadeCurve::Linear, mode, |g| {
+        g.fade_rotation = true;
+        g.rotation_type = rotation_type;
+        set(g);
+    })
+}
+
+/// A 3D Fade turns its target the shortest way to its orientation: 270 about Y is reached as
+/// 90 the other way, along the Fade's curve over its duration (#870 "Fade rotation, 3D
+/// orientation").
+#[test]
+fn a_3d_turn_goes_the_shortest_way_to_the_fades_orientation() {
+    let fade = turn_fade(2, RotationType::Orientation, FadeMode::Absolute, |g| {
+        g.orientation = Orientation::about_axis(Axis::Y, 270.0);
+    });
+    let mut rig = rig(vec![video_on(1, Some(stage_id(1))), fade]);
+    rig.start(0, 1);
+    let go = rig.start(0, 2);
+    let t = turns(&go);
+    assert_eq!(t.len(), 1);
+    let (turn, from, degrees) = t[0];
+    assert_eq!(from, 0.0);
+    assert!((degrees - 90.0).abs() < 1e-4, "{degrees}");
+    assert!(turn.base.near(Orientation::UPRIGHT, 1e-12));
+    assert!(
+        turn.at(f64::from(degrees))
+            .near(Orientation::about_axis(Axis::Y, 270.0), 1e-6)
+    );
+    assert!(picture_ramps(&go).is_empty(), "only the turn moves");
+}
+
+/// A single-axis Fade turns its typed degrees about its axis, the long way: 360 about X is a
+/// full turn ending upright (#870 "Fade rotation, single axis").
+#[test]
+fn a_single_axis_turn_goes_its_typed_degrees() {
+    let fade = turn_fade(2, RotationType::X, FadeMode::Absolute, |g| {
+        g.rotation = 360.0
+    });
+    let mut rig = rig(vec![video_on(1, Some(stage_id(1))), fade]);
+    rig.start(0, 1);
+    let (turn, _, degrees) = turns(&rig.start(0, 2))[0];
+    assert_eq!(degrees, 360.0);
+    assert_eq!(turn.axis, [1.0, 0.0, 0.0]);
+    assert!(
+        turn.at(180.0)
+            .near(Orientation::about_axis(Axis::X, 180.0), 1e-9)
+    );
+    assert!(turn.at(360.0).near(Orientation::UPRIGHT, 1e-9));
+}
+
+/// Rotation unticked never turns the target, whatever orientation is typed (#870 "Rotation
+/// unticked").
+#[test]
+fn an_unticked_rotation_never_turns_the_target() {
+    let fade = picture_fade(2, 1, 1.0, FadeCurve::Linear, FadeMode::Absolute, |g| {
+        g.orientation = Orientation::about_axis(Axis::Y, 90.0);
+        g.fade_opacity = true;
+        g.opacity = 0.5;
+    });
+    let mut rig = rig(vec![video_on(1, Some(stage_id(1))), fade]);
+    rig.start(0, 1);
+    let go = rig.start(0, 2);
+    assert!(turns(&go).is_empty());
+    assert_eq!(picture_ramps(&go).len(), 1);
+}
+
+/// A second Fade turning a picture mid-turn starts from where the first has it: its base is the
+/// first turn's orientation then; a pause holds the turn and a resume carries it on.
+#[test]
+fn a_turn_taken_over_mid_way_starts_where_the_picture_is_and_a_pause_holds_it() {
+    let first = turn_fade(2, RotationType::Z, FadeMode::Absolute, |g| {
+        g.rotation = 180.0
+    });
+    let second = turn_fade(3, RotationType::Orientation, FadeMode::Absolute, |g| {
+        g.orientation = Orientation::UPRIGHT;
+    });
+    let mut rig = rig(vec![video_on(1, Some(stage_id(1))), first, second]);
+    rig.start(0, 1);
+    rig.start(0, 2);
+    // Halfway through its 2 s: 90 about Z.
+    let paused = rig.pause(1000, 2);
+    let (held, from, degrees) = turns(&paused)[0];
+    assert_eq!(from, degrees, "held where it is");
+    assert!((degrees - 90.0).abs() < 0.01, "{degrees}");
+    assert!(
+        held.at(f64::from(degrees))
+            .near(Orientation::about_axis(Axis::Z, 90.0), 1e-4)
+    );
+    let resumed = rig.resume(1500, 2);
+    let (again, from, degrees) = turns(&resumed)[0];
+    assert_eq!(again, held);
+    assert!((from - 90.0).abs() < 0.01 && degrees == 180.0);
+    // The second takes it over from where it is then: back to upright, the shortest way.
+    let go = rig.start(1500, 3);
+    let (turn, from, degrees) = turns(&go)[0];
+    assert_eq!(from, 0.0);
+    assert!(turn.base.near(Orientation::about_axis(Axis::Z, 90.0), 1e-4));
+    assert!((degrees - 90.0).abs() < 0.01);
+    assert!(turn.at(f64::from(degrees)).near(Orientation::UPRIGHT, 1e-4));
+}
+
+/// The target's own orientation edited while a Fade turns it takes the turn over at once: the
+/// picture is drawn at the edit (#870 "Editing while it fades", the turn).
+#[test]
+fn an_orientation_edit_takes_a_turn_over() {
+    let fade = turn_fade(2, RotationType::Y, FadeMode::Absolute, |g| {
+        g.rotation = 90.0
+    });
+    let mut rig = rig(vec![video_on(1, Some(stage_id(1))), fade]);
+    rig.start(0, 1);
+    rig.start(0, 2);
+    let edited = Orientation::about_axis(Axis::X, 10.0);
+    if let CueKind::Video { geometry, .. } = &mut rig.find_mut(1).kind {
+        geometry.orientation = edited;
+    }
+    rig.engine.model_changed();
+    let t = turns(&rig.tick(1000));
+    assert_eq!(t.len(), 1);
+    let (turn, from, degrees) = t[0];
+    assert_eq!((from, degrees), (0.0, 0.0));
+    assert_eq!(turn.base, edited);
 }
 
 /// Each picture ramp: (cue, param, at, to, frames, curve).
@@ -552,7 +697,7 @@ fn a_relative_picture_fade_multiplies_opacity_and_scale_and_adds_to_position_and
         geometry.opacity = 0.8;
         geometry.translation = Pair { x: 50.0, y: -20.0 };
         geometry.scale = Pair { x: 3.0, y: 0.5 };
-        geometry.rotation = 300.0;
+        geometry.orientation = Orientation::about_axis(Axis::Z, 300.0);
     }
     let fade = picture_fade(2, 1, 1.0, FadeCurve::Linear, FadeMode::Relative, |g| {
         g.fade_opacity = true;
@@ -562,11 +707,19 @@ fn a_relative_picture_fade_multiplies_opacity_and_scale_and_adds_to_position_and
         g.fade_scale = true;
         g.scale = Pair { x: 2.0, y: 2.0 };
         g.fade_rotation = true;
+        g.rotation_type = RotationType::Z;
         g.rotation = 90.0;
     });
     let mut rig = rig(vec![target, fade]);
     rig.start(0, 1);
     let go = rig.start(0, 2);
+    // The turn: 90 degrees more about Z from where it stands.
+    let (turn, from, degrees) = turns(&go)[0];
+    assert_eq!((from, degrees), (0.0, 90.0));
+    assert!(
+        turn.at(f64::from(degrees))
+            .near(Orientation::about_axis(Axis::Z, 390.0), 1e-6)
+    );
     let to: Vec<(PictureParam, f32)> = picture_ramps(&go).iter().map(|r| (r.1, r.3)).collect();
     assert_eq!(
         to,
@@ -576,8 +729,6 @@ fn a_relative_picture_fade_multiplies_opacity_and_scale_and_adds_to_position_and
             (PictureParam::TranslationY, -10.0),
             (PictureParam::ScaleX, 6.0),
             (PictureParam::ScaleY, 1.0),
-            // Within its range: 390 would be past a turn.
-            (PictureParam::Rotation, 360.0),
         ]
     );
     // Run again from where the first left them: relative to the values now.

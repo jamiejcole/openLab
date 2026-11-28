@@ -848,7 +848,7 @@ pub enum CueKind {
         /// What it does to a Video target's picture (VID-05), read in `mode` as the levels are.
         /// Absent in a file: nothing.
         #[serde(default)]
-        geometry: crate::video_geometry::FadeGeometry,
+        geometry: Box<crate::video_geometry::FadeGeometry>,
     },
     Group {
         mode: GroupMode,

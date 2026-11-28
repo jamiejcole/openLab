@@ -828,7 +828,7 @@ mod tests {
                 picture: 4,
                 geometry: VideoGeometry {
                     fill_stage: false,
-                    rotation: -30.0,
+                    orientation: crate::Orientation::about_axis(crate::Axis::Y, -30.0),
                     opacity: 0.25,
                     layer: 0,
                     smooth: false,
@@ -955,15 +955,34 @@ mod tests {
                 at: 48_000,
                 frames: 144_000,
                 curve: crate::FadeCurve::SCurve.into(),
+                turn: None,
             },
         };
         let good = ramp(PictureParam::TranslationX, -300.5, 1200.0);
         let line = encode(&good).unwrap();
         assert_eq!(decode_to_stage(line.as_bytes()).unwrap(), good);
+        // A turn reads back with its rotation ramp.
+        let mut turned = ramp(PictureParam::Rotation, 0.0, 150.0);
+        if let ToStage::Ramp { ramp, .. } = &mut turned {
+            ramp.turn = Some(crate::Turn {
+                base: crate::Orientation::about_axis(crate::Axis::X, 20.0),
+                axis: [0.0, 1.0, 0.0],
+            });
+        }
+        let line = encode(&turned).unwrap();
+        assert_eq!(decode_to_stage(line.as_bytes()).unwrap(), turned);
+        let mut bad_turn = turned.clone();
+        if let ToStage::Ramp { ramp, .. } = &mut bad_turn {
+            ramp.turn = Some(crate::Turn {
+                base: crate::Orientation::UPRIGHT,
+                axis: [0.0, 2.0, 0.0],
+            });
+        }
         for bad in [
             ramp(PictureParam::Opacity, 1.0, 1.01),
             ramp(PictureParam::Rotation, 361.0, 0.0),
             ramp(PictureParam::ScaleY, 1.0, -101.0),
+            bad_turn,
         ] {
             let line = serde_json::to_string(&bad).unwrap();
             assert!(matches!(

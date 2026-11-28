@@ -880,6 +880,7 @@ fn in_progress_ramps_can_be_read_back_for_a_restart() {
             to: 0.0,
             end: 4000,
             curve: RampCurve::from(FadeCurve::Linear),
+            turn: None,
         }]
     );
     rig.pause(1000, 2);
@@ -891,6 +892,7 @@ fn in_progress_ramps_can_be_read_back_for_a_restart() {
             to: 0.75,
             end: 1000,
             curve: RampCurve::from(FadeCurve::Linear),
+            turn: None,
         }]
     );
     assert!(rig.engine.fade_ramps(id(2), 2000).is_empty());
