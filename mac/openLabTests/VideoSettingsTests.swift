@@ -3271,30 +3271,6 @@ extension VideoSettingsTests {
 // MARK: #869: the Video pages answer a real click and Return
 
 extension VideoSettingsTests {
-    /// A press and release of the left button at the middle of `view`, sent through its window as
-    /// the window server would: a view drawn over the control, or a table or recogniser taking the
-    /// press, leaves the control unpressed. The release is queued first, as the control's own
-    /// tracking loop takes it.
-    private func userClick(_ view: NSView, file: StaticString = #filePath, line: UInt = #line) throws {
-        let window = try XCTUnwrap(view.window, file: file, line: line)
-        window.contentView?.layoutSubtreeIfNeeded()
-        let p = view.convert(NSPoint(x: view.bounds.midX, y: view.bounds.midY), to: nil)
-        func mouse(_ type: NSEvent.EventType) throws -> NSEvent {
-            try XCTUnwrap(
-                NSEvent.mouseEvent(
-                    with: type, location: p, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
-                    windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1),
-                file: file, line: line)
-        }
-        let hit = window.contentView?.hitTest(window.contentView?.superview?.convert(p, from: nil) ?? p)
-        XCTAssertTrue(
-            hit === view || hit?.isDescendant(of: view) == true, "the click lands on \(String(describing: hit))",
-            file: file, line: line)
-        NSApp.postEvent(try mouse(.leftMouseUp), atStart: false)
-        window.sendEvent(try mouse(.leftMouseDown))
-        _ = NSApp.nextEvent(matching: .leftMouseUp, until: .distantPast, inMode: .default, dequeue: true)
-    }
-
     /// A key press of Return as the window receives it: key equivalents first, then the responder chain.
     private func pressReturn(in window: NSWindow) throws {
         let event = try XCTUnwrap(
@@ -3380,6 +3356,28 @@ extension VideoSettingsTests {
         await settled(sc) { rig.store.model?.routes.isEmpty == true }
     }
 
+    /// Types `text` in `field` and sends Return as the window dispatches it. Asserts what keeps
+    /// Workspace Settings open: Done is the window's default button (so Return would close it),
+    /// and the pane takes Return from the field's editor, ending the editing. Once editing has
+    /// ended, the same Return reaches Done and closes the window (the control step).
+    private func typeNameAndReturn(
+        _ field: NSTextField, text: String, pane: VideoSettingsPane, sc: WorkspaceSettingsWindowController
+    ) throws {
+        let window = try XCTUnwrap(sc.window)
+        window.makeKeyAndOrderFront(nil)
+        XCTAssertTrue(window.defaultButtonCell === sc.doneButton.cell, "Return is Done's key")
+        XCTAssertTrue(window.makeFirstResponder(field))
+        let editor = try XCTUnwrap(field.currentEditor() as? NSTextView)
+        editor.string = text
+        XCTAssertTrue(
+            pane.control(field, textView: editor, doCommandBy: #selector(NSResponder.insertNewline(_:))),
+            "the pane consumes Return, so it never reaches Done")
+        XCTAssertTrue(window.isVisible, "Workspace Settings stays open")
+        XCTAssertNil(field.currentEditor(), "the field ended editing")
+        try pressReturn(in: window)
+        XCTAssertFalse(window.isVisible, "with no field editing, the same Return presses Done")
+    }
+
     /// Type a new name in a stage's name field and press Return: the name is saved, the field
     /// ends editing and the settings window stays open.
     func testReturnInANameFieldSavesItAndKeepsWorkspaceSettingsOpen() async throws {
@@ -3387,16 +3385,7 @@ extension VideoSettingsTests {
         let pane = sc.videoPane
         sc.tabs.selectTabViewItem(withIdentifier: "video")
         await settled(sc) { pane.nameFields.count == 3 }
-        let window = try XCTUnwrap(sc.window)
-        window.makeKeyAndOrderFront(nil)
-        defer { window.orderOut(nil) }
-        let field = pane.nameFields[1]
-        XCTAssertTrue(window.makeFirstResponder(field))
-        let editor = try XCTUnwrap(field.currentEditor())
-        editor.string = "Cyclorama"
-        try pressReturn(in: window)
-        XCTAssertTrue(window.isVisible, "Workspace Settings stays open")
-        XCTAssertNil(field.currentEditor(), "the field ended editing")
+        try typeNameAndReturn(pane.nameFields[1], text: "Cyclorama", pane: pane, sc: sc)
         await settled(sc) {
             rig.store.model?.stages.first { $0.id == ModelID(self.stageB) }?.raw["name"]?.stringValue == "Cyclorama"
         }
@@ -3408,17 +3397,89 @@ extension VideoSettingsTests {
         let routing = sc.videoRoutingPane
         sc.tabs.selectTabViewItem(withIdentifier: "videoRouting")
         await settled(sc) { routing.nameFields.count == 2 }
-        let window = try XCTUnwrap(sc.window)
-        window.makeKeyAndOrderFront(nil)
-        defer { window.orderOut(nil) }
-        let field = routing.nameFields[0]
-        XCTAssertTrue(window.makeFirstResponder(field))
-        try XCTUnwrap(field.currentEditor()).string = "Front"
-        try pressReturn(in: window)
-        XCTAssertTrue(window.isVisible, "Workspace Settings stays open")
-        XCTAssertNil(field.currentEditor())
+        try typeNameAndReturn(routing.nameFields[0], text: "Front", pane: routing, sc: sc)
         await settled(sc) {
             rig.store.model?.routes.first { $0.id == ModelID(self.route1) }?.raw["name"]?.stringValue == "Front"
         }
+    }
+
+    /// Esc in a stage's name field drops what was typed: the old name shows, editing ends and
+    /// nothing is saved, then or when the field is left later.
+    func testEscInAStageNameFieldDropsTheTypedName() async throws {
+        let (rig, sc) = try await openThree()
+        let pane = sc.videoPane
+        sc.tabs.selectTabViewItem(withIdentifier: "video")
+        await settled(sc) { pane.nameFields.count == 3 }
+        let window = try XCTUnwrap(sc.window)
+        let field = pane.nameFields[1]
+        XCTAssertTrue(window.makeFirstResponder(field))
+        let editor = try XCTUnwrap(field.currentEditor() as? NSTextView)
+        editor.string = "Typed"
+        XCTAssertTrue(pane.control(field, textView: editor, doCommandBy: #selector(NSResponder.cancelOperation(_:))))
+        XCTAssertNil(field.currentEditor(), "editing ended")
+        XCTAssertEqual(field.stringValue, "Stage 2")
+        _ = await rig.store.send(command: .setStage(ModelID(stageC), .object(["type": .string("name"), "value": .string("Other")])))
+        await settled(sc) { pane.nameFields.contains { $0.stringValue == "Other" } }
+        XCTAssertEqual(
+            rig.store.model?.stages.first { $0.id == ModelID(stageB) }?.raw["name"]?.stringValue, "Stage 2",
+            "the typed name was never saved")
+    }
+
+    /// The same for a route's name on Output Routing.
+    func testEscInARouteNameFieldDropsTheTypedName() async throws {
+        let (rig, sc) = try await openG4()
+        let routing = sc.videoRoutingPane
+        sc.tabs.selectTabViewItem(withIdentifier: "videoRouting")
+        await settled(sc) { routing.nameFields.count == 2 }
+        let window = try XCTUnwrap(sc.window)
+        let field = routing.nameFields[0]
+        let old = field.stringValue
+        XCTAssertTrue(window.makeFirstResponder(field))
+        let editor = try XCTUnwrap(field.currentEditor() as? NSTextView)
+        editor.string = "Typed"
+        XCTAssertTrue(
+            routing.control(field, textView: editor, doCommandBy: #selector(NSResponder.cancelOperation(_:))))
+        XCTAssertNil(field.currentEditor())
+        XCTAssertEqual(field.stringValue, old)
+        XCTAssertEqual(
+            rig.store.model?.routes.first { $0.id == ModelID(route1) }?.raw["name"]?.stringValue, old)
+    }
+
+    /// A selected row's highlight spans the row's width at every window size: after the window
+    /// grows, it reaches the holder's right edge less its margin, on both pages.
+    func testTheSelectedRowsHighlightFollowsTheRowsWidthWhenTheWindowGrows() async throws {
+        let (_, sc) = try await openG4()
+        let window = try XCTUnwrap(sc.window)
+        window.makeKeyAndOrderFront(nil)
+        defer { window.orderOut(nil) }
+        for (tab, pane) in [("video", sc.videoPane), ("videoRouting", sc.videoRoutingPane)] {
+            sc.tabs.selectTabViewItem(withIdentifier: tab)
+            await settled(sc) { !pane.nameFields.isEmpty }
+            let id = try XCTUnwrap(pane.shown?.first?.id)
+            pane.select(id)
+            let before = pane.selectionBox.frame.width
+            var frame = window.frame
+            frame.size.width += 300
+            window.setFrame(frame, display: true)
+            window.contentView?.layoutSubtreeIfNeeded()
+            pane.holder.layoutSubtreeIfNeeded()
+            let box = pane.selectionBox.frame
+            XCTAssertGreaterThan(box.width, before + 200, "\(tab): the highlight grew with the window")
+            XCTAssertEqual(box.maxX, pane.holder.bounds.width - VideoSettingsPane.inset / 2, accuracy: 1, tab)
+            frame.size.width -= 300
+            window.setFrame(frame, display: true)
+        }
+    }
+
+    /// A click on a route's warning line, inside its block, selects the route.
+    func testClickingARouteRowsWarningLineSelectsTheRow() async throws {
+        let (_, sc) = try await open(stages: [(stageA, "Cyc", 1920, 1080)])
+        let routing = sc.videoRoutingPane
+        sc.tabs.selectTabViewItem(withIdentifier: "videoRouting")
+        await settled(sc) { routing.warningLabels.first?.stringValue == loc("settings.video.warn.noDisplay") }
+        routing.select(nil)
+        let label = try XCTUnwrap(routing.warningLabels.first)
+        try userClick(label)
+        XCTAssertNotNil(routing.selectedRow, "the warning line is part of the row")
     }
 }

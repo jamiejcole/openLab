@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import AppKit
 import Darwin
 import XCTest
 
@@ -1436,5 +1437,37 @@ extension LevelsPanel {
         controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: levelField))
         controlTextDidEndEditing(Notification(name: NSControl.textDidEndEditingNotification, object: levelField))
         gangsButton.performClick(nil)
+    }
+}
+
+extension XCTestCase {
+    /// A press and release of the left button at the middle of `view`, sent as the window server
+    /// would: both events are posted to the app's queue and the press is dispatched through
+    /// `NSApp.sendEvent` (so gesture recognisers, which `NSWindow.sendEvent` alone bypasses, see it),
+    /// while the release is left for the control's own tracking loop. Only mouse-down and
+    /// mouse-up are taken from the queue.
+    @MainActor
+    func userClick(_ view: NSView, file: StaticString = #filePath, line: UInt = #line) throws {
+        let window = try XCTUnwrap(view.window, file: file, line: line)
+        window.contentView?.layoutSubtreeIfNeeded()
+        let p = view.convert(NSPoint(x: view.bounds.midX, y: view.bounds.midY), to: nil)
+        func mouse(_ type: NSEvent.EventType) throws -> NSEvent {
+            try XCTUnwrap(
+                NSEvent.mouseEvent(
+                    with: type, location: p, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                    windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1),
+                file: file, line: line)
+        }
+        let frame = try XCTUnwrap(window.contentView?.superview, file: file, line: line)
+        let hit = window.contentView?.hitTest(frame.convert(p, from: nil))
+        XCTAssertTrue(
+            hit === view || hit?.isDescendant(of: view) == true, "the click lands on \(String(describing: hit))",
+            file: file, line: line)
+        NSApp.postEvent(try mouse(.leftMouseDown), atStart: false)
+        NSApp.postEvent(try mouse(.leftMouseUp), atStart: false)
+        if let down = NSApp.nextEvent(matching: .leftMouseDown, until: .distantPast, inMode: .default, dequeue: true) {
+            NSApp.sendEvent(down)
+        }
+        _ = NSApp.nextEvent(matching: .leftMouseUp, until: .distantPast, inMode: .default, dequeue: true)
     }
 }
