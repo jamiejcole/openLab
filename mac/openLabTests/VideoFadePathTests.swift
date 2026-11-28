@@ -577,6 +577,28 @@ extension VideoCueTests {
 
     // MARK: Path undo and reopen
 
+    /// Two drags of points one after the other are two undo steps, not one (each drag has its own
+    /// coalesce key).
+    func testTwoPathDragsAreTwoUndoSteps() async throws {
+        try await openVideoShow()
+        let id = try await pathFade()
+        chooseTool(.draw)
+        let pts = [CGPoint(x: -300, y: 100), CGPoint(x: 300, y: -100)]
+        for p in pts { clickCanvas(p) }
+        await expectPoints(id, pts, "two points")
+        chooseTool(.select)
+        let first = CGPoint(x: -300, y: -200)
+        dragCanvas(from: pts[0], to: first, via: [CGPoint(x: -300, y: 0)])
+        await expectPoints(id, [first, pts[1]], "the first drag")
+        let second = CGPoint(x: 300, y: 200)
+        dragCanvas(from: pts[1], to: second, via: [CGPoint(x: 300, y: 50)])
+        await expectPoints(id, [first, second], "the second drag")
+        await wc.editor.undo()
+        await expectPoints(id, [first, pts[1]], "one undo takes only the second drag back")
+        await wc.editor.undo()
+        await expectPoints(id, pts, "the next takes the first back")
+    }
+
     /// Three points drawn, one moved, Smooth changed: each undo takes one edit back (a drag is one), down to the
     /// empty path; redo restores; the saved show reopened has the path, its settings and the switch.
     func testPathUndoAndReopen() async throws {

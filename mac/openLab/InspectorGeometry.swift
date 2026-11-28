@@ -512,7 +512,7 @@ extension InspectorViewController {
             [GeometryColumns.label("inspector.geometry.mode"), g.modePopup],
             [GeometryColumns.label("inspector.geometry.layer"), layerLine],
         ])
-        g.modePopup.widthAnchor.constraint(equalToConstant: 109).isActive = true
+        g.modePopup.widthAnchor.constraint(equalToConstant: 100).isActive = true
         // Crop, custom mode only: a cross of top, left and right, bottom, its reset beside the bottom.
         let cropRule = GeometryRule()
         let cropTop = GeometryColumns.line([g.cropFields[0]])
@@ -558,7 +558,7 @@ extension InspectorViewController {
             grid.column(at: 0).xPlacement = .trailing
         }
         middle.column(at: 0).width = 78
-        left.column(at: 0).width = 40
+        left.column(at: 0).width = 62
         let rows = (0..<middle.numberOfRows).map { middle.row(at: $0) }
         let styleGridRow = rows[1]
         let customGridRows = Array(rows[2...])

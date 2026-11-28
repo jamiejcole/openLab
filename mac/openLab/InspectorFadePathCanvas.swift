@@ -182,6 +182,8 @@ final class FadePathCanvas: NSView {
         case pan(from: CGPoint, pan: CGPoint)
     }
     private var drag: Drag?
+    /// Counts drags, so each is its own undo step (one coalesce key a drag, not one for all).
+    private var drags = 0
     private var boxRect: CGRect?
     private var ring: [CGPoint] = []
     private var pointer: CGPoint?
@@ -373,7 +375,7 @@ final class FadePathCanvas: NSView {
             for i in selection where next.indices.contains(i) {
                 next[i] = CGPoint(x: Self.tidy(origin[i].x + dx), y: Self.tidy(origin[i].y + dy))
             }
-            commit(next, coalesce: "fadePath.drag")
+            commit(next, coalesce: "fadePath:drag:\(InspectorViewController.launchToken):\(drags)")
         case .box(let from, let base):
             let r = CGRect(
                 x: min(from.x, v.x), y: min(from.y, v.y), width: abs(v.x - from.x), height: abs(v.y - from.y))
@@ -398,6 +400,7 @@ final class FadePathCanvas: NSView {
         ring = []
         switch drag {
         case .move(_, _, let started):
+            drags += 1
             if started { onHold?(false) }
         case .circle(let from, _):
             if hypot(v.x - from.x, v.y - from.y) >= 3, !isLocked {
@@ -422,6 +425,7 @@ final class FadePathCanvas: NSView {
         drag = nil
         boxRect = nil
         ring = []
+        drags += 1
         if case .move(_, _, true) = d { onHold?(false) }
         needsDisplay = true
     }

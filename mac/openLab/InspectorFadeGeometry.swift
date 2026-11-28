@@ -80,6 +80,9 @@ struct FadeGeometryValues: Equatable {
                 ? CGPoint(x: times(from.scale.x, scale.x, scaleRange), y: times(from.scale.y, scale.y, scaleRange))
                 : scale
         }
+        // A target filling its stage is still drawn with the Fade's own placement (QLab 5's preview
+        // does; the stage itself ignores it, Q520).
+        if from.fillStage, fadeTranslation || fadeScale || fadeRotation { g.fillStage = false }
         if fadeRotation {
             if let axis {
                 g.orientation = from.orientation.then(.about(axis, rotation))
@@ -212,6 +215,14 @@ final class FadeGeometryPanel: NSObject, NSTextFieldDelegate {
             f.font = .monospacedDigitSystemFont(ofSize: NSFont.smallSystemFontSize, weight: .regular)
             f.widthAnchor.constraint(equalToConstant: 56).isActive = true
             f.setContentCompressionResistancePriority(.required, for: .horizontal)
+        }
+        // Flat boxes (as QLab 5 draws them), so a ticked value's fill shows; a bezelled box draws
+        // its own background over the fill.
+        for f in numberFields + [rotation.field] {
+            f.isBezeled = false
+            f.isBordered = false
+            f.drawsBackground = true
+            f.focusRingType = .exterior
         }
         durationField.delegate = self
         durationField.alignment = .right
