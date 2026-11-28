@@ -1033,7 +1033,8 @@ final class EngineCrashFlowTests: XCTestCase {
             "stillStoppingMessage", "startTimeout", "version", "crashLoop", "unkillable", "spawnFailed",
         ]
         for key in keys {
-            let text = loc("engine.alarm.\(key)")
+            // The spawn failure is filled in with its cause, so it is checked as shown.
+            let text = key == "spawnFailed" ? EngineSupervisor.spawnFailedText(ENOENT) : loc("engine.alarm.\(key)")
             XCTAssertTrue(text.hasSuffix("."), "\(key): \(text)")
             XCTAssertFalse(text.contains("%"), "\(key): a placeholder is left in \(text)")
             for jargon in ["pid", "SIGKILL", "signal", "engine.json", "exit code", "port "] {
