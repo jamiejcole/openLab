@@ -4144,7 +4144,7 @@ final class PlayheadFlowTests: XCTestCase {
         let board = notesPasteboard()
         try typeTooLong(into: wc.masthead.notesView)
         try typeKeys("\r", in: try XCTUnwrap(wc.window), code: 36)
-        try await answerNotice(board, containing: "refused", text: "ab" + tooLongNotes)
+        try await answerNotice(board, containing: "longer than", text: "ab" + tooLongNotes)
         await assertEventually { self.wc.masthead.notesView.string == "" }
         await assertNothingHeld()
     }
@@ -4154,7 +4154,7 @@ final class PlayheadFlowTests: XCTestCase {
         let board = notesPasteboard()
         try typeTooLong(into: wc.inspector.notesView)
         try typeKeys("\t", in: try XCTUnwrap(wc.window), code: 48)
-        try await answerNotice(board, containing: "refused", text: "ab" + tooLongNotes)
+        try await answerNotice(board, containing: "longer than", text: "ab" + tooLongNotes)
         await assertEventually { self.wc.inspector.notesView.string == "" }
         await assertNothingHeld()
     }
@@ -4167,7 +4167,7 @@ final class PlayheadFlowTests: XCTestCase {
         try typeKeys("short", in: window)
         store.client.stop()
         try typeKeys("\r", in: window, code: 36)
-        try await answerNotice(board, containing: "did not receive", text: "short")
+        try await answerNotice(board, containing: "could not reach", text: "short")
     }
 
     func testInspectorNotesThatCouldNotBeSentGiveANotice() async throws {
@@ -4178,7 +4178,7 @@ final class PlayheadFlowTests: XCTestCase {
         try typeKeys("short", in: window)
         store.client.stop()
         try typeKeys("\r", in: window, code: 36)
-        try await answerNotice(board, containing: "did not receive", text: "short")
+        try await answerNotice(board, containing: "could not reach", text: "short")
     }
 
     private func deleteCueElsewhere(_ id: ModelID) async {
@@ -4200,7 +4200,7 @@ final class PlayheadFlowTests: XCTestCase {
         try typeKeys("lost", in: window)
         await deleteCueElsewhere(cues[0])
         try typeKeys("\r", in: window, code: 36)
-        try await answerNotice(board, containing: "no longer exists", cue: nil, text: "lost")
+        try await answerNotice(board, containing: "was deleted", cue: nil, text: "lost")
     }
 
     /// The same for the inspector's notes.
@@ -4212,7 +4212,7 @@ final class PlayheadFlowTests: XCTestCase {
         try typeKeys("lost", in: window)
         await deleteCueElsewhere(cues[0])
         window.makeFirstResponder(nil)
-        try await answerNotice(board, containing: "no longer exists", cue: nil, text: "lost")
+        try await answerNotice(board, containing: "was deleted", cue: nil, text: "lost")
     }
 
     /// Notes refused with the playhead moved meanwhile: afterwards the standby line and selection
@@ -4225,7 +4225,7 @@ final class PlayheadFlowTests: XCTestCase {
         try await moveElsewhere(to: cues[2])
         await assertEventually { self.store.playheads[self.list] == self.cues[2] }
         window.makeFirstResponder(nil)
-        try await answerNotice(board, containing: "refused", text: "ab" + tooLongNotes)
+        try await answerNotice(board, containing: "longer than", text: "ab" + tooLongNotes)
         try await assertAllOn(cues[2])
         XCTAssertEqual(wc.masthead.cueID, cues[2])
         let ok = await wc.commitPendingEdits()
@@ -4259,7 +4259,7 @@ final class PlayheadFlowTests: XCTestCase {
         try typeTooLong(into: wc.masthead.notesView)
         let ok = await wc.commitPendingEdits()
         XCTAssertTrue(ok, "Save goes on")
-        try await answerNotice(board, containing: "refused", text: "ab" + tooLongNotes)
+        try await answerNotice(board, containing: "longer than", text: "ab" + tooLongNotes)
         XCTAssertEqual(wc.masthead.notesView.string, "")
         XCTAssertFalse(window.firstResponder === wc.masthead.notesView, "the typing ended")
         try typeKeys("\r", in: window, code: 36)
@@ -4293,7 +4293,7 @@ final class PlayheadFlowTests: XCTestCase {
         let closed = await app.closeWorkspace(doc)
         XCTAssertTrue(closed, "Close goes on")
         XCTAssertNil(app.windows[doc], "the window is gone")
-        try await answerNotice(board, containing: "refused", text: "ab" + tooLongNotes)
+        try await answerNotice(board, containing: "longer than", text: "ab" + tooLongNotes)
     }
 
     /// The inspector's notes, the same on Close.
@@ -4306,7 +4306,7 @@ final class PlayheadFlowTests: XCTestCase {
         try typeTooLong(into: wc.inspector.notesView)
         let closed = await app.closeWorkspace(doc)
         XCTAssertTrue(closed, "Close goes on")
-        try await answerNotice(board, containing: "refused", text: "ab" + tooLongNotes)
+        try await answerNotice(board, containing: "longer than", text: "ab" + tooLongNotes)
     }
 
     /// With the notice up, Space is still GO and the panel is not key.
@@ -6496,7 +6496,7 @@ final class DeviceLossRowTests: XCTestCase {
         let icon = try mark(h, H.intro)
         XCTAssertFalse(icon.isHidden)
         XCTAssertEqual(icon.accessibilityLabel(), loc("cue.state.paused"))
-        XCTAssertEqual(icon.toolTip, "\(loc("cue.state.paused")): \(loc("paused.device_lost"))")
+        XCTAssertEqual(icon.toolTip, "Cue 1 “Intro”\n\(loc("cue.state.paused")): \(loc("paused.device_lost"))")
         // Its time stands where the loss stopped it, also once device time runs on again.
         let shown = try XCTUnwrap(time(h, H.intro))
         let elapsed = try XCTUnwrap(h.store.progress[H.intro]?.elapsed)
@@ -6524,7 +6524,7 @@ final class DeviceLossRowTests: XCTestCase {
             let icon = try mark(h, id)
             XCTAssertEqual(icon.accessibilityLabel(), loc("cue.state.broken"), "\(id)")
             let tip = try XCTUnwrap(icon.toolTip, "\(id)")
-            XCTAssertTrue(tip.hasPrefix(loc("cue.state.broken")), tip)
+            XCTAssertTrue(tip.contains("\n\(loc("cue.state.broken")): "), tip)
         }
     }
 

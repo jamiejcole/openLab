@@ -2116,9 +2116,9 @@ final class EngineCrashFlowTests: XCTestCase {
         XCTAssertTrue(alerts.errors.isEmpty, "no dialog: \(alerts.errors)")
         let window = try XCTUnwrap(app.allWindows.first)
         await assertEventually("the footer says which file did not open") {
-            window.footer.noticeLabel.stringValue.contains("A.openlab")
+            window.footer.noticeLabel.stringValue.contains("“A”")
         }
-        XCTAssertTrue(window.store.logEntries.contains { $0.level == .error && $0.message.contains("A.openlab") })
+        XCTAssertTrue(window.store.logEntries.contains { $0.level == .error && $0.message.contains("“A”") })
         XCTAssertFalse(launcherShown)
     }
 
@@ -2208,7 +2208,7 @@ final class EngineCrashFlowTests: XCTestCase {
     private func assertToldToRecover(
         _ window: WorkspaceWindowController, file: StaticString = #filePath, line: UInt = #line
     ) {
-        let expected = String(format: loc("error.restoreAutosave"), "B.openlab")
+        let expected = String(format: loc("error.restoreAutosave"), "B")
         XCTAssertEqual(window.footer.noticeLabel.stringValue, expected, file: file, line: line)
         XCTAssertTrue(window.store.logEntries.contains { $0.message == expected }, file: file, line: line)
     }
@@ -2338,7 +2338,7 @@ final class EngineCrashFlowTests: XCTestCase {
         await assertEventually { self.openNames() == ["B"] }
         alarm.refreshOffer()
         XCTAssertTrue(
-            presenter.detail.contains(String(format: loc("engine.alarm.autosaves"), 1)),
+            presenter.detail.contains(loc("engine.alarm.autosaves.one")),
             "the alarm counts what is left after the launch choice: \(presenter.detail)")
         presenter.restore?()
         await assertEventually("C is opened from the alarm") { self.openNames() == ["B", "C"] }
@@ -2355,7 +2355,7 @@ final class EngineCrashFlowTests: XCTestCase {
         XCTAssertTrue(launcherShown)
         let notice = app.launcher.noticeLabel
         XCTAssertFalse(notice.isHidden)
-        XCTAssertTrue(notice.stringValue.contains("gone.openlab"), notice.stringValue)
+        XCTAssertTrue(notice.stringValue.contains("“gone”"), notice.stringValue)
     }
 
     func testAShowOpenedFromFinderOpensOnceTheEngineIsUpAndALaterOneAtOnce() async throws {

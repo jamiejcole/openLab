@@ -3687,14 +3687,16 @@ final class AppControllerTests: XCTestCase {
     /// app adds no generic line over it.
     func testARefusedEditKeepsTheEnginesReason() async throws {
         let store = try XCTUnwrap(app.session.stores["1"])
-        let gone = ModelID("00000000-0000-0000-0000-0000000000f0")
-        guard case .failure(let e) = await store.send(command: .setProperty(gone, .notes("x"))) else {
-            return XCTFail("an edit of a cue that is not there should be refused")
-        }
+        guard
+            case .failure(let e) = await store.send(
+                command: .setProperty(intro, .notes(String(repeating: "n", count: 70_000))))
+        else { return XCTFail("notes over the limit should be refused") }
         guard case .engine(.commandRefused, let reason) = e else { return XCTFail("\(e)") }
-        XCTAssertFalse(reason.isEmpty)
-        XCTAssertEqual(app.describe(e), reason)
-        XCTAssertEqual(e.detailText, reason)
+        let shown = app.describe(e)
+        XCTAssertTrue(shown.contains("longer than"), "the engine says what is wrong: \(shown)")
+        XCTAssertEqual(shown, e.detailText)
+        XCTAssertFalse(shown.contains("invalid:"), "no lead-in: \(shown)")
+        XCTAssertFalse(shown.contains(intro.raw), "no id: \(shown) from \(reason)")
     }
 
     /// What the close and quit confirmations say: the workspace by name, what is stopped or lost, and

@@ -66,10 +66,27 @@ enum FailureText {
     /// The reason for a failure with no action of its own (a refused edit, a command that did not
     /// reach the engine): a refusal's reason as the engine states it, else the common words.
     static func detail(_ e: EngineError) -> String {
-        if case .engine(.commandRefused, let message) = e, !message.isEmpty { return message }
+        if case .engine(.commandRefused, let message) = e, !message.isEmpty { return refusalReason(message) }
         log(nil, e)
         return common(kind(e))
     }
+
+    /// A refusal's reason as the engine states it, less the lead-in and the ids it names the cue by:
+    /// the operator is told what is wrong with the edit, not which record.
+    static func refusalReason(_ message: String) -> String {
+        var text = message
+        for lead in ["cue values are invalid: ", "values are invalid: "] where text.hasPrefix(lead) {
+            text.removeFirst(lead.count)
+        }
+        if let ids = idPrefix {
+            text = ids.stringByReplacingMatches(
+                in: text, range: NSRange(text.startIndex..., in: text), withTemplate: "")
+        }
+        return text.prefix(1).uppercased() + text.dropFirst()
+    }
+
+    private static let idPrefix = try? NSRegularExpression(
+        pattern: "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}: ")
 
     private static func common(_ kind: Kind) -> String { loc("error.common.\(kind.rawValue)") }
 

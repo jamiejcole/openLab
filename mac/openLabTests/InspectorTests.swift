@@ -522,7 +522,7 @@ final class InspectorTests: XCTestCase {
         edit(.name, Self.tooLong)  // over the engine's bound on a name: refused
         XCTAssertEqual(vc.nameField.stringValue, Self.tooLong)
         await assertEventually { self.vc.nameField.stringValue == "Intro" }
-        XCTAssertTrue(vc.messageLabel.stringValue.contains("refused"))
+        XCTAssertTrue(vc.messageLabel.stringValue.contains(loc("inspector.refused").components(separatedBy: "%@")[0]))
         edit(.notes, String(repeating: "n", count: 70_000))  // over the bound on notes
         await assertEventually { self.vc.notesView.string == "" }
         XCTAssertEqual(intro?.name, "Intro", "the engine changed nothing")
@@ -673,7 +673,9 @@ final class InspectorTests: XCTestCase {
         vc.setSelection([Self.intro])
         edit(.name, Self.tooLong)
         typed(.name, "second, still typing")  // before the engine's answer (it needs this turn to end)
-        await assertEventually { self.vc.messageLabel.stringValue.contains("refused") }
+        await assertEventually {
+            self.vc.messageLabel.stringValue.contains(loc("inspector.refused").components(separatedBy: "%@")[0])
+        }
         XCTAssertEqual(vc.nameField.stringValue, "second, still typing", "a dirty field is not reverted")
     }
 
@@ -682,7 +684,9 @@ final class InspectorTests: XCTestCase {
         edit(.name, Self.tooLong)  // refused
         edit(.name, "second")  // sent before the first is answered, and accepted
         await assertEventually { self.commands.count == 2 }
-        await assertEventually { self.vc.messageLabel.stringValue.contains("refused") }
+        await assertEventually {
+            self.vc.messageLabel.stringValue.contains(loc("inspector.refused").components(separatedBy: "%@")[0])
+        }
         await assertEventually { self.intro?.name == "second" }
         await settle()
         XCTAssertEqual(vc.nameField.stringValue, "second", "the newest edit decides what shows")
@@ -1182,7 +1186,7 @@ final class NetworkInspectorTests: XCTestCase {
         await assertEventually("broken") { self.isBroken(self.net) }
         XCTAssertEqual(inspector.networkMessageField.stringValue, "no-slash 1", "the text stays")
         let tip = try XCTUnwrap(status(net, 1)?.toolTip)
-        XCTAssertTrue(tip.contains("The OSC message cannot be sent"), tip)
+        XCTAssertTrue(tip.contains(loc("problem.network_message_invalid")), tip)
         inspector.networkSendButton.performClick(nil)
         let silent = try await quiet()
         XCTAssertTrue(silent, "Send does nothing")
