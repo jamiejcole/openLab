@@ -504,7 +504,7 @@ final class EngineSession: ObservableObject, EngineClientDelegate {
             case .success(let ok):
                 if let doc = ok.data?.openedDoc, stores[doc] == nil { return .bound(doc, source, cover: cover) }
                 return .failed(loc("engine.reattach.noDoc"))
-            case .failure(.engine(.alreadyOpen, let message)):
+            case .failure(.engine(.alreadyOpen, _)):
                 // Opened in this run already (a reattach cut short, or another client): take it.
                 // A restored autosave opens dirty, the saved file clean: a window with unsaved
                 // changes bound to a clean doc lost them (#337).
@@ -514,7 +514,7 @@ final class EngineSession: ObservableObject, EngineClientDelegate {
                     let source: Source = !info.dirty ? .file : listed.dirty ? .autosave : .fileEditsLost
                     return .bound(listed.doc, source)
                 }
-                return .failed(message)
+                return .failed(FailureText.detail(.open, .engine(code: .alreadyOpen, message: "")))
             case .failure(.notConnected), .failure(.disconnected): return .interrupted
             case .failure(let e): return .failed(Self.describe(e))
             }
@@ -589,12 +589,5 @@ final class EngineSession: ObservableObject, EngineClientDelegate {
         return false
     }
 
-    static func describe(_ e: EngineError) -> String {
-        switch e {
-        case .engine(_, let message) where !message.isEmpty: return message
-        case .notConnected, .disconnected: return loc("error.detail.notConnected")
-        case .timeout: return loc("error.detail.timeout")
-        default: return loc("error.detail.generic")
-        }
-    }
+    static func describe(_ e: EngineError) -> String { FailureText.detail(e) }
 }

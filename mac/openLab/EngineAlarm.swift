@@ -244,7 +244,10 @@ final class EngineAlarmController {
     private var offered: [RecoveryEntryInfo]?
 
     private func showAutosaveLine(count: Int) {
-        let line = count == 0 ? loc("recover.none") : String(format: loc("engine.alarm.autosaves"), count)
+        let line =
+            count == 0
+            ? loc("recover.none")
+            : count == 1 ? loc("engine.alarm.autosaves.one") : String(format: loc("engine.alarm.autosaves"), count)
         presenter.setDetail(summary.isEmpty ? line : summary + "\n" + line)
     }
 
@@ -266,7 +269,7 @@ final class EngineAlarmController {
             if offer.isEmpty { return alerts().showInfo(loc("recover.none")) }
             await restore(offer)
         case .failure(let e):
-            alerts().showError(String(format: loc("error.recoverFailed"), EngineSession.describe(e)))
+            alerts().showError(FailureText.message(.recover, name: nil, e))
         }
     }
 
@@ -309,7 +312,7 @@ final class EngineAlarmController {
             offered?.removeAll { $0 == entry }
             refreshOffer()
         case .failure(let e):
-            alerts().showError(String(format: loc("error.discardAutosaveFailed"), EngineSession.describe(e)))
+            alerts().showError(FailureText.message(.discardAutosave, name: nil, e))
         }
     }
 
@@ -328,7 +331,7 @@ final class EngineAlarmController {
             case .restore: break
             }
             if case .failure(let e) = await session.openRecovery(entry) {
-                alerts().showError(String(format: loc("error.openFailed"), EngineSession.describe(e)))
+                alerts().showError(FailureText.message(.open, name: name, e))
             }
         }
     }

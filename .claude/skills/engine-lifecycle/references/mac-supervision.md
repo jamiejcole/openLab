@@ -10,6 +10,7 @@ Files: `mac/openLab/Engine/EngineSupervisor.swift`, `EngineProcesses.swift`, `En
 - **Quit closes with `discard_changes` only after every prompt is answered**, so a later cancelled prompt never loses edits.
 - A reused pid is never signalled: liveness is `kill(pid, 0)` plus the process's executable name (`openlab-engine`).
 - The alarm is a standard alert window (`EngineAlarm.swift`, `FloatingAlert`) shown without a modal and never takes the keys: Esc and transport keys keep working mid-show.
+- Alarm texts say what happened to playback (stopped, or still playing), what openLab does next and what the operator does, with no process ids, signals or file names; a failed restore, discard or recover from the alarm shows `FailureText` (skill `mac-app`), not the engine's message.
 
 ## Launch
 

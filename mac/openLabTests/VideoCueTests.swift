@@ -845,10 +845,10 @@ final class VideoCueTests: XCTestCase {
             self.store.runtimeWarnings.contains { $0.json["code"]?.stringValue == "video_decode_failed" }
         }
         let rows = WarningRows.make(store: store)
-        let failed = rows.filter { $0.cue == Self.long || $0.detail.contains("picture failed") }
+        let failed = rows.filter { $0.cue == Self.long }
         XCTAssertEqual(failed.count, 1, "\(rows)")
         XCTAssertEqual(failed.first?.cue, Self.long)
-        XCTAssertTrue(failed.first?.detail.contains("picture failed") == true, failed.first?.detail ?? "")
+        XCTAssertEqual(failed.first?.detail, loc("warning.notice.video_decode_failed"))
         XCTAssertNil(wc.window?.attachedSheet, "Show Mode raises no sheet")
     }
 

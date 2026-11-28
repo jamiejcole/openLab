@@ -511,6 +511,12 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
     let store: WorkspaceStore
     let outlineView: NSOutlineView
     private(set) var roots: [CueNode] = []
+    /// The sentence over a cue list with no cue in it; drawn only then, and not before the workspace is in.
+    private(set) var emptyLabel: NSTextField?
+
+    private func updateEmptyState() {
+        emptyLabel?.isHidden = !(roots.isEmpty && store.model != nil)
+    }
     private(set) var listID: ModelID?
     /// The list the sidebar picked. Once set it stays, so a reorder of lists never switches the view;
     /// when that list is deleted the first list takes over.
@@ -823,7 +829,9 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
         scroll.hasVerticalScroller = true
         scroll.hasHorizontalScroller = true
         view = scroll
+        emptyLabel = EmptyState.label(loc("cuelist.empty"), over: scroll, top: 56, identifier: "cuelist-empty")
         outlineView.reloadData()
+        updateEmptyState()
         // The tree was built before the table had a data source, so nothing is open yet.
         func open(_ nodes: [CueNode]) {
             for node in nodes where node.isGroup {
@@ -1236,6 +1244,7 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
             onModelApplied?()
         case .model(let upserts, let deletes):
             applyModel(upserts: upserts, deletes: deletes)
+            updateEmptyState()
             takeSuccessor(after: deletes)
             onModelApplied?()
         case .runtime(let cues, let heads):
@@ -1257,7 +1266,10 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
         defer { rebuilding = false }
         let selected = selectedIDs()
         let known = Set(nodes.keys)
-        defer { updateHoursShown() }
+        defer {
+            updateHoursShown()
+            updateEmptyState()
+        }
         let expanded = Set(nodes.values.filter { $0.isGroup && outlineView.isItemExpanded($0) }.map(\.id))
         nodes = [:]
         targeters = [:]
@@ -2118,7 +2130,9 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
             if let icon = style.icon {
                 cell.setImage(
                     1, icon: icon, label: style.label, tint: style.tint,
-                    tooltip: detail.map { "\(style.label): \($0)" })
+                    tooltip: detail.map {
+                        "\(WarningRows.cueLabel(cue, name: store.model?.listName(cue) ?? CueKindStyle.kindLabel(cue.kindType)))\n\(style.label): \($0)"
+                    })
             }
             cell.showStopping(state == .stopping)
             // A preview is outside the show, so it has its own mark next to the cue's state.

@@ -51,6 +51,8 @@ final class LogWindowController: NSWindowController, NSTableViewDataSource, NSTa
     let filterPopup = NSPopUpButton(frame: .zero, pullsDown: false)
     let refreshButton = NSButton(title: loc("log.refresh"), target: nil, action: nil)
     let note = NSTextField(labelWithString: "")
+    /// The sentence over a log with nothing to show: no records yet, or none the filter lets through.
+    private(set) var emptyLabel: NSTextField?
     private let scroll = NSScrollView()
     private(set) var rows: [Row] = []
     private(set) var visible: [Row] = []
@@ -255,6 +257,8 @@ final class LogWindowController: NSWindowController, NSTableViewDataSource, NSTa
         visible = rows.filter { $0.level.severity >= minimumLevel.severity }
         guard isViewLoaded else { return }
         table.reloadData()
+        emptyLabel?.isHidden = !visible.isEmpty
+        emptyLabel?.stringValue = loc(rows.isEmpty ? "log.empty" : "log.empty.filtered")
         if wasAtBottom, !visible.isEmpty { table.scrollRowToVisible(visible.count - 1) }
         var parts: [String] = []
         if tailFailed { parts.append(loc("log.tailFailed")) }
@@ -313,6 +317,7 @@ final class LogWindowController: NSWindowController, NSTableViewDataSource, NSTa
         scroll.documentView = table
         scroll.hasVerticalScroller = true
         scroll.borderType = .bezelBorder
+        emptyLabel = EmptyState.label(loc("log.empty"), over: scroll, top: 48, identifier: "log-empty")
 
         let root = NSStackView(views: [bar, scroll])
         root.orientation = .vertical

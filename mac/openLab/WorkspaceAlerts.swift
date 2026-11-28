@@ -45,56 +45,101 @@ protocol WorkspaceAlerts {
 
 enum AutosaveChoice: Equatable { case restore, skip, delete }
 
+/// The words of a confirmation: its title, what it means, and its buttons in order. The first
+/// button is the default (Return); the confirmations that stop or close something put Cancel
+/// first, so a stray key during a show does nothing.
+struct AlertSpec: Equatable {
+    let title: String
+    let message: String
+    let buttons: [String]
+
+    static func closePlaying(workspace: String) -> AlertSpec {
+        AlertSpec(
+            title: String(format: loc("alert.closePlaying.title"), workspace),
+            message: loc("alert.closePlaying.message"),
+            buttons: [loc("alert.cancel"), loc("alert.closePlaying.confirm")])
+    }
+
+    static var quitPlaying: AlertSpec {
+        AlertSpec(
+            title: loc("alert.quitPlaying.title"), message: loc("alert.quitPlaying.message"),
+            buttons: [loc("alert.cancel"), loc("alert.quitPlaying.confirm")])
+    }
+
+    static func closeShowMode(workspace: String) -> AlertSpec {
+        AlertSpec(
+            title: String(format: loc("alert.closeShowMode.title"), workspace),
+            message: loc("alert.closeShowMode.message"),
+            buttons: [loc("alert.cancel"), loc("alert.closeShowMode.confirm")])
+    }
+
+    static var quitShowMode: AlertSpec {
+        AlertSpec(
+            title: loc("alert.quitShowMode.title"), message: loc("alert.quitShowMode.message"),
+            buttons: [loc("alert.cancel"), loc("alert.quit")])
+    }
+
+    static var quitDisconnected: AlertSpec {
+        AlertSpec(
+            title: loc("alert.quitDisconnected.title"), message: loc("alert.quitDisconnected.message"),
+            buttons: [loc("alert.cancel"), loc("alert.quitAnyway")])
+    }
+
+    static func unsaved(workspace: String) -> AlertSpec {
+        AlertSpec(
+            title: String(format: loc("alert.unsaved.title"), workspace), message: loc("alert.unsaved.message"),
+            buttons: [loc("alert.save"), loc("alert.cancel"), loc("alert.dontSave")])
+    }
+
+    static func deleteAutosave(name: String) -> AlertSpec {
+        AlertSpec(
+            title: String(format: loc("alert.autosaveDelete.title"), name),
+            message: loc("alert.autosaveDelete.message"),
+            buttons: [loc("alert.cancel"), loc("alert.autosaveDelete.delete")])
+    }
+
+    /// An error or notice: its headline, and below it what to do when the text has a second paragraph.
+    static func notice(_ message: String) -> AlertSpec {
+        AlertSpec(
+            title: FailureText.headline(of: message), message: FailureText.informative(of: message) ?? "",
+            buttons: [loc("alert.dismiss")])
+    }
+}
+
 /// The real thing. Cancel is the default (Return) button on the destructive prompts: a stray
 /// keypress during a show must not close a playing workspace.
 @MainActor
 struct AppKitAlerts: WorkspaceAlerts {
     func confirmCloseWhilePlaying(workspace: String) -> Bool {
-        run("alert.closePlaying.title", "alert.closePlaying.message", ["alert.cancel", "alert.close"]) == 1
+        run(.closePlaying(workspace: workspace)) == 1
     }
 
-    func confirmQuitWhilePlaying() -> Bool {
-        run("alert.quitPlaying.title", "alert.quitPlaying.message", ["alert.cancel", "alert.quit"]) == 1
-    }
+    func confirmQuitWhilePlaying() -> Bool { run(.quitPlaying) == 1 }
 
     func confirmCloseInShowMode(workspace: String) -> Bool {
-        run("alert.closeShowMode.title", "alert.closeShowMode.message", ["alert.cancel", "alert.close"]) == 1
+        run(.closeShowMode(workspace: workspace)) == 1
     }
 
-    func confirmQuitInShowMode() -> Bool {
-        run("alert.quitShowMode.title", "alert.quitShowMode.message", ["alert.cancel", "alert.quit"]) == 1
-    }
+    func confirmQuitInShowMode() -> Bool { run(.quitShowMode) == 1 }
 
-    func confirmQuitDisconnected() -> Bool {
-        run("alert.quitDisconnected.title", "alert.quitDisconnected.message", ["alert.cancel", "alert.quitAnyway"]) == 1
-    }
+    func confirmQuitDisconnected() -> Bool { run(.quitDisconnected) == 1 }
 
     func unsavedChanges(workspace: String) -> SaveChoice {
-        let alert = NSAlert()
-        alert.messageText = String(format: loc("alert.unsaved.title"), workspace)
-        alert.informativeText = loc("alert.unsaved.message")
-        for key in ["alert.save", "alert.cancel", "alert.dontSave"] { alert.addButton(withTitle: loc(key)) }
-        switch StandBack.runModal(alert) {
-        case .alertFirstButtonReturn: return .save
-        case .alertThirdButtonReturn: return .dontSave
+        switch run(.unsaved(workspace: workspace)) {
+        case 0: return .save
+        case 2: return .dontSave
         default: return .cancel
         }
     }
 
     func showError(_ message: String) {
-        let alert = NSAlert()
+        let alert = Self.alert(.notice(message))
         alert.alertStyle = .warning
-        alert.messageText = message
-        alert.addButton(withTitle: loc("alert.ok"))
         StandBack.runModal(alert)
     }
 
     func showInfo(_ message: String) {
-        let alert = NSAlert()
-        alert.alertStyle = .informational
-        alert.messageText = message
-        alert.addButton(withTitle: loc("alert.ok"))
-        StandBack.runModal(alert)
+        StandBack.runModal(Self.alert(.notice(message)))
     }
 
     func recoveryOffer(workspace: String, modifiedMs: Int64) -> RecoveryChoice? {
@@ -112,12 +157,8 @@ struct AppKitAlerts: WorkspaceAlerts {
     }
 
     func confirmDeleteAutosave(name: String) -> Bool {
-        let alert = NSAlert()
-        alert.messageText = String(format: loc("alert.autosaveDelete.title"), name)
-        alert.informativeText = loc("alert.autosaveDelete.message")
+        let alert = Self.alert(.deleteAutosave(name: name))
         alert.alertStyle = .warning
-        // Cancel first: a stray Return must not delete work.
-        for key in ["alert.cancel", "alert.autosaveDelete.delete"] { alert.addButton(withTitle: loc(key)) }
         return StandBack.runModal(alert) == .alertSecondButtonReturn
     }
 
@@ -141,13 +182,17 @@ struct AppKitAlerts: WorkspaceAlerts {
             from: Date(timeIntervalSince1970: Double(ms) / 1000), dateStyle: .medium, timeStyle: .medium)
     }
 
-    /// Index of the clicked button.
-    private func run(_ title: String, _ message: String, _ buttons: [String]) -> Int {
+    static func alert(_ spec: AlertSpec) -> NSAlert {
         let alert = NSAlert()
-        alert.messageText = loc(title)
-        alert.informativeText = loc(message)
-        for key in buttons { alert.addButton(withTitle: loc(key)) }
-        return StandBack.runModal(alert).rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
+        alert.messageText = spec.title
+        alert.informativeText = spec.message
+        for button in spec.buttons { alert.addButton(withTitle: button) }
+        return alert
+    }
+
+    /// Index of the clicked button.
+    private func run(_ spec: AlertSpec) -> Int {
+        StandBack.runModal(Self.alert(spec)).rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
     }
 }
 
@@ -161,11 +206,11 @@ struct ShowModeGatedAlerts: WorkspaceAlerts {
     let divert: @MainActor (_ message: String, _ error: Bool) -> Bool
 
     func showError(_ message: String) {
-        if !divert(message, true) { base.showError(message) }
+        if !divert(FailureText.oneLine(message), true) { base.showError(message) }
     }
 
     func showInfo(_ message: String) {
-        if !divert(message, false) { base.showInfo(message) }
+        if !divert(FailureText.oneLine(message), false) { base.showInfo(message) }
     }
 
     func confirmCloseWhilePlaying(workspace: String) -> Bool { base.confirmCloseWhilePlaying(workspace: workspace) }

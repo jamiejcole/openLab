@@ -351,7 +351,7 @@ final class KeyMapPageTests: XCTestCase {
         XCTAssertEqual(page.keyFields[.editNotes]?.stringValue, "O")
         page.keyFields[.editNotes]?.keyDown(with: try key("g", code: 5))
         await assertEventually("the reason is shown") { page.keyReasons[.editNotes]?.isHidden == false }
-        XCTAssertEqual(page.keyReasons[.editNotes]?.stringValue, loc("error.detail.notConnected"))
+        XCTAssertEqual(page.keyReasons[.editNotes]?.stringValue, loc("error.common.notConnected"))
         XCTAssertEqual(page.keyFields[.editNotes]?.stringValue, "O")
     }
 }

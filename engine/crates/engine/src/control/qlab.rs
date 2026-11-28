@@ -140,7 +140,12 @@ pub(super) fn import(ticket: u64, path: &Path, choices: &QlabChoices) -> DocAnsw
     let notices = load_notices(&shown);
     DocAnswer::Loaded {
         ticket,
-        loaded: Box::new(Loaded::imported(shown.workspace, notices, devices)),
+        loaded: Box::new(Loaded::imported(
+            shown.workspace,
+            notices,
+            shown.warnings,
+            devices,
+        )),
     }
 }
 

@@ -195,7 +195,9 @@ extension WorkspaceSettingsModel {
             message = nil
             return true
         case .failure(let e):
-            message = String(format: loc("settings.osc.portRefused"), Int(value), e.detailText)
+            message =
+                FailureText.oscPort(Int(value), e)
+                ?? String(format: loc("settings.osc.portRefused"), Int(value), e.detailText)
             return false
         }
     }

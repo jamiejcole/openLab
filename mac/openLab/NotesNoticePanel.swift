@@ -49,7 +49,7 @@ final class NotesNoticePanel: NSObject {
         alert = FloatingAlert(
             critical: false, title: loc("notes.notice.title"), message: notice.message,
             buttons: [
-                .init(title: loc("alert.ok"), id: nil, action: { close() }),
+                .init(title: loc("alert.close"), id: nil, action: { close() }),
                 .init(title: loc("alert.copyText"), id: nil, action: { copy() }),
             ])
         super.init()

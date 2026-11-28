@@ -1,0 +1,104 @@
+{
+ "about": "#776: broken cues in the inspector (missing file, gone target, gone destination, gone patch), the Warnings and Logs pages after loading, then a TCP send failing and the device lost.",
+ "show": "wording-problems/Problems.openlab",
+ "steps": [
+  {
+   "select": "2"
+  },
+  {
+   "shot": "insp-missing-file"
+  },
+  {
+   "select": "3"
+  },
+  {
+   "shot": "insp-gone-target"
+  },
+  {
+   "select": "5"
+  },
+  {
+   "shot": "insp-gone-destination"
+  },
+  {
+   "select": "7"
+  },
+  {
+   "tab": "io"
+  },
+  {
+   "shot": "insp-gone-patch"
+  },
+  {
+   "focus": "status"
+  },
+  {
+   "shot": "warnings-loaded"
+  },
+  {
+   "tab": "logs"
+  },
+  {
+   "shot": "logs-loaded"
+  },
+  {
+   "focus": "workspace"
+  },
+  {
+   "select": "6"
+  },
+  {
+   "key": "space"
+  },
+  {
+   "advance": 2
+  },
+  {
+   "shot": "tcp-sent"
+  },
+  {
+   "select": "1"
+  },
+  {
+   "key": "space"
+  },
+  {
+   "advance": 2
+  },
+  {
+   "device": "lose"
+  },
+  {
+   "advance": 1
+  },
+  {
+   "shot": "device-lost-playing"
+  },
+  {
+   "hover": "cue-list",
+   "row": "1",
+   "at": [
+    0.025,
+    0.5
+   ]
+  },
+  {
+   "shot": "device-lost-tip"
+  },
+  {
+   "focus": "status"
+  },
+  {
+   "tab": "warnings"
+  },
+  {
+   "shot": "warnings-after"
+  },
+  {
+   "tab": "logs"
+  },
+  {
+   "shot": "logs-after"
+  }
+ ]
+}

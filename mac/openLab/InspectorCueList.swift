@@ -36,6 +36,12 @@ extension InspectorViewController {
         render()
     }
 
+    /// Shows or hides the cue list view together with its pins (see `cueListPins`).
+    func setCueListShown(_ on: Bool) {
+        cueListView.isHidden = !on
+        if on { NSLayoutConstraint.activate(cueListPins) } else { NSLayoutConstraint.deactivate(cueListPins) }
+    }
+
     /// The cue list was left for a cue (a press in the cue list): the cues selected are shown again.
     func leaveCueList() {
         guard shownCueList != nil else { return }
@@ -47,19 +53,19 @@ extension InspectorViewController {
     /// is hidden. A list that is gone leaves the mode.
     func renderCueList() -> Bool {
         guard let id = shownCueList else {
-            cueListView.isHidden = true
+            setCueListShown(false)
             return false
         }
         guard let list = store.model?.cueLists.first(where: { $0.id == id }) else {
             shownCueList = nil
-            cueListView.isHidden = true
+            setCueListShown(false)
             return false
         }
         tabView.isHidden = true
         tabBar.isHidden = true
         emptyLabel.isHidden = true
         messageLabel.isHidden = false
-        cueListView.isHidden = false
+        setCueListShown(true)
         cueListView.show(name: list.name, id: id, locked: isLocked)
         updatePreviewButton()
         return true
