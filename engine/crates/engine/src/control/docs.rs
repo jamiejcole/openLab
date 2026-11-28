@@ -21,7 +21,7 @@
 //! own with a slot of its own (one walk at a time), so a walk that takes its whole time budget
 //! never holds up an `open` or a `scan_recovery`.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -51,6 +51,7 @@ use super::checks::{NoProbes, PlanChecks};
 use super::inbox::reply;
 use super::media::{Indexed, MediaCatalog, index_workspace};
 use super::model::DocModel;
+use super::observe::cue_label_of;
 use super::qlab::{self, ImportedDevices, QlabChoices};
 use super::{
     Control, ControlConfig, ControlError, Doc, DocCx, DocId, Engine, Inbox, MAX_DOCS, ReplyTx,
@@ -2789,10 +2790,30 @@ impl Control {
                 None => "workspace opened: untitled".to_owned(),
             },
         );
-        // Every repair, the ones past the Warnings list's share included, one line each.
+        // Every repair, the ones past the Warnings list's share included, one line each. Labels
+        // come from one walk of the cues: a lookup per repair would cost repairs x cues on the
+        // control thread, which a large damaged show turns into seconds without GO.
+        let wanted: HashSet<CueId> = repairs.iter().filter_map(|issue| issue.cue_id).collect();
+        let labels: HashMap<CueId, String> = if wanted.is_empty() {
+            HashMap::new()
+        } else {
+            cx.doc
+                .model
+                .ws()
+                .cues()
+                .filter(|cue| wanted.contains(&cue.id))
+                .map(|cue| (cue.id, cue_label_of(cue)))
+                .collect()
+        };
         for issue in &repairs {
             let message = match issue.cue_id {
-                Some(cue) => format!("on opening, {}: {}", cx.cue_label(cue), issue.described()),
+                Some(cue) => {
+                    let label = labels
+                        .get(&cue)
+                        .cloned()
+                        .unwrap_or_else(|| format!("cue {cue}"));
+                    format!("on opening, {label}: {}", issue.described())
+                }
                 None => format!("on opening: {}", issue.described()),
             };
             cx.record(
