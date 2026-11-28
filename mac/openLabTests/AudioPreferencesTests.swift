@@ -194,14 +194,15 @@ final class AudioPreferencesTests: XCTestCase {
         XCTAssertEqual(prefs.deviceGrid.numberOfRows, 1, "the device set earlier is still listed")
     }
 
-    func testARefusedChoiceShowsTheEnginesReason() async throws {
+    func testARefusedChoiceSaysItInPlainWords() async throws {
         let prefs = try await open()
         let model = try XCTUnwrap(prefs.audio)
         await model.chooseDevice("Scarlett")  // no such device: the engine refuses it
         prefs.renderAudio()
         let kept = try await listed()
         XCTAssertNil(kept.selected)
-        XCTAssertTrue(prefs.audioMessage.stringValue.contains("Scarlett"), prefs.audioMessage.stringValue)
+        // The refusal names the device and says it is not connected: it is not a file error.
+        XCTAssertEqual(prefs.audioMessage.stringValue, String(format: loc("error.device.notFound"), "Scarlett"))
         XCTAssertFalse(prefs.audioMessage.isHidden)
     }
 

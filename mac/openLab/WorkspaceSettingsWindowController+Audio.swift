@@ -38,6 +38,8 @@ extension WorkspaceSettingsWindowController {
             scroll.heightAnchor.constraint(greaterThanOrEqualToConstant: 120),
         ])
         scroll.setAX(AX.settingsPatchTable, label: loc("settings.audio.patches"))
+        patchEmptyLabel = EmptyState.label(
+            loc("settings.audio.empty"), over: scroll, top: 48, identifier: AX.settingsPatchTable + "-empty")
 
         // The volume limits sit beside the table, as in QLab.
         maxLimitField.setAX(AX.settingsLimitMax, label: loc("settings.audio.limitMax"))
@@ -158,6 +160,7 @@ extension WorkspaceSettingsWindowController {
         let state = PatchTableState(patches: rows, devices: model.devices, loaded: model.loaded)
         if !forced, shownPatchTable == state { return }
         shownPatchTable = state
+        patchEmptyLabel?.isHidden = !(rows.isEmpty && model.loaded)
         if !keepsRows(patchNameFields, now: rows.map(\.id.raw), in: patchGrid) { buildPatchRows(rows) }
         for (i, field) in patchNameFields.enumerated() {
             let row = rows.first { $0.id.raw == field.row }

@@ -1539,9 +1539,137 @@ fn issues_render_as_readable_text() {
     )
     .to_string();
     assert!(
-        text.contains("\"1\"") && text.contains(&cue_id(3).0.to_string()),
+        text.contains("“1”") && text.contains(&cue_id(3).0.to_string()),
         "{text}"
     );
+}
+
+/// A repair says what was wrong and what was done in words an operator uses: verbs agree with
+/// plural fields, no field path shows, and a part of the workspace is not called "its".
+#[test]
+fn load_repairs_read_as_plain_sentences() {
+    let cases = [
+        (
+            warning(3, IssueKind::InvalidLevel { field: "levels" }),
+            "its levels were not valid, so they were set to the nearest allowed levels",
+        ),
+        (
+            warning(
+                3,
+                IssueKind::InvalidValue {
+                    field: "triggers.wall_clock",
+                },
+            ),
+            "its time-of-day trigger was not valid, so it was corrected",
+        ),
+        (
+            no_cue(IssueKind::InvalidValue {
+                field: "settings.auto_number_increment",
+            }),
+            "the workspace's step for numbering new cues was not valid, so it was corrected",
+        ),
+        (
+            no_cue(IssueKind::InvalidName {
+                field: "network_patches.host",
+            }),
+            "a network destination's address is too long or has a control character other than \
+             a new line; it was kept, so retype it when you next edit it",
+        ),
+        (
+            warning(
+                3,
+                IssueKind::IndexOutOfRange {
+                    field: "levels.crosspoints",
+                    count: 2,
+                },
+            ),
+            "2 crosspoint levels pointed to outputs or channels that do not exist, so they were \
+             removed",
+        ),
+        (
+            warning(
+                3,
+                IssueKind::DuplicateEntries {
+                    field: "levels.gangs",
+                    count: 1,
+                },
+            ),
+            "1 gang was repeated, so the repeats were removed",
+        ),
+        (
+            warning(
+                3,
+                IssueKind::TooLarge {
+                    field: "notes",
+                    limit: 65536,
+                },
+            ),
+            "its notes are longer than 65536 bytes; they were kept, so shorten them when you \
+             next edit them",
+        ),
+        (
+            warning(3, IssueKind::HotkeyUsedByWorkspace { action: "go" }),
+            "its hotkey is also the workspace's GO key, which wins, so the hotkey does not start \
+             this cue",
+        ),
+    ];
+    for (issue, said) in cases {
+        assert_eq!(issue.described().to_string(), said);
+        assert!(!said.contains('_') && !said.contains('.'), "{said}");
+    }
+}
+
+/// A refused edit is told what is wrong with the new value; it never reads as a repair or as a
+/// value kept, since nothing changed.
+#[test]
+fn a_refusal_says_what_is_wrong_and_nothing_was_kept() {
+    let cases = [
+        (
+            warning(
+                3,
+                IssueKind::TooLarge {
+                    field: "notes",
+                    limit: 65536,
+                },
+            ),
+            "its notes are longer than 65536 bytes",
+        ),
+        (
+            warning(3, IssueKind::InvalidTime { field: "pre_wait" }),
+            "its pre-wait is outside the allowed range",
+        ),
+        (
+            no_cue(IssueKind::InvalidValue {
+                field: "settings.autosave_interval",
+            }),
+            "the workspace's autosave interval is not valid",
+        ),
+        (
+            warning(3, IssueKind::InvalidLevel { field: "levels" }),
+            "its levels are not valid",
+        ),
+    ];
+    for (issue, said) in cases {
+        let refused = issue.as_refusal().to_string();
+        let expected = match issue.cue_id {
+            Some(id) => format!("{}: {said}", id.0),
+            None => said.to_owned(),
+        };
+        assert_eq!(refused, expected);
+        for repair in ["kept", "was set", "were set", "corrected", "removed"] {
+            assert!(!refused.contains(repair), "{refused}");
+        }
+    }
+}
+
+/// The cue engine reports a gone target, patch, destination or stage as the cue's own problem;
+/// a repair of the same is marked so the Warnings list does not say it twice.
+#[test]
+fn a_repair_that_is_also_a_cue_problem_is_marked_so() {
+    assert!(warning(3, IssueKind::TargetMissing { target: cue_id(9) }).is_cue_problem());
+    assert!(warning(3, IssueKind::TargetSelf).is_cue_problem());
+    assert!(!warning(3, IssueKind::InvalidTime { field: "pre_wait" }).is_cue_problem());
+    assert!(!warning(3, IssueKind::TriggerCycle).is_cue_problem());
 }
 
 // ---- OSC passcode table ----

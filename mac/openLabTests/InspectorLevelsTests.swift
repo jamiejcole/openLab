@@ -33,6 +33,7 @@ final class InspectorLevelsTests: XCTestCase {
         "testLevelsTabIsForAudioCuesAndFadeTabForFadeCues", "testMatrixShowsTheCueRouting", "testMatrixHitTesting",
         "testFadeTabShowsTheFadeSettings", "testSixtyFourOutputMatrixStaysResponsive",
         "testADragDoesNotEditARowTheMatrixNoLongerHas", "testLongOutputNamesAreCutInTheMiddleAndStayApart",
+        "testACueOnADeletedPatchShowsTheDeletedPatchChosen",
     ]
 
     override func setUp() async throws {
@@ -115,6 +116,25 @@ final class InspectorLevelsTests: XCTestCase {
         XCTAssertEqual(tabs(), ["basics", "triggers", "curve", "fadeLevels"])
         vc.setSelection([TestSnapshots.group])
         XCTAssertEqual(tabs(), ["basics", "triggers", "mode"])
+    }
+
+    /// D6: a cue whose patch was deleted shows it on the I/O tab: the pop-up's last item says the
+    /// patch was deleted and is chosen, not a blank pop-up, and there is no patch to edit.
+    func testACueOnADeletedPatchShowsTheDeletedPatchChosen() throws {
+        var cue = try XCTUnwrap(store.model?.cue(Self.intro)).raw
+        var kind = try XCTUnwrap(cue["kind"])
+        kind.set("patch", .string("00000000-0000-0000-0000-0000000000ee"))
+        cue.set("kind", kind)
+        let upsert = try CueListHarness.upsertJSON(cue, index: 0)
+        XCTAssertEqual(
+            store.receive(
+                try ServerMessage.decode(
+                    #"{"type":"model_changed","revision":\#(store.revision + 1),"upserts":[\#(upsert)],"deletes":[]}"#)),
+            .applied)
+        vc.setSelection([Self.intro])
+        XCTAssertEqual(vc.outputPatchPopup.titleOfSelectedItem, loc("inspector.io.patchGone"))
+        XCTAssertEqual(vc.outputPatchPopup.itemArray.last?.title, loc("inspector.io.patchGone"))
+        XCTAssertFalse(vc.editPatchButton.isEnabled)
     }
 
     func testMatrixShowsTheCueRouting() {

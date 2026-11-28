@@ -400,7 +400,8 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
         switch result {
         case .success: showModeUnsent = false
         case .failure(let e):
-            _ = receive(.log(.warn, String(format: loc("showMode.error.engine"), EngineSession.describe(e))))
+            engineLog.error("Show Mode was not told to the engine: \(String(describing: e), privacy: .public)")
+            _ = receive(.log(.warn, loc("showMode.error.engine")))
         }
         return result
     }

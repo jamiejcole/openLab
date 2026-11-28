@@ -510,12 +510,5 @@ final class WorkspaceSettingsModel: ObservableObject {
 
 extension EngineError {
     /// The error in words, for a window that shows why an edit did not take.
-    var detailText: String {
-        switch self {
-        case .notConnected, .disconnected: return loc("error.detail.notConnected")
-        case .engine(_, let text) where !text.isEmpty: return text
-        case .timeout: return loc("error.detail.timeout")
-        default: return loc("error.detail.generic")
-        }
-    }
+    var detailText: String { FailureText.detail(self) }
 }

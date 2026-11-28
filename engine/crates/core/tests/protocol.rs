@@ -3600,7 +3600,7 @@ fn engine_preview_idx(r: PreviewIgnoredReason) -> usize {
     }
 }
 
-const ERROR_CODE_COUNT: usize = 16;
+const ERROR_CODE_COUNT: usize = 17;
 fn error_code_idx(c: ErrorCode) -> usize {
     match c {
         ErrorCode::ProtocolVersionMismatch => 0,
@@ -3619,6 +3619,7 @@ fn error_code_idx(c: ErrorCode) -> usize {
         ErrorCode::NotQlabWorkspace => 13,
         ErrorCode::QlabTooOld => 14,
         ErrorCode::QlabTooNew => 15,
+        ErrorCode::ShowFileTooNew => 16,
     }
 }
 
@@ -3982,6 +3983,7 @@ fn all_error_codes() -> Vec<ErrorCode> {
         ErrorCode::NotQlabWorkspace,
         ErrorCode::QlabTooOld,
         ErrorCode::QlabTooNew,
+        ErrorCode::ShowFileTooNew,
     ]
 }
 

@@ -285,11 +285,173 @@ pub enum IssueKind {
     TooLarge { field: &'static str, limit: usize },
 }
 
+/// A field as the operator knows it, and whether the words take a plural verb.
+fn field_words(field: &str) -> (String, bool) {
+    let (words, plural) = match field {
+        "pre_wait" => ("pre-wait", false),
+        "post_wait" => ("post-wait", false),
+        "duration" => ("duration", false),
+        "start_time" => ("start time", false),
+        "end_time" => ("end time", false),
+        "load_to_time" => ("load to time", false),
+        "fade_in.duration" => ("fade-in time", false),
+        "fade_out.duration" => ("fade-out time", false),
+        "fade_and_stop_others.duration" => ("time to fade out the other cues", false),
+        "duck_others.duration" => ("time to duck the other cues", false),
+        "duck_others.db" => ("level to duck the other cues to", false),
+        "levels" => ("levels", true),
+        "levels.master_db" | "master_db" => ("main level", false),
+        "levels.outputs" => ("output levels", true),
+        "levels.outputs.db" | "levels.output_db" | "outputs.level_db" => ("output level", false),
+        "levels.crosspoints" | "crosspoints" => ("crosspoint levels", true),
+        "levels.crosspoints.db" | "crosspoints.db" => ("crosspoint level", false),
+        "levels.gangs" => ("gangs", true),
+        "device_outputs" => ("device output settings", true),
+        "device_outputs.level_db" => ("device output level", false),
+        "curve" => ("fade curve", false),
+        "slices.time" => ("slice markers", true),
+        "triggers.hotkey" => ("hotkey", false),
+        "triggers.wall_clock" => ("time-of-day trigger", false),
+        "address" => ("message address", false),
+        "args" => ("message arguments", true),
+        "args.value" => ("longest text argument", false),
+        "notes" => ("notes", true),
+        "name" => ("name", false),
+        "cue" | "settings" | "patch" => ("settings", true),
+        "settings.auto_number_increment" => ("step for numbering new cues", false),
+        "settings.autosave_interval" => ("autosave interval", false),
+        "settings.min_go_interval" => ("double-GO protection time", false),
+        "settings.output_max_db" => ("maximum volume limit", false),
+        "settings.output_min_db" => ("minimum volume limit", false),
+        "settings.panic_duration" => ("panic fade time", false),
+        other => {
+            if let Some(action) = other.strip_prefix("settings.hotkeys.") {
+                return (format!("{} key", action_words(action)), false);
+            }
+            let words = other.strip_prefix("settings.").unwrap_or(other);
+            return (words.replace(['_', '.'], " "), words.ends_with('s'));
+        }
+    };
+    (words.to_owned(), plural)
+}
+
+/// A workspace key's action as its key map row names it.
+fn action_words(action: &str) -> String {
+    match action {
+        "go" => "GO".to_owned(),
+        other => other.replace('_', " "),
+    }
+}
+
+/// What a field-level issue is about: the cue's own field ("its notes"), a named part of the
+/// workspace ("a cue list's name"), or the workspace's own setting; and whether it is plural.
+fn subject(field: &str, of_cue: bool) -> (String, bool) {
+    let owned = |s: &str| (s.to_owned(), false);
+    match field {
+        "cue_lists.name" => owned("a cue list's name"),
+        "patches.name" => owned("an audio patch's name"),
+        "patches.outputs.name" => owned("the name of an audio patch's output"),
+        "network_patches.name" => owned("a network destination's name"),
+        "network_patches.host" => owned("a network destination's address"),
+        "network_patches.interface" => owned("a network destination's network interface"),
+        "stages.name" => owned("a stage's name"),
+        "routes.name" => owned("an output route's name"),
+        _ => {
+            let (words, plural) = field_words(field);
+            let owner = if of_cue { "its" } else { "the workspace's" };
+            (format!("{owner} {words}"), plural)
+        }
+    }
+}
+
+/// `count` entries of a list field, in words: "2 crosspoint levels", "1 gang".
+fn counted(field: &str, count: usize) -> String {
+    let (words, _) = field_words(field);
+    if count == 1 {
+        let one = words.strip_suffix('s').unwrap_or(&words);
+        format!("1 {one}")
+    } else {
+        format!("{count} {words}")
+    }
+}
+
+/// "is" or "are", "was" or "were".
+fn be(plural: bool, past: bool) -> &'static str {
+    match (plural, past) {
+        (false, false) => "is",
+        (true, false) => "are",
+        (false, true) => "was",
+        (true, true) => "were",
+    }
+}
+
+/// "it" or "they".
+fn it(plural: bool) -> &'static str {
+    if plural { "they" } else { "it" }
+}
+
+/// An issue said of a refused edit: what is wrong with the new value, never a repair or a value
+/// kept, since nothing was changed.
+pub struct Refused<'a>(&'a ValidationIssue);
+
+impl fmt::Display for Refused<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        if let Some(id) = self.0.cue_id {
+            write!(f, "{}: ", id.0)?;
+        }
+        self.0.describe(f, true)
+    }
+}
+
+/// An issue without the cue's id in front, for a line that names the cue itself.
+pub struct Described<'a>(&'a ValidationIssue);
+
+impl fmt::Display for Described<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.describe(f, false)
+    }
+}
+
+impl ValidationIssue {
+    /// The issue as the reason an edit was refused.
+    pub fn as_refusal(&self) -> Refused<'_> {
+        Refused(self)
+    }
+
+    /// The issue as a load repair, without the cue's id in front.
+    pub fn described(&self) -> Described<'_> {
+        Described(self)
+    }
+
+    /// Whether the cue engine reports this as one of the cue's own problems (a target, patch,
+    /// destination or stage gone), so a load repair saying it again would repeat it.
+    pub fn is_cue_problem(&self) -> bool {
+        matches!(
+            self.kind,
+            IssueKind::TargetMissing { .. }
+                | IssueKind::TargetWrongKind { .. }
+                | IssueKind::TargetSelf
+                | IssueKind::PatchMissing { .. }
+                | IssueKind::NetworkPatchMissing { .. }
+                | IssueKind::StageMissing { .. }
+        )
+    }
+}
+
 impl fmt::Display for ValidationIssue {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         if let Some(id) = self.cue_id {
-            write!(f, "cue {}: ", id.0)?;
+            write!(f, "{}: ", id.0)?;
         }
+        self.describe(f, false)
+    }
+}
+
+impl ValidationIssue {
+    /// The words for the issue: a repair made on load, or (`refused`) what is wrong with an edit
+    /// that was refused.
+    fn describe(&self, f: &mut fmt::Formatter<'_>, refused: bool) -> fmt::Result {
+        let of_cue = self.cue_id.is_some();
         match &self.kind {
             IssueKind::DuplicateCueId => write!(f, "duplicate cue id"),
             IssueKind::DuplicateCueListId { id } => write!(f, "duplicate cue list id {}", id.0),
@@ -297,49 +459,49 @@ impl fmt::Display for ValidationIssue {
             IssueKind::DuplicateStageId { id } => write!(f, "duplicate stage id {}", id.0),
             IssueKind::StageSize { stage } => write!(
                 f,
-                "stage {}: size outside 1 to {MAX_STAGE_PIXELS} pixels a side; clamped",
+                "stage {}: its size was outside 1 to {MAX_STAGE_PIXELS} pixels a side, so it was set to the nearest allowed size",
                 stage.0
             ),
             IssueKind::StageLayer { stage } => write!(
                 f,
-                "stage {}: layer above {MAX_STAGE_LAYER}; clamped",
+                "stage {}: its layer was above {MAX_STAGE_LAYER}, so it was set to {MAX_STAGE_LAYER}",
                 stage.0
             ),
             IssueKind::TooManyStages => {
                 write!(
                     f,
-                    "more than {MAX_STAGES} stages; the extra ones were dropped"
+                    "the workspace had more than {MAX_STAGES} stages, so the extra stages were removed"
                 )
             }
             IssueKind::DuplicateRouteId { id } => write!(f, "duplicate output route id {}", id.0),
             IssueKind::DuplicateRegionId { id } => write!(f, "duplicate region id {}", id.0),
             IssueKind::RouteSize { route } => write!(
                 f,
-                "output route {}: size outside 1 to {MAX_ROUTE_PIXELS} pixels a side; clamped",
+                "output route {}: its size was outside 1 to {MAX_ROUTE_PIXELS} pixels a side, so it was set to the nearest allowed size",
                 route.0
             ),
             IssueKind::RouteRotation { route } => write!(
                 f,
-                "output route {}: rotation not 0, 90, 180 or 270; set to 0",
+                "output route {}: its rotation was not 0, 90, 180 or 270, so it was set to 0",
                 route.0
             ),
             IssueKind::TooManyRoutes => write!(
                 f,
-                "more than {MAX_ROUTES} output routes; the extra ones were dropped"
+                "the workspace had more than {MAX_ROUTES} output routes, so the extra routes were removed"
             ),
             IssueKind::TooManyRegions { stage } => write!(
                 f,
-                "stage {}: more than {MAX_REGIONS} regions; the extra ones were dropped",
+                "stage {}: it had more than {MAX_REGIONS} regions, so the extra regions were removed",
                 stage.0
             ),
             IssueKind::RegionBounds { stage, region } => write!(
                 f,
-                "stage {}, region {}: not inside its stage; moved inside",
+                "stage {}, region {}: the region was not inside its stage, so it was moved inside",
                 stage.0, region.0
             ),
             IssueKind::RegionRouteMissing { region, route } => write!(
                 f,
-                "region {}: output route {} does not exist; it now has none",
+                "region {}: its output route {} was not found, so it now has none",
                 region.0, route.0
             ),
             IssueKind::DuplicateNetworkPatchId { id } => {
@@ -348,71 +510,191 @@ impl fmt::Display for ValidationIssue {
             IssueKind::NestingTooDeep => {
                 write!(f, "nested deeper than {MAX_GROUP_DEPTH} levels")
             }
+            IssueKind::DuplicateCueNumber { number, first } if refused => {
+                write!(f, "its number “{number}” is already used by {}", first.0)
+            }
             IssueKind::DuplicateCueNumber { number, first } => write!(
                 f,
-                "number \"{number}\" is already used by cue {}; cleared",
+                "its number “{number}” was already used by {}, so it was removed; give it a new number",
                 first.0
             ),
-            IssueKind::TargetMissing { target } => write!(f, "target {} does not exist", target.0),
-            IssueKind::TargetWrongKind { target } => {
-                write!(f, "target {} is the wrong kind of cue", target.0)
+            IssueKind::TargetMissing { .. } => {
+                write!(f, "its target no longer exists; choose a new one")
             }
-            IssueKind::TargetSelf => write!(f, "targets itself"),
-            IssueKind::TriggerCycle => write!(f, "would start itself again (trigger cycle)"),
-            IssueKind::PatchMissing { patch } => write!(f, "patch {} does not exist", patch.0),
-            IssueKind::NetworkPatchMissing { patch } => {
-                write!(f, "network patch {} does not exist", patch.0)
+            IssueKind::TargetWrongKind { .. } => {
+                write!(
+                    f,
+                    "its target is a kind of cue it cannot act on; choose another"
+                )
             }
-            IssueKind::StageMissing { stage } => write!(f, "stage {} does not exist", stage.0),
-            IssueKind::InvalidTime { field } => write!(f, "{field} out of range; clamped"),
-            IssueKind::InvalidLevel { field } => write!(f, "invalid {field}; clamped"),
-            IssueKind::InvalidValue { field } => write!(f, "invalid {field}; corrected"),
-            IssueKind::InvalidEndTime => write!(f, "end time not after start time; cleared"),
+            IssueKind::TargetSelf => write!(f, "it targets itself; choose another target"),
+            IssueKind::TriggerCycle => write!(
+                f,
+                "it would start itself again through a chain of cues; remove one Start or Go To cue from the chain"
+            ),
+            IssueKind::PatchMissing { .. } => {
+                write!(f, "its audio patch no longer exists; choose another")
+            }
+            IssueKind::NetworkPatchMissing { .. } => {
+                write!(
+                    f,
+                    "its network destination no longer exists; choose another"
+                )
+            }
+            IssueKind::StageMissing { .. } => {
+                write!(f, "its stage no longer exists; choose another")
+            }
+            IssueKind::InvalidTime { field } => {
+                let (what, plural) = subject(field, of_cue);
+                if refused {
+                    write!(f, "{what} {} outside the allowed range", be(plural, false))
+                } else {
+                    write!(
+                        f,
+                        "{what} {} outside the allowed range, so {} {} set to the nearest allowed time",
+                        be(plural, true),
+                        it(plural),
+                        be(plural, true)
+                    )
+                }
+            }
+            IssueKind::InvalidLevel { field } => {
+                let (what, plural) = subject(field, of_cue);
+                let (level, nearest) = if plural {
+                    ("valid", "levels")
+                } else {
+                    ("a valid level", "level")
+                };
+                if refused {
+                    write!(f, "{what} {} not {level}", be(plural, false))
+                } else {
+                    write!(
+                        f,
+                        "{what} {} not {level}, so {} {} set to the nearest allowed {nearest}",
+                        be(plural, true),
+                        it(plural),
+                        be(plural, true)
+                    )
+                }
+            }
+            IssueKind::InvalidValue { field } => {
+                let (what, plural) = subject(field, of_cue);
+                if refused {
+                    write!(f, "{what} {} not valid", be(plural, false))
+                } else {
+                    write!(
+                        f,
+                        "{what} {} not valid, so {} {} corrected",
+                        be(plural, true),
+                        it(plural),
+                        be(plural, true)
+                    )
+                }
+            }
+            IssueKind::InvalidEndTime if refused => {
+                write!(f, "its end time is not after its start time")
+            }
+            IssueKind::InvalidEndTime => write!(
+                f,
+                "its end time was not after its start time, so it now plays to the end of the file"
+            ),
+            IssueKind::EndTimeTooShort { .. } if refused => write!(
+                f,
+                "its end time is less than {} ms after its start time",
+                MIN_SLICE_SECONDS * 1000.0
+            ),
             IssueKind::EndTimeTooShort { end } => write!(
                 f,
-                "end time less than {} ms after start time; moved to {end} s",
+                "its end time was less than {} ms after its start time, so it was moved to {end} s",
                 MIN_SLICE_SECONDS * 1000.0
             ),
             IssueKind::SliceOutsideTrim { time } => {
-                write!(f, "slice at {time} s is outside the trim points; removed")
+                write!(
+                    f,
+                    "the slice marker at {time} s was outside the trim points, so it was removed"
+                )
             }
-            IssueKind::DuplicateSlice { time } => write!(f, "duplicate slice at {time} s; removed"),
+            IssueKind::DuplicateSlice { time } => {
+                write!(f, "a second slice marker at {time} s was removed")
+            }
             IssueKind::SliceMoved { from, to } => write!(
                 f,
-                "slice at {from} s makes a slice shorter than {} ms; moved to {to} s",
+                "the slice marker at {from} s made a slice shorter than {} ms, so it was moved to {to} s",
                 MIN_SLICE_SECONDS * 1000.0
             ),
             IssueKind::SliceTooShort { time } => write!(
                 f,
-                "slice at {time} s makes a slice shorter than {} ms; removed",
+                "the slice marker at {time} s made a slice shorter than {} ms, so it was removed",
                 MIN_SLICE_SECONDS * 1000.0
             ),
-            IssueKind::SlicesUnsorted => write!(f, "slices out of order; sorted"),
+            IssueKind::SlicesUnsorted => write!(
+                f,
+                "its slice markers were out of order, so they were sorted"
+            ),
             IssueKind::TooManySlices { count } => write!(
                 f,
-                "{count} slice markers beyond the limit of {MAX_SLICE_MARKERS}; removed"
+                "{count} slice markers beyond the limit of {MAX_SLICE_MARKERS} were removed"
             ),
             IssueKind::IndexOutOfRange { field, count } => {
-                write!(
-                    f,
-                    "{count} {field} entries refer to missing channels; removed"
-                )
+                let plural = *count != 1;
+                if refused {
+                    write!(
+                        f,
+                        "{} {} to outputs or channels that do not exist",
+                        counted(field, *count),
+                        if plural { "point" } else { "points" }
+                    )
+                } else {
+                    write!(
+                        f,
+                        "{} pointed to outputs or channels that do not exist, so {} {} removed",
+                        counted(field, *count),
+                        it(plural),
+                        be(plural, true)
+                    )
+                }
             }
             IssueKind::UnpatchedOutputs { count } => {
-                write!(f, "{count} outputs beyond the patch's outputs are silent")
+                write!(
+                    f,
+                    "{count} of its outputs go beyond its patch's outputs and are silent; add outputs to the patch or remove them"
+                )
             }
             IssueKind::DuplicateEntries { field, count } => {
-                write!(f, "{count} repeated {field} entries removed")
+                let plural = *count != 1;
+                if refused {
+                    write!(
+                        f,
+                        "{} {} repeated",
+                        counted(field, *count),
+                        be(plural, false)
+                    )
+                } else {
+                    write!(
+                        f,
+                        "{} {} repeated, so the repeats were removed",
+                        counted(field, *count),
+                        be(plural, true)
+                    )
+                }
             }
-            IssueKind::InvalidHotkey { field } => write!(f, "invalid key name in {field}"),
+            IssueKind::InvalidHotkey { field } => {
+                let (what, _) = subject(field, of_cue);
+                if refused {
+                    write!(f, "{what} is not a valid key name")
+                } else {
+                    write!(f, "{what} is not a valid key name, so it never works")
+                }
+            }
             IssueKind::PatchChannelCount { patch } => write!(
                 f,
-                "patch {} must have 1 to {MAX_CUE_OUTPUTS} outputs; corrected",
+                "patch {}: it must have 1 to {MAX_CUE_OUTPUTS} outputs, so the count was corrected",
                 patch.0
             ),
             IssueKind::HotkeyUsedByWorkspace { action } => write!(
                 f,
-                "hotkey is the workspace's {action} key, which wins: it does not start this cue"
+                "its hotkey is also the workspace's {} key, which wins, so the hotkey does not start this cue",
+                action_words(action)
             ),
             IssueKind::PlayheadKeysRemoved => write!(
                 f,
@@ -439,7 +721,7 @@ impl fmt::Display for ValidationIssue {
             ),
             IssueKind::ShowModeUnreadable => write!(
                 f,
-                "the show file's Show Mode setting is damaged, so the workspace opened in Edit Mode"
+                "the workspace's Show Mode setting is damaged, so it opened in Edit Mode"
             ),
             IssueKind::GroupFadeNowRelative => write!(
                 f,
@@ -462,21 +744,67 @@ impl fmt::Display for ValidationIssue {
                 f,
                 "OSC passcode row {row} is not made of digits only; replace it"
             ),
-            IssueKind::InvalidName { field } => write!(
-                f,
-                "{field} is too long or has a control character other than a newline; kept as it is"
-            ),
+            IssueKind::InvalidName { field } => {
+                let (what, plural) = subject(field, of_cue);
+                let has = if plural { "have" } else { "has" };
+                write!(
+                    f,
+                    "{what} {} too long or {has} a control character other than a new line",
+                    be(plural, false)
+                )?;
+                if refused {
+                    Ok(())
+                } else {
+                    write!(
+                        f,
+                        "; {} {} kept, so retype {} when you next edit {}",
+                        it(plural),
+                        be(plural, true),
+                        if plural { "them" } else { "it" },
+                        if plural { "them" } else { "it" }
+                    )
+                }
+            }
             IssueKind::TooLarge { field, limit } => {
+                let (what, plural) = subject(field, of_cue);
                 let unit = if *field == "args" { "entries" } else { "bytes" };
-                write!(f, "{field} is longer than {limit} {unit}")
+                write!(f, "{what} {} longer than {limit} {unit}", be(plural, false))?;
+                if refused {
+                    Ok(())
+                } else {
+                    let them = if plural { "them" } else { "it" };
+                    write!(
+                        f,
+                        "; {} {} kept, so shorten {them} when you next edit {them}",
+                        it(plural),
+                        be(plural, true)
+                    )
+                }
             }
             IssueKind::SecondTriggerNeedsPlaylist => write!(
                 f,
-                "second trigger plays the next or previous child, which only a playlist group \
-                 has; it does nothing here"
+                "its second trigger plays the next or previous child, which only a Playlist group \
+                 has, so it does nothing here"
             ),
             IssueKind::InvalidPatchValue { patch, field } => {
-                write!(f, "patch {}: invalid {field}; corrected", patch.0)
+                let (words, plural) = field_words(field);
+                if refused {
+                    write!(
+                        f,
+                        "patch {}: its {words} {} not valid",
+                        patch.0,
+                        be(plural, false)
+                    )
+                } else {
+                    write!(
+                        f,
+                        "patch {}: its {words} {} not valid, so {} {} corrected",
+                        patch.0,
+                        be(plural, true),
+                        it(plural),
+                        be(plural, true)
+                    )
+                }
             }
         }
     }

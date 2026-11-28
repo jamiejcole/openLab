@@ -261,6 +261,7 @@ Fields: `Snapshot` in `server.rs`. `workspace` never carries `show_mode`. `cue_s
 - `bad_request`, `unknown_message`: the frame was rejected; after `welcome` the connection stays open unless the frame was over the limit. A bad `hello` or an over-limit frame ends it.
 - `command_refused`: the engine refused a valid message (validation, limit, busy). Nothing changed.
 - `not_found`, `already_open`, `unsaved_changes`, `io`, `bad_show_file`, `unsupported`, `internal`.
+- `show_file_too_new`: `open` or `open_recovery` of a show file saved by a newer openLab than this one reads; nothing opened. Any other file the engine cannot load is `bad_show_file`.
 - `not_qlab_workspace`, `qlab_too_old`, `qlab_too_new`: `inspect_qlab` and `import_qlab` refusals ("Opening and closing workspaces").
 - `no_workspace`: no doc to act on (none open, a closed doc, an app connection, or a save with no path yet).
 

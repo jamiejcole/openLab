@@ -230,6 +230,8 @@ struct ErrorCode: Hashable, Sendable, Codable, ExpressibleByStringLiteral, Custo
     static let unsavedChanges: ErrorCode = "unsaved_changes"
     static let io: ErrorCode = "io"
     static let badShowFile: ErrorCode = "bad_show_file"
+    /// A show file saved by a newer openLab: not opened, not damaged.
+    static let showFileTooNew: ErrorCode = "show_file_too_new"
     static let unsupported: ErrorCode = "unsupported"
     static let `internal`: ErrorCode = "internal"
     /// `inspectQlab` / `importQlab` of a file that is not a QLab workspace.
