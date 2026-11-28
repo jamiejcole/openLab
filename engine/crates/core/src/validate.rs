@@ -285,10 +285,25 @@ pub enum IssueKind {
     TooLarge { field: &'static str, limit: usize },
 }
 
+/// A field's name as the operator knows it, for the repairs a loaded file is told.
+fn plain_field(field: &str) -> String {
+    match field {
+        "pre_wait" => "pre-wait".into(),
+        "post_wait" => "post-wait".into(),
+        "start_time" => "start time".into(),
+        "end_time" => "end time".into(),
+        "levels" => "levels".into(),
+        "levels.master_db" | "master_db" => "main level".into(),
+        "levels.outputs.db" | "levels.output_db" => "output level".into(),
+        "levels.crosspoints.db" => "crosspoint level".into(),
+        other => other.replace(['_', '.'], " "),
+    }
+}
+
 impl fmt::Display for ValidationIssue {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         if let Some(id) = self.cue_id {
-            write!(f, "cue {}: ", id.0)?;
+            write!(f, "{}: ", id.0)?;
         }
         match &self.kind {
             IssueKind::DuplicateCueId => write!(f, "duplicate cue id"),
@@ -297,49 +312,49 @@ impl fmt::Display for ValidationIssue {
             IssueKind::DuplicateStageId { id } => write!(f, "duplicate stage id {}", id.0),
             IssueKind::StageSize { stage } => write!(
                 f,
-                "stage {}: size outside 1 to {MAX_STAGE_PIXELS} pixels a side; clamped",
+                "stage {}: its size was outside 1 to {MAX_STAGE_PIXELS} pixels a side, so it was set to the nearest allowed size",
                 stage.0
             ),
             IssueKind::StageLayer { stage } => write!(
                 f,
-                "stage {}: layer above {MAX_STAGE_LAYER}; clamped",
+                "stage {}: its layer was above {MAX_STAGE_LAYER}, so it was set to {MAX_STAGE_LAYER}",
                 stage.0
             ),
             IssueKind::TooManyStages => {
                 write!(
                     f,
-                    "more than {MAX_STAGES} stages; the extra ones were dropped"
+                    "the workspace had more than {MAX_STAGES} stages, so the extra stages were removed"
                 )
             }
             IssueKind::DuplicateRouteId { id } => write!(f, "duplicate output route id {}", id.0),
             IssueKind::DuplicateRegionId { id } => write!(f, "duplicate region id {}", id.0),
             IssueKind::RouteSize { route } => write!(
                 f,
-                "output route {}: size outside 1 to {MAX_ROUTE_PIXELS} pixels a side; clamped",
+                "output route {}: its size was outside 1 to {MAX_ROUTE_PIXELS} pixels a side, so it was set to the nearest allowed size",
                 route.0
             ),
             IssueKind::RouteRotation { route } => write!(
                 f,
-                "output route {}: rotation not 0, 90, 180 or 270; set to 0",
+                "output route {}: its rotation was not 0, 90, 180 or 270, so it was set to 0",
                 route.0
             ),
             IssueKind::TooManyRoutes => write!(
                 f,
-                "more than {MAX_ROUTES} output routes; the extra ones were dropped"
+                "the workspace had more than {MAX_ROUTES} output routes, so the extra routes were removed"
             ),
             IssueKind::TooManyRegions { stage } => write!(
                 f,
-                "stage {}: more than {MAX_REGIONS} regions; the extra ones were dropped",
+                "stage {}: it had more than {MAX_REGIONS} regions, so the extra regions were removed",
                 stage.0
             ),
             IssueKind::RegionBounds { stage, region } => write!(
                 f,
-                "stage {}, region {}: not inside its stage; moved inside",
+                "stage {}, region {}: the region was not inside its stage, so it was moved inside",
                 stage.0, region.0
             ),
             IssueKind::RegionRouteMissing { region, route } => write!(
                 f,
-                "region {}: output route {} does not exist; it now has none",
+                "region {}: its output route {} was not found, so it now has none",
                 region.0, route.0
             ),
             IssueKind::DuplicateNetworkPatchId { id } => {
@@ -350,69 +365,105 @@ impl fmt::Display for ValidationIssue {
             }
             IssueKind::DuplicateCueNumber { number, first } => write!(
                 f,
-                "number \"{number}\" is already used by cue {}; cleared",
+                "its number \"{number}\" was already used by {}, so it was removed; give it a new number",
                 first.0
             ),
-            IssueKind::TargetMissing { target } => write!(f, "target {} does not exist", target.0),
-            IssueKind::TargetWrongKind { target } => {
-                write!(f, "target {} is the wrong kind of cue", target.0)
+            IssueKind::TargetMissing { .. } => {
+                write!(f, "its target no longer exists; choose a new one")
             }
-            IssueKind::TargetSelf => write!(f, "targets itself"),
-            IssueKind::TriggerCycle => write!(f, "would start itself again (trigger cycle)"),
-            IssueKind::PatchMissing { patch } => write!(f, "patch {} does not exist", patch.0),
-            IssueKind::NetworkPatchMissing { patch } => {
-                write!(f, "network patch {} does not exist", patch.0)
+            IssueKind::TargetWrongKind { .. } => {
+                write!(f, "its target is a kind of cue it cannot act on; choose another")
             }
-            IssueKind::StageMissing { stage } => write!(f, "stage {} does not exist", stage.0),
-            IssueKind::InvalidTime { field } => write!(f, "{field} out of range; clamped"),
-            IssueKind::InvalidLevel { field } => write!(f, "invalid {field}; clamped"),
-            IssueKind::InvalidValue { field } => write!(f, "invalid {field}; corrected"),
-            IssueKind::InvalidEndTime => write!(f, "end time not after start time; cleared"),
+            IssueKind::TargetSelf => write!(f, "it targets itself; choose another target"),
+            IssueKind::TriggerCycle => write!(
+                f,
+                "it would start itself again through a chain of cues; remove one Start or Go To cue from the chain"
+            ),
+            IssueKind::PatchMissing { .. } => write!(f, "its audio patch no longer exists; choose another"),
+            IssueKind::NetworkPatchMissing { .. } => {
+                write!(f, "its network destination no longer exists; choose another")
+            }
+            IssueKind::StageMissing { .. } => write!(f, "its stage no longer exists; choose another"),
+            IssueKind::InvalidTime { field } => write!(
+                f,
+                "its {} was outside the allowed range, so it was set to the nearest allowed time",
+                plain_field(field)
+            ),
+            IssueKind::InvalidLevel { field } => write!(
+                f,
+                "its {} was not a valid level, so it was set to the nearest allowed level",
+                plain_field(field)
+            ),
+            IssueKind::InvalidValue { field } => write!(
+                f,
+                "its {} was not a valid value, so it was corrected",
+                plain_field(field)
+            ),
+            IssueKind::InvalidEndTime => write!(
+                f,
+                "its end time was not after its start time, so it now plays to the end of the file"
+            ),
             IssueKind::EndTimeTooShort { end } => write!(
                 f,
-                "end time less than {} ms after start time; moved to {end} s",
+                "its end time was less than {} ms after its start time, so it was moved to {end} s",
                 MIN_SLICE_SECONDS * 1000.0
             ),
             IssueKind::SliceOutsideTrim { time } => {
-                write!(f, "slice at {time} s is outside the trim points; removed")
+                write!(
+                    f,
+                    "the slice marker at {time} s was outside the trim points, so it was removed"
+                )
             }
-            IssueKind::DuplicateSlice { time } => write!(f, "duplicate slice at {time} s; removed"),
+            IssueKind::DuplicateSlice { time } => write!(f, "a second slice marker at {time} s was removed"),
             IssueKind::SliceMoved { from, to } => write!(
                 f,
-                "slice at {from} s makes a slice shorter than {} ms; moved to {to} s",
+                "the slice marker at {from} s made a slice shorter than {} ms, so it was moved to {to} s",
                 MIN_SLICE_SECONDS * 1000.0
             ),
             IssueKind::SliceTooShort { time } => write!(
                 f,
-                "slice at {time} s makes a slice shorter than {} ms; removed",
+                "the slice marker at {time} s made a slice shorter than {} ms, so it was removed",
                 MIN_SLICE_SECONDS * 1000.0
             ),
-            IssueKind::SlicesUnsorted => write!(f, "slices out of order; sorted"),
+            IssueKind::SlicesUnsorted => write!(f, "its slice markers were out of order, so they were sorted"),
             IssueKind::TooManySlices { count } => write!(
                 f,
-                "{count} slice markers beyond the limit of {MAX_SLICE_MARKERS}; removed"
+                "{count} slice markers beyond the limit of {MAX_SLICE_MARKERS} were removed"
             ),
             IssueKind::IndexOutOfRange { field, count } => {
                 write!(
                     f,
-                    "{count} {field} entries refer to missing channels; removed"
+                    "{count} {} entries pointed to outputs that do not exist, so they were removed",
+                    plain_field(field)
                 )
             }
             IssueKind::UnpatchedOutputs { count } => {
-                write!(f, "{count} outputs beyond the patch's outputs are silent")
+                write!(
+                    f,
+                    "{count} of its outputs go beyond its patch's outputs and are silent; add outputs to the patch or remove them"
+                )
             }
             IssueKind::DuplicateEntries { field, count } => {
-                write!(f, "{count} repeated {field} entries removed")
+                write!(
+                    f,
+                    "{count} repeated {} entries were removed",
+                    plain_field(field)
+                )
             }
-            IssueKind::InvalidHotkey { field } => write!(f, "invalid key name in {field}"),
+            IssueKind::InvalidHotkey { field } => write!(
+                f,
+                "its {} is not a valid key name, so the hotkey will never fire",
+                plain_field(field)
+            ),
             IssueKind::PatchChannelCount { patch } => write!(
                 f,
-                "patch {} must have 1 to {MAX_CUE_OUTPUTS} outputs; corrected",
+                "patch {}: it must have 1 to {MAX_CUE_OUTPUTS} outputs, so the count was corrected",
                 patch.0
             ),
             IssueKind::HotkeyUsedByWorkspace { action } => write!(
                 f,
-                "hotkey is the workspace's {action} key, which wins: it does not start this cue"
+                "its hotkey is also the workspace's {} key, which wins, so the hotkey does not start this cue",
+                plain_field(action)
             ),
             IssueKind::PlayheadKeysRemoved => write!(
                 f,
@@ -439,7 +490,7 @@ impl fmt::Display for ValidationIssue {
             ),
             IssueKind::ShowModeUnreadable => write!(
                 f,
-                "the show file's Show Mode setting is damaged, so the workspace opened in Edit Mode"
+                "the workspace's Show Mode setting is damaged, so it opened in Edit Mode"
             ),
             IssueKind::GroupFadeNowRelative => write!(
                 f,
@@ -464,19 +515,29 @@ impl fmt::Display for ValidationIssue {
             ),
             IssueKind::InvalidName { field } => write!(
                 f,
-                "{field} is too long or has a control character other than a newline; kept as it is"
+                "its {} is too long or has a control character other than a newline; it was kept as it is, so shorten it when you next edit it",
+                plain_field(field)
             ),
             IssueKind::TooLarge { field, limit } => {
                 let unit = if *field == "args" { "entries" } else { "bytes" };
-                write!(f, "{field} is longer than {limit} {unit}")
+                write!(
+                    f,
+                    "its {} is longer than {limit} {unit}; it was kept as it is, so shorten it",
+                    plain_field(field)
+                )
             }
             IssueKind::SecondTriggerNeedsPlaylist => write!(
                 f,
-                "second trigger plays the next or previous child, which only a playlist group \
-                 has; it does nothing here"
+                "its second trigger plays the next or previous child, which only a Playlist group \
+                 has, so it does nothing here"
             ),
             IssueKind::InvalidPatchValue { patch, field } => {
-                write!(f, "patch {}: invalid {field}; corrected", patch.0)
+                write!(
+                    f,
+                    "patch {}: its {} was not valid, so it was corrected",
+                    patch.0,
+                    plain_field(field)
+                )
             }
         }
     }

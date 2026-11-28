@@ -972,7 +972,11 @@ pub(super) fn load_notices(shown: &LoadedShow) -> Vec<WireWarning> {
     if more > 0 {
         notices.push(notice(
             "load_repair",
-            format!("{more} more problem(s) were found in the show file"),
+            if more == 1 {
+                "1 more problem was found in this workspace's file; see the log".to_owned()
+            } else {
+                format!("{more} more problems were found in this workspace's file; see the log")
+            },
             None,
         ));
     }

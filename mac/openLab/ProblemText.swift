@@ -41,8 +41,16 @@ enum ProblemText {
             // A notice only the binary knows: its own (English) message beats an opaque code. The
             // codes that quote item ids have them named as the rest of the list names them; any
             // other text (file paths, volume names) is shown as it is, an id-shaped name included.
-            if let message = w.json["message"]?.stringValue, !message.isEmpty {
-                return idQuotingNotices.contains(code) ? namingIDs(message, label) : message
+            if var message = w.json["message"]?.stringValue, !message.isEmpty {
+                // A repair that names its cue starts with that cue's id; the entry's title names it.
+                if idQuotingNotices.contains(code), let cue = w.json["cue"]?.stringValue,
+                    message.hasPrefix("\(cue): ")
+                {
+                    message.removeFirst(cue.count + 2)
+                }
+                guard idQuotingNotices.contains(code) else { return message }
+                let named = namingIDs(message, label)
+                return named.prefix(1).uppercased() + named.dropFirst()
             }
         }
         return render("warning", w.type, specific: w.json["reason"]?.stringValue, fields: w.json, label: label)
@@ -96,7 +104,17 @@ enum ProblemText {
         for (key, value) in o where out.contains("{\(key)}") {
             let shown: String
             switch value {
-            case .string(let s): shown = idKeys.contains(key) ? label(ModelID(s)) : s
+            case .string(let s):
+                if idKeys.contains(key) {
+                    shown = label(ModelID(s))
+                } else if key == "media" {
+                    // The operator knows a file by its name; the folder is in the inspector.
+                    shown = s.split(whereSeparator: { $0 == "/" || $0 == "\\" }).last.map(String.init) ?? s
+                } else if key == "state" {
+                    shown = stateWords(s)
+                } else {
+                    shown = s
+                }
             case .int(let n): shown = String(n)
             case .uint(let n): shown = String(n)
             case .double(let d): shown = String(d)
@@ -110,10 +128,22 @@ enum ProblemText {
         return out
     }
 
+    /// A cue state sent as the wire writes it (`post_waiting`), in the words the cue list uses.
+    static func stateWords(_ wire: String) -> String {
+        let parts = wire.split(separator: "_").map(String.init)
+        let camel = parts.prefix(1).joined() + parts.dropFirst().map { $0.prefix(1).uppercased() + $0.dropFirst() }.joined()
+        return text(for: "cue.state.\(camel)")?.lowercased() ?? parts.joined(separator: " ")
+    }
+
     private static let idKeys: Set<String> = ["cue", "target", "patch", "list", "stage"]
 
     /// Notice codes whose engine text quotes cue, list, patch or stage ids: the show file's repairs.
     static let idQuotingNotices: Set<String> = ["load_repair"]
+
+    /// Notice codes about a file or a drive: the engine's text names which, and the app's words cannot.
+    static let detailQuotingNotices: Set<String> = [
+        "damaged_media", "preload_over_budget", "preload_failed", "media_volume_not_responding", "media_watch_stopped",
+    ]
 
     private static let idPattern = try? NSRegularExpression(
         pattern: "[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
@@ -356,8 +386,13 @@ enum WarningRows {
                 id: key, cue: cue == nil ? nil : id, title: title,
                 detail: counted(ProblemText.warningDetail(w, label: label)), canRelink: false)
         }
+        // The few notices that are about a file or a drive keep the engine's sentence under ours:
+        // it is the only place the file's or the drive's name is told.
+        let code = w.json["code"]?.stringValue ?? ""
+        let names = w.type == "notice" && ProblemText.detailQuotingNotices.contains(code)
         return WarningRow(
-            id: key, cue: nil, title: counted(ProblemText.warning(w, label: label)), detail: "", canRelink: false)
+            id: key, cue: nil, title: counted(ProblemText.warning(w, label: label)),
+            detail: names ? (w.json["message"]?.stringValue ?? "") : "", canRelink: false)
     }
 
     /// Why an output route cannot be seen, in a few words for the Warnings list; nil for one that
@@ -374,7 +409,7 @@ enum WarningRows {
     /// Names an id in problem and warning text: a cue's number and name, a patch or list name.
     static func labeler(_ model: WorkspaceModel?) -> ProblemText.Label {
         { id in
-            if let model, let cue = model.cue(id) { return cueTitle(cue, name: model.listName(cue)) }
+            if let model, let cue = model.cue(id) { return cueLabel(cue, name: model.listName(cue)) }
             let patches = (model?.patches ?? []) + (model?.networkPatches ?? [])
             if let name = patches.first(where: { $0.id == id })?.raw["name"]?.stringValue { return name }
             if let list = model?.cueLists.first(where: { $0.id == id }) { return list.name }
@@ -385,7 +420,23 @@ enum WarningRows {
         }
     }
 
+    /// A cue as a list row titles it: its number and name; a cue with neither is called by its kind.
     static func cueTitle(_ cue: Cue, name: String) -> String {
-        return [cue.number, name].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "  ")
+        let title = [cue.number, name].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "  ")
+        return title.isEmpty ? String(format: loc("warning.cue.untitled"), CueKindStyle.kindLabel(cue.kindType)) : title
+    }
+
+    /// A cue named inside a sentence: `Cue 3 “Name”`, `Cue 3`, or `Cue “Name”`; a cue with neither
+    /// number nor name is called by its kind.
+    static func cueLabel(_ cue: Cue, name: String) -> String {
+        let number = cue.number.flatMap { $0.isEmpty ? nil : $0 }
+        // The list's name for a cue with no name of its own is its kind: no quotes then.
+        let named = name.isEmpty || name == CueKindStyle.kindLabel(cue.kindType) ? nil : name
+        switch (number, named) {
+        case (let n?, let t?): return String(format: loc("warning.cue.numberedNamed"), n, t)
+        case (let n?, nil): return String(format: loc("warning.cue.numbered"), n)
+        case (nil, let t?): return String(format: loc("warning.cue.named"), t)
+        case (nil, nil): return String(format: loc("warning.cue.untitled"), CueKindStyle.kindLabel(cue.kindType))
+        }
     }
 }

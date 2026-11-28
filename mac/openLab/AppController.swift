@@ -68,13 +68,15 @@ final class AppController {
     /// to name, Show Mode windows' footers carry it (`gatedAlerts`).
     func raise(_ message: String, from store: WorkspaceStore) {
         guard let c = controllers[ObjectIdentifier(store)] else { return gatedAlerts.showError(message) }
+        // The footer and the log are one line each; an alert keeps its headline and its next step apart.
+        let line = FailureText.oneLine(message)
         if c.isShowMode {
-            c.quietNotice(message, error: true)
+            c.quietNotice(line, error: true)
         } else if controllers.values.contains(where: \.isShowMode) {
-            _ = store.receive(.log(.error, message))
-            c.showNotice(message)
+            _ = store.receive(.log(.error, line))
+            c.showNotice(line)
         } else {
-            _ = store.receive(.log(.error, message))
+            _ = store.receive(.log(.error, line))
             alerts.showError(message)
         }
     }

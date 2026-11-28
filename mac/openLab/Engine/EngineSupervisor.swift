@@ -153,8 +153,8 @@ final class EngineSupervisor {
         case .retrying(let failure):
             evaluate(failure)
         case .failed(.versionMismatch(let v)):
-            let detail = String(format: loc("engine.alarm.version"), v.map(String.init) ?? "?")
-            alarms.send(.cannotStart(detail))
+            engineLog.error("engine speaks protocol version \(v.map(String.init) ?? "?", privacy: .public); this app needs another")
+            alarms.send(.cannotStart(loc("engine.alarm.version")))
         case .idle, .connecting, .failed:
             break
         }
@@ -388,7 +388,9 @@ final class EngineSupervisor {
     private static func describe(_ error: Error) -> String {
         switch error as? EngineSpawnError {
         case .missingExecutable(let path)?: return String(format: loc("engine.alarm.missing"), path)
-        case .spawnFailed(let code)?: return String(format: loc("engine.alarm.spawnFailed"), String(code))
+        case .spawnFailed(let code)?:
+            engineLog.error("the engine program could not be started (error \(code, privacy: .public))")
+            return loc("engine.alarm.spawnFailed")
         case nil: return loc("error.detail.generic")
         }
     }

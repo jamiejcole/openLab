@@ -96,12 +96,12 @@ extension AppController {
             var failed: EngineError?
             await openNow(url: URL(fileURLWithPath: path)) { failed = $0 }
             if let failed {
-                let name = URL(fileURLWithPath: path).lastPathComponent
+                let name = Self.fileName(URL(fileURLWithPath: path))
                 let message: String
                 if case .recoveryOffered = failed {
                     message = String(format: loc("error.restoreAutosave"), name)
                 } else {
-                    message = String(format: loc("error.restoreFailed"), name, describe(failed))
+                    message = FailureText.oneLine(.restore, name: name, failed)
                 }
                 engineLog.error("launch: \(message, privacy: .public)")
                 failures.append(message)
