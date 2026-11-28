@@ -25,6 +25,8 @@ final class BlackBackstopTests: XCTestCase {
     private var app: AppController!
     /// The app's waits (the backstop's second read of the displays).
     private let scheduler = ManualScheduler()
+    /// How long the app's black waits for the engine's answer after a question (moved by hand).
+    private let standBackLimit = ManualScheduler()
 
     override func tearDown() async throws {
         app?.closeAllWindows()
@@ -315,6 +317,10 @@ final class BlackBackstopTests: XCTestCase {
         app = AppController(session: session, scheduler: scheduler)
         app.alerts = ScriptedAlerts()
         app.recentURLs = { [] }
+        app.standBackScheduler = standBackLimit
+        // The engine watch asks only when a test moves its clock (the hung-engine tests set
+        // their own), so a slow machine never takes the engine as silent.
+        app.engineWatchScheduler = ManualScheduler()
         app.backstop.readDisplays = { Self.virtual }
         app.backstop.displaysChanged()
         session.start()
@@ -817,6 +823,42 @@ final class BlackBackstopTests: XCTestCase {
         if let before, let after { XCTAssertGreaterThan(after, before, "and runs on") }
         XCTAssertEqual(store.cueStates[cue]?.state.isActive, true, "the cue plays on")
         XCTAssertEqual(store.videoOutputs.stages.first { $0.stage == stage2 }?.panicked, false, "no panic")
+    }
+
+    /// #795 S7: the stage host hung (stopped here) while a question is up on the only display: after
+    /// Cancel the engine can answer the off only once its supervisor kills the stage host, seconds
+    /// later. The app's black covers the display again by `standBackLimit` (its clock moved by hand)
+    /// without that answer, as it did at once before it waited for the stage, so the app's windows
+    /// are not left showing on the stage's display until then. The cue plays on.
+    func testAStageHostHungWhileAQuestionIsUpTheAppsBlackCoversAgainByItsLimitAfterCancel() async throws {
+        let (store, cue) = try await coveredWhileACuePlays()
+        let window = try XCTUnwrap(app.backstop.windows["V2"])
+        XCTAssertEqual(window.level, BlackBackstop.level)
+        let hosts = stageHostPids(of: engine.pid)
+        XCTAssertEqual(hosts.count, 1, "one stage host runs")
+        let host = try XCTUnwrap(hosts.first)
+        XCTAssertEqual(kill(host, SIGSTOP), 0)
+        defer { kill(host, SIGCONT) }
+        // Earlier offs' waits (the connection's own) are let go: each was answered.
+        await standBackLimit.fire()
+        let alerts = ScriptedAlerts()
+        app.alerts = alerts
+        alerts.quitPlaying = false
+        var whenAsked: Bool?
+        alerts.onAsk = { whenAsked = self.menuBarBlackStandsBack }
+        let quit = await app.prepareToQuit()
+        XCTAssertFalse(quit, "Cancel")
+        XCTAssertEqual(alerts.log, ["quitPlaying"])
+        XCTAssertEqual(whenAsked, true, "the question shows over the stage")
+        XCTAssertFalse(StandBack.shared.isAsking)
+        await assertEventually("the off's limit is waited for") { await self.standBackLimit.waitingCount == 1 }
+        XCTAssertEqual(menuBarBlackStandsBack, true, "no answer: the stage host is stopped")
+        XCTAssertEqual(stageHostPids(of: engine.pid), [host], "and not killed yet")
+        await standBackLimit.fire()
+        await assertEventually("the app's black covers again by its limit") { self.menuBarBlackStandsBack == false }
+        XCTAssertEqual(stageHostPids(of: engine.pid), [host], "with no answer from the stage host or its kill")
+        XCTAssertTrue(app.backstop.windows["V2"] === window && window.isVisible, "the same black throughout")
+        XCTAssertEqual(store.cueStates[cue]?.state.isActive, true, "the show plays on")
     }
 
     /// #708 flow: a save that fails while a stage covers the only display → the alert is visible over
