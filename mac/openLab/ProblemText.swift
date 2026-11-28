@@ -131,7 +131,8 @@ enum ProblemText {
     /// A cue state sent as the wire writes it (`post_waiting`), in the words the cue list uses.
     static func stateWords(_ wire: String) -> String {
         let parts = wire.split(separator: "_").map(String.init)
-        let camel = parts.prefix(1).joined() + parts.dropFirst().map { $0.prefix(1).uppercased() + $0.dropFirst() }.joined()
+        let camel =
+            parts.prefix(1).joined() + parts.dropFirst().map { $0.prefix(1).uppercased() + $0.dropFirst() }.joined()
         return text(for: "cue.state.\(camel)")?.lowercased() ?? parts.joined(separator: " ")
     }
 

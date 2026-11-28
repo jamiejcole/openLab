@@ -153,7 +153,8 @@ final class EngineSupervisor {
         case .retrying(let failure):
             evaluate(failure)
         case .failed(.versionMismatch(let v)):
-            engineLog.error("engine speaks protocol version \(v.map(String.init) ?? "?", privacy: .public); this app needs another")
+            engineLog.error(
+                "engine speaks protocol version \(v.map(String.init) ?? "?", privacy: .public); this app needs another")
             alarms.send(.cannotStart(loc("engine.alarm.version")))
         case .idle, .connecting, .failed:
             break

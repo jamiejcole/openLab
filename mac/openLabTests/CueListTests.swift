@@ -649,8 +649,9 @@ final class CueListTests: XCTestCase {
     func testACueIsNamedByNumberAndNameThenByKindWhenItHasNeither() async throws {
         let h = try await H()
         func cue(_ number: String?, _ name: String, kind: JSONValue = TestSnapshots.groupKind([])) throws -> Cue {
-            try Cue(json: TestSnapshots.cueJSON(
-                id: "00000000-0000-0000-0000-0000000000b1", number: number, name: name, kind: kind))
+            try Cue(
+                json: TestSnapshots.cueJSON(
+                    id: "00000000-0000-0000-0000-0000000000b1", number: number, name: name, kind: kind))
         }
         func label(_ c: Cue) -> String { WarningRows.cueLabel(c, name: h.store.model?.listName(c) ?? "") }
         XCTAssertEqual(label(try cue("4", "Thunder")), "Cue 4 “Thunder”")

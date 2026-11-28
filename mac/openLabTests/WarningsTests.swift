@@ -609,7 +609,8 @@ final class WarningsTests: XCTestCase {
         let repair = JSONValue.object([
             "type": .string("notice"), "code": .string("load_repair"),
             "message": .string(
-                "region \(rain.raw): its output route 6c1e43d2-58a1-4b7e-9f0e-1d2c3b4a5f60 was not found, so it now has none"),
+                "region \(rain.raw): its output route 6c1e43d2-58a1-4b7e-9f0e-1d2c3b4a5f60 was not found, so it now has none"
+            ),
         ])
         let list = try (Self.pathNotices + [repair]).map { try $0.text() }.joined(separator: ",")
         try receive(#"{"type":"warnings","warnings":[\#(list)]}"#)

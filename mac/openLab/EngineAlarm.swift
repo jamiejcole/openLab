@@ -244,7 +244,10 @@ final class EngineAlarmController {
     private var offered: [RecoveryEntryInfo]?
 
     private func showAutosaveLine(count: Int) {
-        let line = count == 0 ? loc("recover.none") : count == 1 ? loc("engine.alarm.autosaves.one") : String(format: loc("engine.alarm.autosaves"), count)
+        let line =
+            count == 0
+            ? loc("recover.none")
+            : count == 1 ? loc("engine.alarm.autosaves.one") : String(format: loc("engine.alarm.autosaves"), count)
         presenter.setDetail(summary.isEmpty ? line : summary + "\n" + line)
     }
 

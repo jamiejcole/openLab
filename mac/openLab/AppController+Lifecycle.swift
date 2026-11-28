@@ -407,7 +407,9 @@ extension AppController {
                     url = inside
                     copyMedia = true
                 case .failure(let e):
-                    raise(FailureText.message(.save, name: name, .engine(code: .io, message: e.localizedDescription)), from: store)
+                    raise(
+                        FailureText.message(.save, name: name, .engine(code: .io, message: e.localizedDescription)),
+                        from: store)
                     return false
                 }
             }
