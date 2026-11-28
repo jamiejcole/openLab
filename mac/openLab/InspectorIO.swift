@@ -359,11 +359,18 @@ extension InspectorViewController {
             return name.isEmpty ? loc("settings.audio.untitledPatch") : name
         }
         let ids = patches.map(\.id)
-        if ids != outputPatchIDs || names != outputPatchNames || video != outputPatchHasNone {
+        let current = cue.raw["kind"]?["patch"]?.stringValue
+        // A patch the cue names that the workspace no longer has: a last item, chosen, so the tab
+        // shows what the cue's problem says rather than a blank choice.
+        let gone = current.map { c in !c.isEmpty && !ids.contains { $0.raw == c } } ?? false
+        if ids != outputPatchIDs || names != outputPatchNames || video != outputPatchHasNone
+            || gone != outputPatchGone
+        {
             if ids != patchDevicesReadIDs { readPatchDevices() }
             outputPatchIDs = ids
             outputPatchNames = names
             outputPatchHasNone = video
+            outputPatchGone = gone
             outputPatchPopup.menu?.removeAllItems()
             for name in names {
                 outputPatchPopup.menu?.addItem(NSMenuItem(title: name, action: nil, keyEquivalent: ""))
@@ -373,11 +380,15 @@ extension InspectorViewController {
                 outputPatchPopup.menu?.addItem(
                     NSMenuItem(title: loc("inspector.io.patchNone"), action: nil, keyEquivalent: ""))
             }
+            if gone {
+                outputPatchPopup.menu?.addItem(.separator())
+                outputPatchPopup.menu?.addItem(
+                    NSMenuItem(title: loc("inspector.io.patchGone"), action: nil, keyEquivalent: ""))
+            }
         }
         renderFile(cue, model: model)
         if video { renderVideoIO(cue, model: model) } else { renderAudioFormat(cue) }
-        let current = cue.raw["kind"]?["patch"]?.stringValue
-        let chosen = outputPatchChoices.firstIndex(of: current ?? "") ?? -1
+        let chosen = outputPatchChoices.firstIndex(of: current ?? "") ?? (gone ? outputPatchChoices.count - 1 : -1)
         if outputPatchPopup.indexOfSelectedItem != chosen { outputPatchPopup.selectItem(at: chosen) }
         outputPatchPopup.isEnabled = !isLocked
         renderOutputFormat([cue], model: model)
@@ -386,9 +397,11 @@ extension InspectorViewController {
     }
 
     /// What each item of the output-patch pop-up stands for, in item order: a patch's id, a value no
-    /// cue has for the separator, and "" for none (a Video cue's pop-up only).
+    /// cue has for a separator, "" for none (a Video cue's pop-up only), and a value no cue has
+    /// for the gone patch's item (choosing it sends nothing).
     var outputPatchChoices: [String] {
         outputPatchIDs.map(\.raw) + (outputPatchHasNone ? ["\u{2}", ""] : [])
+            + (outputPatchGone ? ["\u{2}", "\u{2}"] : [])
     }
 
     /// The file row of an Audio or Video cue: the folder-and-file path control the Basics tab draws (the

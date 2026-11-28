@@ -829,9 +829,12 @@ pub enum ErrorCode {
     AlreadyOpen,
     /// A file could not be read or written.
     Io,
-    /// A show file the engine could not load (damaged, newer format, ...); also a QLab
-    /// workspace file that is damaged or over a limit.
+    /// A show file the engine could not load (damaged, unreadable as JSON, over a limit, or not
+    /// a show file; one from a newer openLab is `ShowFileTooNew`); also a QLab workspace file
+    /// that is damaged or over a limit.
     BadShowFile,
+    /// A show file saved by a newer openLab than this one reads: not opened, and not damaged.
+    ShowFileTooNew,
     /// `inspect_qlab` or `import_qlab` of a file that is not a QLab workspace.
     NotQlabWorkspace,
     /// A QLab workspace saved by QLab 4 or earlier.

@@ -1,0 +1,93 @@
+{
+ "about": "#776: the problems show in light at the least window: a long tip, a device lost while Intro plays in Show Mode, the Warnings list, and the device back.",
+ "show": "wording-problems/Problems.openlab",
+ "appearance": "light",
+ "window": {
+  "width": 800,
+  "height": 500
+ },
+ "steps": [
+  {
+   "shot": "list"
+  },
+  {
+   "hover": "cue-list",
+   "row": "2",
+   "at": [
+    0.03,
+    0.5
+   ]
+  },
+  {
+   "shot": "tip-long-least"
+  },
+  {
+   "select": "1"
+  },
+  {
+   "key": "space"
+  },
+  {
+   "advance": 2
+  },
+  {
+   "device": "lose"
+  },
+  {
+   "advance": 1
+  },
+  {
+   "shot": "lost-footer-least"
+  },
+  {
+   "click": "mode-switch"
+  },
+  {
+   "advance": 0.5
+  },
+  {
+   "shot": "lost-show-mode"
+  },
+  {
+   "hover": "cue-list",
+   "row": "1",
+   "at": [
+    0.03,
+    0.5
+   ]
+  },
+  {
+   "shot": "lost-show-mode-tip"
+  },
+  {
+   "focus": "status"
+  },
+  {
+   "resize": [
+    520,
+    300
+   ]
+  },
+  {
+   "shot": "warnings-least"
+  },
+  {
+   "focus": "workspace"
+  },
+  {
+   "device": "restore"
+  },
+  {
+   "advance": 3
+  },
+  {
+   "shot": "restored-show-mode"
+  },
+  {
+   "focus": "status"
+  },
+  {
+   "shot": "warnings-restored"
+  }
+ ]
+}

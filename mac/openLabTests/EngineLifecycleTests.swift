@@ -1025,6 +1025,29 @@ final class EngineCrashFlowTests: XCTestCase {
         await assertEventually { !self.presenter.isVisible }
     }
 
+    /// The engine alarms say whether playback is still going, what openLab does and what the operator
+    /// does, in plain words: no process ids, signals or file names.
+    func testEngineAlarmTextsSayWhatHappenedToPlaybackAndWhatToDo() {
+        let keys = [
+            "restarting", "restartedMessage", "back", "notRespondingMessage", "newEngineNotAnswering",
+            "stillStoppingMessage", "startTimeout", "version", "crashLoop", "unkillable", "spawnFailed",
+        ]
+        for key in keys {
+            // The spawn failure is filled in with its cause, so it is checked as shown.
+            let text = key == "spawnFailed" ? EngineSupervisor.spawnFailedText(ENOENT) : loc("engine.alarm.\(key)")
+            XCTAssertTrue(text.hasSuffix("."), "\(key): \(text)")
+            XCTAssertFalse(text.contains("%"), "\(key): a placeholder is left in \(text)")
+            for jargon in ["pid", "SIGKILL", "signal", "engine.json", "exit code", "port "] {
+                XCTAssertFalse(text.contains(jargon), "\(key) mentions \(jargon): \(text)")
+            }
+        }
+        XCTAssertTrue(loc("engine.alarm.restarting").contains("have stopped"), "a crash says cues stopped")
+        XCTAssertTrue(loc("engine.alarm.restarting").contains("Check the cue list"), "and what to do")
+        XCTAssertTrue(loc("engine.alarm.notRespondingMessage").contains("sound may still be playing"))
+        XCTAssertTrue(loc("engine.alarm.newEngineNotAnswering").contains("Nothing is playing"))
+        XCTAssertTrue(loc("engine.alarm.version").contains("no show can play"))
+    }
+
     func testEngineCrashAlarmsStartsANewEngineReattachesAndOffersRecovery() async throws {
         try await launch()
         try await openShows()
@@ -1035,6 +1058,7 @@ final class EngineCrashFlowTests: XCTestCase {
         let back = await pump { self.presenter.detail.contains(loc("engine.alarm.back")) }
         XCTAssertTrue(back, "alarm, new engine and reattach")
         XCTAssertEqual(presenter.shown.first?.title, loc("engine.alarm.crashed"))
+        XCTAssertEqual(presenter.shown.first?.message, loc("engine.alarm.restarting"))
         guard case .success(let newInfo) = processes.readInfo() else { return XCTFail() }
         XCTAssertNotEqual(newInfo.pid, oldInfo.pid, "a new engine was started")
         XCTAssertNotEqual(newInfo.token, oldInfo.token)
@@ -2035,6 +2059,15 @@ final class EngineCrashFlowTests: XCTestCase {
             supervisor.alarms.send(.cannotStart(reason))
             let shown = launcherTexts(root)
             XCTAssertTrue(shown.contains(loc("launcher.failed")))
+            // D13: the title says what it means for the operator, not the reason again, and shows
+            // whole at the launcher's least size.
+            launcher.window?.setContentSize(LauncherWindowController.leastSize)
+            root.layoutSubtreeIfNeeded()
+            func walk(_ v: NSView) -> [NSView] { [v] + v.subviews.flatMap(walk) }
+            let title = try XCTUnwrap(
+                walk(root).compactMap { $0 as? NSTextField }.first { $0.stringValue == loc("launcher.failed") })
+            XCTAssertLessThanOrEqual(title.intrinsicContentSize.width, title.frame.width + 1, "the title is cut")
+            XCTAssertFalse(reason.contains(loc("launcher.failed")))
             XCTAssertTrue(shown.contains(reason), "\(shown)")
             let advice = loc("engine.alarm.spawnFailed").components(separatedBy: ". ").last ?? "-"
             XCTAssertEqual(
@@ -2096,9 +2129,9 @@ final class EngineCrashFlowTests: XCTestCase {
         XCTAssertTrue(alerts.errors.isEmpty, "no dialog: \(alerts.errors)")
         let window = try XCTUnwrap(app.allWindows.first)
         await assertEventually("the footer says which file did not open") {
-            window.footer.noticeLabel.stringValue.contains("A.openlab")
+            window.footer.noticeLabel.stringValue.contains("“A”")
         }
-        XCTAssertTrue(window.store.logEntries.contains { $0.level == .error && $0.message.contains("A.openlab") })
+        XCTAssertTrue(window.store.logEntries.contains { $0.level == .error && $0.message.contains("“A”") })
         XCTAssertFalse(launcherShown)
     }
 
@@ -2188,7 +2221,7 @@ final class EngineCrashFlowTests: XCTestCase {
     private func assertToldToRecover(
         _ window: WorkspaceWindowController, file: StaticString = #filePath, line: UInt = #line
     ) {
-        let expected = String(format: loc("error.restoreAutosave"), "B.openlab")
+        let expected = String(format: loc("error.restoreAutosave"), "B")
         XCTAssertEqual(window.footer.noticeLabel.stringValue, expected, file: file, line: line)
         XCTAssertTrue(window.store.logEntries.contains { $0.message == expected }, file: file, line: line)
     }
@@ -2318,7 +2351,7 @@ final class EngineCrashFlowTests: XCTestCase {
         await assertEventually { self.openNames() == ["B"] }
         alarm.refreshOffer()
         XCTAssertTrue(
-            presenter.detail.contains(String(format: loc("engine.alarm.autosaves"), 1)),
+            presenter.detail.contains(loc("engine.alarm.autosaves.one")),
             "the alarm counts what is left after the launch choice: \(presenter.detail)")
         presenter.restore?()
         await assertEventually("C is opened from the alarm") { self.openNames() == ["B", "C"] }
@@ -2335,7 +2368,7 @@ final class EngineCrashFlowTests: XCTestCase {
         XCTAssertTrue(launcherShown)
         let notice = app.launcher.noticeLabel
         XCTAssertFalse(notice.isHidden)
-        XCTAssertTrue(notice.stringValue.contains("gone.openlab"), notice.stringValue)
+        XCTAssertTrue(notice.stringValue.contains("“gone”"), notice.stringValue)
     }
 
     func testAShowOpenedFromFinderOpensOnceTheEngineIsUpAndALaterOneAtOnce() async throws {

@@ -1,0 +1,41 @@
+{
+ "about": "#776: the Target cell's missing-file tip, the Network tab of a cue whose destination was deleted or whose address is bad, a Fade with no target.",
+ "show": "wording-problems/Problems.openlab",
+ "steps": [
+  {
+   "hover": "cue-list",
+   "row": "2",
+   "at": [
+    0.741,
+    0.5
+   ]
+  },
+  {
+   "shot": "target-tip-missing-file"
+  },
+  {
+   "select": "5"
+  },
+  {
+   "tab": "network"
+  },
+  {
+   "shot": "network-tab-gone-destination"
+  },
+  {
+   "select": "11"
+  },
+  {
+   "tab": "network"
+  },
+  {
+   "shot": "network-tab-bad-address"
+  },
+  {
+   "select": "4"
+  },
+  {
+   "shot": "fade-no-target"
+  }
+ ]
+}

@@ -214,7 +214,8 @@ extension InspectorViewController {
     /// file channels and outputs any of the cues has. After `renderIO` of the first.
     private func renderBatchSound(_ cues: [Cue]) {
         if let model = store.model { renderOutputFormat(cues, model: model) }
-        // A patch that is gone shows no choice, as for one cue; a Video cue's none is the last item.
+        // A patch that is gone shows no choice for several cues (one cue's has an item naming it);
+        // a Video cue's none is the item after the patches.
         showChoice(
             outputPatchPopup, outputPatchChoices, cues.map { $0.raw["kind"]?["patch"]?.stringValue ?? "" },
             fallback: -1)

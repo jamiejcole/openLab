@@ -600,16 +600,18 @@ final class CueListTests: XCTestCase {
         XCTAssertEqual(try icon(H.door).accessibilityLabel(), loc("cue.state.loaded"))
         XCTAssertEqual(try icon(H.rain).accessibilityLabel(), loc("cue.state.paused"))
         XCTAssertEqual(try icon(H.radio).accessibilityLabel(), loc("cue.state.broken"))
-        XCTAssertEqual(try icon(H.radio).toolTip, "\(loc("cue.state.broken")): \(loc("broken.device_lost"))")
+        // The tooltip names the cue first, then the state and the reason.
+        XCTAssertEqual(
+            try icon(H.radio).toolTip, "Cue 2.3 “Radio”\n\(loc("cue.state.broken")): \(loc("broken.device_lost"))")
         // Static problems break a cue even without a state entry (the fixture's fade cue).
         XCTAssertEqual(try icon(H.fade).accessibilityLabel(), loc("cue.state.broken"))
         // The tooltip reads as the Warnings list does: fields filled in, never a raw `{target}`.
         let tip = try XCTUnwrap(try icon(H.fade).toolTip)
         XCTAssertFalse(tip.contains("{"), tip)
-        // Its target is in no workspace, so it has no name: words stand in, never the internal id.
-        XCTAssertTrue(tip.contains(loc("warnings.unknownItem")), tip)
+        // Its target is in no workspace, so the words say it no longer exists: never the internal id.
+        XCTAssertTrue(tip.contains(loc("problem.target_missing")), tip)
         XCTAssertFalse(tip.contains("00000000-0000-0000-0000-000000000063"), tip)
-        // A problem type this build has no words for still shows its type, not nothing.
+        // A problem type this build has no words for says so in plain words, never the wire type.
         let unknown = try ServerMessage.decode(
             #"{"type":"runtime","seq":1,"changes":[{"type":"problems","cue":"\#(H.fade)","problems":[{"type":"brand_new"}]}]}"#
         )
@@ -618,8 +620,50 @@ final class CueListTests: XCTestCase {
         }
         let raw = try XCTUnwrap(
             CueStateStyle.brokenDetail(reason: nil, problems: list, groupWarning: false, label: \.raw))
-        XCTAssertTrue(raw.contains("brand_new") && !raw.contains("{"), raw)
+        XCTAssertEqual(raw, loc("problem.unknown"))
+        XCTAssertFalse(raw.contains("brand_new"), raw)
         XCTAssertTrue(try XCTUnwrap(h.cell("status", H.group)).images[1].isHidden, "idle shows no icon")
+    }
+
+    /// A cue list with no cue says what belongs there and how to add one, only while it is empty.
+    func testAnEmptyCueListShowsItsSentenceAndAddingACueHidesIt() async throws {
+        let h = try await H(snapshot: TestSnapshots.show("Second"))
+        let label = try XCTUnwrap(h.vc.emptyLabel)
+        XCTAssertEqual(h.vc.roots.count, 0)
+        XCTAssertFalse(label.isHidden)
+        XCTAssertEqual(label.stringValue, loc("cuelist.empty"))
+        let list = try XCTUnwrap(h.store.model?.cueLists.first?.id)
+        let json = TestSnapshots.cueJSON(
+            id: "00000000-0000-0000-0000-0000000000a1", number: nil, name: "First",
+            kind: TestSnapshots.audioKind("media/x.wav"))
+        try h.receive(
+            #"{"type":"model_changed","revision":\#(h.store.revision + 1),"upserts":[{"type":"cue","list":"\#(list)","parent":null,"index":0,"cue":\#(try json.text())}],"deletes":[]}"#
+        )
+        XCTAssertEqual(h.vc.roots.count, 1)
+        XCTAssertTrue(label.isHidden)
+        try h.change(deletes: [ModelID("00000000-0000-0000-0000-0000000000a1")])
+        XCTAssertFalse(label.isHidden, "the sentence is back when the last cue goes")
+    }
+
+    /// The words that name a cue in a sentence: number and name, either alone, and its kind when it has neither.
+    func testACueIsNamedByNumberAndNameThenByKindWhenItHasNeither() async throws {
+        let h = try await H()
+        func cue(_ number: String?, _ name: String, kind: JSONValue = TestSnapshots.groupKind([])) throws -> Cue {
+            try Cue(
+                json: TestSnapshots.cueJSON(
+                    id: "00000000-0000-0000-0000-0000000000b1", number: number, name: name, kind: kind))
+        }
+        func label(_ c: Cue) -> String { WarningRows.cueLabel(c, name: h.store.model?.listName(c) ?? "") }
+        XCTAssertEqual(label(try cue("4", "Thunder")), "Cue 4 “Thunder”")
+        XCTAssertEqual(label(try cue("4", "")), "Cue 4")
+        XCTAssertEqual(label(try cue(nil, "Thunder")), "Cue “Thunder”")
+        let bare = try cue(nil, "")
+        let kind = CueKindStyle.kindLabel(bare.kindType)
+        XCTAssertEqual(label(bare), String(format: loc("warning.cue.untitled"), kind))
+        XCTAssertEqual(WarningRows.cueTitle(bare, name: ""), String(format: loc("warning.cue.untitled"), kind))
+        // A file cue with no name of its own is shown by its file's name, as the list shows it.
+        let file = try cue("7", "", kind: TestSnapshots.audioKind("media/x.wav"))
+        XCTAssertEqual(label(file), "Cue 7 “x.wav”")
     }
 
     func testPreviewingRowHasItsOwnLabelledMark() async throws {
@@ -4101,7 +4145,7 @@ final class PlayheadFlowTests: XCTestCase {
         let board = notesPasteboard()
         try typeTooLong(into: wc.masthead.notesView)
         try typeKeys("\r", in: try XCTUnwrap(wc.window), code: 36)
-        try await answerNotice(board, containing: "refused", text: "ab" + tooLongNotes)
+        try await answerNotice(board, containing: "longer than", text: "ab" + tooLongNotes)
         await assertEventually { self.wc.masthead.notesView.string == "" }
         await assertNothingHeld()
     }
@@ -4111,7 +4155,7 @@ final class PlayheadFlowTests: XCTestCase {
         let board = notesPasteboard()
         try typeTooLong(into: wc.inspector.notesView)
         try typeKeys("\t", in: try XCTUnwrap(wc.window), code: 48)
-        try await answerNotice(board, containing: "refused", text: "ab" + tooLongNotes)
+        try await answerNotice(board, containing: "longer than", text: "ab" + tooLongNotes)
         await assertEventually { self.wc.inspector.notesView.string == "" }
         await assertNothingHeld()
     }
@@ -4124,7 +4168,7 @@ final class PlayheadFlowTests: XCTestCase {
         try typeKeys("short", in: window)
         store.client.stop()
         try typeKeys("\r", in: window, code: 36)
-        try await answerNotice(board, containing: "did not receive", text: "short")
+        try await answerNotice(board, containing: "could not reach", text: "short")
     }
 
     func testInspectorNotesThatCouldNotBeSentGiveANotice() async throws {
@@ -4135,7 +4179,7 @@ final class PlayheadFlowTests: XCTestCase {
         try typeKeys("short", in: window)
         store.client.stop()
         try typeKeys("\r", in: window, code: 36)
-        try await answerNotice(board, containing: "did not receive", text: "short")
+        try await answerNotice(board, containing: "could not reach", text: "short")
     }
 
     private func deleteCueElsewhere(_ id: ModelID) async {
@@ -4157,7 +4201,7 @@ final class PlayheadFlowTests: XCTestCase {
         try typeKeys("lost", in: window)
         await deleteCueElsewhere(cues[0])
         try typeKeys("\r", in: window, code: 36)
-        try await answerNotice(board, containing: "no longer exists", cue: nil, text: "lost")
+        try await answerNotice(board, containing: "was deleted", cue: nil, text: "lost")
     }
 
     /// The same for the inspector's notes.
@@ -4169,7 +4213,7 @@ final class PlayheadFlowTests: XCTestCase {
         try typeKeys("lost", in: window)
         await deleteCueElsewhere(cues[0])
         window.makeFirstResponder(nil)
-        try await answerNotice(board, containing: "no longer exists", cue: nil, text: "lost")
+        try await answerNotice(board, containing: "was deleted", cue: nil, text: "lost")
     }
 
     /// Notes refused with the playhead moved meanwhile: afterwards the standby line and selection
@@ -4182,7 +4226,7 @@ final class PlayheadFlowTests: XCTestCase {
         try await moveElsewhere(to: cues[2])
         await assertEventually { self.store.playheads[self.list] == self.cues[2] }
         window.makeFirstResponder(nil)
-        try await answerNotice(board, containing: "refused", text: "ab" + tooLongNotes)
+        try await answerNotice(board, containing: "longer than", text: "ab" + tooLongNotes)
         try await assertAllOn(cues[2])
         XCTAssertEqual(wc.masthead.cueID, cues[2])
         let ok = await wc.commitPendingEdits()
@@ -4216,7 +4260,7 @@ final class PlayheadFlowTests: XCTestCase {
         try typeTooLong(into: wc.masthead.notesView)
         let ok = await wc.commitPendingEdits()
         XCTAssertTrue(ok, "Save goes on")
-        try await answerNotice(board, containing: "refused", text: "ab" + tooLongNotes)
+        try await answerNotice(board, containing: "longer than", text: "ab" + tooLongNotes)
         XCTAssertEqual(wc.masthead.notesView.string, "")
         XCTAssertFalse(window.firstResponder === wc.masthead.notesView, "the typing ended")
         try typeKeys("\r", in: window, code: 36)
@@ -4250,7 +4294,7 @@ final class PlayheadFlowTests: XCTestCase {
         let closed = await app.closeWorkspace(doc)
         XCTAssertTrue(closed, "Close goes on")
         XCTAssertNil(app.windows[doc], "the window is gone")
-        try await answerNotice(board, containing: "refused", text: "ab" + tooLongNotes)
+        try await answerNotice(board, containing: "longer than", text: "ab" + tooLongNotes)
     }
 
     /// The inspector's notes, the same on Close.
@@ -4263,7 +4307,7 @@ final class PlayheadFlowTests: XCTestCase {
         try typeTooLong(into: wc.inspector.notesView)
         let closed = await app.closeWorkspace(doc)
         XCTAssertTrue(closed, "Close goes on")
-        try await answerNotice(board, containing: "refused", text: "ab" + tooLongNotes)
+        try await answerNotice(board, containing: "longer than", text: "ab" + tooLongNotes)
     }
 
     /// With the notice up, Space is still GO and the panel is not key.
@@ -6453,7 +6497,7 @@ final class DeviceLossRowTests: XCTestCase {
         let icon = try mark(h, H.intro)
         XCTAssertFalse(icon.isHidden)
         XCTAssertEqual(icon.accessibilityLabel(), loc("cue.state.paused"))
-        XCTAssertEqual(icon.toolTip, "\(loc("cue.state.paused")): \(loc("paused.device_lost"))")
+        XCTAssertEqual(icon.toolTip, "Cue 1 “Intro”\n\(loc("cue.state.paused")): \(loc("paused.device_lost"))")
         // Its time stands where the loss stopped it, also once device time runs on again.
         let shown = try XCTUnwrap(time(h, H.intro))
         let elapsed = try XCTUnwrap(h.store.progress[H.intro]?.elapsed)
@@ -6468,6 +6512,13 @@ final class DeviceLossRowTests: XCTestCase {
         XCTAssertFalse(WarningRows.make(store: h.store).contains { $0.cue == nil }, "the device is back")
         let row = try XCTUnwrap(WarningRows.make(store: h.store).first { $0.cue == H.intro })
         XCTAssertEqual(row.detail, loc("paused.device_lost"))
+        // D2: the words hold with the device back: they say it cannot be resumed and how to play
+        // it again (the playhead on it, then GO, which plays the standby cue), never to reconnect
+        // a device that is connected, and do not repeat the state's own name.
+        let words = loc("paused.device_lost")
+        XCTAssertFalse(words.lowercased().contains("reconnect"), words)
+        XCTAssertFalse(words.hasPrefix(loc("cue.state.paused")), words)
+        XCTAssertTrue(words.contains("playhead") && words.contains("cannot be resumed"), words)
     }
 
     func testACueRoutedToThatDeviceThatWasNotPlayingShowsBrokenWithTheDeviceReason() async throws {
@@ -6481,7 +6532,7 @@ final class DeviceLossRowTests: XCTestCase {
             let icon = try mark(h, id)
             XCTAssertEqual(icon.accessibilityLabel(), loc("cue.state.broken"), "\(id)")
             let tip = try XCTUnwrap(icon.toolTip, "\(id)")
-            XCTAssertTrue(tip.hasPrefix(loc("cue.state.broken")), tip)
+            XCTAssertTrue(tip.contains("\n\(loc("cue.state.broken")): "), tip)
         }
     }
 

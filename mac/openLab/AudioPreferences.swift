@@ -109,7 +109,7 @@ final class AudioPreferencesModel {
     func chooseDevice(_ name: String?) async {
         switch await client.send({ .request(id: $0, .setOutputDevice(device: name)) }) {
         case .success: message = nil
-        case .failure(let e): message = e.detailText
+        case .failure(let e): message = name.map { FailureText.device($0, e) } ?? e.detailText
         }
         await refresh()
     }
@@ -120,7 +120,7 @@ final class AudioPreferencesModel {
         guard devices.first(where: { $0.name == device })?.bufferFrames != frames else { return }
         switch await client.send({ .request(id: $0, .setBufferSize(device: device, frames: UInt32(frames))) }) {
         case .success: message = nil
-        case .failure(let e): message = e.detailText
+        case .failure(let e): message = FailureText.device(device, e)
         }
         await refresh()
     }

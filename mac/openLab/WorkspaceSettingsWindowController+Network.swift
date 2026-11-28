@@ -66,6 +66,8 @@ extension WorkspaceSettingsWindowController {
         ])
         scroll.setAX(AX.settingsNetwork + "-table", label: loc("settings.tab.network"))
         networkScroll = scroll
+        networkEmptyLabel = EmptyState.label(
+            loc("settings.network.empty"), over: scroll, top: 56, identifier: AX.settingsNetwork + "-empty")
         scroll.contentView.postsFrameChangedNotifications = true
         subs.append(
             NotificationCenter.default.publisher(for: NSView.frameDidChangeNotification, object: scroll.contentView)
@@ -116,6 +118,7 @@ extension WorkspaceSettingsWindowController {
         networkAddButton.isEnabled = enabled
         if !forced, shownNetwork == rows { return }
         shownNetwork = rows
+        networkEmptyLabel?.isHidden = !(rows.isEmpty && model.store.model != nil)
         if !keepsRows(networkFields, now: rows.map(\.id.raw), in: networkGrid) { buildNetworkRows(rows) }
         for field in networkFields {
             show(field)
