@@ -1,0 +1,12 @@
+{
+  "about": "Launcher (#868): the list before and after one row is cleared, and the empty list after Clear Recent Workspaces; least size with a long name; dark. The row menu and Open Recent are system menus the runner cannot draw.",
+  "show": "new",
+  "steps": [
+    {"focus": "launcher", "recents": ["Hamlet", "Lear", "A Very Long Show Name That Keeps Going And Going Past The Edge Of The List", "Macbeth"], "size": [560, 380]},
+    {"shot": "launcher-before-clear-dark"},
+    {"focus": "launcher", "recents": ["Hamlet", "A Very Long Show Name That Keeps Going And Going Past The Edge Of The List", "Macbeth"], "size": [560, 380]},
+    {"shot": "launcher-one-cleared-dark"},
+    {"focus": "launcher", "recents": [], "size": [560, 380]},
+    {"shot": "launcher-all-cleared-dark"}
+  ]
+}

@@ -3,9 +3,9 @@
   "show": "new",
   "appearance": "light",
   "steps": [
-    {"focus": "launcher", "recents": ["Hamlet", "Lear", "!Old Season", "A Midsummer Night's Dream"]},
+    {"focus": "launcher", "recents": ["Hamlet", "Lear", "Old Season@/Volumes/Backup", "A Midsummer Night's Dream"]},
     {"shot": "launcher-light"},
-    {"focus": "launcher", "recents": ["Hamlet", "Lear", "!Old Season", "A Midsummer Night's Dream"], "notice": true},
+    {"focus": "launcher", "recents": ["Hamlet", "Lear", "Old Season@/Volumes/Backup", "A Midsummer Night's Dream"], "notice": true},
     {"shot": "launcher-light-missing-notice"}
   ]
 }
