@@ -1225,7 +1225,6 @@
 "inspector.fadeGeometry.tick.scale" = "Fade the scale";
 "inspector.fadeGeometry.tick.rotation" = "Fade the rotation";
 "inspector.fadeGeometry.thumbnail" = "The target's picture on its stage as the fade leaves it";
-"inspector.fadeGeometry.fillsStage" = "The target fills its stage, so only Opacity changes there. Set the target's Mode to Custom to move, scale or turn it.";
 "inspector.fadeGeometry.curve" = "Curve";
 "inspector.fadeGeometry.path" = "Path";
 "inspector.fadeGeometry.curvePath" = "Fade along the curve or along a path";

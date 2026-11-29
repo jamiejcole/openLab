@@ -833,9 +833,9 @@ extension VideoCueTests {
         await soon("rotation") { self.fadeGeometry(id).orientation.isUpright && self.fadeGeometry(id).rotation == 0 }
     }
 
-    /// Flow "Fade preview shows the target's picture": the target's still where the Fade leaves it,
-    /// ticked values only, never a flat box; opacity 0 ticked does not dim it; a target filling its
-    /// stage stays drawn in its style whatever position is ticked, and the note says so.
+    /// Flow "Fade preview shows the target's picture" (amended: a fill-stage target is drawn with the
+    /// Fade's transform, no note): the target's still where the Fade leaves it, ticked values only,
+    /// never a flat box; opacity 0 ticked does not dim it.
     func testFadePreviewShowsTheTargetsPicture() async throws {
         try await openVideoShow()
         let id = try await fade(on: Self.still, seconds: 1)
@@ -847,43 +847,10 @@ extension VideoCueTests {
         try typeInto(fg.opacityField, "0")
         await soon { self.fadeGeometry(id).fadeOpacity && self.fadeGeometry(id).opacity == 0 }
         XCTAssertEqual(try previewColours(fg.thumbnail, points), full, "not dimmed")
-        XCTAssertFalse(fg.fillsStageNote.isHiddenOrHasHiddenAncestor, "the note: only opacity applies")
         tick(fg.translationCheck)
         try typeInto(fg.xField, "500")
-        await soon { self.fadeGeometry(id).fadeTranslation && self.fadeGeometry(id).translation.x == 500 }
-        XCTAssertTrue(fg.thumbnail.geometry.fillStage, "a target filling its stage is not moved")
-        XCTAssertEqual(try previewColours(fg.thumbnail, points), full, "in its place")
-        await customStill(scale: 1)
-        await soon("custom: the note goes") { self.fg.fillsStageNote.isHiddenOrHasHiddenAncestor }
-        XCTAssertEqual(fg.thumbnail.geometry.translation.x, 500, "custom: moved")
-    }
-
-    /// Owner-found (#870), flow "Fade preview shows the target's picture": the owner's steps on a
-    /// target left filling its stage (a new Video cue's mode), nothing else set first: Rotation
-    /// ticked and the Y button dragged to 150 degrees. The stage ignores a turn there, so the
-    /// preview draws the picture in its style, unturned, and the note says only opacity applies.
-    func testFadePreviewOfATargetFillingItsStageDrawsNoTurnAndTheNote() async throws {
-        try await openVideoShow()
-        XCTAssertTrue(VideoGeometry(kind: kind(Self.still)).fillStage, "the target fills its stage")
-        let id = try await fade(on: Self.still, seconds: 0.5)
-        await soon("the target's still is read") { self.fg.thumbnail.image != nil }
-        let points = [[0.25, 0.4], [0.75, 0.4], [0.25, 0.8], [0.75, 0.8]]
-        let before = try previewColours(fg.thumbnail, points)
-        tick(fg.rotationCheck)
-        fg.rotation.buttons[1].drag(points: [300, 681.82])
-        await soon("150 about Y") {
-            self.fadeGeometry(id).fadeRotation
-                && self.fadeGeometry(id).orientation.near(.about(.y, 150), tolerance: 1e-3)
-        }
-        let g = fg.thumbnail.geometry
-        XCTAssertTrue(g.fillStage && g.orientation.isUpright, "drawn filling its stage, unturned")
-        XCTAssertEqual(try previewColours(fg.thumbnail, points), before, "the picture as it was")
-        XCTAssertFalse(fg.fillsStageNote.isHiddenOrHasHiddenAncestor, "the note: only opacity applies")
-        XCTAssertEqual(fg.fillsStageNote.stringValue, loc("inspector.fadeGeometry.fillsStage"))
-        fg.thumbnail.layoutSubtreeIfNeeded()
-        let note = fg.fillsStageNote.convert(fg.fillsStageNote.bounds, to: fg.thumbnail)
-        XCTAssertTrue(fg.thumbnail.bounds.contains(note), "over the preview, inside it: \(note)")
-        XCTAssertGreaterThan(note.height, 20, "wrapped, not clipped to one line: \(note)")
+        await soon { self.fg.thumbnail.geometry.translation.x == 500 }
+        XCTAssertFalse(fg.thumbnail.geometry.fillStage, "a fill-stage target drawn with the Fade's transform")
     }
 
     /// Flow "Fade preview follows edits": scale 0.5 halves the picture at once; unticked it is the
