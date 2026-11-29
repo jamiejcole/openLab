@@ -562,8 +562,12 @@ extension InspectorViewController {
     /// nothing yet (as QLab shows every tab a Fade can have until it has a target).
     func fadeGeometryTab() -> NSTabViewItem {
         let p = fadeGeometry
-        p.onEdit = { [weak self] parts, coalesce in self?.sendFadeGeometry(["geometry": .object(parts)], coalesce: coalesce) }
-        p.onPathEdit = { [weak self] parts, coalesce in self?.sendFadeGeometry(["path": .object(parts)], coalesce: coalesce) }
+        p.onEdit = { [weak self] parts, coalesce in
+            self?.sendFadeGeometry(["geometry": .object(parts)], coalesce: coalesce)
+        }
+        p.onPathEdit = { [weak self] parts, coalesce in
+            self?.sendFadeGeometry(["path": .object(parts)], coalesce: coalesce)
+        }
         p.onChange = { [weak self] change in self?.sendFade(change) }
         p.onRefuse = { [weak self] message in self?.showRefusal(message) }
         p.onHold = { [weak self] on in self?.gestureHold(on) }

@@ -93,7 +93,11 @@ enum PathShape {
         return CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
     }
 
-    enum Change { case flipVertical, flipHorizontal, turn(clockwise: Bool), reverse }
+    enum Change {
+        case flipVertical, flipHorizontal
+        case turn(clockwise: Bool)
+        case reverse
+    }
 
     /// `points` with `change` made to those of `indices` (every one when empty), about their
     /// bounding box's centre; y is up, so a clockwise quarter turn takes (x, y) to (y, -x).
@@ -522,7 +526,9 @@ final class FadePathCanvas: NSView {
     private func drawBox() {
         let (w, h) = (model.width, model.height)
         let c = boxCentre
-        let (a, b) = (viewPoint(CGPoint(x: c.x - w / 2, y: c.y + h / 2)), viewPoint(CGPoint(x: c.x + w / 2, y: c.y - h / 2)))
+        let (a, b) = (
+            viewPoint(CGPoint(x: c.x - w / 2, y: c.y + h / 2)), viewPoint(CGPoint(x: c.x + w / 2, y: c.y - h / 2))
+        )
         let box = CGRect(x: a.x, y: a.y, width: b.x - a.x, height: b.y - a.y)
         Self.boxFill.setFill()
         box.fill()
@@ -697,7 +703,10 @@ final class FadePathCanvas: NSView {
             p.setLineDash([4, 3], count: 2, phase: 0)
             p.lineWidth = 1
             p.stroke()
-            for corner in [CGPoint(x: r.minX, y: r.minY), CGPoint(x: r.maxX, y: r.minY), CGPoint(x: r.minX, y: r.maxY), CGPoint(x: r.maxX, y: r.maxY)] {
+            for corner in [
+                CGPoint(x: r.minX, y: r.minY), CGPoint(x: r.maxX, y: r.minY), CGPoint(x: r.minX, y: r.maxY),
+                CGPoint(x: r.maxX, y: r.maxY),
+            ] {
                 NSBezierPath(rect: CGRect(x: corner.x - 3, y: corner.y - 3, width: 6, height: 6)).fill()
             }
         }
@@ -707,7 +716,14 @@ final class FadePathCanvas: NSView {
                 at: CGPoint(x: v.x + 12, y: v.y - 6))
         }
         // The pointer's own readout gives way to a lone selected point's, which says the same.
-        let near = selection.count == 1 && selection.first.map { points.indices.contains($0) && hypot(viewPoint(points[$0]).x - (pointer?.x ?? -1e9), viewPoint(points[$0]).y - (pointer?.y ?? -1e9)) < 80 } == true
+        let near =
+            selection.count == 1
+            && selection.first.map {
+                points.indices.contains($0)
+                    && hypot(
+                        viewPoint(points[$0]).x - (pointer?.x ?? -1e9), viewPoint(points[$0]).y - (pointer?.y ?? -1e9))
+                        < 80
+            } == true
         if let pointer, !isLocked, !near, NSMouseInRect(pointer, bounds, true) {
             if tool == .draw, optionDown,
                 let near = PathShape.nearest(to: value(at: pointer), points: points, smooth: model.smooth)

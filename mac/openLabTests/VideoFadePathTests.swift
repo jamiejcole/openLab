@@ -76,13 +76,16 @@ extension VideoCueTests {
         func middle(_ points: [CGPoint]) async -> CGPoint? {
             let hits = await lit(points).filter(\.1).map(\.0)
             guard !hits.isEmpty else { return nil }
-            return CGPoint(x: hits.map(\.x).reduce(0, +) / Double(hits.count), y: hits.map(\.y).reduce(0, +) / Double(hits.count))
+            return CGPoint(
+                x: hits.map(\.x).reduce(0, +) / Double(hits.count), y: hits.map(\.y).reduce(0, +) / Double(hits.count))
         }
         var coarse: [CGPoint] = []
         for j in 0..<14 { for i in 0..<24 { coarse.append(CGPoint(x: 40 + Double(i) * 80, y: 40 + Double(j) * 80)) } }
         guard let rough = await middle(coarse) else { return nil }
         var fine: [CGPoint] = []
-        for j in -10...10 { for i in -10...10 { fine.append(CGPoint(x: rough.x + Double(i) * 12, y: rough.y + Double(j) * 12)) } }
+        for j in -10...10 {
+            for i in -10...10 { fine.append(CGPoint(x: rough.x + Double(i) * 12, y: rough.y + Double(j) * 12)) }
+        }
         let near = fine.filter { (0..<1920).contains($0.x) && (0..<1080).contains($0.y) }
         guard let found = await middle(near) else { return CGPoint(x: rough.x - 960, y: 540 - rough.y) }
         return CGPoint(x: found.x - 960, y: 540 - found.y)
@@ -91,7 +94,9 @@ extension VideoCueTests {
     /// How many probes of a grid round `p` find the picture: its size on the stage, roughly.
     func litCount(near p: CGPoint) async -> Int {
         var points: [CGPoint] = []
-        for j in -10...10 { for i in -10...10 { points.append(CGPoint(x: 960 + p.x + Double(i) * 20, y: 540 - p.y + Double(j) * 20)) } }
+        for j in -10...10 {
+            for i in -10...10 { points.append(CGPoint(x: 960 + p.x + Double(i) * 20, y: 540 - p.y + Double(j) * 20)) }
+        }
         return await lit(points.filter { (0..<1920).contains($0.x) && (0..<1080).contains($0.y) }).filter(\.1).count
     }
 
@@ -99,9 +104,9 @@ extension VideoCueTests {
     func canvasEvent(
         _ type: NSEvent.EventType, _ value: CGPoint, flags: NSEvent.ModifierFlags = [], clicks: Int = 1
     ) -> NSEvent {
-        let where_ = canvas.convert(canvas.viewPoint(value), to: nil)
+        let location = canvas.convert(canvas.viewPoint(value), to: nil)
         return NSEvent.mouseEvent(
-            with: type, location: where_, modifierFlags: flags, timestamp: 0,
+            with: type, location: location, modifierFlags: flags, timestamp: 0,
             windowNumber: wc.window?.windowNumber ?? 0, context: nil, eventNumber: 0, clickCount: clicks, pressure: 1)!
     }
 
@@ -136,7 +141,9 @@ extension VideoCueTests {
         guard let got else {
             let centre = await colours(Self.stage, [[0.5, 0.5]])
             let pic = String(describing: store.mediaDurations[Self.still]?.picture)
-            return XCTFail("\(what): the picture is not on the stage (centre \(centre), \(pic), \(String(describing: kind(Self.still))))", line: line)
+            return XCTFail(
+                "\(what): the picture is not on the stage (centre \(centre), \(pic), \(String(describing: kind(Self.still))))",
+                line: line)
         }
         XCTAssertEqual(got.x, want.x, accuracy: tolerance, "\(what): x", line: line)
         XCTAssertEqual(got.y, want.y, accuracy: tolerance, "\(what): y", line: line)
@@ -209,7 +216,9 @@ extension VideoCueTests {
         await soon("mended") { self.store.problems[id]?.isEmpty ?? true }
         XCTAssertEqual(pathPanel.mergeField.stringValue, "0")
         // No target: the canvas and a path to edit, no place marked.
-        guard case .success = await store.send(command: .setProperty(id, .target(nil))) else { return XCTFail("untarget") }
+        guard case .success = await store.send(command: .setProperty(id, .target(nil))) else {
+            return XCTFail("untarget")
+        }
         await soon("no target") { self.canvas.home == nil }
         chooseTool(.draw)
         clickCanvas(CGPoint(x: 50, y: 50))
@@ -226,7 +235,9 @@ extension VideoCueTests {
         let id = try await pathFade()
         chooseTool(.draw)
         XCTAssertEqual(canvas.tool, .draw)
-        let a = CGPoint(x: -400, y: 200), b = CGPoint(x: 0, y: 300), c = CGPoint(x: 400, y: -100)
+        let a = CGPoint(x: -400, y: 200)
+        let b = CGPoint(x: 0, y: 300)
+        let c = CGPoint(x: 400, y: -100)
         clickCanvas(a)
         clickCanvas(b)
         await expectPoints(id, [a, b], "two clicks")
@@ -249,10 +260,14 @@ extension VideoCueTests {
         chooseTool(.select)
         let moved = CGPoint(x: -100, y: -200)
         dragCanvas(from: inserted, to: moved, via: [CGPoint(x: -150, y: 0), CGPoint(x: -120, y: -100)])
-        await soon("dragged") { self.pathPoints(id).count == 4 && hypot(self.pathPoints(id)[1].x - moved.x, self.pathPoints(id)[1].y - moved.y) < 1 }
+        await soon("dragged") {
+            self.pathPoints(id).count == 4
+                && hypot(self.pathPoints(id)[1].x - moved.x, self.pathPoints(id)[1].y - moved.y) < 1
+        }
         await wc.editor.undo()
         await soon("one undo takes the whole drag back") {
-            self.pathPoints(id).count == 4 && hypot(self.pathPoints(id)[1].x - inserted.x, self.pathPoints(id)[1].y - inserted.y) < 1
+            self.pathPoints(id).count == 4
+                && hypot(self.pathPoints(id)[1].x - inserted.x, self.pathPoints(id)[1].y - inserted.y) < 1
         }
         await wc.editor.redo()
         await soon("redo") { self.pathPoints(id)[1].x == moved.x }
@@ -273,8 +288,10 @@ extension VideoCueTests {
         canvas.select([1, 2])
         let key = try XCTUnwrap(
             NSEvent.keyEvent(
-                with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: wc.window?.windowNumber ?? 0,
-                context: nil, characters: "\u{7F}", charactersIgnoringModifiers: "\u{7F}", isARepeat: false, keyCode: 51))
+                with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0,
+                windowNumber: wc.window?.windowNumber ?? 0,
+                context: nil, characters: "\u{7F}", charactersIgnoringModifiers: "\u{7F}", isARepeat: false, keyCode: 51
+            ))
         canvas.keyDown(with: key)
         await soon("the two removed") { self.pathPoints(id).count == 2 }
         canvas.select([0, 1])
@@ -304,21 +321,31 @@ extension VideoCueTests {
         // Flip vertical about the middle of all the points (none selected).
         canvas.select([])
         pathPanel.flipVerticalButton.performClick(nil)
-        await expectPoints(id, [CGPoint(x: 0, y: 100), CGPoint(x: 200, y: 100), CGPoint(x: 200, y: 0), CGPoint(x: 400, y: 0)], "flipped top to bottom")
+        await expectPoints(
+            id, [CGPoint(x: 0, y: 100), CGPoint(x: 200, y: 100), CGPoint(x: 200, y: 0), CGPoint(x: 400, y: 0)],
+            "flipped top to bottom")
         pathPanel.flipHorizontalButton.performClick(nil)
-        await expectPoints(id, [CGPoint(x: 400, y: 100), CGPoint(x: 200, y: 100), CGPoint(x: 200, y: 0), CGPoint(x: 0, y: 0)], "flipped left to right")
+        await expectPoints(
+            id, [CGPoint(x: 400, y: 100), CGPoint(x: 200, y: 100), CGPoint(x: 200, y: 0), CGPoint(x: 0, y: 0)],
+            "flipped left to right")
         // Reverse swaps the start and the end.
         pathPanel.reverseButton.performClick(nil)
-        await expectPoints(id, [CGPoint(x: 0, y: 0), CGPoint(x: 200, y: 0), CGPoint(x: 200, y: 100), CGPoint(x: 400, y: 100)], "reversed")
+        await expectPoints(
+            id, [CGPoint(x: 0, y: 0), CGPoint(x: 200, y: 0), CGPoint(x: 200, y: 100), CGPoint(x: 400, y: 100)],
+            "reversed")
         // A clockwise quarter turn of the two middle points only, about their own centre.
         canvas.select([1, 2])
         pathPanel.turnButton.performClick(nil)
-        await expectPoints(id, [CGPoint(x: 0, y: 0), CGPoint(x: 150, y: 50), CGPoint(x: 250, y: 50), CGPoint(x: 400, y: 100)], "turned")
+        await expectPoints(
+            id, [CGPoint(x: 0, y: 0), CGPoint(x: 150, y: 50), CGPoint(x: 250, y: 50), CGPoint(x: 400, y: 100)], "turned"
+        )
         // The keys' help.
         pathPanel.helpButton.performClick(nil)
         let help = try XCTUnwrap(pathPanel.helpPopover, "the help popover")
         XCTAssertTrue(help.isShown)
-        XCTAssertTrue((help.contentViewController?.view.subviews.compactMap { ($0 as? NSTextField)?.stringValue } ?? []).contains { $0.contains(loc("inspector.fadePath.help.text").prefix(20)) })
+        XCTAssertTrue(
+            (help.contentViewController?.view.subviews.compactMap { ($0 as? NSTextField)?.stringValue } ?? []).contains
+            { $0.contains(loc("inspector.fadePath.help.text").prefix(20)) })
         help.close()
     }
 
@@ -392,10 +419,13 @@ extension VideoCueTests {
         try await perform(.startSelected, on: id)
         try await play(2.3)
         let big = await litCount(near: .zero)
-        XCTAssertGreaterThan(Double(big), Double(small) * 2.5, "twice as wide, four times the area: \(small) then \(big)")
+        XCTAssertGreaterThan(
+            Double(big), Double(small) * 2.5, "twice as wide, four times the area: \(small) then \(big)")
         // Back to Translation.
         choose(pathPanel.parametersPopup, loc("inspector.fadePath.parameters.translation"))
-        await soon("translation restored") { self.pathModel(id).x == "translation_x" && self.pathModel(id).y == "translation_y" }
+        await soon("translation restored") {
+            self.pathModel(id).x == "translation_x" && self.pathModel(id).y == "translation_y"
+        }
         XCTAssertTrue(pathPanel.xAxisPopup.isHiddenOrHasHiddenAncestor)
     }
 
@@ -487,7 +517,8 @@ extension VideoCueTests {
         pathPanel.smoothCheck.state = .on
         fire(pathPanel.smoothCheck)
         await soon("smooth stored") { self.pathModel(id).smooth }
-        XCTAssertGreaterThan(PathShape.polyline(canvas.points, smooth: true).count, 16, "the curve is drawn with its steps")
+        XCTAssertGreaterThan(
+            PathShape.polyline(canvas.points, smooth: true).count, 16, "the curve is drawn with its steps")
         try await perform(.startSelected, on: Self.still)
         try await play(0.3)
         try await perform(.startSelected, on: id)
@@ -714,7 +745,8 @@ extension VideoCueTests {
         XCTAssertEqual(canvas.points.count, FadePathModel.maxPoints)
         wc.inspector.messageLabel.stringValue = ""
         clickCanvas(CGPoint(x: 10, y: 10), flags: .option)
-        XCTAssertEqual(wc.inspector.messageLabel.stringValue, loc("inspector.fadePath.tooMany"), "an insert is refused too")
+        XCTAssertEqual(
+            wc.inspector.messageLabel.stringValue, loc("inspector.fadePath.tooMany"), "an insert is refused too")
         XCTAssertEqual(pathPoints(id).count, FadePathModel.maxPoints)
     }
 
@@ -730,12 +762,15 @@ extension VideoCueTests {
         choose(pathPanel.parametersPopup, loc("inspector.fadePath.parameters.custom"))
         wc.setShowMode(true)
         await soon("Show Mode") { self.store.showMode && self.pathPanel.isLocked }
-        let off: [NSControl] = pathPanel.toolButtons + [
-            pathPanel.parametersPopup, pathPanel.xAxisPopup, pathPanel.yAxisPopup, pathPanel.originPopup,
-            pathPanel.widthField, pathPanel.heightField, pathPanel.mergeField, pathPanel.smoothCheck, pathPanel.loopCheck,
-            pathPanel.zoomInButton, pathPanel.zoomOutButton, pathPanel.resetPointsButton, pathPanel.flipVerticalButton,
-            pathPanel.flipHorizontalButton, pathPanel.turnButton, pathPanel.reverseButton, fg.modeSwitch,
-        ]
+        let off: [NSControl] =
+            pathPanel.toolButtons + [
+                pathPanel.parametersPopup, pathPanel.xAxisPopup, pathPanel.yAxisPopup, pathPanel.originPopup,
+                pathPanel.widthField, pathPanel.heightField, pathPanel.mergeField, pathPanel.smoothCheck,
+                pathPanel.loopCheck,
+                pathPanel.zoomInButton, pathPanel.zoomOutButton, pathPanel.resetPointsButton,
+                pathPanel.flipVerticalButton,
+                pathPanel.flipHorizontalButton, pathPanel.turnButton, pathPanel.reverseButton, fg.modeSwitch,
+            ]
         for c in off { XCTAssertFalse(c.isEnabled, "\(c.accessibilityIdentifier()) is off in Show Mode") }
         chooseTool(.draw)
         XCTAssertEqual(canvas.tool, .select, "the tool strip does nothing")
@@ -768,7 +803,9 @@ extension VideoCueTests {
         try await openVideoShow()
         let loud = try await fade(on: Self.movie, seconds: 1)
         let id = try await pathFade(seconds: 1)
-        guard case .success = await store.send(command: .setProperty(id, .target(nil))) else { return XCTFail("untarget") }
+        guard case .success = await store.send(command: .setProperty(id, .target(nil))) else {
+            return XCTFail("untarget")
+        }
         await soon("no target") { self.canvas.home == nil && self.tabs().contains("fadeGeometry") }
         XCTAssertTrue(pathPanel.view.isHidden == false)
         XCTAssertGreaterThan(canvas.bounds.width, 100)
@@ -776,9 +813,13 @@ extension VideoCueTests {
         clickCanvas(CGPoint(x: -100, y: 0))
         clickCanvas(CGPoint(x: 100, y: 50))
         await expectPoints(id, [CGPoint(x: -100, y: 0), CGPoint(x: 100, y: 50)], "editable with no target")
-        guard case .success = await store.send(command: .setProperty(id, .target(loud))) else { return XCTFail("retarget") }
+        guard case .success = await store.send(command: .setProperty(id, .target(loud))) else {
+            return XCTFail("retarget")
+        }
         await soon("a Fade is no Video target") { !self.tabs().contains("fadeGeometry") }
-        guard case .success = await store.send(command: .setProperty(id, .target(Self.still))) else { return XCTFail("back") }
+        guard case .success = await store.send(command: .setProperty(id, .target(Self.still))) else {
+            return XCTFail("back")
+        }
         await soon("the tab returns") { self.tabs().contains("fadeGeometry") }
         try await show(id, tab: "fadeGeometry")
         XCTAssertEqual(fg.modeSwitch.selectedSegment, 1, "still Path")
@@ -796,7 +837,8 @@ extension VideoCueTests {
         XCTAssertEqual(line[16].x, 600, accuracy: 1e-9)
         XCTAssertEqual(line[16].y, 0, accuracy: 1e-9)
         XCTAssertEqual(line.last, pts[2])
-        XCTAssertEqual(PathShape.polyline(Array(pts.prefix(2)), smooth: true), Array(pts.prefix(2)), "two points stay a line")
+        XCTAssertEqual(
+            PathShape.polyline(Array(pts.prefix(2)), smooth: true), Array(pts.prefix(2)), "two points stay a line")
         let near = PathShape.nearest(to: CGPoint(x: 300, y: 40), points: pts, smooth: false)
         XCTAssertEqual(near?.after, 0)
         XCTAssertEqual(near?.place.y ?? 1, 0, accuracy: 1e-9)

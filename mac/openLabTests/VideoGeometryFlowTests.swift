@@ -206,7 +206,8 @@ extension VideoCueTests {
         for cue in [Self.movie, Self.still] {
             try await show(cue, tab: "geometry")
             await soon("its picture is read") { self.vg.thumbnail.image != nil }
-            let c = dominant(try previewColours(vg.thumbnail, [[0.25, 0.4], [0.75, 0.4], [0.25, 0.8], [0.75, 0.8]]))
+            let c = dominant(
+                try previewColours(vg.thumbnail, [[0.25, 0.4], [0.75, 0.4], [0.25, 0.8], [0.75, 0.8]]))
             XCTAssertEqual(c, ["red", "green", "blue", "yellow"], "the card's quadrants, not a box")
         }
         // A 4:3 stage: fit leaves bars, fill overflows, stretch fills.
@@ -219,7 +220,10 @@ extension VideoCueTests {
         let box = vg.thumbnail.stageRect
         var q = try corners()
         XCTAssertGreaterThan(q[0].y, box.minY + 2, "fit: bars above and below")
-        for (style, check) in [("fill", { (q: [NSPoint]) in q[0].x < box.minX - 2 }), ("stretch", { q in abs(q[0].y - box.minY) < 1 && abs(q[0].x - box.minX) < 1 })] {
+        for (style, check) in [
+            ("fill", { (q: [NSPoint]) in q[0].x < box.minX - 2 }),
+            ("stretch", { q in abs(q[0].y - box.minY) < 1 && abs(q[0].x - box.minX) < 1 }),
+        ] {
             await setKind(Self.still, ["fill_style": .string(style)])
             await soon(style) { self.vg.thumbnail.geometry.fillStyle == style }
             q = try corners()
@@ -369,7 +373,10 @@ extension VideoCueTests {
         XCTAssertGreaterThan(q[2].y - q[0].y, q[3].y - q[1].y + 2, "Y: the left edge nearer, taller")
         // The stage draws the same shape: just inside the preview's left edge (beyond the flat
         // picture's top) is the picture; past its right edge is the stage's black.
-        let p = try XCTUnwrap(placePicture(vg.thumbnail.geometry, picture: CGSize(width: 288, height: 160), stage: CGSize(width: 1920, height: 1080)))
+        let p = try XCTUnwrap(
+            placePicture(
+                vg.thumbnail.geometry, picture: CGSize(width: 288, height: 160),
+                stage: CGSize(width: 1920, height: 1080)))
         // A third of the way down the near (left) edge, past the card's barcode band.
         let nearTop = CGPoint(
             x: p.corners[0].x + (p.corners[2].x - p.corners[0].x) * 0.35 + 20,
@@ -654,7 +661,9 @@ extension VideoCueTests {
         tick(fg.opacityCheck)
         try typeInto(fg.opacityField, "50")
         fg.rotation.buttons[1].drag(points: [400])
-        await soon("typed, unticked") { !self.fadeGeometry(id).orientation.isUpright && !self.fadeGeometry(id).fadeRotation }
+        await soon("typed, unticked") {
+            !self.fadeGeometry(id).orientation.isUpright && !self.fadeGeometry(id).fadeRotation
+        }
         XCTAssertTrue(fg.thumbnail.geometry.orientation.near(own), "the preview: the target's own turn")
         try await perform(.startSelected, on: Self.still)
         try await play(0.3)
@@ -682,7 +691,9 @@ extension VideoCueTests {
         try typeInto(fg.scaleXField, "0.9")
         fg.rotation.buttons[2].drag(points: [])
         try typeInto(fg.rotation.field, "30")
-        await soon("set") { self.fadeGeometry(id).orientation.near(.about(.z, 30)) && self.fadeGeometry(id).scale.x == 0.9 }
+        await soon("set") {
+            self.fadeGeometry(id).orientation.near(.about(.z, 30)) && self.fadeGeometry(id).scale.x == 0.9
+        }
         let p = fg.thumbnail.geometry
         XCTAssertEqual(p.opacity, 0.9, accuracy: 1e-9)
         XCTAssertEqual(p.translation.x, 100)
@@ -813,7 +824,9 @@ extension VideoCueTests {
         guard case .success = await store.send(command: .setProperty(id, .target(audio))) else { return XCTFail("aim") }
         click(id)
         await soon("the tab goes") { !self.tabs().contains("fadeGeometry") }
-        guard case .success = await store.send(command: .setProperty(id, .target(Self.still))) else { return XCTFail("aim") }
+        guard case .success = await store.send(command: .setProperty(id, .target(Self.still))) else {
+            return XCTFail("aim")
+        }
         await soon("back") { self.tabs().contains("fadeGeometry") }
         try await show(id, tab: "fadeGeometry")
         XCTAssertEqual(fg.xField.stringValue, "77")
@@ -896,7 +909,8 @@ extension VideoCueTests {
         let t = try XCTUnwrap(wc.inspector.tabView.selectedTabViewItem?.view)
         for c in [fg.stopCheck, fg.modePopup, fg.previewButton] as [NSView] {
             let r = try frameInTab(c)
-            XCTAssertTrue(t.bounds.insetBy(dx: -0.5, dy: -0.5).intersects(r), "\(c.accessibilityIdentifier()) reachable")
+            XCTAssertTrue(
+                t.bounds.insetBy(dx: -0.5, dy: -0.5).intersects(r), "\(c.accessibilityIdentifier()) reachable")
         }
         XCTAssertTrue(window.makeFirstResponder(fg.rotationTypePopup) || window.makeFirstResponder(fg.scaleYField))
         XCTAssertTrue(window.makeFirstResponder(fg.scaleYField))
@@ -931,7 +945,8 @@ extension VideoCueTests {
         wc.setShowMode(true)
         await soon { self.store.showMode }
         XCTAssertTrue((fg.checks + fg.numberFields).allSatisfy { !$0.isEnabled })
-        XCTAssertTrue([fg.modeSwitch, fg.setFromTargetButton, fg.rotationTypePopup, fg.modePopup].allSatisfy { !$0.isEnabled })
+        XCTAssertTrue(
+            [fg.modeSwitch, fg.setFromTargetButton, fg.rotationTypePopup, fg.modePopup].allSatisfy { !$0.isEnabled })
         wc.setShowMode(false)
         await soon("on again") { self.fg.checks.allSatisfy(\.isEnabled) }
     }

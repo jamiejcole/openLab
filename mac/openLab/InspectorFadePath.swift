@@ -237,7 +237,8 @@ final class FadePathPanel: NSObject, NSTextFieldDelegate {
             f.font = .monospacedDigitSystemFont(ofSize: NSFont.smallSystemFontSize, weight: .regular)
         }
         let checks: [(NSButton, String, Selector)] = [
-            (smoothCheck, "fade-path-smooth", #selector(smoothToggled)), (loopCheck, "fade-path-loop", #selector(loopToggled)),
+            (smoothCheck, "fade-path-smooth", #selector(smoothToggled)),
+            (loopCheck, "fade-path-loop", #selector(loopToggled)),
         ]
         for (c, id, action) in checks {
             c.setAX(id, label: c.title)
@@ -249,7 +250,10 @@ final class FadePathPanel: NSObject, NSTextFieldDelegate {
         let buttons: [(NSButton, String, String, String, Selector)] = [
             (zoomOutButton, "minus.circle", "fade-path-zoom-out", "zoomOut", #selector(zoomOut)),
             (zoomInButton, "plus.circle", "fade-path-zoom-in", "zoomIn", #selector(zoomIn)),
-            (resetPointsButton, "arrow.counterclockwise", "fade-path-reset-points", "resetPoints", #selector(resetPoints)),
+            (
+                resetPointsButton, "arrow.counterclockwise", "fade-path-reset-points", "resetPoints",
+                #selector(resetPoints)
+            ),
         ]
         for (b, symbol, id, key, action) in buttons {
             let tip = loc("inspector.fadePath.\(key)")
@@ -562,7 +566,9 @@ final class FadePathPanel: NSObject, NSTextFieldDelegate {
             }
             onEdit?([f === widthField ? "width" : "height": .double(v)], nil)
         case mergeField:
-            guard let v = number, v.isFinite, (0...100).contains(v) else { return refuse("inspector.fadePath.badMerge") }
+            guard let v = number, v.isFinite, (0...100).contains(v) else {
+                return refuse("inspector.fadePath.badMerge")
+            }
             onEdit?(["merge": .double(v / 100)], nil)
         case pointXField, pointYField:
             // "(mixed)" left as it is is no edit.
