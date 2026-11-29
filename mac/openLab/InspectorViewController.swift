@@ -102,6 +102,8 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
     let revealTargetButton = NSButton(title: "", target: nil, action: nil)
     /// Shows a file in Finder (a seam for tests).
     var revealFile: (URL) -> Void = { NSWorkspace.shared.activateFileViewerSelecting([$0]) }
+    /// Looks for that file off the main thread before revealing it.
+    let fileReach = FileReachChecker()
     /// Moves the selection to a control cue's target cue.
     let jumpTargetButton = NSButton(title: "", target: nil, action: nil)
     /// Beside the Target field: the target cue's name, or why there is none.

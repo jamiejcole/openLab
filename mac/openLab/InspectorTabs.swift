@@ -295,11 +295,13 @@ extension InspectorViewController {
         guard let cue = cueForEdit, cue.takesFile, let media = cue.raw["kind"]?["media"]?.stringValue,
             let url = CueRowMenu.mediaURL(media, showPath: store.document?.path)
         else { return }
-        let fm = FileManager.default
-        if fm.fileExists(atPath: url.path) {
-            revealFile(url)
-        } else if fm.fileExists(atPath: url.deletingLastPathComponent().path) {
-            revealFile(url.deletingLastPathComponent())
+        let folder = url.deletingLastPathComponent()
+        fileReach.look(for: [url, folder]) { [self] outcome in
+            switch outcome {
+            case .found(let found): revealFile(found)
+            case .missing: showRefusal(String(format: loc("showInFinder.missing"), url.lastPathComponent))
+            case .unreachable: showRefusal(String(format: loc("showInFinder.unreachable"), url.lastPathComponent))
+            }
         }
     }
 

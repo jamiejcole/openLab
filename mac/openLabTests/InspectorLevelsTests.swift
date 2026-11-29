@@ -359,6 +359,7 @@ final class InspectorLevelsTests: XCTestCase {
         vc.revealFile = { revealed.append($0) }
         io.revealButton.performClick(nil)
         vc.revealTargetButton.performClick(nil)
+        await assertEventually("both looks answered") { revealed.count == 2 }
         XCTAssertEqual(revealed, [try XCTUnwrap(io.filePath.url)].flatMap { [$0, $0] })
         XCTAssertEqual(io.soundLabel.stringValue, VideoIOControls.soundText(format))
         // The labels sit right-aligned in one column over both grids.
@@ -369,6 +370,37 @@ final class InspectorLevelsTests: XCTestCase {
         XCTAssertEqual(io.soundLabel.stringValue, loc("inspector.io.formatUnknown"))
         XCTAssertFalse(io.filePath.isHidden, "the path still shows")
         XCTAssertEqual(io.soundLabel.textColor, .secondaryLabelColor)
+    }
+
+    /// The reveal button looks for the file off the main thread: a slow volume gets a message in the
+    /// inspector, a missing file the same, and nothing blocks.
+    func testTheRevealButtonNeverBlocksAndSaysWhenTheFileIsNotReachedOrIsGone() async throws {
+        showCue(TestSnapshots.radio)
+        await rig.sync()
+        let url = try XCTUnwrap(vc.targetPath.url)
+        var revealed: [URL] = []
+        vc.revealFile = { revealed.append($0) }
+        // The look is held back, as a dead volume does: the click returns, and the wait runs out.
+        let waits = ManualScheduler()
+        vc.fileReach.scheduler = waits
+        var held: (@MainActor () -> Void)?
+        vc.fileReach.run = { work, deliver in held = { deliver(work()) } }
+        vc.fileReach.exists = { _ in true }
+        vc.revealTargetButton.performClick(nil)
+        for _ in 0..<1000 where await waits.waitingCount == 0 { await Task.yield() }
+        await waits.fire()
+        await assertEventually("the message") {
+            self.vc.messageLabel.stringValue
+                == String(format: loc("showInFinder.unreachable"), url.lastPathComponent)
+        }
+        try XCTUnwrap(held)()
+        XCTAssertTrue(revealed.isEmpty, "a late answer shows nothing")
+        // Neither the file nor its folder is there.
+        vc.fileReach.run = { work, deliver in deliver(work()) }
+        vc.fileReach.exists = { _ in false }
+        vc.revealTargetButton.performClick(nil)
+        XCTAssertEqual(vc.messageLabel.stringValue, String(format: loc("showInFinder.missing"), url.lastPathComponent))
+        XCTAssertTrue(revealed.isEmpty)
     }
 
     /// The output-format line's words: a count and a rate, either alone while the other is not known.
