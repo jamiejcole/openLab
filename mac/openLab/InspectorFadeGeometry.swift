@@ -80,8 +80,8 @@ struct FadeGeometryValues: Equatable {
                 ? CGPoint(x: times(from.scale.x, scale.x, scaleRange), y: times(from.scale.y, scale.y, scaleRange))
                 : scale
         }
-        // A target filling its stage that the Fade moves, scales or turns is placed by its custom
-        // values (QLab 5's preview draws it so), as the stage host then draws it.
+        // A target filling its stage is still drawn with the Fade's own placement (QLab 5's preview
+        // does; the stage itself ignores it, Q520).
         if from.fillStage, fadeTranslation || fadeScale || fadeRotation { g.fillStage = false }
         if fadeRotation {
             if let axis {
