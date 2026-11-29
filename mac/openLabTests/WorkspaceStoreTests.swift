@@ -51,6 +51,43 @@ final class WorkspaceStoreTests: XCTestCase {
         )
     }
 
+    /// A position the engine sends is a position: a negative one lands at the start rather than
+    /// trapping the array insert.
+    func testAnUpsertWithANegativeIndexInsertsAtTheStart() async throws {
+        let rig = try await connectedRig()
+        let store = rig.store
+        let before = try XCTUnwrap(store.model)
+        let objectID: ModelID = "00000000-0000-0000-0000-0000000000f1"
+        let object = ModelObject(id: objectID, raw: .object(["id": .string(objectID.raw), "name": .string("N")]))
+        let listID: ModelID = "00000000-0000-0000-0000-0000000000f2"
+        let outcome = store.receive(
+            .modelChanged(
+                revision: store.revision + 1,
+                upserts: [
+                    .cueList(id: listID, name: "New", index: -5), .patch(index: -1, patch: object),
+                    .networkPatch(index: -1, patch: object), .stage(index: -1, stage: object),
+                    .route(index: -1, route: object),
+                ], deletes: []))
+        XCTAssertEqual(outcome, .applied)
+        let model = try XCTUnwrap(store.model)
+        XCTAssertEqual(model.cueLists.first?.id, listID)
+        XCTAssertEqual(model.cueLists.count, before.cueLists.count + 1)
+        XCTAssertEqual(model.patches.first?.id, objectID)
+        XCTAssertEqual(model.networkPatches.first?.id, objectID)
+        XCTAssertEqual(model.stages.first?.id, objectID)
+        XCTAssertEqual(model.routes.first?.id, objectID)
+        // A cue too: into an existing list at a negative position.
+        let list = try XCTUnwrap(before.cueLists.first)
+        let cueID: ModelID = "00000000-0000-0000-0000-0000000000f3"
+        let cue = try Cue(json: .object(["id": .string(cueID.raw), "kind": .object(["type": .string("memo")])]))
+        XCTAssertEqual(
+            store.receive(
+                .modelChanged(
+                    revision: store.revision + 1,
+                    upserts: [.cue(list: list.id, parent: nil, index: -2, cue: cue)], deletes: [])), .applied)
+        XCTAssertEqual(store.model?.cueLists.first(where: { $0.id == list.id })?.cues.first?.id, cueID)
+    }
+
     func testWelcomeBuildsModelAndRuntimeState() async throws {
         let rig = try await connectedRig()
         let s = rig.store

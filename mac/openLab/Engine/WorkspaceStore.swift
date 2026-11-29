@@ -624,26 +624,26 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
                 if let parent {
                     guard Self.insert(cue, under: parent, at: index, in: &m.cueLists[li].cues) else { return .gap }
                 } else {
-                    m.cueLists[li].cues.insert(cue, at: min(index, m.cueLists[li].cues.count))
+                    m.cueLists[li].cues.insert(cue, at: min(max(index, 0), m.cueLists[li].cues.count))
                 }
             case .cueList(let id, let name, let index):
                 var list = CueList(id: id, name: name, cues: [])
                 if let old = m.cueLists.firstIndex(where: { $0.id == id }) {
                     list.cues = m.cueLists.remove(at: old).cues
                 }
-                m.cueLists.insert(list, at: min(index, m.cueLists.count))
+                m.cueLists.insert(list, at: min(max(index, 0), m.cueLists.count))
             case .patch(let index, let patch):
                 m.patches.removeAll { $0.id == patch.id }
-                m.patches.insert(patch, at: min(index, m.patches.count))
+                m.patches.insert(patch, at: min(max(index, 0), m.patches.count))
             case .networkPatch(let index, let patch):
                 m.networkPatches.removeAll { $0.id == patch.id }
-                m.networkPatches.insert(patch, at: min(index, m.networkPatches.count))
+                m.networkPatches.insert(patch, at: min(max(index, 0), m.networkPatches.count))
             case .stage(let index, let stage):
                 m.stages.removeAll { $0.id == stage.id }
-                m.stages.insert(stage, at: min(index, m.stages.count))
+                m.stages.insert(stage, at: min(max(index, 0), m.stages.count))
             case .route(let index, let route):
                 m.routes.removeAll { $0.id == route.id }
-                m.routes.insert(route, at: min(index, m.routes.count))
+                m.routes.insert(route, at: min(max(index, 0), m.routes.count))
             case .settings(let name, let settings):
                 m.name = name
                 m.settings = settings
@@ -705,7 +705,7 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
     }
 
     private static func insert(_ cue: Cue, under parent: ModelID, at index: Int, in cues: inout [Cue]) -> Bool {
-        withChildren(of: parent, in: &cues) { $0.insert(cue, at: min(index, $0.count)) }
+        withChildren(of: parent, in: &cues) { $0.insert(cue, at: min(max(index, 0), $0.count)) }
     }
 
     private func applyRuntime(seq: UInt64, changes: [RuntimeChange]) -> ApplyOutcome {
