@@ -533,9 +533,9 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
     private func answered(refused: Bool) {
         redraw()
         // Refused after the window was closed: the operator still sees what the engine has and why. Only
-        // the engine's refusal: an edit sent with no connection, or cut off when it ended, was refused by
-        // no one, and the workspace's own window already says the engine is away. A window put back for
-        // it outlives the controller that would close it, on screen, after its workspace or engine went.
+        // while the engine is connected, whoever refused (the engine, or the app's own range check). With
+        // no connection nothing is brought back: the workspace's own window already says the engine is
+        // away, and a window put back then outlives the controller that would close it, on screen.
         if refused, returnsOnRefusal, model.store.connectionState == .connected { bringBack(model.message ?? "") }
     }
 

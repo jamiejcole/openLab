@@ -709,10 +709,10 @@ extension WorkspaceSettingsTests {
         XCTAssertEqual(sc.panicField.stringValue, shownValue)
     }
 
-    /// A box clicked just before the window is closed, and its connection ends before the engine
-    /// answers: no engine refused it, so the window stays closed (a window put back then outlived its
-    /// controller on screen).
-    func testAnEditCutOffWithItsConnectionAfterTheWindowClosedLeavesItClosed() async throws {
+    /// A box clicked, then the window closed and the connection stopped while the click's edit is
+    /// still queued: it is sent after the connection ended and fails as not connected, so the window
+    /// stays closed (a window put back then outlived its controller on screen).
+    func testAnEditSentAfterItsConnectionEndedAndTheWindowClosedLeavesItClosed() async throws {
         let (rig, wc) = try await newWorkspace()
         let sc = wc.settingsWindow
         let window = try XCTUnwrap(sc.window)
@@ -721,7 +721,7 @@ extension WorkspaceSettingsTests {
         rig.client.stop()
         await sc.edits.answered()
         XCTAssertNotNil(sc.model.message, "the edit failed")
-        XCTAssertFalse(window.isVisible, "nothing the engine refused brings the window back")
+        XCTAssertFalse(window.isVisible, "with no connection nothing brings the window back")
         await settle()
         XCTAssertFalse(window.isVisible)
     }
