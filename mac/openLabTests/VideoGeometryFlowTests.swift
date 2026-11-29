@@ -79,6 +79,28 @@ extension VideoCueTests {
 
     // MARK: Columns
 
+    /// Flow "Least height": the inspector dragged to its least height, the custom fields are
+    /// not what holds it open: they scroll, and the last row is below the visible area.
+    func testGeometryFieldsScrollAtTheInspectorsLeastHeight() async throws {
+        try await openVideoShow()
+        await customStill()
+        try await show(Self.still, tab: "geometry")
+        wc.inspectorHeightConstraint?.constant = WorkspaceWindowController.minInspectorHeight
+        let window = try XCTUnwrap(wc.window)
+        window.contentView?.layoutSubtreeIfNeeded()
+        let scroll = try XCTUnwrap(vg.scroll)
+        let document = try XCTUnwrap(scroll.documentView)
+        XCTAssertEqual(
+            wc.inspector.view.frame.height, WorkspaceWindowController.minInspectorHeight, accuracy: 0.5,
+            "the inspector gives way to its least height")
+        XCTAssertGreaterThan(document.frame.height, scroll.contentView.bounds.height, "the fields scroll")
+        let anchor = vg.anchorYField.convert(vg.anchorYField.bounds, to: document)
+        XCTAssertGreaterThan(anchor.maxY, scroll.contentView.bounds.height, "the last row is below the visible area")
+        XCTAssertTrue(window.makeFirstResponder(vg.anchorYField), "the last field takes the focus")
+        let seen = scroll.contentView.documentVisibleRect
+        XCTAssertTrue(seen.contains(anchor), "taking the focus scrolls it into view: \(seen) \(anchor)")
+    }
+
     /// Flow "Video columns, Fill Stage": the mode over the layer on the left; opacity, its reset
     /// and the smooth box on one row in the middle, the style under them; the preview takes the
     /// rest. Nothing of custom mode shows.

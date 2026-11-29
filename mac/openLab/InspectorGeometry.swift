@@ -765,9 +765,11 @@ enum GeometryColumns {
         fields.translatesAutoresizingMaskIntoConstraints = false
         let clip = scroll.contentView
         let width = leftWidth + middleWidth + 1
-        // The fields fill the visible height (the foot sits at its bottom) unless they need more.
+        // The fields fill the visible height (the foot sits at its bottom) unless they need more. Weaker than the
+        // inspector's own height (300), so the fields never hold the inspector open: dragged to its least height,
+        // the fields scroll.
         let tall = fields.heightAnchor.constraint(equalTo: clip.heightAnchor)
-        tall.priority = .defaultHigh
+        tall.priority = NSLayoutConstraint.Priority(250)
         var constraints = [
             fields.topAnchor.constraint(equalTo: clip.topAnchor),
             fields.leadingAnchor.constraint(equalTo: clip.leadingAnchor),
