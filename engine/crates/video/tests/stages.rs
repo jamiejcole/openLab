@@ -20,13 +20,13 @@ use openlab_core::protocol::{
     ClientMessage, ErrorCode, Outcome, Request, ResultData, RouteEntry, ServerMessage, StageEntry,
     TransportAction,
 };
-use openlab_core::stage_link::{Display, LINK_VERSION, RouteState};
+use openlab_core::stage_link::{Display, LINK_VERSION, RouteState, ToStage, decode_to_stage};
 use openlab_core::{
     DisplayChoice, OutputRoute, Region, RegionId, RouteId, Stage, StageId, Workspace,
 };
 use openlab_engine::control::ControlConfig;
 use openlab_engine::control::offline::OfflineShow;
-use openlab_engine::stage::StageHostConfig;
+use openlab_engine::stage::{BACKLOG_LINES, StageHostConfig, WriterGate};
 use show::*;
 use uuid::Uuid;
 
@@ -560,6 +560,11 @@ fn control_thread_hung_the_supervisor_sleeps_still_replaces_a_hung_stage_host_an
 /// Stage 1 on V1 (standing for the display with the menu bar) and stage 2 on V2, both keeping
 /// black, on a stage host with `extra` arguments and a hand-moved supervisor clock.
 fn menu_bar_show(hand: &HandClock, extra: &[&str]) -> OfflineShow {
+    menu_bar_show_gated(hand, extra, None)
+}
+
+/// [`menu_bar_show`] whose engine writes to the stage host through `gate`.
+fn menu_bar_show_gated(hand: &HandClock, extra: &[&str], gate: Option<&WriterGate>) -> OfflineShow {
     let args: Vec<&str> = ["--virtual-displays", "V1:1920x1080,V2:1280x720"]
         .into_iter()
         .chain(["--menu-bar-display", "V1"])
@@ -568,6 +573,7 @@ fn menu_bar_show(hand: &HandClock, extra: &[&str]) -> OfflineShow {
     let mut host = host_config(&args);
     host.hello_within = SLOW_MACHINE;
     hand.drive(&mut host);
+    host.writer_gate = gate.cloned();
     let ws = with_stages(vec![], vec![stage(1), stage(2)]);
     let mut c: ControlConfig = config(&ws);
     c.stage_host = Some(host);
@@ -656,11 +662,356 @@ fn set_stand_back_reaches_the_stage_host_and_a_relaunched_one() {
         said(&mut s, "stands back for the app's question"),
         "told again"
     );
+    // #795 S7: answered only once the stage host has covered again (it says so in the show log
+    // first): the app raises its own black on that display only then, so the black is never
+    // over the picture for a frame. Nothing else is unsettled here, so the stages settle the
+    // moment the answer goes.
+    let covered_when_answered = std::cell::Cell::new(None);
+    let id = s.request_id();
+    let replies = s.send_until(
+        ClientMessage::Request {
+            id,
+            request: Request::SetStandBack { on: false },
+        },
+        |c| {
+            let settled = c.stages_settled();
+            if settled && covered_when_answered.get().is_none() {
+                covered_when_answered.set(Some(log_says(c, "covers its display again")));
+            }
+            settled
+        },
+    );
+    assert!(answered(&replies, id), "{replies:?}");
+    assert_eq!(
+        covered_when_answered.get(),
+        Some(true),
+        "answered only after the stage host covered again"
+    );
+}
+
+/// Whether the show log has a line containing `text`.
+fn log_says(c: &openlab_engine::control::Control, text: &str) -> bool {
+    c.show_log()
+        .tail(2000)
+        .into_iter()
+        .any(|e| e.message.contains(text))
+}
+
+/// Whether `replies` hold an `ok` answer to request `id`.
+fn answered(replies: &[ServerMessage], id: openlab_core::protocol::RequestId) -> bool {
+    replies.iter().any(
+        |m| matches!(m, ServerMessage::Result { id: got, outcome: Outcome::Ok(_) } if *got == id),
+    )
+}
+
+/// #795 S7: `set_stand_back` waits for the stage host to have done it even when nothing changes
+/// (the app's engine watch asks that every second: after a hung engine recovers, its answer must
+/// not come before the stage host, standing back for that silence, covers again); one whose
+/// stage host hung before doing it is answered when that stage host stops, never left waiting
+/// (or half a second after it was asked, whichever is first: the next test); with no stage host
+/// it is answered at once.
+#[test]
+fn set_stand_back_waits_for_the_stage_host_when_nothing_changes_and_is_answered_when_it_is_killed()
+{
+    let hand = HandClock::new();
+    let mut s = menu_bar_show(&hand, &[]);
     assert!(matches!(
-        request(&mut s, Request::SetStandBack { on: false }),
+        request(&mut s, Request::SetStandBack { on: true }),
         Outcome::Ok(_)
     ));
-    assert!(said(&mut s, "covers its display again"));
+    let id = s.request_id();
+    let replies = s.send(ClientMessage::Request {
+        id,
+        request: Request::SetStandBack { on: true },
+    });
+    assert!(
+        !answered(&replies, id),
+        "the same again: waits for the stage host too"
+    );
+    assert_eq!(s.control().stand_back_answers_held(), 1);
+    assert!(
+        s.wait_for(|c| c.stand_back_answers_held() == 0),
+        "answered once the stage host did it"
+    );
+    let first = s.control().stage_host_pid().expect("a stage host runs");
+    let queued = s.control_mut().hang_stage_host();
+    assert!(s.wait_for(|_| queued.load(std::sync::atomic::Ordering::SeqCst)));
+    let id = s.request_id();
+    let replies = s.send(ClientMessage::Request {
+        id,
+        request: Request::SetStandBack { on: false },
+    });
+    assert!(!answered(&replies, id), "waits for the stage host");
+    assert_eq!(s.control().stand_back_answers_held(), 1);
+    // A client flipping it again and again meanwhile: answers held are bounded, the oldest
+    // answered early.
+    for n in 0..100 {
+        let id = s.request_id();
+        s.send(ClientMessage::Request {
+            id,
+            request: Request::SetStandBack { on: n % 2 == 0 },
+        });
+    }
+    assert_eq!(s.control().stand_back_answers_held(), 64);
+    // Killed from outside before the answers' half-second limit (the supervisor's clock does
+    // not move): the answers go as it stops.
+    let killed = std::process::Command::new("kill")
+        .args(["-9", &first.to_string()])
+        .status()
+        .unwrap();
+    assert!(killed.success());
+    assert!(
+        s.wait_for(|c| c.stage_host_pid().is_some_and(|p| p != first) && c.stages_settled()),
+        "answered once the hung stage host was replaced"
+    );
+    assert_eq!(s.control().stand_back_answers_held(), 0);
+    assert!(
+        !log_says(s.control(), "answered without it"),
+        "answered by the stop, not by the limit"
+    );
+
+    // No stage host to wait for: answered at once.
+    let ws = with_stages(vec![], vec![stage(1)]);
+    let mut bare = show_patient(ws.clone(), config(&ws));
+    let id = bare.request_id();
+    let replies = bare.send(ClientMessage::Request {
+        id,
+        request: Request::SetStandBack { on: true },
+    });
+    assert!(answered(&replies, id), "{replies:?}");
+}
+
+/// Pauses the engine's writer to the stage host through `gate` once it holds a line, so it
+/// takes no more from its queue: what a test sends next waits in the queue, then the backlog,
+/// however late the writer thread is scheduled.
+fn hold_writer(s: &mut OfflineShow, gate: &WriterGate) {
+    gate.pause();
+    s.control().send_stage_picture(ToStage::TestCard {
+        stage: stage_id(1),
+        frame: u16::MAX,
+    });
+    assert!(
+        s.wait_for(|_| gate.holding() == 1),
+        "the writer holds a line"
+    );
+}
+
+/// Lines a held writer wrote (`gate`), decoded, from the first `TestCard` of frame `from` on.
+fn written_from(gate: &WriterGate, from: u16) -> Vec<ToStage> {
+    let mut all: Vec<ToStage> = (gate.written().iter())
+        .map(|l| decode_to_stage(l.as_bytes()).unwrap())
+        .collect();
+    let start = (all.iter())
+        .position(|m| matches!(m, ToStage::TestCard { frame, .. } if *frame == from))
+        .expect("the burst was written");
+    all.split_off(start)
+}
+
+/// #795 S7 (High found by the flaky stand-back test): the engine's writer thread to the stage
+/// host is held (a busy machine that does not schedule it) while a client flips `set_stand_back`
+/// 120 times and 120 picture messages go: the stage host, reading as it should, is not stopped as
+/// not reading. Once the writer runs again everything reaches it in order, the stand-backs
+/// waiting merged into the newest (its answer covers every older one): every held answer goes on
+/// the stage host's word, and the stage shows the last picture.
+#[test]
+fn a_burst_while_the_engine_writer_is_held_reaches_a_healthy_stage_host_in_order() {
+    let hand = HandClock::new();
+    let gate = WriterGate::default();
+    let mut s = menu_bar_show_gated(&hand, &[], Some(&gate));
+    let pid = s.control().stage_host_pid().expect("a stage host runs");
+    s.take_outbound();
+    hold_writer(&mut s, &gate);
+    const BURST: u16 = 120;
+    for n in 0..BURST {
+        let id = s.request_id();
+        s.send(ClientMessage::Request {
+            id,
+            request: Request::SetStandBack { on: n % 2 == 0 },
+        });
+        s.control().send_stage_picture(ToStage::TestCard {
+            stage: stage_id(1),
+            frame: n,
+        });
+    }
+    // Every order has reached the supervisor once this is queued behind them.
+    let queued = s.control().send_stage_host_queued(ToStage::TestCard {
+        stage: stage_id(1),
+        frame: BURST,
+    });
+    assert!(s.wait_for(|_| queued.load(std::sync::atomic::Ordering::SeqCst)));
+    assert_eq!(s.control().stage_host_pid(), Some(pid));
+    assert_eq!(s.control().stand_back_answers_held(), 64);
+    gate.resume();
+    assert!(
+        s.wait_for(|c| c.stand_back_answers_held() == 0 && c.stages_settled()),
+        "the held answers went on the stage host's word"
+    );
+    assert_eq!(s.control().stage_host_pid(), Some(pid), "not stopped");
+    assert!(!log_says(s.control(), "video output stopped"));
+    assert!(!log_says(s.control(), "answered without it"));
+    let written = written_from(&gate, 0);
+    let frames: Vec<u16> = (written.iter())
+        .filter_map(|m| match m {
+            ToStage::TestCard { frame, .. } => Some(*frame),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        frames,
+        (0..=BURST).collect::<Vec<_>>(),
+        "every picture, in order"
+    );
+    let stand_backs: Vec<(usize, bool, u64)> = (written.iter().enumerate())
+        .filter_map(|(i, m)| match m {
+            ToStage::StandBack { on, seq } => Some((i, *on, *seq)),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        stand_backs.windows(2).all(|w| w[0].2 < w[1].2),
+        "stand-backs in order: {stand_backs:?}"
+    );
+    assert!(
+        stand_backs.len() < usize::from(BURST),
+        "those waiting were merged"
+    );
+    // The newest (the last flip, off) comes where it was sent: after the second-last picture.
+    let &(at, on, _) = stand_backs.last().unwrap();
+    assert!(!on);
+    assert!(matches!(
+        written.get(at - 1),
+        Some(ToStage::TestCard { frame, .. }) if *frame == BURST - 2
+    ));
+    assert_eq!(probe(&mut s, 1).0, Some(BURST));
+}
+
+/// The engine's writer to the stage host taking nothing for the stage host's answer time (on
+/// the supervisor's clock) gets it stopped as not reading, and replaced; less is waited out.
+#[test]
+fn a_stage_host_whose_input_takes_nothing_past_the_answer_time_is_stopped_and_replaced() {
+    let hand = HandClock::new();
+    let gate = WriterGate::default();
+    let mut host = virtual_host();
+    hand.drive(&mut host);
+    host.answer_within = Duration::from_secs(5);
+    host.writer_gate = Some(gate.clone());
+    let mut s = stage_show(with_stages(vec![], vec![stage(1)]), host, Some("V1"));
+    let first = s.control().stage_host_pid().expect("a stage host runs");
+    s.take_outbound();
+    hold_writer(&mut s, &gate);
+    for frame in 0..100 {
+        s.control().send_stage_picture(ToStage::TestCard {
+            stage: stage_id(1),
+            frame,
+        });
+    }
+    let queued = s.control().send_stage_host_queued(ToStage::TestCard {
+        stage: stage_id(1),
+        frame: 100,
+    });
+    assert!(s.wait_for(|_| queued.load(std::sync::atomic::Ordering::SeqCst)));
+    hand.advance(&mut s, 4);
+    while s.handle_next_within(Duration::from_millis(100)) {}
+    assert_eq!(s.control().stage_host_pid(), Some(first), "stopped early");
+    hand.advance(&mut s, 2);
+    assert!(s.wait_for(|c| c.stage_host_pid() != Some(first)));
+    assert!(log_says(
+        s.control(),
+        "video output stopped: it stopped reading its input; restarting it"
+    ));
+    gate.resume();
+    assert!(s.wait_for(|c| c.stage_host_pid().is_some_and(|p| p != first)));
+    assert!(!alive(first), "the stage host not reading was not killed");
+    s.settle_stages();
+    assert_eq!(
+        state(&mut s, 1),
+        Some(RouteState::Shown {
+            display: "V1".into()
+        })
+    );
+}
+
+/// More than the backlog's bound waiting for the stage host gets it stopped at once, whatever
+/// the clock says: what waits for it is bounded.
+#[test]
+fn a_stage_host_more_than_the_backlog_behind_is_stopped_at_once() {
+    let hand = HandClock::new();
+    let gate = WriterGate::default();
+    let mut host = virtual_host();
+    hand.drive(&mut host);
+    host.writer_gate = Some(gate.clone());
+    let mut s = stage_show(with_stages(vec![], vec![stage(1)]), host, Some("V1"));
+    let first = s.control().stage_host_pid().expect("a stage host runs");
+    s.take_outbound();
+    hold_writer(&mut s, &gate);
+    // The writer's queue (64), then one past the bound.
+    for n in 0..BACKLOG_LINES + 64 + 1 {
+        s.control().send_stage_picture(ToStage::TestCard {
+            stage: stage_id(1),
+            frame: u16::try_from(n % 1000).unwrap(),
+        });
+    }
+    assert!(s.wait_for(|c| c.stage_host_pid() != Some(first)));
+    assert!(log_says(s.control(), "messages waiting for it"));
+    gate.resume();
+    assert!(s.wait_for(|c| c.stage_host_pid().is_some_and(|p| p != first)));
+    s.settle_stages();
+    assert_eq!(
+        state(&mut s, 1),
+        Some(RouteState::Shown {
+            display: "V1".into()
+        })
+    );
+}
+
+/// #795 S7 (M1): a stage host hung with no question up holds the app's engine-watch ask, which
+/// must still be answered within half a second (the watch asks every second and takes an ask
+/// unanswered by the next as a silent engine, standing its black back under the frozen window).
+/// Not before: a stage host that answers does so in milliseconds, so the answer still follows it.
+#[test]
+fn set_stand_back_held_by_a_hung_stage_host_is_answered_after_half_a_second() {
+    let hand = HandClock::new();
+    let mut s = menu_bar_show(&hand, &[]);
+    let queued = s.control_mut().hang_stage_host();
+    assert!(s.wait_for(|_| queued.load(std::sync::atomic::Ordering::SeqCst)));
+    let pid = s.control().stage_host_pid().expect("a stage host runs");
+    // The watch's ask: nothing changes.
+    let id = s.request_id();
+    let ticks = std::cell::Cell::new(0u32);
+    let held_within = std::cell::Cell::new(true);
+    let replies = s.send_until(
+        ClientMessage::Request {
+            id,
+            request: Request::SetStandBack { on: false },
+        },
+        |c| {
+            let n = ticks.get();
+            ticks.set(n + 1);
+            match n {
+                0 => hand.nudge_ms(c, 400),
+                // Within half a second, ticked many times: still waiting for the stage host.
+                1..50 => held_within.set(held_within.get() && c.stand_back_answers_held() == 1),
+                50 => hand.nudge_ms(c, 200),
+                _ => {}
+            }
+            n > 50 && c.stand_back_answers_held() == 0
+        },
+    );
+    assert!(held_within.get(), "answered before half a second passed");
+    assert!(
+        answered(&replies, id),
+        "not answered once half a second passed ({} held): {replies:?}",
+        s.control().stand_back_answers_held()
+    );
+    assert_eq!(
+        s.control().stage_host_pid(),
+        Some(pid),
+        "answered without the hung stage host being killed"
+    );
+    assert!(
+        log_says(s.control(), "answered without it"),
+        "the late answer is logged"
+    );
 }
 
 /// A stage host slow to start (here a second of real time before it runs, while the

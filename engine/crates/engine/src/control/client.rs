@@ -111,7 +111,7 @@ impl Control {
                 self.close_monitors();
                 // No app is left to take a question down: the stage covers its display again.
                 if self.eng.stages.stand_back {
-                    self.eng.set_stand_back(false);
+                    self.eng.set_stand_back(false, None);
                 }
                 self.eng.set_app(false, None);
             }
@@ -366,10 +366,7 @@ impl Control {
                     modified_ms,
                 } => self.discard_recovery(workspace_id, path_hash, modified_ms, id, to),
                 Request::ListDisplays => self.list_displays(id, to),
-                Request::SetStandBack { on } => {
-                    self.eng.set_stand_back(on);
-                    reply(to, ok(id, None));
-                }
+                Request::SetStandBack { on } => self.eng.set_stand_back(on, Some((id, to.clone()))),
                 Request::ListDevices => reply(
                     to,
                     ServerMessage::Result {

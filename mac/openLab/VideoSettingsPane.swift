@@ -114,7 +114,7 @@ final class VideoSettingsPane: NSObject, NSTextFieldDelegate {
     private(set) var grid = NSGridView()
     /// The column titles, above the scrolling rows so they stay in sight.
     let header: NSGridView
-    let holder = FlippedView()
+    let holder = RowsHolder()
     let scroll = NSScrollView()
     /// The flexible columns' widths: what the table's width leaves after the other columns goes
     /// to the display (or devices) column first, then to the name.
@@ -288,9 +288,8 @@ final class VideoSettingsPane: NSObject, NSTextFieldDelegate {
         selectionBox.cornerRadius = 4
         selectionBox.isHidden = true
         selectionBox.setAX(Self.id + "-selection")
-        let click = NSClickGestureRecognizer(target: self, action: #selector(rowsClicked(_:)))
-        click.delaysPrimaryMouseButtonEvents = false
-        holder.addGestureRecognizer(click)
+        holder.onPress = { [weak self] point in self?.rowsPressed(at: point) }
+        holder.onLayout = { [weak self] in self?.drawSelection() }
         NSLayoutConstraint.activate([
             holder.topAnchor.constraint(equalTo: scroll.contentView.topAnchor),
             holder.leadingAnchor.constraint(equalTo: scroll.contentView.leadingAnchor),
@@ -593,6 +592,8 @@ final class VideoSettingsPane: NSObject, NSTextFieldDelegate {
         func addWarning(_ row: StageRow, _ n: Int) {
             let warning = NSTextField(wrappingLabelWithString: row.warning ?? "")
             warning.textColor = .systemOrange
+            // A selectable label takes the press; the line is part of its row's block.
+            warning.isSelectable = false
             warning.font = .systemFont(ofSize: 11)
             warning.setAX("\(Self.id)-warning-\(n)")
             warningLabels.append(warning)
@@ -1024,7 +1025,7 @@ final class VideoSettingsPane: NSObject, NSTextFieldDelegate {
         drawSelection()
     }
 
-    /// The highlight behind the selected row, as tall as the row's controls; hidden with no row
+    /// The highlight behind the selected row, over its whole block and the holder's width; hidden with no row
     /// selected (or the selected one gone).
     private func drawSelection() {
         guard section != .devices, let id = selectedRow, let i = shown?.firstIndex(where: { $0.id == id }),
@@ -1041,21 +1042,34 @@ final class VideoSettingsPane: NSObject, NSTextFieldDelegate {
         {
             holder.addSubview(selectionBox, positioned: .below, relativeTo: grid)
         }
-        let f = nameFields[i].convert(nameFields[i].bounds, to: holder)
-        let pad = grid.rowSpacing / 2
+        let block = blockSpan(of: i)
         selectionBox.frame = NSRect(
-            x: Self.inset / 2, y: f.minY - pad, width: max(0, holder.bounds.width - Self.inset),
-            height: f.height + 2 * pad)
+            x: Self.inset / 2, y: block.minY, width: max(0, holder.bounds.width - Self.inset),
+            height: block.maxY - block.minY)
         selectionBox.isHidden = false
     }
 
-    /// A click among the rows (not on a control that takes it) selects the row under it.
-    @objc private func rowsClicked(_ sender: NSClickGestureRecognizer) {
-        let y = sender.location(in: holder).y
+    /// The vertical span, in the holder, of row `i`'s whole block: its controls and the warning
+    /// line under it, up to the next row's block (or the end of the table).
+    private func blockSpan(of i: Int) -> (minY: CGFloat, maxY: CGFloat) {
         let pad = grid.rowSpacing / 2
-        let hit = nameFields.firstIndex { field in
-            let f = field.convert(field.bounds, to: holder)
-            return y >= f.minY - pad && y <= f.maxY + pad
+        let f = nameFields[i].convert(nameFields[i].bounds, to: holder)
+        if i + 1 < nameFields.count {
+            let next = nameFields[i + 1].convert(nameFields[i + 1].bounds, to: holder)
+            return (f.minY - pad, next.minY - pad)
+        }
+        var bottom = f.maxY
+        if warningLabels.indices.contains(i), warningLabels[i].superview != nil {
+            bottom = max(bottom, warningLabels[i].convert(warningLabels[i].bounds, to: holder).maxY)
+        }
+        return (f.minY - pad, bottom + pad)
+    }
+
+    /// A click among the rows (not on a control that takes it) selects the row whose block is under it.
+    private func rowsPressed(at point: NSPoint) {
+        let hit = nameFields.indices.first { i in
+            let span = blockSpan(of: i)
+            return point.y >= span.minY && point.y < span.maxY
         }
         guard let hit, let row = row(hit) else { return }
         select(row.id)
@@ -1353,6 +1367,21 @@ final class VideoSettingsPane: NSObject, NSTextFieldDelegate {
         }
     }
 
+    /// Return in a name field ends its editing, which commits the text: with no handler the key
+    /// goes on to the window's Done button, which closes Workspace Settings. Esc drops the text.
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+        if selector == #selector(NSResponder.cancelOperation(_:)) {
+            // Esc (the app has already panicked) drops what was typed: the old name shows and
+            // nothing is sent, as in every other field.
+            if let row = row(control.tag) { textView.string = row.name }
+            view.window?.makeFirstResponder(nil)
+            return true
+        }
+        guard selector == #selector(NSResponder.insertNewline(_:)) else { return false }
+        view.window?.makeFirstResponder(nil)
+        return true
+    }
+
     func controlTextDidEndEditing(_ notification: Notification) {
         guard let field = notification.object as? NSTextField, let row = row(field.tag) else { return }
         let text = field.stringValue
@@ -1424,6 +1453,25 @@ final class GuideSwatch: NSButton {
         guard let c = colour.usingColorSpace(.sRGB) else { return nil }
         let byte = { (v: CGFloat) in Int((min(max(v, 0), 1) * 255).rounded()) }
         return String(format: "#%02x%02x%02x", byte(c.redComponent), byte(c.greenComponent), byte(c.blueComponent))
+    }
+}
+
+/// The scrolled holder of a Video page's rows: a press on the empty space among the controls
+/// (one on a control never reaches it) is reported, in the holder's own coordinates. Not a
+/// gesture recogniser on the holder, which takes the press from the buttons in the rows.
+final class RowsHolder: NSView {
+    var onPress: ((NSPoint) -> Void)?
+    /// Called after each layout, so the selected row's highlight follows the holder's width.
+    var onLayout: (() -> Void)?
+    nonisolated override var isFlipped: Bool { true }
+
+    override func layout() {
+        super.layout()
+        onLayout?()
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        onPress?(convert(event.locationInWindow, from: nil))
     }
 }
 
