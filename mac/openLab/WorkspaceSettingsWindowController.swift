@@ -465,7 +465,7 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
     }
 
     static func format(_ seconds: Double) -> String {
-        seconds == seconds.rounded() ? String(Int(seconds)) : String(seconds)
+        Int(exactly: seconds).map(String.init) ?? String(seconds)
     }
 
     // MARK: Actions

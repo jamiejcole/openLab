@@ -88,6 +88,37 @@ final class WorkspaceStoreTests: XCTestCase {
         XCTAssertEqual(store.model?.cueLists.first(where: { $0.id == list.id })?.cues.first?.id, cueID)
     }
 
+    /// A number text never traps on a value that has no Int: NaN, infinity or one past Int.max reads
+    /// as the plain double.
+    func testNumberTextsDoNotTrapOnNaNInfinityOrHugeValues() async throws {
+        let rig = try await connectedRig()
+        let model = WorkspaceSettingsModel(store: rig.store)
+        let odd = [Double.nan, .infinity, -.infinity, 1e300, -1e300, 9.3e18]
+        for v in odd {
+            XCTAssertEqual(WorkspaceWindowController.plain(v), String(v))
+            XCTAssertEqual(WorkspaceSettingsWindowController.format(v), String(v))
+            XCTAssertEqual(StageEditorWindowController.format(v), String(format: "%.1f", v))
+        }
+        // A range with an end that has no Int, as a limit table could hold one.
+        XCTAssertTrue(model.rangeText(0...1e300).contains(String(1e300)))
+        XCTAssertTrue(model.rangeText(-.infinity...Double.infinity).contains(String(Double.infinity)))
+        XCTAssertEqual(WorkspaceWindowController.plain(3), "3")
+        XCTAssertEqual(WorkspaceWindowController.plain(2.5), "2.5")
+        XCTAssertEqual(WorkspaceSettingsWindowController.format(-4), "-4")
+        XCTAssertEqual(StageEditorWindowController.format(1.5), "1.5")
+    }
+
+    /// A warning's channel list from the wire is shown 1-based; a value that is no channel number is
+    /// left out, never a crash.
+    func testAWarningsChannelListSurvivesValuesBeyondInt() {
+        let fields = JSONValue.object([
+            "list": .array([.double(0), .int(2), .double(1e300), .double(.nan), .double(-.infinity), .string("x")])
+        ])
+        XCTAssertEqual(ProblemText.text(for: "warning.not_in_list", filling: fields)?.contains("1, 3"), true)
+        let top = JSONValue.object(["list": .array([.double(Double(Int.max))])])
+        XCTAssertNotNil(ProblemText.text(for: "warning.not_in_list", filling: top))
+    }
+
     func testWelcomeBuildsModelAndRuntimeState() async throws {
         let rig = try await connectedRig()
         let s = rig.store

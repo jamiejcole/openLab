@@ -665,7 +665,7 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
         onCueAction?(.load(cue: id, at: seconds))
     }
 
-    private static func plain(_ v: Double) -> String { v == v.rounded() ? String(Int(v)) : String(v) }
+    static func plain(_ v: Double) -> String { Int(exactly: v).map(String.init) ?? String(v) }
 
     /// The workspace's name (set by the app as the engine reports it); Show Mode adds a suffix.
     var workspaceName = loc("window.main.title") {

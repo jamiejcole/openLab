@@ -479,7 +479,7 @@ final class WorkspaceSettingsModel: ObservableObject {
 
     /// Why a number outside `range` is refused, in plain digits.
     func rangeText(_ range: ClosedRange<Double>) -> String {
-        func plain(_ n: Double) -> String { n == n.rounded() ? String(Int(n)) : String(n) }
+        func plain(_ n: Double) -> String { Int(exactly: n).map(String.init) ?? String(n) }
         return String(format: loc("settings.general.outOfRange"), plain(range.lowerBound), plain(range.upperBound))
     }
 
