@@ -515,7 +515,7 @@ extension InspectorViewController {
             [GeometryColumns.label("inspector.geometry.mode"), g.modePopup],
             [GeometryColumns.label("inspector.geometry.layer"), layerLine],
         ])
-        g.modePopup.widthAnchor.constraint(equalToConstant: 100).isActive = true
+        g.modePopup.widthAnchor.constraint(equalToConstant: 94).isActive = true
         // Crop, custom mode only: a cross of top, left and right, bottom, the top and bottom boxes
         // centred over the gap between left and right, the reset beside the bottom box.
         let cropRule = GeometryRule()
