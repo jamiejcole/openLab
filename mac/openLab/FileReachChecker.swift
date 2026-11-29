@@ -33,17 +33,23 @@ final class FileReachChecker {
     func look(for candidates: [URL], then: @escaping @MainActor (Outcome) -> Void) {
         let exists = exists
         var finished = false
+        // The wait ends with the answer, so a look that answers does not leave a sleeper holding
+        // its callback for seconds.
+        var timeout: Task<Void, Never>?
         let finish: @MainActor (Outcome) -> Void = { outcome in
             guard !finished else { return }
             finished = true
+            timeout?.cancel()
             then(outcome)
         }
         run(
             { candidates.first(where: exists) },
             { found in finish(found.map { .found($0) } ?? .missing) })
+        guard !finished else { return }
         let scheduler = scheduler
-        Task { @MainActor in
+        timeout = Task { @MainActor in
             try? await scheduler.sleep(seconds: Self.waitSeconds)
+            guard !Task.isCancelled else { return }
             finish(.unreachable)
         }
     }

@@ -401,6 +401,7 @@ final class InspectorLevelsTests: XCTestCase {
         vc.revealTargetButton.performClick(nil)
         XCTAssertEqual(vc.messageLabel.stringValue, String(format: loc("showInFinder.missing"), url.lastPathComponent))
         XCTAssertTrue(revealed.isEmpty)
+        await waits.fire()
     }
 
     /// The output-format line's words: a count and a rate, either alone while the other is not known.
