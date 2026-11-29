@@ -300,12 +300,14 @@ extension AppController {
     /// Recent workspaces the Open Recent menu offers: those not known to be gone, unreachable or in the
     /// Trash. A file not yet answered for is offered; the menu is filled again when an answer comes.
     func existingRecentURLs() -> [URL] {
-        recentChecker.refresh(recentURLs(), bookmarks: recentBookmarks)
+        recentChecker.refresh(Array(Set(recentURLs() + rememberedRecents)), bookmarks: recentBookmarks)
         return openableRecentURLs()
     }
 
+    /// The launcher's list (system plus remembered), less what is gone or unreachable: so a file
+    /// that came back is in Open Recent again as well as in the launcher.
     func openableRecentURLs() -> [URL] {
-        recentURLs().filter { !isMissingRecent($0) && recentChecker.state(of: $0) != .unreachable }
+        listedRecents().filter { !isMissingRecent($0) && recentChecker.state(of: $0) != .unreachable }
     }
 
     /// An answer came for a recent file: the launcher and an open Open Recent menu are drawn again.
@@ -329,45 +331,50 @@ extension AppController {
         reloadLauncher()
     }
 
-    /// The launcher lists the system's recent workspaces, then the ones it listed before whose file
-    /// has gone (the system forgets those), marked as missing. A remembered file that was moved or
-    /// renamed is found again by its bookmark and is not listed as gone (the system lists it at its
-    /// new place); a file the bookmark cannot find is deleted, and stays listed as missing. The list
-    /// is drawn at once from what the checker already knows; each file is checked off the main
-    /// thread (`recheck`) and the list is drawn again as the answers come.
-    func reloadLauncher(recheck: Bool = true) {
+    /// The launcher's own list: the system's recent workspaces, then the ones it listed before that
+    /// the system no longer lists (it forgets a deleted file). A remembered file that was moved or
+    /// renamed is found again by its bookmark and is not listed twice (the system lists it at its new
+    /// place). Gone files are in this list; `reloadLauncher` and Open Recent hide them, and they show
+    /// again once the file is back.
+    private func listedRecents() -> [URL] {
         let system = recentURLs()
-        if recheck {
-            recentChecker.refresh(Array(Set(system + rememberedRecents)), bookmarks: recentBookmarks)
-        }
         // A remembered file the system no longer lists stays until a check says it is there (the
         // system lists it) or was moved; one not yet checked is listed as it was.
         let gone = rememberedRecents.filter { old in
             guard !system.contains(old) else { return false }
             switch recentChecker.state(of: old) {
-            case .found: return false
-            case .checking, .unreachable: return true
+            case .found, .checking, .unreachable: return true
             case .missing:
                 guard let now = recentChecker.probes[old]?.movedTo else { return true }
                 // Moved (listed at its new place), or in the Trash, which is deleted; the system's
-                // own entry for a trashed show is the one listed, as missing.
+                // own entry for a trashed show is the one listed.
                 return Self.inTrash(now) && !system.contains(now)
             }
         }
-        let all = Array((system + gone).prefix(10))
+        return Array((system + gone).prefix(10))
+    }
+
+    /// Draws the launcher's list from `listedRecents`, less the files that are gone (they stay
+    /// remembered and show again once the file is back). Each file is checked off the main thread
+    /// (`recheck`) and the list is drawn again as the answers come.
+    func reloadLauncher(recheck: Bool = true) {
+        if recheck {
+            recentChecker.refresh(Array(Set(recentURLs() + rememberedRecents)), bookmarks: recentBookmarks)
+        }
+        let all = listedRecents()
         rememberedRecents = all
         var marks = recentBookmarks
         for url in all where marks[url.path] == nil {
             if let made = recentChecker.probes[url]?.newBookmark { marks[url.path] = made }
         }
         recentBookmarks = marks.filter { key, _ in all.contains { $0.path == key } }
+        let shown = all.filter { !isMissingRecent($0) }
         launcher.reload(
-            recents: all, missing: Set(all.filter(isMissingRecent)),
-            unreachable: Set(all.filter { recentChecker.state(of: $0) == .unreachable }))
+            recents: shown, unreachable: Set(shown.filter { recentChecker.state(of: $0) == .unreachable }))
     }
 
     /// A recent workspace the operator cannot open: its file is gone, or it is in the Trash. The
-    /// rows are marked, and a choice is refused, by this one test. A file not answered for yet is
+    /// rows are hidden by this one test. A file not answered for yet is
     /// not missing.
     func isMissingRecent(_ url: URL) -> Bool { recentChecker.state(of: url) == .missing || Self.inTrash(url) }
 

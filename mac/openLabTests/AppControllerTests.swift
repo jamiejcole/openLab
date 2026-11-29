@@ -2651,8 +2651,9 @@ final class AppControllerTests: XCTestCase {
     func testOpenRecentMenuListsTheRecentWorkspacesAndClearForgetsThem() throws {
         let menu = NSMenu()
         MainMenu.fillRecent(menu, [])
-        XCTAssertEqual(menu.items.map(\.title), [loc("menu.file.openRecent.none")])
+        XCTAssertEqual(menu.items.first?.title, loc("menu.file.openRecent.none"))
         XCTAssertFalse(menu.items[0].isEnabled)
+        XCTAssertFalse(menu.items.last?.isEnabled ?? true, "the clear item is off with nothing to clear")
         let urls = [URL(fileURLWithPath: "/Shows/A.openlab"), URL(fileURLWithPath: "/Shows/B.openlab")]
         MainMenu.fillRecent(menu, urls)
         XCTAssertEqual(menu.items.prefix(2).map(\.title), ["A", "B"])
@@ -3007,10 +3008,21 @@ final class AppControllerTests: XCTestCase {
         }
     }
 
-    /// Checklist: A recent show whose file was moved or deleted → click it → the launcher stays, a
-    /// plain notice names the show and says it could not be found, and offers to remove it from the
-    /// list; the other recents still open.
-    func testAMissingRecentShowSaysSoOffersRemovalAndTheOthersStillOpen() async throws {
+    private func recentsMenuFor(row: Int) throws -> NSMenu? {
+        let table = app.launcher.recentsTable
+        table.layoutSubtreeIfNeeded()
+        let rect = table.convert(table.rect(ofRow: row), to: nil)
+        let event = try XCTUnwrap(
+            NSEvent.mouseEvent(
+                with: .rightMouseDown, location: NSPoint(x: rect.midX, y: rect.midY), modifierFlags: [], timestamp: 0,
+                windowNumber: app.launcher.window?.windowNumber ?? 0, context: nil, eventNumber: 0, clickCount: 1,
+                pressure: 1))
+        return table.menu(for: event)
+    }
+
+    /// Checklist: A recent workspace whose file is missing (moved or deleted) is not shown, in the
+    /// launcher or in File > Open Recent; once the file is back it shows again.
+    func testAMissingRecentIsNotShownAnywhereAndShowsAgainOnceTheFileIsBack() async throws {
         newestFirstRecents()
         let good = try showFile("Present")
         let gone = URL(fileURLWithPath: "/Shows/Moved Away.openlab")
@@ -3018,55 +3030,88 @@ final class AppControllerTests: XCTestCase {
         recents = [gone, good, other]
         app.recentExists = { $0 != gone }
         app.showLauncher()
-        XCTAssertEqual(app.launcher.recents.map(\.missing), [true, false, false])
-        let before = app.windows.count
-        app.launcher.select(row: 0)
-        app.launcher.openSelected()
-        await settle()
-        XCTAssertEqual(app.launcher.window?.isVisible, true, "the launcher stays")
-        XCTAssertEqual(app.windows.count, before)
-        XCTAssertFalse(app.launcher.noticeLabel.isHidden)
-        XCTAssertEqual(app.launcher.noticeLabel.stringValue, String(format: loc("launcher.missing"), "Moved Away"))
-        let root = try XCTUnwrap(app.launcher.window?.contentView)
-        XCTAssertEqual((find(root, AX.launcherRemove) as? NSButton)?.isHidden, false)
-        // Remove from List: gone from the list, the others kept in order.
-        try click(AX.launcherRemove)
-        XCTAssertEqual(recents, [good, other])
         XCTAssertEqual(app.launcher.recents.map(\.name), ["Present", "Other"])
-        XCTAssertTrue(app.launcher.noticeLabel.isHidden)
-        // The others open.
-        app.launcher.select(row: 1)
-        app.launcher.openSelected()
-        await assertEventually { app.windows.count == before + 1 }
-        // The system's recent list takes the opened show a moment after its window is up.
-        await assertEventually("the opened show heads the recents") { self.recents.first == other }
+        XCTAssertEqual(app.existingRecentURLs(), [good, other])
+        // The system list drops the deleted file; the launcher keeps it hidden.
+        recents = [good, other]
+        app.showLauncher()
+        XCTAssertEqual(app.launcher.recents.map(\.name), ["Present", "Other"])
+        // The file is back.
+        app.recentExists = { _ in true }
+        app.showLauncher()
+        XCTAssertEqual(app.launcher.recents.map(\.name), ["Present", "Other", "Moved Away"])
+        XCTAssertEqual(app.existingRecentURLs(), [good, other, gone], "Open Recent lists it again too")
     }
 
-    /// The system's recent list forgets a deleted file, so the launcher keeps what it listed: the
-    /// deleted show stays, marked missing, after the others until it is removed.
-    func testARecentShowWhoseFileWasDeletedStaysListedAsMissingUntilRemoved() async throws {
+    /// Checklist: Several recents -> File > Open Recent ends with a separator and the clear item -> choose
+    /// it -> Open Recent is empty (the clear item off) and the launcher list is empty with its
+    /// empty-state text; still empty after a relaunch (the stored lists read again).
+    func testOpenRecentClearEmptiesOpenRecentAndTheLauncherAndStaysEmpty() throws {
         newestFirstRecents()
-        let a = try showFile("Kept")
-        let b = URL(fileURLWithPath: "/Shows/Deleted.openlab")
-        recents = [a, b]
+        recents = [try showFile("Alpha"), try showFile("Beta")]
         app.showLauncher()
-        XCTAssertEqual(app.launcher.recents.map(\.missing), [false, false])
-        // The file is deleted: the system list no longer has it.
-        recents = [a]
-        app.recentExists = { $0 != b }
+        XCTAssertEqual(app.launcher.recents.count, 2)
+        let menu = NSMenu()
+        MainMenu.fillRecent(menu, app.existingRecentURLs())
+        XCTAssertTrue(menu.items[menu.items.count - 2].isSeparatorItem)
+        let clear = try XCTUnwrap(menu.items.last)
+        XCTAssertEqual(clear.title, loc("menu.file.openRecent.clear"))
+        XCTAssertEqual(clear.title, "Clear Recent Workspaces")
+        let delegate = menuDelegate()
+        XCTAssertTrue(delegate.validateMenuItem(clear), "on with recents listed")
+        app.clearRecents()
+        XCTAssertFalse(delegate.validateMenuItem(clear), "off once nothing is listed")
+        XCTAssertEqual(app.existingRecentURLs(), [])
+        MainMenu.fillRecent(menu, app.existingRecentURLs())
+        XCTAssertEqual(menu.items.first?.title, loc("menu.file.openRecent.none"))
+        XCTAssertFalse(try XCTUnwrap(menu.items.last).isEnabled)
+        XCTAssertTrue(app.launcher.recents.isEmpty)
+        let root = try XCTUnwrap(app.launcher.window?.contentView)
+        XCTAssertEqual(find(root, AX.launcherEmpty)?.isHidden, false, "the empty-state text shows")
+        XCTAssertEqual(app.rememberedRecents, [], "the launcher's own list, so a relaunch finds none")
         app.showLauncher()
-        XCTAssertEqual(app.launcher.recents.map(\.name), ["Kept", "Deleted"])
-        XCTAssertEqual(app.launcher.recents.map(\.missing), [false, true])
-        app.launcher.select(row: 1)
-        app.launcher.openSelected()
-        try click(AX.launcherRemove)
+        XCTAssertTrue(app.launcher.recents.isEmpty)
+    }
+
+    /// Checklist: Right-click a row -> Clear Recent Show -> only that row leaves the launcher and Open
+    /// Recent, also after a relaunch; the others stay and nothing opens.
+    func testRightClickClearRecentShowRemovesOnlyThatRow() throws {
+        newestFirstRecents()
+        let a = try showFile("Alpha")
+        let b = try showFile("Beta")
+        let c = try showFile("Gamma")
+        recents = [a, b, c]
         app.showLauncher()
-        XCTAssertEqual(app.launcher.recents.map(\.name), ["Kept"], "removed for good")
+        let menu = try XCTUnwrap(try recentsMenuFor(row: 1))
+        XCTAssertEqual(menu.items.map(\.title), [loc("launcher.recent.clearOne")])
+        XCTAssertEqual(menu.items.first?.title, "Clear Recent Show")
+        let before = app.windows.count
+        menu.performActionForItem(at: 0)
+        XCTAssertEqual(app.launcher.recents.map(\.url), [a, c])
+        XCTAssertEqual(app.existingRecentURLs(), [a, c], "Open Recent too")
+        XCTAssertEqual(app.rememberedRecents, [a, c], "also after a relaunch")
+        XCTAssertEqual(app.windows.count, before, "nothing opened")
+    }
+
+    /// Checklist: Right-click the list's empty area -> no menu.
+    func testRightClickOnTheListsEmptyAreaShowsNoMenu() throws {
+        newestFirstRecents()
+        recents = [try showFile("Alpha")]
+        app.showLauncher()
+        let table = app.launcher.recentsTable
+        XCTAssertNotNil(try recentsMenuFor(row: 0))
+        let below = table.convert(NSPoint(x: 20, y: table.rect(ofRow: 0).maxY + 200), to: nil)
+        let event = try XCTUnwrap(
+            NSEvent.mouseEvent(
+                with: .rightMouseDown, location: below, modifierFlags: [], timestamp: 0,
+                windowNumber: app.launcher.window?.windowNumber ?? 0, context: nil, eventNumber: 0, clickCount: 1,
+                pressure: 1))
+        XCTAssertNil(table.menu(for: event))
     }
 
     /// A show moved or renamed in Finder is followed by the system's list to its new place: the
-    /// launcher shows it once, not missing. A deleted one still shows as missing.
-    func testAMovedShowIsListedOnceAtItsNewPlaceAndADeletedOneStaysMissing() async throws {
+    /// launcher shows it once, at its new place. A deleted one is not shown.
+    func testAMovedShowIsListedOnceAtItsNewPlaceAndADeletedOneIsHidden() async throws {
         newestFirstRecents()
         app.recentExists = { FileManager.default.fileExists(atPath: $0.path) }
         let dir = real.folder.appendingPathComponent("moves-\(UUID().uuidString)", isDirectory: true)
@@ -3078,21 +3123,20 @@ final class AppControllerTests: XCTestCase {
         for u in [hamlet, lear] { try "x".write(to: u, atomically: true, encoding: .utf8) }
         recents = [hamlet, lear]
         app.showLauncher()
-        XCTAssertEqual(app.launcher.recents.map(\.missing), [false, false])
+        XCTAssertEqual(app.launcher.recents.count, 2)
         // Hamlet is moved (the system follows it); Lear is deleted (the system drops it).
         let moved = b.appendingPathComponent("Hamlet.openlab")
         try FileManager.default.moveItem(at: hamlet, to: moved)
         try FileManager.default.removeItem(at: lear)
         recents = [moved]
         app.showLauncher()
-        XCTAssertEqual(app.launcher.recents.map(\.name), ["Hamlet", "Lear"])
-        XCTAssertEqual(app.launcher.recents.map(\.missing), [false, true])
+        XCTAssertEqual(app.launcher.recents.map(\.name), ["Hamlet"])
         XCTAssertEqual(app.launcher.recents.first?.url.path, moved.path)
     }
 
-    /// A show moved to the Trash is a deleted one: listed as missing, whether the system list
+    /// A show moved to the Trash is a deleted one: not listed, whether the system list
     /// dropped it or follows it into the Trash.
-    func testAShowMovedToTheTrashIsListedAsMissingWhetherOrNotTheSystemFollowsIt() async throws {
+    func testAShowMovedToTheTrashIsNotListedWhetherOrNotTheSystemFollowsIt() async throws {
         newestFirstRecents()
         app.recentExists = { FileManager.default.fileExists(atPath: $0.path) }
         let dir = real.folder.appendingPathComponent("trash-\(UUID().uuidString)", isDirectory: true)
@@ -3113,20 +3157,7 @@ final class AppControllerTests: XCTestCase {
         // The system list drops one and follows the other into the Trash.
         recents = [kept, inTrash[1]]
         app.showLauncher()
-        let rows = app.launcher.recents
-        XCTAssertEqual(rows.map(\.name), ["Kept", "Followed", "Dropped"])
-        XCTAssertEqual(rows.map(\.missing), [false, true, true])
-        // Choosing the trashed row opens nothing and offers its removal.
-        let before = app.windows.count
-        app.launcher.select(row: 1)
-        app.launcher.openSelected()
-        await settle()
-        XCTAssertEqual(app.windows.count, before, "nothing opens from the Trash")
-        XCTAssertFalse(app.launcher.noticeLabel.isHidden)
-        try click(AX.launcherRemove)
-        XCTAssertEqual(app.launcher.recents.map(\.name), ["Kept", "Dropped"])
-        app.showLauncher()
-        XCTAssertEqual(app.launcher.recents.map(\.name), ["Kept", "Dropped"], "stays gone after a reload")
+        XCTAssertEqual(app.launcher.recents.map(\.name), ["Kept"])
     }
 
     /// Holds back the check of `stuck`, as a volume that has stopped answering does, and gives the
@@ -3166,16 +3197,14 @@ final class AppControllerTests: XCTestCase {
         let (waits, held) = holdBack(stuck)
         app.showLauncher()
         XCTAssertEqual(held.count, 1, "the stuck check never returned")
-        XCTAssertEqual(app.launcher.recents.map(\.name), ["Present", "Stuck", "Gone"], "the rows are there at once")
-        XCTAssertEqual(app.launcher.recents.map(\.missing), [false, false, true], "the others filled in")
-        XCTAssertEqual(app.launcher.recents.map(\.unreachable), [false, false, false])
+        XCTAssertEqual(app.launcher.recents.map(\.name), ["Present", "Stuck"], "there at once, Gone hidden")
+        XCTAssertEqual(app.launcher.recents.map(\.unreachable), [false, false])
         XCTAssertFalse(app.isMissingRecent(stuck), "the unanswered row is usable")
         await waitsStarted(waits)
         let requested = await waits.requested
         XCTAssertEqual(Set(requested), [RecentChecker.waitSeconds])
         await waits.fire()
-        await assertEventually { app.launcher.recents.map(\.unreachable) == [false, true, false] }
-        XCTAssertEqual(app.launcher.recents.map(\.missing), [false, false, true])
+        await assertEventually { app.launcher.recents.map(\.unreachable) == [false, true] }
         app.launcher.select(row: 1)
         app.launcher.openSelected()
         XCTAssertEqual(app.launcher.noticeLabel.stringValue, String(format: loc("launcher.unreachable"), "Stuck"))
@@ -3185,8 +3214,7 @@ final class AppControllerTests: XCTestCase {
         // The volume answers late: the row fills in.
         let late = try XCTUnwrap(lateAnswer)
         late()
-        await assertEventually { app.launcher.recents.map(\.unreachable) == [false, false, false] }
-        XCTAssertEqual(app.launcher.recents.map(\.missing), [false, false, true], "the late answer: it is there")
+        await assertEventually { app.launcher.recents.map(\.unreachable) == [false, false] }
     }
 
     /// Checklist (#792): The Open Recent menu opens without waiting on such a volume; it drops the
@@ -3212,28 +3240,6 @@ final class AppControllerTests: XCTestCase {
         recents = [trashed, good]
         app.recentExists = { _ in true }
         XCTAssertEqual(app.existingRecentURLs(), [good])
-    }
-
-    /// A missing-file notice is about the list it was raised on: showing the launcher again, or
-    /// opening another recent, clears it.
-    func testTheMissingFileNoticeGoesWhenTheLauncherIsShownAgainOrARecentOpens() async throws {
-        newestFirstRecents()
-        let good = try showFile("Fine")
-        let gone = URL(fileURLWithPath: "/Shows/Gone.openlab")
-        recents = [gone, good]
-        app.recentExists = { $0 != gone }
-        app.showLauncher()
-        app.launcher.select(row: 0)
-        app.launcher.openSelected()
-        XCTAssertFalse(app.launcher.noticeLabel.isHidden)
-        app.showLauncher()
-        XCTAssertTrue(app.launcher.noticeLabel.isHidden, "shown again")
-        app.launcher.select(row: 0)
-        app.launcher.openSelected()
-        XCTAssertFalse(app.launcher.noticeLabel.isHidden)
-        app.launcher.select(row: 1)
-        app.launcher.openSelected()
-        await assertEventually { app.launcher.noticeLabel.isHidden }
     }
 
     /// Checklist: A show is already open, then the launcher is brought back from the Window menu →
