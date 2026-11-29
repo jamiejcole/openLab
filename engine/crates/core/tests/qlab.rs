@@ -433,7 +433,10 @@ fn fade_rotation_types_convert_and_a_3d_turn_or_a_path_not_kept_is_noted() {
     };
     let up = Orientation::UPRIGHT;
     assert_eq!(turn("1"), (true, RotationType::Y, 30.0, up, false));
-    assert_eq!(turn("2"), (true, RotationType::Orientation, 30.0, up, false));
+    assert_eq!(
+        turn("2"),
+        (true, RotationType::Orientation, 30.0, up, false)
+    );
     assert_eq!(turn("3"), (true, RotationType::Z, 30.0, up, false));
     assert_eq!(turn("4"), (true, RotationType::Z, 30.0, up, false));
     assert_eq!(turn("5"), (true, RotationType::Z, 30.0, up, false));
