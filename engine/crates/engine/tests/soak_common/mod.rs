@@ -551,7 +551,6 @@ impl<D: Driver> Soak<D> {
             WireWarning::DevampIgnored { .. } => "devamp_ignored",
             WireWarning::NotInList { .. } => "not_in_list",
             WireWarning::UnknownCue { .. } => "unknown_cue",
-            WireWarning::CueRemoved { .. } => "cue_removed",
             WireWarning::LateStart { .. } if self.late_starts_allowed => "late_start",
             // A late start is the engine missing its schedule; the others mean something broke
             // or a chain ran away. None may happen in a healthy run.

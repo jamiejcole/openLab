@@ -4657,7 +4657,6 @@ fn the_generator_reaches_what_the_rules_are_about() {
         "warning CueBroken",
         "warning LateStart",
         "warning ChainLimit",
-        "warning CueRemoved",
         "warning PreviewIgnored",
         "warning PreviewFailed",
         "GoIgnored DoubleGo",

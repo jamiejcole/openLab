@@ -940,7 +940,6 @@
 "warning.load_ignored" = "{cue} could not be loaded, so it is not standing by. Check its problems in the Warnings list.";
 "warning.late_start" = "{cue} started {late_ms} ms late.";
 "warning.chain_limit" = "A chain of cues was stopped at {cue} after {limit} steps. Check whether cues start each other in a loop.";
-"warning.cue_removed" = "{cue} was deleted while a trigger for it was waiting, so it did not start.";
 "warning.no_target" = "{cue} has no target. Choose one on its Basics tab.";
 "warning.target_missing" = "{cue}: its target no longer exists.";
 "warning.target_wrong_kind" = "{cue}: its target {target} is a kind of cue it cannot act on.";
@@ -962,7 +961,6 @@
 "warning.load_ignored.detail" = "It could not be loaded, so it is not standing by. Check its problems in the Warnings list.";
 "warning.late_start.detail" = "Started {late_ms} ms late.";
 "warning.chain_limit.detail" = "A chain of cues was stopped here after {limit} steps. Check whether cues start each other in a loop.";
-"warning.cue_removed.detail" = "It was deleted while a trigger for it was waiting, so it did not start.";
 "warning.no_target.detail" = "It has no target. Choose one on its Basics tab.";
 "warning.target_missing.detail" = "Its target no longer exists.";
 "warning.target_wrong_kind.detail" = "Its target {target} is a kind of cue it cannot act on.";

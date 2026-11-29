@@ -3,7 +3,7 @@
 #![allow(clippy::indexing_slicing)]
 
 //! An undo or redo that removes an active cue is performed, as QLab 5 does (ED-07): the cue
-//! stops exactly as a deliberate delete of it does (hard stop, `cue_removed` warning).
+//! stops exactly as a deliberate delete of it does (hard stop, no warning).
 //! Offline render, virtual clock.
 
 use crate::show::*;
@@ -64,7 +64,7 @@ fn redo(s: &mut OfflineShow) {
     );
 }
 
-/// After the step: cue `n` is gone and idle, the client was told `cue_removed`, nothing sounds
+/// After the step: cue `n` is gone and idle, the client was told nothing, nothing sounds
 /// from the next blocks on and every change was signalled.
 fn assert_stopped_as_deleted(s: &mut OfflineShow, n: u128) {
     let cut = s.now() as usize;
@@ -72,11 +72,7 @@ fn assert_stopped_as_deleted(s: &mut OfflineShow, n: u128) {
     assert!(s.control().workspace().find_cue(id(n)).is_none());
     assert_eq!(s.control().engine().state(id(n)), CueState::Idle);
     assert!(!s.control().engine().is_previewing(id(n)));
-    assert!(
-        warnings(&s.take_outbound())
-            .iter()
-            .any(|w| matches!(w, WireWarning::CueRemoved { cue } if *cue == id(n)))
-    );
+    assert!(warnings(&s.take_outbound()).is_empty());
     assert!(s.channel(0)[cut..].iter().all(|&v| v == 0.0));
     assert_eq!(s.control().live_voices(), 0);
     assert_eq!(s.control().engine().unsignalled_model_changes(), 0);
@@ -101,10 +97,7 @@ fn undo_of_adding_a_running_cue_stops_it_as_a_delete_does() {
         }
         let at = s.now() as usize;
         s.run(BLOCK * 4);
-        let removed: Vec<WireWarning> = warnings(&s.take_outbound())
-            .into_iter()
-            .filter(|w| matches!(w, WireWarning::CueRemoved { .. }))
-            .collect();
+        let removed: Vec<WireWarning> = warnings(&s.take_outbound());
         assert!(s.channel(0)[at..].iter().all(|&v| v == 0.0));
         assert_eq!(s.control().engine().state(id(1)), CueState::Idle);
         (s.channel(0).to_vec(), removed)
@@ -113,7 +106,7 @@ fn undo_of_adding_a_running_cue_stops_it_as_a_delete_does() {
     let (undone, undone_warnings) = run(true);
     assert_eq!(undone, deleted);
     assert_eq!(undone_warnings, deleted_warnings);
-    assert_eq!(undone_warnings.len(), 1);
+    assert!(undone_warnings.is_empty());
 }
 
 #[test]

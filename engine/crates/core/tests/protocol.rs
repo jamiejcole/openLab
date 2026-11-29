@@ -3427,7 +3427,7 @@ fn assert_covered(what: &str, seen: impl Iterator<Item = usize>, count: usize) {
 // Each `*_idx` is an exhaustive match: a new variant stops compiling here until it is given
 // the next index and bumped in its `*_COUNT`, and the coverage tests then want a sample for it.
 
-const ENGINE_WARNING_COUNT: usize = 17;
+const ENGINE_WARNING_COUNT: usize = 16;
 fn engine_warning_idx(w: &EngineWarning) -> usize {
     match w {
         EngineWarning::UnknownList { .. } => 0,
@@ -3439,18 +3439,17 @@ fn engine_warning_idx(w: &EngineWarning) -> usize {
         EngineWarning::LoadIgnored { .. } => 6,
         EngineWarning::LateStart { .. } => 7,
         EngineWarning::ChainLimit { .. } => 8,
-        EngineWarning::CueRemoved { .. } => 9,
-        EngineWarning::NoTarget { .. } => 10,
-        EngineWarning::TargetMissing { .. } => 11,
-        EngineWarning::TargetWrongKind { .. } => 12,
-        EngineWarning::TargetNotRunning { .. } => 13,
-        EngineWarning::PreviewIgnored { .. } => 14,
-        EngineWarning::PreviewFailed { .. } => 15,
-        EngineWarning::DevampIgnored { .. } => 16,
+        EngineWarning::NoTarget { .. } => 9,
+        EngineWarning::TargetMissing { .. } => 10,
+        EngineWarning::TargetWrongKind { .. } => 11,
+        EngineWarning::TargetNotRunning { .. } => 12,
+        EngineWarning::PreviewIgnored { .. } => 13,
+        EngineWarning::PreviewFailed { .. } => 14,
+        EngineWarning::DevampIgnored { .. } => 15,
     }
 }
 
-const WIRE_WARNING_COUNT: usize = 19;
+const WIRE_WARNING_COUNT: usize = 18;
 fn wire_warning_idx(w: &WireWarning) -> usize {
     match w {
         WireWarning::UnknownList { .. } => 0,
@@ -3462,16 +3461,15 @@ fn wire_warning_idx(w: &WireWarning) -> usize {
         WireWarning::LoadIgnored { .. } => 6,
         WireWarning::LateStart { .. } => 7,
         WireWarning::ChainLimit { .. } => 8,
-        WireWarning::CueRemoved { .. } => 9,
-        WireWarning::NoTarget { .. } => 10,
-        WireWarning::TargetMissing { .. } => 11,
-        WireWarning::TargetWrongKind { .. } => 12,
-        WireWarning::TargetNotRunning { .. } => 13,
-        WireWarning::PreviewIgnored { .. } => 14,
-        WireWarning::PreviewFailed { .. } => 15,
-        WireWarning::DevampIgnored { .. } => 16,
-        WireWarning::GoIgnored { .. } => 17,
-        WireWarning::Notice { .. } => 18,
+        WireWarning::NoTarget { .. } => 9,
+        WireWarning::TargetMissing { .. } => 10,
+        WireWarning::TargetWrongKind { .. } => 11,
+        WireWarning::TargetNotRunning { .. } => 12,
+        WireWarning::PreviewIgnored { .. } => 13,
+        WireWarning::PreviewFailed { .. } => 14,
+        WireWarning::DevampIgnored { .. } => 15,
+        WireWarning::GoIgnored { .. } => 16,
+        WireWarning::Notice { .. } => 17,
     }
 }
 
@@ -3694,10 +3692,6 @@ fn warning_table() -> Vec<(EngineWarning, WireWarning)> {
         (
             EngineWarning::ChainLimit { cue: c, limit: 64 },
             WireWarning::ChainLimit { cue: c, limit: 64 },
-        ),
-        (
-            EngineWarning::CueRemoved { cue: c },
-            WireWarning::CueRemoved { cue: c },
         ),
         (
             EngineWarning::NoTarget { cue: c },

@@ -1339,7 +1339,7 @@ fn deleting_a_running_cue_stops_it() {
         at: 100,
         fade: None
     }));
-    assert!(tick.contains(&Action::Warning(EngineWarning::CueRemoved { cue: id(1) })));
+    assert!(warnings(&tick).is_empty(), "deleting a playing cue posts nothing");
     assert_eq!(changes(&tick, 1), vec![(CueState::Idle, 100)]);
     assert!(rig.tick(10_000).is_empty());
 }
@@ -1370,7 +1370,7 @@ fn an_edit_stops_the_cues_it_removes_or_turns_into_the_other_sort() {
         }
     }
     let tick = rig.tick(100);
-    assert!(warnings(&tick).contains(&EngineWarning::CueRemoved { cue: id(1) }));
+    assert!(warnings(&tick).is_empty());
     assert_eq!(rig.state(1), CueState::Idle);
     assert!(!rig.state(3).is_active());
 }

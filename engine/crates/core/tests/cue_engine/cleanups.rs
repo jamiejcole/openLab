@@ -295,6 +295,6 @@ fn signalled_edits_are_still_followed() {
         tick.iter()
             .any(|a| matches!(a, Action::StopVoice { cue, .. } if *cue == id(1)))
     );
-    assert!(warnings(&tick).contains(&EngineWarning::CueRemoved { cue: id(1) }));
+    assert!(warnings(&tick).is_empty());
     assert_eq!(rig.engine.playhead(list_id(1)), Some(id(2)));
 }

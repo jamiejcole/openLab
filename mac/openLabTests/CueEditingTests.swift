@@ -439,6 +439,7 @@ final class CueEditingTests: XCTestCase {
             }
             await assertEventually("Rain is \(state)") { h.store.cueStates[H.rain]?.state == state }
             log.reset()
+            let warningRows = WarningRows.make(store: h.store).count
             // The fading cue is the Fade; Rain, which it moves, goes on playing.
             let victim = state == .fading ? H.fade : H.rain
             let others = state == .fading ? Set([H.rain]) : []
@@ -450,8 +451,11 @@ final class CueEditingTests: XCTestCase {
                 Set(h.store.cueStates.filter { $0.value.state.isActive }.map(\.key)) == others
             }
             XCTAssertTrue(log.notices.isEmpty, "\(state): no alert, got \(log.notices)")
+            XCTAssertEqual(WarningRows.make(store: h.store).count, warningRows, "\(state): deleting posts no warning")
             await editor.undo()
             await assertEventually("\(state): Undo puts it back") { h.vc.node(victim) != nil }
+            try await h.rig.advance(0.05)
+            XCTAssertEqual(WarningRows.make(store: h.store).count, warningRows, "\(state): Undo posts none either")
             XCTAssertEqual(
                 Set(h.store.cueStates.filter { $0.value.state.isActive }.map(\.key)), others, "\(state): back idle")
         }
