@@ -1551,7 +1551,8 @@ final class ScenarioRunner {
         // AppKit's table tracks a press against the live event stream and ignores one built here, so a
         // plain press on a row selects it as the table would.
         if let table = view as? NSTableView, !(target is NSTableHeaderView), !(target is NSControl),
-            first.modifierFlags.intersection([.command, .shift, .option]).isEmpty {
+            first.modifierFlags.intersection([.command, .shift, .option]).isEmpty
+        {
             let row = table.row(at: table.convert(first.locationInWindow, from: nil))
             if row >= 0, !table.isRowSelected(row) { table.selectRowIndexes([row], byExtendingSelection: false) }
         }
