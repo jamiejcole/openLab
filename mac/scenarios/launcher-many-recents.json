@@ -6,7 +6,7 @@
     {"shot": "launcher-many-default"},
     {"focus": "launcher", "recents": ["Hamlet@/Shows/Season Two", "Lear", "A Midsummer Night's Dream@/Shows/Rehearsal Files/Archive/Old Versions/Backups", "frozen", "A Very Long Show Name That Keeps Going And Going Past The Edge Of The List@/Shows", "Macbeth", "Othello", "The Tempest", "Twelfth Night", "Much Ado About Nothing"], "size": [560, 380]},
     {"shot": "launcher-many-least"},
-    {"focus": "launcher", "recents": ["Hamlet", "Lear", "!Old Season", "A Midsummer Night's Dream", "Macbeth", "Othello", "The Tempest"], "size": [560, 380], "notice": true},
+    {"focus": "launcher", "recents": ["Hamlet", "Lear", "Old Season@/Volumes/Backup", "A Midsummer Night's Dream", "Macbeth", "Othello", "The Tempest"], "size": [560, 380], "notice": true},
     {"shot": "launcher-many-notice-least"},
     {"focus": "launcher", "recents": ["Hamlet", "Lear", "A Midsummer Night's Dream"], "size": [640, 400]},
     {"shot": "launcher-three-default"}
