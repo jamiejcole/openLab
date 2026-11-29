@@ -471,6 +471,8 @@ final class EngineTestObserver: NSObject, XCTestObservation, @unchecked Sendable
     private var windowsBefore: Set<ObjectIdentifier> = []
     /// Windows finished tests left alive, not yet given time to go (`checkWindows`).
     @MainActor private var suspects: [Suspect] = []
+    /// How long a window must stay alive, besides outliving two tests, to count as leaked.
+    private static let leakGrace: TimeInterval = 8
     /// Leaks found after a test: a finished test's run takes no more failures, so they fail the
     /// next test to start, naming the test that left the window.
     private var leaks: [String] = []
@@ -541,11 +543,15 @@ final class EngineTestObserver: NSObject, XCTestObservation, @unchecked Sendable
         }
         suspects.removeAll { $0.window == nil }
         for suspect in suspects { suspect.testsSince += 1 }
-        for suspect in suspects where suspect.testsSince > 2 {
+        // Two tests of a fast class last well under a second, which a reply still on its way (a request
+        // that fails only when the test's engine goes) outlasts; a leak stays for good, so a window
+        // is judged only after it has also been held for `leakGrace`.
+        let now = ProcessInfo.processInfo.systemUptime
+        for suspect in suspects where suspect.testsSince > 2 && now - suspect.since >= Self.leakGrace {
             let what = suspect.window.map { "\(type(of: $0)) \"\($0.title)\"" } ?? "a window"
             leaks.append("\(suspect.test) left \(what) alive: it is still there two tests later")
         }
-        suspects.removeAll { $0.testsSince > 2 }
+        suspects.removeAll { $0.testsSince > 2 && now - $0.since >= Self.leakGrace }
     }
 
     /// A window a finished test left alive, held weakly.
@@ -553,6 +559,7 @@ final class EngineTestObserver: NSObject, XCTestObservation, @unchecked Sendable
         let test: String
         weak var window: NSWindow?
         var testsSince = 0
+        let since = ProcessInfo.processInfo.systemUptime
         init(test: String, window: NSWindow) {
             self.test = test
             self.window = window
