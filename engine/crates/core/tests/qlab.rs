@@ -386,6 +386,73 @@ fn fade_curve_shapes_and_domains_convert_and_out_of_range_ones_become_the_defaul
     assert_eq!(notes, [("1", 0), ("2", 1), ("3", 1), ("4", 2), ("5", 1)]);
 }
 
+/// A Fade's rotation type (QLab OSC rotationType: 0 3D, 1 to 3 an axis) and fade type (2 a
+/// path): an axis maps to that axis; 3D with no quaternion is upright; 3D with a quaternion, whose
+/// stored form openLab does not read, keeps the turn about Z with a note; a file with no rotation
+/// type keeps that turn about Z; a path Fade fades along its curve, with a note.
+#[test]
+fn fade_rotation_types_convert_and_a_3d_turn_or_a_path_not_kept_is_noted() {
+    fn fade_cue(a: &mut Archive, n: &str, extra: &[(&str, V)], fade_type: i64) -> V {
+        let fade = a.object("Fade", &[("fadeType", V::Int(fade_type))]);
+        let number = a.string(n);
+        let mut fields = vec![
+            ("number", number),
+            ("fade", fade),
+            ("doRotation", V::Bool(true)),
+            ("rotation", V::Real(30.0)),
+        ];
+        fields.extend(extra.iter().map(|(k, v)| (*k, *v)));
+        qcue(a, "FadeCue", n, &fields)
+    }
+    let file = one_list(|a| {
+        let quaternion = a.string("opaque");
+        vec![
+            fade_cue(a, "1", &[("rotationType", V::Int(2))], 1),
+            fade_cue(a, "2", &[("rotationType", V::Int(0))], 1),
+            fade_cue(
+                a,
+                "3",
+                &[("rotationType", V::Int(0)), ("quaternion", quaternion)],
+                1,
+            ),
+            fade_cue(a, "4", &[], 1),
+            fade_cue(a, "5", &[("rotationType", V::Int(3))], 2),
+        ]
+    });
+    let import = read(&file).unwrap();
+    let ws = &import.workspace;
+    let turn = |n: &str| match &by_number(ws, n).kind {
+        CueKind::Fade { geometry, path, .. } => (
+            geometry.fade_rotation,
+            geometry.rotation_type,
+            geometry.rotation,
+            geometry.orientation,
+            path.on,
+        ),
+        other => panic!("{other:?}"),
+    };
+    let up = Orientation::UPRIGHT;
+    assert_eq!(turn("1"), (true, RotationType::Y, 30.0, up, false));
+    assert_eq!(turn("2"), (true, RotationType::Orientation, 30.0, up, false));
+    assert_eq!(turn("3"), (true, RotationType::Z, 30.0, up, false));
+    assert_eq!(turn("4"), (true, RotationType::Z, 30.0, up, false));
+    assert_eq!(turn("5"), (true, RotationType::Z, 30.0, up, false));
+    let notes: Vec<(&str, &str)> = import
+        .report
+        .notes
+        .iter()
+        .filter(|x| x.kind == QlabNoteKind::Video)
+        .map(|x| (x.number.as_str(), x.detail.as_str()))
+        .collect();
+    assert_eq!(
+        notes,
+        [
+            ("3", "Its 3D rotation was not kept; it turns about Z only."),
+            ("5", "Its path was not kept; it fades along its curve."),
+        ]
+    );
+}
+
 #[test]
 fn a_report_past_the_server_frame_limit_is_refused() {
     // 6000 unsupported cues sharing a name of 1024 control characters: each is listed in the

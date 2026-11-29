@@ -1455,6 +1455,21 @@ impl Converter<'_, '_> {
             crosspoints: Vec::new(),
         };
         let mut curve = FadeCueCurve::default();
+        // QLab's fade types: 1 a curve, 2 a 2D path (OSC fadeType, manual p. 550). Where a
+        // path's points are kept in the file is not known, so a path Fade fades along its curve.
+        let path_type = |fields: Option<&Fields<'_>>| -> Result<bool, QlabError> {
+            Ok(match fields {
+                Some(fields) => num(ar, fields, "fadeType")? == Some(2),
+                None => false,
+            })
+        };
+        if path_type(Some(f))? || path_type(fade.as_ref())? {
+            self.note(
+                Some(common),
+                QlabNoteKind::Video,
+                "Its path was not kept; it fades along its curve.",
+            );
+        }
         if let Some(fade) = &fade {
             let mut input_levels = false;
             for (_, entry) in ar.dict(fade.get("entries"))? {
@@ -1509,6 +1524,27 @@ impl Converter<'_, '_> {
             levels.output_db.len() * std::mem::size_of::<Option<f64>>()
                 + levels.crosspoints.len() * std::mem::size_of::<FadeCrosspoint>(),
         )?;
+        // QLab's rotation types: 0 a 3D orientation, 1 to 3 one axis (OSC, manual p. 552). A 3D
+        // orientation is kept in `quaternion`, in a form not known: with none set it is upright;
+        // with one set, or a file with no rotation type, the turn about Z its `rotation` gives
+        // is kept, as before rotation types.
+        let quaternion = !matches!(
+            ar.resolve(f.get("quaternion").unwrap_or(Value::Null))?,
+            Value::Null
+        );
+        let rotation_type = match num(ar, f, "rotationType")? {
+            Some(1) => RotationType::X,
+            Some(2) => RotationType::Y,
+            Some(0) if !quaternion => RotationType::Orientation,
+            _ => RotationType::Z,
+        };
+        if quaternion {
+            self.note(
+                Some(common),
+                QlabNoteKind::Video,
+                "Its 3D rotation was not kept; it turns about Z only.",
+            );
+        }
         let geometry = FadeGeometry {
             fade_opacity: ar.boolean(f.get("doOpacity"))?.unwrap_or(false),
             opacity: ar.number(f.get("opacity"))?.unwrap_or(1.0).clamp(0.0, 1.0),
@@ -1524,13 +1560,7 @@ impl Converter<'_, '_> {
             },
             scale_locked: ar.boolean(f.get("preserveAspectRatio"))?.unwrap_or(true),
             fade_rotation: ar.boolean(f.get("doRotation"))?.unwrap_or(false),
-            // QLab's rotation types: 0 a 3D orientation, 1 to 3 one axis (OSC, manual p. 552).
-            rotation_type: match num(ar, f, "rotationType")? {
-                Some(1) => RotationType::X,
-                Some(2) => RotationType::Y,
-                Some(3) => RotationType::Z,
-                _ => RotationType::Orientation,
-            },
+            rotation_type,
             orientation: Orientation::UPRIGHT,
             rotation: ar.number(f.get("rotation"))?.unwrap_or(0.0),
         };
