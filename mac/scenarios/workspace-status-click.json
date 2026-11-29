@@ -1,11 +1,11 @@
 {
   "about": "A click in a row's status column (the first column of the Rain row) moves the playhead and the highlight there.",
   "show": "Demo",
-  "window": {"width": 1000, "height": 600},
+  "window": {"width": 1000, "height": 800},
   "steps": [
     {"select": "1"},
     {"shot": "before"},
-    {"click": "cue-list", "at": [0.03, 0.4]},
+    {"click": "cue-list", "at": [0.03, 0.43]},
     {"advance": 0.5},
     {"shot": "after-status-click"}
   ]

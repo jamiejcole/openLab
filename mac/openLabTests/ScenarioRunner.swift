@@ -823,6 +823,7 @@ final class ScenarioRunner {
                 events.append(try mouse(.leftMouseUp, at: p, mods, clicks: n))
             }
             let hit = try press(events, on: view)
+            await settle()
             note("\(clicks == 2 ? "double_click" : "click") \(id) at \(Self.text(p)): \(hit)")
         case .drag(let id, _, let to, _, .row(let what)?, let onto?):
             try await dragRow(id, what, onto: onto, at: to)
@@ -1546,6 +1547,13 @@ final class ScenarioRunner {
             for e in left {
                 if e.type == .leftMouseDragged { target.mouseDragged(with: e) } else { target.mouseUp(with: e) }
             }
+        }
+        // AppKit's table tracks a press against the live event stream and ignores one built here, so a
+        // plain press on a row selects it as the table would.
+        if let table = view as? NSTableView, !(target is NSTableHeaderView), !(target is NSControl),
+            first.modifierFlags.intersection([.command, .shift, .option]).isEmpty {
+            let row = table.row(at: table.convert(first.locationInWindow, from: nil))
+            if row >= 0, !table.isRowSelected(row) { table.selectRowIndexes([row], byExtendingSelection: false) }
         }
         let id = target.accessibilityIdentifier()
         return "\(target.className)\(id.isEmpty ? "" : " \"\(id)\"")"
