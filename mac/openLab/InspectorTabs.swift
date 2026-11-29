@@ -296,7 +296,8 @@ extension InspectorViewController {
             let url = CueRowMenu.mediaURL(media, showPath: store.document?.path)
         else { return }
         let folder = url.deletingLastPathComponent()
-        fileReach.look(for: [url, folder]) { [self] outcome in
+        fileReach.look(for: [url, folder]) { [weak self] outcome in
+            guard let self else { return }
             switch outcome {
             case .found(let found): revealFile(found)
             case .missing: showRefusal(String(format: loc("showInFinder.missing"), url.lastPathComponent))

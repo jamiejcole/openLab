@@ -188,7 +188,8 @@ extension AppController {
     /// is gone or the volume does not answer.
     func showFrontWorkspaceInFinder() {
         guard let url = frontWorkspaceURL else { return }
-        fileReach.look(for: [url]) { [self] outcome in
+        fileReach.look(for: [url]) { [weak self] outcome in
+            guard let self else { return }
             switch outcome {
             case .found(let found): revealInFinder([found])
             case .missing: gatedAlerts.showInfo(String(format: loc("showInFinder.missing"), url.lastPathComponent))

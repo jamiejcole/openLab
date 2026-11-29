@@ -7921,7 +7921,13 @@ extension PlayheadFlowTests {
         var held: (@MainActor () -> Void)?
         let waits = ManualScheduler()
         app.fileReach.scheduler = waits
-        app.fileReach.run = { work, deliver in held = { deliver(work()) } }
+        var runs = 0
+        app.fileReach.run = { work, deliver in
+            runs += 1
+            held = { deliver(work()) }
+        }
+        // The file is gone: a validation that looked at it would turn the item off.
+        try FileManager.default.removeItem(at: url)
         XCTAssertTrue(listDelegate.validateMenuItem(item), "on for a saved show, whatever the volume does")
         XCTAssertEqual(looks.value, 0, "validation looked at no file")
         // The action returns at once with the look still pending, and says so when the wait runs out.
@@ -7937,13 +7943,20 @@ extension PlayheadFlowTests {
         await assertEventually("the notice") {
             alerts.log == ["info:" + String(format: loc("showInFinder.unreachable"), name)]
         }
-        // The volume answers late: nothing is shown after the notice.
+        // Another click while that stat is still out parks no second thread, and says so at once.
+        listDelegate.showWorkspaceInFinder(nil)
+        XCTAssertEqual(runs, 1)
+        XCTAssertEqual(alerts.log.count, 2)
+        // The volume answers late: nothing is shown after the notices.
         try XCTUnwrap(held)()
+        XCTAssertEqual(shown, 0)
+        XCTAssertEqual(alerts.log.count, 2)
+        // Once it has answered, a click looks again.
+        listDelegate.showWorkspaceInFinder(nil)
+        XCTAssertEqual(runs, 2)
         // The seam holds the callback, which holds the app: let go of it so no window outlives the test.
         held = nil
         app.fileReach.run = { _, _ in }
-        XCTAssertEqual(shown, 0)
-        XCTAssertEqual(alerts.log.count, 1)
     }
 
     func testShowInFinderSaysSoWhenTheSavedFileIsGone() async throws {
