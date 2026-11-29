@@ -222,6 +222,10 @@ final class FadeGeometryPanel: NSObject, NSTextFieldDelegate {
             f.isBezeled = false
             f.isBordered = false
             f.drawsBackground = true
+            // A faint edge, so an unticked box still reads as a box in a light window.
+            f.wantsLayer = true
+            f.layer?.borderWidth = 1
+            f.layer?.cornerRadius = 2
             f.focusRingType = .exterior
         }
         durationField.delegate = self
@@ -353,6 +357,11 @@ final class FadeGeometryPanel: NSObject, NSTextFieldDelegate {
             opacityField: v.fadeOpacity, xField: v.fadeTranslation, yField: v.fadeTranslation,
             scaleXField: v.fadeScale, scaleYField: v.fadeScale, rotationField: v.fadeRotation,
         ]
+        for f in numberFields + [rotation.field] {
+            f.effectiveAppearance.performAsCurrentDrawingAppearance {
+                f.layer?.borderColor = NSColor.separatorColor.cgColor
+            }
+        }
         for f in numberFields {
             let on = ticked[f] == true
             f.drawsBackground = true
@@ -627,6 +636,7 @@ extension InspectorViewController {
             let target = fadeVideoTarget(cue, model: model)
         else { return }
         let g = VideoGeometry(kind: target.raw["kind"])
+        fadeGeometry.rotation.clear()
         sendFadeGeometry([
             "geometry": .object([
                 "opacity": .double(g.opacity), "translation": VideoGeometry.pairJSON(g.translation),
