@@ -191,7 +191,11 @@ final class VideoUITests: XCTestCase {
         let same = NSPredicate { _, _ in
             MainActor.assumeIsolated { (masked ? self.withoutTurnBox(self.shown(in: app)) : self.shown(in: app)) == values }
         }
+        // A step that changes nothing the fields show (the turn) is already met: give the engine its moment, so the
+        // next key does not arrive before it.
+        let unchanged = masked && withoutTurnBox(shown(in: app)) == values
         let met = XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: same, object: nil)], timeout: 10)
+        if unchanged { _ = XCTWaiter().wait(for: [XCTestExpectation(description: "settle")], timeout: 1.5) }
         XCTAssertEqual(met, .completed, "the fields show \(values), not \(shown(in: app))", line: line)
     }
 
