@@ -781,6 +781,21 @@ fn set_stand_back_waits_for_the_stage_host_when_nothing_changes_and_is_answered_
     assert!(answered(&replies, id), "{replies:?}");
 }
 
+/// Pauses the engine's writer to the stage host through `gate` once it holds a line, so it
+/// takes no more from its queue: what a test sends next waits in the queue, then the backlog,
+/// however late the writer thread is scheduled.
+fn hold_writer(s: &mut OfflineShow, gate: &WriterGate) {
+    gate.pause();
+    s.control().send_stage_picture(ToStage::TestCard {
+        stage: stage_id(1),
+        frame: u16::MAX,
+    });
+    assert!(
+        s.wait_for(|_| gate.holding() == 1),
+        "the writer holds a line"
+    );
+}
+
 /// Lines a held writer wrote (`gate`), decoded, from the first `TestCard` of frame `from` on.
 fn written_from(gate: &WriterGate, from: u16) -> Vec<ToStage> {
     let mut all: Vec<ToStage> = (gate.written().iter())
@@ -805,7 +820,7 @@ fn a_burst_while_the_engine_writer_is_held_reaches_a_healthy_stage_host_in_order
     let mut s = menu_bar_show_gated(&hand, &[], Some(&gate));
     let pid = s.control().stage_host_pid().expect("a stage host runs");
     s.take_outbound();
-    gate.pause();
+    hold_writer(&mut s, &gate);
     const BURST: u16 = 120;
     for n in 0..BURST {
         let id = s.request_id();
@@ -883,7 +898,7 @@ fn a_stage_host_whose_input_takes_nothing_past_the_answer_time_is_stopped_and_re
     let mut s = stage_show(with_stages(vec![], vec![stage(1)]), host, Some("V1"));
     let first = s.control().stage_host_pid().expect("a stage host runs");
     s.take_outbound();
-    gate.pause();
+    hold_writer(&mut s, &gate);
     for frame in 0..100 {
         s.control().send_stage_picture(ToStage::TestCard {
             stage: stage_id(1),
@@ -928,9 +943,9 @@ fn a_stage_host_more_than_the_backlog_behind_is_stopped_at_once() {
     let mut s = stage_show(with_stages(vec![], vec![stage(1)]), host, Some("V1"));
     let first = s.control().stage_host_pid().expect("a stage host runs");
     s.take_outbound();
-    gate.pause();
-    // The writer's queue (64) and the line it holds, then one past the bound.
-    for n in 0..BACKLOG_LINES + 64 + 2 {
+    hold_writer(&mut s, &gate);
+    // The writer's queue (64), then one past the bound.
+    for n in 0..BACKLOG_LINES + 64 + 1 {
         s.control().send_stage_picture(ToStage::TestCard {
             stage: stage_id(1),
             frame: u16::try_from(n % 1000).unwrap(),

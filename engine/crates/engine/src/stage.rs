@@ -101,6 +101,8 @@ pub struct WriterGate(Arc<GateInner>);
 #[derive(Default)]
 struct GateInner {
     paused: std::sync::Mutex<bool>,
+    /// Writers holding a line they took, waiting to write it.
+    holding: std::sync::atomic::AtomicUsize,
     opened: std::sync::Condvar,
     written: std::sync::Mutex<Vec<String>>,
 }
@@ -138,12 +140,23 @@ impl WriterGate {
             .clone()
     }
 
+    /// How many writers hold a line while paused. One that does takes no more, so a test that
+    /// waits for this before its burst knows where every line of it waits.
+    pub fn holding(&self) -> usize {
+        self.0.holding.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
     fn pass(&self) {
         let mut paused = self
             .0
             .paused
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !*paused {
+            return;
+        }
+        let holding = &self.0.holding;
+        holding.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         while *paused {
             paused = self
                 .0
@@ -151,6 +164,7 @@ impl WriterGate {
                 .wait(paused)
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
         }
+        holding.fetch_sub(1, std::sync::atomic::Ordering::SeqCst);
     }
 
     fn record(&self, line: &str) {
