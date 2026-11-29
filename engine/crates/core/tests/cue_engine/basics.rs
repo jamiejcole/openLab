@@ -1339,7 +1339,10 @@ fn deleting_a_running_cue_stops_it() {
         at: 100,
         fade: None
     }));
-    assert!(warnings(&tick).is_empty(), "deleting a playing cue posts nothing");
+    assert!(
+        warnings(&tick).is_empty(),
+        "deleting a playing cue posts nothing"
+    );
     assert_eq!(changes(&tick, 1), vec![(CueState::Idle, 100)]);
     assert!(rig.tick(10_000).is_empty());
 }
