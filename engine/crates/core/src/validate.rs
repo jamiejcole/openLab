@@ -1441,7 +1441,8 @@ impl Checker {
                 ..
             } => {
                 self.time(id, "duration", duration);
-                // Too few points: the default line; too many: cut; values within range.
+                // Too many points: cut; values and settings within range (too few is a problem
+                // of the cue, `path_too_short`, not a repair).
                 for field in path.repair() {
                     self.warn(id, IssueKind::InvalidValue { field });
                 }
