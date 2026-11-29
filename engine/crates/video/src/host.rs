@@ -435,9 +435,18 @@ impl Pic {
     }
 
     /// Its geometry on sample `clock`: the values Fade cues move as their ramps have them, the
-    /// rest its own.
+    /// rest its own. A picture filling its stage that a Fade has begun to move, scale or turn
+    /// is placed by its custom values from then on (where the Fade's preview draws it), else
+    /// the Fade would change nothing on the stage.
     fn geometry_at(&self, clock: u64) -> VideoGeometry {
         let mut g = self.geometry;
+        if g.fill_stage
+            && self.ramps.iter().any(|(param, list)| {
+                *param != PictureParam::Opacity && list.iter().any(|r| r.at <= clock)
+            })
+        {
+            g.fill_stage = false;
+        }
         for (param, list) in &self.ramps {
             // A turn's ramp turns its own turn (the one in force, or the first dated ahead).
             let (value, turn) = match list.iter().rev().find(|r| r.at <= clock) {
@@ -2644,6 +2653,33 @@ pub(crate) mod tests {
         assert_eq!(drawn(&mut h).geometry.opacity, 0.0, "held at its end");
         // An unknown picture's ramp is ignored.
         send(&mut h, ramp_msg(99, PictureParam::Opacity, 1.0, 0.0, 0, 0));
+    }
+
+    /// A picture filling its stage keeps filling it under an opacity ramp; a ramp that moves,
+    /// scales or turns it places it by its custom values from that ramp's sample on (not before,
+    /// when it is dated ahead).
+    #[test]
+    fn a_picture_filling_its_stage_is_placed_by_custom_values_once_a_fade_moves_it() {
+        let mut h = host(&["D"]);
+        send(&mut h, stages_msg(vec![stage(1, Some("D"), false)]));
+        clock(&mut h, 0);
+        load(&mut h, 1, 1);
+        play(&mut h, 1, 0);
+        send(
+            &mut h,
+            ramp_msg(1, PictureParam::Opacity, 1.0, 0.5, 0, 100),
+        );
+        clock(&mut h, 500);
+        assert!(drawn(&mut h, 1)[0].geometry.fill_stage, "opacity alone");
+        send(
+            &mut h,
+            ramp_msg(1, PictureParam::ScaleX, 1.0, 2.0, 1000, 1000),
+        );
+        assert!(drawn(&mut h, 1)[0].geometry.fill_stage, "dated ahead");
+        clock(&mut h, 1500);
+        let g = drawn(&mut h, 1)[0].geometry;
+        assert!(!g.fill_stage, "moved by a Fade");
+        assert_eq!(g.scale.x, 1.5);
     }
 
     /// A later ramp dated ahead of the clock (a takeover inside the lookahead) leaves the one in

@@ -10361,6 +10361,49 @@ fn fade_rotation_single_axis_turns_the_picture_on_the_stage() {
     expect_state(&s, 1, CueState::Running, "the target plays on");
 }
 
+/// #870 owner-found: a Fade turning a picture that fills its stage (Fit: the 400 x 100 still
+/// 1920 x 480 across the middle) to 180 degrees about Y in 3D turns it on the stage, as the
+/// Fade's preview draws it: from then it is placed by its custom values, at its own size
+/// (400 x 100 in the middle, x 760 to 1160), mirrored. Before, the stage kept it filling,
+/// unturned.
+#[test]
+fn fade_rotation_turns_a_picture_that_fills_its_stage() {
+    let dir = tempfile::tempdir().unwrap();
+    let wide = make(dir.path(), "wide.png", "wide-png", None);
+    let fade = picture_fade(
+        2,
+        1,
+        1.0,
+        openlab_core::FadeCurve::Linear,
+        openlab_core::FadeMode::Absolute,
+        |g| {
+            g.fade_rotation = true;
+            g.orientation = openlab_core::Orientation::about_axis(openlab_core::Axis::Y, 180.0);
+        },
+    );
+    let filling = placed_still(1, &wide, VideoGeometry::default());
+    let mut s = video_show(vec![filling, fade]);
+    let at = start(&mut s, 1);
+    run_to(&mut s, at + samples(0.3));
+    assert_eq!(
+        colours(&mut s, &[px(200.0, 540.0), px(1100.0, 540.0)]),
+        vec![RED, BLUE],
+        "filling the stage before the Fade"
+    );
+    let faded = start(&mut s, 2);
+    run_to(&mut s, faded + samples(1.3));
+    assert_eq!(
+        colours(
+            &mut s,
+            &[px(200.0, 540.0), px(800.0, 540.0), px(1120.0, 540.0)]
+        ),
+        vec![BLACK, YELLOW, RED],
+        "{}",
+        seen(&s)
+    );
+    expect_state(&s, 1, CueState::Running, "the target plays on");
+}
+
 /// #870 "Run along the path": a 2 s Fade in Path mode along a straight line 600 px to the right
 /// moves the playing picture along it at an even speed: halfway at half way, at the end at the
 /// end.
