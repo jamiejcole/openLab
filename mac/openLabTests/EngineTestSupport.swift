@@ -1442,13 +1442,18 @@ extension LevelsPanel {
 
 extension XCTestCase {
     /// A press and release of the left button at the middle of `view`, sent as the window server
-    /// would: both events are posted to the app's queue and the press is dispatched through
-    /// `NSApp.sendEvent` (so gesture recognisers, which `NSWindow.sendEvent` alone bypasses, see it),
-    /// while the release is left for the control's own tracking loop. Only mouse-down and
-    /// mouse-up are taken from the queue.
+    /// would: both events are posted to the app's queue and dispatched through `NSApp.sendEvent`
+    /// (so gesture recognisers, which `NSWindow.sendEvent` alone bypasses, see them). Only
+    /// mouse-down and mouse-up are taken from the queue.
     @MainActor
     func userClick(_ view: NSView, file: StaticString = #filePath, line: UInt = #line) throws {
         let window = try XCTUnwrap(view.window, file: file, line: line)
+        // Events reach gesture recognisers only in a window that is on screen.
+        let wasVisible = window.isVisible
+        if !wasVisible { window.orderFront(nil) }
+        NSApp.activate(ignoringOtherApps: true)
+        window.makeKeyAndOrderFront(nil)
+        defer { if !wasVisible { window.orderOut(nil) } }
         window.contentView?.layoutSubtreeIfNeeded()
         let p = view.convert(NSPoint(x: view.bounds.midX, y: view.bounds.midY), to: nil)
         func mouse(_ type: NSEvent.EventType) throws -> NSEvent {
@@ -1465,9 +1470,10 @@ extension XCTestCase {
             file: file, line: line)
         NSApp.postEvent(try mouse(.leftMouseDown), atStart: false)
         NSApp.postEvent(try mouse(.leftMouseUp), atStart: false)
-        if let down = NSApp.nextEvent(matching: .leftMouseDown, until: .distantPast, inMode: .default, dequeue: true) {
-            NSApp.sendEvent(down)
+        // Dispatch as the run loop does: each queued press or release goes through `NSApp.sendEvent`
+        // unless a control's tracking loop already took it.
+        while let event = NSApp.nextEvent(matching: .any, until: .distantPast, inMode: .default, dequeue: true) {
+            NSApp.sendEvent(event)
         }
-        _ = NSApp.nextEvent(matching: .leftMouseUp, until: .distantPast, inMode: .default, dequeue: true)
     }
 }
