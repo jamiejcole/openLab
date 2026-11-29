@@ -59,13 +59,17 @@ struct FadeGeometryValues: Equatable {
     /// Where the Fade leaves a picture whose geometry is `from` (the engine's rule, ticked values
     /// only): absolute, at the values; relative, opacity and scale times them and position plus
     /// them, each within its range (a multiplied value at 0 stays 0); the turn to its 3D
-    /// orientation (relative: by it after the picture's own) or by its degrees about one axis.
+    /// orientation (relative: by it after the picture's own) or by its degrees about one axis. A
+    /// picture filling its stage only by opacity, as the stage draws it.
     @MainActor func applied(to from: VideoGeometry, relative: Bool) -> VideoGeometry {
         var g = from
         func times(_ a: Double, _ b: Double, _ r: ClosedRange<Double>) -> Double { a == 0 ? 0 : (a * b).clamped(to: r) }
         let scaleRange = GeometryControls.scaleRange.range
         let positionRange = GeometryControls.position.range
         if fadeOpacity { g.opacity = relative ? times(from.opacity, opacity, 0...1) : opacity }
+        // A picture filling its stage is placed by its style alone: the stage draws no move,
+        // scale or turn of it, so neither does the preview.
+        if from.fillStage { return g }
         if fadeTranslation {
             g.translation =
                 relative
@@ -80,9 +84,6 @@ struct FadeGeometryValues: Equatable {
                 ? CGPoint(x: times(from.scale.x, scale.x, scaleRange), y: times(from.scale.y, scale.y, scaleRange))
                 : scale
         }
-        // A target filling its stage is still drawn with the Fade's own placement (QLab 5's preview
-        // does; the stage itself ignores it, Q520).
-        if from.fillStage, fadeTranslation || fadeScale || fadeRotation { g.fillStage = false }
         if fadeRotation {
             if let axis {
                 g.orientation = from.orientation.then(.about(axis, rotation))
@@ -132,6 +133,11 @@ final class FadeGeometryPanel: NSObject, NSTextFieldDelegate {
     /// The Fade's duration, shown in Path mode (QLab 5 adds it there).
     let durationField = NSTextField()
     let thumbnail = GeometryThumbnail()
+    /// Says a target filling its stage takes only the opacity: a caption over the preview's foot
+    /// (`fillsStageCaption`), shown for such a target. There it adds no height to the rows, which
+    /// must fit the inspector's least height.
+    let fillsStageNote = NSTextField(wrappingLabelWithString: loc("inspector.fadeGeometry.fillsStage"))
+    private let fillsStageCaption = NSView()
     let path = FadePathPanel()
     /// The file whose frame the preview holds or is being read for.
     var shownMedia: String?
@@ -301,6 +307,7 @@ final class FadeGeometryPanel: NSObject, NSTextFieldDelegate {
         middle.rowAlignment = .firstBaseline
         middle.column(at: 0).width = 96
         rotationTypePopup.widthAnchor.constraint(equalToConstant: 120).isActive = true
+        layOutFillsStageCaption()
         let built = GeometryColumns.build(
             left: top, foot: foot, middle: middle, preview: thumbnail, root: "fade-geometry",
             leftWidth: GeometryControls.leftWidth, middleWidth: GeometryControls.middleWidth)
@@ -318,6 +325,37 @@ final class FadeGeometryPanel: NSObject, NSTextFieldDelegate {
         pathViews = [parameters, duration, path.view]
         (view as? GeometryContainer)?.pathMode = { [weak self] in self?.pathOn ?? false }
         showMode()
+    }
+
+    /// The note on a dark backing at the preview's foot, as wide as its text up to the preview's
+    /// width less a margin. The preview is drawn the same in light and dark, so the note's colours
+    /// are fixed.
+    private func layOutFillsStageCaption() {
+        fillsStageNote.setAX("fade-geometry-fills-stage", label: loc("inspector.fadeGeometry.fillsStage"))
+        fillsStageNote.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        fillsStageNote.textColor = NSColor(white: 0.9, alpha: 1)
+        fillsStageNote.translatesAutoresizingMaskIntoConstraints = false
+        let c = fillsStageCaption
+        c.wantsLayer = true
+        c.layer?.backgroundColor = NSColor(white: 0, alpha: 0.7).cgColor
+        c.layer?.cornerRadius = 4
+        c.isHidden = true
+        c.translatesAutoresizingMaskIntoConstraints = false
+        c.addSubview(fillsStageNote)
+        thumbnail.addSubview(c)
+        let wide = c.widthAnchor.constraint(equalToConstant: 440)
+        wide.priority = .defaultHigh
+        NSLayoutConstraint.activate([
+            fillsStageNote.topAnchor.constraint(equalTo: c.topAnchor, constant: 4),
+            fillsStageNote.bottomAnchor.constraint(equalTo: c.bottomAnchor, constant: -4),
+            fillsStageNote.leadingAnchor.constraint(equalTo: c.leadingAnchor, constant: 6),
+            fillsStageNote.trailingAnchor.constraint(equalTo: c.trailingAnchor, constant: -6),
+            c.centerXAnchor.constraint(equalTo: thumbnail.centerXAnchor),
+            c.bottomAnchor.constraint(equalTo: thumbnail.bottomAnchor, constant: -6),
+            c.widthAnchor.constraint(lessThanOrEqualTo: thumbnail.widthAnchor, constant: -16),
+            c.topAnchor.constraint(greaterThanOrEqualTo: thumbnail.topAnchor, constant: 6),
+            wide,
+        ])
     }
 
     private func showMode() {
@@ -387,6 +425,7 @@ final class FadeGeometryPanel: NSObject, NSTextFieldDelegate {
         thumbnail.hasStage = stage != nil
         thumbnail.picture = picture ?? (target != nil ? stage : nil)
         thumbnail.geometry = v.applied(to: target ?? VideoGeometry(), relative: relative)
+        fillsStageCaption.isHidden = target?.fillStage != true
         path.show(kind: kind, target: target, stage: stage)
         applyLock()
     }
