@@ -4,7 +4,23 @@
 Each release lists what an operator would notice. Versions follow `MAJOR.MINOR.PATCH`; until 1.0.0 the show-file
 format may change between releases, and openLab is not yet meant for production shows.
 
-## 0.0.1 (not yet released)
+## Unreleased
+
+- Video cues: stages with regions, output routes on each Mac's displays, a stage window per stage, alignment
+  guides, geometry and fades of pictures, and a black backstop over displays a stage covers.
+- New Workspace from QLab File: makes an openLab workspace from a QLab 5 workspace file, listing the cues that
+  cannot be converted; the file is not changed.
+- A Geometry tab with 3D orientation, and Fade cues that turn pictures and move them along motion paths.
+- Target cues, which give another cue a temporary target.
+- Cue-editing keys, editing several selected cues at once, and Paste Properties.
+- Audio patches with one to 128 cue outputs, each patch playing on its own device, and a patch editor.
+- Auto-load, skip if disarmed, cue colours, trigger enable, and duck or boost others.
+- Fade cues: QLab-style custom curves and a stop-target-when-done option.
+- A Find Missing Files tool, and clearing the recent workspaces list.
+- A settings window, a menu audit, Video settings, a wording pass on alerts and warnings, and faster cue selection.
+- A disk image that opens laid out, with first-open steps in the README.
+
+## 0.0.1 (2026-11-12, tag v0.0.1)
 
 The first release: a macOS app (12 Monterey or later, Apple silicon and Intel) with its own playback engine.
 

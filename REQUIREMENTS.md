@@ -315,7 +315,7 @@ Lighting is out of scope until further notice. Items kept for reference only.
 
 ### v0.0.1 — basic playback rehearsal (audio only, macOS)
 Where a tagged requirement is only partly in v0.0.1, the limit is:
-- **NFR-09 / QA-05** soak via accelerated virtual-clock runs (24 h simulated) plus a shorter real-time run.
+- **NFR-09 / QA-05** soak via accelerated virtual-clock runs (24 h simulated) plus a three-minute real-time run, on demand only (it needs a runner that keeps real time; #876).
 - **NFR-31** Windows compiles and passes tests in CI; no installer, no hardware validation.
 - **WS-02** at most 8 workspaces open; they share one audio device (AUD-03).
 - **CL-05** cue lists only (carts later).
