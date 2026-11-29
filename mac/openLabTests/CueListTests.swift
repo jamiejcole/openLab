@@ -7939,6 +7939,9 @@ extension PlayheadFlowTests {
         }
         // The volume answers late: nothing is shown after the notice.
         try XCTUnwrap(held)()
+        // The seam holds the callback, which holds the app: let go of it so no window outlives the test.
+        held = nil
+        app.fileReach.run = { _, _ in }
         XCTAssertEqual(shown, 0)
         XCTAssertEqual(alerts.log.count, 1)
     }

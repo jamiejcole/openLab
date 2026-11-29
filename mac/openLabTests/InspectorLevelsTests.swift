@@ -394,6 +394,7 @@ final class InspectorLevelsTests: XCTestCase {
                 == String(format: loc("showInFinder.unreachable"), url.lastPathComponent)
         }
         try XCTUnwrap(held)()
+        held = nil
         XCTAssertTrue(revealed.isEmpty, "a late answer shows nothing")
         // Neither the file nor its folder is there.
         vc.fileReach.run = { work, deliver in deliver(work()) }
