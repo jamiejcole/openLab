@@ -6,8 +6,10 @@
 //! (`stage_link`), and its pipes are read and written by threads of their own.
 //!
 //! - **Health.** The stage host must answer `hello` within [`StageHostConfig::hello_within`]
-//!   and every `ping` within [`StageHostConfig::answer_within`]; one that does not, that stops reading its input, or
-//!   that floods its output is killed.
+//!   and every `ping` within [`StageHostConfig::answer_within`]; one that does not, that takes
+//!   nothing from its input for as long (or falls [`BACKLOG_LINES`] lines or [`BACKLOG_BYTES`]
+//!   behind it), or that floods its output is killed. A burst of messages waits in the
+//!   supervisor's backlog meanwhile, in order; of the stand-backs waiting, only the newest.
 //! - **Relaunch.** A stage host that exits or is killed is started again at once and given the
 //!   last stage set, so picture comes back by itself. More than
 //!   [`StageHostConfig::max_restarts`] starts within [`StageHostConfig::restart_window`] and the
@@ -83,6 +85,91 @@ pub struct StageHostConfig {
     /// Test support: counts the supervisor's wakes, so a test sees it sleeps between checks.
     #[cfg(feature = "test-support")]
     pub wakes: Option<Arc<std::sync::atomic::AtomicU64>>,
+    /// Test support: holds the writer thread of every stage host started while paused, and
+    /// records the lines it writes.
+    #[cfg(feature = "test-support")]
+    pub writer_gate: Option<WriterGate>,
+}
+
+/// Test support: pauses the engine's writer thread to the stage host (as a busy machine that
+/// does not schedule it would), and records what it writes, in order.
+#[cfg(feature = "test-support")]
+#[derive(Clone, Default)]
+pub struct WriterGate(Arc<GateInner>);
+
+#[cfg(feature = "test-support")]
+#[derive(Default)]
+struct GateInner {
+    paused: std::sync::Mutex<bool>,
+    opened: std::sync::Condvar,
+    written: std::sync::Mutex<Vec<String>>,
+}
+
+/// Test support: lines a [`WriterGate`] records; later ones are not.
+#[cfg(feature = "test-support")]
+const GATE_RECORDS: usize = 100_000;
+
+#[cfg(feature = "test-support")]
+impl WriterGate {
+    /// The writer writes nothing more until [`Self::resume`].
+    pub fn pause(&self) {
+        *self
+            .0
+            .paused
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = true;
+    }
+
+    pub fn resume(&self) {
+        *self
+            .0
+            .paused
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = false;
+        self.0.opened.notify_all();
+    }
+
+    /// Every line written while this gate was set, in order (each without its newline).
+    pub fn written(&self) -> Vec<String> {
+        self.0
+            .written
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    fn pass(&self) {
+        let mut paused = self
+            .0
+            .paused
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        while *paused {
+            paused = self
+                .0
+                .opened
+                .wait(paused)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+    }
+
+    fn record(&self, line: &str) {
+        let mut written = self
+            .0
+            .written
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if written.len() < GATE_RECORDS {
+            written.push(line.trim_end().to_owned());
+        }
+    }
+}
+
+#[cfg(feature = "test-support")]
+impl std::fmt::Debug for WriterGate {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("WriterGate")
+    }
 }
 
 impl StageHostConfig {
@@ -101,6 +188,8 @@ impl StageHostConfig {
             pings_sent: None,
             #[cfg(feature = "test-support")]
             wakes: None,
+            #[cfg(feature = "test-support")]
+            writer_gate: None,
         }
     }
 }
@@ -313,8 +402,17 @@ fn ping_deadline<T: std::ops::Add<Duration, Output = T>>(
     }
 }
 
-/// Lines the writer thread may have queued for a stage host before it counts as not reading.
+/// Lines the writer thread may have queued for a stage host; more wait in the supervisor's
+/// backlog.
 const WRITE_QUEUE: usize = 64;
+/// Lines that may wait in the backlog before the stage host counts as not reading, however
+/// little time has passed: far beyond a show's real bursts (a GO starting every one of
+/// `MAX_PICTURES` pictures sends a few lines each; a client flipping `set_stand_back` costs
+/// one, the newest).
+pub const BACKLOG_LINES: usize = 4096;
+/// Bytes that may wait in the backlog likewise: eight lines of the longest (`MAX_LINE_BYTES`, a
+/// full stage set), so a burst of stage-set edits fits while memory stays bounded.
+const BACKLOG_BYTES: usize = 8 * openlab_core::stage_link::MAX_LINE_BYTES;
 /// Messages the reader may hold for the supervisor; it waits beyond that.
 const READ_QUEUE: usize = 256;
 /// More lines than this from a stage host within one second and it is killed as broken.
@@ -328,6 +426,12 @@ const MAX_STDERR_LINES: u32 = 50;
 /// How long a quitting stage host gets before it is killed.
 const QUIT_WAIT: Duration = Duration::from_secs(1);
 
+struct Waiting {
+    line: String,
+    /// A `stand_back`: a newer one replaces it while it waits.
+    stand_back: bool,
+}
+
 enum FromChild {
     Message(FromStage),
     Bad(String),
@@ -338,6 +442,13 @@ struct Running {
     child: Child,
     to_child: Sender<String>,
     from_child: Receiver<FromChild>,
+    /// A token each time the writer thread has written a line, so the backlog moves on.
+    wrote: Receiver<()>,
+    /// Lines waiting for room in the writer's queue, oldest first.
+    backlog: VecDeque<Waiting>,
+    backlog_bytes: usize,
+    /// While lines wait: since when the writer has taken none.
+    stalled_since: Option<Instant>,
     started: Instant,
     hello: bool,
     ping: Option<(u64, Instant)>,
@@ -346,6 +457,39 @@ struct Running {
     lines: u32,
     logs: u32,
     bad: u32,
+}
+
+impl Running {
+    /// Moves waiting lines into the writer's queue while it has room. Any moved means the
+    /// writer took some since the last look (only this fills its queue), so the stall clock
+    /// starts again; none waiting stops it.
+    fn flush(&mut self, now: Instant) {
+        let mut moved = false;
+        while let Some(w) = self.backlog.pop_front() {
+            let len = w.line.len();
+            match self.to_child.try_send(w.line) {
+                Ok(()) => {
+                    self.backlog_bytes -= len;
+                    moved = true;
+                }
+                Err(TrySendError::Full(line)) => {
+                    self.backlog.push_front(Waiting { line, ..w });
+                    break;
+                }
+                // The writer thread ended (its input broke): its output's end follows.
+                Err(TrySendError::Disconnected(_)) => {
+                    self.backlog.clear();
+                    self.backlog_bytes = 0;
+                    break;
+                }
+            }
+        }
+        if self.backlog.is_empty() {
+            self.stalled_since = None;
+        } else if moved || self.stalled_since.is_none() {
+            self.stalled_since = Some(now);
+        }
+    }
 }
 
 struct Supervisor {
@@ -396,6 +540,11 @@ impl Supervisor {
                 .running
                 .as_ref()
                 .map_or_else(never, |r| r.from_child.clone());
+            // Only while lines wait: a token left from before is harmless (the backlog is looked
+            // at again), and none is needed to see a stall (the deadline looks again).
+            let wrote = (self.running.as_ref())
+                .filter(|r| !r.backlog.is_empty())
+                .map_or_else(never, |r| r.wrote.clone());
             let wait = self
                 .next_deadline(now)
                 .map_or(Duration::from_secs(3600), |d| {
@@ -436,7 +585,11 @@ impl Supervisor {
                         if self
                             .running
                             .as_ref()
-                            .is_some_and(|r| r.hello && r.to_child.len() < WRITE_QUEUE / 2)
+                            .is_some_and(|r| {
+                                r.hello
+                                    && r.backlog.is_empty()
+                                    && r.to_child.len() < WRITE_QUEUE / 2
+                            })
                         {
                             self.write(&message);
                         }
@@ -450,6 +603,15 @@ impl Supervisor {
                     Ok(line) => self.heard(line),
                     Err(_) => self.stop("its output closed".into()),
                 },
+                recv(wrote) -> token => {
+                    // The writer thread ended (its input broke): nothing more can be written,
+                    // and its output's end follows.
+                    if token.is_err() && let Some(r) = self.running.as_mut() {
+                        r.backlog.clear();
+                        r.backlog_bytes = 0;
+                        r.stalled_since = None;
+                    }
+                }
                 default(wait) => {}
             }
             let now = self.config.clock.now();
@@ -473,7 +635,10 @@ impl Supervisor {
     }
 
     fn next_deadline(&self, now: Instant) -> Option<Instant> {
-        match &self.running {
+        let stall = (self.running.as_ref())
+            .and_then(|r| r.stalled_since)
+            .map(|since| since + self.config.answer_within);
+        let health = match &self.running {
             Some(r) if !r.hello => Some(r.started + self.config.hello_within),
             Some(r) => ping_deadline(
                 r.ping.map(|(_, sent)| sent),
@@ -482,6 +647,10 @@ impl Supervisor {
                 self.config.answer_within,
             ),
             None => self.paused_until.or(Some(now + self.config.retry_after)),
+        };
+        match (stall, health) {
+            (Some(a), Some(b)) => Some(a.min(b)),
+            (a, b) => a.or(b),
         }
     }
 
@@ -500,11 +669,15 @@ impl Supervisor {
         self.forget_old_starts(now);
         self.starts.push_back(now);
         match spawn(&self.config, &self.events) {
-            Ok((child, to_child, from_child)) => {
+            Ok((child, to_child, from_child, wrote)) => {
                 self.running = Some(Running {
                     child,
                     to_child,
                     from_child,
+                    wrote,
+                    backlog: VecDeque::new(),
+                    backlog_bytes: 0,
+                    stalled_since: None,
                     started: now,
                     hello: false,
                     ping: None,
@@ -523,7 +696,9 @@ impl Supervisor {
     }
 
     fn write(&mut self, message: &ToStage) {
-        let Some(r) = &self.running else { return };
+        if self.running.is_none() {
+            return;
+        }
         let line = match encode(message) {
             Ok(line) => line,
             Err(e) => {
@@ -534,9 +709,25 @@ impl Supervisor {
                 return;
             }
         };
-        match r.to_child.try_send(line) {
-            Ok(()) | Err(TrySendError::Disconnected(_)) => {}
-            Err(TrySendError::Full(_)) => self.stop("it stopped reading its input".into()),
+        let now = self.config.clock.now();
+        let Some(r) = self.running.as_mut() else {
+            return;
+        };
+        let stand_back = matches!(message, ToStage::StandBack { .. });
+        if stand_back && let Some(old) = r.backlog.iter().position(|w| w.stand_back) {
+            // Only where the window should be now matters; its answer covers every older one.
+            if let Some(old) = r.backlog.remove(old) {
+                r.backlog_bytes -= old.line.len();
+            }
+        }
+        r.backlog_bytes += line.len();
+        r.backlog.push_back(Waiting { line, stand_back });
+        r.flush(now);
+        if r.backlog.len() > BACKLOG_LINES || r.backlog_bytes > BACKLOG_BYTES {
+            let behind = r.backlog.len();
+            self.stop(format!(
+                "it stopped reading its input ({behind} messages waiting for it)"
+            ));
         }
     }
 
@@ -668,6 +859,12 @@ impl Supervisor {
         let Some(r) = self.running.as_mut() else {
             return;
         };
+        r.flush(now);
+        if r.stalled_since
+            .is_some_and(|since| now.saturating_duration_since(since) > self.config.answer_within)
+        {
+            return self.stop("it stopped reading its input".into());
+        }
         if !r.hello {
             if now.duration_since(r.started) > self.config.hello_within {
                 self.stop("it did not answer hello".into());
@@ -816,7 +1013,7 @@ fn reap(mut child: Child, kill_now: bool) {
     drop(reaper);
 }
 
-type Spawned = (Child, Sender<String>, Receiver<FromChild>);
+type Spawned = (Child, Sender<String>, Receiver<FromChild>, Receiver<()>);
 
 /// Starts the stage host with its stdin written by a writer thread, its stdout read by a reader
 /// thread and its stderr forwarded (bounded) to the log.
@@ -841,9 +1038,20 @@ fn spawn(config: &StageHostConfig, events: &EventSink) -> std::io::Result<Spawne
         };
     let (to_child, lines_out) = bounded(WRITE_QUEUE);
     let (lines_in, from_child) = bounded(READ_QUEUE);
+    let (wrote_tx, wrote) = bounded(1);
+    #[cfg(feature = "test-support")]
+    let gate = config.writer_gate.clone();
     let started = std::thread::Builder::new()
         .name("openlab-stage-write".into())
-        .spawn(move || write_lines(stdin, &lines_out))
+        .spawn(move || {
+            write_lines(
+                stdin,
+                &lines_out,
+                &wrote_tx,
+                #[cfg(feature = "test-support")]
+                gate.as_ref(),
+            )
+        })
         .and_then(|_| {
             std::thread::Builder::new()
                 .name("openlab-stage-read".into())
@@ -859,11 +1067,21 @@ fn spawn(config: &StageHostConfig, events: &EventSink) -> std::io::Result<Spawne
         reap(child, true);
         return Err(e);
     }
-    Ok((child, to_child, from_child))
+    Ok((child, to_child, from_child, wrote))
 }
 
-fn write_lines(mut stdin: ChildStdin, lines: &Receiver<String>) {
+/// Writes each line to the stage host, and says so on `wrote` (one token is enough).
+fn write_lines(
+    mut stdin: ChildStdin,
+    lines: &Receiver<String>,
+    wrote: &Sender<()>,
+    #[cfg(feature = "test-support")] gate: Option<&WriterGate>,
+) {
     while let Ok(line) = lines.recv() {
+        #[cfg(feature = "test-support")]
+        if let Some(gate) = gate {
+            gate.pass();
+        }
         if stdin
             .write_all(line.as_bytes())
             .and_then(|()| stdin.flush())
@@ -871,6 +1089,11 @@ fn write_lines(mut stdin: ChildStdin, lines: &Receiver<String>) {
         {
             return;
         }
+        #[cfg(feature = "test-support")]
+        if let Some(gate) = gate {
+            gate.record(&line);
+        }
+        let _ = wrote.try_send(());
     }
 }
 

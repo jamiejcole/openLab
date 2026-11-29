@@ -20,13 +20,13 @@ use openlab_core::protocol::{
     ClientMessage, ErrorCode, Outcome, Request, ResultData, RouteEntry, ServerMessage, StageEntry,
     TransportAction,
 };
-use openlab_core::stage_link::{Display, LINK_VERSION, RouteState};
+use openlab_core::stage_link::{Display, LINK_VERSION, RouteState, ToStage, decode_to_stage};
 use openlab_core::{
     DisplayChoice, OutputRoute, Region, RegionId, RouteId, Stage, StageId, Workspace,
 };
 use openlab_engine::control::ControlConfig;
 use openlab_engine::control::offline::OfflineShow;
-use openlab_engine::stage::StageHostConfig;
+use openlab_engine::stage::{BACKLOG_LINES, StageHostConfig, WriterGate};
 use show::*;
 use uuid::Uuid;
 
@@ -560,6 +560,11 @@ fn control_thread_hung_the_supervisor_sleeps_still_replaces_a_hung_stage_host_an
 /// Stage 1 on V1 (standing for the display with the menu bar) and stage 2 on V2, both keeping
 /// black, on a stage host with `extra` arguments and a hand-moved supervisor clock.
 fn menu_bar_show(hand: &HandClock, extra: &[&str]) -> OfflineShow {
+    menu_bar_show_gated(hand, extra, None)
+}
+
+/// [`menu_bar_show`] whose engine writes to the stage host through `gate`.
+fn menu_bar_show_gated(hand: &HandClock, extra: &[&str], gate: Option<&WriterGate>) -> OfflineShow {
     let args: Vec<&str> = ["--virtual-displays", "V1:1920x1080,V2:1280x720"]
         .into_iter()
         .chain(["--menu-bar-display", "V1"])
@@ -568,6 +573,7 @@ fn menu_bar_show(hand: &HandClock, extra: &[&str]) -> OfflineShow {
     let mut host = host_config(&args);
     host.hello_within = SLOW_MACHINE;
     hand.drive(&mut host);
+    host.writer_gate = gate.cloned();
     let ws = with_stages(vec![], vec![stage(1), stage(2)]);
     let mut c: ControlConfig = config(&ws);
     c.stage_host = Some(host);
@@ -773,6 +779,174 @@ fn set_stand_back_waits_for_the_stage_host_when_nothing_changes_and_is_answered_
         request: Request::SetStandBack { on: true },
     });
     assert!(answered(&replies, id), "{replies:?}");
+}
+
+/// Lines a held writer wrote (`gate`), decoded, from the first `TestCard` of frame `from` on.
+fn written_from(gate: &WriterGate, from: u16) -> Vec<ToStage> {
+    let mut all: Vec<ToStage> = (gate.written().iter())
+        .map(|l| decode_to_stage(l.as_bytes()).unwrap())
+        .collect();
+    let start = (all.iter())
+        .position(|m| matches!(m, ToStage::TestCard { frame, .. } if *frame == from))
+        .expect("the burst was written");
+    all.split_off(start)
+}
+
+/// #795 S7 (High found by the flaky stand-back test): the engine's writer thread to the stage
+/// host is held (a busy machine that does not schedule it) while a client flips `set_stand_back`
+/// 120 times and 120 picture messages go: the stage host, reading as it should, is not stopped as
+/// not reading. Once the writer runs again everything reaches it in order, the stand-backs
+/// waiting merged into the newest (its answer covers every older one): every held answer goes on
+/// the stage host's word, and the stage shows the last picture.
+#[test]
+fn a_burst_while_the_engine_writer_is_held_reaches_a_healthy_stage_host_in_order() {
+    let hand = HandClock::new();
+    let gate = WriterGate::default();
+    let mut s = menu_bar_show_gated(&hand, &[], Some(&gate));
+    let pid = s.control().stage_host_pid().expect("a stage host runs");
+    s.take_outbound();
+    gate.pause();
+    const BURST: u16 = 120;
+    for n in 0..BURST {
+        let id = s.request_id();
+        s.send(ClientMessage::Request {
+            id,
+            request: Request::SetStandBack { on: n % 2 == 0 },
+        });
+        s.control().send_stage_picture(ToStage::TestCard {
+            stage: stage_id(1),
+            frame: n,
+        });
+    }
+    // Every order has reached the supervisor once this is queued behind them.
+    let queued = s.control().send_stage_host_queued(ToStage::TestCard {
+        stage: stage_id(1),
+        frame: BURST,
+    });
+    assert!(s.wait_for(|_| queued.load(std::sync::atomic::Ordering::SeqCst)));
+    assert_eq!(s.control().stage_host_pid(), Some(pid));
+    assert_eq!(s.control().stand_back_answers_held(), 64);
+    gate.resume();
+    assert!(
+        s.wait_for(|c| c.stand_back_answers_held() == 0 && c.stages_settled()),
+        "the held answers went on the stage host's word"
+    );
+    assert_eq!(s.control().stage_host_pid(), Some(pid), "not stopped");
+    assert!(!log_says(s.control(), "video output stopped"));
+    assert!(!log_says(s.control(), "answered without it"));
+    let written = written_from(&gate, 0);
+    let frames: Vec<u16> = (written.iter())
+        .filter_map(|m| match m {
+            ToStage::TestCard { frame, .. } => Some(*frame),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        frames,
+        (0..=BURST).collect::<Vec<_>>(),
+        "every picture, in order"
+    );
+    let stand_backs: Vec<(usize, bool, u64)> = (written.iter().enumerate())
+        .filter_map(|(i, m)| match m {
+            ToStage::StandBack { on, seq } => Some((i, *on, *seq)),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        stand_backs.windows(2).all(|w| w[0].2 < w[1].2),
+        "stand-backs in order: {stand_backs:?}"
+    );
+    assert!(
+        stand_backs.len() < usize::from(BURST),
+        "those waiting were merged"
+    );
+    // The newest (the last flip, off) comes where it was sent: after the second-last picture.
+    let &(at, on, _) = stand_backs.last().unwrap();
+    assert!(!on);
+    assert!(matches!(
+        written.get(at - 1),
+        Some(ToStage::TestCard { frame, .. }) if *frame == BURST - 2
+    ));
+    assert_eq!(probe(&mut s, 1).0, Some(BURST));
+}
+
+/// The engine's writer to the stage host taking nothing for the stage host's answer time (on
+/// the supervisor's clock) gets it stopped as not reading, and replaced; less is waited out.
+#[test]
+fn a_stage_host_whose_input_takes_nothing_past_the_answer_time_is_stopped_and_replaced() {
+    let hand = HandClock::new();
+    let gate = WriterGate::default();
+    let mut host = virtual_host();
+    hand.drive(&mut host);
+    host.answer_within = Duration::from_secs(5);
+    host.writer_gate = Some(gate.clone());
+    let mut s = stage_show(with_stages(vec![], vec![stage(1)]), host, Some("V1"));
+    let first = s.control().stage_host_pid().expect("a stage host runs");
+    s.take_outbound();
+    gate.pause();
+    for frame in 0..100 {
+        s.control().send_stage_picture(ToStage::TestCard {
+            stage: stage_id(1),
+            frame,
+        });
+    }
+    let queued = s.control().send_stage_host_queued(ToStage::TestCard {
+        stage: stage_id(1),
+        frame: 100,
+    });
+    assert!(s.wait_for(|_| queued.load(std::sync::atomic::Ordering::SeqCst)));
+    hand.advance(&mut s, 4);
+    while s.handle_next_within(Duration::from_millis(100)) {}
+    assert_eq!(s.control().stage_host_pid(), Some(first), "stopped early");
+    hand.advance(&mut s, 2);
+    assert!(s.wait_for(|c| c.stage_host_pid() != Some(first)));
+    assert!(log_says(
+        s.control(),
+        "video output stopped: it stopped reading its input; restarting it"
+    ));
+    gate.resume();
+    assert!(s.wait_for(|c| c.stage_host_pid().is_some_and(|p| p != first)));
+    assert!(!alive(first), "the stage host not reading was not killed");
+    s.settle_stages();
+    assert_eq!(
+        state(&mut s, 1),
+        Some(RouteState::Shown {
+            display: "V1".into()
+        })
+    );
+}
+
+/// More than the backlog's bound waiting for the stage host gets it stopped at once, whatever
+/// the clock says: what waits for it is bounded.
+#[test]
+fn a_stage_host_more_than_the_backlog_behind_is_stopped_at_once() {
+    let hand = HandClock::new();
+    let gate = WriterGate::default();
+    let mut host = virtual_host();
+    hand.drive(&mut host);
+    host.writer_gate = Some(gate.clone());
+    let mut s = stage_show(with_stages(vec![], vec![stage(1)]), host, Some("V1"));
+    let first = s.control().stage_host_pid().expect("a stage host runs");
+    s.take_outbound();
+    gate.pause();
+    // The writer's queue (64) and the line it holds, then one past the bound.
+    for n in 0..BACKLOG_LINES + 64 + 2 {
+        s.control().send_stage_picture(ToStage::TestCard {
+            stage: stage_id(1),
+            frame: u16::try_from(n % 1000).unwrap(),
+        });
+    }
+    assert!(s.wait_for(|c| c.stage_host_pid() != Some(first)));
+    assert!(log_says(s.control(), "messages waiting for it"));
+    gate.resume();
+    assert!(s.wait_for(|c| c.stage_host_pid().is_some_and(|p| p != first)));
+    s.settle_stages();
+    assert_eq!(
+        state(&mut s, 1),
+        Some(RouteState::Shown {
+            display: "V1".into()
+        })
+    );
 }
 
 /// #795 S7 (M1): a stage host hung with no question up holds the app's engine-watch ask, which

@@ -1324,6 +1324,28 @@ impl Control {
         }
     }
 
+    /// Test support: sends `message` to the running stage host as the engine sends a Video
+    /// cue's picture message (dropped while none has answered `hello`).
+    #[cfg(feature = "test-support")]
+    pub fn send_stage_picture(&self, message: openlab_core::stage_link::ToStage) {
+        if let Some(host) = &self.eng.stages.host {
+            host.picture(message);
+        }
+    }
+
+    /// Test support: sends `message` to the running stage host as it is; the flag is set once
+    /// it is queued for it, after every message sent before it.
+    #[cfg(feature = "test-support")]
+    pub fn send_stage_host_queued(
+        &self,
+        message: openlab_core::stage_link::ToStage,
+    ) -> std::sync::Arc<std::sync::atomic::AtomicBool> {
+        match &self.eng.stages.host {
+            Some(host) => host.send_queued(message),
+            None => std::sync::Arc::default(),
+        }
+    }
+
     /// Test support: moves the stage host's media clock on by `ms` (one started with
     /// `--media-clock-by-hand`).
     #[cfg(feature = "test-support")]
