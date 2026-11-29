@@ -27,7 +27,7 @@ The cue types in this release:
 | Type | What it does |
 |---|---|
 | Audio | Plays a file. Trim, loop, slice and fade it on its Timing & Loops tab; set levels on its Levels tab. |
-| Fade | Changes the levels of a target Audio cue over a time, and can stop it when done. |
+| Fade | Changes the levels of a target Audio cue, or the opacity and geometry of a target Video cue, over a time, and can stop it when done. |
 | Group | Holds other cues: timeline, playlist, start-first-and-enter, start-first-and-go-to-next, or random. |
 | Start, Stop, Pause, Load, Reset | Act on a target cue. |
 | Devamp | Lets a looping Audio cue leave its loop. |
@@ -35,9 +35,13 @@ The cue types in this release:
 | Wait | Counts down a time. |
 | Memo | A note in the list; does nothing when run. |
 | Network | Sends an OSC message to a network patch. |
+| Video | Plays a picture or movie on a stage; set its geometry and timing on its tabs. |
+| Target | Gives a target cue a temporary target of its own when it runs. |
 
 A new Audio cue routes file channel 1 to output 1 and channel 2 to output 2. A mono file therefore plays on
 output 1 only until you raise the 1-to-2 crosspoint on its Levels tab.
+
+To start from a QLab 5 workspace instead, use **File > New Workspace from QLab File…**; the original file is not changed.
 
 ## 3. Edit a cue
 

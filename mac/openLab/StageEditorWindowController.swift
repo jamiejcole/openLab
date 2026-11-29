@@ -670,7 +670,7 @@ final class StageEditorWindowController: NSWindowController, NSTextFieldDelegate
 
     /// A corner coordinate: whole numbers as such, a half with one decimal.
     static func format(_ v: Double) -> String {
-        v == v.rounded() ? String(Int(v)) : String(format: "%.1f", v)
+        Int(exactly: v).map(String.init) ?? String(format: "%.1f", v)
     }
 
     /// The stage went: the window closes and the settings window forgets it.

@@ -176,19 +176,27 @@ extension AppController {
         ]
     }
 
-    /// The front workspace's file, when it was saved and is still there.
+    /// The front workspace's file, when it was saved. Not looked at: this runs in menu validation,
+    /// which AppKit does on most key presses, and a stat on a stalled share would hold up GO and Esc.
     private var frontWorkspaceURL: URL? {
-        guard let path = frontController?.store.document?.path, FileManager.default.fileExists(atPath: path) else {
-            return nil
-        }
-        return URL(fileURLWithPath: path)
+        frontController?.store.document?.path.map { URL(fileURLWithPath: $0) }
     }
 
     var canShowFrontWorkspaceInFinder: Bool { frontWorkspaceURL != nil }
 
-    /// File > Show Workspace in Finder.
+    /// File > Show Workspace in Finder: looks for the file off the main thread, and says so when it
+    /// is gone or the volume does not answer.
     func showFrontWorkspaceInFinder() {
-        if let url = frontWorkspaceURL { revealInFinder([url]) }
+        guard let url = frontWorkspaceURL else { return }
+        fileReach.look(for: [url]) { [weak self] outcome in
+            guard let self else { return }
+            switch outcome {
+            case .found(let found): revealInFinder([found])
+            case .missing: gatedAlerts.showInfo(String(format: loc("showInFinder.missing"), url.lastPathComponent))
+            case .unreachable:
+                gatedAlerts.showInfo(String(format: loc("showInFinder.unreachable"), url.lastPathComponent))
+            }
+        }
     }
 
     /// Shows the crash folders that exist in Finder, so a report can be attached by hand; says so

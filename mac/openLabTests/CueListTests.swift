@@ -5,6 +5,22 @@ import XCTest
 
 @testable import openLab
 
+/// A count a look off the main thread can bump.
+final class LockedCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var count = 0
+    func bump() {
+        lock.lock()
+        defer { lock.unlock() }
+        count += 1
+    }
+    var value: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return count
+    }
+}
+
 /// Counts what the cue list asks of the table, so tests can tell a targeted update from a reload.
 final class SpyOutlineView: NSOutlineView {
     var wholeReloads = 0
@@ -7881,9 +7897,85 @@ extension PlayheadFlowTests {
         var shown: [URL] = []
         app.revealInFinder = { shown = $0 }
         delegate.showWorkspaceInFinder(nil)
+        await assertEventually("the file is looked for off the main thread, then shown") { !shown.isEmpty }
         XCTAssertEqual(
             shown.map { $0.standardizedFileURL.resolvingSymlinksInPath() },
             [url.standardizedFileURL.resolvingSymlinksInPath()])
+    }
+
+    /// Menu validation runs on most key presses; a stat there on a stalled share would hold up GO
+    /// and Esc. It must not touch the file at all.
+    func testShowInFinderValidationDoesNoFileAccessAndTheActionNeverBlocksOnAStalledVolume() async throws {
+        let item = try menuItem(#selector(AppDelegate.showWorkspaceInFinder(_:)))
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).openlab")
+        addTeardownBlock { try? FileManager.default.removeItem(at: url) }
+        app.pickSaveURL = { _, _ in SaveTarget(url: url) }
+        let saved = await app.saveWorkspace(store, asNew: true)
+        XCTAssertTrue(saved)
+        await assertEventually("the engine knows the path") { self.store.document?.path != nil }
+        let looks = LockedCounter()
+        app.fileReach.exists = { _ in
+            looks.bump()
+            return true
+        }
+        var held: (@MainActor () -> Void)?
+        let waits = ManualScheduler()
+        app.fileReach.scheduler = waits
+        var runs = 0
+        app.fileReach.run = { work, deliver in
+            runs += 1
+            held = { deliver(work()) }
+        }
+        // The file is gone: a validation that looked at it would turn the item off.
+        try FileManager.default.removeItem(at: url)
+        XCTAssertTrue(listDelegate.validateMenuItem(item), "on for a saved show, whatever the volume does")
+        XCTAssertEqual(looks.value, 0, "validation looked at no file")
+        // The action returns at once with the look still pending, and says so when the wait runs out.
+        var shown = 0
+        app.revealInFinder = { _ in shown += 1 }
+        let alerts = ScriptedAlerts()
+        app.alerts = alerts
+        listDelegate.showWorkspaceInFinder(nil)
+        XCTAssertEqual(looks.value, 0)
+        for _ in 0..<1000 where await waits.waitingCount == 0 { await Task.yield() }
+        await waits.fire()
+        let name = URL(fileURLWithPath: try XCTUnwrap(store.document?.path)).lastPathComponent
+        await assertEventually("the notice") {
+            alerts.log == ["info:" + String(format: loc("showInFinder.unreachable"), name)]
+        }
+        // Another click while that stat is still out parks no second thread, and says so at once.
+        listDelegate.showWorkspaceInFinder(nil)
+        XCTAssertEqual(runs, 1)
+        XCTAssertEqual(alerts.log.count, 2)
+        // The volume answers late: nothing is shown after the notices.
+        try XCTUnwrap(held)()
+        XCTAssertEqual(shown, 0)
+        XCTAssertEqual(alerts.log.count, 2)
+        // Once it has answered, a click looks again.
+        listDelegate.showWorkspaceInFinder(nil)
+        XCTAssertEqual(runs, 2)
+        // The seam holds the callback, which holds the app: let go of it so no window outlives the test.
+        held = nil
+        app.fileReach.run = { _, _ in }
+    }
+
+    func testShowInFinderSaysSoWhenTheSavedFileIsGone() async throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).openlab")
+        addTeardownBlock { try? FileManager.default.removeItem(at: url) }
+        app.pickSaveURL = { _, _ in SaveTarget(url: url) }
+        let saved = await app.saveWorkspace(store, asNew: true)
+        XCTAssertTrue(saved)
+        await assertEventually("the engine knows the path") { self.store.document?.path != nil }
+        try FileManager.default.removeItem(at: url)
+        var shown = 0
+        app.revealInFinder = { _ in shown += 1 }
+        let alerts = ScriptedAlerts()
+        app.alerts = alerts
+        listDelegate.showWorkspaceInFinder(nil)
+        await assertEventually("the notice") {
+            alerts.log == ["info:" + String(format: loc("showInFinder.missing"), url.lastPathComponent)]
+        }
+        XCTAssertEqual(shown, 0)
     }
 
     func testPasteLevelsCopiesTheLevelsOfTheCopiedCueOntoTheSelectionAndIsOffWithNothingCopied() async throws {

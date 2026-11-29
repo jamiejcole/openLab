@@ -365,7 +365,7 @@ final class VideoUITests: XCTestCase {
         let add = app.menuButtons["settings-video-add"]
         XCTAssertTrue(add.waitForExistence(timeout: 10), "the Video Outputs page")
         add.click()
-        app.menuItems["On Output 2"].click()
+        app.menuItems.matching(NSPredicate(format: "title CONTAINS 'Output 2'")).firstMatch.click()
         XCTAssertTrue(
             app.textFields["settings-video-name-2"].waitForExistence(timeout: 10), "Stage 2 is listed")
         app.typeKey("w", modifierFlags: .command)
@@ -389,10 +389,10 @@ final class VideoUITests: XCTestCase {
         XCTAssertTrue(waitFor("value CONTAINS 'clip.mov'", file), "the I/O tab shows the file")
 
         let stage = app.popUpButtons["inspector-io-stage"]
-        XCTAssertTrue(waitFor("value == 'Stage 1'", stage), "a new cue is on the first stage")
+        XCTAssertTrue(waitFor("value BEGINSWITH 'Stage 1'", stage), "a new cue is on the first stage")
         stage.click()
-        app.menuItems["Stage 2"].click()
-        XCTAssertTrue(waitFor("value == 'Stage 2'", stage), "and now on the second")
+        app.menuItems.matching(NSPredicate(format: "title BEGINSWITH 'Stage 2'")).firstMatch.click()
+        XCTAssertTrue(waitFor("value BEGINSWITH 'Stage 2'", stage), "and now on the second")
 
         row.click()
         app.typeKey(XCUIKeyboardKey.space.rawValue, modifierFlags: [])

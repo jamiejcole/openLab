@@ -880,6 +880,8 @@
 "menu.help" = "Help";
 "menu.help.openLabHelp" = "openLab Help";
 "menu.help.crashReports" = "Show Crash Reports in Finder";
+"showInFinder.missing" = "“%@” is not there, so it cannot be shown in Finder.";
+"showInFinder.unreachable" = "“%@” is on a volume that is not answering, so it cannot be shown in Finder.";
 "crash.none" = "There are no crash reports on this Mac.";
 "crash.previousRun" = "The last run did not end cleanly. See the Logs page of Workspace Status; crash reports: Help > Show Crash Reports in Finder.";
 

@@ -117,6 +117,8 @@ final class AppController {
     var beep: @MainActor () -> Void = { NSSound.beep() }
     /// DX-04: the folders holding crash reports, and the Finder reveal of those that exist.
     var crashFolders: @MainActor () -> [URL] = AppController.defaultCrashFolders
+    /// Looks for a file a menu action is about to reveal, off the main thread.
+    let fileReach = FileReachChecker()
     var revealInFinder: @MainActor ([URL]) -> Void = { NSWorkspace.shared.activateFileViewerSelecting($0) }
     /// The previous-run record is announced once per app run, at the first window.
     var previousRunAnnounced = false
@@ -257,12 +259,12 @@ final class AppController {
 
     // MARK: Esc
 
-    /// Esc panics every workspace whichever window is key (launcher, alert, a field editor
-    /// mid-edit), then the event carries on so the editor or alert still handles it.
+    /// Esc panics every workspace whichever window is key (launcher, a field editor mid-edit), then the event carries on so the editor or alert still handles it.
     func installKeyMonitor() {
         guard keyMonitor == nil else { return }
         keyMonitorInstalls += 1
-        // Deliberately also fires while an alert or panel is up: panic must never be blocked by UI.
+        // Also fires with an alert up, never blocked by UI. Not with an open or save panel: that runs
+        // modally for the whole app and takes Esc as its Cancel, so the next Esc panics.
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             let consumed = MainActor.assumeIsolated { self?.handleKeyDown(event) == nil }
             return consumed ? nil : event

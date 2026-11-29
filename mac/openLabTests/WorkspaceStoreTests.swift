@@ -51,6 +51,74 @@ final class WorkspaceStoreTests: XCTestCase {
         )
     }
 
+    /// A position the engine sends is a position: a negative one lands at the start rather than
+    /// trapping the array insert.
+    func testAnUpsertWithANegativeIndexInsertsAtTheStart() async throws {
+        let rig = try await connectedRig()
+        let store = rig.store
+        let before = try XCTUnwrap(store.model)
+        let objectID: ModelID = "00000000-0000-0000-0000-0000000000f1"
+        let object = ModelObject(id: objectID, raw: .object(["id": .string(objectID.raw), "name": .string("N")]))
+        let listID: ModelID = "00000000-0000-0000-0000-0000000000f2"
+        let outcome = store.receive(
+            .modelChanged(
+                revision: store.revision + 1,
+                upserts: [
+                    .cueList(id: listID, name: "New", index: -5), .patch(index: -1, patch: object),
+                    .networkPatch(index: -1, patch: object), .stage(index: -1, stage: object),
+                    .route(index: -1, route: object),
+                ], deletes: []))
+        XCTAssertEqual(outcome, .applied)
+        let model = try XCTUnwrap(store.model)
+        XCTAssertEqual(model.cueLists.first?.id, listID)
+        XCTAssertEqual(model.cueLists.count, before.cueLists.count + 1)
+        XCTAssertEqual(model.patches.first?.id, objectID)
+        XCTAssertEqual(model.networkPatches.first?.id, objectID)
+        XCTAssertEqual(model.stages.first?.id, objectID)
+        XCTAssertEqual(model.routes.first?.id, objectID)
+        // A cue too: into an existing list at a negative position.
+        let list = try XCTUnwrap(before.cueLists.first)
+        let cueID: ModelID = "00000000-0000-0000-0000-0000000000f3"
+        let cue = try Cue(json: .object(["id": .string(cueID.raw), "kind": .object(["type": .string("memo")])]))
+        XCTAssertEqual(
+            store.receive(
+                .modelChanged(
+                    revision: store.revision + 1,
+                    upserts: [.cue(list: list.id, parent: nil, index: -2, cue: cue)], deletes: [])), .applied)
+        XCTAssertEqual(store.model?.cueLists.first(where: { $0.id == list.id })?.cues.first?.id, cueID)
+    }
+
+    /// A number text never traps on a value that has no Int: NaN, infinity or one past Int.max reads
+    /// as the plain double.
+    func testNumberTextsDoNotTrapOnNaNInfinityOrHugeValues() async throws {
+        let rig = try await connectedRig()
+        let model = WorkspaceSettingsModel(store: rig.store)
+        let odd = [Double.nan, .infinity, -.infinity, 1e300, -1e300, 9.3e18]
+        for v in odd {
+            XCTAssertEqual(WorkspaceWindowController.plain(v), String(v))
+            XCTAssertEqual(WorkspaceSettingsWindowController.format(v), String(v))
+            XCTAssertEqual(StageEditorWindowController.format(v), String(format: "%.1f", v))
+        }
+        // A range with an end that has no Int, as a limit table could hold one.
+        XCTAssertTrue(model.rangeText(0...1e300).contains(String(1e300)))
+        XCTAssertTrue(model.rangeText(-.infinity...Double.infinity).contains(String(Double.infinity)))
+        XCTAssertEqual(WorkspaceWindowController.plain(3), "3")
+        XCTAssertEqual(WorkspaceWindowController.plain(2.5), "2.5")
+        XCTAssertEqual(WorkspaceSettingsWindowController.format(-4), "-4")
+        XCTAssertEqual(StageEditorWindowController.format(1.5), "1.5")
+    }
+
+    /// A warning's channel list from the wire is shown 1-based; a value that is no channel number is
+    /// left out, never a crash.
+    func testAWarningsChannelListSurvivesValuesBeyondInt() {
+        let fields = JSONValue.object([
+            "list": .array([.double(0), .int(2), .double(1e300), .double(.nan), .double(-.infinity), .string("x")])
+        ])
+        XCTAssertEqual(ProblemText.text(for: "warning.not_in_list", filling: fields)?.contains("1, 3"), true)
+        let top = JSONValue.object(["list": .array([.double(Double(Int.max))])])
+        XCTAssertNotNil(ProblemText.text(for: "warning.not_in_list", filling: top))
+    }
+
     func testWelcomeBuildsModelAndRuntimeState() async throws {
         let rig = try await connectedRig()
         let s = rig.store

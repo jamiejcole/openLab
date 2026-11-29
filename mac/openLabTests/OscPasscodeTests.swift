@@ -709,6 +709,23 @@ extension WorkspaceSettingsTests {
         XCTAssertEqual(sc.panicField.stringValue, shownValue)
     }
 
+    /// A box clicked, then the window closed and the connection stopped while the click's edit is
+    /// still queued: it is sent after the connection ended and fails as not connected, so the window
+    /// stays closed (a window put back then outlived its controller on screen).
+    func testAnEditSentAfterItsConnectionEndedAndTheWindowClosedLeavesItClosed() async throws {
+        let (rig, wc) = try await newWorkspace()
+        let sc = wc.settingsWindow
+        let window = try XCTUnwrap(sc.window)
+        sc.oscViewBoxes[0].performClick(nil)
+        window.close()
+        rig.client.stop()
+        await sc.edits.answered()
+        XCTAssertNotNil(sc.model.message, "the edit failed")
+        XCTAssertFalse(window.isVisible, "with no connection nothing brings the window back")
+        await settle()
+        XCTAssertFalse(window.isVisible)
+    }
+
     func testEditAndControlNeedView() async throws {
         let (rig, wc) = try await newWorkspace()
         let sc = wc.settingsWindow

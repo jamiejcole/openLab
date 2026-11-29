@@ -11,7 +11,7 @@ This file is the only copy of every rule below; other files link here instead of
 4. **Style and everything else:** proceed and say what you chose in your report.
 
 ## Layout and commands
-`engine/` Rust workspace (`crates/core` pure logic, `crates/audio` devices/decode/mixer/render, `crates/engine` binary). `mac/` Swift + AppKit app (XcodeGen from `mac/project.yml`; never commit `.xcodeproj`). `docs/` contracts. Machine setup: `docs/dev-setup.md`.
+`engine/` Rust workspace (`crates/core` pure logic, `crates/audio` devices/decode/mixer/render, `crates/video` stage host `openlab-stage`, `crates/engine` binary). `mac/` Swift + AppKit app (XcodeGen from `mac/project.yml`; never commit `.xcodeproj`). `docs/` contracts. Machine setup: `docs/dev-setup.md`.
 `make lint`, `make test`, `make test-rust`, `make test-mac` (unit tests + the UI smoke set, `scripts/ui-smoke.txt`; CI runs the same tests as two parallel shards, `make test-mac-shard SHARD=1|2`, lists in `scripts/mac-test-shards.txt`), `make test-mac-ui-full` (every UI test; nightly in CI, which skips `scripts/ui-local-only.txt`), `make test-mac-local-only` (those tests, on a Mac), `make mac`, `make verify-bundle`, `make prepush` (the pre-push gate; prints `PREPUSH PASS <sha>` or `PREPUSH FAIL: <step>`).
 
 ## Real-time audio thread (anything the audio callback calls)

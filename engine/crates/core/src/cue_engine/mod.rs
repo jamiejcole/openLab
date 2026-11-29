@@ -223,7 +223,7 @@ impl CueEngine {
             spent: (0, 0),
             shape: shape::Shape::default(),
             // Debug builds count the edits nobody signalled, so tests find a missed signal; the
-            // check only counts, so behaviour is that of a release build (CLAUDE.md).
+            // check only counts, so behaviour is that of a release build.
             cross_check: cfg!(debug_assertions).then(cross_check::CrossCheck::default),
         }
     }

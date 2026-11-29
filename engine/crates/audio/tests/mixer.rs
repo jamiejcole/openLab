@@ -9,9 +9,9 @@ mod common;
 
 use common::*;
 use openlab_audio::{
-    CommandKind, Curve, Event, Fade, FinishReason, GainTarget, MAX_GAIN, MixerConfig,
-    MixerController, OfflineRenderer, RAMP_TOLERANCE, RejectReason, SILENCE_DB, VoiceId,
-    VoiceStart, db_to_linear, ramp_value,
+    CommandKind, Curve, Event, Fade, FadeShape, FinishReason, GainTarget, MAX_GAIN, MixerConfig,
+    MixerController, OfflineRenderer, RAMP_TOLERANCE, RejectReason, SILENCE_DB, ShapeDomain,
+    ShapeKind, ShapeSide, ShapedRamp, VoiceId, VoiceStart, db_to_linear, ramp_value,
 };
 use proptest::prelude::*;
 
@@ -704,6 +704,45 @@ fn a_stop_overtakes_a_large_batch_of_ramps_queued_ahead_of_it() {
     assert_eq!(events(&mut ctl), [finished(1, 192, FinishReason::Stopped)]);
     assert_eq!(ctl.held(), 0);
     assert!(out[640 - 64..].iter().all(|s| (*s - 0.5).abs() < 1e-6));
+}
+
+/// As the ramp test above, for Fade cue ramps: a stop is not held up behind shaped ramps either.
+#[test]
+#[allow(clippy::unwrap_used)]
+fn a_stop_overtakes_a_large_batch_of_shaped_ramps_queued_ahead_of_it() {
+    let (mut ctl, mut r) = setup(config(1));
+    start(&mut ctl, 0, 1, mono_dc(20_000), 1);
+    start(&mut ctl, 0, 2, mono_dc(20_000), 1);
+    r.render(64, &[64]);
+    let side =
+        |a: f64, b: f64| ShapeSide::new(ShapeKind::Linear, 1.0, &[0.0, 1.0], &[a, b]).unwrap();
+    let shape = FadeShape::new(ShapeDomain::Linear, -60.0, side(0.0, 1.0), side(1.0, 0.0));
+    let mut left = 4161;
+    while left > 0 {
+        let n = left.min(openlab_audio::COMMAND_CAPACITY);
+        let batch = (0..n)
+            .map(|_| {
+                (
+                    64,
+                    CommandKind::ShapedRamp(Box::new(ShapedRamp {
+                        voice: VoiceId(2),
+                        gains: vec![(GainTarget::Master, 0.5)].into(),
+                        frames: 0,
+                        shape,
+                    })),
+                )
+            })
+            .collect();
+        ctl.send_batch(batch).unwrap();
+        left -= n;
+    }
+    ctl.send(192, stop(1, Fade::NONE));
+    for _ in 0..10 {
+        ctl.pump();
+        r.render(64, &[64]);
+    }
+    assert_eq!(events(&mut ctl), [finished(1, 192, FinishReason::Stopped)]);
+    assert_eq!(ctl.held(), 0);
 }
 
 /// #377: a whole-matrix edit of a 64x64 cue (1 + 64 + 4096 gains) is one command. Released at

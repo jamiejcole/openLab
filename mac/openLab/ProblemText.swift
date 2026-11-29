@@ -121,7 +121,12 @@ enum ProblemText {
             case .double(let d): shown = String(d)
             // Channel lists are 0-based in the file and 1-based on screen.
             case .array(let a):
-                shown = a.compactMap { $0.doubleValue.map { String(Int($0) + 1) } }.joined(separator: ", ")
+                shown = a.compactMap { value -> String? in
+                    // A channel number beyond Int, or not a number, is left out rather than trapping.
+                    guard let d = value.doubleValue, let n = Int(exactly: d.rounded(.towardZero)), n < Int.max
+                    else { return nil }
+                    return String(n + 1)
+                }.joined(separator: ", ")
             default: shown = ""
             }
             out = out.replacingOccurrences(of: "{\(key)}", with: shown)

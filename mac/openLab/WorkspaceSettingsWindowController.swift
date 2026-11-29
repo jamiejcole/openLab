@@ -465,7 +465,7 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
     }
 
     static func format(_ seconds: Double) -> String {
-        seconds == seconds.rounded() ? String(Int(seconds)) : String(seconds)
+        Int(exactly: seconds).map(String.init) ?? String(seconds)
     }
 
     // MARK: Actions
@@ -532,8 +532,11 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
 
     private func answered(refused: Bool) {
         redraw()
-        // Refused after the window was closed: the operator still sees what the engine has and why.
-        if refused, returnsOnRefusal { bringBack(model.message ?? "") }
+        // Refused after the window was closed: the operator still sees what the engine has and why. Only
+        // while the engine is connected, whoever refused (the engine, or the app's own range check). With
+        // no connection nothing is brought back: the workspace's own window already says the engine is
+        // away, and a window put back then outlives the controller that would close it, on screen.
+        if refused, returnsOnRefusal, model.store.connectionState == .connected { bringBack(model.message ?? "") }
     }
 
     /// In front without taking the keys. Never while a show runs: a click landing on it would take GO
