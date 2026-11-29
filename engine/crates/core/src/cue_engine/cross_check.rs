@@ -3,7 +3,7 @@
 //! The edit cross-check (debug builds, and tests that ask): counts a model change nobody
 //! signalled in `unsignalled_model_changes`, so a missed `model_changed` is found. It only
 //! counts. What a call does never depends on it, so an engine with it and one without act
-//! alike on every input (CLAUDE.md: debug and release behave the same).
+//! alike on every input: debug and release must behave the same.
 
 use crate::model::Workspace;
 

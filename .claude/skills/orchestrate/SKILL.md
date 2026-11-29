@@ -33,7 +33,7 @@ You lead openLab development. **You design, delegate, verify and report; you do 
 - Before pausing for a usage window, schedule a wake-up for its reset time.
 - A feature issue without acceptance flows gets them first (CLAUDE.md "Tests"): a separate `general-purpose` agent (never the batch's implementer) writes them from `~/qlab-ref` behaviour pages (not only the layout map), cites pages, and adds them as the issue's Checklist. Its flows name the states a user meets along the way (CLAUDE.md "Tests"), since those are where drawing bugs hide.
 - Until 0.1.0 is released the order is: open `severity:high` issues, faults the owner reports from the daily build, then open branches (CLAUDE.md "Work and git": feature freeze). Open `low` and `severity:medium` issues wait.
-- Pick from the current milestone's open task issues, skipping issues blocked by an open issue (`gh api repos/jamiejcole/openLab/issues/N/dependencies/blocked_by`). Prefer finishing a milestone over starting several, and show-safety issues first. Model from the `model:*` label, size from `size:*`.
+- Pick from the current milestone's open task issues, skipping issues blocked by an open issue (`gh api repos/{owner}/{repo}/issues/N/dependencies/blocked_by`). Prefer finishing a milestone over starting several, and show-safety issues first. Model from the `model:*` label, size from `size:*`.
 - Batch 1–4 closely related issues per implementer (same files, same concepts), at most two for mac work. Split unrelated areas into separate implementers. An issue's text may say what to batch it with.
 - Every implementer works in its own worktree (`isolation: "worktree"`) on a task branch, never on `main`. Parallel implementers only when they touch disjoint files (e.g. `engine/` vs `mac/`; two `mac/` tasks rarely qualify: `AppController`, `WorkspaceStore` and the window controllers are shared).
 
@@ -71,7 +71,7 @@ Never paste large file contents into briefs — point at paths. Agent hand-back 
 
 ## 5. Land it (PR into `main`)
 Review traffic stays local (implementer report files, reviewer replies, `SendMessage`); GitHub is only the merge gate.
-- Branch named after the tasks (e.g. `m5-2-engine-lifecycle`). Push once: `git push origin <worktree-branch>:<task-branch>`.
+- Branch named after the tasks (e.g. `engine-lifecycle-fixes`). Push once: `git push origin <worktree-branch>:<task-branch>`.
 - `gh pr create --base main` with the body from `.github/pull_request_template.md`: `Closes #N` for each issue, task IDs + one line each, requirement IDs, the `PREPUSH PASS` line, the review summary and docs-claims lines of the template, QLab rows added. No full review text.
 - Check CI on the PR at each check-in until it finishes (`gh pr checks N`); fetch job logs only if red (`gh run view <id> --log-failed`). If GitHub reports a conflict, merge `main` into the branch (merge commit, never rebase a pushed branch), re-run `make prepush`, push.
 - Merge only when: CI green, `make test-mac-local-only` passed on this Mac for the PR that lands a milestone (CLAUDE.md "Tests"), no open High, Mediums and Lows fixed or dropped with a line in the PR (CLAUDE.md "Findings policy"). `gh pr merge N --merge --delete-branch --subject "Merge <task IDs>: <summary>"`.
@@ -80,7 +80,7 @@ Review traffic stays local (implementer report files, reviewer replies, `SendMes
 
 ## 6. Track
 - The PR's `Closes #N` closes the issues.
-- Tick a requirement in `REQUIREMENTS.md` when no open issue lists it and every part within the release scope (§21) is implemented and tested. Check with an exact match, not GitHub search (it splits IDs at the hyphen): `gh issue list --state open --limit 500 --json number,body --jq '.[] | select(.body | test("\\bAUD-19\\b")) | .number'` prints nothing. The full v0.0.1 sweep is M6.4.
+- Tick a requirement in `REQUIREMENTS.md` when no open issue lists it and every part within the release scope (§21) is implemented and tested. Check with an exact match, not GitHub search (it splits IDs at the hyphen): `gh issue list --state open --limit 500 --json number,body --jq '.[] | select(.body | test("\\bAUD-19\\b")) | .number'` prints nothing. Release sweeps check every requirement the same way.
 - Work found during a batch → a new issue (labels `task`, `area:*`, `size:*`, `model:*`, milestone; a feature issue's Checklist is acceptance flows written by the flows agent, any other issue's is its requirement IDs).
 - Decisions that change architecture or behaviour go into the matching skill (skill `architecture` for the engine/UI split, threads and errors) in the same commit. A lesson every agent needs becomes a CI or repo check where possible, else one line in `CLAUDE.md`. A user policy decision goes into `CLAUDE.md` in the same session (through a reviewed PR); memory records only that the user decided it and when. Keep `.claude/skills/orchestrate/state.md` current at the end of a session.
 
@@ -98,7 +98,7 @@ Review traffic stays local (implementer report files, reviewer replies, `SendMes
 
 ## 8. Milestone end
 1. Cleanup batch: every open `low` / `severity:*` issue in the milestone is fixed or re-milestoned with a reason. Audits below file only Highs.
-2. Flow audit: run the core-flows set against the real engine, and have a `ui-qa` agent use the app through the milestone's flows (every scenario in `mac/scenarios/`, plus its own) and compare with QLab 5. `.claude/rehearsal-notes.md` "Works" lists only flows that passed.
+2. Flow audit: run the core-flows set against the real engine, and have a `ui-qa` agent use the app through the milestone's flows (every scenario in `mac/scenarios/`, plus its own) and compare with QLab 5. `.claude/rehearsal-notes.md` (a local, untracked file) "Works" lists only flows that passed.
 3. Whole-repo audit: 4 parallel reviewers (Opus: core+audio, engine service, app; Sonnet: CI/docs/instructions), each reading its area's files in full (not a diff) against CLAUDE.md. A second agent verifies each High before it is filed.
 4. Update the policy-health line in `.claude/skills/orchestrate/state.md`: open `low` + `severity:*` count, `low` issues closed, claims the repo did not back.
 5. Then the user check-in (section 7).

@@ -220,7 +220,9 @@ impl MixerController {
             } else if !cmds.iter().all(|c| {
                 matches!(
                     c.kind,
-                    CommandKind::Ramp { .. } | CommandKind::RampSet { .. }
+                    CommandKind::Ramp { .. }
+                        | CommandKind::RampSet { .. }
+                        | CommandKind::ShapedRamp(_)
                 )
             }) {
                 break;

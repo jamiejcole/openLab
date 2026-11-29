@@ -16,6 +16,9 @@ concurrency:
   # A new push to a PR replaces its run; runs on main always finish, so every merge gets its gates.
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+permissions:
+  contents: read
+
 env:
   CARGO_TERM_COLOR: always
 
@@ -99,6 +102,10 @@ jobs:
     name: Repo checks
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    # The allowlist checks read issues through the token.
+    permissions:
+      contents: read
+      issues: read
     steps:
       - uses: actions/checkout@v7
         with:
@@ -181,7 +188,8 @@ jobs:
       # Nightly and on demand only: its bounds depend on a shared runner's timer, and a noisy
       # night must not turn a push to main red. The test first measures the host and refuses to run
       # when one-block (8 ms) sleeps overshoot by more than a block: both hosted macOS VMs do with
-      # their CPUs idle (Intel 26-36 ms at p50, arm64 13-18 ms; issue #213). The step sets
+      # their CPUs idle (Intel 26-36 ms at p50, arm64 13-18 ms), so on a hosted runner it only ever
+      # reports SKIPPED (tracked in #876). The step sets
       # OPENLAB_SOAK_RT_REQUIRE=1, so a refusal is a test failure, never a pass; scripts/soak-rt-ci.sh
       # turns exactly that failure into a SKIPPED warning annotation and job-summary line, and any
       # other failure still fails the step. A self-hosted runner that keeps real time runs it for real.
@@ -416,6 +424,7 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
+      contents: read
       issues: write
     steps:
       - env:
