@@ -392,8 +392,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             guard let front = appController.frontController else { return false }
             return front.isVisible(.inspector) && !appController.isTextEditing()
         case #selector(loadToTime(_:))?:
-            // An operator's tool: on in Show Mode too (QLab manual p. 149); it cycles the bar.
-            return appController.frontController != nil
+            // Cycles the bar; off in Show Mode with Find and the toolbar (QLab manual p. 96).
+            return canEditFront
         case #selector(jumpToTargets(_:))?:
             // Not while a text field is edited: the jump would take its focus.
             return (appController.frontController?.canJumpToTargets ?? false) && !appController.isTextEditing()

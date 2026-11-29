@@ -7780,7 +7780,7 @@ extension PlayheadFlowTests {
         XCTAssertEqual(wc.loadBar.slider.doubleValue, 0)
     }
 
-    func testInShowModeTheListToolsAreOffAndLoadToTimeStillWorks() async throws {
+    func testInShowModeTheListToolsAndLoadToTimeAreOff() async throws {
         try await threeCues()
         let numbers = cues.map { self.store.model?.cue($0)?.number }
         wc.setShowMode(true)
@@ -7795,21 +7795,25 @@ extension PlayheadFlowTests {
         await sync()
         XCTAssertEqual(cues.map { self.store.model?.cue($0)?.number }, numbers, "Delete Numbers did nothing")
         XCTAssertNil(wc.cueToolbar.dragItem(group: 0, segment: 0), "the toolbar drag is off")
-        // Load to Time works.
+        // Load to Time is off too, as Find is.
+        XCTAssertFalse(delegate.validateMenuItem(try menuItem(#selector(AppDelegate.loadToTime(_:)))))
+        delegate.loadToTime(nil)
+        wc.toggleLoadToTime()
+        XCTAssertTrue(wc.loadBar.isHidden, "the action does nothing in Show Mode")
+        XCTAssertFalse(wc.loadTime.isOpen)
+        wc.setShowMode(false)
+        await assertEventually { !self.wc.isShowMode }
         XCTAssertTrue(delegate.validateMenuItem(try menuItem(#selector(AppDelegate.loadToTime(_:)))))
-        let cue = try XCTUnwrap(store.playheads[list])
-        let total = try await length(cue)
-        delegate.loadToTime(nil)
-        XCTAssertFalse(wc.loadBar.isHidden, "the bar opens in Show Mode")
-        let at = (total / 2 * 100).rounded() / 100
-        XCTAssertNil(wc.applyLoadTime(CueTime.format(at), to: cue))
-        await assertEventually("loaded in Show Mode") {
-            self.store.cueStates[cue]?.state == .loaded && abs((self.store.loadedAt[cue]?.time ?? -1) - at) < 0.02
-        }
-        delegate.loadToTime(nil)
-        delegate.loadToTime(nil)
-        XCTAssertTrue(wc.loadBar.isHidden)
-        XCTAssertTrue(wc.cueToolbar.isHidden, "the cue-type row stays away in Show Mode")
+    }
+
+    func testEnteringShowModeClosesAnOpenLoadToTimeBar() async throws {
+        try await threeCues()
+        wc.toggleLoadToTime()
+        XCTAssertFalse(wc.loadBar.isHidden)
+        wc.setShowMode(true)
+        await assertEventually { self.wc.isShowMode }
+        XCTAssertTrue(wc.loadBar.isHidden, "the bar is put away")
+        XCTAssertFalse(wc.loadTime.isOpen)
     }
 
     // MARK: Select Cue
