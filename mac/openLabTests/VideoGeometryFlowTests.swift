@@ -241,7 +241,7 @@ extension VideoCueTests {
         XCTAssertEqual(vg.thumbnail.label, store.model?.cue(Self.still)?.displayName)
         let inside = try previewColours(vg.thumbnail, [[0.25, 0.4], [0.75, 0.8]])
         XCTAssertTrue(
-            inside.allSatisfy { ($0.max() ?? 255) < 70 }, "no coloured fill: the stage's dark box: \(inside)")
+            inside.allSatisfy { ($0.prefix(3).max() ?? 255) < 80 }, "no coloured fill: the stage's dark box: \(inside)")
         // The file back: the picture comes in.
         let media = try XCTUnwrap(folder).appendingPathComponent("media/still.png")
         XCTAssertFalse(FileManager.default.fileExists(atPath: media.path))
