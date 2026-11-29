@@ -49,6 +49,8 @@ extension InspectorViewController {
 
     func renderBatch(_ cues: [Cue], model: WorkspaceModel, force: Set<InspectorField>) {
         tabView.isHidden = false
+        // Hidden by the empty state: a batch picked straight after no selection needs its bar back.
+        tabBar.isHidden = false
         messageLabel.isHidden = false
         emptyLabel.isHidden = true
         let kinds = Set(cues.map(\.kindType))
