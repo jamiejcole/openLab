@@ -11,7 +11,7 @@ use crate::model::{CueId, Workspace};
 
 use super::playhead::{self, Playhead};
 use super::run::{Exit, Phase, Slot};
-use super::types::{Action, EngineWarning};
+use super::types::Action;
 use super::{Ctx, CueEngine, collect_ids, release};
 
 impl CueEngine {
@@ -67,9 +67,6 @@ impl CueEngine {
             let before = self.state(cue);
             if let Some(slot) = self.remove_slot(cue, cx.now, Exit::Stopped, cx) {
                 release(cue, &slot, cx);
-                if matches!(slot, Slot::Active(_)) {
-                    cx.warn(EngineWarning::CueRemoved { cue });
-                }
             }
             self.report(cue, before, cx.now, cx);
         }

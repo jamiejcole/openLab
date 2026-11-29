@@ -153,6 +153,21 @@ final class StatusLogTests: XCTestCase {
         XCTAssertEqual(log.table.numberOfRows, log.visible.count)
     }
 
+    /// An engine warning in the log reads as the Warnings page words it, never as wire JSON with an id.
+    func testALoggedEngineWarningReadsAsWordsNotWireJSON() throws {
+        let rig = try Rig.offline()
+        let log = LogWindowController(store: rig.store)
+        let cue = "00000000-0000-0000-0000-0000000000a1"
+        let message = #"warning {\"cue\":\"\#(cue)\",\"type\":\"no_target\"}"#
+        let json = #"{"time_ms":1700000000000,"level":"warn","kind":"engine","message":"\#(message)"}"#
+        log.apply(tail: [try JSONDecoder().decode(ShowLogEntry.self, from: Data(json.utf8))], dropped: 0)
+        let text = try XCTUnwrap(log.rows.first).message
+        XCTAssertFalse(text.isEmpty)
+        XCTAssertFalse(text.contains(cue), text)
+        XCTAssertFalse(text.contains("{"), text)
+        XCTAssertFalse(text.contains("no_target"), text)
+    }
+
     /// A log with nothing in it says what belongs there; the sentence goes when a record arrives and
     /// comes back, worded for the filter, when the filter lets none through.
     func testAnEmptyLogSaysSoAndTheSentenceGoesWhenARecordArrives() throws {

@@ -868,10 +868,6 @@ pub enum EngineWarning {
         cue: CueId,
         limit: usize,
     },
-    /// A running cue was deleted from the workspace and has been stopped.
-    CueRemoved {
-        cue: CueId,
-    },
     /// A control or Fade cue acted with no target set; it did nothing.
     NoTarget {
         cue: CueId,

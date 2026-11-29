@@ -472,8 +472,11 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
 
     private func applyShowMode(_ on: Bool) {
         guard on != isShowMode else { return }
-        // Find is off in Show Mode (QLab): the bar gives the row back before the mode hides it.
-        if on { closeFind() }
+        // Find and Load to Time are off in Show Mode (QLab): the bar gives the row back before the mode hides it.
+        if on {
+            closeFind()
+            closeLoadBar()
+        }
         // Show Mode leaves no sheet up that could change the show: a paste under way is cancelled.
         if on { pasteSheet?.cancel() }
         // Find Missing Files is an edit-time tool: Show Mode puts it away.

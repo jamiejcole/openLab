@@ -161,11 +161,10 @@ extension CueEditor {
         return pasteboard.setString(text, forType: Self.pasteType)
     }
 
-    /// Copy, then delete; nothing happens (pasteboard included) if a selected cue is busy.
+    /// Copy, then delete (a running cue stops, as for Delete).
     func cutSelection(of cues: [ModelID]? = nil) async {
         guard await begin() else { return }
         let nodes = Self.topLevel(selectedNodes(of: cues))
-        if nodes.contains(where: isBusy) { return notify(loc("edit.error.deleteBusy")) }
         guard writePasteboard(nodes) else { return }
         await deleteSelection(of: cues)
     }

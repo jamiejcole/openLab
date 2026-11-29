@@ -334,9 +334,6 @@ pub enum WireWarning {
         cue: CueId,
         limit: u64,
     },
-    CueRemoved {
-        cue: CueId,
-    },
     NoTarget {
         cue: CueId,
     },
@@ -418,7 +415,6 @@ impl WireWarning {
                 cue: *cue,
                 limit: *limit as u64,
             },
-            EngineWarning::CueRemoved { cue } => Self::CueRemoved { cue: *cue },
             EngineWarning::NoTarget { cue } => Self::NoTarget { cue: *cue },
             EngineWarning::TargetMissing { cue, target } => Self::TargetMissing {
                 cue: *cue,

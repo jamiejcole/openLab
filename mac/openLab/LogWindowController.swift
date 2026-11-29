@@ -222,7 +222,18 @@ final class LogWindowController: NSWindowController, NSTableViewDataSource, NSTa
     private func row(_ e: ShowLogEntry) -> Row {
         Row(
             time: timeFormatter.string(from: Date(timeIntervalSince1970: Double(e.timeMs) / 1000)),
-            level: e.level, kind: e.kind.raw, message: e.message)
+            level: e.level, kind: e.kind.raw, message: text(of: e))
+    }
+
+    /// The engine logs a warning as `warning` and its wire record; the page says it in the
+    /// words the Warnings page uses, never as wire JSON with ids.
+    func text(of e: ShowLogEntry) -> String {
+        let prefix = "warning "
+        guard e.message.hasPrefix(prefix),
+            let data = e.message.dropFirst(prefix.count).data(using: .utf8),
+            let w = try? JSONDecoder().decode(WireWarning.self, from: data)
+        else { return e.message }
+        return ProblemText.warning(w, label: WarningRows.labeler(store.model))
     }
 
     /// A pushed record: one at or below a number already held is already shown.

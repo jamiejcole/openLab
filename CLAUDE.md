@@ -39,7 +39,7 @@ This file is the only copy of every rule below; other files link here instead of
 - A test that cannot run here fails or reports a skip; it never passes by returning early.
 - A UI test that passes on a Mac but fails on the hosted CI runners, where investigation shows the cause is the runner and not openLab (GPU, WindowServer, input events), goes into `scripts/ui-local-only.txt` citing its issue: CI skips it and `make test-mac-local-only` runs it on a Mac before the PR that lands a milestone merges (user decision 2026-11-19).
 - Test-only code (fakes, fault switches, fixtures) never compiles into a Release product.
-- Before reporting done: `make prepush`. It and `make ui-shots` take the machine-wide mac-test lock (`/tmp/openlab-xcuitest.lock`) themselves; never wrap them in `lockf`, since a nested lock on the same file waits forever. Windows paths: expect `\` or use `to_portable`; APFS refuses non-UTF-8 names.
+- Before reporting done: `make prepush`. It, `make ui-shots` and `make test-mac-core-flows` take the machine-wide mac-test lock (`/tmp/openlab-xcuitest.lock`) themselves; never wrap them in `lockf`, since a nested lock on the same file waits forever. Windows paths: expect `\` or use `to_portable`; APFS refuses non-UTF-8 names.
 
 ## Contracts (same commit)
 - Protocol change: Rust types in core, fixtures in `engine/fixtures/protocol/`, Swift `Codable` types, `docs/protocol.md`.

@@ -15,7 +15,7 @@
     {"shot": "levels-128"},
     {"scroll": "levels-matrix", "dx": -4300},
     {"shot": "levels-128-scrolled"},
-    {"double_click": "levels-matrix", "at": [0.7795, 0.615]},
+    {"double_click": "levels-matrix", "at": [0.7795, 0.77]},
     {"type": "levels-field", "text": "0"},
     {"double_click": "levels-matrix", "at": [0.7795, 0.128]},
     {"type": "levels-field", "text": "-6"},

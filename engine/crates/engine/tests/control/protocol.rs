@@ -95,11 +95,7 @@ fn deleting_a_running_cue_stops_it_at_once() {
     assert!(s.channel(0)[cut..].iter().all(|&v| v == 0.0));
     assert_eq!(s.control().live_voices(), 0);
     assert_eq!(s.control().engine().unsignalled_model_changes(), 0);
-    assert!(
-        warnings(&s.take_outbound())
-            .iter()
-            .any(|w| matches!(w, openlab_core::protocol::WireWarning::CueRemoved { .. }))
-    );
+    assert!(warnings(&s.take_outbound()).is_empty());
 }
 
 #[test]

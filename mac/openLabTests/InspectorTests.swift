@@ -216,6 +216,18 @@ final class InspectorTests: XCTestCase {
         XCTAssertFalse(vc.tabView.isHidden)
     }
 
+    /// Several cues picked straight after none: the shared tabs' bar is drawn, as after a single cue.
+    func testSeveralCuesAfterNoSelectionShowTheTabBar() {
+        vc.setSelection([Self.intro])
+        vc.setSelection([])
+        XCTAssertTrue(vc.tabBar.isHidden)
+        vc.setSelection([Self.intro, Self.door])
+        XCTAssertFalse(vc.tabBar.isHidden, "the bar is back")
+        let items = vc.tabView.tabViewItems.compactMap { $0.identifier as? String }
+        XCTAssertTrue(items.count > 1, "\(items)")
+        XCTAssertEqual(vc.tabBar.buttons.map(\.tabID), items, "one button per shared tab")
+    }
+
     func testShowsTheSelectedCue() {
         vc.setSelection([Self.intro])
         XCTAssertEqual(vc.numberField.stringValue, "1")

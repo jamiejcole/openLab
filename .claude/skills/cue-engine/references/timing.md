@@ -109,7 +109,7 @@ The Start column is for option `Nothing`; other options replace `TriggerIgnored`
 | post-waiting | post-wait elapses | idle; next cue triggered |
 | stopping | fade-out ends (stop at + fade frames, or `ActionEnded` first) | idle |
 | loaded or active | `ActionFailed` for the current run | broken; voice released at once (`StopVoice`, or `UnloadVoice` if never started); continues per rule 2; a paused one stays held until resumed |
-| any non-idle | cue deleted (command, list edit, undo/redo that removes it) or id now names the other sort (group vs not) | idle; `StopVoice`/`UnloadVoice`; `CueRemoved` if it was active |
+| any non-idle | cue deleted (command, list edit, undo/redo that removes it) or id now names the other sort (group vs not) | idle; `StopVoice`/`UnloadVoice`; no warning |
 | group pre-waiting | pre-wait elapses | running; children started per mode (none busy: completes at `T`) |
 | group running | last busy child completes or settles broken | post-waiting or idle; auto-follow unless a child broke |
 | group running | last busy child stopped, reset or deleted | idle, continue cancelled |

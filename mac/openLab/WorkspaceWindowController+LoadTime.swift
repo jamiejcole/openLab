@@ -24,8 +24,8 @@ struct LoadTimeState {
 }
 
 /// Load to Time (QLab manual p. 149): Tools > Load to Time cycles the bar through three states, and a
-/// time typed or the slider let go loads the standing-by cue to it. It is an operator's tool, so it
-/// works in Show Mode too.
+/// time typed or the slider let go loads the standing-by cue to it. Show Mode turns it off, as it does
+/// Find (QLab manual p. 96).
 extension WorkspaceWindowController {
     func wireLoadTime() {
         loadBar.onLoad = { [weak self] seconds in self?.loadStandingBy(to: seconds) }
@@ -43,6 +43,7 @@ extension WorkspaceWindowController {
     /// Cmd-T cycles: the bar opens; then the cursor goes to its field; then, with the cursor in the
     /// field, the bar closes and the focus returns to the cue list.
     func toggleLoadToTime() {
+        guard !isShowMode else { return }
         if !loadTime.isOpen {
             openLoadBar()
         } else if !loadBar.fieldHasFocus {
