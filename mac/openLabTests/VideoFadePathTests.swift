@@ -194,6 +194,64 @@ extension VideoCueTests {
         XCTAssertEqual(wc.inspector.tabBar.buttons.first { $0.tabID == "curve" }?.isEnabled, true)
     }
 
+    /// The tools, the turn and flip buttons and help stand in a column at the canvas's left, and
+    /// the box is fitted to the room beside them: at the tab's width and at the least window none
+    /// covers the box, its corner labels or the axes. They are drawn as on dark (the canvas is
+    /// black in either appearance), so help shows in light too.
+    func testThePathToolsStandBesideTheBoxAtEverySize() async throws {
+        try await openVideoShow()
+        _ = try await pathFade()
+        let window = try XCTUnwrap(wc.window)
+        let wide = window.frame.size
+        XCTAssertEqual(canvas.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]), .darkAqua)
+        for size in [wide, NSSize(width: 800, height: 500)] {
+            window.setContentSize(size)
+            window.layoutIfNeeded()
+            let room = canvas.drawingRoom
+            let (w, h) = (CGFloat(canvas.model.width), CGFloat(canvas.model.height))
+            let box = CGRect(
+                origin: canvas.viewPoint(CGPoint(x: -w / 2, y: h / 2)),
+                size: .zero
+            ).union(CGRect(origin: canvas.viewPoint(CGPoint(x: w / 2, y: -h / 2)), size: .zero))
+            XCTAssertTrue(room.insetBy(dx: -0.5, dy: -0.5).contains(box), "the box in the room at \(size)")
+            let tools: [NSView] =
+                pathPanel.toolButtons + [
+                    pathPanel.flipVerticalButton, pathPanel.flipHorizontalButton, pathPanel.turnButton,
+                    pathPanel.reverseButton, pathPanel.helpButton,
+                ]
+            for t in tools {
+                let f = t.convert(t.bounds, to: canvas)
+                XCTAssertTrue(
+                    canvas.bounds.insetBy(dx: -0.5, dy: -0.5).contains(f),
+                    "\(t.accessibilityIdentifier()) on the canvas")
+                XCTAssertLessThanOrEqual(f.maxX, room.minX + 0.5, "\(t.accessibilityIdentifier()) beside the box")
+                XCTAssertLessThan(f.maxX, box.minX, "\(t.accessibilityIdentifier()) clear of the box")
+            }
+        }
+        window.setContentSize(wide)
+    }
+
+    /// The direction arrows of a path far past the canvas (a point at the largest value, zoomed
+    /// in): only the part in view is walked, and never more than the most arrows a redraw draws.
+    func testArrowsAlongAHugePathAreBoundedToWhatIsInView() {
+        let view = CGRect(x: 0, y: 0, width: 400, height: 300)
+        let far: [CGPoint] = [CGPoint(x: -1.6e8, y: 150), CGPoint(x: 1.6e8, y: 150)]
+        let straight = FadePathCanvas.chevronPlaces(far, smooth: false, in: view)
+        XCTAssertFalse(straight.isEmpty, "the part in view has arrows")
+        XCTAssertLessThanOrEqual(straight.count, 10, "about one an 80 points of what is in view")
+        for (a, b, f) in straight {
+            let x = a.x + (b.x - a.x) * f
+            XCTAssertTrue((-11...411).contains(x), "an arrow in view: \(x)")
+        }
+        let zigzag = (0..<2000).map { CGPoint(x: CGFloat($0 % 2) * 400, y: CGFloat($0) * 0.15) }
+        XCTAssertEqual(
+            FadePathCanvas.chevronPlaces(zigzag, smooth: true, in: view).count, FadePathCanvas.maxChevrons,
+            "never more than the most")
+        // A path on screen keeps its arrows as before.
+        let short = [CGPoint(x: 0, y: 0), CGPoint(x: 160, y: 0)]
+        XCTAssertEqual(FadePathCanvas.chevronPlaces(short, smooth: false, in: view).map(\.2), [0.25, 0.75])
+    }
+
     // MARK: Default path
 
     /// A new Fade's path is empty (QLab 5: no points at first): the Fade is broken until it has two, the

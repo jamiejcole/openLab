@@ -369,12 +369,16 @@ final class FadePathPanel: NSObject, NSTextFieldDelegate {
             foot.leadingAnchor.constraint(equalTo: settings.leadingAnchor, constant: 10),
             foot.trailingAnchor.constraint(equalTo: settings.trailingAnchor, constant: -10),
             foot.bottomAnchor.constraint(equalTo: settings.bottomAnchor, constant: -10),
+            // The tools stand in a column of their own at the canvas's left; the box is fitted
+            // to the room beside it (`FadePathCanvas.drawingRoom`), so they never cover it.
             strip.topAnchor.constraint(equalTo: canvas.topAnchor, constant: 3),
-            strip.leadingAnchor.constraint(equalTo: canvas.leadingAnchor, constant: 3),
+            strip.centerXAnchor.constraint(
+                equalTo: canvas.leadingAnchor, constant: FadePathCanvas.toolColumnWidth / 2),
             strip.bottomAnchor.constraint(lessThanOrEqualTo: helpButton.topAnchor, constant: -4),
             originPopup.topAnchor.constraint(equalTo: canvas.topAnchor, constant: 4),
             originPopup.trailingAnchor.constraint(equalTo: canvas.trailingAnchor, constant: -8),
-            helpButton.leadingAnchor.constraint(equalTo: canvas.leadingAnchor, constant: 8),
+            helpButton.centerXAnchor.constraint(
+                equalTo: canvas.leadingAnchor, constant: FadePathCanvas.toolColumnWidth / 2),
             helpButton.bottomAnchor.constraint(equalTo: canvas.bottomAnchor, constant: -8),
             pointFields.trailingAnchor.constraint(equalTo: canvas.trailingAnchor, constant: -8),
             pointFields.bottomAnchor.constraint(equalTo: canvas.bottomAnchor, constant: -8),

@@ -197,6 +197,9 @@ final class FadePathCanvas: NSView {
         super.init(frame: frame)
         setAX("fade-path-canvas", label: loc("inspector.fadePath.canvas"))
         setAccessibilityRole(.group)
+        // The canvas is black in either appearance, so what stands on it (help, the origin pop-up,
+        // the point boxes) is drawn as on dark: in light the help button did not show.
+        appearance = NSAppearance(named: .darkAqua)
     }
 
     required init?(coder: NSCoder) { fatalError("not used") }
@@ -276,21 +279,34 @@ final class FadePathCanvas: NSView {
         }
     }
 
+    /// Width at the left the tool strip stands in: the box is fitted to the room right of it.
+    static let toolColumnWidth: CGFloat = 40
+
+    /// The room the box is fitted and centred in: the canvas right of its tool column.
+    var drawingRoom: CGRect {
+        var r = bounds
+        r.origin.x += min(Self.toolColumnWidth, r.width)
+        r.size.width = max(r.width - Self.toolColumnWidth, 1)
+        return r
+    }
+
     /// Points per path unit: the box fits the canvas with some room, then the zoom.
     var scale: CGFloat {
-        let fit = min(bounds.height * 0.89 / max(model.height, 1), bounds.width * 0.8 / max(model.width, 1))
+        let room = drawingRoom
+        let fit = min(room.height * 0.89 / max(model.height, 1), room.width * 0.8 / max(model.width, 1))
         return max(fit * zoom, 1e-6)
     }
 
     func viewPoint(_ p: CGPoint) -> CGPoint {
         let (s, c) = (scale, boxCentre)
         return CGPoint(
-            x: bounds.midX + pan.x + (p.x - c.x) * s, y: bounds.midY + pan.y - (p.y - c.y) * s)
+            x: drawingRoom.midX + pan.x + (p.x - c.x) * s, y: drawingRoom.midY + pan.y - (p.y - c.y) * s)
     }
 
     func value(at v: CGPoint) -> CGPoint {
         let (s, c) = (scale, boxCentre)
-        let p = CGPoint(x: c.x + (v.x - bounds.midX - pan.x) / s, y: c.y - (v.y - bounds.midY - pan.y) / s)
+        let room = drawingRoom
+        let p = CGPoint(x: c.x + (v.x - room.midX - pan.x) / s, y: c.y - (v.y - room.midY - pan.y) / s)
         return CGPoint(x: Self.tidy(p.x), y: Self.tidy(p.y))
     }
 
@@ -571,10 +587,10 @@ final class FadePathCanvas: NSView {
         Self.line.withAlphaComponent(0.75).setStroke()
         let arrow = NSBezierPath()
         arrow.lineWidth = 1.2
-        func mark(_ a: CGPoint, _ b: CGPoint, at f: CGFloat) {
+        for (a, b, f) in Self.chevronPlaces(line, smooth: model.smooth && points.count > 2, in: bounds) {
             let (dx, dy) = (b.x - a.x, b.y - a.y)
             let l = hypot(dx, dy)
-            guard l > 0 else { return }
+            guard l > 0 else { continue }
             let (ux, uy) = (dx / l, dy / l)
             let c = CGPoint(x: a.x + dx * f, y: a.y + dy * f)
             let (px, py) = (-uy, ux)
@@ -582,26 +598,68 @@ final class FadePathCanvas: NSView {
             arrow.line(to: CGPoint(x: c.x + ux * 1, y: c.y + uy * 1))
             arrow.line(to: CGPoint(x: c.x - ux * 4 - px * 3.5, y: c.y - uy * 4 - py * 3.5))
         }
-        if model.smooth, points.count > 2 {
-            var carried: CGFloat = 35
-            for (a, b) in zip(line, line.dropFirst()) {
-                let l = hypot(b.x - a.x, b.y - a.y)
+        arrow.stroke()
+    }
+
+    /// Most arrows drawn in one redraw: a path zoomed far in past its limits stays cheap to draw.
+    static let maxChevrons = 400
+
+    /// Where the direction arrows go along `line` (view points): each `(a, b, f)` a share `f` of the
+    /// way along the piece from `a` to `b`. Straight: a few to each piece, by its length; smooth:
+    /// one every 70 points along the whole line. Only the parts of pieces inside `rect` (with a
+    /// margin) are walked, and at most `maxChevrons`, so a piece millions of points long costs no
+    /// more than one on screen.
+    static func chevronPlaces(_ line: [CGPoint], smooth: Bool, in rect: CGRect) -> [(CGPoint, CGPoint, CGFloat)] {
+        let room = rect.insetBy(dx: -10, dy: -10)
+        var places: [(CGPoint, CGPoint, CGFloat)] = []
+        var carried: CGFloat = 35
+        for (a, b) in zip(line, line.dropFirst()) {
+            guard places.count < maxChevrons else { break }
+            let l = hypot(b.x - a.x, b.y - a.y)
+            guard l.isFinite, l > 0 else { continue }
+            let seen = visibleShare(a, b, in: room)
+            if smooth {
                 var at = carried
-                while at <= l {
-                    mark(a, b, at: at / l)
-                    at += 70
+                if let (t0, t1) = seen {
+                    // Straight to the first arrow in view, keeping the spacing.
+                    if at < t0 * l { at += ((t0 * l - at) / 70).rounded(.up) * 70 }
+                    while at <= min(l, t1 * l), places.count < maxChevrons {
+                        places.append((a, b, at / l))
+                        at += 70
+                    }
                 }
-                carried = at - l
-            }
-        } else {
-            for (a, b) in zip(line, line.dropFirst()) {
-                let l = hypot(b.x - a.x, b.y - a.y)
-                guard l >= 16 else { continue }
-                let n = max(1, Int((l / 80).rounded()))
-                for k in 0..<n { mark(a, b, at: (CGFloat(k) + 0.5) / CGFloat(n)) }
+                carried = 70 - (l - carried).truncatingRemainder(dividingBy: 70)
+                if carried > 70 { carried -= 70 }
+            } else {
+                guard l >= 16, let (t0, t1) = seen else { continue }
+                let n = max(1, (l / 80).rounded())
+                // Arrow k sits at (k + 0.5) / n.
+                var k = max(0, (t0 * n - 0.5).rounded(.up))
+                let last = min(n - 1, (t1 * n - 0.5).rounded(.down))
+                while k <= last, places.count < maxChevrons {
+                    places.append((a, b, (k + 0.5) / n))
+                    k += 1
+                }
             }
         }
-        arrow.stroke()
+        return places
+    }
+
+    /// The share of the way from `a` to `b` that lies inside `rect` (Liang-Barsky), or nil.
+    static func visibleShare(_ a: CGPoint, _ b: CGPoint, in rect: CGRect) -> (CGFloat, CGFloat)? {
+        var (t0, t1): (CGFloat, CGFloat) = (0, 1)
+        let (dx, dy) = (b.x - a.x, b.y - a.y)
+        for (p, q) in [
+            (-dx, a.x - rect.minX), (dx, rect.maxX - a.x), (-dy, a.y - rect.minY), (dy, rect.maxY - a.y),
+        ] {
+            if p == 0 {
+                if q < 0 { return nil }
+            } else {
+                let r = q / p
+                if p < 0 { t0 = max(t0, r) } else { t1 = min(t1, r) }
+            }
+        }
+        return t0 <= t1 ? (t0, t1) : nil
     }
 
     private func drawMarks() {
