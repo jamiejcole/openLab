@@ -149,7 +149,7 @@ enum MainMenu {
         return top
     }
 
-    /// The items of the Open Recent submenu for `urls`: one per workspace, then Clear Menu.
+    /// The items of the Open Recent submenu for `urls`: one per workspace, then Clear Recent Workspaces.
     static func fillRecent(_ menu: NSMenu, _ urls: [URL]) {
         menu.removeAllItems()
         for url in urls.prefix(10) {
@@ -164,10 +164,11 @@ enum MainMenu {
             let none = NSMenuItem(title: localized("menu.file.openRecent.none"), action: nil, keyEquivalent: "")
             none.isEnabled = false
             menu.addItem(none)
-        } else {
-            menu.addItem(.separator())
-            menu.addItem(item("menu.file.openRecent.clear", #selector(AppDelegate.clearRecents(_:))))
         }
+        menu.addItem(.separator())
+        let clear = item("menu.file.openRecent.clear", #selector(AppDelegate.clearRecents(_:)))
+        clear.isEnabled = !urls.isEmpty
+        menu.addItem(clear)
     }
 
     /// Edit > Undo or Redo, named after the step it would apply when the engine names it

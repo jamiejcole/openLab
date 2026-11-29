@@ -163,8 +163,9 @@ final class ScenarioRunner {
     }
 
     /// `{"focus": "launcher", ...}`: the launcher window, drawn off screen with its own recents (a
-    /// name starting with "!" is a missing file), `"state"` (ready, starting, failed), a `"size"` for
-    /// its content and `"notice": true` for the notice a missing recent show raises.
+    /// show in a folder on a volume under /Volumes, `"Name@/Volumes/X"`, is on a disk that is not
+    /// answering), `"state"` (ready, starting, failed), a `"size"` for its content and
+    /// `"notice": true` for the notice an unreachable recent show raises.
     struct LauncherLook {
         var recents: [String] = []
         var state = "ready"
@@ -449,7 +450,7 @@ final class ScenarioRunner {
             var look = LauncherLook()
             if let r = o["recents"] {
                 guard let names = r as? [String], names.count <= 10, names.allSatisfy({ !$0.isEmpty }) else {
-                    throw Failure("\"recents\" must be up to 10 names (\"!\" first: a file that is missing)")
+                    throw Failure("\"recents\" must be up to 10 names")
                 }
                 look.recents = names
             }
@@ -1002,11 +1003,9 @@ final class ScenarioRunner {
                         return URL(fileURLWithPath: String(name[name.index(after: at)...]))
                             .appendingPathComponent("\(name[..<at]).openlab")
                     }
-                    return name.hasPrefix("!")
-                        ? URL(fileURLWithPath: "/Volumes/Backup/\(name.dropFirst()).openlab")
-                        : URL(fileURLWithPath: "/Shows/Season/\(name).openlab")
+                    return URL(fileURLWithPath: "/Shows/Season/\(name).openlab")
                 }
-                launcher.reload(recents: urls, missing: Set(urls.filter { $0.path.hasPrefix("/Volumes/") }))
+                launcher.reload(recents: urls, unreachable: Set(urls.filter { $0.path.hasPrefix("/Volumes/") }))
                 switch look.state {
                 case "starting": launcher.apply(state: .starting)
                 case "failed":
@@ -1015,7 +1014,7 @@ final class ScenarioRunner {
                 default: break
                 }
                 if look.notice, let gone = urls.first(where: { $0.path.hasPrefix("/Volumes/") }) {
-                    launcher.showMissing(gone)
+                    launcher.showUnreachable(gone)
                 }
                 if let size = look.size { w.setContentSize(size) }
                 launcher.window?.contentView?.layoutSubtreeIfNeeded()

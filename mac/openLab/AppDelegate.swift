@@ -360,6 +360,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             return false
         }
         switch item.action {
+        case #selector(clearRecents(_:))?:
+            return !appController.openableRecentURLs().isEmpty
         case #selector(enterShowMode(_:))?, #selector(enterEditMode(_:))?:
             guard let front = appController.frontController else { return false }
             return front.isShowMode == (item.action == #selector(enterEditMode(_:)))
