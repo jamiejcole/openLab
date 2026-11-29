@@ -1549,12 +1549,24 @@ final class ScenarioRunner {
             }
         }
         // AppKit's table tracks a press against the live event stream and ignores one built here, so a
-        // plain press on a row selects it as the table would.
+        // plain press on a row selects it as the table would, if its delegate allows it (a Control-press
+        // opens the context menu instead and selects nothing here).
         if let table = view as? NSTableView, !(target is NSTableHeaderView), !(target is NSControl),
-            first.modifierFlags.intersection([.command, .shift, .option]).isEmpty
+            first.modifierFlags.intersection([.command, .shift, .option, .control]).isEmpty
         {
             let row = table.row(at: table.convert(first.locationInWindow, from: nil))
-            if row >= 0, !table.isRowSelected(row) { table.selectRowIndexes([row], byExtendingSelection: false) }
+            if row >= 0, !table.isRowSelected(row) {
+                let proposed = IndexSet(integer: row)
+                let allowed: IndexSet
+                if let filtered = table.delegate?.tableView?(table, selectionIndexesForProposedSelection: proposed) {
+                    allowed = filtered
+                } else if table.delegate?.tableView?(table, shouldSelectRow: row) == false {
+                    allowed = []
+                } else {
+                    allowed = proposed
+                }
+                if !allowed.isEmpty { table.selectRowIndexes(allowed, byExtendingSelection: false) }
+            }
         }
         let id = target.accessibilityIdentifier()
         return "\(target.className)\(id.isEmpty ? "" : " \"\(id)\"")"
