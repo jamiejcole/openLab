@@ -10,7 +10,7 @@ struct VideoGeometry: Equatable {
     var translation = CGPoint.zero
     var scale = CGPoint(x: 1, y: 1)
     var scaleLocked = true
-    var rotation: Double = 0
+    var orientation = Orientation.upright
     /// Top, bottom, left, right, in picture pixels.
     var crop: [Double] = [0, 0, 0, 0]
     var anchor = CGPoint.zero
@@ -21,8 +21,8 @@ struct VideoGeometry: Equatable {
     static let styles = ["fit", "fill", "stretch"]
     /// Kind fields an edit may give only some parts of: each typed part goes alone, so two typed
     /// before the engine answers both hold (core's `merge_kind_fields`). `geometry` is a Fade
-    /// cue's picture values.
-    static let partialFields: Set<String> = ["translation", "scale", "anchor", "crop", "geometry"]
+    /// cue's picture values, `path` its path.
+    static let partialFields: Set<String> = ["translation", "scale", "anchor", "crop", "geometry", "path"]
     static let cropEdges = ["top", "bottom", "left", "right"]
 
     init() {}
@@ -38,7 +38,7 @@ struct VideoGeometry: Equatable {
         translation = pair("translation", .zero)
         scale = pair("scale", CGPoint(x: 1, y: 1))
         if case .bool(let b)? = k["scale_locked"] { scaleLocked = b }
-        rotation = k["rotation"]?.doubleValue ?? 0
+        orientation = Orientation(json: k["orientation"])
         crop = Self.cropEdges.map { k["crop"]?[$0]?.doubleValue ?? 0 }
         anchor = pair("anchor", .zero)
         opacity = k["opacity"]?.doubleValue ?? 1
@@ -52,38 +52,6 @@ struct VideoGeometry: Equatable {
         .object(Dictionary(uniqueKeysWithValues: zip(cropEdges, c.map { JSONValue.double($0) })))
     }
 
-    /// Where the picture's corners fall on the stage (stage pixels from its top left, y down: top
-    /// left, top right, bottom left, bottom right), as the stage host draws it; nil when nothing
-    /// of it is drawn. The same rules as the engine's.
-    func corners(picture: CGSize, stage: CGSize) -> [CGPoint]? {
-        let (pw, ph, sw, sh) = (picture.width, picture.height, stage.width, stage.height)
-        guard pw > 0, ph > 0, sw > 0, sh > 0 else { return nil }
-        if fillStage {
-            var (w, h) = (sw, sh)
-            if fillStyle != "stretch" {
-                let s = fillStyle == "fill" ? max(sw / pw, sh / ph) : min(sw / pw, sh / ph)
-                (w, h) = (pw * s, ph * s)
-            }
-            let (x0, y0) = ((sw - w) / 2, (sh - h) / 2)
-            return [
-                CGPoint(x: x0, y: y0), CGPoint(x: x0 + w, y: y0), CGPoint(x: x0, y: y0 + h),
-                CGPoint(x: x0 + w, y: y0 + h),
-            ]
-        }
-        let (left, right) = (-pw / 2 + max(crop[2], 0), pw / 2 - max(crop[3], 0))
-        let (bottom, top) = (-ph / 2 + max(crop[1], 0), ph / 2 - max(crop[0], 0))
-        guard right > left, top > bottom else { return nil }
-        let radians = rotation * .pi / 180
-        let (sinR, cosR) = (sin(radians), cos(radians))
-        func place(_ x: Double, _ y: Double) -> CGPoint {
-            let (dx, dy) = ((x - anchor.x) * scale.x, (y - anchor.y) * scale.y)
-            let (rx, ry) = (dx * cosR - dy * sinR, dx * sinR + dy * cosR)
-            return CGPoint(
-                x: sw / 2 + rx + anchor.x + translation.x, y: sh / 2 - (ry + anchor.y + translation.y))
-        }
-        return [place(left, top), place(right, top), place(left, bottom), place(right, bottom)]
-    }
-
     /// Where the anchor falls on the stage (stage pixels from its top left, y down).
     func anchorPoint(stage: CGSize) -> CGPoint {
         CGPoint(
@@ -93,190 +61,6 @@ struct VideoGeometry: Equatable {
 
 extension Comparable {
     func clamped(to range: ClosedRange<Self>) -> Self { min(max(self, range.lowerBound), range.upperBound) }
-}
-
-/// The thumbnail: the stage's outline and the picture placed on it, as the stage draws it. A drag
-/// moves the picture (custom mode); the picture is drawn as its media (`image`, read by `MediaFrame`), or as its shape alone until that is in.
-final class GeometryThumbnail: NSView {
-    var geometry = VideoGeometry() { didSet { needsDisplay = true } }
-    var stage = CGSize(width: 1920, height: 1080) { didSet { needsDisplay = true } }
-    var picture: CGSize? { didSet { needsDisplay = true } }
-    /// The cue's media drawn in the picture's place (a still, or a movie's first frame); nil: the
-    /// picture's shape alone, tinted.
-    var image: NSImage? { didSet { needsDisplay = true } }
-    /// The cue is on a stage (false: on none, and the thumbnail says so instead of drawing one).
-    var hasStage = true { didSet { needsDisplay = true } }
-    var isLocked = false
-    /// A drag moved the picture to this position (stage pixels); `ended` once at its release.
-    var onDrag: ((CGPoint, _ ended: Bool) -> Void)?
-    /// A drag begins (true) or ends (false, after its last `onDrag`).
-    var onHold: ((Bool) -> Void)?
-    private var dragFrom: (mouse: NSPoint, translation: CGPoint)?
-
-    nonisolated override var isFlipped: Bool { true }
-    override var acceptsFirstResponder: Bool { false }
-    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-
-    /// The stage drawn inside the view: shape kept, a margin round it so a picture moved off it
-    /// can still be seen.
-    var stageRect: NSRect {
-        let inner = bounds.insetBy(dx: 12, dy: 12)
-        guard stage.width > 0, stage.height > 0, inner.width > 0, inner.height > 0 else { return .zero }
-        let s = min(inner.width / stage.width, inner.height / stage.height) * 0.8
-        let (w, h) = (stage.width * s, stage.height * s)
-        return NSRect(x: bounds.midX - w / 2, y: bounds.midY - h / 2, width: w, height: h)
-    }
-
-    /// The black the stage is drawn on: the largest box of the stage's shape in the view, centred,
-    /// so the preview keeps the stage's shape however tall or narrow the view is (the rest of the
-    /// view is left clear).
-    var backdropRect: NSRect {
-        guard stage.width > 0, stage.height > 0, bounds.width > 0, bounds.height > 0 else { return .zero }
-        let s = min(bounds.width / stage.width, bounds.height / stage.height)
-        let (w, h) = (stage.width * s, stage.height * s)
-        return NSRect(x: bounds.midX - w / 2, y: bounds.midY - h / 2, width: w, height: h)
-    }
-
-    /// View points per stage pixel.
-    private var pointsPerPixel: CGFloat {
-        stage.width > 0 ? stageRect.width / stage.width : 0
-    }
-
-    private func viewPoint(_ p: CGPoint) -> NSPoint {
-        let r = stageRect
-        return NSPoint(x: r.minX + p.x * pointsPerPixel, y: r.minY + p.y * pointsPerPixel)
-    }
-
-    override func draw(_ dirtyRect: NSRect) {
-        NSBezierPath.clip(bounds)
-        NSColor.black.setFill()
-        guard hasStage else {
-            bounds.fill()
-            let text = NSAttributedString(
-                string: loc("inspector.geometry.noStage"),
-                attributes: [
-                    .font: NSFont.systemFont(ofSize: NSFont.smallSystemFontSize),
-                    .foregroundColor: NSColor.secondaryLabelColor,
-                ])
-            let size = text.size()
-            text.draw(at: NSPoint(x: bounds.midX - size.width / 2, y: bounds.midY - size.height / 2))
-            return
-        }
-        let backdrop = backdropRect
-        backdrop.fill()
-        NSBezierPath.clip(backdrop)
-        let stageBox = stageRect
-        NSColor(white: 0.12, alpha: 1).setFill()
-        stageBox.fill()
-        if let picture, let corners = geometry.corners(picture: picture, stage: stage) {
-            let pts = corners.map(viewPoint)
-            let shape = NSBezierPath()
-            shape.move(to: pts[0])
-            shape.line(to: pts[1])
-            shape.line(to: pts[3])
-            shape.line(to: pts[2])
-            shape.close()
-            let tint = NSColor.systemYellow
-            if let image, image.size.width > 0, image.size.height > 0 {
-                // The media itself, carried by the picture's corners (moved, scaled, rotated): faint where
-                // it falls off the stage, as drawn on it, both by its opacity.
-                let (w, h) = (image.size.width, image.size.height)
-                let across = CGPoint(x: pts[1].x - pts[0].x, y: pts[1].y - pts[0].y)
-                let down = CGPoint(x: pts[2].x - pts[0].x, y: pts[2].y - pts[0].y)
-                let paint = { (fraction: CGFloat) in
-                    NSGraphicsContext.saveGraphicsState()
-                    let transform = NSAffineTransform()
-                    transform.transformStruct = NSAffineTransformStruct(
-                        m11: across.x / w, m12: across.y / w, m21: down.x / h, m22: down.y / h,
-                        tX: pts[0].x, tY: pts[0].y)
-                    transform.concat()
-                    image.draw(
-                        in: NSRect(x: 0, y: 0, width: w, height: h), from: .zero, operation: .sourceOver,
-                        fraction: fraction, respectFlipped: true, hints: nil)
-                    NSGraphicsContext.restoreGraphicsState()
-                }
-                paint(0.3 * max(geometry.opacity, 0.15))
-                NSGraphicsContext.saveGraphicsState()
-                NSBezierPath.clip(stageBox)
-                paint(max(geometry.opacity, 0.15))
-                NSGraphicsContext.restoreGraphicsState()
-            } else {
-                // Faint where it falls off the stage, stronger on it, both by its opacity.
-                tint.withAlphaComponent(0.25 * max(geometry.opacity, 0.15)).setFill()
-                shape.fill()
-                NSGraphicsContext.saveGraphicsState()
-                NSBezierPath.clip(stageBox)
-                tint.withAlphaComponent(0.55 * max(geometry.opacity, 0.15)).setFill()
-                shape.fill()
-                NSGraphicsContext.restoreGraphicsState()
-            }
-            tint.setStroke()
-            shape.lineWidth = 1
-            shape.stroke()
-            if !geometry.fillStage {
-                let a = viewPoint(geometry.anchorPoint(stage: stage))
-                let cross = NSBezierPath()
-                cross.move(to: NSPoint(x: a.x - 5, y: a.y))
-                cross.line(to: NSPoint(x: a.x + 5, y: a.y))
-                cross.move(to: NSPoint(x: a.x, y: a.y - 5))
-                cross.line(to: NSPoint(x: a.x, y: a.y + 5))
-                NSColor.systemTeal.setStroke()
-                cross.lineWidth = 1.5
-                cross.stroke()
-            }
-        }
-        NSColor.systemBlue.setStroke()
-        let outline = NSBezierPath(rect: stageBox.insetBy(dx: 0.5, dy: 0.5))
-        outline.lineWidth = 1
-        outline.stroke()
-    }
-
-    /// A drag can move the picture: custom mode, a picture to move, not locked.
-    var canDrag: Bool { !isLocked && hasStage && !geometry.fillStage && pointsPerPixel > 0 }
-
-    override func mouseDown(with event: NSEvent) {
-        guard canDrag else { return }
-        endDrag()
-        dragFrom = (convert(event.locationInWindow, from: nil), geometry.translation)
-        onHold?(true)
-    }
-
-    override func mouseDragged(with event: NSEvent) {
-        drag(to: convert(event.locationInWindow, from: nil), ended: false)
-    }
-
-    override func mouseUp(with event: NSEvent) { drag(to: convert(event.locationInWindow, from: nil), ended: true) }
-
-    /// Moves the picture by the pointer's travel since the press (y up on the stage), whole pixels.
-    func drag(to point: NSPoint, ended: Bool) {
-        guard let from = dragFrom else { return }
-        guard canDrag else {
-            dragFrom = nil
-            onHold?(false)
-            return
-        }
-        let k = pointsPerPixel
-        // Held within the position's range, so a long drag on a small thumbnail stops at the
-        // limit instead of being refused.
-        let r = GeometryControls.position.range
-        let limit = CGFloat(r.lowerBound)...CGFloat(r.upperBound)
-        let moved = CGPoint(
-            x: (from.translation.x + (point.x - from.mouse.x) / k).rounded().clamped(to: limit),
-            y: (from.translation.y - (point.y - from.mouse.y) / k).rounded().clamped(to: limit))
-        if ended { dragFrom = nil }
-        geometry.translation = moved
-        onDrag?(moved, ended)
-        if ended { onHold?(false) }
-    }
-
-    /// A press whose release is lost, the tab or window going, Show Mode: the drag ends where
-    /// it is (under Show Mode's lock nothing more is sent).
-    func endDrag() {
-        guard dragFrom != nil else { return }
-        dragFrom = nil
-        onDrag?(geometry.translation, true)
-        onHold?(false)
-    }
 }
 
 /// A Geometry number field: taking the focus (Tab included) scrolls it into view when the tab
@@ -289,18 +73,28 @@ final class GeometryField: NSTextField {
     }
 }
 
-/// What the Geometry tab's fields scroll over: top-down, as a form reads.
+/// What a Geometry tab's columns sit on: top-down, as a form reads.
 final class GeometryFieldsView: NSView {
     nonisolated override var isFlipped: Bool { true }
 }
 
-/// The Geometry tab's controls. Typed values and choices go out through `onEdit` as kind fields;
-/// a thumbnail drag sends each move with one coalesce key, so a drag is one undo step.
+/// A one-point rule between a Geometry tab's columns, and under the left column's top rows.
+final class GeometryRule: NSView {
+    override func draw(_ dirtyRect: NSRect) {
+        NSColor.separatorColor.setFill()
+        bounds.fill()
+    }
+}
+
+/// The Video cue's Geometry tab's controls. Typed values and choices go out through `onEdit` as kind
+/// fields; a preview drag, a scroll and a rotation drag send each move with one coalesce key, so
+/// each is one undo step.
 @MainActor
 final class GeometryControls: NSObject, NSTextFieldDelegate {
     let modePopup = NSPopUpButton()
     let stylePopup = NSPopUpButton()
     let layerField = GeometryField()
+    let layerStepper = NSStepper()
     let opacityField = GeometryField()
     let opacityReset = GeometryControls.resetButton("opacity")
     let smoothCheck = NSButton(checkboxWithTitle: loc("inspector.geometry.smooth"), target: nil, action: nil)
@@ -311,7 +105,7 @@ final class GeometryControls: NSObject, NSTextFieldDelegate {
     let scaleYField = GeometryField()
     let scaleLock = NSButton()
     let scaleReset = GeometryControls.resetButton("scale")
-    let rotationField = GeometryField()
+    let rotation = AxisRotationControl(prefix: "inspector-geometry")
     let rotationReset = GeometryControls.resetButton("rotation")
     let cropFields: [NSTextField] = VideoGeometry.cropEdges.map { _ in GeometryField() }
     let cropReset = GeometryControls.resetButton("crop")
@@ -322,44 +116,56 @@ final class GeometryControls: NSObject, NSTextFieldDelegate {
     /// The file whose frame the thumbnail holds or is being read for, so a render that keeps the
     /// file reads nothing.
     var shownMedia: String?
-    /// The scroll view the fields sit in (set when the tab is built).
+    /// The cue drawn last: a newly shown one clears the rotation box.
+    var shownCue: ModelID?
+    /// The scroll view the two columns sit in (set when the tab is built).
     weak var scroll: NSScrollView?
-    /// The least width the thumbnail keeps, whatever the inspector's width.
+    /// The least width the preview keeps before it is hidden (Q869).
     static let thumbnailLeast: CGFloat = 96
+    /// The columns' widths (QLab 5: 185 and 300 points, fixed; only the preview changes).
+    static let leftWidth: CGFloat = 185
+    static let middleWidth: CGFloat = 300
     /// The rows only custom mode has, and the style row only fill-stage mode has.
-    var customRows: [NSGridRow] = []
-    var styleRow: NSGridRow?
+    var customRows: [NSView] = []
+    var styleRow: NSView?
 
     /// Sends kind fields; `coalesce` joins a drag's moves into one undo step.
     var onEdit: (([String: JSONValue], _ coalesce: String?) -> Void)?
     /// Says why a typed value was not taken.
-    var onRefuse: ((String) -> Void)?
-    /// A thumbnail drag begins or ends: the inspector pins the cue it began on.
+    var onRefuse: ((String) -> Void)? {
+        didSet { rotation.onRefuse = onRefuse }
+    }
+    /// A preview or rotation drag begins or ends: the inspector pins the cue it began on.
     var onHold: ((Bool) -> Void)? {
-        get { thumbnail.onHold }
-        set { thumbnail.onHold = newValue }
+        didSet {
+            thumbnail.onHold = onHold
+            rotation.onHold = onHold
+        }
     }
     private(set) var shown = VideoGeometry()
     /// The field being typed in: a redraw leaves its text alone.
     private var typing: NSTextField?
     private var drags = 0
+    /// The orientation a rotation drag began from.
+    private var turnFrom: Orientation?
+    private var scrollGesture: (key: Int, last: Date)?
     var isLocked = false {
         didSet {
             for c in controls { c.isEnabled = !isLocked }
+            rotation.isLocked = isLocked
             thumbnail.isLocked = isLocked
             if isLocked { thumbnail.endDrag() }
         }
     }
 
     var numberFields: [NSTextField] {
-        [layerField, opacityField, xField, yField, scaleXField, scaleYField, rotationField, anchorXField, anchorYField]
-            + cropFields
+        [layerField, opacityField, xField, yField, scaleXField, scaleYField, anchorXField, anchorYField] + cropFields
     }
 
     var controls: [NSControl] {
         numberFields + [
-            modePopup, stylePopup, smoothCheck, scaleLock, opacityReset, positionReset, scaleReset, rotationReset,
-            cropReset, anchorReset,
+            modePopup, stylePopup, layerStepper, smoothCheck, scaleLock, opacityReset, positionReset, scaleReset,
+            rotationReset, cropReset, anchorReset,
         ]
     }
 
@@ -393,13 +199,17 @@ final class GeometryControls: NSObject, NSTextFieldDelegate {
         scaleLock.imagePosition = .imageOnly
         scaleLock.setButtonType(.toggle)
         scaleLock.toolTip = loc("inspector.geometry.scaleLock")
+        layerStepper.setAX("inspector-geometry-layer-stepper", label: loc("inspector.geometry.layer"))
+        layerStepper.minValue = 0
+        layerStepper.maxValue = 1000
+        layerStepper.increment = 1
+        layerStepper.controlSize = .small
         thumbnail.setAX("inspector-geometry-thumbnail", label: loc("inspector.geometry.thumbnail"))
         thumbnail.setAccessibilityElement(true)
         thumbnail.setAccessibilityRole(.image)
         let ids: [(NSTextField, String)] = [
             (layerField, "layer"), (opacityField, "opacity"), (xField, "x"), (yField, "y"), (scaleXField, "scale-x"),
-            (scaleYField, "scale-y"), (rotationField, "rotation"), (anchorXField, "anchor-x"),
-            (anchorYField, "anchor-y"),
+            (scaleYField, "scale-y"), (anchorXField, "anchor-x"), (anchorYField, "anchor-y"),
         ]
         for (f, id) in ids {
             f.setAX("inspector-geometry-\(id)", label: loc("inspector.geometry.field.\(id)"))
@@ -414,7 +224,7 @@ final class GeometryControls: NSObject, NSTextFieldDelegate {
             f.alignment = .right
             f.controlSize = .small
             f.font = .monospacedDigitSystemFont(ofSize: NSFont.smallSystemFontSize, weight: .regular)
-            f.widthAnchor.constraint(equalToConstant: 50).isActive = true
+            f.widthAnchor.constraint(equalToConstant: f === layerField ? 70 : 56).isActive = true
             f.setContentCompressionResistancePriority(.required, for: .horizontal)
         }
         for p in [modePopup, stylePopup] {
@@ -428,6 +238,8 @@ final class GeometryControls: NSObject, NSTextFieldDelegate {
             c.action = #selector(chosen(_:))
         }
         thumbnail.onDrag = { [weak self] moved, ended in self?.dragged(to: moved, ended: ended) }
+        thumbnail.onScale = { [weak self] scale in self?.scrolled(to: scale) }
+        rotation.onTurn = { [weak self] axis, degrees, ended in self?.turned(axis, degrees, ended: ended) }
     }
 
     // MARK: Showing
@@ -443,13 +255,13 @@ final class GeometryControls: NSObject, NSTextFieldDelegate {
         scaleLock.image = NSImage(
             systemSymbolName: g.scaleLocked ? "lock" : "lock.open",
             accessibilityDescription: loc("inspector.geometry.scaleLock"))
+        layerStepper.doubleValue = g.layer
         let texts: [(NSTextField, String)] =
             [
-                (layerField, Self.layerText(g.layer)), (opacityField, Self.number(g.opacity * 100)),
+                (layerField, Self.layerText(g.layer)), (opacityField, Self.number((g.opacity * 100).rounded())),
                 (xField, Self.number(g.translation.x)), (yField, Self.number(g.translation.y)),
                 (scaleXField, Self.number(g.scale.x)), (scaleYField, Self.number(g.scale.y)),
-                (rotationField, Self.number(g.rotation)), (anchorXField, Self.number(g.anchor.x)),
-                (anchorYField, Self.number(g.anchor.y)),
+                (anchorXField, Self.number(g.anchor.x)), (anchorYField, Self.number(g.anchor.y)),
             ] + zip(cropFields, g.crop.map(Self.number)).map { ($0, $1) }
         for (f, text) in texts where f !== typing && f.stringValue != text { f.stringValue = text }
         for r in customRows { r.isHidden = g.fillStage }
@@ -473,7 +285,11 @@ final class GeometryControls: NSObject, NSTextFieldDelegate {
 
     static let position = FieldRange(range: -65536...65536, whole: false, message: "inspector.geometry.range.position")
     static let scaleRange = FieldRange(range: -100...100, whole: false, message: "inspector.geometry.range.scale")
-    static let rotationRange = FieldRange(range: -360...360, whole: false, message: "inspector.geometry.range.rotation")
+    /// A Fade's single-axis turn (core `MAX_ROTATION`).
+    static let rotationRange = FieldRange(
+        range: -100_000...100_000, whole: false, message: "inspector.geometry.range.rotation")
+    /// The most one typed or dragged turn may be.
+    static let turnLimit = 100_000.0
     static let cropRange = FieldRange(range: 0...16384, whole: false, message: "inspector.geometry.range.crop")
     static let anchorRange = FieldRange(range: -65536...65536, whole: false, message: "inspector.geometry.range.anchor")
     /// In percent, as the field shows it (the engine's 0 to 1).
@@ -486,7 +302,6 @@ final class GeometryControls: NSObject, NSTextFieldDelegate {
         case opacityField: return Self.opacityRange
         case xField, yField: return Self.position
         case scaleXField, scaleYField: return Self.scaleRange
-        case rotationField: return Self.rotationRange
         case anchorXField, anchorYField: return Self.anchorRange
         default: return cropFields.contains { $0 === f } ? Self.cropRange : nil
         }
@@ -549,12 +364,14 @@ final class GeometryControls: NSObject, NSTextFieldDelegate {
         let text = f.stringValue.trimmingCharacters(in: .whitespaces)
         let g = shown
         let value = f === layerField ? Self.parseLayer(text) : Double(text)
-        guard let v = value, v.isFinite else {
+        guard var v = value, v.isFinite else {
             // An emptied field is no change; other text is said to be no number.
             if !text.isEmpty { onRefuse?(loc("inspector.geometry.notANumber")) }
             render(g, stage: thumbnail.stage, picture: thumbnail.picture)
             return
         }
+        // Whole percents, as QLab 5 takes them (findings: 12.5 becomes 13).
+        if f === opacityField { v = v.rounded() }
         if let range = range(of: f), !range.allows(v) {
             onRefuse?(loc(range.message))
             render(g, stage: thumbnail.stage, picture: thumbnail.picture)
@@ -574,8 +391,6 @@ final class GeometryControls: NSObject, NSTextFieldDelegate {
             fields["scale"] = g.scaleLocked ? VideoGeometry.pairJSON(CGPoint(x: v, y: v)) : .object(["x": .double(v)])
         case scaleYField where v != g.scale.y || (g.scaleLocked && v != g.scale.x):
             fields["scale"] = g.scaleLocked ? VideoGeometry.pairJSON(CGPoint(x: v, y: v)) : .object(["y": .double(v)])
-        case rotationField where v != g.rotation:
-            fields["rotation"] = .double(v)
         case anchorXField where v != g.anchor.x:
             fields["anchor"] = .object(["x": .double(v)])
         case anchorYField where v != g.anchor.y:
@@ -597,6 +412,8 @@ final class GeometryControls: NSObject, NSTextFieldDelegate {
         let g = shown
         let d = VideoGeometry()
         var fields: [String: JSONValue] = [:]
+        // The box reads 0 after a reset, whether or not the picture was turned.
+        if sender === rotationReset { rotation.clear() }
         switch sender {
         case modePopup:
             let fill = modePopup.indexOfSelectedItem == 0
@@ -606,6 +423,9 @@ final class GeometryControls: NSObject, NSTextFieldDelegate {
             if VideoGeometry.styles.indices.contains(i), VideoGeometry.styles[i] != g.fillStyle {
                 fields["fill_style"] = .string(VideoGeometry.styles[i])
             }
+        case layerStepper:
+            let v = layerStepper.doubleValue.rounded().clamped(to: 0...1000)
+            if v != g.layer { fields["layer"] = .int(Int64(v)) }
         case smoothCheck:
             fields["smooth"] = .bool(smoothCheck.state == .on)
         case scaleLock:
@@ -616,8 +436,8 @@ final class GeometryControls: NSObject, NSTextFieldDelegate {
             fields["translation"] = VideoGeometry.pairJSON(d.translation)
         case scaleReset where g.scale != d.scale:
             fields["scale"] = VideoGeometry.pairJSON(d.scale)
-        case rotationReset where g.rotation != d.rotation:
-            fields["rotation"] = .double(d.rotation)
+        case rotationReset where g.orientation != d.orientation:
+            fields["orientation"] = d.orientation.json
         case cropReset where g.crop != d.crop:
             fields["crop"] = VideoGeometry.cropJSON(d.crop)
         case anchorReset where g.anchor != d.anchor:
@@ -631,7 +451,7 @@ final class GeometryControls: NSObject, NSTextFieldDelegate {
         onEdit?(fields, nil)
     }
 
-    /// A thumbnail drag's move: the position fields follow at once, and every move of one drag
+    /// A preview drag's move: the position fields follow at once, and every move of one drag
     /// shares a coalesce key, so the drag is one undo step.
     func dragged(to moved: CGPoint, ended: Bool) {
         guard !isLocked else { return }
@@ -644,121 +464,114 @@ final class GeometryControls: NSObject, NSTextFieldDelegate {
             "geometry:drag:\(InspectorViewController.launchToken):\(drags)")
         if ended { drags += 1 }
     }
+
+    /// A scroll on the preview: the scale, one undo step per burst of scrolling.
+    func scrolled(to scale: CGPoint) {
+        guard !isLocked else { return }
+        let now = Date()
+        if scrollGesture.map({ now.timeIntervalSince($0.last) > 0.5 }) ?? true {
+            drags += 1
+            scrollGesture = (drags, now)
+        } else {
+            scrollGesture?.last = now
+        }
+        var g = shown
+        g.scale = scale
+        render(g, stage: thumbnail.stage, picture: thumbnail.picture)
+        onEdit?(
+            ["scale": VideoGeometry.pairJSON(scale)],
+            "geometry:scroll:\(InspectorViewController.launchToken):\(scrollGesture?.key ?? 0)")
+    }
+
+    /// A rotation drag's move, or a typed turn: the picture turns `degrees` about `axis` from where
+    /// it was at the press; a drag's moves are one undo step.
+    func turned(_ axis: StageAxis, _ degrees: Double, ended: Bool) {
+        guard !isLocked else { return }
+        let from = turnFrom ?? shown.orientation
+        turnFrom = ended ? nil : from
+        var g = shown
+        g.orientation = from.then(.about(axis, degrees))
+        render(g, stage: thumbnail.stage, picture: thumbnail.picture)
+        onEdit?(["orientation": g.orientation.json], "geometry:turn:\(InspectorViewController.launchToken):\(drags)")
+        if ended { drags += 1 }
+    }
 }
 
 extension InspectorViewController {
-    /// The Geometry tab (QLab 5 manual pp. 212-214; UI map `inspector.video.geometry`): mode, style,
-    /// layer, opacity and smoothing on the left; in custom mode the position, scale with its lock,
-    /// rotation, crop and anchor beside them, each with a reset; the thumbnail fills the rest.
+    /// The Geometry tab (QLab 5 manual pp. 212-214; UI map `inspector.video.geometry`, its demo
+    /// captures): three columns as QLab lays them out. Left: mode over layer, and in custom mode
+    /// the crop as four boxes in a cross. Middle: opacity, its reset and smoothing; under them the
+    /// style (fill stage) or translation, scale with its lock, rotation's axis buttons and anchor,
+    /// each with a reset (custom). Right: the preview, taking what is left.
     func geometryTab() -> NSTabViewItem {
         let g = geometry
         g.onEdit = { [weak self] fields, coalesce in self?.sendGeometry(fields, coalesce: coalesce) }
         g.onRefuse = { [weak self] message in self?.showRefusal(message) }
         g.onHold = { [weak self] on in self?.gestureHold(on) }
-        func label(_ key: String) -> NSTextField {
-            let l = NSTextField(labelWithString: loc(key))
-            l.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
-            l.textColor = .secondaryLabelColor
-            l.alignment = .right
-            return l
-        }
-        func line(_ views: [NSView]) -> NSStackView {
-            let s = NSStackView(views: views)
-            s.spacing = 4
-            return s
-        }
-        let percent = label("inspector.geometry.percent")
+        let percent = GeometryColumns.label("inspector.geometry.percent")
         percent.alignment = .left
+        let layerLine = GeometryColumns.line([g.layerField, g.layerStepper])
         let left = NSGridView(views: [
-            [label("inspector.geometry.mode"), g.modePopup],
-            [label("inspector.geometry.style"), g.stylePopup],
-            [label("inspector.geometry.layer"), g.layerField],
-            [label("inspector.geometry.opacity"), line([g.opacityField, percent, g.opacityReset])],
-            [NSGridCell.emptyContentView, g.smoothCheck],
+            [GeometryColumns.label("inspector.geometry.mode"), g.modePopup],
+            [GeometryColumns.label("inspector.geometry.layer"), layerLine],
         ])
-        g.styleRow = left.row(at: 1)
-        // The grid sized its value column by the narrowest view and squeezed the pop-ups and the
-        // opacity line; the column is as wide as its widest control needs.
-        left.column(at: 1).width = 140
-        let right = NSGridView(views: [
-            [label("inspector.geometry.position"), line([g.xField, g.yField, g.positionReset])],
-            [label("inspector.geometry.scale"), line([g.scaleXField, g.scaleLock, g.scaleYField, g.scaleReset])],
-            [label("inspector.geometry.rotation"), line([g.rotationField, g.rotationReset])],
-            [label("inspector.geometry.crop"), line(g.cropFields + [g.cropReset])],
-            [label("inspector.geometry.anchor"), line([g.anchorXField, g.anchorYField, g.anchorReset])],
+        g.modePopup.widthAnchor.constraint(equalToConstant: 94).isActive = true
+        // Crop, custom mode only: a cross of top, left and right, bottom, the top and bottom boxes
+        // centred over the gap between left and right, the reset beside the bottom box.
+        let cropRule = GeometryRule()
+        let crop = GeometryColumns.cross(
+            top: g.cropFields[0], left: g.cropFields[2], right: g.cropFields[3], bottom: g.cropFields[1],
+            reset: g.cropReset)
+        let cropLabel = GeometryColumns.label("inspector.geometry.crop")
+        let cropRow = NSStackView(views: [cropLabel, crop])
+        cropRow.alignment = .centerY
+        cropRow.spacing = 8
+        let leftColumn = GeometryColumns.stack([left, cropRule, cropRow])
+        cropRule.heightAnchor.constraint(equalToConstant: 1).isActive = true
+        cropRule.widthAnchor.constraint(equalTo: leftColumn.widthAnchor).isActive = true
+        let opacityLine = GeometryColumns.line([g.opacityField, percent, g.opacityReset, g.smoothCheck])
+        let middle = NSGridView(views: [
+            [GeometryColumns.label("inspector.geometry.opacity"), opacityLine],
+            [GeometryColumns.label("inspector.geometry.style"), g.stylePopup],
+            [
+                GeometryColumns.label("inspector.geometry.position"),
+                GeometryColumns.line([g.xField, g.yField, g.positionReset]),
+            ],
+            [
+                GeometryColumns.label("inspector.geometry.scale"),
+                GeometryColumns.line([g.scaleXField, g.scaleLock, g.scaleYField, g.scaleReset]),
+            ],
+            [
+                GeometryColumns.label("inspector.geometry.rotation"),
+                GeometryColumns.line([g.rotation.row, g.rotationReset]),
+            ],
+            [
+                GeometryColumns.label("inspector.geometry.anchor"),
+                GeometryColumns.line([g.anchorXField, g.anchorYField, g.anchorReset]),
+            ],
         ])
-        g.customRows = (0..<right.numberOfRows).map { right.row(at: $0) }
-        for grid in [left, right] {
-            grid.rowSpacing = 6
-            grid.columnSpacing = 6
+        g.stylePopup.widthAnchor.constraint(equalToConstant: 88).isActive = true
+        for grid in [left, middle] {
+            grid.rowSpacing = 12
+            grid.columnSpacing = 8
             grid.rowAlignment = .firstBaseline
             grid.column(at: 0).xPlacement = .trailing
-            grid.setContentHuggingPriority(.required, for: .horizontal)
-            grid.setContentCompressionResistancePriority(.required, for: .horizontal)
         }
-        g.thumbnail.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .horizontal)
-        g.thumbnail.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(1), for: .horizontal)
-        g.thumbnail.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(1), for: .vertical)
-        // Fixed-size grids side by side, the thumbnail taking what is left; a short tab clips
-        // the grids at the bottom, never at the side.
-        // The fields scroll (as the Levels tab's matrix does) when the tab is shorter or narrower
-        // than they are, so none is ever drawn outside the panel; the thumbnail keeps at least
-        // `thumbnailLeast` points of the width, scaled down, and takes what the fields leave.
-        let fields = GeometryFieldsView()
-        for v in [left, right] as [NSView] {
-            v.translatesAutoresizingMaskIntoConstraints = false
-            fields.addSubview(v)
-        }
-        let scroll = NSScrollView()
-        scroll.setAX("inspector-geometry-scroll")
-        scroll.documentView = fields
-        scroll.hasVerticalScroller = true
-        scroll.hasHorizontalScroller = true
-        scroll.autohidesScrollers = true
-        scroll.drawsBackground = false
-        scroll.borderType = .noBorder
-        g.scroll = scroll
-        let content = NSView()
-        for v in [scroll, g.thumbnail] as [NSView] {
-            v.translatesAutoresizingMaskIntoConstraints = false
-            content.addSubview(v)
-        }
-        fields.translatesAutoresizingMaskIntoConstraints = false
-        let clip = scroll.contentView
-        // As wide as the fields need when there is room, so the thumbnail takes the rest.
-        let fit = scroll.widthAnchor.constraint(equalTo: fields.widthAnchor)
-        fit.priority = .defaultHigh
-        NSLayoutConstraint.activate([
-            fields.topAnchor.constraint(equalTo: clip.topAnchor),
-            fields.leadingAnchor.constraint(equalTo: clip.leadingAnchor),
-            left.topAnchor.constraint(equalTo: fields.topAnchor, constant: 10),
-            left.leadingAnchor.constraint(equalTo: fields.leadingAnchor, constant: 12),
-            left.bottomAnchor.constraint(lessThanOrEqualTo: fields.bottomAnchor, constant: -8),
-            right.topAnchor.constraint(equalTo: fields.topAnchor, constant: 10),
-            right.leadingAnchor.constraint(equalTo: left.trailingAnchor, constant: 18),
-            right.trailingAnchor.constraint(equalTo: fields.trailingAnchor),
-            right.bottomAnchor.constraint(lessThanOrEqualTo: fields.bottomAnchor, constant: -8),
-            scroll.topAnchor.constraint(equalTo: content.topAnchor),
-            scroll.bottomAnchor.constraint(equalTo: content.bottomAnchor),
-            scroll.leadingAnchor.constraint(equalTo: content.leadingAnchor),
-            scroll.widthAnchor.constraint(lessThanOrEqualTo: fields.widthAnchor),
-            fit,
-            g.thumbnail.topAnchor.constraint(equalTo: content.topAnchor, constant: 8),
-            g.thumbnail.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -8),
-            g.thumbnail.leadingAnchor.constraint(equalTo: scroll.trailingAnchor, constant: 16),
-            g.thumbnail.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -12),
-            g.thumbnail.widthAnchor.constraint(greaterThanOrEqualToConstant: GeometryControls.thumbnailLeast),
-        ])
-        for p in [g.modePopup, g.stylePopup] {
-            p.widthAnchor.constraint(greaterThanOrEqualToConstant: 116).isActive = true
-            p.setContentCompressionResistancePriority(.required, for: .horizontal)
-        }
-        for v in [g.smoothCheck, percent] as [NSView] {
-            v.setContentCompressionResistancePriority(.required, for: .horizontal)
-        }
+        middle.column(at: 0).width = 78
+        left.column(at: 0).width = 58
+        let rows = (0..<middle.numberOfRows).map { middle.row(at: $0) }
+        let styleGridRow = rows[1]
+        let customGridRows = Array(rows[2...])
+        let fields = GeometryColumns.build(
+            left: leftColumn, middle: middle, preview: g.thumbnail, root: "inspector-geometry",
+            leftWidth: GeometryControls.leftWidth, middleWidth: GeometryControls.middleWidth)
+        g.scroll = fields.scroll
+        // A grid row hides its views but keeps its height; the row itself is hidden instead.
+        g.styleRow = RowHider(rows: [styleGridRow])
+        g.customRows = [RowHider(rows: customGridRows), cropRule, cropRow]
         let item = NSTabViewItem(identifier: "geometry")
         item.label = loc("inspector.tab.geometry")
-        item.view = content
+        item.view = fields.view
         return item
     }
 
@@ -777,14 +590,21 @@ extension InspectorViewController {
             return CGSize(width: w, height: h)
         }
         let picture = store.mediaDurations[cue.id]?.picture.map { CGSize(width: $0.width, height: $0.height) }
+        if geometry.shownCue != cue.id {
+            geometry.shownCue = cue.id
+            geometry.rotation.clear()
+        }
         geometry.render(VideoGeometry(kind: cue.raw["kind"]), stage: stage, picture: picture)
+        // A picture not probed yet (no file, missing) is drawn as the stage's shape, named.
+        if picture == nil, let stage { geometry.thumbnail.picture = stage }
+        geometry.thumbnail.label = cue.displayName
         geometry.isLocked = isLocked
-        loadMediaFrame(for: cue)
+        loadMediaFrame(for: cue, into: geometry.thumbnail, shown: \.geometry.shownMedia)
     }
 
     /// The Geometry tab is the one shown.
     var geometryTabShown: Bool {
-        (tabView.selectedTabViewItem?.identifier as? String) == "geometry"
+        ["geometry", "fadeGeometry"].contains(tabView.selectedTabViewItem?.identifier as? String)
     }
 
     /// A volume the engine reports as not answering: its files are not opened for a picture.
@@ -795,32 +615,35 @@ extension InspectorViewController {
         }
     }
 
-    /// The cue's media for the Geometry thumbnail: read only while the Geometry tab is shown, when the
-    /// shown file changes, on a queue of its own and never from a volume known to be stalled; a read
-    /// for a file no longer shown is cancelled and never drawn. Until it is in (or when it cannot be
-    /// read) the thumbnail draws the picture's shape alone.
-    func loadMediaFrame(for cue: Cue) {
+    /// The cue's media for a Geometry preview: read only while a Geometry tab is shown, when the
+    /// shown file changes, on a queue of its own and never from a volume known to be stalled; a
+    /// read for a file no longer shown is cancelled and never drawn. Until it is in (or when it
+    /// cannot be read) the preview draws the picture's outline alone.
+    func loadMediaFrame(
+        for cue: Cue, into thumbnail: GeometryThumbnail,
+        shown: ReferenceWritableKeyPath<InspectorViewController, String?>
+    ) {
         guard geometryTabShown else { return }
         let media = cue.raw["kind"]?["media"]?.stringValue
         let url = CueRowMenu.mediaURL(media, showPath: store.document?.path)
         let probe = store.mediaDurations[cue.id]?.picture
         let still = probe?.type == "still"
         let key = probe != nil ? url.map { "\($0.path)|\(still)" } : nil
-        guard key != geometry.shownMedia else { return }
+        guard key != self[keyPath: shown] else { return }
         mediaFrameTask?.cancel()
         mediaFrameTask = nil
-        geometry.shownMedia = key
-        geometry.thumbnail.image = nil
+        self[keyPath: shown] = key
+        thumbnail.image = nil
         guard let key, let url, !mediaVolumeStalled else { return }
-        mediaFrameTask = Task { @MainActor [weak self] in
+        mediaFrameTask = Task { @MainActor [weak self, weak thumbnail] in
             let image = await MediaFrame.load(url: url, still: still)
-            guard !Task.isCancelled, let self, self.geometry.shownMedia == key else { return }
-            self.geometry.thumbnail.image = image
+            guard !Task.isCancelled, let self, self[keyPath: shown] == key else { return }
+            thumbnail?.image = image
         }
     }
 
-    /// Sends geometry fields for the shown Video cue, or during a thumbnail drag the cue the drag
-    /// began on whatever is selected now: one undo step each, a drag's moves one.
+    /// Sends geometry fields for the shown Video cue, or during a drag the cue the drag began on
+    /// whatever is selected now: one undo step each, a drag's moves one.
     func sendGeometry(_ fields: [String: JSONValue], coalesce: String?) {
         guard let cue = cueForKindEdit, cue.kindType == "video" else { return }
         send(
@@ -830,5 +653,186 @@ extension InspectorViewController {
         // Shown with the edit before the engine answers, so the next field typed (y after x)
         // builds on it, not on the value the model still holds.
         if let cue = cueForKindEdit, let model = store.model { renderGeometry(cue, model: model) }
+    }
+}
+
+/// Grid rows shown or hidden together (an `NSGridRow` is no view).
+final class RowHider: NSView {
+    let rows: [NSGridRow]
+    init(rows: [NSGridRow]) {
+        self.rows = rows
+        super.init(frame: .zero)
+    }
+
+    required init?(coder: NSCoder) { fatalError("not used") }
+
+    override var isHidden: Bool {
+        get { rows.first?.isHidden ?? true }
+        set { for r in rows { r.isHidden = newValue } }
+    }
+}
+
+/// How a Geometry tab is laid out (the Video cue's and the Fade cue's): a left and a middle column
+/// of fixed widths with a rule between them, scrolled together when the tab is too short or
+/// narrow, and the preview to their right taking the rest of the width, hidden when under its
+/// least width (Q869).
+@MainActor
+enum GeometryColumns {
+    struct Built {
+        let view: NSView
+        let scroll: NSScrollView
+    }
+
+    static func label(_ key: String) -> NSTextField {
+        let l = NSTextField(labelWithString: loc(key))
+        l.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        l.textColor = .secondaryLabelColor
+        l.alignment = .right
+        l.setContentCompressionResistancePriority(.required, for: .horizontal)
+        return l
+    }
+
+    static func line(_ views: [NSView]) -> NSStackView {
+        let s = NSStackView(views: views)
+        s.spacing = 4
+        s.alignment = .firstBaseline
+        return s
+    }
+
+    /// Four boxes in a cross: `left` and `right` side by side, `top` over and `bottom` under the
+    /// gap between them, `reset` just right of `bottom` (never moving it off centre).
+    static func cross(top: NSView, left: NSView, right: NSView, bottom: NSView, reset: NSView) -> NSView {
+        let cross = NSView()
+        for v in [top, left, right, bottom, reset] {
+            v.translatesAutoresizingMaskIntoConstraints = false
+            cross.addSubview(v)
+        }
+        let (gap, line): (CGFloat, CGFloat) = (6, 3)
+        NSLayoutConstraint.activate([
+            left.leadingAnchor.constraint(equalTo: cross.leadingAnchor),
+            right.leadingAnchor.constraint(equalTo: left.trailingAnchor, constant: gap),
+            right.trailingAnchor.constraint(equalTo: cross.trailingAnchor),
+            right.widthAnchor.constraint(equalTo: left.widthAnchor),
+            top.centerXAnchor.constraint(equalTo: cross.centerXAnchor),
+            bottom.centerXAnchor.constraint(equalTo: cross.centerXAnchor),
+            reset.leadingAnchor.constraint(equalTo: bottom.trailingAnchor, constant: 4),
+            reset.trailingAnchor.constraint(lessThanOrEqualTo: cross.trailingAnchor),
+            top.topAnchor.constraint(equalTo: cross.topAnchor),
+            left.topAnchor.constraint(equalTo: top.bottomAnchor, constant: line),
+            right.centerYAnchor.constraint(equalTo: left.centerYAnchor),
+            bottom.topAnchor.constraint(equalTo: left.bottomAnchor, constant: line),
+            bottom.bottomAnchor.constraint(equalTo: cross.bottomAnchor),
+            reset.centerYAnchor.constraint(equalTo: bottom.centerYAnchor),
+        ])
+        return cross
+    }
+
+    static func stack(_ views: [NSView]) -> NSStackView {
+        let s = NSStackView(views: views)
+        s.orientation = .vertical
+        s.alignment = .leading
+        s.spacing = 12
+        return s
+    }
+
+    /// `left` (its foot, if any, pinned to the bottom of the visible tab) and `middle` side by side
+    /// at their widths in a scroll view, `preview` beyond them.
+    static func build(
+        left: NSView, foot: NSView? = nil, middle: NSView, preview: NSView, root: String, leftWidth: CGFloat,
+        middleWidth: CGFloat
+    ) -> Built {
+        let fields = GeometryFieldsView()
+        let rule = GeometryRule()
+        let edge = GeometryRule()
+        for v in [left, rule, middle] {
+            v.translatesAutoresizingMaskIntoConstraints = false
+            fields.addSubview(v)
+        }
+        let scroll = NSScrollView()
+        scroll.setAX("\(root)-scroll")
+        scroll.documentView = fields
+        scroll.hasVerticalScroller = true
+        scroll.hasHorizontalScroller = true
+        scroll.autohidesScrollers = true
+        scroll.drawsBackground = false
+        scroll.borderType = .noBorder
+        let content = GeometryContainer()
+        content.preview = preview
+        for v in [scroll, edge, preview] as [NSView] {
+            v.translatesAutoresizingMaskIntoConstraints = false
+            content.addSubview(v)
+        }
+        fields.translatesAutoresizingMaskIntoConstraints = false
+        let clip = scroll.contentView
+        let width = leftWidth + middleWidth + 1
+        // The fields fill the visible height (the foot sits at its bottom) unless they need more. Weaker than the
+        // inspector's own height (300), so the fields never hold the inspector open: dragged to its least height,
+        // the fields scroll.
+        let tall = fields.heightAnchor.constraint(equalTo: clip.heightAnchor)
+        tall.priority = NSLayoutConstraint.Priority(250)
+        var constraints = [
+            fields.topAnchor.constraint(equalTo: clip.topAnchor),
+            fields.leadingAnchor.constraint(equalTo: clip.leadingAnchor),
+            fields.widthAnchor.constraint(equalToConstant: width),
+            tall,
+            left.topAnchor.constraint(equalTo: fields.topAnchor, constant: 12),
+            left.leadingAnchor.constraint(equalTo: fields.leadingAnchor, constant: 12),
+            left.trailingAnchor.constraint(lessThanOrEqualTo: rule.leadingAnchor, constant: -8),
+            left.bottomAnchor.constraint(lessThanOrEqualTo: fields.bottomAnchor, constant: -10),
+            rule.topAnchor.constraint(equalTo: fields.topAnchor),
+            rule.bottomAnchor.constraint(equalTo: fields.bottomAnchor),
+            rule.leadingAnchor.constraint(equalTo: fields.leadingAnchor, constant: leftWidth),
+            rule.widthAnchor.constraint(equalToConstant: 1),
+            middle.topAnchor.constraint(equalTo: fields.topAnchor, constant: 12),
+            middle.leadingAnchor.constraint(equalTo: rule.trailingAnchor, constant: 12),
+            middle.trailingAnchor.constraint(lessThanOrEqualTo: fields.trailingAnchor, constant: -6),
+            middle.bottomAnchor.constraint(lessThanOrEqualTo: fields.bottomAnchor, constant: -10),
+            scroll.topAnchor.constraint(equalTo: content.topAnchor),
+            scroll.bottomAnchor.constraint(equalTo: content.bottomAnchor),
+            scroll.leadingAnchor.constraint(equalTo: content.leadingAnchor),
+            edge.topAnchor.constraint(equalTo: content.topAnchor),
+            edge.bottomAnchor.constraint(equalTo: content.bottomAnchor),
+            edge.leadingAnchor.constraint(equalTo: scroll.trailingAnchor),
+            edge.widthAnchor.constraint(equalToConstant: 1),
+            preview.topAnchor.constraint(equalTo: content.topAnchor),
+            preview.bottomAnchor.constraint(equalTo: content.bottomAnchor),
+            preview.leadingAnchor.constraint(equalTo: edge.trailingAnchor),
+            preview.trailingAnchor.constraint(equalTo: content.trailingAnchor),
+        ]
+        if let foot {
+            foot.translatesAutoresizingMaskIntoConstraints = false
+            fields.addSubview(foot)
+            constraints += [
+                foot.leadingAnchor.constraint(equalTo: fields.leadingAnchor, constant: 12),
+                foot.trailingAnchor.constraint(lessThanOrEqualTo: rule.leadingAnchor, constant: -8),
+                foot.bottomAnchor.constraint(equalTo: fields.bottomAnchor, constant: -10),
+                foot.topAnchor.constraint(greaterThanOrEqualTo: left.bottomAnchor, constant: 16),
+            ]
+        }
+        // The columns keep their width while the preview can give way; past its least width the
+        // preview goes and the columns scroll sideways (Q869).
+        let full = scroll.widthAnchor.constraint(equalToConstant: width)
+        full.priority = NSLayoutConstraint.Priority(NSLayoutConstraint.Priority.windowSizeStayPut.rawValue - 10)
+        constraints += [full, scroll.widthAnchor.constraint(lessThanOrEqualToConstant: width)]
+        NSLayoutConstraint.activate(constraints)
+        content.columnsWidth = width
+        preview.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .horizontal)
+        preview.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(1), for: .horizontal)
+        preview.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(1), for: .vertical)
+        return Built(view: content, scroll: scroll)
+    }
+}
+
+/// A Geometry tab's view: hides its preview when the tab leaves it less than its least width.
+final class GeometryContainer: NSView {
+    weak var preview: NSView?
+    var columnsWidth: CGFloat = 0
+    /// Whether a Fade's tab shows Path mode, where its path's panel stands in the preview's place.
+    var pathMode: (() -> Bool)?
+
+    override func layout() {
+        super.layout()
+        let room = bounds.width - columnsWidth - 1
+        preview?.isHidden = room < GeometryControls.thumbnailLeast || pathMode?() == true
     }
 }

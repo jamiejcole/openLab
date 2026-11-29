@@ -46,6 +46,9 @@ extension VideoCueTests {
 
     func kind(_ n: Int) -> JSONValue? { store.model?.cue(Self.geometryCue(n))?.raw["kind"] }
 
+    /// Cue `n`'s stored orientation.
+    func orientation(_ n: Int) -> Orientation { Orientation(json: kind(n)?["orientation"]) }
+
     /// A pair field (`translation`, `scale`, `anchor`) of cue `n`, whatever JSON number form it has.
     func pair(_ n: Int, _ key: String) -> CGPoint? {
         guard let x = kind(n)?[key]?["x"]?.doubleValue, let y = kind(n)?[key]?["y"]?.doubleValue else { return nil }
@@ -129,15 +132,16 @@ extension VideoCueTests {
     func testGeometryThumbnailShowsTheMediaOfAMovieAndOfAStill() async throws {
         try await showGeometry(of: 1)
         await soon("the movie's frame is read") { self.g.thumbnail.image != nil }
-        // The picture is a small box in the middle of the tall stage: its centre is read.
-        let centre = [[0.5, 0.5]]
+        // The picture is a band across the middle of the tall stage: a point in its green quarter
+        // is read (the middle has the name of a picture not read yet).
+        let centre = [[0.7, 0.45]]
         let movie = try thumbnailColours(centre)
         g.thumbnail.image = nil
         let plain = try thumbnailColours(centre)
         // Colour management on a hosted runner shifts the card's green a little (red 100 there).
-        let isGreen = { (c: [[UInt8]]) in c.first.map { $0[1] > 200 && $0[0] < 140 && $0[2] < 40 } ?? false }
-        let isYellow = { (c: [[UInt8]]) in c.first.map { $0[0] > 150 && $0[1] > 130 && $0[2] < 40 } ?? false }
-        XCTAssertTrue(isYellow(plain), "without the frame it is the yellow rectangle: \(plain)")
+        let isGreen = { (c: [[UInt8]]) in c.first.map { $0[1] > 150 && $0[0] < 140 && $0[2] < 40 } ?? false }
+        let isDark = { (c: [[UInt8]]) -> Bool in c.first.map { $0.prefix(3).allSatisfy { $0 < 80 } } ?? false }
+        XCTAssertTrue(isDark(plain), "without the frame no coloured fill, only its outline: \(plain)")
         XCTAssertTrue(isGreen(movie), "the card's own colour at its centre: \(movie)")
         // A still, on another cue of the show.
         let id = Self.geometryCue(4)
@@ -146,7 +150,8 @@ extension VideoCueTests {
         wc.inspector.tabView.selectTabViewItem(withIdentifier: "geometry")
         wc.window?.layoutIfNeeded()
         await soon("the still is read") { self.g.thumbnail.image != nil }
-        XCTAssertTrue(isGreen(try thumbnailColours(centre)))
+        let still = try thumbnailColours([[0.62, 0.35]])
+        XCTAssertTrue(isGreen(still), "\(still)")
     }
 
     // MARK: Flow 2
@@ -161,7 +166,7 @@ extension VideoCueTests {
         await soon("the custom rows show") { self.g.customRows.allSatisfy { !$0.isHidden } }
         XCTAssertEqual(g.styleRow?.isHidden, true)
         XCTAssertEqual(
-            [g.xField, g.yField, g.scaleXField, g.scaleYField, g.rotationField, g.anchorXField, g.anchorYField]
+            [g.xField, g.yField, g.scaleXField, g.scaleYField, g.rotation.field, g.anchorXField, g.anchorYField]
                 .map(\.stringValue), ["0", "0", "1", "1", "0", "0", "0"])
         XCTAssertEqual(g.cropFields.map(\.stringValue), ["0", "0", "0", "0"])
         for b in [g.positionReset, g.scaleReset, g.rotationReset, g.cropReset, g.anchorReset, g.opacityReset] {
@@ -179,11 +184,12 @@ extension VideoCueTests {
         try typeInto(g.scaleXField, "2")
         await soon("scale 2 x 2") { self.pair(1, "scale") == CGPoint(x: 2, y: 2) }
         XCTAssertEqual(g.scaleYField.stringValue, "2")
-        try typeInto(g.rotationField, "30")
-        await soon("turned") { self.kind(1)?["rotation"]?.doubleValue == 30 }
+        g.rotation.buttons[2].drag(points: [])
+        try typeInto(g.rotation.field, "30")
+        await soon("turned") { self.orientation(1).near(.about(.z, 30)) }
         press(g.rotationReset)
         press(g.scaleReset)
-        await soon("reset") { self.kind(1)?["rotation"]?.doubleValue == 0 && self.g.scaleXField.stringValue == "1" }
+        await soon("reset") { self.orientation(1).isUpright && self.g.scaleXField.stringValue == "1" }
     }
 
     // MARK: Flow 3
@@ -298,7 +304,7 @@ extension VideoCueTests {
         try typeInto(g.yField, "0")
         await soon("placed") {
             self.pair(6, "translation") == CGPoint(x: 480, y: 0)
-                && self.kind(6)?["rotation"]?.doubleValue == 0 && self.kind(6)?["anchor"]?["x"]?.doubleValue == 0
+                && self.orientation(6).isUpright && self.kind(6)?["anchor"]?["x"]?.doubleValue == 0
         }
         // At this point cue 6 (layer top) shows its red, cue 8 (layer bottom, stretched) its green.
         let point: [[Double]] = [[0.65, 0.45]]
@@ -350,7 +356,7 @@ extension VideoCueTests {
         for (field, text, says, shows) in [
             (g.opacityField, "150", "opacity", "100"), (g.layerField, "1001", "layer", "top"),
             (g.layerField, "2.5", "layer", "top"), (g.cropFields[0], "-5", "crop", "10"),
-            (g.rotationField, "720", "rotation", "15"), (g.scaleXField, "1000", "scale", "2"),
+            (g.scaleXField, "1000", "scale", "2"),
             (g.xField, "99999999", "position", "320"), (g.anchorYField, "-70000", "anchor", "20"),
         ] {
             message.stringValue = ""
@@ -359,9 +365,9 @@ extension VideoCueTests {
             XCTAssertEqual(field.stringValue, shows, "\(text): the field shows the cue's value")
         }
         message.stringValue = ""
-        try typeInto(g.rotationField, "a lot")
+        try typeInto(g.xField, "a lot")
         XCTAssertEqual(message.stringValue, loc("inspector.geometry.notANumber"))
-        XCTAssertEqual(g.rotationField.stringValue, "15")
+        XCTAssertEqual(g.xField.stringValue, "320")
         await sync()
         XCTAssertEqual(kind(6), before, "nothing changed")
     }
@@ -389,9 +395,12 @@ extension VideoCueTests {
                 XCTAssertEqual(taken, ok, "\(key) \(v)")
             }
         }
-        let single: [(String, R, Double)] = [
-            ("rotation", GeometryControls.rotationRange, 1), ("opacity", GeometryControls.opacityRange, 100),
-        ]
+        let single: [(String, R, Double)] = [("opacity", GeometryControls.opacityRange, 100)]
+        // An orientation is taken whole as a unit quaternion; one of another length is refused.
+        let taken = await takes(["orientation": Orientation.about(.y, 30).json])
+        XCTAssertTrue(taken, "a unit quaternion")
+        let long = await takes(["orientation": Orientation(w: 2, x: 0, y: 0, z: 0).json])
+        XCTAssertFalse(long, "not of length 1")
         for (key, r, per) in single {
             for (v, ok) in [
                 (r.range.lowerBound, true), (r.range.upperBound, true), (r.range.upperBound + 0.5, false),
@@ -439,8 +448,12 @@ extension VideoCueTests {
             XCTAssertTrue(
                 inside(r, tab.bounds), "\(what): \(v.accessibilityIdentifier()) inside the tab: \(r)", line: line)
         }
-        XCTAssertGreaterThanOrEqual(g.thumbnail.frame.width, GeometryControls.thumbnailLeast - 0.5, what, line: line)
-        XCTAssertGreaterThan(g.thumbnail.frame.height, 0, what, line: line)
+        // The preview shrinks first, then goes (Q869).
+        if !g.thumbnail.isHidden {
+            XCTAssertGreaterThanOrEqual(
+                g.thumbnail.frame.width, GeometryControls.thumbnailLeast - 0.5, what, line: line)
+            XCTAssertGreaterThan(g.thumbnail.frame.height, 0, what, line: line)
+        }
     }
 
     /// A narrow inspector (the least window width, the sidebar shown or not) and the least

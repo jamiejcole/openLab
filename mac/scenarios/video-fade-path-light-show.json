@@ -1,0 +1,33 @@
+{
+  "about": "A Fade's Path mode in light appearance (#870): a drawn rounded path with merge, the Show Mode lock, then the least window.",
+  "show": "VideoSound",
+  "displays": "V1:1920x1080",
+  "appearance": "light",
+  "media": {
+    "media/talk.mov": {"seconds": 20, "sound": "pcm:2:48000"},
+    "media/tracks.mov": {"seconds": 6, "sound": "pcm:2:48000+pcm:6:44100"},
+    "media/silent.mov": 4,
+    "media/still.png": 1,
+    "media/tone.wav": 10
+  },
+  "window": {"width": 1400, "height": 860},
+  "steps": [
+    {"advance": 0.2},
+    {"select": "5"},
+    {"tab": "fadeGeometry"},
+    {"click": "fade-geometry-curve-path", "at": [0.75, 0.5]},
+    {"click": "fade-path-tool-draw"},
+    {"click": "fade-path-canvas", "at": [0.3, 0.3]},
+    {"click": "fade-path-canvas", "at": [0.6, 0.2]},
+    {"click": "fade-path-canvas", "at": [0.5, 0.6]},
+    {"double_click": "fade-path-canvas", "at": [0.75, 0.8]},
+    {"click": "fade-path-smooth"},
+    {"type": "fade-path-merge", "text": "25"},
+    {"shot": "light-drawn"},
+    {"click": "mode-switch", "at": [0.75, 0.5]},
+    {"shot": "show-mode"},
+    {"click": "mode-switch", "at": [0.25, 0.5]},
+    {"resize": [800, 500]},
+    {"shot": "light-least"}
+  ]
+}

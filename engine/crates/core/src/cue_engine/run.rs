@@ -309,6 +309,10 @@ pub(super) struct FadeRun {
     /// Its duration was edited while it ran: it ends on the new end, at the levels its curve
     /// reaches there, and lets go of them then.
     pub retimed: bool,
+    /// An edit of its target took one of its values over and ended it now: the target's picture
+    /// values it still moves go on to where they were going (Q524); its levels stay where they
+    /// are.
+    pub taken_over: bool,
 }
 
 /// How a cue's runtime ended, as its group sees it.

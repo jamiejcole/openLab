@@ -618,6 +618,12 @@ impl OscShow for MirrorShow<'_> {
             CueField::IsRunning => json!(is_running(state)),
             CueField::IsPaused => json!(state == Some(WireCueState::Paused)),
             CueField::IsBroken => json!(state == Some(WireCueState::Broken)),
+            CueField::PathSmooth => {
+                let CueKind::Fade { path, .. } = &cue.kind else {
+                    return None;
+                };
+                json!(path.smooth)
+            }
             geometry => {
                 let CueKind::Video { geometry: g, .. } = &cue.kind else {
                     return None;
@@ -659,6 +665,7 @@ impl OscShow for MirrorShow<'_> {
             | CueField::CropBottom
             | CueField::CropLeft
             | CueField::CropRight => matches!(cue.kind, CueKind::Video { .. }),
+            CueField::PathSmooth => matches!(cue.kind, CueKind::Fade { .. }),
             _ => true,
         }
     }

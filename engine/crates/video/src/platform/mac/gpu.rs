@@ -73,7 +73,9 @@ pub fn hap_texture(variant: Variant) -> (MTLPixelFormat, Colour) {
 pub type Pictures<'a> = dyn FnMut(&CuePicture) -> Option<(Texture, (u32, u32), Colour)> + 'a;
 
 /// One quad: four corners (top left, top right, bottom left, bottom right; normalised device
-/// coordinates) and the texture coordinates at each, sampled smooth or nearest-neighbour. The
+/// coordinates, homogeneous: a turned picture's corners carry their depth, so the texture is
+/// spread over it in perspective and what lies behind the eye is clipped) and the texture
+/// coordinates at each, sampled smooth or nearest-neighbour. The
 /// colour sampled is made premultiplied RGBA first (`mode`, [`Colour`]): straight alpha is
 /// multiplied in, colour alone is made opaque, and HAP Q's scaled YCoCg (the format's published
 /// conversion) becomes opaque RGB. The whole colour is then scaled by the opacity and blended "over": a pixel the file
@@ -81,11 +83,11 @@ pub type Pictures<'a> = dyn FnMut(&CuePicture) -> Option<(Texture, (u32, u32), C
 const SHADER: &str = r#"
 #include <metal_stdlib>
 using namespace metal;
-struct Quad { float2 pos[4]; float2 uv[4]; float opacity; float smooth; float mode; float pad; };
+struct Quad { float4 pos[4]; float2 uv[4]; float opacity; float smooth; float mode; float pad; };
 struct V { float4 pos [[position]]; float2 uv; };
 vertex V quad_vertex(uint vid [[vertex_id]], constant Quad& q [[buffer(0)]]) {
     V o;
-    o.pos = float4(q.pos[vid], 0, 1);
+    o.pos = q.pos[vid];
     o.uv = q.uv[vid];
     return o;
 }
@@ -113,7 +115,7 @@ fragment float4 quad_fragment(V in [[stage_in]], texture2d<float> tex [[texture(
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct QuadBytes {
-    pos: [[f32; 2]; 4],
+    pos: [[f32; 4]; 4],
     uv: [[f32; 2]; 4],
     opacity: f32,
     smooth: f32,
@@ -137,8 +139,14 @@ impl QuadBytes {
             [(x * 2.0 - 1.0) as f32, (1.0 - y * 2.0) as f32]
         };
         let [u0, v0, u1, v1] = quad.uv.map(|v| v as f32);
+        let mut pos = [[0.0; 4]; 4];
+        for (p, (corner, w)) in pos.iter_mut().zip(quad.corners.iter().zip(quad.w)) {
+            let [x, y] = ndc(*corner);
+            let w = w as f32;
+            *p = [x * w, y * w, 0.0, w];
+        }
         Self {
-            pos: quad.corners.map(ndc),
+            pos,
             uv: [[u0, v0], [u1, v0], [u0, v1], [u1, v1]],
             opacity,
             smooth: if smooth { 1.0 } else { 0.0 },
@@ -285,10 +293,10 @@ impl Gpu {
             let place = &layer.place;
             let clip = scissor(lands_ndc(place, size), size);
             let (w, h) = (f64::from(layer.width), f64::from(layer.height));
-            let whole = Quad {
-                corners: [[0.0, 0.0], [w, 0.0], [0.0, h], [w, h]],
-                uv: [0.0, 0.0, 1.0, 1.0],
-            };
+            let whole = Quad::flat(
+                [[0.0, 0.0], [w, 0.0], [0.0, h], [w, h]],
+                [0.0, 0.0, 1.0, 1.0],
+            );
             quads.push((
                 QuadBytes::placed(&whole, place, size, 1.0, false, Colour::Premultiplied),
                 self.texture_for(layer.picture)?,
@@ -339,7 +347,7 @@ impl Gpu {
             }
             let bytes = NonNull::from(quad).cast::<c_void>();
             // SAFETY: `quad` is `QuadBytes`, plain `repr(C)` floats laid out as the shader's
-            // `Quad` (80 bytes), alive for the call (Metal copies inline bytes); texture index 0
+            // `Quad` (112 bytes: four float4, four float2, four floats), alive for the call (Metal copies inline bytes); texture index 0
             // is the shader's `tex`; a strip of 4 vertices is the shader's quad; the scissor
             // rect lies within the target (`scissor` clamps it).
             unsafe {
@@ -367,10 +375,7 @@ impl Gpu {
         let clip = scissor(lands_ndc(place, size), size);
         let solid = self.solid(guide.colour)?;
         for corners in guide.quads(size) {
-            let bar = Quad {
-                corners,
-                uv: [0.0, 0.0, 1.0, 1.0],
-            };
+            let bar = Quad::flat(corners, [0.0, 0.0, 1.0, 1.0]);
             quads.push((
                 QuadBytes::placed(&bar, place, size, 1.0, false, Colour::Premultiplied),
                 solid.clone(),
@@ -379,10 +384,7 @@ impl Gpu {
         }
         if let Some((texture, drawn)) = self.label(guide, size) {
             let [l, t, r, b] = guide.label_box(size, drawn);
-            let name = Quad {
-                corners: [[l, t], [r, t], [l, b], [r, b]],
-                uv: [0.0, 0.0, 1.0, 1.0],
-            };
+            let name = Quad::flat([[l, t], [r, t], [l, b], [r, b]], [0.0, 0.0, 1.0, 1.0]);
             quads.push((
                 QuadBytes::placed(&name, place, size, 1.0, true, Colour::Premultiplied),
                 texture,
@@ -1111,6 +1113,49 @@ mod tests {
             &[[0.1, 0.5], [0.5, 0.5], [0.9, 0.5]],
         );
         assert_eq!(read, vec![[0, 0, 0, 255], [255, 0, 0, 255], [0, 0, 0, 255]]);
+    }
+
+    /// A picture turned about Y (VID-04, 3D rotation) is drawn in perspective: its left edge,
+    /// nearer the audience, is taller than its right, and the texture is spread over the turn
+    /// so its two halves meet left of where they would on a flat trapezium (the near half is
+    /// larger). Turned 180 it is mirrored.
+    #[cfg(feature = "test-support")]
+    #[test]
+    fn a_picture_turned_about_y_is_drawn_in_perspective() {
+        use openlab_core::{Axis, Orientation};
+        // Left half red, right half blue, the size of the stage, in custom mode.
+        let red_blue = bgra(&[[255, 0, 0, 255], [0, 0, 255, 255]]);
+        let turned = |degrees| VideoGeometry {
+            fill_stage: false,
+            scale: openlab_core::Pair { x: 32.0, y: 64.0 },
+            orientation: Orientation::about_axis(Axis::Y, degrees),
+            smooth: false,
+            ..VideoGeometry::default()
+        };
+        let q = openlab_core::quad(&turned(60.0), (2, 1), (64, 64)).unwrap();
+        // Taller at the left (near) edge than the right.
+        assert!(q.corners[2][1] - q.corners[0][1] > q.corners[3][1] - q.corners[1][1] + 1.0);
+        let x_mid = (q.corners[0][0] + q.corners[1][0]) / 2.0 / 64.0;
+        // Just right of the flat middle of the shape: still the near (red) half.
+        let read = draw_pictures(
+            (64, 64),
+            (64, 64),
+            &[(red_blue.clone(), (2, 1), turned(60.0))],
+            &[[(x_mid + 0.02) as f32, 0.5]],
+        );
+        assert_eq!(
+            read,
+            vec![[255, 0, 0, 255]],
+            "the near half reaches past the middle"
+        );
+        // 180: mirrored, blue on the left.
+        let read = draw_pictures(
+            (64, 64),
+            (64, 64),
+            &[(red_blue, (2, 1), turned(180.0))],
+            &[[0.25, 0.5], [0.75, 0.5]],
+        );
+        assert_eq!(read, vec![[0, 0, 255, 255], [255, 0, 0, 255]]);
     }
 
     /// Draws one picture of `size` from `texture` (holding `colour`) stretched over a 64 x 64

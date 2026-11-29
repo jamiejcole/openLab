@@ -352,7 +352,26 @@
                   },
                   "scale_locked": true,
                   "fade_rotation": false,
+                  "rotation_type": "orientation",
+                  "orientation": {
+                    "w": 1.0,
+                    "x": 0.0,
+                    "y": 0.0,
+                    "z": 0.0
+                  },
                   "rotation": 0.0
+                },
+                "path": {
+                  "on": false,
+                  "x": "translation_x",
+                  "y": "translation_y",
+                  "points": [],
+                  "width": 1920.0,
+                  "height": 1080.0,
+                  "origin": "centre",
+                  "merge": 0.0,
+                  "smooth": false,
+                  "loop": false
                 }
               }
             }

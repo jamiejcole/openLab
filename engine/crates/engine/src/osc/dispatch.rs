@@ -156,6 +156,8 @@ pub enum CueField {
     CropBottom,
     CropLeft,
     CropRight,
+    /// A Fade cue's path: smooth (true) or straight lines (QLab 5 manual p. 559).
+    PathSmooth,
 }
 
 /// What an accepted message asks the engine to do: the same inputs the UI sends.
@@ -260,6 +262,7 @@ impl CueField {
             Self::CropBottom => "cropBottom",
             Self::CropLeft => "cropLeft",
             Self::CropRight => "cropRight",
+            Self::PathSmooth => "pathSmooth",
         }
     }
 }
@@ -491,6 +494,7 @@ pub const CUE_VERBS: &[Verb] = &[
     Verb::Field(CueField::CropBottom),
     Verb::Field(CueField::CropLeft),
     Verb::Field(CueField::CropRight),
+    Verb::Field(CueField::PathSmooth),
 ];
 
 /// Application-level addresses: answered by the engine, not a workspace, so never under
@@ -1070,6 +1074,7 @@ fn set_field(cue: CueId, field: CueField, args: &[OscType]) -> Option<Command> {
         CueField::CropBottom => crop("bottom")?,
         CueField::CropLeft => crop("left")?,
         CueField::CropRight => crop("right")?,
+        CueField::PathSmooth => kind_field("path", json!({ "smooth": flag_arg(arg)? })),
         // Read-only.
         CueField::UniqueId
         | CueField::IsLoaded

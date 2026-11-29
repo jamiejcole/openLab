@@ -14,7 +14,13 @@ struct FadeGeometryValues: Equatable {
     var scale = CGPoint(x: 1, y: 1)
     var scaleLocked = true
     var fadeRotation = false
+    /// `orientation` (3D) or a single axis `x`, `y`, `z`.
+    var rotationType = "orientation"
+    var orientation = Orientation.upright
+    /// A single-axis turn's degrees.
     var rotation: Double = 0
+
+    static let rotationTypes = ["orientation", "x", "y", "z"]
 
     init() {}
 
@@ -35,12 +41,25 @@ struct FadeGeometryValues: Equatable {
         scale = pair("scale", CGPoint(x: 1, y: 1))
         scaleLocked = flag("scale_locked", true)
         fadeRotation = flag("fade_rotation", false)
+        rotationType = g["rotation_type"]?.stringValue ?? "orientation"
+        orientation = Orientation(json: g["orientation"])
         rotation = g["rotation"]?.doubleValue ?? 0
     }
 
-    /// Where the Fade leaves a picture whose geometry is `from` (the engine's rule): absolute, at
-    /// the ticked values; relative, opacity and scale times them and position and rotation plus
-    /// them, each within its range (a multiplied value at 0 stays 0).
+    /// The single axis a single-axis type turns about.
+    var axis: StageAxis? {
+        switch rotationType {
+        case "x": return .x
+        case "y": return .y
+        case "z": return .z
+        default: return nil
+        }
+    }
+
+    /// Where the Fade leaves a picture whose geometry is `from` (the engine's rule, ticked values
+    /// only): absolute, at the values; relative, opacity and scale times them and position plus
+    /// them, each within its range (a multiplied value at 0 stays 0); the turn to its 3D
+    /// orientation (relative: by it after the picture's own) or by its degrees about one axis.
     @MainActor func applied(to from: VideoGeometry, relative: Bool) -> VideoGeometry {
         var g = from
         func times(_ a: Double, _ b: Double, _ r: ClosedRange<Double>) -> Double { a == 0 ? 0 : (a * b).clamped(to: r) }
@@ -61,21 +80,34 @@ struct FadeGeometryValues: Equatable {
                 ? CGPoint(x: times(from.scale.x, scale.x, scaleRange), y: times(from.scale.y, scale.y, scaleRange))
                 : scale
         }
+        // A target filling its stage is still drawn with the Fade's own placement (QLab 5's preview
+        // does; the stage itself ignores it, Q520).
+        if from.fillStage, fadeTranslation || fadeScale || fadeRotation { g.fillStage = false }
         if fadeRotation {
-            g.rotation =
-                relative ? (from.rotation + rotation).clamped(to: GeometryControls.rotationRange.range) : rotation
+            if let axis {
+                g.orientation = from.orientation.then(.about(axis, rotation))
+            } else {
+                g.orientation = relative ? from.orientation.then(orientation) : orientation
+            }
         }
         return g
     }
 }
 
-/// The Fade cue's Geometry tab, laid out as QLab's (UI map `inspector.fade.geometry`): a column on
-/// the left with the stop flag, how the values are read and Preview at its foot; a tick box per
-/// value with its fields and a reset; the target's stage on the right with its picture where the
-/// Fade leaves it. Each change goes out through `onEdit` as the parts of `geometry` it changed.
+/// The Fade cue's Geometry tab, laid out as QLab's (UI map `inspector.fade.geometry`, its demo
+/// captures): on the left the Curve/Path switch and Set Geometry from Target, at its foot the stop
+/// flag, how the values are read and Preview; in the middle a tick box per value with its fields
+/// and a reset, the rotation's axis buttons (or a single axis's degrees) and its type under them;
+/// on the right the target's picture where the Fade leaves it. In Path mode the middle and right
+/// hold the path's canvas and settings (`FadePathPanel`). Each change goes out through `onEdit` as
+/// the parts of `geometry` it changed.
 @MainActor
 final class FadeGeometryPanel: NSObject, NSTextFieldDelegate {
-    let view = NSView()
+    private(set) var view = NSView()
+    let modeSwitch = NSSegmentedControl(
+        labels: [loc("inspector.fadeGeometry.curve"), loc("inspector.fadeGeometry.path")], trackingMode: .selectOne,
+        target: nil, action: nil)
+    let setFromTargetButton = NSButton(title: loc("inspector.fadeGeometry.setFromTarget"), target: nil, action: nil)
     let opacityCheck = NSButton(checkboxWithTitle: loc("inspector.geometry.opacity"), target: nil, action: nil)
     let translationCheck = NSButton(checkboxWithTitle: loc("inspector.geometry.position"), target: nil, action: nil)
     let scaleCheck = NSButton(checkboxWithTitle: loc("inspector.geometry.scale"), target: nil, action: nil)
@@ -85,7 +117,10 @@ final class FadeGeometryPanel: NSObject, NSTextFieldDelegate {
     let yField = GeometryField()
     let scaleXField = GeometryField()
     let scaleYField = GeometryField()
+    /// A single-axis turn's degrees (shown in place of the axis buttons).
     let rotationField = GeometryField()
+    let rotation = AxisRotationControl(prefix: "fade-geometry")
+    let rotationTypePopup = NSPopUpButton()
     let scaleLock = NSButton()
     let opacityReset = GeometryControls.resetButton("opacity")
     let positionReset = GeometryControls.resetButton("position")
@@ -94,24 +129,57 @@ final class FadeGeometryPanel: NSObject, NSTextFieldDelegate {
     let stopCheck = NSButton(checkboxWithTitle: loc("fade.stopTarget"), target: nil, action: nil)
     let modePopup = NSPopUpButton()
     let previewButton = NSButton(title: loc("inspector.preview"), target: nil, action: nil)
+    /// The Fade's duration, shown in Path mode (QLab 5 adds it there).
+    let durationField = NSTextField()
     let thumbnail = GeometryThumbnail()
-    /// Says that a target filling its stage draws only the opacity of these values.
-    let fillsStageNote = NSTextField(wrappingLabelWithString: loc("inspector.fadeGeometry.fillsStage"))
+    let path = FadePathPanel()
+    /// The file whose frame the preview holds or is being read for.
+    var shownMedia: String?
+    /// The parts only Curve mode shows, and those only Path mode shows.
+    private var curveViews: [NSView] = []
+    private var pathViews: [NSView] = []
 
-    /// Sends the parts of `geometry` an edit changed.
-    var onEdit: (([String: JSONValue]) -> Void)?
-    /// The stop flag or the mode changed (as on the Curve and Levels tabs).
+    /// Sends the parts of `geometry` an edit changed; `coalesce` joins a drag's moves.
+    var onEdit: (([String: JSONValue], _ coalesce: String?) -> Void)?
+    /// Sends the parts of `path` an edit changed.
+    var onPathEdit: (([String: JSONValue], _ coalesce: String?) -> Void)? {
+        get { path.onEdit }
+        set { path.onEdit = newValue }
+    }
+    /// The stop flag, the mode or the duration changed (as on the Curve and Levels tabs).
     var onChange: ((FadeSettingsPanel.Change) -> Void)?
+    /// Set Geometry from Target was pressed.
+    var onSetFromTarget: (() -> Void)?
+    /// Curve or Path chosen: the inspector greys the tabs Path mode leaves off.
+    var onPathMode: ((Bool) -> Void)?
     /// Says why a typed value was not taken.
-    var onRefuse: ((String) -> Void)?
+    var onRefuse: ((String) -> Void)? {
+        didSet {
+            rotation.onRefuse = onRefuse
+            path.onRefuse = onRefuse
+        }
+    }
+    var onHold: ((Bool) -> Void)? {
+        didSet {
+            rotation.onHold = onHold
+            path.onHold = onHold
+        }
+    }
     private(set) var shown = FadeGeometryValues()
+    private(set) var pathOn = false
     private var relative = false
+    private var target: VideoGeometry?
     /// The field being typed in: a redraw leaves its text alone.
     private var typing: NSTextField?
+    private var turnFrom: Orientation?
+    private var drags = 0
     var isLocked = false { didSet { applyLock() } }
 
     var checks: [NSButton] { [opacityCheck, translationCheck, scaleCheck, rotationCheck] }
     var numberFields: [NSTextField] { [opacityField, xField, yField, scaleXField, scaleYField, rotationField] }
+
+    /// A ticked value's boxes (QLab 5 draws them olive-yellow).
+    static let tickedFill = NSColor(srgbRed: 0.52, green: 0.51, blue: 0.13, alpha: 1)
 
     override init() {
         super.init()
@@ -125,11 +193,15 @@ final class FadeGeometryPanel: NSObject, NSTextFieldDelegate {
             (yField, "fade-geometry-y", "inspector.geometry.field.y"),
             (scaleXField, "fade-geometry-scale-x", "inspector.geometry.field.scale-x"),
             (scaleYField, "fade-geometry-scale-y", "inspector.geometry.field.scale-y"),
-            (rotationField, "fade-geometry-rotation", "inspector.geometry.field.rotation"),
+            (rotationField, "fade-geometry-degrees", "inspector.fadeGeometry.degrees"),
+            (rotationTypePopup, "fade-geometry-rotation-type", "inspector.fadeGeometry.rotationType"),
             (scaleLock, "fade-geometry-scale-lock", "inspector.geometry.scaleLock"),
             (stopCheck, "fade-geometry-stop-target", "fade.stopTarget"),
             (modePopup, "fade-geometry-mode", "fade.mode"),
             (previewButton, "fade-geometry-preview", "inspector.preview"),
+            (modeSwitch, "fade-geometry-curve-path", "inspector.fadeGeometry.curvePath"),
+            (setFromTargetButton, "fade-geometry-set-from-target", "inspector.fadeGeometry.setFromTarget"),
+            (durationField, "fade-geometry-duration", "fade.duration"),
         ]
         for (c, id, label) in ids {
             c.setAX(id, label: loc(label))
@@ -141,9 +213,25 @@ final class FadeGeometryPanel: NSObject, NSTextFieldDelegate {
             f.delegate = self
             f.alignment = .right
             f.font = .monospacedDigitSystemFont(ofSize: NSFont.smallSystemFontSize, weight: .regular)
-            f.widthAnchor.constraint(equalToConstant: 50).isActive = true
+            f.widthAnchor.constraint(equalToConstant: 56).isActive = true
             f.setContentCompressionResistancePriority(.required, for: .horizontal)
         }
+        // Flat boxes (as QLab 5 draws them), so a ticked value's fill shows; a bezelled box draws
+        // its own background over the fill.
+        for f in numberFields + [rotation.field] {
+            f.isBezeled = false
+            f.isBordered = false
+            f.drawsBackground = true
+            // A faint edge, so an unticked box still reads as a box in a light window.
+            f.wantsLayer = true
+            f.layer?.borderWidth = 1
+            f.layer?.cornerRadius = 2
+            f.focusRingType = .exterior
+        }
+        durationField.delegate = self
+        durationField.alignment = .right
+        durationField.font = .monospacedDigitSystemFont(ofSize: NSFont.smallSystemFontSize, weight: .regular)
+        durationField.widthAnchor.constraint(equalToConstant: 90).isActive = true
         // The reset buttons are told apart from the Video cue's own.
         for (b, what) in [
             (opacityReset, "opacity"), (positionReset, "position"), (scaleReset, "scale"),
@@ -159,116 +247,84 @@ final class FadeGeometryPanel: NSObject, NSTextFieldDelegate {
         for key in FadeSettingsPanel.modes {
             modePopup.menu?.addItem(NSMenuItem(title: loc("fade.mode.\(key)"), action: nil, keyEquivalent: ""))
         }
+        for key in FadeGeometryValues.rotationTypes {
+            rotationTypePopup.addItem(withTitle: loc("inspector.fadeGeometry.rotationType.\(key)"))
+        }
+        rotationField.toolTip = loc("inspector.fadeGeometry.degrees")
+        modeSwitch.selectedSegment = 0
+        modeSwitch.setWidth(76, forSegment: 0)
+        modeSwitch.setWidth(76, forSegment: 1)
         thumbnail.setAX("fade-geometry-thumbnail", label: loc("inspector.fadeGeometry.thumbnail"))
         thumbnail.setAccessibilityRole(.image)
         // Shows where the Fade leaves the picture; never dragged.
-        thumbnail.isLocked = true
+        thumbnail.movable = false
+        thumbnail.scalable = false
         for c in checks + [scaleLock, opacityReset, positionReset, scaleReset, rotationReset] as [NSControl] {
             c.target = self
             c.action = #selector(chosen(_:))
         }
-        stopCheck.target = self
-        stopCheck.action = #selector(stopChanged)
-        modePopup.target = self
-        modePopup.action = #selector(modeChanged)
+        for (c, action) in [
+            (stopCheck, #selector(stopChanged)), (modePopup, #selector(modeChanged)),
+            (rotationTypePopup, #selector(rotationTypeChanged)), (modeSwitch, #selector(curveOrPath)),
+            (setFromTargetButton, #selector(setFromTarget)),
+        ] as [(NSControl, Selector)] {
+            c.target = self
+            c.action = action
+        }
+        rotation.onTurn = { [weak self] axis, degrees, ended in self?.turned(axis, degrees, ended: ended) }
         layOut()
     }
 
     private func layOut() {
-        func line(_ views: [NSView]) -> NSStackView {
-            let s = NSStackView(views: views)
-            s.spacing = 4
-            return s
-        }
-        let percent = NSTextField(labelWithString: loc("inspector.geometry.percent"))
-        percent.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
-        percent.textColor = .secondaryLabelColor
-        let grid = NSGridView(views: [
+        let label = GeometryColumns.label
+        let line = GeometryColumns.line
+        let percent = label("inspector.geometry.percent")
+        percent.alignment = .left
+        let parameters = NSStackView(views: [label("inspector.fadePath.parameters"), path.parametersPopup])
+        parameters.spacing = 6
+        let duration = NSStackView(views: [label("fade.duration"), durationField])
+        duration.spacing = 6
+        let top = GeometryColumns.stack([modeSwitch, setFromTargetButton, parameters, duration])
+        let modeAndPreview = NSStackView(views: [modePopup, previewButton])
+        modeAndPreview.spacing = 8
+        let foot = GeometryColumns.stack([stopCheck, modeAndPreview])
+        foot.spacing = 10
+        let middle = NSGridView(views: [
             [opacityCheck, line([opacityField, percent, opacityReset])],
             [translationCheck, line([xField, yField, positionReset])],
             [scaleCheck, line([scaleXField, scaleLock, scaleYField, scaleReset])],
-            [rotationCheck, line([rotationField, rotationReset])],
+            [rotationCheck, line([rotation.row, rotationField, rotationReset])],
+            [NSGridCell.emptyContentView, rotationTypePopup],
         ])
-        grid.rowSpacing = 8
-        grid.columnSpacing = 8
-        grid.rowAlignment = .firstBaseline
-        grid.setContentHuggingPriority(.required, for: .horizontal)
-        grid.setContentCompressionResistancePriority(.required, for: .horizontal)
-        // The foot of the left column, as on the Levels tab: the mode and Preview side by side.
-        let foot = NSStackView(views: [modePopup, previewButton])
-        foot.spacing = 6
-        foot.distribution = .fillEqually
-        let spacer = NSView()
-        spacer.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .vertical)
-        let side = NSStackView(views: [spacer, stopCheck, foot])
-        side.orientation = .vertical
-        side.alignment = .leading
-        side.spacing = 8
-        let fields = GeometryFieldsView()
-        grid.translatesAutoresizingMaskIntoConstraints = false
-        fields.addSubview(grid)
-        fillsStageNote.setAX("fade-geometry-fills-stage")
-        fillsStageNote.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
-        fillsStageNote.textColor = .secondaryLabelColor
-        fillsStageNote.translatesAutoresizingMaskIntoConstraints = false
-        // Wraps within the fields' width (the grid's, which is fixed), so its height is that of the
-        // lines it is drawn in; never widens them.
-        fillsStageNote.preferredMaxLayoutWidth = grid.fittingSize.width
-        fillsStageNote.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        fields.addSubview(fillsStageNote)
-        let scroll = NSScrollView()
-        scroll.setAX("fade-geometry-scroll")
-        scroll.documentView = fields
-        scroll.hasVerticalScroller = true
-        scroll.hasHorizontalScroller = true
-        scroll.autohidesScrollers = true
-        scroll.drawsBackground = false
-        scroll.borderType = .noBorder
-        fields.translatesAutoresizingMaskIntoConstraints = false
-        for v in [side, scroll, thumbnail] as [NSView] {
-            v.translatesAutoresizingMaskIntoConstraints = false
-            view.addSubview(v)
-        }
-        let clip = scroll.contentView
-        // As wide as the fields need when there is room, so the thumbnail takes the rest; below the
-        // window's hold on its size, so a narrow inspector (the sidebar open in the least window)
-        // scrolls the fields instead of growing the window.
-        let fit = scroll.widthAnchor.constraint(equalTo: fields.widthAnchor)
-        fit.priority = NSLayoutConstraint.Priority(NSLayoutConstraint.Priority.windowSizeStayPut.rawValue - 10)
-        thumbnail.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .horizontal)
-        thumbnail.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(1), for: .horizontal)
-        thumbnail.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(1), for: .vertical)
+        middle.rowSpacing = 12
+        middle.columnSpacing = 6
+        middle.rowAlignment = .firstBaseline
+        middle.column(at: 0).width = 96
+        rotationTypePopup.widthAnchor.constraint(equalToConstant: 120).isActive = true
+        let built = GeometryColumns.build(
+            left: top, foot: foot, middle: middle, preview: thumbnail, root: "fade-geometry",
+            leftWidth: GeometryControls.leftWidth, middleWidth: GeometryControls.middleWidth)
+        view = built.view
+        // Path mode: the path's canvas and settings over the middle and the preview.
+        path.view.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(path.view)
         NSLayoutConstraint.activate([
-            side.topAnchor.constraint(equalTo: view.topAnchor, constant: 8),
-            side.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -8),
-            side.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 12),
-            side.widthAnchor.constraint(equalToConstant: LevelsPanel.sideWidth),
-            foot.widthAnchor.constraint(equalTo: side.widthAnchor),
-            fields.topAnchor.constraint(equalTo: clip.topAnchor),
-            fields.leadingAnchor.constraint(equalTo: clip.leadingAnchor),
-            grid.topAnchor.constraint(equalTo: fields.topAnchor, constant: 10),
-            grid.leadingAnchor.constraint(equalTo: fields.leadingAnchor, constant: 4),
-            grid.trailingAnchor.constraint(equalTo: fields.trailingAnchor, constant: -4),
-            fillsStageNote.topAnchor.constraint(equalTo: grid.bottomAnchor, constant: 10),
-            fillsStageNote.leadingAnchor.constraint(equalTo: grid.leadingAnchor),
-            fillsStageNote.trailingAnchor.constraint(equalTo: grid.trailingAnchor),
-            fillsStageNote.bottomAnchor.constraint(lessThanOrEqualTo: fields.bottomAnchor, constant: -8),
-            scroll.topAnchor.constraint(equalTo: view.topAnchor),
-            scroll.bottomAnchor.constraint(equalTo: view.bottomAnchor),
-            scroll.leadingAnchor.constraint(equalTo: side.trailingAnchor, constant: 12),
-            scroll.widthAnchor.constraint(lessThanOrEqualTo: fields.widthAnchor),
-            fit,
-            thumbnail.topAnchor.constraint(equalTo: view.topAnchor, constant: 8),
-            thumbnail.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -8),
-            thumbnail.leadingAnchor.constraint(equalTo: scroll.trailingAnchor, constant: 16),
-            thumbnail.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -12),
-            thumbnail.widthAnchor.constraint(greaterThanOrEqualToConstant: Self.thumbnailLeast),
+            path.view.topAnchor.constraint(equalTo: view.topAnchor),
+            path.view.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+            path.view.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: GeometryControls.leftWidth + 1),
+            path.view.trailingAnchor.constraint(equalTo: view.trailingAnchor),
         ])
+        curveViews = [setFromTargetButton, middle]
+        pathViews = [parameters, duration, path.view]
+        (view as? GeometryContainer)?.pathMode = { [weak self] in self?.pathOn ?? false }
+        showMode()
     }
 
-    /// The thumbnail's least width here: narrower than the Video cue's tab, which has no side column, so
-    /// the side column, the fields and the thumbnail all fit beside the sidebar in the least window.
-    static let thumbnailLeast: CGFloat = 64
+    private func showMode() {
+        for v in curveViews { v.isHidden = pathOn }
+        for v in pathViews { v.isHidden = !pathOn }
+        view.needsLayout = true
+    }
 
     // MARK: Showing
 
@@ -278,44 +334,71 @@ final class FadeGeometryPanel: NSObject, NSTextFieldDelegate {
     func show(kind: JSONValue, target: VideoGeometry?, stage: CGSize?, picture: CGSize?) {
         let v = FadeGeometryValues(kind: kind)
         shown = v
+        self.target = target
         relative = kind["mode"]?.stringValue == "relative"
+        let wasPath = pathOn
+        pathOn = kind["path"]?["on"] == .bool(true)
+        modeSwitch.selectedSegment = pathOn ? 1 : 0
+        if wasPath != pathOn { showMode() }
         for (check, on) in zip(checks, [v.fadeOpacity, v.fadeTranslation, v.fadeScale, v.fadeRotation]) {
             check.state = on ? .on : .off
         }
         let texts: [(NSTextField, String)] = [
-            (opacityField, GeometryControls.number(v.opacity * 100)),
+            (opacityField, GeometryControls.number((v.opacity * 100).rounded())),
             (xField, GeometryControls.number(v.translation.x)), (yField, GeometryControls.number(v.translation.y)),
             (scaleXField, GeometryControls.number(v.scale.x)), (scaleYField, GeometryControls.number(v.scale.y)),
             (rotationField, GeometryControls.number(v.rotation)),
+            (durationField, CueTime.precise(kind["duration"]?.doubleValue ?? 0)),
         ]
         for (f, text) in texts where f !== typing && f.stringValue != text { f.stringValue = text }
-        // An unticked value is kept but dimmed: the Fade does not move it.
+        // A ticked value's boxes stand out (QLab 5); an unticked one is drawn as usual and still
+        // editable.
         let ticked: [NSTextField: Bool] = [
             opacityField: v.fadeOpacity, xField: v.fadeTranslation, yField: v.fadeTranslation,
             scaleXField: v.fadeScale, scaleYField: v.fadeScale, rotationField: v.fadeRotation,
         ]
-        for f in numberFields { f.textColor = ticked[f] == true ? .controlTextColor : .secondaryLabelColor }
+        for f in numberFields + [rotation.field] {
+            f.effectiveAppearance.performAsCurrentDrawingAppearance {
+                f.layer?.borderColor = NSColor.separatorColor.cgColor
+            }
+        }
+        for f in numberFields {
+            let on = ticked[f] == true
+            f.drawsBackground = true
+            f.backgroundColor = on ? Self.tickedFill : .textBackgroundColor
+            f.textColor = on ? .white : .controlTextColor
+        }
+        rotation.field.drawsBackground = true
+        rotation.field.backgroundColor = v.fadeRotation ? Self.tickedFill : .textBackgroundColor
+        rotation.field.textColor = v.fadeRotation ? .white : .controlTextColor
+        let single = v.axis != nil
+        rotation.row.isHidden = single
+        rotationField.isHidden = !single
+        rotationTypePopup.selectItem(at: FadeGeometryValues.rotationTypes.firstIndex(of: v.rotationType) ?? 0)
         scaleLock.state = v.scaleLocked ? .on : .off
         scaleLock.image = NSImage(
             systemSymbolName: v.scaleLocked ? "lock" : "lock.open",
             accessibilityDescription: loc("inspector.geometry.scaleLock"))
         stopCheck.state = kind["stop_target_when_done"] == .bool(true) ? .on : .off
         modePopup.selectItem(at: FadeSettingsPanel.modes.firstIndex(of: kind["mode"]?.stringValue ?? "") ?? 0)
+        // No Video target: a plain preview (QLab 5 draws no stage then).
+        thumbnail.plain = target == nil
         thumbnail.stage = stage ?? CGSize(width: 1920, height: 1080)
         thumbnail.hasStage = stage != nil
-        thumbnail.picture = picture
+        thumbnail.picture = picture ?? (target != nil ? stage : nil)
         thumbnail.geometry = v.applied(to: target ?? VideoGeometry(), relative: relative)
-        // A target filling its stage ignores position, scale and rotation, as an edit of them.
-        fillsStageNote.isHidden = target?.fillStage != true
+        path.show(kind: kind, target: target, stage: stage)
         applyLock()
     }
 
     private func applyLock() {
         for c in checks + numberFields + [scaleLock, opacityReset, positionReset, scaleReset, rotationReset]
-            + [stopCheck, modePopup] as [NSControl]
+            + [stopCheck, modePopup, rotationTypePopup, modeSwitch, setFromTargetButton, durationField] as [NSControl]
         {
             c.isEnabled = !isLocked
         }
+        rotation.isLocked = isLocked
+        path.isLocked = isLocked
     }
 
     // MARK: Editing
@@ -325,6 +408,7 @@ final class FadeGeometryPanel: NSObject, NSTextFieldDelegate {
     func controlTextDidEndEditing(_ obj: Notification) {
         guard let f = obj.object as? NSTextField else { return }
         if typing === f { typing = nil }
+        if f === durationField { return commitDuration() }
         commit(f)
     }
 
@@ -341,13 +425,15 @@ final class FadeGeometryPanel: NSObject, NSTextFieldDelegate {
 
     private func redraw() {
         let texts: [(NSTextField, Double)] = [
-            (opacityField, shown.opacity * 100), (xField, shown.translation.x), (yField, shown.translation.y),
-            (scaleXField, shown.scale.x), (scaleYField, shown.scale.y), (rotationField, shown.rotation),
+            (opacityField, (shown.opacity * 100).rounded()), (xField, shown.translation.x),
+            (yField, shown.translation.y), (scaleXField, shown.scale.x), (scaleYField, shown.scale.y),
+            (rotationField, shown.rotation),
         ]
         for (f, v) in texts { f.stringValue = GeometryControls.number(v) }
     }
 
-    /// The range a field takes, as the engine enforces it (the Video cue's ranges).
+    /// The range a field takes, as the engine enforces it (the Video cue's ranges; a single-axis
+    /// turn up to 100000 degrees either way, as QLab 5 takes).
     func range(of f: NSTextField) -> GeometryControls.FieldRange? {
         switch f {
         case opacityField: return GeometryControls.opacityRange
@@ -389,7 +475,16 @@ final class FadeGeometryPanel: NSObject, NSTextFieldDelegate {
         default: break
         }
         if parts.isEmpty { return redraw() }
-        onEdit?(parts)
+        onEdit?(parts, nil)
+    }
+
+    private func commitDuration() {
+        guard !isLocked else { return }
+        guard let seconds = CueTime.parse(durationField.stringValue) else {
+            onRefuse?(loc("inspector.geometry.notANumber"))
+            return
+        }
+        onChange?(.duration(seconds))
     }
 
     @objc func chosen(_ sender: NSControl) {
@@ -397,6 +492,8 @@ final class FadeGeometryPanel: NSObject, NSTextFieldDelegate {
         let g = shown
         let d = FadeGeometryValues()
         var parts: [String: JSONValue] = [:]
+        // The box reads 0 after a reset, whether or not the picture was turned.
+        if sender === rotationReset { rotation.clear() }
         switch sender {
         case opacityCheck: parts["fade_opacity"] = .bool(opacityCheck.state == .on)
         case translationCheck: parts["fade_translation"] = .bool(translationCheck.state == .on)
@@ -407,11 +504,26 @@ final class FadeGeometryPanel: NSObject, NSTextFieldDelegate {
         case positionReset where g.translation != d.translation:
             parts["translation"] = VideoGeometry.pairJSON(d.translation)
         case scaleReset where g.scale != d.scale: parts["scale"] = VideoGeometry.pairJSON(d.scale)
-        case rotationReset where g.rotation != d.rotation: parts["rotation"] = .double(d.rotation)
+        case rotationReset where g.orientation != d.orientation || g.rotation != d.rotation:
+            parts["orientation"] = d.orientation.json
+            parts["rotation"] = .double(d.rotation)
         default: break
         }
         if parts.isEmpty { return }
-        onEdit?(parts)
+        onEdit?(parts, nil)
+    }
+
+    /// An axis button's drag or its box: the Fade's 3D orientation turns that much from where it
+    /// was at the press; a drag's moves are one undo step.
+    func turned(_ axis: StageAxis, _ degrees: Double, ended: Bool) {
+        guard !isLocked else { return }
+        let from = turnFrom ?? shown.orientation
+        turnFrom = ended ? nil : from
+        let turned = from.then(.about(axis, degrees))
+        shown.orientation = turned
+        thumbnail.geometry = shown.applied(to: target ?? VideoGeometry(), relative: relative)
+        onEdit?(["orientation": turned.json], "fadeGeometry:turn:\(InspectorViewController.launchToken):\(drags)")
+        if ended { drags += 1 }
     }
 
     @objc private func stopChanged() {
@@ -424,6 +536,26 @@ final class FadeGeometryPanel: NSObject, NSTextFieldDelegate {
         guard !isLocked, FadeSettingsPanel.modes.indices.contains(i) else { return }
         onChange?(.mode(FadeSettingsPanel.modes[i]))
     }
+
+    @objc private func rotationTypeChanged() {
+        let i = rotationTypePopup.indexOfSelectedItem
+        guard !isLocked, FadeGeometryValues.rotationTypes.indices.contains(i) else { return }
+        let type = FadeGeometryValues.rotationTypes[i]
+        guard type != shown.rotationType else { return }
+        onEdit?(["rotation_type": .string(type)], nil)
+    }
+
+    @objc private func curveOrPath() {
+        guard !isLocked else { return }
+        let on = modeSwitch.selectedSegment == 1
+        guard on != pathOn else { return }
+        path.onEdit?(["on": .bool(on)], nil)
+    }
+
+    @objc private func setFromTarget() {
+        guard !isLocked else { return }
+        onSetFromTarget?()
+    }
 }
 
 extension InspectorViewController {
@@ -431,9 +563,16 @@ extension InspectorViewController {
     /// nothing yet (as QLab shows every tab a Fade can have until it has a target).
     func fadeGeometryTab() -> NSTabViewItem {
         let p = fadeGeometry
-        p.onEdit = { [weak self] parts in self?.sendFadeGeometry(parts) }
+        p.onEdit = { [weak self] parts, coalesce in
+            self?.sendFadeGeometry(["geometry": .object(parts)], coalesce: coalesce)
+        }
+        p.onPathEdit = { [weak self] parts, coalesce in
+            self?.sendFadeGeometry(["path": .object(parts)], coalesce: coalesce)
+        }
         p.onChange = { [weak self] change in self?.sendFade(change) }
         p.onRefuse = { [weak self] message in self?.showRefusal(message) }
+        p.onHold = { [weak self] on in self?.gestureHold(on) }
+        p.onSetFromTarget = { [weak self] in self?.setFadeGeometryFromTarget() }
         p.previewButton.target = self
         p.previewButton.action = #selector(previewClicked)
         let item = NSTabViewItem(identifier: "fadeGeometry")
@@ -442,14 +581,19 @@ extension InspectorViewController {
         return item
     }
 
+    /// The Fade's target when it is a Video cue.
+    func fadeVideoTarget(_ cue: Cue, model: WorkspaceModel) -> Cue? {
+        cue.raw["kind"]?["target"]?.stringValue.flatMap { model.cue(ModelID($0)) }.flatMap {
+            $0.kindType == "video" ? $0 : nil
+        }
+    }
+
     /// A Fade cue's picture values, with its target's stage and picture drawn where the Fade leaves
     /// it (the target's own values where nothing is ticked).
     func renderFadeGeometry(_ cue: Cue, model: WorkspaceModel) {
         guard cue.kindType == "fade" else { return }
         let kind = cue.raw["kind"] ?? .null
-        let target = kind["target"]?.stringValue.flatMap { model.cue(ModelID($0)) }.flatMap {
-            $0.kindType == "video" ? $0 : nil
-        }
+        let target = fadeVideoTarget(cue, model: model)
         let stageID = target?.raw["kind"]?["stage"]?.stringValue
         let stage = model.stages.first { $0.id.raw == stageID }.flatMap { s -> CGSize? in
             guard let w = s.raw["width"]?.doubleValue, let h = s.raw["height"]?.doubleValue else { return nil }
@@ -458,20 +602,53 @@ extension InspectorViewController {
         let picture = target.flatMap { store.mediaDurations[$0.id]?.picture }.map {
             CGSize(width: $0.width, height: $0.height)
         }
+        if fadeGeometry.path.cueID != cue.id { fadeGeometry.rotation.clear() }
+        fadeGeometry.path.cueID = cue.id
         fadeGeometry.show(
             kind: kind, target: target.map { VideoGeometry(kind: $0.raw["kind"]) }, stage: stage, picture: picture)
+        fadeGeometry.thumbnail.label = target?.displayName ?? ""
         fadeGeometry.isLocked = isLocked
+        // Path mode leaves the Fade's curve and levels off (QLab 5).
+        let pathOn = fadeGeometry.pathOn
+        for b in tabBar.buttons where ["curve", "fadeLevels"].contains(b.tabID) { b.isEnabled = !pathOn }
+        if let target {
+            loadMediaFrame(for: target, into: fadeGeometry.thumbnail, shown: \.fadeGeometry.shownMedia)
+        } else {
+            fadeGeometry.shownMedia = nil
+            fadeGeometry.thumbnail.image = nil
+        }
     }
 
-    /// Sends the parts of the shown Fade's `geometry` an edit changed: one undo step each.
-    func sendFadeGeometry(_ parts: [String: JSONValue]) {
+    /// Sends the parts of the shown Fade's `geometry` or `path` an edit changed: one undo step each
+    /// (a drag's moves one).
+    func sendFadeGeometry(_ fields: [String: JSONValue], coalesce: String? = nil) {
         guard let cue = cueForKindEdit, cue.kindType == "fade" else { return }
         messageLabel.stringValue = ""
+        var parts: [String] = []
+        if case .object(let o)? = fields.values.first { parts = Array(o.keys) }
         send(
-            .setProperty(cue.id, .kindFields(["geometry": .object(parts)])), cue: cue.id,
-            key: "fadeGeometry.\(parts.keys.sorted().joined(separator: ","))", revert: [],
-            refusedAs: loc("inspector.geometry.refused"))
+            .setProperty(cue.id, .kindFields(fields)), cue: cue.id,
+            key: "fadeGeometry.\(fields.keys.sorted().joined()).\(parts.sorted().joined(separator: ","))", revert: [],
+            coalesce: coalesce, refusedAs: loc("inspector.geometry.refused"))
         // Shown with the edit before the engine answers, so the next field typed builds on it.
         if let cue = cueForKindEdit, let model = store.model { renderFadeGeometry(cue, model: model) }
+    }
+
+    /// Set Geometry from Target (QLab 5 manual p. 242; findings: ticks untouched, one undo step): the
+    /// Fade's opacity, translation, scale with its lock and 3D orientation become the target's
+    /// stored ones. With no Video target it does nothing.
+    func setFadeGeometryFromTarget() {
+        guard !isLocked, let cue = cueForKindEdit, cue.kindType == "fade", let model = store.model,
+            let target = fadeVideoTarget(cue, model: model)
+        else { return }
+        let g = VideoGeometry(kind: target.raw["kind"])
+        fadeGeometry.rotation.clear()
+        sendFadeGeometry([
+            "geometry": .object([
+                "opacity": .double(g.opacity), "translation": VideoGeometry.pairJSON(g.translation),
+                "scale": VideoGeometry.pairJSON(g.scale), "scale_locked": .bool(g.scaleLocked),
+                "orientation": g.orientation.json,
+            ])
+        ])
     }
 }

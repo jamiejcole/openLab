@@ -54,7 +54,12 @@
           "y": 1.0
         },
         "scale_locked": true,
-        "rotation": 0.0,
+        "orientation": {
+          "w": 1.0,
+          "x": 0.0,
+          "y": 0.0,
+          "z": 0.0
+        },
         "crop": {
           "top": 0.0,
           "bottom": 0.0,

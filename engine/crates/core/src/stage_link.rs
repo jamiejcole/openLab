@@ -21,7 +21,7 @@ use crate::video_geometry::{PictureParam, PictureRamp, VideoGeometry};
 use crate::video_timing::{PictureFades, PlanPass, picture_run_ok};
 
 /// The link version both ends speak; a stage host answering another version is not used.
-pub const LINK_VERSION: u32 = 10;
+pub const LINK_VERSION: u32 = 11;
 /// Longest line either end accepts, newline excluded: enough for a `stages` set of
 /// [`MAX_LINK_STAGES`] stages of [`MAX_REGIONS`] regions each whose monitor titles are all
 /// [`MAX_TEXT_BYTES`] long, and [`MAX_LINK_ROUTES`] routes whose display ids and guide names are
@@ -834,7 +834,7 @@ mod tests {
                 picture: 4,
                 geometry: VideoGeometry {
                     fill_stage: false,
-                    rotation: -30.0,
+                    orientation: crate::Orientation::about_axis(crate::Axis::Y, -30.0),
                     opacity: 0.25,
                     layer: 0,
                     smooth: false,
@@ -962,15 +962,63 @@ mod tests {
                 at: 48_000,
                 frames: 144_000,
                 curve: crate::FadeCurve::SCurve.into(),
+                turn: None,
+                path: None,
             },
         };
         let good = ramp(PictureParam::TranslationX, -300.5, 1200.0);
         let line = encode(&good).unwrap();
         assert_eq!(decode_to_stage(line.as_bytes()).unwrap(), good);
+        // A turn reads back with its rotation ramp.
+        let mut turned = ramp(PictureParam::Rotation, 0.0, 150.0);
+        if let ToStage::Ramp { ramp, .. } = &mut turned {
+            ramp.turn = Some(crate::Turn {
+                base: crate::Orientation::about_axis(crate::Axis::X, 20.0),
+                axis: [0.0, 1.0, 0.0],
+            });
+        }
+        let line = encode(&turned).unwrap();
+        assert_eq!(decode_to_stage(line.as_bytes()).unwrap(), turned);
+        let mut bad_turn = turned.clone();
+        if let ToStage::Ramp { ramp, .. } = &mut bad_turn {
+            ramp.turn = Some(crate::Turn {
+                base: crate::Orientation::UPRIGHT,
+                axis: [0.0, 2.0, 0.0],
+            });
+        }
+        // A path reads back with its ramp; one that does not hold together is refused.
+        let mut along = ramp(PictureParam::TranslationX, 0.0, 300.0);
+        if let ToStage::Ramp { ramp, .. } = &mut along {
+            ramp.path = Some(crate::PathRamp::new(
+                vec![[0.0, 0.0], [300.0, 0.0], [300.0, 100.0]],
+                true,
+                false,
+                0,
+                48_000,
+                0.0,
+                0.25,
+            ));
+        }
+        let line = encode(&along).unwrap();
+        assert_eq!(decode_to_stage(line.as_bytes()).unwrap(), along);
+        let mut bad_path = along.clone();
+        if let ToStage::Ramp { ramp, .. } = &mut bad_path {
+            ramp.path = Some(crate::PathRamp::new(
+                vec![[0.0, 0.0]],
+                false,
+                false,
+                0,
+                48_000,
+                0.0,
+                0.0,
+            ));
+        }
         for bad in [
+            bad_path,
             ramp(PictureParam::Opacity, 1.0, 1.01),
-            ramp(PictureParam::Rotation, 361.0, 0.0),
+            ramp(PictureParam::Rotation, 100_001.0, 0.0),
             ramp(PictureParam::ScaleY, 1.0, -101.0),
+            bad_turn,
         ] {
             let line = serde_json::to_string(&bad).unwrap();
             assert!(matches!(

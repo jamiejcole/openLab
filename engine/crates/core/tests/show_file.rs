@@ -36,8 +36,16 @@ const V0_EXAMPLE: &str = include_str!("../../../fixtures/show/v0-example.openlab
 fn example_older() -> Workspace {
     let mut ws = load_show(EXAMPLE).unwrap().workspace;
     for cue in ws.cue_lists.iter_mut().flat_map(|l| l.cues.iter_mut()) {
-        if let CueKind::Fade { curve, .. } = &mut cue.kind {
+        if let CueKind::Fade {
+            curve,
+            geometry,
+            path,
+            ..
+        } = &mut cue.kind
+        {
             *curve = FadeCueCurve::like(FadeCurve::Logarithmic);
+            **geometry = FadeGeometry::default();
+            **path = FadePath::default();
         }
     }
     ws.stages.clear();
@@ -1215,7 +1223,8 @@ fn fade_kind() -> impl Strategy<Value = CueKind> {
                     } else {
                         openlab_core::FadeMode::Absolute
                     },
-                    geometry,
+                    geometry: Box::new(geometry),
+                    path: Default::default(),
                 }
             },
         )
@@ -1242,6 +1251,12 @@ fn fade_geometry() -> impl Strategy<Value = openlab_core::FadeGeometry> {
                 scale,
                 scale_locked: ticks[3],
                 fade_rotation: ticks[4],
+                rotation_type: if ticks[3] {
+                    openlab_core::RotationType::Y
+                } else {
+                    openlab_core::RotationType::Orientation
+                },
+                orientation: openlab_core::Orientation::about_axis(openlab_core::Axis::X, rotation),
                 rotation,
             }
         })
