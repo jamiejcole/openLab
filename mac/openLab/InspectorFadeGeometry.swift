@@ -492,6 +492,8 @@ final class FadeGeometryPanel: NSObject, NSTextFieldDelegate {
         let g = shown
         let d = FadeGeometryValues()
         var parts: [String: JSONValue] = [:]
+        // The box reads 0 after a reset, whether or not the picture was turned.
+        if sender === rotationReset { rotation.clear() }
         switch sender {
         case opacityCheck: parts["fade_opacity"] = .bool(opacityCheck.state == .on)
         case translationCheck: parts["fade_translation"] = .bool(translationCheck.state == .on)
@@ -505,7 +507,6 @@ final class FadeGeometryPanel: NSObject, NSTextFieldDelegate {
         case rotationReset where g.orientation != d.orientation || g.rotation != d.rotation:
             parts["orientation"] = d.orientation.json
             parts["rotation"] = .double(d.rotation)
-            rotation.clear()
         default: break
         }
         if parts.isEmpty { return }
@@ -601,6 +602,7 @@ extension InspectorViewController {
         let picture = target.flatMap { store.mediaDurations[$0.id]?.picture }.map {
             CGSize(width: $0.width, height: $0.height)
         }
+        if fadeGeometry.path.cueID != cue.id { fadeGeometry.rotation.clear() }
         fadeGeometry.path.cueID = cue.id
         fadeGeometry.show(
             kind: kind, target: target.map { VideoGeometry(kind: $0.raw["kind"]) }, stage: stage, picture: picture)

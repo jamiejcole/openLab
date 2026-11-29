@@ -2,6 +2,17 @@
   "about": "A Video cue's Geometry tab in QLab 5's columns (#870): custom mode with the crop cross on the left; a drag up on the Y button then 56 typed (the picture swings in perspective), a typed 45 after pressing X, the rotation reset, 40 about Y while the cue plays with the stage read back beside the preview, opacity 0 (the preview not dimmed), fill-stage mode, a narrow window and the least size.",
   "show": "Geometry",
   "displays": "V1:1920x1080",
+  "settings": {
+    "settings_version": 1,
+    "workspaces": {
+      "00000000-0000-0000-0000-0000000000c0": {
+        "patches": {},
+        "routes": {
+          "00000000-0000-0000-0000-0000000000f1": {"display": "V1", "name": "Output 1", "width": 1920, "height": 1080}
+        }
+      }
+    }
+  },
   "media": {
     "media/clip.mov": 4,
     "media/still.png": 1

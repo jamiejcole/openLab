@@ -116,6 +116,8 @@ final class GeometryControls: NSObject, NSTextFieldDelegate {
     /// The file whose frame the thumbnail holds or is being read for, so a render that keeps the
     /// file reads nothing.
     var shownMedia: String?
+    /// The cue drawn last: a newly shown one clears the rotation box.
+    var shownCue: ModelID?
     /// The scroll view the two columns sit in (set when the tab is built).
     weak var scroll: NSScrollView?
     /// The least width the preview keeps before it is hidden (Q869).
@@ -410,6 +412,8 @@ final class GeometryControls: NSObject, NSTextFieldDelegate {
         let g = shown
         let d = VideoGeometry()
         var fields: [String: JSONValue] = [:]
+        // The box reads 0 after a reset, whether or not the picture was turned.
+        if sender === rotationReset { rotation.clear() }
         switch sender {
         case modePopup:
             let fill = modePopup.indexOfSelectedItem == 0
@@ -434,7 +438,6 @@ final class GeometryControls: NSObject, NSTextFieldDelegate {
             fields["scale"] = VideoGeometry.pairJSON(d.scale)
         case rotationReset where g.orientation != d.orientation:
             fields["orientation"] = d.orientation.json
-            rotation.clear()
         case cropReset where g.crop != d.crop:
             fields["crop"] = VideoGeometry.cropJSON(d.crop)
         case anchorReset where g.anchor != d.anchor:
@@ -512,16 +515,13 @@ extension InspectorViewController {
             [GeometryColumns.label("inspector.geometry.mode"), g.modePopup],
             [GeometryColumns.label("inspector.geometry.layer"), layerLine],
         ])
-        g.modePopup.widthAnchor.constraint(equalToConstant: 94).isActive = true
-        // Crop, custom mode only: a cross of top, left and right, bottom, its reset beside the bottom.
+        g.modePopup.widthAnchor.constraint(equalToConstant: 100).isActive = true
+        // Crop, custom mode only: a cross of top, left and right, bottom, the top and bottom boxes
+        // centred over the gap between left and right, the reset beside the bottom box.
         let cropRule = GeometryRule()
-        let cropTop = GeometryColumns.line([g.cropFields[0]])
-        let cropMiddle = GeometryColumns.line([g.cropFields[2], g.cropFields[3]])
-        let cropBottom = GeometryColumns.line([g.cropFields[1], g.cropReset])
-        let crop = NSStackView(views: [cropTop, cropMiddle, cropBottom])
-        crop.orientation = .vertical
-        crop.alignment = .centerX
-        crop.spacing = 3
+        let crop = GeometryColumns.cross(
+            top: g.cropFields[0], left: g.cropFields[2], right: g.cropFields[3], bottom: g.cropFields[1],
+            reset: g.cropReset)
         let cropLabel = GeometryColumns.label("inspector.geometry.crop")
         let cropRow = NSStackView(views: [cropLabel, crop])
         cropRow.alignment = .centerY
@@ -590,6 +590,10 @@ extension InspectorViewController {
             return CGSize(width: w, height: h)
         }
         let picture = store.mediaDurations[cue.id]?.picture.map { CGSize(width: $0.width, height: $0.height) }
+        if geometry.shownCue != cue.id {
+            geometry.shownCue = cue.id
+            geometry.rotation.clear()
+        }
         geometry.render(VideoGeometry(kind: cue.raw["kind"]), stage: stage, picture: picture)
         // A picture not probed yet (no file, missing) is drawn as the stage's shape, named.
         if picture == nil, let stage { geometry.thumbnail.picture = stage }
@@ -693,6 +697,34 @@ enum GeometryColumns {
         s.spacing = 4
         s.alignment = .firstBaseline
         return s
+    }
+
+    /// Four boxes in a cross: `left` and `right` side by side, `top` over and `bottom` under the
+    /// gap between them, `reset` just right of `bottom` (never moving it off centre).
+    static func cross(top: NSView, left: NSView, right: NSView, bottom: NSView, reset: NSView) -> NSView {
+        let cross = NSView()
+        for v in [top, left, right, bottom, reset] {
+            v.translatesAutoresizingMaskIntoConstraints = false
+            cross.addSubview(v)
+        }
+        let (gap, line): (CGFloat, CGFloat) = (6, 3)
+        NSLayoutConstraint.activate([
+            left.leadingAnchor.constraint(equalTo: cross.leadingAnchor),
+            right.leadingAnchor.constraint(equalTo: left.trailingAnchor, constant: gap),
+            right.trailingAnchor.constraint(equalTo: cross.trailingAnchor),
+            right.widthAnchor.constraint(equalTo: left.widthAnchor),
+            top.centerXAnchor.constraint(equalTo: cross.centerXAnchor),
+            bottom.centerXAnchor.constraint(equalTo: cross.centerXAnchor),
+            reset.leadingAnchor.constraint(equalTo: bottom.trailingAnchor, constant: 4),
+            reset.trailingAnchor.constraint(lessThanOrEqualTo: cross.trailingAnchor),
+            top.topAnchor.constraint(equalTo: cross.topAnchor),
+            left.topAnchor.constraint(equalTo: top.bottomAnchor, constant: line),
+            right.centerYAnchor.constraint(equalTo: left.centerYAnchor),
+            bottom.topAnchor.constraint(equalTo: left.bottomAnchor, constant: line),
+            bottom.bottomAnchor.constraint(equalTo: cross.bottomAnchor),
+            reset.centerYAnchor.constraint(equalTo: bottom.centerYAnchor),
+        ])
+        return cross
     }
 
     static func stack(_ views: [NSView]) -> NSStackView {

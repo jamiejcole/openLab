@@ -436,37 +436,47 @@ final class AxisRotationControl: NSObject, NSTextFieldDelegate {
         row.spacing = 4
     }
 
+    /// Text typed in the box since it was last applied or cleared: applied once, on Return or on
+    /// leaving the box, never again when the box is left after Return.
+    private(set) var typed = false
+
     private func pressed(_ axis: StageAxis) {
         guard !isLocked else { return }
         self.axis = axis
-        field.stringValue = "0"
+        typed = false
+        show("0")
     }
 
     private func dragged(_ axis: StageAxis, points: CGFloat, ended: Bool) {
         guard !isLocked else { return }
         let degrees = (Double(points) * Self.degreesPerPoint * 10).rounded() / 10
-        field.stringValue = GeometryControls.number(degrees)
+        typed = false
+        show(GeometryControls.number(degrees))
         onTurn?(axis, degrees, ended)
     }
+
+    func controlTextDidChange(_ obj: Notification) { typed = true }
 
     func controlTextDidEndEditing(_ obj: Notification) { commit() }
 
     func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
         guard selector == #selector(NSResponder.cancelOperation(_:)) else { return false }
         // Esc leaves the picture as it is.
-        field.stringValue = "0"
+        typed = false
+        show("0")
         field.currentEditor()?.selectAll(nil)
         return true
     }
 
     /// Typed degrees turn that much more about the box's axis (any finite amount; QLab 5 takes
-    /// 400). The box keeps showing them.
+    /// 400), once: the box keeps showing them, and leaving it after Return applies nothing more.
     func commit() {
-        guard !isLocked else { return }
+        guard !isLocked, typed else { return }
+        typed = false
         let text = field.stringValue.trimmingCharacters(in: .whitespaces)
         guard let v = Double(text), v.isFinite, abs(v) <= GeometryControls.turnLimit else {
             if !text.isEmpty, Double(text) == nil { onRefuse?(loc("inspector.geometry.notANumber")) }
-            field.stringValue = "0"
+            show("0")
             return
         }
         guard v != 0 else { return }
@@ -475,9 +485,22 @@ final class AxisRotationControl: NSObject, NSTextFieldDelegate {
 
     var onRefuse: ((String) -> Void)?
 
-    /// Shows 0: a new cue, a reset.
+    /// Shows 0 with nothing pending, while it is typed in too, and no button held down: a newly
+    /// shown cue, a reset, Take Geometry from Target. The box's axis goes back to Z.
     func clear() {
-        if field.currentEditor() == nil { field.stringValue = "0" }
+        typed = false
+        axis = .z
+        show("0")
+        for b in buttons { b.highlight(false) }
+    }
+
+    /// `text` in the box, in its editor too while it is typed in.
+    private func show(_ text: String) {
+        if let editor = field.currentEditor() {
+            editor.string = text
+            editor.selectAll(nil)
+        }
+        field.stringValue = text
     }
 }
 

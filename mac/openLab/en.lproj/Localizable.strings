@@ -1172,7 +1172,7 @@
 /* A Video cue's Geometry tab (VID-04) */
 "inspector.tab.geometry" = "Geometry";
 "inspector.geometry.mode" = "Placement";
-"inspector.geometry.mode.fill" = "Fill the stage";
+"inspector.geometry.mode.fill" = "Full stage";
 "inspector.geometry.mode.custom" = "Custom";
 "inspector.geometry.style" = "Style";
 "inspector.geometry.style.fit" = "Fit";

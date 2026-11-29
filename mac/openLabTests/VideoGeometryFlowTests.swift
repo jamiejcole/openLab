@@ -141,10 +141,18 @@ extension VideoCueTests {
             frameInTab(vg.cropFields[3])
         )
         XCTAssertTrue(top.maxY <= l.minY + 1 && l.maxY <= bottom.minY + 1 && l.maxX <= r.minX, "a cross")
+        // Top and bottom centred over the gap between left and right, the reset beside the bottom.
+        let gap = (l.maxX + r.minX) / 2
+        XCTAssertEqual(top.midX, gap, accuracy: 0.5, "the top box over the gap")
+        XCTAssertEqual(bottom.midX, gap, accuracy: 0.5, "the bottom box over the gap")
+        XCTAssertGreaterThanOrEqual(try frameInTab(vg.cropReset).minX, bottom.maxX, "the reset beside it")
         vg.modePopup.selectItem(at: 0)
         fire(vg.modePopup)
         await soon("fill stage") { self.kind(Self.still)?["fill_stage"] == .bool(true) }
         await soon("hidden again") { self.vg.customRows.allSatisfy(\.isHidden) }
+        try XCTUnwrap(wc.window).layoutIfNeeded()
+        XCTAssertLessThanOrEqual(
+            vg.modePopup.intrinsicContentSize.width, vg.modePopup.frame.width + 0.5, "the placement reads in full")
         XCTAssertEqual(kind(Self.still)?["translation"]?["x"]?.doubleValue, 40, "kept")
     }
 
@@ -412,6 +420,40 @@ extension VideoCueTests {
         window.makeFirstResponder(nil)
         await sync()
         XCTAssertTrue(orientation(of: Self.still).near(before), "Esc leaves it")
+    }
+
+    /// A typed turn applies once, on Return: leaving the box afterwards (another cue selected)
+    /// turns nothing more and adds no undo step; the box reads 0 for the next cue shown, with no
+    /// axis button left held, and after a reset even with the picture already upright.
+    func testATypedTurnAppliesOnceAndTheBoxClearsForTheNextCue() async throws {
+        try await openVideoShow()
+        await customStill()
+        try await show(Self.still, tab: "geometry")
+        vg.rotation.buttons[1].drag(points: [])
+        try typeInto(vg.rotation.field, "30")
+        await soon("30 about Y") { self.orientation(of: Self.still).near(.about(.y, 30)) }
+        let window = try XCTUnwrap(wc.window)
+        XCTAssertTrue(window.makeFirstResponder(wc.cueList.outlineView), "the box is left")
+        vg.rotation.buttons[1].highlight(true)
+        click(Self.movie)
+        await soon("the movie shown") { self.vg.shownCue == Self.movie }
+        await sync()
+        XCTAssertTrue(orientation(of: Self.still).near(.about(.y, 30)), "turned once")
+        XCTAssertEqual(vg.rotation.field.stringValue, "0", "a newly shown cue reads 0")
+        XCTAssertFalse(vg.rotation.buttons.contains { $0.isHighlighted }, "no button held across cues")
+        _ = await store.undo()
+        await soon("one undo step") { self.orientation(of: Self.still).isUpright }
+        // A box typed back to upright still reads 0 after a reset that changes nothing.
+        click(Self.still)
+        await soon { self.vg.shownCue == Self.still }
+        try typeInto(vg.rotation.field, "15")
+        await soon("15 about Z") { self.orientation(of: Self.still).near(.about(.z, 15)) }
+        try typeInto(vg.rotation.field, "-15")
+        await soon("upright") { self.orientation(of: Self.still).isUpright }
+        XCTAssertEqual(vg.rotation.field.stringValue, "-15")
+        press(vg.rotationReset)
+        await sync()
+        XCTAssertEqual(vg.rotation.field.stringValue, "0", "after a reset")
     }
 
     /// Flow "Video rotation reset": a turned cue's rotation reset makes it upright (the box 0, the
@@ -733,6 +775,7 @@ extension VideoCueTests {
         XCTAssertEqual(v.scale, CGPoint(x: 1.5, y: 1.5))
         XCTAssertTrue(v.orientation.near(turn))
         XCTAssertEqual([v.fadeOpacity, v.fadeTranslation, v.fadeScale, v.fadeRotation], [false, false, true, false])
+        XCTAssertEqual(fg.rotation.field.stringValue, "0", "the turn box reads 0 after taking the target's")
         _ = await store.undo()
         await soon("one undo") { self.fadeGeometry(id).opacity == 1 && self.fadeGeometry(id).translation == .zero }
         XCTAssertTrue(fadeGeometry(id).orientation.isUpright)
