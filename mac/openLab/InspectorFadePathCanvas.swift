@@ -282,12 +282,37 @@ final class FadePathCanvas: NSView {
     /// Width at the left the tool strip stands in: the box is fitted to the room right of it.
     static let toolColumnWidth: CGFloat = 40
 
-    /// The room the box is fitted and centred in: the canvas right of its tool column.
+    /// Height at the top the origin pop-up stands in, above the box, so it never covers the box's
+    /// corner label.
+    static let topStripHeight: CGFloat = 24
+
+    /// The room the box is fitted and centred in: the canvas right of its tool column and below the
+    /// pop-up's strip.
     var drawingRoom: CGRect {
         var r = bounds
         r.origin.x += min(Self.toolColumnWidth, r.width)
         r.size.width = max(r.width - Self.toolColumnWidth, 1)
+        let strip = min(Self.topStripHeight, r.height * 0.5)
+        r.origin.y += strip
+        r.size.height = max(r.height - strip, 1)
         return r
+    }
+
+    /// Where a label of `size` goes beside `anchor` (`dx`, `dy` away): flipped to the other side of the
+    /// anchor when it would cross the canvas's right edge, then kept inside the canvas.
+    static func labelOrigin(anchor: CGPoint, size: CGSize, in bounds: CGRect, dx: CGFloat, dy: CGFloat) -> CGPoint {
+        var x = anchor.x + dx
+        if x + size.width > bounds.maxX - 2 { x = anchor.x - dx - size.width }
+        x = min(max(x, bounds.minX + 2), max(bounds.maxX - size.width - 2, bounds.minX + 2))
+        let y = min(max(anchor.y + dy, bounds.minY + 1), max(bounds.maxY - size.height - 1, bounds.minY + 1))
+        return CGPoint(x: x, y: y)
+    }
+
+    /// The readout drawn beside a point: the label text and its frame.
+    func readout(_ p: CGPoint, at anchor: CGPoint, dx: CGFloat, dy: CGFloat) -> (NSAttributedString, CGRect) {
+        let t = Self.text(Self.coordinates(p), size: 10, colour: Self.line, bold: true)
+        let size = t.size()
+        return (t, CGRect(origin: Self.labelOrigin(anchor: anchor, size: size, in: bounds, dx: dx, dy: dy), size: size))
     }
 
     /// Points per path unit: the box fits the canvas with some room, then the zoom.
@@ -770,8 +795,8 @@ final class FadePathCanvas: NSView {
         }
         if selection.count == 1, let i = selection.first, points.indices.contains(i) {
             let v = viewPoint(points[i])
-            Self.text(Self.coordinates(points[i]), size: 10, colour: Self.line, bold: true).draw(
-                at: CGPoint(x: v.x + 12, y: v.y - 6))
+            let (t, f) = readout(points[i], at: v, dx: 12, dy: -6)
+            t.draw(at: f.origin)
         }
         // The pointer's own readout gives way to a lone selected point's, which says the same.
         let near =
@@ -795,8 +820,8 @@ final class FadePathCanvas: NSView {
                 cross.line(to: CGPoint(x: v.x, y: v.y + 6))
                 cross.stroke()
             }
-            Self.text(Self.coordinates(value(at: pointer)), size: 10, colour: Self.line, bold: true).draw(
-                at: CGPoint(x: pointer.x + 14, y: pointer.y - 18))
+            let (t, f) = readout(value(at: pointer), at: pointer, dx: 14, dy: -18)
+            t.draw(at: f.origin)
         }
     }
 }

@@ -231,6 +231,35 @@ extension VideoCueTests {
         window.setContentSize(wide)
     }
 
+    /// The origin pop-up stands above the box, clear of its corner label, and a point's coordinate
+    /// label stays inside the canvas whatever its edge, at the tab's width and at the least window.
+    func testTheOriginPopupClearsTheBoxAndPointLabelsStayOnTheCanvas() async throws {
+        try await openVideoShow()
+        _ = try await pathFade()
+        let window = try XCTUnwrap(wc.window)
+        let wide = window.frame.size
+        for size in [wide, NSSize(width: 800, height: 500)] {
+            window.setContentSize(size)
+            window.layoutIfNeeded()
+            let (w, h) = (CGFloat(canvas.model.width), CGFloat(canvas.model.height))
+            let a = canvas.viewPoint(CGPoint(x: -w / 2, y: h / 2))
+            let b = canvas.viewPoint(CGPoint(x: w / 2, y: -h / 2))
+            let box = CGRect(x: a.x, y: a.y, width: b.x - a.x, height: b.y - a.y)
+            let popup = pathPanel.originPopup.convert(pathPanel.originPopup.bounds, to: canvas)
+            XCTAssertTrue(canvas.bounds.contains(popup), "the pop-up is on the canvas at \(size)")
+            XCTAssertFalse(popup.intersects(box), "the pop-up clears the box and its labels at \(size)")
+            let bounds = canvas.bounds
+            for anchor in [
+                CGPoint(x: bounds.maxX - 3, y: bounds.midY), CGPoint(x: bounds.maxX - 40, y: bounds.maxY - 2),
+                CGPoint(x: bounds.minX + 45, y: bounds.minY + 1),
+            ] {
+                let (_, frame) = canvas.readout(CGPoint(x: 1097.8, y: -364.0), at: anchor, dx: 12, dy: -6)
+                XCTAssertTrue(bounds.contains(frame), "the label at \(anchor) is on the canvas at \(size): \(frame)")
+            }
+        }
+        window.setContentSize(wide)
+    }
+
     /// The inspector dragged to its least height in Path mode: the canvas does not hold it open, and
     /// the tools stay inside the canvas.
     func testThePathCanvasDoesNotHoldTheInspectorOpen() async throws {
