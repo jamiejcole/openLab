@@ -148,10 +148,11 @@ else
 endif
 
 # The everyday QLab-user flows on the real engine (scripts/core-flows.txt): nightly before the full suite,
-# and on demand after a big feature change.
+# and on demand after a big feature change. It waits for any other mac test run on this machine (the lock
+# `make prepush` and `make ui-shots` take).
 test-mac-core-flows: project
 	@test -n "$(CORE_FLOWS)" || { echo "scripts/core-flows.txt lists no tests"; exit 1; }
-	$(MAC_TESTS_WITH_LIMIT) -- $(CORE_FLOWS)
+	lockf -k /tmp/openlab-xcuitest.lock $(MAC_TESTS_WITH_LIMIT) -- $(CORE_FLOWS)
 
 # Every unit test and the whole UI suite: what the nightly run does. On CI (CI set) it skips the tests in
 # scripts/ui-local-only.txt, which `make test-mac-local-only` runs on a Mac.
