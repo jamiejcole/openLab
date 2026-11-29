@@ -875,6 +875,7 @@ impl DocCx<'_> {
             | Action::PauseVoice { cue, .. }
             | Action::ResumeVoice { cue, .. }
             | Action::Ramp { cue, .. }
+            | Action::Picture { cue, .. }
             | Action::DuckVoice { cue, .. }
             | Action::DevampVoice { cue, .. } => *cue,
             _ => return false,
@@ -1178,7 +1179,33 @@ impl DocCx<'_> {
                 frames,
                 ref curve,
                 ..
-            } => self.ramp_picture(run, param, at, f64::from(gain), frames, curve.clone()),
+            } => self.ramp_picture(
+                run,
+                param,
+                (at, frames),
+                (None, f64::from(gain)),
+                curve.clone(),
+                (None, None),
+            ),
+            Action::Picture {
+                run,
+                at,
+                param,
+                from,
+                to,
+                frames,
+                ref curve,
+                turn,
+                ref path,
+                ..
+            } => self.ramp_picture(
+                run,
+                param,
+                (at, frames),
+                (Some(f64::from(from)), f64::from(to)),
+                curve.clone(),
+                (turn, path.clone()),
+            ),
             // Levels and ducks act on its sound.
             _ => self.sound_action(action, fx),
         }
@@ -1714,18 +1741,18 @@ impl DocCx<'_> {
         Ok(())
     }
 
-    /// A Fade cue moves one of the run's picture values (VID-05): from where it is on `at` (the
-    /// last ramp's value then, else the cue's own) to `to` over `frames` with `curve`. A run
-    /// whose picture waits for its probe has none yet: it is given the Fade's values when it
-    /// loads (`seed_picture_ramps`).
+    /// A Fade cue moves one of the run's picture values (VID-05): from `from` (none: where it is
+    /// on `at`, the last ramp's value then, else the cue's own) to `to` over `frames` with
+    /// `curve`; a turn's angle (`Rotation`) turns its `turn`. A run whose picture waits for its
+    /// probe has none yet: it is given the Fade's values when it loads (`seed_picture_ramps`).
     fn ramp_picture(
         &mut self,
         run: RunId,
         param: PictureParam,
-        at: SampleTime,
-        to: f64,
-        frames: SampleTime,
+        (at, frames): (SampleTime, SampleTime),
+        (from, to): (Option<f64>, f64),
         curve: RampCurve,
+        (turn, path): (Option<openlab_core::Turn>, Option<openlab_core::PathRamp>),
     ) {
         let Some(id) = self.eng.pictures.find(self.doc.id, run) else {
             return;
@@ -1737,7 +1764,7 @@ impl DocCx<'_> {
             ToStage::Load { geometry, .. } => param.of(geometry),
             _ => param.of(&VideoGeometry::default()),
         };
-        let from = live.ramps.get(&param).map_or(own, |r| r.value(at));
+        let from = from.unwrap_or_else(|| live.ramps.get(&param).map_or(own, |r| r.value(at)));
         // Within range on the link whatever the arithmetic: a value out of it is refused there.
         let ramp = PictureRamp {
             from: param.clamp(from),
@@ -1745,6 +1772,8 @@ impl DocCx<'_> {
             at,
             frames,
             curve,
+            turn,
+            path,
         };
         live.ramps.insert(param, ramp.clone());
         if !live.held_back {
@@ -1775,6 +1804,8 @@ impl DocCx<'_> {
                         at: now,
                         frames: if moving { l.end - now } else { 0 },
                         curve: l.curve,
+                        turn: l.turn,
+                        path: l.path,
                     },
                 ))
             })

@@ -10,8 +10,9 @@ use std::collections::BTreeSet;
 
 use crate::cue::{Cue, CueKind};
 use crate::fade_curve::{AudioDomain, RampCurve};
-use crate::model::CueId;
-use crate::video_geometry::PictureParam;
+use crate::fade_path::{FadePath, PathAxis, PathRamp};
+use crate::model::{CueId, Workspace};
+use crate::video_geometry::{FadeGeometry, Orientation, PictureParam, Turn, VideoGeometry};
 
 use super::group;
 use super::level::{self, Level, LevelParam, LevelRamp};
@@ -35,18 +36,47 @@ impl CueEngine {
             stop_target_when_done,
             mode,
             geometry: picture,
+            path,
             ..
         }) = ws.find_cue(cue).map(|c| &c.kind)
         else {
             return;
         };
-        let (seq, end) = match self.slots.get(&cue) {
-            Some(Slot::Active(run)) => match run.phase {
-                Phase::Action { end: Some(end), .. } => (run.seq, end),
+        let offset = match self.slots.get(&cue) {
+            Some(Slot::Active(run)) => run.action_offset,
+            _ => 0,
+        };
+        // A looping path has no end: its path values go round until the Fade is stopped (each
+        // pass its duration long, `path_end`); every other value it moves takes one pass (`end`).
+        let (seq, end, path_end, pass) = match self.slots.get(&cue) {
+            Some(Slot::Active(run)) => match (run.phase, run.duration) {
+                (
+                    Phase::Action {
+                        end: Some(end),
+                        start,
+                    },
+                    _,
+                ) => (run.seq, end, end, end.saturating_sub(start)),
+                (Phase::Action { end: None, start }, Some(d)) if path.loops() => (
+                    run.seq,
+                    start.saturating_add(d.saturating_sub(offset)),
+                    SampleTime::MAX,
+                    d,
+                ),
                 _ => return,
             },
             _ => return,
         };
+        // Until a path is followed (below) a looping Fade ends after one pass like any other, so
+        // one whose target is gone, not running or not a picture never runs for ever.
+        if let Some(Slot::Active(run)) = self.slots.get_mut(&cue)
+            && let Phase::Action { start, end: None } = run.phase
+        {
+            run.phase = Phase::Action {
+                start,
+                end: Some(end),
+            };
+        }
         // A cue with target problems never reaches its action (see `broken.rs`), so these only
         // act when the static problems are out of date: a model change the binary did not
         // signal (`model_changed`) inside a cue or group. They are also how the types say "no
@@ -82,13 +112,11 @@ impl CueEngine {
             curve: level_curve.clone(),
             picture_curve: picture_curve.clone(),
             retimed: false,
-        };
-        let offset = match self.slots.get(&cue) {
-            Some(Slot::Active(run)) => run.action_offset,
-            _ => 0,
+            taken_over: false,
         };
         let now = cx.now;
         let mut seen = BTreeSet::new();
+        let mut follows_path = false;
         for c in candidates {
             if !seen.insert(c.id) {
                 continue;
@@ -99,16 +127,6 @@ impl CueEngine {
             let outputs = level::cue_outputs(ws, &c.kind);
             let wanted =
                 level::fade_targets(levels, &c.kind, outputs, (!relative).then_some(limits));
-            // A picture's values: only of a Video cue the Fade names itself (a group's Fade moves
-            // levels only).
-            let pictured: Vec<(PictureParam, f64, f64)> = match &c.kind {
-                CueKind::Video { geometry, .. } if c.id == target => picture
-                    .targets()
-                    .into_iter()
-                    .map(|(p, v)| (p, v, p.of(geometry)))
-                    .collect(),
-                _ => Vec::new(),
-            };
             let before = self.state(c.id);
             let Some(Slot::Active(run)) = self.slots.get_mut(&c.id) else {
                 continue;
@@ -173,6 +191,8 @@ impl CueEngine {
                         start,
                         frames: heard_frames,
                         curve: heard_curve.clone(),
+                        turn: None,
+                        path: None,
                     },
                 );
                 fade.ramps.push(FadeRamp {
@@ -186,25 +206,36 @@ impl CueEngine {
                     frames,
                 });
             }
-            for &(p, value, model) in &pictured {
-                let param = LevelParam::Picture(p);
-                let from = run
-                    .levels
-                    .get(&param)
-                    .map_or(model, |l| f64::from(l.value(start)));
-                // Relative: opacity and scale are multiplied, position and rotation moved by it
-                // (QLab 5 manual p. 246); within the value's range either way.
-                let to = if relative {
-                    let Some(to) = p.relative(from, value) else {
-                        continue;
-                    };
-                    to
-                } else {
-                    p.clamp(value)
-                };
-                let (from, to) = (from as f32, to as f32);
+            // A picture's values: only of a Video cue the Fade names itself (a group's Fade moves
+            // levels only).
+            let moves = match &c.kind {
+                CueKind::Video { geometry, .. } if c.id == target => {
+                    picture_moves(run, geometry, picture, path, relative, (start, pass))
+                }
+                _ => Vec::new(),
+            };
+            for m in moves {
+                let param = LevelParam::Picture(m.param);
+                let (from, to) = (m.from as f32, m.to as f32);
                 moved = true;
-                cx.out.push(Action::Ramp {
+                follows_path |= m.path.is_some();
+                let frames = if m.path.is_some() {
+                    path_end.saturating_sub(start)
+                } else {
+                    frames
+                };
+                // Drawn as sent: a picture has no de-zipper, 0 frames is at once.
+                let level = Level {
+                    owner: Some((cue, seq)),
+                    from,
+                    to,
+                    start,
+                    frames,
+                    curve: picture_curve.clone(),
+                    turn: m.turn,
+                    path: m.path,
+                };
+                let ramp = Action::Ramp {
                     cue: c.id,
                     run: run.run,
                     at: start,
@@ -212,19 +243,9 @@ impl CueEngine {
                     gain: to,
                     frames,
                     curve: picture_curve.clone(),
-                });
-                // Drawn as sent: a picture has no de-zipper, 0 frames is at once.
-                run.levels.insert(
-                    param,
-                    Level {
-                        owner: Some((cue, seq)),
-                        from,
-                        to,
-                        start,
-                        frames,
-                        curve: picture_curve.clone(),
-                    },
-                );
+                };
+                cx.out.push(level::with_shape(ramp, &level, from));
+                run.levels.insert(param, level);
                 if run.geometry.is_none()
                     && let CueKind::Video { geometry, .. } = &c.kind
                 {
@@ -250,6 +271,12 @@ impl CueEngine {
         }
         if let Some(Slot::Active(run)) = self.slots.get_mut(&cue) {
             run.fade = Some(fade);
+            if follows_path
+                && path_end == SampleTime::MAX
+                && let Phase::Action { start, .. } = run.phase
+            {
+                run.phase = Phase::Action { start, end: None };
+            }
         }
     }
 
@@ -268,9 +295,28 @@ impl CueEngine {
         }
         if fade.retimed {
             // Shortened while it ran (QLab 5 keeps the rate): a level still on its way stays
-            // where its curve has got to now.
+            // where its curve has got to now. Taken over by an edit of its target: the picture
+            // values it still moves go on to their ends on their own (Q524), except a looping
+            // path's, which has no end and is held where it is.
             let when = at.max(cx.now);
-            return self.hold_fade(cue, seq, &fade, when, false, cx);
+            let mut held = fade.clone();
+            if fade.taken_over {
+                let mut circling = Vec::new();
+                for r in fade.ramps.iter().filter(|r| r.param.picture().is_some()) {
+                    if let Some(level) = self.level_mut(r.cue, r.seq, r.param)
+                        && level.owner == Some((cue, seq))
+                    {
+                        if level.path.as_ref().is_some_and(|p| p.looped) {
+                            circling.push(r.param);
+                        } else {
+                            level.owner = None;
+                        }
+                    }
+                }
+                held.ramps
+                    .retain(|r| r.param.picture().is_none() || circling.contains(&r.param));
+            }
+            return self.hold_fade(cue, seq, &held, when, false, cx);
         }
         for r in &fade.ramps {
             if let Some(level) = self.level_mut(r.cue, r.seq, r.param)
@@ -317,8 +363,14 @@ impl CueEngine {
             }
             run.committed = when;
             let gain = level.value(when);
-            *level = Level::held(gain, when, keep.then_some((cue, seq)));
-            cx.out.push(Action::Ramp {
+            // A path's place is kept as the share of the way along it, for a resume.
+            let path = (level.path.as_ref()).map(|p| p.resumed(p.share_at(when - level.start)));
+            *level = Level {
+                turn: level.turn,
+                path,
+                ..Level::held(gain, when, keep.then_some((cue, seq)))
+            };
+            let ramp = Action::Ramp {
                 cue: r.cue,
                 run: voice,
                 at: when,
@@ -326,7 +378,8 @@ impl CueEngine {
                 gain,
                 frames: 0,
                 curve: level.curve.clone(),
-            });
+            };
+            cx.out.push(level::with_shape(ramp, level, gain));
         }
         self.unfade(cue, fade, at, cx);
     }
@@ -338,16 +391,18 @@ impl CueEngine {
         let Some(Slot::Active(run)) = self.slots.get(&cue) else {
             return;
         };
+        // A looping path's Fade has no end (`fade_begin`).
         let (
             Some(fade),
             Phase::Action {
                 start: action_start,
-                end: Some(end),
+                end,
             },
         ) = (run.fade.clone(), run.phase)
         else {
             return;
         };
+        let end = end.unwrap_or(SampleTime::MAX);
         let seq = run.seq;
         let offset = run.action_offset;
         // The action's length (as `begin_action` timed it): a re-timed fade goes to where its
@@ -401,15 +456,18 @@ impl CueEngine {
                 (true, false) => level::limit_gain(limits, r.gain_at(length, curve)),
                 (false, _) => r.gain,
             };
+            let from = level.value(start);
             *level = Level {
                 owner: Some((cue, seq)),
-                from: level.value(start),
+                from,
                 to: gain,
                 start,
                 frames: heard_frames,
                 curve: heard_curve,
+                turn: level.turn,
+                path: level.path.take(),
             };
-            cx.out.push(Action::Ramp {
+            let ramp = Action::Ramp {
                 cue: r.cue,
                 run: voice,
                 at: start,
@@ -417,7 +475,8 @@ impl CueEngine {
                 gain,
                 frames,
                 curve: curve.clone(),
-            });
+            };
+            cx.out.push(level::with_shape(ramp, level, from));
             if frames > 0 {
                 moving.insert(r.cue);
             }
@@ -469,6 +528,11 @@ impl CueEngine {
                     to: if moving { l.to } else { l.value(at) },
                     end: l.end(),
                     curve: l.curve.clone(),
+                    turn: l.turn,
+                    // Going on from the share of the way it has come.
+                    path: (l.path.as_ref())
+                        .filter(|_| moving)
+                        .map(|p| p.resumed(p.share_at(at.saturating_sub(l.start)))),
                 }
             })
             .collect()
@@ -483,4 +547,176 @@ impl CueEngine {
             Slot::Loaded(_) | Slot::Broken(_) | Slot::Lost(_) => None,
         }
     }
+}
+
+/// Whether a cue of `kind` is a Fade that goes round its path until stopped: a looping path it
+/// can follow, aimed at a Video cue (no other target follows a path).
+pub(super) fn loops_forever(ws: &Workspace, kind: &CueKind) -> bool {
+    matches!(kind, CueKind::Fade { path, target: Some(target), .. }
+        if path.loops()
+            && matches!(ws.find_cue(*target).map(|c| &c.kind), Some(CueKind::Video { .. })))
+}
+
+/// One value of a picture a Fade moves: from `from` to `to`, about `turn` (a `Rotation`) or
+/// along `path`.
+struct Move {
+    param: PictureParam,
+    from: f64,
+    to: f64,
+    turn: Option<Turn>,
+    path: Option<PathRamp>,
+}
+
+/// What a Fade does to a Video target `run` whose own geometry is `own`, starting on
+/// `start` (VID-05): each ticked value (absolute, to it; relative, by it) from where the
+/// picture is then, its turn, and in Path mode the path's two values along the path (a pass
+/// of `pass` samples), which those two values then follow instead of their curve.
+fn picture_moves(
+    run: &super::run::Run,
+    own: &VideoGeometry,
+    picture: &FadeGeometry,
+    path: &FadePath,
+    relative: bool,
+    (start, pass): (SampleTime, SampleTime),
+) -> Vec<Move> {
+    let now = |p: PictureParam| {
+        (run.levels.get(&LevelParam::Picture(p))).map_or(p.of(own), |l| f64::from(l.value(start)))
+    };
+    // Where it is turned now: a turn under way, else its own.
+    let turned = (run.levels.get(&LevelParam::Picture(PictureParam::Rotation)))
+        .and_then(|l| l.orientation(start))
+        .unwrap_or(own.orientation);
+    let on_path =
+        |p: PictureParam| path.on && (path.x.param() == Some(p) || path.y.param() == Some(p));
+    let mut moves = Vec::new();
+    for (p, value) in picture.targets() {
+        if on_path(p) {
+            continue;
+        }
+        let from = now(p);
+        // Relative: opacity and scale are multiplied, position moved by it (QLab 5 manual p.
+        // 246); within the value's range either way.
+        let to = if relative {
+            let Some(to) = p.relative(from, value) else {
+                continue;
+            };
+            to
+        } else {
+            p.clamp(value)
+        };
+        moves.push(Move {
+            param: p,
+            from,
+            to,
+            turn: None,
+            path: None,
+        });
+    }
+    if !on_path(PictureParam::Rotation)
+        && let Some(wanted) = picture.turn_target(relative)
+    {
+        // About one axis: the shortest way to a 3D orientation or the typed degrees about one.
+        let (turn, degrees) = wanted.turn(turned);
+        moves.push(Move {
+            param: PictureParam::Rotation,
+            from: 0.0,
+            to: PictureParam::Rotation.clamp(degrees),
+            turn: Some(turn),
+            path: None,
+        });
+    }
+    if path.on && path.followable() {
+        moves.extend(path_moves(path, relative, pass, now, turned));
+    }
+    moves
+}
+
+/// A Path-mode Fade's two values (Q873): the path's points as values (relative: each added to,
+/// or a scale multiplied by, the value at the start; a turn about its axis from upright when
+/// absolute, from the picture's own turn when relative), each followed along the path at an
+/// even speed from where it is, coming onto it by `merge`. An axis moving nothing, or the same
+/// value as the other axis (two turns among them), is left out: the path's x wins.
+fn path_moves(
+    path: &FadePath,
+    relative: bool,
+    pass: SampleTime,
+    now: impl Fn(PictureParam) -> f64,
+    turned: Orientation,
+) -> Vec<Move> {
+    let start = |axis: PathAxis| -> Option<(PictureParam, f64, Option<Turn>)> {
+        let p = axis.param()?;
+        Some(match axis.turn_axis() {
+            Some(about) if relative => (
+                p,
+                0.0,
+                Some(Turn {
+                    base: turned,
+                    axis: about.vector(),
+                }),
+            ),
+            Some(about) => {
+                // From its turn about that axis, if that is all it is turned.
+                let (axis, degrees) = turned.axis_angle();
+                let along = about.vector();
+                let dot = axis[0] * along[0] + axis[1] * along[1] + axis[2] * along[2];
+                let from = if dot > 0.999 {
+                    degrees
+                } else if dot < -0.999 {
+                    -degrees
+                } else {
+                    0.0
+                };
+                (
+                    p,
+                    from,
+                    Some(Turn {
+                        base: Orientation::UPRIGHT,
+                        axis: along,
+                    }),
+                )
+            }
+            None => (p, now(p), None),
+        })
+    };
+    let (sx, sy) = (start(path.x), start(path.y));
+    let value = |s: &Option<(PictureParam, f64, Option<Turn>)>, v: f64| match s {
+        Some((PictureParam::ScaleX | PictureParam::ScaleY, from, _)) if relative => from * v,
+        Some((PictureParam::TranslationX | PictureParam::TranslationY, from, _)) if relative => {
+            from + v
+        }
+        _ => v,
+    };
+    let points: Vec<[f64; 2]> = (path.points.iter())
+        .map(|q| [value(&sx, q.x), value(&sy, q.y)])
+        .collect();
+    let Some(&[lx, ly]) = points.last() else {
+        return Vec::new();
+    };
+    let ramp = PathRamp::new(
+        points,
+        path.smooth,
+        path.looped,
+        0,
+        pass.max(1),
+        0.0,
+        path.merge,
+    );
+    let mut moves = Vec::new();
+    let same = matches!((&sx, &sy), (Some((a, ..)), Some((b, ..))) if a == b);
+    for (axis, s, to) in [(0, sx, lx), (1, sy, ly)] {
+        let Some((param, from, turn)) = s else {
+            continue;
+        };
+        if axis == 1 && same {
+            continue;
+        }
+        moves.push(Move {
+            param,
+            from,
+            to: param.clamp(to),
+            turn,
+            path: Some(ramp.for_axis(axis)),
+        });
+    }
+    moves
 }

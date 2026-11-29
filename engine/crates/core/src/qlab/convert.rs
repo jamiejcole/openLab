@@ -39,7 +39,9 @@ use crate::validate::{
 use crate::video::{
     MAX_ROUTES, MAX_STAGES, OutputRoute, Region, RouteScaling, Stage, fill_guide_colours,
 };
-use crate::video_geometry::{Crop, FadeGeometry, FillStyle, Pair, VideoGeometry};
+use crate::video_geometry::{
+    Crop, FadeGeometry, FillStyle, Orientation, Pair, RotationType, VideoGeometry,
+};
 use crate::video_sound::VideoSound;
 use crate::video_timing::VideoTiming;
 use crate::{MAX_CUE_LAYER, OUTPUT_MAX_DB_RANGE, OUTPUT_MIN_DB_RANGE};
@@ -1453,6 +1455,21 @@ impl Converter<'_, '_> {
             crosspoints: Vec::new(),
         };
         let mut curve = FadeCueCurve::default();
+        // QLab's fade types: 1 a curve, 2 a 2D path (OSC fadeType, manual p. 550). Where a
+        // path's points are kept in the file is not known, so a path Fade fades along its curve.
+        let path_type = |fields: Option<&Fields<'_>>| -> Result<bool, QlabError> {
+            Ok(match fields {
+                Some(fields) => num(ar, fields, "fadeType")? == Some(2),
+                None => false,
+            })
+        };
+        if path_type(Some(f))? || path_type(fade.as_ref())? {
+            self.note(
+                Some(common),
+                QlabNoteKind::Video,
+                "Its path was not kept; it fades along its curve.",
+            );
+        }
         if let Some(fade) = &fade {
             let mut input_levels = false;
             for (_, entry) in ar.dict(fade.get("entries"))? {
@@ -1507,6 +1524,27 @@ impl Converter<'_, '_> {
             levels.output_db.len() * std::mem::size_of::<Option<f64>>()
                 + levels.crosspoints.len() * std::mem::size_of::<FadeCrosspoint>(),
         )?;
+        // QLab's rotation types: 0 a 3D orientation, 1 to 3 one axis (OSC, manual p. 552). A 3D
+        // orientation is kept in `quaternion`, in a form not known: with none set it is upright;
+        // with one set, or a file with no rotation type, the turn about Z its `rotation` gives
+        // is kept, as before rotation types.
+        let quaternion = !matches!(
+            ar.resolve(f.get("quaternion").unwrap_or(Value::Null))?,
+            Value::Null
+        );
+        let rotation_type = match num(ar, f, "rotationType")? {
+            Some(1) => RotationType::X,
+            Some(2) => RotationType::Y,
+            Some(0) if !quaternion => RotationType::Orientation,
+            _ => RotationType::Z,
+        };
+        if quaternion {
+            self.note(
+                Some(common),
+                QlabNoteKind::Video,
+                "Its 3D rotation was not kept; it turns about Z only.",
+            );
+        }
         let geometry = FadeGeometry {
             fade_opacity: ar.boolean(f.get("doOpacity"))?.unwrap_or(false),
             opacity: ar.number(f.get("opacity"))?.unwrap_or(1.0).clamp(0.0, 1.0),
@@ -1522,6 +1560,8 @@ impl Converter<'_, '_> {
             },
             scale_locked: ar.boolean(f.get("preserveAspectRatio"))?.unwrap_or(true),
             fade_rotation: ar.boolean(f.get("doRotation"))?.unwrap_or(false),
+            rotation_type,
+            orientation: Orientation::UPRIGHT,
             rotation: ar.number(f.get("rotation"))?.unwrap_or(0.0),
         };
         if ar.boolean(f.get("doRate"))?.unwrap_or(false) {
@@ -1542,7 +1582,8 @@ impl Converter<'_, '_> {
             } else {
                 FadeMode::Absolute
             },
-            geometry,
+            geometry: Box::new(geometry),
+            path: Box::default(),
         })
     }
 
@@ -1672,7 +1713,7 @@ impl Converter<'_, '_> {
                 y: ar.number(f.get("scaleY"))?.unwrap_or(1.0),
             },
             scale_locked: ar.boolean(f.get("preserveAspectRatio"))?.unwrap_or(true),
-            rotation: 0.0,
+            orientation: Orientation::UPRIGHT,
             crop: Crop {
                 top: number("cropTop")?,
                 bottom: number("cropBottom")?,

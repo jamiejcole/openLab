@@ -28,6 +28,7 @@ fn fade_to(
             stop_target_when_done: stop,
             mode: Default::default(),
             geometry: Default::default(),
+            path: Default::default(),
         },
     )
 }
@@ -181,6 +182,7 @@ fn curved_fade(n: u128, db: f64, curve: FadeCueCurve) -> Cue {
             stop_target_when_done: false,
             mode: Default::default(),
             geometry: Default::default(),
+            path: Default::default(),
         },
     )
 }
@@ -279,6 +281,27 @@ fn stop_target_when_done_stops_it_on_the_fades_last_sample() {
     assert_eq!(changes(&end, 1), vec![(CueState::Idle, 2500)]);
     // Its auto-follow fires on the same sample.
     assert_eq!(changes(&end, 3)[0], (CueState::PreWaiting, 2500));
+}
+
+/// A Fade whose stored path loops but that is aimed at an Audio cue follows no path: it is an
+/// ordinary Fade that ends after its duration, its master ramp timed by it and its stop target
+/// when done carried out (a looping Fade that never ended left the sound playing for ever).
+#[test]
+fn a_looping_path_fade_aimed_at_an_audio_cue_fades_and_ends() {
+    let mut fade = fade_to(2, 1, 1.0, FadeCurve::Linear, master(SILENCE_DB), true);
+    if let CueKind::Fade { path, .. } = &mut fade.kind {
+        path.on = true;
+        path.looped = true;
+        path.points = vec![Pair { x: 0.0, y: 0.0 }, Pair { x: 100.0, y: 0.0 }];
+    }
+    let mut rig = Rig::new(vec![sound(1), fade]);
+    rig.start(0, 1);
+    let go = rig.start(0, 2);
+    assert_eq!(ramps(&go), vec![ramp(1, 0, M, 0.0, 1000)]);
+    let end = rig.tick(1000);
+    assert_eq!(voice_stops(&end), vec![(id(1), 1000, None)]);
+    assert_eq!(rig.state(2), CueState::Idle, "the Fade ended");
+    assert_eq!(rig.state(1), CueState::Idle, "its target stopped");
 }
 
 /// Edits a Fade's duration as the inspector's `Duration` command does.
@@ -645,6 +668,7 @@ fn fade_with_missing_or_wrong_targets_is_broken() {
                 stop_target_when_done: false,
                 mode: Default::default(),
                 geometry: Default::default(),
+                path: Default::default(),
             },
         ),
         fade_to(4, 99, 1.0, FadeCurve::Linear, master(0.0), true),
@@ -880,6 +904,8 @@ fn in_progress_ramps_can_be_read_back_for_a_restart() {
             to: 0.0,
             end: 4000,
             curve: RampCurve::from(FadeCurve::Linear),
+            turn: None,
+            path: None,
         }]
     );
     rig.pause(1000, 2);
@@ -891,6 +917,8 @@ fn in_progress_ramps_can_be_read_back_for_a_restart() {
             to: 0.75,
             end: 1000,
             curve: RampCurve::from(FadeCurve::Linear),
+            turn: None,
+            path: None,
         }]
     );
     assert!(rig.engine.fade_ramps(id(2), 2000).is_empty());

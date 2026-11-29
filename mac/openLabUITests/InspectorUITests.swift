@@ -150,6 +150,21 @@ final class VideoUITests: XCTestCase {
         "crop-right", "anchor-x", "anchor-y",
     ]
 
+    /// The same fields as drawn: the left column (layer, then the crop's cross), then the middle column top to
+    /// bottom (opacity, translation, scale, rotation, anchor). Tab follows it.
+    private static let drawnOrder = [
+        "layer", "crop-top", "crop-left", "crop-right", "crop-bottom", "opacity", "x", "y", "scale-x", "scale-y",
+        "rotation", "anchor-x", "anchor-y",
+    ]
+
+    /// `values` with the rotation box blanked: the box counts the turn typed or dragged since it was last
+    /// cleared, so it is not part of what undo and redo take back (the stored turn is: see the flow tests).
+    private func withoutTurnBox(_ values: [String]) -> [String] {
+        var v = values
+        v[6] = ""
+        return v
+    }
+
     private func field(_ id: String, in app: XCUIApplication) -> XCUIElement {
         app.textFields["inspector-geometry-\(id)"]
     }
@@ -172,9 +187,17 @@ final class VideoUITests: XCTestCase {
         return f.exists ? f.identifier.replacingOccurrences(of: "inspector-geometry-", with: "") : ""
     }
 
-    private func waitForShown(_ values: [String], in app: XCUIApplication, line: UInt = #line) {
-        let same = NSPredicate { _, _ in MainActor.assumeIsolated { self.shown(in: app) == values } }
+    private func waitForShown(_ values: [String], in app: XCUIApplication, masked: Bool = false, line: UInt = #line) {
+        let same = NSPredicate { _, _ in
+            MainActor.assumeIsolated {
+                (masked ? self.withoutTurnBox(self.shown(in: app)) : self.shown(in: app)) == values
+            }
+        }
+        // A step that changes nothing the fields show (the turn) is already met: give the engine its moment, so the
+        // next key does not arrive before it.
+        let unchanged = masked && withoutTurnBox(shown(in: app)) == values
         let met = XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: same, object: nil)], timeout: 10)
+        if unchanged { _ = XCTWaiter().wait(for: [XCTestExpectation(description: "settle")], timeout: 1.5) }
         XCTAssertEqual(met, .completed, "the fields show \(values), not \(shown(in: app))", line: line)
     }
 
@@ -186,7 +209,8 @@ final class VideoUITests: XCTestCase {
         tabButton("Geometry", in: app).click()
         XCTAssertTrue(waitFor("isHittable == true", field("x", in: app)), "the custom fields are shown")
         let start = shown(in: app)
-        XCTAssertEqual(start, ["top", "100", "320", "120", "2", "2", "15", "10", "0", "24", "0", "-40", "20"])
+        // The box starts at 0 whatever turn the cue already has.
+        XCTAssertEqual(start, ["top", "100", "320", "120", "2", "2", "0", "10", "0", "24", "0", "-40", "20"])
 
         // Each field typed in and committed with Return shows what the engine stored; Return keeps
         // the field (and so the playhead's GO) where it is.
@@ -195,7 +219,7 @@ final class VideoUITests: XCTestCase {
             "rotation": "45", "crop-top": "5", "crop-bottom": "6", "crop-left": "7", "crop-right": "8",
             "anchor-x": "10", "anchor-y": "-10",
         ]
-        var states = [start]
+        var states = [withoutTurnBox(start)]
         for id in Self.fields {
             let f = field(id, in: app)
             f.click()
@@ -204,7 +228,7 @@ final class VideoUITests: XCTestCase {
             let value = typed[id] ?? ""
             f.typeText(value + "\r")
             XCTAssertTrue(waitFor("value == '\(value)'", f), "\(id) shows \(value), not \(text(f))")
-            states.append(shown(in: app))
+            states.append(withoutTurnBox(shown(in: app)))
         }
         XCTAssertEqual(states.last?[4], "3", "the locked scale took the last value typed")
         XCTAssertEqual(states.last?[5], "3")
@@ -224,7 +248,7 @@ final class VideoUITests: XCTestCase {
             thenHoldForDuration: 0.3)
         XCTAssertTrue(waitFor("value != '100'", field("x", in: app)), "x follows the drag: \(shown(in: app))")
         XCTAssertTrue(waitFor("value != '-50'", field("y", in: app)), "y follows the drag: \(shown(in: app))")
-        let moved = shown(in: app)
+        let moved = withoutTurnBox(shown(in: app))
         XCTAssertGreaterThan(Double(moved[2]) ?? 0, 100, "right: \(moved)")
         XCTAssertLessThan(Double(moved[3]) ?? 0, -50, "down the stage: \(moved)")
         states.append(moved)
@@ -232,11 +256,11 @@ final class VideoUITests: XCTestCase {
         // Undo takes each step back in turn, the drag as one; Redo puts each back.
         for back in states.dropLast().reversed() {
             app.typeKey("z", modifierFlags: .command)
-            waitForShown(back, in: app)
+            waitForShown(back, in: app, masked: true)
         }
         for forward in states.dropFirst() {
             app.typeKey("z", modifierFlags: [.command, .shift])
-            waitForShown(forward, in: app)
+            waitForShown(forward, in: app, masked: true)
         }
     }
 
@@ -256,6 +280,7 @@ final class VideoUITests: XCTestCase {
         let bar = try XCTUnwrap(divider, "the divider above the inspector")
         let top = bar.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
         // The footer under the inspector is 36 pt, so the pointer leaves 124 pt for the inspector.
+        let before = bar.frame
         let down = window.frame.maxY - 160 - bar.frame.midY
         top.press(forDuration: 0.2, thenDragTo: top.withOffset(CGVector(dx: 0, dy: down)))
         let scroll = app.scrollViews["inspector-geometry-scroll"]
@@ -263,10 +288,13 @@ final class VideoUITests: XCTestCase {
         func wholeInView(_ id: String) -> Bool {
             scroll.frame.insetBy(dx: -2, dy: -2).contains(field(id, in: app).frame)
         }
-        XCTAssertFalse(wholeInView("anchor-y"), "the last row is below the fields' visible area")
+        XCTAssertFalse(
+            wholeInView("anchor-y"),
+            "the last row is below the fields' visible area: \(field("anchor-y", in: app).frame) in \(scroll.frame), window \(window.frame), bar \(before) then \(bar.frame), asked down \(down)"
+        )
         field("layer", in: app).click()
         var order = [focused(in: app)]
-        for id in Self.fields.dropFirst() {
+        for id in Self.drawnOrder.dropFirst() {
             app.typeKey(XCUIKeyboardKey.tab.rawValue, modifierFlags: [])
             order.append(focused(in: app))
             let inView = NSPredicate { _, _ in MainActor.assumeIsolated { wholeInView(id) } }
@@ -275,7 +303,7 @@ final class VideoUITests: XCTestCase {
                 .completed,
                 "\(id) is scrolled into view as it takes the focus: \(field(id, in: app).frame) in \(scroll.frame)")
         }
-        XCTAssertEqual(order, Self.fields, "the Tab order")
+        XCTAssertEqual(order, Self.drawnOrder, "the Tab order")
     }
 
     /// The test card's barcode on virtual display `display` (nil while it shows none), read back

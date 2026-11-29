@@ -437,7 +437,10 @@ fn a_video_cues_geometry_out_of_range_loads_clamped_with_a_warning_each() {
     let k = list[0]["kind"].as_object_mut().unwrap();
     k.insert("opacity".into(), serde_json::json!(3.0));
     k.insert("layer".into(), serde_json::json!(5000));
-    k.insert("rotation".into(), serde_json::json!(-720.0));
+    k.insert(
+        "orientation".into(),
+        serde_json::json!({"w": 2.0, "x": 0.0, "y": 0.0, "z": 0.0}),
+    );
     k.insert(
         "crop".into(),
         serde_json::json!({"top": -4, "bottom": 1e9, "left": 0, "right": 0}),
@@ -459,10 +462,10 @@ fn a_video_cues_geometry_out_of_range_loads_clamped_with_a_warning_each() {
     assert_eq!(
         loaded.warnings,
         vec![
-            value("rotation"),
             value("crop.top"),
             value("crop.bottom"),
             value("opacity"),
+            value("orientation"),
             value("layer")
         ]
     );
@@ -472,8 +475,8 @@ fn a_video_cues_geometry_out_of_range_loads_clamped_with_a_warning_each() {
     };
     let g = geometry(1);
     assert_eq!(
-        (g.opacity, g.layer, g.rotation, g.crop.top, g.crop.bottom),
-        (1.0, MAX_CUE_LAYER, -MAX_ROTATION, 0.0, MAX_CROP)
+        (g.opacity, g.layer, g.orientation, g.crop.top, g.crop.bottom),
+        (1.0, MAX_CUE_LAYER, Orientation::UPRIGHT, 0.0, MAX_CROP)
     );
     assert_eq!(geometry(2), VideoGeometry::default());
     for layer in [
@@ -500,7 +503,8 @@ fn a_fade_cues_picture_values_out_of_range_load_clamped_with_a_warning_each() {
         "fade_opacity": true,
         "opacity": 7.0,
         "translation": {"x": -1e9, "y": 0.0},
-        "rotation": 400.0
+        "rotation": 1.0e6,
+        "orientation": {"w": 0.0, "x": 0.0, "y": 0.0, "z": 0.0}
     });
     cues[2]["kind"].as_object_mut().unwrap().remove("geometry");
     let loaded = load_show(&doc.to_string()).unwrap();
@@ -510,11 +514,12 @@ fn a_fade_cues_picture_values_out_of_range_load_clamped_with_a_warning_each() {
         vec![
             value("geometry.opacity"),
             value("geometry.translation.x"),
-            value("geometry.rotation")
+            value("geometry.rotation"),
+            value("geometry.orientation")
         ]
     );
     let geometry = |n| match loaded.workspace.find_cue(cue_id(n)).unwrap().kind {
-        CueKind::Fade { geometry, .. } => geometry,
+        CueKind::Fade { ref geometry, .. } => **geometry,
         ref other => panic!("{other:?}"),
     };
     let g = geometry(2);
@@ -524,6 +529,41 @@ fn a_fade_cues_picture_values_out_of_range_load_clamped_with_a_warning_each() {
         (1.0, -MAX_TRANSLATION, MAX_ROTATION, Pair { x: 1.0, y: 1.0 })
     );
     assert_eq!(geometry(3), FadeGeometry::default());
+}
+
+/// A show file's Fade path (#870): more than 1000 points are cut, a merge past 100 % and a
+/// value past the path's limit are put in range, each with a warning; a Fade without `path`
+/// loads with an empty one, off; an axis the format does not know refuses the file.
+#[test]
+fn a_fade_cues_path_out_of_range_loads_repaired_with_a_warning_each() {
+    let mut ws = workspace(vec![cue(1, video()), cue(2, fade(1)), cue(3, fade(1))]);
+    ws.stages = vec![Stage::new(stage_id(1), "Stage 1", 1920, 1080)];
+    let mut doc: serde_json::Value = serde_json::from_str(&show_text(&ws)).unwrap();
+    let cues = &mut doc["workspace"]["cue_lists"][0]["cues"];
+    let mut points: Vec<serde_json::Value> = (0..=MAX_PATH_POINTS)
+        .map(|i| serde_json::json!({"x": i, "y": 0}))
+        .collect();
+    points[0] = serde_json::json!({"x": 1e9, "y": 0});
+    cues[1]["kind"]["path"] = serde_json::json!({"on": true, "points": points, "merge": 2.0});
+    cues[2]["kind"].as_object_mut().unwrap().remove("path");
+    let loaded = load_show(&doc.to_string()).unwrap();
+    let value = |field| warning(2, IssueKind::InvalidValue { field });
+    assert_eq!(
+        loaded.warnings,
+        vec![value("path.points"), value("path.merge")]
+    );
+    let path = |n| match loaded.workspace.find_cue(cue_id(n)).unwrap().kind {
+        CueKind::Fade { ref path, .. } => (**path).clone(),
+        ref other => panic!("{other:?}"),
+    };
+    let p = path(2);
+    assert_eq!(p.points.len(), MAX_PATH_POINTS);
+    assert_eq!((p.points[0].x, p.merge), (MAX_PATH_VALUE, 1.0));
+    assert_eq!(path(3), FadePath::default());
+    let mut doc2 = doc.clone();
+    doc2["workspace"]["cue_lists"][0]["cues"][2]["kind"]["path"] =
+        serde_json::json!({"x": "opacity"});
+    assert!(load_show(&doc2.to_string()).is_err());
 }
 
 #[test]
@@ -941,6 +981,7 @@ fn routing_beyond_128_outputs_or_64_channels_is_dropped() {
         stop_target_when_done: false,
         mode: Default::default(),
         geometry: Default::default(),
+        path: Default::default(),
     };
     let mut ws = workspace(vec![cue(1, a), cue(2, f)]);
     ws.patches = vec![patch(1, 128)];
@@ -1013,6 +1054,7 @@ fn repeated_crosspoints_and_gang_members_are_removed() {
         stop_target_when_done: false,
         mode: Default::default(),
         geometry: Default::default(),
+        path: Default::default(),
     };
     let mut ws = workspace(vec![cue(1, a), cue(2, f)]);
     let repeated = |n, field, count| warning(n, IssueKind::DuplicateEntries { field, count });

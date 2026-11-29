@@ -1,0 +1,27 @@
+{
+  "about": "The Video and Fade Geometry tabs (#870) in light appearance: the labels and boxes follow the appearance, the preview's stage and picture do not; the Fade's ticked rows; the least window.",
+  "show": "VideoSound",
+  "appearance": "light",
+  "displays": "V1:1920x1080",
+  "media": {
+    "media/talk.mov": {"seconds": 20, "sound": "pcm:2:48000"},
+    "media/tracks.mov": {"seconds": 6, "sound": "pcm:2:48000+pcm:6:44100"},
+    "media/silent.mov": 4,
+    "media/still.png": 1,
+    "media/tone.wav": 10
+  },
+  "window": {"width": 1200, "height": 800},
+  "steps": [
+    {"advance": 0.2},
+    {"select": "4"},
+    {"tab": "geometry"},
+    {"shot": "video-light"},
+    {"select": "5"},
+    {"tab": "fadeGeometry"},
+    {"click": "fade-geometry-opacity-tick"},
+    {"type": "fade-geometry-opacity", "text": "40"},
+    {"shot": "fade-light-ticked"},
+    {"resize": [800, 500]},
+    {"shot": "fade-light-least"}
+  ]
+}

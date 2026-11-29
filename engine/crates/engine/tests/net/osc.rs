@@ -1765,6 +1765,7 @@ async fn an_osc_client_sets_and_reads_a_duration_by_number() {
         stop_target_when_done: false,
         mode: Default::default(),
         geometry: Default::default(),
+        path: Default::default(),
     };
     let ws = workspace(vec![
         cue(1, CueKind::Wait { duration: 2.0 }),
@@ -3565,6 +3566,48 @@ async fn an_osc_client_sets_and_reads_a_video_cues_geometry_and_out_of_range_is_
     assert_eq!(real.read("1", "layer").await["data"], json!(7));
     assert_eq!(real.read("1", "cropLeft").await["data"], json!(0.0));
     assert_eq!(real.read("2", "opacity").await["status"], json!("error"));
+    real.stop();
+}
+
+/// #870 "Smooth and straight": an OSC client sets and reads a Fade cue's path smoothing
+/// (`pathSmooth`, QLab 5 manual p. 559), the same setting the Geometry tab's box shows; on a cue
+/// that is not a Fade, or with an argument that is no flag, it gets an error and nothing changes.
+#[tokio::test]
+async fn an_osc_client_sets_and_reads_a_fades_path_smoothing() {
+    let fade = CueKind::Fade {
+        target: None,
+        duration: 5.0,
+        curve: openlab_core::FadeCueCurve::like(openlab_core::FadeCurve::Linear),
+        levels: openlab_core::FadeLevels {
+            master_db: Some(-6.0),
+            output_db: vec![],
+            crosspoints: vec![],
+        },
+        stop_target_when_done: false,
+        mode: Default::default(),
+        geometry: Default::default(),
+        path: Default::default(),
+    };
+    let ws = workspace(vec![cue(1, fade), cue(2, CueKind::Memo)]);
+    let real = RealLoop::start(ws.clone()).await;
+    real.send(msg("/updates", vec![OscType::Int(1)])).await;
+    let updated = format!("/update/workspace/{}/cue_id/{}", ws_id(), id(1));
+    assert_eq!(real.read("1", "pathSmooth").await["data"], json!(false));
+    real.send(msg("/cue/1/pathSmooth", vec![OscType::Int(1)]))
+        .await;
+    real.recv_at(&updated).await;
+    assert_eq!(real.read("1", "pathSmooth").await["data"], json!(true));
+    for (number, arg) in [("1", OscType::String("yes".into())), ("2", OscType::Int(1))] {
+        real.send(msg(&format!("/cue/{number}/pathSmooth"), vec![arg.clone()]))
+            .await;
+        let reply = body(
+            &real
+                .recv_at(&format!("/reply/cue/{number}/pathSmooth"))
+                .await,
+        );
+        assert_eq!(reply["status"], json!("error"), "{number} {arg:?}");
+    }
+    assert_eq!(real.read("1", "pathSmooth").await["data"], json!(true));
     real.stop();
 }
 

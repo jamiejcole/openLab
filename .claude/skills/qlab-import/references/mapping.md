@@ -143,6 +143,8 @@ Modifiers: `shift`, `control`, `option` (alt), `command`; `function`, `numericPa
 | `audioDomain` 0 slider, 1 decibel, 2 linear (none: slider) | `curve.audio_domain`; another value is noted and becomes slider | fades F9 (0), F12 (1), F10 (2); order from the manual's menu (p. 199) and QLab's derived `shapes.domain.mode` (1, 2, 0) |
 | `shapes.domain`, `mirrorShape`, `resolution` | not read (the domain is `audioDomain`'s) | |
 | `doOpacity`/`opacity`, `doTranslation`/`translationX`/`translationY`, `doScale`/`scaleX`/`scaleY`, `preserveAspectRatio`, `doRotation`/`rotation` | `geometry` | fades F20 |
+| `rotationType` (OSC rotationType: 0 3D orientation, 1 X, 2 Y, 3 Z) with `quaternion` | 1 and 2: `rotation_type` x or y with `rotation`; 0 with no `quaternion`: `orientation` (upright); 0 with a `quaternion` set (its stored form is not known, none seen), 3, or none (a file without rotation types): z with `rotation`, a set `quaternion` noted | fades F20 (0, no quaternion); synthetic |
+| `fadeType` 2 on the cue or its `fade` (OSC fadeType: 1 curve, 2 path; the `fade` object's `path` is a `NetworkPath` with `easeInFraction`, `points`, `smoothPath`, and `loop` beside it; no point seen, so their form is not known) | noted, `path` left off: the Fade fades along its curve | synthetic |
 | `doRate` | dropped | |
 
 What `v` means was settled in QLab's Curve tab: fades F11 (custom: rising (0.5, 0.8); falling (0.25, 0.3), (0.6, 0.1)) and F9 (linear: rising (0.3, 0.6); falling (0.7, 0.6)) draw each point at that time and height in both graphs, so `v` is the height in the graph, not the progress of the fade.

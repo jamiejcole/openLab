@@ -1437,9 +1437,15 @@ impl Checker {
                 curve,
                 levels,
                 geometry,
+                path,
                 ..
             } => {
                 self.time(id, "duration", duration);
+                // Too many points: cut; values and settings within range (too few is a problem
+                // of the cue, `path_too_short`, not a repair).
+                for field in path.repair() {
+                    self.warn(id, IssueKind::InvalidValue { field });
+                }
                 // A shape with a value it may not hold: the default shapes.
                 if curve.repair() {
                     self.warn(id, IssueKind::InvalidValue { field: "curve" });

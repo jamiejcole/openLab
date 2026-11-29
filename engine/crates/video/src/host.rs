@@ -439,14 +439,16 @@ impl Pic {
     fn geometry_at(&self, clock: u64) -> VideoGeometry {
         let mut g = self.geometry;
         for (param, list) in &self.ramps {
-            let value = match list.iter().rev().find(|r| r.at <= clock) {
-                Some(r) => r.value(clock),
+            // A turn's ramp turns its own turn (the one in force, or the first dated ahead).
+            let (value, turn) = match list.iter().rev().find(|r| r.at <= clock) {
+                Some(r) => (r.value(clock), r.turn.as_ref()),
                 None => match list.first() {
-                    Some(r) => r.from,
+                    Some(r) => (r.from, r.turn.as_ref()),
                     None => continue,
                 },
             };
-            param.set(&mut g, value);
+            // A path may run past a value's range: the picture stops at its limit (Q876).
+            param.set(&mut g, PictureParam::clamp(*param, value), turn);
         }
         g
     }
@@ -2552,8 +2554,50 @@ pub(crate) mod tests {
                 at,
                 frames,
                 curve: openlab_core::RampCurve::from(openlab_core::FadeCurve::Linear),
+                turn: None,
+                path: None,
             },
         }
+    }
+
+    /// A Fade's turn (VID-05): the picture's orientation is the turn's base turned by the
+    /// ramp's angle about the turn's axis, from its own sample; a turn dated ahead keeps the one
+    /// in force drawn until then.
+    #[test]
+    fn a_turn_ramp_turns_the_picture_about_its_axis_from_its_base() {
+        use openlab_core::{Axis, Orientation, Turn};
+        let mut h = host(&["D"]);
+        send(&mut h, stages_msg(vec![stage(1, Some("D"), false)]));
+        clock(&mut h, 0);
+        load(&mut h, 1, 1);
+        play(&mut h, 1, 0);
+        let base = Orientation::about_axis(Axis::X, 30.0);
+        let turn = |base, axis| {
+            let mut m = ramp_msg(1, PictureParam::Rotation, 0.0, 180.0, 1000, 2000);
+            if let ToStage::Ramp { ramp, .. } = &mut m {
+                ramp.turn = Some(Turn { base, axis });
+            }
+            m
+        };
+        send(&mut h, turn(base, Axis::Y.vector()));
+        let drawn = |h: &mut Host<Fake>| drawn(h, 1)[0];
+        clock(&mut h, 500);
+        assert!(
+            drawn(&mut h).geometry.orientation.near(base, 1e-9),
+            "its base before"
+        );
+        clock(&mut h, 2000);
+        let want = base.then(Orientation::about_axis(Axis::Y, 90.0));
+        assert!(drawn(&mut h).geometry.orientation.near(want, 1e-9));
+        // A new turn dated ahead: the first still turns until its sample.
+        send(&mut h, turn(Orientation::UPRIGHT, Axis::Z.vector()));
+        clock(&mut h, 9000);
+        assert!(
+            drawn(&mut h)
+                .geometry
+                .orientation
+                .near(Orientation::about_axis(Axis::Z, 180.0), 1e-9)
+        );
     }
 
     /// A Fade cue's ramp (VID-05) is drawn over the picture's own geometry along its curve from
@@ -2583,7 +2627,7 @@ pub(crate) mod tests {
                 picture: 1,
                 geometry: VideoGeometry {
                     opacity: 0.9,
-                    rotation: 30.0,
+                    orientation: openlab_core::Orientation::about_axis(openlab_core::Axis::Z, 30.0),
                     fill_stage: false,
                     ..VideoGeometry::default()
                 },
@@ -2591,7 +2635,11 @@ pub(crate) mod tests {
         );
         clock(&mut h, 2500);
         let d = drawn(&mut h);
-        assert_eq!((d.geometry.opacity, d.geometry.rotation), (0.25, 30.0));
+        assert_eq!(d.geometry.opacity, 0.25);
+        assert_eq!(
+            d.geometry.orientation,
+            openlab_core::Orientation::about_axis(openlab_core::Axis::Z, 30.0)
+        );
         clock(&mut h, 9000);
         assert_eq!(drawn(&mut h).geometry.opacity, 0.0, "held at its end");
         // An unknown picture's ramp is ignored.

@@ -13,7 +13,7 @@ use std::collections::BTreeSet;
 use crate::cue::{CueKind, LevelLimits};
 use crate::fade_curve::RampCurve;
 use crate::model::CueId;
-use crate::video_geometry::PictureParam;
+use crate::video_geometry::{PictureParam, Turn};
 
 use super::level::{self, Level, LevelEdit, LevelParam};
 use super::run::{Phase, Slot, Voice};
@@ -136,6 +136,32 @@ impl CueEngine {
                 continue;
             }
             run.geometry = Some(*now);
+            // A turn a Fade holds or makes, the orientation edited: the edit's orientation from
+            // now on, at once (a jump between two orientations has no one way to go).
+            let turned = LevelParam::Picture(PictureParam::Rotation);
+            if now.orientation != was.orientation && run.levels.contains_key(&turned) {
+                let at = run.commit(cx.now.max(started));
+                let turn = Turn::from(now.orientation);
+                let held = Level {
+                    turn: Some(turn),
+                    ..Level::held(0.0, at, None)
+                };
+                if let Some(was) = run.levels.insert(turned, held) {
+                    ended.extend(was.owner);
+                }
+                cx.out.push(Action::Picture {
+                    cue: *id,
+                    run: run.run,
+                    at,
+                    param: PictureParam::Rotation,
+                    from: 0.0,
+                    to: 0.0,
+                    frames: 0,
+                    curve: RampCurve::LINEAR,
+                    turn: Some(turn),
+                    path: None,
+                });
+            }
             for p in PictureParam::ALL {
                 let param = LevelParam::Picture(p);
                 if p.of(now) == p.of(&was) || !run.levels.contains_key(&param) {
@@ -154,6 +180,8 @@ impl CueEngine {
                         start: at,
                         frames,
                         curve: RampCurve::LINEAR,
+                        turn: None,
+                        path: None,
                     };
                 }
                 cx.out.push(Action::Ramp {
@@ -234,6 +262,8 @@ impl CueEngine {
                         start: at,
                         frames,
                         curve: RampCurve::LINEAR,
+                        turn: held.turn,
+                        path: None,
                     };
                     if first_stop != to {
                         // Then the rest of the way, on the fade's own time. It may be dated past
@@ -248,6 +278,8 @@ impl CueEngine {
                             start: on,
                             frames: rest,
                             curve: curve_left,
+                            turn: held.turn,
+                            path: None,
                         };
                         last = last.max(on);
                     }
@@ -267,6 +299,8 @@ impl CueEngine {
                         start: at,
                         frames: span,
                         curve,
+                        turn: held.turn,
+                        path: None,
                     };
                 }
             }
@@ -286,15 +320,11 @@ impl CueEngine {
                 && run.seq == *seq
                 && run.paused_at.is_none()
                 && run.stop_end.is_none()
-                && let (
-                    Some(fade),
-                    Phase::Action {
-                        start,
-                        end: Some(_),
-                    },
-                ) = (run.fade.as_mut(), run.phase)
+                // A looping path's Fade (no end) ends too.
+                && let (Some(fade), Phase::Action { start, .. }) = (run.fade.as_mut(), run.phase)
             {
                 fade.retimed = true;
+                fade.taken_over = true;
                 // The edit is the operator taking the level over: the target plays on.
                 fade.stop_target = None;
                 run.phase = Phase::Action {

@@ -226,6 +226,7 @@ needs View; changing needs Edit (notes: View).
 | `/cue/{number}/cropBottom` | pixels, 0 to 16384 | |
 | `/cue/{number}/cropLeft` | pixels, 0 to 16384 | |
 | `/cue/{number}/cropRight` | pixels, 0 to 16384 | |
+| `/cue/{number}/pathSmooth` | flag | A Fade cue's path: smooth (a curve through its points) or straight; Fade cues only |
 
 A value of the wrong type, out of range, or a property the cue does not have (a duration on an
 Audio cue, an opacity on anything but a Video cue) gets an `error` reply and changes nothing. A
