@@ -327,15 +327,20 @@ final class CueClipboardTests: XCTestCase {
         await assertEventually("the good payload still pastes") { h.vc.roots.map(\.cue.name).contains("Pasted") }
     }
 
-    func testCutCopiesThenDeletesAndRefusesBusyCues() async throws {
+    func testCutCopiesThenDeletesAndStopsARunningCue() async throws {
         let (h, editor, log) = try await harness()
         try await CueEditingTests.start(h, H.rain)
         log.reset()
         h.vc.select([H.rain])
         await editor.cutSelection()
-        XCTAssertEqual(log.sent, 0)
-        XCTAssertEqual(log.notices, [loc("edit.error.deleteBusy")])
-        XCTAssertNil(editor.pasteboard.string(forType: CueEditor.pasteType), "a refused cut copies nothing")
+        XCTAssertTrue(log.notices.isEmpty, "no alert: \(log.notices)")
+        XCTAssertNotNil(editor.pasteboard.string(forType: CueEditor.pasteType))
+        await assertEventually { h.vc.node(H.rain) == nil }
+        try await h.rig.advance(0.05)
+        await assertEventually { !h.store.cueStates.values.contains { $0.state.isActive } }
+        await editor.undo()
+        await assertEventually { h.vc.node(H.rain) != nil }
+        XCTAssertFalse(h.store.cueStates.values.contains { $0.state.isActive }, "back idle")
         h.vc.select([H.door])
         await editor.cutSelection()
         XCTAssertNotNil(editor.pasteboard.string(forType: CueEditor.pasteType))

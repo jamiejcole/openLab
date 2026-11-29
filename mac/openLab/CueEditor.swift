@@ -136,8 +136,8 @@ final class CueEditor {
         return commands
     }
 
-    /// Cues are busy when running, fading, waiting, paused or stopping, or being previewed; deleting
-    /// one would cut a sound the audience may be hearing.
+    /// Cues are busy when running, fading, waiting, paused or stopping, or being previewed; replacing
+    /// the file of one would change a sound the audience may be hearing.
     func isBusy(_ node: CueNode) -> Bool {
         if store.previewing.contains(node.id) { return true }
         switch store.cueStates[node.id]?.state ?? .idle {
@@ -225,10 +225,6 @@ final class CueEditor {
         guard await begin() else { return }
         let nodes = Self.topLevel(selectedNodes(of: cues))
         guard !nodes.isEmpty else { return }
-        if nodes.contains(where: isBusy) {
-            notify(loc("edit.error.deleteBusy"))
-            return
-        }
         // The cue that takes the selection: the one after the last deleted, else the one before the first.
         let gone = Set(nodes.map(\.id))
         let siblings = nodes[0].parent?.children ?? (cueList?.roots ?? [])

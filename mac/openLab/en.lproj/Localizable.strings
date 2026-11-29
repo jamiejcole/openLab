@@ -92,7 +92,6 @@
 "edit.renumber.ok" = "Renumber";
 "edit.networkPatch.defaultName" = "Network 1";
 "edit.error.noPatch" = "This workspace has no audio patch, so an Audio cue cannot be added.";
-"edit.error.deleteBusy" = "A cue that is running, paused, fading or previewing cannot be deleted. Stop it first.";
 "edit.error.renumberValues" = "Enter a first number of 0 or more and an increment above 0.";
 "edit.drop.skipped.one" = "1 dropped file was not a sound, movie or image and was left out.";
 "edit.drop.skipped" = "%d dropped files were not sounds, movies or images and were left out.";

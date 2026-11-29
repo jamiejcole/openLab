@@ -410,7 +410,9 @@ final class CueEditingTests: XCTestCase {
         await assertEventually { h.vc.node(H.fade) == nil && h.vc.selectedIDs() == [H.group] }
     }
 
-    func testDeleteRefusedForRunningCuePausedCueAndGroupWithARunningChild() async throws {
+    /// A cue in any live state is deleted at once, with no question: it stops, leaves Active Cues,
+    /// and Undo brings it back idle.
+    func testDeleteOfALiveCueStopsItWithNoAlertAndUndoPutsItBackIdle() async throws {
         for state in [WireCueState.running, .paused, .stopping, .fading, .preWaiting] {
             let (h, editor, log) = try await harness()
             switch state {
@@ -437,29 +439,46 @@ final class CueEditingTests: XCTestCase {
             }
             await assertEventually("Rain is \(state)") { h.store.cueStates[H.rain]?.state == state }
             log.reset()
-            h.vc.select([H.rain])
+            // The fading cue is the Fade; Rain, which it moves, goes on playing.
+            let victim = state == .fading ? H.fade : H.rain
+            let others = state == .fading ? Set([H.rain]) : []
+            h.vc.select([victim])
             await editor.deleteSelection()
-            XCTAssertEqual(log.sent, 0, "\(state): nothing is sent")
-            XCTAssertEqual(log.notices, [loc("edit.error.deleteBusy")], "\(state)")
-            h.vc.select([H.group])
-            await editor.deleteSelection()
-            XCTAssertEqual(log.sent, 0, "group with a \(state) child")
-            XCTAssertEqual(log.notices.count, 2)
-            XCTAssertNotNil(h.vc.node(H.rain))
+            await assertEventually("\(state): the cue is gone") { h.vc.node(victim) == nil }
+            try await h.rig.advance(0.05)
+            await assertEventually("\(state): nothing live but \(others.count) other") {
+                Set(h.store.cueStates.filter { $0.value.state.isActive }.map(\.key)) == others
+            }
+            XCTAssertTrue(log.notices.isEmpty, "\(state): no alert, got \(log.notices)")
+            await editor.undo()
+            await assertEventually("\(state): Undo puts it back") { h.vc.node(victim) != nil }
+            XCTAssertEqual(
+                Set(h.store.cueStates.filter { $0.value.state.isActive }.map(\.key)), others, "\(state): back idle")
         }
     }
 
-    func testDeleteRefusedWhilePreviewing() async throws {
+    func testDeleteOfAGroupWithARunningChildStopsTheChildAndGroup() async throws {
+        let (h, editor, log) = try await harness()
+        try await Self.start(h, H.rain)
+        h.vc.select([H.group])
+        await editor.deleteSelection()
+        await assertEventually { h.vc.node(H.group) == nil }
+        try await h.rig.advance(0.05)
+        await assertEventually { !h.store.cueStates.values.contains { $0.state.isActive } }
+        XCTAssertTrue(log.notices.isEmpty)
+    }
+
+    func testDeleteWhilePreviewingStopsThePreview() async throws {
         let (h, editor, log) = try await harness()
         _ = await h.store.transport(.preview(cue: H.intro))
         try await h.rig.advance(0.05)
         await assertEventually { h.store.previewing.contains(H.intro) }
-        log.reset()
         h.vc.select([H.intro])
         await editor.deleteSelection()
-        XCTAssertEqual(log.sent, 0)
-        XCTAssertEqual(log.notices.count, 1)
-        XCTAssertNotNil(h.vc.node(H.intro))
+        await assertEventually { h.vc.node(H.intro) == nil }
+        try await h.rig.advance(0.05)
+        await assertEventually { !h.store.previewing.contains(H.intro) }
+        XCTAssertTrue(log.notices.isEmpty)
     }
 
     func testDeleteOfIdleAndLoadedCuesIsAllowed() async throws {
