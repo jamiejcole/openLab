@@ -674,6 +674,30 @@ extension VideoCueTests {
         XCTAssertEqual(seen, ["black", "black"], "edge on")
     }
 
+    /// Owner-found (#870): the owner's steps on a target left filling its stage (the Video cue's
+    /// default): Rotation ticked, the Y button dragged to 150 degrees, the target played, GO on
+    /// the Fade: the stage shows what the Fade's preview drew, the picture at its own size
+    /// (288 x 160 in the middle) turned past 90 about Y (mirrored: red on the right), no longer
+    /// filling the stage. Before, nothing moved on the stage.
+    func testFadeRotationTurnsATargetFillingItsStage() async throws {
+        try await openVideoShow()
+        XCTAssertTrue(VideoGeometry(kind: kind(Self.still)).fillStage, "the target fills its stage")
+        let id = try await fade(on: Self.still, seconds: 0.5)
+        tick(fg.rotationCheck)
+        fg.rotation.buttons[1].drag(points: [300, 681.82])
+        await soon("150 about Y") { self.fadeGeometry(id).orientation.near(.about(.y, 150), tolerance: 1e-3) }
+        XCTAssertFalse(fg.thumbnail.geometry.fillStage, "the preview draws it by the Fade's values")
+        try await perform(.startSelected, on: Self.still)
+        try await play(0.3)
+        var seen = await stageColours([CGPoint(x: 700, y: 450)])
+        XCTAssertEqual(seen, ["red"], "filling the stage before the Fade")
+        try await perform(.startSelected, on: id)
+        try await play(0.8)
+        seen = await stageColours([CGPoint(x: 700, y: 450), CGPoint(x: 1020, y: 510), CGPoint(x: 900, y: 510)])
+        XCTAssertEqual(seen, ["black", "red", "green"], "\(seen)")
+        XCTAssertEqual(store.cueStates[Self.still]?.state, .running, "the target plays on")
+    }
+
     /// Flow "Fade rotation, single axis": X 360 is a full turn that ends upright (upside down half
     /// way); Z -90 turns it flat clockwise. The pop-up names the axis.
     func testFadeRotationSingleAxis() async throws {
