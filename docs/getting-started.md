@@ -27,7 +27,7 @@ The cue types in this release:
 | Type | What it does |
 |---|---|
 | Audio | Plays a file. Trim, loop, slice and fade it on its Timing & Loops tab; set levels on its Levels tab. |
-| Fade | Changes the levels of a target Audio cue over a time, and can stop it when done. |
+| Fade | Changes the levels of a target Audio cue, or the opacity and geometry of a target Video cue, over a time, and can stop it when done. |
 | Group | Holds other cues: timeline, playlist, start-first-and-enter, start-first-and-go-to-next, or random. |
 | Start, Stop, Pause, Load, Reset | Act on a target cue. |
 | Devamp | Lets a looping Audio cue leave its loop. |
