@@ -153,6 +153,25 @@ final class StatusLogTests: XCTestCase {
         XCTAssertEqual(log.table.numberOfRows, log.visible.count)
     }
 
+    /// A log with nothing in it says what belongs there; the sentence goes when a record arrives and
+    /// comes back, worded for the filter, when the filter lets none through.
+    func testAnEmptyLogSaysSoAndTheSentenceGoesWhenARecordArrives() throws {
+        let rig = try Rig.offline()
+        let log = LogWindowController(store: rig.store)
+        _ = log.window?.contentView
+        log.apply(tail: [], dropped: 0)
+        let label = try XCTUnwrap(log.emptyLabel)
+        XCTAssertFalse(label.isHidden)
+        XCTAssertEqual(label.stringValue, loc("log.empty"))
+        log.apply(tail: [try entry(1, level: "info")], dropped: 0)
+        XCTAssertTrue(label.isHidden, "a record is the log: no sentence over it")
+        log.filterPopup.selectItem(at: 3)
+        log.filterChanged()
+        XCTAssertTrue(log.visible.isEmpty)
+        XCTAssertFalse(label.isHidden)
+        XCTAssertEqual(label.stringValue, loc("log.empty.filtered"))
+    }
+
     func testLevelFilterShowsThatLevelAndWorse() throws {
         let rig = try Rig.offline()
         let log = LogWindowController(store: rig.store)

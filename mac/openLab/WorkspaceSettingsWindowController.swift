@@ -92,6 +92,10 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
     var networkHostWidths: [NSLayoutConstraint] = []
     var networkInterfaceWidths: [NSLayoutConstraint] = []
     var networkScroll: NSScrollView?
+    /// The sentence over the destinations table while it has none.
+    var networkEmptyLabel: NSTextField?
+    /// The same over the patch table.
+    var patchEmptyLabel: NSTextField?
     var shownNetwork: [NetworkPatchRow]?
 
     // Key map (`+Keys`): one recorder, clear button and reason line per action.

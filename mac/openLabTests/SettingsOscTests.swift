@@ -254,7 +254,9 @@ final class SettingsOscTests: XCTestCase {
         let udp = boundSocket(SOCK_DGRAM, busy, address: "127.0.0.1")
         XCTAssertNotNil(udp, "no UDP socket of the engine's is left on it")
         udp.map { _ = close($0) }
-        XCTAssertTrue(sc.messageLabel.stringValue.contains(String(busy)), "the refusal names the port")
+        // The refusal names the port and says why in words about ports, never as a file error.
+        XCTAssertEqual(
+            sc.messageLabel.stringValue, String(format: loc("error.osc.portBusy"), Int(busy), "it is already in use"))
         XCTAssertEqual(sc.oscPortField.stringValue, String(port), "the field shows the port that listens")
         XCTAssertNotNil(OscTcpClient(port: port), "the old port keeps serving")
         let client = try XCTUnwrap(OscTcpClient(port: port))

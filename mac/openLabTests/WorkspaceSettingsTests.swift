@@ -252,6 +252,29 @@ final class WorkspaceSettingsTests: XCTestCase {
         await assertEventually("typed name sent") { engineName() == "Typed" }
     }
 
+    /// A workspace with no output patch and no network destination says what belongs in each table,
+    /// and the sentence goes when the first row is added.
+    func testEmptyPatchAndDestinationTablesSayWhatBelongsInThemUntilOneIsAdded() async throws {
+        let (_, sc) = try await open { folder in
+            let url = folder.appendingPathComponent("Demo.openlab")
+            var show = try XCTUnwrap(JSONValue.parse(try String(contentsOf: url, encoding: .utf8)))
+            show["workspace"]?.set("patches", .array([]))
+            show["workspace"]?.set("network_patches", .array([]))
+            try show.text().write(to: url, atomically: true, encoding: .utf8)
+        }
+        let patches = try XCTUnwrap(sc.patchEmptyLabel)
+        await assertEventually("no patch: the sentence shows") { !patches.isHidden }
+        XCTAssertEqual(patches.stringValue, loc("settings.audio.empty"))
+        sc.patchAddButton.performClick(nil)
+        await assertEventually("a patch: the sentence goes") { patches.isHidden }
+        sc.tabs.selectTabViewItem(withIdentifier: "network")
+        let destinations = try XCTUnwrap(sc.networkEmptyLabel)
+        await assertEventually("no destination: the sentence shows") { !destinations.isHidden }
+        XCTAssertEqual(destinations.stringValue, loc("settings.network.empty"))
+        sc.networkAddButton.performClick(nil)
+        await assertEventually("a destination: the sentence goes") { destinations.isHidden }
+    }
+
     /// A network address half typed while a table action is on its way keeps its caret and text: the
     /// action's redraw waits, nothing is sent until the field is left, and the table is then drawn.
     func testAHalfTypedNetworkAddressSurvivesAnActionsRedrawAndIsSentOnLeavingTheField() async throws {
@@ -1991,9 +2014,9 @@ final class WorkspaceSettingsTests: XCTestCase {
         try pick(loc("settings.audio.noDevice"), in: sc.patchDevicePopups[0])
         await assertEventually { sc.patchProblemLabels.first?.stringValue == loc("settings.audio.problem.unmapped") }
         try await rig.advance(0.1)
-        await assertEventually {
-            WarningRows.make(store: rig.store).contains { $0.title.contains("\"Main\"") }
-        }
+        try await rig.advance(0.5)
+        let rows = WarningRows.make(store: rig.store)
+        XCTAssertTrue(rows.contains { $0.detail.contains("Patch Main has no audio device") }, "\(rows)")
     }
 
     /// Checklist: a cue is playing on the patch while the editor's routing is changed → the change is
@@ -3344,7 +3367,7 @@ final class WorkspaceSettingsTests: XCTestCase {
         try type("-12", into: editor.mainField)
         await assertEventually { !editor.messageLabel.stringValue.isEmpty }
         XCTAssertTrue(
-            editor.messageLabel.stringValue.contains(loc("error.detail.notConnected")),
+            editor.messageLabel.stringValue.contains(loc("error.common.notConnected")),
             editor.messageLabel.stringValue)
         XCTAssertEqual(editor.mainField.stringValue, "0.0")
     }
