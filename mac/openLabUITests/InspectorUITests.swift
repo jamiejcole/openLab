@@ -189,7 +189,9 @@ final class VideoUITests: XCTestCase {
 
     private func waitForShown(_ values: [String], in app: XCUIApplication, masked: Bool = false, line: UInt = #line) {
         let same = NSPredicate { _, _ in
-            MainActor.assumeIsolated { (masked ? self.withoutTurnBox(self.shown(in: app)) : self.shown(in: app)) == values }
+            MainActor.assumeIsolated {
+                (masked ? self.withoutTurnBox(self.shown(in: app)) : self.shown(in: app)) == values
+            }
         }
         // A step that changes nothing the fields show (the turn) is already met: give the engine its moment, so the
         // next key does not arrive before it.
@@ -288,7 +290,8 @@ final class VideoUITests: XCTestCase {
         }
         XCTAssertFalse(
             wholeInView("anchor-y"),
-            "the last row is below the fields' visible area: \(field("anchor-y", in: app).frame) in \(scroll.frame), window \(window.frame), bar \(before) then \(bar.frame), asked down \(down)")
+            "the last row is below the fields' visible area: \(field("anchor-y", in: app).frame) in \(scroll.frame), window \(window.frame), bar \(before) then \(bar.frame), asked down \(down)"
+        )
         field("layer", in: app).click()
         var order = [focused(in: app)]
         for id in Self.drawnOrder.dropFirst() {
