@@ -22,7 +22,7 @@
     {"click": "inspector-geometry-rotation-y"},
     {"type": "inspector-geometry-rotation", "text": "40"},
     {"select": "6"},
-    {"key": "space"},
+    {"click": "go-button"},
     {"advance": 1},
     {"select": "6"},
     {"shot": "playing-40-about-y", "display": "V1"},
