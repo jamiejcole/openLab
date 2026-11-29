@@ -16,8 +16,8 @@ and prints `PREPUSH PASS <sha>` when all of it passed for that commit.
 
 - `engine/`: a Rust workspace. `crates/core` is pure logic (the show model, the cue state machine, editing
   commands, the wire protocol types): no threads, clocks, files or sockets, and time is passed in.
-  `crates/audio` has devices, decoding, the mixer and rendering. `crates/engine` is the headless engine binary:
-  control thread, persistence, the WebSocket server and OSC.
+  `crates/audio` has devices, decoding, the mixer and rendering. `crates/video` is the stage host (`openlab-stage`), the process that decodes and draws video.
+  `crates/engine` is the headless engine binary: control thread, persistence, the WebSocket server and OSC.
 - `mac/`: the Swift and AppKit app for macOS 12 and later. It is a client of the engine, so a fault in the UI
   never stops playback. The Xcode project is generated from `mac/project.yml`.
 - `docs/`: the two contracts, [`protocol.md`](docs/protocol.md) (engine and app) and
@@ -59,6 +59,6 @@ and prints `PREPUSH PASS <sha>` when all of it passed for that commit.
 - Work on a branch; changes reach `main` only through a pull request with green CI.
 - Commit subjects are an area prefix and an imperative, for example `core: add continue-mode state transitions`.
 - Fill in the pull request template: the issues closed, the `PREPUSH PASS` line, and which skills and docs changed.
-- Findings are rated High, Medium or Low (the definitions are in `CLAUDE.md`). High and Medium block a merge.
+- Findings are rated High, Medium or Low (the definitions are in `CLAUDE.md`). Until 0.1.0 is released only a High blocks a merge.
 
 Open work is in GitHub issues and milestones. The licence is GPLv3 or later.

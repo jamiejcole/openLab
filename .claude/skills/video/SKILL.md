@@ -7,7 +7,7 @@ description: "Load when changing or reviewing video: stages, regions, output rou
 
 QLab 5 model: manual pp. 207-212 (Video cues), 225-234 (stages, regions, output routes), 241-243 (Fade cues).
 
-Design decided by the user on 2026-11-13: decode and drawing live in a third process, the stage host; macOS decodes with AVFoundation/VideoToolbox (HAP in-house) and draws with Metal; video follows the audio clock; no video on Windows in v0.0.2.
+Design: decode and drawing live in a third process, the stage host; macOS decodes with AVFoundation/VideoToolbox (HAP in-house) and draws with Metal; video follows the audio clock; there is no video on Windows yet.
 
 Built so far: stages with regions, output routes and their per-machine display and alignment guides, the stage host with black output windows, its supervision by the engine, the test card read back in tests, and the Video cue's model, file format, commands and problems (`CueKind::Video { media, stage, duration, geometry, timing, sound }`; skills `cue-engine` (its kinds reference) and `edit-commands`).
 
@@ -320,7 +320,7 @@ HAP, HAP Alpha and HAP Q movies play (below). Monitor windows are built (below).
 - macOS window (`monitor.rs`): an `NSPanel`, titled, closable, resizable, minimizable, non-activating and key only if a view needs typing (none does), so clicking, moving or resizing it never activates the stage host or takes the operator's keys; not hidden on deactivation; normal level. It opens at the stage's shape (longer side 640 points, neither under 90), cascaded from the main screen's centre.
 - The stage is fitted to the window, black bars elsewhere (`gpu.draw`'s fit), drawn at the window's backing pixels (at most 4096 a side). Each picture's frame is the one the displays show at the next refresh (`FRAME_AHEAD`); drawing a picture's texture twice in a tick is safe as both command buffers are on one queue, so the monitor's completion implies the display's.
 - Never stalls an output: a monitor skips a frame while its window is not visible (`occlusionState`) or its last command buffer is not done, so `nextDrawable` never waits on the window server for it; its layer has display sync off; a missing drawable skips the frame. Its draw is one more render pass of the same quads into a smaller target.
-- Not built (QLab has them; v0.0.3): the float option and the clone button.
+- Not built (QLab has them; not yet built): the float option and the clone button.
 - Tests: `host.rs` (shown or not, title, set changes, operator's close, raise, a failing monitor), `output_window.rs` (the panel as built), `stages.rs` and `video_cues.rs` one test per #648 flow (the monitor read back with `monitor_probe` at a given window size beside the display's and the stage's own probe), `net/ws.rs` (the last app connection ending sends `AppsGone`).
 
 ## The app's black backstop (VID-12; `mac/openLab/BlackBackstop.swift`)
