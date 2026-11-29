@@ -132,14 +132,15 @@ extension VideoCueTests {
     func testGeometryThumbnailShowsTheMediaOfAMovieAndOfAStill() async throws {
         try await showGeometry(of: 1)
         await soon("the movie's frame is read") { self.g.thumbnail.image != nil }
-        // The picture is a small box in the middle of the tall stage: its centre is read.
-        let centre = [[0.5, 0.5]]
+        // The picture is a band across the middle of the tall stage: a point in its green quarter
+        // is read (the middle has the name of a picture not read yet).
+        let centre = [[0.7, 0.45]]
         let movie = try thumbnailColours(centre)
         g.thumbnail.image = nil
         let plain = try thumbnailColours(centre)
         // Colour management on a hosted runner shifts the card's green a little (red 100 there).
         let isGreen = { (c: [[UInt8]]) in c.first.map { $0[1] > 150 && $0[0] < 140 && $0[2] < 40 } ?? false }
-        let isDark = { (c: [[UInt8]]) in c.first.map { $0.prefix(3).allSatisfy { $0 < 80 } } ?? false }
+        let isDark = { (c: [[UInt8]]) -> Bool in c.first.map { $0.prefix(3).allSatisfy { $0 < 80 } } ?? false }
         XCTAssertTrue(isDark(plain), "without the frame no coloured fill, only its outline: \(plain)")
         XCTAssertTrue(isGreen(movie), "the card's own colour at its centre: \(movie)")
         // A still, on another cue of the show.
@@ -149,7 +150,8 @@ extension VideoCueTests {
         wc.inspector.tabView.selectTabViewItem(withIdentifier: "geometry")
         wc.window?.layoutIfNeeded()
         await soon("the still is read") { self.g.thumbnail.image != nil }
-        XCTAssertTrue(isGreen(try thumbnailColours(centre)))
+        let still = try thumbnailColours([[0.62, 0.35]])
+        XCTAssertTrue(isGreen(still), "\(still)")
     }
 
     // MARK: Flow 2
