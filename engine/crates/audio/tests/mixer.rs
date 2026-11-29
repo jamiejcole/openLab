@@ -728,7 +728,7 @@ fn a_stop_overtakes_a_large_batch_of_shaped_ramps_queued_ahead_of_it() {
                         voice: VoiceId(2),
                         gains: vec![(GainTarget::Master, 0.5)].into(),
                         frames: 0,
-                        shape: shape.clone(),
+                        shape,
                     })),
                 )
             })
