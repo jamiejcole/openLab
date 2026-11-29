@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import AppKit
 import Darwin
 import XCTest
 
@@ -1436,5 +1437,43 @@ extension LevelsPanel {
         controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: levelField))
         controlTextDidEndEditing(Notification(name: NSControl.textDidEndEditingNotification, object: levelField))
         gangsButton.performClick(nil)
+    }
+}
+
+extension XCTestCase {
+    /// A press and release of the left button at the middle of `view`, sent as the window server
+    /// would: both events are posted to the app's queue and dispatched through `NSApp.sendEvent`
+    /// (so gesture recognisers, which `NSWindow.sendEvent` alone bypasses, see them). Only
+    /// mouse-down and mouse-up are taken from the queue.
+    @MainActor
+    func userClick(_ view: NSView, file: StaticString = #filePath, line: UInt = #line) throws {
+        let window = try XCTUnwrap(view.window, file: file, line: line)
+        // Events reach gesture recognisers only in a window that is on screen.
+        let wasVisible = window.isVisible
+        if !wasVisible { window.orderFront(nil) }
+        NSApp.activate(ignoringOtherApps: true)
+        window.makeKeyAndOrderFront(nil)
+        defer { if !wasVisible { window.orderOut(nil) } }
+        window.contentView?.layoutSubtreeIfNeeded()
+        let p = view.convert(NSPoint(x: view.bounds.midX, y: view.bounds.midY), to: nil)
+        func mouse(_ type: NSEvent.EventType) throws -> NSEvent {
+            try XCTUnwrap(
+                NSEvent.mouseEvent(
+                    with: type, location: p, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                    windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1),
+                file: file, line: line)
+        }
+        let frame = try XCTUnwrap(window.contentView?.superview, file: file, line: line)
+        let hit = window.contentView?.hitTest(frame.convert(p, from: nil))
+        XCTAssertTrue(
+            hit === view || hit?.isDescendant(of: view) == true, "the click lands on \(String(describing: hit))",
+            file: file, line: line)
+        NSApp.postEvent(try mouse(.leftMouseDown), atStart: false)
+        NSApp.postEvent(try mouse(.leftMouseUp), atStart: false)
+        // Dispatch as the run loop does: each queued press or release goes through `NSApp.sendEvent`
+        // unless a control's tracking loop already took it.
+        while let event = NSApp.nextEvent(matching: .any, until: .distantPast, inMode: .default, dequeue: true) {
+            NSApp.sendEvent(event)
+        }
     }
 }
