@@ -701,8 +701,9 @@ fn answered(replies: &[ServerMessage], id: openlab_core::protocol::RequestId) ->
 /// #795 S7: `set_stand_back` waits for the stage host to have done it even when nothing changes
 /// (the app's engine watch asks that every second: after a hung engine recovers, its answer must
 /// not come before the stage host, standing back for that silence, covers again); one whose
-/// stage host hung before doing it is answered when the supervisor kills that stage host, never
-/// left waiting; with no stage host it is answered at once.
+/// stage host hung before doing it is answered when that stage host stops, never left waiting
+/// (or half a second after it was asked, whichever is first: the next test); with no stage host
+/// it is answered at once.
 #[test]
 fn set_stand_back_waits_for_the_stage_host_when_nothing_changes_and_is_answered_when_it_is_killed()
 {
@@ -746,18 +747,22 @@ fn set_stand_back_waits_for_the_stage_host_when_nothing_changes_and_is_answered_
         });
     }
     assert_eq!(s.control().stand_back_answers_held(), 64);
-    // Its clock moved on until it is killed as not answering; then the answer goes.
+    // Killed from outside before the answers' half-second limit (the supervisor's clock does
+    // not move): the answers go as it stops.
+    let killed = std::process::Command::new("kill")
+        .args(["-9", &first.to_string()])
+        .status()
+        .unwrap();
+    assert!(killed.success());
     assert!(
-        s.wait_for(|c| {
-            if c.stage_host_pid() == Some(first) {
-                hand.nudge(c);
-            }
-            c.stage_host_pid().is_some_and(|p| p != first) && c.stages_settled()
-        }),
+        s.wait_for(|c| c.stage_host_pid().is_some_and(|p| p != first) && c.stages_settled()),
         "answered once the hung stage host was replaced"
     );
     assert_eq!(s.control().stand_back_answers_held(), 0);
-    assert!(!alive(first), "the hung stage host was killed");
+    assert!(
+        !log_says(s.control(), "answered without it"),
+        "answered by the stop, not by the limit"
+    );
 
     // No stage host to wait for: answered at once.
     let ws = with_stages(vec![], vec![stage(1)]);
@@ -768,6 +773,56 @@ fn set_stand_back_waits_for_the_stage_host_when_nothing_changes_and_is_answered_
         request: Request::SetStandBack { on: true },
     });
     assert!(answered(&replies, id), "{replies:?}");
+}
+
+/// #795 S7 (M1): a stage host hung with no question up holds the app's engine-watch ask, which
+/// must still be answered within half a second (the watch asks every second and takes an ask
+/// unanswered by the next as a silent engine, standing its black back under the frozen window).
+/// Not before: a stage host that answers does so in milliseconds, so the answer still follows it.
+#[test]
+fn set_stand_back_held_by_a_hung_stage_host_is_answered_after_half_a_second() {
+    let hand = HandClock::new();
+    let mut s = menu_bar_show(&hand, &[]);
+    let queued = s.control_mut().hang_stage_host();
+    assert!(s.wait_for(|_| queued.load(std::sync::atomic::Ordering::SeqCst)));
+    let pid = s.control().stage_host_pid().expect("a stage host runs");
+    // The watch's ask: nothing changes.
+    let id = s.request_id();
+    let ticks = std::cell::Cell::new(0u32);
+    let held_within = std::cell::Cell::new(true);
+    let replies = s.send_until(
+        ClientMessage::Request {
+            id,
+            request: Request::SetStandBack { on: false },
+        },
+        |c| {
+            let n = ticks.get();
+            ticks.set(n + 1);
+            match n {
+                0 => hand.nudge_ms(c, 400),
+                // Within half a second, ticked many times: still waiting for the stage host.
+                1..50 => held_within.set(held_within.get() && c.stand_back_answers_held() == 1),
+                50 => hand.nudge_ms(c, 200),
+                _ => {}
+            }
+            n > 50 && c.stand_back_answers_held() == 0
+        },
+    );
+    assert!(held_within.get(), "answered before half a second passed");
+    assert!(
+        answered(&replies, id),
+        "not answered once half a second passed ({} held): {replies:?}",
+        s.control().stand_back_answers_held()
+    );
+    assert_eq!(
+        s.control().stage_host_pid(),
+        Some(pid),
+        "answered without the hung stage host being killed"
+    );
+    assert!(
+        log_says(s.control(), "answered without it"),
+        "the late answer is logged"
+    );
 }
 
 /// A stage host slow to start (here a second of real time before it runs, while the

@@ -11,9 +11,9 @@ extension AppController {
     static let engineWatchEvery = 1.0
 
     /// How long after an off is sent the app's black waits for the engine's answer before it covers
-    /// the display with the menu bar again anyway. A hung stage host answers only when its
-    /// supervisor kills it, seconds later; meanwhile the black would stay under the app's windows
-    /// on a display the stage may be showing.
+    /// the display with the menu bar again anyway. For a hung stage host the engine answers only
+    /// half a second later; meanwhile the black would stay under the app's windows on a display
+    /// the stage may be showing.
     static let standBackLimit = 0.25
 
     /// The app's black on the display with the menu bar stands back at once (it goes under the
