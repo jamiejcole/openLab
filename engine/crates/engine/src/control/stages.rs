@@ -33,6 +33,17 @@ enum ProbeTarget {
 /// in a burst cannot flood them.
 const PUSH_EVERY_MS: i64 = 100;
 
+/// Most `set_stand_back` answers held for the stage host at once: past it the oldest is answered
+/// early, so a client flipping it while the stage host is hung cannot grow the engine's memory.
+const MAX_STAND_BACK_ANSWERS: usize = 64;
+
+/// The longest a `set_stand_back` answer waits for the stage host to have done it: past it the
+/// answer goes anyway. Under the second between the app's engine-watch asks, so a stage host
+/// hung with no question up never holds an ask until the next one and makes the app take the
+/// engine as silent (it would stand its black back under the frozen window, and the kill would
+/// then uncover the display before the held answer reached the app).
+const STAND_BACK_ANSWER_LIMIT: std::time::Duration = std::time::Duration::from_millis(500);
+
 /// The least time between two words to the supervisor that the control thread runs: a quarter
 /// of its ping period, so a running engine never misses a ping.
 const ALIVE_EVERY_MS: i64 = 250;
@@ -88,6 +99,15 @@ pub(super) struct Stages {
     /// The app asked the stage on the display with the menu bar to stand back
     /// (`set_stand_back`): an alert, sheet or panel of its own is up.
     pub(super) stand_back: bool,
+    /// The last `stand_back` sent to a stage host's link (its `seq`).
+    stand_back_seq: u64,
+    /// `set_stand_back` requests, each answered once the stage host has said it
+    /// did the `stand_back` with that `seq` or a later one (or stopped), or when it has waited
+    /// [`STAND_BACK_ANSWER_LIMIT`] since it was held then (the supervisor's clock), oldest first.
+    stand_back_answers: Vec<(u64, RequestId, ReplyTx, std::time::Instant)>,
+    /// An answer went for want of the stage host's word, and it has said none since: logged
+    /// once a stretch.
+    stand_back_late: bool,
     /// The operator's app as last heard (`set_app`): connected or not, and its process id.
     /// `None` until an app first connects or goes, so an engine started without one (tests, the
     /// offline driver) shows its stages as before.
@@ -237,11 +257,90 @@ impl Engine {
         stage.keep_black && self.stages.armed.contains(&stage.id)
     }
 
-    /// `set_stand_back`: told to the stage host now, and again to each one that starts.
-    pub(super) fn set_stand_back(&mut self, on: bool) {
+    /// `set_stand_back`: told to the stage host now, and again to each one that starts. The
+    /// app's request (`answer`) is answered only once the stage host has done it: the app raises
+    /// its own black on that display only then, so its black is never over the stage's picture
+    /// (#795). That holds for one that changes nothing too: the app's engine watch asks it every
+    /// second, and its answer after a hung engine recovers must not come before a stage host
+    /// standing back for that silence covers again. At once when no stage host is up to wait for;
+    /// at most [`STAND_BACK_ANSWER_LIMIT`] late when it does not answer (`answer_late_stand_backs`).
+    pub(super) fn set_stand_back(&mut self, on: bool, answer: Option<(RequestId, ReplyTx)>) {
         self.stages.stand_back = on;
-        if let Some(host) = &self.stages.host {
-            host.picture(openlab_core::stage_link::ToStage::StandBack { on });
+        let held_at = self.stage_clock_now();
+        let s = &mut self.stages;
+        s.stand_back_seq = s.stand_back_seq.wrapping_add(1);
+        let seq = s.stand_back_seq;
+        let sent = match &s.host {
+            Some(host) => {
+                host.picture(openlab_core::stage_link::ToStage::StandBack { on, seq });
+                s.up
+            }
+            None => false,
+        };
+        if let Some((id, to)) = answer {
+            match held_at {
+                Some(at) if sent => {
+                    if s.stand_back_answers.len() >= MAX_STAND_BACK_ANSWERS {
+                        let (_, id, to, _) = s.stand_back_answers.remove(0);
+                        reply(&to, ok(id, None));
+                    }
+                    s.stand_back_answers.push((seq, id, to, at));
+                }
+                _ => reply(&to, ok(id, None)),
+            }
+        }
+    }
+
+    /// The stage host supervisor's clock now (monotonic; a test moves it by hand), if video
+    /// output is configured.
+    fn stage_clock_now(&self) -> Option<std::time::Instant> {
+        self.config.stage_host.as_ref().map(|h| h.clock.now())
+    }
+
+    /// Each tick: every `set_stand_back` answer held [`STAND_BACK_ANSWER_LIMIT`] or longer goes
+    /// now, the stage host's word or not. A stage host that hangs is killed only after its
+    /// ping's answer time (seconds); meanwhile the app must not take the engine as silent.
+    pub(super) fn answer_late_stand_backs(&mut self) {
+        if self.stages.stand_back_answers.is_empty() {
+            return;
+        }
+        let Some(now) = self.stage_clock_now() else {
+            return;
+        };
+        let s = &mut self.stages;
+        let late = (s.stand_back_answers.iter())
+            .take_while(|(.., at)| now.saturating_duration_since(*at) >= STAND_BACK_ANSWER_LIMIT)
+            .count();
+        if late == 0 {
+            return;
+        }
+        for (_, id, to, _) in s.stand_back_answers.drain(..late) {
+            reply(&to, ok(id, None));
+        }
+        if !std::mem::replace(&mut s.stand_back_late, true) {
+            self.log(
+                LogLevel::Warn,
+                format!(
+                    "the video output has not said it moved its window on the menu bar's \
+                     display within {} ms; answered without it",
+                    STAND_BACK_ANSWER_LIMIT.as_millis()
+                ),
+            );
+        }
+    }
+
+    /// The stage host did every `stand_back` up to `seq` (`None`: it stopped, so none is left
+    /// to wait for): their requests are answered.
+    fn stood_back(&mut self, seq: Option<u64>) {
+        if seq.is_some() {
+            self.stages.stand_back_late = false;
+        }
+        let answers = &mut self.stages.stand_back_answers;
+        let done = seq.map_or(answers.len(), |seq| {
+            answers.iter().take_while(|(need, ..)| *need <= seq).count()
+        });
+        for (_, id, to, _) in answers.drain(..done) {
+            reply(&to, ok(id, None));
         }
     }
 
@@ -300,6 +399,9 @@ impl Engine {
         let s = &self.stages;
         #[cfg(feature = "test-support")]
         if !s.probes.is_empty() {
+            return false;
+        }
+        if !s.stand_back_answers.is_empty() {
             return false;
         }
         match &s.sent {
@@ -600,7 +702,7 @@ impl Control {
                 // sent the pictures opened ahead again, and stands back if the app asks.
                 self.eng.resend_pictures();
                 if self.eng.stages.stand_back {
-                    self.eng.set_stand_back(true);
+                    self.eng.set_stand_back(true, None);
                 }
                 self.eng.primes_host_started();
                 self.reprime();
@@ -648,6 +750,8 @@ impl Control {
                 s.up = false;
                 s.pid = None;
                 s.states.clear();
+                // Its windows are gone with it: nothing of it is over the app's black now.
+                self.eng.stood_back(None);
                 self.eng.pictures_host_stopped(crashed);
                 self.reprime();
                 if restarting {
@@ -684,6 +788,7 @@ impl Control {
                     self.sync_stages();
                 }
             }
+            StageEvent::StoodBack { seq } => self.eng.stood_back(Some(seq)),
             StageEvent::PictureOpened { picture } => {
                 if self.eng.picture_opened(picture) {
                     self.reprime();
@@ -1219,6 +1324,28 @@ impl Control {
         }
     }
 
+    /// Test support: sends `message` to the running stage host as the engine sends a Video
+    /// cue's picture message (dropped while none has answered `hello`).
+    #[cfg(feature = "test-support")]
+    pub fn send_stage_picture(&self, message: openlab_core::stage_link::ToStage) {
+        if let Some(host) = &self.eng.stages.host {
+            host.picture(message);
+        }
+    }
+
+    /// Test support: sends `message` to the running stage host as it is; the flag is set once
+    /// it is queued for it, after every message sent before it.
+    #[cfg(feature = "test-support")]
+    pub fn send_stage_host_queued(
+        &self,
+        message: openlab_core::stage_link::ToStage,
+    ) -> std::sync::Arc<std::sync::atomic::AtomicBool> {
+        match &self.eng.stages.host {
+            Some(host) => host.send_queued(message),
+            None => std::sync::Arc::default(),
+        }
+    }
+
     /// Test support: moves the stage host's media clock on by `ms` (one started with
     /// `--media-clock-by-hand`).
     #[cfg(feature = "test-support")]
@@ -1260,6 +1387,11 @@ impl Control {
     /// Whether `stage`'s monitor window is open, as the engine keeps it.
     pub fn monitor_open(&self, stage: StageId) -> bool {
         self.eng.stages.monitors.contains(&stage)
+    }
+
+    /// How many `set_stand_back` answers wait for the stage host (bounded).
+    pub fn stand_back_answers_held(&self) -> usize {
+        self.eng.stages.stand_back_answers.len()
     }
 
     /// How many routes the engine holds a state for (bounded by the routes it sent).

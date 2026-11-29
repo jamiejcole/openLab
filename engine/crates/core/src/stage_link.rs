@@ -21,7 +21,7 @@ use crate::video_geometry::{PictureParam, PictureRamp, VideoGeometry};
 use crate::video_timing::{PictureFades, PlanPass, picture_run_ok};
 
 /// The link version both ends speak; a stage host answering another version is not used.
-pub const LINK_VERSION: u32 = 9;
+pub const LINK_VERSION: u32 = 10;
 /// Longest line either end accepts, newline excluded: enough for a `stages` set of
 /// [`MAX_LINK_STAGES`] stages of [`MAX_REGIONS`] regions each whose monitor titles are all
 /// [`MAX_TEXT_BYTES`] long, and [`MAX_LINK_ROUTES`] routes whose display ids and guide names are
@@ -67,8 +67,9 @@ pub enum ToStage {
     RaiseMonitor { stage: StageId },
     /// While `on`, the window on the display with the menu bar stands back under every app's
     /// windows (over the desktop), so the operator can see the app's question; what it draws
-    /// is unchanged.
-    StandBack { on: bool },
+    /// is unchanged. Answered by `stood_back` with the same `seq` once the window is where `on`
+    /// puts it.
+    StandBack { on: bool, seq: u64 },
     /// The operator's app: `connected` while one is connected to the engine, with its process
     /// id when it gave one. While none is (the app quit or was force-quit), every output window
     /// is down, whatever the stages show, until one is again: no stage outlives the app. A click
@@ -270,6 +271,11 @@ pub enum FromStage {
         state: RouteState,
     },
     Pong {
+        seq: u64,
+    },
+    /// The answer to `stand_back` with that `seq`: the window on the display with the menu bar
+    /// stands back or covers as it asked (or there is none).
+    StoodBack {
         seq: u64,
     },
     /// Something the stage host wants in the show log.
@@ -807,7 +813,7 @@ mod tests {
             ToStage::Ping { seq: 7 },
             ToStage::Quit,
             ToStage::RaiseMonitor { stage: stage(1) },
-            ToStage::StandBack { on: true },
+            ToStage::StandBack { on: true, seq: 3 },
             ToStage::App {
                 connected: true,
                 pid: Some(501),
@@ -883,6 +889,7 @@ mod tests {
                 },
             },
             FromStage::Pong { seq: 7 },
+            FromStage::StoodBack { seq: 3 },
             FromStage::PictureOpened { picture: 3 },
             FromStage::MonitorClosed { stage: stage(1) },
             FromStage::PictureFailed {

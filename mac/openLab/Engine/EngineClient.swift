@@ -181,6 +181,14 @@ final class EngineClient: ObservableObject {
         }
     }
 
+    /// Sends one message built from a fresh request id now, in call order with every other send,
+    /// and gives `completion` its `result` (at once, before returning, when it cannot be sent).
+    func sendNow(
+        _ make: (UInt64) -> ClientMessage, completion: @escaping @MainActor (Result<OkBody, EngineError>) -> Void
+    ) {
+        submit(make, completion: completion)
+    }
+
     /// Sends every message, in order, before waiting for any `result` (cues the operator acts on
     /// together must not start a round trip apart). One result per message, in the same order.
     func sendAll(_ makes: [(UInt64) -> ClientMessage]) async -> [Result<OkBody, EngineError>] {

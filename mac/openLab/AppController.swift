@@ -46,8 +46,11 @@ final class AppController {
     var engineWatchScheduler: Scheduler = SystemScheduler()
     var engineWatch: Task<Void, Never>?
     var engineAsked = false
-    /// The last `set_stand_back` sent (`AppController+StandBack`): the next waits for it.
-    var standBackSend: Task<Void, Never>?
+    /// `set_stand_back` sends so far, the wait for the latest off's answer, and that wait's clock
+    /// (a seam: tests move it by hand) (`AppController+StandBack`).
+    var standBackSends: UInt64 = 0
+    var standBackWait: Task<Void, Never>?
+    var standBackScheduler: Scheduler = SystemScheduler()
     /// `alerts` for errors and notices: with a window in Show Mode they become a log record and a
     /// footer line on that window instead of a modal (NFR-10). Confirmations are not gated.
     var gatedAlerts: WorkspaceAlerts {

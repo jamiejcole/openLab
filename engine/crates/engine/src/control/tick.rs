@@ -53,6 +53,7 @@ impl Control {
         self.publish_workspaces();
         self.sync_stages();
         self.eng.stages_alive();
+        self.eng.answer_late_stand_backs();
         let now = self.eng.now();
         self.eng.prune_pictures(now);
         self.eng.try_held_back_pictures(now);

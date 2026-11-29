@@ -640,6 +640,18 @@ impl HandClock {
         s.control().wake_stage_supervisor();
     }
 
+    /// Moves the clock on by a second and has the supervisor look at it, from inside a
+    /// condition [`OfflineShow::wait_for`] waits on.
+    pub fn nudge(&self, c: &openlab_engine::control::Control) {
+        self.nudge_ms(c, 1000);
+    }
+
+    /// [`Self::nudge`] by `ms` milliseconds.
+    pub fn nudge_ms(&self, c: &openlab_engine::control::Control, ms: u64) {
+        self.ms.fetch_add(ms, Ordering::SeqCst);
+        c.wake_stage_supervisor();
+    }
+
     /// Times the supervisor's loop has woken.
     pub fn wakes(&self) -> u64 {
         self.wakes.load(Ordering::SeqCst)

@@ -66,6 +66,13 @@ fn main() {
         "standing back: under every app's windows"
     );
     assert_eq!(covering_again, r.screen_saver_level, "covering again");
+    // #795 S7: each change is made the moment it is told, before the next present, so the
+    // answer the engine is sent right after it (the app's black waits for it) never runs ahead.
+    assert_eq!(
+        p.at_once,
+        [r.normal_level - 1, r.screen_saver_level],
+        "standing back and covering again at once"
+    );
     assert_eq!(
         p.ordered_front_at,
         [
