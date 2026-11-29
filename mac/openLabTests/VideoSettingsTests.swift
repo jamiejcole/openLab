@@ -3418,7 +3418,8 @@ extension VideoSettingsTests {
         XCTAssertTrue(pane.control(field, textView: editor, doCommandBy: #selector(NSResponder.cancelOperation(_:))))
         XCTAssertNil(field.currentEditor(), "editing ended")
         XCTAssertEqual(field.stringValue, "Stage 2")
-        _ = await rig.store.send(command: .setStage(ModelID(stageC), .object(["type": .string("name"), "value": .string("Other")])))
+        let rename: JSONValue = .object(["type": .string("name"), "value": .string("Other")])
+        _ = await rig.store.send(command: .setStage(ModelID(stageC), rename))
         await settled(sc) { pane.nameFields.contains { $0.stringValue == "Other" } }
         XCTAssertEqual(
             rig.store.model?.stages.first { $0.id == ModelID(stageB) }?.raw["name"]?.stringValue, "Stage 2",
