@@ -126,6 +126,15 @@ impl FadePath {
         self.points.len() >= MIN_PATH_POINTS
     }
 
+    /// Whether a Fade in Path mode goes round it until stopped: on, looped, followable and
+    /// moving something. Only a Video target follows a path, so the caller checks that too.
+    pub fn loops(&self) -> bool {
+        self.on
+            && self.looped
+            && self.followable()
+            && (self.x.param().is_some() || self.y.param().is_some())
+    }
+
     /// The stored names of the fields that are not as they must be.
     pub fn problems(&self) -> Vec<&'static str> {
         let mut bad = Vec::new();

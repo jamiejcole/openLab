@@ -320,13 +320,8 @@ impl CueEngine {
                 && run.seq == *seq
                 && run.paused_at.is_none()
                 && run.stop_end.is_none()
-                && let (
-                    Some(fade),
-                    Phase::Action {
-                        start,
-                        end: Some(_),
-                    },
-                ) = (run.fade.as_mut(), run.phase)
+                // A looping path's Fade (no end) ends too.
+                && let (Some(fade), Phase::Action { start, .. }) = (run.fade.as_mut(), run.phase)
             {
                 fade.retimed = true;
                 fade.taken_over = true;

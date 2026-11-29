@@ -251,8 +251,9 @@ impl CueEngine {
                 run.voice = Voice::None;
             }
         }
-        // A Fade following a looping path goes round until it is stopped: no end.
-        let loops = matches!(&model.kind, CueKind::Fade { path, .. } if path.on && path.looped);
+        // A Fade following a looping path goes round until it is stopped: no end. Only a path it
+        // can follow on a Video target loops; any other Fade ends after its duration.
+        let loops = super::fade::loops_forever(cx.ws, &model.kind);
         run.phase = Phase::Action {
             start: at,
             end: match act {

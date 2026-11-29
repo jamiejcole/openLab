@@ -11,7 +11,7 @@ use std::collections::BTreeSet;
 use crate::cue::{Cue, CueKind};
 use crate::fade_curve::{AudioDomain, RampCurve};
 use crate::fade_path::{FadePath, PathAxis, PathRamp};
-use crate::model::CueId;
+use crate::model::{CueId, Workspace};
 use crate::video_geometry::{FadeGeometry, Orientation, PictureParam, Turn, VideoGeometry};
 
 use super::group;
@@ -42,9 +42,13 @@ impl CueEngine {
         else {
             return;
         };
-        // A looping path has no end: it goes round until the Fade is stopped (each pass its
-        // duration long).
-        let (seq, end, pass) = match self.slots.get(&cue) {
+        let offset = match self.slots.get(&cue) {
+            Some(Slot::Active(run)) => run.action_offset,
+            _ => 0,
+        };
+        // A looping path has no end: its path values go round until the Fade is stopped (each
+        // pass its duration long, `path_end`); every other value it moves takes one pass (`end`).
+        let (seq, end, path_end, pass) = match self.slots.get(&cue) {
             Some(Slot::Active(run)) => match (run.phase, run.duration) {
                 (
                     Phase::Action {
@@ -52,14 +56,27 @@ impl CueEngine {
                         start,
                     },
                     _,
-                ) => (run.seq, end, end.saturating_sub(start)),
-                (Phase::Action { end: None, .. }, Some(d)) if path.on && path.looped => {
-                    (run.seq, SampleTime::MAX, d)
-                }
+                ) => (run.seq, end, end, end.saturating_sub(start)),
+                (Phase::Action { end: None, start }, Some(d)) if path.loops() => (
+                    run.seq,
+                    start.saturating_add(d.saturating_sub(offset)),
+                    SampleTime::MAX,
+                    d,
+                ),
                 _ => return,
             },
             _ => return,
         };
+        // Until a path is followed (below) a looping Fade ends after one pass like any other, so
+        // one whose target is gone, not running or not a picture never runs for ever.
+        if let Some(Slot::Active(run)) = self.slots.get_mut(&cue)
+            && let Phase::Action { start, end: None } = run.phase
+        {
+            run.phase = Phase::Action {
+                start,
+                end: Some(end),
+            };
+        }
         // A cue with target problems never reaches its action (see `broken.rs`), so these only
         // act when the static problems are out of date: a model change the binary did not
         // signal (`model_changed`) inside a cue or group. They are also how the types say "no
@@ -97,12 +114,9 @@ impl CueEngine {
             retimed: false,
             taken_over: false,
         };
-        let offset = match self.slots.get(&cue) {
-            Some(Slot::Active(run)) => run.action_offset,
-            _ => 0,
-        };
         let now = cx.now;
         let mut seen = BTreeSet::new();
+        let mut follows_path = false;
         for c in candidates {
             if !seen.insert(c.id) {
                 continue;
@@ -204,6 +218,12 @@ impl CueEngine {
                 let param = LevelParam::Picture(m.param);
                 let (from, to) = (m.from as f32, m.to as f32);
                 moved = true;
+                follows_path |= m.path.is_some();
+                let frames = if m.path.is_some() {
+                    path_end.saturating_sub(start)
+                } else {
+                    frames
+                };
                 // Drawn as sent: a picture has no de-zipper, 0 frames is at once.
                 let level = Level {
                     owner: Some((cue, seq)),
@@ -251,6 +271,12 @@ impl CueEngine {
         }
         if let Some(Slot::Active(run)) = self.slots.get_mut(&cue) {
             run.fade = Some(fade);
+            if follows_path
+                && path_end == SampleTime::MAX
+                && let Phase::Action { start, .. } = run.phase
+            {
+                run.phase = Phase::Action { start, end: None };
+            }
         }
     }
 
@@ -270,18 +296,25 @@ impl CueEngine {
         if fade.retimed {
             // Shortened while it ran (QLab 5 keeps the rate): a level still on its way stays
             // where its curve has got to now. Taken over by an edit of its target: the picture
-            // values it still moves go on to their ends on their own (Q524).
+            // values it still moves go on to their ends on their own (Q524), except a looping
+            // path's, which has no end and is held where it is.
             let when = at.max(cx.now);
             let mut held = fade.clone();
             if fade.taken_over {
-                held.ramps.retain(|r| r.param.picture().is_none());
+                let mut circling = Vec::new();
                 for r in fade.ramps.iter().filter(|r| r.param.picture().is_some()) {
                     if let Some(level) = self.level_mut(r.cue, r.seq, r.param)
                         && level.owner == Some((cue, seq))
                     {
-                        level.owner = None;
+                        if level.path.as_ref().is_some_and(|p| p.looped) {
+                            circling.push(r.param);
+                        } else {
+                            level.owner = None;
+                        }
                     }
                 }
+                held.ramps
+                    .retain(|r| r.param.picture().is_none() || circling.contains(&r.param));
             }
             return self.hold_fade(cue, seq, &held, when, false, cx);
         }
@@ -514,6 +547,14 @@ impl CueEngine {
             Slot::Loaded(_) | Slot::Broken(_) | Slot::Lost(_) => None,
         }
     }
+}
+
+/// Whether a cue of `kind` is a Fade that goes round its path until stopped: a looping path it
+/// can follow, aimed at a Video cue (no other target follows a path).
+pub(super) fn loops_forever(ws: &Workspace, kind: &CueKind) -> bool {
+    matches!(kind, CueKind::Fade { path, target: Some(target), .. }
+        if path.loops()
+            && matches!(ws.find_cue(*target).map(|c| &c.kind), Some(CueKind::Video { .. })))
 }
 
 /// One value of a picture a Fade moves: from `from` to `to`, about `turn` (a `Rotation`) or

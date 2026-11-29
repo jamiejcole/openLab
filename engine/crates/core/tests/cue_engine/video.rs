@@ -791,6 +791,92 @@ fn a_looping_path_goes_round_until_its_fade_is_stopped() {
     assert_eq!(rig.level(1, TX, 11_000), Some(100.0), "held where it was");
 }
 
+/// A looping path Fade that also moves opacity and the master level fades those over one pass
+/// (its duration), not over the endless loop: the path alone goes round until stopped.
+#[test]
+fn a_looping_path_fades_its_other_values_over_one_pass() {
+    let mut fade = path_fade(2, FadeMode::Absolute, &[(0.0, 0.0), (400.0, 0.0)], |p| {
+        p.looped = true;
+    });
+    if let CueKind::Fade {
+        geometry, levels, ..
+    } = &mut fade.kind
+    {
+        geometry.fade_opacity = true;
+        geometry.opacity = 0.0;
+        levels.master_db = Some(-20.0);
+    }
+    let mut rig = rig(vec![sounding_on(1, Some(patch_id(1))), fade]);
+    rig.start(0, 1);
+    let go = rig.start(0, 2);
+    let master: Vec<SampleTime> = go
+        .iter()
+        .filter_map(|a| match a {
+            Action::Ramp {
+                param: LevelParam::Master,
+                frames,
+                ..
+            } => Some(*frames),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(master, vec![4000], "the master over one pass");
+    assert_eq!(
+        picture_ramps(&go)
+            .iter()
+            .map(|r| (r.1, r.4))
+            .collect::<Vec<_>>(),
+        vec![(PictureParam::Opacity, 4000)],
+        "the opacity over one pass"
+    );
+    assert!((rig.level(1, OPACITY, 2000).unwrap() - 0.5).abs() < 1e-3);
+    assert_eq!(rig.level(1, OPACITY, 4000), Some(0.0));
+    rig.tick(9000);
+    assert_eq!(rig.state(2), CueState::Running, "the path still goes round");
+    assert_eq!(rig.level(1, TX, 9000), Some(100.0));
+    assert_eq!(rig.level(1, OPACITY, 9000), Some(0.0));
+}
+
+/// A looping path Fade whose target is not running follows no path: it ends after one pass.
+#[test]
+fn a_looping_path_fade_with_no_running_target_ends_after_one_pass() {
+    let fade = path_fade(2, FadeMode::Absolute, &[(0.0, 0.0), (400.0, 0.0)], |p| {
+        p.looped = true;
+    });
+    let mut rig = rig(vec![video_on(1, Some(stage_id(1))), fade]);
+    rig.start(0, 2);
+    assert_eq!(rig.state(2), CueState::Running);
+    rig.tick(4000);
+    assert_eq!(rig.state(2), CueState::Idle);
+}
+
+/// An edit taking one value of a looping path Fade over (Q524) ends the Fade; the path's values
+/// are held where they are, never left going round with no Fade to stop them.
+#[test]
+fn an_edit_taking_over_a_looping_path_fade_holds_the_path_where_it_is() {
+    let mut fade = path_fade(2, FadeMode::Absolute, &[(0.0, 0.0), (400.0, 0.0)], |p| {
+        p.looped = true;
+    });
+    if let CueKind::Fade { geometry, .. } = &mut fade.kind {
+        geometry.fade_opacity = true;
+        geometry.opacity = 0.0;
+    }
+    let mut rig = rig(vec![video_on(1, Some(stage_id(1))), fade]);
+    rig.start(0, 1);
+    rig.start(0, 2);
+    rig.tick(5000);
+    if let CueKind::Video { geometry, .. } = &mut rig.find_mut(1).kind {
+        geometry.opacity = 0.8;
+    }
+    rig.engine.model_changed();
+    rig.tick(5000);
+    assert_eq!(rig.state(2), CueState::Idle, "the Fade is over");
+    assert_eq!(rig.state(1), CueState::Running, "the target plays on");
+    assert_eq!(rig.level(1, TX, 5000), Some(100.0));
+    assert_eq!(rig.level(1, TX, 7000), Some(100.0), "held where it was");
+    assert_eq!(rig.level(1, OPACITY, 7000), Some(0.8), "the edit holds");
+}
+
 /// #870 "Path is not built" no more; a Path-mode Fade whose path has fewer than two points is
 /// broken until it has two (QLab 5: a new path has none).
 #[test]

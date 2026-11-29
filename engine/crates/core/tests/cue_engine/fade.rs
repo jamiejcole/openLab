@@ -283,6 +283,27 @@ fn stop_target_when_done_stops_it_on_the_fades_last_sample() {
     assert_eq!(changes(&end, 3)[0], (CueState::PreWaiting, 2500));
 }
 
+/// A Fade whose stored path loops but that is aimed at an Audio cue follows no path: it is an
+/// ordinary Fade that ends after its duration, its master ramp timed by it and its stop target
+/// when done carried out (a looping Fade that never ended left the sound playing for ever).
+#[test]
+fn a_looping_path_fade_aimed_at_an_audio_cue_fades_and_ends() {
+    let mut fade = fade_to(2, 1, 1.0, FadeCurve::Linear, master(SILENCE_DB), true);
+    if let CueKind::Fade { path, .. } = &mut fade.kind {
+        path.on = true;
+        path.looped = true;
+        path.points = vec![Pair { x: 0.0, y: 0.0 }, Pair { x: 100.0, y: 0.0 }];
+    }
+    let mut rig = Rig::new(vec![sound(1), fade]);
+    rig.start(0, 1);
+    let go = rig.start(0, 2);
+    assert_eq!(ramps(&go), vec![ramp(1, 0, M, 0.0, 1000)]);
+    let end = rig.tick(1000);
+    assert_eq!(voice_stops(&end), vec![(id(1), 1000, None)]);
+    assert_eq!(rig.state(2), CueState::Idle, "the Fade ended");
+    assert_eq!(rig.state(1), CueState::Idle, "its target stopped");
+}
+
 /// Edits a Fade's duration as the inspector's `Duration` command does.
 fn set_duration(rig: &mut Rig, n: u128, value: f64) {
     rig.ws
