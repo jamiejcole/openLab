@@ -84,7 +84,9 @@ final class PathToolButton: NSButton {
         translatesAutoresizingMaskIntoConstraints = false
         widthAnchor.constraint(equalToConstant: 34).isActive = true
         let tall = heightAnchor.constraint(equalToConstant: 28)
-        tall.priority = .defaultHigh
+        // The most gentle height: the tool column's own height (weaker than the inspector's 300) sets how far a
+        // short canvas squeezes them.
+        tall.priority = NSLayoutConstraint.Priority(200)
         tall.isActive = true
         heightAnchor.constraint(greaterThanOrEqualToConstant: 16).isActive = true
     }
@@ -337,7 +339,25 @@ final class FadePathPanel: NSObject, NSTextFieldDelegate {
         let pointFields = NSStackView(views: [pointXField, pointYField])
         pointFields.spacing = 8
         for f in [pointXField, pointYField] { f.widthAnchor.constraint(equalToConstant: 64).isActive = true }
-        for v in [strip, originPopup, helpButton, pointFields] as [NSView] {
+        // The strip and help stand in a scroll view of their own: dragged to the inspector's least height, the
+        // column scrolls instead of holding the inspector open or drawing outside the canvas.
+        let tools = FlippedView()
+        let toolScroll = NSScrollView()
+        toolScroll.setAX("fade-path-tools-scroll")
+        toolScroll.drawsBackground = false
+        toolScroll.borderType = .noBorder
+        toolScroll.hasVerticalScroller = true
+        toolScroll.scrollerStyle = .overlay
+        toolScroll.autohidesScrollers = true
+        toolScroll.documentView = tools
+        for v in [strip, helpButton] as [NSView] {
+            v.translatesAutoresizingMaskIntoConstraints = false
+            tools.addSubview(v)
+        }
+        tools.translatesAutoresizingMaskIntoConstraints = false
+        let toolsTall = tools.heightAnchor.constraint(equalTo: toolScroll.contentView.heightAnchor)
+        toolsTall.priority = NSLayoutConstraint.Priority(250)
+        for v in [toolScroll, originPopup, pointFields] as [NSView] {
             v.translatesAutoresizingMaskIntoConstraints = false
             canvas.addSubview(v)
         }
@@ -371,15 +391,22 @@ final class FadePathPanel: NSObject, NSTextFieldDelegate {
             foot.bottomAnchor.constraint(equalTo: settings.bottomAnchor, constant: -10),
             // The tools stand in a column of their own at the canvas's left; the box is fitted
             // to the room beside it (`FadePathCanvas.drawingRoom`), so they never cover it.
-            strip.topAnchor.constraint(equalTo: canvas.topAnchor, constant: 3),
-            strip.centerXAnchor.constraint(
-                equalTo: canvas.leadingAnchor, constant: FadePathCanvas.toolColumnWidth / 2),
+            toolScroll.topAnchor.constraint(equalTo: canvas.topAnchor),
+            toolScroll.bottomAnchor.constraint(equalTo: canvas.bottomAnchor),
+            toolScroll.leadingAnchor.constraint(equalTo: canvas.leadingAnchor),
+            toolScroll.widthAnchor.constraint(equalToConstant: FadePathCanvas.toolColumnWidth),
+            tools.topAnchor.constraint(equalTo: toolScroll.contentView.topAnchor),
+            tools.leadingAnchor.constraint(equalTo: toolScroll.contentView.leadingAnchor),
+            tools.widthAnchor.constraint(equalToConstant: FadePathCanvas.toolColumnWidth),
+            toolsTall,
+            strip.topAnchor.constraint(equalTo: tools.topAnchor, constant: 3),
+            strip.centerXAnchor.constraint(equalTo: tools.leadingAnchor, constant: FadePathCanvas.toolColumnWidth / 2),
             strip.bottomAnchor.constraint(lessThanOrEqualTo: helpButton.topAnchor, constant: -4),
             originPopup.topAnchor.constraint(equalTo: canvas.topAnchor, constant: 4),
             originPopup.trailingAnchor.constraint(equalTo: canvas.trailingAnchor, constant: -8),
             helpButton.centerXAnchor.constraint(
-                equalTo: canvas.leadingAnchor, constant: FadePathCanvas.toolColumnWidth / 2),
-            helpButton.bottomAnchor.constraint(equalTo: canvas.bottomAnchor, constant: -8),
+                equalTo: tools.leadingAnchor, constant: FadePathCanvas.toolColumnWidth / 2),
+            helpButton.bottomAnchor.constraint(equalTo: tools.bottomAnchor, constant: -8),
             pointFields.trailingAnchor.constraint(equalTo: canvas.trailingAnchor, constant: -8),
             pointFields.bottomAnchor.constraint(equalTo: canvas.bottomAnchor, constant: -8),
             canvas.widthAnchor.constraint(greaterThanOrEqualToConstant: 120),

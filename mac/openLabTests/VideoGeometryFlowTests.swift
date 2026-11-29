@@ -970,7 +970,11 @@ extension VideoCueTests {
         let wide = window.frame
         _ = try await fade(on: Self.still, seconds: 1)
         window.setFrame(NSRect(x: wide.minX, y: wide.minY, width: wide.width, height: 500), display: true)
+        wc.inspectorHeightConstraint?.constant = WorkspaceWindowController.minInspectorHeight
         window.layoutIfNeeded()
+        XCTAssertEqual(
+            wc.inspector.view.frame.height, WorkspaceWindowController.minInspectorHeight, accuracy: 0.5,
+            "the Fade tab's rows do not hold the inspector open")
         let t = try XCTUnwrap(wc.inspector.tabView.selectedTabViewItem?.view)
         for c in [fg.stopCheck, fg.modePopup, fg.previewButton] as [NSView] {
             let r = try frameInTab(c)

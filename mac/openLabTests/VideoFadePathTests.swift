@@ -231,6 +231,32 @@ extension VideoCueTests {
         window.setContentSize(wide)
     }
 
+    /// The inspector dragged to its least height in Path mode: the canvas does not hold it open, and
+    /// the tools stay inside the canvas.
+    func testThePathCanvasDoesNotHoldTheInspectorOpen() async throws {
+        try await openVideoShow()
+        _ = try await pathFade()
+        let window = try XCTUnwrap(wc.window)
+        let wide = window.frame
+        window.setFrame(NSRect(x: wide.minX, y: wide.minY, width: wide.width, height: 500), display: true)
+        wc.inspectorHeightConstraint?.constant = WorkspaceWindowController.minInspectorHeight
+        window.layoutIfNeeded()
+        XCTAssertEqual(
+            wc.inspector.view.frame.height, WorkspaceWindowController.minInspectorHeight, accuracy: 0.5)
+        let tools: [NSView] =
+            pathPanel.toolButtons + [
+                pathPanel.flipVerticalButton, pathPanel.flipHorizontalButton, pathPanel.turnButton,
+                pathPanel.reverseButton, pathPanel.helpButton,
+            ]
+        // The tool column is a scroll view inside the canvas, so what it cannot show is clipped, not drawn out.
+        let column = try XCTUnwrap(canvas.subviews.compactMap { $0 as? NSScrollView }.first)
+        XCTAssertTrue(canvas.bounds.insetBy(dx: -0.5, dy: -0.5).contains(column.frame), "the tool column on the canvas")
+        let document = try XCTUnwrap(column.documentView)
+        XCTAssertGreaterThan(document.frame.height, column.contentView.bounds.height, "the column scrolls")
+        for t in tools { XCTAssertTrue(t.isDescendant(of: document), "\(t.accessibilityIdentifier()) in the column") }
+        window.setFrame(wide, display: true)
+    }
+
     /// The direction arrows of a path far past the canvas (a point at the largest value, zoomed
     /// in): only the part in view is walked, and never more than the most arrows a redraw draws.
     func testArrowsAlongAHugePathAreBoundedToWhatIsInView() {
