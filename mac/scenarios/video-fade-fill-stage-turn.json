@@ -1,0 +1,41 @@
+{
+  "about": "Owner-found on #870: a Fade aimed at a Video cue left filling its stage, Rotation ticked and turned about Y in 3D; the target played, then the Fade run: the stage's display read back before and after the Fade shows the picture turned as the Fade's preview draws it (at its own size), not still filling the stage.",
+  "show": "VideoSound",
+  "displays": "V1:1920x1080",
+  "settings": {
+    "settings_version": 1,
+    "workspaces": {
+      "00000000-0000-0000-0000-0000000005d0": {
+        "patches": {},
+        "routes": {
+          "00000000-0000-0000-0000-0000000000f1": {"display": "V1", "name": "Output 1", "width": 1920, "height": 1080}
+        }
+      }
+    }
+  },
+  "media": {
+    "media/talk.mov": {"seconds": 20, "sound": "pcm:2:48000"},
+    "media/tracks.mov": {"seconds": 6, "sound": "pcm:2:48000+pcm:6:44100"},
+    "media/silent.mov": 4,
+    "media/still.png": 1,
+    "media/tone.wav": 10
+  },
+  "window": {"width": 1200, "height": 800},
+  "steps": [
+    {"advance": 0.2},
+    {"select": "5"},
+    {"tab": "fadeGeometry"},
+    {"click": "fade-geometry-rotation-tick"},
+    {"drag": "fade-geometry-rotation-y", "from": [0.5, 0.9], "to": [0.5, 0.1]},
+    {"type": "fade-geometry-rotation", "text": "146"},
+    {"shot": "rotation-ticked-turned-on-y"},
+    {"select": "1"},
+    {"key": "space"},
+    {"advance": 1},
+    {"shot": "target-filling-its-stage", "display": "V1"},
+    {"select": "5"},
+    {"key": "space"},
+    {"advance": 6},
+    {"shot": "after-the-fade", "display": "V1"}
+  ]
+}
