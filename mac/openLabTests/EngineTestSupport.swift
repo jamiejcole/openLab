@@ -471,7 +471,8 @@ final class EngineTestObserver: NSObject, XCTestObservation, @unchecked Sendable
     private var windowsBefore: Set<ObjectIdentifier> = []
     /// Windows finished tests left alive, not yet given time to go (`checkWindows`).
     @MainActor private var suspects: [Suspect] = []
-    /// How long a window must stay alive, besides outliving two tests, to count as leaked.
+    /// How long after it was first seen a window still held two tests later is given to go before it
+    /// counts as leaked.
     private static let leakGrace: TimeInterval = 8
     /// Leaks found after a test: a finished test's run takes no more failures, so they fail the
     /// next test to start, naming the test that left the window.
@@ -528,10 +529,11 @@ final class EngineTestObserver: NSObject, XCTestObservation, @unchecked Sendable
         _ = XCTWaiter().wait(for: [done], timeout: 40)
     }
 
-    /// A window a test opened that is still alive two tests after it finished is a leak. A window still
-    /// open is closed first (a test may leave one up; closed, nothing holds it), so what fails is a
-    /// window something still holds. A reply still on its way or a task still finishing can hold a
-    /// window for a moment after its test; a leak holds it for good, so it is still there later.
+    /// A window a test opened that is still alive two tests after it finished, and still alive after
+    /// up to `leakGrace` more, is a leak. A window still open is closed first (a test may leave one up;
+    /// closed, nothing holds it), so what fails is a window something still holds. A reply still on its
+    /// way or a task still finishing can hold a window for a moment after its test; a leak holds it for
+    /// good, so it is still there when the grace is up.
     @MainActor private func checkWindows(after test: String) {
         autoreleasepool {
             for window in NSApp.windows where isNew(window) && window.isVisible { window.close() }
@@ -544,14 +546,20 @@ final class EngineTestObserver: NSObject, XCTestObservation, @unchecked Sendable
         suspects.removeAll { $0.window == nil }
         for suspect in suspects { suspect.testsSince += 1 }
         // Two tests of a fast class last well under a second, which a reply still on its way (a request
-        // that fails only when the test's engine goes) outlasts; a leak stays for good, so a window
-        // is judged only after it has also been held for `leakGrace`.
-        let now = ProcessInfo.processInfo.systemUptime
-        for suspect in suspects where suspect.testsSince > 2 && now - suspect.since >= Self.leakGrace {
-            let what = suspect.window.map { "\(type(of: $0)) \"\($0.title)\"" } ?? "a window"
-            leaks.append("\(suspect.test) left \(what) alive: it is still there two tests later")
+        // that fails only when the test's engine goes) outlasts. So a window still held two tests later
+        // is given the run loop until `leakGrace` after it was first seen; only one still held then is
+        // a leak. The wait is paid only for a window really held, and the judgement stays at two tests,
+        // so the last tests of a run are checked too.
+        for suspect in suspects where suspect.testsSince > 2 {
+            while suspect.window != nil && ProcessInfo.processInfo.systemUptime - suspect.since < Self.leakGrace {
+                autoreleasepool { _ = RunLoop.current.run(mode: .default, before: Date(timeIntervalSinceNow: 0.05)) }
+            }
+            guard let window = suspect.window else { continue }
+            leaks.append(
+                "\(suspect.test) left \(type(of: window)) \"\(window.title)\" alive: it is still there two tests"
+                    + " and \(Int(Self.leakGrace)) s later")
         }
-        suspects.removeAll { $0.testsSince > 2 && now - $0.since >= Self.leakGrace }
+        suspects.removeAll { $0.testsSince > 2 }
     }
 
     /// A window a finished test left alive, held weakly.
