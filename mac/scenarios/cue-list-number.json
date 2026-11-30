@@ -1,0 +1,21 @@
+{
+  "about": "A cue list chosen in the sidebar (#883): its Basics tab's Number field is live; a number typed is saved and shown, then undone and redone.",
+  "show": "Demo",
+  "media": {"media/a.wav": 5},
+  "window": {"width": 1200, "height": 800},
+  "steps": [
+    {"select": "1"},
+    {"click": "toggle-sidebar"},
+    {"list": "Main"},
+    {"shot": "empty-number"},
+    {"type": "inspector-cue-list-number", "text": "L1"},
+    {"advance": 0.3},
+    {"shot": "number-typed"},
+    {"menu_command": "undo"},
+    {"advance": 0.3},
+    {"shot": "after-undo"},
+    {"menu_command": "redo"},
+    {"advance": 0.3},
+    {"shot": "after-redo"}
+  ]
+}

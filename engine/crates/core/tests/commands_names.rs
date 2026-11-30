@@ -354,6 +354,7 @@ fn removing_and_restoring_items_with_odd_names_works() {
     let mut ws = load_show(&show_text(&odd_workspace())).unwrap().workspace;
     // A second list and patch, so the odd ones may go.
     ws.cue_lists.push(CueList {
+        number: None,
         id: list_id(2),
         name: "Second".into(),
         cues: vec![],
@@ -559,4 +560,128 @@ fn an_interface_is_saved_with_the_show_and_absent_when_automatic() {
     let loaded = load_show(&text).unwrap();
     assert_eq!(loaded.workspace, ws);
     assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
+}
+
+fn two_lists() -> Workspace {
+    let mut ws = workspace(vec![]);
+    ws.cue_lists.push(CueList {
+        id: list_id(2),
+        name: "Second".into(),
+        number: None,
+        cues: vec![],
+    });
+    ws
+}
+
+fn set_list_number(id: u128, number: Option<&str>) -> Command {
+    Command::SetCueListNumber {
+        id: list_id(id),
+        number: number.map(str::to_owned),
+    }
+}
+
+#[test]
+fn a_cue_lists_number_is_set_cleared_undone_redone_and_reaches_the_client() {
+    let ws = two_lists();
+    let mut work = ws.clone();
+    let mut history = History::new();
+    let set = set_list_number(1, Some("A"));
+    assert!(history.execute(&mut work, set.clone()).unwrap());
+    assert_eq!(work.cue_lists[0].number.as_deref(), Some("A"));
+    let (upserts, deletes) = model_changes(&work, &set.footprint());
+    assert!(deletes.is_empty());
+    assert!(matches!(
+        upserts.as_slice(),
+        [Upsert::CueList { number: Some(n), index: 0, .. }] if n == "A"
+    ));
+    history.undo(&mut work).unwrap();
+    assert_eq!(work, ws);
+    history.redo(&mut work).unwrap();
+    assert_eq!(work.cue_lists[0].number.as_deref(), Some("A"));
+    assert!(
+        history
+            .execute(&mut work, set_list_number(1, None))
+            .unwrap()
+    );
+    assert_eq!(work.cue_lists[0].number, None);
+    history.undo(&mut work).unwrap();
+    assert_eq!(work.cue_lists[0].number.as_deref(), Some("A"));
+    // The same number again is not an edit.
+    assert!(!history.execute(&mut work, set).unwrap());
+}
+
+#[test]
+fn a_cue_lists_number_is_refused_when_empty_odd_repeated_or_for_a_missing_list() {
+    let mut ws = two_lists();
+    ws.cue_lists[1].number = Some("B".into());
+    for (command, why) in [
+        (set_list_number(1, Some("")), "empty"),
+        (set_list_number(1, Some(&long(1025))), "over-long"),
+        (set_list_number(1, Some("a\u{7}b")), "control character"),
+        (set_list_number(1, Some("B")), "another list has it"),
+    ] {
+        assert!(
+            matches!(refused(&ws, command), CommandError::InvalidValue(_)),
+            "{why}"
+        );
+    }
+    assert_eq!(
+        refused(&ws, set_list_number(404, Some("C"))),
+        CommandError::CueListNotFound(list_id(404))
+    );
+    // Its own number again is fine; a transaction that ends refused leaves nothing behind.
+    let mut work = ws.clone();
+    let mut history = History::new();
+    assert!(
+        !history
+            .execute(&mut work, set_list_number(2, Some("B")))
+            .unwrap()
+    );
+    let error = history
+        .execute(
+            &mut work,
+            Command::Transaction {
+                commands: vec![set_list_number(1, Some("A")), set_list_number(1, Some("B"))],
+            },
+        )
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        CommandError::InTransaction { index: 1, .. }
+    ));
+    assert_eq!(work, ws);
+}
+
+#[test]
+fn a_cue_lists_number_is_saved_with_the_show_and_a_repeat_on_load_loses_it() {
+    let mut ws = two_lists();
+    ws.cue_lists[0].number = Some("A".into());
+    let text = show_text(&ws);
+    assert_eq!(load_show(&text).unwrap().workspace, ws);
+    // A list with no number writes none.
+    assert_eq!(text.matches("\"number\"").count(), 1);
+
+    ws.cue_lists[1].number = Some("A".into());
+    let loaded = load_show(&show_text(&ws)).unwrap();
+    assert_eq!(loaded.workspace.cue_lists[0].number.as_deref(), Some("A"));
+    assert_eq!(
+        loaded.workspace.cue_lists[1].number, None,
+        "the later list loses it"
+    );
+    assert!(loaded.warnings.iter().any(|w| matches!(
+        &w.kind,
+        IssueKind::DuplicateListNumber { number, first } if number == "A" && *first == list_id(1)
+    )));
+    ws.cue_lists[1].number = Some(String::new());
+    let loaded = load_show(&show_text(&ws)).unwrap();
+    assert_eq!(
+        loaded.workspace.cue_lists[1].number, None,
+        "an empty number is none, with no warning"
+    );
+    assert!(
+        !loaded
+            .warnings
+            .iter()
+            .any(|w| matches!(w.kind, IssueKind::DuplicateListNumber { .. }))
+    );
 }

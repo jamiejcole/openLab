@@ -233,6 +233,7 @@ pub fn apply_qlab_choices(
     }
     if workspace.cue_lists.is_empty() {
         workspace.cue_lists.push(CueList {
+            number: None,
             id: list,
             name: "Main Cue List".to_owned(),
             cues: Vec::new(),

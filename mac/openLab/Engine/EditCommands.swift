@@ -243,6 +243,16 @@ extension Command {
         Command(.object(["type": .string("rename_cue_list"), "id": .string(id.raw), "name": .string(name)]))
     }
 
+    /// `SetCueListNumber { id, number }`: a list's number, or none (`nil`). Undoable; the engine refuses an
+    /// empty number, an odd one and one another list holds.
+    static func setCueListNumber(id: ModelID, number: String?) -> Command {
+        Command(
+            .object([
+                "type": .string("set_cue_list_number"), "id": .string(id.raw),
+                "number": number.map { .string($0) } ?? .null,
+            ]))
+    }
+
     /// `RemoveCueList { id }`: the engine refuses a list that holds cues and the only list.
     static func removeCueList(id: ModelID) -> Command {
         Command(.object(["type": .string("remove_cue_list"), "id": .string(id.raw)]))

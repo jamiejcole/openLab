@@ -179,6 +179,8 @@ pub enum IssueKind {
     NestingTooDeep,
     /// `number` was already used by `first`; this cue's number was cleared.
     DuplicateCueNumber { number: String, first: CueId },
+    /// `number` was already used by the cue list `first`; this list's number was cleared.
+    DuplicateListNumber { number: String, first: CueListId },
     /// The target cue does not exist.
     TargetMissing { target: CueId },
     /// The target cue's kind cannot be targeted by this cue (e.g. a Fade targeting a Memo).
@@ -518,6 +520,11 @@ impl ValidationIssue {
                 "its number “{number}” was already used by {}, so it was removed; give it a new number",
                 first.0
             ),
+            IssueKind::DuplicateListNumber { number, first } => write!(
+                f,
+                "its number “{number}” was already used by cue list {}, so it was removed; give it a new number",
+                first.0
+            ),
             IssueKind::TargetMissing { .. } => {
                 write!(f, "its target no longer exists; choose a new one")
             }
@@ -830,6 +837,7 @@ pub fn repair(workspace: &mut Workspace) -> Vec<ValidationIssue> {
     for id in duplicates(workspace.network_patches.iter().map(|p| p.id)) {
         checker.error(None, IssueKind::DuplicateNetworkPatchId { id });
     }
+    checker.list_numbers(&mut workspace.cue_lists);
     checker.routes(&mut workspace.routes);
     checker.stages(&mut workspace.stages, &workspace.routes);
     checker.names(workspace);
@@ -1358,6 +1366,25 @@ impl Checker {
         bad
     }
 
+    /// A cue list's number: an empty one is none, and a repeat loses it (the later list), as a cue's does.
+    fn list_numbers(&mut self, lists: &mut [CueList]) {
+        let mut seen: HashMap<String, CueListId> = HashMap::new();
+        for list in lists {
+            let Some(number) = list.number.take() else {
+                continue;
+            };
+            if number.is_empty() {
+                continue;
+            }
+            if let Some(&first) = seen.get(&number) {
+                self.warn(None, IssueKind::DuplicateListNumber { number, first });
+            } else {
+                seen.insert(number.clone(), list.id);
+                list.number = Some(number);
+            }
+        }
+    }
+
     fn cues(&mut self, cues: &mut [Cue], depth: usize) {
         for cue in cues {
             let id = Some(cue.id);
@@ -1759,7 +1786,10 @@ impl Checker {
             ("name", bad(std::iter::once(workspace.name.as_str()))),
             (
                 "cue_lists.name",
-                bad(workspace.cue_lists.iter().map(|l| l.name.as_str())),
+                bad(workspace
+                    .cue_lists
+                    .iter()
+                    .flat_map(|l| std::iter::once(l.name.as_str()).chain(l.number.as_deref()))),
             ),
             (
                 "patches.name",

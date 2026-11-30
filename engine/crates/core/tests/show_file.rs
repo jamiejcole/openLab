@@ -1681,6 +1681,7 @@ fn any_workspace() -> impl Strategy<Value = Workspace> {
                 .map(|(i, (name, mut cues))| {
                     assign_ids(&mut cues, &mut next);
                     CueList {
+                        number: None,
                         id: list_id(i as u128),
                         name,
                         cues,

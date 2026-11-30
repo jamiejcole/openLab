@@ -18,6 +18,21 @@ extension InspectorViewController {
                 }
             }
         }
+        cueListView.onNumber = { [weak self] id, number in
+            guard let self, !isLocked else { return }
+            Task { @MainActor in
+                if case .failure(let error) = await self.store.send(
+                    command: .setCueListNumber(id: id, number: number))
+                {
+                    if case .engine(_, let message) = error {
+                        self.showRefusal(String(format: loc("edit.error.refused"), message))
+                    } else {
+                        self.showRefusal(loc("edit.error.notConnected"))
+                    }
+                    self.render()
+                }
+            }
+        }
         cueListView.onEndTyping = { [weak self] in self?.view.window?.makeFirstResponder(nil) }
     }
 
@@ -66,7 +81,7 @@ extension InspectorViewController {
         emptyLabel.isHidden = true
         messageLabel.isHidden = false
         setCueListShown(true)
-        cueListView.show(name: list.name, id: id, locked: isLocked)
+        cueListView.show(name: list.name, number: list.number, id: id, locked: isLocked)
         updatePreviewButton()
         return true
     }

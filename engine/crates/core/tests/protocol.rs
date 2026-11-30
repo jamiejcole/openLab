@@ -1242,6 +1242,7 @@ fn fixtures() -> Vec<(String, Sample)> {
                 Upsert::CueList {
                     id: list(),
                     name: "Main".into(),
+                    number: Some("A".into()),
                     index: 0,
                 },
                 Upsert::Patch {
@@ -4449,6 +4450,13 @@ fn model_commands() -> Vec<(String, Command)> {
             },
         ),
         (
+            "set_cue_list_number",
+            Command::SetCueListNumber {
+                id: list_id(5),
+                number: Some("A".into()),
+            },
+        ),
+        (
             "rename_workspace",
             Command::RenameWorkspace {
                 name: "Hamlet".into(),
@@ -4759,7 +4767,7 @@ fn property_commands() -> Vec<(String, Command)> {
     out
 }
 
-const MODEL_COMMAND_COUNT: usize = 28;
+const MODEL_COMMAND_COUNT: usize = 29;
 /// Index of a model command; `None` for the cue-tree commands. Exhaustive, so a new command
 /// stops compiling here until it has an index and a sample in [`model_commands`].
 fn model_command_idx(c: &Command) -> Option<usize> {
@@ -4803,6 +4811,7 @@ fn model_command_idx(c: &Command) -> Option<usize> {
         Command::AddRegion { .. } => 25,
         Command::RemoveRegion { .. } => 26,
         Command::SetRegionProperty { .. } => 27,
+        Command::SetCueListNumber { .. } => 28,
     })
 }
 

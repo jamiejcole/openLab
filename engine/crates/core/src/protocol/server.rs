@@ -889,10 +889,13 @@ pub enum Upsert {
         index: u64,
         cue: Box<Cue>,
     },
-    /// A list's name and place among the lists; its cues arrive as `cue` upserts.
+    /// A list's name, number and place among the lists; its cues arrive as `cue` upserts.
     CueList {
         id: CueListId,
         name: String,
+        /// The list's number; absent: none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        number: Option<String>,
         index: u64,
     },
     Patch {

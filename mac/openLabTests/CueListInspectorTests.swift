@@ -163,9 +163,11 @@ final class CueListInspectorTests: XCTestCase {
         pick(wc, row: 0)
         let view = wc.inspector.cueListView
         XCTAssertEqual(view.armedCheck.state, .on)
-        for f in [view.numberField, view.durationField, view.preWaitField, view.postWaitField] as [NSView] {
+        for f in [view.durationField, view.preWaitField, view.postWaitField] as [NSView] {
             XCTAssertEqual(f.alphaValue, InspectorViewController.offAlpha)
         }
+        XCTAssertTrue(view.numberField.isEnabled, "a list's number is edited here")
+        XCTAssertEqual(view.numberField.alphaValue, 1)
         XCTAssertEqual(view.notesView.enclosingScrollView?.alphaValue, InspectorViewController.offAlpha)
         XCTAssertEqual(view.nameField.alphaValue, 1)
     }
@@ -196,5 +198,53 @@ final class CueListInspectorEngineTests: XCTestCase {
         XCTAssertEqual(wired.store.model?.cueLists.first?.id, list)
         await wc.editor.redo()
         await assertEventually { wired.store.model?.cueLists.first?.name == "Front of House" }
+    }
+
+    private func type(_ text: String, in view: CueListInspectorView) {
+        view.numberField.stringValue = text
+        view.controlTextDidEndEditing(
+            Notification(name: NSControl.textDidEndEditingNotification, object: view.numberField))
+    }
+
+    /// Select a cue list, type a number in its Basics Number field: it is saved in the model through one
+    /// edit, undone and redone like a cue's number; a number another list has is refused, said and put back;
+    /// an empty field clears it.
+    func testTypingACueListsNumberInTheInspectorIsOneUndoableEdit() async throws {
+        let wired = try await Rig.open()
+        defer { wired.client.stop() }
+        let wc = WorkspaceWindowController(store: wired.store)
+        let list = try XCTUnwrap(wired.store.model?.cueLists.first).id
+        let second: ModelID = "00000000-0000-0000-0000-0000000000e2"
+        guard case .success = await wired.store.send(command: .addCueList(id: second, name: "Second", index: 1))
+        else { return XCTFail("add list") }
+        wc.sidebar.onChooseList?(list)
+        let view = wc.inspector.cueListView
+        XCTAssertTrue(view.numberField.isEnabled)
+        XCTAssertEqual(view.numberField.stringValue, "")
+
+        type("A1", in: view)
+        await assertEventually { wired.store.model?.cueLists.first?.number == "A1" }
+        XCTAssertEqual(view.numberField.stringValue, "A1")
+        XCTAssertEqual(wired.wire.commands.filter { $0.json["type"]?.stringValue == "set_cue_list_number" }.count, 1)
+
+        await wc.editor.undo()
+        await assertEventually { wired.store.model?.cueLists.first?.number == nil }
+        XCTAssertEqual(view.numberField.stringValue, "", "the inspector follows the undo")
+        await wc.editor.redo()
+        await assertEventually { wired.store.model?.cueLists.first?.number == "A1" }
+        XCTAssertEqual(view.numberField.stringValue, "A1")
+
+        // Another list's number is refused: said in the inspector, and the field goes back.
+        wc.sidebar.onChooseList?(second)
+        XCTAssertEqual(view.numberField.stringValue, "")
+        type("A1", in: view)
+        await assertEventually { wc.inspector.messageLabel.stringValue != "" }
+        XCTAssertEqual(view.numberField.stringValue, "")
+        XCTAssertNil(wired.store.model?.cueLists.last?.number)
+
+        // Emptying the field clears the number.
+        wc.sidebar.onChooseList?(list)
+        type("", in: view)
+        await assertEventually { wired.store.model?.cueLists.first?.number == nil }
     }
 }

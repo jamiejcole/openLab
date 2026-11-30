@@ -191,6 +191,7 @@ pub fn workspace(cues: Vec<Cue>) -> Workspace {
         stages: Vec::new(),
         show_mode: false,
         cue_lists: vec![CueList {
+            number: None,
             id: list_id(1),
             name: "Main".into(),
             cues,

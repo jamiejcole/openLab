@@ -102,6 +102,7 @@ fn ws_with(outputs: Vec<PatchOutput>) -> Workspace {
         stages: Vec::new(),
         show_mode: false,
         cue_lists: vec![CueList {
+            number: None,
             id: CueListId(Uuid::from_u128(2)),
             name: String::new(),
             cues: vec![],

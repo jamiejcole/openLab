@@ -73,11 +73,13 @@ fn sample() -> Workspace {
         interface: None,
     });
     ws.cue_lists.push(CueList {
+        number: None,
         id: list_id(4),
         name: "Empty".into(),
         cues: vec![],
     });
     ws.cue_lists.push(CueList {
+        number: None,
         id: list_id(2),
         name: "Second".into(),
         cues: vec![memo(20)],

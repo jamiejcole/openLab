@@ -1208,6 +1208,7 @@ fn base() -> Workspace {
     ws.patches.push(patch(2, 2));
     // A second list, so positions, moves between lists and mirrors of both are exercised.
     ws.cue_lists.push(CueList {
+        number: None,
         id: list_id(2),
         name: "Second".into(),
         cues: vec![],

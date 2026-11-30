@@ -1573,6 +1573,7 @@ fn add_cue_list(
     ws.cue_lists.insert(
         index,
         crate::model::CueList {
+            number: None,
             id,
             name: name.to_owned(),
             cues: Vec::new(),
@@ -1616,6 +1617,43 @@ fn rename_cue_list(
     }
     let old = std::mem::replace(&mut list.name, name.to_owned());
     Ok(Command::RenameCueList { id, name: old })
+}
+
+fn set_cue_list_number(
+    ws: &mut Workspace,
+    id: CueListId,
+    number: &Option<String>,
+    restoring: bool,
+) -> Result<Inverse, CommandError> {
+    if let Some(n) = number
+        && !restoring
+    {
+        if n.is_empty() {
+            return Err(CommandError::InvalidValue(
+                "a cue list's number is not empty",
+            ));
+        }
+        check_name(n)?;
+        if ws
+            .cue_lists
+            .iter()
+            .any(|l| l.id != id && l.number.as_deref() == Some(n.as_str()))
+        {
+            return Err(CommandError::InvalidValue(
+                "another cue list has that number",
+            ));
+        }
+    }
+    let list = ws
+        .cue_lists
+        .iter_mut()
+        .find(|l| l.id == id)
+        .ok_or(CommandError::CueListNotFound(id))?;
+    if list.number == *number {
+        return Ok(no_change());
+    }
+    let old = std::mem::replace(&mut list.number, number.clone());
+    Ok(Command::SetCueListNumber { id, number: old })
 }
 
 fn list_index(ws: &Workspace, id: CueListId) -> Result<usize, CommandError> {
@@ -1775,6 +1813,7 @@ pub(crate) fn apply_model(
             })
         }),
         Command::RenameCueList { id, name } => rename_cue_list(ws, *id, name, restoring),
+        Command::SetCueListNumber { id, number } => set_cue_list_number(ws, *id, number, restoring),
         Command::RenameWorkspace { name } => rename_workspace(ws, name, restoring),
         _ => return None,
     })
@@ -1844,6 +1883,7 @@ impl Command {
                 (3, id.0, hash(&|h| std::mem::discriminant(property).hash(h)))
             }
             Self::RenameCueList { id, .. } => (4, id.0, 0),
+            Self::SetCueListNumber { id, .. } => (4, id.0, 1),
             Self::SetStageProperty { id, property } => {
                 (6, id.0, hash(&|h| std::mem::discriminant(property).hash(h)))
             }
@@ -1896,7 +1936,10 @@ impl Command {
                 },
             ) => a == b && std::mem::discriminant(p) == std::mem::discriminant(q),
             (Self::MoveRoute { id: a, .. }, Self::MoveRoute { id: b, .. }) => a == b,
-            (Self::RenameCueList { id: a, .. }, Self::RenameCueList { id: b, .. }) => a == b,
+            (Self::RenameCueList { id: a, .. }, Self::RenameCueList { id: b, .. })
+            | (Self::SetCueListNumber { id: a, .. }, Self::SetCueListNumber { id: b, .. }) => {
+                a == b
+            }
             (Self::RenameWorkspace { .. }, Self::RenameWorkspace { .. }) => true,
             (Self::MoveCue { id: a, .. }, Self::MoveCue { id: b, .. }) => a == b,
             (Self::MovePatch { id: a, .. }, Self::MovePatch { id: b, .. }) => a == b,
