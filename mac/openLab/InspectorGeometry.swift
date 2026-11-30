@@ -63,16 +63,6 @@ extension Comparable {
     func clamped(to range: ClosedRange<Self>) -> Self { min(max(self, range.lowerBound), range.upperBound) }
 }
 
-/// A Geometry number field: taking the focus (Tab included) scrolls it into view when the tab
-/// is too short for every row.
-final class GeometryField: NSTextField {
-    override func becomeFirstResponder() -> Bool {
-        let took = super.becomeFirstResponder()
-        if took { scrollToVisible(bounds) }
-        return took
-    }
-}
-
 /// What a Geometry tab's columns sit on: top-down, as a form reads.
 final class GeometryFieldsView: NSView {
     nonisolated override var isFlipped: Bool { true }
@@ -107,7 +97,7 @@ final class GeometryControls: NSObject, NSTextFieldDelegate {
     let scaleReset = GeometryControls.resetButton("scale")
     let rotation = AxisRotationControl(prefix: "inspector-geometry")
     let rotationReset = GeometryControls.resetButton("rotation")
-    let cropFields: [NSTextField] = VideoGeometry.cropEdges.map { _ in GeometryField() }
+    let cropFields: [GeometryField] = VideoGeometry.cropEdges.map { _ in GeometryField() }
     let cropReset = GeometryControls.resetButton("crop")
     let anchorXField = GeometryField()
     let anchorYField = GeometryField()
@@ -116,7 +106,7 @@ final class GeometryControls: NSObject, NSTextFieldDelegate {
     /// The file whose frame the thumbnail holds or is being read for, so a render that keeps the
     /// file reads nothing.
     var shownMedia: String?
-    /// The cue drawn last: a newly shown one clears the rotation box.
+    /// The cue drawn last: a newly shown one drops what was typed in the rotation fields.
     var shownCue: ModelID?
     /// The scroll view the two columns sit in (set when the tab is built).
     weak var scroll: NSScrollView?
@@ -146,8 +136,7 @@ final class GeometryControls: NSObject, NSTextFieldDelegate {
     /// The field being typed in: a redraw leaves its text alone.
     private var typing: NSTextField?
     private var drags = 0
-    /// The orientation a rotation drag began from.
-    private var turnFrom: Orientation?
+    private var scrubbing = false
     private var scrollGesture: (key: Int, last: Date)?
     var isLocked = false {
         didSet {
@@ -219,6 +208,11 @@ final class GeometryControls: NSObject, NSTextFieldDelegate {
             f.setAX("inspector-geometry-crop-\(edge)", label: loc("inspector.geometry.crop.\(edge)"))
             f.toolTip = loc("inspector.geometry.crop.\(edge)")
         }
+        // Dragging up and down: a pixel or a percent a point, a hundredth of a scale a point.
+        for f in [opacityField, xField, yField, anchorXField, anchorYField] + cropFields {
+            makeDraggable(f, step: 1)
+        }
+        for f in [scaleXField, scaleYField] { makeDraggable(f, step: 0.01) }
         for f in numberFields {
             f.delegate = self
             f.alignment = .right
@@ -239,7 +233,7 @@ final class GeometryControls: NSObject, NSTextFieldDelegate {
         }
         thumbnail.onDrag = { [weak self] moved, ended in self?.dragged(to: moved, ended: ended) }
         thumbnail.onScale = { [weak self] scale in self?.scrolled(to: scale) }
-        rotation.onTurn = { [weak self] axis, degrees, ended in self?.turned(axis, degrees, ended: ended) }
+        rotation.onTurn = { [weak self] orientation, ended in self?.turned(orientation, ended: ended) }
     }
 
     // MARK: Showing
@@ -270,6 +264,7 @@ final class GeometryControls: NSObject, NSTextFieldDelegate {
         thumbnail.hasStage = stage != nil
         thumbnail.picture = picture
         thumbnail.geometry = g
+        rotation.show(g.orientation)
     }
 
     /// The range a field takes, as the engine enforces it (core `video_geometry.rs`; the app's
@@ -284,6 +279,8 @@ final class GeometryControls: NSObject, NSTextFieldDelegate {
     }
 
     static let position = FieldRange(range: -65536...65536, whole: false, message: "inspector.geometry.range.position")
+    /// A drag on a scale field stops here going down: small and drawn, not 0 (nothing) or negative.
+    static let scaleDragFloor = 0.01
     static let scaleRange = FieldRange(range: -100...100, whole: false, message: "inspector.geometry.range.scale")
     /// A Fade's single-axis turn (core `MAX_ROTATION`).
     static let rotationRange = FieldRange(
@@ -348,7 +345,8 @@ final class GeometryControls: NSObject, NSTextFieldDelegate {
     /// Esc puts the shown value back.
     func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
         guard selector == #selector(NSResponder.cancelOperation(_:)), let f = control as? NSTextField else {
-            return false
+            // Return commits and gives the field up, so the next press on it drags.
+            return control.endTyping(by: selector)
         }
         typing = nil
         render(shown, stage: thumbnail.stage, picture: thumbnail.picture)
@@ -377,6 +375,16 @@ final class GeometryControls: NSObject, NSTextFieldDelegate {
             render(g, stage: thumbnail.stage, picture: thumbnail.picture)
             return
         }
+        let fields = fields(for: f, value: v, in: g)
+        if fields.isEmpty {
+            render(g, stage: thumbnail.stage, picture: thumbnail.picture)
+            return
+        }
+        onEdit?(fields, nil)
+    }
+
+    /// The kind fields that make `f` read `v` (a value already in range), none when it does.
+    func fields(for f: NSTextField, value v: Double, in g: VideoGeometry) -> [String: JSONValue] {
         var fields: [String: JSONValue] = [:]
         switch f {
         case layerField where v != g.layer:
@@ -400,11 +408,72 @@ final class GeometryControls: NSObject, NSTextFieldDelegate {
                 fields["crop"] = .object([VideoGeometry.cropEdges[i]: .double(v)])
             }
         }
-        if fields.isEmpty {
-            render(g, stage: thumbnail.stage, picture: thumbnail.picture)
-            return
+        return fields
+    }
+
+    // MARK: Dragging a field
+
+    /// The value of `f` as the model holds it, for a drag to start from.
+    func value(of f: NSTextField, in g: VideoGeometry) -> Double? {
+        switch f {
+        case opacityField: return (g.opacity * 100).rounded()
+        case xField: return g.translation.x
+        case yField: return g.translation.y
+        case scaleXField: return g.scale.x
+        case scaleYField: return g.scale.y
+        case anchorXField: return g.anchor.x
+        case anchorYField: return g.anchor.y
+        default: return cropFields.firstIndex { $0 === f }.map { g.crop[$0] }
         }
-        onEdit?(fields, nil)
+    }
+
+    /// Makes `f` change by dragging up and down (live, one undo step per drag, held by `onHold`).
+    private func makeDraggable(_ f: GeometryField, step: Double) {
+        let range = (self.range(of: f))?.range
+        f.scrub = GeometryField.Scrub(
+            step: step, range: range, whole: f === opacityField,
+            start: { [weak self, weak f] in
+                guard let self, let f, !self.isLocked, self.typing == nil else { return nil }
+                return self.value(of: f, in: self.shown)
+            },
+            moved: { [weak self, weak f] v in
+                guard let self, let f else { return }
+                self.scrubbed(f, to: v)
+            },
+            ended: { [weak self] in self?.endScrub() },
+            began: { [weak self] in self?.beginScrub() },
+            floor: [scaleXField, scaleYField].contains { $0 === f } ? GeometryControls.scaleDragFloor : nil)
+    }
+
+    /// A press on a draggable field takes the drag's hold.
+    private func beginScrub() {
+        guard !isLocked, !scrubbing else { return }
+        scrubbing = true
+        onHold?(true)
+    }
+
+    /// A drag's move: the value goes out at once (one coalesce key per drag), the field and the
+    /// preview follow it.
+    func scrubbed(_ f: NSTextField, to value: Double) {
+        guard !isLocked else { return }
+        beginScrub()
+        let fields = fields(for: f, value: value, in: shown)
+        guard !fields.isEmpty else { return }
+        onEdit?(fields, "geometry:scrub:\(InspectorViewController.launchToken):\(drags)")
+    }
+
+    /// The drag ended: the next one is its own undo step.
+    func endScrub() {
+        guard scrubbing else { return }
+        scrubbing = false
+        drags += 1
+        onHold?(false)
+    }
+
+    /// Ends a drag under way, whatever field holds it.
+    func endScrubbing() {
+        for f in numberFields { (f as? GeometryField)?.endScrub() }
+        rotation.endDrag()
     }
 
     @objc func chosen(_ sender: NSControl) {
@@ -412,8 +481,8 @@ final class GeometryControls: NSObject, NSTextFieldDelegate {
         let g = shown
         let d = VideoGeometry()
         var fields: [String: JSONValue] = [:]
-        // The box reads 0 after a reset, whether or not the picture was turned.
-        if sender === rotationReset { rotation.clear() }
+        // A reset drops a typed angle not yet applied, whether or not the picture was turned.
+        if sender === rotationReset { rotation.dropTyped() }
         switch sender {
         case modePopup:
             let fill = modePopup.indexOfSelectedItem == 0
@@ -483,14 +552,12 @@ final class GeometryControls: NSObject, NSTextFieldDelegate {
             "geometry:scroll:\(InspectorViewController.launchToken):\(scrollGesture?.key ?? 0)")
     }
 
-    /// A rotation drag's move, or a typed turn: the picture turns `degrees` about `axis` from where
-    /// it was at the press; a drag's moves are one undo step.
-    func turned(_ axis: StageAxis, _ degrees: Double, ended: Bool) {
+    /// A rotation drag's move, or a typed angle: the picture's new orientation; a drag's moves are
+    /// one undo step.
+    func turned(_ orientation: Orientation, ended: Bool) {
         guard !isLocked else { return }
-        let from = turnFrom ?? shown.orientation
-        turnFrom = ended ? nil : from
         var g = shown
-        g.orientation = from.then(.about(axis, degrees))
+        g.orientation = orientation
         render(g, stage: thumbnail.stage, picture: thumbnail.picture)
         onEdit?(["orientation": g.orientation.json], "geometry:turn:\(InspectorViewController.launchToken):\(drags)")
         if ended { drags += 1 }
@@ -501,7 +568,7 @@ extension InspectorViewController {
     /// The Geometry tab (QLab 5 manual pp. 212-214; UI map `inspector.video.geometry`, its demo
     /// captures): three columns as QLab lays them out. Left: mode over layer, and in custom mode
     /// the crop as four boxes in a cross. Middle: opacity, its reset and smoothing; under them the
-    /// style (fill stage) or translation, scale with its lock, rotation's axis buttons and anchor,
+    /// style (fill stage) or translation, scale with its lock, rotation's X, Y and Z fields and anchor,
     /// each with a reset (custom). Right: the preview, taking what is left.
     func geometryTab() -> NSTabViewItem {
         let g = geometry
@@ -592,7 +659,7 @@ extension InspectorViewController {
         let picture = store.mediaDurations[cue.id]?.picture.map { CGSize(width: $0.width, height: $0.height) }
         if geometry.shownCue != cue.id {
             geometry.shownCue = cue.id
-            geometry.rotation.clear()
+            geometry.rotation.dropTyped()
         }
         geometry.render(VideoGeometry(kind: cue.raw["kind"]), stage: stage, picture: picture)
         // A picture not probed yet (no file, missing) is drawn as the stage's shape, named.
@@ -646,6 +713,8 @@ extension InspectorViewController {
     /// whatever is selected now: one undo step each, a drag's moves one.
     func sendGeometry(_ fields: [String: JSONValue], coalesce: String?) {
         guard let cue = cueForKindEdit, cue.kindType == "video" else { return }
+        // A refusal is said until the next accepted edit.
+        messageLabel.stringValue = ""
         send(
             .setProperty(cue.id, .kindFields(fields)), cue: cue.id,
             key: "geometry.\(fields.keys.sorted().joined(separator: ","))", revert: [], coalesce: coalesce,
