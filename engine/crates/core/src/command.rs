@@ -369,8 +369,8 @@ pub enum Command {
         id: CueListId,
         name: String,
     },
-    /// Removes an empty cue list. Refused if it holds cues (remove or move them first) or if
-    /// it is the only list.
+    /// Removes a cue list with its cues (the inverse restores both). Refused if it is the only
+    /// list.
     RemoveCueList {
         id: CueListId,
     },
@@ -476,8 +476,6 @@ pub enum CommandError {
     /// removed: the engine refuses it, naming both as the operator sees them.
     #[error("stage \"{stage}\" cannot be removed while cue \"{cue}\" uses it")]
     StageInUse { stage: String, cue: String },
-    #[error("cue list {0} still has cues")]
-    CueListNotEmpty(CueListId),
     #[error("cue list {0} is the only one")]
     LastCueList(CueListId),
     #[error("patch {patch} has no output {output}")]

@@ -710,4 +710,109 @@ final class CueEditingTests: XCTestCase {
         XCTAssertEqual(delete?.keyEquivalent, "\u{8}")
         XCTAssertEqual(delete?.keyEquivalentModifierMask, [.command])
     }
+
+    // MARK: Row menu: second colour, the file's own app, the missing-file search
+
+    /// The row menu of `id` as a right-click builds it, its submenus walked for the item titled `title`.
+    private func rowMenuItem(_ h: H, _ id: ModelID, _ path: [String]) throws -> NSMenuItem {
+        let menu = NSMenu()
+        h.vc.prepareRowMenu(menu, row: h.spy.row(forItem: try XCTUnwrap(h.vc.node(id))))
+        var current: NSMenuItem?
+        var items = menu.items
+        for title in path {
+            current = try XCTUnwrap(items.first { $0.title == title }, "\(title) in \(path)")
+            items = current?.submenu?.items ?? []
+        }
+        return try XCTUnwrap(current)
+    }
+
+    private func choose(_ item: NSMenuItem) async {
+        _ = item.target?.perform(item.action, with: item)
+        for _ in 0..<50 { await Task.yield() }
+    }
+
+    /// Right-click a cue row, Edit, Color: the second colour is chosen there as in the inspector,
+    /// the switch shows it is on and turns it off again, one undo step each.
+    func testRowMenuColourSubmenuSetsAndClearsTheSecondColourLikeTheInspector() async throws {
+        let (h, editor, _) = try await harness()
+        h.vc.editor = editor
+        let colour = [loc("cuelist.menu.edit"), loc("inspector.colour")]
+        let switchTitle = loc("cuelist.menu.secondColourSwitch")
+        let secondTitle = loc("cuelist.menu.secondColour")
+        XCTAssertEqual(try rowMenuItem(h, H.door, colour + [switchTitle]).state, .off)
+        XCTAssertFalse(try rowMenuItem(h, H.door, colour + [switchTitle]).isEnabled, "nothing to switch off yet")
+        let red = try rowMenuItem(h, H.door, colour + [secondTitle, loc("cue.colour.red")])
+        XCTAssertTrue(red.isEnabled)
+        await choose(red)
+        await assertEventually { h.store.model?.cue(H.door)?.raw["second_color"]?.stringValue == "red" }
+        // The menu now shows it: the switch is on, red is the marked second colour.
+        XCTAssertEqual(try rowMenuItem(h, H.door, colour + [switchTitle]).state, .on)
+        XCTAssertEqual(try rowMenuItem(h, H.door, colour + [secondTitle, loc("cue.colour.red")]).state, .on)
+        // The first colour is its own and untouched.
+        XCTAssertEqual(h.store.model?.cue(H.door)?.raw["color"]?.stringValue ?? "none", "none")
+        await choose(try rowMenuItem(h, H.door, colour + [switchTitle]))
+        await assertEventually { h.store.model?.cue(H.door)?.raw["second_color"]?.stringValue == "none" }
+        guard case .success = await h.store.undo() else { return XCTFail("undo") }
+        await assertEventually { h.store.model?.cue(H.door)?.raw["second_color"]?.stringValue == "red" }
+        guard case .success = await h.store.undo() else { return XCTFail("undo") }
+        await assertEventually { h.store.model?.cue(H.door)?.raw["second_color"]?.stringValue == "none" }
+    }
+
+    /// Show Mode greys the second colour items with the rest of the Edit submenu.
+    func testRowMenuSecondColourIsGreyInShowMode() async throws {
+        let (h, editor, _) = try await harness()
+        h.vc.editor = editor
+        h.store.setShowMode(true)
+        let colour = [loc("cuelist.menu.edit"), loc("inspector.colour")]
+        XCTAssertFalse(try rowMenuItem(h, H.door, colour).isEnabled)
+        XCTAssertFalse(try rowMenuItem(h, H.door, colour + [loc("cuelist.menu.secondColour")]).isEnabled)
+    }
+
+    /// A cue with a file target: Open in its default app opens that file; a cue with no file has no such item enabled.
+    func testRowMenuOpensTheCuesFileInItsDefaultApp() async throws {
+        let (h, editor, _) = try await harness()
+        h.vc.editor = editor
+        var opened: [URL] = []
+        h.vc.opener = { opened.append($0) }
+        let id = "00000000-0000-0000-0000-0000000000c1"
+        try h.change(upserts: [
+            try H.upsertJSON(h.cue(id, "File", kind: TestSnapshots.audioKind("/tmp/openlab-a.wav")), index: 3)
+        ])
+        let open = try rowMenuItem(h, ModelID(id), [loc("cuelist.menu.openExternal")])
+        XCTAssertTrue(open.isEnabled)
+        await choose(open)
+        XCTAssertEqual(opened.map(\.path), ["/tmp/openlab-a.wav"])
+        XCTAssertFalse(try rowMenuItem(h, H.group, [loc("cuelist.menu.openExternal")]).isEnabled, "a group has no file")
+    }
+
+    /// A cue whose file is missing: the row menu opens the same file search as Tools > Find Missing Files;
+    /// a cue whose file is found does not offer it, and Show Mode greys it.
+    func testRowMenuFindsAMissingFilesWithTheSameSearchAsTheToolsMenu() async throws {
+        let (h, editor, _) = try await harness()
+        h.vc.editor = editor
+        var searches = 0
+        h.vc.onFindMissingFiles = { searches += 1 }
+        let id = "00000000-0000-0000-0000-0000000000c2"
+        try h.change(upserts: [
+            try H.upsertJSON(h.cue(id, "Gone", kind: TestSnapshots.audioKind("/tmp/openlab-gone.wav")), index: 3)
+        ])
+        let title = loc("cuelist.menu.findFile")
+        XCTAssertFalse(try rowMenuItem(h, ModelID(id), [title]).isEnabled, "the file is not known to be missing yet")
+        try h.runtime(
+            #"{"type":"problems","cue":"\#(id)","problems":[{"type":"media_missing","media":"/tmp/openlab-gone.wav"}]}"#
+        )
+        let find = try rowMenuItem(h, ModelID(id), [title])
+        XCTAssertTrue(find.isEnabled)
+        await choose(find)
+        XCTAssertEqual(searches, 1)
+        h.store.setShowMode(true)
+        XCTAssertFalse(try rowMenuItem(h, ModelID(id), [title]).isEnabled)
+        h.store.setShowMode(false)
+        XCTAssertFalse(
+            try rowMenuItem(h, ModelID(id), [loc("cuelist.menu.revealTarget")]).isEnabled,
+            "a missing file cannot be shown in Finder")
+        XCTAssertFalse(
+            try rowMenuItem(h, ModelID(id), [loc("cuelist.menu.openExternal")]).isEnabled,
+            "nor opened in its app")
+    }
 }

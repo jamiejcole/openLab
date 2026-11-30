@@ -12,8 +12,8 @@
 //!   refused. Values load repairs (patches, rights) cannot be in a workspace, so stay checked.
 //! - Removing a patch that a cue uses is refused (`PatchInUse`), unless `even_if_used` is set,
 //!   which only the inverse of an add does: the patch may have been added to fix a cue that
-//!   already pointed at it, and undo must restore exactly. Removing a cue list that holds cues
-//!   is refused (`CueListNotEmpty`); so is removing the last list.
+//!   already pointed at it, and undo must restore exactly. Removing a cue list takes its cues
+//!   with it (the inverse puts the list and its cues back); removing the last list is refused.
 //! - A change that equals the current value is not an edit: the inverse is an empty
 //!   [`Command::Transaction`], which [`History`](crate::History) does not record.
 
@@ -21,7 +21,7 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
-use crate::command::{Command, CommandError, Inverse};
+use crate::command::{Command, CommandError, Inverse, Position};
 use crate::cue::{CueKind, Hotkey, MAX_CUE_OUTPUTS, MAX_DEVICE_OUTPUTS};
 use crate::model::{
     CueId, CueListId, DeviceOutputLevel, NetworkPatch, NetworkPatchId, NetworkProtocol,
@@ -1584,17 +1584,31 @@ fn add_cue_list(
 
 fn remove_cue_list(ws: &mut Workspace, id: CueListId) -> Result<Inverse, CommandError> {
     let at = list_index(ws, id)?;
-    if ws.cue_lists.get(at).is_none_or(|l| !l.cues.is_empty()) {
-        return Err(CommandError::CueListNotEmpty(id));
-    }
     if ws.cue_lists.len() == 1 {
         return Err(CommandError::LastCueList(id));
     }
     let list = ws.cue_lists.remove(at);
-    Ok(Command::AddCueList {
+    let add = Command::AddCueList {
         index: at,
         id,
         name: list.name,
+    };
+    if list.cues.is_empty() {
+        return Ok(add);
+    }
+    // The cues go with the list; undo puts the list back and then the cues, as one step.
+    Ok(Command::Transaction {
+        commands: vec![
+            add,
+            Command::Paste {
+                at: Position {
+                    list: id,
+                    parent: None,
+                    index: 0,
+                },
+                cues: list.cues,
+            },
+        ],
     })
 }
 

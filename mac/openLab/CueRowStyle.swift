@@ -76,8 +76,8 @@ enum MarkColour {
             ? .systemYellow : NSColor(srgbRed: 0.72, green: 0.53, blue: 0, alpha: 1)
     }
 
-    /// A picture drawn on a caution-yellow face (the sidebar's Pause All while a cue plays): dark, as white
-    /// on yellow cannot be read.
+    /// A picture drawn on a bright face (the sidebar's yellow Pause All, green Resume All): dark, as white
+    /// on those faces cannot be read.
     static let onCaution = NSColor(white: 0.1, alpha: 1)
 }
 

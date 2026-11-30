@@ -48,7 +48,8 @@ impl<T: Ord> Touched<T> {
 /// The parts of the model a command may have changed, by how.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Footprint {
-    /// Cue lists: added, renamed, moved, removed. Their cues are in the cue sets below.
+    /// Cue lists: added, renamed, moved, removed. A removed list takes its cues with it, so they
+    /// are not in the cue sets below.
     pub lists: Touched<CueListId>,
     pub patches: Touched<PatchId>,
     pub network_patches: Touched<NetworkPatchId>,
