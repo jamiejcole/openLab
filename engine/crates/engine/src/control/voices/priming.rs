@@ -262,9 +262,11 @@ impl Voices {
             }
             let failed = match &r.phase {
                 Phase::Playing => r.stream.as_ref().is_some_and(|h| h.error().is_some()),
+                // A move's stream that cannot open its file is dealt with as the move goes on
+                // (`Voices::lost_file`): the voice it moves from may play on.
                 Phase::Waiting {
                     prepared: Some(p), ..
-                } => p.stream.handle.error().is_some(),
+                } if !r.relocated => p.stream.handle.error().is_some(),
                 _ => false,
             };
             if failed {
@@ -282,7 +284,7 @@ impl Voices {
 }
 
 /// The file `c` names now, to make its voice's stream from: its probe and what to read.
-fn cue_file(c: &Cue, env: &Env<'_>) -> Result<(Arc<media::Ready>, Media), PrepError> {
+pub(super) fn cue_file(c: &Cue, env: &Env<'_>) -> Result<(Arc<media::Ready>, Media), PrepError> {
     match &c.kind {
         CueKind::Audio {
             media: Some(media), ..

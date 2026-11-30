@@ -331,15 +331,14 @@ impl Voices {
         }
     }
 
-    /// Whether waiting record `id` is a move following its cue's edited plan: its plan is not
-    /// the one of the voice it replaces, which still plays.
-    pub(super) fn replans(&self, id: VoiceId) -> bool {
-        let Some(r) = self.recs.get(&id).filter(|r| r.relocated) else {
-            return false;
-        };
-        (r.replaces)
-            .and_then(|o| self.recs.get(&o))
-            .is_some_and(|o| o.planned != r.planned)
+    /// Whether waiting record `id` is a move to another device (or to follow its cue's edited
+    /// plan) of a voice that still plays: given up, that voice plays on.
+    pub(super) fn replaces_playing(&self, id: VoiceId) -> bool {
+        self.recs
+            .get(&id)
+            .filter(|r| r.relocated)
+            .and_then(|r| r.replaces)
+            .is_some_and(|o| self.recs.contains_key(&o))
     }
 
     /// `cue`'s slices or counts may have been edited: each of its show voices that plays an

@@ -468,6 +468,34 @@ impl Source {
     }
 }
 
+/// What a move whose file can no longer be opened may read instead (`Voices::lost_file`).
+enum Other {
+    /// The cue's own file now: another file of the same sound (same channels, rate and length).
+    Same(Arc<Source>),
+    /// The cue's file is still being probed: it may be.
+    Probing,
+    /// None.
+    Not,
+}
+
+/// What record `r` may read in place of its file: the cue's own file, if it is another file
+/// (relinked since) whose probe matches the one `r` kept, so the rest of its plan lines up.
+/// A different sound in the same layout is not told apart; the operator pointed the cue at it.
+fn other_file(r: &VoiceRec, env: &Env<'_>) -> Other {
+    let (Some(kept), Some(c)) = (&r.source, cue_of(env, r.cue)) else {
+        return Other::Not;
+    };
+    match priming::cue_file(c, env) {
+        Ok((ready, media))
+            if ready.path != kept.probe.path && ready.probed.info == kept.probe.probed.info =>
+        {
+            Source::of(&ready, &media).map_or(Other::Not, Other::Same)
+        }
+        Err(PrepError::Pending) => Other::Probing,
+        _ => Other::Not,
+    }
+}
+
 /// `media` to be read again by another stream.
 fn reopen(media: &Media) -> Option<Media> {
     match media {
@@ -582,6 +610,14 @@ enum GiveUp {
     Late,
     /// Its stream could not be made (the open-stream limit).
     NoStream,
+    /// Its stream could not open the file the voice plays (moved, deleted or changed since its
+    /// probe). Tried again later only if `retry` (the cue's own file is still being read, and
+    /// may be the same sound); otherwise only when something changes (an edit, a device).
+    Lost { retry: bool },
+    /// As `Lost`, but the cue's own file now is another of the same sound (relinked to where
+    /// the file was moved): the old voice reads that from now on, and the move is tried again
+    /// at once, untold.
+    Reread,
 }
 
 /// Why a voice could not be prepared.

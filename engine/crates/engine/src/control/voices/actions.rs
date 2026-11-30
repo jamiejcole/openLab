@@ -442,6 +442,9 @@ impl Voices {
         if self.recs.get(&id).is_some_and(|r| r.nothing_left) {
             return self.give_up_move(id, GiveUp::Ended, env, fx);
         }
+        if self.lost_file(id, env, fx) {
+            return;
+        }
         let Some(r) = self.recs.get(&id) else { return };
         let Phase::Waiting {
             prepared: None,
@@ -617,6 +620,9 @@ impl Voices {
         if self.recs.get(&id).is_some_and(|r| r.nothing_left) {
             return self.give_up_move(id, GiveUp::Ended, env, fx);
         }
+        if self.lost_file(id, env, fx) {
+            return;
+        }
         // Held with a sequence whose pictures are not all open yet.
         if self.recs.get(&id).is_some_and(|r| r.gate.is_some()) {
             return;
@@ -706,10 +712,10 @@ impl Voices {
                     }
                     return;
                 }
-                Err(PrepError::Failed) if self.replans(id) => {
-                    // A move following an edit to the cue's slices whose stream cannot be
-                    // made (the open-stream limit): the old voice plays on as it was, and the
-                    // edit is tried again later.
+                Err(PrepError::Failed) if self.replaces_playing(id) => {
+                    // A move to another device (or to follow an edit to the cue's slices) whose
+                    // stream cannot be made (the open-stream limit): the old voice plays on as
+                    // it was, and the move is tried again later.
                     return self.give_up_move(id, GiveUp::NoStream, env, fx);
                 }
                 Err(PrepError::Failed) => {
@@ -957,9 +963,11 @@ impl Voices {
     /// it plays (to its end, which it reports), with any devamp sent for the moved one; the
     /// waiting record and its stream go. Given up because its stream was late or could not be
     /// made (`why`), the move is tried again later ([`MOVE_RETRY`], twice as long after each
-    /// give-up); the first give-up of the run is logged and told the operator, with its cause.
+    /// give-up); one whose file can no longer be opened is not, unless the cue's file may be
+    /// the same sound ([`GiveUp::Lost`], [`GiveUp::Reread`]). The first failed give-up of the
+    /// run is logged and told the operator, with its cause.
     fn give_up_move(&mut self, id: VoiceId, why: GiveUp, env: &Env<'_>, fx: &mut Effects) {
-        let late = why != GiveUp::Ended;
+        let failed = !matches!(why, GiveUp::Ended | GiveUp::Reread);
         let now = env.now;
         let Some(r) = self.remove(id) else {
             return;
@@ -990,9 +998,16 @@ impl Voices {
             o.run = r.run;
             // A devamp sent to it during the move is answered as its own run's.
             o.devamps_out = 0;
-            if late {
-                let wait = seconds_to_samples(MOVE_RETRY, env.rate) << r.gave_up.min(4);
+            let backoff = || seconds_to_samples(MOVE_RETRY, env.rate) << r.gave_up.min(4);
+            let wait = match why {
+                GiveUp::Ended | GiveUp::Lost { retry: false } => None,
+                GiveUp::Late | GiveUp::NoStream | GiveUp::Lost { retry: true } => Some(backoff()),
+                GiveUp::Reread => Some(0),
+            };
+            if let Some(wait) = wait {
                 o.retry_at = Some(now.saturating_add(wait));
+            }
+            if failed {
                 o.gave_up = r.gave_up.saturating_add(1);
             }
         }
@@ -1011,7 +1026,7 @@ impl Voices {
                 frames,
             });
         }
-        if late && r.gave_up == 0 {
+        if failed && r.gave_up == 0 {
             let name = env
                 .ws
                 .find_cue(r.cue)
@@ -1019,17 +1034,23 @@ impl Voices {
                 .unwrap_or_default();
             let cause = match why {
                 GiveUp::NoStream => "its audio could not be streamed",
+                GiveUp::Lost { .. } => "its audio file can no longer be opened",
                 _ => "its audio file could not be read in time",
+            };
+            let again = match why {
+                GiveUp::Lost { retry: false } => "",
+                _ if replanning => " and the edit is tried again",
+                _ => " and the move is tried again",
             };
             let message = if replanning {
                 format!(
-                    "cue {name}: {cause} to play the edit to its slices; it plays on as it was \
-                     and the edit is tried again"
+                    "cue {name}: {cause} to play the edit to its slices; it plays on as it \
+                     was{again}"
                 )
             } else {
                 format!(
                     "cue {name}: {cause} to move it to its patch's new audio device; it plays on \
-                     where it was and the move is tried again"
+                     where it was{again}"
                 )
             };
             fx.warnings.push(message.clone());
@@ -1043,6 +1064,60 @@ impl Voices {
             }
             fx.commands.push((t.max(now), queued(old, q)));
         }
+    }
+
+    /// A move to another device whose stream could not open the file its voice plays (moved or
+    /// deleted since, or changed so the probe the voice kept no longer holds): the voice it was
+    /// to replace has that file open and plays on where it is ([`Self::give_up_move`]), never
+    /// cut short. If the cue now names another file of the same sound (relinked to where the
+    /// file was moved), that voice reads it from now on and the move is tried again at once;
+    /// a paused move, with no voice playing, reads it on its resume. With no such file a paused
+    /// move fails its run, as any stream failure does. `true` if `id` was such a move.
+    fn lost_file(&mut self, id: VoiceId, env: &Env<'_>, fx: &mut Effects) -> bool {
+        let Some(r) = self.recs.get(&id) else {
+            return false;
+        };
+        let failed = r.relocated
+            && !r.stream_failed
+            && matches!(&r.phase, Phase::Waiting { prepared: Some(p), .. }
+                if p.stream.handle.error().is_some());
+        if !failed {
+            return false;
+        }
+        let other = other_file(r, env);
+        let playing = r.replaces.filter(|o| self.recs.contains_key(o));
+        let kept = r.media.clone();
+        match (playing, other) {
+            (Some(old), Other::Same(source)) => {
+                self.give_up_move(id, GiveUp::Reread, env, fx);
+                if let Some(o) = self.recs.get_mut(&old) {
+                    o.media = cue_media(env.ws, o.cue);
+                    o.source = Some(source);
+                }
+            }
+            (Some(_), other) => {
+                let retry = matches!(other, Other::Probing);
+                self.give_up_move(id, GiveUp::Lost { retry }, env, fx);
+                fx.reprobe.extend(kept);
+            }
+            (None, Other::Same(source)) => {
+                if let Some(r) = self.recs.get_mut(&id)
+                    && let Phase::Waiting { prepared, .. } = &mut r.phase
+                {
+                    *prepared = None;
+                    r.media = cue_media(env.ws, r.cue);
+                    r.source = Some(source);
+                }
+            }
+            (None, _) => {
+                if let Some(r) = self.recs.get_mut(&id) {
+                    r.stream_failed = true;
+                    fx.feedback.push(r.failure(BrokenReason::StreamFailed));
+                }
+                fx.reprobe.extend(kept);
+            }
+        }
+        true
     }
 
     /// Lets go of the voice a seek waiting in record `id` was to replace: it fades out over the
