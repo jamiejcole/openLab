@@ -124,7 +124,6 @@ final class CueListInspectorView: NSView, NSTextFieldDelegate {
         nameField.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .horizontal)
         numberField.setAX("inspector-cue-list-number", label: loc("cuelist.col.number"))
         numberField.delegate = self
-        numberField.alignment = .right
         let off: [NSControl] = [durationField, preWaitField, postWaitField, continuePopup]
         for f in [numberField, durationField, preWaitField, postWaitField] {
             f.isEnabled = f === numberField

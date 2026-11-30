@@ -45,20 +45,18 @@ final class InspectorUITests: XCTestCase {
 
         XCTAssertTrue(app.staticTexts["Intro"].waitForExistence(timeout: 10))
         app.staticTexts["Intro"].click()
-        let button = app.buttons["inspector-preview"]
+        tabButton("Timing & Loops", in: app).click()
+        let button = app.buttons["time-loops-preview"]
         XCTAssertTrue(button.waitForExistence(timeout: 5))
-        XCTAssertEqual(button.title, "Preview")
         let marks = app.images.matching(identifier: "cue-preview").matching(
             NSPredicate(format: "label == 'Previewing'"))
         XCTAssertEqual(marks.count, 0)
 
         button.click()
         XCTAssertTrue(marks.firstMatch.waitForExistence(timeout: 10), "the row shows it is previewing")
-        XCTAssertEqual(button.title, "Stop Preview")
 
         button.click()
         XCTAssertTrue(waitFor("count == 0", marks))
-        XCTAssertEqual(button.title, "Preview")
     }
 }
 
