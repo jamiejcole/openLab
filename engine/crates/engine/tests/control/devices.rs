@@ -6596,6 +6596,10 @@ fn a_paused_cue_moved_to_another_device_with_a_loop_edit_waiting_loops_after_the
     map_patch(&mut s, patch_id(), DEV2_NAME);
     s.run(BLOCK * 10);
     assert_eq!(s.control().engine().state(id(1)), CueState::Paused);
+    // The old voice's stream gives its place back when its disk worker lets it go, in real
+    // time: with one stream allowed, the resume waits for that (only the move's record left,
+    // and no stream open but the one it may hold).
+    s.wait_until(|c| c.live_voices() == 1 && c.open_streams() <= c.held_streams());
     s.transport(TransportAction::Resume { cue: id(1) });
     let mut msgs = Vec::new();
     for _ in 0..120 {
