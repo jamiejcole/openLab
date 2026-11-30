@@ -132,6 +132,23 @@ impl CueEngine {
         };
     }
 
+    /// The binary no longer knows how long the run's action is (`Input::ActionLengthUnknown`):
+    /// the end told before is dropped, so nothing ends the action there; the voice that takes
+    /// over tells the new one. Ignored as [`Self::action_length`] is; a preview keeps its plan.
+    pub(super) fn action_length_unknown(&mut self, cue: CueId, run_id: RunId) {
+        let Some(Slot::Active(run)) = self.slots.get_mut(&cue) else {
+            return;
+        };
+        if run.run != run_id || run.is_broken() || run.stop_end.is_some() {
+            return;
+        }
+        let (Phase::Action { start, .. }, Voice::Started { .. }) = (run.phase, run.voice) else {
+            return;
+        };
+        run.length = None;
+        run.phase = Phase::Action { start, end: None };
+    }
+
     /// The run's voice or stream failed; `unplayed`: before it produced any audio, so the cue
     /// is skipped as a cue with static problems is (its auto-follow fires, its group is not
     /// failed) instead of breaking at run time (rule 2).

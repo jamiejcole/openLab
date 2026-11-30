@@ -25,8 +25,8 @@ use std::sync::Arc;
 
 use openlab_audio::{
     CommandKind, Curve, DiskStreamer, Event, Fade, FadeShape, FinishReason, GainTarget, MAX_SLICES,
-    Plays, PreparedStream, ShapeDomain, ShapeKind, ShapeSide, ShapedRamp, Slice, StreamHandle,
-    StreamRequest, VoiceId, VoiceStart, total_frames,
+    Media, Plays, PreparedStream, ShapeDomain, ShapeKind, ShapeSide, ShapedRamp, Slice,
+    StreamHandle, StreamRequest, VoiceId, VoiceStart, total_frames,
 };
 use openlab_core::{
     Action, AudioDomain, BrokenReason, Cue, CueEngine, CueId, CueKind, CueLevels, CurveType,
@@ -34,7 +34,7 @@ use openlab_core::{
     ShapeEval, StopFade, Workspace, db_to_gain, seconds_to_samples,
 };
 
-use super::media::{MediaCatalog, Probe};
+use super::media::{self, MediaCatalog, Probe};
 use super::patches::Patches;
 use super::plan::{PlanSpec, cue_slices, cue_slices_from};
 use super::voice_ids::VoiceIds;
@@ -157,6 +157,14 @@ pub struct VoiceRec {
     /// The file its stream reads (the cue's file when the record was made, which a relink
     /// since does not change): probed again when the stream fails.
     media: Option<String>,
+    /// That file as its stream was made from it (known once it has a stream, and for a move to
+    /// another device or a seek, the voice's it moves from): a move or a seek reads it again,
+    /// not its cue's file.
+    source: Option<Arc<Source>>,
+    /// Made by a seek of a voice whose cue was pointed at another file since it started: it
+    /// plays that file with that voice's plan (`planned`), not the cue's trims and slices,
+    /// which are the new file's from its next start.
+    keeps_plan: bool,
     /// The id it had before its latest resume: the only old id the mixer can still report an
     /// event under (an end before that resume applied). Older ones go with the next meter read.
     prev_id: Option<VoiceId>,
@@ -177,8 +185,11 @@ pub struct VoiceRec {
     /// the sequence dated it: it is not put in the mixer until the sequence opens the gate
     /// (`Voices::open_gate`).
     gate: Option<(u64, SampleTime)>,
-    /// How much later than the engine dated it the voice started (held by its probe).
-    delay: u64,
+    /// The cue engine's count of its run less its own position (`offset` plus frames played):
+    /// how much later than the engine dated it the voice started (held by its probe, a move's
+    /// stream late), or, for a voice a seek of its run could not take over from, less than 0
+    /// (the engine counts that run from the seek's start).
+    delay: i64,
     /// The id its `StartVoice` was sent with: a rejection under that id refused the start, so
     /// the voice never played (any other rejection is of a resume).
     start_id: Option<VoiceId>,
@@ -254,6 +265,9 @@ pub struct VoiceRec {
     /// The time and loops its table was planned from (`None`: not known, a table handed on
     /// from elsewhere without them), for an end time edited while it plays.
     planned: Option<Box<Planned>>,
+    /// A move following its cue's edited plan whose table starts on a seam of that plan at the
+    /// swap (a loop set to end where the sound is then): the voices swap with no crossfade.
+    hard_swap: bool,
 }
 
 /// Frames of a voice's device against frames of the master clock. Every conversion between a
@@ -273,6 +287,11 @@ impl Scale {
     /// The device's rate.
     pub(super) fn local_rate(self) -> u32 {
         self.local
+    }
+
+    /// The master clock's rate.
+    pub(super) fn master_rate(self) -> u32 {
+        self.master
     }
 
     /// Both clocks run at one rate: every conversion is the count itself.
@@ -359,6 +378,12 @@ struct MovePlan {
     shown: u64,
     /// The drift the old voice's run carried by then (see [`VoiceRec::carried_drift`]).
     carried_drift: i64,
+    /// What the table was planned from: the old voice's plan, or its cue's edited plan.
+    planned: Option<Box<Planned>>,
+    /// It follows its cue's edited plan (`replan::replan_plan`), not the old voice's.
+    edited: bool,
+    /// The new plan starts on a seam of its own at the swap (see [`VoiceRec::hard_swap`]).
+    seam: bool,
 }
 
 /// Plans the move of voice `o` to another device on sample `swap` from its own state there:
@@ -376,18 +401,31 @@ fn move_plan(o: &VoiceRec, swap: SampleTime) -> Option<MovePlan> {
         offset: here,
         shown: o.shown.saturating_add(played),
         carried_drift: o.carried_drift.saturating_add(o.drift),
+        planned: o.planned.clone(),
+        edited: false,
+        seam: false,
     })
 }
 
 impl VoiceRec {
     /// Takes `plan` as what this move to another device plays, the core counting the run
     /// `counted` frames in on its swap.
-    fn take_move_plan(&mut self, plan: MovePlan, counted: u64) {
+    fn take_move_plan(&mut self, plan: MovePlan, counted: u64, fx: &mut Effects) {
         self.offset = plan.offset;
         self.rest = Some((plan.table, plan.rate));
         self.shown = plan.shown;
-        self.delay = counted.saturating_sub(plan.offset);
+        self.delay = signed_diff(counted, plan.offset);
         self.carried_drift = plan.carried_drift;
+        self.planned = plan.planned;
+        // An edited plan: a length told for the run before (a device move's, the old voice's
+        // after a devamp) is not this plan's. The voice tells its own as it starts.
+        if plan.edited && !self.preview {
+            fx.feedback.push(Input::ActionLengthUnknown {
+                cue: self.cue,
+                run: self.run,
+            });
+        }
+        self.hard_swap = plan.seam;
     }
 
     /// The frame of its table (its device's frames) its sound has reached once its position
@@ -411,6 +449,69 @@ struct Ready {
     scale: Scale,
     /// The time and loops its table was planned from, when planned from its cue.
     planned: Option<Box<Planned>>,
+    /// The file it reads.
+    source: Option<Arc<Source>>,
+}
+
+/// A file a voice's stream reads: its probe and what the disk worker opens. The catalog may
+/// forget a file once no cue names it (a relink), while a voice still plays it.
+struct Source {
+    probe: Arc<media::Ready>,
+    /// Never `Media::Reader` (it cannot be read twice).
+    media: Media,
+}
+
+impl Source {
+    /// `None` for a reader, which cannot be opened again.
+    fn of(probe: &Arc<media::Ready>, media: &Media) -> Option<Arc<Self>> {
+        Some(Arc::new(Source {
+            probe: Arc::clone(probe),
+            media: reopen(media)?,
+        }))
+    }
+
+    /// The probe and media to make another stream of it from.
+    fn open(&self) -> Option<(Arc<media::Ready>, Media)> {
+        Some((Arc::clone(&self.probe), reopen(&self.media)?))
+    }
+}
+
+/// What a move whose file can no longer be opened may read instead (`Voices::lost_file`).
+enum Other {
+    /// The cue's own file now: another file of the same sound (same channels, rate and length).
+    Same(Arc<Source>),
+    /// The cue's file is still being probed: it may be.
+    Probing,
+    /// None.
+    Not,
+}
+
+/// What record `r` may read in place of its file: the cue's own file, if it is another file
+/// (relinked since) whose probe matches the one `r` kept, so the rest of its plan lines up.
+/// A different sound in the same layout is not told apart; the operator pointed the cue at it.
+fn other_file(r: &VoiceRec, env: &Env<'_>) -> Other {
+    let (Some(kept), Some(c)) = (&r.source, cue_of(env, r.cue)) else {
+        return Other::Not;
+    };
+    match priming::cue_file(c, env) {
+        Ok((ready, media))
+            if ready.path != kept.probe.path && ready.probed.info == kept.probe.probed.info =>
+        {
+            Source::of(&ready, &media).map_or(Other::Not, Other::Same)
+        }
+        Err(PrepError::Pending) => Other::Probing,
+        _ => Other::Not,
+    }
+}
+
+/// `media` to be read again by another stream.
+fn reopen(media: &Media) -> Option<Media> {
+    match media {
+        Media::Path(p) => Some(Media::Path(p.clone())),
+        Media::Preloaded(p) => Some(Media::Preloaded(Arc::clone(p))),
+        Media::Track(t) => Some(Media::Track(t.clone())),
+        Media::Reader(..) => None,
+    }
 }
 
 /// A stream made for a voice.
@@ -439,6 +540,20 @@ impl VoiceRec {
                 Phase::Ended => false,
             };
         failure(self.cue, self.run, reason, unplayed)
+    }
+
+    /// A move to another device, or an Audio cue's seek, reading the file its voice plays: a
+    /// stream that cannot open it is dealt with as the move goes on (`Voices::lost_file`), as
+    /// the voice it moves from may play on.
+    fn reads_kept(&self) -> bool {
+        self.relocated || (self.moved && self.source.is_some())
+    }
+
+    /// The file its stream reads if not its cue's, and the plan to read it with if not the
+    /// cue's ([`Voices::prepare`]).
+    fn reads(&self) -> (Option<Arc<Source>>, Option<Box<Planned>>) {
+        let kept = self.planned.clone().filter(|_| self.keeps_plan);
+        (self.source.clone(), kept)
     }
 
     /// Where its stream starts, as planned for it.
@@ -506,6 +621,25 @@ pub struct Voices {
     freed: bool,
     /// While set, starts are held with this sequence (`Voices::apply_gated`).
     gating: Option<u64>,
+}
+
+/// Why a move could not be made in step (`Voices::give_up_move`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum GiveUp {
+    /// Nothing of the old voice is left by the swap: not tried again.
+    Ended,
+    /// Its stream was not ready by `swap_limit`.
+    Late,
+    /// Its stream could not be made (the open-stream limit).
+    NoStream,
+    /// Its stream could not open the file the voice plays (moved, deleted or changed since its
+    /// probe). Tried again later only if `retry` (the cue's own file is still being read, and
+    /// may be the same sound); otherwise only when something changes (an edit, a device).
+    Lost { retry: bool },
+    /// As `Lost`, but the cue's own file now is another of the same sound (relinked to where
+    /// the file was moved): the old voice reads that from now on, and the move is tried again
+    /// at once, untold.
+    Reread,
 }
 
 /// Why a voice could not be prepared.
@@ -595,6 +729,7 @@ mod end_time;
 mod events;
 mod priming;
 mod queries;
+mod replan;
 
 pub(super) use end_time::{Planned, new_end};
 
@@ -645,7 +780,7 @@ impl VoiceRec {
             self.offset
                 .saturating_add(played)
                 .saturating_add(rest)
-                .saturating_add(self.delay),
+                .saturating_add_signed(self.delay),
         )
     }
 }
@@ -691,6 +826,36 @@ pub fn file_frame(table: &[Slice], cuts: &[u64], played: u64) -> Option<u64> {
     Some(s.start.saturating_add(within.checked_rem(s.frames)?))
 }
 
+/// Where a voice playing `table` stands: in entry `k`, `within` frames into its plays, having
+/// played on from the latest devamp cut since voice frame `from` (0 before any).
+struct Located {
+    k: usize,
+    within: u64,
+    from: u64,
+}
+
+/// Where a voice playing `table` from its start stands after `played` frames (`cuts` and
+/// `stop` as for [`file_frame`]). `None` past a finite table's end or past a devamp stop.
+fn locate(table: &[Slice], cuts: &[u64], stop: bool, played: u64) -> Option<Located> {
+    let (mut entry, mut from) = (0usize, 0u64);
+    for &cut in cuts.iter().take_while(|&&c| c <= played) {
+        if stop {
+            return None;
+        }
+        let (k, _) = walk(table, entry, (cut - from).checked_sub(1)?)?;
+        let index = table.get(k)?.index;
+        entry = table
+            .iter()
+            .enumerate()
+            .skip(k + 1)
+            .find(|(_, s)| s.index != index)
+            .map_or(table.len(), |(n, _)| n);
+        from = cut;
+    }
+    let (k, within) = walk(table, entry, played - from)?;
+    Some(Located { k, within, from })
+}
+
 /// What a voice playing `table` from its start still has to play after `played` frames, as a
 /// table of its own (`cuts` and `stop` as for [`file_frame`]): the rest of the pass it is in,
 /// the passes of that slice still to come and every entry after it. A devamp cut still ahead
@@ -710,16 +875,7 @@ pub fn rest_of_table(table: &[Slice], cuts: &[u64], stop: bool, played: u64) -> 
                 .map_or(table.len(), |(n, _)| n),
         )
     };
-    let (mut entry, mut from) = (0usize, 0u64);
-    for &cut in cuts.iter().take_while(|&&c| c <= played) {
-        if stop {
-            return None;
-        }
-        let (k, _) = walk(table, entry, (cut - from).checked_sub(1)?)?;
-        entry = after(k)?;
-        from = cut;
-    }
-    let (k, within) = walk(table, entry, played - from)?;
+    let Located { k, within, from } = locate(table, cuts, stop, played)?;
     let s = table.get(k)?;
     let pass = within.checked_div(s.frames)?;
     let at = within.checked_rem(s.frames)?;
@@ -817,6 +973,8 @@ fn rec(cue: CueId, run: RunId, preview: bool) -> VoiceRec {
         resumed_at: None,
         stream_failed: false,
         media: None,
+        source: None,
+        keeps_plan: false,
         prev_id: None,
         absent: 0,
         listed: false,
@@ -852,6 +1010,7 @@ fn rec(cue: CueId, run: RunId, preview: bool) -> VoiceRec {
         carried_drift: 0,
         scale: Scale::new(1, 1),
         planned: None,
+        hard_swap: false,
     }
 }
 
@@ -1095,6 +1254,12 @@ fn plan_spec(kind: &CueKind) -> Option<PlanSpec<'_>> {
         }),
         _ => None,
     }
+}
+
+/// `a - b`, held at the ends of an `i64`.
+fn signed_diff(a: u64, b: u64) -> i64 {
+    let d = i128::from(a) - i128::from(b);
+    i64::try_from(d).unwrap_or(if d < 0 { i64::MIN } else { i64::MAX })
 }
 
 fn cue_media(ws: &Workspace, cue: CueId) -> Option<String> {

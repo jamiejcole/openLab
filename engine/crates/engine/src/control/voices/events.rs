@@ -136,20 +136,33 @@ impl Voices {
             return true;
         };
         fx.feedback.push(Input::DevampScheduled { cue, run, at });
-        // The run's length as the old voice now plays it, in the core's count (the moved run
-        // goes on with it), so the end and an auto-follow keep their sample; none while what
-        // follows loops for ever.
-        if let Some(frames) = o.length_after_devamp(at) {
+        // The move planned again from where `voice` is on its swap with the cut: the edited
+        // plan it follows, if it follows one (its plan is not `voice`'s), else `voice`'s own.
+        let swap = match w.phase {
+            Phase::Waiting {
+                start: Some(swap), ..
+            } => Some(swap),
+            _ => None,
+        };
+        let edited = (w.planned.as_deref())
+            .filter(|p| o.planned.as_deref() != Some(*p))
+            .zip(NonZeroU32::new(o.scale.master_rate()));
+        let plan = swap.map(|swap| {
+            edited
+                .and_then(|(p, master)| replan::replan_to(o, p.clone(), master, swap))
+                .or_else(|| move_plan(o, swap))
+        });
+        // The run's length as `voice` now plays it, in the core's count (the moved run goes on
+        // with it), so the end and an auto-follow keep their sample; none while what follows
+        // loops for ever. A move to an edited plan tells its own as it starts.
+        let replanning = matches!(plan, Some(Some(MovePlan { edited: true, .. })));
+        if !replanning && let Some(frames) = o.length_after_devamp(at) {
             fx.feedback.push(Input::ActionLength { cue, run, frames });
         }
-        let Phase::Waiting {
-            start: Some(swap), ..
-        } = w.phase
-        else {
+        let Some(plan) = plan else {
             return true;
         };
-        let plan = move_plan(o, swap);
-        let counted = w.offset.saturating_add(w.delay);
+        let counted = w.offset.saturating_add_signed(w.delay);
         let Some(w) = self.recs.get_mut(&id) else {
             return true;
         };
@@ -159,7 +172,7 @@ impl Voices {
                 if let Phase::Waiting { prepared, .. } = &mut w.phase {
                     *prepared = None;
                 }
-                w.take_move_plan(plan, counted);
+                w.take_move_plan(plan, counted, fx);
             }
             None => w.nothing_left = true,
         }

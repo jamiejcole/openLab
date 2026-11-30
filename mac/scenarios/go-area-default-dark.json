@@ -1,0 +1,30 @@
+{
+  "about": "GO area (#882) at default window, dark: GO bottom level with the notes field, name and notes the same width, no scroll bar on blank notes, toolbar clusters.",
+  "show": "Demo",
+  "appearance": "dark",
+  "window": {
+    "width": 1200,
+    "height": 800
+  },
+  "steps": [
+    {
+      "select": "1"
+    },
+    {
+      "shot": "go-area"
+    },
+    {
+      "click": "mode-switch",
+      "at": [
+        0.75,
+        0.5
+      ]
+    },
+    {
+      "advance": 1
+    },
+    {
+      "shot": "go-area-show-mode"
+    }
+  ]
+}

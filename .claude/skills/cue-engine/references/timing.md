@@ -85,6 +85,11 @@ Started at `S`, pre-wait `P`, post-wait `W`: action starts at `A = S + P`.
 - A run whose devamp is scheduled moves at once; its leave deadline (and the Devamp cue's next cue) stays where the answer put it and no devamp is sent again: the binary plans the moved voice to leave on the same sample (its table ends the loop there).
 - A devamp given after the move, while its voice waits to swap, is sent for the fresh run as any devamp; the binary gives it to the old voice (what sounds) and answers for the fresh run, so its leave deadline and the Devamp cue's next cue fall on the end of the pass it came in (skill `engine-control`, patch slots).
 
+### A plan edited while it plays (`PlanEdited`)
+`Input::PlanEdited { cue, run }` (from the binary: the cue's slice markers or play counts were edited while the run's voice plays, skill `engine-control`) is carried out as `DeviceMoved` (`device_moved` with `replan`): the same runs are left alone, a move waits for an unanswered devamp (`Run::replan_pending` with `move_pending`), and `RelocateVoice` re-keys the run.
+- The run's length is forgotten paused or not (a device move keeps a paused run's, its plan being the same): the moved voice tells the new one, none while it loops until devamped.
+- `Input::ActionLengthUnknown { cue, run }` (`action_length_unknown`) forgets the run's length, paused or not, with the same guards as `ActionLength`. The binary sends it when a voice waiting to take over the run gets an edited plan after a length was told for the run (a device move waiting to swap, a paused device move of a voice whose edit is still to be retried, a pause or devamp answer inside the move's lead, a second edit while paused). The voice tells the new length when it starts.
+
 ## Operations (CUE-05)
 Voice actions apply to armed Audio cues only. Group operations also reach descendants.
 
