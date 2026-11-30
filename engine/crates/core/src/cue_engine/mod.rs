@@ -699,6 +699,7 @@ impl CueEngine {
             }
             Input::ActionEnded { cue, run, at } => self.action_ended(cue, run, at, cx),
             Input::ActionLength { cue, run, frames } => self.action_length(cue, run, frames),
+            Input::ActionLengthUnknown { cue, run } => self.action_length_unknown(cue, run),
             Input::CueLengths { lengths } => {
                 for (cue, length) in lengths {
                     let old = match length {

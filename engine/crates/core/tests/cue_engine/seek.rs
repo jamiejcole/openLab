@@ -794,6 +794,64 @@ fn a_plan_edited_while_paused_forgets_the_length_and_resumes_where_it_froze() {
     assert_eq!(rig.state(1), CueState::Running);
 }
 
+/// A moved voice's plan edited before it takes over (a device move then an edit, or a paused
+/// device move of a voice with an edit waiting): the length the move told is forgotten,
+/// playing or paused, so the action does not end there; the voice tells the new one. A stale
+/// run's is ignored.
+#[test]
+fn a_length_made_unknown_is_forgotten_playing_or_paused() {
+    for paused in [false, true] {
+        let mut rig = Rig::new(vec![timed(sound(1), 0.0, 0.0, AF), sound(2)]);
+        rig.start(0, 1);
+        let old = rig.run(1);
+        let told = |run| Input::ActionLength {
+            cue: id(1),
+            run,
+            frames: 1000,
+        };
+        rig.at(0, told(old));
+        if paused {
+            rig.pause(300, 1);
+        }
+        rig.device_moved(400, 1);
+        let fresh = rig.run(1);
+        rig.at(400, told(fresh));
+        let stale = rig.at(
+            410,
+            Input::ActionLengthUnknown {
+                cue: id(1),
+                run: old,
+            },
+        );
+        assert!(stale.is_empty(), "{stale:?}");
+        if !paused {
+            assert_eq!(rig.engine.next_deadline(), Some(1000), "a stale run's is ignored");
+        }
+        rig.at(
+            420,
+            Input::ActionLengthUnknown {
+                cue: id(1),
+                run: fresh,
+            },
+        );
+        assert_eq!(rig.engine.next_deadline(), None, "paused {paused}");
+        if paused {
+            rig.resume(500, 1);
+        }
+        assert!(starts(&rig.tick(2000)).is_empty(), "paused {paused}: the old end is gone");
+        assert_eq!(rig.state(1), CueState::Running, "paused {paused}");
+        rig.at(
+            2010,
+            Input::ActionLength {
+                cue: id(1),
+                run: fresh,
+                frames: 3000,
+            },
+        );
+        assert_eq!(rig.state(1), CueState::Running, "paused {paused}");
+    }
+}
+
 /// A plan edit while a devamp waits for its answer is held for it, as a device move is; the
 /// leave stays where the answer put it.
 #[test]
