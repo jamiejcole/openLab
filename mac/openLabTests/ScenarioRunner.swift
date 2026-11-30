@@ -974,6 +974,7 @@ final class ScenarioRunner {
                     "delete_list \(name): \"\(alert.messageText)\" / \"\(alert.informativeText)\" [\(alert.buttons.map(\.title).joined(separator: ", "))]"
                 )
             default:
+                alertWindow = nil
                 let kept = sidebar.presentAlert
                 sidebar.presentAlert = { alert in
                     answer == "delete" ? .alertFirstButtonReturn : .alertSecondButtonReturn
