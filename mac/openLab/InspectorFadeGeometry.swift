@@ -119,7 +119,7 @@ final class FadeGeometryPanel: NSObject, NSTextFieldDelegate {
     let scaleYField = GeometryField()
     /// A single-axis turn's degrees (shown in place of the X, Y and Z fields).
     let rotationField = GeometryField()
-    let rotation = AxisRotationControl(prefix: "fade-geometry")
+    let rotation = AxisRotationControl(prefix: "fade-geometry", spacing: 6)
     let rotationTypePopup = NSPopUpButton()
     let scaleLock = NSButton()
     let opacityReset = GeometryControls.resetButton("opacity")

@@ -345,7 +345,8 @@ final class GeometryControls: NSObject, NSTextFieldDelegate {
     /// Esc puts the shown value back.
     func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
         guard selector == #selector(NSResponder.cancelOperation(_:)), let f = control as? NSTextField else {
-            return false
+            // Return commits and gives the field up, so the next press on it drags.
+            return control.endTyping(by: selector)
         }
         typing = nil
         render(shown, stage: thumbnail.stage, picture: thumbnail.picture)

@@ -1271,7 +1271,7 @@ extension VideoCueTests {
         await soon("position at its end") { self.pair(Self.still, "translation")?.x == 65536 }
         vg.scaleXField.dragForTest(points: [-100_000])
         await soon("scale stops at a small positive value") {
-            self.pair(Self.still, "scale")?.x == GeometryControls.scaleDragFloor
+            self.pair(Self.still, "scale")?.x == 0.01
         }
     }
 
@@ -1414,10 +1414,10 @@ extension VideoCueTests {
     func testARefusalLineClearsWithTheNextAcceptedEdit() async throws {
         try await customStillShown()
         try typeInto(vg.rotation.fields[2], "abc")
-        XCTAssertEqual(inspector.messageLabel.stringValue, loc("inspector.geometry.notANumber"))
+        XCTAssertEqual(wc.inspector.messageLabel.stringValue, loc("inspector.geometry.notANumber"))
         try typeInto(vg.rotation.fields[0], "30")
         await soon("X at 30") { self.orientation(of: Self.still).near(.about(.x, 30), tolerance: 1e-3) }
-        XCTAssertEqual(inspector.messageLabel.stringValue, "", "gone with the accepted edit")
+        XCTAssertEqual(wc.inspector.messageLabel.stringValue, "", "gone with the accepted edit")
     }
 
     /// After a typed value and Return the field is not being edited, so a drag on it changes the value.
@@ -1444,20 +1444,16 @@ extension VideoCueTests {
         await soon("still going down") { self.pair(Self.still, "scale")?.x == -2.5 }
     }
 
-    /// The X, Y and Z names stand clear of their fields, the same on both tabs.
-    func testRotationNamesHaveTheSameGapOnBothTabs() async throws {
+    /// On the Fade each rotation name stands clear of the field before it (its fields are
+    /// unframed when the row is unticked, so the names read against the values).
+    func testFadeRotationNamesStandClearOfTheFieldBefore() async throws {
         try await openVideoShow()
         await customStill()
         _ = try await fade(on: Self.still, seconds: 1)
-        func gaps(_ r: AxisRotationControl) throws -> [CGFloat] {
-            try zip(r.labels, r.fields).map { try frameInTab($1).minX - frameInTab($0).maxX }
-        }
-        let fade = try gaps(fg.rotation)
-        try await show(Self.still, tab: "geometry")
-        let video = try gaps(vg.rotation)
-        for (f, v) in zip(fade, video) {
-            XCTAssertEqual(f, v, accuracy: 0.5, "fade \(fade) video \(video)")
-            XCTAssertGreaterThanOrEqual(f, 2)
+        let r = fg.rotation
+        for i in 1..<3 {
+            let gap = try frameInTab(r.labels[i]).minX - frameInTab(r.fields[i - 1]).maxX
+            XCTAssertGreaterThanOrEqual(gap, 4, "name \(i)")
         }
     }
 
@@ -1474,7 +1470,9 @@ extension VideoCueTests {
         await soon("20.0 degrees") { self.fadeGeometry(id).rotation == 20 }
         XCTAssertEqual(fg.rotationField.stringValue, "20")
         fg.rotationField.dragForTest(points: [100.5])
-        await soon("tenths") { abs(self.fadeGeometry(id).rotation - 42.1) < 1e-9 || abs(self.fadeGeometry(id).rotation - 42.2) < 1e-9 }
+        await soon("tenths") {
+            abs(self.fadeGeometry(id).rotation - 42.1) < 1e-9 || abs(self.fadeGeometry(id).rotation - 42.2) < 1e-9
+        }
         XCTAssertLessThanOrEqual(fg.rotationField.stringValue.split(separator: ".").last?.count ?? 0, 1)
     }
 }

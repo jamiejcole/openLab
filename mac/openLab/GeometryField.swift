@@ -40,16 +40,6 @@ final class GeometryField: NSTextField {
         return took
     }
 
-    /// Return commits and the field gives up editing, so the next press on it drags (a press on a
-    /// field being edited selects text); the keys go back to the list as when nothing is focused.
-    override func textDidEndEditing(_ notification: Notification) {
-        super.textDidEndEditing(notification)
-        let movement = notification.userInfo?["NSTextMovement"] as? Int
-        if movement == NSReturnTextMovement, scrub != nil, window?.firstResponder === currentEditor() {
-            window?.makeFirstResponder(nil)
-        }
-    }
-
     override func mouseDown(with event: NSEvent) {
         // While the text is edited the field editor takes the presses, so this is a press on a
         // field at rest.

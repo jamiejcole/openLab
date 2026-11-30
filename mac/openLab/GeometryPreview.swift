@@ -493,7 +493,8 @@ final class AxisRotationControl: NSObject, NSTextFieldDelegate {
         fields.firstIndex { $0 === f as AnyObject }.flatMap { StageAxis(rawValue: $0) }
     }
 
-    init(prefix: String) {
+    /// `spacing`: between one field and the next name.
+    init(prefix: String, spacing: CGFloat = 2) {
         fields = StageAxis.allCases.map { _ in GeometryField() }
         row = NSStackView()
         super.init()
@@ -520,11 +521,11 @@ final class AxisRotationControl: NSObject, NSTextFieldDelegate {
             label.setContentCompressionResistancePriority(.required, for: .horizontal)
             labels.append(label)
             let pair = NSStackView(views: [label, f])
-            pair.spacing = 3
+            pair.spacing = 0
             pair.alignment = .firstBaseline
             row.addArrangedSubview(pair)
         }
-        row.spacing = 2
+        row.spacing = spacing
         row.alignment = .firstBaseline
     }
 
@@ -608,7 +609,10 @@ final class AxisRotationControl: NSObject, NSTextFieldDelegate {
     }
 
     func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
-        guard selector == #selector(NSResponder.cancelOperation(_:)), let a = axis(of: control) else { return false }
+        // Return commits and gives the field up, so the next press on it drags.
+        guard selector == #selector(NSResponder.cancelOperation(_:)), let a = axis(of: control) else {
+            return control.endTyping(by: selector)
+        }
         // Esc leaves the picture as it is and the field reads its angle again.
         typed.remove(a.rawValue)
         show(a, AxisAngles.text(AxisAngles(orientation)[a]))
