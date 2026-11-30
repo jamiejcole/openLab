@@ -1,0 +1,173 @@
+{
+  "about": "Lists tab with more lists than fit (a scroll bar shows): scrolled to the top, New List scrolls the tab to the new list at the end and selects it.",
+  "show": "Demo",
+  "window": {
+    "width": 1200,
+    "height": 800
+  },
+  "steps": [
+    {
+      "click": "toggle-sidebar"
+    },
+    {
+      "click": "new-list-button"
+    },
+    {
+      "advance": 0.2
+    },
+    {
+      "click": "new-list-button"
+    },
+    {
+      "advance": 0.2
+    },
+    {
+      "click": "new-list-button"
+    },
+    {
+      "advance": 0.2
+    },
+    {
+      "click": "new-list-button"
+    },
+    {
+      "advance": 0.2
+    },
+    {
+      "click": "new-list-button"
+    },
+    {
+      "advance": 0.2
+    },
+    {
+      "click": "new-list-button"
+    },
+    {
+      "advance": 0.2
+    },
+    {
+      "click": "new-list-button"
+    },
+    {
+      "advance": 0.2
+    },
+    {
+      "click": "new-list-button"
+    },
+    {
+      "advance": 0.2
+    },
+    {
+      "click": "new-list-button"
+    },
+    {
+      "advance": 0.2
+    },
+    {
+      "click": "new-list-button"
+    },
+    {
+      "advance": 0.2
+    },
+    {
+      "click": "new-list-button"
+    },
+    {
+      "advance": 0.2
+    },
+    {
+      "click": "new-list-button"
+    },
+    {
+      "advance": 0.2
+    },
+    {
+      "click": "new-list-button"
+    },
+    {
+      "advance": 0.2
+    },
+    {
+      "click": "new-list-button"
+    },
+    {
+      "advance": 0.2
+    },
+    {
+      "click": "new-list-button"
+    },
+    {
+      "advance": 0.2
+    },
+    {
+      "click": "new-list-button"
+    },
+    {
+      "advance": 0.2
+    },
+    {
+      "click": "new-list-button"
+    },
+    {
+      "advance": 0.2
+    },
+    {
+      "click": "new-list-button"
+    },
+    {
+      "advance": 0.2
+    },
+    {
+      "click": "new-list-button"
+    },
+    {
+      "advance": 0.2
+    },
+    {
+      "click": "new-list-button"
+    },
+    {
+      "advance": 0.2
+    },
+    {
+      "click": "new-list-button"
+    },
+    {
+      "advance": 0.2
+    },
+    {
+      "click": "new-list-button"
+    },
+    {
+      "advance": 0.2
+    },
+    {
+      "click": "new-list-button"
+    },
+    {
+      "advance": 0.2
+    },
+    {
+      "click": "new-list-button"
+    },
+    {
+      "advance": 0.2
+    },
+    {
+      "scroll": "sidebar-list",
+      "dy": 4000
+    },
+    {
+      "shot": "many-lists-scrolled-to-top"
+    },
+    {
+      "click": "new-list-button"
+    },
+    {
+      "advance": 0.2
+    },
+    {
+      "shot": "new-list-scrolled-to-and-selected"
+    }
+  ]
+}

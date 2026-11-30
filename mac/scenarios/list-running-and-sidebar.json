@@ -5,7 +5,7 @@
   "window": {"width": 1300, "height": 850},
   "steps": [
     {"click": "toggle-sidebar"},
-    {"click": "sidebar-list", "at": [0.04, 0.02]},
+    {"click": "cue-list-disclosure"},
     {"select": "1"},
     {"key": "space"},
     {"advance": 4},
