@@ -162,7 +162,7 @@ impl Voices {
         let Some(plan) = plan else {
             return true;
         };
-        let counted = w.offset.saturating_add(w.delay);
+        let counted = w.offset.saturating_add_signed(w.delay);
         let Some(w) = self.recs.get_mut(&id) else {
             return true;
         };

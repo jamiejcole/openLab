@@ -29,7 +29,7 @@ impl Voices {
                 continue;
             }
             let own = r.source.clone();
-            match self.prepare(cue, from, own.as_deref(), env, fx) {
+            match self.prepare(cue, from, own.as_deref(), None, env, fx) {
                 Ok(made) => {
                     if let Some(r) = self.recs.get_mut(&id)
                         && let Phase::Waiting { prepared, .. } = &mut r.phase
@@ -57,12 +57,15 @@ impl Voices {
     /// Prepares the stream of `cue` from `from` (no I/O: the disk worker opens the file), at
     /// the rate of its patch's device: planned in frames of the master clock, the table is
     /// rescaled to that rate for the stream and the voice. It reads file `own` if given (a
-    /// move goes on in the file its voice plays, whatever the cue names now), else the cue's.
+    /// move or a seek goes on in the file its voice plays, whatever the cue names now), else
+    /// the cue's; planned from `kept` if given (the plan that file has played with since the
+    /// cue was relinked), else from the cue's trims and slices.
     pub(super) fn prepare(
         &self,
         cue: CueId,
         from: StartAt,
         own: Option<&Source>,
+        kept: Option<&Planned>,
         env: &mut Env<'_>,
         fx: &mut Effects,
     ) -> Result<Made, PrepError> {
@@ -73,8 +76,9 @@ impl Voices {
             Some(found) => found,
             None => cue_file(c, env)?,
         };
-        let Some(spec) = plan_spec(&c.kind) else {
-            return Err(PrepError::Failed);
+        let spec = match kept {
+            Some(p) => p.spec(),
+            None => plan_spec(&c.kind).ok_or(PrepError::Failed)?,
         };
         let info = &ready.probed.info;
         let master = env.rate.get();
@@ -211,7 +215,7 @@ impl Voices {
             // A prime that cannot be made now (probe pending or failed) is tried again later.
             let mut quiet = Effects::default();
             if let Ok(Made { ready, .. }) =
-                self.prepare(cue, StartAt::Offset(0), None, env, &mut quiet)
+                self.prepare(cue, StartAt::Offset(0), None, None, env, &mut quiet)
             {
                 made += 1;
                 self.primes.insert(cue, Prime { ready, sig });
@@ -262,11 +266,9 @@ impl Voices {
             }
             let failed = match &r.phase {
                 Phase::Playing => r.stream.as_ref().is_some_and(|h| h.error().is_some()),
-                // A move's stream that cannot open its file is dealt with as the move goes on
-                // (`Voices::lost_file`): the voice it moves from may play on.
                 Phase::Waiting {
                     prepared: Some(p), ..
-                } if !r.relocated => p.stream.handle.error().is_some(),
+                } if !r.reads_kept() => p.stream.handle.error().is_some(),
                 _ => false,
             };
             if failed {

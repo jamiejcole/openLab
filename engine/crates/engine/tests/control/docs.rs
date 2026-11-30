@@ -2654,20 +2654,6 @@ fn saved_media(path: &Path, n: u128) -> String {
     media_of(&saved, n)
 }
 
-fn set_media(s: &mut OfflineShow, n: u128, media: &str) {
-    let id1 = s.request_id();
-    ok_result(&s.send(ClientMessage::Command {
-        id: id1,
-        command: Box::new(Command::SetCueProperty {
-            id: id(n),
-            property: CueProperty::Media {
-                value: Some(MediaRef::new(media)),
-            },
-        }),
-        coalesce: None,
-    }));
-}
-
 fn save_as(s: &mut OfflineShow, path: &Path) {
     ok_result(&request(
         s,

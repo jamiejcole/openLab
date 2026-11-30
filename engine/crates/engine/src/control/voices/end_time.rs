@@ -84,13 +84,17 @@ impl Planned {
 
     /// The table planned from this from the top, in frames at `rate`.
     pub fn top(&self, rate: NonZeroU32) -> Option<Vec<Slice>> {
-        let spec = PlanSpec {
+        cue_slices(&self.spec(), &self.info, rate, 0).ok()
+    }
+
+    /// The trims, slices and counts this was planned with.
+    pub fn spec(&self) -> PlanSpec<'_> {
+        PlanSpec {
             start_time: self.start_time,
             end_time: self.end_time,
             slices: &self.slices,
             last_slice_play_count: self.last,
-        };
-        cue_slices(&spec, &self.info, rate, 0).ok()
+        }
     }
 
     /// The probe the table was planned against.
@@ -206,7 +210,7 @@ impl VoiceRec {
             .scale
             .master(left.saturating_add(rest))
             .saturating_sub(self.scale.master(left));
-        Some(pos.saturating_add(rest).saturating_add(self.delay))
+        Some(pos.saturating_add(rest).saturating_add_signed(self.delay))
     }
 }
 
@@ -345,7 +349,7 @@ impl Voices {
                         fx.feedback.push(Input::ActionLength {
                             cue: r.cue,
                             run: r.run,
-                            frames: r.offset.saturating_add(r.delay).saturating_add(rest),
+                            frames: r.offset.saturating_add_signed(r.delay).saturating_add(rest),
                         });
                     }
                 }

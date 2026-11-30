@@ -152,7 +152,7 @@ impl Voices {
         if r.file.is_some() {
             self.close_seek_gate(cue, env);
         }
-        match self.prepare(cue, from, None, env, fx) {
+        match self.prepare(cue, from, None, None, env, fx) {
             Ok(made) => {
                 if let Some(r) = self.recs.get_mut(&id)
                     && let Phase::Waiting { prepared, .. } = &mut r.phase
@@ -209,6 +209,8 @@ impl Voices {
         let mut preview = from.0 >= openlab_core::PREVIEW_RUN_BASE;
         let mut planned = None;
         let handed_on = matches!(to, SeekTo::Plan { .. });
+        let cue_file = cue_media(env.ws, cue);
+        let (mut media, mut source, mut keeps_plan) = (cue_file.clone(), None, false);
         if let Some(&old) = self.by_run.get(&from) {
             let stop_at = self.stop_date(old, at, env.floor);
             let mut drop_old = false;
@@ -218,6 +220,18 @@ impl Voices {
                 // planned at a point of the file is planned from the cue when it is prepared.
                 if handed_on {
                     planned = r.planned_now().cloned().map(Box::new);
+                }
+                // An Audio cue's moved voice goes on in the file this one plays (as a move to
+                // another device does), which a relink since its start does not change: the
+                // cue's new file is for its next start. Relinked, the cue's trims and slices are
+                // the new file's: the point is planned with the plan this one plays. (A Video
+                // cue's sound follows its cue's file still.)
+                if r.source.is_some() && !handed_on {
+                    (media, source) = (r.media.clone(), r.source.clone());
+                    if r.media != cue_file {
+                        planned = r.planned_now().cloned().map(Box::new);
+                        keeps_plan = planned.is_some();
+                    }
                 }
                 swap_after = r.swap_after;
                 match &r.phase {
@@ -283,7 +297,9 @@ impl Voices {
                     seconds_to_samples(SEEK_CROSSFADE, env.rate),
                     Curve::Linear,
                 ),
-                media: cue_media(env.ws, cue),
+                media,
+                source,
+                keeps_plan,
                 planned,
                 ..rec(cue, run, preview)
             },
@@ -414,7 +430,7 @@ impl Voices {
                 offset: plan.offset,
                 rest: Some((plan.table, plan.rate)),
                 shown: plan.shown,
-                delay: counted.saturating_sub(plan.offset),
+                delay: signed_diff(counted, plan.offset),
                 carried_drift: plan.carried_drift,
                 hard_swap: plan.seam,
                 moved: true,
@@ -465,9 +481,16 @@ impl Voices {
             // A failure is reported when it resumes (`try_start` prepares again then).
             let cue = r.cue;
             let from = r.plan_of();
-            let own = r.source.clone();
+            let (own, kept) = r.reads();
             self.close_seek_gate(cue, env);
-            let made = self.prepare(cue, from, own.as_deref(), env, &mut Effects::default());
+            let made = self.prepare(
+                cue,
+                from,
+                own.as_deref(),
+                kept.as_deref(),
+                env,
+                &mut Effects::default(),
+            );
             if let (Ok(made), Some(r)) = (made, self.recs.get_mut(&id))
                 && let Phase::Waiting { prepared, .. } = &mut r.phase
             {
@@ -641,7 +664,7 @@ impl Voices {
         let Some(r) = self.recs.get(&id) else { return };
         let (cue, run, offset) = (r.cue, r.run, r.offset);
         let from = r.plan_of();
-        let own = r.source.clone();
+        let (own, kept) = r.reads();
         let Phase::Waiting {
             prepared,
             start: Some(start),
@@ -660,7 +683,7 @@ impl Voices {
                 }
                 self.close_seek_gate(cue, env);
             }
-            match self.prepare(cue, from, own.as_deref(), env, fx) {
+            match self.prepare(cue, from, own.as_deref(), kept.as_deref(), env, fx) {
                 Ok(made) => {
                     if let Some(r) = self.recs.get_mut(&id)
                         && let Phase::Waiting { prepared, .. } = &mut r.phase
@@ -841,7 +864,7 @@ impl Voices {
                 }
                 // A moved voice's delay starts at the difference between the core's count and
                 // its own (`relocate`); a start held up adds the hold.
-                r.delay = r.delay.saturating_add(at - start);
+                r.delay = r.delay.saturating_add(signed_diff(at, start));
                 // A Video cue's sound moved by a seek swaps in after the sample its picture
                 // moved on (its stream was slow to fill): the sound is the clock, so the
                 // picture is put back by as much and the two go on together.
@@ -878,7 +901,7 @@ impl Voices {
                 if let Some(total) = total
                     && !preview
                 {
-                    let frames = offset.saturating_add(total).saturating_add(delay);
+                    let frames = offset.saturating_add(total).saturating_add_signed(delay);
                     fx.feedback.push(Input::ActionLength { cue, run, frames });
                 }
                 if held {
@@ -944,7 +967,7 @@ impl Voices {
         // The core's count on the old swap, moved on to the new one.
         let counted = r
             .offset
-            .saturating_add(r.delay)
+            .saturating_add_signed(r.delay)
             .saturating_add(next - planned);
         let Some(r) = self.recs.get_mut(&id) else {
             return;
@@ -965,12 +988,19 @@ impl Voices {
     /// made (`why`), the move is tried again later ([`MOVE_RETRY`], twice as long after each
     /// give-up); one whose file can no longer be opened is not, unless the cue's file may be
     /// the same sound ([`GiveUp::Lost`], [`GiveUp::Reread`]). The first failed give-up of the
-    /// run is logged and told the operator, with its cause.
+    /// run is logged and told the operator, with its cause. A seek given up (its file lost) is
+    /// never tried again, and told once for the voice that plays on: in the run the seek
+    /// began, which the cue engine counts from the seek's start.
     fn give_up_move(&mut self, id: VoiceId, why: GiveUp, env: &Env<'_>, fx: &mut Effects) {
         let failed = !matches!(why, GiveUp::Ended | GiveUp::Reread);
         let now = env.now;
         let Some(r) = self.remove(id) else {
             return;
+        };
+        // A seek's: the sample the cue engine counts its run from.
+        let seek = match r.phase {
+            Phase::Waiting { start, .. } if !r.relocated => start,
+            _ => None,
         };
         let devamps = match r.phase {
             Phase::Waiting { queue, .. } => queue
@@ -992,7 +1022,13 @@ impl Voices {
             return;
         };
         // It was to follow an edit to its cue's slices (its plan is not the old voice's).
-        let replanning = self.recs.get(&old).is_some_and(|o| o.planned != r.planned);
+        let replanning =
+            seek.is_none() && self.recs.get(&old).is_some_and(|o| o.planned != r.planned);
+        // Give-ups of the run so far: a move's carries its voice's, a seek's is the voice's.
+        let before = match seek {
+            Some(_) => self.recs.get(&old).map_or(0, |o| o.gave_up),
+            None => r.gave_up,
+        };
         if let Some(o) = self.recs.get_mut(&old) {
             o.retired = false;
             o.run = r.run;
@@ -1008,7 +1044,25 @@ impl Voices {
                 o.retry_at = Some(now.saturating_add(wait));
             }
             if failed {
-                o.gave_up = r.gave_up.saturating_add(1);
+                o.gave_up = before.saturating_add(1);
+            }
+            // The cue engine counts the seek's run from its start; the old voice now counts so
+            // too, and tells the run's length in that count, so its end and an auto-follow
+            // keep the sample its sound ends on.
+            if let Some(from) = seek {
+                let t = now.max(from);
+                if let Some(pos) = o.position(t) {
+                    o.delay = signed_diff(t - from, pos);
+                    if !o.preview
+                        && let Some(frames) = o.length_from(t)
+                    {
+                        fx.feedback.push(Input::ActionLength {
+                            cue: r.cue,
+                            run: r.run,
+                            frames,
+                        });
+                    }
+                }
             }
         }
         self.by_run.insert(r.run, old);
@@ -1026,7 +1080,7 @@ impl Voices {
                 frames,
             });
         }
-        if failed && r.gave_up == 0 {
+        if failed && before == 0 {
             let name = env
                 .ws
                 .find_cue(r.cue)
@@ -1042,19 +1096,27 @@ impl Voices {
                 _ if replanning => " and the edit is tried again",
                 _ => " and the move is tried again",
             };
-            let message = if replanning {
-                format!(
+            let (code, message) = if seek.is_some() {
+                let text = format!(
+                    "cue {name}: {cause} to move it to the point asked for; it plays on where it \
+                     was"
+                );
+                ("seek_refused", text)
+            } else if replanning {
+                let text = format!(
                     "cue {name}: {cause} to play the edit to its slices; it plays on as it \
                      was{again}"
-                )
+                );
+                ("move_delayed", text)
             } else {
-                format!(
+                let text = format!(
                     "cue {name}: {cause} to move it to its patch's new audio device; it plays on \
                      where it was{again}"
-                )
+                );
+                ("move_delayed", text)
             };
             fx.warnings.push(message.clone());
-            fx.notices.push(("move_delayed", message, Some(r.cue)));
+            fx.notices.push((code, message, Some(r.cue)));
         }
         for (t, q) in devamps {
             if let Queued::Devamp { stop } = q
@@ -1066,18 +1128,19 @@ impl Voices {
         }
     }
 
-    /// A move to another device whose stream could not open the file its voice plays (moved or
-    /// deleted since, or changed so the probe the voice kept no longer holds): the voice it was
-    /// to replace has that file open and plays on where it is ([`Self::give_up_move`]), never
-    /// cut short. If the cue now names another file of the same sound (relinked to where the
-    /// file was moved), that voice reads it from now on and the move is tried again at once;
-    /// a paused move, with no voice playing, reads it on its resume. With no such file a paused
-    /// move fails its run, as any stream failure does. `true` if `id` was such a move.
+    /// A move to another device, or a seek, whose stream could not open the file its voice
+    /// plays (moved or deleted since, or changed so the probe the voice kept no longer holds):
+    /// the voice it was to replace has that file open and plays on where it is
+    /// ([`Self::give_up_move`]), never cut short. If the cue now names another file of the
+    /// same sound (relinked to where the file was moved), that voice reads it from now on and
+    /// the move is tried again at once; a seek, or a paused move with no voice playing, reads
+    /// it instead. With no such file a paused one fails its run, as any stream failure does.
+    /// `true` if `id` was such a move.
     fn lost_file(&mut self, id: VoiceId, env: &Env<'_>, fx: &mut Effects) -> bool {
         let Some(r) = self.recs.get(&id) else {
             return false;
         };
-        let failed = r.relocated
+        let failed = r.reads_kept()
             && !r.stream_failed
             && matches!(&r.phase, Phase::Waiting { prepared: Some(p), .. }
                 if p.stream.handle.error().is_some());
@@ -1085,22 +1148,24 @@ impl Voices {
             return false;
         }
         let other = other_file(r, env);
+        let seek = !r.relocated;
+        // A seek is not tried again: the operator asks for another if they like.
+        let retry = !seek && matches!(other, Other::Probing);
         let playing = r.replaces.filter(|o| self.recs.contains_key(o));
         let kept = r.media.clone();
         match (playing, other) {
-            (Some(old), Other::Same(source)) => {
+            (Some(old), Other::Same(source)) if !seek => {
                 self.give_up_move(id, GiveUp::Reread, env, fx);
                 if let Some(o) = self.recs.get_mut(&old) {
                     o.media = cue_media(env.ws, o.cue);
                     o.source = Some(source);
                 }
             }
-            (Some(_), other) => {
-                let retry = matches!(other, Other::Probing);
+            (Some(_), Other::Probing | Other::Not) => {
                 self.give_up_move(id, GiveUp::Lost { retry }, env, fx);
                 fx.reprobe.extend(kept);
             }
-            (None, Other::Same(source)) => {
+            (_, Other::Same(source)) => {
                 if let Some(r) = self.recs.get_mut(&id)
                     && let Phase::Waiting { prepared, .. } = &mut r.phase
                 {
@@ -1205,11 +1270,14 @@ impl Voices {
                     .push((date, CommandKind::PauseVoice { voice: id }));
                 let early = at.saturating_sub(date);
                 if early > 0 {
-                    r.delay = r.delay.saturating_add(early);
+                    r.delay = r.delay.saturating_add(signed_diff(at, date));
                     if let Some(total) = r.total
                         && !r.preview
                     {
-                        let frames = r.offset.saturating_add(total).saturating_add(r.delay);
+                        let frames = r
+                            .offset
+                            .saturating_add(total)
+                            .saturating_add_signed(r.delay);
                         fx.feedback.push(Input::ActionLength {
                             cue: r.cue,
                             run,
@@ -1234,7 +1302,7 @@ impl Voices {
                     && let Some(plan) = plan_at_pause
                 {
                     let back = s - date;
-                    let counted = r.offset.saturating_add(r.delay).saturating_sub(back);
+                    let counted = r.offset.saturating_add_signed(r.delay).saturating_sub(back);
                     *start = Some(date);
                     *prepared = None;
                     r.take_move_plan(plan, counted, fx);

@@ -158,8 +158,13 @@ pub struct VoiceRec {
     /// since does not change): probed again when the stream fails.
     media: Option<String>,
     /// That file as its stream was made from it (known once it has a stream, and for a move to
-    /// another device, the voice's it moves from): a move reads it again, not its cue's file.
+    /// another device or a seek, the voice's it moves from): a move or a seek reads it again,
+    /// not its cue's file.
     source: Option<Arc<Source>>,
+    /// Made by a seek of a voice whose cue was pointed at another file since it started: it
+    /// plays that file with that voice's plan (`planned`), not the cue's trims and slices,
+    /// which are the new file's from its next start.
+    keeps_plan: bool,
     /// The id it had before its latest resume: the only old id the mixer can still report an
     /// event under (an end before that resume applied). Older ones go with the next meter read.
     prev_id: Option<VoiceId>,
@@ -180,8 +185,11 @@ pub struct VoiceRec {
     /// the sequence dated it: it is not put in the mixer until the sequence opens the gate
     /// (`Voices::open_gate`).
     gate: Option<(u64, SampleTime)>,
-    /// How much later than the engine dated it the voice started (held by its probe).
-    delay: u64,
+    /// The cue engine's count of its run less its own position (`offset` plus frames played):
+    /// how much later than the engine dated it the voice started (held by its probe, a move's
+    /// stream late), or, for a voice a seek of its run could not take over from, less than 0
+    /// (the engine counts that run from the seek's start).
+    delay: i64,
     /// The id its `StartVoice` was sent with: a rejection under that id refused the start, so
     /// the voice never played (any other rejection is of a resume).
     start_id: Option<VoiceId>,
@@ -406,7 +414,7 @@ impl VoiceRec {
         self.offset = plan.offset;
         self.rest = Some((plan.table, plan.rate));
         self.shown = plan.shown;
-        self.delay = counted.saturating_sub(plan.offset);
+        self.delay = signed_diff(counted, plan.offset);
         self.carried_drift = plan.carried_drift;
         self.planned = plan.planned;
         // An edited plan: a length told for the run before (a device move's, the old voice's
@@ -532,6 +540,20 @@ impl VoiceRec {
                 Phase::Ended => false,
             };
         failure(self.cue, self.run, reason, unplayed)
+    }
+
+    /// A move to another device, or an Audio cue's seek, reading the file its voice plays: a
+    /// stream that cannot open it is dealt with as the move goes on (`Voices::lost_file`), as
+    /// the voice it moves from may play on.
+    fn reads_kept(&self) -> bool {
+        self.relocated || (self.moved && self.source.is_some())
+    }
+
+    /// The file its stream reads if not its cue's, and the plan to read it with if not the
+    /// cue's ([`Voices::prepare`]).
+    fn reads(&self) -> (Option<Arc<Source>>, Option<Box<Planned>>) {
+        let kept = self.planned.clone().filter(|_| self.keeps_plan);
+        (self.source.clone(), kept)
     }
 
     /// Where its stream starts, as planned for it.
@@ -758,7 +780,7 @@ impl VoiceRec {
             self.offset
                 .saturating_add(played)
                 .saturating_add(rest)
-                .saturating_add(self.delay),
+                .saturating_add_signed(self.delay),
         )
     }
 }
@@ -952,6 +974,7 @@ fn rec(cue: CueId, run: RunId, preview: bool) -> VoiceRec {
         stream_failed: false,
         media: None,
         source: None,
+        keeps_plan: false,
         prev_id: None,
         absent: 0,
         listed: false,
@@ -1231,6 +1254,12 @@ fn plan_spec(kind: &CueKind) -> Option<PlanSpec<'_>> {
         }),
         _ => None,
     }
+}
+
+/// `a - b`, held at the ends of an `i64`.
+fn signed_diff(a: u64, b: u64) -> i64 {
+    let d = i128::from(a) - i128::from(b);
+    i64::try_from(d).unwrap_or(if d < 0 { i64::MIN } else { i64::MAX })
 }
 
 fn cue_media(ws: &Workspace, cue: CueId) -> Option<String> {

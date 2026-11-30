@@ -318,9 +318,11 @@ impl Voices {
         let Some(r) = self.recs.get(&id) else {
             return;
         };
-        let (cue, from, own) = (r.cue, r.plan_of(), r.source.clone());
+        let (cue, from) = (r.cue, r.plan_of());
+        let (own, kept) = r.reads();
         // Its notices would name a failure the cue does not have.
-        let Ok(made) = self.prepare(cue, from, own.as_deref(), env, &mut Effects::default()) else {
+        let quiet = &mut Effects::default();
+        let Ok(made) = self.prepare(cue, from, own.as_deref(), kept.as_deref(), env, quiet) else {
             return;
         };
         if let Some(r) = self.recs.get_mut(&id)
@@ -385,7 +387,7 @@ impl Voices {
                     let Some(plan) = replan_rest(r, env) else {
                         continue;
                     };
-                    let counted = r.offset.saturating_add(r.delay);
+                    let counted = r.offset.saturating_add_signed(r.delay);
                     if let Some(r) = self.recs.get_mut(&id) {
                         if let Phase::Waiting { prepared, .. } = &mut r.phase {
                             *prepared = None;
