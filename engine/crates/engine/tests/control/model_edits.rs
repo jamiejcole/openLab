@@ -1212,8 +1212,6 @@ fn a_new_cue_list_can_be_played_and_removed() {
             .iter()
             .any(|p| p.list == new)
     );
-    let refused = send(&mut s, Command::RemoveCueList { id: list_id() }, None);
-    assert!(refusal(&refused).unwrap().contains("still has cues"));
     command(&mut s, Command::RemoveCueList { id: new });
     assert_eq!(mirror.catch_up(&mut s), 1);
     assert!(
@@ -1223,6 +1221,43 @@ fn a_new_cue_list_can_be_played_and_removed() {
             .iter()
             .any(|p| p.list == new)
     );
+}
+
+/// Regression: a list holding cues was refused ("still has cues"). It now goes with its cues, a
+/// running one stops, and one undo brings the list and the cue back.
+#[test]
+fn removing_a_cue_list_with_a_running_cue_stops_it_and_undo_restores_the_list() {
+    let mut s = playing_show();
+    let mut mirror = Mirror::new(&s);
+    let new = openlab_core::CueListId(uuid::Uuid::from_u128(7));
+    command(
+        &mut s,
+        Command::AddCueList {
+            index: 1,
+            id: new,
+            name: "B".into(),
+        },
+    );
+    start(&mut s, 1);
+    s.run(BLOCK * 8);
+    assert!(s.control().engine().state(id(1)).is_active());
+    mirror.catch_up(&mut s);
+    command(&mut s, Command::RemoveCueList { id: list_id() });
+    s.run(BLOCK * 8);
+    mirror.catch_up(&mut s);
+    assert!(
+        s.control()
+            .workspace()
+            .cue_lists
+            .iter()
+            .all(|l| l.id != list_id())
+    );
+    assert!(!s.control().engine().state(id(1)).is_active());
+    undo(&mut s);
+    mirror.catch_up(&mut s);
+    let ws = s.control().workspace();
+    assert_eq!(ws.cue_lists.first().map(|l| l.id), Some(list_id()));
+    assert_eq!(ws.cue_lists.first().map(|l| l.cues.len()), Some(1));
 }
 
 #[test]
