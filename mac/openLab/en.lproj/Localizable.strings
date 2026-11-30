@@ -1210,7 +1210,6 @@
 "inspector.geometry.field.y" = "Position up, pixels";
 "inspector.geometry.field.scale-x" = "Scale across";
 "inspector.geometry.field.scale-y" = "Scale up";
-"inspector.geometry.field.rotation" = "Rotation, degrees";
 "inspector.geometry.field.anchor-x" = "Anchor across, pixels";
 "inspector.geometry.field.anchor-y" = "Anchor up, pixels";
 "inspector.geometry.crop.top" = "Crop from the top, pixels";
@@ -1243,10 +1242,9 @@
 "inspector.geometry.rotation.x" = "Turn about X";
 "inspector.geometry.rotation.y" = "Turn about Y";
 "inspector.geometry.rotation.z" = "Turn about Z";
-"inspector.geometry.rotation.x.tip" = "Drag up or down to tip the picture's top edge toward or away from the audience";
-"inspector.geometry.rotation.y.tip" = "Drag up or down to swing the picture's left edge toward or away from the audience";
-"inspector.geometry.rotation.z.tip" = "Drag up or down to turn the picture flat on the stage";
-"inspector.geometry.rotation.box.tip" = "Degrees turned since the last press of an axis button; type a number to turn that much more";
+"inspector.geometry.rotation.x.tip" = "Drag up or down, or type degrees, to tip the picture's top edge toward or away from the audience";
+"inspector.geometry.rotation.y.tip" = "Drag up or down, or type degrees, to swing the picture's left edge toward or away from the audience";
+"inspector.geometry.rotation.z.tip" = "Drag up or down, or type degrees, to turn the picture flat on the stage";
 "inspector.fadePath.parameters" = "Moves";
 "inspector.fadePath.parameters.none" = "Nothing";
 "inspector.fadePath.parameters.translation" = "Position";

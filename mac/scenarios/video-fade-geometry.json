@@ -25,7 +25,7 @@
     {"click": "fade-geometry-scale-lock"},
     {"type": "fade-geometry-scale-y", "text": "0.5"},
     {"click": "fade-geometry-rotation-tick"},
-    {"type": "fade-geometry-rotation", "text": "30"},
+    {"type": "fade-geometry-rotation-z", "text": "30"},
     {"click": "fade-geometry-stop-target"},
     {"shot": "every-value-ticked-stop-target"},
     {"choose": "fade-geometry-mode", "item": "Relative"},

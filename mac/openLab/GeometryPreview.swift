@@ -391,164 +391,138 @@ final class GeometryThumbnail: NSView {
     }
 }
 
-/// A Rotation row's axis buttons and the box beside them (QLab 5 manual p. 213; findings: a
-/// vertical drag on a button turns about its axis, up positive, about 0.22 degrees a point; the box
-/// shows the degrees turned since the press, and a number typed there turns that much more).
+/// A Rotation row's three number fields, X, Y and Z (owner decision 2026-11-30; QLab 5 has axis
+/// buttons, manual p. 213). A vertical drag on a field (up positive, about 0.22 degrees a point)
+/// turns the cue's orientation about that stage axis from where it was at the press, the field
+/// counting the degrees, one undo step; a number typed in a field turns that much more about its
+/// axis, once.
 @MainActor
 final class AxisRotationControl: NSObject, NSTextFieldDelegate {
-    let buttons: [AxisButton]
-    let field = GeometryField()
+    let fields: [GeometryField]
     let row: NSStackView
     /// Degrees a point of vertical drag turns.
     static let degreesPerPoint = 0.22
-    /// The axis the box turns about: the last button pressed.
-    private(set) var axis: StageAxis = .z
-    /// A drag's or the box's turn: `degrees` about `axis` since the press; `ended` at its release
-    /// (or the box's commit).
+    /// A drag's or a field's turn: `degrees` about `axis` since the press; `ended` at its release
+    /// (or the field's commit).
     var onTurn: ((StageAxis, Double, _ ended: Bool) -> Void)?
     var onHold: ((Bool) -> Void)?
+    var onRefuse: ((String) -> Void)?
     var isLocked = false {
-        didSet {
-            for b in buttons { b.isEnabled = !isLocked }
-            field.isEnabled = !isLocked
-        }
+        didSet { for f in fields { f.isEnabled = !isLocked } }
+    }
+
+    /// The field of `axis`.
+    func field(_ axis: StageAxis) -> GeometryField { fields[axis.rawValue] }
+
+    private func axis(of f: Any?) -> StageAxis? {
+        fields.firstIndex { $0 === f as AnyObject }.flatMap { StageAxis(rawValue: $0) }
     }
 
     init(prefix: String) {
-        buttons = StageAxis.allCases.map { AxisButton(axis: $0) }
+        fields = StageAxis.allCases.map { _ in GeometryField() }
         row = NSStackView()
         super.init()
-        for b in buttons {
-            b.setAX("\(prefix)-rotation-\(b.axis.key)", label: loc("inspector.geometry.rotation.\(b.axis.key)"))
-            b.toolTip = loc("inspector.geometry.rotation.\(b.axis.key).tip")
-            b.onPress = { [weak self] axis in self?.pressed(axis) }
-            b.onDrag = { [weak self] axis, points, ended in self?.dragged(axis, points: points, ended: ended) }
+        for (f, axis) in zip(fields, StageAxis.allCases) {
+            f.setAX("\(prefix)-rotation-\(axis.key)", label: loc("inspector.geometry.rotation.\(axis.key)"))
+            f.toolTip = loc("inspector.geometry.rotation.\(axis.key).tip")
+            f.delegate = self
+            f.alignment = .right
+            f.controlSize = .small
+            f.font = .monospacedDigitSystemFont(ofSize: NSFont.smallSystemFontSize, weight: .regular)
+            f.widthAnchor.constraint(equalToConstant: 36).isActive = true
+            f.setContentCompressionResistancePriority(.required, for: .horizontal)
+            f.stringValue = "0"
+            f.scrub = GeometryField.Scrub(
+                step: Self.degreesPerPoint, range: -GeometryControls.turnLimit...GeometryControls.turnLimit,
+                whole: false,
+                start: { [weak self] in self?.isLocked == true ? nil : 0 },
+                moved: { [weak self] degrees in self?.dragged(axis, degrees: degrees) },
+                ended: { [weak self] in self?.dragEnded() })
+            let label = NSTextField(labelWithString: axis.key.uppercased())
+            label.font = .systemFont(ofSize: NSFont.smallSystemFontSize, weight: .medium)
+            label.textColor = .secondaryLabelColor
+            label.setContentCompressionResistancePriority(.required, for: .horizontal)
+            let pair = NSStackView(views: [label, f])
+            pair.spacing = 1
+            pair.alignment = .firstBaseline
+            row.addArrangedSubview(pair)
         }
-        field.setAX("\(prefix)-rotation", label: loc("inspector.geometry.field.rotation"))
-        field.toolTip = loc("inspector.geometry.rotation.box.tip")
-        field.delegate = self
-        field.alignment = .right
-        field.controlSize = .small
-        field.font = .monospacedDigitSystemFont(ofSize: NSFont.smallSystemFontSize, weight: .regular)
-        field.widthAnchor.constraint(equalToConstant: 44).isActive = true
-        field.stringValue = "0"
-        for v in buttons as [NSView] + [field] { row.addArrangedSubview(v) }
-        row.spacing = 4
+        row.spacing = 3
+        row.alignment = .firstBaseline
     }
 
-    /// Text typed in the box since it was last applied or cleared: applied once, on Return or on
-    /// leaving the box, never again when the box is left after Return.
-    private(set) var typed = false
+    /// Fields with text typed since it was last applied or cleared: applied once, on Return or on
+    /// leaving the field, never again when it is left after Return.
+    private var typed: Set<Int> = []
+    private var dragging: (axis: StageAxis, degrees: Double)?
 
-    private func pressed(_ axis: StageAxis) {
+    private func dragged(_ axis: StageAxis, degrees: Double) {
         guard !isLocked else { return }
-        self.axis = axis
-        typed = false
-        show("0")
+        if dragging == nil { onHold?(true) }
+        let rounded = (degrees * 10).rounded() / 10
+        dragging = (axis, rounded)
+        typed.remove(axis.rawValue)
+        show(axis, GeometryControls.number(rounded))
+        onTurn?(axis, rounded, false)
     }
 
-    private func dragged(_ axis: StageAxis, points: CGFloat, ended: Bool) {
-        guard !isLocked else { return }
-        let degrees = (Double(points) * Self.degreesPerPoint * 10).rounded() / 10
-        typed = false
-        show(GeometryControls.number(degrees))
-        onTurn?(axis, degrees, ended)
+    private func dragEnded() {
+        guard let last = dragging else { return }
+        dragging = nil
+        onHold?(false)
+        onTurn?(last.axis, last.degrees, true)
     }
 
-    func controlTextDidChange(_ obj: Notification) { typed = true }
+    /// Ends a drag under way, whichever field holds it.
+    func endDrag() { for f in fields { f.endScrub() } }
 
-    func controlTextDidEndEditing(_ obj: Notification) { commit() }
+    func controlTextDidChange(_ obj: Notification) {
+        if let a = axis(of: obj.object) { typed.insert(a.rawValue) }
+    }
+
+    func controlTextDidEndEditing(_ obj: Notification) {
+        if let a = axis(of: obj.object) { commit(a) }
+    }
 
     func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
-        guard selector == #selector(NSResponder.cancelOperation(_:)) else { return false }
+        guard selector == #selector(NSResponder.cancelOperation(_:)), let a = axis(of: control) else { return false }
         // Esc leaves the picture as it is.
-        typed = false
-        show("0")
-        field.currentEditor()?.selectAll(nil)
+        typed.remove(a.rawValue)
+        show(a, "0")
+        field(a).currentEditor()?.selectAll(nil)
         return true
     }
 
-    /// Typed degrees turn that much more about the box's axis (any finite amount; QLab 5 takes
-    /// 400), once: the box keeps showing them, and leaving it after Return applies nothing more.
-    func commit() {
-        guard !isLocked, typed else { return }
-        typed = false
-        let text = field.stringValue.trimmingCharacters(in: .whitespaces)
+    /// Typed degrees turn that much more about the field's axis (any finite amount up to the turn
+    /// limit; QLab 5 takes 400), once: the field keeps showing them, and leaving it after Return
+    /// applies nothing more. A number past the limit, or no number, is refused and the field reads 0.
+    func commit(_ axis: StageAxis) {
+        guard !isLocked, typed.contains(axis.rawValue) else { return }
+        typed.remove(axis.rawValue)
+        let text = field(axis).stringValue.trimmingCharacters(in: .whitespaces)
         guard let v = Double(text), v.isFinite, abs(v) <= GeometryControls.turnLimit else {
-            if !text.isEmpty, Double(text) == nil { onRefuse?(loc("inspector.geometry.notANumber")) }
-            show("0")
+            if !text.isEmpty { onRefuse?(loc("inspector.geometry.notANumber")) }
+            show(axis, "0")
             return
         }
         guard v != 0 else { return }
         onTurn?(axis, v, true)
     }
 
-    var onRefuse: ((String) -> Void)?
-
-    /// Shows 0 with nothing pending, while it is typed in too, and no button held down: a newly
-    /// shown cue, a reset, Take Geometry from Target. The box's axis goes back to Z.
+    /// Shows 0 in every field with nothing pending, while one is typed in too: a newly shown cue,
+    /// a reset, Take Geometry from Target.
     func clear() {
-        typed = false
-        axis = .z
-        show("0")
-        for b in buttons { b.highlight(false) }
+        typed = []
+        for a in StageAxis.allCases { show(a, "0") }
     }
 
-    /// `text` in the box, in its editor too while it is typed in.
-    private func show(_ text: String) {
-        if let editor = field.currentEditor() {
+    /// `text` in the field of `axis`, in its editor too while it is typed in.
+    private func show(_ axis: StageAxis, _ text: String) {
+        let f = field(axis)
+        if let editor = f.currentEditor() {
             editor.string = text
             editor.selectAll(nil)
         }
-        field.stringValue = text
-    }
-}
-
-/// An axis button: a press picks its axis; a vertical drag on it turns about it (up positive).
-final class AxisButton: NSButton {
-    let axis: StageAxis
-    var onPress: ((StageAxis) -> Void)?
-    /// Points dragged up since the press; `ended` at the release.
-    var onDrag: ((StageAxis, CGFloat, _ ended: Bool) -> Void)?
-    private var from: NSPoint?
-
-    init(axis: StageAxis) {
-        self.axis = axis
-        super.init(frame: .zero)
-        title = axis.key.uppercased()
-        bezelStyle = .rounded
-        controlSize = .small
-        font = .systemFont(ofSize: NSFont.smallSystemFontSize, weight: .medium)
-        widthAnchor.constraint(equalToConstant: 36).isActive = true
-        setContentCompressionResistancePriority(.required, for: .horizontal)
-    }
-
-    required init?(coder: NSCoder) { fatalError("not used") }
-
-    override func mouseDown(with event: NSEvent) {
-        guard isEnabled else { return }
-        from = event.locationInWindow
-        onPress?(axis)
-        highlight(true)
-    }
-
-    override func mouseDragged(with event: NSEvent) {
-        guard let from else { return }
-        onDrag?(axis, event.locationInWindow.y - from.y, false)
-    }
-
-    override func mouseUp(with event: NSEvent) {
-        highlight(false)
-        guard let start = from else { return }
-        from = nil
-        let moved = event.locationInWindow.y - start.y
-        if moved != 0 { onDrag?(axis, moved, true) }
-    }
-
-    /// A drag by script (tests, scenarios): `points` up in steps, then the release.
-    func drag(points: [CGFloat]) {
-        onPress?(axis)
-        for p in points.dropLast() { onDrag?(axis, p, false) }
-        if let last = points.last { onDrag?(axis, last, true) }
+        f.stringValue = text
     }
 }

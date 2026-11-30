@@ -166,7 +166,7 @@ extension VideoCueTests {
         await soon("the custom rows show") { self.g.customRows.allSatisfy { !$0.isHidden } }
         XCTAssertEqual(g.styleRow?.isHidden, true)
         XCTAssertEqual(
-            [g.xField, g.yField, g.scaleXField, g.scaleYField, g.rotation.field, g.anchorXField, g.anchorYField]
+            [g.xField, g.yField, g.scaleXField, g.scaleYField, g.rotation.fields[2], g.anchorXField, g.anchorYField]
                 .map(\.stringValue), ["0", "0", "1", "1", "0", "0", "0"])
         XCTAssertEqual(g.cropFields.map(\.stringValue), ["0", "0", "0", "0"])
         for b in [g.positionReset, g.scaleReset, g.rotationReset, g.cropReset, g.anchorReset, g.opacityReset] {
@@ -184,8 +184,7 @@ extension VideoCueTests {
         try typeInto(g.scaleXField, "2")
         await soon("scale 2 x 2") { self.pair(1, "scale") == CGPoint(x: 2, y: 2) }
         XCTAssertEqual(g.scaleYField.stringValue, "2")
-        g.rotation.buttons[2].drag(points: [])
-        try typeInto(g.rotation.field, "30")
+        try typeInto(g.rotation.fields[2], "30")
         await soon("turned") { self.orientation(1).near(.about(.z, 30)) }
         press(g.rotationReset)
         press(g.scaleReset)

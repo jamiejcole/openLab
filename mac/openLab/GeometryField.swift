@@ -1,0 +1,74 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+import AppKit
+
+/// A Geometry number field: taking the focus (Tab included) scrolls it into view when the tab is
+/// too short for every row. With a `scrub` set, a press that moves up or down changes the value
+/// live (up raises it) and ends with the release; a press that does not move edits the text.
+final class GeometryField: NSTextField {
+    /// How a drag on the field changes its value.
+    struct Scrub {
+        /// Value change per point of vertical drag.
+        let step: Double
+        /// The least and most the drag reaches; nil: no limit.
+        let range: ClosedRange<Double>?
+        /// Whole numbers only.
+        let whole: Bool
+        /// The value at the press; nil: nothing to drag from (a press then edits the text).
+        let start: () -> Double?
+        /// The drag's value, at each move.
+        let moved: (Double) -> Void
+        /// The drag ended (the release, or `endScrub`).
+        let ended: () -> Void
+    }
+
+    var scrub: Scrub?
+    /// A press that stays within this many points is a click.
+    static let slop: CGFloat = 3
+    private var press: (y: CGFloat, value: Double)?
+    private(set) var isScrubbing = false
+
+    override func becomeFirstResponder() -> Bool {
+        let took = super.becomeFirstResponder()
+        if took { scrollToVisible(bounds) }
+        return took
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        // While the text is edited the field editor takes the presses, so this is a press on a
+        // field at rest.
+        guard isEnabled, currentEditor() == nil, let scrub, let value = scrub.start() else {
+            return super.mouseDown(with: event)
+        }
+        press = (event.locationInWindow.y, value)
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard let press, let scrub else { return super.mouseDragged(with: event) }
+        let points = event.locationInWindow.y - press.y
+        if !isScrubbing {
+            guard abs(points) > Self.slop else { return }
+            isScrubbing = true
+        }
+        var v = press.value + Double(points) * scrub.step
+        if let r = scrub.range { v = v.clamped(to: r) }
+        v = scrub.whole ? v.rounded() : (v * 1000).rounded() / 1000
+        scrub.moved(v)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        guard press != nil else { return super.mouseUp(with: event) }
+        let scrubbed = isScrubbing
+        endScrub()
+        // A click edits the text, as before.
+        if !scrubbed { window?.makeFirstResponder(self) }
+    }
+
+    /// Ends a drag under way (also when the release was lost).
+    func endScrub() {
+        let was = isScrubbing
+        press = nil
+        isScrubbing = false
+        if was { scrub?.ended() }
+    }
+}

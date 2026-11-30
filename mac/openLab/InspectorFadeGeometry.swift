@@ -218,7 +218,7 @@ final class FadeGeometryPanel: NSObject, NSTextFieldDelegate {
         }
         // Flat boxes (as QLab 5 draws them), so a ticked value's fill shows; a bezelled box draws
         // its own background over the fill.
-        for f in numberFields + [rotation.field] {
+        for f in numberFields + rotation.fields {
             f.isBezeled = false
             f.isBordered = false
             f.drawsBackground = true
@@ -272,6 +272,10 @@ final class FadeGeometryPanel: NSObject, NSTextFieldDelegate {
             c.action = action
         }
         rotation.onTurn = { [weak self] axis, degrees, ended in self?.turned(axis, degrees, ended: ended) }
+        // Dragging up and down, as on the Video cue's tab.
+        for f in [opacityField, xField, yField] { makeDraggable(f, step: 1) }
+        for f in [scaleXField, scaleYField] { makeDraggable(f, step: 0.01) }
+        makeDraggable(rotationField, step: AxisRotationControl.degreesPerPoint)
         layOut()
     }
 
@@ -357,7 +361,7 @@ final class FadeGeometryPanel: NSObject, NSTextFieldDelegate {
             opacityField: v.fadeOpacity, xField: v.fadeTranslation, yField: v.fadeTranslation,
             scaleXField: v.fadeScale, scaleYField: v.fadeScale, rotationField: v.fadeRotation,
         ]
-        for f in numberFields + [rotation.field] {
+        for f in numberFields + rotation.fields {
             f.effectiveAppearance.performAsCurrentDrawingAppearance {
                 f.layer?.borderColor = NSColor.separatorColor.cgColor
             }
@@ -368,9 +372,11 @@ final class FadeGeometryPanel: NSObject, NSTextFieldDelegate {
             f.backgroundColor = on ? Self.tickedFill : .textBackgroundColor
             f.textColor = on ? .white : .controlTextColor
         }
-        rotation.field.drawsBackground = true
-        rotation.field.backgroundColor = v.fadeRotation ? Self.tickedFill : .textBackgroundColor
-        rotation.field.textColor = v.fadeRotation ? .white : .controlTextColor
+        for f in rotation.fields {
+            f.drawsBackground = true
+            f.backgroundColor = v.fadeRotation ? Self.tickedFill : .textBackgroundColor
+            f.textColor = v.fadeRotation ? .white : .controlTextColor
+        }
         let single = v.axis != nil
         rotation.row.isHidden = single
         rotationField.isHidden = !single
@@ -423,6 +429,61 @@ final class FadeGeometryPanel: NSObject, NSTextFieldDelegate {
         return true
     }
 
+    /// Makes `f` change by dragging up and down (live, one undo step per drag, held by `onHold`).
+    private func makeDraggable(_ f: GeometryField, step: Double) {
+        f.scrub = GeometryField.Scrub(
+            step: step, range: range(of: f)?.range, whole: false,
+            start: { [weak self, weak f] in
+                guard let self, let f, !self.isLocked, self.typing == nil else { return nil }
+                return self.value(of: f)
+            },
+            moved: { [weak self, weak f] v in
+                guard let self, let f else { return }
+                self.scrubbed(f, to: v)
+            },
+            ended: { [weak self] in self?.endScrub() })
+    }
+
+    /// The value of `f` as the Fade holds it, for a drag to start from.
+    private func value(of f: NSTextField) -> Double? {
+        switch f {
+        case opacityField: return (shown.opacity * 100).rounded()
+        case xField: return shown.translation.x
+        case yField: return shown.translation.y
+        case scaleXField: return shown.scale.x
+        case scaleYField: return shown.scale.y
+        case rotationField: return shown.rotation
+        default: return nil
+        }
+    }
+
+    private var scrubbing = false
+
+    /// A drag's move: the value goes out at once (one coalesce key per drag).
+    private func scrubbed(_ f: NSTextField, to v: Double) {
+        guard !isLocked else { return }
+        if !scrubbing {
+            scrubbing = true
+            onHold?(true)
+        }
+        let parts = parts(for: f, value: v)
+        guard !parts.isEmpty else { return }
+        onEdit?(parts, "fadeGeometry:scrub:\(InspectorViewController.launchToken):\(drags)")
+    }
+
+    private func endScrub() {
+        guard scrubbing else { return }
+        scrubbing = false
+        drags += 1
+        onHold?(false)
+    }
+
+    /// Ends a drag under way, whatever field holds it.
+    func endScrubbing() {
+        for f in numberFields { (f as? GeometryField)?.endScrub() }
+        rotation.endDrag()
+    }
+
     private func redraw() {
         let texts: [(NSTextField, Double)] = [
             (opacityField, (shown.opacity * 100).rounded()), (xField, shown.translation.x),
@@ -460,6 +521,14 @@ final class FadeGeometryPanel: NSObject, NSTextFieldDelegate {
             redraw()
             return
         }
+        let parts = parts(for: f, value: v)
+        if parts.isEmpty { return redraw() }
+        onEdit?(parts, nil)
+    }
+
+    /// The parts of `geometry` that make `f` read `v` (a value already in range), none when it does.
+    private func parts(for f: NSTextField, value v: Double) -> [String: JSONValue] {
+        let g = shown
         func pair(_ p: CGPoint) -> JSONValue { VideoGeometry.pairJSON(p) }
         var parts: [String: JSONValue] = [:]
         switch f {
@@ -474,8 +543,7 @@ final class FadeGeometryPanel: NSObject, NSTextFieldDelegate {
         case rotationField where v != g.rotation: parts["rotation"] = .double(v)
         default: break
         }
-        if parts.isEmpty { return redraw() }
-        onEdit?(parts, nil)
+        return parts
     }
 
     private func commitDuration() {
