@@ -1899,7 +1899,6 @@ final class ScenarioRunner {
         case .select(let s): return "select \(s.joined(separator: ", "))"
         case .pasteProperties(let s, _): return "paste_properties \(s)"
         case .cuePrompt(let move): return "cue_prompt \(move ? "move" : "select")"
-        case .cuePrompt(let move): return "cue_prompt \(move ? "move" : "select")"
         case .click(let id, _, _, let n): return "\(n == 2 ? "double_click" : "click") \(id)"
         case .drag(let id, _, _, _, let part, _): return "drag \(id)\(partText(part))"
         case .hover(let id, _, let part): return "hover \(id)\(partText(part))"

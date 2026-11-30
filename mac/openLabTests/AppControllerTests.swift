@@ -759,6 +759,31 @@ final class AppControllerTests: XCTestCase {
         XCTAssertTrue(transports(.panic).isEmpty, "the app-scope panic message, not transport: panic")
     }
 
+    /// The Select Cue prompt has no Cancel button: Command-W (and its close control) closes it without a
+    /// panic, where Esc is the panic key. The key goes through the key monitor, then the window's key
+    /// equivalents, as the app dispatches it.
+    func testCommandWClosesTheCuePromptWithNoPanic() async throws {
+        keyDoc = "1"
+        let wc = try XCTUnwrap(app.windows["1"])
+        let window = try XCTUnwrap(wc.window)
+        window.makeKeyAndOrderFront(nil)
+        wc.promptCue(movePlayhead: false)
+        await assertEventually("the prompt is up") { window.attachedSheet != nil }
+        let sheet = try XCTUnwrap(window.attachedSheet)
+        let event = try XCTUnwrap(
+            NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [.command], timestamp: 0,
+                windowNumber: sheet.windowNumber, context: nil, characters: "w", charactersIgnoringModifiers: "w",
+                isARepeat: false, keyCode: 13))
+        let passed = app.handleKeyDown(event)
+        XCTAssertTrue(passed === event, "the monitor lets Command-W on to the window")
+        XCTAssertTrue(sheet.performKeyEquivalent(with: event))
+        await assertEventually("the prompt is closed") { window.attachedSheet == nil }
+        await settle()
+        XCTAssertTrue(panics().isEmpty, "closing the prompt panicked nothing")
+        XCTAssertNil(wc.cuePrompt)
+    }
+
     func testOnlyPlainEscPanics() async throws {
         _ = app.handleKeyDown(try escEvent(flags: .command))
         _ = app.handleKeyDown(try escEvent(keyCode: 0))
@@ -4878,6 +4903,32 @@ final class AppControllerTests: XCTestCase {
         XCTAssertTrue(delegate.validateMenuItem(try layout(.sidebar)))
         app.toggleLayout(.inspector)
         XCTAssertFalse(wc.isVisible(.inspector))
+    }
+
+    /// Command-I (the View menu's Inspector chord) toggles the inspector and is not a key nobody handled:
+    /// the key monitor lets it on to the menu and the system does not beep.
+    func testCommandITogglesTheInspectorWithNoBeep() async throws {
+        keyDoc = "1"
+        var beeps = 0
+        app.beep = { beeps += 1 }
+        let delegate = AppDelegate()
+        delegate.appController = app
+        let wc = try XCTUnwrap(app.windows["1"])
+        let item = try menuItem(#selector(AppDelegate.toggleLayoutArea(_:)), titled: loc("menu.view.inspector"))
+        let event = try XCTUnwrap(
+            NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [.command], timestamp: 0, windowNumber: 0,
+                context: nil, characters: "i", charactersIgnoringModifiers: "i", isARepeat: false, keyCode: 34))
+        XCTAssertEqual(item.keyEquivalent, event.charactersIgnoringModifiers)
+        XCTAssertEqual(item.keyEquivalentModifierMask, event.modifierFlags.intersection(.deviceIndependentFlagsMask))
+        XCTAssertTrue(delegate.validateMenuItem(item))
+        let before = wc.isVisible(.inspector)
+        XCTAssertTrue(app.handleKeyDown(event) === event, "the monitor passes it on to the menu")
+        delegate.toggleLayoutArea(item)
+        XCTAssertNotEqual(wc.isVisible(.inspector), before)
+        delegate.toggleLayoutArea(item)
+        XCTAssertEqual(wc.isVisible(.inspector), before)
+        XCTAssertEqual(beeps, 0)
     }
 
     // MARK: View > Warnings and Tools > Jump to Targets

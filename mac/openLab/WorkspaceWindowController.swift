@@ -625,7 +625,7 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
         guard let window else { return }
         let sheet = CuePromptSheet(
             titleKey: movePlayhead ? "menu.view.movePlayheadToCue" : "menu.view.selectCue",
-            hasPlayhead: !movePlayhead, playheadAvailable: playheadCueNumber != nil)
+            hasPlayhead: !movePlayhead, playheadAvailable: standingByCue != nil)
         cuePrompt = sheet
         sheet.window.appearance = window.appearance
         sheet.onDone = { [weak self] number, usePlayhead in
@@ -639,11 +639,6 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
             showNotice(problem)
         }
         if let presentSheet { presentSheet(sheet.window) } else { StandBack.beginSheet(sheet.window, on: window) }
-    }
-
-    /// The number of the playhead's cue in the shown list; nil with none or an unnumbered one.
-    var playheadCueNumber: String? {
-        standingByCue.flatMap { store.model?.cue($0)?.number }
     }
 
     /// The dialog's answer for Select Cue / Move Playhead to Cue. Nil: done; else the notice to show.

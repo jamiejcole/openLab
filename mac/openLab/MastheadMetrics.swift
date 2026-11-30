@@ -13,7 +13,6 @@ struct MastheadMetrics: Equatable {
     var goFontSize: CGFloat
     var standbyFontSize: CGFloat
     var notesFontSize: CGFloat
-    var notesHeight: CGFloat
     /// The masthead's whole height: its taller column plus the margins.
     var height: CGFloat
 
@@ -36,7 +35,7 @@ struct MastheadMetrics: Equatable {
         let tall = max(go.height, column)
         return MastheadMetrics(
             goSize: NSSize(width: go.width, height: tall), goFontSize: min(go.height * 0.5, go.width * 0.4),
-            standbyFontSize: standby, notesFontSize: notesFont.rounded(), notesHeight: tall - standbyBox - 6,
+            standbyFontSize: standby, notesFontSize: notesFont.rounded(),
             height: tall + 20)
     }
 }

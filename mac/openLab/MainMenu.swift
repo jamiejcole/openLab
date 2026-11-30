@@ -271,7 +271,7 @@ enum MainMenu {
         LayoutArea.allCases.indices.contains(item.tag) ? LayoutArea.allCases[item.tag] : nil
     }
 
-    /// QLab's View menu, the parts openLab has: the layout toggles (Shift-Cmd-I Inspector, Cmd-L Sidebar),
+    /// QLab's View menu, the parts openLab has: the layout toggles (Cmd-I Inspector, Cmd-L Sidebar),
     /// selection and playhead movement, Move Selected Cues, Edit / Show Mode.
     private static func viewMenu() -> NSMenu {
         func area(_ key: String, _ area: LayoutArea, _ keyEquivalent: String = "") -> NSMenuItem {
@@ -295,7 +295,7 @@ enum MainMenu {
                     item("menu.view.enterFullScreen", #selector(AppDelegate.toggleWorkspaceFullScreen(_:)), "f"),
                     shiftCmd),
                 .separator(),
-                chord(area("menu.view.inspector", .inspector, "i"), shiftCmd),
+                chord(area("menu.view.inspector", .inspector, "i"), cmd),
                 area("menu.view.toolbar", .toolbar),
                 area("menu.view.masthead", .masthead),
                 area("menu.view.sidebar", .sidebar, "l"),

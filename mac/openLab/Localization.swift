@@ -45,6 +45,7 @@ enum AX {
     static let cuePromptField = "cue-prompt-field"
     static let cuePromptPlayhead = "cue-prompt-playhead"
     static let cuePromptOK = "cue-prompt-ok"
+    static let cuePromptClose = "cue-prompt-close"
     static let loadBar = "load-time-bar"
     static let loadField = "load-time-field"
     static let loadSlider = "load-time-slider"

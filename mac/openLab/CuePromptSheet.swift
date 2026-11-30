@@ -3,8 +3,9 @@
 import AppKit
 
 /// The sheet of View > Select Cue and View > Move Playhead to Cue: a cue-number field with one button
-/// under it (the sheet has no Cancel button; Esc closes it). Select Cue adds a second button under a rule,
-/// which takes the playhead's cue.
+/// under it. There is no Cancel button; a small close control in the corner and Command-W close it without
+/// a panic (Esc closes it too, and is still the panic key everywhere). Select Cue adds a second button
+/// under a rule, which takes the playhead's cue.
 @MainActor
 final class CuePromptSheet {
     let window: CuePromptWindow
@@ -13,15 +14,19 @@ final class CuePromptSheet {
     /// Select Cue's "Select Playhead" button; nil for Move Playhead to Cue.
     let playhead: NSButton?
 
-    /// The text typed when the primary button (or Return) answered; nil when Esc closed the sheet.
+    /// The corner control that closes the sheet without answering.
+    let close: NSButton
+
+    /// The text typed when the primary button (or Return) answered; nil when the sheet was closed.
     var onDone: ((_ number: String?, _ usePlayhead: Bool) -> Void)?
 
     init(titleKey key: String, hasPlayhead: Bool, playheadAvailable: Bool) {
         window = CuePromptWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 300, height: hasPlayhead ? 150 : 100),
+            contentRect: NSRect(x: 0, y: 0, width: 300, height: hasPlayhead ? 162 : 112),
             styleMask: [.titled], backing: .buffered, defer: true)
         primary = NSButton(title: loc(key + ".ok"), target: nil, action: nil)
         playhead = hasPlayhead ? NSButton(title: loc("cue.prompt.playhead"), target: nil, action: nil) : nil
+        close = NSButton(title: "", target: nil, action: nil)
         window.title = loc(key + ".title")
         window.isReleasedWhenClosed = false
 
@@ -34,6 +39,14 @@ final class CuePromptSheet {
         primary.setAccessibilityIdentifier(AX.cuePromptOK)
         primary.target = self
         primary.action = #selector(primaryPressed)
+
+        close.image = NSImage(systemSymbolName: "xmark.circle", accessibilityDescription: loc("cue.prompt.close"))
+        close.imagePosition = .imageOnly
+        close.isBordered = false
+        close.setAccessibilityLabel(loc("cue.prompt.close"))
+        close.setAccessibilityIdentifier(AX.cuePromptClose)
+        close.target = self
+        close.action = #selector(closePressed)
 
         let top = NSStackView(views: [label, field])
         top.spacing = 8
@@ -68,8 +81,14 @@ final class CuePromptSheet {
         NSLayoutConstraint.activate([
             content.leadingAnchor.constraint(equalTo: holder.leadingAnchor, constant: 20),
             content.trailingAnchor.constraint(equalTo: holder.trailingAnchor, constant: -20),
-            content.topAnchor.constraint(equalTo: holder.topAnchor, constant: 18),
+            content.topAnchor.constraint(equalTo: holder.topAnchor, constant: 30),
             content.bottomAnchor.constraint(equalTo: holder.bottomAnchor, constant: -16),
+        ])
+        close.translatesAutoresizingMaskIntoConstraints = false
+        holder.addSubview(close)
+        NSLayoutConstraint.activate([
+            close.leadingAnchor.constraint(equalTo: holder.leadingAnchor, constant: 8),
+            close.topAnchor.constraint(equalTo: holder.topAnchor, constant: 6),
         ])
         window.contentView = holder
         window.initialFirstResponder = field
@@ -77,6 +96,7 @@ final class CuePromptSheet {
     }
 
     @objc private func primaryPressed() { finish(field.stringValue, false) }
+    @objc private func closePressed() { finish(nil, false) }
     @objc private func playheadPressed() { finish(nil, true) }
 
     private func finish(_ number: String?, _ usePlayhead: Bool) {
@@ -87,7 +107,7 @@ final class CuePromptSheet {
     }
 }
 
-/// The sheet's window: Esc closes it (a plain window answers Esc with the system's no-such-key beep).
+/// The sheet's window: Esc and Command-W close it (a plain window answers Esc with the system's no-such-key beep).
 final class CuePromptWindow: NSWindow {
     var onEscape: (() -> Void)?
 
@@ -100,6 +120,17 @@ final class CuePromptWindow: NSWindow {
         }
         super.sendEvent(event)
     }
+
+    override func performKeyEquivalent(with event: NSEvent) -> Bool {
+        let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        if event.type == .keyDown, mods == [.command], event.charactersIgnoringModifiers == "w" {
+            onEscape?()
+            return true
+        }
+        return super.performKeyEquivalent(with: event)
+    }
+
+    override func performClose(_ sender: Any?) { onEscape?() }
 
     override func cancelOperation(_ sender: Any?) { onEscape?() }
 }

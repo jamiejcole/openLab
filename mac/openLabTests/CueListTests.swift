@@ -8031,6 +8031,23 @@ extension PlayheadFlowTests {
         XCTAssertFalse(wc.loadTime.isOpen)
     }
 
+    /// Flow: GO on the last cue moves the playhead off the end of the list; a GO with no cue at the playhead
+    /// does nothing, and the Warnings list and its count stay as they were.
+    func testAGoPastTheEndOfTheListLeavesTheWarningsUnchanged() async throws {
+        try await threeCues()
+        click(cues[2])
+        try await assertAllOn(cues[2])
+        try await space()
+        await assertEventually("the playhead is past the end") { self.store.playheads[self.list] == nil }
+        let rows = WarningRows.make(store: store).count
+        let listed = store.runtimeWarnings.count
+        let before = goes()
+        try await space()
+        XCTAssertEqual(goes(), before + 1, "the GO was sent and answered")
+        XCTAssertEqual(store.runtimeWarnings.count, listed)
+        XCTAssertEqual(WarningRows.make(store: store).count, rows)
+    }
+
     // MARK: Select Cue
 
     private func buttons(in view: NSView) -> [NSButton] {
@@ -8054,29 +8071,43 @@ extension PlayheadFlowTests {
         let sheet = try await cueSheet(movePlayhead: false)
         let view = try XCTUnwrap(sheet.contentView)
         let titles = buttons(in: view).map(\.title)
-        XCTAssertEqual(Set(titles), [loc("menu.view.selectCue.ok"), loc("cue.prompt.playhead")])
-        XCTAssertEqual(titles.count, 2, "no Cancel button")
+        XCTAssertEqual(
+            Set(titles.filter { !$0.isEmpty }), [loc("menu.view.selectCue.ok"), loc("cue.prompt.playhead")])
+        XCTAssertEqual(titles.filter { !$0.isEmpty }.count, 2, "no Cancel button")
         let field = try XCTUnwrap(sheetField(AX.cuePromptField, in: view))
         let number = try XCTUnwrap(store.model?.cue(cues[2])?.number)
         field.stringValue = number
-        let ok = try XCTUnwrap(buttons(in: view).first { $0.accessibilityIdentifier() == AX.cuePromptOK })
-        XCTAssertEqual(ok.keyEquivalent, "\r")
-        ok.performClick(nil)
+        XCTAssertTrue(sheet.performKeyEquivalent(with: try returnEvent(in: sheet)), "Return presses the primary button")
         await assertEventually("that cue is selected") { self.wc.cueList.selectedIDs() == [self.cues[2]] }
         XCTAssertNil(wc.window?.attachedSheet)
     }
 
+    private func returnEvent(in window: NSWindow) throws -> NSEvent {
+        try XCTUnwrap(
+            NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
+                context: nil, characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36))
+    }
+
     func testTheSelectCueWindowsPlayheadButtonSelectsThePlayheadsCue() async throws {
         try await threeCues()
-        click(cues[1])
-        try await assertAllOn(cues[1])
+        // With the lock off the selection can differ from the playhead: the playhead on cue 2, cue 1 selected.
+        guard case .success = await store.send(command: .setSwitch(.lockPlayhead, false)) else {
+            return XCTFail("setting")
+        }
+        await assertEventually("the lock is off") { self.store.isOn(.lockPlayhead) == false }
+        wc.cueList.setPlayhead(cues[1])
+        await playheadSettled(on: cues[1])
+        click(cues[0])
+        await sync()
+        XCTAssertEqual(store.playheads[list], cues[1])
+        XCTAssertEqual(wc.cueList.selectedIDs(), [cues[0]])
         let sheet = try await cueSheet(movePlayhead: false)
         let view = try XCTUnwrap(sheet.contentView)
         let playhead = try XCTUnwrap(buttons(in: view).first { $0.accessibilityIdentifier() == AX.cuePromptPlayhead })
         XCTAssertTrue(playhead.isEnabled)
         XCTAssertEqual(playhead.keyEquivalent, "p")
         XCTAssertEqual(playhead.keyEquivalentModifierMask, [.command])
-        wc.cueList.selectAsUser([cues[0]])
         playhead.performClick(nil)
         await assertEventually("the playhead's cue is selected") { self.wc.cueList.selectedIDs() == [self.cues[1]] }
         XCTAssertNil(wc.window?.attachedSheet)
@@ -8090,7 +8121,8 @@ extension PlayheadFlowTests {
         try await assertAllOn(cues[1])
         let sheet = try await cueSheet(movePlayhead: true)
         let view = try XCTUnwrap(sheet.contentView)
-        XCTAssertEqual(buttons(in: view).map(\.title), [loc("menu.view.movePlayheadToCue.ok")])
+        XCTAssertEqual(
+            buttons(in: view).map(\.title).filter { !$0.isEmpty }, [loc("menu.view.movePlayheadToCue.ok")])
         let field = try XCTUnwrap(sheetField(AX.cuePromptField, in: view))
         field.stringValue = try XCTUnwrap(store.model?.cue(cues[2])?.number)
         let esc = try XCTUnwrap(
@@ -8102,6 +8134,20 @@ extension PlayheadFlowTests {
         await assertEventually("the sheet is gone") { self.wc.window?.attachedSheet == nil }
         await sync()
         XCTAssertEqual(store.playheads[list], cues[1], "Esc moved nothing")
+    }
+
+    /// The corner close control closes the prompt, answers nothing and moves nothing.
+    func testTheCuePromptsCloseControlClosesItAndMovesNothing() async throws {
+        try await threeCues()
+        let sheet = try await cueSheet(movePlayhead: true)
+        let view = try XCTUnwrap(sheet.contentView)
+        let close = try XCTUnwrap(buttons(in: view).first { $0.accessibilityIdentifier() == AX.cuePromptClose })
+        try XCTUnwrap(sheetField(AX.cuePromptField, in: view)).stringValue = try XCTUnwrap(
+            store.model?.cue(cues[2])?.number)
+        close.performClick(nil)
+        await assertEventually("the sheet is gone") { self.wc.window?.attachedSheet == nil }
+        await sync()
+        XCTAssertEqual(store.playheads[list], cues[0])
     }
 
     // MARK: Menus

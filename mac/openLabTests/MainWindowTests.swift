@@ -904,7 +904,6 @@ final class MainWindowTests: XCTestCase {
         XCTAssertEqual(show.goSize.width, 144)
         XCTAssertGreaterThanOrEqual(show.goSize.height, 104)
         XCTAssertEqual(show.standbyFontSize, edit.standbyFontSize * 2)
-        XCTAssertGreaterThan(show.notesHeight, edit.notesHeight * 1.6)
         XCTAssertEqual(show.notesFontSize / edit.notesFontSize, 1.7, accuracy: 0.1)
         XCTAssertGreaterThan(show.height, edit.height)
         // The GO button must still fit inside its masthead.

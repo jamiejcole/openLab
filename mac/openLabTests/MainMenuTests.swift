@@ -13,9 +13,9 @@ final class MainMenuTests: XCTestCase {
         XCTAssertEqual(titles, ["openLab", "File", "Edit", "Cues", "Tools", "View", "Window", "Help"])
     }
 
-    /// Flow: the menu bar has no Transport menu (QLab has none); View has the inspector on Shift-Command-I, and
+    /// Flow: the menu bar has no Transport menu (QLab has none); View has the inspector on Command-I, and
     /// the next and previous sequence items show their keys, = and -.
-    func testThereIsNoTransportMenuTheInspectorIsShiftCommandIAndTheSequenceItemsShowTheirKeys() throws {
+    func testThereIsNoTransportMenuTheInspectorIsCommandIAndTheSequenceItemsShowTheirKeys() throws {
         let menus = MainMenu.make()
         XCTAssertNil(menus.bar.items.first { $0.submenu?.title == "Transport" })
         let items = allItems(menus.bar)
@@ -27,7 +27,7 @@ final class MainMenuTests: XCTestCase {
             menus.view.items.first { $0.action == #selector(AppDelegate.toggleLayoutArea(_:)) })
         XCTAssertEqual(inspector.title, loc("menu.view.inspector"))
         XCTAssertEqual(inspector.keyEquivalent, "i")
-        XCTAssertEqual(inspector.keyEquivalentModifierMask, [.command, .shift])
+        XCTAssertEqual(inspector.keyEquivalentModifierMask, [.command])
         let next = try XCTUnwrap(
             menus.view.items.first { $0.action == #selector(AppDelegate.movePlayheadNextSequence(_:)) })
         let previous = try XCTUnwrap(
@@ -39,7 +39,7 @@ final class MainMenuTests: XCTestCase {
         let chords = HotkeyRules.menuChords(in: menus.bar)
         XCTAssertFalse(chords.contains(KeyChord("=")))
         XCTAssertFalse(chords.contains(KeyChord("-")))
-        XCTAssertTrue(chords.contains(KeyChord("i", [.command, .shift])))
+        XCTAssertTrue(chords.contains(KeyChord("i", [.command])))
     }
 
     /// QLab's order: the workspace's files and settings after Save As; Jump to Targets with the
