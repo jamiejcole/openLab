@@ -1,5 +1,5 @@
 {
-  "about": "A Fade aimed at a Video cue (#870): its Geometry tab in QLab 5's columns; the rotation ticked with a single axis (Z, 90) and as a 3D turn dragged on Y; the target's own placement taken with Take Geometry from Target; ticked rows' boxes highlighted; the Fade run on the playing target with the stage read back; a Fade with no target (plain preview); light appearance and the least window.",
+  "about": "A Fade aimed at a Video cue (#870): its Geometry tab in QLab 5's columns; the rotation ticked with a single axis (Z, 90) and as a 3D turn dragged on Y then 146 typed in Y (reading back as X 180, Y 34, Z 180, the same turn); the target's own placement taken with Take Geometry from Target; ticked rows' boxes highlighted; the Fade run on the playing target with the stage read back; a Fade with no target (plain preview); light appearance and the least window.",
   "show": "VideoSound",
   "displays": "V1:1920x1080",
   "media": {

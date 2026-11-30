@@ -106,7 +106,7 @@ final class GeometryControls: NSObject, NSTextFieldDelegate {
     /// The file whose frame the thumbnail holds or is being read for, so a render that keeps the
     /// file reads nothing.
     var shownMedia: String?
-    /// The cue drawn last: a newly shown one clears the rotation box.
+    /// The cue drawn last: a newly shown one drops what was typed in the rotation fields.
     var shownCue: ModelID?
     /// The scroll view the two columns sit in (set when the tab is built).
     weak var scroll: NSScrollView?
@@ -137,8 +137,6 @@ final class GeometryControls: NSObject, NSTextFieldDelegate {
     private var typing: NSTextField?
     private var drags = 0
     private var scrubbing = false
-    /// The orientation a rotation drag began from.
-    private var turnFrom: Orientation?
     private var scrollGesture: (key: Int, last: Date)?
     var isLocked = false {
         didSet {
@@ -235,7 +233,7 @@ final class GeometryControls: NSObject, NSTextFieldDelegate {
         }
         thumbnail.onDrag = { [weak self] moved, ended in self?.dragged(to: moved, ended: ended) }
         thumbnail.onScale = { [weak self] scale in self?.scrolled(to: scale) }
-        rotation.onTurn = { [weak self] axis, degrees, ended in self?.turned(axis, degrees, ended: ended) }
+        rotation.onTurn = { [weak self] orientation, ended in self?.turned(orientation, ended: ended) }
     }
 
     // MARK: Showing
@@ -266,6 +264,7 @@ final class GeometryControls: NSObject, NSTextFieldDelegate {
         thumbnail.hasStage = stage != nil
         thumbnail.picture = picture
         thumbnail.geometry = g
+        rotation.show(g.orientation)
     }
 
     /// The range a field takes, as the engine enforces it (core `video_geometry.rs`; the app's
@@ -478,8 +477,8 @@ final class GeometryControls: NSObject, NSTextFieldDelegate {
         let g = shown
         let d = VideoGeometry()
         var fields: [String: JSONValue] = [:]
-        // The box reads 0 after a reset, whether or not the picture was turned.
-        if sender === rotationReset { rotation.clear() }
+        // A reset drops a typed angle not yet applied, whether or not the picture was turned.
+        if sender === rotationReset { rotation.dropTyped() }
         switch sender {
         case modePopup:
             let fill = modePopup.indexOfSelectedItem == 0
@@ -549,14 +548,12 @@ final class GeometryControls: NSObject, NSTextFieldDelegate {
             "geometry:scroll:\(InspectorViewController.launchToken):\(scrollGesture?.key ?? 0)")
     }
 
-    /// A rotation drag's move, or a typed turn: the picture turns `degrees` about `axis` from where
-    /// it was at the press; a drag's moves are one undo step.
-    func turned(_ axis: StageAxis, _ degrees: Double, ended: Bool) {
+    /// A rotation drag's move, or a typed angle: the picture's new orientation; a drag's moves are
+    /// one undo step.
+    func turned(_ orientation: Orientation, ended: Bool) {
         guard !isLocked else { return }
-        let from = turnFrom ?? shown.orientation
-        turnFrom = ended ? nil : from
         var g = shown
-        g.orientation = from.then(.about(axis, degrees))
+        g.orientation = orientation
         render(g, stage: thumbnail.stage, picture: thumbnail.picture)
         onEdit?(["orientation": g.orientation.json], "geometry:turn:\(InspectorViewController.launchToken):\(drags)")
         if ended { drags += 1 }
@@ -567,7 +564,7 @@ extension InspectorViewController {
     /// The Geometry tab (QLab 5 manual pp. 212-214; UI map `inspector.video.geometry`, its demo
     /// captures): three columns as QLab lays them out. Left: mode over layer, and in custom mode
     /// the crop as four boxes in a cross. Middle: opacity, its reset and smoothing; under them the
-    /// style (fill stage) or translation, scale with its lock, rotation's axis buttons and anchor,
+    /// style (fill stage) or translation, scale with its lock, rotation's X, Y and Z fields and anchor,
     /// each with a reset (custom). Right: the preview, taking what is left.
     func geometryTab() -> NSTabViewItem {
         let g = geometry
@@ -658,7 +655,7 @@ extension InspectorViewController {
         let picture = store.mediaDurations[cue.id]?.picture.map { CGSize(width: $0.width, height: $0.height) }
         if geometry.shownCue != cue.id {
             geometry.shownCue = cue.id
-            geometry.rotation.clear()
+            geometry.rotation.dropTyped()
         }
         geometry.render(VideoGeometry(kind: cue.raw["kind"]), stage: stage, picture: picture)
         // A picture not probed yet (no file, missing) is drawn as the stage's shape, named.

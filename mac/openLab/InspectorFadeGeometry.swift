@@ -97,7 +97,7 @@ struct FadeGeometryValues: Equatable {
 /// The Fade cue's Geometry tab, laid out as QLab's (UI map `inspector.fade.geometry`, its demo
 /// captures): on the left the Curve/Path switch and Set Geometry from Target, at its foot the stop
 /// flag, how the values are read and Preview; in the middle a tick box per value with its fields
-/// and a reset, the rotation's axis buttons (or a single axis's degrees) and its type under them;
+/// and a reset, the rotation's X, Y and Z fields (or a single axis's degrees) and its type under them;
 /// on the right the target's picture where the Fade leaves it. In Path mode the middle and right
 /// hold the path's canvas and settings (`FadePathPanel`). Each change goes out through `onEdit` as
 /// the parts of `geometry` it changed.
@@ -117,7 +117,7 @@ final class FadeGeometryPanel: NSObject, NSTextFieldDelegate {
     let yField = GeometryField()
     let scaleXField = GeometryField()
     let scaleYField = GeometryField()
-    /// A single-axis turn's degrees (shown in place of the axis buttons).
+    /// A single-axis turn's degrees (shown in place of the X, Y and Z fields).
     let rotationField = GeometryField()
     let rotation = AxisRotationControl(prefix: "fade-geometry")
     let rotationTypePopup = NSPopUpButton()
@@ -171,7 +171,6 @@ final class FadeGeometryPanel: NSObject, NSTextFieldDelegate {
     private var target: VideoGeometry?
     /// The field being typed in: a redraw leaves its text alone.
     private var typing: NSTextField?
-    private var turnFrom: Orientation?
     private var drags = 0
     var isLocked = false { didSet { applyLock() } }
 
@@ -271,7 +270,7 @@ final class FadeGeometryPanel: NSObject, NSTextFieldDelegate {
             c.target = self
             c.action = action
         }
-        rotation.onTurn = { [weak self] axis, degrees, ended in self?.turned(axis, degrees, ended: ended) }
+        rotation.onTurn = { [weak self] orientation, ended in self?.turned(orientation, ended: ended) }
         // Dragging up and down, as on the Video cue's tab.
         for f in [opacityField, xField, yField] { makeDraggable(f, step: 1) }
         for f in [scaleXField, scaleYField] { makeDraggable(f, step: 0.01) }
@@ -377,6 +376,7 @@ final class FadeGeometryPanel: NSObject, NSTextFieldDelegate {
             f.backgroundColor = v.fadeRotation ? Self.tickedFill : .textBackgroundColor
             f.textColor = v.fadeRotation ? .white : .controlTextColor
         }
+        rotation.show(v.orientation)
         let single = v.axis != nil
         rotation.row.isHidden = single
         rotationField.isHidden = !single
@@ -565,8 +565,8 @@ final class FadeGeometryPanel: NSObject, NSTextFieldDelegate {
         let g = shown
         let d = FadeGeometryValues()
         var parts: [String: JSONValue] = [:]
-        // The box reads 0 after a reset, whether or not the picture was turned.
-        if sender === rotationReset { rotation.clear() }
+        // A reset drops a typed angle not yet applied, whether or not the picture was turned.
+        if sender === rotationReset { rotation.dropTyped() }
         switch sender {
         case opacityCheck: parts["fade_opacity"] = .bool(opacityCheck.state == .on)
         case translationCheck: parts["fade_translation"] = .bool(translationCheck.state == .on)
@@ -586,13 +586,10 @@ final class FadeGeometryPanel: NSObject, NSTextFieldDelegate {
         onEdit?(parts, nil)
     }
 
-    /// An axis button's drag or its box: the Fade's 3D orientation turns that much from where it
-    /// was at the press; a drag's moves are one undo step.
-    func turned(_ axis: StageAxis, _ degrees: Double, ended: Bool) {
+    /// A rotation field's drag or typed angle: the Fade's 3D orientation (where it turns its target
+    /// to, or by in a relative Fade) becomes `turned`; a drag's moves are one undo step.
+    func turned(_ turned: Orientation, ended: Bool) {
         guard !isLocked else { return }
-        let from = turnFrom ?? shown.orientation
-        turnFrom = ended ? nil : from
-        let turned = from.then(.about(axis, degrees))
         shown.orientation = turned
         thumbnail.geometry = shown.applied(to: target ?? VideoGeometry(), relative: relative)
         onEdit?(["orientation": turned.json], "fadeGeometry:turn:\(InspectorViewController.launchToken):\(drags)")
@@ -675,7 +672,7 @@ extension InspectorViewController {
         let picture = target.flatMap { store.mediaDurations[$0.id]?.picture }.map {
             CGSize(width: $0.width, height: $0.height)
         }
-        if fadeGeometry.path.cueID != cue.id { fadeGeometry.rotation.clear() }
+        if fadeGeometry.path.cueID != cue.id { fadeGeometry.rotation.dropTyped() }
         fadeGeometry.path.cueID = cue.id
         fadeGeometry.show(
             kind: kind, target: target.map { VideoGeometry(kind: $0.raw["kind"]) }, stage: stage, picture: picture)
@@ -715,7 +712,7 @@ extension InspectorViewController {
             let target = fadeVideoTarget(cue, model: model)
         else { return }
         let g = VideoGeometry(kind: target.raw["kind"])
-        fadeGeometry.rotation.clear()
+        fadeGeometry.rotation.dropTyped()
         sendFadeGeometry([
             "geometry": .object([
                 "opacity": .double(g.opacity), "translation": VideoGeometry.pairJSON(g.translation),

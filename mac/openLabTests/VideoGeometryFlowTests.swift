@@ -77,6 +77,10 @@ extension VideoCueTests {
 
     var vg: GeometryControls { wc.inspector.geometry }
 
+    /// What the X, Y and Z rotation fields read.
+    func angles(_ r: AxisRotationControl) -> [String] { r.fields.map(\.stringValue) }
+    func angles(of g: GeometryControls) -> [String] { angles(g.rotation) }
+
     // MARK: Columns
 
     /// Flow "Least height": the inspector dragged to its least height, the custom fields are
@@ -383,6 +387,7 @@ extension VideoCueTests {
         XCTAssertEqual(store.cueStates[Self.still]?.state, .running, "the cue plays on")
         _ = await store.undo()
         await soon("one undo: upright") { self.orientation(of: Self.still).isUpright }
+        await soon("the fields read it again") { self.angles(of: self.vg) == ["0", "0", "0"] }
     }
 
     /// Flow "Video rotation about X and Y" (signs from the captures): X tips the top edge toward the
@@ -422,17 +427,19 @@ extension VideoCueTests {
         XCTAssertEqual(mirrored, ["green", "red"], "mirrored")
     }
 
-    /// Flow "Rotation typed" (amended: typed degrees add, any amount): Y then 45 turns 45 about Y
-    /// from where it was, the box shows 45; 400 is taken; Esc leaves the picture as it is.
+    /// Flow "Rotation typed" (amended 2026-12-01: a typed number sets the angle): 45 in Y turns the
+    /// picture to 45 about Y, the field reads 45; 400 is taken and reads back as 40; Esc leaves the
+    /// picture as it is.
     func testRotationTyped() async throws {
         try await openVideoShow()
         await customStill()
         try await show(Self.still, tab: "geometry")
         try typeInto(vg.rotation.fields[1], "45")
         await soon("45 about Y") { self.orientation(of: Self.still).near(.about(.y, 45)) }
-        XCTAssertEqual(vg.rotation.fields[1].stringValue, "45")
+        XCTAssertEqual(angles(of: vg), ["0", "45", "0"])
         try typeInto(vg.rotation.fields[1], "400")
-        await soon("400 more") { self.orientation(of: Self.still).near(.about(.y, 445)) }
+        await soon("at 400, which is 40") { self.orientation(of: Self.still).near(.about(.y, 40)) }
+        await soon("reads 40") { self.angles(of: self.vg) == ["0", "40", "0"] }
         let before = orientation(of: Self.still)
         let window = try XCTUnwrap(wc.window)
         XCTAssertTrue(window.makeFirstResponder(vg.rotation.fields[1]))
@@ -442,11 +449,12 @@ extension VideoCueTests {
         window.makeFirstResponder(nil)
         await sync()
         XCTAssertTrue(orientation(of: Self.still).near(before), "Esc leaves it")
+        XCTAssertEqual(angles(of: vg), ["0", "40", "0"], "and the field reads its angle again")
     }
 
-    /// A typed turn applies once, on Return: leaving the box afterwards (another cue selected)
-    /// turns nothing more and adds no undo step; the box reads 0 for the next cue shown, with no
-    /// axis button left held, and after a reset even with the picture already upright.
+    /// A typed angle applies once, on Return: leaving the field afterwards (another cue selected)
+    /// turns nothing more and adds no undo step; the fields read the next cue's angles, and after a
+    /// reset the upright picture's.
     func testATypedTurnAppliesOnceAndTheBoxClearsForTheNextCue() async throws {
         try await openVideoShow()
         await customStill()
@@ -459,20 +467,105 @@ extension VideoCueTests {
         await soon("the movie shown") { self.vg.shownCue == Self.movie }
         await sync()
         XCTAssertTrue(orientation(of: Self.still).near(.about(.y, 30)), "turned once")
-        XCTAssertEqual(vg.rotation.fields.map(\.stringValue), ["0", "0", "0"], "a newly shown cue reads 0")
+        XCTAssertEqual(angles(of: vg), ["0", "0", "0"], "the upright movie reads 0")
         _ = await store.undo()
         await soon("one undo step") { self.orientation(of: Self.still).isUpright }
-        // A box typed back to upright still reads 0 after a reset that changes nothing.
+        // 15 then -15 about Z is at -15, not back upright; a reset makes it upright.
         click(Self.still)
         await soon { self.vg.shownCue == Self.still }
         try typeInto(vg.rotation.fields[2], "15")
         await soon("15 about Z") { self.orientation(of: Self.still).near(.about(.z, 15)) }
         try typeInto(vg.rotation.fields[2], "-15")
-        await soon("upright") { self.orientation(of: Self.still).isUpright }
-        XCTAssertEqual(vg.rotation.fields[2].stringValue, "-15")
+        await soon("at -15 about Z") { self.orientation(of: Self.still).near(.about(.z, -15)) }
+        XCTAssertEqual(angles(of: vg), ["0", "0", "-15"])
         press(vg.rotationReset)
+        await soon("upright") { self.orientation(of: Self.still).isUpright }
+        await soon("after a reset") { self.angles(of: self.vg) == ["0", "0", "0"] }
+    }
+
+    /// Flow "Rotation angle typed" (owner decision 2026-12-01): 45 typed in Z on an upright cue sets a
+    /// 45 degree turn about Z and Z reads 45; 45 typed again sends nothing (no undo step added);
+    /// the typed angle is one undo step, and the fields read the angle again after undo and redo.
+    func testATypedAngleSetsTheOrientation() async throws {
+        try await openVideoShow()
+        await customStill()
+        try await show(Self.still, tab: "geometry")
+        try typeInto(vg.rotation.fields[2], "45")
+        await soon("45 about Z") { self.orientation(of: Self.still).near(.about(.z, 45), tolerance: 1e-9) }
+        await soon("Z reads 45") { self.angles(of: self.vg) == ["0", "0", "45"] }
+        let stored = orientation(of: Self.still)
+        try typeInto(vg.rotation.fields[2], "45")
         await sync()
-        XCTAssertEqual(vg.rotation.fields.map(\.stringValue), ["0", "0", "0"], "after a reset")
+        XCTAssertEqual(orientation(of: Self.still), stored, "the same angle again changes nothing")
+        XCTAssertEqual(angles(of: vg), ["0", "0", "45"])
+        _ = await store.undo()
+        await soon("one undo step: upright") { self.orientation(of: Self.still).isUpright }
+        await soon("the fields read it again") { self.angles(of: self.vg) == ["0", "0", "0"] }
+        _ = await store.redo()
+        await soon("redone") { self.orientation(of: Self.still).near(stored) }
+        await soon { self.angles(of: self.vg) == ["0", "0", "45"] }
+    }
+
+    /// Flow "Turned cue shows its angles": a cue saved turned 30 about X, -20 about Y and 60 about Z
+    /// reads 30, -20 and 60 when it is selected, not 0; typing 10 in Y keeps X and Z.
+    func testATurnedCueShowsItsAnglesOnSelection() async throws {
+        try await openVideoShow()
+        await customStill()
+        let turned = AxisAngles(x: 30, y: -20, z: 60).orientation
+        await setKind(Self.still, ["orientation": turned.json])
+        try await show(Self.movie, tab: "geometry")
+        XCTAssertEqual(angles(of: vg), ["0", "0", "0"], "the upright movie")
+        click(Self.still)
+        await soon("the still shown") { self.vg.shownCue == Self.still }
+        await soon("its own angles") { self.angles(of: self.vg) == ["30", "-20", "60"] }
+        try typeInto(vg.rotation.fields[1], "10")
+        await soon("Y at 10, X and Z kept") {
+            self.orientation(of: Self.still).near(AxisAngles(x: 30, y: 10, z: 60).orientation, tolerance: 1e-9)
+        }
+        await soon { self.angles(of: self.vg) == ["30", "10", "60"] }
+    }
+
+    /// Flow "Rotation angle dragged": on a turned cue, a drag up Y changes its angle live with X and Z
+    /// kept, one undo step; undo turns it back and the fields read the angles again.
+    func testDraggingAnAngleOnATurnedCue() async throws {
+        try await openVideoShow()
+        await customStill()
+        let turned = AxisAngles(x: 30, y: 0, z: 20).orientation
+        await setKind(Self.still, ["orientation": turned.json])
+        try await show(Self.still, tab: "geometry")
+        await soon { self.angles(of: self.vg) == ["30", "0", "20"] }
+        let y = vg.rotation.fields[1]
+        y.pressForTest()
+        y.moveForTest(up: 50)
+        XCTAssertEqual(angles(of: vg), ["30", "11", "20"], "live, during the drag")
+        await soon("live on the cue") {
+            self.orientation(of: Self.still).near(AxisAngles(x: 30, y: 11, z: 20).orientation, tolerance: 1e-9)
+        }
+        y.moveForTest(up: 100)
+        y.releaseForTest(up: 100)
+        await soon("Y at 22") {
+            self.orientation(of: Self.still).near(AxisAngles(x: 30, y: 22, z: 20).orientation, tolerance: 1e-9)
+        }
+        await soon { self.angles(of: self.vg) == ["30", "22", "20"] }
+        _ = await store.undo()
+        await soon("one undo step") { self.orientation(of: Self.still).near(turned, tolerance: 1e-9) }
+        await soon("the fields read it again") { self.angles(of: self.vg) == ["30", "0", "20"] }
+    }
+
+    /// Flow "Fade rotation fields": a Fade's X, Y and Z fields read its own orientation's angles (where
+    /// it turns its target to), and a typed angle keeps the other two.
+    func testTheFadesRotationFieldsReadItsAngles() async throws {
+        try await openVideoShow()
+        await customStill()
+        let id = try await fade(on: Self.still, seconds: 1)
+        XCTAssertEqual(angles(fg.rotation), ["0", "0", "0"])
+        await setKind(id, ["geometry": .object(["orientation": AxisAngles(x: 0, y: 40, z: -30).orientation.json])])
+        await soon("its angles") { self.angles(self.fg.rotation) == ["0", "40", "-30"] }
+        try typeInto(fg.rotation.fields[0], "15")
+        await soon("X at 15, Y and Z kept") {
+            self.fadeGeometry(id).orientation.near(AxisAngles(x: 15, y: 40, z: -30).orientation, tolerance: 1e-9)
+        }
+        await soon { self.angles(self.fg.rotation) == ["15", "40", "-30"] }
     }
 
     /// Flow "Video rotation reset": a turned cue's rotation reset makes it upright (the box 0, the
@@ -483,13 +576,15 @@ extension VideoCueTests {
         let turned = Orientation.about(.x, 30).then(.about(.z, 20))
         await setKind(Self.still, ["orientation": turned.json])
         try await show(Self.still, tab: "geometry")
+        XCTAssertEqual(angles(of: vg), ["30", "0", "20"], "its angles")
         press(vg.rotationReset)
         await soon("upright") { self.orientation(of: Self.still).isUpright }
-        XCTAssertEqual(vg.rotation.fields.map(\.stringValue), ["0", "0", "0"])
+        await soon { self.angles(of: self.vg) == ["0", "0", "0"] }
         XCTAssertEqual(pair(Self.still, "scale"), CGPoint(x: 3, y: 3), "other rows unchanged")
         XCTAssertTrue(vg.thumbnail.geometry.orientation.isUpright)
         _ = await store.undo()
         await soon("turned again") { self.orientation(of: Self.still).near(turned) }
+        await soon("the fields read it again") { self.angles(of: self.vg) == ["30", "0", "20"] }
     }
 
     /// Flow "Orientation survives": turned about X, Y and Z, saved, closed and opened again: the
@@ -654,6 +749,8 @@ extension VideoCueTests {
         tick(fg.rotationCheck)
         fg.rotation.fields[1].dragForTest(points: [300, 681.82])
         await soon("150 about Y") { self.fadeGeometry(id).orientation.near(.about(.y, 150), tolerance: 1e-3) }
+        // Y reads within -90 to 90: the same turn read as its other three angles.
+        await soon("read back") { self.angles(self.fg.rotation) == ["180", "30", "180"] }
         try await perform(.startSelected, on: Self.still)
         try await play(0.3)
         try await perform(.startSelected, on: id)
@@ -1175,7 +1272,7 @@ extension VideoCueTests {
     }
 
     /// Flow "Rotation in three fields": each of X, Y and Z takes a drag (up positive) or a typed
-    /// turn, each one undo step, about its own axis; a number past the limit is refused.
+    /// angle, each one undo step, about its own axis; a number past the limit is refused.
     func testRotationIsThreeFields() async throws {
         try await customStillShown()
         XCTAssertEqual(vg.rotation.fields.count, 3)
@@ -1187,11 +1284,12 @@ extension VideoCueTests {
         vg.rotation.fields[1].dragForTest(points: [-100])
         await soon("-22 about Y") { self.orientation(of: Self.still).near(.about(.y, -22), tolerance: 1e-3) }
         try typeInto(vg.rotation.fields[2], "30")
-        await soon("30 more about Z") {
+        await soon("Z at 30, Y kept") {
             self.orientation(of: Self.still).near(Orientation.about(.y, -22).then(.about(.z, 30)), tolerance: 1e-3)
         }
         _ = await store.undo()
         await soon("typed turn is one step") { self.orientation(of: Self.still).near(.about(.y, -22), tolerance: 1e-3) }
+        await soon("the fields read it again") { self.angles(of: self.vg) == ["0", "-22", "0"] }
         let before = orientation(of: Self.still)
         try typeInto(vg.rotation.fields[0], "1000000")
         await sync()

@@ -91,6 +91,74 @@ struct Orientation: Equatable {
     }
 }
 
+/// A turn read as three angles in degrees about the stage's axes, as the Rotation fields show it:
+/// X first, then Y, then Z, each about the stage's own axes (so Z, turned last, spins the picture
+/// on the stage as it stands, as a turn about Z always did). Read from a turn, X and Z are in
+/// (-180, 180] and Y in [-90, 90]; some turns have more than one such reading, and one turned edge
+/// on about Y (Y at 90 or -90) reads X as 0, since there X and Z turn about the same line.
+struct AxisAngles: Equatable {
+    var x: Double = 0
+    var y: Double = 0
+    var z: Double = 0
+
+    init(x: Double, y: Double, z: Double) {
+        (self.x, self.y, self.z) = (x, y, z)
+    }
+
+    /// The angles of `o` (from its rotation matrix, so either sign of the quaternion reads the same).
+    init(_ o: Orientation) {
+        let q = o.normalized
+        let (w, x, y, z) = (q.w, q.x, q.y, q.z)
+        let r00 = 1 - 2 * (y * y + z * z)
+        let r01 = 2 * (x * y - w * z)
+        let r10 = 2 * (x * y + w * z)
+        let r11 = 1 - 2 * (x * x + z * z)
+        let r20 = 2 * (x * z - w * y)
+        let r21 = 2 * (y * z + w * x)
+        let r22 = 1 - 2 * (x * x + y * y)
+        // cos Y from the two terms that keep it exact near edge on (asin would lose it there).
+        let cosY = (r21 * r21 + r22 * r22).squareRoot()
+        let degrees = 180 / Double.pi
+        self.y = atan2(-r20, cosY) * degrees
+        if cosY < Self.edgeOn {
+            // Edge on: X and Z turn about the same line, so Z takes all of it. The error either
+            // way is about the size of `edgeOn` radians, far below a tenth of a degree.
+            self.x = 0
+            self.z = atan2(-r01, r11) * degrees
+        } else {
+            self.x = atan2(r21, r22) * degrees
+            self.z = atan2(r10, r00) * degrees
+        }
+    }
+
+    /// Below this cos Y the reading is taken as edge on.
+    static let edgeOn = 1e-8
+
+    /// The turn: about X, then Y, then Z, each about the stage's axes.
+    var orientation: Orientation { Orientation.about(.x, x).then(.about(.y, y)).then(.about(.z, z)) }
+
+    subscript(axis: StageAxis) -> Double {
+        get { [x, y, z][axis.rawValue] }
+        set {
+            switch axis {
+            case .x: x = newValue
+            case .y: y = newValue
+            case .z: z = newValue
+            }
+        }
+    }
+
+    /// An angle as its field shows it: within (-180, 180], to a tenth of a degree.
+    static func text(_ degrees: Double) -> String {
+        guard degrees.isFinite else { return "0" }
+        var d = degrees.truncatingRemainder(dividingBy: 360)
+        if d > 180 { d -= 360 } else if d <= -180 { d += 360 }
+        var tenths = (d * 10).rounded() / 10
+        if tenths == -180 { tenths = 180 }
+        return GeometryControls.number(tenths)
+    }
+}
+
 /// Where a picture is drawn on its stage, as the engine works it out (core `quad`): its corners
 /// as the eye sees them in stage pixels from the stage's top left, y down (top left, top right,
 /// bottom left, bottom right of the picture) and the part of the picture they show (fractions from
@@ -392,26 +460,29 @@ final class GeometryThumbnail: NSView {
 }
 
 /// A Rotation row's three number fields, X, Y and Z (owner decision 2026-11-30; QLab 5 has axis
-/// buttons, manual p. 213). A vertical drag on a field (up positive, about 0.22 degrees a point)
-/// turns the cue's orientation about that stage axis from where it was at the press, the field
-/// counting the degrees, one undo step; a number typed in a field turns that much more about its
-/// axis, once.
+/// buttons, manual p. 213). Each field shows the cue's angle about its axis (`AxisAngles`, owner
+/// decision 2026-12-01); a number typed in one sets that angle, the other two kept as they read,
+/// and a vertical drag on one (up positive, about 0.22 degrees a point) changes it live from where
+/// it was at the press, one undo step.
 @MainActor
 final class AxisRotationControl: NSObject, NSTextFieldDelegate {
     let fields: [GeometryField]
     let row: NSStackView
     /// Degrees a point of vertical drag turns.
     static let degreesPerPoint = 0.22
-    /// Wide enough for "-117.6" (a turn read to a tenth, up to three digits) with the field's bezel.
+    /// Wide enough for "-179.9" (an angle read to a tenth) with the field's bezel.
     static let fieldWidth: CGFloat = 50
-    /// A drag's or a field's turn: `degrees` about `axis` since the press; `ended` at its release
-    /// (or the field's commit).
-    var onTurn: ((StageAxis, Double, _ ended: Bool) -> Void)?
+    /// A drag's or a typed field's new orientation; `ended` at its release (or the field's commit).
+    var onTurn: ((Orientation, _ ended: Bool) -> Void)?
     var onHold: ((Bool) -> Void)?
     var onRefuse: ((String) -> Void)?
     var isLocked = false {
         didSet { for f in fields { f.isEnabled = !isLocked } }
     }
+    /// The orientation the fields read: the cue's as last shown, or a drag's while it is under way.
+    private(set) var orientation = Orientation.upright
+    /// The cue's orientation as last shown (during a drag too).
+    private var cueOrientation = Orientation.upright
 
     /// The field of `axis`.
     func field(_ axis: StageAxis) -> GeometryField { fields[axis.rawValue] }
@@ -437,7 +508,7 @@ final class AxisRotationControl: NSObject, NSTextFieldDelegate {
             f.scrub = GeometryField.Scrub(
                 step: Self.degreesPerPoint, range: -GeometryControls.turnLimit...GeometryControls.turnLimit,
                 whole: false,
-                start: { [weak self] in self?.isLocked == true ? nil : 0 },
+                start: { [weak self] in self?.pressed(axis) },
                 moved: { [weak self] degrees in self?.dragged(axis, degrees: degrees) },
                 ended: { [weak self] in self?.dragEnded() },
                 began: { [weak self] in self?.begin() })
@@ -454,34 +525,63 @@ final class AxisRotationControl: NSObject, NSTextFieldDelegate {
         row.alignment = .firstBaseline
     }
 
-    /// Fields with text typed since it was last applied or cleared: applied once, on Return or on
+    /// Fields with text typed since it was last applied or dropped: applied once, on Return or on
     /// leaving the field, never again when it is left after Return.
     private var typed: Set<Int> = []
-    private var dragging: (axis: StageAxis, degrees: Double)?
+    /// A press on a field: the angles at the press (the other two kept while it drags), and the
+    /// last turn it sent.
+    private var press: (from: AxisAngles, last: Orientation?)?
+    private var holding = false
+
+    /// Shows `o`'s angles in every field with nothing typed in it. While a drag is under way its own
+    /// turn is shown instead (an answer to an earlier move would set the fields back).
+    func show(_ o: Orientation) {
+        cueOrientation = o
+        guard press == nil else { return }
+        orientation = o
+        let angles = AxisAngles(o)
+        for a in StageAxis.allCases where !typed.contains(a.rawValue) { show(a, AxisAngles.text(angles[a])) }
+    }
+
+    /// Drops what was typed and not yet applied, and reads the angles again: a newly shown cue, a
+    /// reset, Take Geometry from Target.
+    func dropTyped() {
+        typed = []
+        show(orientation)
+    }
+
+    /// A press on the field of `axis`: the drag starts from its angle (nil: locked, nothing to drag).
+    private func pressed(_ axis: StageAxis) -> Double? {
+        guard !isLocked else { return nil }
+        let from = AxisAngles(orientation)
+        press = (from, nil)
+        return from[axis]
+    }
 
     private func dragged(_ axis: StageAxis, degrees: Double) {
-        guard !isLocked else { return }
+        guard !isLocked, var angles = press?.from else { return }
         begin()
-        let rounded = (degrees * 10).rounded() / 10
-        dragging = (axis, rounded)
+        angles[axis] = (degrees * 10).rounded() / 10
+        let turned = angles.orientation
+        press?.last = turned
         typed.remove(axis.rawValue)
-        show(axis, GeometryControls.number(rounded))
-        onTurn?(axis, rounded, false)
+        orientation = turned
+        let read = AxisAngles(turned)
+        for a in StageAxis.allCases { show(a, AxisAngles.text(read[a])) }
+        onTurn?(turned, false)
     }
 
     private func dragEnded() {
+        let last = press?.last
+        press = nil
         // The closing turn goes out while the drag still holds its cue.
-        if let last = dragging {
-            dragging = nil
-            onTurn?(last.axis, last.degrees, true)
-        }
+        // A press that turned nothing reads the cue as it is now.
+        if let last { onTurn?(last, true) } else { show(cueOrientation) }
         if holding {
             holding = false
             onHold?(false)
         }
     }
-
-    private var holding = false
 
     private func begin() {
         guard !isLocked, !holding else { return }
@@ -502,39 +602,40 @@ final class AxisRotationControl: NSObject, NSTextFieldDelegate {
 
     func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
         guard selector == #selector(NSResponder.cancelOperation(_:)), let a = axis(of: control) else { return false }
-        // Esc leaves the picture as it is.
+        // Esc leaves the picture as it is and the field reads its angle again.
         typed.remove(a.rawValue)
-        show(a, "0")
+        show(a, AxisAngles.text(AxisAngles(orientation)[a]))
         field(a).currentEditor()?.selectAll(nil)
         return true
     }
 
-    /// Typed degrees turn that much more about the field's axis (any finite amount up to the turn
-    /// limit; QLab 5 takes 400), once: the field keeps showing them, and leaving it after Return
-    /// applies nothing more. A number past the limit, or no number, is refused and the field reads 0.
+    /// Typed degrees set the angle about the field's axis, the other two as they read (any finite
+    /// amount up to the turn limit, read back within (-180, 180]; QLab 5 takes 400), once: leaving
+    /// the field after Return applies nothing more. The same turn again sends nothing. A number past
+    /// the limit, or no number, is refused and the field reads the angle again.
     func commit(_ axis: StageAxis) {
         guard !isLocked, typed.contains(axis.rawValue) else { return }
         typed.remove(axis.rawValue)
         let text = field(axis).stringValue.trimmingCharacters(in: .whitespaces)
         guard let v = Double(text), v.isFinite, abs(v) <= GeometryControls.turnLimit else {
             if !text.isEmpty { onRefuse?(loc("inspector.geometry.notANumber")) }
-            show(axis, "0")
+            show(orientation)
             return
         }
-        guard v != 0 else { return }
-        onTurn?(axis, v, true)
-    }
-
-    /// Shows 0 in every field with nothing pending, while one is typed in too: a newly shown cue,
-    /// a reset, Take Geometry from Target.
-    func clear() {
-        typed = []
-        for a in StageAxis.allCases { show(a, "0") }
+        var angles = AxisAngles(orientation)
+        angles[axis] = v
+        let turned = angles.orientation
+        guard !turned.near(orientation, tolerance: 1e-9) else {
+            show(orientation)
+            return
+        }
+        onTurn?(turned, true)
     }
 
     /// `text` in the field of `axis`, in its editor too while it is typed in.
     private func show(_ axis: StageAxis, _ text: String) {
         let f = field(axis)
+        guard f.stringValue != text || f.currentEditor().map({ $0.string != text }) == true else { return }
         if let editor = f.currentEditor() {
             editor.string = text
             editor.selectAll(nil)

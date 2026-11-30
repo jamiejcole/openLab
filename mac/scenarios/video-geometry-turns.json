@@ -1,5 +1,5 @@
 {
-  "about": "A Video cue's Geometry tab in QLab 5's columns (#870): custom mode with the crop cross on the left; a drag up on the Y field then 56 typed (the picture swings in perspective), a typed 45 in X, the rotation reset, 40 about Y while the cue plays with the stage read back beside the preview, opacity 0 (the preview not dimmed), fill-stage mode, a narrow window and the least size.",
+  "about": "A Video cue's Geometry tab in QLab 5's columns (#870): custom mode with the crop cross on the left; a drag up on the Y field then 56 typed (the picture swings in perspective; each field reads the angle, #884), a typed 45 in X with Y kept, the cue selected again reading its angles, 90 typed in Y (edge on: X reads 0, Z takes the turn), the rotation reset, 40 about Y while the cue plays with the stage read back beside the preview, opacity 0 (the preview not dimmed), fill-stage mode, a narrow window and the least size.",
   "show": "Geometry",
   "displays": "V1:1920x1080",
   "settings": {
@@ -27,6 +27,11 @@
     {"shot": "turned-about-y"},
     {"type": "inspector-geometry-rotation-x", "text": "45"},
     {"shot": "typed-45-about-x"},
+    {"select": "1"},
+    {"select": "6"},
+    {"shot": "reselected-reads-its-angles"},
+    {"type": "inspector-geometry-rotation-y", "text": "90"},
+    {"shot": "edge-on-about-y"},
     {"click": "inspector-geometry-rotation-reset"},
     {"shot": "rotation-reset"},
     {"type": "inspector-geometry-rotation-y", "text": "40"},
