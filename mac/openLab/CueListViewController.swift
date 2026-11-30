@@ -1340,7 +1340,14 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
     }
 
     private func applyModel(upserts: [Upsert], deletes: [Delete]) {
-        guard shownList()?.id == listID else { return rebuild() }
+        guard shownList()?.id == listID else {
+            // The shown list is gone (deleted, or its undo restored another): another list is shown, so
+            // the inspector is told as for a list chosen in the sidebar.
+            let hadList = listID != nil
+            rebuild()
+            if hadList { followAfterLoad() }
+            return
+        }
         guard let listID else { return }
         let selected = selectedIDs()
         var expanded = Set<ModelID>()

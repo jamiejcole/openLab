@@ -923,6 +923,22 @@ final class SidebarTests: XCTestCase {
         XCTAssertEqual(r.wired.store.model?.cueLists.last?.cues.count, 1)
     }
 
+    /// The shown list holds the selected cue and is deleted: the cue list shows another list, so the
+    /// inspector stops showing the cue, also after Undo (it never edits a cue from a list not on screen).
+    func testDeletingTheShownListWithTheSelectedCueClearsTheInspectorAndUndoKeepsItInStep() async throws {
+        let r = try await listMenuRig()
+        let cue = try XCTUnwrap(r.wired.store.model?.cueLists.first?.cues.first?.id)
+        r.wc.cueList.selectAsUser([cue])
+        XCTAssertEqual(r.wc.inspector.selection, [cue])
+        try await choose(r, row: 0, .delete)
+        await assertEventually { r.wired.store.model?.cueLists.map(\.id) == [r.second] }
+        XCTAssertEqual(r.wc.cueList.selectedIDs(), [])
+        XCTAssertEqual(r.wc.inspector.selection, [], "the inspector shows nothing from the deleted list")
+        guard case .success = await r.wired.store.undo() else { return XCTFail("undo") }
+        await assertEventually { r.wired.store.model?.cueLists.count == 2 }
+        XCTAssertEqual(r.wc.inspector.selection, r.wc.cueList.selectedIDs(), "the inspector shows what the list shows")
+    }
+
     /// An empty list, Delete: the same confirmation, with no cue count, then it is deleted.
     func testDeleteAnEmptyListAsksWithoutACountAndDeletesIt() async throws {
         let r = try await listMenuRig()
