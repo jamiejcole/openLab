@@ -1,0 +1,13 @@
+{
+  "about": "Status Logs page, light: ticks, search field and the Clear Logs bar.",
+  "show": "Demo",
+  "appearance": "light",
+  "steps": [
+    {"select": "1"},
+    {"key": "space"},
+    {"advance": 1},
+    {"focus": "status"},
+    {"tab": "logs"},
+    {"shot": "logs-light"}
+  ]
+}
