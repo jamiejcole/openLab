@@ -82,6 +82,19 @@ fn main() {
         ],
         "each level set before the window is ordered front"
     );
+    // #887: a window that draws only alignment guides is an overlay: it stays over every window
+    // while the app has a question up, and takes no clicks and hides nothing between its lines;
+    // once a stage is drawn on it too it stands back and takes clicks as a stage does.
+    assert_eq!(
+        p.guides_only_standing_back,
+        Some((r.screen_saver_level, true, false)),
+        "guides alone: over the app's windows, click-through, see-through"
+    );
+    assert_eq!(
+        p.guides_over_a_stage_standing_back,
+        Some((r.normal_level - 1, false, true)),
+        "guides over a stage: stands back, takes clicks, opaque"
+    );
     if !p.visible_is_smaller {
         println!("output_window: the main screen's menu bar and Dock take no room here");
     }

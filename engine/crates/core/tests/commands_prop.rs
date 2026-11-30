@@ -854,6 +854,7 @@ fn build_model(ws: &Workspace, op: u8, p: &Pick) -> Option<Command> {
                     RouteScaling::Centre,
                     RouteScaling::Stretch,
                 ][p.b as usize % 4],
+                rear_projection: p.a.is_multiple_of(5),
                 guide_colour: p
                     .c
                     .is_multiple_of(3)
@@ -873,7 +874,7 @@ fn build_model(ws: &Workspace, op: u8, p: &Pick) -> Option<Command> {
         // A guide colour is no undo step (`Command::is_view_aid`): commands_model.rs.
         36 => Command::SetRouteProperty {
             id: some_route(),
-            property: match p.c % 4 {
+            property: match p.c % 5 {
                 0 => RouteProperty::Name {
                     value: if p.d.is_multiple_of(5) {
                         String::new()
@@ -887,6 +888,9 @@ fn build_model(ws: &Workspace, op: u8, p: &Pick) -> Option<Command> {
                 },
                 2 => RouteProperty::Rotation {
                     value: [0, 90, 180, 270, 360][p.d as usize % 5],
+                },
+                3 => RouteProperty::RearProjection {
+                    value: p.d.is_multiple_of(2),
                 },
                 _ => RouteProperty::Scaling {
                     value: [RouteScaling::Fill, RouteScaling::Fit][p.d as usize % 2],

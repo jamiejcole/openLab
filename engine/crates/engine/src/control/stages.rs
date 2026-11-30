@@ -148,25 +148,50 @@ impl Engine {
         }
     }
 
-    /// A new workspace's video outputs: one route, "Output 1", sized as the main display and
-    /// shown on it on this machine, and one stage, "Stage 1", of that size with one region
-    /// covering it sent to Output 1. With no display listed (none on this machine, or the stage
-    /// host has not listed them yet) the route is 1920 x 1080 on no display.
+    /// A new workspace's video outputs: one route for every connected display ("Output 1" on
+    /// the main one, then "Output 2" and on for the others in the order they are listed), each
+    /// sized as its display and shown on it on this machine, and one stage, "Stage 1", of the
+    /// main display's size with one region covering it sent to Output 1. With no display listed
+    /// (none on this machine, or the stage host has not listed them yet) one route,
+    /// 1920 x 1080 on no display.
     pub(super) fn add_default_outputs(&mut self, ws: &mut openlab_core::Workspace) {
-        let display = (self.stages.displays.iter())
-            .find(|d| d.main)
-            .or_else(|| self.stages.displays.first())
-            .cloned();
-        let (width, height) = display
-            .as_ref()
+        let mut displays: Vec<_> = self.stages.displays.clone();
+        // The main display first; the sort is stable, so the others keep their listed order.
+        displays.sort_by_key(|d| !d.main);
+        displays.truncate(openlab_core::MAX_ROUTES);
+        let (width, height) = displays
+            .first()
             .map_or((1920, 1080), |d| (d.width, d.height));
-        let mut route = openlab_core::OutputRoute::new(
-            RouteId(super::docs::random_id()),
-            "Output 1",
-            width,
-            height,
-        );
-        route.guide_colour = Some(openlab_core::next_guide_colour(&ws.routes));
+        let mut first = None;
+        let mut chosen = Vec::new();
+        for (n, display) in std::iter::once(None)
+            .filter(|_| displays.is_empty())
+            .chain(displays.iter().map(Some))
+            .enumerate()
+        {
+            let (w, h) = display.map_or((width, height), |d| (d.width, d.height));
+            let mut route = openlab_core::OutputRoute::new(
+                RouteId(super::docs::random_id()),
+                format!("Output {}", n + 1),
+                w,
+                h,
+            );
+            route.guide_colour = Some(openlab_core::next_guide_colour(&ws.routes));
+            if let Some(display) = display {
+                chosen.push((
+                    route.id,
+                    openlab_core::DisplayChoice {
+                        display: display.id.clone(),
+                        name: display.name.clone(),
+                        width: display.width,
+                        height: display.height,
+                        partial: None,
+                    },
+                ));
+            }
+            first.get_or_insert(route.id);
+            ws.routes.push(route);
+        }
         let mut stage = openlab_core::Stage::new(
             StageId(super::docs::random_id()),
             "Stage 1".to_string(),
@@ -175,28 +200,22 @@ impl Engine {
         );
         stage.regions.push(openlab_core::Region::whole(
             openlab_core::RegionId(super::docs::random_id()),
-            Some(route.id),
+            first,
             stage.width,
             stage.height,
         ));
-        if let Some(display) = display {
-            let choice = openlab_core::DisplayChoice {
-                display: display.id.clone(),
-                name: display.name.clone(),
-                width: display.width,
-                height: display.height,
-                partial: None,
-            };
+        for (route, choice) in chosen {
             // A refusal cannot happen for a display the link accepted; the route then has no
             // display, which is shown as such.
             let _ = self
                 .config
                 .machine
-                .set_route_display(ws.id, route.id, Some(choice));
+                .set_route_display(ws.id, route, Some(choice));
+        }
+        if !displays.is_empty() {
             self.stages.mappings = self.stages.mappings.wrapping_add(1);
             self.save_machine();
         }
-        ws.routes.push(route);
         ws.stages.push(stage);
     }
 
@@ -489,6 +508,7 @@ impl Control {
                     height: route.height,
                     rotation: route.rotation,
                     scaling: route.scaling,
+                    rear: route.rear_projection,
                     display: self
                         .eng
                         .config
@@ -502,7 +522,24 @@ impl Control {
                         .route_display(ws.id, route.id)
                         .and_then(|m| m.partial),
                     guide: doc.guides.contains(&route.id).then(|| RouteGuide {
-                        name: openlab_core::stage_link::link_text(&route.name, "Output"),
+                        // The guides name the display they are on, as the display calls itself
+                        // now (else as it was when chosen), never the route.
+                        name: openlab_core::stage_link::link_text(
+                            self.eng
+                                .config
+                                .machine
+                                .route_display(ws.id, route.id)
+                                .map(|m| {
+                                    self.eng
+                                        .stages
+                                        .displays
+                                        .iter()
+                                        .find(|d| d.id == m.display)
+                                        .map_or(m.name.as_str(), |d| d.name.as_str())
+                                })
+                                .unwrap_or_default(),
+                            "Display",
+                        ),
                         colour: route.shown_guide_colour(),
                     }),
                 });
@@ -721,6 +758,8 @@ impl Control {
                     names.join(", ")
                 };
                 self.eng.stages.displays = displays;
+                // A guide names its display: the stage set is made again with the new names.
+                self.eng.stages.mappings = self.eng.stages.mappings.wrapping_add(1);
                 self.eng
                     .report_line(LogLevel::Info, format!("displays: {text}"));
             }
@@ -1382,6 +1421,14 @@ impl Control {
     /// Where the stage host last said `route` is.
     pub fn route_state(&self, route: RouteId) -> Option<&RouteState> {
         self.eng.stages.states.get(&route)
+    }
+
+    /// The name the guides of `route` were last sent to the stage host with (the display's);
+    /// `None` while they are hidden or the route was not sent.
+    pub fn sent_guide_name(&self, route: RouteId) -> Option<&str> {
+        let set = self.eng.stages.sent.as_ref()?;
+        let guide = set.routes.iter().find(|r| r.id == route)?.guide.as_ref()?;
+        Some(guide.name.as_str())
     }
 
     /// Whether `stage`'s monitor window is open, as the engine keeps it.

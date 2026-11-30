@@ -141,7 +141,8 @@
         "width": 1920,
         "height": 1080,
         "rotation": 90,
-        "scaling": "fit"
+        "scaling": "fit",
+        "rear_projection": true
       }
     },
     {

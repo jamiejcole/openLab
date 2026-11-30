@@ -111,6 +111,8 @@ pub struct Placement {
     pub route: (u32, u32),
     pub rotation: u16,
     pub scaling: RouteScaling,
+    /// Rear projection: the route is mirrored left to right on the display (its own rectangle).
+    pub mirror: bool,
     /// The pixel size of the display the route is shown on, which the scaling is worked out
     /// against whatever size the target is drawn at (a probe draws a display smaller); `None`:
     /// the target's own (a monitor window, a stage's own probe).
@@ -133,6 +135,7 @@ impl Placement {
             route: (width, height),
             rotation: 0,
             scaling: RouteScaling::Fit,
+            mirror: false,
             screen: None,
             part: WHOLE_DISPLAY,
         }
@@ -208,6 +211,8 @@ impl Placement {
             270 => (v, 1.0 - u),
             _ => (u, v),
         };
+        // Rear projection mirrors across the route's rectangle on the display, after the turn.
+        let u = if self.mirror { 1.0 - u } else { u };
         let [l, t, r, b] = self.dest(size);
         [l + u * (r - l), t + v * (b - t)]
     }
@@ -230,11 +235,12 @@ pub struct Guide {
 const GUIDE_LINE_PER: f64 = 360.0;
 const GUIDE_LINE_LEAST: f64 = 2.0;
 const GUIDE_LINE_MOST: f64 = 8.0;
-/// A corner mark's centre, in from the route's corner, as a fraction of its shorter side.
-const GUIDE_MARK_IN: f64 = 0.1;
-/// A mark's arm, from its centre, as a fraction of the route's shorter side: the circle's
-/// diameter.
-const GUIDE_MARK_ARM: f64 = 0.05;
+/// A registration mark's circle radius as a fraction of the route's shorter side (50 pixels on a
+/// 1080-line route). The marks at the corners are centred on the corners themselves, so the
+/// route's edge cuts each into a quarter; the diameters reach [`GUIDE_MARK_REACH`] times the
+/// radius.
+const GUIDE_MARK_RADIUS: f64 = 0.046;
+const GUIDE_MARK_REACH: f64 = 1.2;
 /// The short quads a mark's circle is drawn with.
 const GUIDE_RING_STEPS: u32 = 32;
 /// The name's height as a fraction of the route's height, and where its centre is (fractions of
@@ -295,21 +301,26 @@ impl Guide {
             rect(cx - vx / 2.0, 0.0, cx + vx / 2.0, rh),
         ];
         let short = rw.min(rh);
-        let inset = short * GUIDE_MARK_IN;
-        // The circle's radius on the display, from the mark's arm across the route's x.
-        let radius = short * GUIDE_MARK_ARM / kx / 2.0;
-        let marks = [
-            (inset, inset),
-            (rw - inset, inset),
-            (inset, rh - inset),
-            (rw - inset, rh - inset),
-            (cx, cy),
-        ];
+        // The circle's radius on the display, from the route's shorter side across its x.
+        let radius = short * GUIDE_MARK_RADIUS / kx;
+        let marks = [(0.0, 0.0), (rw, 0.0), (0.0, rh), (rw, rh), (cx, cy)];
         for (x, y) in marks {
-            // The diameters, reaching half a radius past the circle.
-            let (ax, ay) = (radius * 1.5 * kx, radius * 1.5 * ky);
-            quads.push(rect(x - ax, y - hy / 2.0, x + ax, y + hy / 2.0));
-            quads.push(rect(x - vx / 2.0, y - ay, x + vx / 2.0, y + ay));
+            // The two diagonals, reaching a little past the circle (in display pixels, so
+            // they are at 45 degrees on the display), a line thick across.
+            let reach = radius * GUIDE_MARK_REACH;
+            let half = line / 2.0 / std::f64::consts::SQRT_2;
+            let at = |dx: f64, dy: f64| [x + dx * kx, y + dy * ky];
+            for (from, to, side) in [
+                ((-reach, -reach), (reach, reach), (half, -half)),
+                ((-reach, reach), (reach, -reach), (half, half)),
+            ] {
+                quads.push([
+                    at(from.0 + side.0, from.1 + side.1),
+                    at(to.0 + side.0, to.1 + side.1),
+                    at(from.0 - side.0, from.1 - side.1),
+                    at(to.0 - side.0, to.1 - side.1),
+                ]);
+            }
             // The circle: a ring of short quads, round on the display.
             let ring = |r: f64, a: f64| [x + r * a.cos() * kx, y + r * a.sin() * ky];
             let inner = (radius - line).max(0.0);
@@ -329,29 +340,64 @@ impl Guide {
 
     /// The height in display pixels the name is drawn at on a target of `target` pixels.
     pub fn label_height(&self, target: (u32, u32)) -> u32 {
-        let (_, ky) = self.route_per_pixel(target);
-        let rh = f64::from(self.place.route.1.max(1));
-        let px = rh * GUIDE_LABEL_HEIGHT / ky;
+        let (kx, ky) = self.route_per_pixel(target);
+        // The height up and down the display: the route's y, or its x when turned a quarter.
+        let (side, per) = if matches!(self.place.rotation, 90 | 270) {
+            (f64::from(self.place.route.0.max(1)), kx)
+        } else {
+            (f64::from(self.place.route.1.max(1)), ky)
+        };
+        let px = side * GUIDE_LABEL_HEIGHT / per;
         (px.round() as u32).clamp(GUIDE_LABEL_LEAST_PX, GUIDE_LABEL_MOST_PX)
     }
 
     /// Where the name drawn `size` display pixels (width, height) lands, in route pixels (left,
     /// top, right, bottom): centred on `GUIDE_LABEL_CENTRE`, made smaller if it would be wider
-    /// than `GUIDE_LABEL_WIDEST` of the route.
+    /// than `GUIDE_LABEL_WIDEST` of the route's side that lies across the display. The name is
+    /// never turned with the route, so on a route turned a quarter its box is as long in route x
+    /// as the name is high on the display.
     pub fn label_box(&self, target: (u32, u32), (w, h): (u32, u32)) -> [f64; 4] {
         let (kx, ky) = self.route_per_pixel(target);
         let (rw, rh) = (
             f64::from(self.place.route.0.max(1)),
             f64::from(self.place.route.1.max(1)),
         );
-        let (mut lw, mut lh) = (f64::from(w) * kx, f64::from(h) * ky);
-        let widest = rw * GUIDE_LABEL_WIDEST;
-        if lw > widest {
-            lh *= widest / lw;
-            lw = widest;
+        let quarter = matches!(self.place.rotation, 90 | 270);
+        // The name's extent along the route's x and y, and the route's side across the display.
+        let (mut lw, mut lh, across) = if quarter {
+            (f64::from(h) * kx, f64::from(w) * ky, rh)
+        } else {
+            (f64::from(w) * kx, f64::from(h) * ky, rw)
+        };
+        let widest = across * GUIDE_LABEL_WIDEST;
+        let shown = if quarter { lh } else { lw };
+        if shown > widest {
+            let k = widest / shown;
+            lw *= k;
+            lh *= k;
         }
         let (cx, cy) = (rw * GUIDE_LABEL_CENTRE.0, rh * GUIDE_LABEL_CENTRE.1);
         [cx - lw / 2.0, cy - lh / 2.0, cx + lw / 2.0, cy + lh / 2.0]
+    }
+
+    /// The name's four corners in route pixels (top left, top right, bottom left, bottom right
+    /// as they appear on the display), so the text reads upright on the display whatever the
+    /// route's turn or mirroring: each corner of [`Guide::label_box`] is put where the route's
+    /// placement lands it and the four are named by where that is.
+    pub fn label_quad(&self, target: (u32, u32), drawn: (u32, u32)) -> [[f64; 2]; 4] {
+        let [l, t, r, b] = self.label_box(target, drawn);
+        let corners = [[l, t], [r, t], [l, b], [r, b]];
+        let on_display = corners.map(|c| self.place.map(target, c));
+        let cx = on_display.iter().map(|p| p[0]).sum::<f64>() / 4.0;
+        let cy = on_display.iter().map(|p| p[1]).sum::<f64>() / 4.0;
+        let mut quad = corners;
+        for (corner, at) in corners.iter().zip(&on_display) {
+            let slot = usize::from(at[0] > cx) + 2 * usize::from(at[1] > cy);
+            if let Some(place) = quad.get_mut(slot) {
+                *place = *corner;
+            }
+        }
+        quad
     }
 }
 
@@ -1382,6 +1428,7 @@ impl<P: Platform> Host<P> {
                     route: (route.width, route.height),
                     rotation: route.rotation,
                     scaling: route.scaling,
+                    mirror: route.rear,
                     screen: screen.map(|(size, _)| size),
                     part: screen.map_or(WHOLE_DISPLAY, |(_, part)| part),
                 },
@@ -1778,6 +1825,7 @@ fn layer_of(
             route: (route.width, route.height),
             rotation: route.rotation,
             scaling: route.scaling,
+            mirror: route.rear,
             screen: screen.map(|(size, _)| size),
             part: screen.map_or(WHOLE_DISPLAY, |(_, part)| part),
         },
@@ -3165,6 +3213,7 @@ pub(crate) mod tests {
                 height: 1080,
                 rotation: 0,
                 scaling: RouteScaling::Fill,
+                rear: false,
                 display,
                 partial: None,
                 guide: None,
@@ -3646,6 +3695,7 @@ pub(crate) mod tests {
             height: size.1,
             rotation,
             scaling,
+            rear: false,
             display: display.map(Into::into),
             partial: None,
             guide: None,
@@ -3700,6 +3750,7 @@ pub(crate) mod tests {
             route: (1920, 1080),
             rotation: 0,
             scaling: RouteScaling::Fill,
+            mirror: false,
             screen: None,
             part: WHOLE_DISPLAY,
         };
@@ -3720,6 +3771,7 @@ pub(crate) mod tests {
             route: (1920, 1080),
             rotation: 0,
             scaling,
+            mirror: false,
             screen: Some((960, 1080)),
             part: [0.5, 0.0, 1.0, 1.0],
         };
@@ -3757,6 +3809,7 @@ pub(crate) mod tests {
                 route: (1920, 1080),
                 rotation: 0,
                 scaling,
+                mirror: false,
                 screen: None,
                 part: WHOLE_DISPLAY,
             }
@@ -3787,6 +3840,7 @@ pub(crate) mod tests {
             route: (1920, 1080),
             rotation: 0,
             scaling: RouteScaling::Centre,
+            mirror: false,
             screen: Some((1280, 1024)),
             part: WHOLE_DISPLAY,
         };
@@ -3803,6 +3857,7 @@ pub(crate) mod tests {
             route: (1920, 1080),
             rotation,
             scaling: RouteScaling::Fill,
+            mirror: false,
             screen: None,
             part: WHOLE_DISPLAY,
         };
@@ -4145,6 +4200,7 @@ pub(crate) mod tests {
                 route,
                 rotation: 0,
                 scaling: RouteScaling::Stretch,
+                mirror: false,
                 screen: Some(screen),
                 part: WHOLE_DISPLAY,
             },
@@ -4165,10 +4221,25 @@ pub(crate) mod tests {
         );
         // Five marks, each two diameters and a ring.
         assert_eq!(quads.len(), 6 + 5 * (2 + GUIDE_RING_STEPS as usize));
-        // The first corner's ring: round, 27 pixels across its radius, 108 in from the corner.
+        // The first corner's ring is centred on the corner itself (the route's edge cuts it to
+        // a quarter): round, 49.68 pixels (0.046 of the short side) across its radius.
         let ring = &quads[8];
-        assert!((ring[0][0] - (108.0 + 27.0)).abs() < 1e-9 && (ring[0][1] - 108.0).abs() < 1e-9);
-        assert!((ring[2][0] - (108.0 + 24.0)).abs() < 1e-9, "3 pixels thick");
+        let radius = 1080.0 * GUIDE_MARK_RADIUS;
+        assert!((ring[0][0] - radius).abs() < 1e-9 && ring[0][1].abs() < 1e-9);
+        assert!((ring[2][0] - (radius - 3.0)).abs() < 1e-9, "3 pixels thick");
+        // Its two diagonals run corner to corner of a square a little past the circle, at 45
+        // degrees on the display: the first from top left to bottom right.
+        let reach = radius * GUIDE_MARK_REACH;
+        let d = &quads[6];
+        let mid = |a: [f64; 2], b: [f64; 2]| [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0];
+        let (start, end) = (mid(d[0], d[2]), mid(d[1], d[3]));
+        assert!((start[0] + reach).abs() < 1e-9 && (start[1] + reach).abs() < 1e-9);
+        assert!((end[0] - reach).abs() < 1e-9 && (end[1] - reach).abs() < 1e-9);
+        let across = ((d[0][0] - d[2][0]).powi(2) + (d[0][1] - d[2][1]).powi(2)).sqrt();
+        assert!(
+            (across - 3.0).abs() < 1e-9,
+            "3 pixels thick across the line"
+        );
         // Drawn smaller (a probe) the quads are the same in route pixels.
         assert_eq!(g.quads((960, 540)), quads);
         // A route of twice the display's pixels, stretched onto it: twice the route pixels.
@@ -4189,6 +4260,99 @@ pub(crate) mod tests {
         assert_eq!(
             guide((8, 8), (8, 8)).label_height((8, 8)),
             GUIDE_LABEL_LEAST_PX
+        );
+    }
+
+    /// #887: the name is never turned with the route and never mirrored: whatever the route's
+    /// rotation and rear projection, the name's top left corner lands up and to the left of its
+    /// bottom right on the display, its width along the display's x and its height up and down;
+    /// it sits where the route's top left quarter lands.
+    #[test]
+    fn the_guides_name_reads_upright_on_the_display_however_the_route_is_turned_or_mirrored() {
+        let guide = |rotation, mirror| Guide {
+            route: route_id(1),
+            name: "Built-in Display".into(),
+            colour: [0, 200, 255],
+            place: Placement {
+                region: [0, 0, 1920, 1080],
+                route: (1920, 1080),
+                rotation,
+                scaling: RouteScaling::Fit,
+                mirror,
+                screen: Some((1920, 1920)),
+                part: WHOLE_DISPLAY,
+            },
+        };
+        let target = (1920, 1920);
+        for rotation in [0, 90, 180, 270] {
+            for mirror in [false, true] {
+                let g = guide(rotation, mirror);
+                let height = g.label_height(target);
+                let drawn = (height * 3, height);
+                let quad = g.label_quad(target, drawn);
+                let at = quad.map(|c| g.place.map(target, c));
+                // Top left, top right, bottom left, bottom right as the display has them.
+                assert!(
+                    at[0][0] < at[1][0] && (at[0][1] - at[1][1]).abs() < 1e-9,
+                    "{rotation} {mirror}: {at:?}"
+                );
+                assert!(
+                    at[0][1] < at[2][1] && (at[0][0] - at[2][0]).abs() < 1e-9,
+                    "{rotation} {mirror}: {at:?}"
+                );
+                // As many display pixels wide and high as it was drawn (nothing stretched).
+                let (w, h) = (
+                    (at[1][0] - at[0][0]) * 1920.0,
+                    (at[2][1] - at[0][1]) * 1920.0,
+                );
+                assert!((w / h - 3.0).abs() < 1e-6, "{rotation} {mirror}: {w} x {h}");
+                assert!(
+                    (h - f64::from(height)).abs() < 1e-6,
+                    "{rotation} {mirror}: {h}"
+                );
+            }
+        }
+        // Where it sits: the route's top left quarter's centre, turned with the route.
+        let g = guide(90, false);
+        let drawn = (g.label_height(target) * 3, g.label_height(target));
+        let at = g.label_quad(target, drawn).map(|c| g.place.map(target, c));
+        let centre = [(at[0][0] + at[3][0]) / 2.0, (at[0][1] + at[3][1]) / 2.0];
+        let quarter = g.place.map(target, [1920.0 * 0.25, 1080.0 * 0.25]);
+        assert!((centre[0] - quarter[0]).abs() < 1e-9 && (centre[1] - quarter[1]).abs() < 1e-9);
+    }
+
+    /// #887: rear projection mirrors the route left to right across its own rectangle on the
+    /// display, after the turn; the part of the display it is on is unchanged.
+    #[test]
+    fn rear_projection_mirrors_the_route_across_its_rectangle_on_the_display() {
+        let place = |rotation, mirror| Placement {
+            region: [0, 0, 1920, 1080],
+            route: (1920, 1080),
+            rotation,
+            scaling: RouteScaling::Fit,
+            mirror,
+            screen: Some((1000, 1000)),
+            part: WHOLE_DISPLAY,
+        };
+        let size = (1000, 1000);
+        // Fitted, the route fills the display's width and is centred: top left, then bottom right.
+        let plain = place(0, false);
+        let mirrored = place(0, true);
+        let (a, b) = (plain.map(size, [0.0, 0.0]), mirrored.map(size, [0.0, 0.0]));
+        assert!(
+            (a[0] - 0.0).abs() < 1e-9 && (b[0] - 1.0).abs() < 1e-9,
+            "x flips: {a:?} {b:?}"
+        );
+        assert!((a[1] - b[1]).abs() < 1e-9, "y stays");
+        assert_eq!(mirrored.dest(size), plain.dest(size), "the same rectangle");
+        // Turned a quarter first: the route's top left lands top right, and mirrored top left.
+        let (a, b) = (
+            place(90, false).map(size, [0.0, 0.0]),
+            place(90, true).map(size, [0.0, 0.0]),
+        );
+        assert!(
+            a[0] > 0.5 && b[0] < 0.5 && (a[1] - b[1]).abs() < 1e-9,
+            "{a:?} {b:?}"
         );
     }
 }

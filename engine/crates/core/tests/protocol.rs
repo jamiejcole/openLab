@@ -4352,6 +4352,7 @@ fn sample_route() -> OutputRoute {
     let mut route = OutputRoute::new(RouteId(uuid::Uuid::from_u128(0x90)), "Output 1", 1920, 1080);
     route.rotation = 90;
     route.scaling = RouteScaling::Fit;
+    route.rear_projection = true;
     route
 }
 
@@ -4711,6 +4712,7 @@ fn property_commands() -> Vec<(String, Command)> {
         RouteProperty::Scaling {
             value: RouteScaling::Centre,
         },
+        RouteProperty::RearProjection { value: true },
         RouteProperty::GuideColour {
             value: Some(openlab_core::GuideColour([0xff, 0x82, 0x00])),
         },

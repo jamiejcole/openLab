@@ -29,6 +29,7 @@ pub enum StepName {
     ResizeRoute,
     RotateRoute,
     RouteScaling,
+    RouteRearProjection,
     /// Several properties of one route changed together (its editor's OK).
     EditRoute,
     AddRegion,
@@ -95,6 +96,7 @@ pub fn step_name(command: &Command, workspace: &Workspace) -> Option<StepName> {
             RouteProperty::Size { .. } => StepName::ResizeRoute,
             RouteProperty::Rotation { .. } => StepName::RotateRoute,
             RouteProperty::Scaling { .. } => StepName::RouteScaling,
+            RouteProperty::RearProjection { .. } => StepName::RouteRearProjection,
             // No step of its own (`Command::is_view_aid`).
             RouteProperty::GuideColour { .. } => return None,
         },
