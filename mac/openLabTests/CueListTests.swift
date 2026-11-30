@@ -8155,6 +8155,27 @@ extension PlayheadFlowTests {
         XCTAssertEqual(store.playheads[list], cues[1], "Esc moved nothing")
     }
 
+    /// A number no cue has, or none typed, in Edit Mode: a footer notice and no alert, so Space still GOes.
+    func testAWrongOrEmptyNumberInThePromptIsAFooterNoticeAndGoStillStartsTheCue() async throws {
+        try await threeCues()
+        click(cues[0])
+        try await assertAllOn(cues[0])
+        for (typed, notice) in [
+            ("no-such", String(format: loc("cue.prompt.notFound"), "no-such")), ("", loc("cue.prompt.empty")),
+        ] {
+            let sheet = try await cueSheet(movePlayhead: typed.isEmpty)
+            let view = try XCTUnwrap(sheet.contentView)
+            try XCTUnwrap(sheetField(AX.cuePromptField, in: view)).stringValue = typed
+            XCTAssertTrue(sheet.performKeyEquivalent(with: try returnEvent(in: sheet)))
+            await assertEventually("the sheet is gone") { self.wc.window?.attachedSheet == nil }
+            XCTAssertEqual(wc.footer.noticeLabel.stringValue, notice)
+            XCTAssertNil(wc.window?.attachedSheet, "no alert sheet is up")
+            let before = goes()
+            try await space()
+            XCTAssertEqual(goes(), before + 1, "Space is GO with the prompt answered wrongly")
+        }
+    }
+
     /// The corner close control closes the prompt, answers nothing and moves nothing.
     func testTheCuePromptsCloseControlClosesItAndMovesNothing() async throws {
         try await threeCues()

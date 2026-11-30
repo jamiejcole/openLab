@@ -1061,6 +1061,7 @@
 "cue.prompt.playhead" = "Use the Playhead's Cue";
 "cue.prompt.or" = "or";
 "cue.prompt.close" = "Close";
+"cue.prompt.empty" = "Type a cue number first.";
 "cue.prompt.notFound" = "No cue is numbered %@.";
 "cue.prompt.badTime" = "That is not a time. Use seconds, minutes:seconds or hours:minutes:seconds, up to 24 hours.";
 "menu.tools" = "Tools";

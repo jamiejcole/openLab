@@ -69,13 +69,7 @@ struct AppLaunch {
             makeEngine: { mode.make() },
             installMenu: { delegate in
                 NSApp.appearance = NSAppearance(named: .darkAqua)
-                let menu = MainMenu.make()
-                menu.edit.delegate = delegate
-                menu.openRecent.delegate = delegate
-                NSApp.mainMenu = menu.bar
-                NSApp.windowsMenu = menu.windows
-                NSApp.servicesMenu = menu.services
-                NSApp.helpMenu = menu.help
+                MainMenu.install(on: NSApp, delegate: delegate)
             },
             activation: .live,
             terminate: { NSApp.terminate(nil) },

@@ -647,13 +647,15 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
                 return
             }
             guard let number, let problem = applyCueNumber(number, movePlayhead: movePlayhead) else { return }
-            showNotice(problem)
+            // A footer notice in Edit Mode too: a modal alert here would swallow Space while it is up.
+            quietNotice(problem, error: false)
         }
         if let presentSheet { presentSheet(sheet.window) } else { StandBack.beginSheet(sheet.window, on: window) }
     }
 
     /// The dialog's answer for Select Cue / Move Playhead to Cue. Nil: done; else the notice to show.
     func applyCueNumber(_ text: String, movePlayhead: Bool) -> String? {
+        if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return loc("cue.prompt.empty") }
         guard let id = cueList.cue(numbered: text) else { return String(format: loc("cue.prompt.notFound"), text) }
         if movePlayhead { cueList.setPlayhead(id) } else { cueList.selectAsUser([id]) }
         return nil

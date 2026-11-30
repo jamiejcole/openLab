@@ -36,7 +36,9 @@ final class ScenarioRunner {
         /// opened for the selection with those properties ticked. Shots show the sheet over the window.
         case pasteProperties(String, tick: [String])
         /// `{"cue_prompt": "select"}` or `"move"`: View > Select Cue or Move Playhead to Cue opened and drawn
-        /// as its own window; the next steps and shots act on it until it closes.
+        /// as its own window; the next steps and shots act on it until it closes. `type` into
+        /// `cue-prompt-field` (Return answers it) and `click` on `cue-prompt-ok`, `cue-prompt-playhead` or
+        /// `cue-prompt-close` act as in the app, and stop the run if the prompt does not close.
         case cuePrompt(movePlayhead: Bool)
         /// `{"click": id, "at": [fx, fy], "modifiers": [...]}`: a press and release at a fraction of
         /// the control's bounds from its top-left (default its middle).
@@ -868,7 +870,20 @@ final class ScenarioRunner {
                 events.append(try mouse(.leftMouseDown, at: p, mods, clicks: n))
                 events.append(try mouse(.leftMouseUp, at: p, mods, clicks: n))
             }
-            let hit = try press(events, on: view)
+            let hit: String
+            if let prompt = view.window as? CuePromptWindow {
+                // The prompt is never put on screen, so AppKit's own press tracking would not run its
+                // buttons: the click presses the button as a click on screen would.
+                guard let button = view as? NSButton else { throw Failure("\"\(id)\" in the prompt is not a button") }
+                button.performClick(nil)
+                guard wc.cuePrompt?.window !== prompt else {
+                    throw Failure("\"\(id)\" did not act: the prompt is still up")
+                }
+                await settle()
+                hit = "the prompt answered and closed; selected \(promptSelection())"
+            } else {
+                hit = try press(events, on: view)
+            }
             await settle()
             note("\(clicks == 2 ? "double_click" : "click") \(id) at \(Self.text(p)): \(hit)")
         case .drag(let id, _, let to, _, .row(let what)?, let onto?):
@@ -1016,7 +1031,12 @@ final class ScenarioRunner {
             sidebar.onChooseList?(sidebar.lists[i].id)
             note("list \(name)")
         case .type(let id, let text, let enter):
+            let inPrompt = wc.cuePrompt != nil && id == AX.cuePromptField
             try type(text, into: try control(id), enter: enter)
+            if enter, inPrompt {
+                await settle()
+                note("  Return answered the prompt; selected \(promptSelection())")
+            }
             note("type \"\(text)\" into \(id)\(enter ? " + return" : "")")
         case .key(let name, let mods):
             try key(name, mods)
@@ -1725,6 +1745,11 @@ final class ScenarioRunner {
         window.sendEvent(passed)
     }
 
+    /// The numbers of the selected cues, for the log after a prompt answers.
+    private func promptSelection() -> [String] {
+        wc.cueList.selectedIDs().map { wc.store.model?.cue($0)?.number ?? "-" }
+    }
+
     private func type(_ text: String, into view: NSView, enter: Bool) throws {
         // A field already being edited keeps its editor: focusing it again would end that edit first.
         let editing = (view as? NSControl)?.currentEditor() != nil || window.firstResponder === view
@@ -1739,7 +1764,17 @@ final class ScenarioRunner {
             guard let passed = app.handleKeyDown(event) else { continue }
             window.sendEvent(passed)
         }
-        if enter { window.sendEvent(try keyEvent("\r", code: 36, [])) }
+        if enter {
+            let ret = try keyEvent("\r", code: 36, [])
+            if let prompt = window as? CuePromptWindow {
+                // Return in the never-shown prompt reaches its default button as a key equivalent.
+                guard prompt.performKeyEquivalent(with: ret), wc.cuePrompt?.window !== prompt else {
+                    throw Failure("Return did not answer the prompt")
+                }
+            } else {
+                window.sendEvent(ret)
+            }
+        }
     }
 
     // MARK: Shots
@@ -2469,6 +2504,28 @@ final class ScenarioShotTests: XCTestCase {
         }
         let (cols, rows) = ScenarioRunner.displayGrid(width: 1920, height: 1080)
         XCTAssertEqual(Double(cols) / Double(rows), 16.0 / 9.0, accuracy: 0.1)
+    }
+
+    /// The cue_prompt step's controls act as in the app: the number typed and the button (or Return) select
+    /// the cue, and a control of a prompt that has closed stops the run.
+    func testTheCuePromptStepsButtonsAndReturnAnswerThePrompt() async throws {
+        let button = try await runLog(
+            of: #"""
+                {"show": "Demo", "steps": [{"select": "1"}, {"cue_prompt": "select"},
+                  {"type": "cue-prompt-field", "text": "2", "enter": false}, {"click": "cue-prompt-ok"}]}
+                """#)
+        XCTAssertTrue(button.contains("the prompt answered and closed; selected [\"2\"]"), button)
+        let ret = try await runLog(
+            of: #"""
+                {"show": "Demo", "steps": [{"select": "1"}, {"cue_prompt": "select"},
+                  {"type": "cue-prompt-field", "text": "2"}, {"shot": "after"}]}
+                """#)
+        XCTAssertTrue(ret.contains("Return answered the prompt; selected [\"2\"]"), ret)
+        let gone = try await failure(
+            of:
+                #"{"show": "Demo", "steps": [{"cue_prompt": "select"}, {"click": "cue-prompt-close"}, {"click": "cue-prompt-ok"}]}"#
+        )
+        XCTAssertTrue(gone.contains("no control with identifier \"cue-prompt-ok\""), gone)
     }
 
     func testMenuCommandsReachTheCuesAndAnImpossibleOneStopsTheRun() async throws {

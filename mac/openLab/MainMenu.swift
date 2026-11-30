@@ -372,6 +372,19 @@ enum MainMenu {
         return jump
     }
 
+    /// Makes the menu bar the app's. Automatic window tabbing is off first: with it on, macOS adds its
+    /// own tab items to View and Window (and an empty section), which the menu does not have.
+    static func install(on app: NSApplication, delegate: NSMenuDelegate) {
+        NSWindow.allowsAutomaticWindowTabbing = false
+        let menu = make()
+        menu.edit.delegate = delegate
+        menu.openRecent.delegate = delegate
+        app.mainMenu = menu.bar
+        app.windowsMenu = menu.windows
+        app.servicesMenu = menu.services
+        app.helpMenu = menu.help
+    }
+
     private static func closeAllItem() -> NSMenuItem {
         let all = item("menu.file.closeAll", #selector(AppDelegate.closeAllWorkspaces(_:)), "w")
         all.keyEquivalentModifierMask = [.command, .option]

@@ -84,6 +84,26 @@ final class MainMenuTests: XCTestCase {
         }
     }
 
+    /// The menu bar has no window-tab items (macOS adds them only with automatic tabbing on) and no two
+    /// separators in a row, in any menu.
+    func testInstallingTheMenuTurnsOffWindowTabsAndNoMenuHasAdjacentSeparators() throws {
+        NSWindow.allowsAutomaticWindowTabbing = true
+        MainMenu.install(on: NSApp, delegate: NSApp.delegate as? NSMenuDelegate ?? MenuDelegateStub())
+        XCTAssertFalse(NSWindow.allowsAutomaticWindowTabbing, "no Show Tab Bar / Show All Tabs from macOS")
+        let tabActions = ["toggleTabBar:", "toggleTabOverview:", "mergeAllWindows:", "moveTabToNewWindow:"]
+        let bar = try XCTUnwrap(NSApp.mainMenu)
+        for item in allItems(bar) {
+            XCTAssertFalse(item.action.map { tabActions.contains(NSStringFromSelector($0)) } ?? false, item.title)
+        }
+        for top in bar.items {
+            let items = top.submenu?.items ?? []
+            for pair in zip(items, items.dropFirst()) {
+                XCTAssertFalse(pair.0.isSeparatorItem && pair.1.isSeparatorItem, "\(top.title)")
+            }
+            XCTAssertFalse(items.first?.isSeparatorItem ?? false, "\(top.title) starts with a separator")
+        }
+    }
+
     func testCuesMenuListsEveryToolbarKindInQLabsOrder() {
         let kinds = MainMenu.make().cues.items.compactMap { $0.representedObject as? String }
         XCTAssertEqual(
@@ -201,3 +221,5 @@ final class MainMenuTests: XCTestCase {
         }
     }
 }
+
+@MainActor private final class MenuDelegateStub: NSObject, NSMenuDelegate {}
