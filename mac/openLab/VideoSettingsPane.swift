@@ -137,6 +137,11 @@ final class VideoSettingsPane: NSObject, NSTextFieldDelegate {
     private(set) var sizeLabels: [NSTextField] = []
     private(set) var deviceCells: [NSTextField] = []
     private(set) var displayPopups: [NSPopUpButton] = []
+    /// Routes just added whose display is still being chosen (the add is two requests: the route,
+    /// then its display on this Mac): their rows say nothing of a missing display meanwhile, so no
+    /// warning flashes under a new route.
+    private var settling: Set<ModelID> = []
+
     /// Output Routing: each route's layout pop-up, which lays it out on the whole display or on a
     /// part of it. A pull-down whose title is the layout now; its items are the layouts.
     private(set) var layoutPopups: [NSPopUpButton] = []
@@ -443,8 +448,10 @@ final class VideoSettingsPane: NSObject, NSTextFieldDelegate {
                     partial: entry?.mapping?.partial,
                     // With no stage host to report a state (no video output here), a route with no
                     // display still says so.
-                    warning: entry?.state.flatMap(Self.warning)
-                        ?? (entry != nil && entry?.mapping == nil ? loc("settings.video.warn.noDisplay") : nil),
+                    warning: settling.contains(r.id)
+                        ? nil
+                        : entry?.state.flatMap(Self.warning)
+                            ?? (entry != nil && entry?.mapping == nil ? loc("settings.video.warn.noDisplay") : nil),
                     guides: entry?.guides ?? false, guideColour: entry?.guideColour)
             }
         }
@@ -928,6 +935,7 @@ final class VideoSettingsPane: NSObject, NSTextFieldDelegate {
             item.target = target
             item.representedObject = LayoutPick(route: route, part: part)
             item.state = part == chosen ? .on : .off
+            item.image = layoutIcon(part)
             menu.addItem(item)
         }
         func header(_ title: String) {
@@ -939,6 +947,7 @@ final class VideoSettingsPane: NSObject, NSTextFieldDelegate {
             for l in layouts {
                 let item = NSMenuItem(
                     title: layoutName(columns: l.columns, rows: l.rows), action: nil, keyEquivalent: "")
+                item.image = layoutIcon(DisplayPart(columns: l.columns, rows: l.rows, index: -1))
                 let parts = NSMenu()
                 parts.autoenablesItems = false
                 for index in 0..<(l.columns * l.rows) {
@@ -964,6 +973,50 @@ final class VideoSettingsPane: NSObject, NSTextFieldDelegate {
             group(DisplayPart.grids(rows: rows))
         }
         popup.menu = menu
+    }
+
+    /// A layout item's small picture of a display: its outline cut into the layout's columns and
+    /// rows, the part filled (the whole display for "Full", none for a layout whose parts are in its
+    /// sub-menu: `index` -1). A template image, so a menu draws it in its text's colour.
+    static func layoutIcon(_ part: DisplayPart?) -> NSImage {
+        let size = NSSize(width: 18, height: 12)
+        let image = NSImage(size: size, flipped: true) { _ in
+            let frame = NSRect(x: 0.5, y: 0.5, width: size.width - 1, height: size.height - 1)
+            NSColor.black.setStroke()
+            NSColor.black.setFill()
+            let outline = NSBezierPath(roundedRect: frame, xRadius: 1.5, yRadius: 1.5)
+            outline.lineWidth = 1
+            guard let part else {
+                outline.fill()
+                return true
+            }
+            if part.columns >= 1, part.rows >= 1, part.index >= 0, part.index < part.columns * part.rows {
+                let cell = NSSize(width: frame.width / CGFloat(part.columns), height: frame.height / CGFloat(part.rows))
+                NSBezierPath(
+                    rect: NSRect(
+                        x: frame.minX + CGFloat(part.index % part.columns) * cell.width,
+                        y: frame.minY + CGFloat(part.index / part.columns) * cell.height, width: cell.width,
+                        height: cell.height)
+                ).fill()
+            }
+            outline.stroke()
+            let lines = NSBezierPath()
+            lines.lineWidth = 0.75
+            for c in 1..<max(part.columns, 1) {
+                let x = frame.minX + frame.width * CGFloat(c) / CGFloat(part.columns)
+                lines.move(to: NSPoint(x: x, y: frame.minY))
+                lines.line(to: NSPoint(x: x, y: frame.maxY))
+            }
+            for r in 1..<max(part.rows, 1) {
+                let y = frame.minY + frame.height * CGFloat(r) / CGFloat(part.rows)
+                lines.move(to: NSPoint(x: frame.minX, y: y))
+                lines.line(to: NSPoint(x: frame.maxX, y: y))
+            }
+            lines.stroke()
+            return true
+        }
+        image.isTemplate = true
+        return image
     }
 
     /// A layout picked: the route's display kept, its part changed (this Mac's choice, no undo step).
@@ -1273,7 +1326,12 @@ final class VideoSettingsPane: NSObject, NSTextFieldDelegate {
         let id = ModelID(UUID().uuidString.lowercased())
         let name = Self.nextName(
             loc("settings.video.routeName"), after: routes.map { $0.raw["name"]?.stringValue ?? "" })
+        if display != nil { settling.insert(id) }
         commit(nil, after: typed) { [weak self, store] in
+            defer {
+                self?.settling.remove(id)
+                self?.renderSoon()
+            }
             let added = await store.send(
                 command: .addRoute(
                     id: id, name: name, width: display.map { Int($0.width) } ?? 1920,
@@ -1301,7 +1359,64 @@ final class VideoSettingsPane: NSObject, NSTextFieldDelegate {
         let typed = endTyping()
         guard let row = row(sender.tag) else { return }
         let command: Command = section == .routing ? .removeRoute(row.id) : .removeStage(row.id)
-        commit(row.id, after: typed) { [store] in await store.send(command: command) }
+        // A route goes at once (QLab 5 asks nothing); a stage some cue is on asks first.
+        let users = section == .outputs ? Self.cues(onStage: row.id, in: store.model) : []
+        guard !users.isEmpty else {
+            commit(row.id, after: typed) { [store] in await store.send(command: command) }
+            return
+        }
+        let alert = Self.removeStageAlert(stage: row.name, cues: users)
+        commit(row.id, after: typed) { [weak self, store] in
+            guard let self, await self.presentAlert(alert) == .alertSecondButtonReturn else {
+                return .success(OkBody(revision: nil, data: nil))
+            }
+            return await store.send(command: command)
+        }
+    }
+
+    /// Shows `alert` and answers what was pressed: the settings window's sheet; tests and the
+    /// scenario runner answer it themselves.
+    lazy var presentAlert: @MainActor (NSAlert) async -> NSApplication.ModalResponse = { @MainActor [weak self] alert in
+        guard let window = self?.view.window else { return .alertSecondButtonReturn }
+        return await withCheckedContinuation {
+            (continuation: CheckedContinuation<NSApplication.ModalResponse, Never>) in
+            StandBack.beginSheet(alert, for: window) { continuation.resume(returning: $0) }
+        }
+    }
+
+    /// The cues of every list (groups' children too) whose stage is `stage`, as a sentence names
+    /// them (number and name), in list order.
+    static func cues(onStage stage: ModelID, in model: WorkspaceModel?) -> [String] {
+        guard let model else { return [] }
+        var found: [String] = []
+        func walk(_ cues: [Cue]) {
+            for cue in cues {
+                if cue.kindType == "video", cue.raw["kind"]?["stage"]?.stringValue == stage.raw {
+                    found.append(WarningRows.cueLabel(cue, name: model.listName(cue)))
+                }
+                walk(cue.children)
+            }
+        }
+        for list in model.cueLists { walk(list.cues) }
+        return found
+    }
+
+    /// The question before a stage that cues use goes: names the stage and the cues, says they will
+    /// be broken until they are given a stage again, and that undo brings it back. Cancel is the
+    /// default button, so a stray key during a show keeps the stage.
+    static func removeStageAlert(stage: String, cues: [String]) -> NSAlert {
+        let alert = NSAlert()
+        alert.messageText = String(format: loc("settings.video.removeStage.title"), stage)
+        let shown = cues.prefix(6).joined(separator: ", ")
+        let named = cues.count > 6 ? String(format: loc("settings.video.removeStage.more"), shown, cues.count - 6) : shown
+        alert.informativeText =
+            cues.count == 1
+            ? String(format: loc("settings.video.removeStage.one"), named)
+            : String(format: loc("settings.video.removeStage.many"), named)
+        alert.alertStyle = .warning
+        alert.addButton(withTitle: loc("edit.cancel"))
+        alert.addButton(withTitle: loc("settings.video.removeStage.ok"))
+        return alert
     }
 
     /// Opens the stage's monitor window, or brings it to the front when it is open (the stage host

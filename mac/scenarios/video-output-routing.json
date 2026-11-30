@@ -1,0 +1,22 @@
+{
+  "about": "#887: a new workspace on two displays has a route for each (Output 1 on V1, Output 2 on V2), a third added on no display (no warning flashes under it as it is added), a layout menu's parts each with a small picture of where they lie on the display, and the route editor of Output 2 turned 90 degrees with Rear projection ticked.",
+  "show": "new",
+  "displays": "V1:1920x1080,V2:1280x720",
+  "steps": [
+    { "focus": "settings" },
+    { "tab": "videoRouting" },
+    { "shot": "two-routes" },
+    { "choose": "settings-video-add", "item": "With no display" },
+    { "advance": 0.3 },
+    { "shot": "three-routes" },
+    { "open_menu": "settings-video-layout-1", "submenu": "2 × 2" },
+    { "shot": "layout-menu-parts" },
+    { "open_menu": "settings-video-layout-1" },
+    { "shot": "layout-menu" },
+    { "click": "settings-video-edit-2" },
+    { "focus": "route-editor" },
+    { "choose": "route-editor-rotation", "item": "90°" },
+    { "click": "route-editor-rear" },
+    { "shot": "route-editor-rotated-rear" }
+  ]
+}

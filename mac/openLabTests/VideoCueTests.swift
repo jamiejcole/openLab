@@ -530,6 +530,7 @@ final class VideoCueTests: XCTestCase {
         await sc.present().value
         let pane = sc.videoPane
         await soon("the Video page lists the stages") { pane.removeButtons.count == 2 }
+        pane.presentAlert = { _ in .alertSecondButtonReturn }  // Delete, if it asks
         pane.removeButtons[0].performClick(nil)
         await pane.pending?.value
         await soon("the engine's reason is shown") { !pane.messageLabel.stringValue.isEmpty }
@@ -1577,6 +1578,7 @@ extension VideoCueTests {
         await soon("both cues on the side screen play") {
             self.status(Self.still) == nil && self.status(Self.long) == nil
         }
+        pane.presentAlert = { _ in .alertSecondButtonReturn }  // Delete, if it asks
         pane.removeButtons[1].performClick(nil)
         await settledVideo(sc) { pane.shown?.count == 1 }
         let reason = String(
@@ -1596,6 +1598,7 @@ extension VideoCueTests {
         try await go()
         try await play(0.3)
         XCTAssertEqual(status(Self.still), loc("cue.state.running"))
+        pane.presentAlert = { _ in .alertSecondButtonReturn }  // Delete, if it asks
         pane.removeButtons[1].performClick(nil)
         await soon("the engine's reason is shown") {
             await pane.pending?.value
@@ -1653,6 +1656,7 @@ extension VideoCueTests {
         XCTAssertEqual(editor.messageLabel.stringValue, "")
         // Removing the stage the cue plays on: refused, as in Edit Mode.
         let pane = sc.videoPane
+        pane.presentAlert = { _ in .alertSecondButtonReturn }  // Delete, if it asks
         pane.removeButtons[0].performClick(nil)
         await soon("the engine's reason is shown") {
             await pane.pending?.value
@@ -1853,23 +1857,23 @@ extension VideoCueTests {
         await settledVideo(sc) { sc.videoRoutingPane.guideChecks.count == 2 }
         await clickOutput1Guides(sc)
         await soon("guides over the picture") { await self.colours("V1", Self.outlineTop) == [Self.guideColour] }
-        let under = await frameOn("V1")
+        let under = await shownFrame()
         XCTAssertEqual(Double(under ?? 0), 25, accuracy: 3, "the picture under them, a second in")
         try await play(0.5)
         expectRowTime(Self.movie, 1.5, "the row counts on")
-        let later = await frameOn("V1")
+        let later = await shownFrame()
         XCTAssertEqual(Double(later ?? 0), 37, accuracy: 3, "the picture played on, not restarted")
         try await perform(.pauseResumeSelected, on: Self.movie)
         await soon("paused") { self.status(Self.movie) == loc("cue.state.paused") }
-        let held = await frameOn("V1")
+        let held = await shownFrame()
         try await play(0.5)
-        let stillHeld = await frameOn("V1")
+        let stillHeld = await shownFrame()
         XCTAssertEqual(stillHeld, held, "held")
         let top = await colours("V1", Self.outlineTop)
         XCTAssertEqual(top, [Self.guideColour], "the guides stay while paused")
         await clickOutput1Guides(sc)
         await soon("the plain picture") { await self.colours("V1", Self.outlineTop) != [Self.guideColour] }
-        let plain = await frameOn("V1")
+        let plain = await shownFrame()
         XCTAssertEqual(plain, held, "where it was")
         try await perform(.pauseResumeSelected, on: Self.movie)
         await soon("resumed") { self.status(Self.movie) == loc("cue.state.running") }
@@ -2030,31 +2034,98 @@ extension VideoCueTests {
         await settledVideo(sc) { pane.shown?.first?.name == "Stage 1" }
     }
 
-    /// A10: Stage 1's remove button with its cues idle → the row goes at once, no question; the cue
-    /// on it is broken naming the stage it misses; undo brings the stage back and mends the cue.
-    /// (With a cue playing on it the removal is refused with the reason, Q570.)
-    func testVideoOutputsRemoveImmediateUndoable() async throws {
+    /// #888: a stage some cue is on, its remove button → a question names the stage and each cue on it and
+    /// says they will be broken; Cancel keeps the stage and its cues, nothing sent.
+    func testAStageUsedByCuesAsksNamingItAndItsCuesAndCancelKeepsIt() async throws {
         try await openVideoShow()
         let sc = await videoSettings()
         let pane = sc.videoPane
         await settledVideo(sc) { pane.removeButtons.count == 2 }
         await soon("the movie is playable") { self.status(Self.movie) == nil }
+        var asked: NSAlert?
+        pane.presentAlert = { alert in
+            asked = alert
+            return .alertFirstButtonReturn  // Cancel
+        }
         pane.removeButtons[0].performClick(nil)
-        XCTAssertNil(wc.window?.attachedSheet)
-        XCTAssertNil(sc.window?.attachedSheet, "no question")
+        await pane.pending?.value
+        let alert = try XCTUnwrap(asked, "it asks")
+        XCTAssertEqual(alert.messageText, String(format: loc("settings.video.removeStage.title"), "Stage 1"))
+        let movie = try XCTUnwrap(store.model?.cue(Self.movie))
+        let label = WarningRows.cueLabel(movie, name: store.model?.listName(movie) ?? "")
+        XCTAssertTrue(alert.informativeText.contains(label), "names the cue: \(alert.informativeText)")
+        XCTAssertEqual(alert.buttons.map(\.title), [loc("edit.cancel"), loc("settings.video.removeStage.ok")])
+        XCTAssertEqual(store.model?.stages.count, 2, "Cancel keeps the stage")
+        XCTAssertEqual(pane.shown?.count, 2)
+        XCTAssertNil(status(Self.movie), "and its cues are not broken")
+    }
+
+    /// #888: Delete on that question → the stage goes and its cue is broken naming the stage; the cue's
+    /// I/O Stage menu then shows no stage and lists only the stages that remain; undo brings the
+    /// stage back, mends the cue, and the menu lists it again, the cue's stage chosen.
+    func testDeletingAStageUsedByCuesBreaksThemAndTheStageMenuFollowsAndUndoMendsThem() async throws {
+        try await openVideoShow()
+        let sc = await videoSettings()
+        let pane = sc.videoPane
+        let io = try await movieIO()
+        await settledVideo(sc) { pane.removeButtons.count == 2 }
+        await soon("the movie is playable") { self.status(Self.movie) == nil }
+        XCTAssertTrue(stageMenu(io).contains { $0.hasPrefix("Stage 1 (") })
+        pane.presentAlert = { _ in .alertSecondButtonReturn }  // Delete
+        pane.removeButtons[0].performClick(nil)
         await settledVideo(sc) { pane.shown?.count == 1 }
         XCTAssertEqual(pane.messageLabel.stringValue, "")
         let reason = String(
             format: loc("problem.stage_missing").replacingOccurrences(of: "{stage}", with: "%@"), "Stage 1")
         await soon("broken, naming the stage") { self.brokenTip(Self.movie)?.contains(reason) == true }
+        await soon("the Stage menu no longer lists it") {
+            !self.stageMenu(io).contains { $0.hasPrefix("Stage 1 (") }
+        }
+        XCTAssertEqual(io.stagePopup.indexOfSelectedItem, -1, "no stage chosen")
+        XCTAssertEqual(
+            stageMenu(io).filter { $0.contains("Side screen") }.count, 1, "the remaining stage is listed")
         _ = await store.undo()
         await settledVideo(sc) { pane.shown?.count == 2 }
         await soon("mended") { self.status(Self.movie) == nil }
+        await soon("the menu lists it again with it chosen") {
+            io.stagePopup.titleOfSelectedItem?.hasPrefix("Stage 1 (") == true
+        }
+    }
+
+    /// #888: a stage no cue is on, its remove button → it goes at once, no question.
+    func testAStageNoCueIsOnIsRemovedWithoutAQuestion() async throws {
+        try await openVideoShow()
+        let sc = await videoSettings()
+        let pane = sc.videoPane
+        await settledVideo(sc) { pane.removeButtons.count == 2 }
+        let (id, command) = VideoSettingsPane.newStage(on: nil, in: store.model)
+        guard case .success = await store.send(command: command) else { return XCTFail("add stage") }
+        await settledVideo(sc) { pane.shown?.count == 3 }
+        var asked = false
+        pane.presentAlert = { _ in
+            asked = true
+            return .alertFirstButtonReturn
+        }
+        let at = try XCTUnwrap(pane.shown?.firstIndex { $0.id == id })
+        pane.removeButtons[at].performClick(nil)
+        await settledVideo(sc) { pane.shown?.count == 2 }
+        XCTAssertFalse(asked, "no question")
+        XCTAssertNil(sc.window?.attachedSheet)
+    }
+
+    /// #888: with cues idle a stage goes (undoable); with one playing the removal is refused.
+    func testVideoOutputsRemoveOfAStageWithACuePlayingIsRefused() async throws {
+        try await openVideoShow()
+        let sc = await videoSettings()
+        let pane = sc.videoPane
+        await settledVideo(sc) { pane.removeButtons.count == 2 }
+        await soon("the movie is playable") { self.status(Self.movie) == nil }
         // The cue playing on it: refused, naming the stage and the cue; the row and the cue stay.
         click(Self.movie)
         try await go()
         try await play(0.3)
         XCTAssertEqual(status(Self.movie), loc("cue.state.running"))
+        pane.presentAlert = { _ in .alertSecondButtonReturn }  // Delete, if it asks
         pane.removeButtons[0].performClick(nil)
         await soon("the engine's reason is shown") {
             await pane.pending?.value
