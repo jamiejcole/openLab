@@ -276,6 +276,8 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
     func endGestures() {
         timeLoops.waveform.endDrag()
         geometry.thumbnail.endDrag()
+        geometry.endScrubbing()
+        fadeGeometry.endScrubbing()
         audioLevels.endGesture()
         fadeLevels.endGesture()
         gestureHold(false)

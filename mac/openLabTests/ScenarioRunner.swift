@@ -391,8 +391,8 @@ final class ScenarioRunner {
                 throw Failure("\"to_row\" goes with \"row\", not \"header\"")
             }
             return .drag(
-                id: try string("drag"), from: try point("from", beyond: aimed != nil),
-                to: try point("to", beyond: aimed != nil), modifiers: mods, part: aimed, onto: onto)
+                id: try string("drag"), from: try point("from", beyond: true),
+                to: try point("to", beyond: true), modifiers: mods, part: aimed, onto: onto)
         case "hover":
             let aimed = try part()
             return .hover(id: try string("hover"), at: try point("at", beyond: aimed != nil), part: aimed)
@@ -1724,7 +1724,8 @@ final class ScenarioRunner {
             hook?(true)
             target.mouseDown(with: group[0])
             var left = drainPosted()
-            if !left.isEmpty, let control = target as? NSControl, let cell = control.cell {
+            // A field that tracks the press itself (a Geometry number field) takes the moves as events.
+            if !left.isEmpty, !(target is GeometryField), let control = target as? NSControl, let cell = control.cell {
                 for e in left { NSApp.postEvent(e, atStart: false) }
                 _ = cell.trackMouse(with: group[0], in: control.bounds, of: control, untilMouseUp: true)
                 left = drainPosted()
@@ -2544,7 +2545,7 @@ final class ScenarioShotTests: XCTestCase {
         try refused(#"{"drag": "x", "header": "a", "to": [0, 99]}"#, "fractions -20 to 20 of the header or row")
         try refused(#"{"drag": "x", "row": "1"}"#, "a row drag needs \"to_row\"")
         try refused(#"{"drag": "x", "to_row": "1"}"#, "\"to_row\" needs \"row\"")
-        try refused(#"{"drag": "x", "to": [0, 2]}"#, "fractions 0 to 1 of the control")
+        try refused(#"{"drag": "x", "to": [0, 99]}"#, "fractions -20 to 20 of the header or row")
         try refused(#"{"click": "x", "header": "a"}"#, "\"click\" does not take \"header\"")
         try refused(
             #"{"shot": "a", "display": "V3"}"#, "display \"V3\" is not one of the scenario's \"displays\" (V1)",
