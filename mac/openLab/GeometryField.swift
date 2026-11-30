@@ -20,6 +20,9 @@ final class GeometryField: NSTextField {
         let moved: (Double) -> Void
         /// The drag ended (the release, or `endScrub`).
         let ended: () -> Void
+        /// A press took the field (before any move): a drag's hold is taken here, so a selection that
+        /// moves while the pointer rests still leaves the drag with its cue.
+        var began: (() -> Void)?
     }
 
     var scrub: Scrub?
@@ -41,6 +44,7 @@ final class GeometryField: NSTextField {
             return super.mouseDown(with: event)
         }
         press = (event.locationInWindow.y, value)
+        scrub.began?()
     }
 
     override func mouseDragged(with event: NSEvent) {
@@ -66,7 +70,7 @@ final class GeometryField: NSTextField {
 
     /// Ends a drag under way (also when the release was lost).
     func endScrub() {
-        let was = isScrubbing
+        let was = press != nil
         press = nil
         isScrubbing = false
         if was { scrub?.ended() }

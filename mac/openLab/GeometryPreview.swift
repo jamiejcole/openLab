@@ -402,6 +402,8 @@ final class AxisRotationControl: NSObject, NSTextFieldDelegate {
     let row: NSStackView
     /// Degrees a point of vertical drag turns.
     static let degreesPerPoint = 0.22
+    /// Wide enough for "-117.6" (a turn read to a tenth, up to three digits) with the field's bezel.
+    static let fieldWidth: CGFloat = 54
     /// A drag's or a field's turn: `degrees` about `axis` since the press; `ended` at its release
     /// (or the field's commit).
     var onTurn: ((StageAxis, Double, _ ended: Bool) -> Void)?
@@ -429,7 +431,7 @@ final class AxisRotationControl: NSObject, NSTextFieldDelegate {
             f.alignment = .right
             f.controlSize = .small
             f.font = .monospacedDigitSystemFont(ofSize: NSFont.smallSystemFontSize, weight: .regular)
-            f.widthAnchor.constraint(equalToConstant: 36).isActive = true
+            f.widthAnchor.constraint(equalToConstant: Self.fieldWidth).isActive = true
             f.setContentCompressionResistancePriority(.required, for: .horizontal)
             f.stringValue = "0"
             f.scrub = GeometryField.Scrub(
@@ -437,7 +439,8 @@ final class AxisRotationControl: NSObject, NSTextFieldDelegate {
                 whole: false,
                 start: { [weak self] in self?.isLocked == true ? nil : 0 },
                 moved: { [weak self] degrees in self?.dragged(axis, degrees: degrees) },
-                ended: { [weak self] in self?.dragEnded() })
+                ended: { [weak self] in self?.dragEnded() },
+                began: { [weak self] in self?.begin() })
             let label = NSTextField(labelWithString: axis.key.uppercased())
             label.font = .systemFont(ofSize: NSFont.smallSystemFontSize, weight: .medium)
             label.textColor = .secondaryLabelColor
@@ -458,7 +461,7 @@ final class AxisRotationControl: NSObject, NSTextFieldDelegate {
 
     private func dragged(_ axis: StageAxis, degrees: Double) {
         guard !isLocked else { return }
-        if dragging == nil { onHold?(true) }
+        begin()
         let rounded = (degrees * 10).rounded() / 10
         dragging = (axis, rounded)
         typed.remove(axis.rawValue)
@@ -467,10 +470,23 @@ final class AxisRotationControl: NSObject, NSTextFieldDelegate {
     }
 
     private func dragEnded() {
-        guard let last = dragging else { return }
-        dragging = nil
-        onHold?(false)
-        onTurn?(last.axis, last.degrees, true)
+        // The closing turn goes out while the drag still holds its cue.
+        if let last = dragging {
+            dragging = nil
+            onTurn?(last.axis, last.degrees, true)
+        }
+        if holding {
+            holding = false
+            onHold?(false)
+        }
+    }
+
+    private var holding = false
+
+    private func begin() {
+        guard !isLocked, !holding else { return }
+        holding = true
+        onHold?(true)
     }
 
     /// Ends a drag under way, whichever field holds it.

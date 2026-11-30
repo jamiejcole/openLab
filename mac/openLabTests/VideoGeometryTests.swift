@@ -272,6 +272,47 @@ extension VideoCueTests {
         XCTAssertEqual(pair(7, "translation"), seventh)
     }
 
+    /// The selection moves to another cue while a rotation field is dragged: the closing turn goes to
+    /// the cue the drag began on, none to the other.
+    func testARotationDragKeepsToItsCueWhenTheSelectionMovesMidDrag() async throws {
+        try await showGeometry(of: 6)
+        let seventh = orientation(7)
+        let z = g.rotation.fields[2]
+        z.pressForTest()
+        z.moveForTest(up: 100)
+        click(Self.geometryCue(7))
+        z.moveForTest(up: 200)
+        z.releaseForTest(up: 200)
+        await soon("cue 6 turned") { !self.orientation(6).isUpright }
+        await sync()
+        XCTAssertTrue(orientation(7).near(seventh), "cue 7 untouched")
+        XCTAssertTrue(orientation(6).near(.about(.z, 44), tolerance: 1e-3), "the final turn reached cue 6")
+    }
+
+    /// A press that rests while the selection moves, then drags: the drag goes to the cue it was
+    /// pressed on.
+    func testAFieldPressTakesItsCueBeforeAnyMove() async throws {
+        try await showGeometry(of: 6)
+        let seventh = pair(7, "translation")
+        g.xField.pressForTest()
+        click(Self.geometryCue(7))
+        g.xField.moveForTest(up: 30)
+        g.xField.releaseForTest(up: 30)
+        await soon("cue 6 moved") { self.pair(6, "translation")?.x == 350 }
+        await sync()
+        XCTAssertEqual(pair(7, "translation"), seventh, "none on cue 7")
+    }
+
+    /// The rotation fields fit "-117.6" whole.
+    func testRotationFieldsFitSixCharacters() async throws {
+        try await showGeometry(of: 6)
+        for f in g.rotation.fields {
+            f.stringValue = "-117.6"
+            let cell = try XCTUnwrap(f.cell)
+            XCTAssertGreaterThanOrEqual(f.frame.width, cell.cellSize.width, "-117.6 is not clipped")
+        }
+    }
+
     // MARK: Flow 5
 
     /// Opacity: at 50 % the picture is half over the black below it, at 100 % opaque. (A file's

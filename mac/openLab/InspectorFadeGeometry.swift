@@ -441,7 +441,15 @@ final class FadeGeometryPanel: NSObject, NSTextFieldDelegate {
                 guard let self, let f else { return }
                 self.scrubbed(f, to: v)
             },
-            ended: { [weak self] in self?.endScrub() })
+            ended: { [weak self] in self?.endScrub() },
+            began: { [weak self] in self?.beginScrub() })
+    }
+
+    /// A press on a draggable field takes the drag's hold.
+    private func beginScrub() {
+        guard !isLocked, !scrubbing else { return }
+        scrubbing = true
+        onHold?(true)
     }
 
     /// The value of `f` as the Fade holds it, for a drag to start from.
@@ -462,10 +470,7 @@ final class FadeGeometryPanel: NSObject, NSTextFieldDelegate {
     /// A drag's move: the value goes out at once (one coalesce key per drag).
     private func scrubbed(_ f: NSTextField, to v: Double) {
         guard !isLocked else { return }
-        if !scrubbing {
-            scrubbing = true
-            onHold?(true)
-        }
+        beginScrub()
         let parts = parts(for: f, value: v)
         guard !parts.isEmpty else { return }
         onEdit?(parts, "fadeGeometry:scrub:\(InspectorViewController.launchToken):\(drags)")

@@ -1116,6 +1116,14 @@ extension VideoCueTests {
         XCTAssertEqual(pair(Self.still, "translation"), CGPoint(x: 0, y: 12), "the earlier edit stays")
     }
 
+    /// A drag on Opacity stores whole percents, as typing does.
+    func testAnOpacityDragStoresWholePercents() async throws {
+        try await customStillShown()
+        vg.opacityField.dragForTest(points: [-40.4])
+        await soon("60 %") { self.kind(Self.still)?["opacity"]?.doubleValue == 0.6 }
+        XCTAssertEqual(vg.opacityField.stringValue, "60")
+    }
+
     /// Flow "Click without dragging": the field takes the typing as before, nothing is sent.
     func testAClickOnAFieldStillEditsItsText() async throws {
         try await customStillShown()

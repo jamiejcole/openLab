@@ -429,7 +429,7 @@ final class GeometryControls: NSObject, NSTextFieldDelegate {
     private func makeDraggable(_ f: GeometryField, step: Double) {
         let range = (self.range(of: f))?.range
         f.scrub = GeometryField.Scrub(
-            step: step, range: range, whole: false,
+            step: step, range: range, whole: f === opacityField,
             start: { [weak self, weak f] in
                 guard let self, let f, !self.isLocked, self.typing == nil else { return nil }
                 return self.value(of: f, in: self.shown)
@@ -438,17 +438,22 @@ final class GeometryControls: NSObject, NSTextFieldDelegate {
                 guard let self, let f else { return }
                 self.scrubbed(f, to: v)
             },
-            ended: { [weak self] in self?.endScrub() })
+            ended: { [weak self] in self?.endScrub() },
+            began: { [weak self] in self?.beginScrub() })
+    }
+
+    /// A press on a draggable field takes the drag's hold.
+    private func beginScrub() {
+        guard !isLocked, !scrubbing else { return }
+        scrubbing = true
+        onHold?(true)
     }
 
     /// A drag's move: the value goes out at once (one coalesce key per drag), the field and the
     /// preview follow it.
     func scrubbed(_ f: NSTextField, to value: Double) {
         guard !isLocked else { return }
-        if !scrubbing {
-            scrubbing = true
-            onHold?(true)
-        }
+        beginScrub()
         let fields = fields(for: f, value: value, in: shown)
         guard !fields.isEmpty else { return }
         onEdit?(fields, "geometry:scrub:\(InspectorViewController.launchToken):\(drags)")
