@@ -769,6 +769,8 @@ final class ScenarioRunner {
         app.keyWindow = { [unowned self] in self.window }
         app.isTextEditing = { [unowned self] in (self.window.firstResponder as? NSText)?.isEditable == true }
         app.isRecordingKey = { [unowned self] in self.window.firstResponder is HotkeyRecorder }
+        app.isCapturingKey = { [unowned self] in (self.window.firstResponder as? HotkeyRecorder)?.escapeCancels == true
+        }
         app.beep = { [unowned self] in self.note("  the app beeped") }
         self.app = app
         wc.onGo = { Task { await app.go(store) } }

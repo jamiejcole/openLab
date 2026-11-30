@@ -225,6 +225,73 @@ final class KeyMapPageTests: XCTestCase {
         await assertEventually { self.reason(.pauseAll) == nil }
     }
 
+    /// Capture: pressing an action's Capture button makes its field wait for a key (a plain Tab is a key
+    /// too); the key pressed is the action's key and the field stops waiting.
+    func testCaptureThenAKeySetsThatActionsKey() async throws {
+        let capture = try XCTUnwrap(sc.keyCaptureButtons[.editNotes])
+        XCTAssertEqual(capture.title, loc("settings.keys.capture"))
+        capture.performClick(nil)
+        let field = try XCTUnwrap(sc.keyFields[.editNotes])
+        XCTAssertTrue(sc.window?.firstResponder === field, "the field waits for a key")
+        XCTAssertEqual(field.placeholderString, loc("settings.keys.press"))
+        field.keyDown(with: try key("\t", code: 48))
+        await assertEventually("Tab is a key here") { self.stored(.editNotes) == "tab" }
+        XCTAssertTrue(sc.window?.firstResponder !== field, "the field stopped waiting")
+        capture.performClick(nil)
+        field.keyDown(with: try key("g", code: 5))
+        await assertEventually { self.stored(.editNotes) == "g" }
+        await assertEventually { field.stringValue == "G" }
+    }
+
+    /// Esc while a field waits cancels the wait: the key it had stays, nothing reaches the engine.
+    func testEscWhileCapturingKeepsTheKeyAndSendsNothing() async throws {
+        let sent = rig.wire.commands.count
+        sc.keyCaptureButtons[.editNotes]?.performClick(nil)
+        let field = try XCTUnwrap(sc.keyFields[.editNotes])
+        XCTAssertTrue(field.escapeCancels)
+        field.keyDown(with: try key("\u{1b}", code: 53))
+        XCTAssertTrue(sc.window?.firstResponder !== field)
+        await settle()
+        await rig.sync()
+        XCTAssertEqual(rig.wire.commands.count, sent)
+        XCTAssertEqual(stored(.editNotes), "o")
+        XCTAssertEqual(field.stringValue, "O", "the key it had comes back")
+    }
+
+    /// A clash through Capture is refused with its reason, as typing into the field is.
+    func testCapturingAKeyAnotherActionHasIsRefused() async throws {
+        sc.keyCaptureButtons[.editNotes]?.performClick(nil)
+        try XCTUnwrap(sc.keyFields[.editNotes]).keyDown(with: try key("q", code: 12))
+        let text = String(format: loc("settings.keys.refused.action"), loc("keymap.action.edit_name"))
+        await assertEventually("refused") { self.reason(.editNotes) == text }
+        XCTAssertEqual(stored(.editNotes), "o")
+        XCTAssertEqual(stored(.editName), "q")
+    }
+
+    /// The clear button is a labelled button beside Capture and takes the key away.
+    func testClearButtonRemovesTheKey() async throws {
+        let clear = try XCTUnwrap(sc.keyClearButtons[.pauseResumeSelected])
+        XCTAssertEqual(clear.title, loc("settings.keys.clear"))
+        XCTAssertEqual(stored(.pauseResumeSelected), "p")
+        clear.performClick(nil)
+        await assertEventually { self.rig.store.model?.hotkey(.pauseResumeSelected) == nil }
+        await assertEventually { self.sc.keyFields[.pauseResumeSelected]?.stringValue == "" }
+    }
+
+    /// Every action QLab's key map lists that openLab has (load last selected, pause/resume selected,
+    /// the edit keys and the rest: all of the engine's twenty) has a row that can be given a key.
+    func testEveryActionHasARowThatTakesAKey() async throws {
+        let free = Array("1234567890abghijkmru")
+        XCTAssertEqual(free.count, WorkspaceKey.allCases.count)
+        for (action, ch) in zip(WorkspaceKey.allCases, free) {
+            let capture = try XCTUnwrap(sc.keyCaptureButtons[action], "\(action) has a Capture button")
+            XCTAssertNotNil(sc.keyClearButtons[action])
+            capture.performClick(nil)
+            try XCTUnwrap(sc.keyFields[action]).keyDown(with: try key(String(ch), code: 0))
+            await assertEventually("\(action) holds \(ch)") { self.stored(action) == String(ch) }
+        }
+    }
+
     /// At the window's least size, with a cue's long name in a refusal beside a wrapped action name,
     /// every field, button, name and the fixed Esc lines lie inside the pane; the reason keeps to two
     /// The settings window at the least size, with a cue whose hotkey is X and whose name is very long.

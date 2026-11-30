@@ -100,6 +100,7 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
 
     // Key map (`+Keys`): one recorder, clear button and reason line per action.
     var keyFields: [WorkspaceKey: HotkeyRecorder] = [:]
+    var keyCaptureButtons: [WorkspaceKey: NSButton] = [:]
     var keyClearButtons: [WorkspaceKey: NSButton] = [:]
     var keyReasons: [WorkspaceKey: NSTextField] = [:]
     /// The action a key was just pressed for: its field is about to be left with it.
