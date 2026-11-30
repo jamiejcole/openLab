@@ -985,11 +985,11 @@
 /* Log window (DX-02) */
 "log.title" = "Logs";
 "log.refresh" = "Refresh";
-"log.clear" = "Clear Logs";
+"log.clear" = "Empty Log";
 "log.search" = "Search";
-"log.tick.cue" = "Cue triggers";
+"log.tick.cue" = "Cue starts";
 "log.tick.cue.help" = "List the records of cues being started, stopped or triggered";
-"log.tick.oscIn" = "OSC input";
+"log.tick.oscIn" = "OSC received";
 "log.tick.oscIn.help" = "List the records of OSC messages received";
 "log.filter.label" = "Show";
 "log.filter.all" = "All records";

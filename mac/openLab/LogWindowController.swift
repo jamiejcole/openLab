@@ -148,7 +148,6 @@ final class LogWindowController: NSWindowController, NSTableViewDataSource, NSTa
         contiguous = 0
         // The old run's numbers mean nothing now; the notes stay, before the new run's records.
         notes = notes.map { (0, $0.row) }
-        dropped = 0
         tailFailed = false
         rebuild()
         if isOpen() { refreshAfterGap(newest: 0) }
@@ -295,10 +294,13 @@ final class LogWindowController: NSWindowController, NSTableViewDataSource, NSTa
     /// Whether a record passes the level, the ticks and the search.
     func shows(_ r: Row) -> Bool {
         guard r.level.severity >= minimumLevel.severity else { return false }
-        if r.source?.hasPrefix("osc ") == true {
-            if oscInputCheck.state == .off { return false }
-        } else if Self.cueKinds.contains(r.kind), cueTriggersCheck.state == .off {
-            return false
+        // Warnings and errors are always listed, whatever the ticks say.
+        if r.level.severity < LogLevel.warn.severity {
+            if r.source?.hasPrefix("osc ") == true {
+                if oscInputCheck.state == .off { return false }
+            } else if Self.cueKinds.contains(r.kind), cueTriggersCheck.state == .off {
+                return false
+            }
         }
         let words = searchField.stringValue.trimmingCharacters(in: .whitespaces)
         guard !words.isEmpty else { return true }
@@ -307,7 +309,7 @@ final class LogWindowController: NSWindowController, NSTableViewDataSource, NSTa
         }
     }
 
-    /// Empties the page (QLab's Clear Logs): the records and notes held go; the engine's log file and
+    /// Empties the page (the Empty Log button): the records and notes held go; the engine's log file and
     /// ring are untouched, and only newer records show from now on.
     func clearLogs() {
         clearedUpTo = max(records.last?.seq ?? 0, contiguous)

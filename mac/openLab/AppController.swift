@@ -138,10 +138,6 @@ final class AppController {
             [:]
     /// A hotkey recorder has the focus: the key goes to it, not to cues or transport (Esc still panics).
     var isRecordingKey: @MainActor () -> Bool = { NSApp.keyWindow?.firstResponder is HotkeyRecorder }
-    /// The key map's Capture field is waiting for a key: Esc cancels the wait and does not panic.
-    var isCapturingKey: @MainActor () -> Bool = {
-        (NSApp.keyWindow?.firstResponder as? HotkeyRecorder)?.escapeCancels == true
-    }
     /// Menu-bar keys outside the Transport menu; a cue hotkey on one never fires (Cmd-Q stays Quit).
     var menuChords: @MainActor () -> Set<KeyChord> = HotkeyRules.currentMenuChords
     /// Cue hotkeys sent down and not yet up, by key code: their `up` goes out on key release.
@@ -286,8 +282,7 @@ final class AppController {
     func handleKeyDown(_ event: NSEvent) -> NSEvent? {
         frontController?.endLostGesture()
         if Self.isPanicKey(event) {
-            // A key map field waiting for a key takes this Esc as its cancel; the next one panics.
-            if !isCapturingKey() { firePanic() }
+            firePanic()
             return event
         }
         guard !isRecordingKey(), let chord = KeyChord(event: event) else { return event }

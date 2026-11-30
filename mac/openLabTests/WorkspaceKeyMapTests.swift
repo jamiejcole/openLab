@@ -248,7 +248,6 @@ final class KeyMapPageTests: XCTestCase {
         let sent = rig.wire.commands.count
         sc.keyCaptureButtons[.editNotes]?.performClick(nil)
         let field = try XCTUnwrap(sc.keyFields[.editNotes])
-        XCTAssertTrue(field.escapeCancels)
         field.keyDown(with: try key("\u{1b}", code: 53))
         XCTAssertTrue(sc.window?.firstResponder !== field)
         await settle()

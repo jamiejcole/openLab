@@ -187,16 +187,17 @@ final class StatusLogTests: XCTestCase {
         XCTAssertEqual(label.stringValue, loc("log.empty.filtered"))
     }
 
-    private func logRecord(_ n: Int, kind: String, source: String? = nil, message: String? = nil) throws -> ShowLogEntry
-    {
+    private func logRecord(
+        _ n: Int, kind: String, source: String? = nil, message: String? = nil, level: String = "info"
+    ) throws -> ShowLogEntry {
         let src = source.map { ",\"source\":\"\($0)\"" } ?? ""
         let json =
-            #"{"time_ms":\#(1_700_000_000_000 + n),"level":"info","kind":"\#(kind)","message":"\#(message ?? "record \(n)")"\#(src)}"#
+            #"{"time_ms":\#(1_700_000_000_000 + n),"level":"\#(level)","kind":"\#(kind)","message":"\#(message ?? "record \(n)")"\#(src)}"#
         return try JSONDecoder().decode(ShowLogEntry.self, from: Data(json.utf8))
     }
 
-    /// Flow: a log with cue starts, an OSC message and a device record; untick Cue triggers and the cue
-    /// rows go (the device row stays), untick OSC input and the OSC row goes; tick them and they return.
+    /// Flow: a log with cue starts, an OSC message and a device record; untick Cue starts and the cue
+    /// rows go (the device row stays), untick OSC received and the OSC row goes; tick them and they return.
     func testLogTicksChooseWhichCueAndOscRecordsAreListed() throws {
         let rig = try Rig.offline()
         let log = LogWindowController(store: rig.store)
@@ -225,7 +226,24 @@ final class StatusLogTests: XCTestCase {
         XCTAssertFalse(log.visible.contains { $0.message == "late" })
     }
 
-    /// Flow: Clear Logs empties the page and it stays empty after a re-read of the engine's tail, until
+    /// Flow: with both ticks off, a warning or error about a cue or OSC input (a wall-clock trigger that
+    /// did not start) is still listed; only the routine records go.
+    func testLogTicksNeverHideWarningsAndErrors() throws {
+        let rig = try Rig.offline()
+        let log = LogWindowController(store: rig.store)
+        _ = log.window?.contentView
+        log.apply(
+            tail: [
+                try logRecord(1, kind: "cue_start"), try logRecord(2, kind: "trigger", level: "warn"),
+                try logRecord(3, kind: "trigger", source: "osc 10.0.0.5", level: "error"),
+                try logRecord(4, kind: "trigger", source: "osc 10.0.0.5"),
+            ], dropped: 0)
+        log.cueTriggersCheck.performClick(nil)
+        log.oscInputCheck.performClick(nil)
+        XCTAssertEqual(log.visible.map(\.level), [.warn, .error])
+    }
+
+    /// Flow: the Empty Log button empties the page and it stays empty after a re-read of the engine's tail, until
     /// a newer record arrives.
     func testClearLogsEmptiesThePageAndAReadDoesNotBringTheOldRecordsBack() throws {
         let rig = try Rig.offline()

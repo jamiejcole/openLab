@@ -64,7 +64,6 @@ extension WorkspaceSettingsWindowController {
         field.recordingPlaceholder = loc("settings.keys.press")
         field.placeholderString = field.idlePlaceholder
         field.clearsWhileRecording = true
-        field.escapeCancels = true
         // One line always: the prompt must not make the row taller while a key is awaited.
         field.usesSingleLineMode = true
         field.cell?.wraps = false

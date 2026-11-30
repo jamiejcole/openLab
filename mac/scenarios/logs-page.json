@@ -1,5 +1,5 @@
 {
-  "about": "Status Logs page: ticks for cue triggers and OSC input, a search field, Clear Logs. Cues are started so records exist; Cue triggers is unticked and the cue records go; a search narrows the rows; Clear Logs empties the page.",
+  "about": "Status Logs page: ticks for cue starts and OSC received, a search field, Empty Log. Cues are started so records exist; Cue starts is unticked and the cue records go; a search narrows the rows; Empty Log empties the page.",
   "show": "Demo",
   "steps": [
     {"select": "1"},

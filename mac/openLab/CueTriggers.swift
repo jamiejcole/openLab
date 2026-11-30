@@ -140,9 +140,6 @@ final class HotkeyRecorder: NSTextField {
     private var shownBeforeRecording: String?
     /// The focus came with a click (not with Tab from the control before it).
     private var clicked = false
-    /// Esc, while this field waits for a key, only cancels the wait: the app's key monitor does not
-    /// panic for it (the key map's Capture fields set this; the next Esc panics as ever).
-    var escapeCancels = false
 
     /// Starts waiting for a key as a click does (a plain Tab is a key to record), for a Capture button.
     func beginCapture() {
