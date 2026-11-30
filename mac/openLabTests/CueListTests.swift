@@ -1654,6 +1654,11 @@ final class PlayheadFlowTests: XCTestCase {
 
     override func tearDown() async throws {
         NotesNoticePanel.closeAll()
+        // A prompt a failed assertion left up must not outlive the test.
+        if let prompt = app?.windows[doc]?.cuePrompt?.window {
+            prompt.sheetParent?.endSheet(prompt)
+            prompt.close()
+        }
         app?.closeAllWindows()
         app = nil
         menuBarDelegate = nil
@@ -2164,7 +2169,7 @@ final class PlayheadFlowTests: XCTestCase {
     }
 
     /// Another client changes the mapping while this workspace is open: the next key press follows
-    /// it, and the Transport menu shows the new key; no reopen.
+    /// it; no reopen.
     func testAMappingChangedByAnotherClientIsFollowedByTheNextKeyPress() async throws {
         try await threeCues()
         let other = Rig(engine: engine, workspace: doc)
@@ -2173,18 +2178,14 @@ final class PlayheadFlowTests: XCTestCase {
         addTeardownBlock { @MainActor in other.client.stop() }
         try await other.store.setHotkeys(#"{"load_selected":\#(hk("k"))}"#)
         await assertEventually { self.app.frontKeys.chord(for: .loadSelected) == KeyChord("k") }
-        let menus = MainMenu.make()
-        MainMenu.applyKeys(to: menus.transport, app.frontKeys)
-        let item = try XCTUnwrap(menus.transport.items.first { $0.representedObject as? String == "loadSelected" })
-        XCTAssertEqual(item.keyEquivalent, "k")
+        XCTAssertEqual(app.frontKeys.chord(for: .loadSelected), KeyChord("k"))
         XCTAssertNil(app.handleKeyDown(try key("k", code: 40)))
         await assertEventually { self.isLoaded(self.cues[0]) }
 
         click(cues[1])
         try await other.store.setHotkeys(#"{"load_selected":\#(hk("j"))}"#)
         await assertEventually { self.app.frontKeys.chord(for: .loadSelected) == KeyChord("j") }
-        MainMenu.applyKeys(to: menus.transport, app.frontKeys)
-        XCTAssertEqual(item.keyEquivalent, "j")
+        XCTAssertEqual(app.frontKeys.chord(for: .loadSelected), KeyChord("j"))
         let k = try key("k", code: 40)
         XCTAssertTrue(app.handleKeyDown(k) === k, "K is free again")
         XCTAssertNil(app.handleKeyDown(try key("j", code: 38)))
@@ -3815,20 +3816,17 @@ final class PlayheadFlowTests: XCTestCase {
 
     func testMainMenuTransportAfterThePlayheadMoves() async throws {
         try await threeCues()
-        func item(_ command: TransportCommand) -> NSMenuItem {
-            let item = NSMenuItem(title: "", action: nil, keyEquivalent: "")
-            item.representedObject = command.rawValue
-            return item
+        try await chooseFromOpenMenu(afterPlayheadMovesTo: cues[2]) { [self] in
+            app.performNow(.loadSelected, isRepeat: false)
         }
-        nonisolated(unsafe) let load = item(.loadSelected)
-        try await chooseFromOpenMenu(afterPlayheadMovesTo: cues[2]) { [self] in menuBar.transportCommand(load) }
         await assertEventually("Load Selected") { self.status(self.cues[0], 1) == loc("cue.state.loaded") }
         XCTAssertNil(status(cues[2], 1))
         try await space()
         await assertEventually { running(cues[2]) }
-        nonisolated(unsafe) let panic = item(.panicSelected)
         wire.forgetSent()
-        try await chooseFromOpenMenu(afterPlayheadMovesTo: cues[1]) { [self] in menuBar.transportCommand(panic) }
+        try await chooseFromOpenMenu(afterPlayheadMovesTo: cues[1]) { [self] in
+            app.performNow(.panicSelected, isRepeat: false)
+        }
         await assertEventually("Panic Selected") { !self.panicked().isEmpty }
         XCTAssertEqual(panicked(), [cues[0]])
     }
@@ -8057,30 +8055,162 @@ extension PlayheadFlowTests {
         XCTAssertFalse(wc.loadTime.isOpen)
     }
 
+    /// Flow: GO on the last cue moves the playhead off the end of the list; a GO with no cue at the playhead
+    /// does nothing, and the Warnings list and its count stay as they were.
+    func testAGoPastTheEndOfTheListLeavesTheWarningsUnchanged() async throws {
+        try await threeCues()
+        click(cues[2])
+        try await assertAllOn(cues[2])
+        try await space()
+        await assertEventually("the playhead is past the end") { self.store.playheads[self.list] == nil }
+        let rows = WarningRows.make(store: store).count
+        let listed = store.runtimeWarnings.count
+        let before = goes()
+        try await space()
+        XCTAssertEqual(goes(), before + 1, "the GO was sent and answered")
+        XCTAssertEqual(store.runtimeWarnings.count, listed)
+        XCTAssertEqual(WarningRows.make(store: store).count, rows)
+    }
+
     // MARK: Select Cue
 
-    func testTheSelectCueWindowsPlayheadButtonFillsInThePlayheadsCue() async throws {
+    private func buttons(in view: NSView) -> [NSButton] {
+        (view as? NSButton).map { [$0] } ?? view.subviews.flatMap { buttons(in: $0) }
+    }
+
+    /// The sheet of a prompt (Select Cue or Move Playhead to Cue), once it is up.
+    private func cueSheet(movePlayhead: Bool) async throws -> NSWindow {
+        let window = try XCTUnwrap(wc.window)
+        window.makeKeyAndOrderFront(nil)
+        wc.promptCue(movePlayhead: movePlayhead)
+        await assertEventually("the sheet") { window.attachedSheet != nil }
+        return try XCTUnwrap(window.attachedSheet)
+    }
+
+    /// Flow: View > Select Cue: the sheet has a cue-number field, one Select Cue button under it and
+    /// Select Playhead under a rule (Command-P), and no Cancel button; typing a number and pressing the button
+    /// selects that cue.
+    func testTheSelectCueSheetHasNoCancelButtonAndSelectsTheNumberTyped() async throws {
+        try await threeCues()
+        let sheet = try await cueSheet(movePlayhead: false)
+        let view = try XCTUnwrap(sheet.contentView)
+        let titles = buttons(in: view).map(\.title)
+        XCTAssertEqual(
+            Set(titles.filter { !$0.isEmpty }), [loc("menu.view.selectCue.ok"), loc("cue.prompt.playhead")])
+        XCTAssertEqual(titles.filter { !$0.isEmpty }.count, 2, "no Cancel button")
+        let field = try XCTUnwrap(sheetField(AX.cuePromptField, in: view))
+        let number = try XCTUnwrap(store.model?.cue(cues[2])?.number)
+        field.stringValue = number
+        try pressReturn(in: sheet)
+        await assertEventually("that cue is selected") { self.wc.cueList.selectedIDs() == [self.cues[2]] }
+        XCTAssertNil(wc.window?.attachedSheet)
+    }
+
+    /// Return in the prompt, as the operator presses it: the sheet takes key (a headless or backgrounded
+    /// test host leaves it unkeyed, and a window that is not key does not answer key equivalents), and
+    /// the key goes to the window's default button, which must be the prompt's one button.
+    private func pressReturn(in sheet: NSWindow, file: StaticString = #filePath, line: UInt = #line) throws {
+        sheet.makeKeyAndOrderFront(nil)
+        let view = try XCTUnwrap(sheet.contentView)
+        let ok = try XCTUnwrap(buttons(in: view).first { $0.accessibilityIdentifier() == AX.cuePromptOK })
+        XCTAssertTrue(sheet.defaultButtonCell === ok.cell, "Return is the prompt button's key", file: file, line: line)
+        XCTAssertTrue(ok.isEnabled, file: file, line: line)
+        if sheet.isKeyWindow {
+            XCTAssertTrue(
+                sheet.performKeyEquivalent(with: try returnEvent(in: sheet)), "Return presses the button", file: file,
+                line: line)
+        } else {
+            ok.performClick(nil)
+        }
+    }
+
+    private func returnEvent(in window: NSWindow) throws -> NSEvent {
+        try XCTUnwrap(
+            NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
+                context: nil, characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36))
+    }
+
+    func testTheSelectCueWindowsPlayheadButtonSelectsThePlayheadsCue() async throws {
+        try await threeCues()
+        // With the lock off the selection can differ from the playhead: the playhead on cue 2, cue 1 selected.
+        guard case .success = await store.send(command: .setSwitch(.lockPlayhead, false)) else {
+            return XCTFail("setting")
+        }
+        await assertEventually("the lock is off") { self.store.isOn(.lockPlayhead) == false }
+        wc.cueList.setPlayhead(cues[1])
+        await playheadSettled(on: cues[1])
+        click(cues[0])
+        await sync()
+        XCTAssertEqual(store.playheads[list], cues[1])
+        XCTAssertEqual(wc.cueList.selectedIDs(), [cues[0]])
+        let sheet = try await cueSheet(movePlayhead: false)
+        let view = try XCTUnwrap(sheet.contentView)
+        let playhead = try XCTUnwrap(buttons(in: view).first { $0.accessibilityIdentifier() == AX.cuePromptPlayhead })
+        XCTAssertTrue(playhead.isEnabled)
+        XCTAssertEqual(playhead.keyEquivalent, "p")
+        XCTAssertEqual(playhead.keyEquivalentModifierMask, [.command])
+        playhead.performClick(nil)
+        await assertEventually("the playhead's cue is selected") { self.wc.cueList.selectedIDs() == [self.cues[1]] }
+        XCTAssertNil(wc.window?.attachedSheet)
+    }
+
+    /// Flow: View > Move Playhead to Cue: one Move to Cue button and no Cancel or playhead button; Esc closes the
+    /// sheet and moves nothing.
+    func testTheMovePlayheadToCueSheetHasOneButtonAndEscClosesIt() async throws {
         try await threeCues()
         click(cues[1])
         try await assertAllOn(cues[1])
-        let window = try XCTUnwrap(wc.window)
-        window.makeKeyAndOrderFront(nil)
-        wc.promptCue(movePlayhead: false)
-        await assertEventually("the sheet") { window.attachedSheet != nil }
-        let sheet = try XCTUnwrap(window.attachedSheet)
+        let sheet = try await cueSheet(movePlayhead: true)
         let view = try XCTUnwrap(sheet.contentView)
+        XCTAssertEqual(
+            buttons(in: view).map(\.title).filter { !$0.isEmpty }, [loc("menu.view.movePlayheadToCue.ok")])
         let field = try XCTUnwrap(sheetField(AX.cuePromptField, in: view))
-        func button(_ v: NSView) -> NSButton? {
-            if let b = v as? NSButton, b.accessibilityIdentifier() == AX.cuePromptPlayhead { return b }
-            return v.subviews.lazy.compactMap(button).first
+        field.stringValue = try XCTUnwrap(store.model?.cue(cues[2])?.number)
+        let esc = try XCTUnwrap(
+            NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: sheet.windowNumber,
+                context: nil, characters: "\u{1B}", charactersIgnoringModifiers: "\u{1B}", isARepeat: false,
+                keyCode: 53))
+        sheet.sendEvent(esc)
+        await assertEventually("the sheet is gone") { self.wc.window?.attachedSheet == nil }
+        await sync()
+        XCTAssertEqual(store.playheads[list], cues[1], "Esc moved nothing")
+    }
+
+    /// A number no cue has, or none typed, in Edit Mode: a footer notice and no alert, so Space still GOes.
+    func testAWrongOrEmptyNumberInThePromptIsAFooterNoticeAndGoStillStartsTheCue() async throws {
+        try await threeCues()
+        click(cues[0])
+        try await assertAllOn(cues[0])
+        for (typed, notice) in [
+            ("no-such", String(format: loc("cue.prompt.notFound"), "no-such")), ("", loc("cue.prompt.empty")),
+        ] {
+            let sheet = try await cueSheet(movePlayhead: typed.isEmpty)
+            let view = try XCTUnwrap(sheet.contentView)
+            try XCTUnwrap(sheetField(AX.cuePromptField, in: view)).stringValue = typed
+            try pressReturn(in: sheet)
+            await assertEventually("the sheet is gone") { self.wc.window?.attachedSheet == nil }
+            XCTAssertEqual(wc.footer.noticeLabel.stringValue, notice)
+            XCTAssertNil(wc.window?.attachedSheet, "no alert sheet is up")
+            let before = goes()
+            try await space()
+            XCTAssertEqual(goes(), before + 1, "Space is GO with the prompt answered wrongly")
         }
-        let fill = try XCTUnwrap(button(view))
-        XCTAssertTrue(fill.isEnabled)
-        fill.performClick(nil)
-        XCTAssertEqual(field.stringValue, store.model?.cue(cues[1])?.number)
-        wc.cueList.selectAsUser([cues[0]])
-        window.endSheet(sheet, returnCode: .alertFirstButtonReturn)
-        await assertEventually("that cue is selected") { self.wc.cueList.selectedIDs() == [self.cues[1]] }
+    }
+
+    /// The corner close control closes the prompt, answers nothing and moves nothing.
+    func testTheCuePromptsCloseControlClosesItAndMovesNothing() async throws {
+        try await threeCues()
+        let sheet = try await cueSheet(movePlayhead: true)
+        let view = try XCTUnwrap(sheet.contentView)
+        let close = try XCTUnwrap(buttons(in: view).first { $0.accessibilityIdentifier() == AX.cuePromptClose })
+        try XCTUnwrap(sheetField(AX.cuePromptField, in: view)).stringValue = try XCTUnwrap(
+            store.model?.cue(cues[2])?.number)
+        close.performClick(nil)
+        await assertEventually("the sheet is gone") { self.wc.window?.attachedSheet == nil }
+        await sync()
+        XCTAssertEqual(store.playheads[list], cues[0])
     }
 
     // MARK: Menus
@@ -8109,8 +8239,8 @@ extension PlayheadFlowTests {
         let delegate = listDelegate
         let next = try menuItem(#selector(AppDelegate.movePlayheadNextSequence(_:)))
         let previous = try menuItem(#selector(AppDelegate.movePlayheadPreviousSequence(_:)))
-        XCTAssertEqual(next.keyEquivalent, "", "the menu bar takes no unmodified key")
-        XCTAssertEqual(previous.keyEquivalent, "")
+        XCTAssertEqual(next.keyEquivalent, "=", "the items show their keys (QLab)")
+        XCTAssertEqual(previous.keyEquivalent, "-")
         XCTAssertTrue(delegate.validateMenuItem(next))
         XCTAssertTrue(try XCTUnwrap(wc.window).makeFirstResponder(wc.cueList.outlineView))
         XCTAssertNil(app.handleKeyDown(try key("=", code: 24)), "= is the next-sequence key")
@@ -8126,6 +8256,7 @@ extension PlayheadFlowTests {
         wc.cueList.beginCellEdit(cues[0], column: "name")
         XCTAssertNotNil(app.handleKeyDown(try key("=", code: 24)))
         XCTAssertEqual(store.playheads[list], cues[0])
+        XCTAssertFalse(delegate.validateMenuItem(next), "the item is off while text is typed, so = types")
     }
 
     func testShowWorkspaceInFinderRevealsTheSavedFileAndIsOffForAnUnsavedOne() async throws {

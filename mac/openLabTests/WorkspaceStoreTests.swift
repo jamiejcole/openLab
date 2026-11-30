@@ -324,7 +324,7 @@ final class WorkspaceStoreTests: XCTestCase {
                  {"type":"group_warning","group":"g","warning":true},
                  {"type":"playhead","list":"L","cue":"c"},
                  {"type":"problems","cue":"c","problems":[{"type":"no_media"}]},
-                 {"type":"warning","warning":{"type":"go_ignored","list":"L","reason":"no_cue"}}]}
+                 {"type":"warning","warning":{"type":"go_ignored","list":"L","reason":"chain_limit"}}]}
                 """#))
         XCTAssertTrue(s.previewing.contains("p"))
         XCTAssertTrue(s.groupWarnings.contains("g"))
@@ -342,6 +342,22 @@ final class WorkspaceStoreTests: XCTestCase {
         XCTAssertFalse(s.groupWarnings.contains("g"))
         XCTAssertNil(s.playheads["L"])
         XCTAssertNil(s.problems["c"])
+    }
+
+    /// Flow: GO with no cue at the playhead does nothing and no warning is listed or counted (QLab shows none).
+    func testAGoWithNoCueAtThePlayheadPostsNoWarning() async throws {
+        let rig = try await connectedRig()
+        let s = rig.store
+        let rowsBefore = WarningRows.make(store: s).count
+        s.receive(
+            try msg(
+                #"""
+                {"type":"runtime","seq":43,"changes":[
+                 {"type":"warning","warning":{"type":"go_ignored","list":"L","reason":"no_cue"}}]}
+                """#))
+        XCTAssertEqual(s.runtimeSeq, 43)
+        XCTAssertTrue(s.runtimeWarnings.isEmpty)
+        XCTAssertEqual(WarningRows.make(store: s).count, rowsBefore)
     }
 
     func testRuntimeWarningsAndLogAreBounded() async throws {

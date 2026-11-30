@@ -312,14 +312,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         Task { await appController.findMissingFiles(on: store) }
     }
 
-    @MainActor @objc func transportCommand(_ sender: NSMenuItem) {
-        guard let raw = sender.representedObject as? String, let command = TransportCommand(rawValue: raw) else {
-            return
-        }
-        // isARepeat raises on non-key events (a menu click).
-        let event = NSApp.currentEvent
-        let isRepeat = event?.type == .keyDown && event?.isARepeat == true
-        appController.performNow(command, isRepeat: isRepeat)
+    /// The View menu's next and previous sequence items, whose keys are `=` and `-` with no modifier.
+    static func isSequenceItem(_ item: NSMenuItem) -> Bool {
+        item.action == #selector(movePlayheadNextSequence(_:))
+            || item.action == #selector(movePlayheadPreviousSequence(_:))
     }
 
     /// A workspace window is in front and not in Show Mode: the cue-editing items work.
@@ -336,11 +332,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         func find(_ menu: NSMenu) -> NSMenuItem? {
             for item in menu.items {
                 if let sub = item.submenu, let found = find(sub) { return found }
-                // Transport items carry the key map of the workspace that was in front when the menu was
-                // last refreshed, not of the one in front now; that one's own map has already acted, and a
-                // cue hotkey on the same chord must still fire (as `CueTriggers.menuChords` leaves them out).
+                // The sequence items' plain keys are the list's own and a cue hotkey on them must still fire
+                // (as `CueTriggers.menuChords` leaves them out).
                 guard !item.keyEquivalent.isEmpty, let action = item.action, responds(to: action),
-                    action != #selector(transportCommand(_:)),
+                    !Self.isSequenceItem(item),
                     item.target == nil || item.target === self,
                     !item.keyEquivalentModifierMask.contains(.function)
                 else { continue }
@@ -434,30 +429,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         case #selector(showWorkspaceStatus(_:))?: return appController.frontController != nil  // Show Mode too
         default: break
         }
-        guard let raw = item.representedObject as? String, let command = TransportCommand(rawValue: raw) else {
-            return true
-        }
-        let store = appController.frontController?.store
-        let selected = appController.frontController?.cueList.selectedIDs() ?? []
-        guard appController.canPerform(command) || command == .panic else { return false }
-        switch command {
-        // The key stays live whatever is open (Esc), but the item has nothing to panic with no workspace.
-        case .panic: return !appController.allWindows.isEmpty
-        // Pause and Resume follow the sidebar's buttons: Pause while something plays, Resume while
-        // something is held; Stop and Panic while something is live.
-        case .pauseAll: return store?.anyPlaying() ?? false
-        case .resumeAll: return store?.anyPaused() ?? false
-        case .stopAll: return store?.anyActive() ?? false
-        case .pauseResumeSelected:
-            return (store?.anyPlaying(in: selected) ?? false) || (store?.anyPaused(in: selected) ?? false)
-        case .stopSelected, .panicSelected: return store?.anyActive(in: selected) ?? false
-        case .previewSelected: return appController.frontController?.cueList.anyPreviewableSelected ?? false
-        case .loadSelected, .startSelected, .resetSelected: return !selected.isEmpty
-        default: return appController.canPerform(command)
-        }
+        return true
     }
 
-    /// The Transport menu shows the key window's workspace keys.
+    /// Fills the Open Recent submenu and locks the Edit items in Show Mode as they open.
     @MainActor func menuNeedsUpdate(_ menu: NSMenu) {
         if menu.title == NSLocalizedString("menu.file.openRecent", comment: "") {
             appController.recentMenuRefill = { [weak menu, weak self] in
@@ -472,7 +447,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             MainMenu.lockEditItems(in: menu, locked: appController.frontController?.isShowMode == true)
             return
         }
-        MainMenu.applyKeys(to: menu, appController.frontKeys)
     }
 }
 

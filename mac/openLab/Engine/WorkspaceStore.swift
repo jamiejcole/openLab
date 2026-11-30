@@ -775,6 +775,9 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
                     goBlockedCount += 1
                     continue
                 }
+                // A GO with no cue at the playhead (an empty list, the end of the list) does nothing and
+                // QLab says nothing; the engine still posts the warning for OSC clients.
+                if w.type == "go_ignored", w.json["reason"]?.stringValue == "no_cue" { continue }
                 // Nothing went wrong in these: the operator pressed a key twice, or a fade ran with
                 // nothing to fade. QLab shows nothing for them, so they are not listed or counted.
                 if Self.unlistedWarnings.contains(w.type) { continue }

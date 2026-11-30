@@ -10,7 +10,36 @@ final class MainMenuTests: XCTestCase {
         let titles = MainMenu.make().bar.items.compactMap {
             $0.submenu?.title
         }
-        XCTAssertEqual(titles, ["openLab", "File", "Edit", "Cues", "Tools", "View", "Transport", "Window", "Help"])
+        XCTAssertEqual(titles, ["openLab", "File", "Edit", "Cues", "Tools", "View", "Window", "Help"])
+    }
+
+    /// Flow: the menu bar has no Transport menu (QLab has none); View has the inspector on Command-I, and
+    /// the next and previous sequence items show their keys, = and -.
+    func testThereIsNoTransportMenuTheInspectorIsCommandIAndTheSequenceItemsShowTheirKeys() throws {
+        let menus = MainMenu.make()
+        XCTAssertNil(menus.bar.items.first { $0.submenu?.title == "Transport" })
+        let items = allItems(menus.bar)
+        XCTAssertNil(items.first { $0.action == nil && $0.title == "Transport" })
+        for command in TransportCommand.allCases {
+            XCTAssertNil(items.first { $0.representedObject as? String == command.rawValue }, "\(command)")
+        }
+        let inspector = try XCTUnwrap(
+            menus.view.items.first { $0.action == #selector(AppDelegate.toggleLayoutArea(_:)) })
+        XCTAssertEqual(inspector.title, loc("menu.view.inspector"))
+        XCTAssertEqual(inspector.keyEquivalent, "i")
+        XCTAssertEqual(inspector.keyEquivalentModifierMask, [.command])
+        let next = try XCTUnwrap(
+            menus.view.items.first { $0.action == #selector(AppDelegate.movePlayheadNextSequence(_:)) })
+        let previous = try XCTUnwrap(
+            menus.view.items.first { $0.action == #selector(AppDelegate.movePlayheadPreviousSequence(_:)) })
+        XCTAssertEqual(next.keyEquivalent, "=")
+        XCTAssertEqual(previous.keyEquivalent, "-")
+        XCTAssertTrue(next.keyEquivalentModifierMask.isEmpty)
+        // The plain keys are not menu chords: a cue hotkey on them still fires.
+        let chords = HotkeyRules.menuChords(in: menus.bar)
+        XCTAssertFalse(chords.contains(KeyChord("=")))
+        XCTAssertFalse(chords.contains(KeyChord("-")))
+        XCTAssertTrue(chords.contains(KeyChord("i", [.command])))
     }
 
     /// QLab's order: the workspace's files and settings after Save As; Jump to Targets with the
@@ -52,6 +81,26 @@ final class MainMenuTests: XCTestCase {
             let c = chord(item)
             XCTAssertNil(seen[c], "\(item.title) and \(seen[c] ?? "") share \(c.display)")
             seen[c] = item.title
+        }
+    }
+
+    /// The menu bar has no window-tab items (macOS adds them only with automatic tabbing on) and no two
+    /// separators in a row, in any menu.
+    func testInstallingTheMenuTurnsOffWindowTabsAndNoMenuHasAdjacentSeparators() throws {
+        NSWindow.allowsAutomaticWindowTabbing = true
+        MainMenu.install(on: NSApp, delegate: NSApp.delegate as? NSMenuDelegate ?? MenuDelegateStub())
+        XCTAssertFalse(NSWindow.allowsAutomaticWindowTabbing, "no Show Tab Bar / Show All Tabs from macOS")
+        let tabActions = ["toggleTabBar:", "toggleTabOverview:", "mergeAllWindows:", "moveTabToNewWindow:"]
+        let bar = try XCTUnwrap(NSApp.mainMenu)
+        for item in allItems(bar) {
+            XCTAssertFalse(item.action.map { tabActions.contains(NSStringFromSelector($0)) } ?? false, item.title)
+        }
+        for top in bar.items {
+            let items = top.submenu?.items ?? []
+            for pair in zip(items, items.dropFirst()) {
+                XCTAssertFalse(pair.0.isSeparatorItem && pair.1.isSeparatorItem, "\(top.title)")
+            }
+            XCTAssertFalse(items.first?.isSeparatorItem ?? false, "\(top.title) starts with a separator")
         }
     }
 
@@ -172,3 +221,5 @@ final class MainMenuTests: XCTestCase {
         }
     }
 }
+
+@MainActor private final class MenuDelegateStub: NSObject, NSMenuDelegate {}

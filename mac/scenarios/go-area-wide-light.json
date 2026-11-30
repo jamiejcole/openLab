@@ -1,0 +1,17 @@
+{
+  "about": "GO area (#882) at wide window, light: GO bottom level with the notes field, name and notes the same width, no scroll bar on blank notes, toolbar clusters.",
+  "show": "Demo",
+  "appearance": "light",
+  "window": {
+    "width": 1700,
+    "height": 900
+  },
+  "steps": [
+    {
+      "select": "1"
+    },
+    {
+      "shot": "go-area"
+    }
+  ]
+}
