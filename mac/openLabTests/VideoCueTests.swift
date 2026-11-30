@@ -286,7 +286,7 @@ final class VideoCueTests: XCTestCase {
         }
         await soon("the movie's length") { self.duration(made[0]) == 4 }
         await soon("the still is probed") { self.store.mediaDurations[made[1]]?.picture?.type == "still" }
-        XCTAssertEqual(cell(made[1], "duration"), "", "a still has no length until one is typed")
+        XCTAssertEqual(cell(made[1], "duration"), "00:00.00", "a still shows zero time until a length is typed")
         XCTAssertNil(status(made[0]), "playable: no broken mark")
 
         // A still dropped on a Video cue's row replaces its file; a sound dropped there makes a cue.
@@ -318,6 +318,16 @@ final class VideoCueTests: XCTestCase {
         XCTAssertEqual(store.model?.cue(Self.still)?.raw["kind"]?["media"]?.stringValue, "media/still.png")
     }
 
+    /// A Video cue with a still and no duration: its Duration cell reads zero time, not a blank cell (QLab's
+    /// list); a movie's reads its length.
+    func testAStillWithNoDurationShowsZeroTimeInTheDurationColumn() async throws {
+        try await openVideoShow()
+        await soon { self.store.mediaDurations[Self.still]?.picture?.type == "still" }
+        XCTAssertNil(store.model?.cue(Self.still)?.raw["kind"]?["duration"]?.doubleValue, "no duration is set")
+        await soon("the cell shows zero time") { self.cell(Self.still, "duration") == "00:00.00" }
+        XCTAssertNotEqual(cell(Self.movie, "duration"), "00:00.00", "a movie shows its own length")
+    }
+
     /// A still's duration is typed in the list's Duration cell, and emptied again; a movie's is not typed.
     /// Typed into the inspector's Duration field and the list's Duration cell, as the operator types:
     /// a still's duration is set, emptied back to "until stopped" (the cell blank, the still running
@@ -332,7 +342,7 @@ final class VideoCueTests: XCTestCase {
         await soon("the typed length") { self.duration(Self.still) == 3 }
         XCTAssertEqual(store.model?.cue(Self.still)?.raw["kind"]?["duration"]?.doubleValue, 3)
         try typeInto(inspector.durationField, "")
-        await soon("emptied in the inspector: until stopped") { self.cell(Self.still, "duration") == "" }
+        await soon("emptied in the inspector: until stopped") { self.cell(Self.still, "duration") == "00:00.00" }
         XCTAssertEqual(store.model?.cue(Self.still)?.raw["kind"]?["duration"], .null)
         XCTAssertEqual(inspector.messageLabel.stringValue, "", "no refusal")
 
@@ -342,14 +352,14 @@ final class VideoCueTests: XCTestCase {
         await soon("typed in the list") { self.duration(Self.still) == 2 }
         XCTAssertTrue(wc.cueList.beginCellEdit(Self.still))
         try typeInto(wc.cueList.cellEditor, "")
-        await soon("emptied in the list") { self.cell(Self.still, "duration") == "" }
+        await soon("emptied in the list") { self.cell(Self.still, "duration") == "00:00.00" }
         XCTAssertEqual(store.model?.cue(Self.still)?.raw["kind"]?["duration"], .null)
 
         // 0 is "until stopped" too (a still ending as it starts would only flash).
         XCTAssertTrue(wc.cueList.beginCellEdit(Self.timedStill))
         try typeInto(wc.cueList.cellEditor, "0")
         await soon("0 clears it") { self.store.model?.cue(Self.timedStill)?.raw["kind"]?["duration"] == .null }
-        XCTAssertEqual(cell(Self.timedStill, "duration"), "")
+        XCTAssertEqual(cell(Self.timedStill, "duration"), "00:00.00")
 
         // Both play on past their old lengths until stopped.
         for id in [Self.still, Self.timedStill] { try await perform(.startSelected, on: id) }
@@ -936,7 +946,7 @@ final class VideoCueTests: XCTestCase {
         await soon("one undo puts both back") {
             [Self.still, Self.movie].allSatisfy {
                 self.store.model?.cue($0)?.raw["kind"]?["stage"]?.stringValue == Self.stage.raw
-            } && self.cell(Self.still, "duration") == ""
+            } && self.cell(Self.still, "duration") == "00:00.00"
         }
 
         // "Until stopped" pastes as itself.
@@ -944,7 +954,7 @@ final class VideoCueTests: XCTestCase {
         XCTAssertTrue(again)
         try paste(onto: [Self.timedStill], [.duration])
         await soon("no duration, not 0") { self.store.model?.cue(Self.timedStill)?.raw["kind"]?["duration"] == .null }
-        XCTAssertEqual(cell(Self.timedStill, "duration"), "")
+        XCTAssertEqual(cell(Self.timedStill, "duration"), "00:00.00")
     }
 
     /// A cue copied while on a stage that is then removed: Paste Properties does not offer that
@@ -1073,11 +1083,11 @@ final class VideoCueTests: XCTestCase {
     func testV5PreviewIsEnabledForAnImageCueAndShowsItOnItsStageUntilStopped() async throws {
         try await openVideoShow()
         click(Self.still)
-        await soon("the inspector's Preview button is enabled") { self.wc.inspector.previewButton.isEnabled }
+        await soon("the Time & Loops Preview button is enabled") { self.wc.inspector.timeLoops.previewButton.isEnabled }
         // The click moves the playhead too; take it only once the engine has done so.
         await soon("the click moved the playhead") { self.store.playheads.values.contains(Self.still) }
         let playheads = store.playheads
-        XCTAssertEqual(wc.inspector.previewButton.title, loc("inspector.preview"))
+        XCTAssertEqual(wc.inspector.timeLoops.previewButton.toolTip, loc("timeLoops.preview"))
         XCTAssertTrue(try previewMenuItem(Self.still).isEnabled, "the row menu's Preview")
         let before = await shownFrame()
         XCTAssertNil(before, "nothing on the stage yet")
@@ -1087,9 +1097,9 @@ final class VideoCueTests: XCTestCase {
         XCTAssertNotEqual(status(Self.still), loc("cue.state.running"), "a preview is no run")
         XCTAssertEqual(store.playheads, playheads, "the playhead stays")
         await soon("the button reads Stop Preview") {
-            self.wc.inspector.previewButton.title == loc("inspector.stopPreview")
+            self.wc.inspector.timeLoops.previewButton.toolTip == loc("timeLoops.stopPreview")
         }
-        wc.inspector.previewButton.performClick(nil)
+        wc.inspector.timeLoops.previewButton.performClick(nil)
         try await play(0.3)
         await soon("the stage is black again") {
             await self.shownFrame() == nil && !self.store.previewing.contains(Self.still)
@@ -1101,7 +1111,7 @@ final class VideoCueTests: XCTestCase {
     func testV5PreviewingAVideoCuePlaysItInStepAndEndsOnItsLength() async throws {
         try await openVideoShow()
         click(Self.movie)
-        await soon("Preview is enabled") { self.wc.inspector.previewButton.isEnabled }
+        await soon("Preview is enabled") { self.wc.inspector.timeLoops.previewButton.isEnabled }
         XCTAssertTrue(try previewMenuItem(Self.movie).isEnabled)
         await app.perform(.previewSelected)
         await soon("previewing") { self.store.previewing.contains(Self.movie) }
