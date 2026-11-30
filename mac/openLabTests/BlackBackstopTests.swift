@@ -155,6 +155,23 @@ final class BlackBackstopTests: XCTestCase {
         XCTAssertEqual(BackstopPlan.covers(workspaces: [(off, o), (off, o)], displays: Self.virtual), [:])
     }
 
+    /// A route showing only its alignment guides (a see-through window the pointer goes through) on
+    /// the menu-bar display leaves the pointer showing there; a route showing a stage's black or
+    /// picture on it hides it.
+    func testAGuidesOnlyRouteOnTheMenuBarDisplayLeavesThePointerShowing() {
+        let guides = outputs([("a", "V1", "guides_only"), ("b", "V2", "guides_only")])
+        XCTAssertEqual(
+            BlackBackstop.pointerFrames(displays: Self.virtual, backstops: [], outputs: [guides], standingBack: false),
+            [], "guides alone hide the pointer nowhere")
+        XCTAssertEqual(
+            BlackBackstop.coveredFrames(displays: Self.virtual, backstops: [], outputs: [guides], menuBar: true), [],
+            "and the engine is not watched for them")
+        let black = outputs([("a", "V1", "guides_only"), ("b", "V2", "shown")])
+        XCTAssertEqual(
+            BlackBackstop.pointerFrames(displays: Self.virtual, backstops: [], outputs: [black], standingBack: false),
+            [Self.v2Frame], "a stage's black on the menu-bar display still hides it")
+    }
+
     /// #795 S1: the pointer is hidden over a display a stage covers (shown there: its picture or its
     /// black) or the app holds black, never over another, nor over the display with the menu bar
     /// while the stage there stands back under the app's windows.

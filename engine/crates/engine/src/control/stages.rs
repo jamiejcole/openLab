@@ -903,6 +903,13 @@ impl Control {
                     display_name(display)
                 ),
             ),
+            RouteState::GuidesOnly { display } => (
+                LogLevel::Info,
+                format!(
+                    "output route '{name}' shows its guides on {}",
+                    display_name(display)
+                ),
+            ),
             RouteState::Hidden if self.eng.app_gone() => (
                 LogLevel::Info,
                 format!("output route '{name}' is down while the app is gone"),

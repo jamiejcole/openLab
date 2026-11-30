@@ -1192,10 +1192,12 @@ fn fixtures() -> Vec<(String, Sample)> {
                 },
                 RouteEntry {
                     route: RouteId(uuid::Uuid::from_u128(0x91)),
-                    guides: false,
+                    guides: true,
                     guide_colour: Some(openlab_core::GuideColour([0, 200, 0])),
                     mapping: None,
-                    state: Some(openlab_core::stage_link::RouteState::Hidden),
+                    state: Some(openlab_core::stage_link::RouteState::GuidesOnly {
+                        display: "37D8832A-2D66-02CA-B9F7-8F30A301B230".into(),
+                    }),
                 },
             ],
             stages: vec![

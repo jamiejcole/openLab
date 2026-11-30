@@ -24,8 +24,10 @@
     {
       "route": "00000000-0000-0000-0000-000000000091",
       "state": {
-        "state": "hidden"
+        "state": "guides_only",
+        "display": "37D8832A-2D66-02CA-B9F7-8F30A301B230"
       },
+      "guides": true,
       "guide_colour": "#00c800"
     }
   ],

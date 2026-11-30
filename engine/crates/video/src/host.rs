@@ -1448,12 +1448,19 @@ impl<P: Platform> Host<P> {
                 Some(_) if !self.app_connected => RouteState::Hidden,
                 Some(id) => {
                     // A route showing only its guides still has its display's window up.
+                    let guides_only = layers.is_empty();
                     plan.on.entry(id.clone()).or_default().extend(layers);
                     if let Some(guide) = guide {
                         plan.guides.entry(id.clone()).or_default().push(guide);
                     }
-                    RouteState::Shown {
-                        display: id.clone(),
+                    if guides_only {
+                        RouteState::GuidesOnly {
+                            display: id.clone(),
+                        }
+                    } else {
+                        RouteState::Shown {
+                            display: id.clone(),
+                        }
                     }
                 }
             };
@@ -1700,7 +1707,12 @@ impl<P: Platform> Host<P> {
         let mut plan = self.plan(now);
         let drawn = plan.on.remove(&display).unwrap_or_default();
         // Only what is up there: a failed (or starved) route shows nothing.
-        let up = |route: &RouteId| matches!(self.states.get(route), Some(RouteState::Shown { .. }));
+        let up = |route: &RouteId| {
+            matches!(
+                self.states.get(route),
+                Some(RouteState::Shown { .. } | RouteState::GuidesOnly { .. })
+            )
+        };
         let layers: Vec<Layer> = drawn
             .into_iter()
             .filter(|(_, route, _)| up(route))
@@ -4096,7 +4108,7 @@ pub(crate) mod tests {
         let out = send(&mut h, guided(false, &[2]));
         assert!(states(&out).contains(&(
             id(2),
-            RouteState::Shown {
+            RouteState::GuidesOnly {
                 display: "D2".into()
             }
         )));
@@ -4137,7 +4149,13 @@ pub(crate) mod tests {
         play(&mut h, 7, 0);
         clock(&mut h, 500);
         let closes = h.platform.closes;
-        send(&mut h, guided(true, &[1]));
+        let out = send(&mut h, guided(true, &[1]));
+        assert!(
+            !states(&out)
+                .iter()
+                .any(|(_, s)| matches!(s, RouteState::GuidesOnly { .. })),
+            "a route that shows black or a picture is not guides-only"
+        );
         assert_eq!(h.platform.shown["D1"], [id(1)], "the stage under them");
         assert_eq!(h.platform.pictures_drawn["D1"], [7]);
         assert_eq!(guide_names(&h, "D1"), ["Output 1"]);
@@ -4171,7 +4189,7 @@ pub(crate) mod tests {
         h.displays_changed(&mut out);
         assert!(states(&out).contains(&(
             id(1),
-            RouteState::Shown {
+            RouteState::GuidesOnly {
                 display: "D1".into()
             }
         )));

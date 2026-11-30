@@ -10229,8 +10229,7 @@ fn route_guides_are_drawn_over_their_display_follow_the_route_and_go_with_it() {
 }
 
 /// #887: guides name the display they are on, as the display calls itself (never the route's
-/// name), and take a new name when the display is called another; a route moved to another
-/// display names that one.
+/// name); a route moved to another display names that one.
 #[test]
 fn guides_name_their_display_and_not_their_route() {
     let mut s = routed_show(

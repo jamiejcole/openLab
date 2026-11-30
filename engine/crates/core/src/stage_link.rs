@@ -21,7 +21,7 @@ use crate::video_geometry::{PictureParam, PictureRamp, VideoGeometry};
 use crate::video_timing::{PictureFades, PlanPass, picture_run_ok};
 
 /// The link version both ends speak; a stage host answering another version is not used.
-pub const LINK_VERSION: u32 = 12;
+pub const LINK_VERSION: u32 = 13;
 /// Longest line either end accepts, newline excluded: enough for a `stages` set of
 /// [`MAX_LINK_STAGES`] stages of [`MAX_REGIONS`] regions each whose monitor titles are all
 /// [`MAX_TEXT_BYTES`] long, and [`MAX_LINK_ROUTES`] routes whose display ids and guide names are
@@ -353,6 +353,9 @@ pub struct Display {
 pub enum RouteState {
     /// Up on `display`.
     Shown { display: String },
+    /// Up on `display` with only its alignment guides drawn (no black, no picture): the display's
+    /// window is see-through, so the app's pointer and windows stay as they are under it.
+    GuidesOnly { display: String },
     /// Nothing is drawn on it: no region on it keeps black and nothing plays there (or no app
     /// is connected).
     Hidden,
@@ -629,7 +632,9 @@ fn check_from_stage(message: &FromStage) -> Result<(), LinkError> {
     match message {
         FromStage::Displays { displays } => check_displays(displays),
         FromStage::RouteStatus { state, .. } => match state {
-            RouteState::Shown { display } | RouteState::DisplayMissing { display }
+            RouteState::Shown { display }
+            | RouteState::GuidesOnly { display }
+            | RouteState::DisplayMissing { display }
                 if !text_ok(display) =>
             {
                 Err(LinkError::Invalid("bad display id"))
@@ -1430,6 +1435,11 @@ mod tests {
         let status = r#"{"type":"route_status","route":"00000000-0000-0000-0000-000000000001","state":{"state":"shown","display":"a\u0007"}}"#;
         assert_eq!(
             decode_from_stage(status.as_bytes()),
+            Err(LinkError::Invalid("bad display id"))
+        );
+        let guides = status.replace("shown", "guides_only");
+        assert_eq!(
+            decode_from_stage(guides.as_bytes()),
             Err(LinkError::Invalid("bad display id"))
         );
     }

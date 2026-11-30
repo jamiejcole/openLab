@@ -1082,7 +1082,8 @@ final class VideoSettingsTests: XCTestCase {
         XCTAssertEqual(
             routing.displayPopups.map { $0.titleOfSelectedItem },
             ["Virtual V1 (1920 × 1080)", "Virtual V2 (1280 × 720)"])
-        XCTAssertEqual(routing.layoutPopups.map { $0.title }, Array(repeating: loc("settings.video.layout.full"), count: 2))
+        XCTAssertEqual(
+            routing.layoutPopups.map { $0.title }, Array(repeating: loc("settings.video.layout.full"), count: 2))
         XCTAssertEqual(routing.shown?.map(\.scaling), ["fill", "fill"])
         XCTAssertEqual(routing.warningLabels.map(\.stringValue), ["", ""], "no warning: shown")
         XCTAssertEqual(rig.store.model?.routes.first?.raw["rotation"]?.doubleValue ?? 0, 0, "not turned")
@@ -1212,10 +1213,15 @@ final class VideoSettingsTests: XCTestCase {
                 }
             }
         }
-        defer { watch.cancel(); watchOutputs.cancel() }
+        defer {
+            watch.cancel()
+            watchOutputs.cancel()
+        }
         choose("   Virtual V2 (1280 × 720)", in: routing.addPopup)
         await settled(sc) { routing.shown?.count == 2 && routing.shown?.last?.display == "V2" }
-        try await Task.sleep(nanoseconds: 300_000_000)
+        // The pane clears the route's settling mark on the push that reports the display, so the
+        // push has been seen once the row shows it; rows drawn on the way carry no warning.
+        await settled(sc) { routing.shown?.last?.display == "V2" && !routing.isSettling }
         XCTAssertEqual(warnings, [], "no warning drawn while the route was added")
         XCTAssertEqual(routing.warningLabels.map(\.stringValue), ["", ""])
     }

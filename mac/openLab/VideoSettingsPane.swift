@@ -138,9 +138,12 @@ final class VideoSettingsPane: NSObject, NSTextFieldDelegate {
     private(set) var deviceCells: [NSTextField] = []
     private(set) var displayPopups: [NSPopUpButton] = []
     /// Routes just added whose display is still being chosen (the add is two requests: the route,
-    /// then its display on this Mac): their rows say nothing of a missing display meanwhile, so no
-    /// warning flashes under a new route.
-    private var settling: Set<ModelID> = []
+    /// then its display on this Mac), each with the display awaited: the row says nothing of a missing
+    /// display until the engine reports the route on that display, so no warning flashes under a new
+    /// route, not even from the state the engine pushed before the choice.
+    private var settling: [ModelID: String] = [:]
+    /// Whether a route just added still waits for the engine to report its display.
+    var isSettling: Bool { !settling.isEmpty }
 
     /// Output Routing: each route's layout pop-up, which lays it out on the whole display or on a
     /// part of it. A pull-down whose title is the layout now; its items are the layouts.
@@ -208,7 +211,14 @@ final class VideoSettingsPane: NSObject, NSTextFieldDelegate {
         super.init()
         build()
         subs.append(store.$model.sink { [weak self] _ in self?.renderSoon() })
-        subs.append(store.$videoOutputs.sink { [weak self] _ in self?.renderSoon() })
+        subs.append(
+            store.$videoOutputs.sink { [weak self] outputs in
+                guard let self else { return }
+                settling = settling.filter { id, display in
+                    outputs.video != false && outputs.route(id)?.mapping?.display != display
+                }
+                renderSoon()
+            })
         scroll.contentView.postsFrameChangedNotifications = true
         NotificationCenter.default.publisher(for: NSView.frameDidChangeNotification, object: scroll.contentView)
             .sink { [weak self] _ in MainActor.assumeIsolated { self?.fitColumns() } }
@@ -448,7 +458,7 @@ final class VideoSettingsPane: NSObject, NSTextFieldDelegate {
                     partial: entry?.mapping?.partial,
                     // With no stage host to report a state (no video output here), a route with no
                     // display still says so.
-                    warning: settling.contains(r.id)
+                    warning: settling[r.id] != nil
                         ? nil
                         : entry?.state.flatMap(Self.warning)
                             ?? (entry != nil && entry?.mapping == nil ? loc("settings.video.warn.noDisplay") : nil),
@@ -1326,21 +1336,24 @@ final class VideoSettingsPane: NSObject, NSTextFieldDelegate {
         let id = ModelID(UUID().uuidString.lowercased())
         let name = Self.nextName(
             loc("settings.video.routeName"), after: routes.map { $0.raw["name"]?.stringValue ?? "" })
-        if display != nil { settling.insert(id) }
+        if let display { settling[id] = display.id }
         commit(nil, after: typed) { [weak self, store] in
-            defer {
-                self?.settling.remove(id)
-                self?.renderSoon()
-            }
             let added = await store.send(
                 command: .addRoute(
                     id: id, name: name, width: display.map { Int($0.width) } ?? 1920,
                     height: display.map { Int($0.height) } ?? 1080,
                     index: routes.count))
-            guard case .success = added else { return added }
+            guard case .success = added else {
+                self?.settling[id] = nil
+                self?.renderSoon()
+                return added
+            }
             self?.select(id)
             guard let display else { return added }
-            return await store.setRouteDisplay(id, display: display.id)
+            let chosen = await store.setRouteDisplay(id, display: display.id)
+            if case .failure = chosen { self?.settling[id] = nil }
+            self?.renderSoon()
+            return chosen
         }
     }
 
@@ -1408,7 +1421,9 @@ final class VideoSettingsPane: NSObject, NSTextFieldDelegate {
         let alert = NSAlert()
         alert.messageText = String(format: loc("settings.video.removeStage.title"), stage)
         let shown = cues.prefix(6).joined(separator: ", ")
-        let named = cues.count > 6 ? String(format: loc("settings.video.removeStage.more"), shown, cues.count - 6) : shown
+        let named =
+            cues.count > 6
+            ? String(format: loc("settings.video.removeStage.more"), shown, cues.count - 6) : shown
         alert.informativeText =
             cues.count == 1
             ? String(format: loc("settings.video.removeStage.one"), named)
