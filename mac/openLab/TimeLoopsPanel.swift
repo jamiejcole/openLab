@@ -326,9 +326,7 @@ final class TimeLoopsPanel: NSObject, NSTextFieldDelegate {
             b.action = action
         }
         for b in [deleteSlicesButton, addSliceButton] { b.bezelStyle = .texturedRounded }
-        for key in FadeSettingsPanel.curves {
-            fadeCurvePopup.menu?.addItem(NSMenuItem(title: loc("fade.curve.\(key)"), action: nil, keyEquivalent: ""))
-        }
+        fillFadeCurveMenu()
         fadeCurvePopup.target = self
         fadeCurvePopup.action = #selector(fadeCurveChanged)
         sliceCountField.isHidden = true
@@ -406,24 +404,26 @@ final class TimeLoopsPanel: NSObject, NSTextFieldDelegate {
         }
         let playRow = NSStackView(views: [playRadio, countField, NSTextField(labelWithString: loc("timeLoops.times"))])
         playRow.spacing = 6
-        // The slice buttons sit under the trim and play controls, in the left column.
+        // The slice buttons stand at the foot of the left column, level with the zoom and preview buttons
+        // under the timeline (QLab's Delete All and Add Slice).
         let sliceButtons = NSStackView(views: [deleteSlicesButton, addSliceButton])
         sliceButtons.spacing = 6
         sliceButtons.distribution = .fillEqually
+        sliceButtons.widthAnchor.constraint(equalToConstant: Self.leftWidth).isActive = true
         for b in [deleteSlicesButton, addSliceButton] {
             b.controlSize = .small
             b.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
         }
         let left = NSStackView(views: [
             row(loc("timeLoops.start"), startField), row(loc("timeLoops.end"), endField), playRow, loopRadio,
-            holdCheck, slicesNote, sliceButtons,
+            holdCheck, slicesNote,
         ])
         left.orientation = .vertical
         left.alignment = .leading
         left.spacing = 8
-        left.widthAnchor.constraint(equalToConstant: 180).isActive = true
-        // As tall as its rows and no taller: stretched to the panel's height it has spare room to put
-        // anywhere, and the layout then sometimes put the rows above the inspector.
+        left.widthAnchor.constraint(equalToConstant: Self.leftWidth).isActive = true
+        // The column holds its rows at the top and takes the height the timeline has, so the slice buttons
+        // under it stay level with the timeline's own buttons.
         left.setHuggingPriority(.defaultHigh, for: .vertical)
         let spacer = NSView()
         spacer.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .horizontal)
@@ -449,25 +449,49 @@ final class TimeLoopsPanel: NSObject, NSTextFieldDelegate {
         ])
         stillFadeRow.spacing = 6
         stillFadeRow.isHidden = true
-        timelineViews = [left, strip]
-        let right = NSStackView(views: [waveform, strip, fadeStrip, stillFadeRow])
-        right.orientation = .vertical
-        right.alignment = .leading
-        right.spacing = 4
-        waveform.widthAnchor.constraint(equalTo: right.widthAnchor).isActive = true
-        strip.widthAnchor.constraint(equalTo: right.widthAnchor).isActive = true
-        right.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .horizontal)
-        view.orientation = .horizontal
-        view.alignment = .top
-        // The timeline takes the room the left column leaves, whatever its rows under it need.
+        let leftSpace = NSView()
+        leftSpace.widthAnchor.constraint(equalToConstant: Self.leftWidth).isActive = true
+        timelineViews = [left, sliceButtons, strip, leftSpace]
+
+        let top = NSStackView(views: [left, waveform])
+        top.orientation = .horizontal
+        top.alignment = .top
+        top.distribution = .fill
+        top.spacing = 12
+        left.topAnchor.constraint(equalTo: top.topAnchor).isActive = true
+        waveform.topAnchor.constraint(equalTo: top.topAnchor).isActive = true
+        waveform.bottomAnchor.constraint(equalTo: top.bottomAnchor).isActive = true
+        let buttons = NSStackView(views: [sliceButtons, strip])
+        buttons.orientation = .horizontal
+        buttons.alignment = .centerY
+        buttons.spacing = 12
+        // The fades sit under the timeline, in its column, as the Rate and fade row does in QLab.
+        let fadeRows = NSStackView(views: [fadeStrip, stillFadeRow])
+        fadeRows.orientation = .vertical
+        fadeRows.alignment = .leading
+        fadeRows.spacing = 4
+        let fades = NSStackView(views: [leftSpace, fadeRows])
+        fades.orientation = .horizontal
+        fades.alignment = .top
+        fades.spacing = 12
+        view.orientation = .vertical
+        view.alignment = .leading
         view.distribution = .fill
-        view.spacing = 12
-        view.addArrangedSubview(left)
-        view.addArrangedSubview(right)
-        right.heightAnchor.constraint(equalTo: view.heightAnchor).isActive = true
-        // Start stays at the top; whatever does not fit in a short inspector is cut at the bottom.
-        left.topAnchor.constraint(equalTo: view.topAnchor).isActive = true
+        view.spacing = 4
+        for v in [top, buttons, fades] {
+            view.addArrangedSubview(v)
+            v.widthAnchor.constraint(equalTo: view.widthAnchor).isActive = true
+        }
+        // The timeline takes the height the two rows under it leave, whatever they need.
+        top.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .vertical)
+        buttons.setContentHuggingPriority(.required, for: .vertical)
+        fades.setContentHuggingPriority(.required, for: .vertical)
+        buttons.setContentCompressionResistancePriority(.required, for: .vertical)
+        fades.setContentCompressionResistancePriority(.required, for: .vertical)
     }
+
+    /// The left column's width: the fields and radios above, the slice buttons below.
+    static let leftWidth: CGFloat = 180
 
     @objc private func previewClicked() { onPreview?() }
     @objc private func resetClicked() { onReset?() }
@@ -558,7 +582,8 @@ final class TimeLoopsPanel: NSObject, NSTextFieldDelegate {
         fadeCheck.state = hasFades ? .on : .off
         if fadeInField.currentEditor() == nil { fadeInField.stringValue = CueTime.precise(fadeIn) }
         if fadeOutField.currentEditor() == nil { fadeOutField.stringValue = CueTime.precise(fadeOut) }
-        fadeCurvePopup.selectItem(at: FadeSettingsPanel.curves.firstIndex(of: fadeCurve) ?? 0)
+        fillFadeCurveMenu()
+        fadeCurvePopup.selectItem(at: fadeCurve == Self.linearShape ? 0 : 1)
         if fileChanged {
             waveform.duration = file?.duration
             waveform.peaks = nil
@@ -851,6 +876,8 @@ final class TimeLoopsPanel: NSObject, NSTextFieldDelegate {
 
     @objc func deleteSlices() {
         guard !isLocked, hasSlices else { return }
+        // The section was a way to make slices; with them gone it has nothing to act on.
+        waveform.selection = nil
         onChange?(.clearSlices)
     }
 
@@ -882,9 +909,33 @@ final class TimeLoopsPanel: NSObject, NSTextFieldDelegate {
 
     @objc private func fadeCurveChanged() {
         guard !isLocked else { return }
-        let curve = FadeSettingsPanel.curves[max(0, fadeCurvePopup.indexOfSelectedItem)]
-        let other = kind["fade_out"]?["curve"]?.stringValue ?? curve
-        if curve != fadeCurve || curve != other { onChange?(.fades(fadeIn: nil, fadeOut: nil, curve: curve)) }
+        // The second item, when there is one, is the shape the cue already has: picking it changes nothing.
+        guard fadeCurvePopup.indexOfSelectedItem == 0 else { return }
+        let other = kind["fade_out"]?["curve"]?.stringValue ?? Self.linearShape
+        if fadeCurve != Self.linearShape || other != Self.linearShape {
+            onChange?(.fades(fadeIn: nil, fadeOut: nil, curve: Self.linearShape))
+        }
+    }
+
+    /// The one shape the built-in fades' menu offers. QLab's menu has a linear and a custom shape; the
+    /// custom one needs a stored curve the engine plays and is not built, so a cue stored with another
+    /// shape (an older show) shows it as a second item until Linear is picked.
+    static let linearShape = "linear"
+
+    private var shownOtherShape: String?
+
+    /// The menu: Linear, then the shape the cue holds when that is another.
+    private func fillFadeCurveMenu() {
+        let other = fadeCurve == Self.linearShape ? nil : fadeCurve
+        if fadeCurvePopup.numberOfItems > 0, other == shownOtherShape { return }
+        shownOtherShape = other
+        fadeCurvePopup.removeAllItems()
+        fadeCurvePopup.menu?.addItem(
+            NSMenuItem(title: loc("fade.curve.\(Self.linearShape)"), action: nil, keyEquivalent: ""))
+        if let other {
+            let title = loc("fade.curve.\(other)")
+            fadeCurvePopup.menu?.addItem(NSMenuItem(title: title, action: nil, keyEquivalent: ""))
+        }
     }
 
     /// Opens the in-place editor on slice `index`'s play count (the last slice's is the cue's

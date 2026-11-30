@@ -1,0 +1,32 @@
+{
+  "about": "An Audio cue's Time & Loops tab (#885): Start, End and the play controls from the top of the left column, Delete Slices and New Slice at its foot level with the zoom and preview buttons, the built-in fades under the timeline offering Linear; a section selected then Delete Slices clears the slices and the selection; at 1200 x 800 and the least window, previewing.",
+  "show": "Demo",
+  "media": {"media/a.wav": 60},
+  "window": {"width": 1200, "height": 800},
+  "steps": [
+    {"select": "1"},
+    {"tab": "timeLoops"},
+    {"advance": 1},
+    {"shot": "idle"},
+    {"click": "time-loops-waveform", "at": [0.3, 0.5]},
+    {"click": "time-loops-add-slice"},
+    {"click": "time-loops-waveform", "at": [0.6, 0.5]},
+    {"click": "time-loops-add-slice"},
+    {"advance": 0.5},
+    {"drag": "time-loops-waveform", "from": [0.1, 0.5], "to": [0.45, 0.5]},
+    {"advance": 0.2},
+    {"shot": "sliced-with-section"},
+    {"click": "time-loops-delete-slices"},
+    {"advance": 0.5},
+    {"shot": "after-delete-all"},
+    {"click": "time-loops-fades"},
+    {"advance": 0.3},
+    {"open_menu": "time-loops-fade-curve"},
+    {"shot": "fade-menu"},
+    {"resize": [800, 500]},
+    {"advance": 0.3},
+    {"click": "time-loops-preview"},
+    {"advance": 2},
+    {"shot": "least-previewing"}
+  ]
+}

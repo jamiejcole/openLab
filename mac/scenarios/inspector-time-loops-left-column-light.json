@@ -1,0 +1,21 @@
+{
+  "about": "An Audio cue's Time & Loops tab (#885) in light appearance: the left column's fields from the top, Delete Slices and New Slice at its foot level with the timeline's buttons, the built-in fades row; at 1200 x 800 and the least window, with slices and the cue playing.",
+  "show": "Demo",
+  "appearance": "light",
+  "media": {"media/a.wav": 60},
+  "window": {"width": 1200, "height": 800},
+  "steps": [
+    {"select": "1"},
+    {"tab": "timeLoops"},
+    {"advance": 1},
+    {"click": "time-loops-waveform", "at": [0.3, 0.5]},
+    {"click": "time-loops-add-slice"},
+    {"advance": 0.5},
+    {"shot": "sliced"},
+    {"resize": [800, 500]},
+    {"advance": 0.3},
+    {"click": "time-loops-preview"},
+    {"advance": 2},
+    {"shot": "least-previewing"}
+  ]
+}
