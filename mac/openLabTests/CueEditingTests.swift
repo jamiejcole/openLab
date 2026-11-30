@@ -807,5 +807,12 @@ final class CueEditingTests: XCTestCase {
         XCTAssertEqual(searches, 1)
         h.store.setShowMode(true)
         XCTAssertFalse(try rowMenuItem(h, ModelID(id), [title]).isEnabled)
+        h.store.setShowMode(false)
+        XCTAssertFalse(
+            try rowMenuItem(h, ModelID(id), [loc("cuelist.menu.revealTarget")]).isEnabled,
+            "a missing file cannot be shown in Finder")
+        XCTAssertFalse(
+            try rowMenuItem(h, ModelID(id), [loc("cuelist.menu.openExternal")]).isEnabled,
+            "nor opened in its app")
     }
 }

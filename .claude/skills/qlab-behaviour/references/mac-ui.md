@@ -258,3 +258,4 @@ Q881 | List Copy puts the list's cues on the cue clipboard; Paste adds them at t
 Q882 | A list's Paste Properties is always greyed: a list has no cue properties to receive | assumed 2026-11-30 for #897 (searched: paste properties list)
 Q883 | A cue row's switch to second colour once started is greyed until the cue has a second colour set | assumed 2026-11-30 for #897 (searched: second color row menu)
 Q884 | A cue row's Find Missing File is on only for a cue whose file is missing | assumed 2026-11-30 for #897 (searched: find missing file row menu)
+Q885 | A cue list with no cues shows no disclosure arrow in the sidebar Lists tab (the reference shot has one list, with an arrow, and does not show an empty one) | assumed 2026-11-30 for #897 (searched: sidebar lists disclosure empty)

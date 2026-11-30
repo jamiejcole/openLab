@@ -899,7 +899,10 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
                 }
             }
             // An open list shows its cues: any cue change may add, drop, move or rename one.
-            if listsChanged || (!openLists.isEmpty && !touched.isEmpty) { reloadLists() }
+            // A list's arrow shows only while it has cues, so a list going empty or getting its first cue redraws too.
+            let emptiness = { (lists: [CueList]) in lists.map { $0.cues.isEmpty } }
+            let emptinessChanged = !touched.isEmpty && emptiness(store.model?.cueLists ?? []) != emptiness(lists)
+            if listsChanged || emptinessChanged || (!openLists.isEmpty && !touched.isEmpty) { reloadLists() }
             // A deleted cue leaves the panel; a renamed one is redrawn. A removed list takes its
             // cues with it without a delete for each.
             if listsChanged || !touched.isDisjoint(with: activeCues) { syncActive(changed: touched) }
@@ -1021,7 +1024,8 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
             case .list(let i):
                 guard lists.indices.contains(i) else { return nil }
                 cell.indent = 0
-                cell.disclosure.isHidden = false
+                // Nothing to open in an empty list.
+                cell.disclosure.isHidden = lists[i].cues.isEmpty
                 cell.disclosure.state = openLists.contains(lists[i].id) ? .on : .off
                 cell.disclosure.setAccessibilityLabel(String(format: loc("sidebar.list.open"), lists[i].name))
                 cell.name.stringValue = lists[i].name

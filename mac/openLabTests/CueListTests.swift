@@ -1397,16 +1397,22 @@ extension CueListTests {
     func testRowMenuHasTheSupportedItemsInOrderOnExistingActions() async throws {
         let h = try await H()
         let m = try menu(h, H.intro, pasteboard: privatePasteboard())
+        let cue = try XCTUnwrap(h.vc.node(H.intro)).cue
+        let title = [cue.number ?? "", cue.shownName(lookup: { h.store.model?.cue($0) })].filter { !$0.isEmpty }.joined(
+            separator: " \u{00B7} ")
+        XCTAssertFalse(title.isEmpty)
         XCTAssertEqual(
             m.items.map { $0.isSeparatorItem ? "-" : $0.title },
             [
-                "Preview", "Load", "Panic", "-", "Move Playhead to This Cue", "Show Cue’s File in Finder",
-                loc("cuelist.menu.openExternal"), loc("cuelist.menu.findFile"), "-",
-                "Cut",
-                "Copy", "Paste", "Paste Properties…", "Delete", "-", "Edit",
+                title, "Edit", "-", "Preview", "Load", "Panic", "-", "Move Playhead to This Cue",
+                "Show Cue’s File in Finder", loc("cuelist.menu.openExternal"), loc("cuelist.menu.findFile"), "-",
+                "Cut", "Copy", "Paste", "Paste Properties…", "Delete",
             ])
+        XCTAssertFalse(try XCTUnwrap(m.items.first).isEnabled, "the title is not a command")
         XCTAssertTrue(
-            m.items.filter { !$0.isSeparatorItem && $0.submenu == nil }.allSatisfy { $0.target === h.vc },
+            m.items.filter { !$0.isSeparatorItem && $0.submenu == nil && $0.action != nil }.allSatisfy {
+                $0.target === h.vc
+            },
             "this window's own")
         let transport = m.items.filter { $0.action == #selector(CueListViewController.rowCommand(_:)) }
         XCTAssertEqual(

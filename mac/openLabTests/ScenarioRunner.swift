@@ -697,8 +697,7 @@ final class ScenarioRunner {
         wc.presentSheet = { _ in }
         wc.settingsWindow.presentsEditors = false
         let board = NSPasteboard.withUniqueName()
-        wc.editor.pasteboard = board
-        wc.cueList.pasteboard = board
+        wc.cuePasteboard = board
         wc.pasteDefaults = UserDefaults(suiteName: "openlab-scenario-\(UUID().uuidString)") ?? .standard
         wireApp()
         window.appearance = NSAppearance(named: scenario.dark ? .darkAqua : .aqua)

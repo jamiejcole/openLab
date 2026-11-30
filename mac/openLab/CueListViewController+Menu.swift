@@ -52,7 +52,8 @@ enum CueRowMenu {
         case .cut, .copy, .delete: return c.selectedCount > 0 && !locked(item, c)
         case .panic: return c.anyActive  // greyed unless something plays
         case .movePlayhead: return !c.clickedIsPlayhead
-        case .revealTarget, .openExternal: return c.clickedHasMedia
+        // A missing file has nothing to show or open; Find Missing File is the way on.
+        case .revealTarget, .openExternal: return c.clickedHasMedia && !c.clickedMediaMissing
         // The same tool as Tools > Find Missing Files, so Edit Mode only.
         case .findFile: return c.clickedMediaMissing && !c.showMode
         case .paste: return c.canPaste && !locked(item, c)
@@ -125,6 +126,16 @@ extension CueListViewController: NSMenuDelegate {
             return e
         }
         let transport = #selector(rowCommand(_:))
+        // QLab's order: the cue's own title (greyed), then Edit, then the commands.
+        let shown = node.cue.shownName(lookup: { [store] in store.model?.cue($0) })
+        let title = menu.addItem(
+            withTitle: [node.cue.number ?? "", shown].filter { !$0.isEmpty }.joined(separator: " \u{00B7} "),
+            action: nil,
+            keyEquivalent: "")
+        title.isEnabled = false
+        title.tag = -1
+        menu.addItem(editSubmenu(for: selected, locked: store.showMode))
+        menu.addItem(.separator())
         let items: [NSMenuItem?] = [
             entry(.preview, transport, command: TransportCommand.previewSelected.rawValue),
             entry(.load, transport, command: TransportCommand.loadSelected.rawValue),
@@ -143,8 +154,6 @@ extension CueListViewController: NSMenuDelegate {
             entry(.delete, #selector(rowDelete(_:))),
         ]
         items.compactMap { $0 }.forEach(menu.addItem)
-        menu.addItem(.separator())
-        menu.addItem(editSubmenu(for: selected, locked: store.showMode))
         // The rules decide; AppKit's own validation pass must not overwrite them.
         menu.autoenablesItems = false
         for item in menu.items where CueRowMenu.Item.allCases.indices.contains(item.tag) && !item.isSeparatorItem {

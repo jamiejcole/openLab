@@ -1007,6 +1007,32 @@ final class SidebarTests: XCTestCase {
         XCTAssertTrue(try menuItem(r, row: 1, .warnings).isEnabled)
     }
 
+    /// Paste greys with nothing on the window's cue clipboard, the same board the row menu reads: the
+    /// window sets one board for the editor, the cue list and the sidebar.
+    func testListMenuPasteFollowsTheWindowsCueClipboard() async throws {
+        let r = try await listMenuRig()
+        let board = NSPasteboard(name: NSPasteboard.Name("dev.openlab.test.\(UUID().uuidString)"))
+        board.clearContents()
+        r.wc.cuePasteboard = board
+        XCTAssertTrue(r.side.pasteboard === board)
+        XCTAssertFalse(try menuItem(r, row: 1, .paste).isEnabled, "nothing to paste")
+        XCTAssertTrue(r.wc.cueList.pasteboard === board)
+    }
+
+    /// An empty cue list has nothing to open: no disclosure arrow; a list with cues has one.
+    func testEmptyListShowsNoDisclosureArrow() async throws {
+        let r = try await listMenuRig()
+        func arrow(_ row: Int) throws -> Bool {
+            let cell = try XCTUnwrap(
+                r.side.tableView(r.side.listTable, viewFor: nil, row: row) as? CueListNameCell)
+            return !cell.disclosure.isHidden
+        }
+        XCTAssertTrue(try arrow(0), "a list with cues")
+        XCTAssertFalse(try arrow(1), "an empty list")
+        try await giveSecondOneCue(r)
+        await assertEventually { (try? arrow(1)) == true }
+    }
+
     /// The right-click menu of a list: its name, an Edit submenu, cut, copy, paste, paste properties,
     /// delete, and the list's warnings. No open-in-new-window item: there is no second window to open.
     func testListMenuHasTheItemsInOrderWithTheirRules() async throws {

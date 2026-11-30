@@ -86,6 +86,15 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
     let editor: CueEditor
     let inspector: InspectorViewController
     let sidebar: SidebarViewController
+    /// The cue clipboard every Copy, Cut and Paste in this window uses (the editor, the cue list and
+    /// the sidebar's list menu), so they cannot disagree about whether there is anything to paste.
+    var cuePasteboard: NSPasteboard = .general {
+        didSet {
+            editor.pasteboard = cuePasteboard
+            cueList.pasteboard = cuePasteboard
+            sidebar.pasteboard = cuePasteboard
+        }
+    }
     private var sub: AnyCancellable?
     private var statusSub: AnyCancellable?
     private var showModeSub: AnyCancellable?
