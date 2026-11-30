@@ -115,7 +115,6 @@
 "menu.transport.pauseResumeSelected" = "Pause or Resume Selected";
 "menu.transport.previewSelected" = "Preview Selected";
 "inspector.preview" = "Preview";
-"inspector.stopPreview" = "Stop Preview";
 "cue.previewing" = "Previewing";
 "cue.outputOverridden" = "Network output is disabled";
 "menu.window.overrides" = "Output Overrides";

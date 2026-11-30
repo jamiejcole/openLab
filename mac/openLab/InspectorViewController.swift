@@ -184,8 +184,6 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
     let duckTimeField = NSTextField()
     static let fadeOthersScopes = ["peers", "list", "all"]
     let messageLabel = NSTextField(labelWithString: "")
-    /// Preview / Stop Preview of the selected audio cue or group. The Time & Loops tab should host it.
-    let previewButton = NSButton(title: loc("inspector.preview"), target: nil, action: nil)
     /// The same for a Fade, on its Levels tab where its levels are set.
     let fadePreviewButton = NSButton(title: loc("inspector.preview"), target: nil, action: nil)
     /// Choose... next to an Audio cue's file: opens the file chooser (set by the window controller).
@@ -335,9 +333,6 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         continuePopup.setAX(AX.inspectorContinue)
         flaggedCheck.setAX(AX.inspectorFlagged)
         armedCheck.setAX(AX.inspectorArmed)
-        previewButton.setAX(AX.inspectorPreview)
-        previewButton.target = self
-        previewButton.action = #selector(previewClicked)
         chooseButton.setAX(AX.inspectorChoose)
         chooseButton.image = Icon.fieldChoose.image(loc("inspector.target.choose"), compact: true)
         // Glyph only (the Inspector keeps its width); the title stays as the name and tooltip.
@@ -503,20 +498,32 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         }
         let colours = NSStackView(views: [colourPopup, secondColourCheck, secondColourPopup])
         colours.spacing = 3
-        let right = column([previewButton, row(loc("inspector.colour"), colours)], width: 103)
-        let boxes = NSStackView(views: [flaggedCheck, autoLoadCheck, armedCheck, skipCheck])
-        boxes.orientation = .vertical
-        boxes.alignment = .leading
-        boxes.spacing = 4
-        right.addArrangedSubview(boxes)
-        right.setCustomSpacing(6, after: right.arrangedSubviews[1])
+        // As QLab's Basics: the colours and Flagged at the top, Auto-load, Armed and Skip if disarmed at the
+        // foot of the column, and the Notes box takes the height between (no Preview button here: a cue's
+        // preview is on its Time & Loops tab).
+        let right = column([row(loc("inspector.colour"), colours), flaggedCheck], width: 103)
+        right.setCustomSpacing(6, after: right.arrangedSubviews[0])
         right.addArrangedSubview(Self.columnFiller())
+        let foot = NSStackView(views: [autoLoadCheck, armedCheck, skipCheck])
+        foot.orientation = .vertical
+        foot.alignment = .leading
+        foot.spacing = 4
+        right.addArrangedSubview(foot)
         let columns = NSStackView(views: [left, centre, right])
         columns.orientation = .horizontal
         columns.alignment = .top
         columns.distribution = .fill
         Self.clipsAtTheBottom(columns)
         centre.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .horizontal)
+        // The middle and right columns take the tab's height: Notes fills it, the foot boxes sit at its
+        // bottom. Below the tab's least height they give way and the tab clips, as before.
+        for stack in [centre, right] {
+            let bottom = stack.bottomAnchor.constraint(equalTo: columns.bottomAnchor, constant: -8)
+            bottom.priority = .defaultHigh
+            bottom.isActive = true
+        }
+        scroll.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .vertical)
+        centre.setHuggingPriority(NSLayoutConstraint.Priority(1), for: .vertical)
         columns.spacing = 8
         columns.edgeInsets = NSEdgeInsets(top: 8, left: 12, bottom: 8, right: 12)
 
@@ -1133,14 +1140,11 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         if isLocked { applyLock() }
     }
 
-    /// Show Mode does not lock it: a preview plays outside the show and edits nothing (QLab's docs
+    /// Show Mode does not lock a preview button: a preview plays outside the show and edits nothing (QLab's docs
     /// do not say; the safe reading is that the operator can still audition).
     func updatePreviewButton(connected: Bool? = nil) {
         let active = cue.map { store.previewing.contains($0.id) } ?? false
-        previewButton.title = loc(active ? "inspector.stopPreview" : "inspector.preview")
-        let previewable = ["audio", "video", "group", "fade"].contains(cue?.kindType)
         let on = connected ?? (store.connectionState == .connected)
-        previewButton.isEnabled = previewable && on
         fadePreviewButton.isEnabled = cue?.kindType == "fade" && on
         fadeGeometry.previewButton.isEnabled = cue?.kindType == "fade" && on
         timeLoops.showPreview(active: active, canPreview: ["audio", "video"].contains(cue?.kindType) && on)

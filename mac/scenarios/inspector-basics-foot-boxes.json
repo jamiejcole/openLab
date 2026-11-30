@@ -1,0 +1,18 @@
+{
+  "about": "Basics of an Audio cue (#883): no Preview button; the colours and Flagged at the top of the right column, Auto-load, Armed and Skip if disarmed at its foot, Notes filling the height between; at 1200 x 800 and the least window, for an Audio cue and one inside a group.",
+  "show": "Demo",
+  "media": {"media/a.wav": 30},
+  "window": {"width": 1200, "height": 800},
+  "steps": [
+    {"select": "1"},
+    {"tab": "basics"},
+    {"advance": 0.2},
+    {"shot": "audio-default"},
+    {"select": "2.1"},
+    {"advance": 0.2},
+    {"shot": "audio-in-group"},
+    {"resize": [800, 500]},
+    {"advance": 0.2},
+    {"shot": "audio-least"}
+  ]
+}
