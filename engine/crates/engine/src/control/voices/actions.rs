@@ -336,9 +336,12 @@ impl Voices {
         // Where the sound is when the moved voice takes over: on the swap, or where it froze.
         let swap = match paused {
             Some(p) => p.max(r.start_at),
-            None => at.saturating_add(lead).max(r.start_at),
+            None => {
+                let swap = at.saturating_add(lead).max(r.start_at);
+                replan::clear_of_seams(r, swap, crossfade.frames, env)
+            }
         };
-        let Some(plan) = move_plan(r, swap) else {
+        let Some(mut plan) = replan::plan_move(r, swap, env) else {
             // Nothing left to play by then: it ends where it is, as the run's.
             r.run = run;
             self.by_run.remove(&from);
@@ -354,13 +357,18 @@ impl Voices {
         };
         let swap_after = r.swap_after;
         let gave_up = r.gave_up;
-        let planned = r.planned.clone();
+        // A move following its cue's edited plan plays that plan.
+        let replanning = plan.planned.is_some();
+        let planned = plan.planned.take().or_else(|| r.planned.clone());
         r.retry_at = None;
         r.retired = true;
         // The run ends where the old voice would have, wherever the sound is then: its length,
         // in the core's count, is told now for the fresh run (the core forgot it on the move),
-        // so the end and an auto-follow keep their sample even if the move is given up.
+        // so the end and an auto-follow keep their sample even if the move is given up. A
+        // move to an edited plan ends elsewhere: its start tells that length, and a give-up
+        // tells the old voice's again.
         if paused.is_none()
+            && !replanning
             && let Some(rest) = total_frames(&plan.table)
         {
             let rest = Scale::new(env.rate.get(), plan.rate).master(rest);
@@ -399,6 +407,7 @@ impl Voices {
                 shown: plan.shown,
                 delay: counted.saturating_sub(plan.offset),
                 carried_drift: plan.carried_drift,
+                hard_swap: plan.seam,
                 moved: true,
                 relocated: true,
                 swap_limit: swap.saturating_add(seconds_to_samples(SEEK_PRIME_WAIT, env.rate)),
@@ -683,6 +692,12 @@ impl Voices {
                     }
                     return;
                 }
+                Err(PrepError::Failed) if self.replans(id) => {
+                    // A move following an edit to the cue's slices whose stream cannot be
+                    // made (the open-stream limit): the old voice plays on as it was, and the
+                    // edit is tried again later.
+                    return self.give_up_move(id, true, env, fx);
+                }
                 Err(PrepError::Failed) => {
                     // A started voice not yet in the mixer: nothing has played (unless it is a
                     // move of one that has).
@@ -760,8 +775,12 @@ impl Voices {
         // A start the probe held up plays as soon as it can, from its head (a cold start).
         let at = start.max(env.now);
         let crossfade = Fade::new(seconds_to_samples(SEEK_CROSSFADE, env.rate), Curve::Linear);
+        // A move onto a seam of its new plan (a loop set to end where the sound is) cuts from
+        // the one voice to the other there: the seam is the plan's own, and a crossfade would
+        // blend the frames before it with those after.
+        let swap_fade = if r.hard_swap { Fade::NONE } else { crossfade };
         let fade_in = if r.moved {
-            FadeIn::Crossfade(crossfade)
+            FadeIn::Crossfade(swap_fade)
         } else if r.shown == 0 {
             FadeIn::Cue
         } else {
@@ -770,7 +789,7 @@ impl Voices {
         let replaces = r.replaces.take();
         r.moved_from = None;
         if r.moved {
-            r.swap_after = at.saturating_add(crossfade.frames);
+            r.swap_after = at.saturating_add(swap_fade.frames);
         }
         match voice_start(env, cue, prepared, id, fade_in) {
             Some((vs, handle)) => {
@@ -781,7 +800,7 @@ impl Voices {
                         old_at,
                         CommandKind::StopVoice {
                             voice: old,
-                            fade: crossfade,
+                            fade: swap_fade,
                         },
                     ));
                 }
@@ -869,7 +888,7 @@ impl Voices {
     /// play then ([`move_plan`]), the old voice playing on meanwhile, so the two still meet in
     /// step. If the old voice has nothing left by then, or the stream is still not ready by
     /// `swap_limit`, the move is given up ([`Self::give_up_move`]).
-    fn replan_move(&mut self, id: VoiceId, env: &Env<'_>, fx: &mut Effects) {
+    pub(super) fn replan_move(&mut self, id: VoiceId, env: &Env<'_>, fx: &mut Effects) {
         let Some(r) = self.recs.get(&id) else {
             return;
         };
@@ -888,7 +907,10 @@ impl Voices {
             .now
             .saturating_add(seconds_to_samples(MOVE_LEAD, env.rate))
             .max(planned);
-        let plan = self.recs.get(&old).and_then(|o| move_plan(o, next));
+        let crossfade = seconds_to_samples(SEEK_CROSSFADE, env.rate);
+        let next =
+            (self.recs.get(&old)).map_or(next, |o| replan::clear_of_seams(o, next, crossfade, env));
+        let plan = (self.recs.get(&old)).and_then(|o| replan::plan_move(o, next, env));
         let late = env.now >= r.swap_limit;
         let Some(plan) = plan.filter(|_| !late) else {
             return self.give_up_move(id, late, env, fx);
@@ -940,6 +962,8 @@ impl Voices {
             ));
             return;
         };
+        // It was to follow an edit to its cue's slices (its plan is not the old voice's).
+        let replanning = self.recs.get(&old).is_some_and(|o| o.planned != r.planned);
         if let Some(o) = self.recs.get_mut(&old) {
             o.retired = false;
             o.run = r.run;
@@ -952,16 +976,37 @@ impl Voices {
             }
         }
         self.by_run.insert(r.run, old);
+        // The core forgot the run's length for the edited plan, and the voice that was to tell
+        // it goes: the old voice tells its own again (none while it loops until devamped).
+        if replanning
+            && let Some(o) = self.recs.get(&old)
+            && !o.preview
+            && o.paused_at.is_none()
+            && let Some(frames) = o.length_from(now)
+        {
+            fx.feedback.push(Input::ActionLength {
+                cue: r.cue,
+                run: r.run,
+                frames,
+            });
+        }
         if late && r.gave_up == 0 {
             let name = env
                 .ws
                 .find_cue(r.cue)
                 .map(|c| c.number.clone().unwrap_or_else(|| c.name.clone()))
                 .unwrap_or_default();
-            let message = format!(
-                "cue {name}: its audio file could not be read in time to move it to its patch's \
-                 new audio device; it plays on where it was and the move is tried again"
-            );
+            let message = if replanning {
+                format!(
+                    "cue {name}: its audio file could not be read in time to play the edit to its \
+                     slices; it plays on as it was and the edit is tried again"
+                )
+            } else {
+                format!(
+                    "cue {name}: its audio file could not be read in time to move it to its \
+                     patch's new audio device; it plays on where it was and the move is tried again"
+                )
+            };
             fx.warnings.push(message.clone());
             fx.notices.push(("move_delayed", message, Some(r.cue)));
         }

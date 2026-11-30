@@ -444,3 +444,75 @@ fn an_end_moved_into_the_fade_out_fades_on_from_where_it_is() {
         }
     }
 }
+
+fn once(index: u32, start: u64, frames: u64) -> Slice {
+    Slice {
+        index,
+        start,
+        frames,
+        plays: Plays::Times(1),
+    }
+}
+
+/// A slice table edited while it plays: the engine replaces the voice in step with one playing
+/// the new table from where the sound is, stopping the old with a crossfade on the sample the
+/// new one starts on with the same fade-in. Both play the same frames over the crossfade, so
+/// what is heard is the old table up to the swap, then the new one, every sample within float
+/// rounding of its frame, with nothing allocated on the audio thread. A swap onto a seam of the
+/// new table (a pass ending just where the sound is) cuts from one voice to the other with no
+/// fade, sample-exact.
+#[test]
+fn a_voice_replaced_in_step_by_one_with_a_new_table_is_heard_with_no_seam() {
+    for seam in [false, true] {
+        let (mut ctl, mut r) = setup(config(1));
+        let old = vec![once(0, 0, 600)];
+        start_sliced(&mut ctl, 7, &unrolled(&old), old, Fade::NONE);
+        // The old voice is at file frame 200 on the swap: a marker at 300 loops 0..300 twice
+        // more, or (`seam`) a marker at 200, just where the sound is, ends a pass there.
+        let swap = 7 + 200;
+        let (new, crossfade) = if seam {
+            (vec![once(0, 0, 200), once(1, 200, 400)], Fade::NONE)
+        } else {
+            let again = Slice {
+                plays: Plays::Times(2),
+                ..once(0, 0, 300)
+            };
+            (
+                vec![once(0, 200, 100), again, once(1, 300, 300)],
+                Fade::new(40, Curve::Linear),
+            )
+        };
+        ctl.send(
+            swap,
+            CommandKind::StopVoice {
+                voice: ID,
+                fade: crossfade,
+            },
+        );
+        let mut v = voice(&ctl, 2, source(&unrolled(&new)), 1);
+        v.slices = new.clone();
+        v.fade_in = crossfade;
+        send_start(&mut ctl, swap, v);
+        let out = render(&mut r, 2_000);
+        let mut want: Vec<f32> = (0..200).map(marker).collect();
+        want.extend(unrolled(&new));
+        let heard = &out[7..7 + want.len()];
+        for (p, (&got, &w)) in heard.iter().zip(&want).enumerate() {
+            if seam {
+                assert_eq!(got, w, "seam: sample {p}");
+            } else {
+                assert!((got - w).abs() <= 1e-6 * w, "sample {p}: {got}, want {w}");
+            }
+        }
+        assert!(out[7 + want.len()..].iter().all(|&s| s == 0.0));
+        let ev = events(&mut ctl);
+        assert!(
+            ev.contains(&Event::VoiceFinished {
+                voice: ID,
+                at: swap + crossfade.frames,
+                reason: FinishReason::Stopped,
+            }),
+            "seam {seam}: {ev:?}"
+        );
+    }
+}

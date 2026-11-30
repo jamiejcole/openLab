@@ -254,6 +254,9 @@ pub struct VoiceRec {
     /// The time and loops its table was planned from (`None`: not known, a table handed on
     /// from elsewhere without them), for an end time edited while it plays.
     planned: Option<Box<Planned>>,
+    /// A move following its cue's edited plan whose table starts on a seam of that plan at the
+    /// swap (a loop set to end where the sound is then): the voices swap with no crossfade.
+    hard_swap: bool,
 }
 
 /// Frames of a voice's device against frames of the master clock. Every conversion between a
@@ -359,6 +362,11 @@ struct MovePlan {
     shown: u64,
     /// The drift the old voice's run carried by then (see [`VoiceRec::carried_drift`]).
     carried_drift: i64,
+    /// What the table was planned from when it follows its cue's edited plan
+    /// (`replan::replan_plan`); `None`: the old voice's plan goes on.
+    planned: Option<Box<Planned>>,
+    /// The new plan starts on a seam of its own at the swap (see [`VoiceRec::hard_swap`]).
+    seam: bool,
 }
 
 /// Plans the move of voice `o` to another device on sample `swap` from its own state there:
@@ -376,6 +384,8 @@ fn move_plan(o: &VoiceRec, swap: SampleTime) -> Option<MovePlan> {
         offset: here,
         shown: o.shown.saturating_add(played),
         carried_drift: o.carried_drift.saturating_add(o.drift),
+        planned: None,
+        seam: false,
     })
 }
 
@@ -388,6 +398,10 @@ impl VoiceRec {
         self.shown = plan.shown;
         self.delay = counted.saturating_sub(plan.offset);
         self.carried_drift = plan.carried_drift;
+        if plan.planned.is_some() {
+            self.planned = plan.planned;
+        }
+        self.hard_swap = plan.seam;
     }
 
     /// The frame of its table (its device's frames) its sound has reached once its position
@@ -595,6 +609,7 @@ mod end_time;
 mod events;
 mod priming;
 mod queries;
+mod replan;
 
 pub(super) use end_time::{Planned, new_end};
 
@@ -691,6 +706,36 @@ pub fn file_frame(table: &[Slice], cuts: &[u64], played: u64) -> Option<u64> {
     Some(s.start.saturating_add(within.checked_rem(s.frames)?))
 }
 
+/// Where a voice playing `table` stands: in entry `k`, `within` frames into its plays, having
+/// played on from the latest devamp cut since voice frame `from` (0 before any).
+struct Located {
+    k: usize,
+    within: u64,
+    from: u64,
+}
+
+/// Where a voice playing `table` from its start stands after `played` frames (`cuts` and
+/// `stop` as for [`file_frame`]). `None` past a finite table's end or past a devamp stop.
+fn locate(table: &[Slice], cuts: &[u64], stop: bool, played: u64) -> Option<Located> {
+    let (mut entry, mut from) = (0usize, 0u64);
+    for &cut in cuts.iter().take_while(|&&c| c <= played) {
+        if stop {
+            return None;
+        }
+        let (k, _) = walk(table, entry, (cut - from).checked_sub(1)?)?;
+        let index = table.get(k)?.index;
+        entry = table
+            .iter()
+            .enumerate()
+            .skip(k + 1)
+            .find(|(_, s)| s.index != index)
+            .map_or(table.len(), |(n, _)| n);
+        from = cut;
+    }
+    let (k, within) = walk(table, entry, played - from)?;
+    Some(Located { k, within, from })
+}
+
 /// What a voice playing `table` from its start still has to play after `played` frames, as a
 /// table of its own (`cuts` and `stop` as for [`file_frame`]): the rest of the pass it is in,
 /// the passes of that slice still to come and every entry after it. A devamp cut still ahead
@@ -710,16 +755,7 @@ pub fn rest_of_table(table: &[Slice], cuts: &[u64], stop: bool, played: u64) -> 
                 .map_or(table.len(), |(n, _)| n),
         )
     };
-    let (mut entry, mut from) = (0usize, 0u64);
-    for &cut in cuts.iter().take_while(|&&c| c <= played) {
-        if stop {
-            return None;
-        }
-        let (k, _) = walk(table, entry, (cut - from).checked_sub(1)?)?;
-        entry = after(k)?;
-        from = cut;
-    }
-    let (k, within) = walk(table, entry, played - from)?;
+    let Located { k, within, from } = locate(table, cuts, stop, played)?;
     let s = table.get(k)?;
     let pass = within.checked_div(s.frames)?;
     let at = within.checked_rem(s.frames)?;
@@ -852,6 +888,7 @@ fn rec(cue: CueId, run: RunId, preview: bool) -> VoiceRec {
         carried_drift: 0,
         scale: Scale::new(1, 1),
         planned: None,
+        hard_swap: false,
     }
 }
 
