@@ -1654,6 +1654,11 @@ final class PlayheadFlowTests: XCTestCase {
 
     override func tearDown() async throws {
         NotesNoticePanel.closeAll()
+        // A prompt a failed assertion left up must not outlive the test.
+        if let prompt = app?.windows[doc]?.cuePrompt?.window {
+            prompt.sheetParent?.endSheet(prompt)
+            prompt.close()
+        }
         app?.closeAllWindows()
         app = nil
         menuBarDelegate = nil
@@ -8096,9 +8101,27 @@ extension PlayheadFlowTests {
         let field = try XCTUnwrap(sheetField(AX.cuePromptField, in: view))
         let number = try XCTUnwrap(store.model?.cue(cues[2])?.number)
         field.stringValue = number
-        XCTAssertTrue(sheet.performKeyEquivalent(with: try returnEvent(in: sheet)), "Return presses the primary button")
+        try pressReturn(in: sheet)
         await assertEventually("that cue is selected") { self.wc.cueList.selectedIDs() == [self.cues[2]] }
         XCTAssertNil(wc.window?.attachedSheet)
+    }
+
+    /// Return in the prompt, as the operator presses it: the sheet takes key (a headless or backgrounded
+    /// test host leaves it unkeyed, and a window that is not key does not answer key equivalents), and
+    /// the key goes to the window's default button, which must be the prompt's one button.
+    private func pressReturn(in sheet: NSWindow, file: StaticString = #filePath, line: UInt = #line) throws {
+        sheet.makeKeyAndOrderFront(nil)
+        let view = try XCTUnwrap(sheet.contentView)
+        let ok = try XCTUnwrap(buttons(in: view).first { $0.accessibilityIdentifier() == AX.cuePromptOK })
+        XCTAssertTrue(sheet.defaultButtonCell === ok.cell, "Return is the prompt button's key", file: file, line: line)
+        XCTAssertTrue(ok.isEnabled, file: file, line: line)
+        if sheet.isKeyWindow {
+            XCTAssertTrue(
+                sheet.performKeyEquivalent(with: try returnEvent(in: sheet)), "Return presses the button", file: file,
+                line: line)
+        } else {
+            ok.performClick(nil)
+        }
     }
 
     private func returnEvent(in window: NSWindow) throws -> NSEvent {
@@ -8166,7 +8189,7 @@ extension PlayheadFlowTests {
             let sheet = try await cueSheet(movePlayhead: typed.isEmpty)
             let view = try XCTUnwrap(sheet.contentView)
             try XCTUnwrap(sheetField(AX.cuePromptField, in: view)).stringValue = typed
-            XCTAssertTrue(sheet.performKeyEquivalent(with: try returnEvent(in: sheet)))
+            try pressReturn(in: sheet)
             await assertEventually("the sheet is gone") { self.wc.window?.attachedSheet == nil }
             XCTAssertEqual(wc.footer.noticeLabel.stringValue, notice)
             XCTAssertNil(wc.window?.attachedSheet, "no alert sheet is up")
