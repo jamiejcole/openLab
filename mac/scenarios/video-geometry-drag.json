@@ -1,0 +1,34 @@
+{
+  "about": "A Video cue's Geometry tab with its number fields dragged (#884): position X raised and Y lowered by dragging up and down on the field, opacity dragged down, scale dragged with the lock on (both boxes move) and off, a crop dragged, the three rotation fields X, Y and Z dragged and typed; a click on a field takes typing; the narrow window.",
+  "show": "Geometry",
+  "displays": "V1:1920x1080",
+  "media": {
+    "media/clip.mov": 4,
+    "media/still.png": 1
+  },
+  "steps": [
+    {"advance": 0.1},
+    {"select": "6"},
+    {"tab": "geometry"},
+    {"shot": "custom-before"},
+    {"drag": "inspector-geometry-x", "from": [0.5, 0.5], "to": [0.5, -2]},
+    {"drag": "inspector-geometry-y", "from": [0.5, 0.5], "to": [0.5, 2]},
+    {"shot": "position-dragged"},
+    {"drag": "inspector-geometry-opacity", "from": [0.5, 0.5], "to": [0.5, 2]},
+    {"drag": "inspector-geometry-crop-left", "from": [0.5, 0.5], "to": [0.5, -1]},
+    {"shot": "opacity-and-crop-dragged"},
+    {"drag": "inspector-geometry-scale-x", "from": [0.5, 0.5], "to": [0.5, -6]},
+    {"shot": "scale-locked-both-moved"},
+    {"click": "inspector-geometry-scale-lock"},
+    {"drag": "inspector-geometry-scale-y", "from": [0.5, 0.5], "to": [0.5, 4]},
+    {"shot": "scale-unlocked-only-y"},
+    {"drag": "inspector-geometry-rotation-x", "from": [0.5, 0.5], "to": [0.5, -1.5]},
+    {"drag": "inspector-geometry-rotation-z", "from": [0.5, 0.5], "to": [0.5, -1]},
+    {"type": "inspector-geometry-rotation-y", "text": "30"},
+    {"shot": "rotation-three-fields"},
+    {"click": "inspector-geometry-anchor-x"},
+    {"shot": "click-takes-typing"},
+    {"resize": [800, 500]},
+    {"shot": "least"}
+  ]
+}
