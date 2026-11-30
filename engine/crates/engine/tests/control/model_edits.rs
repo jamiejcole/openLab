@@ -27,6 +27,8 @@ use openlab_engine::control::offline::OfflineShow;
 struct Mirror {
     workspace: Workspace,
     revision: u64,
+    /// Warnings seen in what went out.
+    warnings: usize,
 }
 
 impl Mirror {
@@ -35,13 +37,16 @@ impl Mirror {
         Self {
             workspace: snapshot.workspace,
             revision: snapshot.revision,
+            warnings: 0,
         }
     }
 
     /// Applies what went out; returns the number of `model_changed`.
     fn catch_up(&mut self, s: &mut OfflineShow) -> usize {
         let mut messages = 0;
-        for message in s.take_outbound() {
+        let out = s.take_outbound();
+        self.warnings += warnings(&out).len();
+        for message in out {
             if let ServerMessage::ModelChanged {
                 revision,
                 upserts,
@@ -1255,7 +1260,7 @@ fn removing_a_cue_list_with_a_running_cue_stops_it_and_undo_restores_the_list() 
     assert!(!s.control().engine().state(id(1)).is_active());
     assert_eq!(s.control().live_voices(), 0);
     assert_eq!(s.control().engine().unsignalled_model_changes(), 0);
-    assert!(warnings(&s.take_outbound()).is_empty());
+    assert_eq!(mirror.warnings, 0);
     undo(&mut s);
     mirror.catch_up(&mut s);
     let ws = s.control().workspace();
@@ -1273,7 +1278,7 @@ fn removing_a_cue_list_with_a_running_cue_stops_it_and_undo_restores_the_list() 
             .all(|l| l.id != list_id())
     );
     assert_eq!(s.control().live_voices(), 0);
-    assert!(warnings(&s.take_outbound()).is_empty());
+    assert_eq!(mirror.warnings, 0);
 }
 
 #[test]
