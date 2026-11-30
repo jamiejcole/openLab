@@ -8,7 +8,8 @@ import AppKit
 /// are the list's own. Show Mode locks the editing items exactly as the Edit menu does.
 enum CueRowMenu {
     enum Item: CaseIterable {
-        case preview, load, panic, movePlayhead, revealTarget, cut, copy, paste, pasteProperties, delete
+        case preview, load, panic, movePlayhead, revealTarget, openExternal, findFile, cut, copy, paste,
+            pasteProperties, delete
 
         var titleKey: String {
             switch self {
@@ -17,6 +18,8 @@ enum CueRowMenu {
             case .panic: return "cuelist.menu.panic"
             case .movePlayhead: return "cuelist.menu.movePlayhead"
             case .revealTarget: return "cuelist.menu.revealTarget"
+            case .openExternal: return "cuelist.menu.openExternal"
+            case .findFile: return "cuelist.menu.findFile"
             case .cut: return "menu.edit.cut"
             case .copy: return "menu.edit.copy"
             case .paste: return "menu.edit.paste"
@@ -32,6 +35,8 @@ enum CueRowMenu {
         var anyPreviewable: Bool
         var clickedIsPlayhead: Bool
         var clickedHasMedia: Bool
+        /// The clicked cue's file is missing (the engine reports `media_missing`).
+        var clickedMediaMissing = false
         var anyActive: Bool
         var canPaste: Bool
         /// The pasteboard holds a cue whose properties can be pasted.
@@ -47,7 +52,10 @@ enum CueRowMenu {
         case .cut, .copy, .delete: return c.selectedCount > 0 && !locked(item, c)
         case .panic: return c.anyActive  // greyed unless something plays
         case .movePlayhead: return !c.clickedIsPlayhead
-        case .revealTarget: return c.clickedHasMedia
+        // A missing file has nothing to show or open; Find Missing File is the way on.
+        case .revealTarget, .openExternal: return c.clickedHasMedia && !c.clickedMediaMissing
+        // The same tool as Tools > Find Missing Files, so Edit Mode only.
+        case .findFile: return c.clickedMediaMissing && !c.showMode
         case .paste: return c.canPaste && !locked(item, c)
         case .pasteProperties: return c.canPasteProperties && c.selectedCount > 0 && !locked(item, c)
         }
@@ -85,6 +93,7 @@ enum RowEdit: Equatable {
     case flagged(Bool)
     case armed(Bool)
     case colour(String)
+    case secondColour(String)
 }
 
 extension CueListViewController: NSMenuDelegate {
@@ -105,6 +114,7 @@ extension CueListViewController: NSMenuDelegate {
             anyPreviewable: anyPreviewableSelected,
             clickedIsPlayhead: isPlayheadRow(node.id),
             clickedHasMedia: revealURL(node) != nil,
+            clickedMediaMissing: (store.problems[node.id] ?? []).contains { $0.type == "media_missing" },
             anyActive: store.cueStates.values.contains { $0.state.isActive } || !store.previewing.isEmpty,
             canPaste: pasteboard.data(forType: CueEditor.pasteType) != nil,
             canPasteProperties: editor?.clipboardCue != nil, showMode: store.showMode)
@@ -116,6 +126,19 @@ extension CueListViewController: NSMenuDelegate {
             return e
         }
         let transport = #selector(rowCommand(_:))
+        // QLab's order: the cue's own title (greyed), then Edit, then the commands.
+        let shown = node.cue.shownName(lookup: { [store] in store.model?.cue($0) })
+        let title = menu.addItem(
+            withTitle: [node.cue.number ?? "", shown].filter { !$0.isEmpty }.joined(separator: " \u{00B7} "),
+            action: nil,
+            keyEquivalent: "")
+        title.isEnabled = false
+        title.tag = -1
+        let edit = editSubmenu(for: selected, locked: store.showMode)
+        // Not one of the rule-driven items: tag 0 would be Preview's and take its enabled state.
+        edit.tag = -1
+        menu.addItem(edit)
+        menu.addItem(.separator())
         let items: [NSMenuItem?] = [
             entry(.preview, transport, command: TransportCommand.previewSelected.rawValue),
             entry(.load, transport, command: TransportCommand.loadSelected.rawValue),
@@ -124,6 +147,8 @@ extension CueListViewController: NSMenuDelegate {
             .separator(),
             entry(.movePlayhead, #selector(rowMovePlayhead(_:))),
             entry(.revealTarget, #selector(revealTargetInFinder(_:))),
+            entry(.openExternal, #selector(openTargetInExternalEditor(_:))),
+            entry(.findFile, #selector(findMissingFileFromRow(_:))),
             .separator(),
             entry(.cut, #selector(rowCut(_:))),
             entry(.copy, #selector(rowCopy(_:))),
@@ -132,8 +157,8 @@ extension CueListViewController: NSMenuDelegate {
             entry(.delete, #selector(rowDelete(_:))),
         ]
         items.compactMap { $0 }.forEach(menu.addItem)
-        menu.addItem(.separator())
-        menu.addItem(editSubmenu(for: selected, locked: store.showMode))
+        // Separators keep AppKit's tag 0, which is Preview's: only the rule-driven items carry an index.
+        for item in menu.items where item.isSeparatorItem { item.tag = -1 }
         // The rules decide; AppKit's own validation pass must not overwrite them.
         menu.autoenablesItems = false
         for item in menu.items where CueRowMenu.Item.allCases.indices.contains(item.tag) && !item.isSeparatorItem {
@@ -173,6 +198,31 @@ extension CueListViewController: NSMenuDelegate {
         let colours = NSMenuItem(title: loc("inspector.colour"), action: nil, keyEquivalent: "")
         let colourMenu = NSMenu()
         colourMenu.autoenablesItems = false
+        // The second colour, as the inspector has it: the switch is on while a second colour is
+        // set (choosing it clears the colour; a colour picked below turns it on).
+        let second = state { ($0.raw["second_color"]?.stringValue ?? "none") != "none" }
+        let switchItem = colourMenu.addItem(
+            withTitle: loc("cuelist.menu.secondColourSwitch"), action: #selector(rowEdit(_:)), keyEquivalent: "")
+        switchItem.target = self
+        switchItem.representedObject = RowEdit.secondColour("none")
+        switchItem.state = second
+        switchItem.isEnabled = !locked && second != .off
+        let secondItem = NSMenuItem(title: loc("cuelist.menu.secondColour"), action: nil, keyEquivalent: "")
+        let secondMenu = NSMenu()
+        secondMenu.autoenablesItems = false
+        for item in InspectorViewController.colourItems {
+            guard let colour = item else {
+                secondMenu.addItem(.separator())
+                continue
+            }
+            add(
+                loc("cue.colour.\(colour)"), .secondColour(colour),
+                state { ($0.raw["second_color"]?.stringValue ?? "none") == colour }, to: secondMenu)
+        }
+        secondItem.submenu = secondMenu
+        secondItem.isEnabled = !locked
+        colourMenu.addItem(secondItem)
+        colourMenu.addItem(.separator())
         for item in InspectorViewController.colourItems {
             guard let colour = item else {
                 colourMenu.addItem(.separator())
@@ -199,6 +249,7 @@ extension CueListViewController: NSMenuDelegate {
         case .flagged(let on): property = .flagged(on)
         case .armed(let on): property = .armed(on)
         case .colour(let colour): property = .color(colour)
+        case .secondColour(let colour): property = .secondColor(colour)
         }
         Task { await editor?.setProperty(property, of: cues) }
     }
@@ -232,6 +283,23 @@ extension CueListViewController: NSMenuDelegate {
         guard let raw = sender.representedObject as? String else { return }
         revealFile(of: ModelID(raw))
     }
+
+    /// Opens the clicked cue's file in the app macOS has for it (the same file Show Cue’s File shows);
+    /// a file that cannot be opened beeps.
+    @objc func openTargetInExternalEditor(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String else { return }
+        openFileExternally(of: ModelID(raw))
+    }
+
+    @discardableResult
+    func openFileExternally(of id: ModelID) -> Bool {
+        guard let node = node(id), let url = revealURL(node) else { return false }
+        opener(url)
+        return true
+    }
+
+    /// The same tool as Tools > Find Missing Files.
+    @objc func findMissingFileFromRow(_ sender: NSMenuItem) { onFindMissingFiles?() }
 
     /// Shows cue `id`'s file in Finder; false when it has none.
     @discardableResult

@@ -1397,15 +1397,29 @@ extension CueListTests {
     func testRowMenuHasTheSupportedItemsInOrderOnExistingActions() async throws {
         let h = try await H()
         let m = try menu(h, H.intro, pasteboard: privatePasteboard())
+        let cue = try XCTUnwrap(h.vc.node(H.intro)).cue
+        let title = [cue.number ?? "", cue.shownName(lookup: { h.store.model?.cue($0) })].filter { !$0.isEmpty }.joined(
+            separator: " \u{00B7} ")
+        XCTAssertFalse(title.isEmpty)
         XCTAssertEqual(
             m.items.map { $0.isSeparatorItem ? "-" : $0.title },
             [
-                "Preview", "Load", "Panic", "-", "Move Playhead to This Cue", "Show Cue’s File in Finder", "-",
-                "Cut",
-                "Copy", "Paste", "Paste Properties…", "Delete", "-", "Edit",
+                title, "Edit", "-", "Preview", "Load", "Panic", "-", "Move Playhead to This Cue",
+                "Show Cue’s File in Finder", loc("cuelist.menu.openExternal"), loc("cuelist.menu.findFile"), "-",
+                "Cut", "Copy", "Paste", "Paste Properties…", "Delete",
             ])
+        XCTAssertFalse(try XCTUnwrap(m.items.first).isEnabled, "the title is not a command")
+        // Only the rule-driven items carry an item's index as their tag: Edit must not pass for Preview
+        // (tag 0), which greyed it with Preview and hid Preview from a lookup by tag.
+        let edit = try XCTUnwrap(m.items.first { $0.submenu != nil })
+        XCTAssertEqual(edit.tag, -1)
+        XCTAssertTrue(edit.isEnabled, "Edit is always open in Edit Mode")
+        let previewTag = try XCTUnwrap(CueRowMenu.Item.allCases.firstIndex(of: .preview))
+        XCTAssertEqual(m.items.filter { $0.tag == previewTag }.map(\.title), ["Preview"])
         XCTAssertTrue(
-            m.items.filter { !$0.isSeparatorItem && $0.submenu == nil }.allSatisfy { $0.target === h.vc },
+            m.items.filter { !$0.isSeparatorItem && $0.submenu == nil && $0.action != nil }.allSatisfy {
+                $0.target === h.vc
+            },
             "this window's own")
         let transport = m.items.filter { $0.action == #selector(CueListViewController.rowCommand(_:)) }
         XCTAssertEqual(
@@ -1531,8 +1545,10 @@ extension CueListTests {
             selectedCount: 1, anyPreviewable: true, clickedIsPlayhead: false, clickedHasMedia: true,
             anyActive: true, canPaste: true, canPasteProperties: true, showMode: true)
         for item in CueRowMenu.Item.allCases {
+            // A missing file's search is the Tools menu's Find Missing Files, so Edit Mode's.
             XCTAssertEqual(
-                CueRowMenu.isEnabled(item, context), CueRowMenu.lockedEdit(item) == nil, "\(item)")
+                CueRowMenu.isEnabled(item, context), CueRowMenu.lockedEdit(item) == nil && item != .findFile,
+                "\(item)")
         }
     }
 
@@ -1565,7 +1581,10 @@ extension CueListTests {
         a.vc.select([H.intro])  // A holds a selection, as the key window
         let m = try menu(b, H.fade, pasteboard: privatePasteboard())
         func fire(_ item: CueRowMenu.Item) throws {
-            let entry = try XCTUnwrap(m.items.first { !$0.isSeparatorItem && CueRowMenu.Item.allCases[$0.tag] == item })
+            let entry = try XCTUnwrap(
+                m.items.first {
+                    CueRowMenu.Item.allCases.indices.contains($0.tag) && CueRowMenu.Item.allCases[$0.tag] == item
+                })
             let target = try XCTUnwrap(entry.target as? CueListViewController)
             XCTAssertTrue(target === b.vc)
             _ = target.perform(try XCTUnwrap(entry.action), with: entry)

@@ -550,6 +550,16 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
     /// on the key window (the menu-bar actions do).
     weak var editor: CueEditor?
     var onCommand: ((TransportCommand, [ModelID]) -> Void)?
+    /// The row menu's file search for a missing file: the window's Find Missing Files.
+    var onFindMissingFiles: (() -> Void)?
+    /// Opens a file in the app macOS has for it (the row menu's external editor); tests record it.
+    var opener: (URL) -> Void = { url in
+        NSWorkspace.shared.open(
+            url, configuration: NSWorkspace.OpenConfiguration(),
+            completionHandler: { _, error in
+                if error != nil { DispatchQueue.main.async { NSSound.beep() } }
+            })
+    }
     /// The cues the row menu was opened on: what its commands act on, wherever the selection has
     /// moved by the time one is chosen (the engine's updates apply while a menu is open).
     var rowMenuCues: [ModelID]?
@@ -1330,7 +1340,14 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
     }
 
     private func applyModel(upserts: [Upsert], deletes: [Delete]) {
-        guard shownList()?.id == listID else { return rebuild() }
+        guard shownList()?.id == listID else {
+            // The shown list is gone (deleted, or its undo restored another): another list is shown, so
+            // the inspector is told as for a list chosen in the sidebar.
+            let hadList = listID != nil
+            rebuild()
+            if hadList { followAfterLoad() }
+            return
+        }
         guard let listID else { return }
         let selected = selectedIDs()
         var expanded = Set<ModelID>()
