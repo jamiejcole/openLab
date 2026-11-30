@@ -1,0 +1,19 @@
+{
+  "about": "The cue row's right-click menu (#897): the Edit submenu with the colour submenu and its second colour, the file items for an audio cue, and for a cue whose file is missing.",
+  "show": "Demo",
+  "media": {"media/a.wav": 5},
+  "window": {"width": 1200, "height": 800},
+  "steps": [
+    {"select": "1"},
+    {"row_menu": "1"},
+    {"shot": "row-menu"},
+    {"row_menu": "1", "path": ["Edit", "Color"]},
+    {"shot": "row-menu-colour"},
+    {"row_menu": "1", "path": ["Edit", "Color", "Second Color"]},
+    {"shot": "row-menu-second-colour"},
+    {"set_media": "1", "file": "media/gone.wav"},
+    {"advance": 1},
+    {"row_menu": "1"},
+    {"shot": "row-menu-missing-file"}
+  ]
+}

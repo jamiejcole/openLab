@@ -494,7 +494,13 @@
 "activeCue.panic" = "Panic this cue";
 "sidebar.newList" = "New List";
 "sidebar.list.rename" = "Rename List…";
-"sidebar.list.delete" = "Delete List";
+"sidebar.list.delete" = "Delete";
+"sidebar.list.warnings" = "Warnings (%d)";
+"sidebar.list.delete.prompt" = "Delete “%@”?";
+"sidebar.list.delete.empty" = "The cue list will be deleted. You can undo this.";
+"sidebar.list.delete.one" = "The cue list and its 1 cue will be deleted. You can undo this.";
+"sidebar.list.delete.many" = "The cue list and its %d cues will be deleted. You can undo this.";
+"sidebar.list.delete.ok" = "Delete";
 "sidebar.list.rename.prompt" = "Name for this cue list";
 "sidebar.list.rename.ok" = "Rename";
 "sidebar.newList.name" = "Cue List %d";
@@ -1396,6 +1402,10 @@
 "cuelist.menu.edit" = "Edit";
 "cuelist.menu.movePlayhead" = "Move Playhead to This Cue";
 "cuelist.menu.revealTarget" = "Show Cue’s File in Finder";
+"cuelist.menu.openExternal" = "Open Cue’s File in Its Default App";
+"cuelist.menu.findFile" = "Find Missing File…";
+"cuelist.menu.secondColourSwitch" = "Switch to second color once started";
+"cuelist.menu.secondColour" = "Second Color";
 "footer.count" = "%1$@ in %2$@";
 "footer.count.cue.one" = "1 cue";
 "footer.count.cue.many" = "%ld cues";

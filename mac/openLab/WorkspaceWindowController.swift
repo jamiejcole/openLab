@@ -342,6 +342,8 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
             self?.cueList.showList(id)
         }
         sidebar.onNotice = { [weak self] in self?.showNotice($0) }
+        sidebar.onWarnings = { [weak self] in _ = self?.showStatus(.warnings) }
+        cueList.onFindMissingFiles = { [weak self] in self?.onRelink?() }
         sidebar.onChooseList = { [weak self] id in self?.inspector.showCueList(id) }
         sidebar.onSelectCue = { [weak self] id in
             self?.inspector.leaveCueList()

@@ -63,6 +63,14 @@ final class ScenarioRunner {
         /// `{"list": "Main"}`: the sidebar's Lists row of that name chosen, as a click on it (its label takes
         /// a scripted press without passing it on).
         case list(String)
+        /// `{"list_menu": "Main", "path": ["Edit"]}` (or `"row_menu": "1"` for a cue row): the right-click menu of
+        /// that sidebar list (cue row) shown open in the next shots, built as a right-click builds it, with
+        /// the submenus named by `path` open beside it, its items in `steps.log`.
+        case contextMenu(row: Bool, name: String, path: [String])
+        /// `{"delete_list": "Main", "answer": "show"}`: the sidebar's Delete for that list. `show`: its
+        /// confirmation drawn over the window in the next shots and nothing deleted; `delete` or `cancel`:
+        /// the question answered so.
+        case deleteList(name: String, answer: String)
         /// `{"type": id, "text": "...", "enter": true}`: the control focused, its text replaced, Return.
         case type(id: String, text: String, enter: Bool)
         /// `{"key": "space", "modifiers": ["command"]}`: a key press as the app's key handling takes it.
@@ -176,7 +184,7 @@ final class ScenarioRunner {
     static let stepKinds = [
         "select", "click", "double_click", "drag", "type", "key", "scroll", "magnify", "advance", "resize", "tab",
         "focus", "paste_properties", "shot", "inside", "device", "set_media", "find_missing_files",
-        "choose", "hover", "open_menu", "menu_command", "tool", "list",
+        "choose", "hover", "open_menu", "menu_command", "tool", "list", "list_menu", "row_menu", "delete_list",
     ]
 
     /// The Edit menu's commands a `menu_command` step sends, by name.
@@ -297,7 +305,8 @@ final class ScenarioRunner {
             "type": ["text", "enter"], "key": ["modifiers"], "scroll": ["dx", "dy", "precise", "modifiers", "at"],
             "magnify": ["by", "at"], "paste_properties": ["tick"], "inside": ["of"], "set_media": ["file"],
             "choose": ["item"], "device": ["output"],
-            "find_missing_files": ["folder"],
+            "find_missing_files": ["folder"], "list_menu": ["path"], "row_menu": ["path"],
+            "delete_list": ["answer"],
             "focus": ["recents", "state", "size", "notice"],
         ]
         let allowed = options[kind, default: []].union([kind])
@@ -385,6 +394,15 @@ final class ScenarioRunner {
             guard name == "load_to_time" else { throw Failure("unknown tool \"\(name)\"; known: load_to_time") }
             return .tool(name)
         case "list": return .list(try string("list"))
+        case "list_menu", "row_menu":
+            let path = o["path"] as? [String] ?? []
+            return .contextMenu(row: kind == "row_menu", name: try string(kind), path: path)
+        case "delete_list":
+            let answer = o["answer"] as? String ?? "show"
+            guard ["show", "delete", "cancel"].contains(answer) else {
+                throw Failure("\"answer\" must be \"show\", \"delete\" or \"cancel\"")
+            }
+            return .deleteList(name: try string("delete_list"), answer: answer)
         case "type":
             guard let text = o["text"] as? String else { throw Failure("\"text\" must be a string") }
             return .type(id: try string("type"), text: text, enter: o["enter"] as? Bool ?? true)
@@ -785,6 +803,11 @@ final class ScenarioRunner {
     /// What a shot draws over the window: a pop-up's open menu, a hovered control's tooltip. Any
     /// step that is not a shot or a wait ends them, as a click or a key does.
     private var openMenu: NSPopUpButton?
+    /// A context menu's open levels (each a menu's items, with the row of the one opened in the next) and
+    /// where the first was clicked; a confirmation alert shown as a sheet.
+    private var contextLevels: [[NSMenuItem]] = []
+    private var contextAnchor = NSPoint.zero
+    private var alertWindow: NSWindow?
     private var tip: (text: String, at: NSPoint)?
     private var menuBar: AppDelegate?
 
@@ -792,6 +815,10 @@ final class ScenarioRunner {
         switch step {
         case .shot, .advance, .inside, .openMenu, .hover: break
         default: (openMenu, tip) = (nil, nil)
+        }
+        switch step {
+        case .shot, .advance, .inside, .contextMenu, .deleteList: break
+        default: (contextLevels, alertWindow) = ([], nil)
         }
         switch step {
         case .select(let what):
@@ -890,6 +917,65 @@ final class ScenarioRunner {
             await catchUp()
             wc.toggleLoadToTime()
             note("tool load_to_time")
+        case .contextMenu(let onRow, let name, let path):
+            await catchUp()
+            let menu = NSMenu()
+            var anchor: NSPoint
+            if onRow {
+                let node = try cue(name)
+                let row = wc.cueList.outlineView.row(forItem: node)
+                guard row >= 0 else { throw Failure("cue \"\(name)\" has no row (a closed group?)") }
+                wc.cueList.prepareRowMenu(menu, row: row)
+                let rect = wc.cueList.outlineView.rect(ofRow: row)
+                anchor = wc.cueList.outlineView.convert(NSPoint(x: rect.midX, y: rect.midY), to: nil)
+            } else {
+                let sidebar = wc.sidebar
+                guard
+                    let row = sidebar.listRows.firstIndex(where: {
+                        if case .list(let i) = $0 { return sidebar.lists.indices.contains(i) && sidebar.lists[i].name == name }
+                        return false
+                    })
+                else { throw Failure("no list named \"\(name)\" in the sidebar") }
+                sidebar.prepareListMenu(menu, row: row)
+                let rect = sidebar.listTable.rect(ofRow: row)
+                anchor = sidebar.listTable.convert(NSPoint(x: rect.minX + 30, y: rect.midY), to: nil)
+            }
+            guard !menu.items.isEmpty else { throw Failure("\"\(name)\" has no menu") }
+            var levels = [menu.items]
+            note("\(onRow ? "row_menu" : "list_menu") \(name): \(menu.items.map(Self.menuLine).joined(separator: " | "))")
+            var current = menu
+            for title in path {
+                guard let item = current.items.first(where: { $0.title == title }), let sub = item.submenu else {
+                    throw Failure("no submenu \"\(title)\" in the menu")
+                }
+                levels.append(sub.items)
+                note("  \(title): \(sub.items.map(Self.menuLine).joined(separator: " | "))")
+                current = sub
+            }
+            (contextLevels, contextAnchor, alertWindow) = (levels, anchor, nil)
+        case .deleteList(let name, let answer):
+            contextLevels = []
+            await catchUp()
+            let sidebar = wc.sidebar
+            guard let list = sidebar.lists.first(where: { $0.name == name }) else {
+                throw Failure("no list named \"\(name)\" in the sidebar")
+            }
+            switch answer {
+            case "show":
+                let alert = SidebarViewController.deleteAlert(
+                    name: list.name, cues: SidebarViewController.cueCount(list))
+                alert.layout()
+                alertWindow = alert.window
+                note("delete_list \(name): \"\(alert.messageText)\" / \"\(alert.informativeText)\" [\(alert.buttons.map(\.title).joined(separator: ", "))]")
+            default:
+                let kept = sidebar.presentAlert
+                sidebar.presentAlert = { alert in
+                    answer == "delete" ? .alertFirstButtonReturn : .alertSecondButtonReturn
+                }
+                await sidebar.confirmAndDelete(list: list.id)
+                sidebar.presentAlert = kept
+                note("delete_list \(name): \(answer)")
+            }
         case .list(let name):
             let sidebar = wc.sidebar
             guard
@@ -1635,7 +1721,8 @@ final class ScenarioRunner {
     /// The whole window (title bar included) at 2x, drawn offscreen.
     private func shot(to url: URL) throws {
         // A focused sheet is shot over its window, as it shows on screen.
-        let (shown, sheet) = sheetOver(window)
+        let (shown, sheetOfWindow) = sheetOver(window)
+        let sheet = sheetOfWindow ?? alertWindow
         guard let frame = shown.contentView?.superview else { throw Failure("the window has no frame view") }
         frame.layoutSubtreeIfNeeded()
         var rep = try renderView(frame, scale: 2, background: shown.backgroundColor)
@@ -1649,7 +1736,7 @@ final class ScenarioRunner {
     /// shows both in windows of their own, which a shot of the window's view tree cannot reach). The
     /// picture is of the menu's items and the tooltip's text, not AppKit's own drawing of them.
     private func drawFloating(on rep: NSBitmapImageRep, in shown: NSWindow) throws {
-        guard openMenu != nil || tip != nil else { return }
+        guard openMenu != nil || tip != nil || !contextLevels.isEmpty else { return }
         guard let context = NSGraphicsContext(bitmapImageRep: rep) else { throw Failure("no context") }
         let area = shown.contentView?.frame ?? .zero
         NSGraphicsContext.saveGraphicsState()
@@ -1658,6 +1745,7 @@ final class ScenarioRunner {
         defer { NSGraphicsContext.restoreGraphicsState() }
         shown.effectiveAppearance.performAsCurrentDrawingAppearance {
             if let popup = openMenu { drawMenu(of: popup, within: area) }
+            if !contextLevels.isEmpty { drawContextMenu(within: area) }
             if let tip { drawTip(tip.text, at: tip.at, within: area) }
         }
     }
@@ -1703,6 +1791,54 @@ final class ScenarioRunner {
             if item.submenu != nil {
                 ("\u{25B8}" as NSString).draw(at: NSPoint(x: box.maxX - 16, y: y), withAttributes: attributes)
             }
+        }
+    }
+
+    /// The context menu's levels, the first at the click and each next beside the item opened in the one before.
+    private func drawContextMenu(within area: NSRect) {
+        let font = NSFont.menuFont(ofSize: 0)
+        let rowHeight: CGFloat = 22
+        var origin = contextAnchor
+        for (level, items) in contextLevels.enumerated() {
+            let heights = items.map { $0.isSeparatorItem ? CGFloat(9) : rowHeight }
+            let widest = items.map { ($0.title as NSString).size(withAttributes: [.font: font]).width }.max() ?? 0
+            let size = NSSize(width: widest + 52, height: heights.reduce(0, +) + 10)
+            var box = NSRect(x: origin.x, y: origin.y - size.height, width: size.width, height: size.height)
+            box.origin.x = min(max(area.minX + 4, box.minX), area.maxX - size.width - 4)
+            box.origin.y = min(max(area.minY + 4, box.minY), area.maxY - size.height - 4)
+            let shape = NSBezierPath(roundedRect: box, xRadius: 6, yRadius: 6)
+            NSColor.windowBackgroundColor.setFill()
+            shape.fill()
+            NSColor.separatorColor.setStroke()
+            shape.stroke()
+            var top = box.maxY - 5
+            var next = origin
+            let opened = level + 1 < contextLevels.count ? contextLevels[level + 1] : nil
+            for (item, height) in zip(items, heights) {
+                top -= height
+                if item.isSeparatorItem {
+                    NSColor.separatorColor.setFill()
+                    NSRect(x: box.minX + 8, y: top + height / 2, width: box.width - 16, height: 1).fill()
+                    continue
+                }
+                let colour = item.isEnabled ? NSColor.labelColor : NSColor.disabledControlTextColor
+                let attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: colour]
+                let y = top + (height - font.boundingRectForFont.height) / 2 - font.descender / 2
+                if item.state != .off {
+                    ((item.state == .mixed ? "\u{2212}" : "\u{2713}") as NSString).draw(
+                        at: NSPoint(x: box.minX + 8, y: y), withAttributes: attributes)
+                }
+                (item.title as NSString).draw(at: NSPoint(x: box.minX + 26, y: y), withAttributes: attributes)
+                if item.submenu != nil {
+                    ("\u{25B8}" as NSString).draw(at: NSPoint(x: box.maxX - 16, y: y), withAttributes: attributes)
+                    if let opened, item.submenu?.items == opened {
+                        NSColor.selectedContentBackgroundColor.withAlphaComponent(0.25).setFill()
+                        NSRect(x: box.minX + 3, y: top, width: box.width - 6, height: height).fill()
+                        next = NSPoint(x: box.maxX - 2, y: top + height + 5)
+                    }
+                }
+            }
+            origin = next
         }
     }
 
@@ -1885,6 +2021,8 @@ final class ScenarioRunner {
         case .menuCommand(let name): return "menu_command \(name)"
         case .tool(let name): return "tool \(name)"
         case .list(let name): return "list \(name)"
+        case .contextMenu(let onRow, let name, _): return "\(onRow ? "row_menu" : "list_menu") \(name)"
+        case .deleteList(let name, let answer): return "delete_list \(name) \(answer)"
         case .type(let id, _, _): return "type \(id)"
         case .key(let k, let m): return "key \(modifierText(m))\(k)"
         case .scroll(let id, _, _, _, _, _): return "scroll \(id)"

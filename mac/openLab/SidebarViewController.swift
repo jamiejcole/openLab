@@ -522,11 +522,23 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
 
     // MARK: List menu (right-click a list row)
 
-    /// The list row the menu opened on; nil when the click missed every row.
-    private var menuList: CueList? {
-        guard listRows.indices.contains(listTable.clickedRow), case .list(let i) = listRows[listTable.clickedRow]
-        else { return nil }
-        return lists.indices.contains(i) ? lists[i] : nil
+    /// The list the menu was opened on: what its items act on, wherever the pointer or the
+    /// selection has gone by the time one is chosen.
+    private var menuListID: ModelID?
+    private var menuList: CueList? { menuListID.flatMap(current(list:)) }
+
+    /// The list as the store has it now. `lists` is redrawn when the lists' ids or names change, so
+    /// a cue added or removed since does not show in it.
+    private func current(list id: ModelID) -> CueList? {
+        store.model?.cueLists.first { $0.id == id } ?? lists.first { $0.id == id }
+    }
+
+    /// The list at table row `row`; nil when the click missed every row or hit a cue row.
+    private func list(atRow row: Int) -> CueList? {
+        guard listRows.indices.contains(row), case .list(let i) = listRows[row], lists.indices.contains(i) else {
+            return nil
+        }
+        return current(list: lists[i].id)
     }
 
     // MARK: Rows of the Cue Lists tab
@@ -578,16 +590,116 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         setOpen(sender.state == .on, list: lists[i].id)
     }
 
-    func menuNeedsUpdate(_ menu: NSMenu) {
+    /// What the list menu's items do, in menu order (items after the header).
+    enum ListMenuItem: Int, CaseIterable {
+        case rename, cut, copy, paste, pasteProperties, delete, warnings
+    }
+
+    /// Where Paste and Cut look: the same pasteboard the cue list's copy writes (tests use a private one).
+    var pasteboard: NSPasteboard = .general
+    /// The list menu's Warnings item: the status window on its Warnings page.
+    var onWarnings: (() -> Void)?
+    /// Shows `alert` and answers what was pressed. The window's sheet; tests answer it themselves.
+    lazy var presentAlert: @MainActor (NSAlert) async -> NSApplication.ModalResponse = { @MainActor [weak self] alert in
+        guard let window = self?.view.window else { return .alertSecondButtonReturn }
+        return await withCheckedContinuation { (continuation: CheckedContinuation<NSApplication.ModalResponse, Never>) in
+            StandBack.beginSheet(alert, for: window) { continuation.resume(returning: $0) }
+        }
+    }
+
+    /// The cues a list holds, groups' children included.
+    static func cueCount(_ list: CueList) -> Int {
+        var count = 0
+        var stack = [list.cues]
+        while let cues = stack.popLast() {
+            count += cues.count
+            for cue in cues where !cue.children.isEmpty { stack.append(cue.children) }
+        }
+        return count
+    }
+
+    /// The confirmation before a list goes (QLab 5 asks for every list): names the list and how many
+    /// cues go with it; an empty list says no count. Delete is the default button.
+    static func deleteAlert(name: String, cues: Int) -> NSAlert {
+        let alert = NSAlert()
+        alert.messageText = String(format: loc("sidebar.list.delete.prompt"), name)
+        alert.informativeText =
+            cues == 0
+            ? loc("sidebar.list.delete.empty")
+            : cues == 1 ? loc("sidebar.list.delete.one") : String(format: loc("sidebar.list.delete.many"), cues)
+        alert.alertStyle = .warning
+        alert.addButton(withTitle: loc("sidebar.list.delete.ok"))
+        alert.addButton(withTitle: loc("edit.cancel"))
+        return alert
+    }
+
+    /// The cue ids of the list's warnings: broken cues and the like inside it.
+    private func warningCount(in list: CueList) -> Int {
+        var ids = Set<ModelID>()
+        var stack = [list.cues]
+        while let cues = stack.popLast() {
+            for cue in cues {
+                ids.insert(cue.id)
+                if !cue.children.isEmpty { stack.append(cue.children) }
+            }
+        }
+        return WarningRows.make(store: store).filter { $0.cue.map(ids.contains) == true }.count
+    }
+
+    func menuNeedsUpdate(_ menu: NSMenu) { prepareListMenu(menu, row: listTable.clickedRow) }
+
+    /// Fills `menu` for the list at table row `row` (a click that missed a list row: an empty menu,
+    /// which does not show).
+    func prepareListMenu(_ menu: NSMenu, row: Int) {
         menu.removeAllItems()
-        guard menuList != nil else { return }
-        let rename = menu.addItem(
+        menuListID = nil
+        guard let list = list(atRow: row) else { return }
+        menuListID = list.id
+        menu.autoenablesItems = false
+        let header = menu.addItem(withTitle: list.name, action: nil, keyEquivalent: "")
+        header.isEnabled = false
+        func add(_ item: ListMenuItem, _ title: String, _ action: Selector?) {
+            let entry = menu.addItem(withTitle: title, action: action, keyEquivalent: "")
+            entry.target = self
+            entry.tag = item.rawValue
+            entry.isEnabled = isEnabled(item, list: list)
+        }
+        // A list has no flag, colour or arming here (only its name), so the submenu holds Rename.
+        let edit = NSMenuItem(title: loc("cuelist.menu.edit"), action: nil, keyEquivalent: "")
+        let editMenu = NSMenu()
+        editMenu.autoenablesItems = false
+        let rename = editMenu.addItem(
             withTitle: loc("sidebar.list.rename"), action: #selector(renameListClicked), keyEquivalent: "")
-        let delete = menu.addItem(
-            withTitle: loc("sidebar.list.delete"), action: #selector(deleteListClicked), keyEquivalent: "")
-        for item in [rename, delete] {
-            item.target = self
-            item.isEnabled = !listEditLocked
+        rename.target = self
+        rename.tag = ListMenuItem.rename.rawValue
+        rename.isEnabled = isEnabled(.rename, list: list)
+        edit.submenu = editMenu
+        menu.addItem(edit)
+        menu.addItem(.separator())
+        add(.cut, loc("menu.edit.cut"), #selector(cutListClicked))
+        add(.copy, loc("menu.edit.copy"), #selector(copyListClicked))
+        add(.paste, loc("menu.edit.paste"), #selector(pasteIntoListClicked))
+        add(.pasteProperties, loc("menu.edit.pasteProperties"), nil)
+        add(.delete, loc("sidebar.list.delete"), #selector(deleteListClicked))
+        menu.addItem(.separator())
+        add(
+            .warnings, String(format: loc("sidebar.list.warnings"), warningCount(in: list)),
+            #selector(listWarningsClicked))
+    }
+
+    /// The rules for the list menu's items. Show Mode locks the editing ones; the last list cannot go.
+    func isEnabled(_ item: ListMenuItem, list: CueList) -> Bool {
+        switch item {
+        case .rename: return !listEditLocked
+        case .copy: return !list.cues.isEmpty
+        case .cut: return !listEditLocked && !list.cues.isEmpty && lists.count > 1
+        case .paste:
+            return !listEditLocked
+                && pasteboard.string(forType: CueEditor.pasteType).flatMap(CueEditor.decodeClipboard) != nil
+        // A list has no cue properties of its own to paste onto.
+        case .pasteProperties: return false
+        case .delete: return !listEditLocked && lists.count > 1
+        case .warnings: return true
         }
     }
 
@@ -608,21 +720,76 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
 
     @objc private func deleteListClicked() {
         guard let list = menuList else { return }
-        Task { await delete(list: list.id) }
+        Task { await confirmAndDelete(list: list.id) }
     }
+
+    @objc private func copyListClicked() {
+        guard let list = menuList else { return }
+        copy(list: list.id)
+    }
+
+    @objc private func cutListClicked() {
+        guard let list = menuList else { return }
+        Task { await cut(list: list.id) }
+    }
+
+    @objc private func pasteIntoListClicked() {
+        guard let list = menuList else { return }
+        Task { await paste(into: list.id) }
+    }
+
+    @objc private func listWarningsClicked() { onWarnings?() }
 
     /// Renames a list. Empty text and an unchanged name send nothing.
     func rename(list id: ModelID, to name: String) async {
-        guard !listEditLocked, let list = lists.first(where: { $0.id == id }), !name.isEmpty, name != list.name else {
+        guard !listEditLocked, let list = current(list: id), !name.isEmpty, name != list.name else {
             return
         }
         report(await store.send(command: .renameCueList(id: id, name: name)))
     }
 
-    /// Deletes an empty list; the engine refuses one with cues and the only list, and the reason is shown.
+    /// Delete in the list menu: asks first, for an empty list too, then deletes the list with its cues
+    /// as one undo step. Cancel changes nothing.
+    func confirmAndDelete(list id: ModelID) async {
+        guard !listEditLocked, lists.count > 1, let list = current(list: id) else { return }
+        let alert = Self.deleteAlert(name: list.name, cues: Self.cueCount(list))
+        guard await presentAlert(alert) == .alertFirstButtonReturn else { return }
+        await delete(list: id)
+    }
+
+    /// Deletes a list and its cues, one undo step; a cue playing in it stops. The only list stays.
     func delete(list id: ModelID) async {
-        guard !listEditLocked, lists.contains(where: { $0.id == id }) else { return }
+        guard !listEditLocked, lists.count > 1, lists.contains(where: { $0.id == id }) else { return }
         report(await store.send(command: .removeCueList(id: id)))
+    }
+
+    /// Copy in the list menu: the list's cues go on the cue pasteboard as a copy of them would,
+    /// ready to paste into any list. False when there is nothing to copy.
+    @discardableResult
+    func copy(list id: ModelID) -> Bool {
+        guard let list = current(list: id) else { return false }
+        return CueEditor.copyCues(list.cues, showPath: store.document?.path, to: pasteboard)
+    }
+
+    /// Cut in the list menu: asks as Delete does, then copies the cues and deletes the list.
+    func cut(list id: ModelID) async {
+        guard !listEditLocked, lists.count > 1, let list = current(list: id),
+            !list.cues.isEmpty
+        else { return }
+        let alert = Self.deleteAlert(name: list.name, cues: Self.cueCount(list))
+        guard await presentAlert(alert) == .alertFirstButtonReturn, copy(list: id) else { return }
+        await delete(list: id)
+    }
+
+    /// Paste in the list menu: the pasteboard's cues go at the end of the list, as one undo step.
+    func paste(into id: ModelID) async {
+        guard !listEditLocked, let list = current(list: id) else { return }
+        guard let text = pasteboard.string(forType: CueEditor.pasteType), let clipboard = CueEditor.decodeClipboard(text)
+        else { return NSSound.beep() }
+        let at = Command.position(list: id, parent: nil, index: list.cues.count)
+        report(
+            await store.send(
+                command: .pasteClipboard(at: at, cues: clipboard, sourceDir: CueEditor.clipboardSourceDir(text))))
     }
 
     private func report(_ result: Result<OkBody, EngineError>) {

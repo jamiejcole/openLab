@@ -1400,7 +1400,8 @@ extension CueListTests {
         XCTAssertEqual(
             m.items.map { $0.isSeparatorItem ? "-" : $0.title },
             [
-                "Preview", "Load", "Panic", "-", "Move Playhead to This Cue", "Show Cue’s File in Finder", "-",
+                "Preview", "Load", "Panic", "-", "Move Playhead to This Cue", "Show Cue’s File in Finder",
+                loc("cuelist.menu.openExternal"), loc("cuelist.menu.findFile"), "-",
                 "Cut",
                 "Copy", "Paste", "Paste Properties…", "Delete", "-", "Edit",
             ])
@@ -1531,8 +1532,10 @@ extension CueListTests {
             selectedCount: 1, anyPreviewable: true, clickedIsPlayhead: false, clickedHasMedia: true,
             anyActive: true, canPaste: true, canPasteProperties: true, showMode: true)
         for item in CueRowMenu.Item.allCases {
+            // A missing file's search is the Tools menu's Find Missing Files, so Edit Mode's.
             XCTAssertEqual(
-                CueRowMenu.isEnabled(item, context), CueRowMenu.lockedEdit(item) == nil, "\(item)")
+                CueRowMenu.isEnabled(item, context), CueRowMenu.lockedEdit(item) == nil && item != .findFile,
+                "\(item)")
         }
     }
 

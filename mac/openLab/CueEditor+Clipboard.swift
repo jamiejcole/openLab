@@ -151,14 +151,31 @@ extension CueEditor {
     }
 
     private func writePasteboard(_ nodes: [CueNode]) -> Bool {
+        Self.write(nodes.map(Self.fullJSON), showPath: store.document?.path, to: pasteboard)
+    }
+
+    /// `cues` (and their children) on `pasteboard` as a copy of them would put them there.
+    static func copyCues(_ cues: [Cue], showPath: String?, to pasteboard: NSPasteboard) -> Bool {
+        func full(_ cue: Cue) -> JSONValue {
+            var raw = cue.raw
+            if cue.kindType == "group", var kind = raw["kind"] {
+                kind.set("children", .array(cue.children.map(full)))
+                raw.set("kind", kind)
+            }
+            return raw
+        }
+        return write(cues.map(full), showPath: showPath, to: pasteboard)
+    }
+
+    private static func write(_ cues: [JSONValue], showPath: String?, to pasteboard: NSPasteboard) -> Bool {
         var payload: JSONValue = .object([
-            "version": .int(Int64(Self.clipboardVersion)), "cues": .array(nodes.map(Self.fullJSON)),
+            "version": .int(Int64(clipboardVersion)), "cues": .array(cues),
         ])
         // Relative media paths mean the folder of the show they were copied from.
-        if let dir = Self.sourceDir(showPath: store.document?.path) { payload.set("source_dir", .string(dir)) }
-        guard !nodes.isEmpty, let text = try? payload.text() else { return false }
+        if let dir = sourceDir(showPath: showPath) { payload.set("source_dir", .string(dir)) }
+        guard !cues.isEmpty, let text = try? payload.text() else { return false }
         pasteboard.clearContents()
-        return pasteboard.setString(text, forType: Self.pasteType)
+        return pasteboard.setString(text, forType: pasteType)
     }
 
     /// Copy, then delete (a running cue stops, as for Delete).
