@@ -277,6 +277,7 @@ extension VideoCueTests {
     func testARotationDragKeepsToItsCueWhenTheSelectionMovesMidDrag() async throws {
         try await showGeometry(of: 6)
         let seventh = orientation(7)
+        let sixth = orientation(6)
         let z = g.rotation.fields[2]
         z.pressForTest()
         z.moveForTest(up: 100)
@@ -286,7 +287,8 @@ extension VideoCueTests {
         await soon("cue 6 turned") { !self.orientation(6).isUpright }
         await sync()
         XCTAssertTrue(orientation(7).near(seventh), "cue 7 untouched")
-        XCTAssertTrue(orientation(6).near(.about(.z, 44), tolerance: 1e-3), "the final turn reached cue 6")
+        XCTAssertTrue(
+            orientation(6).near(sixth.then(.about(.z, 44)), tolerance: 1e-3), "the final turn reached cue 6")
     }
 
     /// A press that rests while the selection moves, then drags: the drag goes to the cue it was

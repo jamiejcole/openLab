@@ -403,7 +403,7 @@ final class AxisRotationControl: NSObject, NSTextFieldDelegate {
     /// Degrees a point of vertical drag turns.
     static let degreesPerPoint = 0.22
     /// Wide enough for "-117.6" (a turn read to a tenth, up to three digits) with the field's bezel.
-    static let fieldWidth: CGFloat = 54
+    static let fieldWidth: CGFloat = 50
     /// A drag's or a field's turn: `degrees` about `axis` since the press; `ended` at its release
     /// (or the field's commit).
     var onTurn: ((StageAxis, Double, _ ended: Bool) -> Void)?
@@ -446,11 +446,11 @@ final class AxisRotationControl: NSObject, NSTextFieldDelegate {
             label.textColor = .secondaryLabelColor
             label.setContentCompressionResistancePriority(.required, for: .horizontal)
             let pair = NSStackView(views: [label, f])
-            pair.spacing = 1
+            pair.spacing = 0
             pair.alignment = .firstBaseline
             row.addArrangedSubview(pair)
         }
-        row.spacing = 3
+        row.spacing = 2
         row.alignment = .firstBaseline
     }
 
