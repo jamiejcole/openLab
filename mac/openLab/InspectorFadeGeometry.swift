@@ -444,7 +444,8 @@ final class FadeGeometryPanel: NSObject, NSTextFieldDelegate {
                 self.scrubbed(f, to: v)
             },
             ended: { [weak self] in self?.endScrub() },
-            began: { [weak self] in self?.beginScrub() })
+            began: { [weak self] in self?.beginScrub() },
+            floor: [scaleXField, scaleYField].contains { $0 === f } ? GeometryControls.scaleDragFloor : nil)
     }
 
     /// A press on a draggable field takes the drag's hold.
@@ -473,6 +474,8 @@ final class FadeGeometryPanel: NSObject, NSTextFieldDelegate {
     private func scrubbed(_ f: NSTextField, to v: Double) {
         guard !isLocked else { return }
         beginScrub()
+        // The single angle drags in tenths, as the three fields read.
+        let v = f === rotationField ? (v * 10).rounded() / 10 : v
         let parts = parts(for: f, value: v)
         guard !parts.isEmpty else { return }
         onEdit?(parts, "fadeGeometry:scrub:\(InspectorViewController.launchToken):\(drags)")

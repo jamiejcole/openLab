@@ -520,7 +520,7 @@ final class AxisRotationControl: NSObject, NSTextFieldDelegate {
             label.setContentCompressionResistancePriority(.required, for: .horizontal)
             labels.append(label)
             let pair = NSStackView(views: [label, f])
-            pair.spacing = 0
+            pair.spacing = 3
             pair.alignment = .firstBaseline
             row.addArrangedSubview(pair)
         }
@@ -556,7 +556,11 @@ final class AxisRotationControl: NSObject, NSTextFieldDelegate {
     /// A press on the field of `axis`: the drag starts from its angle (nil: locked, nothing to drag).
     private func pressed(_ axis: StageAxis) -> Double? {
         guard !isLocked else { return nil }
-        let from = AxisAngles(orientation)
+        var from = AxisAngles(orientation)
+        // A picture turned past edge on about Y reads X and Z near 180 and Y on the near side; the
+        // same turn read the other way round has Y growing with the picture's turn, so up always
+        // turns it on.
+        if axis == .y, abs(from.x) > 90 { from = AxisAngles(x: from.x + 180, y: 180 - from.y, z: from.z + 180) }
         press = (from, nil)
         return from[axis]
     }

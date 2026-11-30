@@ -23,6 +23,9 @@ final class GeometryField: NSTextField {
         /// A press took the field (before any move): a drag's hold is taken here, so a selection that
         /// moves while the pointer rests still leaves the drag with its cue.
         var began: (() -> Void)?
+        /// A drag that starts at or above this stops here when it goes down (a scale never drags
+        /// through 0 into a mirrored picture); one that starts below it is not pulled up.
+        var floor: Double?
     }
 
     var scrub: Scrub?
@@ -35,6 +38,16 @@ final class GeometryField: NSTextField {
         let took = super.becomeFirstResponder()
         if took { scrollToVisible(bounds) }
         return took
+    }
+
+    /// Return commits and the field gives up editing, so the next press on it drags (a press on a
+    /// field being edited selects text); the keys go back to the list as when nothing is focused.
+    override func textDidEndEditing(_ notification: Notification) {
+        super.textDidEndEditing(notification)
+        let movement = notification.userInfo?["NSTextMovement"] as? Int
+        if movement == NSReturnTextMovement, scrub != nil, window?.firstResponder === currentEditor() {
+            window?.makeFirstResponder(nil)
+        }
     }
 
     override func mouseDown(with event: NSEvent) {
@@ -56,6 +69,7 @@ final class GeometryField: NSTextField {
         }
         var v = press.value + Double(points) * scrub.step
         if let r = scrub.range { v = v.clamped(to: r) }
+        if let floor = scrub.floor, press.value >= floor { v = max(v, floor) }
         v = scrub.whole ? v.rounded() : (v * 1000).rounded() / 1000
         scrub.moved(v)
     }

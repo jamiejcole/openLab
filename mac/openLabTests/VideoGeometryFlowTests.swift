@@ -1270,7 +1270,9 @@ extension VideoCueTests {
         vg.xField.dragForTest(points: [100_000])
         await soon("position at its end") { self.pair(Self.still, "translation")?.x == 65536 }
         vg.scaleXField.dragForTest(points: [-100_000])
-        await soon("scale at its end") { self.pair(Self.still, "scale")?.x == -100 }
+        await soon("scale stops at a small positive value") {
+            self.pair(Self.still, "scale")?.x == GeometryControls.scaleDragFloor
+        }
     }
 
     /// Flow "Rotation in three fields": each of X, Y and Z takes a drag (up positive) or a typed
@@ -1379,5 +1381,100 @@ extension VideoCueTests {
         XCTAssertEqual(fadeGeometry(id).scale, CGPoint(x: 1.5, y: 1.5), "only the drag is undone")
         fg.opacityField.dragForTest(points: [500])
         await soon("clamped at 100") { self.fadeGeometry(id).opacity == 1 }
+    }
+}
+
+/// Findings from checking the Geometry fields by hand.
+extension VideoCueTests {
+    /// The turn about Y of a picture turned only about Y, from the stored orientation.
+    private func turnAboutY(_ id: ModelID) -> Double {
+        let v = orientation(of: id).rotate((0, 0, 1))
+        return atan2(v.0, v.2) * 180 / .pi
+    }
+
+    /// Dragging up on Y always turns the picture further the same way, also past edge on where the
+    /// fields read X and Z at 180 and Y coming back down.
+    func testDraggingYUpKeepsTurningPastEdgeOn() async throws {
+        try await customStillShown()
+        let y = vg.rotation.fields[1]
+        y.dragForTest(points: [407])
+        await soon("about 89.5") { abs(self.turnAboutY(Self.still) - 89.5) < 0.6 }
+        var last = turnAboutY(Self.still)
+        for _ in 0..<2 {
+            y.dragForTest(points: [100])
+            await soon("turned on") { self.turnAboutY(Self.still) > last + 20 }
+            last = turnAboutY(Self.still)
+        }
+        XCTAssertEqual(last, 133.5, accuracy: 1.5)
+        _ = await store.undo()
+        await soon("one undo step per drag") { abs(self.turnAboutY(Self.still) - 111.5) < 1.5 }
+    }
+
+    /// A refusal's line goes when the next edit is accepted.
+    func testARefusalLineClearsWithTheNextAcceptedEdit() async throws {
+        try await customStillShown()
+        try typeInto(vg.rotation.fields[2], "abc")
+        XCTAssertEqual(inspector.messageLabel.stringValue, loc("inspector.geometry.notANumber"))
+        try typeInto(vg.rotation.fields[0], "30")
+        await soon("X at 30") { self.orientation(of: Self.still).near(.about(.x, 30), tolerance: 1e-3) }
+        XCTAssertEqual(inspector.messageLabel.stringValue, "", "gone with the accepted edit")
+    }
+
+    /// After a typed value and Return the field is not being edited, so a drag on it changes the value.
+    func testADragOnAFieldRightAfterTypingChangesTheValue() async throws {
+        try await customStillShown()
+        try typeInto(vg.xField, "10")
+        await soon("typed") { self.pair(Self.still, "translation")?.x == 10 }
+        XCTAssertNil(vg.xField.currentEditor(), "Return ends the editing")
+        vg.xField.dragForTest(points: [20])
+        await soon("dragged from 10") { self.pair(Self.still, "translation")?.x == 30 }
+        try typeInto(vg.rotation.fields[1], "20")
+        await soon("angle typed") { self.orientation(of: Self.still).near(.about(.y, 20), tolerance: 1e-3) }
+        XCTAssertNil(vg.rotation.fields[1].currentEditor())
+    }
+
+    /// A scale drag stops at a small positive value; one from a negative scale is not pulled up.
+    func testAScaleDragStopsAboveZero() async throws {
+        try await customStillShown()
+        vg.scaleXField.dragForTest(points: [-300])
+        await soon("stopped") { self.pair(Self.still, "scale") == CGPoint(x: 0.01, y: 0.01) }
+        try typeInto(vg.scaleXField, "-2")
+        await soon("typed negative") { self.pair(Self.still, "scale")?.x == -2 }
+        vg.scaleXField.dragForTest(points: [-50])
+        await soon("still going down") { self.pair(Self.still, "scale")?.x == -2.5 }
+    }
+
+    /// The X, Y and Z names stand clear of their fields, the same on both tabs.
+    func testRotationNamesHaveTheSameGapOnBothTabs() async throws {
+        try await openVideoShow()
+        await customStill()
+        _ = try await fade(on: Self.still, seconds: 1)
+        func gaps(_ r: AxisRotationControl) throws -> [CGFloat] {
+            try zip(r.labels, r.fields).map { try frameInTab($1).minX - frameInTab($0).maxX }
+        }
+        let fade = try gaps(fg.rotation)
+        try await show(Self.still, tab: "geometry")
+        let video = try gaps(vg.rotation)
+        for (f, v) in zip(fade, video) {
+            XCTAssertEqual(f, v, accuracy: 0.5, "fade \(fade) video \(video)")
+            XCTAssertGreaterThanOrEqual(f, 2)
+        }
+    }
+
+    /// A drag on a Fade's single-axis degrees box moves in tenths.
+    func testTheFadesSingleAxisDragShowsOneDecimal() async throws {
+        try await openVideoShow()
+        await customStill()
+        let id = try await fade(on: Self.still, seconds: 1)
+        tick(fg.rotationCheck)
+        fg.rotationTypePopup.selectItem(at: 1)
+        fire(fg.rotationTypePopup)
+        await soon("X") { self.fadeGeometry(id).rotationType == "x" }
+        fg.rotationField.dragForTest(points: [91])
+        await soon("20.0 degrees") { self.fadeGeometry(id).rotation == 20 }
+        XCTAssertEqual(fg.rotationField.stringValue, "20")
+        fg.rotationField.dragForTest(points: [100.5])
+        await soon("tenths") { abs(self.fadeGeometry(id).rotation - 42.1) < 1e-9 || abs(self.fadeGeometry(id).rotation - 42.2) < 1e-9 }
+        XCTAssertLessThanOrEqual(fg.rotationField.stringValue.split(separator: ".").last?.count ?? 0, 1)
     }
 }

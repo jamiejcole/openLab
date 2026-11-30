@@ -279,6 +279,8 @@ final class GeometryControls: NSObject, NSTextFieldDelegate {
     }
 
     static let position = FieldRange(range: -65536...65536, whole: false, message: "inspector.geometry.range.position")
+    /// A drag on a scale field stops here going down: small and drawn, not 0 (nothing) or negative.
+    static let scaleDragFloor = 0.01
     static let scaleRange = FieldRange(range: -100...100, whole: false, message: "inspector.geometry.range.scale")
     /// A Fade's single-axis turn (core `MAX_ROTATION`).
     static let rotationRange = FieldRange(
@@ -438,7 +440,8 @@ final class GeometryControls: NSObject, NSTextFieldDelegate {
                 self.scrubbed(f, to: v)
             },
             ended: { [weak self] in self?.endScrub() },
-            began: { [weak self] in self?.beginScrub() })
+            began: { [weak self] in self?.beginScrub() },
+            floor: [scaleXField, scaleYField].contains { $0 === f } ? GeometryControls.scaleDragFloor : nil)
     }
 
     /// A press on a draggable field takes the drag's hold.
@@ -709,6 +712,8 @@ extension InspectorViewController {
     /// whatever is selected now: one undo step each, a drag's moves one.
     func sendGeometry(_ fields: [String: JSONValue], coalesce: String?) {
         guard let cue = cueForKindEdit, cue.kindType == "video" else { return }
+        // A refusal is said until the next accepted edit.
+        messageLabel.stringValue = ""
         send(
             .setProperty(cue.id, .kindFields(fields)), cue: cue.id,
             key: "geometry.\(fields.keys.sorted().joined(separator: ","))", revert: [], coalesce: coalesce,
