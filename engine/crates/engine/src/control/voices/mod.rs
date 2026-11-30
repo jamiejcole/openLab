@@ -24,9 +24,9 @@ use std::num::NonZeroU32;
 use std::sync::Arc;
 
 use openlab_audio::{
-    CommandKind, Curve, DiskStreamer, Event, Fade, FadeShape, FinishReason, GainTarget, MAX_SLICES,
-    Media, Plays, PreparedStream, ShapeDomain, ShapeKind, ShapeSide, ShapedRamp, Slice,
-    StreamHandle, StreamRequest, VoiceId, VoiceStart, total_frames,
+    CommandKind, Curve, DiskStreamer, Event, Fade, FadeEnvelope, FadeShape, FinishReason,
+    GainTarget, MAX_SLICES, Media, Plays, PreparedStream, ShapeDomain, ShapeKind, ShapeSide,
+    ShapedRamp, Slice, StreamHandle, StreamRequest, VoiceId, VoiceStart, total_frames,
 };
 use openlab_core::{
     Action, AudioDomain, BrokenReason, Cue, CueEngine, CueId, CueKind, CueLevels, CurveType,
@@ -1410,7 +1410,56 @@ fn voice_start(
         FadeIn::Crossfade(fade) => fade,
     };
     vs.fade_out = frames(fade_out, env.rate);
+    vs.envelope = fade_envelope(env, &c.kind, matches!(fade_in, FadeIn::Cue));
     Some((Box::new(vs), handle))
+}
+
+/// How an Audio cue's built-in fades go beyond their lengths and curves (docs/file-format.md
+/// §5.3 `fade_shape`): its own shape, and with the lock off fades kept to the file, the fade-in
+/// as far along at the cue's start time as the file's start is before it (`own_fade_in`: the
+/// voice fades in with the cue's fade-in, not a seek's crossfade) and the fade-out as far short
+/// of silence at the end of what plays as the file runs on after it. Read once, at the start.
+fn fade_envelope(env: &Env<'_>, kind: &CueKind, own_fade_in: bool) -> FadeEnvelope {
+    let CueKind::Audio {
+        media,
+        start_time,
+        end_time,
+        fade_shape: Some(own),
+        ..
+    } = kind
+    else {
+        return FadeEnvelope::default();
+    };
+    // A valid shape (load and every edit check it) always fits the mixer's knots.
+    let shape = mixer_shape(&RampShape::new(&own.curve(), AudioDomain::Linear, 0.0));
+    if own.lock {
+        return FadeEnvelope {
+            shape,
+            ..FadeEnvelope::default()
+        };
+    }
+    let file_secs = media
+        .as_ref()
+        .and_then(|m| match env.media.get(m.as_str()) {
+            Some(Probe::Ready(ready)) => {
+                let info = ready.probed.info;
+                Some(info.frames as f64 / f64::from(info.sample_rate.max(1)))
+            }
+            _ => None,
+        });
+    let after_end = match (file_secs, end_time) {
+        (Some(len), Some(end)) => (len - end).max(0.0),
+        _ => 0.0,
+    };
+    FadeEnvelope {
+        shape,
+        in_before: if own_fade_in {
+            seconds_to_samples(start_time.max(0.0), env.rate)
+        } else {
+            0
+        },
+        out_after: seconds_to_samples(after_end, env.rate),
+    }
 }
 
 #[cfg(test)]

@@ -22,9 +22,10 @@ use openlab_core::protocol::{
     decode_client,
 };
 use openlab_core::{
-    AudioDomain, Command, ContinueMode, Crosspoint, Cue, CueKind, CueLevels, CueProperty, CueState,
-    CurvePoint, CurveShape, CurveType, FadeCueCurve, FadeCurve, FadeLevels, FadeSpec, GroupMode,
-    MediaRef, PlayCount, RampCurve, SILENCE_DB, Workspace, db_to_gain,
+    AudioDomain, BuiltInFadeShape, Command, ContinueMode, Crosspoint, Cue, CueKind, CueLevels,
+    CueProperty, CueState, CurvePoint, CurveShape, CurveType, FadeCueCurve, FadeCurve, FadeLevels,
+    FadeSpec, GroupMode, MediaRef, PlayCount, RampCurve, RampShape, SILENCE_DB, Workspace,
+    db_to_gain,
 };
 use openlab_engine::control::offline::OfflineShow;
 
@@ -1132,6 +1133,170 @@ fn slices_play_their_counts_sample_exact_under_the_integrated_fades() {
     );
     assert!(out[at + len..].iter().all(|&v| v == 0.0));
     assert_eq!(state(&s, 10), CueState::Idle);
+}
+
+/// A built-in fade shape of the cue's own (QLab 5 manual p. 180): a custom fade-in and a linear
+/// fade-out, each through `points`, kept to the trims or not.
+fn own_fades(rising: &[(f64, f64)], falling: &[(f64, f64)], lock: bool) -> BuiltInFadeShape {
+    let shape = |kind, points: &[(f64, f64)]| CurveShape {
+        kind,
+        parameter: 1.0,
+        points: points.iter().map(|&(t, v)| CurvePoint { t, v }).collect(),
+    };
+    BuiltInFadeShape {
+        rising: shape(CurveType::Custom, rising),
+        falling: shape(CurveType::Linear, falling),
+        lock,
+    }
+}
+
+/// Cue `n` on `path` trimmed to `start`..`end` seconds, with `fin` and `fout` seconds of fade on
+/// `shape`.
+fn faded(n: u128, path: &Path, (start, end): (f64, Option<f64>), (fin, fout): (f64, f64)) -> Cue {
+    let mut c = audio(n, path, 0);
+    if let CueKind::Audio {
+        start_time,
+        end_time,
+        fade_in,
+        fade_out,
+        ..
+    } = &mut c.kind
+    {
+        (*start_time, *end_time) = (start, end);
+        (fade_in.duration, fade_out.duration) = (fin, fout);
+    }
+    c
+}
+
+/// Starts cue `n` (the Start button, whatever the playhead); returns the sample it starts on.
+fn start(s: &mut OfflineShow, n: u128) -> usize {
+    transport(s, &format!(r#"{{"type":"start","cue":"{}"}}"#, uuid(n)))
+}
+
+/// `KindFields` of cue `n`, given as JSON, as the Time & Loops tab sends it.
+fn kind_fields(s: &mut OfflineShow, n: u128, fields: &str) {
+    command(
+        s,
+        &format!(
+            r#"{{"type":"set_cue_property","id":"{}","property":{{"type":"kind_fields","value":{fields}}}}}"#,
+            uuid(n)
+        ),
+    );
+}
+
+/// The cue's fade shape set to `shape` (`None`: none), as the tab sends it.
+fn set_fade_shape(s: &mut OfflineShow, n: u128, shape: Option<&BuiltInFadeShape>) {
+    let shape = serde_json::to_string(&shape).unwrap();
+    kind_fields(s, n, &format!(r#"{{"fade_shape":{shape}}}"#));
+}
+
+/// Checks a play of [`dc_wav`] from sample `at`, `len` frames long: every frame is 0.5 times the
+/// fade-in on `shape`'s rising side at `p + before` of `fin` and the fade-out on its falling
+/// side `after` frames short of its end on the play's last frame (the cue engine's curve maths,
+/// not the mixer's); then silence.
+fn assert_own_fades(
+    out: &[f32],
+    at: usize,
+    len: usize,
+    (fin, fout): (usize, usize),
+    shape: &BuiltInFadeShape,
+    (before, after): (usize, usize),
+) {
+    let ramp = RampShape::new(&shape.curve(), AudioDomain::Linear, -60.0);
+    for p in 0..len {
+        let env_in = match p + before {
+            k if k < fin => ramp.value(0.0, 1.0, k as u64, fin as u64),
+            _ => 1.0,
+        };
+        let env_out = match (p + fout + 1).checked_sub(len + after) {
+            Some(k) => ramp.value(1.0, 0.0, k as u64, fout as u64),
+            None => 1.0,
+        };
+        let want = 0.5 * env_in * env_out;
+        let got = f64::from(out[at + p]);
+        // 24-bit quantisation of 0.5 (6e-8) and the mixer's ramp bound (1e-6 of full scale).
+        assert!(
+            (got - want).abs() <= 1.1e-6,
+            "frame {p} of {len}: {got}, want {want}"
+        );
+    }
+    assert!(out[at + len..].iter().all(|&v| v == 0.0), "silent after");
+}
+
+/// AUD-10 with a custom shape: a cue added with its fades' own shape plays its fade-in on the
+/// rising side and its fade-out on the falling one, sample by sample, the fade-out exactly 0 on
+/// the last frame.
+#[test]
+fn fades_with_their_own_shape_are_heard_on_it_sample_by_sample() {
+    let path = dc_wav(R48 as usize);
+    let shape = own_fades(&[(0.2, 0.7), (0.6, 0.75)], &[(0.4, 0.3)], true);
+    let mut c = faded(1, &path, (0.0, None), (0.25, 0.25));
+    if let CueKind::Audio { fade_shape, .. } = &mut c.kind {
+        *fade_shape = Some(Box::new(shape.clone()));
+    }
+    let mut s = app_show(&[c], R48);
+    let at = go_app(&mut s);
+    s.run(2 * u64::from(R48));
+    let out = s.channel(0);
+    assert_own_fades(&out, at, R48 as usize, (Q, Q), &shape, (0, 0));
+    assert_eq!(out[at + R48 as usize - 1], 0.0, "0 on the last frame");
+    assert_eq!(state(&s, 1), CueState::Idle);
+}
+
+/// QLab 5 manual p. 180: an edit of the fades' shape while the cue plays is not heard until it
+/// is started again. The playing cue keeps the shape it started with to its end; the next GO
+/// plays the new one.
+#[test]
+fn an_edited_fade_shape_is_heard_from_the_next_start() {
+    let path = dc_wav(R48 as usize);
+    let first = own_fades(&[(0.5, 0.9)], &[], true);
+    let mut s = app_show(&[faded(1, &path, (0.0, None), (0.25, 0.25))], R48);
+    set_fade_shape(&mut s, 1, Some(&first));
+    let at = go_app(&mut s);
+    s.run(4800);
+    // Half way through the fade-in.
+    let second = own_fades(&[(0.1, 0.1)], &[(0.5, 0.9)], true);
+    set_fade_shape(&mut s, 1, Some(&second));
+    s.run(2 * u64::from(R48));
+    assert_eq!(state(&s, 1), CueState::Idle);
+    let out = s.channel(0);
+    assert_own_fades(&out, at, R48 as usize, (Q, Q), &first, (0, 0));
+    let again = start(&mut s, 1);
+    s.run(2 * u64::from(R48));
+    assert_own_fades(&s.channel(0), again, R48 as usize, (Q, Q), &second, (0, 0));
+}
+
+/// QLab 5 manual p. 180, the lock: on, the fades keep to the trims, so moving the start time
+/// moves the fade-in with it (it still rises from silence on the first frame) and the fade-out
+/// still ends at 0 on the last; off, they keep to the file, so a start past the file's start
+/// begins part way up the fade-in and an end before the file's end stops part way down the
+/// fade-out.
+#[test]
+fn the_lock_keeps_the_fades_to_the_trims_and_off_to_the_file() {
+    let path = dc_wav(2 * R48 as usize);
+    let half = 2 * Q;
+    let locked = own_fades(&[], &[], true);
+    let mut s = app_show(&[faded(1, &path, (0.25, Some(1.75)), (0.5, 0.5))], R48);
+    set_fade_shape(&mut s, 1, Some(&locked));
+    let play = |s: &mut OfflineShow, len: usize, before: usize, after: usize, shape| {
+        let at = start(s, 1);
+        s.run(5 * u64::from(R48) / 2);
+        assert_own_fades(&s.channel(0), at, len, (half, half), shape, (before, after));
+        assert_eq!(state(s, 1), CueState::Idle);
+    };
+    // Trimmed 0.25-1.75 s: 1.5 s of fades from the trims.
+    play(&mut s, 6 * Q, 0, 0, &locked);
+    // The start moved to 0.5 s: the fade-in moves with it.
+    kind_fields(&mut s, 1, r#"{"start_time":0.5}"#);
+    play(&mut s, 5 * Q, 0, 0, &locked);
+    // Unlocked, the fades keep to the file: from 0.5 s the fade-in (0-0.5 s of the file) is
+    // over before the cue starts, and the fade-out (1.5-2 s) is cut at 1.75 s, half way down.
+    let unlocked = own_fades(&[], &[], false);
+    set_fade_shape(&mut s, 1, Some(&unlocked));
+    play(&mut s, 5 * Q, half, Q, &unlocked);
+    // From 0.25 s it starts half way up.
+    kind_fields(&mut s, 1, r#"{"start_time":0.25}"#);
+    play(&mut s, 6 * Q, Q, Q, &unlocked);
 }
 
 const ONCE: PlayCount = PlayCount::ONCE;

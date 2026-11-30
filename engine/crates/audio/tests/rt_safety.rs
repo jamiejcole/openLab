@@ -7,9 +7,9 @@ mod common;
 
 use common::*;
 use openlab_audio::{
-    CommandKind, Curve, Event, Fade, FadeShape, FinishReason, GainTarget, MAX_RAMP_SET,
-    MixerConfig, PENDING_CAPACITY, RejectReason, ShapeDomain, ShapeKind, ShapeSide, ShapedRamp,
-    VoiceId, VoiceStart,
+    CommandKind, Curve, Event, Fade, FadeEnvelope, FadeShape, FinishReason, GainTarget,
+    MAX_RAMP_SET, MixerConfig, PENDING_CAPACITY, RejectReason, ShapeDomain, ShapeKind, ShapeSide,
+    ShapedRamp, VoiceId, VoiceStart,
 };
 
 #[test]
@@ -38,6 +38,14 @@ fn no_allocation_across_a_busy_voice_lifecycle() {
         if id % 3 == 0 {
             v.play_frames = Some(2000);
             v.fade_out = Fade::new(300, curves[(id as usize + 2) % 5]);
+        }
+        // A built-in fade on the cue's own shape, some kept to the file.
+        if id % 2 == 1 {
+            v.envelope = FadeEnvelope {
+                shape: Some(bent_as(ShapeKind::Custom, 0.7, ShapeDomain::Linear)),
+                in_before: id % 4 * 50,
+                out_after: id % 4 * 100,
+            };
         }
         send_start(&mut ctl, id * 7, v);
         let target = GainTarget::Crosspoint {

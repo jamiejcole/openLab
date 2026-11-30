@@ -139,6 +139,20 @@ pub enum GainTarget {
     },
 }
 
+/// How a voice's integrated fades go beyond their lengths and curves: a shape of the cue's own
+/// to follow instead of the curves, and fades kept to the file rather than the voice's ends.
+/// The default follows the curves from the voice's first frame to its last.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct FadeEnvelope {
+    /// Followed instead of the fades' curves: the fade-in its rising side, the fade-out (and a
+    /// fade-out restarted after a devamp or a moved end) its falling one.
+    pub shape: Option<FadeShape>,
+    /// Frames of the fade-in before the voice's first frame: it begins this far along.
+    pub in_before: u64,
+    /// Frames of the fade-out after the voice's last frame: it ends this far short of silence.
+    pub out_after: u64,
+}
+
 /// Everything needed to start a voice, including its complete initial routing, so a voice is
 /// audible only as intended from its first sample. `source` carries interleaved f32 frames at the
 /// device rate; dropping its producer marks end of stream. Boxed on the control thread and
@@ -164,6 +178,9 @@ pub struct VoiceStart {
     pub fade_in: Fade,
     /// Integrated fade-out ending on the last played frame. Requires `play_frames` or `slices`.
     pub fade_out: Fade,
+    /// The integrated fades' own shape and where they lie, when not their curves from the
+    /// voice's ends.
+    pub envelope: FadeEnvelope,
     /// Slice table (AUD-12) for the frames after the skip; replaces `play_frames`, which must
     /// then be `None`. Empty = play `play_frames` once.
     pub slices: Vec<Slice>,
@@ -187,6 +204,7 @@ impl VoiceStart {
             play_frames: None,
             fade_in: Fade::NONE,
             fade_out: Fade::NONE,
+            envelope: FadeEnvelope::default(),
             slices: Vec::new(),
             link: None,
         }
