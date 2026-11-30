@@ -456,12 +456,9 @@ final class VideoSettingsPane: NSObject, NSTextFieldDelegate {
                     scaling: r.raw["scaling"]?.stringValue ?? "fill",
                     display: entry?.mapping?.display, displayName: entry?.mapping?.name,
                     partial: entry?.mapping?.partial,
-                    // With no stage host to report a state (no video output here), a route with no
-                    // display still says so.
-                    warning: settling[r.id] != nil
-                        ? nil
-                        : entry?.state.flatMap(Self.warning)
-                            ?? (entry != nil && entry?.mapping == nil ? loc("settings.video.warn.noDisplay") : nil),
+                    // A route with no display shows none in its pop-up and draws no line under its
+                    // row (the Warnings page says it); a display that went missing or failed does.
+                    warning: settling[r.id] != nil ? nil : entry?.state.flatMap(Self.rowWarning),
                     guides: entry?.guides ?? false, guideColour: entry?.guideColour)
             }
         }
@@ -543,6 +540,12 @@ final class VideoSettingsPane: NSObject, NSTextFieldDelegate {
         return String(
             format: loc("video.route.title"), stage.raw["name"]?.stringValue ?? "",
             goes.isEmpty ? loc("video.stage.noOutputs") : goes.joined(separator: ", "))
+    }
+
+    /// The line under a route's row: a display that went missing or failed; none for a route
+    /// without a display, whose pop-up already says so.
+    static func rowWarning(_ state: RouteState) -> String? {
+        state.state == "no_display" ? nil : warning(state)
     }
 
     /// What a route's state says to the operator; nil for a route that is fine.
@@ -1425,9 +1428,11 @@ final class VideoSettingsPane: NSObject, NSTextFieldDelegate {
             cues.count > 6
             ? String(format: loc("settings.video.removeStage.more"), shown, cues.count - 6) : shown
         alert.informativeText =
-            cues.count == 1
-            ? String(format: loc("settings.video.removeStage.one"), named)
-            : String(format: loc("settings.video.removeStage.many"), named)
+            cues.isEmpty
+            ? loc("settings.video.removeStage.none")
+            : cues.count == 1
+                ? String(format: loc("settings.video.removeStage.one"), named)
+                : String(format: loc("settings.video.removeStage.many"), named)
         alert.alertStyle = .warning
         alert.addButton(withTitle: loc("edit.cancel"))
         alert.addButton(withTitle: loc("settings.video.removeStage.ok"))

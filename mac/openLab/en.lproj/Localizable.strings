@@ -696,8 +696,9 @@
 "stageEditor.badNumber" = "Type a number of pixels.";
 "stageEditor.outside" = "A region must lie wholly inside its stage (%d × %d).";
 "settings.video.removeStage.title" = "Delete the stage “%@”?";
-"settings.video.removeStage.one" = "The cue %@ is on this stage. It will be broken until you give it a stage; you can do that later in its I/O tab. You can also undo this.";
-"settings.video.removeStage.many" = "These cues are on this stage: %@. They will be broken until you give them a stage; you can do that later in their I/O tab. You can also undo this.";
+"settings.video.removeStage.one" = "%@ is on this stage. It will be broken until you give it a stage again, which you can do in its I⁠/⁠O tab. You can also undo this.";
+"settings.video.removeStage.many" = "On this stage: %@. They will be broken until you give them a stage again, which you can do in their I⁠/⁠O tab. You can also undo this.";
+"settings.video.removeStage.none" = "No cue is on this stage. You can also undo this.";
 "settings.video.removeStage.more" = "%1$@ and %2$d more";
 "settings.video.removeStage.ok" = "Delete";
 "settings.video.inUse" = "“%1$@” cannot be removed while cue %2$@ uses it. Stop the cue first.";

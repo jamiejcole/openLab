@@ -1015,7 +1015,11 @@ final class ScenarioRunner {
                 throw Failure("no stage named \"\(name)\" on the Video Outputs page")
             }
             let users = VideoSettingsPane.cues(onStage: row.id, in: rig.store.model)
-            if answer == "show" {
+            if answer == "show" && users.isEmpty {
+                // The app asks nothing for a stage no cue is on.
+                alertWindow = nil
+                note("remove_stage \(name): no confirmation (no cue is on it)")
+            } else if answer == "show" {
                 let alert = VideoSettingsPane.removeStageAlert(stage: name, cues: users)
                 alert.layout()
                 alertWindow = alert.window

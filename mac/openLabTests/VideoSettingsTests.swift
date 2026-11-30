@@ -64,6 +64,16 @@ final class VideoSettingsTests: XCTestCase {
         }
     }
 
+    /// Whether the engine has listed every route as shown on no display on this Mac.
+    private func noDisplayReported(_ rig: Rig) -> Bool {
+        let routes = rig.store.model?.routes ?? []
+        return !routes.isEmpty
+            && routes.allSatisfy {
+                let entry = rig.store.videoOutputs.route($0.id)
+                return entry != nil && entry?.mapping == nil
+            }
+    }
+
     private let stageA = "00000000-0000-0000-0000-00000000a001"
     private let stageB = "00000000-0000-0000-0000-00000000a002"
 
@@ -259,7 +269,8 @@ final class VideoSettingsTests: XCTestCase {
         let (rig, sc) = try await open(stages: [(stageA, "Cyc", 1920, 1080)])
         let pane = sc.videoPane
         let routing = sc.videoRoutingPane
-        await settled(sc) { routing.warningLabels.first?.stringValue == loc("settings.video.warn.noDisplay") }
+        await settled(sc) { self.noDisplayReported(rig) }
+        XCTAssertEqual(routing.warningLabels.map(\.stringValue), [""], "no line under a route without a display")
         let warnings = WarningRows.make(store: rig.store)
         XCTAssertTrue(
             warnings.contains {
@@ -269,8 +280,7 @@ final class VideoSettingsTests: XCTestCase {
         let popup = routing.displayPopups[0]
         popup.selectItem(withTitle: "Virtual V1 (1920 × 1080)")
         _ = popup.sendAction(popup.action, to: popup.target)
-        await settled(sc) { routing.shown?.first?.warning == nil }
-        XCTAssertFalse(WarningRows.make(store: rig.store).contains { $0.id == "v:\(self.stageA)" })
+        await settled(sc) { !WarningRows.make(store: rig.store).contains { $0.id == "v:\(self.stageA)" } }
     }
 
     /// The table redrawn through every row shape (plain, with a warning line, added, removed,
@@ -302,12 +312,12 @@ final class VideoSettingsTests: XCTestCase {
             XCTAssertTrue(routing.displayPopups.allSatisfy { $0.superview === routing.grid }, why)
         }
         for round in 1...2 {
-            await settled(sc) { pane.shown?.count == 2 && routing.warningLabels.allSatisfy { !$0.stringValue.isEmpty } }
+            await settled(sc) { pane.shown?.count == 2 && self.noDisplayReported(rig) }
             check("round \(round): two stages, each with a warning")
             let popup = routing.displayPopups[0]
             popup.selectItem(withTitle: "Virtual V1 (1920 × 1080)")
             _ = popup.sendAction(popup.action, to: popup.target)
-            await settled(sc) { routing.shown?.first?.warning == nil }
+            await settled(sc) { !WarningRows.make(store: rig.store).contains { $0.id == "v:\(self.stageA)" } }
             check("round \(round): a warning line gone")
             choose(loc("settings.video.addEmpty"), in: pane.addPopup)
             await settled(sc) { pane.shown?.count == 3 }
@@ -335,7 +345,7 @@ final class VideoSettingsTests: XCTestCase {
         let (rig, sc) = try await open(stages: [(stageA, "Cyc", 1920, 1080)])
         let pane = sc.videoPane
         let routing = sc.videoRoutingPane
-        await settled(sc) { routing.warningLabels.first?.stringValue == loc("settings.video.warn.noDisplay") }
+        await settled(sc) { self.noDisplayReported(rig) }
         try startTyping("Cyclo", in: pane.nameFields[0], sc)
         let caret = NSRange(location: 2, length: 2)
         pane.nameFields[0].currentEditor()?.selectedRange = caret
@@ -605,7 +615,7 @@ final class VideoSettingsTests: XCTestCase {
                 ])))
         guard case .success = renamed else { return XCTFail("\(renamed)") }
         await settled(sc) {
-            pane.nameFields.count == 1 && routing.shown?.first?.warning != nil && routing.shown?.first?.name == long
+            pane.nameFields.count == 1 && routing.shown?.first?.name == long
         }
         XCTAssertEqual(pane.nameFields[0].lineBreakMode, .byTruncatingTail)
         let row = try XCTUnwrap(WarningRows.make(store: rig.store).first { $0.id == "v:\(stageA)" })
@@ -1119,11 +1129,11 @@ final class VideoSettingsTests: XCTestCase {
         await sc.present().value
         let pane = sc.videoPane
         let routing = sc.videoRoutingPane
-        await settled(sc) { routing.shown?.first?.warning != nil && pane.shown?.count == 1 }
+        await settled(sc) { self.noDisplayReported(rig) && pane.shown?.count == 1 }
         XCTAssertEqual(routing.nameFields.map(\.stringValue), ["Output 1"])
         XCTAssertEqual(routing.sizeLabels.map(\.stringValue), ["1920 × 1080"])
         XCTAssertEqual(routing.displayPopups.map { $0.titleOfSelectedItem }, [loc("settings.video.displayNone")])
-        XCTAssertEqual(routing.warningLabels.map(\.stringValue), [loc("settings.video.warn.noDisplay")])
+        XCTAssertEqual(routing.warningLabels.map(\.stringValue), [""], "the pop-up says none; no line under the row")
         XCTAssertEqual(pane.nameFields.map(\.stringValue), ["Stage 1"])
         XCTAssertEqual(
             pane.deviceCells.map(\.stringValue), [String(format: loc("video.route.noDisplayNamed"), "Output 1")])
@@ -3555,12 +3565,27 @@ extension VideoSettingsTests {
         }
     }
 
-    /// A click on a route's warning line, inside its block, selects the route.
+    /// A click on a route's warning line (a display that is not connected), inside its block,
+    /// selects the route.
     func testClickingARouteRowsWarningLineSelectsTheRow() async throws {
+        let settings: [String: Any] = [
+            "settings_version": 1,
+            "workspaces": [
+                "00000000-0000-0000-0000-0000000000d1": [
+                    "patches": [String: Any](),
+                    "routes": [
+                        stageA: ["display": "GONE", "name": "Projector", "width": 1920, "height": 1080]
+                    ],
+                ]
+            ],
+        ]
+        engine.stop()
+        engine = try await TestEngine.start(
+            displays: Self.displays, settings: try JSONSerialization.data(withJSONObject: settings))
         let (_, sc) = try await open(stages: [(stageA, "Cyc", 1920, 1080)])
         let routing = sc.videoRoutingPane
         sc.tabs.selectTabViewItem(withIdentifier: "videoRouting")
-        await settled(sc) { routing.warningLabels.first?.stringValue == loc("settings.video.warn.noDisplay") }
+        await settled(sc) { routing.warningLabels.first?.stringValue == loc("settings.video.warn.missing") }
         routing.select(nil)
         let label = try XCTUnwrap(routing.warningLabels.first)
         try userClick(label)

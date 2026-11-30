@@ -2081,7 +2081,8 @@ extension VideoCueTests {
         await soon("the Stage menu no longer lists it") {
             !self.stageMenu(io).contains { $0.hasPrefix("Stage 1 (") }
         }
-        XCTAssertEqual(io.stagePopup.indexOfSelectedItem, -1, "no stage chosen")
+        XCTAssertEqual(
+            io.stagePopup.titleOfSelectedItem, loc("inspector.io.stageNone"), "a deleted stage reads as no stage")
         XCTAssertEqual(
             stageMenu(io).filter { $0.contains("Side screen") }.count, 1, "the remaining stage is listed")
         _ = await store.undo()
@@ -2090,6 +2091,21 @@ extension VideoCueTests {
         await soon("the menu lists it again with it chosen") {
             io.stagePopup.titleOfSelectedItem?.hasPrefix("Stage 1 (") == true
         }
+    }
+
+    /// The stage-delete question names the cue once, never splits "I/O" over two lines, and the
+    /// builder has no sentence naming cues for none.
+    func testTheStageDeleteQuestionIsWordedWithoutRepeatsAndKeepsIOTogether() {
+        for cues in [["Cue 5 “Intro”"], ["Cue 1 “A”", "Cue 2 “B”"]] {
+            let text = VideoSettingsPane.removeStageAlert(stage: "Side", cues: cues).informativeText
+            XCTAssertFalse(text.lowercased().contains("the cue cue"), text)
+            XCTAssertEqual(text.components(separatedBy: "cue ").count - 1, 0, "no repeated noun: \(text)")
+            XCTAssertFalse(text.contains("I/O"), "the slash is joined so the wrap cannot split it")
+            XCTAssertTrue(text.contains("I\u{2060}/\u{2060}O\u{00A0}tab"), text)
+        }
+        let none = VideoSettingsPane.removeStageAlert(stage: "Side", cues: []).informativeText
+        XCTAssertEqual(none, loc("settings.video.removeStage.none"))
+        XCTAssertFalse(none.contains(": ."), none)
     }
 
     /// #888: a stage no cue is on, its remove button → it goes at once, no question.
