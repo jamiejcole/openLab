@@ -379,8 +379,19 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         syncSelection()
     }
 
-    /// A click on a list row (the table's action, after any selection change): that list is chosen.
-    @objc func listClicked() { chooseList(atRow: listTable.clickedRow) }
+    /// A click on a row (the table's action, after any selection change).
+    @objc func listClicked() { rowClicked(listTable.clickedRow) }
+
+    /// A click on `row` of the Cue Lists tab: a list row chooses that list, a cue row chooses that cue.
+    /// The click is passed on whether or not it changed the table's highlight: a row that already looks
+    /// chosen must still choose (the list's selection or playhead may have moved under it since).
+    func rowClicked(_ row: Int) {
+        guard listRows.indices.contains(row) else { return }
+        switch listRows[row] {
+        case .list: chooseList(atRow: row)
+        case .cue(_, let id, _): onSelectCue?(id)
+        }
+    }
 
     func chooseList(atRow row: Int) {
         guard listRows.indices.contains(row), case .list(let i) = listRows[row], lists.indices.contains(i) else {

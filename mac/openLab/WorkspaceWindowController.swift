@@ -345,7 +345,7 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
         sidebar.onChooseList = { [weak self] id in self?.inspector.showCueList(id) }
         sidebar.onSelectCue = { [weak self] id in
             self?.inspector.leaveCueList()
-            self?.reveal(cue: id)
+            self?.choose(cue: id)
         }
         // Both publish before they change: use the delivered values.
         statusSub = store.$status.combineLatest(store.$connectionState).sink { [weak self] status, state in
@@ -388,6 +388,18 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
         guard let list = store.model?.cueLists.first(where: { Self.contains(id, in: $0.cues) }) else { return }
         if cueList.listID != list.id { cueList.showList(list.id) }
         cueList.reveal(id)
+    }
+
+    /// A cue chosen in the sidebar's tree: its list shown and the cue chosen there as a click on its row
+    /// chooses it, so the playhead goes with it and GO starts it. The list holds the selection and the
+    /// store the playhead; the tree is drawn again from them, never kept apart.
+    func choose(cue id: ModelID) {
+        if let list = store.model?.cueLists.first(where: { Self.contains(id, in: $0.cues) }), cueList.listID != list.id
+        {
+            cueList.showList(list.id)
+        }
+        cueList.choose(id)
+        sidebar.syncSelection()
     }
 
     private static func contains(_ id: ModelID, in cues: [Cue]) -> Bool {

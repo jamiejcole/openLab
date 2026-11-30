@@ -889,6 +889,16 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
         onSelectionChange?(selectedIDs())
     }
 
+    /// A cue chosen in another view of this list (the sidebar's tree), as a click on its row here: selected
+    /// and scrolled to with the groups above it opened, the inspector told, and with the playhead locked to
+    /// the selection the playhead goes to it, also when it was already the one selected (the playhead may
+    /// have moved on under a highlight held while text was typed).
+    func choose(_ id: ModelID) {
+        guard let node = nodes[id] else { return }
+        selectAsUser([id])
+        rowClicked(outlineView.row(forItem: node))
+    }
+
     /// The list to show: the chosen one while it exists, else the first.
     private func shownList() -> CueList? {
         let lists = store.model?.cueLists ?? []
