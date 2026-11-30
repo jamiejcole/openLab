@@ -354,14 +354,22 @@ final class BlackBackstopTests: XCTestCase {
     private func newWorkspace() async throws -> (WorkspaceStore, ModelID, ModelID) {
         guard case .success(let doc) = await app.session.newWorkspace() else { throw TestEngineError.refused("new") }
         let session = app.session
-        // A new workspace's route is on the main display (V2, with the menu bar here); these tests
-        // put Stage 1 on V1 and a second stage on V2.
+        // A new workspace has a route for each connected display (Output 1 on the main one, V2 with
+        // the menu bar here, Output 2 on V1) and Stage 1 on Output 1; these tests want only Stage 1's
+        // route, put on V1, and a second stage on V2.
         await pushed("the workspace and its routes' displays arrived") {
             guard let store = session.stores[doc], store.model?.stages.count == 1 else { return false }
-            return store.videoOutputs.routes.compactMap(\.mapping?.display) == ["V2"]
+            return Set(store.videoOutputs.routes.compactMap(\.mapping?.display)) == ["V1", "V2"]
         }
         let store = try XCTUnwrap(session.stores[doc])
         let first = try XCTUnwrap(store.model?.stages.first?.id)
+        let kept = try XCTUnwrap(store.route(of: first))
+        for route in store.model?.routes.map(\.id) ?? [] where route != kept {
+            guard case .success = await store.send(command: .removeRoute(route)) else {
+                throw TestEngineError.refused("remove the extra route")
+            }
+        }
+        await pushed("only Stage 1's route is left") { store.model?.routes.count == 1 }
         guard case .success = await store.setStageDisplay(first, display: "V1") else {
             throw TestEngineError.refused("first stage on V1")
         }
