@@ -2146,7 +2146,16 @@ fn a_bad_built_in_fade_shape_in_a_file_loads_as_a_warning_with_no_shape() {
     let ws = workspace(vec![sound(1)]);
     let mut doc: serde_json::Value = serde_json::from_str(&show_text(&ws)).unwrap();
     let path = "/workspace/cue_lists/0/cues/0/kind/fade_shape";
-    let good = serde_json::to_value(BuiltInFadeShape::default()).unwrap();
+    let straight = CurveShape {
+        kind: CurveType::Linear,
+        ..Default::default()
+    };
+    let good = serde_json::to_value(BuiltInFadeShape {
+        rising: straight.clone(),
+        falling: straight,
+        lock: true,
+    })
+    .unwrap();
     let mut bad = vec![];
     for (side, key, value) in [
         // A point above the top of the graph.

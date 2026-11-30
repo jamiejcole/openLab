@@ -172,21 +172,6 @@ pub struct BuiltInFadeShape {
     pub lock: bool,
 }
 
-impl Default for BuiltInFadeShape {
-    /// Straight fades, kept to the trims: what a cue with no shape of its own plays.
-    fn default() -> Self {
-        let straight = CurveShape {
-            kind: CurveType::Linear,
-            ..Default::default()
-        };
-        Self {
-            rising: straight.clone(),
-            falling: straight,
-            lock: true,
-        }
-    }
-}
-
 impl BuiltInFadeShape {
     /// Whether every value is one this shape may hold: both sides valid, and linear or custom.
     pub fn is_valid(&self) -> bool {
