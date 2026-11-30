@@ -522,6 +522,7 @@
 "settings.keys.workspace" = "Workspace";
 "settings.keys.editing" = "Cue editing";
 "settings.keys.none" = "none";
+"settings.keys.space" = "␣";
 "settings.keys.press" = "Press a key";
 "settings.keys.clear" = "Clear";
 "settings.keys.capture" = "Capture";

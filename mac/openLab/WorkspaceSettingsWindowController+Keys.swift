@@ -92,6 +92,9 @@ extension WorkspaceSettingsWindowController {
             "\(AX.settingsKeys)-capture-\(key.rawValue)", label: String(format: loc("settings.keys.captureKey"), title))
         clear.setAX(
             "\(AX.settingsKeys)-clear-\(key.rawValue)", label: String(format: loc("settings.keys.clearKey"), title))
+        // A pushed Capture button is the one whose field waits for a key.
+        capture.setButtonType(.pushOnPushOff)
+        field.onWaiting = { [weak capture] waiting in capture?.state = waiting ? .on : .off }
         keyCaptureButtons[key] = capture
         keyClearButtons[key] = clear
 
@@ -127,7 +130,7 @@ extension WorkspaceSettingsWindowController {
     func renderKeys(_ keys: [WorkspaceKey: KeyChord], refusal: KeyRefusal?) {
         let enabled = model.store.model != nil
         for (key, field) in keyFields {
-            if window?.firstResponder !== field { field.stringValue = keys[key]?.display ?? "" }
+            field.show(keys[key]?.keyMapDisplay ?? "")
             field.isEnabled = enabled
             keyCaptureButtons[key]?.isEnabled = enabled
             keyClearButtons[key]?.isEnabled = enabled && keys[key] != nil
@@ -161,8 +164,16 @@ extension WorkspaceSettingsWindowController {
         }
     }
 
+    /// Ends any wait for a key (the page changed, the window lost focus): the keys come back as the
+    /// workspace has them.
+    func endKeyCapture() {
+        guard let field = window?.firstResponder as? HotkeyRecorder, keyFields.values.contains(field) else { return }
+        window?.makeFirstResponder(nil)
+    }
+
     @objc private func keyCaptureClicked(_ sender: NSButton) {
         guard let raw = sender.identifier?.rawValue, let key = WorkspaceKey(rawValue: raw) else { return }
+        sender.state = keyFields[key]?.isEnabled == true ? .on : .off
         keyFields[key]?.beginCapture()
     }
 

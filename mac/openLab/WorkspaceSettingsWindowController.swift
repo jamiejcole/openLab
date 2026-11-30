@@ -238,6 +238,7 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
 
     /// A refusal line is about the tab it came from.
     func tabView(_ tabView: NSTabView, didSelect tabViewItem: NSTabViewItem?) {
+        endKeyCapture()
         syncCategories()
         // A refusal that came while the window was closed is read at its next opening, on any page.
         if !returnsOnRefusal { edits.forgetRefusals() }
@@ -245,6 +246,8 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
         model.keyRefusal = nil
         render()
     }
+
+    func windowDidResignKey(_ notification: Notification) { endKeyCapture() }
 
     /// A problem line under a patch wraps at the table's width, which follows the window's.
     func windowDidResize(_ notification: Notification) { fitProblemLines() }
