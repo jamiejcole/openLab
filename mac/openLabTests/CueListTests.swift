@@ -2070,6 +2070,23 @@ final class PlayheadFlowTests: XCTestCase {
         try await assertAllOn(cues[2])
     }
 
+    /// A digit typed while the tree has focus is no transport key; it must not pick the row whose cue
+    /// number starts with it, which would move the playhead there.
+    func testATypedDigitInTheTreeLeavesTheSelectionAndPlayhead() async throws {
+        try await threeCues()
+        try openTree()
+        let table = wc.sidebar.listTable
+        let window = try XCTUnwrap(wc.window)
+        XCTAssertTrue(window.makeFirstResponder(table))
+        try treeClick(cues[0])
+        try await assertAllOn(cues[0])
+        let e = try key("3", code: 20)
+        if let passed = app.handleKeyDown(e) { table.keyDown(with: passed) }
+        await sync()
+        await settle()
+        try await assertAllOn(cues[0])
+    }
+
     // MARK: Selected-cue keys come from the model
 
     private func hk(_ key: String) -> String { AppControllerTests.hotkey(key) }

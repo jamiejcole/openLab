@@ -484,6 +484,8 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
             table.action = #selector(listClicked)
         }
         table.setAX(id, label: label)
+        // A choice in the tree moves the playhead, so a typed letter or digit must not jump it there.
+        table.allowsTypeSelect = false
         // Bands of alternating colour down the pane, rows or none, as the cue list draws them (QLab's sidebar
         // shows the same bands with no border round them).
         table.usesAlternatingRowBackgroundColors = true
