@@ -825,11 +825,9 @@ final class CueHotkeyFiringTests: XCTestCase {
         }
     }
 
-    /// The Transport menu holds the key map of the workspace in front when it was last refreshed. A
-    /// cue hotkey in another workspace on that chord still fires when that other workspace is in front,
-    /// even though the stale menu item would be greyed there (nothing plays): the greyed-key swallow
-    /// leaves Transport items alone.
-    func testACueHotkeyOnAnotherWorkspacesTransportKeyFiresDespiteTheStaleMenu() async throws {
+    /// A cue hotkey in another workspace on a chord that is a transport key of the front one fires when that
+    /// other workspace is in front: the menu bar holds no transport item, so nothing greyed swallows the key.
+    func testACueHotkeyOnAnotherWorkspacesTransportKeyFires() async throws {
         let saved = NSApp.mainMenu
         NSApp.mainMenu = MainMenu.make().bar
         defer { NSApp.mainMenu = saved }
@@ -843,13 +841,7 @@ final class CueHotkeyFiringTests: XCTestCase {
         _ = await other.send(command: .setProperty(second, .triggers(hotkey: cmdK.hotkeyJSON, enabled: true)))
         await assertEventually { self.other.model?.cueHotkeys.contains { $0.chord == cmdK } == true }
         keyDoc = demoDoc
-        let transport = try XCTUnwrap(
-            NSApp.mainMenu?.items.first { $0.submenu?.title == loc("menu.transport") }?.submenu)
-        await assertEventually("the Demo's Pause All key is on the menu") {
-            delegate.menuNeedsUpdate(transport)
-            return transport.items.contains { $0.keyEquivalent == "k" }
-        }
-        XCTAssertTrue(delegate.menuItemIsOff(for: cmdK) == false, "a Transport item is never matched")
+        XCTAssertTrue(delegate.menuItemIsOff(for: cmdK) == false, "no menu item holds the key")
         keyDoc = secondDoc
         XCTAssertNil(app.handleKeyDown(try event("k", .command, code: 40)))
         try await run()

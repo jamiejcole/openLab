@@ -1,0 +1,22 @@
+{
+  "about": "Select Cue and Move Playhead to Cue sheets (#895): one action button, no Cancel button; Select Cue also has Select Playhead under a rule. light.",
+  "show": "Demo",
+  "appearance": "light",
+  "steps": [
+    {
+      "select": "1"
+    },
+    {
+      "cue_prompt": "select"
+    },
+    {
+      "shot": "select-cue"
+    },
+    {
+      "cue_prompt": "move"
+    },
+    {
+      "shot": "move-playhead-to-cue"
+    }
+  ]
+}
