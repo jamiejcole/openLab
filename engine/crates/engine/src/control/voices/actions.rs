@@ -152,7 +152,7 @@ impl Voices {
         if r.file.is_some() {
             self.close_seek_gate(cue, env);
         }
-        match self.prepare(cue, from, env, fx) {
+        match self.prepare(cue, from, None, env, fx) {
             Ok(made) => {
                 if let Some(r) = self.recs.get_mut(&id)
                     && let Phase::Waiting { prepared, .. } = &mut r.phase
@@ -357,6 +357,9 @@ impl Voices {
         };
         let swap_after = r.swap_after;
         let gave_up = r.gave_up;
+        // The moved voice goes on in the file this one plays, which a relink since its start
+        // does not change: the cue's new file is for its next start.
+        let (media, source) = (r.media.clone(), r.source.clone());
         // A move following its cue's edited plan plays that plan.
         let replanning = plan.edited;
         let planned = plan.planned.take();
@@ -422,7 +425,8 @@ impl Voices {
                 moved_from: replaces,
                 swap_after,
                 release_fade: crossfade,
-                media: cue_media(env.ws, cue),
+                media,
+                source,
                 planned,
                 ..rec(cue, run, false)
             },
@@ -458,8 +462,9 @@ impl Voices {
             // A failure is reported when it resumes (`try_start` prepares again then).
             let cue = r.cue;
             let from = r.plan_of();
+            let own = r.source.clone();
             self.close_seek_gate(cue, env);
-            let made = self.prepare(cue, from, env, &mut Effects::default());
+            let made = self.prepare(cue, from, own.as_deref(), env, &mut Effects::default());
             if let (Ok(made), Some(r)) = (made, self.recs.get_mut(&id))
                 && let Phase::Waiting { prepared, .. } = &mut r.phase
             {
@@ -630,6 +635,7 @@ impl Voices {
         let Some(r) = self.recs.get(&id) else { return };
         let (cue, run, offset) = (r.cue, r.run, r.offset);
         let from = r.plan_of();
+        let own = r.source.clone();
         let Phase::Waiting {
             prepared,
             start: Some(start),
@@ -648,7 +654,7 @@ impl Voices {
                 }
                 self.close_seek_gate(cue, env);
             }
-            match self.prepare(cue, from, env, fx) {
+            match self.prepare(cue, from, own.as_deref(), env, fx) {
                 Ok(made) => {
                     if let Some(r) = self.recs.get_mut(&id)
                         && let Phase::Waiting { prepared, .. } = &mut r.phase
@@ -658,8 +664,10 @@ impl Voices {
                             r.shown = made.shown;
                         }
                         // The file read now, which a relink since the record was made may
-                        // have changed: a failure probes this one.
-                        r.media = cue_media(env.ws, cue);
+                        // have changed: a failure probes this one. A move reads its voice's.
+                        if own.is_none() {
+                            r.media = cue_media(env.ws, cue);
+                        }
                     }
                 }
                 Err(PrepError::Pending) => {
@@ -775,6 +783,7 @@ impl Voices {
             total,
             scale,
             planned,
+            source,
         } = ready;
         // What the mixer voice plays, at the device's rate.
         let table = prepared.slices.clone();
@@ -820,6 +829,9 @@ impl Voices {
                 r.scale = scale;
                 if planned.is_some() {
                     r.planned = planned;
+                }
+                if source.is_some() {
+                    r.source = source;
                 }
                 // A moved voice's delay starts at the difference between the core's count and
                 // its own (`relocate`); a start held up adds the hold.

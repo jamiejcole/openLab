@@ -6604,3 +6604,132 @@ fn a_paused_cue_moved_to_another_device_with_a_loop_edit_waiting_loops_after_the
     }
     assert_loops_on_dev2(&s, &msgs, "paused");
 }
+
+/// Points cue `n` at the file `path` while it may play (a relink); the edit must be accepted.
+fn relink_cue(s: &mut DeviceShow, n: u128, path: &std::path::Path) {
+    let rid = s.request_id();
+    let replies = s.send(ClientMessage::Command {
+        id: rid,
+        command: Box::new(openlab_core::Command::SetCueProperty {
+            id: id(n),
+            property: openlab_core::CueProperty::Media {
+                value: Some(openlab_core::MediaRef::new(path.to_str().unwrap())),
+            },
+        }),
+        coalesce: None,
+    });
+    assert!(
+        replies.iter().any(|m| matches!(
+            m,
+            ServerMessage::Result {
+                outcome: Outcome::Ok(_),
+                ..
+            }
+        )),
+        "{replies:?}"
+    );
+}
+
+/// Cue 1, once idle, started again: what device `dev` plays of it is file B (`dc` 0.5).
+fn next_start_plays_b(s: &mut DeviceShow, dev: &str) {
+    assert_eq!(s.control().engine().state(id(1)), CueState::Idle);
+    let before = s.device_channel(dev, 0).len();
+    start(s, 1);
+    s.run(800);
+    assert_eq!(
+        heard(&s.device_channel(dev, 0)[before..]),
+        vec![0.5],
+        "the next start plays the new file"
+    );
+}
+
+/// #900: a cue playing file A is relinked to file B, then its patch is re-mapped to another
+/// device. It plays on from A, in step, on the new device (A heard sample by sample to its
+/// end across the two devices); its next start plays B.
+#[test]
+fn a_cue_playing_file_a_relinked_to_file_b_then_re_mapped_plays_on_from_a_in_step_on_the_new_device()
+ {
+    let frames = 6000;
+    let a = wav(&ramp(frames));
+    let b = wav(&dc(800, 0.5));
+    let mut s = two_device_show(vec![audio(1, &a, 0)]);
+    start(&mut s, 1);
+    s.run(BLOCK * 10);
+    relink_cue(&mut s, 1, &b);
+    s.settle_media();
+    map_patch(&mut s, patch_id(), DEV2_NAME);
+    s.run(frames as u64);
+    let crossfade = (f64::from(RATE) * 0.01) as usize;
+    assert_heard_in_step(&s, frames, crossfade);
+    next_start_plays_b(&mut s, DEV2);
+}
+
+/// #900: the same, with file B's probe not answered by the move (a slow disk): the move does
+/// not wait for B, and swaps on its planned sample, in step.
+#[test]
+fn a_cue_re_mapped_while_the_file_it_was_relinked_to_is_still_being_probed_moves_in_step() {
+    let frames = 6000;
+    let a = wav(&ramp(frames));
+    let b = wav(&dc(800, 0.5));
+    let mut s = two_patch_show_with(
+        vec![audio(1, &a, 0)],
+        DEV2_NAME,
+        vec![listed(DEV, DEV_NAME, 2), listed(DEV2, DEV2_NAME, 2)],
+        |c| c.probe = gated_probe,
+    );
+    s.wait_output(DEV2_NAME);
+    s.take_outbound();
+    start(&mut s, 1);
+    s.run(BLOCK * 10);
+    gate(&b);
+    relink_cue(&mut s, 1, &b);
+    map_patch(&mut s, patch_id(), DEV2_NAME);
+    s.run(frames as u64);
+    release(&b);
+    let crossfade = (f64::from(RATE) * 0.01) as usize;
+    assert_heard_in_step(&s, frames, crossfade);
+    s.settle_media();
+    next_start_plays_b(&mut s, DEV2);
+}
+
+/// #900: a cue playing file A on the Mac's output is relinked to file B, then a device comes
+/// back and becomes the Mac's output, so the cue moves there. It plays on from A, in step;
+/// its next start plays B there.
+#[test]
+fn a_cue_playing_file_a_relinked_to_file_b_then_moved_by_a_device_reconnect_plays_on_from_a_in_step()
+ {
+    let frames = 12_000;
+    let a = wav(&ramp(frames));
+    let b = wav(&dc(800, 0.5));
+    let mut s = system_output_show(vec![audio_b(1, &a, 0)]);
+    start(&mut s, 1);
+    s.run(BLOCK * 10);
+    let shift = s.channel(0).len() - s.device_channel(DEV2, 0).len();
+    relink_cue(&mut s, 1, &b);
+    s.settle_media();
+    change_system_output(&mut s, DEV);
+    assert_eq!(s.control().engine().state(id(1)), CueState::Running);
+    s.run(frames as u64 + 2000);
+    let one = s.device_channel(DEV, 0);
+    let two = s.device_channel(DEV2, 0);
+    let both: Vec<f32> = (0..one.len())
+        .map(|t| {
+            one[t]
+                + t.checked_sub(shift)
+                    .and_then(|i| two.get(i))
+                    .copied()
+                    .unwrap_or(0.0)
+        })
+        .collect();
+    let first = both.iter().position(|&v| v != 0.0).unwrap();
+    let unit = 1.0 / 1_048_576.0;
+    for (i, &v) in both[first..first + frames].iter().enumerate() {
+        let want = (i + 1) as f32 * unit;
+        assert!(
+            (v - want).abs() < 2.0 * unit,
+            "sample {i}: {v}, want {want}"
+        );
+    }
+    assert!(heard(&one).len() > 1, "never moved to the new default");
+    next_start_plays_b(&mut s, DEV);
+}

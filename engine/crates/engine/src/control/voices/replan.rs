@@ -247,8 +247,8 @@ fn replan_rest(r: &VoiceRec, env: &Env<'_>) -> Option<MovePlan> {
 
 /// What `o`'s table would be planned from now, when its Audio cue's slices or counts are no
 /// longer what it was planned with and the new ones play. A voice whose cue was pointed at
-/// another file since it started plays its own file on to its end: the voice that would take
-/// over reads the cue's file, so it keeps its plan.
+/// another file since it started plays its own file on to its end with the plan it has: the
+/// cue's slices and counts now are the new file's, for its next start.
 fn edited_plan(o: &VoiceRec, env: &Env<'_>) -> Option<Planned> {
     let planned = o.planned_now()?;
     let cue = cue_of(env, o.cue)?;
@@ -318,9 +318,9 @@ impl Voices {
         let Some(r) = self.recs.get(&id) else {
             return;
         };
-        let (cue, from) = (r.cue, r.plan_of());
+        let (cue, from, own) = (r.cue, r.plan_of(), r.source.clone());
         // Its notices would name a failure the cue does not have.
-        let Ok(made) = self.prepare(cue, from, env, &mut Effects::default()) else {
+        let Ok(made) = self.prepare(cue, from, own.as_deref(), env, &mut Effects::default()) else {
             return;
         };
         if let Some(r) = self.recs.get_mut(&id)

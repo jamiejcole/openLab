@@ -25,8 +25,8 @@ use std::sync::Arc;
 
 use openlab_audio::{
     CommandKind, Curve, DiskStreamer, Event, Fade, FadeShape, FinishReason, GainTarget, MAX_SLICES,
-    Plays, PreparedStream, ShapeDomain, ShapeKind, ShapeSide, ShapedRamp, Slice, StreamHandle,
-    StreamRequest, VoiceId, VoiceStart, total_frames,
+    Media, Plays, PreparedStream, ShapeDomain, ShapeKind, ShapeSide, ShapedRamp, Slice,
+    StreamHandle, StreamRequest, VoiceId, VoiceStart, total_frames,
 };
 use openlab_core::{
     Action, AudioDomain, BrokenReason, Cue, CueEngine, CueId, CueKind, CueLevels, CurveType,
@@ -34,7 +34,7 @@ use openlab_core::{
     ShapeEval, StopFade, Workspace, db_to_gain, seconds_to_samples,
 };
 
-use super::media::{MediaCatalog, Probe};
+use super::media::{self, MediaCatalog, Probe};
 use super::patches::Patches;
 use super::plan::{PlanSpec, cue_slices, cue_slices_from};
 use super::voice_ids::VoiceIds;
@@ -157,6 +157,9 @@ pub struct VoiceRec {
     /// The file its stream reads (the cue's file when the record was made, which a relink
     /// since does not change): probed again when the stream fails.
     media: Option<String>,
+    /// That file as its stream was made from it (known once it has a stream, and for a move to
+    /// another device, the voice's it moves from): a move reads it again, not its cue's file.
+    source: Option<Arc<Source>>,
     /// The id it had before its latest resume: the only old id the mixer can still report an
     /// event under (an end before that resume applied). Older ones go with the next meter read.
     prev_id: Option<VoiceId>,
@@ -438,6 +441,41 @@ struct Ready {
     scale: Scale,
     /// The time and loops its table was planned from, when planned from its cue.
     planned: Option<Box<Planned>>,
+    /// The file it reads.
+    source: Option<Arc<Source>>,
+}
+
+/// A file a voice's stream reads: its probe and what the disk worker opens. The catalog may
+/// forget a file once no cue names it (a relink), while a voice still plays it.
+struct Source {
+    probe: Arc<media::Ready>,
+    /// Never `Media::Reader` (it cannot be read twice).
+    media: Media,
+}
+
+impl Source {
+    /// `None` for a reader, which cannot be opened again.
+    fn of(probe: &Arc<media::Ready>, media: &Media) -> Option<Arc<Self>> {
+        Some(Arc::new(Source {
+            probe: Arc::clone(probe),
+            media: reopen(media)?,
+        }))
+    }
+
+    /// The probe and media to make another stream of it from.
+    fn open(&self) -> Option<(Arc<media::Ready>, Media)> {
+        Some((Arc::clone(&self.probe), reopen(&self.media)?))
+    }
+}
+
+/// `media` to be read again by another stream.
+fn reopen(media: &Media) -> Option<Media> {
+    match media {
+        Media::Path(p) => Some(Media::Path(p.clone())),
+        Media::Preloaded(p) => Some(Media::Preloaded(Arc::clone(p))),
+        Media::Track(t) => Some(Media::Track(t.clone())),
+        Media::Reader(..) => None,
+    }
 }
 
 /// A stream made for a voice.
@@ -877,6 +915,7 @@ fn rec(cue: CueId, run: RunId, preview: bool) -> VoiceRec {
         resumed_at: None,
         stream_failed: false,
         media: None,
+        source: None,
         prev_id: None,
         absent: 0,
         listed: false,
