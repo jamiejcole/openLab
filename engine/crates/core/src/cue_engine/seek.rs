@@ -170,7 +170,11 @@ impl CueEngine {
     /// the run's own and stay; the moved voice tells its length again. A run stopping with a
     /// fade ends where it is; a stale, broken or not yet started run has nothing to move. A run
     /// whose devamp is not answered yet moves once it is (scheduled or ignored).
-    pub(super) fn device_moved(&mut self, cue: CueId, run_id: RunId, cx: &mut Ctx) {
+    ///
+    /// `replan`: the move is for a plan edited while it plays (`Input::PlanEdited`), on the
+    /// same device: the run's length is forgotten paused or not, as the plan the moved voice
+    /// plays may be longer, shorter or loop until devamped; that voice tells it again.
+    pub(super) fn device_moved(&mut self, cue: CueId, run_id: RunId, replan: bool, cx: &mut Ctx) {
         let Some(Slot::Active(run)) = self.slots.get_mut(&cue) else {
             return;
         };
@@ -183,9 +187,10 @@ impl CueEngine {
         // moved voice the same leave; the deadline here stays where it is.
         if run.devamp.is_some_and(|d| d.at.is_none()) {
             run.move_pending = true;
+            run.replan_pending |= replan;
             return;
         }
-        self.move_device(cue, cx);
+        self.move_device(cue, replan, cx);
     }
 
     /// A move held for a devamp (`Run::move_pending`) is made now that the devamp is answered:
@@ -195,12 +200,13 @@ impl CueEngine {
             && std::mem::take(&mut run.move_pending)
             && run.devamp.is_none_or(|d| d.at.is_some())
         {
-            self.move_device(cue, cx);
+            let replan = std::mem::take(&mut run.replan_pending);
+            self.move_device(cue, replan, cx);
         }
     }
 
     /// Moves the run of `cue` to its patch's device now (see [`Self::device_moved`]).
-    fn move_device(&mut self, cue: CueId, cx: &mut Ctx) {
+    fn move_device(&mut self, cue: CueId, replan: bool, cx: &mut Ctx) {
         let now = cx.now;
         let fresh = self.new_run();
         let Some(Slot::Active(run)) = self.slots.get_mut(&cue) else {
@@ -231,6 +237,10 @@ impl CueEngine {
                     from,
                     first,
                 };
+                if replan {
+                    run.length = None;
+                    run.phase = Phase::Action { start, end: None };
+                }
                 run.position(paused)
             }
             None => {

@@ -2,10 +2,10 @@
 
 //! An end time edited while its cue plays (AUD-11, VID-07): the cue's voices end where the new
 //! end is, at once if they are past it, and the cue engine is told the action's new length.
-//! Only the end follows the edit: a voice keeps the start time, slice markers and play counts
-//! it was planned with until its cue starts again, and an end that falls in a slice that loops
-//! (or past a marker the voice's table does not have) is heard from the next start too, as its
-//! disk stream has written those loops ahead.
+//! Only the end follows the edit here: a voice keeps the start time it was planned with until
+//! its cue starts again, and an end alone that falls in a slice that loops (or past a marker
+//! the voice's table does not have) is heard from the next start too, as its disk stream has
+//! written those loops ahead. Slice markers and play counts are followed by `replan.rs`.
 
 use openlab_core::{PlayCount, SliceMarker};
 
@@ -60,6 +60,46 @@ impl Planned {
         openlab_audio::rescale(&[last], from, to, self.info.frames_at(to))
             .first()
             .copied()
+    }
+
+    /// Whether `spec` cuts the file into the slices this was planned with and plays them as
+    /// this did (the trims are not compared: an end time edited is followed on its own, and a
+    /// start time edited is heard from the next start).
+    pub fn same_slices(&self, spec: &PlanSpec<'_>) -> bool {
+        self.slices == spec.slices && self.last == spec.last_slice_play_count
+    }
+
+    /// What a table re-planned from `spec` (the cue's slices and counts, and its end time,
+    /// edited while it plays) is planned from: the start time this was planned with stays.
+    pub fn edited(&self, spec: &PlanSpec<'_>) -> Planned {
+        Planned {
+            start_time: self.start_time,
+            end_time: spec.end_time,
+            slices: spec.slices.to_vec(),
+            last: spec.last_slice_play_count,
+            info: self.info,
+            sealed: false,
+        }
+    }
+
+    /// The table planned from this from the top, in frames at `rate`.
+    pub fn top(&self, rate: NonZeroU32) -> Option<Vec<Slice>> {
+        cue_slices(&self.spec(), &self.info, rate, 0).ok()
+    }
+
+    /// The trims, slices and counts this was planned with.
+    pub fn spec(&self) -> PlanSpec<'_> {
+        PlanSpec {
+            start_time: self.start_time,
+            end_time: self.end_time,
+            slices: &self.slices,
+            last_slice_play_count: self.last,
+        }
+    }
+
+    /// The probe the table was planned against.
+    pub fn info(&self) -> &openlab_audio::MediaInfo {
+        &self.info
     }
 
     /// Whether a table planned from this may grow its last entry.
@@ -158,7 +198,7 @@ impl VoiceRec {
     /// The action's length, in the core's count, once the voice plays its table from sample
     /// `t` on: where it is then plus what is left of the table (after its devamp cuts).
     /// `None` while what is left loops for ever.
-    fn length_from(&self, t: SampleTime) -> Option<u64> {
+    pub(super) fn length_from(&self, t: SampleTime) -> Option<u64> {
         let pos = self.position(t.max(self.start_at))?;
         let played = pos.saturating_sub(self.offset);
         let left = self.table_point(played);
@@ -170,7 +210,7 @@ impl VoiceRec {
             .scale
             .master(left.saturating_add(rest))
             .saturating_sub(self.scale.master(left));
-        Some(pos.saturating_add(rest).saturating_add(self.delay))
+        Some(pos.saturating_add(rest).saturating_add_signed(self.delay))
     }
 }
 
@@ -309,7 +349,7 @@ impl Voices {
                         fx.feedback.push(Input::ActionLength {
                             cue: r.cue,
                             run: r.run,
-                            frames: r.offset.saturating_add(r.delay).saturating_add(rest),
+                            frames: r.offset.saturating_add_signed(r.delay).saturating_add(rest),
                         });
                     }
                 }
