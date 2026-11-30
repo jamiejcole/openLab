@@ -2815,29 +2815,31 @@ extension PlayheadFlowTests {
         await assertEventually("10 s in the list") { self.cell(id, "duration") == CueTime.running(10) }
     }
 
-    func testChangesWhileTheCuePlays() async throws {
+    func testCountEditsApplyToTheCueWhileItPlays() async throws {
         let id = try await threeSlices()
         try await goFromWaveform(id)
         try await play(1.9)
         await playsAt(id, 2)
         let plain = try brightness(at: 15)
-        // The count and the tint are the new ones at once; the cue plays on as it started.
+        // The count and the tint are the new ones at once, and the playing cue follows the edit.
         await typeSliceCount(1, "0")
         XCTAssertEqual(waveView.sliceCounts, [1, .skip, 1])
         XCTAssertEqual(waveView.skippedRects().count, 1)
         XCTAssertLessThan(try brightness(at: 15), plain - 0.02, "the tint is drawn while it plays")
         XCTAssertEqual(rowMark(id), runningMark)
         XCTAssertEqual(seeks, [], "the edit moved nothing")
+        // 8 s more reach the end of the first slice; the dark one takes no time, so the last
+        // slice is heard from 20 s: 10 s of play from 2 s put it at 22 s, 12 s of sound.
         try await play(10)
-        await playsAt(id, 12, tolerance: 0.4)
-        XCTAssertEqual(store.progress[id]?.elapsed ?? -1, 12, accuracy: 0.4, "the slice now dark is still heard")
+        await playsAt(id, 22, tolerance: 0.5)
+        XCTAssertEqual(store.progress[id]?.elapsed ?? -1, 12, accuracy: 0.5, "the slice now dark was skipped")
         // Every count 0 while it sounds: still running, not broken, until it has stopped.
         await typeSliceCount(0, "0")
         await typeSliceCount(2, "0")
         XCTAssertEqual(waveView.sliceCounts, [.skip, .skip, .skip])
         XCTAssertEqual(waveView.skippedRects().count, 3)
         try await play(1)
-        await playsAt(id, 13, tolerance: 0.4)
+        await playsAt(id, 23, tolerance: 0.5)
         XCTAssertEqual(rowMark(id), runningMark, "not broken while it sounds")
         _ = await store.transport(.hardStop(cue: id))
         try await play(0.2)

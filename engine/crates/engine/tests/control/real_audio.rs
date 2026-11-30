@@ -1146,11 +1146,16 @@ fn frames_heard(out: &[f32], at: usize, n: usize) -> Vec<usize> {
         .collect()
 }
 
-/// Asserts the samples from `at` are exactly the file frames of `ranges` one after another
-/// (so a join between two ranges has no gap, repeat or other sample), then silence.
-fn assert_plays(s: &OfflineShow, at: usize, ranges: &[std::ops::Range<usize>], what: &str) {
+/// Asserts the samples from `at` are exactly the file frames of `ranges` one after another (so
+/// a join between two ranges has no gap, repeat, blend or other sample); what follows is not
+/// looked at.
+fn assert_heard(s: &OfflineShow, at: usize, ranges: &[std::ops::Range<usize>], what: &str) {
     let want: Vec<usize> = ranges.iter().cloned().flatten().collect();
     let out = s.channel(0);
+    assert!(
+        out.len() >= at + want.len(),
+        "{what}: not rendered that far"
+    );
     let got = frames_heard(&out, at, want.len());
     if let Some(p) = (0..want.len()).find(|&p| got[p] != want[p]) {
         panic!(
@@ -1158,8 +1163,16 @@ fn assert_plays(s: &OfflineShow, at: usize, ranges: &[std::ops::Range<usize>], w
             got[p], want[p]
         );
     }
+}
+
+/// Asserts the samples from `at` are exactly the file frames of `ranges` one after another
+/// (so a join between two ranges has no gap, repeat or other sample), then silence.
+fn assert_plays(s: &OfflineShow, at: usize, ranges: &[std::ops::Range<usize>], what: &str) {
+    assert_heard(s, at, ranges, what);
+    let want: usize = ranges.iter().map(|r| r.len()).sum();
+    let out = s.channel(0);
     assert!(
-        out[at + want.len()..].iter().all(|&v| v == 0.0),
+        out[at + want..].iter().all(|&v| v == 0.0),
         "{what}: silence after the last slice"
     );
 }
@@ -1281,10 +1294,10 @@ fn a_skipped_slice_is_joined_without_a_click_when_the_file_is_resampled() {
     assert_eq!(s.stalls(), 0);
 }
 
-/// Flow: changes while the cue plays. A play count changed while the cue plays does not touch
-/// the voice that is sounding: it plays on, sample for sample, with the plan it started with,
-/// every slice skipped included (the cue is running, not broken, until it has stopped). The next
-/// start plays the new plan.
+/// Flow: changes while the cue plays. A play count changed while the cue plays is heard at once:
+/// a slice ahead set to 0 is skipped, sample-exact. One that leaves nothing to play does not
+/// touch the voice that is sounding: it plays on with the plan it had (the cue is running, not
+/// broken, until it has stopped). The next start plays the new plan.
 #[test]
 fn changes_while_the_cue_plays() {
     let c = three_slices(10, [ONCE, ONCE, ONCE], false);
@@ -1296,12 +1309,7 @@ fn changes_while_the_cue_plays() {
     set_counts(&mut s, 10, [SKIP, SKIP, SKIP]);
     assert_eq!(state(&s, 10), CueState::Running, "it plays on");
     s.run(3 * u64::from(R48));
-    assert_plays(
-        &s,
-        at,
-        std::slice::from_ref(&(0..96_000)),
-        "the run under way",
-    );
+    assert_plays(&s, at, &[0..24_000, 48_000..96_000], "the run under way");
     // Stopped, it shows what the edit made of it: no part of it plays.
     assert_eq!(state(&s, 10), CueState::Broken);
     assert_eq!(
@@ -1321,6 +1329,355 @@ fn changes_while_the_cue_plays() {
         std::slice::from_ref(&(24_000..48_000)),
         "the next start",
     );
+}
+
+/// Cue `n`'s slice markers and play counts become `marks` (time in seconds, count of the slice
+/// the marker ends) and `last`, by the edit the app's waveform and count fields send: the
+/// kind's `slices` and `last_slice_play_count` alone.
+fn set_slices(s: &mut OfflineShow, n: u128, marks: &[(f64, PlayCount)], last: PlayCount) {
+    let slices: Vec<serde_json::Value> = marks
+        .iter()
+        .map(|(time, count)| serde_json::json!({ "time": time, "play_count": count }))
+        .collect();
+    let fields = serde_json::json!({ "slices": slices, "last_slice_play_count": last });
+    command(
+        s,
+        &format!(
+            r#"{{"type":"set_cue_property","id":"{}","property":{{"type":"kind_fields","value":{fields}}}}}"#,
+            uuid(n)
+        ),
+    );
+}
+
+/// Cue `n`: two seconds of [`index_wav`] with no slices, played once, streamed or preloaded.
+fn plain_index(n: u128, preloaded: bool) -> Cue {
+    let mut c = three_slices(n, [ONCE, ONCE, ONCE], preloaded);
+    if let CueKind::Audio { slices, .. } = &mut c.kind {
+        slices.clear();
+    }
+    c
+}
+
+const ENDLESS: PlayCount = PlayCount::Endless;
+
+/// Flow: a cue playing before a new slice boundary, slice set to infinite loops → the playhead
+/// loops that slice. A marker put at 1 s, ahead of the playhead, the slice it ends set to loop
+/// until devamped: the sound plays on to the marker and loops back to the start, sample-exact
+/// (nothing repeated, skipped or blended where the new plan takes over), from disk and from
+/// memory; the cue keeps running past the old end.
+#[test]
+fn a_cue_playing_before_a_new_slice_boundary_set_to_infinite_loops_loops_that_slice() {
+    for preloaded in [false, true] {
+        let what = format!("preloaded {preloaded}");
+        let mut s = app_show(&[plain_index(10, preloaded)], R48);
+        let at = go_app(&mut s);
+        s.run(Q as u64);
+        set_slices(&mut s, 10, &[(1.0, ENDLESS)], ONCE);
+        assert_eq!(state(&s, 10), CueState::Running, "{what}");
+        s.run(4 * u64::from(R48));
+        let pass = 0..48_000;
+        assert_heard(
+            &s,
+            at,
+            &[pass.clone(), pass.clone(), pass.clone(), pass],
+            &what,
+        );
+        assert_eq!(state(&s, 10), CueState::Running, "{what}: it loops on");
+        assert_eq!(s.stalls(), 0, "{what}");
+    }
+}
+
+/// A loop end put exactly where the sound is when the edit takes over (the swap, a block and a
+/// tenth of a second after the edit's last rendered sample): the pass ends there and the loop
+/// goes on. The frame before the marker is followed by the loop's first, never by the marker's
+/// frame, and nothing is blended at the seam.
+#[test]
+fn a_loop_end_put_exactly_where_the_sound_is_loops_there() {
+    let mut s = app_show(&[plain_index(10, false)], R48);
+    let at = go_app(&mut s) as u64;
+    let edit = at + 24_000 - 4_800 - B;
+    s.run_until(edit - 1);
+    assert_eq!(s.rendered(), edit, "the edit is handled on this sample");
+    set_slices(&mut s, 10, &[(0.5, ENDLESS)], ONCE);
+    s.run(2 * u64::from(R48));
+    assert_heard(
+        &s,
+        at as usize,
+        &[0..24_000, 0..24_000, 0..24_000],
+        "looped at the point",
+    );
+    assert_eq!(state(&s, 10), CueState::Running);
+    assert_eq!(s.stalls(), 0);
+}
+
+/// Flow: a loop count changed on the slice being played → the new count applies from the
+/// current pass. The middle slice plays four times; in its second pass the count becomes three:
+/// one pass more, then on to the end, sample-exact, and the cue ends where the new plan does
+/// (its auto-follow fires there, once, not at the old end). A slice looping until devamped, in
+/// its third pass, set to two: the pass under way is its last.
+#[test]
+fn a_loop_count_changed_on_the_slice_being_played_applies_from_the_current_pass() {
+    let pass = || 24_000..48_000;
+    for (from, to, edit_at, passes) in [
+        (
+            PlayCount::from(4),
+            PlayCount::from(3),
+            24_000 + 24_000 + 6_000,
+            3,
+        ),
+        (ENDLESS, PlayCount::from(2), 24_000 + 2 * 24_000 + 6_000, 3),
+    ] {
+        let what = format!("{from:?} to {to:?}");
+        let mut c = three_slices(10, [ONCE, from, ONCE], false);
+        c.continue_mode = ContinueMode::AutoFollow;
+        let mut s = app_show(&[c, audio(11, &dc_wav(4_800), 1)], R48);
+        let at = go_app(&mut s);
+        s.run(edit_at);
+        set_counts(&mut s, 10, [ONCE, to, ONCE]);
+        s.run(4 * u64::from(R48));
+        let plan: Vec<std::ops::Range<usize>> = std::iter::once(0..24_000)
+            .chain(std::iter::repeat_n(pass(), passes))
+            .chain(std::iter::once(48_000..96_000))
+            .collect();
+        assert_plays(&s, at, &plan, &what);
+        assert_eq!(state(&s, 10), CueState::Idle, "{what}");
+        followed_once_at(&s, at + 24_000 * (passes + 3), &what);
+        assert_eq!(s.stalls(), 0, "{what}");
+    }
+}
+
+/// Flow: a slice removed while it loops → playback continues forward from the playhead with
+/// no click or gap. The middle slice (0.5–1 s) loops; in its third pass the marker that ends it
+/// is removed: the sound goes on forward from where it is, through 1 s to the end of the file,
+/// sample-exact, and the cue ends there. Also with a ring of 20 ms, which its disk worker is
+/// refilling whenever the edit comes.
+#[test]
+fn a_slice_removed_while_it_loops_continues_forward_from_the_playhead_with_no_click_or_gap() {
+    for ring_ms in [None, Some(20)] {
+        let what = format!("ring {ring_ms:?}");
+        let ws = workspace(vec![]);
+        let mut c = config_at(&ws, R48, B);
+        if let Some(ms) = ring_ms {
+            c.streamer.buffer_ms = ms;
+        }
+        let mut s = OfflineShow::new(ws, mixer_config_at(R48, B), c).unwrap();
+        s.settle_media();
+        add(&mut s, &three_slices(10, [ONCE, ENDLESS, ONCE], false), 0);
+        let at = go_app(&mut s);
+        s.run(24_000 + 2 * 24_000 + 6_000);
+        set_slices(&mut s, 10, &[(0.5, ONCE)], ONCE);
+        s.run(3 * u64::from(R48));
+        assert_plays(
+            &s,
+            at,
+            &[0..24_000, 24_000..48_000, 24_000..48_000, 24_000..96_000],
+            &what,
+        );
+        assert_eq!(state(&s, 10), CueState::Idle, "{what}");
+        assert_eq!(s.stalls(), 0, "{what}");
+    }
+}
+
+/// The same edit landing just before the end of a pass of the loop (the swap a little less
+/// than a crossfade before it): the old voice would loop back while it fades out under the new
+/// one going on. The new plan takes over on the pass's end instead, so the loop's last pass is
+/// whole and the sound goes on forward from the loop's start, every sample one file frame.
+#[test]
+fn a_slice_removed_just_before_the_end_of_a_pass_takes_over_on_that_end() {
+    let mut s = app_show(&[three_slices(10, [ONCE, ENDLESS, ONCE], false)], R48);
+    let at = go_app(&mut s) as u64;
+    // The swap is 320 frames before the end of the third pass (sample 96_000 of the cue).
+    let edit = at + 96_000 - 320 - 4_800 - B;
+    s.run_until(edit - 1);
+    assert_eq!(s.rendered(), edit, "the edit is handled on this sample");
+    set_slices(&mut s, 10, &[(0.5, ONCE)], ONCE);
+    s.run(3 * u64::from(R48));
+    assert_plays(
+        &s,
+        at as usize,
+        &[
+            0..24_000,
+            24_000..48_000,
+            24_000..48_000,
+            24_000..48_000,
+            24_000..96_000,
+        ],
+        "on the end of the pass",
+    );
+    assert_eq!(s.stalls(), 0);
+}
+
+/// A count changed while the cue is paused in the slice: the cue stays paused, and its resume
+/// plays on from where it froze with the new count from the pass under way; it ends where the
+/// new plan does (its auto-follow there, once), not at the old end.
+#[test]
+fn a_loop_count_changed_while_paused_applies_on_the_resume() {
+    let mut c = three_slices(10, [ONCE, PlayCount::from(4), ONCE], false);
+    c.continue_mode = ContinueMode::AutoFollow;
+    let mut s = app_show(&[c, audio(11, &dc_wav(4_800), 1)], R48);
+    let at = go_app(&mut s);
+    s.run(24_000 + 24_000 + 6_000);
+    let paused = s.now() as usize;
+    s.transport(TransportAction::Pause { cue: id(10) });
+    s.run(Q as u64);
+    set_counts(&mut s, 10, [ONCE, PlayCount::from(3), ONCE]);
+    assert_eq!(state(&s, 10), CueState::Paused);
+    s.run(Q as u64);
+    let resumed = s.now() as usize;
+    s.transport(TransportAction::Resume { cue: id(10) });
+    s.run(4 * u64::from(R48));
+    let plan: Vec<usize> = std::iter::once(0..24_000)
+        .chain(std::iter::repeat_n(24_000..48_000, 3))
+        .chain(std::iter::once(48_000..96_000))
+        .flatten()
+        .collect();
+    let played = paused - at;
+    let left = plan.len() - played;
+    // Past the resume's declick, the frames after the pause point in the new plan.
+    let out = s.channel(0);
+    let heard = frames_heard(&out, resumed + 480, left - 480);
+    assert_eq!(heard, plan[played + 480..], "resumed in the new plan");
+    assert!(out[resumed + left..].iter().all(|&v| v == 0.0));
+    assert_eq!(state(&s, 10), CueState::Idle);
+    followed_once_at(&s, resumed + left, "paused");
+    assert_eq!(s.stalls(), 0);
+
+    // Set to loop until devamped while paused: the old end is gone, so the resumed cue loops
+    // on past it.
+    let c = three_slices(10, [ONCE, PlayCount::from(4), ONCE], false);
+    let mut s = app_show(&[c], R48);
+    go_app(&mut s);
+    s.run(24_000 + 24_000 + 6_000);
+    s.transport(TransportAction::Pause { cue: id(10) });
+    s.run(Q as u64);
+    set_counts(&mut s, 10, [ONCE, ENDLESS, ONCE]);
+    s.run(Q as u64);
+    let resumed = s.now() as usize;
+    s.transport(TransportAction::Resume { cue: id(10) });
+    s.run(5 * u64::from(R48));
+    assert_eq!(state(&s, 10), CueState::Running, "loops past the old end");
+    let out = s.channel(0);
+    assert_eq!(
+        frames_heard(&out, resumed + 4 * u64::from(R48) as usize, 1)[0] / 24_000,
+        1,
+        "still in the loop"
+    );
+}
+
+/// A slice edit whose new stream cannot be read in time (its file's volume stalls opens): the
+/// cue plays on with the plan it had, sample for sample, the operator is told once, and once
+/// the volume answers the edit is tried again and heard.
+#[test]
+fn a_slice_edit_whose_file_stalls_plays_on_then_is_heard_once_it_can_be_read() {
+    let ws = workspace(vec![]);
+    let mut c = config_at(&ws, R48, B);
+    c.streamer.before_open = gated_open;
+    let mut s = OfflineShow::new(ws, mixer_config_at(R48, B), c).unwrap();
+    s.settle_media();
+    let cue = plain_index(10, false);
+    let CueKind::Audio {
+        media: Some(media), ..
+    } = &cue.kind
+    else {
+        panic!("no file");
+    };
+    let path = PathBuf::from(media.as_str());
+    add(&mut s, &cue, 0);
+    let at = go_app(&mut s);
+    s.run(4 * B);
+    s.take_outbound();
+    gate(&path);
+    set_slices(&mut s, 10, &[(1.0, ENDLESS)], ONCE);
+    // Unsettled: the driver would wait for the stalled stream. The ring the old voice plays
+    // from holds two seconds, so it never runs dry meanwhile.
+    s.run_unsettled(Q as u64 * 2);
+    let told: Vec<String> = warnings(&s.take_outbound())
+        .into_iter()
+        .filter_map(|w| match w {
+            WireWarning::Notice { code, message, .. } if code == "move_delayed" => Some(message),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(told.len(), 1, "{told:?}");
+    assert!(told[0].contains("slices"), "{told:?}");
+    assert_eq!(state(&s, 10), CueState::Running);
+    release(&path);
+    s.run(3 * u64::from(R48));
+    assert_heard(
+        &s,
+        at,
+        &[0..48_000, 0..48_000, 0..48_000],
+        "the old plan, then the loop",
+    );
+    assert_eq!(state(&s, 10), CueState::Running);
+}
+
+/// A slice edit whose stream cannot be made (the open-stream limit is reached): the cue is not
+/// broken by it. It plays on with the plan it had, sample for sample, and its action ends where
+/// that plan does (the old end is told again, so an auto-follow keeps its sample).
+#[test]
+fn a_slice_edit_at_the_stream_limit_leaves_the_cue_playing_its_plan() {
+    let ws = workspace(vec![]);
+    let mut c = config_at(&ws, R48, B);
+    c.prime_cues = 0;
+    c.streamer.max_streams = 1;
+    let mut s = OfflineShow::new(ws, mixer_config_at(R48, B), c).unwrap();
+    s.settle_media();
+    add(&mut s, &three_slices(10, [ONCE, ONCE, ONCE], false), 0);
+    let at = go_app(&mut s);
+    s.run(Q as u64);
+    s.take_outbound();
+    set_counts(&mut s, 10, [ONCE, SKIP, ONCE]);
+    s.run(Q as u64);
+    assert_eq!(state(&s, 10), CueState::Running);
+    assert_eq!(
+        s.control().engine().next_deadline(),
+        Some(at as u64 + 96_000),
+        "the old end"
+    );
+    let told: Vec<String> = warnings(&s.take_outbound())
+        .into_iter()
+        .filter_map(|w| match w {
+            WireWarning::Notice { code, message, .. } if code == "move_delayed" => Some(message),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(told.len(), 1, "{told:?}");
+    // The cause is the stream that could not be made, not a slow read.
+    assert!(
+        told[0].contains("could not be streamed") && !told[0].contains("in time"),
+        "{told:?}"
+    );
+    s.run(3 * u64::from(R48));
+    assert_plays(
+        &s,
+        at,
+        std::slice::from_ref(&(0..96_000)),
+        "the plan it had",
+    );
+    assert_eq!(state(&s, 10), CueState::Idle);
+}
+
+/// A cue loaded to a time, its loop count changed before GO: the start plays the new plan.
+#[test]
+fn a_loaded_cue_starts_with_counts_edited_after_the_load() {
+    let mut s = app_show(&[three_slices(10, [ONCE, ONCE, ONCE], false)], R48);
+    s.transport(TransportAction::Load {
+        cue: id(10),
+        at: 0.25,
+    });
+    s.run(B);
+    assert_eq!(state(&s, 10), CueState::Loaded);
+    set_counts(&mut s, 10, [ENDLESS, ONCE, ONCE]);
+    let at = crate::show::start(&mut s, 10) as usize;
+    s.run(2 * u64::from(R48));
+    assert_heard(
+        &s,
+        at,
+        &[12_000..24_000, 0..24_000, 0..24_000],
+        "the loaded point, then the loop",
+    );
+    assert_eq!(state(&s, 10), CueState::Running);
 }
 
 /// Cue `n`'s end time becomes `end` (seconds; `None`: the file's end) by the edit the Time &
@@ -1929,4 +2286,215 @@ fn integrated_fades_follow_each_curve_sample_by_sample() {
         );
         assert!(out[at + len..].iter().all(|&v| v == 0.0), "{curve:?}");
     }
+}
+
+/// Cue 10 (see [`three_slices`]) with slice 1 played four times, auto-following cue 11 on
+/// output 1, 6000 frames into slice 1's second pass, then `edit` made while it is paused or
+/// just before the pause (`edit` pauses it, and returns the sample it paused on); resumed, it
+/// must play `plan` (file frames) on from where it froze, end where that plan does and
+/// auto-follow once there.
+fn assert_resumed_in(
+    edit: impl FnOnce(&mut OfflineShow) -> usize,
+    plan: &[std::ops::Range<usize>],
+) {
+    let mut c = three_slices(10, [ONCE, PlayCount::from(4), ONCE], false);
+    c.continue_mode = ContinueMode::AutoFollow;
+    let mut s = app_show(&[c, audio(11, &dc_wav(4_800), 1)], R48);
+    let at = go_app(&mut s);
+    s.run(24_000 + 24_000 + 6_000);
+    let paused = edit(&mut s);
+    assert_eq!(state(&s, 10), CueState::Paused);
+    let played = paused - at;
+    let plan: Vec<usize> = plan.iter().cloned().flatten().collect();
+    let left = plan.len() - played;
+    let resumed = s.now() as usize;
+    s.transport(TransportAction::Resume { cue: id(10) });
+    s.run(4 * u64::from(R48));
+    // Past the resume's declick, the frames after the pause point in the plan.
+    let out = s.channel(0);
+    let heard = frames_heard(&out, resumed + 480, left - 480);
+    assert_eq!(heard, plan[played + 480..], "resumed in the plan");
+    assert!(out[resumed + left..].iter().all(|&v| v == 0.0));
+    assert_eq!(state(&s, 10), CueState::Idle);
+    followed_once_at(&s, resumed + left, "resumed");
+    assert_eq!(s.stalls(), 0);
+}
+
+/// #886 review H2: two count changes while the cue is paused: the resume plays the second,
+/// counted from the pass under way, and ends where it does. Set to loop until devamped by
+/// the second, the cue loops on past every old end.
+#[test]
+fn a_second_loop_count_change_while_paused_is_the_one_heard_on_the_resume() {
+    let plan = [0..24_000, 24_000..48_000, 24_000..48_000, 48_000..96_000];
+    assert_resumed_in(
+        |s| {
+            let paused = s.now() as usize;
+            s.transport(TransportAction::Pause { cue: id(10) });
+            s.run(Q as u64);
+            set_counts(s, 10, [ONCE, PlayCount::from(3), ONCE]);
+            s.run(Q as u64);
+            set_counts(s, 10, [ONCE, PlayCount::from(2), ONCE]);
+            s.run(Q as u64);
+            paused
+        },
+        &plan,
+    );
+
+    let c = three_slices(10, [ONCE, PlayCount::from(4), ONCE], false);
+    let mut s = app_show(&[c], R48);
+    go_app(&mut s);
+    s.run(24_000 + 24_000 + 6_000);
+    s.transport(TransportAction::Pause { cue: id(10) });
+    s.run(Q as u64);
+    set_counts(&mut s, 10, [ONCE, PlayCount::from(3), ONCE]);
+    s.run(Q as u64);
+    set_counts(&mut s, 10, [ONCE, ENDLESS, ONCE]);
+    s.run(Q as u64);
+    let resumed = s.now() as usize;
+    s.transport(TransportAction::Resume { cue: id(10) });
+    s.run(5 * u64::from(R48));
+    assert_eq!(state(&s, 10), CueState::Running, "loops past the old ends");
+    let out = s.channel(0);
+    assert_eq!(
+        frames_heard(&out, resumed + 4 * u64::from(R48) as usize, 1)[0] / 24_000,
+        1,
+        "still in the loop"
+    );
+}
+
+/// #886 review M1: a count changed, then the cue paused before the new plan takes over (0.1 s
+/// after the edit): the resume plays the edit from where the sound froze, not the old plan.
+#[test]
+fn a_count_changed_then_paused_before_it_takes_over_is_heard_on_the_resume() {
+    let plan = [0..24_000, 24_000..48_000, 24_000..48_000, 48_000..96_000];
+    assert_resumed_in(
+        |s| {
+            set_counts(s, 10, [ONCE, PlayCount::from(2), ONCE]);
+            s.run(B);
+            let paused = s.now() as usize;
+            s.transport(TransportAction::Pause { cue: id(10) });
+            s.run(Q as u64);
+            paused
+        },
+        &plan,
+    );
+}
+
+/// #886 review M1: a devamp answered before a count edit takes over (0.1 s after the edit): the
+/// sound leaves the loop at the end of the pass into the edited plan, here a slice now looping
+/// until devamped, and the cue runs on there (the old plan's end is not kept).
+#[test]
+fn a_devamp_before_a_count_edit_takes_over_leaves_into_the_edited_plan() {
+    let vamp = three_slices(10, [ENDLESS, ONCE, ONCE], false);
+    let devamp = cue(
+        12,
+        CueKind::Devamp {
+            target: Some(id(10)),
+            start_next_cue: false,
+            stop_target_when_slice_ends: false,
+            devamp_mode: openlab_core::DevampMode::CurrentSlice,
+        },
+    );
+    let mut s = app_show(&[vamp, devamp], R48);
+    let at = crate::show::start(&mut s, 10) as usize;
+    // Into the second pass of the loop, the edit, then the devamp.
+    s.run(30_000);
+    set_counts(&mut s, 10, [ENDLESS, ENDLESS, ONCE]);
+    s.run(B);
+    crate::show::start(&mut s, 12);
+    s.run(3 * u64::from(R48));
+    assert_heard(
+        &s,
+        at,
+        &[
+            0..24_000,
+            0..24_000,
+            24_000..48_000,
+            24_000..48_000,
+            24_000..48_000,
+        ],
+        "the loop left into the edited plan",
+    );
+    assert_eq!(state(&s, 10), CueState::Running, "the old end is not kept");
+    assert_eq!(s.stalls(), 0);
+}
+
+/// A playing cue pointed at another file (a relink) plays its own file on to its end; a count
+/// edited after that does not move it onto the new file mid-play: it plays its old file and
+/// plan to their end, sample-exact.
+#[test]
+fn a_count_edited_after_a_relink_of_the_playing_file_plays_the_old_file_on() {
+    let c = three_slices(10, [ONCE, PlayCount::from(4), ONCE], false);
+    let mut s = app_show(&[c], R48);
+    let at = go_app(&mut s);
+    s.run(24_000 + 6_000);
+    let other = dc_wav(4 * R48 as usize);
+    let rid = s.request_id();
+    let replies = s.send(ClientMessage::Command {
+        id: rid,
+        command: Box::new(openlab_core::Command::SetCueProperty {
+            id: id(10),
+            property: openlab_core::CueProperty::Media {
+                value: Some(openlab_core::MediaRef::new(other.to_str().unwrap())),
+            },
+        }),
+        coalesce: None,
+    });
+    assert!(
+        replies.iter().any(|m| matches!(
+            m,
+            ServerMessage::Result {
+                outcome: Outcome::Ok(_),
+                ..
+            }
+        )),
+        "{replies:?}"
+    );
+    s.settle_media();
+    set_counts(&mut s, 10, [ONCE, ENDLESS, ONCE]);
+    s.run(3 * u64::from(R48));
+    assert_plays(
+        &s,
+        at,
+        &[
+            0..24_000,
+            24_000..48_000,
+            24_000..48_000,
+            24_000..48_000,
+            24_000..48_000,
+            48_000..96_000,
+        ],
+        "the old file and plan",
+    );
+    assert_eq!(state(&s, 10), CueState::Idle);
+}
+
+/// A count edit undone before it takes over (0.1 s after it): the cue plays its plan as it
+/// was, and an end time moved after that cuts that plan where the new end is, sample-exact.
+#[test]
+fn a_count_edit_undone_before_it_takes_over_leaves_the_plan_as_it_was() {
+    let c = three_slices(10, [ONCE, PlayCount::from(4), ONCE], false);
+    let mut s = app_show(&[c], R48);
+    let at = go_app(&mut s);
+    s.run(24_000 + 24_000 + 6_000);
+    set_counts(&mut s, 10, [ONCE, PlayCount::from(2), ONCE]);
+    s.run(B);
+    set_counts(&mut s, 10, [ONCE, PlayCount::from(4), ONCE]);
+    s.run(u64::from(R48));
+    set_end(&mut s, 10, Some(1.75));
+    s.run(3 * u64::from(R48));
+    assert_plays(
+        &s,
+        at,
+        &[
+            0..24_000,
+            24_000..48_000,
+            24_000..48_000,
+            24_000..48_000,
+            24_000..48_000,
+            48_000..84_000,
+        ],
+        "the plan as it was, cut at the new end",
+    );
+    assert_eq!(state(&s, 10), CueState::Idle);
 }
