@@ -10,8 +10,8 @@ use std::sync::{OnceLock, PoisonError};
 
 use openlab_audio::MixerConfig;
 use openlab_core::protocol::{
-    RuntimeChange, ServerMessage, TransportAction, WireBrokenReason, WireCueState, WireWarning,
-    decode_server, encode_server,
+    ClientMessage, Outcome, RuntimeChange, ServerMessage, TransportAction, WireBrokenReason,
+    WireCueState, WireWarning, decode_server, encode_server,
 };
 use openlab_core::{
     ContinueMode, Crosspoint, Cue, CueColor, CueId, CueKind, CueLevels, CueList, CueListId,
@@ -294,6 +294,32 @@ pub fn start(s: &mut OfflineShow, n: u128) -> u64 {
     let at = s.now();
     s.transport(TransportAction::Start { cue: id(n) });
     at
+}
+
+/// Points cue `n` at the file `media` (a relink, also while it plays); the edit must be
+/// accepted.
+pub fn set_media(s: &mut OfflineShow, n: u128, media: &str) {
+    let rid = s.request_id();
+    let replies = s.send(ClientMessage::Command {
+        id: rid,
+        command: Box::new(openlab_core::Command::SetCueProperty {
+            id: id(n),
+            property: openlab_core::CueProperty::Media {
+                value: Some(MediaRef::new(media)),
+            },
+        }),
+        coalesce: None,
+    });
+    let ok = replies.iter().any(|m| {
+        matches!(
+            m,
+            ServerMessage::Result {
+                outcome: Outcome::Ok(_),
+                ..
+            }
+        )
+    });
+    assert!(ok, "{replies:?}");
 }
 
 /// Writes a mono 32-bit float WAV at [`RATE`] to a fresh file.

@@ -12,7 +12,8 @@
 
 use crate::show::*;
 use openlab_core::protocol::{
-    RuntimeChange, ServerMessage, TransportAction, WireCueState, WireWarning,
+    ClientMessage, RuntimeChange, ServerMessage, TransportAction, WireBrokenReason, WireCueState,
+    WireWarning,
 };
 use openlab_core::{ContinueMode, CueKind, CueState, FadeCurve, FadeSpec};
 use openlab_engine::control::offline::OfflineShow;
@@ -834,4 +835,261 @@ fn click_past_the_end_trim_of_a_cue_played_three_times_plays_its_other_two_passe
     plays_from(&ch, swap + XFADE, swap + 3200, 800.0 + XFADE as f64);
     plays_from(&ch, swap + 3200, swap + 6400, 800.0);
     assert_eq!(last_nonzero(&ch), Some(swap + 6399));
+}
+
+/// Cue 1, once idle, started again: it plays the file it was relinked to (`dc` 0.5).
+fn next_start_plays_the_new_file(s: &mut OfflineShow) {
+    assert_eq!(state(s, 1), CueState::Idle);
+    let at = start(s, 1) as usize;
+    s.run(800);
+    let ch = s.channel(0);
+    let heard: Vec<f32> = ch[at..].iter().copied().filter(|&v| v != 0.0).collect();
+    assert!(heard.len() > 700, "{}", heard.len());
+    assert!(
+        heard.iter().all(|&v| v == 0.5),
+        "the next start plays the new file"
+    );
+}
+
+/// The `code`s of the notices among `msgs`.
+fn notices(msgs: &[ServerMessage]) -> Vec<String> {
+    warnings(msgs)
+        .into_iter()
+        .filter_map(|w| match w {
+            WireWarning::Notice { code, .. } => Some(code),
+            _ => None,
+        })
+        .collect()
+}
+
+/// #902: a cue playing file A is pointed at file B while it plays (a relink), then clicked in
+/// its waveform. It jumps within A, sample for sample, and plays A on to its end; its next
+/// start plays B.
+#[test]
+fn a_cue_playing_file_a_relinked_to_file_b_then_clicked_in_its_waveform_jumps_within_a() {
+    let a = wav(&ramp(8000));
+    let b = wav(&dc(16_000, 0.5));
+    let mut s = show(workspace(vec![audio(1, &a, 0)]));
+    let at = start(&mut s, 1) as usize;
+    s.run(1600);
+    set_media(&mut s, 1, b.to_str().unwrap());
+    s.settle_media();
+    s.take_outbound();
+    let msgs = seek(&mut s, 1, 0.75);
+    s.run(3000);
+    let msgs = [msgs, s.take_outbound()].concat();
+    let ch = s.channel(0);
+    let swap = jump(&ch, at);
+    plays_from(&ch, at, swap, 0.0);
+    // A from the point clicked, to its end.
+    plays_from(&ch, swap + XFADE, swap + 2000, 6000.0 + XFADE as f64);
+    assert_eq!(last_nonzero(&ch), Some(swap + 1999));
+    assert!(notices(&msgs).is_empty(), "{:?}", notices(&msgs));
+    next_start_plays_the_new_file(&mut s);
+}
+
+/// #902: the same with a drag in the waveform (a burst of seeks, each replacing the one still
+/// waiting): it settles within A at the last point.
+#[test]
+fn a_cue_playing_file_a_relinked_to_file_b_then_dragged_in_its_waveform_moves_within_a() {
+    let a = wav(&ramp(8000));
+    let b = wav(&dc(16_000, 0.5));
+    let mut s = show(workspace(vec![audio(1, &a, 0)]));
+    start(&mut s, 1);
+    s.run(800);
+    set_media(&mut s, 1, b.to_str().unwrap());
+    s.settle_media();
+    for k in 0..20u32 {
+        seek(&mut s, 1, 0.3 + f64::from(k) / 100.0);
+        s.step();
+    }
+    s.run(1200);
+    let ch = s.channel(0);
+    let n = ch.len();
+    // Within A on from the last point (0.49 s): its frames one after another.
+    let tail = frame(ch[n - 1]).unwrap();
+    plays_from(&ch, n - 400, n, tail - 399.0);
+    assert!(tail > 3920.0 && tail < 5200.0, "{tail}");
+    s.run(8000);
+    let ch = s.channel(0);
+    assert_eq!(last_nonzero(&ch).and_then(|i| frame(ch[i])), Some(7999.0));
+    next_start_plays_the_new_file(&mut s);
+}
+
+/// #902: a paused cue playing file A is pointed at file B, then moved to a time (a click in
+/// its waveform, a load to a time of a paused cue): it stays paused, and on its resume plays
+/// on within A from there; its next start plays B.
+#[test]
+fn a_paused_cue_relinked_to_file_b_then_moved_to_a_time_resumes_within_a() {
+    let a = wav(&ramp(8000));
+    let b = wav(&dc(16_000, 0.5));
+    let mut s = show(workspace(vec![audio(1, &a, 0)]));
+    start(&mut s, 1);
+    s.run(800);
+    s.transport(TransportAction::Pause { cue: id(1) });
+    s.run(400);
+    set_media(&mut s, 1, b.to_str().unwrap());
+    s.settle_media();
+    seek(&mut s, 1, 0.5);
+    s.run(800);
+    assert_eq!(state(&s, 1), CueState::Paused);
+    let resumed = s.now() as usize;
+    s.transport(TransportAction::Resume { cue: id(1) });
+    s.run(5000);
+    let ch = s.channel(0);
+    plays_from(&ch, resumed + XFADE, resumed + 4000, 4000.0 + XFADE as f64);
+    assert_eq!(last_nonzero(&ch), Some(resumed + 3999));
+    next_start_plays_the_new_file(&mut s);
+}
+
+/// #902: a cue playing file A is relinked to file B (another length), then A is deleted, then
+/// the cue is clicked in its waveform. A can no longer be opened, and B is not the same sound:
+/// each click is refused (one notice for them all), and the cue plays on in A where it was,
+/// never stopped or broken, to its end, sample for sample; the cue it auto-follows into starts
+/// on the sample A ends. Its next start plays B.
+#[test]
+fn a_cue_relinked_then_clicked_after_its_file_was_deleted_plays_on_where_it_was() {
+    let a = wav(&ramp(8000));
+    let b = wav(&dc(16_000, 0.5));
+    let tone = wav(&dc(4000, 0.25));
+    let mut first = audio(1, &a, 0);
+    first.continue_mode = ContinueMode::AutoFollow;
+    let mut s = show(workspace(vec![first, audio(2, &tone, 1)]));
+    let at = start(&mut s, 1) as usize;
+    s.run(1600);
+    set_media(&mut s, 1, b.to_str().unwrap());
+    s.settle_media();
+    std::fs::remove_file(&a).unwrap();
+    s.take_outbound();
+    let mut msgs = seek(&mut s, 1, 0.25);
+    for block in 0..(6000 / BLOCK) {
+        // A second click later: refused the same way, told once.
+        if block == 20 {
+            msgs.extend(seek(&mut s, 1, 0.5));
+        }
+        s.run(BLOCK);
+        msgs.extend(s.take_outbound());
+        assert_eq!(state(&s, 1), CueState::Running);
+    }
+    s.run(4000);
+    msgs.extend(s.take_outbound());
+    let ch = s.channel(0);
+    plays_from(&ch, at, at + 8000, 0.0);
+    assert_eq!(last_nonzero(&ch), Some(at + 7999));
+    assert_eq!(first_nonzero(&s.channel(1)), Some(at + 8000));
+    let refused = notices(&msgs)
+        .into_iter()
+        .filter(|c| c == "seek_refused")
+        .count();
+    assert_eq!(refused, 1, "{:?}", notices(&msgs));
+    assert!(
+        !states_of(&msgs, 1).contains(&WireCueState::Broken),
+        "{:?}",
+        states_of(&msgs, 1)
+    );
+    s.run(4000);
+    next_start_plays_the_new_file(&mut s);
+}
+
+/// #902: a cue's file is moved in Finder while it plays and the cue relinked to it there (the
+/// same sound), then clicked in its waveform: the file it played can no longer be opened at its
+/// old place, so the click reads the cue's new file and jumps there, sample for sample.
+#[test]
+fn a_cue_whose_file_was_moved_and_relinked_then_clicked_jumps_within_the_same_sound() {
+    let a = wav(&ramp(8000));
+    let mut s = show(workspace(vec![audio(1, &a, 0)]));
+    let at = start(&mut s, 1) as usize;
+    s.run(1600);
+    let moved = a.with_extension("moved.wav");
+    std::fs::rename(&a, &moved).unwrap();
+    set_media(&mut s, 1, moved.to_str().unwrap());
+    s.settle_media();
+    s.take_outbound();
+    let msgs = seek(&mut s, 1, 0.75);
+    s.run(3000);
+    let msgs = [msgs, s.take_outbound()].concat();
+    let ch = s.channel(0);
+    let swap = jump(&ch, at);
+    plays_from(&ch, swap + XFADE, swap + 2000, 6000.0 + XFADE as f64);
+    assert_eq!(last_nonzero(&ch), Some(swap + 1999));
+    assert!(notices(&msgs).is_empty(), "{:?}", notices(&msgs));
+    assert_eq!(state(&s, 1), CueState::Idle);
+}
+
+/// #902: a cue playing file A, whose first slice plays twice, is relinked to file B and its
+/// slices edited (for B: that slice once), then clicked inside that slice: it goes on within A
+/// with the plan it plays (the rest of the pass, the second pass, the last slice), not the
+/// edited one, which is B's from its next start.
+#[test]
+fn a_relinked_cue_clicked_after_its_slices_were_edited_goes_on_with_the_plan_it_plays() {
+    // 0..800 twice, then 800..1600 once.
+    let a = wav(&ramp(1600));
+    let b = wav(&dc(16_000, 0.5));
+    let sliced = with_slices(audio(1, &a, 0), &[(secs(800), 2)], 1);
+    let mut s = show(workspace(vec![sliced]));
+    let at = start(&mut s, 1) as usize;
+    s.run(BLOCK * 3);
+    set_media(&mut s, 1, b.to_str().unwrap());
+    s.settle_media();
+    let once = openlab_core::PlayCount::from(1);
+    let fields = serde_json::json!({
+        "slices": [{ "time": secs(800), "play_count": once }],
+        "last_slice_play_count": once,
+    });
+    let rid = s.request_id();
+    s.send(ClientMessage::Command {
+        id: rid,
+        command: Box::new(openlab_core::Command::SetCueProperty {
+            id: id(1),
+            property: openlab_core::CueProperty::KindFields {
+                value: fields.as_object().unwrap().clone(),
+            },
+        }),
+        coalesce: None,
+    });
+    seek(&mut s, 1, secs(600));
+    s.run(4000);
+    let ch = s.channel(0);
+    let swap = jump(&ch, at);
+    plays_from(&ch, swap + XFADE, swap + 200, 600.0 + XFADE as f64);
+    plays_from(&ch, swap + 200, swap + 1000, 0.0);
+    plays_from(&ch, swap + 1000, swap + 1800, 800.0);
+    assert_eq!(last_nonzero(&ch), Some(swap + 1799));
+}
+
+/// #902: a paused cue relinked to file B (another length) whose old file was then deleted is
+/// moved to a time. The paused voice was let go for the move, so nothing can play its file on:
+/// the cue breaks once (its stream failed), as a paused move to another device does, and plays
+/// nothing; a reset and GO plays B.
+#[test]
+fn a_paused_relinked_cue_whose_file_was_deleted_breaks_once_when_moved_to_a_time() {
+    let a = wav(&ramp(8000));
+    let b = wav(&dc(16_000, 0.5));
+    let mut s = show(workspace(vec![audio(1, &a, 0)]));
+    start(&mut s, 1);
+    s.run(800);
+    s.transport(TransportAction::Pause { cue: id(1) });
+    s.run(400);
+    set_media(&mut s, 1, b.to_str().unwrap());
+    s.settle_media();
+    std::fs::remove_file(&a).unwrap();
+    s.take_outbound();
+    let quiet = s.now() as usize;
+    let mut msgs = seek(&mut s, 1, 0.5);
+    s.run(800);
+    s.transport(TransportAction::Resume { cue: id(1) });
+    s.run(800);
+    msgs.extend(s.take_outbound());
+    let broken: Vec<_> = (states(&msgs, id(1)).into_iter())
+        .filter(|(st, _)| *st == WireCueState::Broken)
+        .collect();
+    assert_eq!(
+        broken,
+        vec![(WireCueState::Broken, Some(WireBrokenReason::StreamFailed))],
+        "broken once"
+    );
+    assert!(s.channel(0)[quiet..].iter().all(|&v| v == 0.0));
+    s.transport(TransportAction::Reset { cue: id(1) });
+    s.run(BLOCK);
+    next_start_plays_the_new_file(&mut s);
 }
