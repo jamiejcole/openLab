@@ -1299,6 +1299,120 @@ fn the_lock_keeps_the_fades_to_the_trims_and_off_to_the_file() {
     play(&mut s, 6 * Q, Q, Q, &unlocked);
 }
 
+/// A built-in fade shape whose sides are linear through `rising` and `falling`.
+fn straight_fades(rising: &[(f64, f64)], falling: &[(f64, f64)]) -> BuiltInFadeShape {
+    let mut shape = own_fades(rising, falling, true);
+    shape.rising.kind = CurveType::Linear;
+    shape
+}
+
+/// Cue `n` on `path` with `fin` and `fout` seconds of fade on `shape`.
+fn shaped(n: u128, path: &Path, (fin, fout): (f64, f64), shape: &BuiltInFadeShape) -> Cue {
+    let mut c = faded(n, path, (0.0, None), (fin, fout));
+    if let CueKind::Audio { fade_shape, .. } = &mut c.kind {
+        *fade_shape = Some(Box::new(shape.clone()));
+    }
+    c
+}
+
+/// Sends a seek of cue `n` to `seconds` into its action, as a click in its waveform does.
+fn seek_to(s: &mut OfflineShow, n: u128, seconds: f64) {
+    s.transport(openlab_core::protocol::TransportAction::Seek {
+        cue: id(n),
+        position: seconds,
+    });
+}
+
+/// #905 review: a seek of a cue whose fades have a shape of their own, and no length, hands
+/// over on the 10 ms crossfade alone, never on the shape: the voice it moves from and the moved
+/// one add up to the file's level on every frame (a shape that holds low, or jumps high, near
+/// its start once dipped to a tenth and nearly doubled it there).
+#[test]
+fn a_seek_on_a_cue_with_its_own_fade_shape_stays_level_across_the_hand_over() {
+    let path = dc_wav(2 * R48 as usize);
+    for point in [(0.9, 0.0), (0.05, 1.0)] {
+        let shape = straight_fades(&[point], &[]);
+        let mut s = app_show(&[shaped(1, &path, (0.0, 0.0), &shape)], R48);
+        let at = go_app(&mut s);
+        s.run(Q as u64);
+        seek_to(&mut s, 1, 1.0);
+        s.run(2 * u64::from(R48));
+        let out = s.channel(0);
+        let end = out.iter().rposition(|&v| v != 0.0).unwrap() + 1;
+        // It moved on: 2 s of file heard in about 1.25 s.
+        assert!(end - at < 3 * R48 as usize / 2, "{point:?}: no seek");
+        for (k, &v) in out[at..end].iter().enumerate() {
+            assert!(
+                (f64::from(v) - 0.5).abs() <= 1.1e-6,
+                "{point:?}: frame {k}: {v}"
+            );
+        }
+        assert_eq!(state(&s, 1), CueState::Idle);
+    }
+}
+
+/// #911 flow: a cue inside its fade-in gets a live slice edit → the fade-in goes on where it
+/// was. A marker added at 1.5 s (the same frames still play, on a new plan the sound moves to)
+/// a quarter of the way into a 1 s fade-in on the fades' own shape, just after an edit of that
+/// shape: every frame is the fade-in and fade-out of the shape the cue started with, sample by
+/// sample, across the move (the edited shape is for the next start).
+#[test]
+fn a_cue_in_its_fade_in_given_a_live_slice_edit_fades_in_on_from_where_it_was() {
+    let path = dc_wav(2 * R48 as usize);
+    let started = own_fades(&[(0.3, 0.6)], &[(0.5, 0.4)], true);
+    let mut s = app_show(&[shaped(1, &path, (1.0, 0.25), &started)], R48);
+    let at = go_app(&mut s);
+    s.run(Q as u64);
+    set_fade_shape(&mut s, 1, Some(&own_fades(&[(0.1, 0.9)], &[], true)));
+    set_slices(&mut s, 1, &[(1.5, ONCE)], ONCE);
+    s.run(3 * u64::from(R48));
+    let len = 2 * R48 as usize;
+    assert_own_fades(&s.channel(0), at, len, (R48 as usize, Q), &started, (0, 0));
+    assert_eq!(state(&s, 1), CueState::Idle);
+}
+
+/// #911 flow: a cue inside its fade-in moved by a seek → the fade-in goes on from where the
+/// cue's time is (the fade-in is the cue's, over its time). A quarter of the way into a 1 s
+/// linear fade-in, a seek to 0.5 s: up to the hand-over every frame is the fade-in from the
+/// start; once the moved voice has taken over, every frame is the fade-in from 0.5 s on,
+/// sample by sample, then full level; between, never above the higher of the two.
+#[test]
+fn a_cue_in_its_fade_in_moved_by_a_seek_fades_in_on_from_the_new_point() {
+    let path = dc_wav(2 * R48 as usize);
+    let fin = R48 as usize;
+    let mut s = app_show(&[faded(1, &path, (0.0, None), (1.0, 0.0))], R48);
+    let at = go_app(&mut s);
+    s.run(Q as u64);
+    let half = R48 as usize / 2;
+    seek_to(&mut s, 1, 0.5);
+    s.run(2 * u64::from(R48));
+    let out = s.channel(0);
+    let env = |p: usize| 0.5 * ramp(0.0, 1.0, p as f64 / fin as f64, FadeCurve::Linear);
+    let near = |i: usize, want: f64, what: &str| {
+        let got = f64::from(out[i]);
+        assert!(
+            (got - want).abs() <= 1.1e-6,
+            "{what} {i}: {got}, want {want}"
+        );
+    };
+    // The swap: where the moved voice's fade-in, 0.5 s on, would have begun.
+    let late = at + 2 * Q;
+    let swap = late + half - (f64::from(out[late]) / 0.5 * fin as f64).round() as usize;
+    assert!(swap > at + Q && swap < late, "swap at {swap}");
+    let xfade = R48 as usize / 100;
+    for i in at..swap {
+        near(i, env(i - at), "before the swap");
+    }
+    for (i, &v) in out.iter().enumerate().skip(swap).take(xfade) {
+        let most = env(i - at).max(env(half + i - swap));
+        assert!(f64::from(v) <= most + 1.1e-6, "hand-over {i}: {v}");
+    }
+    for i in swap + xfade..swap + fin {
+        near(i, env(half + i - swap), "after the swap");
+    }
+    assert_eq!(state(&s, 1), CueState::Idle);
+}
+
 const ONCE: PlayCount = PlayCount::ONCE;
 const SKIP: PlayCount = PlayCount::Skip;
 

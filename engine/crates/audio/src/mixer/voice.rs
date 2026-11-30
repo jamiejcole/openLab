@@ -239,9 +239,13 @@ pub(super) struct Voice {
     fade_in: Fade,
     fade_out: Fade,
     envelope: FadeEnvelope,
-    /// Evaluators of the integrated fade-in and fade-out (or refade) curves.
+    /// See [`VoiceStart::crossfade`].
+    crossfade: Fade,
+    /// Evaluators of the integrated fade-in and fade-out (or refade) curves, and of the
+    /// hand-over crossfade.
     env_in: CurveRamp,
     env_out: CurveRamp,
+    env_cross: CurveRamp,
     pub(super) master: Param,
     /// See [`GainTarget::Duck`].
     pub(super) duck: DbParam,
@@ -333,8 +337,10 @@ impl Voice {
             fade_in: Fade::NONE,
             fade_out: Fade::NONE,
             envelope: FadeEnvelope::default(),
+            crossfade: Fade::NONE,
             env_in: CurveRamp::new(0.0, 1.0, 0, Curve::Linear),
             env_out: CurveRamp::new(1.0, 0.0, 0, Curve::Linear),
+            env_cross: CurveRamp::new(0.0, 1.0, 0, Curve::Linear),
             master: Param::new(1.0),
             duck: DbParam::new(1.0),
             duck_cap: Param::new(MAX_GAIN),
@@ -535,6 +541,7 @@ impl Voice {
         self.fade_in = s.fade_in;
         self.fade_out = s.fade_out;
         self.envelope = s.envelope;
+        self.crossfade = s.crossfade;
         self.master.set(sanitize_gain(s.gain));
         self.duck.set(1.0);
         self.duck_cap.set(MAX_GAIN);
@@ -1291,10 +1298,12 @@ impl Voice {
         got: usize,
         rem: &Remaining,
     ) {
-        let (fin, fout) = (self.fade_in, self.fade_out);
-        // A fade-in kept to the file is `in_before` frames along at the voice's first frame.
+        let (fin, fout, cross) = (self.fade_in, self.fade_out, self.crossfade);
+        // A fade-in kept to the file, or carried on by a voice taking over, is `in_before`
+        // frames along at the voice's first frame.
         let pin = pos0.saturating_add(self.envelope.in_before);
         let in_active = fin.frames > 0 && pin < fin.frames;
+        let cross_active = cross.frames > 0 && pos0 < cross.frames;
         // The fade-out covers a frame with at most `fout.frames` frames after it (counting the
         // `out_after` of one kept to the file).
         let past = self.envelope.out_after;
@@ -1305,15 +1314,16 @@ impl Voice {
                     .iter()
                     .flatten()
                     .any(|&r| r.saturating_add(past) <= fout.frames.saturating_add(got as u64)));
-        if !in_active && !out_active {
+        if !in_active && !cross_active && !out_active {
             return;
         }
         let n = got.min(gain.len());
         let Some(gain) = gain.get_mut(..n) else {
             return;
         };
-        // Frame by frame this is `g *= env_in(p)`, then `g *= fade_out_gain(…)`; each envelope
-        // is applied over the stretch it covers, in that order, so the bits are the same.
+        // Frame by frame this is `g *= env_in(p)`, `g *= crossfade(p)`, then
+        // `g *= fade_out_gain(…)`; each envelope is applied over the stretch it covers, in that
+        // order, so the bits are the same.
         if in_active {
             let k = usize::try_from(fin.frames - pin)
                 .unwrap_or(usize::MAX)
@@ -1326,6 +1336,17 @@ impl Voice {
                         self.env_in.apply_of(ramp, pin, head, |g, v| *g *= v);
                     }
                 }
+            }
+        }
+        // The hand-over is on its own curve from the voice's first frame, whatever the fades'
+        // shape and offsets: the voice it takes over from stops on the same ramp falling.
+        if cross_active {
+            let k = usize::try_from(cross.frames - pos0)
+                .unwrap_or(usize::MAX)
+                .min(n);
+            if let Some(head) = gain.get_mut(..k) {
+                let ramp = (0.0, 1.0, cross.frames, cross.curve);
+                self.env_cross.apply_of(ramp, pos0, head, |g, v| *g *= v);
             }
         }
         if out_active {
@@ -1361,9 +1382,10 @@ mod tests {
     /// The per-frame envelope as it was before it was applied by stretches: the
     /// reference the mixer's must match bit for bit.
     fn envelope_per_frame(v: &mut Voice, gain: &mut [f32], pos0: u64, got: usize, rem: &Remaining) {
-        let (fin, fout, env) = (v.fade_in, v.fade_out, v.envelope);
+        let (fin, fout, env, cross) = (v.fade_in, v.fade_out, v.envelope, v.crossfade);
         let pin = pos0 + env.in_before;
         let in_active = fin.frames > 0 && pin < fin.frames;
+        let cross_active = cross.frames > 0 && pos0 < cross.frames;
         let out_active = fout.frames > 0
             && (rem.refade_first.is_some()
                 || rem.refade_after.is_some()
@@ -1371,7 +1393,7 @@ mod tests {
                     .iter()
                     .flatten()
                     .any(|&r| r + env.out_after <= fout.frames.saturating_add(got as u64)));
-        if !in_active && !out_active {
+        if !in_active && !cross_active && !out_active {
             return;
         }
         for (j, g) in gain.iter_mut().take(got).enumerate() {
@@ -1381,6 +1403,10 @@ mod tests {
                     Some(shape) => shape.value(0.0, 1.0, p, fin.frames),
                     None => v.env_in.value_of(0.0, 1.0, fin.frames, fin.curve, p),
                 };
+            }
+            let q = pos0 + j as u64;
+            if cross_active && q < cross.frames {
+                *g *= v.env_cross.value_of(0.0, 1.0, cross.frames, cross.curve, q);
             }
             if out_active {
                 let refade = if j < rem.split {
@@ -1414,13 +1440,12 @@ mod tests {
 
     proptest::proptest! {
         /// Fade-in, fade-out and refades (either side of a devamp jump), from any position, on
-        /// a curve or the cue's own shape, kept to the voice's ends or to the file: the
-        /// stretch-wise envelope gives the per-frame one's bits.
+        /// a curve or the cue's own shape, kept to the voice's ends or to the file, under a
+        /// hand-over crossfade: the stretch-wise envelope gives the per-frame one's bits.
         #[test]
         fn envelope_by_stretches_matches_the_per_frame_reference(
             shaped in proptest::bool::ANY,
-            in_before in 0u64..400,
-            out_after in 0u64..400,
+            (in_before, out_after, cross) in (0u64..400, 0u64..400, 0u64..300),
             fin in 0u64..300,
             fout in 0u64..300,
             curves in (0usize..5, 0usize..5),
@@ -1452,6 +1477,7 @@ mod tests {
                     in_before,
                     out_after,
                 };
+                v.crossfade = Fade::new(cross, Curve::Linear);
             }
             // Repeated calls reuse (or replace) the evaluators' state.
             for k in 0..reps {

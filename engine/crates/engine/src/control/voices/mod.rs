@@ -268,6 +268,9 @@ pub struct VoiceRec {
     /// A move following its cue's edited plan whose table starts on a seam of that plan at the
     /// swap (a loop set to end where the sound is then): the voices swap with no crossfade.
     hard_swap: bool,
+    /// Its run's built-in fades, once a voice of the run has started (or taken from the voice
+    /// it moves from): its start, or a move's, plays them.
+    fades: Option<Box<Fades>>,
 }
 
 /// Frames of a voice's device against frames of the master clock. Every conversion between a
@@ -1011,6 +1014,7 @@ fn rec(cue: CueId, run: RunId, preview: bool) -> VoiceRec {
         scale: Scale::new(1, 1),
         planned: None,
         hard_swap: false,
+        fades: None,
     }
 }
 
@@ -1359,28 +1363,49 @@ fn frames(spec: &FadeSpec, rate: NonZeroU32) -> Fade {
     )
 }
 
-/// How a voice fades in on its first frames.
-#[derive(Clone, Copy, Debug)]
-enum FadeIn {
-    /// The cue's own fade-in: a start from the top.
-    Cue,
-    /// None: a start part way in (load to time) begins past the fade-in.
-    None,
-    /// A seek's crossfade, the voice it moves from fading out meanwhile.
-    Crossfade(Fade),
+/// A run's built-in fades as its first voice started them, master frames: a voice taking over
+/// from another (a seek, a move to another device or plan) plays the same fades, whatever the
+/// cue has said since (an edit is heard from its next start), carried on from where its time is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Fades {
+    /// `Fade::NONE` for a run started part way in (load to time): it begins past the fade-in.
+    fade_in: Fade,
+    fade_out: Fade,
+    /// Shape and offsets; `in_before` from the run's start, before the time a voice taking
+    /// over adds.
+    envelope: FadeEnvelope,
+}
+
+impl Fades {
+    /// `cue`'s fades as the model has them now, with its fade-in or (`fade_in` false) without.
+    fn of(env: &Env<'_>, cue: CueId, fade_in: bool) -> Option<Self> {
+        let c = env.ws.find_cue(cue)?;
+        let (_, _, cue_fade_in, fade_out) = sound_of(&c.kind)?;
+        Some(Fades {
+            fade_in: match fade_in {
+                true => frames(cue_fade_in, env.rate),
+                false => Fade::NONE,
+            },
+            fade_out: frames(fade_out, env.rate),
+            envelope: fade_envelope(env, &c.kind),
+        })
+    }
 }
 
 /// The mixer start of `cue`'s voice `id` on `prepared`, routed and levelled as the model says
-/// now: master, cue outputs (those beyond the patch's outputs are silent), crosspoints, fades.
+/// now, with `fades` the fade-in `along` master frames on at its first frame (0 for a start
+/// from the top; a voice taking over from another, its elapsed time there) and the `crossfade`
+/// it takes over on (`Fade::NONE` for a start).
 fn voice_start(
     env: &Env<'_>,
     cue: CueId,
     prepared: PreparedStream,
     id: VoiceId,
-    fade_in: FadeIn,
+    fades: &Fades,
+    (along, crossfade): (u64, Fade),
 ) -> Option<(Box<VoiceStart>, StreamHandle)> {
     let c = env.ws.find_cue(cue)?;
-    let (patch, levels, cue_fade_in, fade_out) = sound_of(&c.kind)?;
+    let (patch, levels, _, _) = sound_of(&c.kind)?;
     let mixer_patch = env.patches.mixer_patch(env.doc, patch)?;
     let patch_outputs = env.patches.outputs(env.doc, patch);
     // As many cue outputs as the patch has (a voice costs the mixer only those); a later move
@@ -1404,22 +1429,22 @@ fn voice_start(
             vs.set_crosspoint(input, output, db_to_gain(xp.db));
         }
     }
-    vs.fade_in = match fade_in {
-        FadeIn::Cue => frames(cue_fade_in, env.rate),
-        FadeIn::None => Fade::NONE,
-        FadeIn::Crossfade(fade) => fade,
+    vs.fade_in = fades.fade_in;
+    vs.fade_out = fades.fade_out;
+    vs.envelope = FadeEnvelope {
+        in_before: fades.envelope.in_before.saturating_add(along),
+        ..fades.envelope
     };
-    vs.fade_out = frames(fade_out, env.rate);
-    vs.envelope = fade_envelope(env, &c.kind, matches!(fade_in, FadeIn::Cue));
+    vs.crossfade = crossfade;
     Some((Box::new(vs), handle))
 }
 
-/// How an Audio cue's built-in fades go beyond their lengths and curves (docs/file-format.md
-/// §5.3 `fade_shape`): its own shape, and with the lock off fades kept to the file, the fade-in
-/// as far along at the cue's start time as the file's start is before it (`own_fade_in`: the
-/// voice fades in with the cue's fade-in, not a seek's crossfade) and the fade-out as far short
-/// of silence at the end of what plays as the file runs on after it. Read once, at the start.
-fn fade_envelope(env: &Env<'_>, kind: &CueKind, own_fade_in: bool) -> FadeEnvelope {
+/// How a cue's built-in fades go beyond their lengths and curves: for an Audio cue with a
+/// shape of its own (docs/file-format.md §5.3 `fade_shape`) that shape, and with the lock off
+/// fades kept to the file, the fade-in as far along at the cue's start time as the file's
+/// start is before it and the fade-out as far short of silence at the end of what plays as
+/// the file runs on after it.
+fn fade_envelope(env: &Env<'_>, kind: &CueKind) -> FadeEnvelope {
     let CueKind::Audio {
         media,
         start_time,
@@ -1453,11 +1478,7 @@ fn fade_envelope(env: &Env<'_>, kind: &CueKind, own_fade_in: bool) -> FadeEnvelo
     };
     FadeEnvelope {
         shape,
-        in_before: if own_fade_in {
-            seconds_to_samples(start_time.max(0.0), env.rate)
-        } else {
-            0
-        },
+        in_before: seconds_to_samples(start_time.max(0.0), env.rate),
         out_after: seconds_to_samples(after_end, env.rate),
     }
 }

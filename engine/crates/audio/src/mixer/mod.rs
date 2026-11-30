@@ -181,6 +181,11 @@ pub struct VoiceStart {
     /// The integrated fades' own shape and where they lie, when not their curves from the
     /// voice's ends.
     pub envelope: FadeEnvelope,
+    /// A voice taking over from another (a seek, a move to another device or plan): it rises
+    /// from silence on this curve over its first frames, on top of the integrated fades, while
+    /// the one it takes over from stops over as long. Never on the fades' own shape: the two
+    /// sum to one.
+    pub crossfade: Fade,
     /// Slice table (AUD-12) for the frames after the skip; replaces `play_frames`, which must
     /// then be `None`. Empty = play `play_frames` once.
     pub slices: Vec<Slice>,
@@ -205,6 +210,7 @@ impl VoiceStart {
             fade_in: Fade::NONE,
             fade_out: Fade::NONE,
             envelope: FadeEnvelope::default(),
+            crossfade: Fade::NONE,
             slices: Vec::new(),
             link: None,
         }

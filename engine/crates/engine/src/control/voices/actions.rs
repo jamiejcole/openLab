@@ -211,11 +211,19 @@ impl Voices {
         let handed_on = matches!(to, SeekTo::Plan { .. });
         let cue_file = cue_media(env.ws, cue);
         let (mut media, mut source, mut keeps_plan) = (cue_file.clone(), None, false);
+        let mut fades = None;
         if let Some(&old) = self.by_run.get(&from) {
             let stop_at = self.stop_date(old, at, env.floor);
             let mut drop_old = false;
             if let Some(r) = self.recs.get_mut(&old) {
                 preview = r.preview;
+                // The moved voice plays the fades the run started with; a run loaded part way
+                // in and not started yet plays none of the fade-in.
+                fades = match &r.fades {
+                    Some(f) => Some(f.clone()),
+                    None if !r.moved && r.shown != 0 => Fades::of(env, cue, false).map(Box::new),
+                    None => None,
+                };
                 // A table handed on (a Video cue's seek) is the old voice's plan going on; one
                 // planned at a point of the file is planned from the cue when it is prepared.
                 if handed_on {
@@ -301,6 +309,7 @@ impl Voices {
                 source,
                 keeps_plan,
                 planned,
+                fades,
                 ..rec(cue, run, preview)
             },
         );
@@ -374,8 +383,10 @@ impl Voices {
         let swap_after = r.swap_after;
         let gave_up = r.gave_up;
         // The moved voice goes on in the file this one plays, which a relink since its start
-        // does not change: the cue's new file is for its next start.
+        // does not change: the cue's new file is for its next start. It plays the fades the run
+        // started with.
         let (media, source) = (r.media.clone(), r.source.clone());
+        let fades = r.fades.clone();
         // A move following its cue's edited plan plays that plan.
         let replanning = plan.edited;
         let planned = plan.planned.take();
@@ -444,6 +455,7 @@ impl Voices {
                 media,
                 source,
                 planned,
+                fades,
                 ..rec(cue, run, false)
             },
         );
@@ -823,20 +835,28 @@ impl Voices {
         // the one voice to the other there: the seam is the plan's own, and a crossfade would
         // blend the frames before it with those after.
         let swap_fade = if r.hard_swap { Fade::NONE } else { crossfade };
-        let fade_in = if r.moved {
-            FadeIn::Crossfade(swap_fade)
-        } else if r.shown == 0 {
-            FadeIn::Cue
-        } else {
-            FadeIn::None
+        // A start from the top fades in from silence; one part way in (load to time) begins
+        // past the fade-in. A voice taking over from another plays the fades its run started
+        // with, the fade-in on from where the run's time is, under the hand-over crossfade.
+        let (along, hand_over) = match r.moved {
+            true => (r.shown, swap_fade),
+            false => (0, Fade::NONE),
+        };
+        let fades = match r.fades.as_deref() {
+            Some(f) => Some(*f),
+            None => Fades::of(env, cue, r.moved || r.shown == 0),
         };
         let replaces = r.replaces.take();
         r.moved_from = None;
         if r.moved {
             r.swap_after = at.saturating_add(swap_fade.frames);
         }
-        match voice_start(env, cue, prepared, id, fade_in) {
-            Some((vs, handle)) => {
+        let started = fades.and_then(|f| {
+            let vs = voice_start(env, cue, prepared, id, &f, (along, hand_over))?;
+            Some((vs, f))
+        });
+        match started {
+            Some(((vs, handle), fades)) => {
                 // The voice it moves from fades out as this one fades in, on the same sample.
                 if let Some(old) = replaces {
                     let old_at = self.stop_date(old, at, env.floor);
@@ -852,6 +872,7 @@ impl Voices {
                     return;
                 };
                 r.stream = Some(handle);
+                r.fades = Some(Box::new(fades));
                 r.start_at = at;
                 r.total = total;
                 r.table = table;

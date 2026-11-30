@@ -47,6 +47,10 @@ fn no_allocation_across_a_busy_voice_lifecycle() {
                 out_after: id % 4 * 100,
             };
         }
+        // A voice taking over from another: a hand-over crossfade on top of its fades.
+        if id % 3 == 0 {
+            v.crossfade = Fade::new(120, Curve::Linear);
+        }
         send_start(&mut ctl, id * 7, v);
         let target = GainTarget::Crosspoint {
             input: 1,

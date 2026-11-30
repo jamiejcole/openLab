@@ -4797,6 +4797,69 @@ fn the_same_while_the_cue_is_fading_the_fade_carries_on_on_the_new_device() {
     assert_eq!(s.control().engine().state(id(1)), CueState::Fading);
 }
 
+/// A two-second cue of constant 0.5 with `fin` and `fout` seconds of linear built-in fade,
+/// started and, `after` frames on, moved to the second device: what the two devices played
+/// together, from its start sample on the master clock.
+fn faded_move(fin: f64, fout: f64, after: u64) -> Vec<f32> {
+    let a = wav(&dc(2 * RATE as usize, 0.5));
+    let mut c = audio(1, &a, 0);
+    if let CueKind::Audio {
+        fade_in, fade_out, ..
+    } = &mut c.kind
+    {
+        (fade_in.duration, fade_out.duration) = (fin, fout);
+    }
+    let mut s = two_device_show(vec![c]);
+    let at = start(&mut s, 1) as usize;
+    s.run(after);
+    map_patch(&mut s, patch_id(), DEV2_NAME);
+    s.run(u64::from(RATE) * 3);
+    assert_eq!(s.control().engine().state(id(1)), CueState::Idle);
+    let both = on_both(&s);
+    assert!(
+        both.iter().any(|&(_, b)| b != 0.0),
+        "not heard on the second device"
+    );
+    both[at..].iter().map(|&(a, b)| a + b).collect()
+}
+
+/// Checks every frame of a two-second play of constant 0.5 is 0.5 times its built-in linear
+/// fade-in of `fin` frames and fade-out of `fout`, then silence.
+fn assert_faded(sum: &[f32], fin: usize, fout: usize) {
+    let len = 2 * RATE as usize;
+    for (p, &got) in sum[..len].iter().enumerate() {
+        let up = if p < fin { p as f64 / fin as f64 } else { 1.0 };
+        let down = match (p + fout + 1).checked_sub(len) {
+            Some(k) if fout > 0 => 1.0 - k as f64 / fout as f64,
+            _ => 1.0,
+        };
+        let want = 0.5 * up * down;
+        assert!(
+            (f64::from(got) - want).abs() <= 1.1e-6,
+            "frame {p}: {got}, want {want}"
+        );
+    }
+    assert!(sum[len..].iter().all(|&v| v == 0.0), "sound after the end");
+}
+
+/// #911 flow: a cue inside its built-in fade-in moved to another device → the fade-in goes on
+/// where it was: a quarter of the way into a 1 s fade-in, on every frame the two devices add
+/// up to the fade-in's level, across the hand-over, as if it had not moved.
+#[test]
+fn a_cue_in_its_fade_in_moved_to_another_device_fades_in_on_from_where_it_was() {
+    let sum = faded_move(1.0, 0.0, u64::from(RATE) / 4);
+    assert_faded(&sum, RATE as usize, 0);
+}
+
+/// #911 flow: a cue inside its built-in fade-out moved to another device → the fade-out goes on
+/// where it was: a quarter of the way into a 1 s fade-out, on every frame the two devices add
+/// up to the fade-out's level, to 0 on the last frame.
+#[test]
+fn a_cue_in_its_fade_out_moved_to_another_device_fades_out_on_from_where_it_was() {
+    let sum = faded_move(0.0, 1.0, u64::from(RATE) * 5 / 4);
+    assert_faded(&sum, 0, RATE as usize);
+}
+
 #[test]
 fn the_same_while_the_cue_is_looping_it_loops_on_the_new_device() {
     let frames = 800;
