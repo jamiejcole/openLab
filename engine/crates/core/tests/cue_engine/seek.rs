@@ -723,6 +723,97 @@ fn a_paused_cue_moved_to_another_device_stays_paused_and_resumes_from_where_it_f
     assert_eq!(rig.state(1), CueState::Running);
 }
 
+// ----- a playing cue follows an edit to its slices or play counts -----
+
+impl Rig {
+    fn plan_edited(&mut self, now: SampleTime, n: u128) -> Vec<Action> {
+        let run = self.run(n);
+        self.at(now, Input::PlanEdited { cue: id(n), run })
+    }
+}
+
+/// A plan edited while the cue plays replaces its voice in step, as a device move does: a fresh
+/// run where it is now, no stop, no state change. The old length is forgotten: the new plan
+/// may loop until devamped, so nothing ends the action at the old end.
+#[test]
+fn a_plan_edited_while_playing_moves_the_voice_in_step_and_forgets_its_length() {
+    let mut rig = Rig::new(vec![timed(sound(1), 0.0, 0.0, AF), sound(2)]);
+    rig.start(0, 1);
+    let old = rig.run(1);
+    rig.at(
+        0,
+        Input::ActionLength {
+            cue: id(1),
+            run: old,
+            frames: 1000,
+        },
+    );
+    let moved = rig.plan_edited(400, 1);
+    let fresh = rig.run(1);
+    assert_eq!(relocations(&moved), vec![(fresh, old, 400, 400)]);
+    assert_eq!(stops_or_starts(&moved), 0, "{moved:?}");
+    assert!(changes(&moved, 1).is_empty(), "{moved:?}");
+    assert_eq!(rig.engine.next_deadline(), None);
+    assert!(starts(&rig.tick(1500)).is_empty(), "the old end is gone");
+    assert_eq!(rig.state(1), CueState::Running);
+    // A finite new plan's length is told by the moved voice and kept.
+    rig.at(
+        1510,
+        Input::ActionLength {
+            cue: id(1),
+            run: fresh,
+            frames: 2000,
+        },
+    );
+    assert_eq!(starts(&rig.tick(2000)), vec![(id(2), 2000)]);
+}
+
+/// Paused: the plan edit moves the voice, which stays paused, and forgets the old length (a
+/// device move keeps it: its plan is the same); the resumed voice tells the new one.
+#[test]
+fn a_plan_edited_while_paused_forgets_the_length_and_resumes_where_it_froze() {
+    let mut rig = Rig::new(vec![timed(sound(1), 0.0, 0.0, AF), sound(2)]);
+    rig.start(0, 1);
+    let old = rig.run(1);
+    rig.at(
+        0,
+        Input::ActionLength {
+            cue: id(1),
+            run: old,
+            frames: 1000,
+        },
+    );
+    rig.pause(300, 1);
+    let moved = rig.plan_edited(500, 1);
+    let fresh = rig.run(1);
+    assert_eq!(relocations(&moved), vec![(fresh, old, 500, 300)]);
+    assert_eq!(rig.state(1), CueState::Paused);
+    rig.resume(800, 1);
+    // 300 frames had played; the old length would end it on 1500.
+    assert!(starts(&rig.tick(1600)).is_empty(), "the old end is gone");
+    assert_eq!(rig.state(1), CueState::Running);
+}
+
+/// A plan edit while a devamp waits for its answer is held for it, as a device move is; the
+/// leave stays where the answer put it.
+#[test]
+fn a_plan_edit_during_a_devamp_waits_for_its_answer() {
+    let mut rig = devamped_loop();
+    let run = rig.run(1);
+    let held = rig.plan_edited(200, 1);
+    assert!(relocations(&held).is_empty(), "{held:?}");
+    let answered = rig.at(
+        210,
+        Input::DevampScheduled {
+            cue: id(1),
+            run,
+            at: 900,
+        },
+    );
+    assert_eq!(relocations(&answered).len(), 1, "{answered:?}");
+    assert_eq!(rig.engine.next_deadline(), Some(900));
+}
+
 #[test]
 fn a_fade_in_progress_carries_over_to_the_moved_voice() {
     let mut rig = Rig::new(vec![sound(1), cue(2, fade(1))]);

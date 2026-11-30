@@ -248,6 +248,14 @@ pub enum Input {
         cue: CueId,
         run: RunId,
     },
+    /// From the binary: the slice markers or play counts of the cue were edited while the run's
+    /// voice plays, and its sound follows the new plan from where it is. The voice is replaced
+    /// in step as for `DeviceMoved` (`RelocateVoice`, a fresh run; the replacing voice tells
+    /// its new length, none when it now loops until devamped); the same runs are left alone.
+    PlanEdited {
+        cue: CueId,
+        run: RunId,
+    },
     /// Preview (audition) an audio cue from its start, outside the show (CUE-05): no pre-wait,
     /// continue, playhead or show state is involved.
     Preview {

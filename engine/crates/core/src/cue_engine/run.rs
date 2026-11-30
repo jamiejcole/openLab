@@ -180,6 +180,9 @@ pub(super) struct Run {
     /// (`Input::DeviceMoved`): the voice moves once it is (scheduled or ignored), so the loop it
     /// is leaving is not played again on the new device.
     pub move_pending: bool,
+    /// A held move (`move_pending`) is also for a plan edited while it plays
+    /// (`Input::PlanEdited`): its length is not known until the moved voice tells it.
+    pub replan_pending: bool,
     /// Fade cues, from their action start: what the fade is doing.
     pub fade: Option<FadeRun>,
     /// Wait and Fade cues in their action: the duration (samples) the action is timed by, so
@@ -415,6 +418,7 @@ impl Run {
             geometry: None,
             devamp: None,
             move_pending: false,
+            replan_pending: false,
             fade: None,
             duration: None,
             duck: DuckLevel::NONE,
