@@ -932,7 +932,9 @@ final class ScenarioRunner {
                 let sidebar = wc.sidebar
                 guard
                     let row = sidebar.listRows.firstIndex(where: {
-                        if case .list(let i) = $0 { return sidebar.lists.indices.contains(i) && sidebar.lists[i].name == name }
+                        if case .list(let i) = $0 {
+                            return sidebar.lists.indices.contains(i) && sidebar.lists[i].name == name
+                        }
                         return false
                     })
                 else { throw Failure("no list named \"\(name)\" in the sidebar") }
@@ -942,7 +944,9 @@ final class ScenarioRunner {
             }
             guard !menu.items.isEmpty else { throw Failure("\"\(name)\" has no menu") }
             var levels = [menu.items]
-            note("\(onRow ? "row_menu" : "list_menu") \(name): \(menu.items.map(Self.menuLine).joined(separator: " | "))")
+            note(
+                "\(onRow ? "row_menu" : "list_menu") \(name): \(menu.items.map(Self.menuLine).joined(separator: " | "))"
+            )
             var current = menu
             for title in path {
                 guard let item = current.items.first(where: { $0.title == title }), let sub = item.submenu else {
@@ -966,7 +970,9 @@ final class ScenarioRunner {
                     name: list.name, cues: SidebarViewController.cueCount(list))
                 alert.layout()
                 alertWindow = alert.window
-                note("delete_list \(name): \"\(alert.messageText)\" / \"\(alert.informativeText)\" [\(alert.buttons.map(\.title).joined(separator: ", "))]")
+                note(
+                    "delete_list \(name): \"\(alert.messageText)\" / \"\(alert.informativeText)\" [\(alert.buttons.map(\.title).joined(separator: ", "))]"
+                )
             default:
                 let kept = sidebar.presentAlert
                 sidebar.presentAlert = { alert in

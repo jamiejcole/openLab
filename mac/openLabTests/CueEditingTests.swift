@@ -799,7 +799,8 @@ final class CueEditingTests: XCTestCase {
         let title = loc("cuelist.menu.findFile")
         XCTAssertFalse(try rowMenuItem(h, ModelID(id), [title]).isEnabled, "the file is not known to be missing yet")
         try h.runtime(
-            #"{"type":"problems","cue":"\#(id)","problems":[{"type":"media_missing","media":"/tmp/openlab-gone.wav"}]}"#)
+            #"{"type":"problems","cue":"\#(id)","problems":[{"type":"media_missing","media":"/tmp/openlab-gone.wav"}]}"#
+        )
         let find = try rowMenuItem(h, ModelID(id), [title])
         XCTAssertTrue(find.isEnabled)
         await choose(find)

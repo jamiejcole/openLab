@@ -602,7 +602,8 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
     /// Shows `alert` and answers what was pressed. The window's sheet; tests answer it themselves.
     lazy var presentAlert: @MainActor (NSAlert) async -> NSApplication.ModalResponse = { @MainActor [weak self] alert in
         guard let window = self?.view.window else { return .alertSecondButtonReturn }
-        return await withCheckedContinuation { (continuation: CheckedContinuation<NSApplication.ModalResponse, Never>) in
+        return await withCheckedContinuation {
+            (continuation: CheckedContinuation<NSApplication.ModalResponse, Never>) in
             StandBack.beginSheet(alert, for: window) { continuation.resume(returning: $0) }
         }
     }
@@ -784,7 +785,8 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
     /// Paste in the list menu: the pasteboard's cues go at the end of the list, as one undo step.
     func paste(into id: ModelID) async {
         guard !listEditLocked, let list = current(list: id) else { return }
-        guard let text = pasteboard.string(forType: CueEditor.pasteType), let clipboard = CueEditor.decodeClipboard(text)
+        guard let text = pasteboard.string(forType: CueEditor.pasteType),
+            let clipboard = CueEditor.decodeClipboard(text)
         else { return NSSound.beep() }
         let at = Command.position(list: id, parent: nil, index: list.cues.count)
         report(

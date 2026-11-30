@@ -8,7 +8,8 @@ import AppKit
 /// are the list's own. Show Mode locks the editing items exactly as the Edit menu does.
 enum CueRowMenu {
     enum Item: CaseIterable {
-        case preview, load, panic, movePlayhead, revealTarget, openExternal, findFile, cut, copy, paste, pasteProperties, delete
+        case preview, load, panic, movePlayhead, revealTarget, openExternal, findFile, cut, copy, paste,
+            pasteProperties, delete
 
         var titleKey: String {
             switch self {

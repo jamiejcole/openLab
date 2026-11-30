@@ -970,7 +970,8 @@ final class SidebarTests: XCTestCase {
     /// Delete counts a group's children as cues the list holds.
     func testTheCueCountOfAListCountsGroupChildren() throws {
         let child = TestSnapshots.cueJSON(
-            id: "00000000-0000-0000-0000-0000000000a1", number: nil, name: "c", kind: .object(["type": .string("memo")]))
+            id: "00000000-0000-0000-0000-0000000000a1", number: nil, name: "c", kind: .object(["type": .string("memo")])
+        )
         let group = TestSnapshots.cueJSON(
             id: "00000000-0000-0000-0000-0000000000a2", number: nil, name: "g", kind: TestSnapshots.groupKind([child]))
         let cue = try Cue(json: group)
@@ -1057,8 +1058,9 @@ final class SidebarTests: XCTestCase {
         var kind = try XCTUnwrap(cue["kind"])
         kind.set("media", .string("/nonexistent/openlab-missing.wav"))
         cue.set("kind", kind)
-        guard case .success = await r.wired.store.send(
-            command: .addCue(cue, list: r.second, parent: nil, index: 0))
+        guard
+            case .success = await r.wired.store.send(
+                command: .addCue(cue, list: r.second, parent: nil, index: 0))
         else { return XCTFail("add") }
         // The engine checks the file on its next turn.
         for _ in 0..<20 where r.wired.store.problems["00000000-0000-0000-0000-0000000000b1"] == nil {
@@ -1067,7 +1069,8 @@ final class SidebarTests: XCTestCase {
         XCTAssertNotNil(r.wired.store.problems["00000000-0000-0000-0000-0000000000b1"], "the file is reported missing")
         XCTAssertEqual(try menuItem(r, row: 1, .warnings).title, String(format: loc("sidebar.list.warnings"), 1))
         // Each list counts its own: the demo list's warnings are not the second list's.
-        let own = WarningRows.make(store: r.wired.store).filter { $0.cue != "00000000-0000-0000-0000-0000000000b1" }.count
+        let own = WarningRows.make(store: r.wired.store).filter { $0.cue != "00000000-0000-0000-0000-0000000000b1" }
+            .count
         XCTAssertEqual(try menuItem(r, row: 0, .warnings).title, String(format: loc("sidebar.list.warnings"), own))
         try await choose(r, row: 1, .warnings)
         XCTAssertNotNil(r.wc.existingStatusWindow, "the status window opened")
