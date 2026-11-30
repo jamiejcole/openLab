@@ -51,6 +51,8 @@ fn example_older() -> Workspace {
     ws.stages.clear();
     ws.routes.clear();
     for list in &mut ws.cue_lists {
+        // Cue-list numbers are an optional key only the current example has.
+        list.number = None;
         list.cues
             .retain(|c| !matches!(c.kind, CueKind::Video { .. } | CueKind::Target { .. }));
     }
