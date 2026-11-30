@@ -30,7 +30,7 @@
     {"shot": "custom-after-drag"},
     {"click": "inspector-geometry-scale-lock"},
     {"type": "inspector-geometry-scale-y", "text": "0.5"},
-    {"type": "inspector-geometry-rotation", "text": "-30"},
+    {"type": "inspector-geometry-rotation-z", "text": "-30"},
     {"shot": "custom-unlocked-scale-and-rotation"},
     {"click": "go-button"},
     {"advance": 1},

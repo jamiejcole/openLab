@@ -6,7 +6,8 @@ import XCTest
 
 /// The Video cue's stage property encodes exactly as the engine's golden fixtures, a picture that
 /// failed mid-show decodes as its own broken reason, the I/O tab's frame rate reads as a frame rate,
-/// and Paste Properties offers a duration only between cues whose duration is typed.
+/// Paste Properties offers a duration only between cues whose duration is typed, and a turn reads
+/// as the Geometry tab's three rotation angles and back.
 final class VideoCuePropertyTests: XCTestCase {
     private let cue: ModelID = "00000000-0000-0000-0000-00000000000f"
 
@@ -17,6 +18,103 @@ final class VideoCuePropertyTests: XCTestCase {
             (59.94, "59.94"), (60000.0 / 1001, "59.94"), (24, "24"), (12.5, "12.5"), (.nan, "?"), (0, "?"),
         ]
         for (fps, shown) in cases { XCTAssertEqual(VideoIOControls.fpsText(fps), shown, "\(fps)") }
+    }
+
+    // MARK: Rotation angles
+
+    /// Angles that cover every quarter, the ends of each range and both edge-on readings.
+    private static let angleGrid: [Double] = [
+        -180, -179.9, -135, -90, -45, -0.1, 0, 0.1, 30, 89.9, 90, 135, 179.9, 180,
+    ]
+    private static let yGrid: [Double] = [-90, -89.99999, -89.9, -60, -30, 0, 0.05, 45, 89.9, 89.99999, 90]
+
+    /// Every turn read as three angles composes back to the same turn (either sign of the
+    /// quaternion), each angle finite and in its range: X and Z within -180 to 180, Y within -90
+    /// to 90; away from the range's ends and edge on, the same three angles come back.
+    func testRotationAnglesRoundTripOverAGrid() {
+        for x in Self.angleGrid {
+            for y in Self.yGrid {
+                for z in Self.angleGrid {
+                    let o = AxisAngles(x: x, y: y, z: z).orientation
+                    let read = AxisAngles(o)
+                    let label = "\(x) \(y) \(z) read \(read)"
+                    XCTAssertTrue(read.x.isFinite && read.y.isFinite && read.z.isFinite, label)
+                    let (half, quarter) = (-180.000_001...180.000_001, -90.000_001...90.000_001)
+                    XCTAssertTrue(half.contains(read.x) && half.contains(read.z) && quarter.contains(read.y), label)
+                    XCTAssertTrue(read.orientation.near(o, tolerance: 1e-7), label)
+                    if abs(y) < 89, abs(x) < 179.95, abs(z) < 179.95 {
+                        XCTAssertEqual(read.x, x, accuracy: 1e-9, label)
+                        XCTAssertEqual(read.y, y, accuracy: 1e-9, label)
+                        XCTAssertEqual(read.z, z, accuracy: 1e-9, label)
+                    }
+                }
+            }
+        }
+    }
+
+    /// Turned edge on about Y (90 or -90), where X and Z turn about the same line: no NaN, X reads
+    /// 0, Z takes the turn, and the reading composes back to the turn exactly.
+    func testRotationAnglesEdgeOnReadXAsZero() {
+        for y in [90.0, -90] {
+            for (x, z) in [(0.0, 0.0), (30, 0), (0, 30), (45, -60), (180, 90), (-170, 170)] {
+                let o = AxisAngles(x: x, y: y, z: z).orientation
+                let read = AxisAngles(o)
+                XCTAssertEqual(read.x, 0, "\(x) \(y) \(z)")
+                XCTAssertEqual(read.y, y, accuracy: 1e-6)
+                XCTAssertTrue(read.z.isFinite)
+                XCTAssertTrue(read.orientation.near(o, tolerance: 1e-7), "\(x) \(y) \(z) read \(read)")
+            }
+        }
+    }
+
+    /// Turns from a fixed sequence of quaternions (not unit length, either sign) read and compose
+    /// back to the same turn; a quaternion of no length or not finite reads as upright.
+    func testRotationAnglesOfAnyTurn() {
+        var seed: UInt64 = 0x9E37_79B9_7F4A_7C15
+        func next() -> Double {
+            seed = seed &* 6_364_136_223_846_793_005 &+ 1_442_695_040_888_963_407
+            return Double(seed >> 11) / Double(1 << 53) * 2 - 1
+        }
+        for _ in 0..<2000 {
+            let o = Orientation(w: next(), x: next(), y: next(), z: next())
+            let read = AxisAngles(o)
+            XCTAssertTrue(read.orientation.near(o.normalized, tolerance: 1e-7), "\(o) read \(read)")
+        }
+        for o in [
+            Orientation(w: 0, x: 0, y: 0, z: 0), Orientation(w: .nan, x: 0, y: 1, z: 0),
+            Orientation(w: .infinity, x: 0, y: 0, z: 0),
+        ] {
+            XCTAssertEqual(AxisAngles(o), AxisAngles(x: 0, y: 0, z: 0), "\(o)")
+        }
+    }
+
+    /// An angle typed in one field of an upright picture is the same turn the earlier control made
+    /// for that many degrees about that axis; Z typed on any turn keeps turning it about the stage's
+    /// Z as before.
+    func testOneAngleOnAnUprightPictureIsTheTurnAboutItsAxis() {
+        for axis in StageAxis.allCases {
+            for degrees in [-170.0, -45, 0, 30, 45, 90, 170, 400, -100_000] {
+                var a = AxisAngles(.upright)
+                a[axis] = degrees
+                XCTAssertTrue(
+                    a.orientation.near(Orientation.upright.then(.about(axis, degrees)), tolerance: 1e-12),
+                    "\(degrees) about \(axis)")
+            }
+        }
+        let turned = AxisAngles(x: 25, y: -40, z: 10).orientation
+        var a = AxisAngles(turned)
+        a.z += 30
+        XCTAssertTrue(a.orientation.near(turned.then(.about(.z, 30)), tolerance: 1e-12))
+    }
+
+    /// A field shows an angle to a tenth, within -180 (left out) to 180.
+    func testRotationAngleText() {
+        let cases: [(Double, String)] = [
+            (45, "45"), (45.000_000_001, "45"), (12.34, "12.3"), (-12.36, "-12.4"), (-0.04, "0"), (180, "180"),
+            (-180, "180"), (179.96, "180"), (-179.96, "180"), (400, "40"), (-190, "170"), (540, "180"),
+            (.nan, "0"), (.infinity, "0"),
+        ]
+        for (degrees, shown) in cases { XCTAssertEqual(AxisAngles.text(degrees), shown, "\(degrees)") }
     }
 
     private func video(_ id: ModelID, duration: Double?) throws -> Cue {
