@@ -5,12 +5,13 @@ import AppKit
 /// The Paste Cue Properties sheet (ED-06; QLab 5, manual p. 154, surface `sheet.paste-cue-properties`):
 /// the copied cue's properties by category, each with a tick box, and a box per category that ticks
 /// or clears all of it. Apply (Return or Enter) hands back the ticked properties; Cancel (Esc) hands
-/// back nil and nothing changes. It opens with the boxes as they were when it was last applied.
+/// back nil and nothing changes. Beside the list, presets (`PastePreset`) toggle sets of boxes by a key
+/// or a click, and a Default pop-up, kept per Mac, says which boxes the sheet opens with.
 /// The keys are the sheet's own, whatever the system's keyboard setting: Up and Down move a
 /// highlighted row, Space ticks or clears it (a category row: the whole category).
 @MainActor
 final class PastePropertiesSheet: NSObject {
-    /// Where the ticked properties are kept between uses (per Mac, as QLab keeps its last set).
+    /// Where the last applied set is kept (per Mac): the "previous set" preset.
     static let defaultsKey = "PastePropertiesTicked"
 
     let window: NSWindow
@@ -22,6 +23,13 @@ final class PastePropertiesSheet: NSObject {
     private(set) var categoryChecks: [PasteProperty.Category: NSButton] = [:]
     private(set) var propertyChecks: [PasteProperty: NSButton] = [:]
     private let offered: [(category: PasteProperty.Category, properties: [PasteProperty])]
+    /// The boxes the sheet shows: a preset acts on these only.
+    let visible: Set<PasteProperty>
+    /// The last applied set, for the "previous set" preset.
+    let previous: Set<PasteProperty>
+    private let defaults: UserDefaults
+    let defaultPopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    private(set) var presetRows: [PastePreset: PastePresetRow] = [:]
     /// Every row in list order: a category's box, then its properties'.
     private(set) var rows: [PasteSheetRow] = []
     /// The row Up, Down and Space act on.
@@ -36,18 +44,26 @@ final class PastePropertiesSheet: NSObject {
 
     init(
         title: String, offered: [(category: PasteProperty.Category, properties: [PasteProperty])],
-        ticked: Set<PasteProperty>
+        previous: Set<PasteProperty>, defaults: UserDefaults
     ) {
         self.offered = offered
+        visible = Set(offered.flatMap(\.properties))
+        self.previous = previous.intersection(visible)
+        self.defaults = defaults
         window = PasteSheetWindow(
-            contentRect: NSRect(x: 0, y: 0, width: 460, height: 440), styleMask: [.titled], backing: .buffered,
+            contentRect: NSRect(x: 0, y: 0, width: Self.width, height: 440), styleMask: [.titled], backing: .buffered,
             defer: false)
         super.init()
         window.isReleasedWhenClosed = false
         window.setAccessibilityIdentifier("paste-properties-sheet")
         (window as? PasteSheetWindow)?.onKey = { [weak self] key in self?.handle(key) ?? false }
-        build(title: title, ticked: ticked)
+        build(
+            title: title,
+            ticked: PastePreset.stored(defaults).properties(visible: visible, previous: self.previous))
     }
+
+    static let width: CGFloat = 700
+    static let presetsWidth: CGFloat = 220
 
     private func build(title: String, ticked: Set<PasteProperty>) {
         titleLabel.stringValue = title
@@ -108,6 +124,7 @@ final class PastePropertiesSheet: NSObject {
         cancelButton.keyEquivalent = "\u{1b}"
         cancelButton.target = self
         cancelButton.action = #selector(cancel)
+        let side = buildPresets()
         let spacer = NSView()
         spacer.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .horizontal)
         let buttons = NSStackView(views: [cancelButton, spacer, applyButton])
@@ -115,7 +132,7 @@ final class PastePropertiesSheet: NSObject {
             b.widthAnchor.constraint(greaterThanOrEqualToConstant: 90).isActive = true
         }
         let content = NSView()
-        for v in [titleLabel, scroll, buttons] {
+        for v in [titleLabel, scroll, side, buttons] {
             v.translatesAutoresizingMaskIntoConstraints = false
             content.addSubview(v)
         }
@@ -125,17 +142,90 @@ final class PastePropertiesSheet: NSObject {
             titleLabel.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -20),
             scroll.topAnchor.constraint(equalTo: titleLabel.bottomAnchor, constant: 10),
             scroll.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 20),
-            scroll.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -20),
+            scroll.trailingAnchor.constraint(equalTo: side.leadingAnchor, constant: -10),
+            side.topAnchor.constraint(equalTo: scroll.topAnchor),
+            side.bottomAnchor.constraint(equalTo: scroll.bottomAnchor),
+            side.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -20),
+            side.widthAnchor.constraint(equalToConstant: Self.presetsWidth),
             buttons.topAnchor.constraint(equalTo: scroll.bottomAnchor, constant: 14),
             buttons.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 20),
             buttons.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -20),
             buttons.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -16),
-            content.widthAnchor.constraint(equalToConstant: 460),
+            content.widthAnchor.constraint(equalToConstant: Self.width),
             content.heightAnchor.constraint(equalToConstant: 440),
         ])
         window.contentView = content
         // The sheet takes the keys itself (no box needs the focus).
         window.initialFirstResponder = nil
+    }
+
+    /// The right column: a hint, the presets list and the Default pop-up at its foot.
+    private func buildPresets() -> NSView {
+        let hint = NSTextField(labelWithString: loc("paste.spaceHint"))
+        let heading = NSTextField(labelWithString: loc("paste.presets"))
+        for l in [hint, heading] {
+            l.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+            l.lineBreakMode = .byTruncatingTail
+            l.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(1), for: .horizontal)
+        }
+        hint.setAX("paste-presets-hint")
+        heading.setAX("paste-presets-heading")
+        let list = NSStackView()
+        list.orientation = .vertical
+        list.alignment = .leading
+        list.spacing = 0
+        for preset in PastePreset.allCases {
+            let row = PastePresetRow(preset: preset)
+            row.onPress = { [weak self] in self?.press(preset: preset) }
+            presetRows[preset] = row
+            list.addArrangedSubview(row)
+            row.widthAnchor.constraint(equalTo: list.widthAnchor).isActive = true
+        }
+        let defaultLabel = NSTextField(labelWithString: loc("paste.default"))
+        defaultLabel.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        defaultPopup.controlSize = .small
+        defaultPopup.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        defaultPopup.setAX("paste-default-popup")
+        for preset in PastePreset.allCases {
+            let item = NSMenuItem(title: loc(preset.titleKey), action: nil, keyEquivalent: "")
+            item.representedObject = preset.rawValue
+            defaultPopup.menu?.addItem(item)
+        }
+        defaultPopup.selectItem(at: PastePreset.allCases.firstIndex(of: PastePreset.stored(defaults)) ?? 1)
+        defaultPopup.target = self
+        defaultPopup.action = #selector(defaultChosen)
+        let foot = NSStackView(views: [defaultLabel, defaultPopup])
+        foot.spacing = 6
+        // The foot rides at the bottom of the column, whatever the list's length.
+        let gap = NSView()
+        gap.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .vertical)
+        let side = NSStackView(views: [hint, heading, list, gap, foot])
+        side.orientation = .vertical
+        side.alignment = .leading
+        side.spacing = 6
+        side.edgeInsets = NSEdgeInsets(top: 6, left: 8, bottom: 6, right: 8)
+        side.setCustomSpacing(10, after: heading)
+        side.wantsLayer = true
+        side.layer?.backgroundColor = NSColor.controlBackgroundColor.withAlphaComponent(0.5).cgColor
+        side.layer?.cornerRadius = 6
+        for v in [hint, heading, list, foot] {
+            v.widthAnchor.constraint(equalTo: side.widthAnchor, constant: -16).isActive = true
+        }
+        return side
+    }
+
+    /// The pop-up chose the Default for the next sheets; this one's boxes stay as they are.
+    @objc private func defaultChosen(_ sender: NSPopUpButton) {
+        guard let raw = sender.selectedItem?.representedObject as? String, let preset = PastePreset(rawValue: raw)
+        else { return }
+        preset.store(in: defaults)
+    }
+
+    /// A preset's key or row: its boxes toggle (see `PastePreset.toggled`).
+    func press(preset: PastePreset) {
+        let after = preset.toggled(ticked, visible: visible, previous: previous)
+        for (p, box) in propertyChecks { box.state = after.contains(p) ? .on : .off }
+        refreshCategories()
     }
 
     private func add(_ box: NSButton, indent: CGFloat, to list: NSStackView) {
@@ -155,6 +245,7 @@ final class PastePropertiesSheet: NSObject {
         switch key {
         case .up: highlighted = max(0, highlighted - 1)
         case .down: highlighted = min(rows.count - 1, highlighted + 1)
+        case .preset(let preset): press(preset: preset)
         case .toggle:
             guard rows.indices.contains(highlighted) else { return true }
             toggle(rows[highlighted].box)
@@ -234,7 +325,7 @@ final class PastePropertiesSheet: NSObject {
 /// The sheet's window. Its keys go to the sheet before any control (a tick box may hold the focus
 /// when the system lets buttons take it): Up, Down, Space, Return and the keypad's Enter, Esc.
 final class PasteSheetWindow: NSWindow {
-    enum Key { case up, down, toggle, apply, cancel }
+    enum Key: Equatable { case up, down, toggle, apply, cancel, preset(PastePreset) }
     var onKey: ((Key) -> Bool)?
 
     static func key(_ event: NSEvent) -> Key? {
@@ -246,7 +337,12 @@ final class PasteSheetWindow: NSWindow {
         case 49: return .toggle
         case 36, 76: return .apply
         case 53: return .cancel
-        default: return nil
+        default:
+            // A preset's key, unless text is being typed in the sheet.
+            guard !(event.window?.firstResponder is NSText), let chars = event.charactersIgnoringModifiers,
+                let preset = PastePreset.forKey(chars)
+            else { return nil }
+            return .preset(preset)
         }
     }
 
@@ -300,4 +396,48 @@ final class PasteSheetRow: NSView {
 /// window yet (it is a sheet over the window the operator was using).
 final class PasteSheetButton: NSButton {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+}
+
+/// One preset of the list: its key, then "Toggle <name>"; a click does what the key does.
+final class PastePresetRow: NSView {
+    let preset: PastePreset
+    var onPress: (() -> Void)?
+
+    init(preset: PastePreset) {
+        self.preset = preset
+        super.init(frame: .zero)
+        setAccessibilityIdentifier("paste-preset-\(preset.key)")
+        setAccessibilityRole(.button)
+        let keyLabel = NSTextField(labelWithString: preset.key)
+        let name = loc(preset.titleKey)
+        let title = NSTextField(labelWithString: String(format: loc("paste.preset.toggle"), name))
+        setAccessibilityLabel(title.stringValue)
+        for l in [keyLabel, title] {
+            l.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+            l.translatesAutoresizingMaskIntoConstraints = false
+            addSubview(l)
+        }
+        title.lineBreakMode = .byTruncatingTail
+        title.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(1), for: .horizontal)
+        NSLayoutConstraint.activate([
+            heightAnchor.constraint(equalToConstant: 22),
+            keyLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 6),
+            keyLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
+            title.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 28),
+            title.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -4),
+            title.centerYAnchor.constraint(equalTo: centerYAnchor),
+        ])
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+    override func mouseDown(with event: NSEvent) { onPress?() }
+
+    override func accessibilityPerformPress() -> Bool {
+        onPress?()
+        return true
+    }
 }

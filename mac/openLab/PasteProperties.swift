@@ -12,6 +12,7 @@ enum PasteProperty: String, CaseIterable {
     case fadeAndStopOthers, duckOthers, secondTrigger, secondTriggerOnRelease, wallClock
     case outputPatch, stage
     case levels
+    case videoGeometry
     case fadeCurve, fadeMode, fadeStopTarget
     case groupMode
     case loadTime
@@ -19,7 +20,7 @@ enum PasteProperty: String, CaseIterable {
     case networkDestination, networkMessage
 
     enum Category: String, CaseIterable {
-        case basics, triggers, io, levels, fade, mode, loadTime, devamp, network
+        case basics, triggers, io, levels, geometry, fade, mode, loadTime, devamp, network
 
         var titleKey: String { "paste.category.\(rawValue)" }
         var properties: [PasteProperty] { PasteProperty.allCases.filter { $0.category == self } }
@@ -33,6 +34,7 @@ enum PasteProperty: String, CaseIterable {
         case .fadeAndStopOthers, .duckOthers, .secondTrigger, .secondTriggerOnRelease, .wallClock: return .triggers
         case .outputPatch, .stage: return .io
         case .levels: return .levels
+        case .videoGeometry: return .geometry
         case .fadeCurve, .fadeMode, .fadeStopTarget: return .fade
         case .groupMode: return .mode
         case .loadTime: return .loadTime
@@ -59,6 +61,7 @@ enum PasteProperty: String, CaseIterable {
         // An Audio cue's levels and a Video cue's are the same thing; a Fade's go to a Fade.
         case .levels:
             return from == to && from == "fade" || Self.soundKinds.contains(from) && Self.soundKinds.contains(to)
+        case .geometry: return from == "video" && to == "video"
         case .fade: return from == "fade" && to == "fade"
         case .mode: return from == "group" && to == "group"
         case .loadTime: return from == "load" && to == "load"
@@ -66,6 +69,13 @@ enum PasteProperty: String, CaseIterable {
         case .network: return from == "network" && to == "network"
         }
     }
+
+    /// The fields of a Video cue's kind that say how its picture sits on the stage (the engine's
+    /// `VideoGeometry`), each set on its own as a geometry edit sets it.
+    static let geometryKeys = [
+        "fill_stage", "fill_style", "translation", "scale", "scale_locked", "orientation", "crop", "anchor",
+        "opacity", "layer", "smooth",
+    ]
 
     /// The kinds with an output patch and levels: which Video cues have sound is the cue's own
     /// question (`applies(from:to:media:)`).
@@ -178,6 +188,7 @@ enum PasteProperty: String, CaseIterable {
             guard let from = LevelSet(kind: kind), let to = LevelSet(kind: cue.raw["kind"] ?? .null) else { return [] }
             guard let levels = from.pasted(onto: to).json(into: .object([:]))["levels"] else { return [] }
             return set(.kindFields(["levels": levels]))
+        case .videoGeometry: return Self.geometryKeys.flatMap { field($0) }
         case .fadeCurve: return field("curve")
         case .fadeMode: return field("mode")
         case .fadeStopTarget: return field("stop_target_when_done")

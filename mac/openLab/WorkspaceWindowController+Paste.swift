@@ -36,7 +36,8 @@ extension WorkspaceWindowController {
             ? String(format: loc("paste.title.one"), label) : String(format: loc("paste.title"), label, targets.count)
         let all = Set(offered.flatMap(\.properties))
         let sheet = PastePropertiesSheet(
-            title: title, offered: offered, ticked: PastePropertiesSheet.remembered(pasteDefaults).intersection(all))
+            title: title, offered: offered, previous: PastePropertiesSheet.remembered(pasteDefaults),
+            defaults: pasteDefaults)
         pasteSheet = sheet
         sheet.window.appearance = window.appearance
         sheet.onDone = { [weak self] ticked in

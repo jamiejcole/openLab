@@ -966,6 +966,35 @@ final class VideoCueTests: XCTestCase {
         XCTAssertEqual(cell(Self.timedStill, "duration"), "00:00.00")
     }
 
+    /// Preset 2 toggles the video geometry box; applying it puts the copied cue's picture placement
+    /// on the other Video cue in one undo step.
+    func testTheVideoGeometryPresetPastesAVideoCuesPlacement() async throws {
+        try await openVideoShow()
+        wc.presentSheet = { _ in }
+        wc.pasteDefaults = UserDefaults(suiteName: "openlab-test-\(UUID().uuidString)") ?? .standard
+        wc.editor.pasteboard = NSPasteboard.withUniqueName()
+        guard case .success = await store.send(command: .setProperty(Self.long, .kindFields(["opacity": .double(0.25)])))
+        else { return XCTFail("opacity") }
+        await soon { self.store.model?.cue(Self.long)?.raw["kind"]?["opacity"]?.doubleValue == 0.25 }
+        let copied = await wc.editor.copySelection(of: [Self.long])
+        XCTAssertTrue(copied)
+        wc.cueList.selectAsUser([Self.still])
+        wc.promptPasteProperties(onto: [Self.still])
+        let sheet = try XCTUnwrap(wc.pasteSheet)
+        XCTAssertNotNil(sheet.propertyChecks[.videoGeometry], "a Video cue copied onto a Video cue offers it")
+        sheet.press(preset: .videoGeometry)
+        XCTAssertEqual(sheet.ticked, [.videoGeometry])
+        XCTAssertEqual(sheet.categoryChecks[.geometry]?.state, .on)
+        sheet.applyButton.performClick(nil)
+        await soon("the still takes the placement") {
+            self.store.model?.cue(Self.still)?.raw["kind"]?["opacity"]?.doubleValue == 0.25
+        }
+        await wc.editor.undo()
+        await soon("one undo reverts it") {
+            self.store.model?.cue(Self.still)?.raw["kind"]?["opacity"]?.doubleValue != 0.25
+        }
+    }
+
     /// A cue copied while on a stage that is then removed: Paste Properties does not offer that
     /// stage (pasting it would leave the targets broken), the other properties still go, and the
     /// targets keep their own stage, not broken.

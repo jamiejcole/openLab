@@ -1,0 +1,22 @@
+{
+  "about": "The paste sheet's presets column: the list with its keys and the Default pop-up open as first run, key 4 ticks the audio-level boxes, a click on the toggle-all row ticks everything, key c clears, then the Default pop-up opened.",
+  "show": "Demo",
+  "steps": [
+    {"select": ["2.1", "2.2"]},
+    {"paste_properties": "1"},
+    {"focus": "sheet"},
+    {"shot": "opened"},
+    {"key": "4"},
+    {"shot": "key-4"},
+    {"click": "paste-preset-a"},
+    {"shot": "toggle-all-clicked"},
+    {"key": "c"},
+    {"key": "p"},
+    {"shot": "cleared-previous-empty"},
+    {"open_menu": "paste-default-popup"},
+    {"shot": "default-menu"},
+    {"choose": "paste-default-popup", "item": "audio levels"},
+    {"shot": "default-chosen"},
+    {"click": "paste-properties-cancel"}
+  ]
+}
