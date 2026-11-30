@@ -308,7 +308,7 @@ final class FadeGeometryPanel: NSObject, NSTextFieldDelegate {
         rotationTypePopup.widthAnchor.constraint(equalToConstant: 120).isActive = true
         let built = GeometryColumns.build(
             left: top, foot: foot, middle: middle, preview: thumbnail, root: "fade-geometry",
-            leftWidth: GeometryControls.leftWidth, middleWidth: GeometryControls.middleWidth)
+            leftWidth: GeometryControls.leftWidth, middleWidth: GeometryControls.middleWidth + 14)
         view = built.view
         // Path mode: the path's canvas and settings over the middle and the preview.
         path.view.translatesAutoresizingMaskIntoConstraints = false
