@@ -3121,40 +3121,33 @@ fn cue_lists_can_be_added_renamed_moved_and_removed() {
     assert_eq!(removed, ws);
 }
 
+/// Regression: removing a list that held cues used to be refused ("still has cues"); it now
+/// takes the cues with it, and one undo brings the list and every cue back where they were.
 #[test]
-fn a_cue_list_with_cues_cannot_be_removed() {
-    let mut ws = workspace(vec![cue(1, CueKind::Memo)]);
+fn removing_a_cue_list_with_cues_takes_them_along_and_undo_restores_both() {
+    let mut ws = workspace(vec![cue(1, CueKind::Memo), cue(2, CueKind::Memo)]);
     ws.cue_lists.push(CueList {
         id: list_id(2),
         name: "B".into(),
-        cues: vec![],
+        cues: vec![cue(3, CueKind::Memo)],
     });
-    assert_eq!(
-        refused(&ws, Command::RemoveCueList { id: list_id(1) }),
-        CommandError::CueListNotEmpty(list_id(1))
-    );
-    // Move the cue out first, as one step with the removal.
-    let command = Command::Transaction {
-        commands: vec![
-            Command::ReparentCue {
-                id: cue_id(1),
-                to: Position {
-                    list: list_id(2),
-                    parent: None,
-                    index: 0,
-                },
-            },
-            Command::RemoveCueList { id: list_id(1) },
-        ],
-    };
-    let after = round_trip(&ws, command);
+    let after = round_trip(&ws, Command::RemoveCueList { id: list_id(1) });
     assert_eq!(after.cue_lists.len(), 1);
-    assert_eq!(after.cue_lists[0].cues.len(), 1);
+    assert_eq!(after.cue_lists[0].id, list_id(2));
+    // It is one undo step, and the list returns at its own place.
+    let mut work = ws.clone();
+    let mut history = History::new();
+    history
+        .execute(&mut work, Command::RemoveCueList { id: list_id(1) })
+        .unwrap();
+    assert!(history.undo(&mut work).unwrap());
+    assert!(!history.can_undo());
+    assert_eq!(work.cue_lists[0].cues.len(), 2);
 }
 
 #[test]
 fn the_last_cue_list_cannot_be_removed() {
-    let ws = workspace(vec![]);
+    let ws = workspace(vec![cue(1, CueKind::Memo)]);
     assert_eq!(
         refused(&ws, Command::RemoveCueList { id: list_id(1) }),
         CommandError::LastCueList(list_id(1))

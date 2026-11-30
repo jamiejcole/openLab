@@ -1,0 +1,27 @@
+{
+  "about": "The sidebar list's right-click menu and the delete confirmation (#881, #897): the menu, its Edit submenu, the confirmation for a list with cues and for an empty one, the list gone after Delete and back after Undo.",
+  "show": "Demo",
+  "media": {"media/a.wav": 5},
+  "window": {"width": 1200, "height": 800},
+  "steps": [
+    {"click": "toggle-sidebar"},
+    {"click": "new-list-button"},
+    {"list": "Main"},
+    {"list_menu": "Main"},
+    {"shot": "list-menu"},
+    {"list_menu": "Main", "path": ["Edit"]},
+    {"shot": "list-menu-edit"},
+    {"list_menu": "Cue List 2"},
+    {"shot": "empty-list-menu"},
+    {"delete_list": "Main", "answer": "show"},
+    {"shot": "confirm-list-with-cues"},
+    {"delete_list": "Cue List 2", "answer": "show"},
+    {"shot": "confirm-empty-list"},
+    {"delete_list": "Main", "answer": "cancel"},
+    {"shot": "after-cancel"},
+    {"delete_list": "Main", "answer": "delete"},
+    {"shot": "after-delete"},
+    {"menu_command": "undo"},
+    {"shot": "after-undo"}
+  ]
+}
