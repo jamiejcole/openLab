@@ -343,8 +343,7 @@ final class SidebarTests: XCTestCase {
         await assertEventually("a third list") { wired.store.model?.cueLists.count == 3 }
     }
 
-    /// The right-click menu on a list row renames and deletes it; Show Mode and an engine refusal
-    /// are both handled.
+    /// The right-click menu on a list row renames and deletes it; Show Mode refuses both.
     func testListRowMenuRenamesAndDeletesAndRefusesInShowMode() async throws {
         let wired = try await Rig.open()
         let wc = WorkspaceWindowController(store: wired.store)
@@ -356,20 +355,17 @@ final class SidebarTests: XCTestCase {
         await side.rename(list: list, to: "Front of House")
         XCTAssertEqual(wired.store.model?.cueLists.first?.name, "Front of House", "the engine renamed it")
         await assertEventually { self.side.lists.first?.name == "Front of House" }
-        var notices: [String] = []
-        side.onNotice = { notices.append($0) }
-        // The list has cues: the engine refuses to remove it, and the operator is told.
+        // The only list is never sent for removal (the engine would refuse, naming its id).
         await side.delete(list: list)
-        XCTAssertEqual(sent("remove_cue_list"), 1)
-        XCTAssertEqual(notices.count, 1, "the engine's refusal is shown")
-        XCTAssertEqual(wired.store.model?.cueLists.map(\.id), [list], "the list is still there")
+        XCTAssertEqual(sent("remove_cue_list"), 0)
+        XCTAssertEqual(wired.store.model?.cueLists.map(\.id), [list])
         wc.setShowMode(true)
         await assertEventually { wc.sidebar.listEditLocked }
         side.listEditLocked = true
         await side.rename(list: list, to: "Other")
         await side.delete(list: list)
         XCTAssertEqual(sent("rename_cue_list"), 1, "nothing is sent in Show Mode")
-        XCTAssertEqual(sent("remove_cue_list"), 1)
+        XCTAssertEqual(sent("remove_cue_list"), 0)
         XCTAssertEqual(wired.store.model?.cueLists.first?.name, "Front of House")
     }
 
@@ -636,5 +632,489 @@ final class SidebarTests: XCTestCase {
             "Active Cues \(row.times.stringValue) vs the cell \(cell.label.stringValue)")
         XCTAssertTrue(row.times.stringValue.contains("  -"), "with the time left in the pass: \(row.times.stringValue)")
         XCTAssertEqual(row.bar.doubleValue, shown / pass, accuracy: 0.001, "the bar is how far through the pass it is")
+    }
+
+    // MARK: How the two tabs are drawn
+
+    /// The tree's row for `id` in `side`, laid out (the list must be open).
+    private func treeCell(_ side: SidebarViewController, _ id: ModelID) throws -> CueListNameCell {
+        let row = try XCTUnwrap(
+            side.listRows.firstIndex { if case .cue(_, let c, _) = $0 { return c == id } else { return false } })
+        let cell = try XCTUnwrap(side.listTable.view(atColumn: 0, row: row, makeIfNecessary: true) as? CueListNameCell)
+        cell.layoutSubtreeIfNeeded()
+        return cell
+    }
+
+    /// The scroll view round `table`, laid out with legacy scroll bars (the kind some Macs always show) so a
+    /// shown bar is one AppKit kept.
+    private func tiled(_ side: SidebarViewController, _ table: NSTableView) throws -> NSScrollView {
+        let scroll = try XCTUnwrap(table.enclosingScrollView)
+        scroll.scrollerStyle = .legacy
+        side.view.layoutSubtreeIfNeeded()
+        scroll.tile()
+        scroll.reflectScrolledClipView(scroll.contentView)
+        return scroll
+    }
+
+    private func barShown(_ scroll: NSScrollView) -> Bool { scroll.verticalScroller.map { !$0.isHidden } ?? false }
+
+    /// The main list open in the tree: each cue's row shows the mark the cue list shows for it, in its colour,
+    /// at the list's 16 pt, inside the row; a cue that stops loses its mark.
+    func testListsTabAListExpandedCuesRunningPausedBrokenEachCueRowShowsTheStatusIconTheMainListShows() async throws {
+        let wc = try await make()
+        let side = wc.sidebar
+        wc.setVisible(.sidebar, true)
+        wc.window?.layoutIfNeeded()
+        side.setOpen(true, list: Self.main)
+        let expected: [(ModelID, WireCueState)] = [
+            (Self.intro, .running), (Self.rain, .paused), (Self.door, .loaded), (TestSnapshots.radio, .broken),
+        ]
+        for (id, state) in expected {
+            let style = CueStateStyle.style(for: state)
+            XCTAssertEqual(wc.cueList.displayState(id).state, state, "the main list shows \(state)")
+            let cell = try treeCell(side, id)
+            XCTAssertFalse(cell.stateMark.isHidden, "\(state) has a mark")
+            XCTAssertEqual(cell.stateMark.accessibilityLabel(), style.label)
+            XCTAssertEqual(cell.markColour, style.tint, "drawn in the list's colour for \(state)")
+            XCTAssertEqual(cell.stateMark.frame.size, NSSize(width: 16, height: 16), "legible: the list's size")
+            XCTAssertTrue(cell.bounds.contains(cell.stateMark.frame), "inside its row")
+            XCTAssertLessThanOrEqual(cell.stateMark.frame.maxX, cell.disclosure.frame.minX, "clear of the text")
+        }
+        XCTAssertGreaterThanOrEqual(side.listTable.rowHeight, 16, "the row is as tall as the mark")
+        try state(Self.intro, "idle")
+        XCTAssertTrue(try treeCell(side, Self.intro).stateMark.isHidden, "a cue that stops loses its mark")
+        try state(Self.door, "running")
+        XCTAssertEqual(try treeCell(side, Self.door).stateMark.accessibilityLabel(), loc("cue.state.running"))
+    }
+
+    /// A paused cue: its mark in the tree is the caution yellow (white only on a highlighted row, as the cue
+    /// list draws it), its Active Cues bar is yellow, and while a cue plays the Pause All face is that yellow
+    /// with its picture drawn dark, never white.
+    func testAPausedCueInEitherTabTheIconOnItsYellowBackgroundIsDrawnDarkNotWhite() async throws {
+        let wc = try await make()
+        let side = wc.sidebar
+        wc.setVisible(.sidebar, true)
+        wc.window?.layoutIfNeeded()
+        let pause = try XCTUnwrap(side.transportButtons[AX.transportPause] as? TransportButton)
+        XCTAssertEqual(pause.plate, MarkColour.caution, "Intro plays: Pause All is yellow")
+        XCTAssertEqual(pause.contentTintColor, MarkColour.onCaution, "its picture is dark")
+        let resume = try XCTUnwrap(side.transportButtons[AX.transportResume] as? TransportButton)
+        XCTAssertEqual(resume.plate, NSColor.systemGreen, "Rain is paused: Resume All is green")
+        XCTAssertEqual(resume.contentTintColor, MarkColour.onCaution, "its picture is dark too")
+        side.setOpen(true, list: Self.main)
+        let cell = try treeCell(side, Self.rain)
+        XCTAssertEqual(cell.markColour, MarkColour.caution)
+        cell.backgroundStyle = .emphasized
+        XCTAssertEqual(cell.markColour, .alternateSelectedControlTextColor, "on the highlight, as the list")
+        cell.backgroundStyle = .normal
+        try receive(#"{"type":"progress","items":[{"cue":"\#(Self.rain)","elapsed":2.5,"remaining":7.5}]}"#)
+        let row = ActiveCueCell()
+        side.fill(row, Self.rain)
+        XCTAssertEqual(row.bar.fill, MarkColour.caution, "a paused cue's bar is yellow")
+        try state(Self.intro, "idle")
+        XCTAssertNil(pause.plate, "nothing plays: no yellow face")
+        XCTAssertNil(pause.contentTintColor)
+    }
+
+    /// Rows that fit: no scroll bar on either tab; rows that do not: the bar appears.
+    func testBothTabsWithRowsThatFitNoScrollBarRowsOverflowScrollBarAppears() async throws {
+        _ = try await make()
+        side.showTab(0)
+        XCTAssertFalse(barShown(try tiled(side, side.listTable)), "two lists fit")
+        let more = (2..<40).map { #"{"type":"cue_list","id":"more-\#($0)","name":"More \#($0)","index":\#($0)}"# }
+        try model(upserts: more.joined(separator: ","))
+        side.listTable.reloadData()
+        XCTAssertTrue(barShown(try tiled(side, side.listTable)), "forty lists overflow")
+        side.showTab(1)
+        try state(Self.door, "running")
+        XCTAssertEqual(side.activeCues.count, 3)
+        XCTAssertFalse(barShown(try tiled(side, side.activeTable)), "three active cues fit")
+        side.view.frame = NSRect(x: 0, y: 0, width: 280, height: 250)
+        XCTAssertTrue(barShown(try tiled(side, side.activeTable)), "a shorter sidebar overflows")
+    }
+
+    /// Both tabs band their rows in alternating colours, edge to edge, as the cue list does.
+    func testBothTabsRowsAlternateBackgroundColoursLikeTheMainCueList() async throws {
+        let wc = try await make()
+        let list = wc.cueList.outlineView
+        XCTAssertTrue(list.usesAlternatingRowBackgroundColors)
+        for table in [wc.sidebar.listTable, wc.sidebar.activeTable] {
+            XCTAssertTrue(table.usesAlternatingRowBackgroundColors)
+            if #available(macOS 11.0, *) { XCTAssertEqual(table.style, list.style, "full width, as the list") }
+            XCTAssertEqual(table.enclosingScrollView?.borderType, NSBorderType.noBorder)
+        }
+    }
+
+    /// Nothing running, the sidebar at its least width: the note wraps inside the Active Cues pane and every
+    /// line of it is drawn.
+    func testActiveCuesTabNothingRunningTheEmptyStateTextWrapsInsideThePaneAtTheNarrowestSidebarWidth()
+        async throws
+    {
+        _ = try await make()
+        side.view.frame = NSRect(x: 0, y: 0, width: SidebarViewController.minWidth, height: 600)
+        side.showTab(1)
+        try state(Self.intro, "idle")
+        try state(Self.rain, "idle")
+        side.view.layoutSubtreeIfNeeded()
+        let note = side.activeEmptyNote
+        XCTAssertFalse(note.isHidden)
+        let pane = try XCTUnwrap(side.activeTable.enclosingScrollView)
+        let noteFrame = note.convert(note.bounds, to: side.view)
+        XCTAssertTrue(pane.convert(pane.bounds, to: side.view).contains(noteFrame), "\(noteFrame) inside the pane")
+        let cell = try XCTUnwrap(note.cell)
+        let needed = cell.cellSize(forBounds: NSRect(x: 0, y: 0, width: note.bounds.width, height: 10_000))
+        XCTAssertLessThanOrEqual(needed.height, note.bounds.height + 0.5, "no line is clipped")
+        let oneLine = cell.cellSize(forBounds: NSRect(x: 0, y: 0, width: 10_000, height: 10_000))
+        XCTAssertGreaterThan(oneLine.width, note.bounds.width, "the sentence is wider than the pane")
+        XCTAssertGreaterThan(note.bounds.height, oneLine.height * 1.5, "so it wraps")
+    }
+
+    /// A running cue's Active Cues row: a thin green bar for its progress across the row's foot, the rest of
+    /// the row unfilled.
+    func testActiveCuesTabACueRunningAThinProgressBarInTheRowNotTheWholeRowFilled() async throws {
+        _ = try await make()
+        side.showTab(1)
+        try receive(#"{"type":"progress","items":[{"cue":"\#(Self.intro)","elapsed":3,"remaining":7}]}"#)
+        let row = try XCTUnwrap(side.activeCues.firstIndex(of: Self.intro))
+        let cell = try XCTUnwrap(side.activeTable.view(atColumn: 0, row: row, makeIfNecessary: true) as? ActiveCueCell)
+        cell.frame = NSRect(x: 0, y: 0, width: 280, height: 64)
+        cell.layoutSubtreeIfNeeded()
+        XCTAssertEqual(cell.bar.fill, .systemGreen, "playing: green")
+        XCTAssertEqual(cell.bar.doubleValue, 0.3, accuracy: 0.001)
+        XCTAssertEqual(cell.bar.frame.height, ActiveCueBar.height, accuracy: 0.5)
+        XCTAssertLessThanOrEqual(cell.bar.frame.height, 6, "a thin bar")
+        XCTAssertGreaterThan(cell.bar.frame.width, 150, "across the row")
+        XCTAssertTrue(cell.bounds.contains(cell.bar.convert(cell.bar.bounds, to: cell)), "inside the row")
+    }
+
+    /// More lists than the tab shows, scrolled to the top: New List scrolls to the new list at the end and
+    /// selects it.
+    func testListsTabScrolledWithMoreListsThanFitNewListTheTabScrollsToShowAndSelectTheNewList() async throws {
+        let wired = try await Rig.open()
+        let wc = WorkspaceWindowController(store: wired.store)
+        let window = try XCTUnwrap(wc.window)
+        window.setFrame(NSRect(x: 0, y: 0, width: 1100, height: 700), display: false)
+        wc.setVisible(.sidebar, true)
+        window.layoutIfNeeded()
+        for i in 1..<30 {
+            let sent = await wired.store.send(
+                command: .addCueList(id: ModelID(UUID().uuidString.lowercased()), name: "More \(i)", index: i))
+            guard case .success = sent else { return XCTFail("add list \(i)") }
+        }
+        await assertEventually { wc.sidebar.listTable.numberOfRows == 30 }
+        let table = wc.sidebar.listTable
+        table.scrollRowToVisible(0)
+        func visible(_ row: Int) -> Bool { table.rows(in: table.visibleRect).contains(row) }
+        XCTAssertFalse(visible(29), "the last list is out of view")
+        wc.sidebar.newListButton.performClick(nil)
+        await assertEventually("the new list is shown") {
+            wired.store.model?.cueLists.count == 31 && wc.cueList.listID == wired.store.model?.cueLists.last?.id
+        }
+        XCTAssertEqual(table.selectedRow, 30, "the new list's row is selected")
+        XCTAssertTrue(visible(30), "and scrolled into view")
+    }
+
+    // MARK: Delete a list (the list menu) and the rest of the list menu
+
+    /// The demo show's one list plus an empty "Second", on the real engine, and the window's sidebar
+    /// with every alert answered by the test (`answer`) and recorded in `alerts`.
+    private struct ListMenuRig {
+        let wired: Rig
+        let wc: WorkspaceWindowController
+        let side: SidebarViewController
+        let main: ModelID
+        let second: ModelID
+        let pasteboard: NSPasteboard
+        let alerts: AlertLog
+    }
+
+    @MainActor
+    final class AlertLog {
+        var shown: [NSAlert] = []
+        var answer: NSApplication.ModalResponse = .alertFirstButtonReturn
+        var titles: [String] { shown.map(\.messageText) }
+        var texts: [String] { shown.map(\.informativeText) }
+    }
+
+    private func listMenuRig() async throws -> ListMenuRig {
+        let wired = try await Rig.open()
+        let wc = WorkspaceWindowController(store: wired.store)
+        let side = try XCTUnwrap(wc.sidebar)
+        let main = try XCTUnwrap(wired.store.model?.cueLists.first?.id)
+        let second = ModelID(UUID().uuidString.lowercased())
+        guard case .success = await wired.store.send(command: .addCueList(id: second, name: "Second", index: 1))
+        else { throw TestEngineError.refused("add list") }
+        await assertEventually { side.lists.count == 2 }
+        let pb = NSPasteboard(name: NSPasteboard.Name("dev.openlab.test.\(UUID().uuidString)"))
+        pb.clearContents()
+        side.pasteboard = pb
+        let log = AlertLog()
+        side.presentAlert = { alert in
+            log.shown.append(alert)
+            return log.answer
+        }
+        return ListMenuRig(wired: wired, wc: wc, side: side, main: main, second: second, pasteboard: pb, alerts: log)
+    }
+
+    /// Puts the first cue of the demo list into "Second" through the list menu's own Copy and Paste.
+    private func giveSecondOneCue(_ r: ListMenuRig) async throws {
+        let first = try XCTUnwrap(r.wired.store.model?.cueLists.first?.cues.first)
+        XCTAssertTrue(CueEditor.copyCues([first], showPath: nil, to: r.pasteboard))
+        await r.side.paste(into: r.second)
+        await assertEventually { r.wired.store.model?.cueLists.last?.cues.count == 1 }
+    }
+
+    /// The item of the list menu for row `row`, as a right-click on it builds the menu.
+    private func menuItem(_ r: ListMenuRig, row: Int, _ item: SidebarViewController.ListMenuItem) throws
+        -> NSMenuItem
+    {
+        let menu = NSMenu()
+        r.side.prepareListMenu(menu, row: row)
+        let all = menu.items.flatMap { [$0] + ($0.submenu?.items ?? []) }
+        return try XCTUnwrap(all.first { !$0.isSeparatorItem && $0.tag == item.rawValue }, "\(item)")
+    }
+
+    /// Chooses `item` as a click on it does: the menu runs the item's own action on its target.
+    private func choose(_ r: ListMenuRig, row: Int, _ item: SidebarViewController.ListMenuItem) async throws {
+        let menu = NSMenu()
+        r.side.prepareListMenu(menu, row: row)
+        let all = menu.items.flatMap { [$0] + ($0.submenu?.items ?? []) }
+        let entry = try XCTUnwrap(all.first { !$0.isSeparatorItem && $0.tag == item.rawValue }, "\(item)")
+        XCTAssertTrue(entry.isEnabled, "\(item) is on")
+        let parent = menu.items.first { $0.submenu?.items.contains(entry) == true }?.submenu ?? menu
+        parent.performActionForItem(at: parent.index(of: entry))
+        // The action starts a task: let it run.
+        for _ in 0..<50 { await Task.yield() }
+    }
+
+    /// A list with 1 cue, row menu Delete: a confirmation names the list and says 1 cue will be
+    /// deleted; Cancel leaves everything as it was.
+    func testDeleteAListWithOneCueAsksNamingTheListAndTheCueCountAndCancelLeavesEverything() async throws {
+        let r = try await listMenuRig()
+        try await giveSecondOneCue(r)
+        r.alerts.answer = .alertSecondButtonReturn
+        let sentBefore = r.wired.wire.commands.count
+        try await choose(r, row: 1, .delete)
+        XCTAssertEqual(r.alerts.titles, [String(format: loc("sidebar.list.delete.prompt"), "Second")])
+        XCTAssertEqual(r.alerts.texts, [loc("sidebar.list.delete.one")])
+        XCTAssertEqual(
+            r.alerts.shown.first?.buttons.map(\.title), [loc("sidebar.list.delete.ok"), loc("edit.cancel")])
+        XCTAssertEqual(r.wired.wire.commands.count, sentBefore, "Cancel sends nothing")
+        XCTAssertEqual(r.wired.store.model?.cueLists.map(\.id), [r.main, r.second])
+        XCTAssertEqual(r.wired.store.model?.cueLists.last?.cues.count, 1)
+    }
+
+    /// Delete: the list and its cue are gone; Undo brings both back (one step).
+    func testDeleteAListWithOneCueRemovesItAndUndoBringsBackTheListAndItsCue() async throws {
+        let r = try await listMenuRig()
+        try await giveSecondOneCue(r)
+        let cue = try XCTUnwrap(r.wired.store.model?.cueLists.last?.cues.first?.id)
+        try await choose(r, row: 1, .delete)
+        await assertEventually { r.wired.store.model?.cueLists.map(\.id) == [r.main] }
+        XCTAssertNil(r.wired.store.model?.cue(cue), "the cue went with its list")
+        guard case .success = await r.wired.store.undo() else { return XCTFail("undo") }
+        await assertEventually { r.wired.store.model?.cueLists.map(\.id) == [r.main, r.second] }
+        XCTAssertEqual(r.wired.store.model?.cueLists.last?.cues.count, 1)
+        XCTAssertNotNil(r.wired.store.model?.cue(cue))
+        guard case .success = await r.wired.store.redo() else { return XCTFail("redo") }
+        await assertEventually { r.wired.store.model?.cueLists.map(\.id) == [r.main] }
+        guard case .success = await r.wired.store.undo() else { return XCTFail("second undo") }
+        await assertEventually { r.wired.store.model?.cueLists.count == 2 }
+        XCTAssertEqual(r.wired.store.model?.cueLists.last?.cues.count, 1)
+    }
+
+    /// The shown list holds the selected cue and is deleted: the cue list shows another list, so the
+    /// inspector stops showing the cue, also after Undo (it never edits a cue from a list not on screen).
+    func testDeletingTheShownListWithTheSelectedCueClearsTheInspectorAndUndoKeepsItInStep() async throws {
+        let r = try await listMenuRig()
+        let cue = try XCTUnwrap(r.wired.store.model?.cueLists.first?.cues.first?.id)
+        r.wc.cueList.selectAsUser([cue])
+        XCTAssertEqual(r.wc.inspector.selection, [cue])
+        try await choose(r, row: 0, .delete)
+        await assertEventually { r.wired.store.model?.cueLists.map(\.id) == [r.second] }
+        XCTAssertEqual(r.wc.cueList.selectedIDs(), [])
+        XCTAssertEqual(r.wc.inspector.selection, [], "the inspector shows nothing from the deleted list")
+        guard case .success = await r.wired.store.undo() else { return XCTFail("undo") }
+        await assertEventually { r.wired.store.model?.cueLists.count == 2 }
+        XCTAssertEqual(r.wc.inspector.selection, r.wc.cueList.selectedIDs(), "the inspector shows what the list shows")
+    }
+
+    /// An empty list, Delete: the same confirmation, with no cue count, then it is deleted.
+    func testDeleteAnEmptyListAsksWithoutACountAndDeletesIt() async throws {
+        let r = try await listMenuRig()
+        try await choose(r, row: 1, .delete)
+        XCTAssertEqual(r.alerts.titles, [String(format: loc("sidebar.list.delete.prompt"), "Second")])
+        XCTAssertEqual(r.alerts.texts, [loc("sidebar.list.delete.empty")])
+        await assertEventually { r.wired.store.model?.cueLists.map(\.id) == [r.main] }
+    }
+
+    /// A list with a running cue, Delete: the cue stops, the list goes, and no warning or error alert shows.
+    func testDeleteAListWithARunningCueStopsTheCueWithoutAnErrorAlert() async throws {
+        let r = try await listMenuRig()
+        var notices: [String] = []
+        r.side.onNotice = { notices.append($0) }
+        let running = TestSnapshots.intro
+        guard case .success = await r.wired.store.go(list: r.main) else { return XCTFail("go") }
+        try await r.wired.advance(0.05)
+        await assertEventually { r.wired.store.cueStates[running]?.state == .running }
+        try await choose(r, row: 0, .delete)
+        await assertEventually { r.wired.store.model?.cueLists.map(\.id) == [r.second] }
+        try await r.wired.advance(0.05)
+        XCTAssertNotEqual(r.wired.store.cueStates[running]?.state, .running, "the cue stopped")
+        XCTAssertEqual(r.alerts.shown.count, 1, "only the confirmation")
+        XCTAssertEqual(notices, [], "no error alert")
+        XCTAssertNil(r.wc.window?.attachedSheet)
+    }
+
+    /// The last remaining list cannot be deleted; no internal id is ever shown.
+    func testTheLastListCannotBeDeletedAndNoIdIsShown() async throws {
+        let r = try await listMenuRig()
+        await r.side.confirmAndDelete(list: r.second)
+        await assertEventually { r.wired.store.model?.cueLists.map(\.id) == [r.main] }
+        var notices: [String] = []
+        r.side.onNotice = { notices.append($0) }
+        let alertsBefore = r.alerts.shown.count
+        XCTAssertFalse(try menuItem(r, row: 0, .delete).isEnabled, "greyed")
+        XCTAssertFalse(try menuItem(r, row: 0, .cut).isEnabled)
+        await r.side.confirmAndDelete(list: r.main)
+        await r.side.delete(list: r.main)
+        XCTAssertEqual(r.alerts.shown.count, alertsBefore, "nothing is asked")
+        XCTAssertEqual(notices, [])
+        XCTAssertEqual(r.wired.store.model?.cueLists.map(\.id), [r.main])
+    }
+
+    /// Delete counts a group's children as cues the list holds.
+    func testTheCueCountOfAListCountsGroupChildren() throws {
+        let child = TestSnapshots.cueJSON(
+            id: "00000000-0000-0000-0000-0000000000a1", number: nil, name: "c", kind: .object(["type": .string("memo")])
+        )
+        let group = TestSnapshots.cueJSON(
+            id: "00000000-0000-0000-0000-0000000000a2", number: nil, name: "g", kind: TestSnapshots.groupKind([child]))
+        let cue = try Cue(json: group)
+        XCTAssertEqual(SidebarViewController.cueCount(CueList(id: "l", name: "L", cues: [cue])), 2)
+    }
+
+    /// Show Mode: Delete, Cut, Paste and Rename are greyed; Copy and Warnings stay.
+    func testListMenuEditingItemsAreGreyInShowMode() async throws {
+        let r = try await listMenuRig()
+        try await giveSecondOneCue(r)
+        r.wc.setShowMode(true)
+        await assertEventually { r.side.listEditLocked }
+        for item in [SidebarViewController.ListMenuItem.rename, .cut, .paste, .delete] {
+            XCTAssertFalse(try menuItem(r, row: 1, item).isEnabled, "\(item)")
+        }
+        XCTAssertTrue(try menuItem(r, row: 1, .copy).isEnabled)
+        XCTAssertTrue(try menuItem(r, row: 1, .warnings).isEnabled)
+    }
+
+    /// Paste greys with nothing on the window's cue clipboard, the same board the row menu reads: the
+    /// window sets one board for the editor, the cue list and the sidebar.
+    func testListMenuPasteFollowsTheWindowsCueClipboard() async throws {
+        let r = try await listMenuRig()
+        let board = NSPasteboard(name: NSPasteboard.Name("dev.openlab.test.\(UUID().uuidString)"))
+        board.clearContents()
+        r.wc.cuePasteboard = board
+        XCTAssertTrue(r.side.pasteboard === board)
+        XCTAssertFalse(try menuItem(r, row: 1, .paste).isEnabled, "nothing to paste")
+        XCTAssertTrue(r.wc.cueList.pasteboard === board)
+    }
+
+    /// An empty cue list has nothing to open: no disclosure arrow; a list with cues has one.
+    func testEmptyListShowsNoDisclosureArrow() async throws {
+        let r = try await listMenuRig()
+        func arrow(_ row: Int) throws -> Bool {
+            let cell = try XCTUnwrap(
+                r.side.tableView(r.side.listTable, viewFor: nil, row: row) as? CueListNameCell)
+            return !cell.disclosure.isHidden
+        }
+        XCTAssertTrue(try arrow(0), "a list with cues")
+        XCTAssertFalse(try arrow(1), "an empty list")
+        try await giveSecondOneCue(r)
+        await assertEventually { (try? arrow(1)) == true }
+    }
+
+    /// The right-click menu of a list: its name, an Edit submenu, cut, copy, paste, paste properties,
+    /// delete, and the list's warnings. No open-in-new-window item: there is no second window to open.
+    func testListMenuHasTheItemsInOrderWithTheirRules() async throws {
+        let r = try await listMenuRig()
+        let menu = NSMenu()
+        r.side.prepareListMenu(menu, row: 1)
+        XCTAssertEqual(
+            menu.items.map { $0.isSeparatorItem ? "-" : $0.title },
+            [
+                "Second", loc("cuelist.menu.edit"), "-", loc("menu.edit.cut"), loc("menu.edit.copy"),
+                loc("menu.edit.paste"), loc("menu.edit.pasteProperties"), loc("sidebar.list.delete"), "-",
+                String(format: loc("sidebar.list.warnings"), 0),
+            ])
+        XCTAssertEqual(menu.items.first?.isEnabled, false, "the name is a title")
+        XCTAssertEqual(
+            menu.items[1].submenu?.items.map(\.title), [loc("sidebar.list.rename")], "a list has only a name to edit")
+        let enabled = menu.items.dropFirst().filter { !$0.isSeparatorItem }.map(\.isEnabled)
+        // Edit, Cut (empty list), Copy (empty), Paste (nothing copied), Paste Properties, Delete, Warnings.
+        XCTAssertEqual(enabled, [true, false, false, false, false, true, true])
+        let none = NSMenu()
+        r.side.prepareListMenu(none, row: -1)
+        XCTAssertTrue(none.items.isEmpty, "a click on no list shows no menu")
+    }
+
+    /// Copy puts the list's cues on the pasteboard; Paste into another list adds copies, one undo step.
+    func testListMenuCopyAndPasteMoveTheCuesBetweenListsInOneUndoStep() async throws {
+        let r = try await listMenuRig()
+        let count = try XCTUnwrap(r.wired.store.model?.cueLists.first?.cues.count)
+        XCTAssertGreaterThan(count, 0)
+        try await choose(r, row: 0, .copy)
+        XCTAssertNotNil(r.pasteboard.string(forType: CueEditor.pasteType))
+        XCTAssertEqual(r.wired.store.model?.cueLists.first?.cues.count, count, "copy changes nothing")
+        try await choose(r, row: 1, .paste)
+        await assertEventually { r.wired.store.model?.cueLists.last?.cues.count == count }
+        XCTAssertEqual(r.wired.store.model?.cueLists.first?.cues.count, count)
+        guard case .success = await r.wired.store.undo() else { return XCTFail("undo") }
+        await assertEventually { r.wired.store.model?.cueLists.last?.cues.isEmpty == true }
+        XCTAssertEqual(r.wired.store.model?.cueLists.first?.cues.count, count)
+    }
+
+    /// Cut asks as Delete does, then the list goes and its cues are on the pasteboard; Cancel keeps both.
+    func testListMenuCutAsksThenDeletesTheListAndKeepsItsCuesOnThePasteboard() async throws {
+        let r = try await listMenuRig()
+        try await giveSecondOneCue(r)
+        r.pasteboard.clearContents()
+        r.alerts.answer = .alertSecondButtonReturn
+        try await choose(r, row: 1, .cut)
+        XCTAssertEqual(r.alerts.texts, [loc("sidebar.list.delete.one")])
+        XCTAssertEqual(r.wired.store.model?.cueLists.count, 2, "Cancel keeps the list")
+        XCTAssertNil(r.pasteboard.string(forType: CueEditor.pasteType), "and does not copy")
+        r.alerts.answer = .alertFirstButtonReturn
+        try await choose(r, row: 1, .cut)
+        await assertEventually { r.wired.store.model?.cueLists.count == 1 }
+        let text = try XCTUnwrap(r.pasteboard.string(forType: CueEditor.pasteType))
+        XCTAssertEqual(CueEditor.decodeClipboard(text)?.count, 1)
+    }
+
+    /// The Warnings item counts the list's own warnings and opens the status window on them.
+    func testListMenuWarningsCountsThisListsWarningsAndOpensTheWarningsPage() async throws {
+        let r = try await listMenuRig()
+        // A copy of an audio cue of the demo list, its file gone.
+        var cue = try XCTUnwrap(r.wired.store.model?.cueLists.first?.cues.first { $0.kindType == "audio" }).raw
+        cue.set("id", .string("00000000-0000-0000-0000-0000000000b1"))
+        cue.set("number", .null)
+        var kind = try XCTUnwrap(cue["kind"])
+        kind.set("media", .string("/nonexistent/openlab-missing.wav"))
+        cue.set("kind", kind)
+        guard
+            case .success = await r.wired.store.send(
+                command: .addCue(cue, list: r.second, parent: nil, index: 0))
+        else { return XCTFail("add") }
+        // The engine checks the file on its next turn.
+        for _ in 0..<20 where r.wired.store.problems["00000000-0000-0000-0000-0000000000b1"] == nil {
+            try await r.wired.advance(0.1)
+        }
+        XCTAssertNotNil(r.wired.store.problems["00000000-0000-0000-0000-0000000000b1"], "the file is reported missing")
+        XCTAssertEqual(try menuItem(r, row: 1, .warnings).title, String(format: loc("sidebar.list.warnings"), 1))
+        // Each list counts its own: the demo list's warnings are not the second list's.
+        let own = WarningRows.make(store: r.wired.store).filter { $0.cue != "00000000-0000-0000-0000-0000000000b1" }
+            .count
+        XCTAssertEqual(try menuItem(r, row: 0, .warnings).title, String(format: loc("sidebar.list.warnings"), own))
+        try await choose(r, row: 1, .warnings)
+        XCTAssertNotNil(r.wc.existingStatusWindow, "the status window opened")
     }
 }

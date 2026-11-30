@@ -1,0 +1,27 @@
+{
+  "about": "The sidebar's two tabs in light appearance at its narrowest: the Active Cues tab with nothing playing (its note wraps inside the pane), then the Lists tab with cue 1 running and 2.2 paused, then Active Cues with both.",
+  "show": "Demo",
+  "appearance": "light",
+  "media": {"media/a.wav": 30, "media/d.wav": 30, "media/r.wav": 30},
+  "window": {"width": 640, "height": 800},
+  "steps": [
+    {"click": "toggle-sidebar"},
+    {"click": "sidebar-tabs", "at": [0.75, 0.5]},
+    {"shot": "active-empty-narrow"},
+    {"click": "sidebar-tabs", "at": [0.25, 0.5]},
+    {"click": "cue-list-disclosure"},
+    {"select": "2.2"},
+    {"key": "space"},
+    {"advance": 1},
+    {"select": "2.2"},
+    {"key": "p"},
+    {"advance": 0.3},
+    {"select": "1"},
+    {"key": "space"},
+    {"advance": 2},
+    {"select": "2.2"},
+    {"shot": "lists-paused-selected-narrow"},
+    {"click": "sidebar-tabs", "at": [0.75, 0.5]},
+    {"shot": "active-running-paused-narrow"}
+  ]
+}

@@ -550,6 +550,16 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
     /// on the key window (the menu-bar actions do).
     weak var editor: CueEditor?
     var onCommand: ((TransportCommand, [ModelID]) -> Void)?
+    /// The row menu's file search for a missing file: the window's Find Missing Files.
+    var onFindMissingFiles: (() -> Void)?
+    /// Opens a file in the app macOS has for it (the row menu's external editor); tests record it.
+    var opener: (URL) -> Void = { url in
+        NSWorkspace.shared.open(
+            url, configuration: NSWorkspace.OpenConfiguration(),
+            completionHandler: { _, error in
+                if error != nil { DispatchQueue.main.async { NSSound.beep() } }
+            })
+    }
     /// The cues the row menu was opened on: what its commands act on, wherever the selection has
     /// moved by the time one is chosen (the engine's updates apply while a menu is open).
     var rowMenuCues: [ModelID]?
@@ -887,6 +897,16 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
         }
         // The inspector shows the cue now selected, as for a click on it.
         onSelectionChange?(selectedIDs())
+    }
+
+    /// A cue chosen in another view of this list (the sidebar's tree), as a click on its row here: selected
+    /// and scrolled to with the groups above it opened, the inspector told, and with the playhead locked to
+    /// the selection the playhead goes to it, also when it was already the one selected (the playhead may
+    /// have moved on under a highlight held while text was typed).
+    func choose(_ id: ModelID) {
+        guard let node = nodes[id] else { return }
+        selectAsUser([id])
+        rowClicked(outlineView.row(forItem: node))
     }
 
     /// The list to show: the chosen one while it exists, else the first.
@@ -1320,7 +1340,14 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
     }
 
     private func applyModel(upserts: [Upsert], deletes: [Delete]) {
-        guard shownList()?.id == listID else { return rebuild() }
+        guard shownList()?.id == listID else {
+            // The shown list is gone (deleted, or its undo restored another): another list is shown, so
+            // the inspector is told as for a list chosen in the sidebar.
+            let hadList = listID != nil
+            rebuild()
+            if hadList { followAfterLoad() }
+            return
+        }
         guard let listID else { return }
         let selected = selectedIDs()
         var expanded = Set<ModelID>()
@@ -2061,19 +2088,8 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
 
     // MARK: Cell content
 
-    /// The state a cue shows: its run state, else broken when it has static problems. A cue its lost
-    /// device stopped reads paused, with the loss as its detail.
-    func displayState(_ id: ModelID) -> (state: WireCueState, detail: String?) {
-        let run = store.cueStates[id]
-        let problems = store.problems[id] ?? []
-        let state = run?.state ?? (problems.isEmpty ? .idle : .broken)
-        if state == .paused, let reason = run?.reason { return (state, ProblemText.pausedReason(reason)) }
-        guard state == .broken else { return (state, nil) }
-        let detail = CueStateStyle.brokenDetail(
-            reason: run?.reason, problems: problems, groupWarning: store.groupWarnings.contains(id),
-            label: WarningRows.labeler(store.model))
-        return (state, detail)
-    }
+    /// The state a cue shows (`WorkspaceStore.displayState`).
+    func displayState(_ id: ModelID) -> (state: WireCueState, detail: String?) { store.displayState(id) }
 
     // MARK: Time column headers
 

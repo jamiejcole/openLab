@@ -86,6 +86,15 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
     let editor: CueEditor
     let inspector: InspectorViewController
     let sidebar: SidebarViewController
+    /// The cue clipboard every Copy, Cut and Paste in this window uses (the editor, the cue list and
+    /// the sidebar's list menu), so they cannot disagree about whether there is anything to paste.
+    var cuePasteboard: NSPasteboard = .general {
+        didSet {
+            editor.pasteboard = cuePasteboard
+            cueList.pasteboard = cuePasteboard
+            sidebar.pasteboard = cuePasteboard
+        }
+    }
     private var sub: AnyCancellable?
     private var statusSub: AnyCancellable?
     private var showModeSub: AnyCancellable?
@@ -342,10 +351,12 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
             self?.cueList.showList(id)
         }
         sidebar.onNotice = { [weak self] in self?.showNotice($0) }
+        sidebar.onWarnings = { [weak self] in _ = self?.showStatus(.warnings) }
+        cueList.onFindMissingFiles = { [weak self] in self?.onRelink?() }
         sidebar.onChooseList = { [weak self] id in self?.inspector.showCueList(id) }
         sidebar.onSelectCue = { [weak self] id in
             self?.inspector.leaveCueList()
-            self?.reveal(cue: id)
+            self?.choose(cue: id)
         }
         // Both publish before they change: use the delivered values.
         statusSub = store.$status.combineLatest(store.$connectionState).sink { [weak self] status, state in
@@ -388,6 +399,18 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
         guard let list = store.model?.cueLists.first(where: { Self.contains(id, in: $0.cues) }) else { return }
         if cueList.listID != list.id { cueList.showList(list.id) }
         cueList.reveal(id)
+    }
+
+    /// A cue chosen in the sidebar's tree: its list shown and the cue chosen there as a click on its row
+    /// chooses it, so the playhead goes with it and GO starts it. The list holds the selection and the
+    /// store the playhead; the tree is drawn again from them, never kept apart.
+    func choose(cue id: ModelID) {
+        if let list = store.model?.cueLists.first(where: { Self.contains(id, in: $0.cues) }), cueList.listID != list.id
+        {
+            cueList.showList(list.id)
+        }
+        cueList.choose(id)
+        sidebar.syncSelection()
     }
 
     private static func contains(_ id: ModelID, in cues: [Cue]) -> Bool {

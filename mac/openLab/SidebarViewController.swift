@@ -19,24 +19,31 @@ final class ActiveCueButton: NSButton {
     }
 }
 
-/// The bar across the foot of an Active Cues row: filled from the left to `doubleValue` (0 to 1). It draws
-/// the value it is given at once; a system progress indicator eases toward it, so it lags a cue whose pass
-/// starts again.
+/// The thin bar across the foot of an Active Cues row: filled from the left to `doubleValue` (0 to 1), green
+/// while the cue plays and yellow while it is paused (`fill`), as QLab colours its progress. It draws the value
+/// it is given at once; a system progress indicator eases toward it, so it lags a cue whose pass starts again.
 final class ActiveCueBar: NSView {
+    static let height: CGFloat = 4
+
     var doubleValue: Double = 0 {
         didSet { if doubleValue != oldValue { needsDisplay = true } }
     }
+    var fill: NSColor = .systemGreen {
+        didSet { if fill != oldValue { needsDisplay = true } }
+    }
 
-    override var intrinsicContentSize: NSSize { NSSize(width: NSView.noIntrinsicMetric, height: 6) }
+    override var intrinsicContentSize: NSSize { NSSize(width: NSView.noIntrinsicMetric, height: Self.height) }
 
     override func draw(_ dirtyRect: NSRect) {
-        let track = NSBezierPath(roundedRect: bounds, xRadius: 3, yRadius: 3)
+        NSBezierPath.clip(bounds)
+        let radius = bounds.height / 2
+        let track = NSBezierPath(roundedRect: bounds, xRadius: radius, yRadius: radius)
         NSColor.quaternaryLabelColor.setFill()
         track.fill()
         let width = bounds.width * CGFloat(min(1, max(0, doubleValue)))
         guard width >= 1 else { return }
         track.addClip()
-        NSColor.controlAccentColor.setFill()
+        fill.setFill()
         NSBezierPath(rect: NSRect(x: bounds.minX, y: bounds.minY, width: width, height: bounds.height)).fill()
     }
 }
@@ -105,13 +112,23 @@ final class ActiveCueCell: NSTableCellView {
 }
 
 /// One Cue Lists row: a list's name with a triangle that opens it, or under an open list one of its
-/// cues (number, then name), set in by its depth. Text is cut short when the sidebar is narrow.
+/// cues (number, then name), set in by its depth. A status column at the row's left edge holds a cue's
+/// state mark, the one the cue list draws (`showState`), so every row's mark lines up whatever its depth.
+/// Text is cut short when the sidebar is narrow.
 final class CueListNameCell: NSTableCellView {
+    /// The mark's side, as the cue list draws it; the status column is the mark and a margin each side.
+    static let markWidth: CGFloat = 16
+    static let statusWidth: CGFloat = markWidth + 8
+
     let name = NSTextField(labelWithString: "")
     let disclosure = NSButton()
+    /// The cue's state mark; hidden for a list row and an idle cue.
+    let stateMark = NSImageView()
+    /// The shown mark's picture and colour, kept so a highlighted row can draw it in its text colour.
+    private var tint: (image: NSImage, colour: NSColor, label: String)?
     private var leading: NSLayoutConstraint?
     /// How far a cue row is set in: past the triangle, then by its depth in groups.
-    var indent: CGFloat = 0 { didSet { leading?.constant = 4 + indent } }
+    var indent: CGFloat = 0 { didSet { leading?.constant = Self.statusWidth + indent } }
 
     init() {
         super.init(frame: .zero)
@@ -124,12 +141,21 @@ final class CueListNameCell: NSTableCellView {
         disclosure.title = ""
         disclosure.translatesAutoresizingMaskIntoConstraints = false
         disclosure.setAccessibilityIdentifier("cue-list-disclosure")
+        stateMark.imageScaling = .scaleProportionallyDown
+        stateMark.isHidden = true
+        stateMark.translatesAutoresizingMaskIntoConstraints = false
+        stateMark.setAccessibilityIdentifier("cue-list-mark")
+        addSubview(stateMark)
         addSubview(disclosure)
         addSubview(name)
         textField = name
-        let lead = disclosure.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 4)
+        let lead = disclosure.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Self.statusWidth)
         leading = lead
         NSLayoutConstraint.activate([
+            stateMark.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 4),
+            stateMark.widthAnchor.constraint(equalToConstant: Self.markWidth),
+            stateMark.heightAnchor.constraint(equalToConstant: Self.markWidth),
+            stateMark.centerYAnchor.constraint(equalTo: centerYAnchor),
             lead,
             disclosure.centerYAnchor.constraint(equalTo: centerYAnchor),
             disclosure.widthAnchor.constraint(equalToConstant: 14),
@@ -140,6 +166,40 @@ final class CueListNameCell: NSTableCellView {
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    /// Shows `style`'s mark (nothing for an idle cue or a list row: nil), its label and tooltip.
+    func showState(_ style: CueStateStyle?, tooltip: String? = nil) {
+        guard let style, let icon = style.icon else {
+            tint = nil
+            stateMark.image = nil
+            stateMark.isHidden = true
+            stateMark.toolTip = nil
+            stateMark.setAccessibilityLabel(nil)
+            return
+        }
+        let image = icon.image(style.label, compact: true)
+        tint = (image, style.tint ?? .labelColor, style.label)
+        stateMark.isHidden = false
+        stateMark.setAccessibilityLabel(style.label)
+        stateMark.toolTip = tooltip ?? style.label
+        drawMark()
+    }
+
+    /// The colour the mark is drawn in now: its own, or the selection's text colour on a highlighted row, as
+    /// the cue list draws a highlighted row's marks. Nil with no mark.
+    var markColour: NSColor? {
+        guard let tint else { return nil }
+        return backgroundStyle == .emphasized ? NSColor.alternateSelectedControlTextColor : tint.colour
+    }
+
+    override var backgroundStyle: NSView.BackgroundStyle {
+        didSet { if backgroundStyle != oldValue { drawMark() } }
+    }
+
+    private func drawMark() {
+        guard let tint, let colour = markColour else { return }
+        stateMark.image = TimeHeaderCell.tinted(tint.image, colour, size: tint.image.size, description: tint.label)
+    }
 }
 
 /// A transport button that can carry a colour behind its picture (Pause yellow while a cue plays,
@@ -187,6 +247,9 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
 
     /// The transport icons' side, the size Panic All's own picture is drawn at: well inside the 44 pt button.
     static let transportIconSize: CGFloat = 20
+
+    /// A Cue Lists row's height: a state mark at its legible 16 pt with room above and below.
+    static let listRowHeight: CGFloat = 20
 
     /// The least the sidebar may be dragged to: the transport icons keep a margin in their buttons (they
     /// need about 230 pt here, and a newer macOS draws its bezels wider); the tabs' labels are cut short.
@@ -240,10 +303,14 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         if let pause = transportButtons[AX.transportPause] as? TransportButton {
             pause.isEnabled = playing
             pause.plate = playing ? MarkColour.caution : nil
+            // White on yellow cannot be read: the picture is dark while the face is yellow.
+            pause.contentTintColor = playing ? MarkColour.onCaution : nil
         }
         if let resume = transportButtons[AX.transportResume] as? TransportButton {
             resume.isEnabled = held
             resume.plate = held ? NSColor.systemGreen : nil
+            // A pale picture on the bright green face reads as greyed out, so it is dark as on the yellow one.
+            resume.contentTintColor = held ? MarkColour.onCaution : nil
         }
     }
 
@@ -267,7 +334,7 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         }
     }
     /// Shown over the Active Cues tab while nothing plays.
-    let activeEmptyNote = NSTextField(labelWithString: loc("sidebar.active.empty"))
+    let activeEmptyNote = NSTextField(wrappingLabelWithString: loc("sidebar.active.empty"))
 
     private func updateActiveEmptyNote() {
         guard isViewLoaded else { return }
@@ -333,6 +400,7 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         tabs.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(240), for: .horizontal)
 
         configure(listTable, id: AX.sidebarList, label: loc("sidebar.list.label"), scroll: listScroll)
+        listTable.rowHeight = Self.listRowHeight
         configure(activeTable, id: AX.sidebarActive, label: loc("sidebar.active.label"), scroll: activeScroll)
         activeTable.rowHeight = 64
         activeTable.selectionHighlightStyle = .none
@@ -365,10 +433,14 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         activeEmptyNote.setAX("sidebar-active-empty")
         activeEmptyNote.textColor = .secondaryLabelColor
         activeEmptyNote.alignment = .center
+        activeEmptyNote.isSelectable = false
         activeEmptyNote.translatesAutoresizingMaskIntoConstraints = false
         root.addSubview(activeEmptyNote)
+        // As wide as the pane less a margin and as many lines as that takes, so the sentence wraps at the
+        // sidebar's least width instead of running past its edges.
         NSLayoutConstraint.activate([
-            activeEmptyNote.centerXAnchor.constraint(equalTo: activeScroll.centerXAnchor),
+            activeEmptyNote.leadingAnchor.constraint(equalTo: activeScroll.leadingAnchor, constant: 12),
+            activeEmptyNote.trailingAnchor.constraint(equalTo: activeScroll.trailingAnchor, constant: -12),
             activeEmptyNote.centerYAnchor.constraint(equalTo: activeScroll.centerYAnchor),
         ])
         view = root
@@ -379,8 +451,19 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         syncSelection()
     }
 
-    /// A click on a list row (the table's action, after any selection change): that list is chosen.
-    @objc func listClicked() { chooseList(atRow: listTable.clickedRow) }
+    /// A click on a row (the table's action, after any selection change).
+    @objc func listClicked() { rowClicked(listTable.clickedRow) }
+
+    /// A click on `row` of the Cue Lists tab: a list row chooses that list, a cue row chooses that cue.
+    /// The click is passed on whether or not it changed the table's highlight: a row that already looks
+    /// chosen must still choose (the list's selection or playhead may have moved under it since).
+    func rowClicked(_ row: Int) {
+        guard listRows.indices.contains(row) else { return }
+        switch listRows[row] {
+        case .list: chooseList(atRow: row)
+        case .cue(_, let id, _): onSelectCue?(id)
+        }
+    }
 
     func chooseList(atRow row: Int) {
         guard listRows.indices.contains(row), case .list(let i) = listRows[row], lists.indices.contains(i) else {
@@ -403,9 +486,18 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
             table.action = #selector(listClicked)
         }
         table.setAX(id, label: label)
+        // A choice in the tree moves the playhead, so a typed letter or digit must not jump it there.
+        table.allowsTypeSelect = false
+        // Bands of alternating colour down the pane, rows or none, as the cue list draws them (QLab's sidebar
+        // shows the same bands with no border round them).
+        table.usesAlternatingRowBackgroundColors = true
+        // The bands reach both edges of the pane, as the cue list's do, not inset rounded rows.
+        if #available(macOS 11.0, *) { table.style = .fullWidth }
         scroll.documentView = table
         scroll.hasVerticalScroller = true
-        scroll.borderType = .bezelBorder
+        // A scroll bar only while the rows overflow, whatever the system's scroll bar setting.
+        scroll.autohidesScrollers = true
+        scroll.borderType = .noBorder
     }
 
     /// Adds an empty list after the last one and shows it. The id is the client's; the engine
@@ -430,11 +522,23 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
 
     // MARK: List menu (right-click a list row)
 
-    /// The list row the menu opened on; nil when the click missed every row.
-    private var menuList: CueList? {
-        guard listRows.indices.contains(listTable.clickedRow), case .list(let i) = listRows[listTable.clickedRow]
-        else { return nil }
-        return lists.indices.contains(i) ? lists[i] : nil
+    /// The list the menu was opened on: what its items act on, wherever the pointer or the
+    /// selection has gone by the time one is chosen.
+    private var menuListID: ModelID?
+    private var menuList: CueList? { menuListID.flatMap(current(list:)) }
+
+    /// The list as the store has it now. `lists` is redrawn when the lists' ids or names change, so
+    /// a cue added or removed since does not show in it.
+    private func current(list id: ModelID) -> CueList? {
+        store.model?.cueLists.first { $0.id == id } ?? lists.first { $0.id == id }
+    }
+
+    /// The list at table row `row`; nil when the click missed every row or hit a cue row.
+    private func list(atRow row: Int) -> CueList? {
+        guard listRows.indices.contains(row), case .list(let i) = listRows[row], lists.indices.contains(i) else {
+            return nil
+        }
+        return current(list: lists[i].id)
     }
 
     // MARK: Rows of the Cue Lists tab
@@ -486,16 +590,117 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         setOpen(sender.state == .on, list: lists[i].id)
     }
 
-    func menuNeedsUpdate(_ menu: NSMenu) {
+    /// What the list menu's items do, in menu order (items after the header).
+    enum ListMenuItem: Int, CaseIterable {
+        case rename, cut, copy, paste, pasteProperties, delete, warnings
+    }
+
+    /// Where Paste and Cut look: the same pasteboard the cue list's copy writes (tests use a private one).
+    var pasteboard: NSPasteboard = .general
+    /// The list menu's Warnings item: the status window on its Warnings page.
+    var onWarnings: (() -> Void)?
+    /// Shows `alert` and answers what was pressed. The window's sheet; tests answer it themselves.
+    lazy var presentAlert: @MainActor (NSAlert) async -> NSApplication.ModalResponse = { @MainActor [weak self] alert in
+        guard let window = self?.view.window else { return .alertSecondButtonReturn }
+        return await withCheckedContinuation {
+            (continuation: CheckedContinuation<NSApplication.ModalResponse, Never>) in
+            StandBack.beginSheet(alert, for: window) { continuation.resume(returning: $0) }
+        }
+    }
+
+    /// The cues a list holds, groups' children included.
+    static func cueCount(_ list: CueList) -> Int {
+        var count = 0
+        var stack = [list.cues]
+        while let cues = stack.popLast() {
+            count += cues.count
+            for cue in cues where !cue.children.isEmpty { stack.append(cue.children) }
+        }
+        return count
+    }
+
+    /// The confirmation before a list goes (QLab 5 asks for every list): names the list and how many
+    /// cues go with it; an empty list says no count. Delete is the default button.
+    static func deleteAlert(name: String, cues: Int) -> NSAlert {
+        let alert = NSAlert()
+        alert.messageText = String(format: loc("sidebar.list.delete.prompt"), name)
+        alert.informativeText =
+            cues == 0
+            ? loc("sidebar.list.delete.empty")
+            : cues == 1 ? loc("sidebar.list.delete.one") : String(format: loc("sidebar.list.delete.many"), cues)
+        alert.alertStyle = .warning
+        alert.addButton(withTitle: loc("sidebar.list.delete.ok"))
+        alert.addButton(withTitle: loc("edit.cancel"))
+        return alert
+    }
+
+    /// The cue ids of the list's warnings: broken cues and the like inside it.
+    private func warningCount(in list: CueList) -> Int {
+        var ids = Set<ModelID>()
+        var stack = [list.cues]
+        while let cues = stack.popLast() {
+            for cue in cues {
+                ids.insert(cue.id)
+                if !cue.children.isEmpty { stack.append(cue.children) }
+            }
+        }
+        return WarningRows.make(store: store).filter { $0.cue.map(ids.contains) == true }.count
+    }
+
+    func menuNeedsUpdate(_ menu: NSMenu) { prepareListMenu(menu, row: listTable.clickedRow) }
+
+    /// Fills `menu` for the list at table row `row` (a click that missed a list row: an empty menu,
+    /// which does not show).
+    func prepareListMenu(_ menu: NSMenu, row: Int) {
         menu.removeAllItems()
-        guard menuList != nil else { return }
-        let rename = menu.addItem(
+        menuListID = nil
+        guard let list = list(atRow: row) else { return }
+        menuListID = list.id
+        menu.autoenablesItems = false
+        let header = menu.addItem(withTitle: list.name, action: nil, keyEquivalent: "")
+        header.isEnabled = false
+        func add(_ item: ListMenuItem, _ title: String, _ action: Selector?) {
+            let entry = menu.addItem(withTitle: title, action: action, keyEquivalent: "")
+            entry.target = self
+            entry.tag = item.rawValue
+            entry.isEnabled = isEnabled(item, list: list)
+        }
+        // A list has no flag, colour or arming here (only its name), so the submenu holds Rename.
+        let edit = NSMenuItem(title: loc("cuelist.menu.edit"), action: nil, keyEquivalent: "")
+        let editMenu = NSMenu()
+        editMenu.autoenablesItems = false
+        let rename = editMenu.addItem(
             withTitle: loc("sidebar.list.rename"), action: #selector(renameListClicked), keyEquivalent: "")
-        let delete = menu.addItem(
-            withTitle: loc("sidebar.list.delete"), action: #selector(deleteListClicked), keyEquivalent: "")
-        for item in [rename, delete] {
-            item.target = self
-            item.isEnabled = !listEditLocked
+        rename.target = self
+        rename.tag = ListMenuItem.rename.rawValue
+        rename.isEnabled = isEnabled(.rename, list: list)
+        edit.submenu = editMenu
+        menu.addItem(edit)
+        menu.addItem(.separator())
+        add(.cut, loc("menu.edit.cut"), #selector(cutListClicked))
+        add(.copy, loc("menu.edit.copy"), #selector(copyListClicked))
+        add(.paste, loc("menu.edit.paste"), #selector(pasteIntoListClicked))
+        add(.pasteProperties, loc("menu.edit.pasteProperties"), nil)
+        add(.delete, loc("sidebar.list.delete"), #selector(deleteListClicked))
+        menu.addItem(.separator())
+        add(
+            .warnings, String(format: loc("sidebar.list.warnings"), warningCount(in: list)),
+            #selector(listWarningsClicked))
+    }
+
+    /// The rules for the list menu's items. Show Mode locks the editing ones; the last list cannot go.
+    func isEnabled(_ item: ListMenuItem, list: CueList) -> Bool {
+        switch item {
+        case .rename: return !listEditLocked
+        case .copy: return !list.cues.isEmpty
+        case .cut: return !listEditLocked && !list.cues.isEmpty && lists.count > 1
+        case .paste:
+            return !listEditLocked
+                && pasteboard.string(forType: CueEditor.pasteType).flatMap(CueEditor.decodeClipboard) != nil
+        // A list has no cue properties of its own to paste onto.
+        case .pasteProperties: return false
+        case .delete: return !listEditLocked && lists.count > 1
+        case .warnings: return true
         }
     }
 
@@ -516,21 +721,77 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
 
     @objc private func deleteListClicked() {
         guard let list = menuList else { return }
-        Task { await delete(list: list.id) }
+        Task { await confirmAndDelete(list: list.id) }
     }
+
+    @objc private func copyListClicked() {
+        guard let list = menuList else { return }
+        copy(list: list.id)
+    }
+
+    @objc private func cutListClicked() {
+        guard let list = menuList else { return }
+        Task { await cut(list: list.id) }
+    }
+
+    @objc private func pasteIntoListClicked() {
+        guard let list = menuList else { return }
+        Task { await paste(into: list.id) }
+    }
+
+    @objc private func listWarningsClicked() { onWarnings?() }
 
     /// Renames a list. Empty text and an unchanged name send nothing.
     func rename(list id: ModelID, to name: String) async {
-        guard !listEditLocked, let list = lists.first(where: { $0.id == id }), !name.isEmpty, name != list.name else {
+        guard !listEditLocked, let list = current(list: id), !name.isEmpty, name != list.name else {
             return
         }
         report(await store.send(command: .renameCueList(id: id, name: name)))
     }
 
-    /// Deletes an empty list; the engine refuses one with cues and the only list, and the reason is shown.
+    /// Delete in the list menu: asks first, for an empty list too, then deletes the list with its cues
+    /// as one undo step. Cancel changes nothing.
+    func confirmAndDelete(list id: ModelID) async {
+        guard !listEditLocked, lists.count > 1, let list = current(list: id) else { return }
+        let alert = Self.deleteAlert(name: list.name, cues: Self.cueCount(list))
+        guard await presentAlert(alert) == .alertFirstButtonReturn else { return }
+        await delete(list: id)
+    }
+
+    /// Deletes a list and its cues, one undo step; a cue playing in it stops. The only list stays.
     func delete(list id: ModelID) async {
-        guard !listEditLocked, lists.contains(where: { $0.id == id }) else { return }
+        guard !listEditLocked, lists.count > 1, lists.contains(where: { $0.id == id }) else { return }
         report(await store.send(command: .removeCueList(id: id)))
+    }
+
+    /// Copy in the list menu: the list's cues go on the cue pasteboard as a copy of them would,
+    /// ready to paste into any list. False when there is nothing to copy.
+    @discardableResult
+    func copy(list id: ModelID) -> Bool {
+        guard let list = current(list: id) else { return false }
+        return CueEditor.copyCues(list.cues, showPath: store.document?.path, to: pasteboard)
+    }
+
+    /// Cut in the list menu: asks as Delete does, then copies the cues and deletes the list.
+    func cut(list id: ModelID) async {
+        guard !listEditLocked, lists.count > 1, let list = current(list: id),
+            !list.cues.isEmpty
+        else { return }
+        let alert = Self.deleteAlert(name: list.name, cues: Self.cueCount(list))
+        guard await presentAlert(alert) == .alertFirstButtonReturn, copy(list: id) else { return }
+        await delete(list: id)
+    }
+
+    /// Paste in the list menu: the pasteboard's cues go at the end of the list, as one undo step.
+    func paste(into id: ModelID) async {
+        guard !listEditLocked, let list = current(list: id) else { return }
+        guard let text = pasteboard.string(forType: CueEditor.pasteType),
+            let clipboard = CueEditor.decodeClipboard(text)
+        else { return NSSound.beep() }
+        let at = Command.position(list: id, parent: nil, index: list.cues.count)
+        report(
+            await store.send(
+                command: .pasteClipboard(at: at, cues: clipboard, sourceDir: CueEditor.clipboardSourceDir(text))))
     }
 
     private func report(_ result: Result<OkBody, EngineError>) {
@@ -591,7 +852,11 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
             return
         }
         if let row = shown.flatMap({ listRows.firstIndex(of: .list($0)) }) {
-            listTable.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+            if listTable.selectedRow != row {
+                listTable.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+                // A list just made (New List) may be below the rows in view.
+                listTable.scrollRowToVisible(row)
+            }
         } else {
             listTable.deselectAll(nil)
         }
@@ -634,12 +899,16 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
                 }
             }
             // An open list shows its cues: any cue change may add, drop, move or rename one.
-            if listsChanged || (!openLists.isEmpty && !touched.isEmpty) { reloadLists() }
+            // A list's arrow shows only while it has cues, so a list going empty or getting its first cue redraws too.
+            let emptiness = { (lists: [CueList]) in lists.map { $0.cues.isEmpty } }
+            let emptinessChanged = !touched.isEmpty && emptiness(store.model?.cueLists ?? []) != emptiness(lists)
+            if listsChanged || emptinessChanged || (!openLists.isEmpty && !touched.isEmpty) { reloadLists() }
             // A deleted cue leaves the panel; a renamed one is redrawn. A removed list takes its
             // cues with it without a delete for each.
             if listsChanged || !touched.isDisjoint(with: activeCues) { syncActive(changed: touched) }
         case .runtime(let cues, _):
             syncActive(changed: cues)
+            redrawTree(cues)
         case .progress(let ids): redraw(ids)
         case .waits: break
         case .notices: break
@@ -699,6 +968,18 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
 
     func clearUpdateLog() { updatedActiveRows = [] }
 
+    /// The tree's rows for `ids` (in an open list) drawn again: their state marks follow the cues.
+    private func redrawTree(_ ids: Set<ModelID>) {
+        guard isViewLoaded, !openLists.isEmpty, !ids.isEmpty else { return }
+        let rows = IndexSet(
+            listRows.indices.filter {
+                if case .cue(_, let id, _) = listRows[$0] { return ids.contains(id) }
+                return false
+            })
+        guard !rows.isEmpty else { return }
+        listTable.reloadData(forRowIndexes: rows, columnIndexes: IndexSet(integer: 0))
+    }
+
     // MARK: Table data
 
     func numberOfRows(in tableView: NSTableView) -> Int {
@@ -743,11 +1024,13 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
             case .list(let i):
                 guard lists.indices.contains(i) else { return nil }
                 cell.indent = 0
-                cell.disclosure.isHidden = false
+                // Nothing to open in an empty list.
+                cell.disclosure.isHidden = lists[i].cues.isEmpty
                 cell.disclosure.state = openLists.contains(lists[i].id) ? .on : .off
                 cell.disclosure.setAccessibilityLabel(String(format: loc("sidebar.list.open"), lists[i].name))
                 cell.name.stringValue = lists[i].name
                 cell.name.textColor = .labelColor
+                cell.showState(nil)
             case .cue(_, let id, let depth):
                 let cue = store.model?.cue(id)
                 cell.indent = CGFloat(depth) * 12
@@ -756,6 +1039,8 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
                 let label = shown.isEmpty ? CueKindStyle.kindLabel(cue?.kindType ?? "") : shown
                 cell.name.stringValue = [cue?.number ?? "", label].filter { !$0.isEmpty }.joined(separator: "  ")
                 cell.name.textColor = shown.isEmpty ? .secondaryLabelColor : .labelColor
+                let (state, detail) = store.displayState(id)
+                cell.showState(CueStateStyle.style(for: state), tooltip: detail)
             }
             return cell
         }
@@ -798,6 +1083,7 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
                 state == .paused || state == .stopping ? "\(CueStateStyle.style(for: state).label)  \(times)" : times
             let total = elapsed + (remaining ?? 0)
             cell.bar.doubleValue = remaining != nil && total > 0 ? min(1, elapsed / total) : 0
+            cell.bar.fill = paused ? MarkColour.caution : .systemGreen
         } else {
             cell.times.stringValue = CueStateStyle.style(for: state).label
             cell.bar.doubleValue = 0
