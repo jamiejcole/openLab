@@ -397,6 +397,11 @@ impl DocCx<'_> {
             for input in self.follow_devices(now) {
                 self.feed(input, now);
             }
+            // An edit to a cue's slices given up so is too.
+            let cues = (self.doc.voices.sounding().into_iter())
+                .map(|(_, cue, _)| cue)
+                .collect();
+            self.follow_plans(now, cues);
         }
         self.reclaim_slots(now);
         self.doc.net.tick(now);

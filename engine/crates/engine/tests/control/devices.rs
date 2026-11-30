@@ -6484,3 +6484,546 @@ fn i1_an_imported_audio_patch_matched_to_the_system_output_keeps_it_however_many
     );
     assert_eq!(problems, vec![openlab_core::CueProblem::NoMedia]);
 }
+
+/// Cue 1's slices become one marker at `secs`, the slice before it looping until devamped
+/// and the rest played once, by the edit the app's Time & Loops tab sends.
+fn set_loop_at(s: &mut DeviceShow, secs: f64) {
+    let rid = s.request_id();
+    let json = format!(
+        r#"{{"type":"command","id":{},"command":{{"type":"set_cue_property","id":"{}","property":{{"type":"kind_fields","value":{{"slices":[{{"time":{secs},"play_count":0}}],"last_slice_play_count":1}}}}}}}}"#,
+        rid.0,
+        id(1).0
+    );
+    let replies = s.send(openlab_core::protocol::decode_client(&json).unwrap());
+    assert!(
+        replies.iter().any(|m| matches!(
+            m,
+            ServerMessage::Result {
+                outcome: Outcome::Ok(_),
+                ..
+            }
+        )),
+        "{replies:?}"
+    );
+}
+
+/// What cue 1 (a [`ramp`] looping its first 2400 frames) plays at the end of the run: on the
+/// new device the loop, on the old one nothing (no voice left behind), and cue 1 still runs
+/// with its auto-follow never fired.
+fn assert_loops_on_dev2(s: &DeviceShow, msgs: &[ServerMessage], what: &str) {
+    let unit = 1.0 / 1_048_576.0;
+    let two = s.device_channel(DEV2, 0);
+    let tail = &two[two.len() - 400..];
+    assert!(
+        tail.iter().all(|&v| v > 0.0 && v <= 2400.0 * unit),
+        "{what}: not the loop on the new device: {:?}",
+        heard(tail)
+    );
+    let one = s.device_channel(DEV, 0);
+    assert!(
+        heard(&one[one.len() - 400..]).is_empty(),
+        "{what}: still heard on the old device"
+    );
+    assert_eq!(
+        s.control().engine().state(id(1)),
+        CueState::Running,
+        "{what}"
+    );
+    assert!(
+        states(msgs, id(2)).is_empty(),
+        "{what}: cue 2 auto-followed"
+    );
+}
+
+/// #886 review H1: a loop set on a playing cue while its patch's move to another device waits
+/// to swap (or the move made while the edit waits): the cue loops on the new device past the
+/// old end. Its auto-follow does not fire there, and no voice is left on the old device.
+#[test]
+fn a_loop_set_while_a_device_move_waits_to_swap_loops_on_the_new_device() {
+    for edit_first in [true, false] {
+        let what = format!("edit first {edit_first}");
+        let mut first = audio(1, &wav(&ramp(3000)), 0);
+        first.continue_mode = ContinueMode::AutoFollow;
+        let mut s = two_device_show(vec![first, audio(2, &wav(&dc(400, 0.5)), 0)]);
+        start(&mut s, 1);
+        s.run(BLOCK * 10);
+        if edit_first {
+            set_loop_at(&mut s, 0.3);
+            map_patch(&mut s, patch_id(), DEV2_NAME);
+        } else {
+            map_patch(&mut s, patch_id(), DEV2_NAME);
+            set_loop_at(&mut s, 0.3);
+        }
+        let mut msgs = Vec::new();
+        for _ in 0..120 {
+            s.run(BLOCK);
+            msgs.extend(s.take_outbound());
+        }
+        assert_loops_on_dev2(&s, &msgs, &what);
+    }
+}
+
+/// #886 review H1: a loop edit that could not be followed (the open-stream limit) waits to be
+/// tried again when the cue is paused and its patch moved to another device: the paused move
+/// takes the edit, and after the resume the cue loops on the new device past the old end, its
+/// auto-follow not fired.
+#[test]
+fn a_paused_cue_moved_to_another_device_with_a_loop_edit_waiting_loops_after_the_resume() {
+    let mut first = audio(1, &wav(&ramp(3000)), 0);
+    first.continue_mode = ContinueMode::AutoFollow;
+    let mut s = two_patch_show_with(
+        vec![first, audio(2, &wav(&dc(400, 0.5)), 0)],
+        DEV2_NAME,
+        vec![listed(DEV, DEV_NAME, 2), listed(DEV2, DEV2_NAME, 2)],
+        |c| {
+            c.prime_cues = 0;
+            c.streamer.max_streams = 1;
+        },
+    );
+    s.wait_output(DEV2_NAME);
+    s.take_outbound();
+    start(&mut s, 1);
+    s.run(BLOCK * 10);
+    set_loop_at(&mut s, 0.3);
+    s.run(BLOCK * 4);
+    let told = warnings(&s.take_outbound())
+        .into_iter()
+        .filter(|w| matches!(w, WireWarning::Notice { code, .. } if code == "move_delayed"))
+        .count();
+    assert_eq!(told, 1, "the edit was given up first");
+    s.transport(TransportAction::Pause { cue: id(1) });
+    s.run(BLOCK);
+    map_patch(&mut s, patch_id(), DEV2_NAME);
+    s.run(BLOCK * 10);
+    assert_eq!(s.control().engine().state(id(1)), CueState::Paused);
+    // The old voice's stream gives its place back when its disk worker lets it go, in real
+    // time: with one stream allowed, the resume waits for that (only the move's record left,
+    // and no stream open but the one it may hold).
+    s.wait_until(|c| c.live_voices() == 1 && c.open_streams() <= c.held_streams());
+    s.transport(TransportAction::Resume { cue: id(1) });
+    let mut msgs = Vec::new();
+    for _ in 0..120 {
+        s.run(BLOCK);
+        msgs.extend(s.take_outbound());
+    }
+    assert_loops_on_dev2(&s, &msgs, "paused");
+}
+
+/// Points cue `n` at the file `path` while it may play (a relink); the edit must be accepted.
+fn relink_cue(s: &mut DeviceShow, n: u128, path: &std::path::Path) {
+    let rid = s.request_id();
+    let replies = s.send(ClientMessage::Command {
+        id: rid,
+        command: Box::new(openlab_core::Command::SetCueProperty {
+            id: id(n),
+            property: openlab_core::CueProperty::Media {
+                value: Some(openlab_core::MediaRef::new(path.to_str().unwrap())),
+            },
+        }),
+        coalesce: None,
+    });
+    assert!(
+        replies.iter().any(|m| matches!(
+            m,
+            ServerMessage::Result {
+                outcome: Outcome::Ok(_),
+                ..
+            }
+        )),
+        "{replies:?}"
+    );
+}
+
+/// Cue 1, once idle, started again: what device `dev` plays of it is file B (`dc` 0.5).
+fn next_start_plays_b(s: &mut DeviceShow, dev: &str) {
+    assert_eq!(s.control().engine().state(id(1)), CueState::Idle);
+    let before = s.device_channel(dev, 0).len();
+    start(s, 1);
+    s.run(800);
+    assert_eq!(
+        heard(&s.device_channel(dev, 0)[before..]),
+        vec![0.5],
+        "the next start plays the new file"
+    );
+}
+
+/// #900: a cue playing file A is relinked to file B, then its patch is re-mapped to another
+/// device. It plays on from A, in step, on the new device (A heard sample by sample to its
+/// end across the two devices); its next start plays B.
+#[test]
+fn a_cue_playing_file_a_relinked_to_file_b_then_re_mapped_plays_on_from_a_in_step_on_the_new_device()
+ {
+    let frames = 6000;
+    let a = wav(&ramp(frames));
+    let b = wav(&dc(800, 0.5));
+    let mut s = two_device_show(vec![audio(1, &a, 0)]);
+    start(&mut s, 1);
+    s.run(BLOCK * 10);
+    relink_cue(&mut s, 1, &b);
+    s.settle_media();
+    map_patch(&mut s, patch_id(), DEV2_NAME);
+    s.run(frames as u64);
+    let crossfade = (f64::from(RATE) * 0.01) as usize;
+    assert_heard_in_step(&s, frames, crossfade);
+    next_start_plays_b(&mut s, DEV2);
+}
+
+/// #900: the same, with file B's probe not answered by the move (a slow disk): the move does
+/// not wait for B, and swaps on its planned sample, in step.
+#[test]
+fn a_cue_re_mapped_while_the_file_it_was_relinked_to_is_still_being_probed_moves_in_step() {
+    let frames = 6000;
+    let a = wav(&ramp(frames));
+    let b = wav(&dc(800, 0.5));
+    let mut s = two_patch_show_with(
+        vec![audio(1, &a, 0)],
+        DEV2_NAME,
+        vec![listed(DEV, DEV_NAME, 2), listed(DEV2, DEV2_NAME, 2)],
+        |c| c.probe = gated_probe,
+    );
+    s.wait_output(DEV2_NAME);
+    s.take_outbound();
+    start(&mut s, 1);
+    s.run(BLOCK * 10);
+    gate(&b);
+    relink_cue(&mut s, 1, &b);
+    map_patch(&mut s, patch_id(), DEV2_NAME);
+    s.run(frames as u64);
+    release(&b);
+    let crossfade = (f64::from(RATE) * 0.01) as usize;
+    assert_heard_in_step(&s, frames, crossfade);
+    s.settle_media();
+    next_start_plays_b(&mut s, DEV2);
+}
+
+/// #900: a cue playing file A on the Mac's output is relinked to file B, then a device comes
+/// back and becomes the Mac's output, so the cue moves there. It plays on from A, in step;
+/// its next start plays B there.
+#[test]
+fn a_cue_playing_file_a_relinked_to_file_b_then_moved_by_a_device_reconnect_plays_on_from_a_in_step()
+ {
+    let frames = 12_000;
+    let a = wav(&ramp(frames));
+    let b = wav(&dc(800, 0.5));
+    let mut s = system_output_show(vec![audio_b(1, &a, 0)]);
+    start(&mut s, 1);
+    s.run(BLOCK * 10);
+    let shift = s.channel(0).len() - s.device_channel(DEV2, 0).len();
+    relink_cue(&mut s, 1, &b);
+    s.settle_media();
+    change_system_output(&mut s, DEV);
+    assert_eq!(s.control().engine().state(id(1)), CueState::Running);
+    s.run(frames as u64 + 2000);
+    let one = s.device_channel(DEV, 0);
+    let two = s.device_channel(DEV2, 0);
+    let both: Vec<f32> = (0..one.len())
+        .map(|t| {
+            one[t]
+                + t.checked_sub(shift)
+                    .and_then(|i| two.get(i))
+                    .copied()
+                    .unwrap_or(0.0)
+        })
+        .collect();
+    let first = both.iter().position(|&v| v != 0.0).unwrap();
+    let unit = 1.0 / 1_048_576.0;
+    for (i, &v) in both[first..first + frames].iter().enumerate() {
+        let want = (i + 1) as f32 * unit;
+        assert!(
+            (v - want).abs() < 2.0 * unit,
+            "sample {i}: {v}, want {want}"
+        );
+    }
+    assert!(heard(&one).len() > 1, "never moved to the new default");
+    next_start_plays_b(&mut s, DEV);
+}
+
+/// The `move_delayed` notices among `msgs`.
+fn move_notices(msgs: &[ServerMessage]) -> usize {
+    notices(msgs)
+        .iter()
+        .filter(|c| *c == "move_delayed")
+        .count()
+}
+
+/// Checks the cue's file (`ramp(frames)`) was heard whole on the first device, in step, and
+/// nothing on the second: a move that could not be made left it where it was, to its end.
+fn assert_heard_whole_where_it_was(s: &DeviceShow, frames: usize) {
+    let one = s.device_channel(DEV, 0);
+    let first = first_nonzero(&one).expect("the cue played");
+    let unit = 1.0 / 1_048_576.0;
+    let heard = one.get(first..first + frames).expect("played to its end");
+    for (i, &v) in heard.iter().enumerate() {
+        let want = (i + 1) as f32 * unit;
+        assert!(
+            (v - want).abs() < 2.0 * unit,
+            "sample {i} of the file: {v}, want {want}"
+        );
+    }
+    assert!(
+        one[first + frames..].iter().all(|&v| v == 0.0),
+        "sound after the file's end"
+    );
+    assert!(
+        s.device_channel(DEV2, 0).iter().all(|&v| v == 0.0),
+        "heard on the second device"
+    );
+}
+
+/// Runs cue 1 (`frames` long, started `BLOCK * 10` ago, its move just asked for) on to past its
+/// end: it plays on, never stopped or broken, until its end, and once the move is given up it
+/// is not tried again (one voice left). Returns what was sent meanwhile.
+fn runs_to_its_end(s: &mut DeviceShow, frames: usize) -> Vec<ServerMessage> {
+    let mut msgs = Vec::new();
+    for block in 0..frames as u64 / BLOCK - 12 {
+        s.run(BLOCK);
+        msgs.extend(s.take_outbound());
+        assert_eq!(s.control().engine().state(id(1)), CueState::Running);
+        if block > 8 {
+            assert_eq!(
+                s.control().live_voices(),
+                1,
+                "block {block}: the move tried again"
+            );
+        }
+    }
+    s.run(frames as u64);
+    msgs.extend(s.take_outbound());
+    msgs
+}
+
+/// A stereo 32-bit float WAV at [`RATE`]: `samples` on both channels.
+fn stereo_wav(samples: &[f32]) -> std::path::PathBuf {
+    let data_len = samples.len() * 8;
+    let mut v = Vec::with_capacity(44 + data_len);
+    v.extend_from_slice(b"RIFF");
+    v.extend_from_slice(&((36 + data_len) as u32).to_le_bytes());
+    v.extend_from_slice(b"WAVEfmt ");
+    v.extend_from_slice(&16u32.to_le_bytes());
+    v.extend_from_slice(&3u16.to_le_bytes());
+    v.extend_from_slice(&2u16.to_le_bytes());
+    v.extend_from_slice(&RATE.to_le_bytes());
+    v.extend_from_slice(&(RATE * 8).to_le_bytes());
+    v.extend_from_slice(&8u16.to_le_bytes());
+    v.extend_from_slice(&32u16.to_le_bytes());
+    v.extend_from_slice(b"data");
+    v.extend_from_slice(&(data_len as u32).to_le_bytes());
+    for x in samples {
+        v.extend_from_slice(&x.to_le_bytes());
+        v.extend_from_slice(&x.to_le_bytes());
+    }
+    file("wav", &v)
+}
+
+/// #900 regression: a cue's file is moved in Finder while it plays and the cue is relinked to
+/// it there, then its patch is re-mapped to another device. The file it plays can no longer be
+/// opened at its old place, so the move reads the cue's new file (the same sound): it plays
+/// on in step on the new device to its end, with no notice, and the cue ends normally.
+#[test]
+fn a_cue_whose_file_was_moved_and_relinked_then_re_mapped_plays_on_in_step_on_the_new_device() {
+    let frames = 6000;
+    let a = wav(&ramp(frames));
+    let mut s = two_device_show(vec![audio(1, &a, 0)]);
+    start(&mut s, 1);
+    s.run(BLOCK * 10);
+    let moved = a.with_extension("moved.wav");
+    std::fs::rename(&a, &moved).unwrap();
+    relink_cue(&mut s, 1, &moved);
+    s.settle_media();
+    s.take_outbound();
+    map_patch(&mut s, patch_id(), DEV2_NAME);
+    s.run(frames as u64);
+    let msgs = s.take_outbound();
+    let crossfade = (f64::from(RATE) * 0.01) as usize;
+    assert_heard_in_step(&s, frames, crossfade);
+    assert_eq!(s.control().engine().state(id(1)), CueState::Idle);
+    assert_eq!(move_notices(&msgs), 0, "{:?}", notices(&msgs));
+}
+
+/// #900 regression: a cue's file is deleted while it plays, then its patch is re-mapped to
+/// another device. The move cannot open the file, so it is given up: the cue plays on where it
+/// was, in its open file, to its end (one notice), and is not tried again without a change.
+/// Once it has stopped it shows broken (its file is gone).
+#[test]
+fn a_cue_whose_file_was_deleted_then_re_mapped_plays_on_where_it_was_to_its_end() {
+    let frames = 6000;
+    let a = wav(&ramp(frames));
+    let mut s = two_device_show(vec![audio(1, &a, 0)]);
+    start(&mut s, 1);
+    s.run(BLOCK * 10);
+    std::fs::remove_file(&a).unwrap();
+    map_patch(&mut s, patch_id(), DEV2_NAME);
+    let msgs = runs_to_its_end(&mut s, frames);
+    assert_heard_whole_where_it_was(&s, frames);
+    assert_eq!(move_notices(&msgs), 1, "{:?}", notices(&msgs));
+    // Its file gone, it shows broken once it has stopped, and its next GO fails.
+    assert_eq!(s.control().engine().state(id(1)), CueState::Broken);
+}
+
+/// #900 regression: a cue's file is exported again over itself while it plays, with another
+/// channel count (so the probe the voice kept no longer describes it), then the cue's patch is
+/// re-mapped to another device. The move is given up: the cue plays on where it was, in the
+/// file it has open, to its end, with one notice.
+#[test]
+fn a_cue_whose_file_was_exported_again_with_other_channels_then_re_mapped_plays_on_where_it_was() {
+    let frames = 6000;
+    let a = wav(&ramp(frames));
+    let mut s = two_device_show(vec![audio(1, &a, 0)]);
+    start(&mut s, 1);
+    s.run(BLOCK * 10);
+    // Written beside it and put in its place, as an editor saves.
+    let again = stereo_wav(&dc(frames, 0.5));
+    std::fs::rename(&again, &a).unwrap();
+    map_patch(&mut s, patch_id(), DEV2_NAME);
+    let msgs = runs_to_its_end(&mut s, frames);
+    assert_heard_whole_where_it_was(&s, frames);
+    assert_eq!(move_notices(&msgs), 1, "{:?}", notices(&msgs));
+    assert_eq!(s.control().engine().state(id(1)), CueState::Idle);
+}
+
+/// #900 regression: a paused cue's file is moved in Finder and the cue relinked to it there,
+/// then its patch is re-mapped to another device. On the resume it plays on from where it
+/// paused, on the new device, from the cue's new file (the same sound).
+#[test]
+fn a_paused_cue_whose_file_was_moved_and_relinked_then_re_mapped_resumes_on_the_new_device() {
+    let frames = 6000;
+    let a = wav(&ramp(frames));
+    let mut s = two_device_show(vec![audio(1, &a, 0)]);
+    start(&mut s, 1);
+    s.run(BLOCK * 10);
+    s.transport(TransportAction::Pause { cue: id(1) });
+    s.run(BLOCK * 2);
+    let moved = a.with_extension("moved.wav");
+    std::fs::rename(&a, &moved).unwrap();
+    relink_cue(&mut s, 1, &moved);
+    s.settle_media();
+    map_patch(&mut s, patch_id(), DEV2_NAME);
+    s.run(BLOCK * 10);
+    assert_eq!(s.control().engine().state(id(1)), CueState::Paused);
+    s.transport(TransportAction::Resume { cue: id(1) });
+    s.run(frames as u64);
+    // The file in order: the first device up to the pause, the second from there to its end
+    // (each pause and resume declicks over a few samples).
+    let one = s.device_channel(DEV, 0);
+    let two = s.device_channel(DEV2, 0);
+    let unit = 1.0 / 1_048_576.0;
+    let index = |v: f32| (v / unit).round() as i64 - 1;
+    let last_one = one.iter().rev().find(|&&v| v != 0.0).copied().unwrap();
+    let first_two = two.iter().find(|&&v| v != 0.0).copied();
+    let first_two = first_two.expect("never heard on the new device");
+    assert!(
+        (index(first_two) - index(last_one)).abs() < 64,
+        "{} then {}",
+        index(last_one),
+        index(first_two)
+    );
+    assert_eq!(
+        index(*two.iter().rev().find(|&&v| v != 0.0).unwrap()),
+        frames as i64 - 1
+    );
+    assert_eq!(s.control().engine().state(id(1)), CueState::Idle);
+}
+
+/// #900 regression: as above, with the file's new place still being read when the cue is
+/// re-mapped (a slow disk). The move is given up while it is (one notice) and tried again
+/// later: once read, the cue moves to the new device, in step, and ends normally.
+#[test]
+fn a_cue_whose_file_was_moved_and_relinked_to_a_place_still_being_read_moves_once_it_is_read() {
+    let frames = 12_000;
+    let a = wav(&ramp(frames));
+    let mut s = two_patch_show_with(
+        vec![audio(1, &a, 0)],
+        DEV2_NAME,
+        vec![listed(DEV, DEV_NAME, 2), listed(DEV2, DEV2_NAME, 2)],
+        |c| c.probe = gated_probe,
+    );
+    s.wait_output(DEV2_NAME);
+    s.take_outbound();
+    start(&mut s, 1);
+    s.run(BLOCK * 10);
+    let moved = a.with_extension("moved.wav");
+    gate(&moved);
+    std::fs::rename(&a, &moved).unwrap();
+    relink_cue(&mut s, 1, &moved);
+    map_patch(&mut s, patch_id(), DEV2_NAME);
+    s.run(BLOCK * 20);
+    let mut msgs = s.take_outbound();
+    assert_eq!(s.control().engine().state(id(1)), CueState::Running);
+    assert!(
+        heard(&s.device_channel(DEV2, 0)).is_empty(),
+        "moved before its file was read"
+    );
+    release(&moved);
+    s.settle_media();
+    s.run(frames as u64);
+    msgs.extend(s.take_outbound());
+    let crossfade = (f64::from(RATE) * 0.01) as usize;
+    assert_heard_in_step(&s, frames, crossfade);
+    assert_eq!(s.control().engine().state(id(1)), CueState::Idle);
+    assert_eq!(move_notices(&msgs), 1, "{:?}", notices(&msgs));
+}
+
+/// #900: a paused cue's file is deleted, then its patch is re-mapped to another device. The
+/// paused voice was let go for the move, so nothing can play on: the cue breaks once (its
+/// stream failed), and a resume does not bring it back.
+#[test]
+fn a_paused_cue_whose_file_was_deleted_then_re_mapped_breaks_once() {
+    let frames = 6000;
+    let a = wav(&ramp(frames));
+    let mut s = two_device_show(vec![audio(1, &a, 0)]);
+    start(&mut s, 1);
+    s.run(BLOCK * 10);
+    s.transport(TransportAction::Pause { cue: id(1) });
+    s.run(BLOCK * 2);
+    std::fs::remove_file(&a).unwrap();
+    s.take_outbound();
+    map_patch(&mut s, patch_id(), DEV2_NAME);
+    s.run(BLOCK * 10);
+    s.transport(TransportAction::Resume { cue: id(1) });
+    s.run(BLOCK * 10);
+    let msgs = s.take_outbound();
+    assert_eq!(s.control().engine().state(id(1)), CueState::Broken);
+    let broken: Vec<_> = (states(&msgs, id(1)).into_iter())
+        .filter(|(st, _)| *st == WireCueState::Broken)
+        .collect();
+    assert_eq!(
+        broken,
+        vec![(WireCueState::Broken, Some(WireBrokenReason::StreamFailed))],
+        "broken once"
+    );
+    assert!(heard(&s.device_channel(DEV2, 0)).is_empty());
+}
+
+/// #900 review: a cue's patch is re-mapped to another device while the one stream allowed is
+/// the cue's own, so the move's stream cannot be made. The move is given up (one notice), never
+/// the cue: it plays on where it was to its end, and ends normally.
+#[test]
+fn a_cue_re_mapped_when_no_stream_is_left_for_its_move_plays_on_where_it_was() {
+    let frames = 6000;
+    let a = wav(&ramp(frames));
+    let mut s = two_patch_show_with(
+        vec![audio(1, &a, 0)],
+        DEV2_NAME,
+        vec![listed(DEV, DEV_NAME, 2), listed(DEV2, DEV2_NAME, 2)],
+        |c| {
+            c.prime_cues = 0;
+            c.streamer.max_streams = 1;
+        },
+    );
+    s.wait_output(DEV2_NAME);
+    s.take_outbound();
+    start(&mut s, 1);
+    s.run(BLOCK * 10);
+    map_patch(&mut s, patch_id(), DEV2_NAME);
+    let mut msgs = Vec::new();
+    for _ in 0..frames as u64 / BLOCK - 12 {
+        s.run(BLOCK);
+        msgs.extend(s.take_outbound());
+        assert_eq!(s.control().engine().state(id(1)), CueState::Running);
+    }
+    s.run(frames as u64);
+    msgs.extend(s.take_outbound());
+    assert_heard_whole_where_it_was(&s, frames);
+    assert_eq!(s.control().engine().state(id(1)), CueState::Idle);
+    assert_eq!(move_notices(&msgs), 1, "{:?}", notices(&msgs));
+}
