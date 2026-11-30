@@ -890,11 +890,13 @@ extension VideoCueTests {
         XCTAssertEqual(v.scale, CGPoint(x: 1.5, y: 1.5))
         XCTAssertTrue(v.orientation.near(turn))
         XCTAssertEqual([v.fadeOpacity, v.fadeTranslation, v.fadeScale, v.fadeRotation], [false, false, true, false])
-        XCTAssertEqual(
-            fg.rotation.fields.map(\.stringValue), ["0", "0", "0"], "the turn boxes read 0 after taking the target's")
+        await soon("the rotation fields read the target's angles") {
+            self.angles(self.fg.rotation) == ["0", "25", "0"]
+        }
         _ = await store.undo()
         await soon("one undo") { self.fadeGeometry(id).opacity == 1 && self.fadeGeometry(id).translation == .zero }
         XCTAssertTrue(fadeGeometry(id).orientation.isUpright)
+        await soon("and read upright again") { self.angles(self.fg.rotation) == ["0", "0", "0"] }
         // No target: nothing.
         guard case .success = await store.send(command: .setProperty(id, .target(nil))) else { return XCTFail("clear") }
         await soon { self.fg.thumbnail.plain }
