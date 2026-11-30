@@ -44,7 +44,7 @@ fn picks(max: usize) -> impl Strategy<Value = Vec<Pick>> {
 
 /// Operations 0-10 edit the cue tree; 11 and up edit settings, patches, cue lists, the OSC
 /// passcode table and the stages.
-const OPS: u8 = 40;
+const OPS: u8 = 41;
 
 /// Names and hosts a command takes or refuses: plain, empty, at and over the limits (1024 scalars,
 /// 253 bytes; multi-byte text is counted in scalars, so 1024 emoji pass), with a newline, a NUL.
@@ -667,7 +667,7 @@ fn network_property(p: &Pick) -> NetworkPatchProperty {
 }
 
 /// Settings, patches, network patches, cue lists, the OSC passcode table, the stages, routes and
-/// regions: operations 11 to 23 and 25 to 39. Ids are drawn from a
+/// regions: operations 11 to 23 and 25 to 40. Ids are drawn from a
 /// small pool, so they collide with existing ones (refused) and re-use removed ones.
 fn build_model(ws: &Workspace, op: u8, p: &Pick) -> Option<Command> {
     let patch_ids: Vec<PatchId> = ws.patches.iter().map(|x| x.id).collect();
@@ -765,6 +765,18 @@ fn build_model(ws: &Workspace, op: u8, p: &Pick) -> Option<Command> {
         23 => Command::RenameCueList {
             id: some_list(),
             name: name_pool(p.d),
+        },
+        // A small pool, so numbers repeat across lists (refused), clear and come back.
+        40 => Command::SetCueListNumber {
+            id: some_list(),
+            number: match p.d % 7 {
+                0 => None,
+                1 => Some("1".into()),
+                2 => Some("2".into()),
+                3 => Some(String::new()),
+                4 => Some(name_pool(p.c)),
+                _ => Some(format!("L{}", p.c % 3)),
+            },
         },
         28 => Command::RenameWorkspace {
             name: name_pool(p.d),
@@ -2269,7 +2281,7 @@ fn the_generator_exercises_every_command() {
     // (A transaction is built from commands that apply, so it is never refused.)
     for op in [
         0u8, 2, 4, 5, 6, 7, 8, 9, 11, 12, 13, 14, 15, 17, 19, 20, 21, 22, 23, 25, 26, 27, 28, 29,
-        30, 31, 32, 33, 34, 35, 36, 37, 38, 39,
+        30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40,
     ] {
         assert!(
             refused.get(&op).copied().unwrap_or(0) >= 3,

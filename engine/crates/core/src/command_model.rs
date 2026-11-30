@@ -1593,23 +1593,29 @@ fn remove_cue_list(ws: &mut Workspace, id: CueListId) -> Result<Inverse, Command
         id,
         name: list.name,
     };
-    if list.cues.is_empty() {
-        return Ok(add);
+    // The list's number goes back with it (restoring skips the repeat check, as another list
+    // may hold it by then); the cues follow. One step either way.
+    let mut commands = vec![add];
+    if list.number.is_some() {
+        commands.push(Command::SetCueListNumber {
+            id,
+            number: list.number,
+        });
     }
-    // The cues go with the list; undo puts the list back and then the cues, as one step.
-    Ok(Command::Transaction {
-        commands: vec![
-            add,
-            Command::Paste {
-                at: Position {
-                    list: id,
-                    parent: None,
-                    index: 0,
-                },
-                cues: list.cues,
+    if !list.cues.is_empty() {
+        commands.push(Command::Paste {
+            at: Position {
+                list: id,
+                parent: None,
+                index: 0,
             },
-        ],
-    })
+            cues: list.cues,
+        });
+    }
+    if commands.len() == 1 {
+        return Ok(commands.remove(0));
+    }
+    Ok(Command::Transaction { commands })
 }
 
 fn rename_cue_list(

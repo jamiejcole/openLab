@@ -685,3 +685,24 @@ fn a_cue_lists_number_is_saved_with_the_show_and_a_repeat_on_load_loses_it() {
             .any(|w| matches!(w.kind, IssueKind::DuplicateListNumber { .. }))
     );
 }
+
+#[test]
+fn undoing_a_cue_list_removal_restores_its_number_with_and_without_cues() {
+    for with_cues in [false, true] {
+        let mut ws = two_lists();
+        ws.cue_lists[1].number = Some("B".into());
+        if with_cues {
+            ws.cue_lists[1].cues = vec![memo(7)];
+        }
+        let mut work = ws.clone();
+        let mut history = History::new();
+        history
+            .execute(&mut work, Command::RemoveCueList { id: list_id(2) })
+            .unwrap();
+        history.undo(&mut work).unwrap();
+        assert_eq!(work, ws, "with_cues={with_cues}");
+        history.redo(&mut work).unwrap();
+        history.undo(&mut work).unwrap();
+        assert_eq!(work.cue_lists[1].number.as_deref(), Some("B"));
+    }
+}
