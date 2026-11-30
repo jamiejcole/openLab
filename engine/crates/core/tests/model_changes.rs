@@ -178,6 +178,7 @@ fn moves_between_groups_and_lists_and_out_of_a_removed_group() {
         cue(5, group(vec![])),
     ]);
     ws.cue_lists.push(CueList {
+        number: None,
         id: list_id(2),
         name: "Second".into(),
         cues: vec![],
@@ -317,6 +318,7 @@ fn an_empty_footprint_emits_nothing_and_settings_style_upserts_apply() {
                 Upsert::CueList {
                     id: list_id(1),
                     name: "Renamed".into(),
+                    number: None,
                     index: 0,
                 },
             ],

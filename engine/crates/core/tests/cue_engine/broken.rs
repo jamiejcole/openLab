@@ -1151,6 +1151,7 @@ fn the_pre_show_list_is_in_workspace_order() {
         start_cue(3, None),
     ]);
     rig.ws.cue_lists.push(CueList {
+        number: None,
         id: list_id(2),
         name: "Two".into(),
         cues: vec![start_cue(2, None)],

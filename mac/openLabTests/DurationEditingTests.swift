@@ -144,7 +144,7 @@ final class DurationEditingTests: XCTestCase {
         XCTAssertEqual(InspectorEdit.display(.loadTime, cue: load, model: model), "00:01.500")
         XCTAssertEqual(InspectorEdit.display(.loadTime, cue: wait, model: model), "")
         XCTAssertEqual(InspectorEdit.display(.duration, cue: wait, model: model), "00:02.000")
-        XCTAssertEqual(InspectorEdit.display(.duration, cue: load, model: model), "")
+        XCTAssertEqual(InspectorEdit.display(.duration, cue: load, model: model), "00:00.000")
     }
 
     func testEveryRejectionHasAMessage() {
@@ -253,7 +253,7 @@ final class InspectorDurationTests: XCTestCase {
         for id in [DurationEditingTests.load, CueListHarness.group] {
             vc.setSelection([id])
             XCTAssertFalse(vc.durationField.isEnabled, "\(id)")
-            XCTAssertEqual(vc.durationField.stringValue, "", "\(id)")
+            XCTAssertEqual(vc.durationField.stringValue, "00:00.000", "\(id): zero time, off, as the list reads it")
         }
         // Reached anyway (a stale field): refused with a message, nothing sent.
         vc.setSelection([CueListHarness.intro])

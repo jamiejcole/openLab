@@ -828,6 +828,7 @@ mod tests {
             stages: Vec::new(),
             show_mode: false,
             cue_lists: vec![CueList {
+                number: None,
                 id: list_id(),
                 name: "Main".into(),
                 cues: (1..=cues).map(cue).collect(),
@@ -1172,6 +1173,7 @@ mod tests {
     fn two_lists() -> Mirror {
         let mut m = mirror(2);
         m.workspace.cue_lists.push(CueList {
+            number: None,
             id: CueListId(Uuid::from_u128(901)),
             name: "Second".into(),
             cues: vec![cue(20)],

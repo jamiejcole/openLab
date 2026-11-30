@@ -54,6 +54,7 @@ impl Rig {
             .into_iter()
             .enumerate()
             .map(|(i, cues)| CueList {
+                number: None,
                 id: list_id(i as u128 + 1),
                 name: format!("List {i}"),
                 cues,

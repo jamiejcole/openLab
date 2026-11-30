@@ -73,11 +73,13 @@ fn sample() -> Workspace {
         interface: None,
     });
     ws.cue_lists.push(CueList {
+        number: Some("E".into()),
         id: list_id(4),
         name: "Empty".into(),
         cues: vec![],
     });
     ws.cue_lists.push(CueList {
+        number: None,
         id: list_id(2),
         name: "Second".into(),
         cues: vec![memo(20)],
@@ -235,7 +237,7 @@ fn everything() -> Vec<Command> {
             id: list_id(1),
             name: "Renamed".into(),
         },
-        // Only an empty list can go; its inverse must put it back by name and place.
+        // A numbered list can go; its inverse must put it back by name, number and place.
         Command::RemoveCueList { id: list_id(4) },
         Command::RenameWorkspace {
             name: "Renamed show".into(),

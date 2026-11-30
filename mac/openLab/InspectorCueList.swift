@@ -6,19 +6,30 @@ import AppKit
 extension InspectorViewController {
     func wireCueListView() {
         cueListView.onRename = { [weak self] id, name in
-            guard let self, !isLocked else { return }
-            Task { @MainActor in
-                if case .failure(let error) = await self.store.send(command: .renameCueList(id: id, name: name)) {
-                    if case .engine(_, let message) = error {
-                        self.showRefusal(String(format: loc("edit.error.refused"), message))
-                    } else {
-                        self.showRefusal(loc("edit.error.notConnected"))
-                    }
-                    self.render()
-                }
-            }
+            self?.sendCueListEdit(.renameCueList(id: id, name: name))
+        }
+        cueListView.onNumber = { [weak self] id, number in
+            self?.sendCueListEdit(.setCueListNumber(id: id, number: number))
         }
         cueListView.onEndTyping = { [weak self] in self?.view.window?.makeFirstResponder(nil) }
+    }
+
+    /// Sends a list edit; a refusal is shown and the fields go back to the model's values.
+    private func sendCueListEdit(_ command: Command) {
+        guard !isLocked else { return }
+        Task { @MainActor in
+            if case .failure(let error) = await store.send(command: command) {
+                if case .engine(_, let message) = error {
+                    showRefusal(String(format: loc("edit.error.refused"), message))
+                } else {
+                    showRefusal(loc("edit.error.notConnected"))
+                }
+                if let id = shownCueList, let list = store.model?.cueLists.first(where: { $0.id == id }) {
+                    cueListRefusal = (id, list.name, list.number)
+                }
+                render()
+            }
+        }
     }
 
     /// Shows the list `id` in place of the cue shown, until a cue is shown again (`setSelection`,
@@ -32,6 +43,7 @@ extension InspectorViewController {
         }
         endGestures()
         shownCueList = id
+        cueListRefusal = nil
         messageLabel.stringValue = ""
         render()
     }
@@ -61,12 +73,18 @@ extension InspectorViewController {
             setCueListShown(false)
             return false
         }
+        // A later accepted edit (or an undo or redo) of the name or number ends the refusal.
+        if let refused = cueListRefusal, refused.id != id || refused.name != list.name || refused.number != list.number
+        {
+            cueListRefusal = nil
+            messageLabel.stringValue = ""
+        }
         tabView.isHidden = true
         tabBar.isHidden = true
         emptyLabel.isHidden = true
         messageLabel.isHidden = false
         setCueListShown(true)
-        cueListView.show(name: list.name, id: id, locked: isLocked)
+        cueListView.show(name: list.name, number: list.number, id: id, locked: isLocked)
         updatePreviewButton()
         return true
     }

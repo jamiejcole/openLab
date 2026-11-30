@@ -1782,6 +1782,7 @@ mod tests {
             stages: Vec::new(),
             show_mode: false,
             cue_lists: vec![openlab_core::CueList {
+                number: None,
                 id: openlab_core::CueListId(uuid_zero()),
                 name: String::new(),
                 cues: vec![Cue {

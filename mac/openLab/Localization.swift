@@ -79,7 +79,6 @@ enum AX {
     static let inspectorContinue = "inspector-continue"
     static let inspectorFlagged = "inspector-flagged"
     static let inspectorArmed = "inspector-armed"
-    static let inspectorPreview = "inspector-preview"
     static let inspectorChoose = "inspector-choose-file"
     static let inspectorMessage = "inspector-message"
     static let inspectorHotkey = "inspector-hotkey"

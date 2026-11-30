@@ -263,9 +263,6 @@ final class FadeSettingsPanel: NSObject, NSTextFieldDelegate {
     /// How the levels are read; the inspector puts it on the Levels tab, under the levels' buttons.
     let modePopup = NSPopUpButton()
 
-    /// core's standard `FadeCurve`s (an Audio cue's built-in fades), in the order of their menu.
-    static let curves = ["s_curve", "linear", "equal_power", "logarithmic", "exponential"]
-
     let view = NSStackView()
     let durationField = NSTextField()
     /// The shape of both graphs.

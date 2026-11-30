@@ -294,7 +294,6 @@ extension PlayheadFlowTests {
             XCTAssertEqual(off.alphaValue, InspectorViewController.offAlpha, "an empty field that is off is dimmed")
         }
         XCTAssertEqual(inspector.nameField.alphaValue, 1)
-        XCTAssertFalse(inspector.previewButton.isEnabled)
         inspector.tabView.selectTabViewItem(withIdentifier: "levels")
         let levels = inspector.audioLevels
         XCTAssertEqual(levels.matrix.mixed, [.master], "only the main level differs")

@@ -1,0 +1,16 @@
+{
+  "about": "Basics of an Audio cue (#883) in light appearance: no Preview button; Auto-load, Armed and Skip if disarmed at the foot of the right column, Notes filling the height between; at 1200 x 800 and the least window.",
+  "show": "Demo",
+  "appearance": "light",
+  "media": {"media/a.wav": 30},
+  "window": {"width": 1200, "height": 800},
+  "steps": [
+    {"select": "1"},
+    {"tab": "basics"},
+    {"advance": 0.2},
+    {"shot": "audio-default"},
+    {"resize": [800, 500]},
+    {"advance": 0.2},
+    {"shot": "audio-least"}
+  ]
+}

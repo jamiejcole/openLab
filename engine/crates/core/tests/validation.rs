@@ -64,6 +64,7 @@ fn duplicate_cue_id_in_nested_group_is_refused() {
 fn duplicate_cue_id_across_lists_is_refused() {
     let mut ws = workspace(vec![cue(1, CueKind::Memo)]);
     ws.cue_lists.push(CueList {
+        number: None,
         id: list_id(2),
         name: "B".into(),
         cues: vec![cue(1, CueKind::Memo)],
@@ -116,6 +117,7 @@ fn duplicate_cue_number_clears_the_later_cue_in_tree_order() {
         ),
     ]);
     ws.cue_lists.push(CueList {
+        number: None,
         id: list_id(2),
         name: "B".into(),
         cues: vec![numbered(5, "3", CueKind::Memo)],
@@ -1518,6 +1520,7 @@ fn find_cue_searches_every_list_and_depth() {
         group(vec![cue(2, group(vec![cue(3, CueKind::Memo)]))]),
     )]);
     ws.cue_lists.push(CueList {
+        number: None,
         id: list_id(2),
         name: "B".into(),
         cues: vec![cue(4, CueKind::Memo)],

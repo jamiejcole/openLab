@@ -51,6 +51,8 @@ fn example_older() -> Workspace {
     ws.stages.clear();
     ws.routes.clear();
     for list in &mut ws.cue_lists {
+        // Cue-list numbers are an optional key only the current example has.
+        list.number = None;
         list.cues
             .retain(|c| !matches!(c.kind, CueKind::Video { .. } | CueKind::Target { .. }));
     }
@@ -1681,6 +1683,7 @@ fn any_workspace() -> impl Strategy<Value = Workspace> {
                 .map(|(i, (name, mut cues))| {
                     assign_ids(&mut cues, &mut next);
                     CueList {
+                        number: None,
                         id: list_id(i as u128),
                         name,
                         cues,

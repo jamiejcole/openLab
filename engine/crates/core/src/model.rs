@@ -161,6 +161,7 @@ impl Workspace {
             cue_lists: vec![CueList {
                 id: list,
                 name: "Main Cue List".to_owned(),
+                number: None,
                 cues: Vec::new(),
             }],
         }
@@ -211,6 +212,10 @@ impl Workspace {
 pub struct CueList {
     pub id: CueListId,
     pub name: String,
+    /// The list's number, as a cue has one (QLab 5 shows it on a cue list's Basics tab). Free text, at
+    /// most one list holds a given number; absent or `null`: none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub number: Option<String>,
     pub cues: Vec<Cue>,
 }
 

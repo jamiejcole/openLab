@@ -199,7 +199,9 @@ impl Command {
             | Self::SetRegionProperty { stage, .. } => {
                 fp.stages.changed.insert(*stage);
             }
-            Self::AddCueList { id, .. } | Self::RenameCueList { id, .. } => {
+            Self::AddCueList { id, .. }
+            | Self::RenameCueList { id, .. }
+            | Self::SetCueListNumber { id, .. } => {
                 fp.lists.changed.insert(*id);
             }
             Self::RemoveCueList { id } => {
@@ -291,6 +293,7 @@ fn model_parts(
         |l, index| Upsert::CueList {
             id: l.id,
             name: l.name.clone(),
+            number: l.number.clone(),
             index,
         },
         upserts,
@@ -506,12 +509,18 @@ impl Workspace {
                     crate::tree::insert_all(cues, index, vec![(**cue).clone()])
                         .map_err(|_| ApplyChangesError::BadIndex)?;
                 }
-                Upsert::CueList { id, name, index } => {
+                Upsert::CueList {
+                    id,
+                    name,
+                    number,
+                    index,
+                } => {
                     let cues = match self.cue_lists.iter().position(|l| l.id == *id) {
                         Some(at) => self.cue_lists.remove(at).cues,
                         None => Vec::new(),
                     };
                     let list = CueList {
+                        number: number.clone(),
                         id: *id,
                         name: name.clone(),
                         cues,

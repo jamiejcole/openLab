@@ -641,6 +641,7 @@ fn a_deleted_playhead_cue_whose_next_cue_moved_lands_on_it_where_it_went() {
 fn a_playhead_cue_moved_to_another_list_leaves_the_playhead_on_the_next_cue() {
     let mut twin = Twin::new(vec![memo(1), memo(2), memo(3)]);
     twin.ws.cue_lists.push(CueList {
+        number: None,
         id: list_id(2),
         name: "B".into(),
         cues: vec![memo(10)],
@@ -891,6 +892,7 @@ fn a_changed_patch_set_or_cue_list_set_rebuilds_everything() {
     assert_eq!(engine.unsignalled_model_changes(), 0);
     // A new cue list likewise.
     ws.cue_lists.push(CueList {
+        number: None,
         id: list_id(2),
         name: "B".into(),
         cues: vec![sound(2, "media/a.wav")],

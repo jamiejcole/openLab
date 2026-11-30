@@ -661,6 +661,7 @@ fn fade_and_stop_others_list_and_all_widen_it_as_named() {
             sound(4),
         ]);
         rig.ws.cue_lists.push(CueList {
+            number: None,
             id: list_id(2),
             name: "Second".into(),
             cues: vec![sound(7)],
@@ -1158,6 +1159,7 @@ fn a_duck_reaches_only_audio_cues_of_its_own_list_and_not_its_own_children() {
         ducking_others(grp(2, GroupMode::Timeline, vec![sound(21)]), -12.0, 1.0),
     ]);
     rig.ws.cue_lists.push(CueList {
+        number: None,
         id: list_id(2),
         name: "Second".into(),
         cues: vec![sound(7)],

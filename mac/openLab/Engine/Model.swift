@@ -240,6 +240,8 @@ struct AudioTrackFormat: Hashable, Sendable, Decodable {
 struct CueList: Hashable, Sendable, Decodable {
     let id: ModelID
     var name: String
+    /// The list's number (a cue list has one as a cue does); nil: none.
+    var number: String?
     var cues: [Cue]
 }
 
@@ -352,7 +354,7 @@ struct FadeSpec: Hashable, Sendable, Codable {
 
 enum Upsert: Sendable, Decodable {
     case cue(list: ModelID, parent: ModelID?, index: Int, cue: Cue)
-    case cueList(id: ModelID, name: String, index: Int)
+    case cueList(id: ModelID, name: String, number: String?, index: Int)
     case patch(index: Int, patch: ModelObject)
     case networkPatch(index: Int, patch: ModelObject)
     case stage(index: Int, stage: ModelObject)
@@ -372,6 +374,7 @@ enum Upsert: Sendable, Decodable {
         case "cue_list":
             self = .cueList(
                 id: try c.decode(ModelID.self, forKey: "id"), name: try c.decode(String.self, forKey: "name"),
+                number: try c.decodeIfPresent(String.self, forKey: "number"),
                 index: try c.decode(Int.self, forKey: "index"))
         case "patch":
             self = .patch(

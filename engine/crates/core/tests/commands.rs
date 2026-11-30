@@ -1041,6 +1041,7 @@ fn reparent_when_taking_the_cue_out_shifts_the_destination() {
 fn two_lists() -> Workspace {
     let mut ws = workspace(vec![memo(1), grp(2, vec![memo(3)])]);
     ws.cue_lists.push(CueList {
+        number: None,
         id: list_id(2),
         name: "Second".into(),
         cues: vec![memo(4)],

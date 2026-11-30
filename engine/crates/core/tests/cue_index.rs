@@ -335,6 +335,7 @@ fn a_changed_set_of_cue_lists_rebuilds() {
     let mut ws = sample();
     let mut index = CueIndex::build(&ws);
     ws.cue_lists.push(CueList {
+        number: None,
         id: list_id(2),
         name: "B".into(),
         cues: vec![memo(10)],
@@ -470,6 +471,7 @@ fn list_order_and_next_follow_depth_first_order() {
 fn the_tree_walk_is_depth_first_in_order_and_finds_nested_cues() {
     let mut ws = sample();
     ws.cue_lists.push(CueList {
+        number: None,
         id: list_id(2),
         name: "B".into(),
         cues: vec![memo(10)],
