@@ -23,6 +23,8 @@ final class CueListInspectorView: NSView, NSTextFieldDelegate {
     let flaggedCheck = NSButton(checkboxWithTitle: loc("inspector.flagged"), target: nil, action: nil)
     let autoLoadCheck = NSButton(checkboxWithTitle: loc("inspector.autoLoad"), target: nil, action: nil)
     let armedCheck = NSButton(checkboxWithTitle: loc("inspector.armed"), target: nil, action: nil)
+    /// A list has no colour in openLab; the row is drawn off, as every cue's Basics has one.
+    let colourPopup = NSPopUpButton()
     let triggersNote = NSTextField(wrappingLabelWithString: loc("inspector.cueList.noTriggers"))
     private let basicsPane = NSView()
     private let triggersPane = NSView()
@@ -130,7 +132,7 @@ final class CueListInspectorView: NSView, NSTextFieldDelegate {
             f.widthAnchor.constraint(equalToConstant: 80).isActive = true
             f.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
         }
-        for f in [durationField, preWaitField, postWaitField] { f.stringValue = CueTime.format(0) }
+        for f in [durationField, preWaitField, postWaitField] { f.stringValue = CueTime.precise(0) }
         continuePopup.addItem(withTitle: loc("inspector.continue.do_not_continue"))
         continuePopup.controlSize = .small
         continuePopup.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
@@ -200,18 +202,47 @@ final class CueListInspectorView: NSView, NSTextFieldDelegate {
             row(loc("inspector.notes"), scroll),
         ])
         for v in centre.arrangedSubviews { v.widthAnchor.constraint(equalTo: centre.widthAnchor).isActive = true }
-        let right = column([flaggedCheck, autoLoadCheck, armedCheck], width: 103)
+        for c in [flaggedCheck, autoLoadCheck, armedCheck] {
+            c.controlSize = .small
+            c.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        }
+        colourPopup.controlSize = .small
+        colourPopup.imagePosition = .imageOnly
+        colourPopup.widthAnchor.constraint(equalToConstant: 40).isActive = true
+        let none = NSMenuItem(title: loc("cue.colour.none"), action: nil, keyEquivalent: "")
+        none.image = CueKindStyle.swatch("none")
+        colourPopup.menu?.addItem(none)
+        colourPopup.isEnabled = false
+        colourPopup.alphaValue = InspectorViewController.offAlpha
+        // As a cue's Basics: the colour and Flagged at the top of the right column, Load ahead and Armed at
+        // its foot, and Notes takes the height between.
+        let right = column([row(loc("inspector.colour"), colourPopup), flaggedCheck], width: 103)
+        right.setCustomSpacing(6, after: right.arrangedSubviews[0])
+        right.addArrangedSubview(InspectorViewController.columnFiller())
+        let foot = NSStackView(views: [autoLoadCheck, armedCheck])
+        foot.orientation = .vertical
+        foot.alignment = .leading
+        foot.spacing = 4
+        right.addArrangedSubview(foot)
         let basicsRow = NSStackView(views: [left, centre, right])
         basicsRow.orientation = .horizontal
         basicsRow.alignment = .top
         basicsRow.distribution = .fill
-        basicsRow.spacing = 12
+        basicsRow.spacing = 8
+        InspectorViewController.clipsAtTheBottom(basicsRow)
         // The middle column takes the width the other two leave, as the cue's Basics does.
         centre.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .horizontal)
         nameField.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .horizontal)
         scroll.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .horizontal)
         left.setContentHuggingPriority(.required, for: .horizontal)
         right.setContentHuggingPriority(.required, for: .horizontal)
+        for stack in [centre, right] {
+            let bottom = stack.bottomAnchor.constraint(equalTo: basicsRow.bottomAnchor, constant: -8)
+            bottom.priority = .defaultHigh
+            bottom.isActive = true
+        }
+        scroll.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .vertical)
+        centre.setHuggingPriority(NSLayoutConstraint.Priority(1), for: .vertical)
         basicsRow.edgeInsets = NSEdgeInsets(top: 8, left: 12, bottom: 8, right: 12)
         pin(basicsRow, in: basicsPane)
 
@@ -254,7 +285,7 @@ final class CueListInspectorView: NSView, NSTextFieldDelegate {
             content.topAnchor.constraint(equalTo: pane.topAnchor),
             content.leadingAnchor.constraint(equalTo: pane.leadingAnchor),
             content.trailingAnchor.constraint(equalTo: pane.trailingAnchor),
-            content.bottomAnchor.constraint(lessThanOrEqualTo: pane.bottomAnchor),
+            content.bottomAnchor.constraint(equalTo: pane.bottomAnchor),
         ])
     }
 }

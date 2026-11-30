@@ -224,7 +224,8 @@ extension InspectorViewController {
         // (QLab 5's Target row); the plain field stays for a cue with no file, and for cue targets.
         let fileURL = isFile && !media.isEmpty ? CueRowMenu.mediaURL(media, showPath: store.document?.path) : nil
         targetPath.show(url: fileURL)
-        targetField.isHidden = fileURL != nil
+        // A cue that takes no target shows only the note, not an empty box.
+        targetField.isHidden = fileURL != nil || (!isFile && !isCueTarget)
         revealTargetButton.isHidden = !isFile
         revealTargetButton.isEnabled = fileURL != nil
         chooseButton.isHidden = !isFile

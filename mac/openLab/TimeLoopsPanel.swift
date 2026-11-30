@@ -504,6 +504,8 @@ final class TimeLoopsPanel: NSObject, NSTextFieldDelegate {
         previewButton.toolTip = loc(active ? "timeLoops.stopPreview" : "timeLoops.preview")
         previewButton.isEnabled = canPreview
         resetButton.isEnabled = canPreview && active
+        // A symbol button draws in the accent colour whatever its state in dark appearance: grey it while off.
+        resetButton.contentTintColor = resetButton.isEnabled ? nil : .disabledControlTextColor
     }
 
     // MARK: Showing

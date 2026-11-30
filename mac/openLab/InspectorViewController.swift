@@ -32,6 +32,8 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
     var chosenTabs: [String: String] = [:]
     /// The cue list chosen in the sidebar, shown in place of any cue (`showCueList`): nil while cues are.
     var shownCueList: ModelID?
+    /// The list's name and number when an edit of it was refused: the refusal stays until one of them changes.
+    var cueListRefusal: (id: ModelID, name: String, number: String?)?
     /// The Geometry thumbnail's read in flight (`loadMediaFrame`).
     var mediaFrameTask: Task<Void, Never>?
     let cueListView = CueListInspectorView()

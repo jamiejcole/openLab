@@ -149,6 +149,19 @@ final class TimeLoopsTests: XCTestCase {
         XCTAssertNotNil(marks.first { $0.text == "00:20.00" }, "its tick stays")
     }
 
+    /// The reset button reads as off in dark appearance too: a disabled symbol button is tinted grey, an
+    /// enabled one draws as the other buttons do.
+    func testTheResetButtonIsGreyWhileOffAndNormalWhileOn() async throws {
+        await showIntro()
+        panel.showPreview(active: false, canPreview: true)
+        XCTAssertFalse(panel.resetButton.isEnabled)
+        XCTAssertEqual(panel.resetButton.contentTintColor, .disabledControlTextColor)
+        XCTAssertNil(panel.previewButton.contentTintColor)
+        panel.showPreview(active: true, canPreview: true)
+        XCTAssertTrue(panel.resetButton.isEnabled)
+        XCTAssertNil(panel.resetButton.contentTintColor)
+    }
+
     /// Time & Loops: the slice buttons sit in the left column with the trims, under the play controls; the reset and
     /// preview buttons sit under the waveform beside zoom; preview plays the cue and reset ends it.
     func testSliceButtonsSitInTheLeftColumnWithResetAndPreviewButtons() async throws {

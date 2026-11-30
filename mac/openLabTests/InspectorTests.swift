@@ -1538,6 +1538,13 @@ final class CueTargetFlowTests: XCTestCase {
         XCTAssertFalse(inspector.chooseButton.isEnabled)
     }
 
+    /// A cue that takes no target shows the note alone, not an empty bordered box before it.
+    func testNoTargetCueTypeDrawsNoEmptyFieldBesideTheNote() async throws {
+        await select(Self.memo)
+        XCTAssertTrue(inspector.targetField.isHidden)
+        XCTAssertFalse(inspector.targetNote.isHidden)
+    }
+
     func testNoTargetCueType() async throws {
         await select(Self.memo)
         XCTAssertFalse(inspector.targetField.isEnabled)

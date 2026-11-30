@@ -24,6 +24,9 @@ extension InspectorViewController {
                 } else {
                     showRefusal(loc("edit.error.notConnected"))
                 }
+                if let id = shownCueList, let list = store.model?.cueLists.first(where: { $0.id == id }) {
+                    cueListRefusal = (id, list.name, list.number)
+                }
                 render()
             }
         }
@@ -40,6 +43,7 @@ extension InspectorViewController {
         }
         endGestures()
         shownCueList = id
+        cueListRefusal = nil
         messageLabel.stringValue = ""
         render()
     }
@@ -68,6 +72,12 @@ extension InspectorViewController {
             shownCueList = nil
             setCueListShown(false)
             return false
+        }
+        // A later accepted edit (or an undo or redo) of the name or number ends the refusal.
+        if let refused = cueListRefusal, refused.id != id || refused.name != list.name || refused.number != list.number
+        {
+            cueListRefusal = nil
+            messageLabel.stringValue = ""
         }
         tabView.isHidden = true
         tabBar.isHidden = true

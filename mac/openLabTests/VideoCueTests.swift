@@ -328,6 +328,15 @@ final class VideoCueTests: XCTestCase {
         XCTAssertNotEqual(cell(Self.movie, "duration"), "00:00.00", "a movie shows its own length")
     }
 
+    /// The inspector's Duration field reads zero time for a still with no duration, as the list's cell does.
+    func testAStillWithNoDurationShowsZeroTimeInTheInspectorToo() async throws {
+        try await openVideoShow()
+        await soon { self.store.mediaDurations[Self.still]?.picture?.type == "still" }
+        click(Self.still)
+        await soon { self.wc.inspector.cue?.id == Self.still }
+        XCTAssertEqual(wc.inspector.durationField.stringValue, "00:00.000")
+    }
+
     /// A still's duration is typed in the list's Duration cell, and emptied again; a movie's is not typed.
     /// Typed into the inspector's Duration field and the list's Duration cell, as the operator types:
     /// a still's duration is set, emptied back to "until stopped" (the cell blank, the still running

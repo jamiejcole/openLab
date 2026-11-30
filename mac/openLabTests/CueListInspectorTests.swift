@@ -171,6 +171,30 @@ final class CueListInspectorTests: XCTestCase {
         XCTAssertEqual(view.notesView.enclosingScrollView?.alphaValue, InspectorViewController.offAlpha)
         XCTAssertEqual(view.nameField.alphaValue, 1)
     }
+
+    /// A list's Basics is laid out as a cue's: Flagged under the colour at the top of the right column, Load
+    /// ahead and Armed at its foot, Notes filling the height between; the time fields read milliseconds.
+    func testTheCueListBasicsHasTheCuesLayoutAndMillisecondTimes() throws {
+        let wc = try make()
+        pick(wc, row: 0)
+        wc.sidebar.onChooseList?(Self.main)
+        let view = wc.inspector.cueListView
+        // The inspector at the height it has with the window at its usual size.
+        wc.inspector.view.setFrameSize(NSSize(width: 1000, height: 300))
+        wc.inspector.view.layoutSubtreeIfNeeded()
+        view.layoutSubtreeIfNeeded()
+        func frame(_ v: NSView) -> NSRect { view.convert(v.bounds, from: v) }
+        XCTAssertFalse(view.colourPopup.isEnabled)
+        XCTAssertGreaterThan(frame(view.colourPopup).minY, frame(view.flaggedCheck).minY, "colour above Flagged")
+        let notes = frame(try XCTUnwrap(view.notesView.enclosingScrollView))
+        XCTAssertGreaterThan(notes.height, 100, "Notes takes the height")
+        XCTAssertLessThan(frame(view.autoLoadCheck).maxY, notes.midY, "Load ahead at the foot")
+        XCTAssertLessThan(frame(view.armedCheck).minY, frame(view.autoLoadCheck).minY, "Armed under Load ahead")
+        XCTAssertLessThan(frame(view.armedCheck).minY, notes.minY + 30, "Armed is level with the foot of Notes")
+        for f in [view.durationField, view.preWaitField, view.postWaitField] {
+            XCTAssertEqual(f.stringValue, "00:00.000")
+        }
+    }
 }
 
 /// The cue list's name edited in the inspector, on the real engine: sent as one edit, undone, redone.
@@ -198,6 +222,33 @@ final class CueListInspectorEngineTests: XCTestCase {
         XCTAssertEqual(wired.store.model?.cueLists.first?.id, list)
         await wc.editor.redo()
         await assertEventually { wired.store.model?.cueLists.first?.name == "Front of House" }
+    }
+
+    /// A refused number's message stays only until a later edit of the list is accepted.
+    func testARefusedListNumbersMessageEndsWithTheNextAcceptedEdit() async throws {
+        let wired = try await Rig.open()
+        defer { wired.client.stop() }
+        let wc = WorkspaceWindowController(store: wired.store)
+        let list = try XCTUnwrap(wired.store.model?.cueLists.first).id
+        let second: ModelID = "00000000-0000-0000-0000-0000000000e3"
+        guard case .success = await wired.store.send(command: .addCueList(id: second, name: "Second", index: 1))
+        else { return XCTFail("add list") }
+        wc.sidebar.onChooseList?(list)
+        let view = wc.inspector.cueListView
+        type("A1", in: view)
+        await assertEventually { wired.store.model?.cueLists.first?.number == "A1" }
+        wc.sidebar.onChooseList?(second)
+        type("A1", in: view)
+        await assertEventually { wc.inspector.messageLabel.stringValue != "" }
+        type("B", in: view)
+        await assertEventually { wired.store.model?.cueLists.last?.number == "B" }
+        await assertEventually { wc.inspector.messageLabel.stringValue == "" }
+        // An undo of the accepted edit shows nothing stale either.
+        type("A1", in: view)
+        await assertEventually { wc.inspector.messageLabel.stringValue != "" }
+        await wc.editor.undo()
+        await assertEventually { wired.store.model?.cueLists.last?.number == nil }
+        await assertEventually { wc.inspector.messageLabel.stringValue == "" }
     }
 
     private func type(_ text: String, in view: CueListInspectorView) {
