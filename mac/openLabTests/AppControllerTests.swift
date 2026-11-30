@@ -1651,34 +1651,23 @@ final class AppControllerTests: XCTestCase {
         XCTAssertTrue(app.canPerform(.go))
     }
 
-    func testMenuKeyEquivalentsFollowTheKeyWindowsKeys() async throws {
+    func testTheKeyWindowsKeysAreTheWorkspacesKeyMap() async throws {
         keyDoc = "1"
-        let menus = MainMenu.make()
-        func item(_ c: TransportCommand) -> NSMenuItem? {
-            menus.transport.items.first { $0.representedObject as? String == c.rawValue }
-        }
-        MainMenu.applyKeys(to: menus.transport, app.frontKeys)
-        XCTAssertEqual(item(.go)?.keyEquivalent, " ")
-        XCTAssertEqual(item(.pauseAll)?.keyEquivalent, "[")
-        XCTAssertEqual(item(.resumeAll)?.keyEquivalent, "]")
+        let keys = app.frontKeys
+        XCTAssertEqual(keys.chord(for: .go), KeyChord(" "))
+        XCTAssertEqual(keys.chord(for: .pauseAll), KeyChord("["))
+        XCTAssertEqual(keys.chord(for: .resumeAll), KeyChord("]"))
         // Stop All has no key by default; there are no Next / Previous Cue items (format v6).
-        XCTAssertEqual(item(.stopAll)?.keyEquivalent, "", "no Stop All key: Esc is the app-wide panic")
-        XCTAssertEqual(item(.panic)?.keyEquivalent, "", "Esc is handled app-wide, not by the menu")
-        XCTAssertEqual(item(.pauseResumeSelected)?.keyEquivalent, "p")
-        XCTAssertEqual(item(.panicSelected)?.keyEquivalent, "s")
-        XCTAssertEqual(item(.resetAll)?.keyEquivalent, "", "QLab has no Reset All key")
-        XCTAssertEqual(item(.resetAll)?.title, loc("menu.transport.resetAll"))
-        XCTAssertEqual(item(.panicSelected)?.title, loc("menu.transport.panicSelected"))
-        let commands = menus.transport.items.compactMap { $0.representedObject as? String }
-        XCTAssertEqual(commands.count, TransportCommand.allCases.count)
+        XCTAssertNil(keys.chord(for: .stopAll), "no Stop All key: Esc is the app-wide panic")
+        XCTAssertNil(keys.chord(for: .panic), "Esc is handled app-wide")
+        XCTAssertEqual(keys.chord(for: .pauseResumeSelected), KeyChord("p"))
+        XCTAssertEqual(keys.chord(for: .panicSelected), KeyChord("s"))
+        XCTAssertNil(keys.chord(for: .resetAll), "QLab has no Reset All key")
 
         try await setHotkeys(
             "1",
             #"{"go":\#(Self.hotkey("g", ["command"]))}"#)
         await assertEventually { self.app.frontKeys.chord(for: .go) == KeyChord("g", [.command]) }
-        MainMenu.applyKeys(to: menus.transport, app.frontKeys)
-        XCTAssertEqual(item(.go)?.keyEquivalent, "g")
-        XCTAssertEqual(item(.go)?.keyEquivalentModifierMask, [.command])
     }
 
     /// Select Next / Select Previous are fixed View-menu items (Cmd-Down / Cmd-Up), not in the key
@@ -1719,10 +1708,9 @@ final class AppControllerTests: XCTestCase {
         XCTAssertFalse(long.isEmpty)
     }
 
-    func testTransportMenuTitlesAreLocalised() {
-        let menus = MainMenu.make()
-        for entry in menus.transport.items where !entry.isSeparatorItem {
-            XCTAssertFalse(entry.title.hasPrefix("menu."), entry.title)
+    func testTransportCommandTitlesAreLocalised() {
+        for command in TransportCommand.allCases {
+            XCTAssertNotEqual(loc(command.titleKey), command.titleKey)
         }
     }
 
@@ -2224,10 +2212,6 @@ final class AppControllerTests: XCTestCase {
         return states.first ?? false
     }
 
-    private func transportItem(_ command: TransportCommand, _ items: [NSMenuItem]) throws -> NSMenuItem {
-        try XCTUnwrap(items.first { ($0.representedObject as? String) == command.rawValue }, command.rawValue)
-    }
-
     /// Flow: app running, no workspace open (launcher only) -> items that need a workspace are off;
     /// New, Open, Open Recent, About, Preferences, Window > launcher and Help are on.
     func testMenusWithOnlyTheLauncherDisableWhatNeedsAWorkspace() async throws {
@@ -2249,9 +2233,6 @@ final class AppControllerTests: XCTestCase {
         ]
         for action in needWorkspace {
             XCTAssertFalse(try isOn(action, delegate, items), NSStringFromSelector(action))
-        }
-        for command in TransportCommand.allCases {
-            XCTAssertFalse(delegate.validateMenuItem(try transportItem(command, items)), "\(command)")
         }
         let available: [Selector] = [
             #selector(AppDelegate.newWorkspace(_:)), #selector(AppDelegate.openWorkspace(_:)),
@@ -2380,32 +2361,32 @@ final class AppControllerTests: XCTestCase {
         list.outlineView.deselectAll(nil)
         XCTAssertTrue(list.selectedIDs().isEmpty)
         for action in onSelection { XCTAssertFalse(try isOn(action, delegate, items), "none: \(action)") }
-        for command in [TransportCommand.loadSelected, .startSelected, .stopSelected, .panicSelected, .resetSelected] {
-            XCTAssertFalse(delegate.validateMenuItem(try transportItem(command, items)), "none: \(command)")
-        }
         XCTAssertTrue(try isOn(#selector(AppDelegate.newCue(_:)), delegate, items), "New needs no selection")
         XCTAssertTrue(try isOn(#selector(AppDelegate.showFind(_:)), delegate, items))
         list.selectAsUser([intro])
         for action in onSelection { XCTAssertTrue(try isOn(action, delegate, items), "one: \(action)") }
-        XCTAssertTrue(delegate.validateMenuItem(try transportItem(.loadSelected, items)))
-        XCTAssertTrue(delegate.validateMenuItem(try transportItem(.stopSelected, items)), "Intro plays")
-        XCTAssertTrue(delegate.validateMenuItem(try transportItem(.previewSelected, items)), "an Audio cue previews")
         list.selectAsUser([fade])
         XCTAssertFalse(try isOn(#selector(AppDelegate.revealTargetFile(_:)), delegate, items), "a Fade has no file")
-        XCTAssertFalse(delegate.validateMenuItem(try transportItem(.stopSelected, items)), "the Fade is idle")
     }
 
     /// Flow: a cue playing, then paused -> Pause is on while it plays and Resume while it is paused (as
     /// the sidebar's buttons); Stop and Panic need a live cue; back to idle they revert.
     func testPauseAndResumeFollowAPlayingCueAndStopAndPanicNeedALiveOne() async throws {
         keyDoc = "1"
-        let delegate = menuDelegate()
-        let items = allMenuItems()
         let store = try XCTUnwrap(app.session.stores["1"])
         let wc = try XCTUnwrap(app.windows["1"])
         wc.cueList.selectAsUser([intro])
         func on(_ command: TransportCommand) throws -> Bool {
-            delegate.validateMenuItem(try transportItem(command, items))
+            let selected = wc.cueList.selectedIDs()
+            switch command {
+            case .pauseAll: return store.anyPlaying()
+            case .resumeAll: return store.anyPaused()
+            case .stopAll: return store.anyActive()
+            case .pauseResumeSelected: return store.anyPlaying(in: selected) || store.anyPaused(in: selected)
+            case .stopSelected, .panicSelected: return store.anyActive(in: selected)
+            case .panic: return !app.allWindows.isEmpty
+            default: return app.canPerform(command)
+            }
         }
         func buttons() -> (pause: Bool, resume: Bool) {
             let sidebar = wc.sidebar.transportButtons
@@ -2464,9 +2445,7 @@ final class AppControllerTests: XCTestCase {
         wc.setShowMode(true)
         for action in editing { XCTAssertFalse(try isOn(action, delegate, items), "Show Mode: \(action)") }
         XCTAssertFalse(try isOn(#selector(AppDelegate.pasteCueProperties(_:)), delegate, items))
-        for command in playback {
-            XCTAssertTrue(delegate.validateMenuItem(try transportItem(command, items)), "Show Mode: \(command)")
-        }
+        for command in playback { XCTAssertTrue(app.canPerform(command), "Show Mode: \(command)") }
         XCTAssertTrue(try isOn(#selector(AppDelegate.selectNextCue(_:)), delegate, items))
         XCTAssertTrue(wc.cueToolbar.isLocked, "the toolbar's buttons agree with New Cue")
         wc.setShowMode(false)
@@ -2487,7 +2466,6 @@ final class AppControllerTests: XCTestCase {
         let list = wc.cueList
         list.selectAsUser([intro])
         XCTAssertTrue(try isOn(#selector(AppDelegate.deleteCues(_:)), delegate, items), "the list has the keys")
-        XCTAssertTrue(delegate.validateMenuItem(try transportItem(.go, items)))
         XCTAssertTrue(list.beginCellEdit(intro, column: "name"))
         app.isTextEditing = { (window.firstResponder as? NSText)?.isEditable == true }
         XCTAssertNotNil(window.firstResponder as? NSText, "a field editor has the focus")
@@ -2503,11 +2481,9 @@ final class AppControllerTests: XCTestCase {
         ] {
             XCTAssertFalse(try isOn(action, delegate, items), "text: \(action)")
         }
-        XCTAssertFalse(delegate.validateMenuItem(try transportItem(.go, items)), "Space types a space")
         window.endEditing(for: nil)
         window.makeFirstResponder(list.outlineView)
         XCTAssertTrue(try isOn(#selector(AppDelegate.deleteCues(_:)), delegate, items), "the field was left")
-        XCTAssertTrue(delegate.validateMenuItem(try transportItem(.go, items)))
     }
 
     /// Flow: several cues, or a group, selected -> items that need one cue are off; the others act on all.
@@ -2525,7 +2501,6 @@ final class AppControllerTests: XCTestCase {
         ] {
             XCTAssertTrue(try isOn(action, delegate, items), "many: \(action)")
         }
-        XCTAssertTrue(delegate.validateMenuItem(try transportItem(.previewSelected, items)))
         XCTAssertEqual(list.selectedIDs().count, 2)
 
         // A group and its child, nothing in it playing: no one file; the edits act on all; Stop, Panic
@@ -2537,13 +2512,7 @@ final class AppControllerTests: XCTestCase {
         for action in [#selector(AppDelegate.deleteCues(_:)), #selector(AppDelegate.copyCues(_:))] {
             XCTAssertTrue(try isOn(action, delegate, items), "group: \(action)")
         }
-        for command in [TransportCommand.stopSelected, .panicSelected] {
-            XCTAssertFalse(delegate.validateMenuItem(try transportItem(command, items)), "group idle: \(command)")
-        }
         list.selectAsUser([group, intro])
-        for command in [TransportCommand.stopSelected, .panicSelected] {
-            XCTAssertTrue(delegate.validateMenuItem(try transportItem(command, items)), "Intro plays: \(command)")
-        }
     }
 
     /// Flow: unsaved changes and Close -> closing asks to save; the menu's Close and the window's close

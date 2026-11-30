@@ -35,6 +35,9 @@ final class ScenarioRunner {
         /// `{"paste_properties": "1", "tick": ["colour"]}`: cue 1 copied, then the Paste Properties sheet
         /// opened for the selection with those properties ticked. Shots show the sheet over the window.
         case pasteProperties(String, tick: [String])
+        /// `{"cue_prompt": "select"}` or `"move"`: View > Select Cue or Move Playhead to Cue opened and drawn
+        /// as its own window; the next steps and shots act on it until it closes.
+        case cuePrompt(movePlayhead: Bool)
         /// `{"click": id, "at": [fx, fy], "modifiers": [...]}`: a press and release at a fraction of
         /// the control's bounds from its top-left (default its middle).
         case click(id: String, at: CGPoint, modifiers: NSEvent.ModifierFlags, clicks: Int)
@@ -175,7 +178,7 @@ final class ScenarioRunner {
 
     static let stepKinds = [
         "select", "click", "double_click", "drag", "type", "key", "scroll", "magnify", "advance", "resize", "tab",
-        "focus", "paste_properties", "shot", "inside", "device", "set_media", "find_missing_files",
+        "focus", "paste_properties", "cue_prompt", "shot", "inside", "device", "set_media", "find_missing_files",
         "choose", "hover", "open_menu", "menu_command", "tool", "list",
     ]
 
@@ -344,6 +347,10 @@ final class ScenarioRunner {
                 return .select(many)
             }
             return .select([try string("select")])
+        case "cue_prompt":
+            let which = try string("cue_prompt")
+            guard ["select", "move"].contains(which) else { throw Failure("cue_prompt is \"select\" or \"move\"") }
+            return .cuePrompt(movePlayhead: which == "move")
         case "paste_properties":
             let tick = o["tick"] as? [String] ?? []
             if let bad = tick.first(where: { PasteProperty(rawValue: $0) == nil }) {
@@ -541,6 +548,8 @@ final class ScenarioRunner {
     private var window: NSWindow {
         // The sheet, once it has closed, gives the steps back to the workspace window.
         if let f = focused, f is PasteSheetWindow, wc.pasteSheet?.window !== f { return wc.window! }
+        // The cue prompt, once closed, gives the steps back to the workspace.
+        if let f = focused, f is CuePromptWindow, wc.cuePrompt?.window !== f { return wc.window! }
         // The route editor, once done, gives the steps back to the settings window.
         if let f = focused, f.identifier?.rawValue == "route-editor",
             wc.existingSettingsWindow?.routeEditor?.window !== f,
@@ -562,6 +571,10 @@ final class ScenarioRunner {
             return tool.window!
         }
         return focused ?? wc.window!
+    }
+
+    private func buttonTitles(_ view: NSView) -> [String] {
+        (view as? NSButton).map { [$0.title] } ?? view.subviews.flatMap(buttonTitles)
     }
 
     private func isChoiceSheet(_ w: NSWindow) -> Bool {
@@ -798,6 +811,13 @@ final class ScenarioRunner {
             let nodes = try what.map(cue)
             wc.cueList.selectAsUser(nodes.map(\.id))
             for node in nodes { note("select \(what): cue \(node.cue.number ?? "-") \"\(node.cue.displayName)\"") }
+        case .cuePrompt(let move):
+            wc.cuePrompt?.onDone = nil
+            wc.promptCue(movePlayhead: move)
+            guard let prompt = wc.cuePrompt else { throw Failure("the prompt did not open") }
+            prompt.window.appearance = wc.window?.appearance
+            focused = prompt.window
+            note("cue_prompt \(move ? "move" : "select"): buttons \(prompt.window.contentView.map(buttonTitles) ?? [])")
         case .pasteProperties(let from, let tick):
             let node = try cue(from)
             if let open = wc.pasteSheet {
@@ -1878,6 +1898,8 @@ final class ScenarioRunner {
         switch step {
         case .select(let s): return "select \(s.joined(separator: ", "))"
         case .pasteProperties(let s, _): return "paste_properties \(s)"
+        case .cuePrompt(let move): return "cue_prompt \(move ? "move" : "select")"
+        case .cuePrompt(let move): return "cue_prompt \(move ? "move" : "select")"
         case .click(let id, _, _, let n): return "\(n == 2 ? "double_click" : "click") \(id)"
         case .drag(let id, _, _, _, let part, _): return "drag \(id)\(partText(part))"
         case .hover(let id, _, let part): return "hover \(id)\(partText(part))"

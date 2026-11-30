@@ -95,8 +95,9 @@ enum HotkeyRules {
         }
     }
 
-    /// Key equivalents of the menu bar except the Transport items (their keys are the workspace's
-    /// transport keys, checked separately and dynamic).
+    /// Key equivalents of the menu bar except the playhead's next and previous sequence (the unmodified
+    /// `=` and `-`, which the list takes only with itself focused and no text being typed; a cue hotkey
+    /// on one still fires).
     @MainActor
     static func currentMenuChords() -> Set<KeyChord> { NSApp?.mainMenu.map(menuChords(in:)) ?? [] }
 
@@ -106,9 +107,7 @@ enum HotkeyRules {
         func walk(_ menu: NSMenu) {
             for item in menu.items {
                 if let sub = item.submenu { walk(sub) }
-                guard !item.keyEquivalent.isEmpty, item.action != #selector(AppDelegate.transportCommand(_:)) else {
-                    continue
-                }
+                guard !item.keyEquivalent.isEmpty, !AppDelegate.isSequenceItem(item) else { continue }
                 // macOS adds items of its own that need the fn key (Enter Full Screen is fn-F). A chord has
                 // no fn, so such an item would otherwise read as the plain key and take it from cues.
                 if item.keyEquivalentModifierMask.contains(.function) { continue }

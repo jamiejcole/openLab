@@ -29,10 +29,14 @@ struct MastheadMetrics: Equatable {
         let notesFont = showMode ? editNotesFont * 1.7 : editNotesFont
         let notesHeight = showMode ? editNotesHeight * 1.7 : editNotesHeight
         // The standby field's box keeps room above and below the text (`StandbyField`), on top of its line.
-        let column = (standby * 1.25).rounded(.up) + 2 * standbyFieldInset + 6 + notesHeight.rounded()
+        let standbyBox = (standby * 1.25).rounded(.up) + 2 * standbyFieldInset
+        let column = standbyBox + 6 + notesHeight.rounded()
+        // The GO button's bottom is level with the notes field's (QLab): whichever column is taller sets
+        // the height, and the notes field takes up what the button's height leaves under the standby line.
+        let tall = max(go.height, column)
         return MastheadMetrics(
-            goSize: go, goFontSize: min(go.height * 0.5, go.width * 0.4), standbyFontSize: standby,
-            notesFontSize: notesFont.rounded(), notesHeight: notesHeight.rounded(),
-            height: max(go.height, column) + 20)
+            goSize: NSSize(width: go.width, height: tall), goFontSize: min(go.height * 0.5, go.width * 0.4),
+            standbyFontSize: standby, notesFontSize: notesFont.rounded(), notesHeight: tall - standbyBox - 6,
+            height: tall + 20)
     }
 }

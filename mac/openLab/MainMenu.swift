@@ -12,14 +12,13 @@ enum MainMenu {
         let cues: NSMenu
         let tools: NSMenu
         let view: NSMenu
-        let transport: NSMenu
         let windows: NSMenu
         let help: NSMenu
         /// The app menu's Services submenu, which the system fills (`NSApp.servicesMenu`).
         let services: NSMenu
     }
 
-    static func make(keys: TransportKeys = TransportKeys(settings: nil)) -> Menus {
+    static func make() -> Menus {
         let edit = editMenu()
         let (file, openRecent) = fileMenu()
         let cues = cuesMenu()
@@ -45,16 +44,15 @@ enum MainMenu {
                 .separator(),
                 item("menu.help.crashReports", #selector(AppDelegate.revealCrashReports(_:))),
             ])
-        let transport = transportMenu(keys)
         let bar = NSMenu()
         let services = NSMenu(title: localized("menu.app.services"))
-        for submenu in [appMenu(services), file, edit, cues, tools, view, transport, windows, help] {
+        for submenu in [appMenu(services), file, edit, cues, tools, view, windows, help] {
             let holder = NSMenuItem()
             holder.submenu = submenu
             bar.addItem(holder)
         }
         return Menus(
-            bar: bar, edit: edit, openRecent: openRecent, cues: cues, tools: tools, view: view, transport: transport,
+            bar: bar, edit: edit, openRecent: openRecent, cues: cues, tools: tools, view: view,
             windows: windows, help: help, services: services
         )
     }
@@ -273,7 +271,7 @@ enum MainMenu {
         LayoutArea.allCases.indices.contains(item.tag) ? LayoutArea.allCases[item.tag] : nil
     }
 
-    /// QLab's View menu, the parts openLab has: the layout toggles (Cmd-I Inspector, Cmd-L Sidebar),
+    /// QLab's View menu, the parts openLab has: the layout toggles (Shift-Cmd-I Inspector, Cmd-L Sidebar),
     /// selection and playhead movement, Move Selected Cues, Edit / Show Mode.
     private static func viewMenu() -> NSMenu {
         func area(_ key: String, _ area: LayoutArea, _ keyEquivalent: String = "") -> NSMenuItem {
@@ -297,7 +295,7 @@ enum MainMenu {
                     item("menu.view.enterFullScreen", #selector(AppDelegate.toggleWorkspaceFullScreen(_:)), "f"),
                     shiftCmd),
                 .separator(),
-                area("menu.view.inspector", .inspector, "i"),
+                chord(area("menu.view.inspector", .inspector, "i"), shiftCmd),
                 area("menu.view.toolbar", .toolbar),
                 area("menu.view.masthead", .masthead),
                 area("menu.view.sidebar", .sidebar, "l"),
@@ -314,9 +312,12 @@ enum MainMenu {
                 chord(item("menu.view.playheadNext", #selector(AppDelegate.movePlayheadNext(_:)), down), shiftCmd),
                 chord(
                     item("menu.view.playheadPrevious", #selector(AppDelegate.movePlayheadPrevious(_:)), up), shiftCmd),
-                // Their keys, = and -, are fixed keys of the workspace (`AppController.handleKeyDown`).
-                item("menu.view.nextSequence", #selector(AppDelegate.movePlayheadNextSequence(_:))),
-                item("menu.view.previousSequence", #selector(AppDelegate.movePlayheadPreviousSequence(_:))),
+                // Their keys, = and -, show here as in QLab; with the list focused the workspace takes them
+                // first (`AppController.handleKeyDown`), and the items are off while text is edited.
+                chord(item("menu.view.nextSequence", #selector(AppDelegate.movePlayheadNextSequence(_:)), "="), []),
+                chord(
+                    item("menu.view.previousSequence", #selector(AppDelegate.movePlayheadPreviousSequence(_:)), "-"), []
+                ),
                 .separator(),
                 chord(item("menu.view.moveDown", #selector(AppDelegate.moveCuesDown(_:)), down), [.command, .option]),
                 chord(item("menu.view.moveUp", #selector(AppDelegate.moveCuesUp(_:)), up), [.command, .option]),
@@ -362,31 +363,6 @@ enum MainMenu {
         for entry in edit.items {
             guard let action = entry.action else { continue }
             entry.isEnabled = !(locked && editing.contains(action))
-        }
-    }
-
-    /// Items carry their command in `representedObject`; keys come from the key map, so they follow
-    /// a remap (see `applyKeys`). Panic has no key equivalent here: Esc is handled app-wide.
-    private static func transportMenu(_ keys: TransportKeys) -> NSMenu {
-        var items: [NSMenuItem] = []
-        for command in TransportCommand.allCases {
-            if command == .loadSelected { items.append(.separator()) }
-            let entry = item(command.titleKey, #selector(AppDelegate.transportCommand(_:)))
-            entry.representedObject = command.rawValue
-            items.append(entry)
-        }
-        let transport = menu("menu.transport", items)
-        applyKeys(to: transport, keys)
-        return transport
-    }
-
-    static func applyKeys(to transport: NSMenu, _ keys: TransportKeys) {
-        for entry in transport.items {
-            guard let raw = entry.representedObject as? String, let command = TransportCommand(rawValue: raw)
-            else { continue }
-            let chord = keys.chord(for: command)
-            entry.keyEquivalent = chord?.key ?? ""
-            entry.keyEquivalentModifierMask = chord?.modifiers ?? []
         }
     }
 

@@ -899,10 +899,12 @@ final class MainWindowTests: XCTestCase {
         let window = NSSize(width: 1200, height: 800)
         let edit = MastheadMetrics.make(showMode: false, window: window)
         let show = MastheadMetrics.make(showMode: true, window: window)
-        XCTAssertEqual(edit.goSize, NSSize(width: 84, height: 72))
-        XCTAssertEqual(show.goSize, NSSize(width: 144, height: 104))
+        // The button is as tall as the standby line and notes beside it, so its bottom is level with theirs.
+        XCTAssertEqual(edit.goSize, NSSize(width: 84, height: 84))
+        XCTAssertEqual(show.goSize.width, 144)
+        XCTAssertGreaterThanOrEqual(show.goSize.height, 104)
         XCTAssertEqual(show.standbyFontSize, edit.standbyFontSize * 2)
-        XCTAssertEqual(show.notesHeight / edit.notesHeight, 1.7, accuracy: 0.02)
+        XCTAssertGreaterThan(show.notesHeight, edit.notesHeight * 1.6)
         XCTAssertEqual(show.notesFontSize / edit.notesFontSize, 1.7, accuracy: 0.1)
         XCTAssertGreaterThan(show.height, edit.height)
         // The GO button must still fit inside its masthead.
@@ -910,6 +912,76 @@ final class MainWindowTests: XCTestCase {
         let tiny = MastheadMetrics.make(showMode: false, window: NSSize(width: 100, height: 100))
         XCTAssertGreaterThanOrEqual(tiny.goSize.width, 80)
         XCTAssertGreaterThanOrEqual(tiny.goSize.height, 56)
+    }
+
+    /// Flow: any window width, Edit and Show Mode: the GO button's bottom is level with the notes field's, and
+    /// the cue name and notes fields have the same left and right edges.
+    func testTheGoButtonsBottomIsLevelWithTheNotesAndTheNameAndNotesFieldsAreAsWide() async throws {
+        let (wc, _) = try await demoController()
+        let window = try XCTUnwrap(wc.window)
+        window.orderFront(nil)
+        defer { window.close() }
+        let masthead = wc.masthead
+        for show in [false, true] {
+            wc.setShowMode(show)
+            for width in [window.minSize.width, 1200, 1700] as [CGFloat] {
+                window.setContentSize(NSSize(width: width, height: 800))
+                window.contentView?.layoutSubtreeIfNeeded()
+                let what = "show \(show), \(width) pt"
+                let go = masthead.convert(masthead.goButton.bounds, from: masthead.goButton)
+                let name = masthead.convert(masthead.standbyField.bounds, from: masthead.standbyField)
+                let notes = masthead.convert(masthead.notesScroll.bounds, from: masthead.notesScroll)
+                XCTAssertEqual(go.minY, notes.minY, accuracy: 0.5, "\(what): GO bottom level with the notes bottom")
+                XCTAssertEqual(go.maxY, name.maxY, accuracy: 0.5, "\(what): GO top level with the name's")
+                XCTAssertEqual(name.minX, notes.minX, accuracy: 0.5, "\(what): left edges")
+                XCTAssertEqual(name.maxX, notes.maxX, accuracy: 0.5, "\(what): right edges")
+            }
+        }
+    }
+
+    /// Flow: a cue with no notes or one line shows no scroll bar in the masthead's notes field, with scroll bars
+    /// that always show too; long notes show it.
+    func testTheMastheadNotesShowAScrollBarOnlyWhenTheyOverflow() async throws {
+        let (wc, _) = try await demoController()
+        let window = try XCTUnwrap(wc.window)
+        window.orderFront(nil)
+        defer { window.close() }
+        let scroll = wc.masthead.notesScroll
+        scroll.scrollerStyle = .legacy
+        func barShown(_ text: String) -> Bool {
+            let notes = wc.masthead.notesView
+            notes.string = text
+            if let container = notes.textContainer { notes.layoutManager?.ensureLayout(for: container) }
+            notes.sizeToFit()
+            window.contentView?.layoutSubtreeIfNeeded()
+            scroll.tile()
+            scroll.layoutSubtreeIfNeeded()
+            return scroll.verticalScroller?.isHidden == false
+        }
+        XCTAssertTrue(scroll.autohidesScrollers)
+        XCTAssertFalse(barShown(""), "blank notes")
+        XCTAssertFalse(barShown("One line of notes"), "one line")
+        XCTAssertTrue(barShown((1...12).map { "Line \($0)" }.joined(separator: "\n")), "long notes overflow")
+    }
+
+    /// Flow: the cue toolbar's buttons stand in clusters (one control per group) with a gap between clusters, at
+    /// the default and the least window width.
+    func testTheCueToolbarButtonsStandInClustersWithGapsBetween() async throws {
+        let (wc, _) = try await demoController()
+        let window = try XCTUnwrap(wc.window)
+        window.orderFront(nil)
+        defer { window.close() }
+        let bar = wc.cueToolbar
+        XCTAssertEqual(bar.segmentedControls.count, CueToolbarView.groups.count)
+        XCTAssertGreaterThan(bar.segmentedControls.count, 3)
+        for width in [window.minSize.width, 1200] as [CGFloat] {
+            window.setContentSize(NSSize(width: width, height: 800))
+            window.contentView?.layoutSubtreeIfNeeded()
+            for (left, right) in zip(bar.segmentedControls, bar.segmentedControls.dropFirst()) {
+                let gap = right.frame.minX - left.frame.maxX
+                XCTAssertGreaterThanOrEqual(gap, 8, "\(width) pt: a gap between clusters")
+            }
+        }
     }
 
     func testStandbyIsOneLineNumberDotName() async throws {

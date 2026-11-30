@@ -70,7 +70,6 @@ struct AppLaunch {
             installMenu: { delegate in
                 NSApp.appearance = NSAppearance(named: .darkAqua)
                 let menu = MainMenu.make()
-                menu.transport.delegate = delegate
                 menu.edit.delegate = delegate
                 menu.openRecent.delegate = delegate
                 NSApp.mainMenu = menu.bar

@@ -10,7 +10,36 @@ final class MainMenuTests: XCTestCase {
         let titles = MainMenu.make().bar.items.compactMap {
             $0.submenu?.title
         }
-        XCTAssertEqual(titles, ["openLab", "File", "Edit", "Cues", "Tools", "View", "Transport", "Window", "Help"])
+        XCTAssertEqual(titles, ["openLab", "File", "Edit", "Cues", "Tools", "View", "Window", "Help"])
+    }
+
+    /// Flow: the menu bar has no Transport menu (QLab has none); View has the inspector on Shift-Command-I, and
+    /// the next and previous sequence items show their keys, = and -.
+    func testThereIsNoTransportMenuTheInspectorIsShiftCommandIAndTheSequenceItemsShowTheirKeys() throws {
+        let menus = MainMenu.make()
+        XCTAssertNil(menus.bar.items.first { $0.submenu?.title == "Transport" })
+        let items = allItems(menus.bar)
+        XCTAssertNil(items.first { $0.action == nil && $0.title == "Transport" })
+        for command in TransportCommand.allCases {
+            XCTAssertNil(items.first { $0.representedObject as? String == command.rawValue }, "\(command)")
+        }
+        let inspector = try XCTUnwrap(
+            menus.view.items.first { $0.action == #selector(AppDelegate.toggleLayoutArea(_:)) })
+        XCTAssertEqual(inspector.title, loc("menu.view.inspector"))
+        XCTAssertEqual(inspector.keyEquivalent, "i")
+        XCTAssertEqual(inspector.keyEquivalentModifierMask, [.command, .shift])
+        let next = try XCTUnwrap(
+            menus.view.items.first { $0.action == #selector(AppDelegate.movePlayheadNextSequence(_:)) })
+        let previous = try XCTUnwrap(
+            menus.view.items.first { $0.action == #selector(AppDelegate.movePlayheadPreviousSequence(_:)) })
+        XCTAssertEqual(next.keyEquivalent, "=")
+        XCTAssertEqual(previous.keyEquivalent, "-")
+        XCTAssertTrue(next.keyEquivalentModifierMask.isEmpty)
+        // The plain keys are not menu chords: a cue hotkey on them still fires.
+        let chords = HotkeyRules.menuChords(in: menus.bar)
+        XCTAssertFalse(chords.contains(KeyChord("=")))
+        XCTAssertFalse(chords.contains(KeyChord("-")))
+        XCTAssertTrue(chords.contains(KeyChord("i", [.command, .shift])))
     }
 
     /// QLab's order: the workspace's files and settings after Save As; Jump to Targets with the

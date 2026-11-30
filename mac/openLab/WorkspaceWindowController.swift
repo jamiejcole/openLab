@@ -535,6 +535,8 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
     var notesPasteboard = NSPasteboard.general
     /// The Paste Cue Properties sheet while it is up, and where its ticks are remembered.
     var pasteSheet: PastePropertiesSheet?
+    /// The Select Cue or Move Playhead to Cue sheet while it is up.
+    var cuePrompt: CuePromptSheet?
     var pasteDefaults = UserDefaults.standard
     /// Puts the sheet up (nil: as a sheet on this window). The scenario runner keeps it off screen.
     var presentSheet: ((NSWindow) -> Void)?
@@ -621,39 +623,22 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
     /// playhead's cue.
     func promptCue(movePlayhead: Bool) {
         guard let window else { return }
-        let key = movePlayhead ? "menu.view.movePlayheadToCue" : "menu.view.selectCue"
-        let input = NSTextField(string: "")
-        input.placeholderString = loc("cue.prompt.number")
-        input.setAccessibilityLabel(loc("cue.prompt.number"))
-        input.setAccessibilityIdentifier(AX.cuePromptField)
-        let fill = NSButton(title: loc("cue.prompt.playhead"), target: nil, action: nil)
-        fill.bezelStyle = .rounded
-        fill.setAccessibilityIdentifier(AX.cuePromptPlayhead)
-        fill.isEnabled = playheadCueNumber != nil
-        let filler = CueNumberFiller { [weak self, weak input] in
-            guard let number = self?.playheadCueNumber else { return NSSound.beep() }
-            input?.stringValue = number
-            input?.currentEditor()?.selectAll(nil)
+        let sheet = CuePromptSheet(
+            titleKey: movePlayhead ? "menu.view.movePlayheadToCue" : "menu.view.selectCue",
+            hasPlayhead: !movePlayhead, playheadAvailable: playheadCueNumber != nil)
+        cuePrompt = sheet
+        sheet.window.appearance = window.appearance
+        sheet.onDone = { [weak self] number, usePlayhead in
+            guard let self else { return }
+            cuePrompt = nil
+            if usePlayhead {
+                if let head = standingByCue { cueList.selectAsUser([head]) }
+                return
+            }
+            guard let number, let problem = applyCueNumber(number, movePlayhead: movePlayhead) else { return }
+            showNotice(problem)
         }
-        fill.target = filler
-        fill.action = #selector(CueNumberFiller.fill)
-        let form = NSStackView(views: [input, fill])
-        form.spacing = 8
-        form.frame = NSRect(x: 0, y: 0, width: 300, height: 28)
-        input.widthAnchor.constraint(equalToConstant: 190).isActive = true
-        let alert = NSAlert()
-        alert.messageText = loc(key + ".title")
-        alert.informativeText = loc("cue.prompt.number")
-        alert.accessoryView = form
-        alert.addButton(withTitle: loc(key + ".ok"))
-        alert.addButton(withTitle: loc("edit.cancel"))
-        StandBack.beginSheet(alert, for: window) { [weak self] response in
-            _ = filler  // the button's target lives as long as the sheet
-            guard response == .alertFirstButtonReturn, let self,
-                let problem = self.applyCueNumber(input.stringValue, movePlayhead: movePlayhead)
-            else { return }
-            self.showNotice(problem)
-        }
+        if let presentSheet { presentSheet(sheet.window) } else { StandBack.beginSheet(sheet.window, on: window) }
     }
 
     /// The number of the playhead's cue in the shown list; nil with none or an unnumbered one.
@@ -975,11 +960,4 @@ extension WorkspaceWindowController {
         panel.allowedContentTypes = extensions.sorted().compactMap { UTType(filenameExtension: $0) }
         return StandBack.runModal(panel) == .OK ? panel.url : nil
     }
-}
-
-/// The Select Cue sheet's button target.
-@MainActor final class CueNumberFiller: NSObject {
-    private let action: () -> Void
-    init(_ action: @escaping () -> Void) { self.action = action }
-    @objc func fill() { action() }
 }

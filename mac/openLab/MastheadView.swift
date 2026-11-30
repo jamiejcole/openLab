@@ -5,7 +5,7 @@ import AppKit
 /// GO button, the standing-by cue as "number · name" on one line, and its notes. As in QLab the
 /// notes are editable in Edit Mode and read-only in Show Mode.
 final class MastheadView: NSView, NSTextViewDelegate {
-    let goButton = NSButton(title: loc("masthead.go"), target: nil, action: nil)
+    let goButton = GoButton(title: loc("masthead.go"), target: nil, action: nil)
     let standbyField = StandbyField()
     let notesView = NotesTextView()
     /// The cue the masthead shows; nil when nothing stands by.
@@ -20,8 +20,7 @@ final class MastheadView: NSView, NSTextViewDelegate {
     private var heightConstraint: NSLayoutConstraint!
     private var goWidth: NSLayoutConstraint!
     private var goHeight: NSLayoutConstraint!
-    private var notesHeight: NSLayoutConstraint!
-    private let notesScroll = BoxedScrollView()
+    let notesScroll = BoxedScrollView()
     /// The red area behind the GO button that flashes when a GO was ignored (double-GO protection).
     let goFlash = NSView()
     /// Whether the GO button shows its protection border.
@@ -65,7 +64,15 @@ final class MastheadView: NSView, NSTextViewDelegate {
         notesView.delegate = self
         notesView.drawsBackground = false
         notesScroll.documentView = notesView
+        // A scroll bar only while the notes overflow: blank or a line or two fit the field.
         notesScroll.hasVerticalScroller = true
+        notesScroll.autohidesScrollers = true
+        notesView.isVerticallyResizable = true
+        notesView.isHorizontallyResizable = false
+        notesView.autoresizingMask = [.width]
+        notesView.minSize = .zero
+        notesView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+        notesView.textContainer?.widthTracksTextView = true
         notesScroll.drawsBackground = false
         notesScroll.borderType = .noBorder
         notesView.placeholder = loc("masthead.notes.placeholder")
@@ -82,6 +89,10 @@ final class MastheadView: NSView, NSTextViewDelegate {
         let right = NSStackView(views: [standbyField, notesScroll])
         right.orientation = .vertical
         right.alignment = .leading
+        // The notes field takes whatever height the GO button's leaves under the standby line.
+        right.distribution = .fill
+        notesScroll.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .vertical)
+        notesScroll.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(1), for: .vertical)
         right.spacing = 6
         for v in [standbyField, notesScroll] { v.widthAnchor.constraint(equalTo: right.widthAnchor).isActive = true }
 
@@ -95,9 +106,8 @@ final class MastheadView: NSView, NSTextViewDelegate {
         heightConstraint = heightAnchor.constraint(equalToConstant: metrics.height)
         goWidth = goButton.widthAnchor.constraint(equalToConstant: metrics.goSize.width)
         goHeight = goButton.heightAnchor.constraint(equalToConstant: metrics.goSize.height)
-        notesHeight = notesScroll.heightAnchor.constraint(equalToConstant: metrics.notesHeight)
         NSLayoutConstraint.activate([
-            heightConstraint, goWidth, goHeight, notesHeight,
+            heightConstraint, goWidth, goHeight, right.heightAnchor.constraint(equalTo: goButton.heightAnchor),
             row.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 12),
             row.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -12),
             row.topAnchor.constraint(equalTo: topAnchor, constant: 10),
@@ -120,7 +130,6 @@ final class MastheadView: NSView, NSTextViewDelegate {
         heightConstraint.constant = m.height
         goWidth.constant = m.goSize.width
         goHeight.constant = m.goSize.height
-        notesHeight.constant = m.notesHeight
         // Edit Mode and Show Mode look the same (QLab's do); Show Mode only makes them larger.
         goButton.attributedTitle = NSAttributedString(
             string: loc("masthead.go"),
@@ -288,6 +297,11 @@ final class MastheadView: NSView, NSTextViewDelegate {
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 }
 
+/// The GO button, laid out by its frame so its edges are the ones the standby and notes fields line up with.
+final class GoButton: NSButton {
+    override var alignmentRectInsets: NSEdgeInsets { NSEdgeInsets() }
+}
+
 /// The standby line: the cue's number and name in a filled box with room inside it.
 final class StandbyField: NSTextField {
     private static let inset = NSSize(width: 6, height: standbyFieldInset)
@@ -311,6 +325,8 @@ final class StandbyField: NSTextField {
         return NSSize(width: size.width, height: size.height + 2 * Self.inset.height)
     }
 
+    override var alignmentRectInsets: NSEdgeInsets { NSEdgeInsets() }
+
     private final class StandbyCell: NSTextFieldCell {
         override func drawingRect(forBounds rect: NSRect) -> NSRect {
             super.drawingRect(forBounds: rect.insetBy(dx: StandbyField.inset.width, dy: StandbyField.inset.height))
@@ -321,6 +337,9 @@ final class StandbyField: NSTextField {
 /// The notes box: filled and outlined by its own drawing, so it looks the same in both modes (a layer set on
 /// a scroll view is replaced when AppKit makes its own).
 final class BoxedScrollView: NSScrollView {
+    /// Laid out by its frame, like the standby field beside it: AppKit's own alignment insets made it narrower.
+    override var alignmentRectInsets: NSEdgeInsets { NSEdgeInsets() }
+
     override func draw(_ dirtyRect: NSRect) {
         let path = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 3, yRadius: 3)
         MastheadView.boxFill.setFill()
