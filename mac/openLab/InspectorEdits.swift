@@ -126,8 +126,13 @@ enum InspectorEdit {
         case .duration:
             // An Audio cue's length is read-only: what its file gives, as the cue list shows it.
             if cue.kindType == "audio" { return media?.shownDuration.map(shown) ?? "" }
-            if cue.kindType == "video" { return videoDuration(cue, media: media).map(shown) ?? "" }
-            guard durationKinds.contains(cue.kindType) else { return "" }
+            if cue.kindType == "video" {
+                // A still with no duration reads zero, as the list's column does.
+                return (videoDuration(cue, media: media) ?? (media?.picture?.type == "still" ? 0 : nil)).map(shown)
+                    ?? ""
+            }
+            // A kind with no duration of its own reads zero (off), as the list's column and QLab's field do.
+            guard durationKinds.contains(cue.kindType) else { return shown(0) }
             return shown(cue.raw["kind"]?["duration"]?.doubleValue ?? 0)
         case .loadTime:
             guard cue.kindType == "load" else { return "" }

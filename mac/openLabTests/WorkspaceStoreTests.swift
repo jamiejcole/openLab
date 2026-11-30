@@ -64,7 +64,7 @@ final class WorkspaceStoreTests: XCTestCase {
             .modelChanged(
                 revision: store.revision + 1,
                 upserts: [
-                    .cueList(id: listID, name: "New", index: -5), .patch(index: -1, patch: object),
+                    .cueList(id: listID, name: "New", number: nil, index: -5), .patch(index: -1, patch: object),
                     .networkPatch(index: -1, patch: object), .stage(index: -1, stage: object),
                     .route(index: -1, route: object),
                 ], deletes: []))

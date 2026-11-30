@@ -382,6 +382,12 @@ pub enum Command {
         id: CueListId,
         name: String,
     },
+    /// Sets or clears (`None`) a cue list's number. Free text of a name's limits (non-empty, at most
+    /// 1024 characters, no control character); refused if another list has it.
+    SetCueListNumber {
+        id: CueListId,
+        number: Option<String>,
+    },
     /// Renames the workspace: the show title (`name` of the settings upsert), not the file.
     RenameWorkspace {
         name: String,

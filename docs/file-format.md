@@ -203,6 +203,7 @@ A destination for Network cues. A new workspace starts with one, "Network 1" (`1
 |---|---|---|
 | `id` | UUID | |
 | `name` | string | |
+| `number` | string, optional | The list's number, as a cue has one (QLab 5 shows it on a cue list's Basics tab). Absent: none. Free text under a name's limits (§3); at most one list holds a given number. An empty one is read as none without a warning; a repeat loses it (the later list, with `DuplicateListNumber`). A list's number is not in the cues' number space: a cue may have the same one. |
 | `cues` | array of cues | Top-level cues in list order. Each list has its own playhead. |
 
 ### 4.7 Stages

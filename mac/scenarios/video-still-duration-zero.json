@@ -1,0 +1,18 @@
+{
+  "about": "A Video cue with a still and no duration (#883): the list's Duration column reads 00:00.00, not a blank cell; the movie shows its length.",
+  "show": "Video",
+  "displays": "V1:1920x1080",
+  "media": {
+    "media/clip.mov": 4,
+    "media/still.png": 1,
+    "media/card.jpg": 1,
+    "media/A very long name for a projection clip used in the second act.mov": 2
+  },
+  "window": {"width": 1200, "height": 800},
+  "steps": [
+    {"advance": 0.5},
+    {"select": "2"},
+    {"advance": 0.3},
+    {"shot": "still-zero"}
+  ]
+}

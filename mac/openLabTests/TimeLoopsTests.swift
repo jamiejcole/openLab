@@ -149,6 +149,19 @@ final class TimeLoopsTests: XCTestCase {
         XCTAssertNotNil(marks.first { $0.text == "00:20.00" }, "its tick stays")
     }
 
+    /// The reset button reads as off in dark appearance too: a disabled symbol button is tinted grey, an
+    /// enabled one draws as the other buttons do.
+    func testTheResetButtonIsGreyWhileOffAndNormalWhileOn() async throws {
+        await showIntro()
+        panel.showPreview(active: false, canPreview: true)
+        XCTAssertFalse(panel.resetButton.isEnabled)
+        XCTAssertEqual(panel.resetButton.contentTintColor, .disabledControlTextColor)
+        XCTAssertNil(panel.previewButton.contentTintColor)
+        panel.showPreview(active: true, canPreview: true)
+        XCTAssertTrue(panel.resetButton.isEnabled)
+        XCTAssertNil(panel.resetButton.contentTintColor)
+    }
+
     /// Time & Loops: the slice buttons sit in the left column with the trims, under the play controls; the reset and
     /// preview buttons sit under the waveform beside zoom; preview plays the cue and reset ends it.
     func testSliceButtonsSitInTheLeftColumnWithResetAndPreviewButtons() async throws {
@@ -1228,6 +1241,22 @@ final class TimeLoopsTests: XCTestCase {
         XCTAssertEqual(panel.addSliceButton.title, loc("timeLoops.addSlice"), "a click clears the section")
     }
 
+    /// A section selected in the waveform, then Delete (all slices): the slices go and the selection with
+    /// them (QLab's Delete All).
+    func testDeletingAllSlicesClearsTheSelection() async {
+        await showIntro()
+        await addSlice(at: 10, expect: 1)
+        await addSlice(at: 20, expect: 2)
+        wave.beginPress(atX: wave.scale.x(5))
+        wave.endPress(atX: wave.scale.x(15))
+        XCTAssertNotNil(wave.selection)
+        XCTAssertTrue(panel.deleteSlicesButton.isEnabled)
+        fire(panel.deleteSlicesButton)
+        await assertEventually("the slices are gone") { self.panel.sliceMarks.isEmpty }
+        XCTAssertNil(wave.selection, "the selection goes with them")
+        XCTAssertEqual(panel.addSliceButton.title, loc("timeLoops.addSlice"), "no section to add slices in")
+    }
+
     /// AUD-12: a click places the insertion point and the new-slice button puts a marker there,
     /// in time order; the slice before a new marker plays once and the one after keeps its count.
     /// A marker too near a trim or another marker is refused.
@@ -1456,7 +1485,7 @@ final class TimeLoopsTests: XCTestCase {
     // MARK: Built-in fades
 
     /// AUD-10: switching the built-in fades on gives each way a fade of 1 s (a quarter of a short
-    /// cue at most); the curve menu sets one curve for both; off sets both lengths to 0.
+    /// cue at most); the curve menu offers Linear, and a shape an older show holds; off sets both lengths to 0.
     func testTheFadeSwitchAndCurve() async {
         await showIntro()
         XCTAssertEqual(panel.fadeCheck.state, .off)
@@ -1470,17 +1499,28 @@ final class TimeLoopsTests: XCTestCase {
         XCTAssertEqual(kinds.last?["fade_out"], .object(["duration": .double(1), "curve": .string("linear")]))
         XCTAssertTrue(wave.fadesShown)
         XCTAssertTrue(panel.fadeCurvePopup.isEnabled)
-        panel.fadeCurvePopup.selectItem(at: FadeSettingsPanel.curves.firstIndex(of: "equal_power")!)
-        fire(panel.fadeCurvePopup)
+        // QLab's menu has a linear and a custom shape: this one offers Linear alone (the custom shape needs a
+        // stored curve the engine plays, which is not built), and nothing else to pick.
+        XCTAssertEqual(panel.fadeCurvePopup.itemTitles, [loc("fade.curve.linear")])
+        // A show saved with another shape keeps it, shown as a second item until Linear is picked.
+        vc.sendTimeLoops(.fades(fadeIn: nil, fadeOut: nil, curve: "equal_power"))
         await assertEventually { self.panel.fadeCurve == "equal_power" }
         await answered()
         XCTAssertEqual(kinds.last?["fade_out"]?["curve"], .string("equal_power"))
         XCTAssertEqual(wave.fadeCurve, "equal_power")
+        XCTAssertEqual(panel.fadeCurvePopup.itemTitles, [loc("fade.curve.linear"), loc("fade.curve.equal_power")])
+        XCTAssertEqual(panel.fadeCurvePopup.indexOfSelectedItem, 1)
+        panel.fadeCurvePopup.selectItem(at: 0)
+        fire(panel.fadeCurvePopup)
+        await assertEventually { self.panel.fadeCurve == "linear" }
+        await answered()
+        XCTAssertEqual(kinds.last?["fade_out"]?["curve"], .string("linear"))
+        XCTAssertEqual(panel.fadeCurvePopup.itemTitles, [loc("fade.curve.linear")])
         panel.fadeCheck.state = .off
         fire(panel.fadeCheck)
         await assertEventually { !self.panel.hasFades }
         await answered()
-        XCTAssertEqual(kinds.last?["fade_in"], .object(["duration": .double(0), "curve": .string("equal_power")]))
+        XCTAssertEqual(kinds.last?["fade_in"], .object(["duration": .double(0), "curve": .string("linear")]))
         XCTAssertEqual(kinds.last?["fade_out"]?["duration"], .double(0))
         XCTAssertFalse(wave.fadesShown)
         // A short cue gets a quarter of its length each way.
@@ -1534,8 +1574,7 @@ final class TimeLoopsTests: XCTestCase {
         XCTAssertTrue(wave.beginDrag(atX: wave.scale.x(1), y: top))
         wave.drag(toX: wave.scale.x(2), y: top)
         wave.endDrag()
-        panel.fadeCurvePopup.selectItem(at: FadeSettingsPanel.curves.firstIndex(of: "s_curve")!)
-        fire(panel.fadeCurvePopup)
+        vc.sendTimeLoops(.fades(fadeIn: nil, fadeOut: nil, curve: "s_curve"))
         let want: JSONValue = .object(["duration": .double(2), "curve": .string("s_curve")])
         await assertEventually { self.kinds.last?["fade_in"] == want }
         await assertEventually { normalised(self.modelKind?["fade_in"]) == want }
@@ -1576,8 +1615,7 @@ final class TimeLoopsTests: XCTestCase {
         wave.endDrag()
         await assertEventually { self.panel.fadeOut == 0.2 }
         await answered()
-        panel.fadeCurvePopup.selectItem(at: FadeSettingsPanel.curves.firstIndex(of: "s_curve")!)
-        fire(panel.fadeCurvePopup)
+        vc.sendTimeLoops(.fades(fadeIn: nil, fadeOut: nil, curve: "s_curve"))
         await assertEventually { self.panel.fadeCurve == "s_curve" }
         await answered()
         let golden = try XCTUnwrap(
@@ -1609,7 +1647,7 @@ final class TimeLoopsTests: XCTestCase {
 
     /// The drawn fade shape is core's documented curve: 0 and 1 at the ends, its known midpoints.
     func testTheDrawnFadeShapeIsCoresCurve() {
-        for curve in FadeSettingsPanel.curves {
+        for curve in ["linear", "s_curve", "equal_power", "logarithmic", "exponential"] {
             XCTAssertEqual(WaveformView.shape(curve, 0), 0, accuracy: 1e-12, curve)
             XCTAssertEqual(WaveformView.shape(curve, 1), 1, accuracy: 1e-12, curve)
         }

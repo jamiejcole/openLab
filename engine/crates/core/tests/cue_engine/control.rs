@@ -1188,6 +1188,7 @@ fn goto_into_a_group_stands_on_the_child() {
 fn goto_across_lists_moves_and_goes_on_the_targets_list() {
     let mut rig = Rig::new(vec![goto_cue(1, 21, true), memo(2)]);
     rig.ws.cue_lists.push(CueList {
+        number: None,
         id: list_id(2),
         name: "Second".into(),
         cues: vec![memo(20), sound(21), memo(22)],

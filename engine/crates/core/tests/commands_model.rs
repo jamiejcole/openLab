@@ -3127,6 +3127,7 @@ fn cue_lists_can_be_added_renamed_moved_and_removed() {
 fn removing_a_cue_list_with_cues_takes_them_along_and_undo_restores_both() {
     let mut ws = workspace(vec![cue(1, CueKind::Memo), cue(2, CueKind::Memo)]);
     ws.cue_lists.push(CueList {
+        number: None,
         id: list_id(2),
         name: "B".into(),
         cues: vec![cue(3, CueKind::Memo)],
@@ -3666,6 +3667,7 @@ fn model_changed_for_model_edits_names_just_what_changed() {
             vec![Upsert::CueList {
                 id: list_id(1),
                 name: "Z".into(),
+                number: None,
                 index: 0
             }],
             vec![]
@@ -3893,6 +3895,7 @@ fn a_merged_step_touching_several_lists_keeps_a_client_in_order() {
     // L1 and L3, and upserting only those two would leave a client with [L3, L2, L1].
     let mut ws = workspace(vec![]);
     ws.cue_lists.push(CueList {
+        number: None,
         id: list_id(2),
         name: "Second".into(),
         cues: vec![],

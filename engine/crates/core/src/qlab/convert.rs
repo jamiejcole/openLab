@@ -745,7 +745,12 @@ impl Converter<'_, '_> {
                 });
             }
             let cues = self.cues(ar.array(f.get("cues"))?, 1)?;
-            lists.push(CueList { id, name, cues });
+            lists.push(CueList {
+                id,
+                name,
+                number: None,
+                cues,
+            });
         }
         if !lists.is_empty() {
             ws.cue_lists = lists;

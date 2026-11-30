@@ -3,9 +3,9 @@
 import AppKit
 
 /// What the inspector shows for a cue list chosen in the sidebar's Lists tab (the list itself, not a cue
-/// in it): the Basics and Triggers tabs a QLab 5 cue list has. A list has a name and nothing else in the
-/// model, so the name is the one field that edits (undoable, saved with the show); the others are drawn
-/// as QLab 5 draws a list's, off, and the Triggers tab says it has none.
+/// in it): the Basics and Triggers tabs a QLab 5 cue list has. A list has a name and a number in the
+/// model, so those are the fields that edit (undoable, saved with the show); the others are drawn as
+/// QLab 5 draws a list's, off, and the Triggers tab says it has none.
 @MainActor
 final class CueListInspectorView: NSView, NSTextFieldDelegate {
     static let basics = "basics"
@@ -23,6 +23,8 @@ final class CueListInspectorView: NSView, NSTextFieldDelegate {
     let flaggedCheck = NSButton(checkboxWithTitle: loc("inspector.flagged"), target: nil, action: nil)
     let autoLoadCheck = NSButton(checkboxWithTitle: loc("inspector.autoLoad"), target: nil, action: nil)
     let armedCheck = NSButton(checkboxWithTitle: loc("inspector.armed"), target: nil, action: nil)
+    /// A list has no colour in openLab; the row is drawn off, as every cue's Basics has one.
+    let colourPopup = NSPopUpButton()
     let triggersNote = NSTextField(wrappingLabelWithString: loc("inspector.cueList.noTriggers"))
     private let basicsPane = NSView()
     private let triggersPane = NSView()
@@ -31,7 +33,10 @@ final class CueListInspectorView: NSView, NSTextFieldDelegate {
     private var listName = ""
     /// The user committed a new name for the list shown.
     var onRename: ((ModelID, String) -> Void)?
-    /// Typing in the name ended (Return, Esc, Tab or a click away): the cue list takes the keys back.
+    /// The user committed a number for the list shown (nil: none).
+    var onNumber: ((ModelID, String?) -> Void)?
+    private var listNumber = ""
+    /// Typing in the name or number ended (Return, Esc, Tab or a click away): the cue list takes the keys back.
     var onEndTyping: (() -> Void)?
 
     override init(frame: NSRect) {
@@ -43,14 +48,19 @@ final class CueListInspectorView: NSView, NSTextFieldDelegate {
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
     /// Shows `list`: its name in the field (unless it is being typed in), the tab the user last chose.
-    func show(name: String, id: ModelID, locked: Bool, force: Bool = false) {
+    func show(name: String, number: String? = nil, id: ModelID, locked: Bool, force: Bool = false) {
         let changed = listID != id
         listID = id
         listName = name
+        listNumber = number ?? ""
         if changed || force || nameField.currentEditor() == nil, nameField.stringValue != name {
             nameField.stringValue = name
         }
+        if changed || force || numberField.currentEditor() == nil, numberField.stringValue != listNumber {
+            numberField.stringValue = listNumber
+        }
         nameField.isEnabled = !locked
+        numberField.isEnabled = !locked
         tabBar.show(
             [(Self.basics, loc("inspector.tab.basics")), (Self.triggers, loc("inspector.tab.triggers"))],
             selected: shownTab)
@@ -67,14 +77,15 @@ final class CueListInspectorView: NSView, NSTextFieldDelegate {
     // MARK: Name
 
     func controlTextDidEndEditing(_ notification: Notification) {
-        guard (notification.object as? NSTextField) === nameField else { return }
-        commitName()
+        let field = notification.object as? NSTextField
+        if field === nameField { commitName() } else if field === numberField { commitNumber() }
     }
 
     func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
-        guard control === nameField else { return false }
+        guard control === nameField || control === numberField else { return false }
         if selector == #selector(NSResponder.cancelOperation(_:)) {
             nameField.stringValue = listName
+            numberField.stringValue = listNumber
             window?.makeFirstResponder(nil)
             onEndTyping?()
             return true
@@ -98,6 +109,14 @@ final class CueListInspectorView: NSView, NSTextFieldDelegate {
         onRename?(id, text)
     }
 
+    /// Sends the typed number when it changed; empty clears it, as a cue's number field does.
+    private func commitNumber() {
+        guard let id = listID else { return }
+        let text = numberField.stringValue
+        if text == listNumber { return }
+        onNumber?(id, text.isEmpty ? nil : text)
+    }
+
     // MARK: Layout
 
     private func build() {
@@ -105,14 +124,15 @@ final class CueListInspectorView: NSView, NSTextFieldDelegate {
         nameField.delegate = self
         nameField.font = .systemFont(ofSize: NSFont.systemFontSize)
         nameField.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .horizontal)
-        numberField.setAX("inspector-cue-list-number")
-        let off: [NSControl] = [numberField, durationField, preWaitField, postWaitField, continuePopup]
+        numberField.setAX("inspector-cue-list-number", label: loc("cuelist.col.number"))
+        numberField.delegate = self
+        let off: [NSControl] = [durationField, preWaitField, postWaitField, continuePopup]
         for f in [numberField, durationField, preWaitField, postWaitField] {
-            f.isEnabled = false
+            f.isEnabled = f === numberField
             f.widthAnchor.constraint(equalToConstant: 80).isActive = true
             f.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
         }
-        for f in [durationField, preWaitField, postWaitField] { f.stringValue = CueTime.format(0) }
+        for f in [durationField, preWaitField, postWaitField] { f.stringValue = CueTime.precise(0) }
         continuePopup.addItem(withTitle: loc("inspector.continue.do_not_continue"))
         continuePopup.controlSize = .small
         continuePopup.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
@@ -126,7 +146,7 @@ final class CueListInspectorView: NSView, NSTextFieldDelegate {
         for c in [flaggedCheck, autoLoadCheck, armedCheck] { c.isEnabled = false }
         // A list is armed as QLab draws it; the fields a list does not have here read as off.
         armedCheck.state = .on
-        for v in [numberField, durationField, preWaitField, postWaitField, continuePopup] as [NSView] {
+        for v in [durationField, preWaitField, postWaitField, continuePopup] as [NSView] {
             v.alphaValue = InspectorViewController.offAlpha
         }
         targetNote.textColor = .secondaryLabelColor
@@ -182,18 +202,47 @@ final class CueListInspectorView: NSView, NSTextFieldDelegate {
             row(loc("inspector.notes"), scroll),
         ])
         for v in centre.arrangedSubviews { v.widthAnchor.constraint(equalTo: centre.widthAnchor).isActive = true }
-        let right = column([flaggedCheck, autoLoadCheck, armedCheck], width: 103)
+        for c in [flaggedCheck, autoLoadCheck, armedCheck] {
+            c.controlSize = .small
+            c.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        }
+        colourPopup.controlSize = .small
+        colourPopup.imagePosition = .imageOnly
+        colourPopup.widthAnchor.constraint(equalToConstant: 40).isActive = true
+        let none = NSMenuItem(title: loc("cue.colour.none"), action: nil, keyEquivalent: "")
+        none.image = CueKindStyle.swatch("none")
+        colourPopup.menu?.addItem(none)
+        colourPopup.isEnabled = false
+        colourPopup.alphaValue = InspectorViewController.offAlpha
+        // As a cue's Basics: the colour and Flagged at the top of the right column, Load ahead and Armed at
+        // its foot, and Notes takes the height between.
+        let right = column([row(loc("inspector.colour"), colourPopup), flaggedCheck], width: 103)
+        right.setCustomSpacing(6, after: right.arrangedSubviews[0])
+        right.addArrangedSubview(InspectorViewController.columnFiller())
+        let foot = NSStackView(views: [autoLoadCheck, armedCheck])
+        foot.orientation = .vertical
+        foot.alignment = .leading
+        foot.spacing = 4
+        right.addArrangedSubview(foot)
         let basicsRow = NSStackView(views: [left, centre, right])
         basicsRow.orientation = .horizontal
         basicsRow.alignment = .top
         basicsRow.distribution = .fill
-        basicsRow.spacing = 12
+        basicsRow.spacing = 8
+        InspectorViewController.clipsAtTheBottom(basicsRow)
         // The middle column takes the width the other two leave, as the cue's Basics does.
         centre.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .horizontal)
         nameField.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .horizontal)
         scroll.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .horizontal)
         left.setContentHuggingPriority(.required, for: .horizontal)
         right.setContentHuggingPriority(.required, for: .horizontal)
+        for stack in [centre, right] {
+            let bottom = stack.bottomAnchor.constraint(equalTo: basicsRow.bottomAnchor, constant: -8)
+            bottom.priority = .defaultHigh
+            bottom.isActive = true
+        }
+        scroll.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .vertical)
+        centre.setHuggingPriority(NSLayoutConstraint.Priority(1), for: .vertical)
         basicsRow.edgeInsets = NSEdgeInsets(top: 8, left: 12, bottom: 8, right: 12)
         pin(basicsRow, in: basicsPane)
 
@@ -236,7 +285,7 @@ final class CueListInspectorView: NSView, NSTextFieldDelegate {
             content.topAnchor.constraint(equalTo: pane.topAnchor),
             content.leadingAnchor.constraint(equalTo: pane.leadingAnchor),
             content.trailingAnchor.constraint(equalTo: pane.trailingAnchor),
-            content.bottomAnchor.constraint(lessThanOrEqualTo: pane.bottomAnchor),
+            content.bottomAnchor.constraint(equalTo: pane.bottomAnchor),
         ])
     }
 }

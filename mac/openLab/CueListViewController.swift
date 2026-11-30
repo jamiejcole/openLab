@@ -2274,7 +2274,12 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
             return remaining ? length - stand.at : stand.at
         }
         if let p = store.shownProgress(node.id) { return shownRunningTime(node, p) }
-        return restingDuration(node)
+        // A still with no duration shows zero, as QLab's list does (it stays up until stopped).
+        return restingDuration(node) ?? (isStill(node) ? 0 : nil)
+    }
+
+    private func isStill(_ node: CueNode) -> Bool {
+        node.cue.kindType == "video" && store.mediaDurations[node.id]?.picture?.type == "still"
     }
 
     /// The time the Duration cell reads for a running cue: the time gone, or the time left when the column

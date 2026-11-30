@@ -590,7 +590,8 @@ final class InspectorTests: XCTestCase {
         XCTAssertNil(vc.nameField.currentEditor(), "editing ended")
     }
 
-    /// The button sends its toggle to the window's transport and follows what the engine says.
+    /// The Time & Loops tab's button sends its toggle to the window's transport and follows what the engine
+    /// says; the Basics tab has no Preview button.
     func testPreviewButtonFollowsTheRuntimeAndSendsToggles() async throws {
         var sent: [TransportAction] = []
         vc.onTransport = { action in
@@ -598,28 +599,37 @@ final class InspectorTests: XCTestCase {
             Task { _ = await self.store.transport(action) }
         }
         vc.setSelection([Self.intro])
-        XCTAssertTrue(vc.previewButton.isEnabled)
-        XCTAssertEqual(vc.previewButton.title, loc("inspector.preview"))
-        vc.previewButton.performClick(nil)
+        let button = vc.timeLoops.previewButton
+        XCTAssertTrue(button.isEnabled)
+        XCTAssertEqual(button.toolTip, loc("timeLoops.preview"))
+        button.performClick(nil)
         XCTAssertEqual(sent, [.preview(cue: Self.intro)])
         try await rig.advance(0.1)
-        await assertEventually("the engine previews it") { self.vc.previewButton.title == loc("inspector.stopPreview") }
-        vc.previewButton.performClick(nil)
+        await assertEventually("the engine previews it") { button.toolTip == loc("timeLoops.stopPreview") }
+        button.performClick(nil)
         XCTAssertEqual(sent.last, .stopPreview(cue: Self.intro))
         try await rig.advance(0.1)
-        await assertEventually("and stops") { self.vc.previewButton.title == loc("inspector.preview") }
+        await assertEventually("and stops") { button.toolTip == loc("timeLoops.preview") }
+        let basics = try XCTUnwrap(vc.tabItems["basics"]?.view)
+        XCTAssertFalse(
+            allButtons(in: basics).contains { $0.title == loc("inspector.preview") },
+            "QLab's Basics tab has no preview button")
+    }
+
+    private func allButtons(in view: NSView) -> [NSButton] {
+        ((view as? NSButton).map { [$0] } ?? []) + view.subviews.flatMap { allButtons(in: $0) }
     }
 
     func testPreviewButtonIsDisabledForOtherKindsAndShowModeKeepsItUsable() throws {
         vc.setSelection([Self.group])
-        XCTAssertTrue(vc.previewButton.isEnabled, "a group is previewed through its audio cues")
+        XCTAssertFalse(vc.timeLoops.previewButton.isEnabled, "a group has no timeline to preview from")
         vc.setSelection([Self.fade])
-        XCTAssertTrue(vc.previewButton.isEnabled, "a Fade's preview runs it on its target")
+        XCTAssertTrue(vc.fadePreviewButton.isEnabled, "a Fade's preview runs it on its target")
         vc.setSelection([])
-        XCTAssertFalse(vc.previewButton.isEnabled)
+        XCTAssertFalse(vc.timeLoops.previewButton.isEnabled)
         vc.setSelection([Self.intro])
         vc.isLocked = true
-        XCTAssertTrue(vc.previewButton.isEnabled, "a preview edits nothing, so Show Mode leaves it")
+        XCTAssertTrue(vc.timeLoops.previewButton.isEnabled, "a preview edits nothing, so Show Mode leaves it")
     }
 
     func testSelectionFollowsTheCueList() throws {
@@ -1528,6 +1538,13 @@ final class CueTargetFlowTests: XCTestCase {
         XCTAssertFalse(inspector.chooseButton.isEnabled)
     }
 
+    /// A cue that takes no target shows the note alone, not an empty bordered box before it.
+    func testNoTargetCueTypeDrawsNoEmptyFieldBesideTheNote() async throws {
+        await select(Self.memo)
+        XCTAssertTrue(inspector.targetField.isHidden)
+        XCTAssertFalse(inspector.targetNote.isHidden)
+    }
+
     func testNoTargetCueType() async throws {
         await select(Self.memo)
         XCTAssertFalse(inspector.targetField.isEnabled)
@@ -2187,6 +2204,76 @@ final class UserTestFlowTests: XCTestCase {
         guard case .success = await rig.store.send(command: .setProperty(Self.intro, .media("media/a.wav")))
         else { return XCTFail("media back") }
         await assertEventually("and clears when the file is back") { self.inspector.targetNote.isHidden }
+    }
+
+    private func windowFrame(_ v: NSView) -> NSRect { v.convert(v.bounds, to: nil) }
+
+    /// QLab's Basics (ui `inspector.audio.basics`): no Preview button; the colours and Flagged at the top
+    /// of the right column; Auto-load, Armed and Skip if disarmed at its foot, with the Notes box filling the
+    /// height between and level with them; at the default and the least window alike.
+    func testBasicsRightColumnHasNoPreviewAndItsBoxesAtTheFootWithNotesFillingTheHeight() async throws {
+        let window = try XCTUnwrap(wc.window)
+        for size in [NSSize(width: 1200, height: 800), window.minSize] {
+            window.setFrame(NSRect(origin: window.frame.origin, size: size), display: true)
+            await select(Self.intro)
+            inspector.tabView.selectTabViewItem(withIdentifier: "basics")
+            window.contentView?.layoutSubtreeIfNeeded()
+            let tab = windowFrame(inspector.tabView)
+            let flagged = windowFrame(inspector.flaggedCheck)
+            let (auto, armed, skip) = (
+                windowFrame(inspector.autoLoadCheck), windowFrame(inspector.armedCheck),
+                windowFrame(inspector.skipCheck)
+            )
+            let notes = windowFrame(try XCTUnwrap(inspector.notesView.enclosingScrollView))
+            XCTAssertFalse(
+                inspector.tabItems["basics"].map { allButtons(in: $0.view) }?.contains {
+                    $0.title == loc("inspector.preview")
+                } ?? true, "no Preview button on Basics at \(size)")
+            XCTAssertGreaterThan(flagged.minY, auto.maxY - 0.5, "Flagged above the foot boxes at \(size)")
+            XCTAssertGreaterThan(auto.minY, armed.maxY - 0.5, "Auto-load, then Armed")
+            XCTAssertGreaterThan(armed.minY, skip.maxY - 0.5, "then Skip if disarmed")
+            XCTAssertEqual(skip.minX, auto.minX, accuracy: 0.5, "the three line up")
+            if size.height > 600 {
+                XCTAssertLessThan(skip.minY - tab.minY, 24, "Skip if disarmed is at the tab's foot")
+                XCTAssertLessThan(notes.minY - tab.minY, 24, "Notes reaches the tab's foot")
+                XCTAssertGreaterThan(notes.height, 100, "Notes fills the height the tab has")
+            }
+        }
+    }
+
+    private func allButtons(in view: NSView?) -> [NSButton] {
+        guard let view else { return [] }
+        return ((view as? NSButton).map { [$0] } ?? []) + view.subviews.flatMap { allButtons(in: $0) }
+    }
+
+    /// QLab's Time & Loops (ui `inspector.audio.time-loops`): the fields and play controls in a left column
+    /// from the top, the slice buttons at the foot of that column level with the zoom and preview buttons
+    /// under the timeline, the built-in fades under the timeline; at the default and the least window.
+    func testTimeLoopsLeftColumnLinesUpAtDefaultAndLeastWidth() async throws {
+        let window = try XCTUnwrap(wc.window)
+        for size in [NSSize(width: 1200, height: 800), window.minSize] {
+            window.setFrame(NSRect(origin: window.frame.origin, size: size), display: true)
+            await select(Self.intro)
+            inspector.tabView.selectTabViewItem(withIdentifier: "timeLoops")
+            window.contentView?.layoutSubtreeIfNeeded()
+            let panel = inspector.timeLoops
+            let whole = windowFrame(panel.view)
+            let (start, end) = (windowFrame(panel.startField), windowFrame(panel.endField))
+            let (del, add) = (windowFrame(panel.deleteSlicesButton), windowFrame(panel.addSliceButton))
+            let (zoom, preview) = (windowFrame(panel.zoomInButton), windowFrame(panel.previewButton))
+            let wave = windowFrame(panel.waveform)
+            let fades = windowFrame(panel.fadeCheck)
+            XCTAssertGreaterThan(start.minY, end.maxY - 0.5, "Start above End at \(size)")
+            XCTAssertLessThanOrEqual(add.maxX, wave.minX, "the slice buttons stay in the left column at \(size)")
+            XCTAssertEqual(del.midY, zoom.midY, accuracy: 4, "level with the zoom buttons")
+            XCTAssertEqual(add.midY, preview.midY, accuracy: 4, "and the preview button")
+            XCTAssertGreaterThanOrEqual(del.minX, whole.minX - 3)
+            XCTAssertLessThanOrEqual(del.maxX, add.minX + 0.5, "Delete and New Slice do not overlap")
+            XCTAssertLessThan(fades.maxY, del.minY + 0.5, "the fades are under the buttons row")
+            XCTAssertGreaterThanOrEqual(fades.minX, wave.minX - 0.5, "the fades start under the timeline")
+            XCTAssertGreaterThan(wave.minY, del.maxY - 0.5, "the timeline is above the buttons row")
+            XCTAssertLessThanOrEqual(wave.maxX, whole.maxX + 0.5, "nothing past the panel's right edge")
+        }
     }
 
     /// The tabs are flat and start at the left; at the least window every title is whole, and a bar too narrow for

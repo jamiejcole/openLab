@@ -1263,36 +1263,29 @@ final class AppControllerTests: XCTestCase {
         XCTAssertFalse(store.previewing.contains(g), "a disarmed group does not preview")
     }
 
-    /// The inspector button on a Group: Preview, Stop Preview, Preview again, with the row marks and the
-    /// button title following.
-    func testInspectorPreviewButtonOnAGroupPreviewsStopsAndPreviewsAgain() async throws {
-        keyDoc = "1"
+    /// A Basics tab has no Preview button (QLab's has none): an Audio cue's preview is on its Time & Loops
+    /// tab, which previews, stops and previews again with the row's mark and the button's tip following.
+    func testTimeLoopsPreviewButtonPreviewsStopsAndPreviewsAgain() async throws {
+        let audio: ModelID = "00000000-0000-0000-0000-00000000000a"
         let wc = try XCTUnwrap(app.windows["1"])
         let store = try XCTUnwrap(app.session.stores["1"])
-        let (g, child, _) = try await addPreviewGroup()
-        wc.cueList.select([g])
-        wc.inspector.setSelection([g])
-        let button = wc.inspector.previewButton
-        await assertEventually("enabled for a group") { button.isEnabled }
-        XCTAssertEqual(button.title, loc("inspector.preview"))
+        wc.cueList.select([audio])
+        wc.inspector.setSelection([audio])
+        let button = wc.inspector.timeLoops.previewButton
+        await assertEventually("enabled for an Audio cue") { button.isEnabled }
+        XCTAssertEqual(button.toolTip, loc("timeLoops.preview"))
         for round in 1...2 {
             button.performClick(nil)
             try await advance()
-            await assertEventually("round \(round): previewing") { store.previewing.isSuperset(of: [g, child]) }
-            await assertEventually("round \(round): marks") {
-                self.previewMark(g) == loc("cue.previewing") && self.previewMark(child) == loc("cue.previewing")
-            }
-            await assertEventually("round \(round): title") { button.title == loc("inspector.stopPreview") }
+            await assertEventually("round \(round): previewing") { store.previewing.contains(audio) }
+            await assertEventually("round \(round): mark") { self.previewMark(audio) == loc("cue.previewing") }
+            await assertEventually("round \(round): tip") { button.toolTip == loc("timeLoops.stopPreview") }
             button.performClick(nil)
             try await advance()
             await assertEventually("round \(round): stopped") { store.previewing.isEmpty }
-            await assertEventually("round \(round): marks clear") {
-                self.previewMark(g) == nil && self.previewMark(child) == nil
-            }
-            await assertEventually("round \(round): title back") { button.title == loc("inspector.preview") }
+            await assertEventually("round \(round): mark clears") { self.previewMark(audio) == nil }
+            await assertEventually("round \(round): tip back") { button.toolTip == loc("timeLoops.preview") }
         }
-        button.performClick(nil)
-        await assertEventually("a third Preview") { store.previewing.contains(g) }
     }
 
     /// In Show Mode the inspector button is hidden, so S, Stop Selected and the row's Panic must end a
@@ -1337,14 +1330,14 @@ final class AppControllerTests: XCTestCase {
         let store = try XCTUnwrap(app.session.stores["1"])
         wc.cueList.select([audio])
         wc.inspector.setSelection([audio])
-        await assertEventually { wc.inspector.previewButton.isEnabled }
+        await assertEventually { wc.inspector.timeLoops.previewButton.isEnabled }
         _ = await store.transport(.preview(cue: audio))
         try await advance()
         await assertEventually { store.previewing.contains(audio) }
         engine.dropConnections()
         await assertEventually { store.connectionState != .connected }
         XCTAssertTrue(store.previewing.isEmpty, "nothing is known to be previewing while disconnected")
-        XCTAssertFalse(wc.inspector.previewButton.isEnabled, "Preview needs a connection")
+        XCTAssertFalse(wc.inspector.timeLoops.previewButton.isEnabled, "Preview needs a connection")
     }
 
     func testSelectingByHandMovesThePlayheadButRestoringDoesNot() async throws {

@@ -2774,6 +2774,7 @@ async fn the_active_list_survives_a_resync_and_a_snapshot_so_go_fires_the_same_l
     c.id = id(20);
     c.number = Some("20".into());
     ws.cue_lists.push(openlab_core::CueList {
+        number: None,
         id: second,
         name: "Second".into(),
         cues: vec![c],
