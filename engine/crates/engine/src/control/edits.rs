@@ -5,7 +5,7 @@
 
 use openlab_core::protocol::{LogLevel, ServerMessage};
 use openlab_core::{
-    CommandError, Footprint, Input, SampleTime, model_changes, model_changes_indexed,
+    CommandError, CueId, Footprint, Input, SampleTime, model_changes, model_changes_indexed,
 };
 
 use super::DocCx;
@@ -67,6 +67,41 @@ impl DocCx<'_> {
         }
         for &cue in &footprint.edited {
             self.follow_picture_end(cue, now, &mut fx);
+        }
+        self.follow(fx, now);
+        self.follow_plans(now, footprint.edited.iter().copied().collect());
+    }
+
+    /// Slice markers or play counts edited while their Audio cue plays are heard at once: each
+    /// voice of `cues` that plays an older plan of them is replaced in step by one playing the
+    /// new plan from where its sound is (`Voices::follow_plan`). After the end times, so a
+    /// voice the edit ends already is planned from what is left of it.
+    pub(super) fn follow_plans(&mut self, now: SampleTime, cues: Vec<CueId>) {
+        if cues.is_empty() {
+            return;
+        }
+        let mut fx = Effects::default();
+        {
+            let floor = self.stop_floor();
+            let engine = self.doc.model.engine();
+            let runs = |cue, run| engine.runs_action(cue, run);
+            let mut env = Env {
+                doc: self.doc.id,
+                ws: self.doc.model.ws(),
+                media: &self.doc.media,
+                streamer: &mut self.eng.streamer,
+                patches: &self.eng.patches,
+                ids: &mut self.eng.voice_ids,
+                rate: self.eng.rate,
+                rates: self.eng.outputs.rates(),
+                cue_outputs: self.eng.cue_outputs,
+                now,
+                window: self.eng.block,
+                floor,
+            };
+            for &cue in &cues {
+                self.doc.voices.follow_plan(cue, &runs, &mut env, &mut fx);
+            }
         }
         self.follow(fx, now);
     }
