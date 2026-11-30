@@ -1409,6 +1409,13 @@ extension CueListTests {
                 "Cut", "Copy", "Paste", "Paste Properties…", "Delete",
             ])
         XCTAssertFalse(try XCTUnwrap(m.items.first).isEnabled, "the title is not a command")
+        // Only the rule-driven items carry an item's index as their tag: Edit must not pass for Preview
+        // (tag 0), which greyed it with Preview and hid Preview from a lookup by tag.
+        let edit = try XCTUnwrap(m.items.first { $0.submenu != nil })
+        XCTAssertEqual(edit.tag, -1)
+        XCTAssertTrue(edit.isEnabled, "Edit is always open in Edit Mode")
+        let previewTag = try XCTUnwrap(CueRowMenu.Item.allCases.firstIndex(of: .preview))
+        XCTAssertEqual(m.items.filter { $0.tag == previewTag }.map(\.title), ["Preview"])
         XCTAssertTrue(
             m.items.filter { !$0.isSeparatorItem && $0.submenu == nil && $0.action != nil }.allSatisfy {
                 $0.target === h.vc

@@ -134,7 +134,10 @@ extension CueListViewController: NSMenuDelegate {
             keyEquivalent: "")
         title.isEnabled = false
         title.tag = -1
-        menu.addItem(editSubmenu(for: selected, locked: store.showMode))
+        let edit = editSubmenu(for: selected, locked: store.showMode)
+        // Not one of the rule-driven items: tag 0 would be Preview's and take its enabled state.
+        edit.tag = -1
+        menu.addItem(edit)
         menu.addItem(.separator())
         let items: [NSMenuItem?] = [
             entry(.preview, transport, command: TransportCommand.previewSelected.rawValue),
@@ -154,6 +157,8 @@ extension CueListViewController: NSMenuDelegate {
             entry(.delete, #selector(rowDelete(_:))),
         ]
         items.compactMap { $0 }.forEach(menu.addItem)
+        // Separators keep AppKit's tag 0, which is Preview's: only the rule-driven items carry an index.
+        for item in menu.items where item.isSeparatorItem { item.tag = -1 }
         // The rules decide; AppKit's own validation pass must not overwrite them.
         menu.autoenablesItems = false
         for item in menu.items where CueRowMenu.Item.allCases.indices.contains(item.tag) && !item.isSeparatorItem {
