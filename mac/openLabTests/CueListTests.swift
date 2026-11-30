@@ -1574,7 +1574,10 @@ extension CueListTests {
         a.vc.select([H.intro])  // A holds a selection, as the key window
         let m = try menu(b, H.fade, pasteboard: privatePasteboard())
         func fire(_ item: CueRowMenu.Item) throws {
-            let entry = try XCTUnwrap(m.items.first { !$0.isSeparatorItem && CueRowMenu.Item.allCases[$0.tag] == item })
+            let entry = try XCTUnwrap(
+                m.items.first {
+                    CueRowMenu.Item.allCases.indices.contains($0.tag) && CueRowMenu.Item.allCases[$0.tag] == item
+                })
             let target = try XCTUnwrap(entry.target as? CueListViewController)
             XCTAssertTrue(target === b.vc)
             _ = target.perform(try XCTUnwrap(entry.action), with: entry)
