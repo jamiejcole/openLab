@@ -825,7 +825,11 @@ fn a_length_made_unknown_is_forgotten_playing_or_paused() {
         );
         assert!(stale.is_empty(), "{stale:?}");
         if !paused {
-            assert_eq!(rig.engine.next_deadline(), Some(1000), "a stale run's is ignored");
+            assert_eq!(
+                rig.engine.next_deadline(),
+                Some(1000),
+                "a stale run's is ignored"
+            );
         }
         rig.at(
             420,
@@ -838,7 +842,10 @@ fn a_length_made_unknown_is_forgotten_playing_or_paused() {
         if paused {
             rig.resume(500, 1);
         }
-        assert!(starts(&rig.tick(2000)).is_empty(), "paused {paused}: the old end is gone");
+        assert!(
+            starts(&rig.tick(2000)).is_empty(),
+            "paused {paused}: the old end is gone"
+        );
         assert_eq!(rig.state(1), CueState::Running, "paused {paused}");
         rig.at(
             2010,

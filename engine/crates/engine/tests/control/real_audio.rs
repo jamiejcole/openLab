@@ -1635,11 +1635,19 @@ fn a_slice_edit_at_the_stream_limit_leaves_the_cue_playing_its_plan() {
         Some(at as u64 + 96_000),
         "the old end"
     );
-    let told = warnings(&s.take_outbound())
+    let told: Vec<String> = warnings(&s.take_outbound())
         .into_iter()
-        .filter(|w| matches!(w, WireWarning::Notice { code, .. } if code == "move_delayed"))
-        .count();
-    assert_eq!(told, 1);
+        .filter_map(|w| match w {
+            WireWarning::Notice { code, message, .. } if code == "move_delayed" => Some(message),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(told.len(), 1, "{told:?}");
+    // The cause is the stream that could not be made, not a slow read.
+    assert!(
+        told[0].contains("could not be streamed") && !told[0].contains("in time"),
+        "{told:?}"
+    );
     s.run(3 * u64::from(R48));
     assert_plays(
         &s,
@@ -2278,4 +2286,215 @@ fn integrated_fades_follow_each_curve_sample_by_sample() {
         );
         assert!(out[at + len..].iter().all(|&v| v == 0.0), "{curve:?}");
     }
+}
+
+/// Cue 10 (see [`three_slices`]) with slice 1 played four times, auto-following cue 11 on
+/// output 1, 6000 frames into slice 1's second pass, then `edit` made while it is paused or
+/// just before the pause (`edit` pauses it, and returns the sample it paused on); resumed, it
+/// must play `plan` (file frames) on from where it froze, end where that plan does and
+/// auto-follow once there.
+fn assert_resumed_in(
+    edit: impl FnOnce(&mut OfflineShow) -> usize,
+    plan: &[std::ops::Range<usize>],
+) {
+    let mut c = three_slices(10, [ONCE, PlayCount::from(4), ONCE], false);
+    c.continue_mode = ContinueMode::AutoFollow;
+    let mut s = app_show(&[c, audio(11, &dc_wav(4_800), 1)], R48);
+    let at = go_app(&mut s);
+    s.run(24_000 + 24_000 + 6_000);
+    let paused = edit(&mut s);
+    assert_eq!(state(&s, 10), CueState::Paused);
+    let played = paused - at;
+    let plan: Vec<usize> = plan.iter().cloned().flatten().collect();
+    let left = plan.len() - played;
+    let resumed = s.now() as usize;
+    s.transport(TransportAction::Resume { cue: id(10) });
+    s.run(4 * u64::from(R48));
+    // Past the resume's declick, the frames after the pause point in the plan.
+    let out = s.channel(0);
+    let heard = frames_heard(&out, resumed + 480, left - 480);
+    assert_eq!(heard, plan[played + 480..], "resumed in the plan");
+    assert!(out[resumed + left..].iter().all(|&v| v == 0.0));
+    assert_eq!(state(&s, 10), CueState::Idle);
+    followed_once_at(&s, resumed + left, "resumed");
+    assert_eq!(s.stalls(), 0);
+}
+
+/// #886 review H2: two count changes while the cue is paused: the resume plays the second,
+/// counted from the pass under way, and ends where it does. Set to loop until devamped by
+/// the second, the cue loops on past every old end.
+#[test]
+fn a_second_loop_count_change_while_paused_is_the_one_heard_on_the_resume() {
+    let plan = [0..24_000, 24_000..48_000, 24_000..48_000, 48_000..96_000];
+    assert_resumed_in(
+        |s| {
+            let paused = s.now() as usize;
+            s.transport(TransportAction::Pause { cue: id(10) });
+            s.run(Q as u64);
+            set_counts(s, 10, [ONCE, PlayCount::from(3), ONCE]);
+            s.run(Q as u64);
+            set_counts(s, 10, [ONCE, PlayCount::from(2), ONCE]);
+            s.run(Q as u64);
+            paused
+        },
+        &plan,
+    );
+
+    let c = three_slices(10, [ONCE, PlayCount::from(4), ONCE], false);
+    let mut s = app_show(&[c], R48);
+    go_app(&mut s);
+    s.run(24_000 + 24_000 + 6_000);
+    s.transport(TransportAction::Pause { cue: id(10) });
+    s.run(Q as u64);
+    set_counts(&mut s, 10, [ONCE, PlayCount::from(3), ONCE]);
+    s.run(Q as u64);
+    set_counts(&mut s, 10, [ONCE, ENDLESS, ONCE]);
+    s.run(Q as u64);
+    let resumed = s.now() as usize;
+    s.transport(TransportAction::Resume { cue: id(10) });
+    s.run(5 * u64::from(R48));
+    assert_eq!(state(&s, 10), CueState::Running, "loops past the old ends");
+    let out = s.channel(0);
+    assert_eq!(
+        frames_heard(&out, resumed + 4 * u64::from(R48) as usize, 1)[0] / 24_000,
+        1,
+        "still in the loop"
+    );
+}
+
+/// #886 review M1: a count changed, then the cue paused before the new plan takes over (0.1 s
+/// after the edit): the resume plays the edit from where the sound froze, not the old plan.
+#[test]
+fn a_count_changed_then_paused_before_it_takes_over_is_heard_on_the_resume() {
+    let plan = [0..24_000, 24_000..48_000, 24_000..48_000, 48_000..96_000];
+    assert_resumed_in(
+        |s| {
+            set_counts(s, 10, [ONCE, PlayCount::from(2), ONCE]);
+            s.run(B);
+            let paused = s.now() as usize;
+            s.transport(TransportAction::Pause { cue: id(10) });
+            s.run(Q as u64);
+            paused
+        },
+        &plan,
+    );
+}
+
+/// #886 review M1: a devamp answered before a count edit takes over (0.1 s after the edit): the
+/// sound leaves the loop at the end of the pass into the edited plan, here a slice now looping
+/// until devamped, and the cue runs on there (the old plan's end is not kept).
+#[test]
+fn a_devamp_before_a_count_edit_takes_over_leaves_into_the_edited_plan() {
+    let vamp = three_slices(10, [ENDLESS, ONCE, ONCE], false);
+    let devamp = cue(
+        12,
+        CueKind::Devamp {
+            target: Some(id(10)),
+            start_next_cue: false,
+            stop_target_when_slice_ends: false,
+            devamp_mode: openlab_core::DevampMode::CurrentSlice,
+        },
+    );
+    let mut s = app_show(&[vamp, devamp], R48);
+    let at = crate::show::start(&mut s, 10) as usize;
+    // Into the second pass of the loop, the edit, then the devamp.
+    s.run(30_000);
+    set_counts(&mut s, 10, [ENDLESS, ENDLESS, ONCE]);
+    s.run(B);
+    crate::show::start(&mut s, 12);
+    s.run(3 * u64::from(R48));
+    assert_heard(
+        &s,
+        at,
+        &[
+            0..24_000,
+            0..24_000,
+            24_000..48_000,
+            24_000..48_000,
+            24_000..48_000,
+        ],
+        "the loop left into the edited plan",
+    );
+    assert_eq!(state(&s, 10), CueState::Running, "the old end is not kept");
+    assert_eq!(s.stalls(), 0);
+}
+
+/// A playing cue pointed at another file (a relink) plays its own file on to its end; a count
+/// edited after that does not move it onto the new file mid-play: it plays its old file and
+/// plan to their end, sample-exact.
+#[test]
+fn a_count_edited_after_a_relink_of_the_playing_file_plays_the_old_file_on() {
+    let c = three_slices(10, [ONCE, PlayCount::from(4), ONCE], false);
+    let mut s = app_show(&[c], R48);
+    let at = go_app(&mut s);
+    s.run(24_000 + 6_000);
+    let other = dc_wav(4 * R48 as usize);
+    let rid = s.request_id();
+    let replies = s.send(ClientMessage::Command {
+        id: rid,
+        command: Box::new(openlab_core::Command::SetCueProperty {
+            id: id(10),
+            property: openlab_core::CueProperty::Media {
+                value: Some(openlab_core::MediaRef::new(other.to_str().unwrap())),
+            },
+        }),
+        coalesce: None,
+    });
+    assert!(
+        replies.iter().any(|m| matches!(
+            m,
+            ServerMessage::Result {
+                outcome: Outcome::Ok(_),
+                ..
+            }
+        )),
+        "{replies:?}"
+    );
+    s.settle_media();
+    set_counts(&mut s, 10, [ONCE, ENDLESS, ONCE]);
+    s.run(3 * u64::from(R48));
+    assert_plays(
+        &s,
+        at,
+        &[
+            0..24_000,
+            24_000..48_000,
+            24_000..48_000,
+            24_000..48_000,
+            24_000..48_000,
+            48_000..96_000,
+        ],
+        "the old file and plan",
+    );
+    assert_eq!(state(&s, 10), CueState::Idle);
+}
+
+/// A count edit undone before it takes over (0.1 s after it): the cue plays its plan as it
+/// was, and an end time moved after that cuts that plan where the new end is, sample-exact.
+#[test]
+fn a_count_edit_undone_before_it_takes_over_leaves_the_plan_as_it_was() {
+    let c = three_slices(10, [ONCE, PlayCount::from(4), ONCE], false);
+    let mut s = app_show(&[c], R48);
+    let at = go_app(&mut s);
+    s.run(24_000 + 24_000 + 6_000);
+    set_counts(&mut s, 10, [ONCE, PlayCount::from(2), ONCE]);
+    s.run(B);
+    set_counts(&mut s, 10, [ONCE, PlayCount::from(4), ONCE]);
+    s.run(u64::from(R48));
+    set_end(&mut s, 10, Some(1.75));
+    s.run(3 * u64::from(R48));
+    assert_plays(
+        &s,
+        at,
+        &[
+            0..24_000,
+            24_000..48_000,
+            24_000..48_000,
+            24_000..48_000,
+            24_000..48_000,
+            48_000..84_000,
+        ],
+        "the plan as it was, cut at the new end",
+    );
+    assert_eq!(state(&s, 10), CueState::Idle);
 }

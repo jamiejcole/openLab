@@ -278,6 +278,11 @@ impl Scale {
         self.local
     }
 
+    /// The master clock's rate.
+    pub(super) fn master_rate(self) -> u32 {
+        self.master
+    }
+
     /// Both clocks run at one rate: every conversion is the count itself.
     pub(super) fn is_same(self) -> bool {
         self.master == self.local
@@ -362,9 +367,10 @@ struct MovePlan {
     shown: u64,
     /// The drift the old voice's run carried by then (see [`VoiceRec::carried_drift`]).
     carried_drift: i64,
-    /// What the table was planned from when it follows its cue's edited plan
-    /// (`replan::replan_plan`); `None`: the old voice's plan goes on.
+    /// What the table was planned from: the old voice's plan, or its cue's edited plan.
     planned: Option<Box<Planned>>,
+    /// It follows its cue's edited plan (`replan::replan_plan`), not the old voice's.
+    edited: bool,
     /// The new plan starts on a seam of its own at the swap (see [`VoiceRec::hard_swap`]).
     seam: bool,
 }
@@ -384,7 +390,8 @@ fn move_plan(o: &VoiceRec, swap: SampleTime) -> Option<MovePlan> {
         offset: here,
         shown: o.shown.saturating_add(played),
         carried_drift: o.carried_drift.saturating_add(o.drift),
-        planned: None,
+        planned: o.planned.clone(),
+        edited: false,
         seam: false,
     })
 }
@@ -392,14 +399,20 @@ fn move_plan(o: &VoiceRec, swap: SampleTime) -> Option<MovePlan> {
 impl VoiceRec {
     /// Takes `plan` as what this move to another device plays, the core counting the run
     /// `counted` frames in on its swap.
-    fn take_move_plan(&mut self, plan: MovePlan, counted: u64) {
+    fn take_move_plan(&mut self, plan: MovePlan, counted: u64, fx: &mut Effects) {
         self.offset = plan.offset;
         self.rest = Some((plan.table, plan.rate));
         self.shown = plan.shown;
         self.delay = counted.saturating_sub(plan.offset);
         self.carried_drift = plan.carried_drift;
-        if plan.planned.is_some() {
-            self.planned = plan.planned;
+        self.planned = plan.planned;
+        // An edited plan: a length told for the run before (a device move's, the old voice's
+        // after a devamp) is not this plan's. The voice tells its own as it starts.
+        if plan.edited && !self.preview {
+            fx.feedback.push(Input::ActionLengthUnknown {
+                cue: self.cue,
+                run: self.run,
+            });
         }
         self.hard_swap = plan.seam;
     }
@@ -520,6 +533,17 @@ pub struct Voices {
     freed: bool,
     /// While set, starts are held with this sequence (`Voices::apply_gated`).
     gating: Option<u64>,
+}
+
+/// Why a move could not be made in step (`Voices::give_up_move`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum GiveUp {
+    /// Nothing of the old voice is left by the swap: not tried again.
+    Ended,
+    /// Its stream was not ready by `swap_limit`.
+    Late,
+    /// Its stream could not be made (the open-stream limit).
+    NoStream,
 }
 
 /// Why a voice could not be prepared.

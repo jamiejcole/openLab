@@ -6484,3 +6484,123 @@ fn i1_an_imported_audio_patch_matched_to_the_system_output_keeps_it_however_many
     );
     assert_eq!(problems, vec![openlab_core::CueProblem::NoMedia]);
 }
+
+/// Cue 1's slices become one marker at `secs`, the slice before it looping until devamped
+/// and the rest played once, by the edit the app's Time & Loops tab sends.
+fn set_loop_at(s: &mut DeviceShow, secs: f64) {
+    let rid = s.request_id();
+    let json = format!(
+        r#"{{"type":"command","id":{},"command":{{"type":"set_cue_property","id":"{}","property":{{"type":"kind_fields","value":{{"slices":[{{"time":{secs},"play_count":0}}],"last_slice_play_count":1}}}}}}}}"#,
+        rid.0,
+        id(1).0
+    );
+    let replies = s.send(openlab_core::protocol::decode_client(&json).unwrap());
+    assert!(
+        replies.iter().any(|m| matches!(
+            m,
+            ServerMessage::Result {
+                outcome: Outcome::Ok(_),
+                ..
+            }
+        )),
+        "{replies:?}"
+    );
+}
+
+/// What cue 1 (a [`ramp`] looping its first 2400 frames) plays at the end of the run: on the
+/// new device the loop, on the old one nothing (no voice left behind), and cue 1 still runs
+/// with its auto-follow never fired.
+fn assert_loops_on_dev2(s: &DeviceShow, msgs: &[ServerMessage], what: &str) {
+    let unit = 1.0 / 1_048_576.0;
+    let two = s.device_channel(DEV2, 0);
+    let tail = &two[two.len() - 400..];
+    assert!(
+        tail.iter().all(|&v| v > 0.0 && v <= 2400.0 * unit),
+        "{what}: not the loop on the new device: {:?}",
+        heard(tail)
+    );
+    let one = s.device_channel(DEV, 0);
+    assert!(
+        heard(&one[one.len() - 400..]).is_empty(),
+        "{what}: still heard on the old device"
+    );
+    assert_eq!(
+        s.control().engine().state(id(1)),
+        CueState::Running,
+        "{what}"
+    );
+    assert!(
+        states(msgs, id(2)).is_empty(),
+        "{what}: cue 2 auto-followed"
+    );
+}
+
+/// #886 review H1: a loop set on a playing cue while its patch's move to another device waits
+/// to swap (or the move made while the edit waits): the cue loops on the new device past the
+/// old end. Its auto-follow does not fire there, and no voice is left on the old device.
+#[test]
+fn a_loop_set_while_a_device_move_waits_to_swap_loops_on_the_new_device() {
+    for edit_first in [true, false] {
+        let what = format!("edit first {edit_first}");
+        let mut first = audio(1, &wav(&ramp(3000)), 0);
+        first.continue_mode = ContinueMode::AutoFollow;
+        let mut s = two_device_show(vec![first, audio(2, &wav(&dc(400, 0.5)), 0)]);
+        start(&mut s, 1);
+        s.run(BLOCK * 10);
+        if edit_first {
+            set_loop_at(&mut s, 0.3);
+            map_patch(&mut s, patch_id(), DEV2_NAME);
+        } else {
+            map_patch(&mut s, patch_id(), DEV2_NAME);
+            set_loop_at(&mut s, 0.3);
+        }
+        let mut msgs = Vec::new();
+        for _ in 0..120 {
+            s.run(BLOCK);
+            msgs.extend(s.take_outbound());
+        }
+        assert_loops_on_dev2(&s, &msgs, &what);
+    }
+}
+
+/// #886 review H1: a loop edit that could not be followed (the open-stream limit) waits to be
+/// tried again when the cue is paused and its patch moved to another device: the paused move
+/// takes the edit, and after the resume the cue loops on the new device past the old end, its
+/// auto-follow not fired.
+#[test]
+fn a_paused_cue_moved_to_another_device_with_a_loop_edit_waiting_loops_after_the_resume() {
+    let mut first = audio(1, &wav(&ramp(3000)), 0);
+    first.continue_mode = ContinueMode::AutoFollow;
+    let mut s = two_patch_show_with(
+        vec![first, audio(2, &wav(&dc(400, 0.5)), 0)],
+        DEV2_NAME,
+        vec![listed(DEV, DEV_NAME, 2), listed(DEV2, DEV2_NAME, 2)],
+        |c| {
+            c.prime_cues = 0;
+            c.streamer.max_streams = 1;
+        },
+    );
+    s.wait_output(DEV2_NAME);
+    s.take_outbound();
+    start(&mut s, 1);
+    s.run(BLOCK * 10);
+    set_loop_at(&mut s, 0.3);
+    s.run(BLOCK * 4);
+    let told = warnings(&s.take_outbound())
+        .into_iter()
+        .filter(|w| matches!(w, WireWarning::Notice { code, .. } if code == "move_delayed"))
+        .count();
+    assert_eq!(told, 1, "the edit was given up first");
+    s.transport(TransportAction::Pause { cue: id(1) });
+    s.run(BLOCK);
+    map_patch(&mut s, patch_id(), DEV2_NAME);
+    s.run(BLOCK * 10);
+    assert_eq!(s.control().engine().state(id(1)), CueState::Paused);
+    s.transport(TransportAction::Resume { cue: id(1) });
+    let mut msgs = Vec::new();
+    for _ in 0..120 {
+        s.run(BLOCK);
+        msgs.extend(s.take_outbound());
+    }
+    assert_loops_on_dev2(&s, &msgs, "paused");
+}

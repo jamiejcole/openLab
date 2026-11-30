@@ -37,7 +37,7 @@ impl Voices {
             Action::StopVoice { run, at, fade, .. } | Action::PreviewStop { run, at, fade, .. } => {
                 self.stop(run, at, fade, env.floor, fx);
             }
-            Action::PauseVoice { run, at, .. } => self.pause(run, at, env.floor, fx),
+            Action::PauseVoice { run, at, .. } => self.pause(run, at, env, fx),
             Action::ResumeVoice {
                 cue,
                 run,
@@ -358,8 +358,8 @@ impl Voices {
         let swap_after = r.swap_after;
         let gave_up = r.gave_up;
         // A move following its cue's edited plan plays that plan.
-        let replanning = plan.planned.is_some();
-        let planned = plan.planned.take().or_else(|| r.planned.clone());
+        let replanning = plan.edited;
+        let planned = plan.planned.take();
         r.retry_at = None;
         r.retired = true;
         // The run ends where the old voice would have, wherever the sound is then: its length,
@@ -377,6 +377,12 @@ impl Voices {
                 run,
                 frames: counted.saturating_add(rest),
             });
+        }
+        // A paused device move keeps the run's length in the core (its plan is the same), but
+        // a voice with an edit still to follow (one given up earlier) takes the edited plan
+        // here: the old length goes.
+        if replanning {
+            fx.feedback.push(Input::ActionLengthUnknown { cue, run });
         }
         let replaces = match paused {
             Some(_) => {
@@ -430,7 +436,7 @@ impl Voices {
     /// prepared.
     fn advance_seek(&mut self, id: VoiceId, env: &mut Env<'_>, fx: &mut Effects) {
         if self.recs.get(&id).is_some_and(|r| r.nothing_left) {
-            return self.give_up_move(id, false, env, fx);
+            return self.give_up_move(id, GiveUp::Ended, env, fx);
         }
         let Some(r) = self.recs.get(&id) else { return };
         let Phase::Waiting {
@@ -604,7 +610,7 @@ impl Voices {
     /// Puts a waiting voice into the mixer once it has a stream and a start and is not paused.
     pub(super) fn try_start(&mut self, id: VoiceId, env: &mut Env<'_>, fx: &mut Effects) {
         if self.recs.get(&id).is_some_and(|r| r.nothing_left) {
-            return self.give_up_move(id, false, env, fx);
+            return self.give_up_move(id, GiveUp::Ended, env, fx);
         }
         // Held with a sequence whose pictures are not all open yet.
         if self.recs.get(&id).is_some_and(|r| r.gate.is_some()) {
@@ -696,7 +702,7 @@ impl Voices {
                     // A move following an edit to the cue's slices whose stream cannot be
                     // made (the open-stream limit): the old voice plays on as it was, and the
                     // edit is tried again later.
-                    return self.give_up_move(id, true, env, fx);
+                    return self.give_up_move(id, GiveUp::NoStream, env, fx);
                 }
                 Err(PrepError::Failed) => {
                     // A started voice not yet in the mixer: nothing has played (unless it is a
@@ -911,9 +917,11 @@ impl Voices {
         let next =
             (self.recs.get(&old)).map_or(next, |o| replan::clear_of_seams(o, next, crossfade, env));
         let plan = (self.recs.get(&old)).and_then(|o| replan::plan_move(o, next, env));
-        let late = env.now >= r.swap_limit;
-        let Some(plan) = plan.filter(|_| !late) else {
-            return self.give_up_move(id, late, env, fx);
+        if env.now >= r.swap_limit {
+            return self.give_up_move(id, GiveUp::Late, env, fx);
+        }
+        let Some(plan) = plan else {
+            return self.give_up_move(id, GiveUp::Ended, env, fx);
         };
         // The core's count on the old swap, moved on to the new one.
         let counted = r
@@ -930,15 +938,16 @@ impl Voices {
             *start = Some(next);
             *prepared = None;
         }
-        r.take_move_plan(plan, counted);
+        r.take_move_plan(plan, counted, fx);
     }
 
     /// A move to another device that cannot be made in step: the old voice keeps the run where
     /// it plays (to its end, which it reports), with any devamp sent for the moved one; the
-    /// waiting record and its stream go. Given up because its stream was `late`, the move is
-    /// tried again later ([`MOVE_RETRY`], twice as long after each give-up); the first give-up
-    /// of the run is logged and told the operator.
-    fn give_up_move(&mut self, id: VoiceId, late: bool, env: &Env<'_>, fx: &mut Effects) {
+    /// waiting record and its stream go. Given up because its stream was late or could not be
+    /// made (`why`), the move is tried again later ([`MOVE_RETRY`], twice as long after each
+    /// give-up); the first give-up of the run is logged and told the operator, with its cause.
+    fn give_up_move(&mut self, id: VoiceId, why: GiveUp, env: &Env<'_>, fx: &mut Effects) {
+        let late = why != GiveUp::Ended;
         let now = env.now;
         let Some(r) = self.remove(id) else {
             return;
@@ -996,15 +1005,19 @@ impl Voices {
                 .find_cue(r.cue)
                 .map(|c| c.number.clone().unwrap_or_else(|| c.name.clone()))
                 .unwrap_or_default();
+            let cause = match why {
+                GiveUp::NoStream => "its audio could not be streamed",
+                _ => "its audio file could not be read in time",
+            };
             let message = if replanning {
                 format!(
-                    "cue {name}: its audio file could not be read in time to play the edit to its \
-                     slices; it plays on as it was and the edit is tried again"
+                    "cue {name}: {cause} to play the edit to its slices; it plays on as it was \
+                     and the edit is tried again"
                 )
             } else {
                 format!(
-                    "cue {name}: its audio file could not be read in time to move it to its \
-                     patch's new audio device; it plays on where it was and the move is tried again"
+                    "cue {name}: {cause} to move it to its patch's new audio device; it plays on \
+                     where it was and the move is tried again"
                 )
             };
             fx.warnings.push(message.clone());
@@ -1077,19 +1090,21 @@ impl Voices {
     /// renders when the device is back, so no voice plays one more block. The mixer then holds
     /// the voice `at − date` frames earlier than the engine thinks: that is counted into the
     /// action's length (`delay`) and sent again, so the engine's end stays the voice's.
-    fn pause(&mut self, run: RunId, at: SampleTime, floor: Option<SampleTime>, fx: &mut Effects) {
+    fn pause(&mut self, run: RunId, at: SampleTime, env: &Env<'_>, fx: &mut Effects) {
+        let floor = env.floor;
         let Some(&id) = self.by_run.get(&run) else {
             return;
         };
         let date = self.stop_date(id, at, floor);
-        // A move to another device still waiting: what its voice will play from the pause.
+        // A move still waiting: what its voice will play from the pause (its cue's edited plan
+        // when it follows one).
         let plan_at_pause = self
             .recs
             .get(&id)
             .filter(|r| r.relocated)
             .and_then(|r| r.replaces)
             .and_then(|o| self.recs.get(&o))
-            .and_then(|o| move_plan(o, date));
+            .and_then(|o| replan::plan_move(o, date, env));
         // A seek still waiting: the voice it was to replace fades out (as a pause declicks);
         // the moved voice waits for the resume.
         self.fade_replaced(id, date, floor, fx);
@@ -1135,7 +1150,7 @@ impl Voices {
                     let counted = r.offset.saturating_add(r.delay).saturating_sub(back);
                     *start = Some(date);
                     *prepared = None;
-                    r.take_move_plan(plan, counted);
+                    r.take_move_plan(plan, counted, fx);
                 }
             }
             Phase::Ended => {}

@@ -107,7 +107,7 @@ pub(super) fn replan(here: &Here, old: Option<Slice>, top: &[Slice]) -> Option<V
         && prev.start.saturating_add(prev.frames) == here.file
     {
         let carried = if prev.start == slice_start {
-            done + 1
+            done.saturating_add(1)
         } else {
             1
         };
@@ -166,26 +166,24 @@ pub(super) fn replan(here: &Here, old: Option<Slice>, top: &[Slice]) -> Option<V
 /// then ([`replan`]). `None` when there is nothing to follow, or the new plan cannot take
 /// over (it does not play, or not from there): the voice keeps its plan.
 pub(super) fn replan_plan(o: &VoiceRec, swap: SampleTime, env: &Env<'_>) -> Option<MovePlan> {
-    let edited = edited_plan(o, env)?;
-    let master = env.rate;
+    replan_to(o, edited_plan(o, env)?, env.rate, swap)
+}
+
+/// [`replan_plan`] to the cue's plan `edited` (master clock at `master`), already known to be
+/// edited and to play.
+pub(super) fn replan_to(
+    o: &VoiceRec,
+    edited: Planned,
+    master: NonZeroU32,
+    swap: SampleTime,
+) -> Option<MovePlan> {
     let local = o.scale.local_rate();
     let top = edited.top(master).filter(|t| !t.is_empty())?;
     let top = openlab_audio::rescale(&top, master.get(), local, edited.info().frames_at(local));
     let pos = o.position(swap.max(o.start_at)).unwrap_or(o.offset);
     let played = pos.saturating_sub(o.offset);
     let at = here(&o.table, &o.cuts, o.devamp_stop, o.table_point(played))?;
-    // The slice as the old plan had it, at the voice's rate as its table is.
-    let old = o.planned.as_deref().and_then(|p| {
-        let top = p.top(master)?;
-        let total = p.info().frames_at(local);
-        let top = openlab_audio::rescale(&top, master.get(), local, total);
-        top.into_iter().find(|e| e.index == at.index)
-    });
-    let table = replan(&at, old, &top)?;
-    // It starts with a whole pass that ends where the sound is: a seam of the new plan.
-    let seam = table
-        .first()
-        .is_some_and(|s| s.start.saturating_add(s.frames) == at.file);
+    let (table, seam) = replan_at(&at, o.planned.as_deref(), &top, master, local)?;
     Some(MovePlan {
         table,
         rate: local,
@@ -193,16 +191,71 @@ pub(super) fn replan_plan(o: &VoiceRec, swap: SampleTime, env: &Env<'_>) -> Opti
         shown: o.shown.saturating_add(played),
         carried_drift: o.carried_drift.saturating_add(o.drift),
         planned: Some(Box::new(edited)),
+        edited: true,
+        seam,
+    })
+}
+
+/// [`replan`] from `at`, the slice under way as plan `planned` had it (at the voice's rate
+/// `local`, as its table is), and whether the table starts on a seam: a whole pass that ends
+/// where the sound is.
+fn replan_at(
+    at: &Here,
+    planned: Option<&Planned>,
+    top: &[Slice],
+    master: NonZeroU32,
+    local: u32,
+) -> Option<(Vec<Slice>, bool)> {
+    let old = planned.and_then(|p| {
+        let top = p.top(master)?;
+        let total = p.info().frames_at(local);
+        let top = openlab_audio::rescale(&top, master.get(), local, total);
+        top.into_iter().find(|e| e.index == at.index)
+    });
+    let table = replan(at, old, top)?;
+    let seam = table
+        .first()
+        .is_some_and(|s| s.start.saturating_add(s.frames) == at.file);
+    Some((table, seam))
+}
+
+/// The plan of move `r` waiting with no voice to take over from (paused, its old voice let
+/// go, or resumed and waiting for its stream) once its cue's slices or counts are edited
+/// again: its own table planned again from its start, the slice under way counted as the
+/// plan it follows (`r.planned`) had it. `None`: nothing to follow, or the new plan cannot
+/// take over from there (it keeps its table).
+fn replan_rest(r: &VoiceRec, env: &Env<'_>) -> Option<MovePlan> {
+    let edited = edited_plan(r, env)?;
+    let (rest, local) = r.rest.as_ref()?;
+    let local = *local;
+    let master = env.rate;
+    let top = edited.top(master).filter(|t| !t.is_empty())?;
+    let top = openlab_audio::rescale(&top, master.get(), local, edited.info().frames_at(local));
+    let at = here(rest, &[], false, 0)?;
+    let (table, seam) = replan_at(&at, r.planned.as_deref(), &top, master, local)?;
+    Some(MovePlan {
+        table,
+        rate: local,
+        offset: r.offset,
+        shown: r.shown,
+        carried_drift: r.carried_drift,
+        planned: Some(Box::new(edited)),
+        edited: true,
         seam,
     })
 }
 
 /// What `o`'s table would be planned from now, when its Audio cue's slices or counts are no
-/// longer what it was planned with and the new ones play.
+/// longer what it was planned with and the new ones play. A voice whose cue was pointed at
+/// another file since it started plays its own file on to its end: the voice that would take
+/// over reads the cue's file, so it keeps its plan.
 fn edited_plan(o: &VoiceRec, env: &Env<'_>) -> Option<Planned> {
     let planned = o.planned_now()?;
     let cue = cue_of(env, o.cue)?;
-    if !matches!(cue.kind, CueKind::Audio { .. }) {
+    let CueKind::Audio { media, .. } = &cue.kind else {
+        return None;
+    };
+    if media.as_ref().map(|m| m.as_str()) != o.media.as_deref() {
         return None;
     }
     let spec = plan_spec(&cue.kind)?;
@@ -292,9 +345,11 @@ impl Voices {
     /// `cue`'s slices or counts may have been edited: each of its show voices that plays an
     /// older plan of them follows the new one, if it plays (`Input::PlanEdited`, the cue
     /// engine then moves the voice). A move already waiting to swap in is planned again by a
-    /// lead from where the sound is then; a start not in the mixer yet (a seek waiting for its
-    /// stream to fill, a cue loaded) gets its stream prepared again. A voice whose run the cue
-    /// engine no longer runs (`runs`), a preview, or one in a Video cue keeps its plan.
+    /// lead from where the sound is then, and a paused one from where it froze; either makes
+    /// the cue engine forget a length told for the old plan. A start not in the mixer yet (a
+    /// seek waiting for its stream to fill, a cue loaded) gets its stream prepared again. A
+    /// voice whose run the cue engine no longer runs (`runs`), a preview, one in a Video cue,
+    /// or one whose cue now names another file keeps its plan.
     pub fn follow_plan(&mut self, cue: CueId, runs: Held<'_>, env: &mut Env<'_>, fx: &mut Effects) {
         let mut ids: Vec<VoiceId> = (self.recs.iter())
             .filter(|(_, r)| r.cue == cue && !r.preview)
@@ -324,6 +379,20 @@ impl Voices {
                         r.swap_limit = r.swap_limit.max(limit);
                     }
                     self.replan_move(id, env, fx);
+                }
+                // A move with no voice playing to take over from (paused, the voice it moved
+                // from let go): its own table is planned again; its stream is read again.
+                Phase::Waiting { start: Some(_), .. } if r.relocated && r.rest.is_some() => {
+                    let Some(plan) = replan_rest(r, env) else {
+                        continue;
+                    };
+                    let counted = r.offset.saturating_add(r.delay);
+                    if let Some(r) = self.recs.get_mut(&id) {
+                        if let Phase::Waiting { prepared, .. } = &mut r.phase {
+                            *prepared = None;
+                        }
+                        r.take_move_plan(plan, counted, fx);
+                    }
                 }
                 // One with no stream yet prepares it from the new plan when it does.
                 Phase::Waiting {
