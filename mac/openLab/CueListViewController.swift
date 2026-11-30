@@ -889,6 +889,16 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
         onSelectionChange?(selectedIDs())
     }
 
+    /// A cue chosen in another view of this list (the sidebar's tree), as a click on its row here: selected
+    /// and scrolled to with the groups above it opened, the inspector told, and with the playhead locked to
+    /// the selection the playhead goes to it, also when it was already the one selected (the playhead may
+    /// have moved on under a highlight held while text was typed).
+    func choose(_ id: ModelID) {
+        guard let node = nodes[id] else { return }
+        selectAsUser([id])
+        rowClicked(outlineView.row(forItem: node))
+    }
+
     /// The list to show: the chosen one while it exists, else the first.
     private func shownList() -> CueList? {
         let lists = store.model?.cueLists ?? []
@@ -2061,19 +2071,8 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
 
     // MARK: Cell content
 
-    /// The state a cue shows: its run state, else broken when it has static problems. A cue its lost
-    /// device stopped reads paused, with the loss as its detail.
-    func displayState(_ id: ModelID) -> (state: WireCueState, detail: String?) {
-        let run = store.cueStates[id]
-        let problems = store.problems[id] ?? []
-        let state = run?.state ?? (problems.isEmpty ? .idle : .broken)
-        if state == .paused, let reason = run?.reason { return (state, ProblemText.pausedReason(reason)) }
-        guard state == .broken else { return (state, nil) }
-        let detail = CueStateStyle.brokenDetail(
-            reason: run?.reason, problems: problems, groupWarning: store.groupWarnings.contains(id),
-            label: WarningRows.labeler(store.model))
-        return (state, detail)
-    }
+    /// The state a cue shows (`WorkspaceStore.displayState`).
+    func displayState(_ id: ModelID) -> (state: WireCueState, detail: String?) { store.displayState(id) }
 
     // MARK: Time column headers
 

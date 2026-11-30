@@ -1725,6 +1725,20 @@ final class PlayheadFlowTests: XCTestCase {
         XCTAssertEqual(
             all.filter { status($0, 0) == loc("cue.playhead") }, id.map { [$0] } ?? [], file: file, line: line)
         XCTAssertEqual(wc.masthead.standbyField.stringValue, try standbyText(id), file: file, line: line)
+        // The sidebar's tree, with this list open in it, draws the same cue as the list and the store: it
+        // keeps no selection of its own (with nothing selected it highlights the list's own row).
+        if wc.sidebar.openLists.contains(list) {
+            XCTAssertEqual(treeHighlight, id, "the sidebar's tree highlights the same cue", file: file, line: line)
+            XCTAssertEqual(wc.sidebar.listTable.selectedRowIndexes.count, 1, file: file, line: line)
+        }
+    }
+
+    /// The cue whose row the sidebar's tree highlights; nil for a list's row or none.
+    var treeHighlight: ModelID? {
+        let side = wc.sidebar
+        let row = side.listTable.selectedRow
+        guard side.listRows.indices.contains(row), case .cue(_, let id, _) = side.listRows[row] else { return nil }
+        return id
     }
 
     // MARK: #489: the selection follows the playhead
@@ -1863,6 +1877,214 @@ final class PlayheadFlowTests: XCTestCase {
         try await space()
         await assertEventually { running(cues[2]) }
         try await assertAllOn(nil)
+    }
+
+    // MARK: #879: the sidebar's cue tree draws the list's selection and chooses as a click in the list does
+
+    /// The sidebar shown on its Cue Lists tab with the workspace's list opened by its triangle.
+    private func openTree() throws {
+        wc.setVisible(.sidebar, true)
+        wc.sidebar.showTab(0)
+        wc.window?.layoutIfNeeded()
+        let side = wc.sidebar
+        let row = try XCTUnwrap(side.listRows.firstIndex(of: .list(0)))
+        let cell = try XCTUnwrap(side.listTable.view(atColumn: 0, row: row, makeIfNecessary: true) as? CueListNameCell)
+        cell.disclosure.performClick(nil)
+        XCTAssertTrue(side.openLists.contains(list), "the list is open in the tree")
+    }
+
+    private func treeRow(_ id: ModelID) -> Int? {
+        wc.sidebar.listRows.firstIndex { if case .cue(_, let c, _) = $0 { return c == id } else { return false } }
+    }
+
+    /// A click on `id`'s row of the tree: the table highlights a row it did not already, then sends its
+    /// action for the clicked row (a built press cannot drive the table's own mouse tracking).
+    private func treeClick(_ id: ModelID) throws {
+        let row = try XCTUnwrap(treeRow(id))
+        let table = wc.sidebar.listTable
+        if table.selectedRow != row { table.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false) }
+        XCTAssertTrue(table.target === wc.sidebar)
+        XCTAssertEqual(table.action, #selector(SidebarViewController.listClicked))
+        wc.sidebar.rowClicked(row)
+    }
+
+    /// Esc as the key monitor takes it, then the show runs until the panic has stopped every cue.
+    private func escape() async throws {
+        _ = app.handleKeyDown(try key("\u{1B}", code: 53))
+        await assertEventually("the panic stopped every cue") {
+            try? await self.play(0.5)
+            return self.store.cueStates.values.allSatisfy { !$0.state.isActive }
+        }
+    }
+
+    /// Whether the tree draws `id`'s row in its visible part.
+    private func treeShows(_ id: ModelID) -> Bool {
+        guard let row = treeRow(id) else { return false }
+        let table = wc.sidebar.listTable
+        return table.rows(in: table.visibleRect).contains(row)
+    }
+
+    /// The owner's steps: click cue 1 in the list, then in the tree; GO; Esc; click cue 1 in the tree
+    /// again; GO. The tree's row still looked chosen, and choosing a cue there selected it without moving
+    /// the playhead, so the second GO started cue 2.
+    func testTheStepsAboveTheSecondGoStartsQ1AndTheListAndTreeShowQ1ThenQ2AsStandby() async throws {
+        try await threeCues()
+        try openTree()
+        click(cues[0])
+        try await assertAllOn(cues[0])
+        try treeClick(cues[0])
+        try await assertAllOn(cues[0])
+        try await space()
+        await assertEventually { running(cues[0]) }
+        try await assertAllOn(cues[1])
+        try await escape()
+        try treeClick(cues[0])
+        try await assertAllOn(cues[0])
+        try await space()
+        await assertEventually("the second GO started cue 1") { running(cues[0]) }
+        XCTAssertFalse(running(cues[1]), "cue 2 did not start")
+        try await assertAllOn(cues[1])
+    }
+
+    /// GO moves the playhead: the tree's highlight moves with the list's on every GO, scrolled into view
+    /// when the tree had been scrolled away, and onto a cue inside a group the list had closed.
+    func testGoMovesTheTreesHighlightWithTheListsEveryTimeWhileScrolledOrAGroupIsCollapsed()
+        async throws
+    {
+        try await groupWorkspace(["start_first_and_enter"])
+        // Enough cues after the group that the tree, in the least window, scrolls.
+        var more: [ModelID] = []
+        for _ in 0..<30 {
+            let added = await wc.editor.add(.memo, at: (parent: nil, index: 2 + more.count))
+            more.append(try XCTUnwrap(added))
+        }
+        await sync()
+        wc.window?.setFrame(NSRect(x: 0, y: 0, width: 800, height: 500), display: false)
+        try openTree()
+        click(group)
+        try await assertAllOn(group)
+        let table = wc.sidebar.listTable
+        XCTAssertGreaterThan(table.bounds.height, try XCTUnwrap(table.enclosingScrollView).contentSize.height)
+        // The list's group is closed and the tree is scrolled to its end, away from the group.
+        wc.cueList.outlineView.collapseItem(wc.cueList.node(group))
+        table.scrollRowToVisible(table.numberOfRows - 1)
+        XCTAssertFalse(treeShows(group))
+        try await space()
+        await assertEventually { running(child1) }
+        try await assertAllOn(child2)
+        XCTAssertTrue(treeShows(child2), "the tree scrolled to the cue standing by")
+        try await space()
+        try await assertAllOn(cue2)
+        XCTAssertTrue(treeShows(cue2))
+        for next in more.prefix(3) {
+            table.scrollRowToVisible(table.numberOfRows - 1)
+            try await space()
+            try await assertAllOn(next)
+            XCTAssertTrue(treeShows(next))
+        }
+    }
+
+    /// A click on the tree's row that already looks chosen moves the selection and the playhead to it,
+    /// after the playhead moved on by itself (another client) while the tree kept the highlight.
+    func testClickingARowInTheTreeThatAlreadyLooksSelectedMovesSelectionAndPlayheadToThatCue() async throws {
+        try await threeCues()
+        try openTree()
+        try treeClick(cues[1])
+        try await assertAllOn(cues[1])
+        // Typing in the inspector holds the list's (and so the tree's) selection while the playhead moves.
+        let window = try XCTUnwrap(wc.window)
+        XCTAssertTrue(window.makeFirstResponder(wc.inspector.nameField))
+        try await moveElsewhere(to: cues[2])
+        await assertEventually { self.store.playheads[self.list] == self.cues[2] }
+        XCTAssertEqual(treeHighlight, cues[1], "the tree still highlights cue 2")
+        XCTAssertTrue(window.makeFirstResponder(wc.sidebar.listTable))
+        try treeClick(cues[1])
+        try await assertAllOn(cues[1])
+        try await space()
+        await assertEventually { running(cues[1]) }
+        XCTAssertFalse(running(cues[2]))
+        try await assertAllOn(cues[2])
+    }
+
+    /// The list, the tree, the inspector, the standby line and the store name one cue after each of the
+    /// flows above: a click in the list or the tree, GO, Esc, an arrow key in the tree, a move made by
+    /// another client, and choosing the list's own row.
+    func testNoOtherViewKeepsItsOwnCopyOfTheSelectedCueOrPlayhead() async throws {
+        try await threeCues()
+        try openTree()
+        func agree(_ id: ModelID, line: UInt = #line) async throws {
+            try await assertAllOn(id, line: line)
+            XCTAssertEqual(wc.inspector.selection, [id], "the inspector shows it", line: line)
+        }
+        try treeClick(cues[2])
+        try await agree(cues[2])
+        click(cues[0])
+        try await agree(cues[0])
+        try await space()
+        try await agree(cues[1])
+        try await escape()
+        try await agree(cues[1])
+        try treeClick(cues[0])
+        try await agree(cues[0])
+        let table = wc.sidebar.listTable
+        XCTAssertTrue(try XCTUnwrap(wc.window).makeFirstResponder(table))
+        let down = try key(String(UnicodeScalar(NSDownArrowFunctionKey)!), code: 125, [.numericPad, .function])
+        if let passed = app.handleKeyDown(down) { table.keyDown(with: passed) }
+        try await agree(cues[1])
+        try await moveElsewhere(to: cues[2])
+        try await agree(cues[2])
+        // The list's own row shows the list in the inspector; the cue rows still choose cues after it.
+        wc.sidebar.rowClicked(try XCTUnwrap(wc.sidebar.listRows.firstIndex(of: .list(0))))
+        XCTAssertFalse(wc.inspector.cueListView.isHidden, "the list's row shows the list")
+        try treeClick(cues[0])
+        XCTAssertTrue(wc.inspector.cueListView.isHidden, "a cue row shows the cue")
+        try await agree(cues[0])
+    }
+
+    /// Up and Down with the keys in the tree: the list's highlight, the standby line and the inspector
+    /// follow, and GO starts the cue they reached.
+    func testArrowKeysInTheTreeTheMainListStandbyLineAndInspectorFollow() async throws {
+        try await threeCues()
+        try openTree()
+        let table = wc.sidebar.listTable
+        let window = try XCTUnwrap(wc.window)
+        XCTAssertTrue(window.makeFirstResponder(table))
+        try treeClick(cues[0])
+        try await assertAllOn(cues[0])
+        func press(_ chars: String, _ code: UInt16) throws {
+            let e = try key(chars, code: code, [.numericPad, .function])
+            if let passed = app.handleKeyDown(e) { table.keyDown(with: passed) }
+        }
+        try press(String(UnicodeScalar(NSDownArrowFunctionKey)!), 125)
+        try await assertAllOn(cues[1])
+        XCTAssertEqual(wc.inspector.selection, [cues[1]], "the inspector shows cue 2")
+        try press(String(UnicodeScalar(NSDownArrowFunctionKey)!), 125)
+        try await assertAllOn(cues[2])
+        XCTAssertEqual(wc.inspector.selection, [cues[2]])
+        try press(String(UnicodeScalar(NSUpArrowFunctionKey)!), 126)
+        try await assertAllOn(cues[1])
+        XCTAssertEqual(wc.inspector.selection, [cues[1]])
+        XCTAssertTrue(window.firstResponder === table, "the keys stay in the tree")
+        try await space()
+        await assertEventually { running(cues[1]) }
+        try await assertAllOn(cues[2])
+    }
+
+    /// A digit typed while the tree has focus is no transport key; it must not pick the row whose cue
+    /// number starts with it, which would move the playhead there.
+    func testATypedDigitInTheTreeLeavesTheSelectionAndPlayhead() async throws {
+        try await threeCues()
+        try openTree()
+        let table = wc.sidebar.listTable
+        let window = try XCTUnwrap(wc.window)
+        XCTAssertTrue(window.makeFirstResponder(table))
+        try treeClick(cues[0])
+        try await assertAllOn(cues[0])
+        let e = try key("3", code: 20)
+        if let passed = app.handleKeyDown(e) { table.keyDown(with: passed) }
+        await sync()
+        await settle()
+        try await assertAllOn(cues[0])
     }
 
     // MARK: Selected-cue keys come from the model

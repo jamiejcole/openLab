@@ -19,24 +19,31 @@ final class ActiveCueButton: NSButton {
     }
 }
 
-/// The bar across the foot of an Active Cues row: filled from the left to `doubleValue` (0 to 1). It draws
-/// the value it is given at once; a system progress indicator eases toward it, so it lags a cue whose pass
-/// starts again.
+/// The thin bar across the foot of an Active Cues row: filled from the left to `doubleValue` (0 to 1), green
+/// while the cue plays and yellow while it is paused (`fill`), as QLab colours its progress. It draws the value
+/// it is given at once; a system progress indicator eases toward it, so it lags a cue whose pass starts again.
 final class ActiveCueBar: NSView {
+    static let height: CGFloat = 4
+
     var doubleValue: Double = 0 {
         didSet { if doubleValue != oldValue { needsDisplay = true } }
     }
+    var fill: NSColor = .systemGreen {
+        didSet { if fill != oldValue { needsDisplay = true } }
+    }
 
-    override var intrinsicContentSize: NSSize { NSSize(width: NSView.noIntrinsicMetric, height: 6) }
+    override var intrinsicContentSize: NSSize { NSSize(width: NSView.noIntrinsicMetric, height: Self.height) }
 
     override func draw(_ dirtyRect: NSRect) {
-        let track = NSBezierPath(roundedRect: bounds, xRadius: 3, yRadius: 3)
+        NSBezierPath.clip(bounds)
+        let radius = bounds.height / 2
+        let track = NSBezierPath(roundedRect: bounds, xRadius: radius, yRadius: radius)
         NSColor.quaternaryLabelColor.setFill()
         track.fill()
         let width = bounds.width * CGFloat(min(1, max(0, doubleValue)))
         guard width >= 1 else { return }
         track.addClip()
-        NSColor.controlAccentColor.setFill()
+        fill.setFill()
         NSBezierPath(rect: NSRect(x: bounds.minX, y: bounds.minY, width: width, height: bounds.height)).fill()
     }
 }
@@ -105,13 +112,23 @@ final class ActiveCueCell: NSTableCellView {
 }
 
 /// One Cue Lists row: a list's name with a triangle that opens it, or under an open list one of its
-/// cues (number, then name), set in by its depth. Text is cut short when the sidebar is narrow.
+/// cues (number, then name), set in by its depth. A status column at the row's left edge holds a cue's
+/// state mark, the one the cue list draws (`showState`), so every row's mark lines up whatever its depth.
+/// Text is cut short when the sidebar is narrow.
 final class CueListNameCell: NSTableCellView {
+    /// The mark's side, as the cue list draws it; the status column is the mark and a margin each side.
+    static let markWidth: CGFloat = 16
+    static let statusWidth: CGFloat = markWidth + 8
+
     let name = NSTextField(labelWithString: "")
     let disclosure = NSButton()
+    /// The cue's state mark; hidden for a list row and an idle cue.
+    let stateMark = NSImageView()
+    /// The shown mark's picture and colour, kept so a highlighted row can draw it in its text colour.
+    private var tint: (image: NSImage, colour: NSColor, label: String)?
     private var leading: NSLayoutConstraint?
     /// How far a cue row is set in: past the triangle, then by its depth in groups.
-    var indent: CGFloat = 0 { didSet { leading?.constant = 4 + indent } }
+    var indent: CGFloat = 0 { didSet { leading?.constant = Self.statusWidth + indent } }
 
     init() {
         super.init(frame: .zero)
@@ -124,12 +141,21 @@ final class CueListNameCell: NSTableCellView {
         disclosure.title = ""
         disclosure.translatesAutoresizingMaskIntoConstraints = false
         disclosure.setAccessibilityIdentifier("cue-list-disclosure")
+        stateMark.imageScaling = .scaleProportionallyDown
+        stateMark.isHidden = true
+        stateMark.translatesAutoresizingMaskIntoConstraints = false
+        stateMark.setAccessibilityIdentifier("cue-list-mark")
+        addSubview(stateMark)
         addSubview(disclosure)
         addSubview(name)
         textField = name
-        let lead = disclosure.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 4)
+        let lead = disclosure.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Self.statusWidth)
         leading = lead
         NSLayoutConstraint.activate([
+            stateMark.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 4),
+            stateMark.widthAnchor.constraint(equalToConstant: Self.markWidth),
+            stateMark.heightAnchor.constraint(equalToConstant: Self.markWidth),
+            stateMark.centerYAnchor.constraint(equalTo: centerYAnchor),
             lead,
             disclosure.centerYAnchor.constraint(equalTo: centerYAnchor),
             disclosure.widthAnchor.constraint(equalToConstant: 14),
@@ -140,6 +166,40 @@ final class CueListNameCell: NSTableCellView {
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    /// Shows `style`'s mark (nothing for an idle cue or a list row: nil), its label and tooltip.
+    func showState(_ style: CueStateStyle?, tooltip: String? = nil) {
+        guard let style, let icon = style.icon else {
+            tint = nil
+            stateMark.image = nil
+            stateMark.isHidden = true
+            stateMark.toolTip = nil
+            stateMark.setAccessibilityLabel(nil)
+            return
+        }
+        let image = icon.image(style.label, compact: true)
+        tint = (image, style.tint ?? .labelColor, style.label)
+        stateMark.isHidden = false
+        stateMark.setAccessibilityLabel(style.label)
+        stateMark.toolTip = tooltip ?? style.label
+        drawMark()
+    }
+
+    /// The colour the mark is drawn in now: its own, or the selection's text colour on a highlighted row, as
+    /// the cue list draws a highlighted row's marks. Nil with no mark.
+    var markColour: NSColor? {
+        guard let tint else { return nil }
+        return backgroundStyle == .emphasized ? NSColor.alternateSelectedControlTextColor : tint.colour
+    }
+
+    override var backgroundStyle: NSView.BackgroundStyle {
+        didSet { if backgroundStyle != oldValue { drawMark() } }
+    }
+
+    private func drawMark() {
+        guard let tint, let colour = markColour else { return }
+        stateMark.image = TimeHeaderCell.tinted(tint.image, colour, size: tint.image.size, description: tint.label)
+    }
 }
 
 /// A transport button that can carry a colour behind its picture (Pause yellow while a cue plays,
@@ -187,6 +247,9 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
 
     /// The transport icons' side, the size Panic All's own picture is drawn at: well inside the 44 pt button.
     static let transportIconSize: CGFloat = 20
+
+    /// A Cue Lists row's height: a state mark at its legible 16 pt with room above and below.
+    static let listRowHeight: CGFloat = 20
 
     /// The least the sidebar may be dragged to: the transport icons keep a margin in their buttons (they
     /// need about 230 pt here, and a newer macOS draws its bezels wider); the tabs' labels are cut short.
@@ -240,6 +303,8 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         if let pause = transportButtons[AX.transportPause] as? TransportButton {
             pause.isEnabled = playing
             pause.plate = playing ? MarkColour.caution : nil
+            // White on yellow cannot be read: the picture is dark while the face is yellow.
+            pause.contentTintColor = playing ? MarkColour.onCaution : nil
         }
         if let resume = transportButtons[AX.transportResume] as? TransportButton {
             resume.isEnabled = held
@@ -267,7 +332,7 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         }
     }
     /// Shown over the Active Cues tab while nothing plays.
-    let activeEmptyNote = NSTextField(labelWithString: loc("sidebar.active.empty"))
+    let activeEmptyNote = NSTextField(wrappingLabelWithString: loc("sidebar.active.empty"))
 
     private func updateActiveEmptyNote() {
         guard isViewLoaded else { return }
@@ -333,6 +398,7 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         tabs.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(240), for: .horizontal)
 
         configure(listTable, id: AX.sidebarList, label: loc("sidebar.list.label"), scroll: listScroll)
+        listTable.rowHeight = Self.listRowHeight
         configure(activeTable, id: AX.sidebarActive, label: loc("sidebar.active.label"), scroll: activeScroll)
         activeTable.rowHeight = 64
         activeTable.selectionHighlightStyle = .none
@@ -365,10 +431,14 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         activeEmptyNote.setAX("sidebar-active-empty")
         activeEmptyNote.textColor = .secondaryLabelColor
         activeEmptyNote.alignment = .center
+        activeEmptyNote.isSelectable = false
         activeEmptyNote.translatesAutoresizingMaskIntoConstraints = false
         root.addSubview(activeEmptyNote)
+        // As wide as the pane less a margin and as many lines as that takes, so the sentence wraps at the
+        // sidebar's least width instead of running past its edges.
         NSLayoutConstraint.activate([
-            activeEmptyNote.centerXAnchor.constraint(equalTo: activeScroll.centerXAnchor),
+            activeEmptyNote.leadingAnchor.constraint(equalTo: activeScroll.leadingAnchor, constant: 12),
+            activeEmptyNote.trailingAnchor.constraint(equalTo: activeScroll.trailingAnchor, constant: -12),
             activeEmptyNote.centerYAnchor.constraint(equalTo: activeScroll.centerYAnchor),
         ])
         view = root
@@ -379,8 +449,19 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         syncSelection()
     }
 
-    /// A click on a list row (the table's action, after any selection change): that list is chosen.
-    @objc func listClicked() { chooseList(atRow: listTable.clickedRow) }
+    /// A click on a row (the table's action, after any selection change).
+    @objc func listClicked() { rowClicked(listTable.clickedRow) }
+
+    /// A click on `row` of the Cue Lists tab: a list row chooses that list, a cue row chooses that cue.
+    /// The click is passed on whether or not it changed the table's highlight: a row that already looks
+    /// chosen must still choose (the list's selection or playhead may have moved under it since).
+    func rowClicked(_ row: Int) {
+        guard listRows.indices.contains(row) else { return }
+        switch listRows[row] {
+        case .list: chooseList(atRow: row)
+        case .cue(_, let id, _): onSelectCue?(id)
+        }
+    }
 
     func chooseList(atRow row: Int) {
         guard listRows.indices.contains(row), case .list(let i) = listRows[row], lists.indices.contains(i) else {
@@ -403,9 +484,18 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
             table.action = #selector(listClicked)
         }
         table.setAX(id, label: label)
+        // A choice in the tree moves the playhead, so a typed letter or digit must not jump it there.
+        table.allowsTypeSelect = false
+        // Bands of alternating colour down the pane, rows or none, as the cue list draws them (QLab's sidebar
+        // shows the same bands with no border round them).
+        table.usesAlternatingRowBackgroundColors = true
+        // The bands reach both edges of the pane, as the cue list's do, not inset rounded rows.
+        if #available(macOS 11.0, *) { table.style = .fullWidth }
         scroll.documentView = table
         scroll.hasVerticalScroller = true
-        scroll.borderType = .bezelBorder
+        // A scroll bar only while the rows overflow, whatever the system's scroll bar setting.
+        scroll.autohidesScrollers = true
+        scroll.borderType = .noBorder
     }
 
     /// Adds an empty list after the last one and shows it. The id is the client's; the engine
@@ -591,7 +681,11 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
             return
         }
         if let row = shown.flatMap({ listRows.firstIndex(of: .list($0)) }) {
-            listTable.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+            if listTable.selectedRow != row {
+                listTable.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+                // A list just made (New List) may be below the rows in view.
+                listTable.scrollRowToVisible(row)
+            }
         } else {
             listTable.deselectAll(nil)
         }
@@ -640,6 +734,7 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
             if listsChanged || !touched.isDisjoint(with: activeCues) { syncActive(changed: touched) }
         case .runtime(let cues, _):
             syncActive(changed: cues)
+            redrawTree(cues)
         case .progress(let ids): redraw(ids)
         case .waits: break
         case .notices: break
@@ -699,6 +794,18 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
 
     func clearUpdateLog() { updatedActiveRows = [] }
 
+    /// The tree's rows for `ids` (in an open list) drawn again: their state marks follow the cues.
+    private func redrawTree(_ ids: Set<ModelID>) {
+        guard isViewLoaded, !openLists.isEmpty, !ids.isEmpty else { return }
+        let rows = IndexSet(
+            listRows.indices.filter {
+                if case .cue(_, let id, _) = listRows[$0] { return ids.contains(id) }
+                return false
+            })
+        guard !rows.isEmpty else { return }
+        listTable.reloadData(forRowIndexes: rows, columnIndexes: IndexSet(integer: 0))
+    }
+
     // MARK: Table data
 
     func numberOfRows(in tableView: NSTableView) -> Int {
@@ -748,6 +855,7 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
                 cell.disclosure.setAccessibilityLabel(String(format: loc("sidebar.list.open"), lists[i].name))
                 cell.name.stringValue = lists[i].name
                 cell.name.textColor = .labelColor
+                cell.showState(nil)
             case .cue(_, let id, let depth):
                 let cue = store.model?.cue(id)
                 cell.indent = CGFloat(depth) * 12
@@ -756,6 +864,8 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
                 let label = shown.isEmpty ? CueKindStyle.kindLabel(cue?.kindType ?? "") : shown
                 cell.name.stringValue = [cue?.number ?? "", label].filter { !$0.isEmpty }.joined(separator: "  ")
                 cell.name.textColor = shown.isEmpty ? .secondaryLabelColor : .labelColor
+                let (state, detail) = store.displayState(id)
+                cell.showState(CueStateStyle.style(for: state), tooltip: detail)
             }
             return cell
         }
@@ -798,6 +908,7 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
                 state == .paused || state == .stopping ? "\(CueStateStyle.style(for: state).label)  \(times)" : times
             let total = elapsed + (remaining ?? 0)
             cell.bar.doubleValue = remaining != nil && total > 0 ? min(1, elapsed / total) : 0
+            cell.bar.fill = paused ? MarkColour.caution : .systemGreen
         } else {
             cell.times.stringValue = CueStateStyle.style(for: state).label
             cell.bar.doubleValue = 0

@@ -637,4 +637,181 @@ final class SidebarTests: XCTestCase {
         XCTAssertTrue(row.times.stringValue.contains("  -"), "with the time left in the pass: \(row.times.stringValue)")
         XCTAssertEqual(row.bar.doubleValue, shown / pass, accuracy: 0.001, "the bar is how far through the pass it is")
     }
+
+    // MARK: How the two tabs are drawn
+
+    /// The tree's row for `id` in `side`, laid out (the list must be open).
+    private func treeCell(_ side: SidebarViewController, _ id: ModelID) throws -> CueListNameCell {
+        let row = try XCTUnwrap(
+            side.listRows.firstIndex { if case .cue(_, let c, _) = $0 { return c == id } else { return false } })
+        let cell = try XCTUnwrap(side.listTable.view(atColumn: 0, row: row, makeIfNecessary: true) as? CueListNameCell)
+        cell.layoutSubtreeIfNeeded()
+        return cell
+    }
+
+    /// The scroll view round `table`, laid out with legacy scroll bars (the kind some Macs always show) so a
+    /// shown bar is one AppKit kept.
+    private func tiled(_ side: SidebarViewController, _ table: NSTableView) throws -> NSScrollView {
+        let scroll = try XCTUnwrap(table.enclosingScrollView)
+        scroll.scrollerStyle = .legacy
+        side.view.layoutSubtreeIfNeeded()
+        scroll.tile()
+        scroll.reflectScrolledClipView(scroll.contentView)
+        return scroll
+    }
+
+    private func barShown(_ scroll: NSScrollView) -> Bool { scroll.verticalScroller.map { !$0.isHidden } ?? false }
+
+    /// The main list open in the tree: each cue's row shows the mark the cue list shows for it, in its colour,
+    /// at the list's 16 pt, inside the row; a cue that stops loses its mark.
+    func testListsTabAListExpandedCuesRunningPausedBrokenEachCueRowShowsTheStatusIconTheMainListShows() async throws {
+        let wc = try await make()
+        let side = wc.sidebar
+        wc.setVisible(.sidebar, true)
+        wc.window?.layoutIfNeeded()
+        side.setOpen(true, list: Self.main)
+        let expected: [(ModelID, WireCueState)] = [
+            (Self.intro, .running), (Self.rain, .paused), (Self.door, .loaded), (TestSnapshots.radio, .broken),
+        ]
+        for (id, state) in expected {
+            let style = CueStateStyle.style(for: state)
+            XCTAssertEqual(wc.cueList.displayState(id).state, state, "the main list shows \(state)")
+            let cell = try treeCell(side, id)
+            XCTAssertFalse(cell.stateMark.isHidden, "\(state) has a mark")
+            XCTAssertEqual(cell.stateMark.accessibilityLabel(), style.label)
+            XCTAssertEqual(cell.markColour, style.tint, "drawn in the list's colour for \(state)")
+            XCTAssertEqual(cell.stateMark.frame.size, NSSize(width: 16, height: 16), "legible: the list's size")
+            XCTAssertTrue(cell.bounds.contains(cell.stateMark.frame), "inside its row")
+            XCTAssertLessThanOrEqual(cell.stateMark.frame.maxX, cell.disclosure.frame.minX, "clear of the text")
+        }
+        XCTAssertGreaterThanOrEqual(side.listTable.rowHeight, 16, "the row is as tall as the mark")
+        try state(Self.intro, "idle")
+        XCTAssertTrue(try treeCell(side, Self.intro).stateMark.isHidden, "a cue that stops loses its mark")
+        try state(Self.door, "running")
+        XCTAssertEqual(try treeCell(side, Self.door).stateMark.accessibilityLabel(), loc("cue.state.running"))
+    }
+
+    /// A paused cue: its mark in the tree is the caution yellow (white only on a highlighted row, as the cue
+    /// list draws it), its Active Cues bar is yellow, and while a cue plays the Pause All face is that yellow
+    /// with its picture drawn dark, never white.
+    func testAPausedCueInEitherTabTheIconOnItsYellowBackgroundIsDrawnDarkNotWhite() async throws {
+        let wc = try await make()
+        let side = wc.sidebar
+        wc.setVisible(.sidebar, true)
+        wc.window?.layoutIfNeeded()
+        let pause = try XCTUnwrap(side.transportButtons[AX.transportPause] as? TransportButton)
+        XCTAssertEqual(pause.plate, MarkColour.caution, "Intro plays: Pause All is yellow")
+        XCTAssertEqual(pause.contentTintColor, MarkColour.onCaution, "its picture is dark")
+        side.setOpen(true, list: Self.main)
+        let cell = try treeCell(side, Self.rain)
+        XCTAssertEqual(cell.markColour, MarkColour.caution)
+        cell.backgroundStyle = .emphasized
+        XCTAssertEqual(cell.markColour, .alternateSelectedControlTextColor, "on the highlight, as the list")
+        cell.backgroundStyle = .normal
+        try receive(#"{"type":"progress","items":[{"cue":"\#(Self.rain)","elapsed":2.5,"remaining":7.5}]}"#)
+        let row = ActiveCueCell()
+        side.fill(row, Self.rain)
+        XCTAssertEqual(row.bar.fill, MarkColour.caution, "a paused cue's bar is yellow")
+        try state(Self.intro, "idle")
+        XCTAssertNil(pause.plate, "nothing plays: no yellow face")
+        XCTAssertNil(pause.contentTintColor)
+    }
+
+    /// Rows that fit: no scroll bar on either tab; rows that do not: the bar appears.
+    func testBothTabsWithRowsThatFitNoScrollBarRowsOverflowScrollBarAppears() async throws {
+        _ = try await make()
+        side.showTab(0)
+        XCTAssertFalse(barShown(try tiled(side, side.listTable)), "two lists fit")
+        let more = (2..<40).map { #"{"type":"cue_list","id":"more-\#($0)","name":"More \#($0)","index":\#($0)}"# }
+        try model(upserts: more.joined(separator: ","))
+        side.listTable.reloadData()
+        XCTAssertTrue(barShown(try tiled(side, side.listTable)), "forty lists overflow")
+        side.showTab(1)
+        try state(Self.door, "running")
+        XCTAssertEqual(side.activeCues.count, 3)
+        XCTAssertFalse(barShown(try tiled(side, side.activeTable)), "three active cues fit")
+        side.view.frame = NSRect(x: 0, y: 0, width: 280, height: 250)
+        XCTAssertTrue(barShown(try tiled(side, side.activeTable)), "a shorter sidebar overflows")
+    }
+
+    /// Both tabs band their rows in alternating colours, edge to edge, as the cue list does.
+    func testBothTabsRowsAlternateBackgroundColoursLikeTheMainCueList() async throws {
+        let wc = try await make()
+        let list = wc.cueList.outlineView
+        XCTAssertTrue(list.usesAlternatingRowBackgroundColors)
+        for table in [wc.sidebar.listTable, wc.sidebar.activeTable] {
+            XCTAssertTrue(table.usesAlternatingRowBackgroundColors)
+            if #available(macOS 11.0, *) { XCTAssertEqual(table.style, list.style, "full width, as the list") }
+            XCTAssertEqual(table.enclosingScrollView?.borderType, NSBorderType.noBorder)
+        }
+    }
+
+    /// Nothing running, the sidebar at its least width: the note wraps inside the Active Cues pane and every
+    /// line of it is drawn.
+    func testActiveCuesTabNothingRunningTheEmptyStateTextWrapsInsideThePaneAtTheNarrowestSidebarWidth()
+        async throws
+    {
+        _ = try await make()
+        side.view.frame = NSRect(x: 0, y: 0, width: SidebarViewController.minWidth, height: 600)
+        side.showTab(1)
+        try state(Self.intro, "idle")
+        try state(Self.rain, "idle")
+        side.view.layoutSubtreeIfNeeded()
+        let note = side.activeEmptyNote
+        XCTAssertFalse(note.isHidden)
+        let pane = try XCTUnwrap(side.activeTable.enclosingScrollView)
+        let noteFrame = note.convert(note.bounds, to: side.view)
+        XCTAssertTrue(pane.convert(pane.bounds, to: side.view).contains(noteFrame), "\(noteFrame) inside the pane")
+        let cell = try XCTUnwrap(note.cell)
+        let needed = cell.cellSize(forBounds: NSRect(x: 0, y: 0, width: note.bounds.width, height: 10_000))
+        XCTAssertLessThanOrEqual(needed.height, note.bounds.height + 0.5, "no line is clipped")
+        let oneLine = cell.cellSize(forBounds: NSRect(x: 0, y: 0, width: 10_000, height: 10_000))
+        XCTAssertGreaterThan(oneLine.width, note.bounds.width, "the sentence is wider than the pane")
+        XCTAssertGreaterThan(note.bounds.height, oneLine.height * 1.5, "so it wraps")
+    }
+
+    /// A running cue's Active Cues row: a thin green bar for its progress across the row's foot, the rest of
+    /// the row unfilled.
+    func testActiveCuesTabACueRunningAThinProgressBarInTheRowNotTheWholeRowFilled() async throws {
+        _ = try await make()
+        side.showTab(1)
+        try receive(#"{"type":"progress","items":[{"cue":"\#(Self.intro)","elapsed":3,"remaining":7}]}"#)
+        let row = try XCTUnwrap(side.activeCues.firstIndex(of: Self.intro))
+        let cell = try XCTUnwrap(side.activeTable.view(atColumn: 0, row: row, makeIfNecessary: true) as? ActiveCueCell)
+        cell.frame = NSRect(x: 0, y: 0, width: 280, height: 64)
+        cell.layoutSubtreeIfNeeded()
+        XCTAssertEqual(cell.bar.fill, .systemGreen, "playing: green")
+        XCTAssertEqual(cell.bar.doubleValue, 0.3, accuracy: 0.001)
+        XCTAssertEqual(cell.bar.frame.height, ActiveCueBar.height, accuracy: 0.5)
+        XCTAssertLessThanOrEqual(cell.bar.frame.height, 6, "a thin bar")
+        XCTAssertGreaterThan(cell.bar.frame.width, 150, "across the row")
+        XCTAssertTrue(cell.bounds.contains(cell.bar.convert(cell.bar.bounds, to: cell)), "inside the row")
+    }
+
+    /// More lists than the tab shows, scrolled to the top: New List scrolls to the new list at the end and
+    /// selects it.
+    func testListsTabScrolledWithMoreListsThanFitNewListTheTabScrollsToShowAndSelectTheNewList() async throws {
+        let wired = try await Rig.open()
+        let wc = WorkspaceWindowController(store: wired.store)
+        let window = try XCTUnwrap(wc.window)
+        window.setFrame(NSRect(x: 0, y: 0, width: 1100, height: 700), display: false)
+        wc.setVisible(.sidebar, true)
+        window.layoutIfNeeded()
+        for i in 1..<30 {
+            let sent = await wired.store.send(
+                command: .addCueList(id: ModelID(UUID().uuidString.lowercased()), name: "More \(i)", index: i))
+            guard case .success = sent else { return XCTFail("add list \(i)") }
+        }
+        await assertEventually { wc.sidebar.listTable.numberOfRows == 30 }
+        let table = wc.sidebar.listTable
+        table.scrollRowToVisible(0)
+        func visible(_ row: Int) -> Bool { table.rows(in: table.visibleRect).contains(row) }
+        XCTAssertFalse(visible(29), "the last list is out of view")
+        wc.sidebar.newListButton.performClick(nil)
+        await assertEventually("the new list is shown") {
+            wired.store.model?.cueLists.count == 31 && wc.cueList.listID == wired.store.model?.cueLists.last?.id
+        }
+        XCTAssertEqual(table.selectedRow, 30, "the new list's row is selected")
+        XCTAssertTrue(visible(30), "and scrolled into view")
+    }
 }

@@ -75,6 +75,26 @@ enum MarkColour {
         appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
             ? .systemYellow : NSColor(srgbRed: 0.72, green: 0.53, blue: 0, alpha: 1)
     }
+
+    /// A picture drawn on a caution-yellow face (the sidebar's Pause All while a cue plays): dark, as white
+    /// on yellow cannot be read.
+    static let onCaution = NSColor(white: 0.1, alpha: 1)
+}
+
+extension WorkspaceStore {
+    /// The state a cue shows, in the cue list and the sidebar alike: its run state, else broken when it has
+    /// static problems. A cue its lost device stopped reads paused, with the loss as its detail.
+    func displayState(_ id: ModelID) -> (state: WireCueState, detail: String?) {
+        let run = cueStates[id]
+        let found = problems[id] ?? []
+        let state = run?.state ?? (found.isEmpty ? .idle : .broken)
+        if state == .paused, let reason = run?.reason { return (state, ProblemText.pausedReason(reason)) }
+        guard state == .broken else { return (state, nil) }
+        let detail = CueStateStyle.brokenDetail(
+            reason: run?.reason, problems: found, groupWarning: groupWarnings.contains(id),
+            label: WarningRows.labeler(model))
+        return (state, detail)
+    }
 }
 
 /// Symbols and labels for the cue kinds, colours and continue modes (cell content).

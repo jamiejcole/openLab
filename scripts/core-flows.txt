@@ -38,6 +38,7 @@ openLabTests/PlayheadFlowTests/testRepeatedGoWalksTheList
 openLabTests/PlayheadFlowTests/testArrowKeysMoveBoth
 openLabTests/PlayheadFlowTests/testGoAtTheEndOfTheList
 openLabTests/PlayheadFlowTests/testOpeningAShowHighlightsThePlayheadCue
+openLabTests/PlayheadFlowTests/testTheStepsAboveTheSecondGoStartsQ1AndTheListAndTreeShowQ1ThenQ2AsStandby
 
 # Editing in the list and the inspector
 openLabUITests/EditingUITests/testAddRenameDeleteAndUndo
