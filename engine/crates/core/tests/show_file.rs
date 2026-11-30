@@ -69,7 +69,30 @@ fn example_older() -> Workspace {
     for patch in &mut ws.network_patches {
         patch.interface = None;
     }
+    for list in &mut ws.cue_lists {
+        without_fade_shapes(&mut list.cues);
+    }
     ws
+}
+
+/// The example's Audio cue with a built-in fade shape had no fades before shapes existed.
+fn without_fade_shapes(cues: &mut [Cue]) {
+    for cue in cues {
+        match &mut cue.kind {
+            CueKind::Audio {
+                fade_in,
+                fade_out,
+                fade_shape,
+                ..
+            } if fade_shape.is_some() => {
+                *fade_shape = None;
+                fade_in.duration = 0.0;
+                fade_out.duration = 0.0;
+            }
+            CueKind::Group { children, .. } => without_fade_shapes(children),
+            _ => {}
+        }
+    }
 }
 
 fn kind_name(kind: &CueKind) -> &'static str {
@@ -1170,6 +1193,7 @@ fn audio_kind() -> impl Strategy<Value = CueKind> {
                 preload,
             )| {
                 CueKind::Audio {
+                    fade_shape: None,
                     media,
                     patch,
                     start_time,
@@ -2251,6 +2275,54 @@ fn every_cue_colour_and_second_colour_round_trips() {
     let loaded = load_show(&save_show(&ws).unwrap()).unwrap();
     assert_eq!(loaded.workspace, ws);
     assert_eq!(loaded.warnings, vec![]);
+}
+
+/// A built-in fade's custom shape, its points and lock are saved and reopened unchanged, to the
+/// byte (the example holds one too, `golden_fixture_is_in_canonical_form`).
+#[test]
+fn a_built_in_fade_custom_shape_is_saved_and_reopened_unchanged() {
+    let shape = BuiltInFadeShape {
+        rising: CurveShape {
+            kind: CurveType::Custom,
+            parameter: 1.0,
+            points: vec![
+                CurvePoint { t: 0.1, v: 0.45 },
+                CurvePoint { t: 0.62, v: 0.875 },
+            ],
+        },
+        falling: CurveShape {
+            kind: CurveType::Linear,
+            parameter: 1.0,
+            points: vec![CurvePoint {
+                t: 1.0 / 3.0,
+                v: 0.2,
+            }],
+        },
+        lock: false,
+    };
+    let mut c = sound(1);
+    if let CueKind::Audio {
+        fade_in,
+        fade_out,
+        fade_shape,
+        ..
+    } = &mut c.kind
+    {
+        fade_in.duration = 1.5;
+        fade_out.duration = 2.0;
+        *fade_shape = Some(Box::new(shape.clone()));
+    }
+    let ws = workspace(vec![c]);
+    let text = save_show(&ws).unwrap();
+    let loaded = load_show(&text).unwrap();
+    assert_eq!(loaded.warnings, vec![]);
+    assert_eq!(loaded.workspace, ws);
+    assert_eq!(save_show(&loaded.workspace).unwrap(), text);
+    let CueKind::Audio { fade_shape, .. } = &loaded.workspace.find_cue(cue_id(1)).unwrap().kind
+    else {
+        panic!("not audio");
+    };
+    assert_eq!(fade_shape.as_deref(), Some(&shape));
 }
 
 /// The Basics and Triggers keys are optional in a file: a cue without them loads with the

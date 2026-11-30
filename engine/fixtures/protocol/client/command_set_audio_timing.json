@@ -20,6 +20,7 @@
           "duration": 0.2,
           "curve": "s_curve"
         },
+        "fade_shape": null,
         "slices": [
           {
             "time": 0.5,

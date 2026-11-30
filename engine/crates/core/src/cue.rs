@@ -826,6 +826,10 @@ pub enum CueKind {
         end_time: Option<f64>,
         fade_in: FadeSpec,
         fade_out: FadeSpec,
+        /// The built-in fades' own shape and lock, followed instead of the fades' `curve`s.
+        /// `None` (or absent in a file): the fades follow their curves, kept to the trims.
+        #[serde(default)]
+        fade_shape: Option<Box<crate::fade_curve::BuiltInFadeShape>>,
         slices: Vec<SliceMarker>,
         /// How the slice after the last marker plays.
         last_slice_play_count: PlayCount,

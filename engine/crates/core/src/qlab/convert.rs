@@ -1301,6 +1301,7 @@ impl Converter<'_, '_> {
         let levels = self.levels(f, common, outputs)?;
         self.audio_notes(f, common)?;
         Ok(CueKind::Audio {
+            fade_shape: None,
             media,
             patch,
             start_time,

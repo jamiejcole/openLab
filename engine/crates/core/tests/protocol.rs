@@ -870,6 +870,36 @@ fn fixtures() -> Vec<(String, Sample)> {
             coalesce: Some("curve:11:4".into()),
         }),
     );
+    // An Audio cue's built-in fade shape, as a drag of a point on the waveform's fade line sends
+    // it: every step of one drag shares a coalesce key, so the drag is one undo step.
+    add(
+        "command_set_built_in_fade_shape",
+        client(ClientMessage::Command {
+            id: rid(3),
+            command: Box::new(Command::SetCueProperty {
+                id: cue_id(10),
+                property: CueProperty::KindFields {
+                    value: serde_json::json!({ "fade_shape": BuiltInFadeShape {
+                        rising: CurveShape {
+                            kind: CurveType::Linear,
+                            parameter: 1.0,
+                            points: vec![CurvePoint { t: 0.4, v: 0.8 }],
+                        },
+                        falling: CurveShape {
+                            kind: CurveType::Linear,
+                            parameter: 1.0,
+                            points: vec![],
+                        },
+                        lock: true,
+                    } })
+                    .as_object()
+                    .cloned()
+                    .unwrap_or_default(),
+                },
+            }),
+            coalesce: Some("fade_shape:10:2".into()),
+        }),
+    );
     // An Audio cue's file alone, and a raw clipboard to paste.
     add(
         "command_set_cue_media",

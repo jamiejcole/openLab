@@ -1423,6 +1423,7 @@ mod tests {
             curve: openlab_core::FadeCurve::Linear,
         };
         let audio = CueKind::Audio {
+            fade_shape: None,
             media: Some(openlab_core::MediaRef::new("a.wav")),
             patch: openlab_core::PatchId(Uuid::from_u128(901)),
             start_time: 0.0,

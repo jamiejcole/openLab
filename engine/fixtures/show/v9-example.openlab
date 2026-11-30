@@ -388,6 +388,7 @@
                 "duration": 4.0,
                 "curve": "equal_power"
               },
+              "fade_shape": null,
               "slices": [
                 {
                   "time": 30.0,
@@ -631,12 +632,39 @@
                     "start_time": 0.0,
                     "end_time": null,
                     "fade_in": {
-                      "duration": 0.0,
+                      "duration": 1.0,
                       "curve": "linear"
                     },
                     "fade_out": {
-                      "duration": 0.0,
+                      "duration": 2.5,
                       "curve": "linear"
+                    },
+                    "fade_shape": {
+                      "rising": {
+                        "type": "custom",
+                        "parameter": 1.0,
+                        "points": [
+                          {
+                            "t": 0.25,
+                            "v": 0.6
+                          },
+                          {
+                            "t": 0.75,
+                            "v": 0.9
+                          }
+                        ]
+                      },
+                      "falling": {
+                        "type": "linear",
+                        "parameter": 1.0,
+                        "points": [
+                          {
+                            "t": 0.5,
+                            "v": 0.3
+                          }
+                        ]
+                      },
+                      "lock": false
                     },
                     "slices": [],
                     "last_slice_play_count": 1,
@@ -1405,6 +1433,7 @@
                       "duration": 0.0,
                       "curve": "linear"
                     },
+                    "fade_shape": null,
                     "slices": [],
                     "last_slice_play_count": 1,
                     "levels": {
@@ -1469,6 +1498,7 @@
                       "duration": 0.0,
                       "curve": "linear"
                     },
+                    "fade_shape": null,
                     "slices": [],
                     "last_slice_play_count": 1,
                     "levels": {
@@ -1572,6 +1602,7 @@
                       "duration": 0.0,
                       "curve": "linear"
                     },
+                    "fade_shape": null,
                     "slices": [],
                     "last_slice_play_count": 1,
                     "levels": {

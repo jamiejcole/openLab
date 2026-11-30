@@ -89,6 +89,7 @@ cue, and the cue shows as broken where it cannot run.
 | An Audio or Video cue's `end_time` not after its `start_time` | Warning; `end_time` cleared (play to end) |
 | An Audio or Video cue's `end_time` less than 50 ms after its `start_time` (`MIN_SLICE_SECONDS`) | Warning; `end_time` moved to `start_time` + 50 ms (QLab 5's shortest trim) |
 | A Fade cue's `curve` with a value out of range (§5.2 "Fade cue curve": a parameter outside 0.01 to 100, more than 64 points, a point outside the graph, on an end or out of time order) | Warning (`InvalidValue` naming `curve`); both shapes become the default, the audio domain is kept. An edit, add or paste carrying one is refused |
+| An Audio cue's `fade_shape` with a value out of range (§5.3: a shape a Fade cue curve may not hold, or a `type` other than `linear` or `custom`) | Warning (`InvalidValue` naming `fade_shape`); it becomes `null`, so the fades follow their curves. An edit, add or paste carrying one is refused |
 | Slice markers out of order | Warning; sorted |
 | A slice marker at or before `start_time`, or at or after `end_time` | Warning; removed |
 | Two slice markers at the same time | Warning; the second is removed |
@@ -294,6 +295,7 @@ Option on macOS).
 | `start_time` | seconds | Trim in point, from the start of the file. |
 | `end_time` | seconds or `null` | Trim out point; `null` = end of file. Must be at least 50 ms after `start_time`. |
 | `fade_in`, `fade_out` | fade spec | Fades built into the cue. |
+| `fade_shape` | object or `null` | The built-in fades' own shape (QLab 5 manual p. 180): `{"rising": shape, "falling": shape, "lock": bool}`, the shapes as a Fade cue curve's (§5.2) with `type` `"linear"` or `"custom"` only. The fade in follows `rising` and the fade out `falling`, evenly in amplitude, instead of their `curve`s. `lock` true keeps the fades to the trims (the fade in starts at `start_time`, the fade out ends at the end of what plays); false keeps them to the file: the fade in starts at the file's start and the fade out ends at its end, so a trim cuts into them (a cue starting past its fade in has none; one ending before its fade out ends stops part way down it). `null` or absent: the fades follow their `curve`s, kept to the trims. Read when the cue starts: an edit while it plays is heard from its next start. A shape out of range (a value a Fade cue curve may not hold, or another `type`): `null`, with an `InvalidValue` warning naming `fade_shape`; an edit, add or paste carrying one is refused. |
 | `slices` | array of `{"time", "play_count"}` | Slice markers in increasing time order, seconds from the start of the file, strictly between the trim points, each slice at least 50 ms long. Each marker ends a slice; `play_count` says how that slice plays (below). |
 | `last_slice_play_count` | play count | How the slice after the last marker plays (the whole file when there are none). |
 | `levels.master_db` | level | Cue master. |

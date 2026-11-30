@@ -160,6 +160,54 @@ impl FadeCueCurve {
     }
 }
 
+/// An Audio cue's own shape for its built-in fades (QLab 5 manual p. 180): the fade in follows
+/// `rising`, the fade out `falling`, both evenly in amplitude; each linear (straight lines
+/// through its points) or custom (a smooth curve near them). `lock` keeps the fades to the cue's
+/// start and end time, wherever they are moved; off, the fade in starts at the start of the file
+/// and the fade out ends at its end, whatever the trims cut.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct BuiltInFadeShape {
+    pub rising: CurveShape,
+    pub falling: CurveShape,
+    pub lock: bool,
+}
+
+impl Default for BuiltInFadeShape {
+    /// Straight fades, kept to the trims: what a cue with no shape of its own plays.
+    fn default() -> Self {
+        let straight = CurveShape {
+            kind: CurveType::Linear,
+            ..Default::default()
+        };
+        Self {
+            rising: straight.clone(),
+            falling: straight,
+            lock: true,
+        }
+    }
+}
+
+impl BuiltInFadeShape {
+    /// Whether every value is one this shape may hold: both sides valid, and linear or custom.
+    pub fn is_valid(&self) -> bool {
+        let kind_ok = |s: &CurveShape| matches!(s.kind, CurveType::Linear | CurveType::Custom);
+        kind_ok(&self.rising)
+            && kind_ok(&self.falling)
+            && self.rising.is_valid()
+            && self.falling.is_valid()
+    }
+
+    /// The two sides as a curve a ramp follows: the same shapes and maths a Fade cue's uses, in
+    /// the linear domain.
+    pub fn curve(&self) -> FadeCueCurve {
+        FadeCueCurve {
+            audio_domain: AudioDomain::Linear,
+            rising: self.rising.clone(),
+            falling: self.falling.clone(),
+        }
+    }
+}
+
 /// Fade positions that are multiples of this are evaluated exactly; the samples between lie on a
 /// straight line between the two around them (the mixer's `KNOT`).
 pub const SHAPE_KNOT: u64 = 64;

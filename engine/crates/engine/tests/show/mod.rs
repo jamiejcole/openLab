@@ -83,6 +83,7 @@ pub fn audio(n: u128, path: &Path, out: u32) -> Cue {
     cue(
         n,
         CueKind::Audio {
+            fade_shape: None,
             media: Some(MediaRef::new(path.to_str().unwrap())),
             patch: patch_id(),
             start_time: 0.0,
