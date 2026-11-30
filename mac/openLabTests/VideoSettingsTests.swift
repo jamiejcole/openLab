@@ -1614,7 +1614,9 @@ extension VideoSettingsTests {
         await showsGuides("V1", [Self.firstGuide, Self.firstGuide, black], "Output 1's guides on V1")
         XCTAssertEqual(swatch(sc, 0), Self.firstGuide, "the swatch is the colour drawn")
         await showsGuides("V2", [black, black, black], "V2 untouched")
-        XCTAssertEqual(rig.store.videoOutputs.route(ModelID(route1))?.state?.state, "shown")
+        XCTAssertEqual(
+            rig.store.videoOutputs.route(ModelID(route1))?.state?.state, "guides_only",
+            "guides alone: the window is see-through")
         await clickGuides(sc, 0)
         await showsGuides("V1", [black, black, black], "cleared")
         await assertEventually("V1's window down") {
