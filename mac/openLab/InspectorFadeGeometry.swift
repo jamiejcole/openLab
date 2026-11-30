@@ -302,7 +302,9 @@ final class FadeGeometryPanel: NSObject, NSTextFieldDelegate {
         middle.rowSpacing = 12
         middle.columnSpacing = 6
         middle.rowAlignment = .firstBaseline
-        middle.column(at: 0).width = 96
+        // Wide enough for the longest tick box ("Rotation") and no more, so the rotation row's three
+        // named fields and its reset fit the middle column whole.
+        middle.column(at: 0).width = 78
         rotationTypePopup.widthAnchor.constraint(equalToConstant: 120).isActive = true
         let built = GeometryColumns.build(
             left: top, foot: foot, middle: middle, preview: thumbnail, root: "fade-geometry",

@@ -467,6 +467,8 @@ final class GeometryThumbnail: NSView {
 @MainActor
 final class AxisRotationControl: NSObject, NSTextFieldDelegate {
     let fields: [GeometryField]
+    /// The X, Y and Z names beside the fields.
+    private(set) var labels: [NSTextField] = []
     let row: NSStackView
     /// Degrees a point of vertical drag turns.
     static let degreesPerPoint = 0.22
@@ -516,6 +518,7 @@ final class AxisRotationControl: NSObject, NSTextFieldDelegate {
             label.font = .systemFont(ofSize: NSFont.smallSystemFontSize, weight: .medium)
             label.textColor = .secondaryLabelColor
             label.setContentCompressionResistancePriority(.required, for: .horizontal)
+            labels.append(label)
             let pair = NSStackView(views: [label, f])
             pair.spacing = 0
             pair.alignment = .firstBaseline

@@ -1322,6 +1322,44 @@ extension VideoCueTests {
         window.setFrame(wide, display: true)
     }
 
+    /// Flow "Narrow inspector", the rotation row: on the Video cue's and the Fade's Geometry tab, at
+    /// the window's size and at 800 wide, each of the X, Y and Z names is drawn whole beside its
+    /// field, on no field.
+    func testRotationNamesAreWholeOnBothTabs() async throws {
+        try await openVideoShow()
+        await customStill()
+        let id = try await fade(on: Self.still, seconds: 1)
+        let window = try XCTUnwrap(wc.window)
+        let wide = window.frame
+        func check(_ r: AxisRotationControl, _ tab: String) throws {
+            for width in [wide.width, 800] {
+                window.setFrame(NSRect(x: wide.minX, y: wide.minY, width: width, height: wide.height), display: true)
+                window.layoutIfNeeded()
+                let names = try r.labels.map { try frameInTab($0) }
+                let fields = try r.fields.map { try frameInTab($0) }
+                for (i, n) in names.enumerated() {
+                    XCTAssertGreaterThanOrEqual(
+                        n.width, r.labels[i].intrinsicContentSize.width - 0.5, "\(tab) \(width): name \(i) whole")
+                    // The name's text, without the margin a label keeps round it (its alignment rect).
+                    let inset = r.labels[i].alignmentRectInsets
+                    let text = NSRect(
+                        x: n.minX + inset.left, y: n.minY, width: n.width - inset.left - inset.right, height: n.height)
+                    for f in fields {
+                        XCTAssertFalse(text.intersects(f), "\(tab) \(width): name \(i) \(text) on \(f)")
+                    }
+                }
+            }
+        }
+        try check(fg.rotation, "fade")
+        for c in fg.checks {
+            XCTAssertGreaterThanOrEqual(try frameInTab(c).width, c.intrinsicContentSize.width - 0.5, "\(c.title) whole")
+        }
+        try await show(Self.still, tab: "geometry")
+        try check(vg.rotation, "video")
+        window.setFrame(wide, display: true)
+        _ = id
+    }
+
     /// Flow "Fade geometry fields": a Fade's opacity, position and scale fields drag too, and its X,
     /// Y and Z rotation fields take a turn.
     func testTheFadesFieldsDrag() async throws {
