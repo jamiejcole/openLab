@@ -652,6 +652,10 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
         }
         model = m
         revision = rev
+        // Every revision is a change the file lacks. The engine's `document` follows the
+        // `model_changed` and can arrive after the `result` of the edit, so a Close or Quit that
+        // looks right after the answer must not see a stale "saved".
+        if document?.dirty == false { document?.dirty = true }
         changes.send(.model(upserts: upserts, deletes: deletes))
         return .applied
     }
