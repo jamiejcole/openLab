@@ -1253,11 +1253,27 @@ fn removing_a_cue_list_with_a_running_cue_stops_it_and_undo_restores_the_list() 
             .all(|l| l.id != list_id())
     );
     assert!(!s.control().engine().state(id(1)).is_active());
+    assert_eq!(s.control().live_voices(), 0);
+    assert_eq!(s.control().engine().unsignalled_model_changes(), 0);
+    assert!(warnings(&s.take_outbound()).is_empty());
     undo(&mut s);
     mirror.catch_up(&mut s);
     let ws = s.control().workspace();
     assert_eq!(ws.cue_lists.first().map(|l| l.id), Some(list_id()));
     assert_eq!(ws.cue_lists.first().map(|l| l.cues.len()), Some(1));
+    let redo_id = s.request_id();
+    s.send(ClientMessage::Redo { id: redo_id });
+    s.run(BLOCK * 8);
+    mirror.catch_up(&mut s);
+    assert!(
+        s.control()
+            .workspace()
+            .cue_lists
+            .iter()
+            .all(|l| l.id != list_id())
+    );
+    assert_eq!(s.control().live_voices(), 0);
+    assert!(warnings(&s.take_outbound()).is_empty());
 }
 
 #[test]
