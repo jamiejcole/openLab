@@ -309,6 +309,8 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         if let resume = transportButtons[AX.transportResume] as? TransportButton {
             resume.isEnabled = held
             resume.plate = held ? NSColor.systemGreen : nil
+            // A pale picture on the bright green face reads as greyed out, so it is dark as on the yellow one.
+            resume.contentTintColor = held ? MarkColour.onCaution : nil
         }
     }
 
