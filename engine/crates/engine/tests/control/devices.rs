@@ -4860,6 +4860,191 @@ fn a_cue_in_its_fade_out_moved_to_another_device_fades_out_on_from_where_it_was(
     assert_faded(&sum, 0, RATE as usize);
 }
 
+/// How a cue's built-in fade-out restarts part way through, before it moves (#913).
+#[derive(Clone, Copy, Debug)]
+enum Restart {
+    /// A 1 s fade-out; 1.25 s in, the end is moved live from 2 s to 1.6 s, inside it.
+    EndMoved,
+    /// The same, with the end moved 0.05 s after the move is asked for, while it waits to swap.
+    EndMovedWhileMoving,
+    /// A 1.5 s fade-out; the first second loops until a devamp 1.3 s in leaves it 2 s in, for
+    /// the last second, less than the fade-out.
+    Devamped,
+}
+
+/// A two-second cue of constant 0.5 whose linear built-in fade-out restarts as `restart` says,
+/// with the second device at `rate`; `moved`: 0.1 s after the restart it is moved there. Returns
+/// the show, the master sample the cue started on, and both counters read before the move.
+fn restarted_fade(restart: Restart, rate: u32, moved: bool) -> (DeviceShow, usize, (u64, u64)) {
+    let a = wav(&dc(2 * RATE as usize, 0.5));
+    let mut c = audio(1, &a, 0);
+    if let CueKind::Audio {
+        fade_out,
+        slices,
+        last_slice_play_count,
+        ..
+    } = &mut c.kind
+    {
+        match restart {
+            Restart::EndMoved | Restart::EndMovedWhileMoving => fade_out.duration = 1.0,
+            Restart::Devamped => {
+                fade_out.duration = 1.5;
+                *slices = vec![openlab_core::SliceMarker {
+                    time: 1.0,
+                    play_count: 0.into(),
+                }];
+                *last_slice_play_count = 1.into();
+            }
+        }
+    }
+    let devamp = cue(
+        3,
+        CueKind::Devamp {
+            target: Some(id(1)),
+            start_next_cue: false,
+            stop_target_when_slice_ends: false,
+            devamp_mode: openlab_core::DevampMode::CurrentSlice,
+        },
+    );
+    let mut s = two_patch_show(
+        vec![c, devamp],
+        DEV2_NAME,
+        vec![
+            listed(DEV, DEV_NAME, 2),
+            listed_at(DEV2, DEV2_NAME, 2, rate),
+        ],
+    );
+    s.wait_output(DEV2_NAME);
+    s.take_outbound();
+    let at = start(&mut s, 1) as usize;
+    let tenth = u64::from(RATE) / 10;
+    match restart {
+        Restart::EndMovedWhileMoving => {}
+        Restart::EndMoved => {
+            s.run(u64::from(RATE) * 5 / 4);
+            set_end_time(&mut s, 1.6);
+            s.run(tenth);
+        }
+        Restart::Devamped => {
+            s.run(u64::from(RATE) * 13 / 10);
+            start(&mut s, 3);
+            s.run(u64::from(RATE) * 8 / 10);
+        }
+    }
+    let mut read = counters(&s);
+    match restart {
+        Restart::EndMovedWhileMoving => {
+            s.run(u64::from(RATE) * 5 / 4);
+            read = counters(&s);
+            if moved {
+                map_patch(&mut s, patch_id(), DEV2_NAME);
+            }
+            s.run(tenth / 2);
+            set_end_time(&mut s, 1.6);
+        }
+        _ if moved => map_patch(&mut s, patch_id(), DEV2_NAME),
+        _ => {}
+    }
+    s.run(u64::from(RATE) * 3);
+    assert_eq!(s.control().engine().state(id(1)), CueState::Idle);
+    (s, at, read)
+}
+
+/// The cue played on the primary without the move: what the moved one must sound like.
+fn restarted_unmoved(restart: Restart, rate: u32) -> Vec<f32> {
+    let (s, at, _) = restarted_fade(restart, rate, false);
+    assert!(
+        heard(&s.device_channel(DEV2, 0)).is_empty(),
+        "heard on the second device without a move"
+    );
+    s.channel(0)[at..].to_vec()
+}
+
+/// Checks the cue moved after `restart` adds up, on the two devices, to the unmoved cue on every
+/// frame from its start: the restarted fade-out goes on across the hand-over to 0 on the new end.
+fn assert_restarted_fade_moves_on(restart: Restart) {
+    let want = restarted_unmoved(restart, RATE);
+    let (s, at, _) = restarted_fade(restart, RATE, true);
+    let both = on_both(&s);
+    assert!(
+        both.iter().any(|&(_, b)| b != 0.0),
+        "{restart:?}: not heard on the second device"
+    );
+    for (p, (&(a, b), &w)) in both[at..].iter().zip(&want).enumerate() {
+        assert!(
+            (a + b - w).abs() <= 1.1e-6,
+            "{restart:?}: frame {p}: {a} + {b} = {}, want {w}",
+            a + b
+        );
+    }
+}
+
+/// #913 flow 1: a cue whose built-in fade-out restarted when its end was moved live inside it,
+/// then moved to another device → the level follows the restarted fade across the move, frame
+/// for frame as if it had not moved, to 0 on the new end.
+#[test]
+fn end_moved_live_inside_the_fade_out_then_a_device_move_follows_the_restarted_fade() {
+    assert_restarted_fade_moves_on(Restart::EndMoved);
+}
+
+/// #913 flow 2: the same after a devamp that left less than the fade-out and restarted it.
+#[test]
+fn a_devamp_that_restarted_the_fade_out_then_a_device_move_follows_the_restarted_fade() {
+    assert_restarted_fade_moves_on(Restart::Devamped);
+}
+
+/// #913: an end moved inside the fade-out while a move to another device waits to swap: the
+/// moved voice goes on with the restart the old one reported meanwhile.
+#[test]
+fn an_end_moved_inside_the_fade_out_while_a_device_move_waits_follows_the_restarted_fade() {
+    assert_restarted_fade_moves_on(Restart::EndMovedWhileMoving);
+}
+
+/// #913, on a device at another rate: past the hand-over the new device plays the unmoved cue's
+/// level at the master time of each of its frames (to within a frame of the fade's slope), and
+/// is silent from the end on.
+#[test]
+fn a_restarted_fade_out_moved_to_a_device_at_another_rate_follows_the_restarted_fade() {
+    for restart in [
+        Restart::EndMoved,
+        Restart::Devamped,
+        Restart::EndMovedWhileMoving,
+    ] {
+        let want = restarted_unmoved(restart, RATE2);
+        let (s, at, (master, local)) = restarted_fade(restart, RATE2, true);
+        let two = s.device_channel(DEV2, 0);
+        let first = first_nonzero(&two).expect("heard on the second device");
+        let last = last_nonzero(&two).unwrap();
+        let level = |t: f64| {
+            let k = t - at as f64;
+            let i = k.floor() as usize;
+            let f = k - i as f64;
+            f64::from(want[i]) * (1.0 - f) + f64::from(want[i + 1]) * f
+        };
+        // Past the crossfade (10 ms of the device's frames).
+        let crossfade = (f64::from(RATE2) * 0.01) as usize;
+        for (j, &v) in two
+            .iter()
+            .enumerate()
+            .take(last + 1)
+            .skip(first + crossfade)
+        {
+            let got = f64::from(v);
+            let w = level(master_time(master, local, RATE2, j));
+            assert!(
+                (got - w).abs() <= 1e-3,
+                "{restart:?}: frame {j} of the second device: {got}, want {w}"
+            );
+        }
+        let end = master_time(master, local, RATE2, last + 1) - at as f64;
+        let want_end = (want.iter().rposition(|&v| v != 0.0).unwrap() + 1) as f64;
+        assert!(
+            (end - want_end).abs() <= 1.5,
+            "{restart:?}: ends {end} frames in, want {want_end}"
+        );
+    }
+}
+
 #[test]
 fn the_same_while_the_cue_is_looping_it_loops_on_the_new_device() {
     let frames = 800;

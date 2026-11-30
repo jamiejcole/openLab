@@ -14,7 +14,7 @@ use common::media::marker;
 use common::*;
 use openlab_audio::{
     CommandKind, Curve, Event, Fade, FinishReason, MAX_SLICES, MixerController, OfflineRenderer,
-    Plays, RejectReason, Slice, VoiceId, plan, total_frames,
+    Plays, Refade, RejectReason, Slice, VoiceId, plan, total_frames,
 };
 
 const ID: VoiceId = VoiceId(1);
@@ -442,6 +442,109 @@ fn an_end_moved_into_the_fade_out_fades_on_from_where_it_is() {
             let step = (out[i + 1] - out[i]).abs();
             assert!(step <= max_step, "move at {at}: step {step} at frame {i}");
         }
+    }
+}
+
+/// What a voice's fade-out restart was reported as, from its `Event::Refaded`s in order.
+fn refades(ev: &[Event]) -> Vec<(u64, Option<Refade>)> {
+    ev.iter()
+        .filter_map(|e| match *e {
+            Event::Refaded { voice, at, refade } if voice == ID => Some((at, refade)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// A voice whose end was moved into its fade-out (4 500 of 5 000 frames in, to 4 700), taken
+/// over 4 550 in by a voice playing the rest (its frames left the same) with a 40-frame
+/// crossfade: the old voice reports its restart, every EndAt it takes is answered, and the new
+/// voice started with that restart plays it on, so the two add up to the old voice alone on
+/// every frame. A restart that could not be a gain or a length plays the plain fade-out.
+#[test]
+fn a_voice_taking_over_goes_on_with_the_restarted_fade_out_it_is_given() {
+    let table = || vec![once(0, 0, 5_000)];
+    let fade = Fade::new(1_000, Curve::Linear);
+    let (mut ctl, mut r) = setup(config(1));
+    start_sliced(&mut ctl, 0, &[0.5; 5_000], table(), fade);
+    end_at(&mut ctl, 4_500, 0, 4_700);
+    // An end that changes nothing is answered too.
+    end_at(&mut ctl, 4_520, 0, 4_700);
+    let want = render(&mut r, 6_000);
+    let got = refades(&events(&mut ctl));
+    let (Some(refade), Some(again)) = (got[0].1, got[1].1) else {
+        panic!("{got:?}")
+    };
+    assert_eq!((got.len(), got[0].0, got[1].0), (2, 4_500, 4_520));
+    assert_eq!(refade.len, 200);
+    assert!((refade.from - 0.5).abs() < 1e-6, "{refade:?}");
+    assert_eq!(again, refade, "unchanged by an end that does not move");
+
+    let moved = |carried: Option<Refade>| {
+        let (mut ctl, mut r) = setup(config(1));
+        start_sliced(&mut ctl, 0, &[0.5; 5_000], table(), fade);
+        end_at(&mut ctl, 4_500, 0, 4_700);
+        let swap = 4_550;
+        let crossfade = Fade::new(40, Curve::Linear);
+        ctl.send(
+            swap,
+            CommandKind::StopVoice {
+                voice: ID,
+                fade: crossfade,
+            },
+        );
+        let mut v = voice(&ctl, 2, source(&[0.5; 150]), 1);
+        v.slices = vec![once(0, 4_550, 150)];
+        v.fade_out = fade;
+        v.crossfade = crossfade;
+        v.refade = carried;
+        send_start(&mut ctl, swap, v);
+        render(&mut r, 6_000)
+    };
+    let out = moved(Some(refade));
+    for (p, (&a, &w)) in out.iter().zip(&want).enumerate() {
+        assert!((a - w).abs() <= 1.1e-6, "frame {p}: {a}, want {w}");
+    }
+    // Plain fade-out for a restart of no length or no gain: a quarter of the way down the
+    // 1 000-frame fade with 100 frames left, not the restart's half.
+    for bad in [
+        Refade { from: 0.5, len: 0 },
+        Refade {
+            from: f32::NAN,
+            len: 200,
+        },
+    ] {
+        let out = moved(Some(bad));
+        let plain = 0.5 * 100.0 / 1_000.0;
+        assert!((out[4_599] - plain).abs() < 1e-3, "{bad:?}: {}", out[4_599]);
+    }
+}
+
+/// A devamp jump reports the voice's fade-out restart on the jump's sample: one leaving less
+/// than the fade-out restarts it over what is left; one leaving more has none.
+#[test]
+fn a_devamp_jump_reports_the_restarted_fade_out() {
+    for (fade, restarted) in [(1_000u64, true), (100, false)] {
+        let (mut ctl, mut r) = setup(config(1));
+        let slices = plan(0..600, &[100], &[Plays::Times(2), Plays::Times(1)], 0).unwrap();
+        let ring = unrolled(&slices);
+        start_sliced(&mut ctl, 0, &ring, slices, Fade::new(fade, Curve::Linear));
+        // In the last play of the loop: no stream needed, the ring goes on with the rest.
+        ctl.send(
+            150,
+            CommandKind::Devamp {
+                voice: ID,
+                stop: false,
+            },
+        );
+        let _ = render(&mut r, 1_000);
+        let got = refades(&events(&mut ctl));
+        assert_eq!(got.len(), 1, "fade {fade}: {got:?}");
+        assert_eq!(got[0].0, 200, "fade {fade}");
+        assert_eq!(
+            got[0].1.map(|f| f.len),
+            restarted.then_some(500),
+            "fade {fade}"
+        );
     }
 }
 

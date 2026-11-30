@@ -25,8 +25,8 @@ use std::sync::Arc;
 
 use openlab_audio::{
     CommandKind, Curve, DiskStreamer, Event, Fade, FadeEnvelope, FadeShape, FinishReason,
-    GainTarget, MAX_SLICES, Media, Plays, PreparedStream, ShapeDomain, ShapeKind, ShapeSide,
-    ShapedRamp, Slice, StreamHandle, StreamRequest, VoiceId, VoiceStart, total_frames,
+    GainTarget, MAX_SLICES, Media, Plays, PreparedStream, Refade, ShapeDomain, ShapeKind,
+    ShapeSide, ShapedRamp, Slice, StreamHandle, StreamRequest, VoiceId, VoiceStart, total_frames,
 };
 use openlab_core::{
     Action, AudioDomain, BrokenReason, Cue, CueEngine, CueId, CueKind, CueLevels, CurveType,
@@ -271,6 +271,17 @@ pub struct VoiceRec {
     /// Its run's built-in fades, once a voice of the run has started (or taken from the voice
     /// it moves from): its start, or a move's, plays them.
     fades: Option<Box<Fades>>,
+    /// Its built-in fade-out restarted part way (`Event::Refaded`), and the rate the restart's
+    /// frames are counted at. A move to another device not started yet: the restart it is to
+    /// go on with, as the voice it moves from had it when the move was made.
+    refade: Option<(Refade, u32)>,
+    /// A change to `refade` may come on this sample or later (an end moved, a devamp leaving its
+    /// loop) and has not been reported yet: a move to another device does not swap at or after
+    /// it until it is ([`Self::refade_unknown`]).
+    refade_due: Option<SampleTime>,
+    /// Made by a move to its cue's edited plan: it plays that plan's own fade-out, not the
+    /// restart of the voice it moves from, whose frames left differ from its own.
+    replanned: bool,
 }
 
 /// Frames of a voice's device against frames of the master clock. Every conversion between a
@@ -429,6 +440,7 @@ impl VoiceRec {
             });
         }
         self.hard_swap = plan.seam;
+        self.replanned = plan.edited;
     }
 
     /// The frame of its table (its device's frames) its sound has reached once its position
@@ -737,6 +749,37 @@ mod replan;
 pub(super) use end_time::{Planned, new_end};
 
 impl VoiceRec {
+    /// Its fade-out restart may change on sample `at`, or later (an end moved, a devamp leaving
+    /// its loop): not known until the mixer reports it.
+    fn refade_due_on(&mut self, at: SampleTime) {
+        self.refade_due = Some(self.refade_due.map_or(at, |d| d.max(at)));
+    }
+
+    /// An accepted devamp leaves its loop on sample `at`: unless it stops the voice there, the
+    /// jump may restart its fade-out.
+    fn leaves_loop_on(&mut self, at: SampleTime) {
+        if !self.devamp_stop {
+            self.refade_due_on(at);
+        }
+    }
+
+    /// The mixer reported its fade-out restart from sample `at` on. Dates go to the device's
+    /// rate and back, so one a frame early still answers.
+    fn refaded(&mut self, at: SampleTime, refade: Option<Refade>) {
+        self.refade = refade.map(|f| (f, self.scale.local_rate()));
+        if self.refade_due.is_some_and(|d| at.saturating_add(1) >= d) {
+            self.refade_due = None;
+        }
+    }
+
+    /// A move swapping on sample `swap` from this voice cannot know yet how its fade-out goes
+    /// on: a change due by then is not reported. One due more than `wait` before `now` is taken
+    /// as lost (a full event queue), so a lost report never holds a move up for good.
+    fn refade_unknown(&self, swap: SampleTime, now: SampleTime, wait: u64) -> bool {
+        self.refade_due
+            .is_some_and(|d| d <= swap && now < d.saturating_add(wait))
+    }
+
     /// Notes that an accepted devamp leaves its loop on sample `at`. Answered again for the same
     /// devamp, so a cut is kept once; the table is at most `MAX_SLICES` long, which bounds the
     /// cuts a voice can have (each needs a loop).
@@ -1015,6 +1058,9 @@ fn rec(cue: CueId, run: RunId, preview: bool) -> VoiceRec {
         planned: None,
         hard_swap: false,
         fades: None,
+        refade: None,
+        refade_due: None,
+        replanned: false,
     }
 }
 
@@ -1486,6 +1532,47 @@ fn fade_envelope(env: &Env<'_>, kind: &CueKind) -> FadeEnvelope {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A move waits for a fade-out restart that may come before its swap (an end moved, a
+    /// devamp leaving its loop) until the mixer reports it, a date a frame early answering it;
+    /// a devamp stop restarts nothing; one later than the swap does not hold it; and a report
+    /// lost to a full event queue holds it no longer than `wait` after its date.
+    #[test]
+    fn a_move_waits_for_a_restart_due_by_its_swap_until_it_is_reported_or_lost() {
+        let (swap, wait) = (5_000, 800);
+        let mut o = rec(CueId(uuid::Uuid::from_u128(1)), RunId(1), false);
+        o.scale = Scale::new(8_000, 12_000);
+        assert!(!o.refade_unknown(swap, 4_000, wait));
+        o.refade_due_on(4_100);
+        o.leaves_loop_on(4_300);
+        assert!(o.refade_unknown(swap, 4_400, wait));
+        // The end's answer does not settle the jump still to come.
+        o.refaded(4_100, None);
+        assert!(o.refade_unknown(swap, 4_400, wait));
+        let restart = Refade {
+            from: 0.75,
+            len: 900,
+        };
+        o.refaded(4_299, Some(restart));
+        assert!(!o.refade_unknown(swap, 4_400, wait));
+        assert_eq!(
+            o.refade,
+            Some((restart, 12_000)),
+            "in the voice's own frames"
+        );
+        // A devamp stop: nothing to wait for.
+        o.devamp_stop = true;
+        o.leaves_loop_on(4_600);
+        assert!(!o.refade_unknown(swap, 4_700, wait));
+        // Due after the swap: the moved voice carries it out itself.
+        o.refade_due_on(5_200);
+        assert!(!o.refade_unknown(swap, 4_900, wait));
+        // Due before it and never answered: held until `wait` past its date, then let go.
+        o.refade_due = None;
+        o.refade_due_on(4_500);
+        assert!(o.refade_unknown(swap, 5_299, wait));
+        assert!(!o.refade_unknown(swap, 5_300, wait));
+    }
 
     #[test]
     fn file_frame_follows_loops_and_each_devamp_cut() {

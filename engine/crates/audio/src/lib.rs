@@ -47,7 +47,8 @@ pub use mixer::{
     COMMAND_CAPACITY, CommandKind, ConfigError, DisabledUnits, Event, FAULT_LIMIT, FAULT_WINDOW,
     FadeEnvelope, FaultStage, FinishReason, GainTarget, MAX_BLOCK_FRAMES, MAX_CUE_OUTPUTS,
     MAX_OUTPUT_CHANNELS, MAX_PATCHES, MAX_RAMP_SET, MAX_SAMPLE_RATE, MAX_VOICE_CHANNELS, Mixer,
-    MixerConfig, PENDING_CAPACITY, RejectReason, SampleTime, ShapedRamp, VoiceId, VoiceStart,
+    MixerConfig, PENDING_CAPACITY, Refade, RejectReason, SampleTime, ShapedRamp, VoiceId,
+    VoiceStart,
 };
 pub use negotiate::{
     BufferChoice, BufferRange, ConfigRange, Latency, NegotiateError, Negotiated, Request,

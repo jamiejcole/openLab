@@ -153,6 +153,16 @@ pub struct FadeEnvelope {
     pub out_after: u64,
 }
 
+/// A built-in fade-out restarted part way, by a devamp that left less audio than its length or
+/// an end moved into it: from gain `from` it falls, on the fade-out's curve or the envelope's
+/// shape, to silence on the voice's last frame, over the last `len` frames (the voice's own,
+/// at its device's rate), so the gain never jumps.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Refade {
+    pub from: f32,
+    pub len: u64,
+}
+
 /// Everything needed to start a voice, including its complete initial routing, so a voice is
 /// audible only as intended from its first sample. `source` carries interleaved f32 frames at the
 /// device rate; dropping its producer marks end of stream. Boxed on the control thread and
@@ -186,6 +196,10 @@ pub struct VoiceStart {
     /// the one it takes over from stops over as long. Never on the fades' own shape: the two
     /// sum to one.
     pub crossfade: Fade,
+    /// A voice taking over from one whose built-in fade-out had restarted part way (a devamp, a
+    /// moved end): it goes on with that restart, as [`Event::Refaded`] reported it, in this
+    /// voice's own frames. `None`: the plain fade-out.
+    pub refade: Option<Refade>,
     /// Slice table (AUD-12) for the frames after the skip; replaces `play_frames`, which must
     /// then be `None`. Empty = play `play_frames` once.
     pub slices: Vec<Slice>,
@@ -211,6 +225,7 @@ impl VoiceStart {
             fade_out: Fade::NONE,
             envelope: FadeEnvelope::default(),
             crossfade: Fade::NONE,
+            refade: None,
             slices: Vec::new(),
             link: None,
         }
@@ -384,7 +399,7 @@ pub enum RejectReason {
 
 /// Small `Copy` notifications from the audio thread. `at` is the sample time it happened.
 /// Events from one block are not sorted by `at`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Event {
     /// `at` is the first sample after the voice's last.
     VoiceFinished {
@@ -452,6 +467,15 @@ pub enum Event {
         stage: FaultStage,
         at: SampleTime,
         disabled: bool,
+    },
+    /// The voice's built-in fade-out from `at` on: restarted (`Some`, its frames the voice's
+    /// own) or plain. Sent for every [`CommandKind::EndAt`] a playing voice takes, changed or
+    /// not, and on every devamp jump into a later slice, so a voice taking over from it
+    /// ([`VoiceStart::refade`]) can go on with it.
+    Refaded {
+        voice: VoiceId,
+        at: SampleTime,
+        refade: Option<Refade>,
     },
 }
 

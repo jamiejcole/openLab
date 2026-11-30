@@ -10,7 +10,7 @@ use crate::plan::{Plays, Slice, StreamLink};
 
 use super::render::deinterleave;
 use super::{
-    Event, FadeEnvelope, FaultLog, FinishReason, GainTarget, Outbox, SampleTime, VoiceId,
+    Event, FadeEnvelope, FaultLog, FinishReason, GainTarget, Outbox, Refade, SampleTime, VoiceId,
     VoiceStart,
 };
 
@@ -63,15 +63,6 @@ pub(super) struct Remaining {
     /// The voice's re-started fade-out (see `Voice::refade`) before and after the split.
     pub(super) refade_first: Option<Refade>,
     pub(super) refade_after: Option<Refade>,
-}
-
-/// A fade-out restarted by a devamp that left less audio than the fade's length: from gain
-/// `from` (what the last frame before the jump had) to silence on the last frame, over `len`
-/// frames, so the gain never jumps.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct Refade {
-    from: f32,
-    len: u64,
 }
 
 /// A voice moving to another patch ([`CommandKind::MoveVoice`]): it plays into `from` and into
@@ -536,7 +527,15 @@ impl Voice {
         self.devamp = None;
         self.awaiting = None;
         self.deferred = None;
-        self.refade = None;
+        // A restart carried on from the voice this one takes over from; anything that could not
+        // be a fade's gain or length plays the plain fade-out.
+        self.refade = s
+            .refade
+            .filter(|f| f.len > 0 && f.from.is_finite())
+            .map(|f| Refade {
+                from: sanitize_gain(f.from),
+                len: f.len,
+            });
         self.exit = None;
         self.fade_in = s.fade_in;
         self.fade_out = s.fade_out;
@@ -1183,7 +1182,7 @@ impl Voice {
                 if self.left == 0 {
                     match self.boundary(t0 + got as u64, outbox) {
                         Step::Next => {}
-                        Step::Jumped => self.jumped(got, &mut rem),
+                        Step::Jumped => self.jumped(got, &mut rem, t0 + got as u64, outbox),
                         Step::End => break ReadOutcome::Ended(FinishReason::OutPoint),
                     }
                 }
@@ -1206,7 +1205,7 @@ impl Voice {
             if self.left == 0 {
                 match self.boundary(t0 + got as u64, outbox) {
                     Step::Next => {}
-                    Step::Jumped => self.jumped(got, &mut rem),
+                    Step::Jumped => self.jumped(got, &mut rem, t0 + got as u64, outbox),
                     Step::End => break ReadOutcome::Ended(FinishReason::OutPoint),
                 }
                 continue;
@@ -1235,7 +1234,7 @@ impl Voice {
 
     /// After a devamp jump at frame `got` of a read: the frames-remaining count changes there,
     /// and a fade-out the jump shortened restarts from the gain the last frame before it had.
-    fn jumped(&mut self, got: usize, rem: &mut Remaining) {
+    fn jumped(&mut self, got: usize, rem: &mut Remaining, at: SampleTime, outbox: &mut Outbox) {
         // The gain the last frame before the jump had (the frame before this read's first, if
         // the jump comes first).
         let last = match got.checked_sub(1) {
@@ -1259,6 +1258,11 @@ impl Voice {
             _ => None,
         };
         rem.refade_after = self.refade;
+        outbox.emit(Event::Refaded {
+            voice: self.id,
+            at,
+            refade: self.refade,
+        });
     }
 
     /// Copies up to `live - got` frames (and at most the current play's `left`) of the exit
