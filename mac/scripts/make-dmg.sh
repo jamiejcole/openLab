@@ -3,8 +3,10 @@
 # Makes the release disk image from a built, verified openLab.app: <out>/openLab-<version>.dmg holding the app
 # and a link to /Applications. The app inside is named "openLab <version>.app" so several versions can sit side
 # by side in /Applications and a show can stay on a known-good one.
-# The Finder window (icon view, app and Applications link side by side, licence texts below) comes from a
-# .DS_Store that dmg-layout.py writes into the image, so no Finder session is needed (CI has none).
+# The licence texts stay inside the app (Resources); the app's Help menu shows them.
+# The Finder window (icon view, app and Applications link side by side, a background picture with an arrow
+# between them) comes from a .DS_Store that dmg-layout.py writes into the image, so no Finder session is needed
+# (CI has none). The picture is drawn by dmg-background.swift and kept in the hidden .background folder.
 set -euo pipefail
 
 app="${1:?usage: make-dmg.sh <openLab.app> <out dir>}"
@@ -17,13 +19,16 @@ trap 'rm -rf "$stage"' EXIT
 # ditto keeps the signature's extended attributes and symlinks.
 ditto "$app" "$stage/openLab $version.app"
 ln -s /Applications "$stage/Applications"
-# The licence texts sit beside the app (the notices are also inside it).
-cp "$app/Contents/Resources/LICENSE" "$stage/LICENSE.txt"
-cp "$app/Contents/Resources/THIRD-PARTY-NOTICES.txt" "$stage/THIRD-PARTY-NOTICES.txt"
+mkdir "$stage/.background"
+art=$(mktemp -d)
+swift "$(dirname "$0")/dmg-background.swift" "$art"
+# One TIFF with both densities: Finder picks the 2x picture on a Retina screen.
+tiffutil -cathidpicheck "$art/background.png" "$art/background@2x.png" -out "$stage/.background/background.tiff" >/dev/null
+rm -rf "$art"
 codesign --verify --deep --strict "$stage/openLab $version.app"
-python3 -I "$(dirname "$0")/dmg-layout.py" "$stage/.DS_Store" "openLab $version.app"
 dmg="$out/openLab-$version.dmg"
 volname="openLab $version"
+python3 -I "$(dirname "$0")/dmg-layout.py" "$stage/.DS_Store" "openLab $version.app" "$volname"
 
 # On CI runners hdiutil fails now and then with "Resource busy" while the system still holds the image or the
 # folder (run 44368937589); only that failure is tried again, up to three times. Any other failure stops here.

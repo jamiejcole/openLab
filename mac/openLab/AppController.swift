@@ -119,6 +119,14 @@ final class AppController {
     var crashFolders: @MainActor () -> [URL] = AppController.defaultCrashFolders
     /// Looks for a file a menu action is about to reveal, off the main thread.
     let fileReach = FileReachChecker()
+    /// Opens the licence texts (read from the app bundle) in a text viewer.
+    var openLicences: @MainActor ([URL]) -> Void = { urls in
+        let edit = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.TextEdit")
+        guard let edit else { NSWorkspace.shared.activateFileViewerSelecting(urls); return }
+        NSWorkspace.shared.open(urls, withApplicationAt: edit, configuration: NSWorkspace.OpenConfiguration())
+    }
+    /// Where the licence texts are looked for (the app's own bundle).
+    var licenceBundle: Bundle = .main
     var revealInFinder: @MainActor ([URL]) -> Void = { NSWorkspace.shared.activateFileViewerSelecting($0) }
     /// The previous-run record is announced once per app run, at the first window.
     var previousRunAnnounced = false

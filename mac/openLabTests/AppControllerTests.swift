@@ -4678,6 +4678,31 @@ final class AppControllerTests: XCTestCase {
         XCTAssertTrue(titles.contains(loc("menu.help.crashReports")))
     }
 
+    func testHelpMenuLicencesItemOpensTheBundledTexts() throws {
+        let help = MainMenu.make().help
+        let item = try XCTUnwrap(help.items.first { $0.title == loc("menu.help.licences") })
+        XCTAssertEqual(item.action, #selector(AppDelegate.showLicences(_:)))
+        XCTAssertTrue(item.isEnabled || item.target == nil)
+        let bundle = Bundle(for: AppController.self)
+        var opened: [URL] = []
+        app.licenceBundle = bundle
+        app.openLicences = { opened = $0 }
+        let delegate = AppDelegate()
+        delegate.appController = app
+        delegate.showLicences(item)
+        XCTAssertEqual(opened.map(\.lastPathComponent), ["LICENSE", "THIRD-PARTY-NOTICES.txt"])
+        for url in opened { XCTAssertTrue(FileManager.default.fileExists(atPath: url.path)) }
+    }
+
+    func testHelpLicencesSaysSoWhenTheBundleLacksTheTexts() {
+        var opened = 0
+        app.licenceBundle = Bundle(path: NSTemporaryDirectory()) ?? .main
+        app.openLicences = { _ in opened += 1 }
+        app.showLicences()
+        XCTAssertEqual(opened, 0)
+        XCTAssertTrue(alerts.log.contains("info:" + loc("licences.missing")))
+    }
+
     func testAnUncleanPreviousRunIsAnnouncedInTheFooterAndACleanOneIsNot() async throws {
         let wc = try XCTUnwrap(app.allWindows.first)
         // This engine is the first to run in its folder: nothing to announce.
