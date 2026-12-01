@@ -46,6 +46,7 @@ impl Voices {
                     // follows (nothing for a devamp stop).
                     if let Some(r) = self.recs.get_mut(&voice) {
                         r.note_devamp_cut(at);
+                        r.leaves_loop_on(at);
                     }
                     if let Some(r) = self.recs.get(&voice)
                         && !r.preview
@@ -95,6 +96,13 @@ impl Voices {
                     r.former.clear();
                 }
             }
+            Event::Refaded { voice, at, refade } => {
+                if let Some((id, _)) = self.resolve(voice)
+                    && let Some(r) = self.recs.get_mut(&id)
+                {
+                    r.refaded(at, refade);
+                }
+            }
             Event::PendingFull { .. }
             | Event::LoopReached { .. }
             | Event::SliceEnded { .. }
@@ -120,6 +128,7 @@ impl Voices {
         o.devamps_out -= 1;
         if let Some(at) = at {
             o.note_devamp_cut(at);
+            o.leaves_loop_on(at);
         }
         let Some(id) = (self.recs.iter())
             .find(|(_, w)| w.moved_from == Some(voice))

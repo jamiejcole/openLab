@@ -31,7 +31,8 @@ enum NewCueKind: String, CaseIterable, Sendable {
             guard let patch else { return nil }
             fields.merge([
                 "media": .null, "patch": .string(patch.id.raw), "start_time": .double(0), "end_time": .null,
-                "fade_in": fade, "fade_out": fade, "slices": .array([]), "last_slice_play_count": .int(1),
+                "fade_in": fade, "fade_out": fade, "fade_shape": .null, "slices": .array([]),
+                "last_slice_play_count": .int(1),
                 "levels": Self.defaultLevels(patch: patch), "preload": .bool(false),
             ]) { a, _ in a }
         case .video:

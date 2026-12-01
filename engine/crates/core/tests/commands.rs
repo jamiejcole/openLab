@@ -3044,3 +3044,72 @@ fn a_fade_curve_it_may_not_hold_is_refused_by_an_edit_an_add_and_a_paste() {
         },
     );
 }
+
+/// A custom built-in fade shape (QLab 5 manual p. 180), as the Time & Loops tab sends it.
+fn custom_fade_shape() -> BuiltInFadeShape {
+    BuiltInFadeShape {
+        rising: CurveShape {
+            kind: CurveType::Custom,
+            parameter: 1.0,
+            points: vec![CurvePoint { t: 0.3, v: 0.7 }],
+        },
+        falling: CurveShape {
+            kind: CurveType::Custom,
+            parameter: 1.0,
+            points: vec![],
+        },
+        lock: false,
+    }
+}
+
+#[test]
+fn a_built_in_fade_shape_is_set_by_kind_fields_and_undone_in_one_step() {
+    let mut ws = workspace(vec![sound(1)]);
+    let value = serde_json::to_value(custom_fade_shape()).unwrap();
+    let shape = |v: &serde_json::Value| set(1, fields(serde_json::json!({ "fade_shape": v })));
+    round_trip(&mut ws, shape(&value));
+    let CueKind::Audio { fade_shape, .. } = &ws.find_cue(cue_id(1)).unwrap().kind else {
+        panic!("not audio");
+    };
+    assert_eq!(fade_shape.as_deref(), Some(&custom_fade_shape()));
+    assert_clean(&ws);
+    // The same shape again is no edit; null takes it away.
+    let inverse = ws.apply(shape(&value)).unwrap();
+    assert_eq!(inverse, Command::Transaction { commands: vec![] });
+    round_trip(&mut ws, shape(&serde_json::Value::Null));
+}
+
+#[test]
+fn a_built_in_fade_shape_it_may_not_hold_is_refused_by_an_edit_an_add_and_a_paste() {
+    let mut ws = workspace(vec![sound(1)]);
+    let mut point_off_the_graph = custom_fade_shape();
+    point_off_the_graph.rising.points = vec![CurvePoint { t: 0.5, v: 1.5 }];
+    let mut s_curve = custom_fade_shape();
+    s_curve.falling.kind = CurveType::SCurve;
+    for bad in [point_off_the_graph, s_curve] {
+        let mut kind = audio();
+        if let CueKind::Audio { fade_shape, .. } = &mut kind {
+            *fade_shape = Some(Box::new(bad.clone()));
+        }
+        let value = serde_json::to_value(&bad).unwrap();
+        let edit = set(1, fields(serde_json::json!({ "fade_shape": value })));
+        refused(&mut ws, edit);
+        refused(
+            &mut ws,
+            set(
+                1,
+                CueProperty::Kind {
+                    value: kind.clone(),
+                },
+            ),
+        );
+        refused(&mut ws, add(pos(None, 1), cue(3, kind.clone())));
+        refused(
+            &mut ws,
+            Command::Paste {
+                at: pos(None, 1),
+                cues: vec![cue(3, kind)],
+            },
+        );
+    }
+}

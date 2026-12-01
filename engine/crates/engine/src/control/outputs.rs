@@ -641,6 +641,10 @@ fn at_rate(kind: &mut CommandKind, from: u32, to: u32) {
         CommandKind::StartVoice(v) => {
             fade(&mut v.fade_in);
             fade(&mut v.fade_out);
+            fade(&mut v.crossfade);
+            v.envelope.in_before = frames(v.envelope.in_before);
+            v.envelope.out_after = frames(v.envelope.out_after);
+            // `refade` is in the frames of the device it starts on already.
             v.skip_frames = frames(v.skip_frames);
             v.play_frames = v.play_frames.map(frames);
         }
@@ -683,7 +687,8 @@ fn command_voice(kind: &CommandKind) -> Option<VoiceId> {
 }
 
 /// An event's count of frames, counted by a mixer at `local`, as master frames: what follows
-/// it (a picture following its sound) is planned in master time.
+/// it (a picture following its sound) is planned in master time. A restarted fade-out's length
+/// (`Event::Refaded`) stays in its voice's frames, as a voice taking over from it is given it.
 fn span_at_master(e: &mut Event, local: u32, master: u32) {
     if let Event::UnderrunEnded { frames, .. } = e {
         let scaled = rescale_signed(i128::from(*frames), local, master);
@@ -704,7 +709,8 @@ fn event_date(e: &mut Event) -> Option<&mut SampleTime> {
         | Event::DevampScheduled { at, .. }
         | Event::DevampIgnored { at, .. }
         | Event::MoveEnded { at, .. }
-        | Event::StageFaulted { at, .. } => Some(at),
+        | Event::StageFaulted { at, .. }
+        | Event::Refaded { at, .. } => Some(at),
     }
 }
 
@@ -733,12 +739,19 @@ mod tests {
         v.patch = patch;
         v.fade_in = Fade::new(480, Curve::Linear);
         v.fade_out = Fade::new(1, Curve::Linear);
+        v.crossfade = Fade::new(480, Curve::Linear);
+        v.envelope.in_before = 4_800;
+        v.envelope.out_after = 960;
+        v.refade = Some(openlab_audio::Refade {
+            from: 0.5,
+            len: 900,
+        });
         CommandKind::StartVoice(Box::new(v))
     }
 
     /// A voice on a device at another rate: its commands are dated `(at - master) × local /
-    /// master` after that device's counter and their fades are as long in time there (at least
-    /// a frame, so a fade is never turned into a cut); the primary's are left alone; the
+    /// master` after that device's counter and their fades, and where its built-in fades lie,
+    /// are as long in time there (a fade at least a frame, so it is never turned into a cut); the primary's are left alone; the
     /// device's events come back through the inverse.
     #[test]
     fn commands_for_a_device_at_another_rate_are_dated_and_timed_at_its_rate() {
@@ -777,6 +790,14 @@ mod tests {
             panic!()
         };
         assert_eq!((v.fade_in.frames, v.fade_out.frames), (441, 1));
+        // The hand-over and where the built-in fades lie, as long in time there too.
+        let env = &v.envelope;
+        assert_eq!(
+            (v.crossfade.frames, env.in_before, env.out_after),
+            (441, 4_410, 882)
+        );
+        // A restarted fade-out handed on is counted in the device's frames already.
+        assert_eq!(v.refade.map(|f| f.len), Some(900));
         assert!(matches!(two.1[1].1, CommandKind::StopVoice { fade, .. } if fade.frames == 441));
         assert!(matches!(two.1[2].1, CommandKind::Ramp { fade, .. } if fade.frames == 1));
         // The primary's: as sent.
@@ -785,6 +806,11 @@ mod tests {
             panic!()
         };
         assert_eq!((one.1[0].0, v.fade_in.frames), (4_800, 480));
+        let env = &v.envelope;
+        assert_eq!(
+            (v.crossfade.frames, env.in_before, env.out_after),
+            (480, 4_800, 960)
+        );
         assert_eq!(o.output_of(VoiceId(1)), 1);
         // The inverse: the device's sample 4 410 is master sample 4 800.
         assert_eq!(o.master_date(1, 4_410), 4_800);

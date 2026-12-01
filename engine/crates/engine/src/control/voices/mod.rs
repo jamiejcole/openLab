@@ -24,9 +24,9 @@ use std::num::NonZeroU32;
 use std::sync::Arc;
 
 use openlab_audio::{
-    CommandKind, Curve, DiskStreamer, Event, Fade, FadeShape, FinishReason, GainTarget, MAX_SLICES,
-    Media, Plays, PreparedStream, ShapeDomain, ShapeKind, ShapeSide, ShapedRamp, Slice,
-    StreamHandle, StreamRequest, VoiceId, VoiceStart, total_frames,
+    CommandKind, Curve, DiskStreamer, Event, Fade, FadeEnvelope, FadeShape, FinishReason,
+    GainTarget, MAX_SLICES, Media, Plays, PreparedStream, Refade, ShapeDomain, ShapeKind,
+    ShapeSide, ShapedRamp, Slice, StreamHandle, StreamRequest, VoiceId, VoiceStart, total_frames,
 };
 use openlab_core::{
     Action, AudioDomain, BrokenReason, Cue, CueEngine, CueId, CueKind, CueLevels, CurveType,
@@ -268,6 +268,20 @@ pub struct VoiceRec {
     /// A move following its cue's edited plan whose table starts on a seam of that plan at the
     /// swap (a loop set to end where the sound is then): the voices swap with no crossfade.
     hard_swap: bool,
+    /// Its run's built-in fades, once a voice of the run has started (or taken from the voice
+    /// it moves from): its start, or a move's, plays them.
+    fades: Option<Box<Fades>>,
+    /// Its built-in fade-out restarted part way (`Event::Refaded`), and the rate the restart's
+    /// frames are counted at. A move to another device not started yet: the restart it is to
+    /// go on with, as the voice it moves from had it when the move was made.
+    refade: Option<(Refade, u32)>,
+    /// A change to `refade` may come on this sample or later (an end moved, a devamp leaving its
+    /// loop) and has not been reported yet: a move to another device does not swap at or after
+    /// it until it is ([`Self::refade_unknown`]).
+    refade_due: Option<SampleTime>,
+    /// Made by a move to its cue's edited plan: it plays that plan's own fade-out, not the
+    /// restart of the voice it moves from, whose frames left differ from its own.
+    replanned: bool,
 }
 
 /// Frames of a voice's device against frames of the master clock. Every conversion between a
@@ -426,6 +440,7 @@ impl VoiceRec {
             });
         }
         self.hard_swap = plan.seam;
+        self.replanned = plan.edited;
     }
 
     /// The frame of its table (its device's frames) its sound has reached once its position
@@ -734,6 +749,37 @@ mod replan;
 pub(super) use end_time::{Planned, new_end};
 
 impl VoiceRec {
+    /// Its fade-out restart may change on sample `at`, or later (an end moved, a devamp leaving
+    /// its loop): not known until the mixer reports it.
+    fn refade_due_on(&mut self, at: SampleTime) {
+        self.refade_due = Some(self.refade_due.map_or(at, |d| d.max(at)));
+    }
+
+    /// An accepted devamp leaves its loop on sample `at`: unless it stops the voice there, the
+    /// jump may restart its fade-out.
+    fn leaves_loop_on(&mut self, at: SampleTime) {
+        if !self.devamp_stop {
+            self.refade_due_on(at);
+        }
+    }
+
+    /// The mixer reported its fade-out restart from sample `at` on. Dates go to the device's
+    /// rate and back, so one a frame early still answers.
+    fn refaded(&mut self, at: SampleTime, refade: Option<Refade>) {
+        self.refade = refade.map(|f| (f, self.scale.local_rate()));
+        if self.refade_due.is_some_and(|d| at.saturating_add(1) >= d) {
+            self.refade_due = None;
+        }
+    }
+
+    /// A move swapping on sample `swap` from this voice cannot know yet how its fade-out goes
+    /// on: a change due by then is not reported. One due more than `wait` before `now` is taken
+    /// as lost (a full event queue), so a lost report never holds a move up for good.
+    fn refade_unknown(&self, swap: SampleTime, now: SampleTime, wait: u64) -> bool {
+        self.refade_due
+            .is_some_and(|d| d <= swap && now < d.saturating_add(wait))
+    }
+
     /// Notes that an accepted devamp leaves its loop on sample `at`. Answered again for the same
     /// devamp, so a cut is kept once; the table is at most `MAX_SLICES` long, which bounds the
     /// cuts a voice can have (each needs a loop).
@@ -1011,6 +1057,10 @@ fn rec(cue: CueId, run: RunId, preview: bool) -> VoiceRec {
         scale: Scale::new(1, 1),
         planned: None,
         hard_swap: false,
+        fades: None,
+        refade: None,
+        refade_due: None,
+        replanned: false,
     }
 }
 
@@ -1359,28 +1409,49 @@ fn frames(spec: &FadeSpec, rate: NonZeroU32) -> Fade {
     )
 }
 
-/// How a voice fades in on its first frames.
-#[derive(Clone, Copy, Debug)]
-enum FadeIn {
-    /// The cue's own fade-in: a start from the top.
-    Cue,
-    /// None: a start part way in (load to time) begins past the fade-in.
-    None,
-    /// A seek's crossfade, the voice it moves from fading out meanwhile.
-    Crossfade(Fade),
+/// A run's built-in fades as its first voice started them, master frames: a voice taking over
+/// from another (a seek, a move to another device or plan) plays the same fades, whatever the
+/// cue has said since (an edit is heard from its next start), carried on from where its time is.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct Fades {
+    /// `Fade::NONE` for a run started part way in (load to time): it begins past the fade-in.
+    fade_in: Fade,
+    fade_out: Fade,
+    /// Shape and offsets; `in_before` from the run's start, before the time a voice taking
+    /// over adds.
+    envelope: FadeEnvelope,
+}
+
+impl Fades {
+    /// `cue`'s fades as the model has them now, with its fade-in or (`fade_in` false) without.
+    fn of(env: &Env<'_>, cue: CueId, fade_in: bool) -> Option<Self> {
+        let c = env.ws.find_cue(cue)?;
+        let (_, _, cue_fade_in, fade_out) = sound_of(&c.kind)?;
+        Some(Fades {
+            fade_in: match fade_in {
+                true => frames(cue_fade_in, env.rate),
+                false => Fade::NONE,
+            },
+            fade_out: frames(fade_out, env.rate),
+            envelope: fade_envelope(env, &c.kind),
+        })
+    }
 }
 
 /// The mixer start of `cue`'s voice `id` on `prepared`, routed and levelled as the model says
-/// now: master, cue outputs (those beyond the patch's outputs are silent), crosspoints, fades.
+/// now, with `fades` the fade-in `along` master frames on at its first frame (0 for a start
+/// from the top; a voice taking over from another, its elapsed time there) and the `crossfade`
+/// it takes over on (`Fade::NONE` for a start).
 fn voice_start(
     env: &Env<'_>,
     cue: CueId,
     prepared: PreparedStream,
     id: VoiceId,
-    fade_in: FadeIn,
+    fades: &Fades,
+    (along, crossfade): (u64, Fade),
 ) -> Option<(Box<VoiceStart>, StreamHandle)> {
     let c = env.ws.find_cue(cue)?;
-    let (patch, levels, cue_fade_in, fade_out) = sound_of(&c.kind)?;
+    let (patch, levels, _, _) = sound_of(&c.kind)?;
     let mixer_patch = env.patches.mixer_patch(env.doc, patch)?;
     let patch_outputs = env.patches.outputs(env.doc, patch);
     // As many cue outputs as the patch has (a voice costs the mixer only those); a later move
@@ -1404,18 +1475,104 @@ fn voice_start(
             vs.set_crosspoint(input, output, db_to_gain(xp.db));
         }
     }
-    vs.fade_in = match fade_in {
-        FadeIn::Cue => frames(cue_fade_in, env.rate),
-        FadeIn::None => Fade::NONE,
-        FadeIn::Crossfade(fade) => fade,
+    vs.fade_in = fades.fade_in;
+    vs.fade_out = fades.fade_out;
+    vs.envelope = FadeEnvelope {
+        in_before: fades.envelope.in_before.saturating_add(along),
+        ..fades.envelope
     };
-    vs.fade_out = frames(fade_out, env.rate);
+    vs.crossfade = crossfade;
     Some((Box::new(vs), handle))
+}
+
+/// How a cue's built-in fades go beyond their lengths and curves: for an Audio cue with a
+/// shape of its own (docs/file-format.md §5.3 `fade_shape`) that shape, and with the lock off
+/// fades kept to the file, the fade-in as far along at the cue's start time as the file's
+/// start is before it and the fade-out as far short of silence at the end of what plays as
+/// the file runs on after it.
+fn fade_envelope(env: &Env<'_>, kind: &CueKind) -> FadeEnvelope {
+    let CueKind::Audio {
+        media,
+        start_time,
+        end_time,
+        fade_shape: Some(own),
+        ..
+    } = kind
+    else {
+        return FadeEnvelope::default();
+    };
+    // A valid shape (load and every edit check it) always fits the mixer's knots.
+    let shape = mixer_shape(&RampShape::new(&own.curve(), AudioDomain::Linear, 0.0));
+    if own.lock {
+        return FadeEnvelope {
+            shape,
+            ..FadeEnvelope::default()
+        };
+    }
+    let file_secs = media
+        .as_ref()
+        .and_then(|m| match env.media.get(m.as_str()) {
+            Some(Probe::Ready(ready)) => {
+                let info = ready.probed.info;
+                Some(info.frames as f64 / f64::from(info.sample_rate.max(1)))
+            }
+            _ => None,
+        });
+    let after_end = match (file_secs, end_time) {
+        (Some(len), Some(end)) => (len - end).max(0.0),
+        _ => 0.0,
+    };
+    FadeEnvelope {
+        shape,
+        in_before: seconds_to_samples(start_time.max(0.0), env.rate),
+        out_after: seconds_to_samples(after_end, env.rate),
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A move waits for a fade-out restart that may come before its swap (an end moved, a
+    /// devamp leaving its loop) until the mixer reports it, a date a frame early answering it;
+    /// a devamp stop restarts nothing; one later than the swap does not hold it; and a report
+    /// lost to a full event queue holds it no longer than `wait` after its date.
+    #[test]
+    fn a_move_waits_for_a_restart_due_by_its_swap_until_it_is_reported_or_lost() {
+        let (swap, wait) = (5_000, 800);
+        let mut o = rec(CueId(uuid::Uuid::from_u128(1)), RunId(1), false);
+        o.scale = Scale::new(8_000, 12_000);
+        assert!(!o.refade_unknown(swap, 4_000, wait));
+        o.refade_due_on(4_100);
+        o.leaves_loop_on(4_300);
+        assert!(o.refade_unknown(swap, 4_400, wait));
+        // The end's answer does not settle the jump still to come.
+        o.refaded(4_100, None);
+        assert!(o.refade_unknown(swap, 4_400, wait));
+        let restart = Refade {
+            from: 0.75,
+            len: 900,
+        };
+        o.refaded(4_299, Some(restart));
+        assert!(!o.refade_unknown(swap, 4_400, wait));
+        assert_eq!(
+            o.refade,
+            Some((restart, 12_000)),
+            "in the voice's own frames"
+        );
+        // A devamp stop: nothing to wait for.
+        o.devamp_stop = true;
+        o.leaves_loop_on(4_600);
+        assert!(!o.refade_unknown(swap, 4_700, wait));
+        // Due after the swap: the moved voice carries it out itself.
+        o.refade_due_on(5_200);
+        assert!(!o.refade_unknown(swap, 4_900, wait));
+        // Due before it and never answered: held until `wait` past its date, then let go.
+        o.refade_due = None;
+        o.refade_due_on(4_500);
+        assert!(o.refade_unknown(swap, 5_299, wait));
+        assert!(!o.refade_unknown(swap, 5_300, wait));
+    }
 
     #[test]
     fn file_frame_follows_loops_and_each_devamp_cut() {

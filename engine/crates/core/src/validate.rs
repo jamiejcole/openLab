@@ -311,6 +311,7 @@ fn field_words(field: &str) -> (String, bool) {
         "device_outputs" => ("device output settings", true),
         "device_outputs.level_db" => ("device output level", false),
         "curve" => ("fade curve", false),
+        "fade_shape" => ("built-in fade shape", false),
         "slices.time" => ("slice markers", true),
         "triggers.hotkey" => ("hotkey", false),
         "triggers.wall_clock" => ("time-of-day trigger", false),
@@ -1439,11 +1440,22 @@ impl Checker {
                 end_time,
                 fade_in,
                 fade_out,
+                fade_shape,
                 slices,
                 last_slice_play_count,
                 levels,
                 ..
             } => {
+                // A shape with a value it may not hold: none, so the fades follow their curves.
+                if fade_shape.as_ref().is_some_and(|s| !s.is_valid()) {
+                    *fade_shape = None;
+                    self.warn(
+                        id,
+                        IssueKind::InvalidValue {
+                            field: "fade_shape",
+                        },
+                    );
+                }
                 self.media_timing(
                     id,
                     start_time,

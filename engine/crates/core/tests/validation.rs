@@ -2143,3 +2143,67 @@ fn a_bad_fade_curve_in_a_file_loads_as_a_warning_with_the_default_curve() {
         vec![warning(2, IssueKind::InvalidValue { field: "curve" })]
     );
 }
+
+#[test]
+fn a_bad_built_in_fade_shape_in_a_file_loads_as_a_warning_with_no_shape() {
+    let ws = workspace(vec![sound(1)]);
+    let mut doc: serde_json::Value = serde_json::from_str(&show_text(&ws)).unwrap();
+    let path = "/workspace/cue_lists/0/cues/0/kind/fade_shape";
+    let straight = CurveShape {
+        kind: CurveType::Linear,
+        ..Default::default()
+    };
+    let good = serde_json::to_value(BuiltInFadeShape {
+        rising: straight.clone(),
+        falling: straight,
+        lock: true,
+    })
+    .unwrap();
+    let mut bad = vec![];
+    for (side, key, value) in [
+        // A point above the top of the graph.
+        (
+            "rising",
+            "points",
+            serde_json::json!([{"t": 0.5, "v": 1.5}]),
+        ),
+        // Points out of time order.
+        (
+            "falling",
+            "points",
+            serde_json::json!([{"t": 0.6, "v": 0.5}, {"t": 0.4, "v": 0.5}]),
+        ),
+        // A shape a built-in fade does not offer.
+        ("rising", "type", serde_json::json!("parametric")),
+    ] {
+        let mut shape = good.clone();
+        shape[side][key] = value;
+        bad.push(shape);
+    }
+    for shape in bad {
+        *doc.pointer_mut(path).unwrap() = shape.clone();
+        let loaded = load_show(&doc.to_string()).unwrap();
+        assert_eq!(
+            loaded.warnings,
+            vec![warning(
+                1,
+                IssueKind::InvalidValue {
+                    field: "fade_shape"
+                }
+            )],
+            "{shape}"
+        );
+        let CueKind::Audio { fade_shape, .. } = &loaded.workspace.find_cue(cue_id(1)).unwrap().kind
+        else {
+            panic!("not audio");
+        };
+        assert_eq!(*fade_shape, None, "{shape}");
+    }
+    // Absent, as in a file from before shapes: none, no warning.
+    doc.pointer_mut("/workspace/cue_lists/0/cues/0/kind")
+        .unwrap()
+        .as_object_mut()
+        .unwrap()
+        .remove("fade_shape");
+    assert_eq!(load_show(&doc.to_string()).unwrap().warnings, vec![]);
+}

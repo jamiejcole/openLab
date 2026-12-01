@@ -1,0 +1,32 @@
+{
+  "type": "command",
+  "id": 3,
+  "command": {
+    "type": "set_cue_property",
+    "id": "00000000-0000-0000-0000-00000000000a",
+    "property": {
+      "type": "kind_fields",
+      "value": {
+        "fade_shape": {
+          "falling": {
+            "parameter": 1.0,
+            "points": [],
+            "type": "linear"
+          },
+          "lock": true,
+          "rising": {
+            "parameter": 1.0,
+            "points": [
+              {
+                "t": 0.4,
+                "v": 0.8
+              }
+            ],
+            "type": "linear"
+          }
+        }
+      }
+    }
+  },
+  "coalesce": "fade_shape:10:2"
+}
