@@ -805,12 +805,22 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
             status.maxWidth = size.statusWidth
         }
         cellEditor.font = size.font
-        let rows = outlineView.numberOfRows
-        if rows > 0 {
-            outlineView.noteHeightOfRows(withIndexesChanged: IndexSet(0..<rows))
-            outlineView.reloadData(
-                forRowIndexes: IndexSet(0..<rows), columnIndexes: IndexSet(outlineView.tableColumns.indices))
+        // The time columns were sized for the old text: they are given room for the new, and fitted afresh.
+        preferredTimeWidths = [:]
+        for column in outlineView.tableColumns where Self.timeColumns.contains(column.identifier.rawValue) {
+            let spec = Self.columns.first { $0.id == column.identifier.rawValue }?.width ?? 72
+            column.width = max((spec * size.scale).rounded(), timeLeast(of: column))
         }
+        // AppKit takes a new fixed row height only on a full reload, which drops the selection and the open
+        // groups: both are put back (the selection without moving the playhead).
+        let selected = selectedIDs()
+        let open = nodes.values.filter { $0.isGroup && outlineView.isItemExpanded($0) }
+        rebuilding = true
+        outlineView.reloadData()
+        for group in open { outlineView.expandItem(group) }
+        rebuilding = false
+        select(selected)
+        outlineView.tile()
         view.needsLayout = true
         placeCellEditor()
     }

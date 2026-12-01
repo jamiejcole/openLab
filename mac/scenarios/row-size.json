@@ -24,7 +24,8 @@
     {"click": "settings-row-size-large"},
     {"advance": 0.3},
     {"focus": "workspace"},
-    {"resize": [800, 560]},
+    {"shot": "large-again"},
+    {"resize": [800, 600]},
     {"shot": "large-least"}
   ]
 }

@@ -205,6 +205,8 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
     static let minInspectorHeight: CGFloat = 180
     static let minCueListWidth: CGFloat = 200
     var layoutObservers: [NSObjectProtocol] = []
+    /// The cue list's least height; it grows with the row size so a large row is never cut at the least window.
+    var cueListMinHeight: NSLayoutConstraint?
 
     init(store: WorkspaceStore) {
         self.store = store
@@ -331,7 +333,9 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
         sub = store.changes.sink { [weak self] change in
             MainActor.assumeIsolated {
                 switch change {
-                case .reset, .model: self?.syncFooterCount()
+                case .reset, .model:
+                    self?.syncFooterCount()
+                    self?.syncRowSizeMinimums()
                 // Runtime ticks cannot change the shown list: only the standby cue moves. They do
                 // bring broken cues, problems and warnings.
                 case .runtime(let cues, _):
@@ -714,6 +718,13 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
         syncLoadBar()
     }
 
+    /// A larger row needs a taller least list (a medium row is what `minCueListHeight` and the least window hold).
+    private func syncRowSizeMinimums() {
+        let extra = max(0, store.cueListRowSize.rowHeight - RowSize.medium.rowHeight)
+        cueListMinHeight?.constant = Self.minCueListHeight + extra
+        window?.minSize = NSSize(width: window?.minSize.width ?? 800, height: Self.minWindowHeight + extra)
+    }
+
     /// The cue list has applied a change: the syncs that read its shown list and tree run now.
     private func cueListApplied() {
         refreshTitle()
@@ -922,7 +933,9 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
         for v in [masthead, cueToolbar, findBar, loadBar, cueList.view] {
             v.widthAnchor.constraint(equalTo: column.widthAnchor).isActive = true
         }
-        cueList.view.heightAnchor.constraint(greaterThanOrEqualToConstant: Self.minCueListHeight).isActive = true
+        let listMin = cueList.view.heightAnchor.constraint(greaterThanOrEqualToConstant: Self.minCueListHeight)
+        listMin.isActive = true
+        cueListMinHeight = listMin
         // These views have no intrinsic height; without explicit heights the stack stretches them.
         cueToolbar.heightAnchor.constraint(equalToConstant: 36).isActive = true
         findBar.heightAnchor.constraint(equalToConstant: 36).isActive = true
