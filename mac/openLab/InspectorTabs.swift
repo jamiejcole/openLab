@@ -17,6 +17,7 @@ enum InspectorTabs {
         case "devamp": return common + ["devamp"]
         case "network": return common + ["network"]
         case "video": return common + ["io", "geometry", "timeLoops"]
+        case "text": return common + ["io", "geometry", "text", "videoFx"]
         default: return common
         }
     }
@@ -31,12 +32,12 @@ enum InspectorTabs {
             if cue.sounds(media[cue.id]) { ids.append("levels") }
         case "fade":
             let target = cue.raw["kind"]?["target"]?.stringValue.flatMap({ model.cue(ModelID($0)) })
-            if let target, target.kindType == "video", !target.sounds(media[target.id]) {
+            if let target, target.hasPicture, !target.sounds(media[target.id]) {
                 ids.removeAll { $0 == "fadeLevels" }
             }
             // A picture's values for a Video target, or for none yet: QLab shows a Fade every tab it
             // can have until it has a target, then only the target's (p. 241).
-            if target == nil || target?.kindType == "video" { ids.append("fadeGeometry") }
+            if target == nil || target?.hasPicture == true { ids.append("fadeGeometry") }
         default: break
         }
         return ids

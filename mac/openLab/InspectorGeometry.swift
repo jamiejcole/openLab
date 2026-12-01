@@ -645,7 +645,7 @@ extension InspectorViewController {
     /// A Video cue's geometry: the cue as edits see it (an unanswered edit included, so a drag
     /// shows where it is), its stage's size and its picture's, as probed.
     func renderGeometry(_ cue: Cue, model: WorkspaceModel) {
-        guard cue.kindType == "video" else {
+        guard cue.hasPicture else {
             mediaFrameTask?.cancel()
             mediaFrameTask = nil
             geometry.shownMedia = nil
@@ -656,7 +656,10 @@ extension InspectorViewController {
             guard let w = s.raw["width"]?.doubleValue, let h = s.raw["height"]?.doubleValue else { return nil }
             return CGSize(width: w, height: h)
         }
-        let picture = store.mediaDurations[cue.id]?.picture.map { CGSize(width: $0.width, height: $0.height) }
+        let text = cue.kindType == "text" ? TextSpec(kind: cue.raw["kind"]) : nil
+        let picture =
+            text.map { $0.pictureSize() }
+            ?? store.mediaDurations[cue.id]?.picture.map { CGSize(width: $0.width, height: $0.height) }
         if geometry.shownCue != cue.id {
             geometry.shownCue = cue.id
             geometry.rotation.dropTyped()
@@ -666,7 +669,15 @@ extension InspectorViewController {
         if picture == nil, let stage { geometry.thumbnail.picture = stage }
         geometry.thumbnail.label = cue.displayName
         geometry.isLocked = isLocked
-        loadMediaFrame(for: cue, into: geometry.thumbnail, shown: \.geometry.shownMedia)
+        if let text {
+            // No file to read: the preview is the text drawn.
+            mediaFrameTask?.cancel()
+            mediaFrameTask = nil
+            geometry.shownMedia = nil
+            geometry.thumbnail.image = text.image()
+        } else {
+            loadMediaFrame(for: cue, into: geometry.thumbnail, shown: \.geometry.shownMedia)
+        }
     }
 
     /// The Geometry tab is the one shown.
@@ -712,7 +723,7 @@ extension InspectorViewController {
     /// Sends geometry fields for the shown Video cue, or during a drag the cue the drag began on
     /// whatever is selected now: one undo step each, a drag's moves one.
     func sendGeometry(_ fields: [String: JSONValue], coalesce: String?) {
-        guard let cue = cueForKindEdit, cue.kindType == "video" else { return }
+        guard let cue = cueForKindEdit, cue.hasPicture else { return }
         // A refusal is said until the next accepted edit.
         messageLabel.stringValue = ""
         send(

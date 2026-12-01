@@ -224,16 +224,16 @@ enum MainMenu {
     /// The Cues menu's kinds in QLab's order: media (Group, Audio, Video), Fade, the control cues, then
     /// Wait and Memo. Kinds QLab has but openLab lacks are absent.
     static let cueMenuGroups: [[NewCueKind]] = [
-        [.group, .audio, .video], [.fade],
+        [.group, .audio, .video, .text], [.fade],
         [.network, .start, .stop, .pause, .load, .reset, .devamp, .goto, .target, .arm, .disarm],
         [.wait, .memo],
     ]
 
-    /// New cues of each kind (QLab keys: Cmd-0 Group, Cmd-1 Audio, Cmd-3 Video, Cmd-7 Fade, Cmd-8 Network; the
+    /// New cues of each kind (QLab keys: Cmd-0 Group, Cmd-1 Audio, Cmd-3 Video, Cmd-5 Text, Cmd-7 Fade, Cmd-8 Network; the
     /// other types have none).
     /// `representedObject` carries the kind.
     private static func cuesMenu() -> NSMenu {
-        let keys: [NewCueKind: String] = [.group: "0", .audio: "1", .video: "3", .fade: "7", .network: "8"]
+        let keys: [NewCueKind: String] = [.group: "0", .audio: "1", .video: "3", .text: "5", .fade: "7", .network: "8"]
         var items: [NSMenuItem] = []
         for (n, group) in cueMenuGroups.enumerated() {
             if n > 0 { items.append(.separator()) }

@@ -659,7 +659,7 @@ extension InspectorViewController {
     /// The Fade's target when it is a Video cue.
     func fadeVideoTarget(_ cue: Cue, model: WorkspaceModel) -> Cue? {
         cue.raw["kind"]?["target"]?.stringValue.flatMap { model.cue(ModelID($0)) }.flatMap {
-            $0.kindType == "video" ? $0 : nil
+            $0.hasPicture ? $0 : nil
         }
     }
 
