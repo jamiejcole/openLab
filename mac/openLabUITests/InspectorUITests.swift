@@ -144,7 +144,7 @@ final class VideoUITests: XCTestCase {
 
     /// The custom geometry fields, top left to bottom right.
     private static let fields = [
-        "layer", "opacity", "x", "y", "scale-x", "scale-y", "rotation", "crop-top", "crop-bottom", "crop-left",
+        "layer", "opacity", "x", "y", "scale-x", "scale-y", "rotation-z", "crop-top", "crop-bottom", "crop-left",
         "crop-right", "anchor-x", "anchor-y",
     ]
 
@@ -152,16 +152,8 @@ final class VideoUITests: XCTestCase {
     /// bottom (opacity, translation, scale, rotation, anchor). Tab follows it.
     private static let drawnOrder = [
         "layer", "crop-top", "crop-left", "crop-right", "crop-bottom", "opacity", "x", "y", "scale-x", "scale-y",
-        "rotation", "anchor-x", "anchor-y",
+        "rotation-x", "rotation-y", "rotation-z", "anchor-x", "anchor-y",
     ]
-
-    /// `values` with the rotation box blanked: the box counts the turn typed or dragged since it was last
-    /// cleared, so it is not part of what undo and redo take back (the stored turn is: see the flow tests).
-    private func withoutTurnBox(_ values: [String]) -> [String] {
-        var v = values
-        v[6] = ""
-        return v
-    }
 
     private func field(_ id: String, in app: XCUIApplication) -> XCUIElement {
         app.textFields["inspector-geometry-\(id)"]
@@ -188,12 +180,12 @@ final class VideoUITests: XCTestCase {
     private func waitForShown(_ values: [String], in app: XCUIApplication, masked: Bool = false, line: UInt = #line) {
         let same = NSPredicate { _, _ in
             MainActor.assumeIsolated {
-                (masked ? self.withoutTurnBox(self.shown(in: app)) : self.shown(in: app)) == values
+                self.shown(in: app) == values
             }
         }
         // A step that changes nothing the fields show (the turn) is already met: give the engine its moment, so the
         // next key does not arrive before it.
-        let unchanged = masked && withoutTurnBox(shown(in: app)) == values
+        let unchanged = masked && shown(in: app) == values
         let met = XCTWaiter().wait(for: [XCTNSPredicateExpectation(predicate: same, object: nil)], timeout: 10)
         if unchanged { _ = XCTWaiter().wait(for: [XCTestExpectation(description: "settle")], timeout: 1.5) }
         XCTAssertEqual(met, .completed, "the fields show \(values), not \(shown(in: app))", line: line)
@@ -207,17 +199,17 @@ final class VideoUITests: XCTestCase {
         tabButton("Geometry", in: app).click()
         XCTAssertTrue(waitFor("isHittable == true", field("x", in: app)), "the custom fields are shown")
         let start = shown(in: app)
-        // The box starts at 0 whatever turn the cue already has.
-        XCTAssertEqual(start, ["top", "100", "320", "120", "2", "2", "0", "10", "0", "24", "0", "-40", "20"])
+        // The Z field reads the turn the cue already has.
+        XCTAssertEqual(start, ["top", "100", "320", "120", "2", "2", "15", "10", "0", "24", "0", "-40", "20"])
 
         // Each field typed in and committed with Return shows what the engine stored; Return keeps
         // the field (and so the playhead's GO) where it is.
         let typed = [
             "layer": "5", "opacity": "50", "x": "100", "y": "-50", "scale-x": "1.5", "scale-y": "3",
-            "rotation": "45", "crop-top": "5", "crop-bottom": "6", "crop-left": "7", "crop-right": "8",
+            "rotation-z": "45", "crop-top": "5", "crop-bottom": "6", "crop-left": "7", "crop-right": "8",
             "anchor-x": "10", "anchor-y": "-10",
         ]
-        var states = [withoutTurnBox(start)]
+        var states = [start]
         for id in Self.fields {
             let f = field(id, in: app)
             f.click()
@@ -226,7 +218,7 @@ final class VideoUITests: XCTestCase {
             let value = typed[id] ?? ""
             f.typeText(value + "\r")
             XCTAssertTrue(waitFor("value == '\(value)'", f), "\(id) shows \(value), not \(text(f))")
-            states.append(withoutTurnBox(shown(in: app)))
+            states.append(shown(in: app))
         }
         XCTAssertEqual(states.last?[4], "3", "the locked scale took the last value typed")
         XCTAssertEqual(states.last?[5], "3")
@@ -246,7 +238,7 @@ final class VideoUITests: XCTestCase {
             thenHoldForDuration: 0.3)
         XCTAssertTrue(waitFor("value != '100'", field("x", in: app)), "x follows the drag: \(shown(in: app))")
         XCTAssertTrue(waitFor("value != '-50'", field("y", in: app)), "y follows the drag: \(shown(in: app))")
-        let moved = withoutTurnBox(shown(in: app))
+        let moved = shown(in: app)
         XCTAssertGreaterThan(Double(moved[2]) ?? 0, 100, "right: \(moved)")
         XCTAssertLessThan(Double(moved[3]) ?? 0, -50, "down the stage: \(moved)")
         states.append(moved)
