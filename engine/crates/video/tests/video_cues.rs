@@ -6336,7 +6336,13 @@ fn a_slice_edit_whose_sound_is_slow_to_open_keeps_picture_and_sound_together() {
 /// Where a movie with slices 0–0.5 s once and 0.5–1 s looping is `t` seconds after its GO,
 /// once the marker ending the loop is removed before 2 s: on forward from where it is.
 fn loop_then_forward(t: f64) -> f64 {
-    if t < 0.5 { t } else if t < 1.5 { 0.5 + (t - 0.5) % 0.5 } else { t - 1.0 }
+    if t < 0.5 {
+        t
+    } else if t < 1.5 {
+        0.5 + (t - 0.5) % 0.5
+    } else {
+        t - 1.0
+    }
 }
 
 /// A slice edit whose sound's new stream opens only 0.2 s after it, past the first hand-over
@@ -6402,7 +6408,11 @@ fn a_slice_edit_whose_sound_cannot_follow_leaves_picture_and_sound_on_their_old_
     };
     let old_plan = |t: f64| if t < 0.5 { t } else { 0.5 + (t - 0.5) % 0.5 };
     for no_stream in [true, false] {
-        let what = if no_stream { "no stream" } else { "never ready" };
+        let what = if no_stream {
+            "no stream"
+        } else {
+            "never ready"
+        };
         let ws = workspace(vec![timed_sounding_cue(1, &movie, looping)]);
         let mut s = video_show_config(
             ws,
@@ -6448,7 +6458,11 @@ fn a_slice_edit_whose_sound_cannot_follow_leaves_picture_and_sound_on_their_old_
             .filter(|(code, _)| code == "move_delayed")
             .collect();
         assert_eq!(told.len(), 1, "{what}: {told:?}");
-        let cause = if no_stream { "could not be streamed" } else { "in time" };
+        let cause = if no_stream {
+            "could not be streamed"
+        } else {
+            "in time"
+        };
         assert!(told[0].1.contains(cause), "{what}: {told:?}");
         assert_eq!(s.stalls(), 0, "{what}");
     }

@@ -282,8 +282,8 @@ impl Voices {
             }
         }
         // A hand-over swaps from a voice that sounds, or there is nothing to hand over from.
-        let hand_over = hand_over
-            .filter(|_| !paused && replaces.is_some_and(|o| self.recs.contains_key(&o)));
+        let hand_over =
+            hand_over.filter(|_| !paused && replaces.is_some_and(|o| self.recs.contains_key(&o)));
         let (file, rest, offset) = match to {
             SeekTo::File(frame) => (Some(frame), None, 0),
             SeekTo::Plan {

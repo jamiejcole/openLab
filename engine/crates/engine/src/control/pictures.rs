@@ -2479,11 +2479,14 @@ impl DocCx<'_> {
         if !self.doc.model.engine().runs_action(cue, run) {
             return;
         }
-        let (Ok(Plays {
-            path,
-            movie: Some((_, timing)),
-            ..
-        }), Some(spec)) = (&plays, spec)
+        let (
+            Ok(Plays {
+                path,
+                movie: Some((_, timing)),
+                ..
+            }),
+            Some(spec),
+        ) = (&plays, spec)
         else {
             return;
         };
@@ -2650,7 +2653,8 @@ impl DocCx<'_> {
         let ids: Vec<u64> = (self.eng.pictures.live.iter())
             .filter(|(_, l)| l.doc == doc && l.cue == cue && l.hand_over.is_some())
             .filter(|(_, l)| {
-                (l.plan.as_ref().and_then(|p| p.planned.as_ref())).is_some_and(|p| p.end_time() != end)
+                (l.plan.as_ref().and_then(|p| p.planned.as_ref()))
+                    .is_some_and(|p| p.end_time() != end)
             })
             .map(|(id, _)| *id)
             .collect();
