@@ -195,6 +195,9 @@ final class PastePropertiesSheet: NSObject {
         defaultPopup.selectItem(at: PastePreset.allCases.firstIndex(of: PastePreset.stored(defaults)) ?? 1)
         defaultPopup.target = self
         defaultPopup.action = #selector(defaultChosen)
+        // The label keeps its words; a long choice is cut in the pop-up instead.
+        defaultLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        defaultPopup.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(1), for: .horizontal)
         let foot = NSStackView(views: [defaultLabel, defaultPopup])
         foot.spacing = 6
         // The foot rides at the bottom of the column, whatever the list's length.
