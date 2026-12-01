@@ -40,7 +40,8 @@ use show::*;
 /// Headroom for the minimum-spec 2014 Mac mini: CI budgets are the requirement divided by
 /// this, the same 2x cpu_budget keeps for hardware slower than the runner.
 const HEADROOM: u32 = 2;
-/// Independent timed runs; a gate passes as soon as one is under budget.
+/// Independent timed runs; a gate passes as soon as one is under budget (the copy gate: each wake's
+/// best run).
 const RUNS: usize = 5;
 /// Four times the cues may cost at most this many times the time (linear is 4, quadratic 16).
 const MAX_SCALING: f64 = 12.0;
