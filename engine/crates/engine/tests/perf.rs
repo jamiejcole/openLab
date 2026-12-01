@@ -568,8 +568,11 @@ fn performance_budgets() {
 /// the one that takes the copy's answer, and each wake after it that points the next part of the
 /// cues at their copies (a few a wake, all one undo step) and takes up their files.
 fn copy_budget(path: &std::path::Path) {
-    let mut while_copying = Duration::MAX;
-    let mut applying = Duration::MAX;
+    // Every run makes the same wakes in the same order, so each wake is judged by its best time
+    // over the runs and the gate takes the worst of those: a wake the runner's VM happened to
+    // pause in one run is not the engine's cost, but a wake that is slow in every run is.
+    let mut copying: Vec<Duration> = Vec::new();
+    let mut applying_wakes: Vec<Duration> = Vec::new();
     for _ in 0..RUNS {
         let text = read_text(path, MAX_SHOW_FILE_BYTES).unwrap();
         let ws = load_show(&text).unwrap().workspace;
@@ -583,31 +586,31 @@ fn copy_budget(path: &std::path::Path) {
             id,
             request: openlab_core::protocol::Request::CopyMedia,
         });
-        let mut longest = Duration::ZERO;
+        let mut run_copying = Vec::new();
         for _ in 0..10 {
             let t = Instant::now();
             s.tick();
-            longest = longest.max(t.elapsed());
+            run_copying.push(t.elapsed());
         }
-        while_copying = while_copying.min(longest);
         let answer = s.next_copy_answer().expect("the copy answers");
         let t = Instant::now();
         s.deliver(answer);
-        let mut longest = t.elapsed();
-        let mut wakes = 0;
+        let mut run_applying = vec![t.elapsed()];
         while s.control().copies_busy() > 0 {
             let t = Instant::now();
             s.tick();
-            longest = longest.max(t.elapsed());
-            wakes += 1;
-            assert!(wakes < 1000, "the copy never ended");
+            run_applying.push(t.elapsed());
+            assert!(run_applying.len() < 1000, "the copy never ended");
         }
         // And the wake after the last part, which takes up its files.
         let t = Instant::now();
         s.tick();
-        longest = longest.max(t.elapsed());
-        applying = applying.min(longest);
+        run_applying.push(t.elapsed());
+        best_per_wake(&mut copying, &run_copying);
+        best_per_wake(&mut applying_wakes, &run_applying);
     }
+    let while_copying = copying.iter().copied().max().unwrap_or_default();
+    let applying = applying_wakes.iter().copied().max().unwrap_or_default();
     eprintln!(
         "copy media of a 2,000-cue show: wake while copying {while_copying:?}, longest wake applying it {applying:?} (limit {COPY_WAKE_LIMIT:?})"
     );
@@ -616,6 +619,20 @@ fn copy_budget(path: &std::path::Path) {
         "wake while copying {while_copying:?}"
     );
     assert!(applying < COPY_WAKE_LIMIT, "applying the copy {applying:?}");
+}
+
+/// Keeps each wake's best time over the runs so far: `best` takes `run`'s time where it is
+/// shorter. The runs make the same wakes, so they line up by position; a run with a different
+/// count is a fault in the test.
+fn best_per_wake(best: &mut Vec<Duration>, run: &[Duration]) {
+    if best.is_empty() {
+        best.extend_from_slice(run);
+        return;
+    }
+    assert_eq!(best.len(), run.len(), "every run makes the same wakes");
+    for (b, r) in best.iter_mut().zip(run) {
+        *b = (*b).min(*r);
+    }
 }
 
 /// The longest control wake a copy of media may cause: one audio block divided by [`HEADROOM`],
