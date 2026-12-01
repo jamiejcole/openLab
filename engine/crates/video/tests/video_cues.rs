@@ -7344,6 +7344,41 @@ fn a_video_cues_picture_holds_with_its_sound_when_a_loop_is_set_during_the_fade_
     assert_eq!(s.stalls(), 0);
 }
 
+/// The loop case paused with its devamp still to come: the picture holds the level with the
+/// sound across the pause and the resume, then both fall from it when the loop is left (the
+/// resume drops the picture's pending devamp, so it must keep the level it held, not the
+/// fade-out that devamp would have begun).
+#[test]
+fn a_video_cues_held_level_survives_a_pause_before_its_devamp_with_its_sound() {
+    use openlab_core::PlayCount;
+    let dir = tempfile::tempdir().unwrap();
+    let movie = sound_movie!(dir.path(), "clip.mov", (50, 25), &format!("pcm:2:{RATE}"));
+    let full = unfaded_red(&movie);
+    let mut s = faded_video_show(&movie, &[(1.0, PlayCount::ONCE)]);
+    let at = go(&mut s);
+    run_to(&mut s, at + samples(0.6));
+    set_slices(&mut s, 1, &[(1.0, PlayCount::Endless)], PlayCount::ONCE);
+    run_to(&mut s, at + samples(1.3));
+    let (_, held) = picture_and_sound(&mut s, full, 0.0);
+    run_to(&mut s, at + samples(3.5));
+    start(&mut s, 2);
+    run_to(&mut s, at + samples(3.6));
+    s.transport(TransportAction::Pause { cue: id(1) });
+    s.run(samples(0.5));
+    s.transport(TransportAction::Resume { cue: id(1) });
+    // Paused 0.5 s (and its declick): GO's time moves on by as much, give or take a block.
+    let at = at + samples(0.5);
+    for t in [3.75, 3.9] {
+        falling_together(&mut s, (at, t), full, 0.0, held);
+    }
+    run_to(&mut s, at + samples(6.5));
+    let (picture, sound) = picture_and_sound(&mut s, full, 1.0);
+    assert!(
+        (picture - sound).abs() < 0.02 && sound < held,
+        "after the loop: the picture at {picture}, the sound at {sound}"
+    );
+}
+
 /// A devamp leaving a loop with less than the fade-out after it: the picture keeps full
 /// opacity with the sound up to the jump, then both fall from there to 0 on the end (the
 /// picture began the new end's plain fade-out as soon as the devamp was taken, and stood at

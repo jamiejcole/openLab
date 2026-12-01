@@ -49,10 +49,10 @@ use openlab_core::video_probe::ProbeReport;
 use super::media::Probe;
 use openlab_audio::{MediaInfo, Plays as Passes, Slice, total_frames};
 use openlab_core::{
-    Action, BrokenReason, CueId, CueKind, CueState, FadeFall, Input, LevelParam, MAX_PLAN_PASSES,
-    PREVIEW_RUN_BASE, PictureFades, PictureParam, PictureRamp, PlanPass, RampCurve, RunId,
-    SampleTime, StageId, VideoGeometry, VideoTiming, fades_ending, plan_point, seconds_to_samples,
-    taken_over_fall,
+    Action, BrokenReason, CueId, CueKind, CueState, FadeFall, FadeRestart, Input, LevelParam,
+    MAX_PLAN_PASSES, PREVIEW_RUN_BASE, PictureFades, PictureParam, PictureRamp, PlanPass,
+    RampCurve, RunId, SampleTime, StageId, VideoGeometry, VideoTiming, fades_ending, plan_point,
+    seconds_to_samples, taken_over_fall,
 };
 
 use super::plan::{PlanSpec, cue_slices, picture_info};
@@ -2110,8 +2110,15 @@ impl DocCx<'_> {
                     fade_in: timing.fade_in,
                     fade_out: timing.fade_out,
                     end: end.map(|e| e.min(openlab_core::MAX_TIME)),
-                    // Only a restart already under way (a devamp still pending is dropped).
-                    restart: restart.filter(|r| r.since <= seconds(into, rate)),
+                    // A restart dated past the resume went with a devamp still pending, which is
+                    // dropped: the fade out before it goes on.
+                    restart: restart.map(|r| match r.since <= seconds(into, rate) {
+                        true => r,
+                        false => FadeRestart {
+                            after: r.before,
+                            ..r
+                        },
+                    }),
                 };
                 let plan = RunPlan {
                     table: top.clone(),
@@ -2776,7 +2783,10 @@ impl DocCx<'_> {
         let end = total.map(|t| seconds(t, rate).min(openlab_core::MAX_TIME));
         let after = match restart {
             Some(r) => FadeFall {
-                from: f64::from(r.from).clamp(0.0, 1.0),
+                from: match f64::from(r.from) {
+                    f if f.is_finite() => f.clamp(0.0, 1.0),
+                    _ => 1.0,
+                },
                 len: r.seconds.clamp(0.0, openlab_core::MAX_TIME),
                 end,
             },
