@@ -141,6 +141,18 @@ fn fade_out_gain(
     }
 }
 
+impl Refade {
+    /// The gain this restart gives a voice's frame with `after` frames after it, on a fade-out
+    /// of `curve` (or on `envelope`'s shape when it has one): what the voice plays there, bit for
+    /// bit. Read on the control thread, where a voice taking over on another plan starts its
+    /// own restart from it.
+    pub fn gain(self, curve: Curve, envelope: &FadeEnvelope, after: u64) -> f32 {
+        let mut ramp = CurveRamp::new(self.from, 0.0, self.len, curve);
+        let fout = Fade::new(self.len, curve);
+        fade_out_gain(&mut ramp, fout, envelope, Some(after), Some(self))
+    }
+}
+
 /// Multiplies [`fade_out_gain`] into `gain`, whose frame `j` has `r0 − j` frames after it
 /// (`None`: no known end, gain 1).
 fn apply_fade_out(
@@ -1492,6 +1504,44 @@ mod tests {
                 envelope_per_frame(&mut b, &mut gb, p, got, &rem);
                 let bits = |g: &[f32]| g.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
                 proptest::prop_assert_eq!(bits(&ga), bits(&gb));
+            }
+        }
+
+        /// A restart's gain read on the control thread (`Refade::gain`) is, bit for bit, what
+        /// the voice plays on the frame with as many frames after it, on any curve or the cue's
+        /// own shape, before or on its ramp, wherever the read starts.
+        #[test]
+        fn a_refades_gain_is_what_the_voice_plays_there(
+            shaped in proptest::bool::ANY,
+            curve in 0usize..5,
+            (from, len) in (0.0f32..2.0, 1u64..2_000),
+            first in 0u64..2_400,
+            got in 1usize..=256,
+            out_after in 0u64..400,
+        ) {
+            let f = Refade { from, len };
+            let rem = Remaining {
+                first: Some(first),
+                split: usize::MAX,
+                after: None,
+                refade_first: Some(f),
+                refade_after: None,
+            };
+            let mut v = Voice::new(0, 2, 2, 256, 16);
+            v.fade_out = Fade::new(len.max(1), CURVES[curve]);
+            v.envelope = FadeEnvelope {
+                shape: shaped.then(own_shape),
+                in_before: 0,
+                out_after,
+            };
+            let mut g = vec![1.0f32; 256];
+            v.apply_envelope(&mut g, 10_000, got, &rem);
+            for (j, &played) in g.iter().take(got).enumerate() {
+                let Some(after) = first.checked_sub(j as u64) else {
+                    break;
+                };
+                let read = f.gain(CURVES[curve], &v.envelope, after);
+                proptest::prop_assert_eq!(read.to_bits(), played.to_bits(), "frame {}", j);
             }
         }
     }
