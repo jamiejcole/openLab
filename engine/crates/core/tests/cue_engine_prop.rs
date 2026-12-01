@@ -2235,13 +2235,13 @@ impl Run {
                         if *cue == group && !state.is_active())
                 })
                 .unwrap_or(actions.len());
+            // A child the start plays goes into its pre-wait or its action (a new run, or one
+            // resumed). Any other change is not a play: a child already running on its own,
+            // paused (or faded) by a cue the group's continue fired while the group runs.
             let started = actions.iter().take(running).find_map(|a| match a {
                 Action::StateChanged { cue, state, .. }
                     if children.iter().any(|(k, _)| k == cue)
-                        && !matches!(
-                            state,
-                            CueState::Idle | CueState::Broken | CueState::Loaded
-                        ) =>
+                        && matches!(state, CueState::PreWaiting | CueState::Running) =>
                 {
                     Some(*cue)
                 }
@@ -5124,4 +5124,82 @@ fn a_go_on_a_playing_cue_skipped_since_is_no_second_trigger() {
         a,
         Action::SetArmed { cue, armed: false } if *cue == cue_id(4)
     )));
+}
+
+/// Found on the release branch: a Playlist group (id 1, auto-continue into a Pause cue aimed at
+/// it) is not running while its Wait child (id 5) runs on its own. Its first child (id 2) is
+/// disarmed with a pre-wait and no media file, so a start of the playlist counts that pre-wait
+/// and then plays the looping sound (id 2012), which the mark names; the Pause cue its continue
+/// fires at once pauses the group and the Wait with it. The Wait going to paused is not the
+/// start playing it.
+#[test]
+fn a_playlists_mark_is_not_contradicted_by_a_child_its_continue_pauses() {
+    let spec = |kind: u8, level: u8| Spec {
+        kind,
+        pre: 0,
+        post: 0,
+        mode: 0,
+        armed: false,
+        dup: false,
+        level,
+        group_mode: 0,
+        target: 0,
+        flag: false,
+        second: 0,
+        release: false,
+    };
+    let step = |dt: u64, op: u8, a: u8, b: u8| Step { dt, op, a, b };
+    let case = Case {
+        specs: vec![
+            // The group (a timeline until the third step makes it a playlist), auto-continue.
+            Spec {
+                mode: 1,
+                armed: true,
+                ..spec(18, 0)
+            },
+            // A sound with no media file, disarmed, with a pre-wait.
+            Spec {
+                pre: 1,
+                target: 31,
+                ..spec(31, 1)
+            },
+            // A looping sound (2012) and a Devamp of it (2013).
+            Spec {
+                second: 8,
+                ..spec(27, 1)
+            },
+            // A disarmed Start cue aimed at the group, and a Wait (id 5).
+            spec(5, 1),
+            Spec {
+                post: 1,
+                armed: true,
+                ..spec(1, 1)
+            },
+            // A looping sound and a Fade of it.
+            Spec {
+                post: 1,
+                ..spec(28, 1)
+            },
+            // After the group: a Pause cue aimed at it.
+            Spec {
+                armed: true,
+                target: 218,
+                ..spec(7, 0)
+            },
+        ],
+        // Start a cue, GO, make the group a playlist, lose the device, start the Wait.
+        steps: vec![
+            step(0, 2, 58, 0),
+            step(0, 1, 0, 0),
+            step(400, 16, 88, 79),
+            step(0, 31, 0, 143),
+            step(0, 2, 6, 0),
+        ],
+        lookahead: 0,
+        min_go: 0,
+        panic: 0,
+    };
+    if let Err(e) = invariants(&case) {
+        panic!("{e}");
+    }
 }
