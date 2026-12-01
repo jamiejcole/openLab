@@ -4,8 +4,8 @@ import Foundation
 
 /// A property Paste Cue Properties can copy from the copied cue onto the selected cues (ED-06; QLab 5,
 /// manual p. 154), and the category the sheet lists it under. A property is offered when the copied
-/// cue has it and at least one selected cue can take it; it is set on the cues that can and left
-/// alone on the others. Pure: the editor supplies the cues.
+/// cue has it and every selected cue can take it, so it is set on all of them. Pure: the editor
+/// supplies the cues.
 enum PasteProperty: String, CaseIterable {
     case name, notes, preWait, postWait, duration, continueMode, colour, secondColour, flagged, autoLoad, armed
     case skipIfDisarmed
