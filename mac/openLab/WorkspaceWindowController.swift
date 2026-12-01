@@ -74,6 +74,12 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
     }
     /// Find Missing Files was asked for from a Warnings row.
     var onRelink: (() -> Void)?
+    /// A transport command from the cue row menu of a list window, with that window's list.
+    var onListWindowCommand: ((TransportCommand, [ModelID], CueListViewController) -> Void)?
+    /// The cue lists open in windows of their own (`+ListWindows`).
+    var listWindows: [ListWindowController] = []
+    /// The key window (the app's seam): which of this workspace's windows the keyboard is in.
+    var keyWindow: () -> NSWindow? = { NSApp.keyWindow }
     let masthead = MastheadView()
     let cueToolbar = CueToolbarView()
     let findBar = FindBarView()
@@ -93,6 +99,10 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
             editor.pasteboard = cuePasteboard
             cueList.pasteboard = cuePasteboard
             sidebar.pasteboard = cuePasteboard
+            for open in listWindows {
+                open.editor.pasteboard = cuePasteboard
+                open.cueList.pasteboard = cuePasteboard
+            }
         }
     }
     private var sub: AnyCancellable?
@@ -351,6 +361,7 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
             self?.cueList.showList(id)
         }
         sidebar.onNotice = { [weak self] in self?.showNotice($0) }
+        sidebar.onOpenInWindow = { [weak self] in self?.openListWindow($0) }
         sidebar.onWarnings = { [weak self] in _ = self?.showStatus(.warnings) }
         cueList.onFindMissingFiles = { [weak self] in self?.onRelink?() }
         sidebar.onChooseList = { [weak self] id in self?.inspector.showCueList(id) }
@@ -505,6 +516,7 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
         // Find Missing Files is an edit-time tool: Show Mode puts it away.
         missingFilesController?.showModeChanged(on)
         isShowMode = on
+        applyShowModeToListWindows(on)
         inspector.isLocked = on
         masthead.isLocked = on
         cueToolbar.isLocked = on
@@ -677,7 +689,10 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
 
     /// The workspace's name (set by the app as the engine reports it); Show Mode adds a suffix.
     var workspaceName = loc("window.main.title") {
-        didSet { refreshTitle() }
+        didSet {
+            refreshTitle()
+            for open in listWindows { open.workspaceName = workspaceName }
+        }
     }
 
     /// The window's title: the workspace, then the cue list it shows (QLab's "workspace — list").
@@ -820,6 +835,7 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
         statusController?.close()
         settingsController?.close()
         missingFilesController?.close()
+        closeListWindows()
     }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {

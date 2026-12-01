@@ -1,6 +1,10 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 
 "window.main.title" = "openLab";
+"sidebar.openInWindow" = "Open in New Window";
+"sidebar.list.openInWindow" = "Open in New Window";
+"listWindow.picker" = "Cue list shown in this window";
+"listWindow.showMode" = "SHOW MODE";
 
 "menu.app" = "openLab";
 "menu.app.about" = "About openLab";
@@ -770,6 +774,10 @@
 "settings.general.keyUp" = "Wait for the GO key to be released before the next GO";
 "settings.general.autoNumber" = "Number new cues, step";
 "settings.general.lockPlayhead" = "Lock the playhead to the selection";
+"settings.general.rowSize" = "Cue list row size";
+"settings.general.rowSize.small" = "Small";
+"settings.general.rowSize.medium" = "Medium";
+"settings.general.rowSize.large" = "Large";
 "settings.general.copyMedia" = "Copy media into the show folder when files are added";
 "settings.general.copyMedia.note" = "A file set as a cue's target is copied into the show folder's audio or video folder and the cue plays the copy, so the folder holds everything the show needs. A file the folder already has is not copied again. Not while the show has never been saved.";
 "settings.category.general" = "General";

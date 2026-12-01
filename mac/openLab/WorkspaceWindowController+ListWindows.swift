@@ -1,0 +1,101 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+import AppKit
+
+/// Cue lists in windows of their own (CL-07; QLab 5, manual pp. 97-98): each is another view on this
+/// workspace's store. The keys, the Edit menu and GO act on the list of the window that is key.
+extension WorkspaceWindowController {
+    /// The list window that is key, if one is.
+    private var keyListWindow: ListWindowController? {
+        let key = keyWindow()
+        return listWindows.first { $0.window === key && key != nil }
+    }
+
+    /// The cue list the keyboard is in: a list window's own while that window is key, else this window's.
+    var keyList: CueListViewController { keyListWindow?.cueList ?? cueList }
+
+    /// The editor of `keyList`.
+    var keyEditor: CueEditor { keyListWindow?.editor ?? editor }
+
+    /// Whether `window` is one of this workspace's list windows.
+    func isListWindow(_ window: NSWindow?) -> Bool {
+        guard let window else { return false }
+        return listWindows.contains { $0.window === window }
+    }
+
+    /// Opens `id` in a window of its own (the sidebar's button and list menu), or brings the window that
+    /// already shows it forward. Nil for a list the workspace does not have.
+    @discardableResult
+    func openListWindow(_ id: ModelID, present: Bool = true) -> ListWindowController? {
+        guard store.model?.cueLists.contains(where: { $0.id == id }) == true else { return nil }
+        if let open = listWindows.first(where: { $0.cueList.listID == id }) {
+            if present { open.window?.makeKeyAndOrderFront(nil) }
+            return open
+        }
+        let made = ListWindowController(store: store, list: id)
+        wireListWindow(made)
+        listWindows.append(made)
+        place(made)
+        made.workspaceName = workspaceName
+        made.setShowMode(isShowMode)
+        if present { made.window?.makeKeyAndOrderFront(nil) }
+        return made
+    }
+
+    /// A little below and to the right of the main window, and of the list windows already open.
+    private func place(_ made: ListWindowController) {
+        guard let window, let new = made.window else { return }
+        let step = CGFloat(listWindows.count) * 24
+        let top = NSPoint(x: window.frame.minX + 40 + step, y: window.frame.maxY - 40 - step)
+        new.setFrameTopLeftPoint(top)
+        if let fitted = WindowLayout.fit(
+            new.frame, screens: NSScreen.screens.map(\.visibleFrame), minSize: new.minSize)
+        {
+            new.setFrame(fitted, display: false)
+        }
+    }
+
+    private func wireListWindow(_ made: ListWindowController) {
+        let list = made.cueList
+        let editor = made.editor
+        made.onClosed = { [weak self] closed in self?.listWindows.removeAll { $0 === closed } }
+        list.pasteboard = cuePasteboard
+        editor.pasteboard = cuePasteboard
+        list.onCommand = { [weak self, weak list] command, cues in
+            guard let list else { return }
+            self?.onListWindowCommand?(command, cues, list)
+        }
+        list.onFindMissingFiles = { [weak self] in self?.onRelink?() }
+        list.onPasteProperties = { [weak self] cues in self?.promptPasteProperties(onto: cues) }
+        list.onEditedCueGone = { [weak self] in self?.showNotice(loc("cuelist.edit.cueGone")) }
+        editor.notify = { [weak self] message in self?.showNotice(message) }
+        editor.refuseTarget = { [weak self] message in self?.showNotice(message) }
+        editor.notesNotSaved = { [weak self] notice in self?.showNotesNotice(notice) }
+        list.onFileDrop = { [weak editor] drop, skipped in
+            Task {
+                switch drop {
+                case .replace(let id, let url): await editor?.replaceFile(of: id, with: url)
+                case .insert(let urls, let parent, let index):
+                    await editor?.addFiles(urls, parent: parent, index: index, skipped: skipped)
+                }
+            }
+        }
+        list.onChooseFile = { [weak self, weak editor] id in
+            guard let self, let cue = store.model?.cue(id), cue.takesFile,
+                let url = pickFile(cue.kindType == "video" ? .video : .audio)
+            else { return }
+            Task { await editor?.replaceFile(of: id, with: url) }
+        }
+    }
+
+    /// The list windows go when their workspace does.
+    func closeListWindows() {
+        for open in listWindows { open.close() }
+        listWindows = []
+    }
+
+    /// Show Mode begins or ends in every window of the workspace.
+    func applyShowModeToListWindows(_ on: Bool) {
+        for open in listWindows { open.setShowMode(on) }
+    }
+}

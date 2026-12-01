@@ -58,12 +58,12 @@ extension AppController {
     /// Select Next / Select Previous: the selection of the front window's cue list moves by `delta`
     /// rows (one cue selected, the playhead follows).
     func selectAdjacentCue(by delta: Int) {
-        frontController?.cueList.selectAdjacent(by: delta)
+        frontController?.keyList.selectAdjacent(by: delta)
     }
 
     /// View > Playhead Next / Previous: the front list's playhead moves by `delta` rows.
     func movePlayheadAdjacent(by delta: Int) {
-        frontController?.cueList.movePlayhead(by: delta)
+        frontController?.keyList.movePlayhead(by: delta)
     }
 
     /// View > Select Next / Previous Inspector Tab (the inspector must be showing).
@@ -96,7 +96,7 @@ extension AppController {
     /// operator saw.
     func performNow(_ command: TransportCommand, isRepeat: Bool) {
         let front = frontController
-        let cues = front?.cueList.selectedIDs()
+        let cues = front?.keyList.selectedIDs()
         Task { await perform(command, isRepeat: isRepeat, on: front, cues: cues) }
     }
 
@@ -104,7 +104,7 @@ extension AppController {
     /// after its first press: a repeating GO would fire cue after cue.
     func perform(
         _ command: TransportCommand, isRepeat: Bool = false, on target: WorkspaceWindowController? = nil,
-        cues: [ModelID]? = nil
+        cues: [ModelID]? = nil, list shown: CueListViewController? = nil
     )
         async
     {
@@ -115,10 +115,11 @@ extension AppController {
         }
         guard let wc = target ?? frontController else { return }
         let store = wc.store
-        let selected = cues ?? wc.cueList.selectedIDs()
-        let list = wc.cueList.listID  // the list picked in the sidebar
+        // The list the keys or the menu were used in: a list window's own when that one is key.
+        let cueList = shown ?? wc.keyList
+        let selected = cues ?? cueList.selectedIDs()
         switch command {
-        case .go: _ = await go(store)
+        case .go: _ = await go(store, list: cueList)
         case .pauseAll: await run(.pauseAll, on: store)
         case .resumeAll: await run(.resumeAll, on: store)
         // QLab's sidebar reset: no confirmation, as for the other workspace transport buttons.
@@ -135,14 +136,14 @@ extension AppController {
         // A group's panic already fades its whole subtree, so a selected descendant of a selected
         // cue is left out: its own panic_cue would read as a second press and hard-cut it.
         case .panicSelected:
-            let roots = CueEditor.topLevel(selected.compactMap { wc.cueList.node($0) })
+            let roots = CueEditor.topLevel(selected.compactMap { cueList.node($0) })
             await runAll(roots.map { .panicCue(cue: $0.id) }, alongside: previewStops(of: selected, in: wc), on: store)
         case .previewSelected:
             // QLab starts a preview of every selected audio cue and group; a press on one already being
             // previewed does nothing (checks V1, V3), so it is left out rather than sent for the engine to
             // refuse. A Network cue's preview sends its message once (the inspector's Send) and holds no
             // state, so it is never in `previewing` and goes out on every press.
-            let nodes = selected.compactMap { wc.cueList.node($0) }
+            let nodes = selected.compactMap { cueList.node($0) }
             let previewable = nodes.filter { node in
                 switch node.cue.kindType {
                 // A Fade's preview runs the Fade on its target now, the playhead left where it is.
@@ -280,8 +281,8 @@ extension AppController {
     }
 
     @discardableResult
-    func go(_ store: WorkspaceStore) async -> Result<OkBody, EngineError>? {
-        guard let list = controllers[ObjectIdentifier(store)]?.cueList.listID else { return nil }
+    func go(_ store: WorkspaceStore, list shown: CueListViewController? = nil) async -> Result<OkBody, EngineError>? {
+        guard let list = (shown ?? controllers[ObjectIdentifier(store)]?.keyList)?.listID else { return nil }
         return await run(.go(list: list), on: store)
     }
 }

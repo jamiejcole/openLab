@@ -69,6 +69,16 @@ extension WorkspaceSettingsWindowController {
         // The note runs under its box, the width of the page (a column beside it would not fit the
         // smallest window).
         let noteRow = grid.addRow(with: [note("settings.general.copyMedia.note")])
+        rule()
+        let sizes = NSStackView(views: RowSize.allCases.compactMap { rowSizeButtons[$0] })
+        sizes.orientation = .horizontal
+        sizes.spacing = 12
+        for (size, button) in rowSizeButtons {
+            button.setAX("settings-row-size-\(size.rawValue)")
+            button.target = self
+            button.action = #selector(rowSizeClicked(_:))
+        }
+        grid.addRow(with: [label("settings.general.rowSize"), sizes])
         // A rule and the note run the whole width: their cells are merged once every column exists.
         for row in rules + [noteRow] { row.mergeCells(in: NSRange(location: 0, length: grid.numberOfColumns)) }
         return grid
@@ -108,6 +118,23 @@ extension WorkspaceSettingsWindowController {
         // Locked in Show Mode, as the rest of the show's editing is.
         copyMediaCheck.isEnabled = copy != nil && !model.store.showMode
         renderAutoLoad()
+        renderRowSize()
+    }
+
+    /// The display size the show has, shown by the one radio button that is on (what was clicked and not
+    /// answered yet stays as clicked).
+    func renderRowSize() {
+        let size = model.store.cueListRowSize
+        for (item, button) in rowSizeButtons {
+            if !edits.isWaiting("settings-row-size") { button.state = item == size ? .on : .off }
+            button.isEnabled = model.store.model != nil
+        }
+    }
+
+    @objc private func rowSizeClicked(_ sender: NSButton) {
+        guard let size = rowSizeButtons.first(where: { $0.value === sender })?.key else { return }
+        for (item, button) in rowSizeButtons { button.state = item == size ? .on : .off }
+        act("settings-row-size") { [model] in await model.setRowSize(size) }
     }
 
     func renderAutoLoad() {
@@ -150,6 +177,10 @@ extension WorkspaceSettingsModel {
 
     /// The switch as the show has it; nil until the show is in.
     func isOn(_ item: WorkspaceSwitch) -> Bool? { store.isOn(item) }
+
+    func setRowSize(_ size: RowSize) async -> Bool {
+        store.cueListRowSize == size ? true : await sendSwitch(.setCueListRowSize(size))
+    }
 
     func setSwitch(_ item: WorkspaceSwitch, _ on: Bool) async -> Bool {
         isOn(item) == on ? true : await sendSwitch(.setSwitch(item, on))
