@@ -25,8 +25,8 @@ use crate::command::{Command, CommandError, Inverse, Position};
 use crate::cue::{CueKind, Hotkey, MAX_CUE_OUTPUTS, MAX_DEVICE_OUTPUTS};
 use crate::model::{
     CueId, CueListId, DeviceOutputLevel, NetworkPatch, NetworkPatchId, NetworkProtocol,
-    OutputPatch, PatchCrosspoint, PatchId, PatchOutput, StageId, TransportHotkeys, Workspace,
-    WorkspaceSettings, hotkey_field, is_reserved_key,
+    OutputPatch, PatchCrosspoint, PatchId, PatchOutput, RowSize, StageId, TransportHotkeys,
+    Workspace, WorkspaceSettings, hotkey_field, is_reserved_key,
 };
 use crate::model::{RegionId, RouteId};
 use crate::osc_access::{MAX_OSC_PASSCODES, OscPasscode, OscRights, is_valid_new_passcode};
@@ -138,6 +138,10 @@ pub enum WorkspaceSetting {
     /// Whether files set as cue targets are copied into the show folder.
     CopyMediaOnAdd {
         value: bool,
+    },
+    /// How large a cue list's rows are drawn (QLab 5, Display).
+    CueListRowSize {
+        value: RowSize,
     },
 }
 
@@ -271,6 +275,9 @@ impl WorkspaceSetting {
             Self::CopyMediaOnAdd { .. } => Self::CopyMediaOnAdd {
                 value: s.copy_media_on_add,
             },
+            Self::CueListRowSize { .. } => Self::CueListRowSize {
+                value: s.cue_list_row_size,
+            },
         }
     }
 
@@ -290,6 +297,7 @@ impl WorkspaceSetting {
             Self::GoNeedsKeyUp { value } => s.go_needs_key_up = *value,
             Self::OscEnabled { value } => s.osc_enabled = *value,
             Self::CopyMediaOnAdd { value } => s.copy_media_on_add = *value,
+            Self::CueListRowSize { value } => s.cue_list_row_size = *value,
         }
     }
 

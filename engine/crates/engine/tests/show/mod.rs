@@ -162,6 +162,7 @@ pub fn workspace(cues: Vec<Cue>) -> Workspace {
             go_needs_key_up: false,
             osc_enabled: true,
             copy_media_on_add: true,
+            cue_list_row_size: Default::default(),
         },
         patches: vec![OutputPatch {
             crosspoints: Vec::new(),

@@ -4562,6 +4562,9 @@ fn property_commands() -> Vec<(String, Command)> {
         },
         WorkspaceSetting::AutoNumberIncrement { value: 0.5 },
         WorkspaceSetting::NewCuesAutoLoad { value: true },
+        WorkspaceSetting::CueListRowSize {
+            value: RowSize::Large,
+        },
     ];
     let properties = [
         PatchProperty::Name {
