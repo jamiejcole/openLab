@@ -134,6 +134,19 @@ final class ListWindowTests: ListWindowHarness {
         XCTAssertEqual(wc.cueList.emptyLabel?.stringValue, loc("cuelist.empty"), "the main window keeps its own")
     }
 
+    /// Q1032: with the playhead locked to the selection (the default), a cue chosen in the second window
+    /// moves its list's playhead, and the main window's selection follows the playhead there, as after GO.
+    func testAChoiceInTheSecondWindowMovesThePlayheadAndTheMainWindowFollowsIt() async throws {
+        let opened = try await openFromSidebar(list)
+        wc.cueList.selectAsUser([intro])
+        await assertEventually { self.store.engineHeads[self.list] == self.intro }
+        opened.cueList.selectAsUser([fade])
+        await assertEventually("the playhead went to the cue chosen") { self.store.engineHeads[self.list] == self.fade }
+        await assertEventually("the main window followed") { self.wc.cueList.selectedIDs() == [self.fade] }
+        XCTAssertEqual(opened.cueList.selectedIDs(), [fade])
+        XCTAssertEqual(wc.inspector.selection, [fade])
+    }
+
     /// At the large row size in a narrow list window (600 x 300) no time column is cut: each holds a whole
     /// time at that size ("00:00.00" whole, not "00:00..."), the time columns giving up only their margin.
     func testAtTheLargeRowSizeANarrowListWindowsTimesAreWhole() async throws {
