@@ -20,7 +20,7 @@ openLab is not signed or notarized: that needs a paid Apple developer account, w
    - macOS 15 and later (including macOS 26): that box has no Open button. Open System Settings, then Privacy & Security, scroll down to Security, choose Open Anyway next to the message about openLab, enter your password when asked, then choose Open Anyway once more. This is the only route on these versions. The message appears only after step 2 and stays for about an hour; if it is gone, repeat step 2.
 4. From then on openLab opens with a normal double-click. Each new version you download needs these steps once more.
 
-The disk image also holds the GPL licence and the notices for the third-party components openLab includes (`THIRD-PARTY-NOTICES.txt`, regenerated with `scripts/third-party-notices.py generate`).
+The app carries the GPL licence and the notices for the third-party components openLab includes (`THIRD-PARTY-NOTICES.txt`, regenerated with `scripts/third-party-notices.py generate`); Help > Licences… opens them.
 
 ## Using and contributing
 
@@ -49,7 +49,7 @@ make test-mac    # generate the Xcode project and run macOS unit tests + the UI 
 make test-mac-ui-full  # the same with every UI test (run nightly in CI, minus scripts/ui-local-only.txt)
 make mac         # build the Release app with a universal engine: build/Build/Products/Release/openLab.app
 make verify-bundle  # check that app: universal, macOS 12.0 minimum on every slice, one version, icon, valid signature
-make dmg         # the release disk image from that app: build/openLab-<version>.dmg (app, Applications link, LICENSE.txt, THIRD-PARTY-NOTICES.txt, Finder window layout)
+make dmg         # the release disk image from that app: build/openLab-<version>.dmg (the app and an Applications link over a background picture)
 make test-bundle-rebuild  # check an engine-only rebuild still gives a validly signed app (slow; run nightly in CI)
 ```
 

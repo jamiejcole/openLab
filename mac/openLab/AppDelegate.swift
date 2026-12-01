@@ -298,6 +298,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         }
     }
 
+    @MainActor @objc func showLicences(_ sender: Any?) { appController.showLicences() }
     @MainActor @objc func revealCrashReports(_ sender: Any?) { appController.revealCrashReports() }
     @MainActor @objc func showWorkspaceSettings(_ sender: Any?) { appController.frontController?.showSettings() }
     @MainActor @objc func showWorkspaceSettingsPage(_ sender: NSMenuItem) {

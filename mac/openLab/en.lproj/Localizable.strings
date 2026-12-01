@@ -916,6 +916,8 @@
 "menu.help" = "Help";
 "menu.help.openLabHelp" = "openLab Help";
 "menu.help.crashReports" = "Show Crash Reports in Finder";
+"menu.help.licences" = "Licences…";
+"licences.missing" = "This copy of openLab does not contain its licence texts. They are in the source repository, in LICENSE and THIRD-PARTY-NOTICES.txt.";
 "showInFinder.missing" = "“%@” is not there, so it cannot be shown in Finder.";
 "showInFinder.unreachable" = "“%@” is on a volume that is not answering, so it cannot be shown in Finder.";
 "crash.none" = "There are no crash reports on this Mac.";

@@ -2,26 +2,56 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Writes the Finder window layout (.DS_Store) of the release disk image, without a Finder session.
 
-usage: dmg-layout.py <out .DS_Store> <app name>
+usage: dmg-layout.py <out .DS_Store> <app name> <volume name>
        dmg-layout.py --check <.DS_Store>
 
-The file holds one leaf of the .DS_Store b-tree: the window's bounds, icon view and size for "." and the
-position of each item. Finder reads it when the image is opened, so it works on a CI runner where scripting
+The file holds one leaf of the .DS_Store b-tree: the window's bounds, icon view (large icons, the background
+picture .background/background.tiff) and the position of each item. Finder reads it when the image is opened, so it works on a CI runner where scripting
 Finder does not. `--check` reads a file back and prints the window bounds and the placed items (used by check-dmg.sh).
 """
 import plistlib
 import struct
 import sys
 
-WINDOW = (200, 120, 560, 400)  # x, y, width, height
-ICON_SIZE = 96.0
-# Icon centres inside the window: the app and the Applications link side by side, the licence texts below.
+BACKGROUND = ".background/background.tiff"
+# x, y, width, height. The picture is 600x400 points; the window's height adds the title bar (28 points).
+WINDOW = (200, 120, 600, 428)
+ICON_SIZE = 128.0
+# Icon centres on the picture: the app on the left and the Applications link on the right, either end of the arrow.
 ITEMS = {
-    "app": (150, 125),
-    "Applications": (410, 125),
-    "LICENSE.txt": (150, 285),
-    "THIRD-PARTY-NOTICES.txt": (410, 285),
+    "app": (160, 190),
+    "Applications": (440, 190),
 }
+
+
+def alias(volume, path):
+    """A version 2 alias record to <path> (from the volume root) on the volume named <volume>.
+
+    Finder resolves a background picture's alias by the volume name and path, so the node ids and dates it
+    cannot know before the image exists are zero."""
+    parts = path.split("/")
+    name = parts[-1]
+    body = struct.pack(
+        ">4shhh28pI2shI64pII4s4shhI2s10s",
+        b"\0\0\0\0", 0, 2, 0,
+        volume.encode(),
+        0, b"H+", 5, 0, name.encode(), 0, 0, b"\0\0\0\0", b"\0\0\0\0", -1, -1, 0xFFFFFFFF, b"\0\0", b"\0" * 10,
+    )
+    tags = b""
+
+    def tag(number, data):
+        nonlocal tags
+        tags += struct.pack(">hh", number, len(data)) + data + (b"\0" if len(data) % 2 else b"")
+
+    tag(0, parts[-2].encode())
+    tag(2, (":" + volume + ":" + ":".join(parts)).encode())
+    tag(14, struct.pack(">H", len(name)) + name.encode("utf-16-be"))
+    tag(15, struct.pack(">H", len(volume)) + volume.encode("utf-16-be"))
+    tag(18, ("/" + path).encode())
+    tag(19, ("/Volumes/" + volume).encode())
+    tags += struct.pack(">hh", -1, 0)
+    record_bytes = body + tags
+    return record_bytes[:4] + struct.pack(">H", len(record_bytes)) + record_bytes[6:]
 
 
 def ustr(text):
@@ -39,7 +69,7 @@ def record(name, code, kind, value):
     raise ValueError(kind)
 
 
-def records(app_name):
+def records(app_name, volume):
     bwsp = plistlib.dumps(
         {
             "WindowBounds": "{{%d, %d}, {%d, %d}}" % WINDOW,
@@ -56,7 +86,8 @@ def records(app_name):
     icvp = plistlib.dumps(
         {
             "viewOptionsVersion": 1,
-            "backgroundType": 0,
+            "backgroundType": 2,
+            "backgroundImageAlias": alias(volume, BACKGROUND),
             "backgroundColorRed": 1.0,
             "backgroundColorGreen": 1.0,
             "backgroundColorBlue": 1.0,
@@ -94,8 +125,8 @@ def pow2_at_least(n, floor=32):
     return size
 
 
-def build(app_name):
-    recs = records(app_name)
+def build(app_name, volume):
+    recs = records(app_name, volume)
     leaf = struct.pack(">II", 0, len(recs)) + b"".join(record(*r) for r in recs)
     tree = struct.pack(">IIIII", 2, 0, len(recs), 1, 0x1000)
 
@@ -166,13 +197,15 @@ def main(argv):
         recs = read(argv[2])
         names = {r[0] for r in recs if r[1] == "Iloc"}
         bounds = [plistlib.loads(r[2])["WindowBounds"] for r in recs if r[1] == "bwsp"]
-        print("bounds %s items %s" % (bounds, sorted(names)))
+        icvp = [plistlib.loads(r[2]) for r in recs if r[1] == "icvp"]
+        background = [v for v in icvp if v.get("backgroundType") == 2 and BACKGROUND.encode() in v.get("backgroundImageAlias", b"")]
+        print("bounds %s items %s background %s" % (bounds, sorted(names), "yes" if background else "no"))
         return 0
-    if len(argv) != 3:
+    if len(argv) != 4:
         print(__doc__, file=sys.stderr)
         return 2
     with open(argv[1], "wb") as f:
-        f.write(build(argv[2]))
+        f.write(build(argv[2], argv[3]))
     return 0
 
 

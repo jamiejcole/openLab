@@ -4,7 +4,9 @@
 Each release lists what an operator would notice. Versions follow `MAJOR.MINOR.PATCH`; until 1.0.0 the show-file
 format may change between releases, and openLab is not yet meant for production shows.
 
-## Unreleased
+## 0.1.0 (beta 1, 2026-12-01)
+
+- The disk image opens as the usual drag-to-Applications window; the licence texts moved into the app (Help > Licences…).
 
 - Video cues: stages with regions, output routes on each Mac's displays, a stage window per stage, alignment
   guides, geometry and fades of pictures, and a black backstop over displays a stage covers.

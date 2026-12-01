@@ -43,6 +43,8 @@ enum MainMenu {
                 item("menu.help.openLabHelp", #selector(NSApplication.showHelp(_:)), "?"),
                 .separator(),
                 item("menu.help.crashReports", #selector(AppDelegate.revealCrashReports(_:))),
+                .separator(),
+                item("menu.help.licences", #selector(AppDelegate.showLicences(_:))),
             ])
         let bar = NSMenu()
         let services = NSMenu(title: localized("menu.app.services"))

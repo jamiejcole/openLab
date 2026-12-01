@@ -119,6 +119,25 @@ final class AppController {
     var crashFolders: @MainActor () -> [URL] = AppController.defaultCrashFolders
     /// Looks for a file a menu action is about to reveal, off the main thread.
     let fileReach = FileReachChecker()
+    /// Opens the licence texts (read from the app bundle) in a text viewer. Read-only copies are opened:
+    /// a typed key in an editor showing the bundle's own file would change a sealed resource of the app.
+    var openLicences: @MainActor ([URL]) -> Void = { bundled in
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("openLab licences", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let urls = bundled.map { source -> URL in
+            let copy = dir.appendingPathComponent(source.lastPathComponent)
+            try? FileManager.default.removeItem(at: copy)
+            guard (try? FileManager.default.copyItem(at: source, to: copy)) != nil else { return source }
+            try? FileManager.default.setAttributes([.posixPermissions: 0o444], ofItemAtPath: copy.path)
+            return copy
+        }
+        // The Mac's own app for plain text (TextEdit unless the user chose another); none: show them in Finder.
+        if !urls.allSatisfy({ NSWorkspace.shared.open($0) }) {
+            NSWorkspace.shared.activateFileViewerSelecting(urls)
+        }
+    }
+    /// Where the licence texts are looked for (the app's own bundle).
+    var licenceBundle: Bundle = .main
     var revealInFinder: @MainActor ([URL]) -> Void = { NSWorkspace.shared.activateFileViewerSelecting($0) }
     /// The previous-run record is announced once per app run, at the first window.
     var previousRunAnnounced = false

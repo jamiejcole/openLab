@@ -205,6 +205,15 @@ extension AppController {
         }
     }
 
+    /// Help > Licences: opens the licence and the third-party notices the app carries in its bundle (the
+    /// disk image does not hold them); says so when the bundle lacks them.
+    func showLicences() {
+        let urls = [("LICENSE", nil), ("THIRD-PARTY-NOTICES", "txt")].compactMap {
+            licenceBundle.url(forResource: $0.0, withExtension: $0.1)
+        }
+        if urls.count == 2 { openLicences(urls) } else { gatedAlerts.showInfo(loc("licences.missing")) }
+    }
+
     /// Shows the crash folders that exist in Finder, so a report can be attached by hand; says so
     /// when there are none.
     func revealCrashReports() {
