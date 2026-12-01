@@ -7,10 +7,12 @@
 import AppKit
 
 func draw(scale: Int, to path: String) {
-    let w = 600 * scale, h = 400 * scale
-    guard let rep = NSBitmapImageRep(
-        bitmapDataPlanes: nil, pixelsWide: w, pixelsHigh: h, bitsPerSample: 8, samplesPerPixel: 4,
-        hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0),
+    let w = 600 * scale
+    let h = 400 * scale
+    guard
+        let rep = NSBitmapImageRep(
+            bitmapDataPlanes: nil, pixelsWide: w, pixelsHigh: h, bitsPerSample: 8, samplesPerPixel: 4,
+            hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0),
         let ctx = NSGraphicsContext(bitmapImageRep: rep)
     else { fatalError("no bitmap") }
     // 72 dpi at 1x, 144 at 2x, so Finder treats the pair as one picture at two densities.
@@ -20,7 +22,8 @@ func draw(scale: Int, to path: String) {
     let s = CGFloat(scale)
     ctx.cgContext.scaleBy(x: s, y: s)
 
-    let top = NSColor(deviceWhite: 0.60, alpha: 1), bottom = NSColor(deviceWhite: 0.48, alpha: 1)
+    let top = NSColor(deviceWhite: 0.60, alpha: 1)
+    let bottom = NSColor(deviceWhite: 0.48, alpha: 1)
     NSGradient(starting: top, ending: bottom)!.draw(in: NSRect(x: 0, y: 0, width: 600, height: 400), angle: -90)
 
     // Arrow between the two icon centres (y = 190 from the top, so 210 from the bottom).
