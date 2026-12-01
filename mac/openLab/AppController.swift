@@ -302,11 +302,9 @@ final class AppController {
         // and the typing would fall through to GO and the cue hotkeys.
         let listWindowKey = frontController.map { $0.window === keyWindow() } ?? false
         if listWindowKey, beginCellEdit(keys.editKey(for: chord), event: event) { return nil }
-        // The Time & Loops waveform's own keys (Shift-I, Shift-O, M) while it has the focus go on to
-        // it, before a cue hotkey on the same key.
-        if listWindowKey, frontController?.window?.firstResponder is WaveformView,
-            WaveformView.editKey(for: event) != nil
-        {
+        // The Time & Loops waveform's own keys (Shift-I, Shift-O, M, Delete on a chosen fade point)
+        // while it has the focus go on to it, before a cue hotkey on the same key.
+        if listWindowKey, (frontController?.window?.firstResponder as? WaveformView)?.takesKey(event) == true {
             return event
         }
         if swallowsDisabledMenuChord(chord) { return nil }
