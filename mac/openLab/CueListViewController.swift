@@ -704,14 +704,15 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
         for c in timed where preferredTimeWidths[c.identifier.rawValue] == nil {
             preferredTimeWidths[c.identifier.rawValue] = c.width
         }
+        let timeWidth = widestTimeWidth()
+        func least(_ c: NSTableColumn) -> CGFloat { max(c.minWidth, (timeWidth + 5).rounded(.up)) }
+        // Never under a whole time: a width given at a smaller row size cuts the larger text ("00:00...").
         func preferred(_ c: NSTableColumn) -> CGFloat {
-            max(preferredTimeWidths[c.identifier.rawValue] ?? c.width, c.minWidth)
+            max(preferredTimeWidths[c.identifier.rawValue] ?? c.width, least(c))
         }
         let giving = timed.filter { !draggedTimeColumns.contains($0.identifier.rawValue) }
         let fixed = columns.filter { $0 !== name && !giving.contains($0) }.reduce(0) { $0 + $1.width }
         let wanted = giving.reduce(0) { $0 + preferred($1) }
-        let timeWidth = widestTimeWidth()
-        func least(_ c: NSTableColumn) -> CGFloat { max(c.minWidth, (timeWidth + 5).rounded(.up)) }
         let slack = giving.reduce(0) { $0 + max(0, preferred($1) - least($1)) }
         let deficit = max(0, Self.nameComfortWidth - (room - fixed - wanted - extra))
         let take = slack > 0 ? min(1, deficit / slack) : 0

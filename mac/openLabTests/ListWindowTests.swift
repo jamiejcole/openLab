@@ -134,6 +134,33 @@ final class ListWindowTests: ListWindowHarness {
         XCTAssertEqual(wc.cueList.emptyLabel?.stringValue, loc("cuelist.empty"), "the main window keeps its own")
     }
 
+    /// At the large row size in a narrow list window (600 x 300) no time column is cut: each holds a whole
+    /// time at that size ("00:00.00" whole, not "00:00..."), the time columns giving up only their margin.
+    func testAtTheLargeRowSizeANarrowListWindowsTimesAreWhole() async throws {
+        // A show saved at the large size: the window opens on it.
+        guard case .success = await store.send(command: .setCueListRowSize(.large)) else { return XCTFail("size") }
+        await assertEventually { self.wc.cueList.rowSize == .large }
+        let opened = try await openFromSidebar(list)
+        let window = try XCTUnwrap(opened.window)
+        XCTAssertEqual(opened.cueList.rowSize, .large)
+        window.contentView?.layoutSubtreeIfNeeded()
+        window.setContentSize(NSSize(width: 600, height: 300))
+        window.contentView?.layoutSubtreeIfNeeded()
+        let vc = opened.cueList
+        vc.outlineView.layoutSubtreeIfNeeded()
+        let row = vc.outlineView.row(forItem: try XCTUnwrap(vc.node(intro)))
+        for id in CueListViewController.timeColumns {
+            let c = try XCTUnwrap(vc.outlineView.tableColumns.first { $0.identifier.rawValue == id })
+            XCTAssertGreaterThanOrEqual(c.width, vc.timeLeast(of: c) - 0.5, "\(id) holds a whole time")
+            let index = vc.outlineView.column(withIdentifier: c.identifier)
+            let cell = try XCTUnwrap(vc.outlineView.view(atColumn: index, row: row, makeIfNecessary: true) as? CueCell)
+            cell.layoutSubtreeIfNeeded()
+            let text = cell.label.attributedStringValue
+            XCTAssertGreaterThanOrEqual(
+                cell.label.frame.width + 0.5, text.size().width, "\(id) draws \(text.string) whole")
+        }
+    }
+
     /// The same item in the list's right-click menu opens the window too (and one list is not opened twice).
     func testTheListMenuOpensTheListInAWindowToo() async throws {
         wc.sidebar.view.layoutSubtreeIfNeeded()
