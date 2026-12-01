@@ -131,12 +131,10 @@ final class AppController {
             try? FileManager.default.setAttributes([.posixPermissions: 0o444], ofItemAtPath: copy.path)
             return copy
         }
-        let edit = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.TextEdit")
-        guard let edit else {
+        // The Mac's own app for plain text (TextEdit unless the user chose another); none: show them in Finder.
+        if !urls.allSatisfy({ NSWorkspace.shared.open($0) }) {
             NSWorkspace.shared.activateFileViewerSelecting(urls)
-            return
         }
-        NSWorkspace.shared.open(urls, withApplicationAt: edit, configuration: NSWorkspace.OpenConfiguration())
     }
     /// Where the licence texts are looked for (the app's own bundle).
     var licenceBundle: Bundle = .main
