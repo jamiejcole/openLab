@@ -411,9 +411,15 @@ final class WorkspaceStoreTests: XCTestCase {
         guard case .result(_, .ok(let ok)) = try msg(try Fixtures.text("server", "result_log_tail")),
             case .logTail(let entries, let dropped, let seq)? = ok.data
         else { return XCTFail("fixture") }
-        XCTAssertEqual(entries.count, 9)
+        XCTAssertEqual(entries.count, 11)
         XCTAssertEqual(entries.first?.kind, .go)
-        XCTAssertNil(entries[7].showTime)
+        XCTAssertEqual(entries[6].kind, .oscIn)
+        XCTAssertEqual(entries[6].source, "osc 192.0.2.7")
+        XCTAssertEqual(entries[7].kind, .oscOut)
+        XCTAssertEqual(entries[7].source, "network: Desk")
+        // The document record is the one made with no show running.
+        XCTAssertEqual(entries[9].kind, .document)
+        XCTAssertNil(entries[9].showTime)
         XCTAssertEqual(dropped, 2)
         XCTAssertEqual(seq, 1009, "the newest record number is kept (gap detection)")
     }
