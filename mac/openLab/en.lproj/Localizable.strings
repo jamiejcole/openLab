@@ -1001,6 +1001,8 @@
 "log.tick.cue.help" = "List the records of cues being started, stopped or triggered";
 "log.tick.oscIn" = "OSC received";
 "log.tick.oscIn.help" = "List the records of OSC messages received";
+"log.tick.oscOut" = "OSC sent";
+"log.tick.oscOut.help" = "List the records of OSC messages sent by Network cues";
 "log.filter.label" = "Show";
 "log.filter.all" = "All records";
 "log.filter.info" = "Info and above";

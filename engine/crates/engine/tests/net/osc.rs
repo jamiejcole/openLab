@@ -749,7 +749,7 @@ async fn every_received_message_is_announced_with_address_and_arguments_handled_
     ))
     .await;
     // A TCP peer's message is announced the same way, with its own address as the source.
-    let mut t = f.tcp().await;
+    let t = f.tcp().await;
     t.send(&msg("/go", vec![])).await;
     f.control
         .wait_for("three messages", |c| c.received.lock().unwrap().len() >= 3)

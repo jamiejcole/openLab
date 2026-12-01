@@ -244,6 +244,12 @@ fn s(text: &str) -> OscType {
 
 const T0: Duration = Duration::from_secs(100);
 
+/// What came out apart from the list of what was received: "nothing happened".
+fn quiet(mut out: Outcome) -> Outcome {
+    out.received.clear();
+    out
+}
+
 /// Sends one message as a datagram and returns what came out.
 fn send(osc: &mut Osc, show: &Show, peer: Peer, now: Duration, m: &OscMessage) -> Outcome {
     osc.handle_datagram(peer, now, &bytes(m), show)
@@ -634,7 +640,7 @@ fn unknown_addresses_get_an_error_reply_and_unusable_ones_are_dropped_and_counte
     let long = format!("/{}", "a".repeat(300));
     for addr in ["/cue//start", "//go", "/a/b/c/d/e/f/g/h/i", long.as_str()] {
         let out = send(&mut osc, &show, udp(), T0, &msg(addr, vec![]));
-        assert_eq!(out, Outcome::default(), "{addr}");
+        assert_eq!(quiet(out), Outcome::default(), "{addr}");
     }
     assert_eq!(osc.stats().bad_address, 4);
     // A trailing slash is tolerated.
@@ -2569,12 +2575,12 @@ fn an_identical_message_within_a_hundred_milliseconds_is_dropped_go_included() {
     // message that was handled (a dropped one does not renew it): handled. 150 ms: dropped.
     assert_eq!(send(&mut osc, &show, udp(), at(0), &go).inputs.len(), 1);
     assert_eq!(
-        send(&mut osc, &show, udp(), at(50), &go),
+        quiet(send(&mut osc, &show, udp(), at(50), &go)),
         Outcome::default()
     );
     assert_eq!(send(&mut osc, &show, udp(), at(100), &go).inputs.len(), 1);
     assert_eq!(
-        send(&mut osc, &show, udp(), at(150), &go),
+        quiet(send(&mut osc, &show, udp(), at(150), &go)),
         Outcome::default()
     );
     assert_eq!(osc.stats().duplicates_dropped, 2);
@@ -2583,11 +2589,11 @@ fn an_identical_message_within_a_hundred_milliseconds_is_dropped_go_included() {
     let out = send(&mut osc, &show, udp(), at(1000), &read);
     assert_eq!(out.replies.len(), 1);
     assert_eq!(
-        send(&mut osc, &show, udp(), at(1000), &read),
+        quiet(send(&mut osc, &show, udp(), at(1000), &read)),
         Outcome::default()
     );
     assert_eq!(
-        send(&mut osc, &show, udp(), at(1000), &read),
+        quiet(send(&mut osc, &show, udp(), at(1000), &read)),
         Outcome::default()
     );
     // 120 ms apart they are all handled.
@@ -2671,7 +2677,7 @@ fn an_unauthenticated_tcp_peer_may_send_only_small_frames_and_a_connected_one_la
     let big = |len: usize| slip_encode(&bytes(&msg("/cue/1/notes", vec![s(&"x".repeat(len))])));
     // Before `/connect`: a frame over 4 KiB is skipped and counted.
     let out = osc.handle_stream(tcp, T0, &mut decoder, &big(MAX_UNAUTH_FRAME_BYTES), &show);
-    assert_eq!(out, Outcome::default());
+    assert_eq!(quiet(out), Outcome::default());
     assert_eq!(osc.stats().oversize_frames, 1);
     let connect = slip_encode(&bytes(&msg("/connect", vec![s("1234")])));
     let out = osc.handle_stream(tcp, T0, &mut decoder, &connect, &show);
@@ -2683,7 +2689,7 @@ fn an_unauthenticated_tcp_peer_may_send_only_small_frames_and_a_connected_one_la
     assert_eq!(osc.stats().malformed, 0);
     // And one over 1 MiB is not.
     let out = osc.handle_stream(tcp, T0, &mut decoder, &big(MAX_FRAME_BYTES), &show);
-    assert_eq!(out, Outcome::default());
+    assert_eq!(quiet(out), Outcome::default());
     assert_eq!(osc.stats().oversize_frames, 2);
 }
 
@@ -3173,7 +3179,7 @@ fn a_huge_nesting_of_bundles_is_refused_without_overflowing_the_stack() {
     assert_eq!(decode_packet(&packet), Err(DecodeError::BundleTooDeep));
     let mut osc = quiet_osc();
     let out = osc.handle_datagram(udp(), T0, &packet, &Show::open());
-    assert_eq!(out, Outcome::default());
+    assert_eq!(quiet(out), Outcome::default());
     assert_eq!(osc.stats().malformed, 1);
 }
 
@@ -3243,7 +3249,7 @@ fn malformed_packets_are_counted_and_dropped() {
     let count = cases.len() as u64;
     for case in &cases {
         let out = osc.handle_datagram(udp(), T0, case, &show);
-        assert_eq!(out, Outcome::default(), "{case:?}");
+        assert_eq!(quiet(out), Outcome::default(), "{case:?}");
     }
     assert_eq!(osc.stats().malformed, count);
     assert_eq!(osc.stats().packets, count);
@@ -3256,7 +3262,7 @@ fn malformed_packets_are_counted_and_dropped() {
     // A datagram over what UDP can carry is malformed; a frame of that size over TCP is not.
     let before = osc.stats().malformed;
     let out = osc.handle_datagram(udp(), T0, &vec![0; MAX_PACKET_BYTES + 1], &show);
-    assert_eq!(out, Outcome::default());
+    assert_eq!(quiet(out), Outcome::default());
     assert_eq!(osc.stats().malformed, before + 1);
 }
 

@@ -29,6 +29,9 @@ The address space follows QLab 5's OSC dictionary so existing remotes work. Anyt
 - Bundle time tags are ignored: every message runs on arrival, in bundle order. Bundles are flattened (a bundle of two starts starts both).
 - Without a passcode, OSC is for trusted networks only: any host can read, subscribe, and direct our replies at a forged source (bounded by the per-IP budget). The passcode travels in clear and is compared without early exit (time depends on the longer string).
 
+## Show log
+Every decoded message is listed in `Outcome::received` (address and arguments, `osc::log_text`) before dedupe or any rights check, and the OSC task sends them as one `Inbox::OscReceived` per packet: kind `osc_in`, source `osc <ip>`, limited per source by the control loop (see `engine-lifecycle` diagnostics). A Network cue's queued message is logged as `osc_out` by `control/network.rs`. These rows are in addition to the `trigger` row a transport input also gets.
+
 ## Which doc a message reaches
 - Workspace addresses may be prefixed `/workspace/{id}`. `{id}` is an open doc's id in **upper case** as replies write it, or its name exactly as written. An id is tried first, then the one doc with that name.
 - A doc's name here, and in `/workspaces` `displayName`, is the name the app shows (`openlab_core::workspace_shown_name`): the saved file's name without its extension, whatever name the show stores inside (so `frozen.openlab` is `/workspace/frozen/...`); a never-saved doc keeps its stored name. The engine's `workspaces` list sends that name too. A name containing `/` cannot be addressed.

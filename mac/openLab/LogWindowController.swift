@@ -53,10 +53,12 @@ final class LogWindowController: NSWindowController, NSTableViewDataSource, NSTa
     let filterPopup = NSPopUpButton(frame: .zero, pullsDown: false)
     let refreshButton = NSButton(title: loc("log.refresh"), target: nil, action: nil)
     let note = NSTextField(labelWithString: "")
-    /// What is logged on this page: cue starts and the inputs that trigger cues, and OSC arriving. A
-    /// record of another kind (warnings, devices, documents) is always listed. Both start on.
+    /// What is logged on this page: cue starts and the inputs that trigger cues, OSC arriving, and
+    /// OSC sent by Network cues. A record of another kind (warnings, devices, documents) is always
+    /// listed. All start on.
     let cueTriggersCheck = NSButton(checkboxWithTitle: loc("log.tick.cue"), target: nil, action: nil)
     let oscInputCheck = NSButton(checkboxWithTitle: loc("log.tick.oscIn"), target: nil, action: nil)
+    let oscOutputCheck = NSButton(checkboxWithTitle: loc("log.tick.oscOut"), target: nil, action: nil)
     let searchField = NSSearchField()
     let clearButton = NSButton(title: loc("log.clear"), target: nil, action: nil)
     /// The sentence over a log with nothing to show: no records yet, or none the filter lets through.
@@ -296,7 +298,9 @@ final class LogWindowController: NSWindowController, NSTableViewDataSource, NSTa
         guard r.level.severity >= minimumLevel.severity else { return false }
         // Warnings and errors are always listed, whatever the ticks say.
         if r.level.severity < LogLevel.warn.severity {
-            if r.source?.hasPrefix("osc ") == true {
+            if r.kind == LogKind.oscOut.raw {
+                if oscOutputCheck.state == .off { return false }
+            } else if r.kind == LogKind.oscIn.raw || r.source?.hasPrefix("osc ") == true {
                 if oscInputCheck.state == .off { return false }
             } else if Self.cueKinds.contains(r.kind), cueTriggersCheck.state == .off {
                 return false
@@ -350,6 +354,7 @@ final class LogWindowController: NSWindowController, NSTableViewDataSource, NSTa
         for (check, id, tip) in [
             (cueTriggersCheck, AX.logCueTick, "log.tick.cue.help"),
             (oscInputCheck, AX.logOscInTick, "log.tick.oscIn.help"),
+            (oscOutputCheck, AX.logOscOutTick, "log.tick.oscOut.help"),
         ] {
             check.state = .on
             check.target = self
@@ -367,7 +372,7 @@ final class LogWindowController: NSWindowController, NSTableViewDataSource, NSTa
         clearButton.target = self
         clearButton.action = #selector(clearClicked)
         clearButton.setAX(AX.logClear, label: loc("log.clear"))
-        let ticks = NSStackView(views: [cueTriggersCheck, oscInputCheck])
+        let ticks = NSStackView(views: [cueTriggersCheck, oscInputCheck, oscOutputCheck])
         ticks.spacing = 12
         let spacer = NSView()
         spacer.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .horizontal)

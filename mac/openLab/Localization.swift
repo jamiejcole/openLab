@@ -137,6 +137,7 @@ enum AX {
     static let logLevelFilter = "log-level-filter"
     static let logCueTick = "log-cue-tick"
     static let logOscInTick = "log-osc-in-tick"
+    static let logOscOutTick = "log-osc-out-tick"
     static let logSearch = "log-search"
     static let logClear = "log-clear"
     static let warningsPage = "warnings-window"

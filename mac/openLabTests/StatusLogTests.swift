@@ -584,4 +584,98 @@ final class StatusLogTests: XCTestCase {
         other.window?.close()
         XCTAssertFalse(status.window?.isVisible == true)
     }
+
+    /// Flow: a console sends OSC to the engine, one message a known address and one nothing answers
+    /// to; each is a row naming its address, listed under the OSC received tick (off: they go, on:
+    /// they come back) and not under the OSC sent tick.
+    func testReceivedOscMessagesAreRowsNamingTheirAddressUnderTheReceivedTick() async throws {
+        let port = freeOscPort()
+        let engine = try await TestEngine.start(settings: Data(#"{"settings_version":1,"osc_port":\#(port)}"#.utf8))
+        defer { engine.stop() }
+        let rig = try await Rig.open("Demo", on: engine)
+        let log = LogWindowController(store: rig.store)
+        log.showWindow(nil)
+        defer { log.close() }
+        let client = try XCTUnwrap(OscTcpClient(port: port))
+        client.send("/nothing/here")
+        client.send("/cue/1/name")
+        func row(_ address: String) -> LogWindowController.Row? {
+            log.visible.first { $0.kind == "osc_in" && $0.message == address }
+        }
+        await assertEventually("both messages are rows") {
+            try? await rig.advance(0.02)
+            return row("/nothing/here") != nil && row("/cue/1/name") != nil
+        }
+        XCTAssertEqual(row("/nothing/here")?.source, "osc 127.0.0.1")
+        log.oscOutputCheck.performClick(nil)
+        XCTAssertNotNil(row("/nothing/here"), "the sent tick does not hide what was received")
+        log.oscOutputCheck.performClick(nil)
+        log.oscInputCheck.performClick(nil)
+        XCTAssertNil(row("/nothing/here"))
+        XCTAssertFalse(log.visible.contains { $0.kind == "osc_in" })
+        log.oscInputCheck.performClick(nil)
+        XCTAssertNotNil(row("/nothing/here"))
+    }
+
+    /// Flow: GO starts a Network cue that sends an OSC message; the message goes out and the Logs page
+    /// has a row with its address, argument and destination, shown under the OSC sent tick (off: it
+    /// goes, on: it comes back) and not hidden by the OSC received tick.
+    func testASentOscMessageIsARowUnderTheSentTick() async throws {
+        let listener = try UDPListener()
+        let cue = try XCTUnwrap(
+            JSONValue.parse(
+                """
+                {"id":"00000000-0000-0000-0000-0000000000a1","number":"N","name":"Desk message","notes":"","color":"none",
+                 "flagged":false,"armed":true,"pre_wait":0.0,"post_wait":0.0,"continue_mode":"do_not_continue",
+                 "triggers":{"hotkey":null,"osc":null},"second_trigger":"nothing","second_trigger_on_release":false,
+                 "kind":{"type":"network","destination":"00000000-0000-0000-0000-000000000001","address":"/test",
+                         "args":[{"type":"string","value":"hello"}]}}
+                """))
+        let port = Int64(listener.port)
+        let rig = try await Rig.open("Demo") { dir in
+            let url = dir.appendingPathComponent("Demo.openlab")
+            var file = try XCTUnwrap(JSONValue.parse(try String(contentsOf: url, encoding: .utf8)))
+            var workspace = try XCTUnwrap(file["workspace"])
+            var patches = try XCTUnwrap(workspace["network_patches"]?.arrayValue)
+            patches[0].set("port", .int(port))
+            workspace.set("network_patches", .array(patches))
+            var lists = try XCTUnwrap(workspace["cue_lists"]?.arrayValue)
+            var cues = try XCTUnwrap(lists[0]["cues"]?.arrayValue)
+            cues.insert(cue, at: 0)
+            lists[0].set("cues", .array(cues))
+            workspace.set("cue_lists", .array(lists))
+            file.set("workspace", workspace)
+            try file.text().write(to: url, atomically: true, encoding: .utf8)
+        }
+        let log = LogWindowController(store: rig.store)
+        log.showWindow(nil)
+        defer { log.close() }
+        await assertEventually("the Network cue is in the model") {
+            rig.store.model?.cue(ModelID("00000000-0000-0000-0000-0000000000a1")) != nil
+        }
+        guard
+            case .success = await rig.store.transport(
+                .setPlayhead(list: TestSnapshots.mainList, cue: ModelID("00000000-0000-0000-0000-0000000000a1")))
+        else { return XCTFail("playhead") }
+        guard case .success = await rig.store.go(list: TestSnapshots.mainList) else { return XCTFail("go") }
+        func sent() -> LogWindowController.Row? { log.visible.first { $0.kind == "osc_out" } }
+        await assertEventually("the message was sent and is a row") {
+            try? await rig.advance(0.05)
+            return sent() != nil
+        }
+        XCTAssertEqual(listener.receiveMessage(), "/test s:hello")
+        let row = try XCTUnwrap(sent())
+        XCTAssertTrue(row.message.hasPrefix("/test \"hello\" to "), row.message)
+        log.oscInputCheck.performClick(nil)
+        XCTAssertNotNil(sent(), "the received tick does not hide what was sent")
+        log.oscInputCheck.performClick(nil)
+        log.oscOutputCheck.performClick(nil)
+        XCTAssertNil(sent())
+        log.oscOutputCheck.performClick(nil)
+        XCTAssertNotNil(sent())
+        // A warning is listed whatever the tick says.
+        log.oscOutputCheck.performClick(nil)
+        log.apply(tail: [try logRecord(1, kind: "osc_out", level: "warn")], dropped: 0)
+        XCTAssertEqual(log.visible.count, 1)
+    }
 }
