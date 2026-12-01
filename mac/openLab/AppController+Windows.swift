@@ -157,7 +157,7 @@ extension AppController {
 
     var frontController: WorkspaceWindowController? {
         guard let key = keyWindow() else { return nil }
-        return controllers.values.first { $0.window === key || $0.isListWindow(key) }
+        return controllers.values.first { $0.window === key || $0.isListWindow(key) || $0.isInspectorWindow(key) }
     }
 
     /// The workspace whose window or settings window (or a stage or route editor of it) is key:
@@ -166,7 +166,8 @@ extension AppController {
     var undoController: WorkspaceWindowController? {
         guard let key = keyWindow() else { return nil }
         return controllers.values.first {
-            $0.window === key || $0.isListWindow(key) || $0.existingSettingsWindow?.owns(key) == true
+            $0.window === key || $0.isListWindow(key) || $0.isInspectorWindow(key)
+                || $0.existingSettingsWindow?.owns(key) == true
         }
     }
 }

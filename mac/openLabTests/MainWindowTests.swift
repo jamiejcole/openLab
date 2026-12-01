@@ -308,9 +308,9 @@ final class MainWindowTests: XCTestCase {
             .targetFileCopying: "target-file-copying",
             .fieldClear: "field-clear", .fieldChoose: "field-choose", .fieldJump: "field-jump",
             .fieldReveal: "field-reveal",
-            .reservedPopOut: "reserved-pop-out",
+            .inspectorPopOut: "inspector-pop-out", .inspectorPopIn: "inspector-pop-in",
         ]
-        XCTAssertEqual(approved.count, 32)
+        XCTAssertEqual(approved.count, 33)
         for (icon, name) in approved {
             XCTAssertEqual(icon.drawing, name, "\(icon)")
             XCTAssertNil(icon.symbol, "\(icon) keeps a symbol")

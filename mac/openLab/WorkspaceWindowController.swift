@@ -78,6 +78,8 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
     var onListWindowCommand: ((TransportCommand, [ModelID], CueListViewController) -> Void)?
     /// The cue lists open in windows of their own (`+ListWindows`).
     var listWindows: [ListWindowController] = []
+    /// The main inspector, while it is popped out into a window of its own (`+InspectorWindow`).
+    var inspectorWindow: InspectorWindowController?
     /// The key window (the app's seam): which of this workspace's windows the keyboard is in.
     var keyWindow: () -> NSWindow? = { NSApp.keyWindow }
     let masthead = MastheadView()
@@ -247,6 +249,8 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
             let point = content.superview?.convert(event.locationInWindow, from: nil) ?? event.locationInWindow
             if content.hitTest(point)?.isDescendant(of: self.cueList.view) == true { self.inspector.leaveCueList() }
         }
+        inspector.onPopToggle = { [weak self] in self?.toggleInspectorPop() }
+        inspector.onSelectionApplied = { [weak self] in self?.inspectorWindow?.refresh() }
         inspector.isFollowHeld = { [weak cueList] in cueList?.followHeld == true }
         inspector.onGestureHold = { [weak cueList] in cueList?.setFollowHold(.gesture, $0) }
         window.keyTarget = cueList.outlineView
@@ -696,6 +700,7 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
         didSet {
             refreshTitle()
             for open in listWindows { open.workspaceName = workspaceName }
+            inspectorWindow?.workspaceName = workspaceName
         }
     }
 
@@ -847,6 +852,7 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
         settingsController?.close()
         missingFilesController?.close()
         closeListWindows()
+        closeInspectorWindow()
     }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
@@ -870,7 +876,7 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
         saveLayout()
     }
 
-    private func show(_ area: LayoutArea, _ visible: Bool) {
+    func show(_ area: LayoutArea, _ visible: Bool) {
         switch area {
         case .toolbar:
             // While Find holds the row, the toggle only decides what comes back when it closes.
@@ -883,8 +889,14 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
             }
         case .masthead: masthead.isHidden = !visible
         case .inspector:
-            if !visible { inspector.endGestures() }
-            inspector.view.isHidden = !visible
+            if let popped = inspectorWindow {
+                // Popped out, the inspector's view is never hidden: Show Mode only locks it, and the
+                // toggle shows or hides its window.
+                if !isShowMode { visible ? popped.window?.orderFront(nil) : popped.window?.orderOut(nil) }
+            } else {
+                if !visible { inspector.endGestures() }
+                inspector.view.isHidden = !visible
+            }
         case .sidebar: setSidebarInSplit(visible)
         }
         if visible { applyPendingSplit(area) }
@@ -916,7 +928,9 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
             if find.isOpen { return !find.toolbarWasHidden }
             return loadTime.isOpen ? !loadTime.toolbarWasHidden : !cueToolbar.isHidden
         case .masthead: return !masthead.isHidden
-        case .inspector: return !inspector.view.isHidden
+        case .inspector:
+            if let popped = inspectorWindow { return popped.window?.isVisible == true }
+            return !inspector.view.isHidden
         case .sidebar: return sidebar.view.superview != nil
         }
     }

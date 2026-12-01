@@ -1,6 +1,12 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 
 "window.main.title" = "openLab";
+"inspector.popOut" = "Pop Out Inspector Window";
+"inspector.popIn" = "Pop In Inspector Window";
+"inspector.window.cues.none" = "No selected cues";
+"inspector.window.cues.one" = "1 selected cue";
+"inspector.window.cues.many" = "%d selected cues";
+"inspector.window.title.cues" = "%@ — %d cues";
 "sidebar.openInWindow" = "Open in New Window";
 "sidebar.list.openInWindow" = "Open in New Window";
 "listWindow.picker" = "Cue list shown in this window";

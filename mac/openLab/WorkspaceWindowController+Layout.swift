@@ -93,7 +93,7 @@ extension WorkspaceWindowController {
     private func splitMoved(byDrag: Bool, vertical: Bool) {
         guard !isRestoringLayout else { return }
         if byDrag {
-            if vertical, isVisible(.inspector), !isShowMode, inspector.view.frame.height > 0 {
+            if vertical, !isInspectorPoppedOut, isVisible(.inspector), !isShowMode, inspector.view.frame.height > 0 {
                 inspectorHeightConstraint?.constant = inspector.view.frame.height
             }
             if !vertical, isVisible(.sidebar), sidebar.view.frame.width > 0 {
@@ -130,7 +130,7 @@ extension WorkspaceWindowController {
     func applyPendingSplit(_ area: LayoutArea) {
         switch area {
         case .inspector:
-            guard let target = pendingInspectorHeight else { return }
+            guard !isInspectorPoppedOut, let target = pendingInspectorHeight else { return }
             pendingInspectorHeight = nil
             window?.contentView?.layoutSubtreeIfNeeded()
             let room = verticalSplit.bounds.height - verticalSplit.dividerThickness
@@ -219,7 +219,7 @@ extension WorkspaceWindowController: NSSplitViewDelegate {
 
     /// The press at `point` (window coordinates) when it is on the inspector's divider.
     func beginDividerDrag(at point: NSPoint) -> DividerDrag? {
-        guard window != nil, !isShowMode, isVisible(.inspector) else { return nil }
+        guard window != nil, !isShowMode, !isInspectorPoppedOut, isVisible(.inspector) else { return nil }
         let start = verticalSplit.convert(point, from: nil)
         let edge = inspector.view.frame.minY
         guard abs(start.y - edge) <= 5 else { return nil }

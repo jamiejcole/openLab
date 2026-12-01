@@ -9,21 +9,21 @@ import XCTest
 /// GO or an edit in one window, and what the other window then draws.
 @MainActor
 final class ListWindowTests: XCTestCase {
-    private var app: AppController!
-    private var real: TestEngine!
-    private var alerts: ScriptedAlerts!
-    private var keyDoc: ModelID?
-    private var keyWindowOverride: NSWindow?
-    private var saveURL: URL?
-    private var openURL: URL?
+    var app: AppController!
+    var real: TestEngine!
+    var alerts: ScriptedAlerts!
+    var keyDoc: ModelID?
+    var keyWindowOverride: NSWindow?
+    var saveURL: URL?
+    var openURL: URL?
     private let sessionScheduler = ManualScheduler()
     private let quitScheduler = ManualScheduler()
-    private var infoURL: URL!
+    var infoURL: URL!
 
-    private let list: ModelID = "00000000-0000-0000-0000-000000000001"
-    private let intro: ModelID = "00000000-0000-0000-0000-00000000000a"
-    private let fade: ModelID = "00000000-0000-0000-0000-00000000000b"
-    private let group: ModelID = "00000000-0000-0000-0000-000000000020"
+    let list: ModelID = "00000000-0000-0000-0000-000000000001"
+    let intro: ModelID = "00000000-0000-0000-0000-00000000000a"
+    let fade: ModelID = "00000000-0000-0000-0000-00000000000b"
+    let group: ModelID = "00000000-0000-0000-0000-000000000020"
 
     override func setUp() async throws {
         real = try await TestEngine.start()
@@ -57,8 +57,8 @@ final class ListWindowTests: XCTestCase {
         for window in NSApp.windows where window.isVisible { window.close() }
     }
 
-    private var wc: WorkspaceWindowController { app.windows.values.first! }
-    private var store: WorkspaceStore { wc.store }
+    var wc: WorkspaceWindowController { app.windows.values.first! }
+    var store: WorkspaceStore { wc.store }
 
     /// A new list named `name` holding one Memo cue, and the list's id.
     private func addList(_ name: String) async throws -> ModelID {
@@ -81,7 +81,7 @@ final class ListWindowTests: XCTestCase {
         return try XCTUnwrap(wc.listWindows.first { $0.cueList.listID == id })
     }
 
-    private func nameText(_ vc: CueListViewController, _ id: ModelID) throws -> String? {
+    func nameText(_ vc: CueListViewController, _ id: ModelID) throws -> String? {
         let row = vc.outlineView.row(forItem: try XCTUnwrap(vc.node(id)))
         let column = vc.outlineView.column(withIdentifier: NSUserInterfaceItemIdentifier("name"))
         let cell = vc.outlineView.view(atColumn: column, row: row, makeIfNecessary: true) as? CueCell

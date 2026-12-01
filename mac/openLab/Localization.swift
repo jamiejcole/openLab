@@ -11,6 +11,10 @@ func loc(_ key: String) -> String {
 /// Hyphenated on purpose: dotted names are reserved for localisation keys.
 enum AX {
     static let mainWindow = "main-window"
+    static let inspectorPopOut = "inspector-pop-out"
+    static let inspectorPopIn = "inspector-pop-in"
+    static let inspectorWindow = "inspector-window"
+    static let inspectorWindowCount = "inspector-window-count"
     static let listWindow = "list-window"
     static let listWindowPicker = "list-window-picker"
     static let listWindowShowMode = "list-window-show-mode"
