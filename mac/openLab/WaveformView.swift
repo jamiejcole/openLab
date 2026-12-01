@@ -93,6 +93,8 @@ class WaveformView: NSView {
         case start, end
         case slice(Int)
         case fadeIn, fadeOut
+        /// A control point of the fade in's shape (`rising`) or the fade out's.
+        case fadePoint(rising: Bool, index: Int)
     }
 
     static let rulerHeight: CGFloat = 18
@@ -157,6 +159,27 @@ class WaveformView: NSView {
     var fadeIn: Double = 0 { didSet { needsDisplay = true } }
     var fadeOut: Double = 0 { didSet { needsDisplay = true } }
     var fadeCurve = "linear" { didSet { needsDisplay = true } }
+    /// The fades' own shape, followed instead of `fadeCurve`, or nil. While a point is dragged the
+    /// view keeps its own copy.
+    var fadeShape: BuiltInFadeShape? {
+        didSet {
+            guard fadeShape != oldValue else { return }
+            // The chosen point follows its time when the points are replaced from outside (an undo,
+            // another client), so Delete never removes whichever point now has its old index.
+            if !draggingFadePoint, let c = chosenFadePoint {
+                let before = oldValue?.side(rising: c.rising).points ?? []
+                let now = fadeShape?.side(rising: c.rising).points ?? []
+                chosenFadePoint =
+                    before.indices.contains(c.index)
+                    ? now.firstIndex { abs($0.t - before[c.index].t) < 1e-9 }.map { (c.rising, $0) } : nil
+            }
+            needsDisplay = true
+        }
+    }
+    /// The fades' lines take points (an Audio cue's; a Video cue's fades have no shape of their own).
+    var fadePointsEditable = true
+    /// The fade point last pressed, which Delete removes.
+    private(set) var chosenFadePoint: (rising: Bool, index: Int)? { didSet { needsDisplay = true } }
     /// Where a click left the position line (file seconds), or nil.
     var insertion: Double? { didSet { needsDisplay = true } }
     /// The section a drag across the waves selected (file seconds, at least `minLength` long), or nil.
@@ -197,6 +220,9 @@ class WaveformView: NSView {
     var onDragEnded: (() -> Void)?
     /// A drag changed the fades: the new fade-in and fade-out lengths.
     var onFadesCommit: ((Double, Double) -> Void)?
+    /// A fade's points changed: the fade in's (`rising`) or the fade out's new points, and how far
+    /// the edit has got (one drag: `began`, `moved`..., `ended`; a point removed: `once`).
+    var onFadePoints: ((_ rising: Bool, [FadeCurveSpec.Point], FadeCurveView.Phase) -> Void)?
     /// The position line or the section changed.
     var onInsertion: (() -> Void)?
     /// A plain click asks the cue to play from this file time.
@@ -242,6 +268,121 @@ class WaveformView: NSView {
 
     var endTime: Double { trimEnd ?? duration ?? 0 }
 
+    // MARK: Built-in fades' place and shape
+
+    /// Where the fade in starts (file seconds): the start trim, or with the shape's lock off the
+    /// start of the file.
+    var fadeInStart: Double { fadeShape?.lock == false ? 0 : trimStart }
+    /// Where the fade out ends: the end of what plays, or with the lock off the end of the file.
+    var fadeOutEnd: Double { fadeShape?.lock == false ? (duration ?? endTime) : endTime }
+
+    /// The height the fade lines are drawn in: the waves, less a little at the top and bottom.
+    var fadeArea: CGRect { waveRect.insetBy(dx: 0, dy: 3) }
+
+    /// The span (file seconds) a fade covers.
+    private func fadeSpan(rising: Bool) -> (start: Double, length: Double) {
+        rising ? (fadeInStart, fadeIn) : (fadeOutEnd - fadeOut, fadeOut)
+    }
+
+    /// Where the point `p` of the fade in (`rising`) or the fade out is drawn.
+    func fadeLocation(_ p: FadeCurveSpec.Point, rising: Bool) -> NSPoint {
+        let span = fadeSpan(rising: rising)
+        let area = fadeArea
+        return NSPoint(x: scale.x(span.start + p.t * span.length), y: area.maxY - CGFloat(p.v) * area.height)
+    }
+
+    /// The point of the fade in (`rising`) or the fade out drawn at `location`, within its fade.
+    func fadePoint(at location: NSPoint, rising: Bool) -> FadeCurveSpec.Point {
+        let span = fadeSpan(rising: rising)
+        let area = fadeArea
+        let t = span.length > 0 ? (scale.seconds(location.x) - span.start) / span.length : 0
+        let v = area.height > 0 ? Double((area.maxY - location.y) / area.height) : 0
+        return FadeCurveSpec.Point(t: min(max(t, 0), 1), v: min(max(v, 0), 1))
+    }
+
+    /// The fade's gain (0 to 1) `f` of the way through the fade in (`rising`) or the fade out, as
+    /// drawn: its own shape's, else its standard curve's.
+    func fadeValue(rising: Bool, at f: Double) -> Double {
+        if let shape = fadeShape { return FadeCurveSpec.drawn(shape.side(rising: rising), rising: rising, at: f) }
+        return Self.shape(fadeCurve, rising ? f : 1 - f)
+    }
+
+    private var draggingFadePoint: Bool {
+        if case .fadePoint = dragging { return true }
+        return false
+    }
+
+    /// The fade point drawn within `grab` of `location`, the nearest; nil with none.
+    private func fadePointNear(_ location: NSPoint) -> (rising: Bool, index: Int)? {
+        guard let shape = fadeShape else { return nil }
+        var best: (rising: Bool, index: Int, d: CGFloat)?
+        for rising in [true, false] where fadeSpan(rising: rising).length > 0 {
+            for (i, p) in shape.side(rising: rising).points.enumerated() {
+                let at = fadeLocation(p, rising: rising)
+                let d = hypot(at.x - location.x, at.y - location.y)
+                if d <= Self.grab, d < (best?.d ?? .infinity) { best = (rising, i, d) }
+            }
+        }
+        return best.map { ($0.rising, $0.index) }
+    }
+
+    /// The fade whose drawn line passes within `grab` of `location` (inside the fade, clear of its
+    /// ends, where the trim and the length handles are taken), or nil.
+    private func fadeLineNear(_ location: NSPoint) -> Bool? {
+        for rising in [true, false] {
+            let span = fadeSpan(rising: rising)
+            guard span.length > 0 else { continue }
+            let a = scale.x(span.start)
+            let b = scale.x(span.start + span.length)
+            guard location.x > a + Self.grab, location.x < b - Self.grab else { continue }
+            let f = (scale.seconds(location.x) - span.start) / span.length
+            let y = fadeLocation(FadeCurveSpec.Point(t: f, v: fadeValue(rising: rising, at: f)), rising: rising).y
+            if abs(y - location.y) <= Self.grab { return rising }
+        }
+        return nil
+    }
+
+    /// A press on a fade point takes it; one on a fade's line adds a point there (a cue with no
+    /// shape of its own gets a straight, locked one) and takes it. Whether a point was taken.
+    private func takeFadePoint(at location: NSPoint, adding: Bool) -> Bool {
+        guard fadePointsEditable else { return false }
+        if let near = fadePointNear(location) {
+            chosenFadePoint = near
+        } else {
+            guard adding, let rising = fadeLineNear(location) else { return false }
+            var shape = fadeShape ?? BuiltInFadeShape()
+            let side = shape.side(rising: rising)
+            // The point goes on the line where it is drawn; the drag then moves it.
+            var p = fadePoint(at: location, rising: rising)
+            p.v = fadeValue(rising: rising, at: p.t)
+            guard let added = FadeCurveSpec.adding(p, to: side.points) else { return false }
+            if rising { shape.rising.points = added.points } else { shape.falling.points = added.points }
+            fadeShape = shape
+            chosenFadePoint = (rising, added.index)
+        }
+        guard let c = chosenFadePoint, let shape = fadeShape else { return false }
+        dragging = .fadePoint(rising: c.rising, index: c.index)
+        onDragBegan?()
+        onFadePoints?(c.rising, shape.side(rising: c.rising).points, .began)
+        return true
+    }
+
+    /// No fade point is chosen (another cue shown, Show Mode).
+    func forgetFadePoint() { chosenFadePoint = nil }
+
+    /// Removes the chosen fade point. Whether there was one.
+    @discardableResult
+    func removeChosenFadePoint() -> Bool {
+        guard !isLocked, dragging == nil, let c = chosenFadePoint, var shape = fadeShape,
+            shape.side(rising: c.rising).points.indices.contains(c.index)
+        else { return false }
+        if c.rising { shape.rising.points.remove(at: c.index) } else { shape.falling.points.remove(at: c.index) }
+        chosenFadePoint = nil
+        fadeShape = shape
+        onFadePoints?(c.rising, shape.side(rising: c.rising).points, .once)
+        return true
+    }
+
     override func setFrameSize(_ newSize: NSSize) {
         let changed = newSize.width != frame.width
         super.setFrameSize(newSize)
@@ -286,8 +427,8 @@ class WaveformView: NSView {
         handleX = x
         handleMoved = false
         if fadesShown, y >= waveRect.minY, y <= waveRect.minY + Self.fadeBand {
-            let di = abs(scale.x(trimStart + fadeIn) - x)
-            let dout = abs(scale.x(endTime - fadeOut) - x)
+            let di = abs(scale.x(fadeInStart + fadeIn) - x)
+            let dout = abs(scale.x(fadeOutEnd - fadeOut) - x)
             if min(di, dout) <= Self.grab {
                 dragging = di <= dout ? .fadeIn : .fadeOut
                 fadeOrigin = (fadeIn, fadeOut)
@@ -295,13 +436,18 @@ class WaveformView: NSView {
                 return true
             }
         }
+        let at = NSPoint(x: x, y: y)
+        if fadesShown, takeFadePoint(at: at, adding: false) { return true }
         var best: (handle: Handle, distance: CGFloat)?
         let marks = sliceMarks.enumerated().map { (Handle.slice($0), $1) }
         for (handle, t) in [(Handle.start, trimStart), (.end, endTime)] + marks {
             let d = abs(scale.x(t) - x)
             if d <= Self.grab, d < (best?.distance ?? .infinity) { best = (handle, d) }
         }
-        guard let handle = best?.handle else { return false }
+        guard let handle = best?.handle else {
+            // Off every handle, a press on a fade's line adds a point to it there.
+            return fadesShown && takeFadePoint(at: at, adding: true)
+        }
         dragging = handle
         dragOrigin = (trimStart, trimEnd)
         if case .slice(let i) = handle { markOrigin = sliceMarks[i] }
@@ -330,9 +476,17 @@ class WaveformView: NSView {
             let hi = (i == sliceMarks.count - 1 ? endTime : sliceMarks[i + 1]) - Self.minLength
             if lo <= hi { sliceMarks[i] = Self.clampRounded(t, lo, hi) }
         case .fadeIn:
-            fadeIn = Self.clampRounded(t - trimStart, 0, max(0, endTime - trimStart - fadeOut))
+            fadeIn = Self.clampRounded(t - fadeInStart, 0, max(0, fadeOutEnd - fadeInStart - fadeOut))
         case .fadeOut:
-            fadeOut = Self.clampRounded(endTime - t, 0, max(0, endTime - trimStart - fadeIn))
+            fadeOut = Self.clampRounded(fadeOutEnd - t, 0, max(0, fadeOutEnd - fadeInStart - fadeIn))
+        case .fadePoint(let rising, let i):
+            guard var shape = fadeShape,
+                let points = FadeCurveSpec.moving(
+                    i, to: fadePoint(at: NSPoint(x: x, y: y), rising: rising), in: shape.side(rising: rising).points)
+            else { return }
+            if rising { shape.rising.points = points } else { shape.falling.points = points }
+            fadeShape = shape
+            onFadePoints?(rising, points, .moved)
         }
     }
 
@@ -364,6 +518,8 @@ class WaveformView: NSView {
             }
         case .fadeIn, .fadeOut:
             if fadeIn != fadeOrigin.in || fadeOut != fadeOrigin.out { onFadesCommit?(fadeIn, fadeOut) }
+        case .fadePoint(let rising, _):
+            onFadePoints?(rising, fadeShape?.side(rising: rising).points ?? [], .ended)
         }
     }
 
@@ -458,8 +614,23 @@ class WaveformView: NSView {
     }
 
     override func keyDown(with event: NSEvent) {
+        if Self.isDeleteKey(event), removeChosenFadePoint() { return }
         guard let key = Self.editKey(for: event) else { return super.keyDown(with: event) }
         if !isLocked, !event.isARepeat { onEditKey?(key) }
+    }
+
+    /// Delete or forward delete with no modifier: removes the chosen fade point.
+    static func isDeleteKey(_ event: NSEvent) -> Bool {
+        guard event.type == .keyDown else { return false }
+        let flags = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+            .subtracting([.capsLock, .numericPad, .function])
+        return flags.isEmpty && (event.charactersIgnoringModifiers.map { $0 == "\u{7F}" || $0 == "\u{F728}" } ?? false)
+    }
+
+    /// Whether a key goes to the waveform before the app's cue hotkeys: its own edit keys, and
+    /// Delete while a fade point is chosen.
+    func takesKey(_ event: NSEvent) -> Bool {
+        Self.editKey(for: event) != nil || (chosenFadePoint != nil && Self.isDeleteKey(event))
     }
 
     /// The slice (0-based, the last after the final marker) that plays file time `t`, or nil
@@ -547,7 +718,7 @@ class WaveformView: NSView {
     override func mouseUp(with event: NSEvent) {
         if pressAt != nil {
             endPress(atX: convert(event.locationInWindow, from: nil).x)
-        } else if dragging != nil, !handleMoved, !isLocked {
+        } else if dragging != nil, !handleMoved, !isLocked, !draggingFadePoint {
             // A press on a handle that never moved is a click like any other on the waves.
             dragging = nil
             removing = false
@@ -727,30 +898,39 @@ class WaveformView: NSView {
         }
     }
 
-    /// The fade-in rising on its curve from the start trim and the fade-out falling to the end
-    /// trim, across the height of the waves, with a handle at the top of each.
+    /// The fade-in rising on its curve or shape from where it starts (the start trim, or the file's
+    /// start with the shape's lock off) and the fade-out falling to where it ends, across the height
+    /// of the waves, with a length handle at the top of each; a shape's control points on its fade,
+    /// a custom one's guide line under them.
     private func drawFades() {
-        let wave = waveRect.insetBy(dx: 0, dy: 3)
-        let a = trimStart
-        let b = endTime
-        let steps = 32
-        func point(_ t: Double, _ gain: Double) -> NSPoint {
-            NSPoint(x: scale.x(t), y: wave.maxY - CGFloat(gain) * wave.height)
+        let wave = fadeArea
+        let a = fadeInStart
+        let b = fadeOutEnd
+        func point(_ rising: Bool, _ f: Double) -> NSPoint {
+            fadeLocation(FadeCurveSpec.Point(t: f, v: fadeValue(rising: rising, at: f)), rising: rising)
+        }
+        /// Enough steps for a smooth line at the width the fade is drawn (2 points a step), at least 32.
+        func steps(_ length: Double) -> Int {
+            let width = abs(scale.x(length) - scale.x(0))
+            return min(max(32, Int(width / 2)), 2048)
         }
         let path = NSBezierPath()
         path.lineWidth = 1.5
-        path.move(to: point(a, fadeIn > 0 ? 0 : 1))
+        path.move(to: fadeIn > 0 ? point(true, 0) : NSPoint(x: scale.x(a), y: wave.minY))
         if fadeIn > 0 {
-            for k in 1...steps {
-                let f = Double(k) / Double(steps)
-                path.line(to: point(a + f * fadeIn, Self.shape(fadeCurve, f)))
-            }
+            let n = steps(fadeIn)
+            for k in 1...n { path.line(to: point(true, Double(k) / Double(n))) }
         }
-        path.line(to: point(b - fadeOut, 1))
+        path.line(to: fadeOut > 0 ? point(false, 0) : NSPoint(x: scale.x(b), y: wave.minY))
         if fadeOut > 0 {
-            for k in 1...steps {
-                let f = Double(k) / Double(steps)
-                path.line(to: point(b - fadeOut + f * fadeOut, Self.shape(fadeCurve, 1 - f)))
+            let n = steps(fadeOut)
+            for k in 1...n { path.line(to: point(false, Double(k) / Double(n))) }
+        }
+        if let shape = fadeShape, shape.kind == .custom {
+            for rising in [true, false] where (rising ? fadeIn : fadeOut) > 0 {
+                FadeCurveView.drawGuide(shape.side(rising: rising), rising: rising) {
+                    self.fadeLocation($0, rising: rising)
+                }
             }
         }
         NSColor.systemYellow.setStroke()
@@ -758,6 +938,12 @@ class WaveformView: NSView {
         NSColor.systemYellow.setFill()
         for t in [a + fadeIn, b - fadeOut] {
             NSRect(x: scale.x(t) - 3, y: wave.minY - 3, width: 6, height: 6).fill()
+        }
+        guard let shape = fadeShape else { return }
+        for rising in [true, false] where (rising ? fadeIn : fadeOut) > 0 {
+            let chosen = chosenFadePoint.flatMap { $0.rising == rising ? $0.index : nil }
+            FadeCurveView.drawPoints(
+                shape.side(rising: rising).points.map { fadeLocation($0, rising: rising) }, chosen: chosen)
         }
     }
 

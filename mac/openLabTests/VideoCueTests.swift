@@ -1472,6 +1472,9 @@ final class VideoCueTests: XCTestCase {
         let fadeIn = try XCTUnwrap(movieField("fade_in")?["duration"]?.doubleValue)
         XCTAssertTrue(panel.waveform.fadesShown, "drawn on the timeline")
         XCTAssertEqual(fadeIn, 1)
+        // A Video cue's fades have no shape of their own: Linear only, no lock, no points on the line.
+        XCTAssertEqual(panel.fadeCurvePopup.itemTitles, [loc("fade.curve.linear")])
+        XCTAssertFalse(panel.waveform.fadePointsEditable)
         // The Levels tab's meter reads the sound; the test track's first channel is as loud half
         // a second into every second of the file.
         try await show(Self.movie, tab: "levels")

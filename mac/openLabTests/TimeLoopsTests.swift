@@ -29,6 +29,7 @@ final class TimeLoopsTests: XCTestCase {
         "testViewportPanStopsAtTheFileEnds",
         "testAReadStillOutForAnotherCueDoesNotLandOnTheCueShown",
         "testOneReadIsOutAtATimeAndTheLatestAskIsMade", "testARefusedReadIsAskedAgain",
+        "testTheBuiltInFadeShapeReadsAndWritesTheEnginesForm", "testFadePointsKeepTheirOrderAndLimit",
     ]
 
     override func setUp() async throws {
@@ -1485,7 +1486,8 @@ final class TimeLoopsTests: XCTestCase {
     // MARK: Built-in fades
 
     /// AUD-10: switching the built-in fades on gives each way a fade of 1 s (a quarter of a short
-    /// cue at most); the curve menu offers Linear, and a shape an older show holds; off sets both lengths to 0.
+    /// cue at most); the curve menu offers Linear and Custom and the lock, and a standard curve an older
+    /// show holds; off sets both lengths to 0.
     func testTheFadeSwitchAndCurve() async {
         await showIntro()
         XCTAssertEqual(panel.fadeCheck.state, .off)
@@ -1499,23 +1501,25 @@ final class TimeLoopsTests: XCTestCase {
         XCTAssertEqual(kinds.last?["fade_out"], .object(["duration": .double(1), "curve": .string("linear")]))
         XCTAssertTrue(wave.fadesShown)
         XCTAssertTrue(panel.fadeCurvePopup.isEnabled)
-        // QLab's menu has a linear and a custom shape: this one offers Linear alone (the custom shape needs a
-        // stored curve the engine plays, which is not built), and nothing else to pick.
-        XCTAssertEqual(panel.fadeCurvePopup.itemTitles, [loc("fade.curve.linear")])
-        // A show saved with another shape keeps it, shown as a second item until Linear is picked.
+        // QLab's menu: a linear and a custom shape, and the lock.
+        let shapes = [loc("fade.curve.linear"), loc("fade.shape.custom")]
+        XCTAssertEqual(panel.fadeCurvePopup.itemTitles, shapes + ["", loc("timeLoops.fadeLock")])
+        // A show saved with another standard curve keeps it, shown as a third item until a shape is picked.
         vc.sendTimeLoops(.fades(fadeIn: nil, fadeOut: nil, curve: "equal_power"))
         await assertEventually { self.panel.fadeCurve == "equal_power" }
         await answered()
         XCTAssertEqual(kinds.last?["fade_out"]?["curve"], .string("equal_power"))
         XCTAssertEqual(wave.fadeCurve, "equal_power")
-        XCTAssertEqual(panel.fadeCurvePopup.itemTitles, [loc("fade.curve.linear"), loc("fade.curve.equal_power")])
-        XCTAssertEqual(panel.fadeCurvePopup.indexOfSelectedItem, 1)
+        XCTAssertEqual(
+            panel.fadeCurvePopup.itemTitles, shapes + [loc("fade.curve.equal_power"), "", loc("timeLoops.fadeLock")])
+        XCTAssertEqual(panel.fadeCurvePopup.indexOfSelectedItem, 2)
         panel.fadeCurvePopup.selectItem(at: 0)
         fire(panel.fadeCurvePopup)
         await assertEventually { self.panel.fadeCurve == "linear" }
         await answered()
         XCTAssertEqual(kinds.last?["fade_out"]?["curve"], .string("linear"))
-        XCTAssertEqual(panel.fadeCurvePopup.itemTitles, [loc("fade.curve.linear")])
+        XCTAssertNil(kinds.last?["fade_shape"], "Linear on a cue with no shape of its own makes none")
+        XCTAssertEqual(panel.fadeCurvePopup.itemTitles, shapes + ["", loc("timeLoops.fadeLock")])
         panel.fadeCheck.state = .off
         fire(panel.fadeCheck)
         await assertEventually { !self.panel.hasFades }
@@ -1578,6 +1582,226 @@ final class TimeLoopsTests: XCTestCase {
         let want: JSONValue = .object(["duration": .double(2), "curve": .string("s_curve")])
         await assertEventually { self.kinds.last?["fade_in"] == want }
         await assertEventually { normalised(self.modelKind?["fade_in"]) == want }
+    }
+
+    // MARK: Built-in fade shape (QLab 5 manual p. 180)
+
+    /// The shape reads and writes `kind.fade_shape` as the engine's fixture holds it; none is nil, and
+    /// a kind the built-in fades do not take reads as linear.
+    func testTheBuiltInFadeShapeReadsAndWritesTheEnginesForm() throws {
+        let command = try Fixtures.json("client", "command_set_built_in_fade_shape")
+        let stored = try XCTUnwrap(command["command"]?["property"]?["value"]?["fade_shape"])
+        let shape = try XCTUnwrap(BuiltInFadeShape(json: stored))
+        XCTAssertEqual(shape.rising.points, [FadeCurveSpec.Point(t: 0.4, v: 0.8)])
+        XCTAssertEqual(shape.kind, .linear)
+        XCTAssertTrue(shape.lock)
+        XCTAssertEqual(normalised(shape.json), normalised(stored))
+        XCTAssertNil(BuiltInFadeShape(json: .null))
+        XCTAssertNil(BuiltInFadeShape(json: nil))
+        var odd = stored
+        odd.set("rising", .object(["type": .string("s_curve"), "parameter": .double(1), "points": .array([])]))
+        odd.set("lock", .bool(false))
+        XCTAssertEqual(BuiltInFadeShape(json: odd)?.rising.kind, .linear)
+        XCTAssertEqual(BuiltInFadeShape(json: odd)?.lock, false)
+        // A point edit on a cue with none gives it a straight, locked shape; the other fade untouched.
+        let kind = TimeLoopsPanel.apply(
+            .fadePoints(rising: false, points: [.init(t: 0.5, v: 0.3)], gesture: nil),
+            to: .object(["fade_shape": .null]))
+        let made = try XCTUnwrap(BuiltInFadeShape(json: kind["fade_shape"]))
+        XCTAssertEqual(made.falling.points, [.init(t: 0.5, v: 0.3)])
+        XCTAssertEqual(made.rising.points, [])
+        XCTAssertEqual(made.kind, .linear)
+        XCTAssertTrue(made.lock)
+    }
+
+    /// The point rules both editors share: an added point keeps off the ends and its neighbours,
+    /// a 65th is refused, a move stays between its neighbours.
+    func testFadePointsKeepTheirOrderAndLimit() {
+        let two = [FadeCurveSpec.Point(t: 0.3, v: 0.2), .init(t: 0.6, v: 0.9)]
+        XCTAssertEqual(FadeCurveSpec.adding(.init(t: 0.5, v: 1.4), to: two)?.index, 1)
+        XCTAssertEqual(FadeCurveSpec.adding(.init(t: 0.5, v: 1.4), to: two)?.points[1].v, 1, "held to the graph")
+        XCTAssertEqual(FadeCurveSpec.adding(.init(t: 0, v: 0), to: two)?.points[0].t, FadeCurveSpec.pointGap)
+        XCTAssertNil(FadeCurveSpec.adding(.init(t: 0.3005, v: 0), to: two), "too near another")
+        let full = (1...FadeCurveSpec.maxPoints).map { FadeCurveSpec.Point(t: Double($0) / 100, v: 0.5) }
+        XCTAssertNil(FadeCurveSpec.adding(.init(t: 0.9, v: 0), to: full))
+        XCTAssertEqual(
+            FadeCurveSpec.moving(0, to: .init(t: 0.9, v: 0.5), in: two)?[0].t ?? 0, 0.6 - FadeCurveSpec.pointGap,
+            accuracy: 1e-12)
+        XCTAssertNil(FadeCurveSpec.moving(2, to: .init(t: 0.9, v: 0.5), in: two))
+        XCTAssertNil(FadeCurveSpec.moving(0, to: two[0], in: two), "not moved")
+    }
+
+    /// The built-in fades on, 20 s each way (the fade in 200 points wide at 10 points a second).
+    private func longFades() async {
+        panel.fadeCheck.state = .on
+        fire(panel.fadeCheck)
+        await assertEventually { self.panel.hasFades }
+        await answered()
+        vc.sendTimeLoops(.fades(fadeIn: 20, fadeOut: 20, curve: nil))
+        await assertEventually { self.panel.fadeIn == 20 && self.panel.fadeOut == 20 }
+        await answered()
+    }
+
+    /// Where the fade in's line is drawn `f` of the way through it.
+    private func onFadeIn(_ f: Double) -> NSPoint {
+        wave.fadeLocation(FadeCurveSpec.Point(t: f, v: wave.fadeValue(rising: true, at: f)), rising: true)
+    }
+
+    /// Picks the shape menu's item with `tag` as a click on it does.
+    private func pickFadeMenu(_ item: TimeLoopsPanel.FadeMenuItem) {
+        panel.fadeCurvePopup.selectItem(withTag: item.rawValue)
+        fire(panel.fadeCurvePopup)
+    }
+
+    /// The fade in's points in the model.
+    private var modelRisingPoints: [FadeCurveSpec.Point]? {
+        BuiltInFadeShape(json: modelKind?["fade_shape"])?.rising.points
+    }
+
+    /// Flow: built-in fades on, linear shape; a drag on the fade line adds a point and the fade
+    /// follows the drag with straight segments (the shape stays linear); with the custom shape the
+    /// same drag gives a smooth curve; each drag is one undo step.
+    func testDraggingOnTheFadeLineAddsAPointFollowedWithStraightLinesOrASmoothCurveInOneUndoStep() async {
+        await showIntro()
+        await longFades()
+        XCTAssertNil(panel.fadeShape, "no shape of its own yet: the fades follow their linear curves")
+        let press = onFadeIn(0.5)
+        XCTAssertEqual(press.y, wave.fadeLocation(.init(t: 0.5, v: 0.5), rising: true).y, accuracy: 0.01)
+        XCTAssertTrue(wave.beginDrag(atX: press.x, y: press.y), "a press on the fade line takes a point")
+        XCTAssertEqual(wave.dragging, .fadePoint(rising: true, index: 0))
+        let top = wave.fadeLocation(.init(t: 0.5, v: 0.9), rising: true)
+        wave.drag(toX: top.x, y: (press.y + top.y) / 2)
+        wave.drag(toX: top.x, y: top.y)
+        wave.endDrag()
+        await assertEventually { self.modelRisingPoints?.count == 1 }
+        await answered()
+        let shape = BuiltInFadeShape(json: modelKind?["fade_shape"])
+        XCTAssertEqual(shape?.kind, .linear, "a drag does not make the shape custom")
+        XCTAssertEqual(shape?.lock, true)
+        XCTAssertEqual(shape?.rising.points.first?.t ?? 0, 0.5, accuracy: 0.01)
+        XCTAssertEqual(shape?.rising.points.first?.v ?? 0, 0.9, accuracy: 0.01)
+        XCTAssertEqual(shape?.falling.points, [], "the fade out is untouched")
+        // Straight segments through the point: half way up to it at a quarter of the fade.
+        XCTAssertEqual(wave.fadeShape, shape, "the waveform draws the model's shape")
+        XCTAssertEqual(wave.fadeValue(rising: true, at: 0.25), 0.45, accuracy: 0.01)
+        XCTAssertEqual(wave.fadeValue(rising: true, at: 0.5), 0.9, accuracy: 0.01)
+        XCTAssertEqual(wave.fadeValue(rising: true, at: 0.75), 0.95, accuracy: 0.01)
+        XCTAssertEqual(panel.fadeCurvePopup.selectedItem?.title, loc("fade.curve.linear"))
+        // Every step of the drag went out under one coalesce key.
+        let keys = Set(
+            rig.wire.sent.compactMap { m -> String? in
+                guard case .command(_, let c, let key) = m, (try? c.json.text())?.contains("fade_shape") == true
+                else { return nil }
+                return key
+            })
+        XCTAssertEqual(keys.count, 1, "\(keys)")
+        await rig.store.undo()
+        await assertEventually("one undo takes the whole drag back") { self.modelKind?["fade_shape"] == .null }
+        await assertEventually { self.wave.fadeShape == nil }
+
+        // The custom shape: the same drag gives a smooth curve near the point.
+        pickFadeMenu(.custom)
+        await assertEventually { self.panel.fadeShape?.kind == .custom }
+        await answered()
+        XCTAssertEqual(panel.fadeCurvePopup.selectedItem?.title, loc("fade.shape.custom"))
+        let again = onFadeIn(0.5)
+        XCTAssertTrue(wave.beginDrag(atX: again.x, y: again.y))
+        wave.drag(toX: top.x, y: top.y)
+        wave.endDrag()
+        await assertEventually { self.modelRisingPoints?.count == 1 }
+        await answered()
+        let custom = BuiltInFadeShape(json: modelKind?["fade_shape"])
+        XCTAssertEqual(custom?.kind, .custom)
+        let smooth = FadeCurveSpec.drawn(custom!.rising, rising: true, at: 0.25)
+        XCTAssertEqual(wave.fadeValue(rising: true, at: 0.25), smooth, accuracy: 1e-9)
+        XCTAssertGreaterThan(abs(smooth - 0.45), 0.02, "not the straight line")
+        XCTAssertLessThan(
+            wave.fadeValue(rising: true, at: 0.5), 0.9, "a custom curve passes near its point, not through it")
+        await rig.store.undo()
+        await assertEventually("one undo takes the drag back, the custom shape stays") {
+            self.modelRisingPoints == [] && BuiltInFadeShape(json: self.modelKind?["fade_shape"])?.kind == .custom
+        }
+    }
+
+    /// A press on a fade's point chooses it and Delete removes it (one edit); a press on the waves
+    /// away from the fade line still moves the cue; Show Mode takes no point.
+    func testDeleteRemovesTheChosenFadePointAndAPressOffTheLineSeeks() async {
+        await showIntro()
+        await longFades()
+        vc.sendTimeLoops(.fadePoints(rising: false, points: [.init(t: 0.5, v: 0.2)], gesture: nil))
+        await assertEventually { BuiltInFadeShape(json: self.modelKind?["fade_shape"])?.falling.points.count == 1 }
+        await answered()
+        let at = wave.fadeLocation(.init(t: 0.5, v: 0.2), rising: false)
+        XCTAssertTrue(wave.beginDrag(atX: at.x + 2, y: at.y - 2), "a press near the point takes it")
+        XCTAssertEqual(wave.dragging, .fadePoint(rising: false, index: 0))
+        wave.endDrag()
+        XCTAssertEqual(wave.chosenFadePoint?.index, 0)
+        let delete = NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil,
+            characters: "\u{7F}", charactersIgnoringModifiers: "\u{7F}", isARepeat: false, keyCode: 51)!
+        XCTAssertTrue(wave.takesKey(delete), "Delete goes to the waveform before a cue hotkey")
+        wave.keyDown(with: delete)
+        await assertEventually { BuiltInFadeShape(json: self.modelKind?["fade_shape"])?.falling.points == [] }
+        XCTAssertNil(wave.chosenFadePoint)
+        XCTAssertFalse(wave.takesKey(delete), "with no point chosen Delete is not the waveform's")
+        // Away from the line, inside the fade in: a press is a click on the waves.
+        let off = wave.fadeLocation(.init(t: 0.5, v: 0.95), rising: true)
+        XCTAssertFalse(wave.beginDrag(atX: off.x, y: off.y))
+        // Show Mode: the line takes no point.
+        panel.isLocked = true
+        let line = onFadeIn(0.5)
+        XCTAssertFalse(wave.beginDrag(atX: line.x, y: line.y))
+        panel.isLocked = false
+    }
+
+    /// Flow: the shape menu offers linear and custom, and the lock; with the lock on, moving the
+    /// cue's start or end time moves the fades with it; off, they keep to the file's start and end.
+    func testTheShapeMenuOffersLinearCustomAndTheLockAndTheLockedFadesMoveWithTheTrims() async {
+        await showIntro()
+        await longFades()
+        XCTAssertEqual(
+            panel.fadeCurvePopup.itemTitles,
+            [loc("fade.curve.linear"), loc("fade.shape.custom"), "", loc("timeLoops.fadeLock")])
+        let lockItem = panel.fadeCurvePopup.menu?.item(withTag: TimeLoopsPanel.FadeMenuItem.lock.rawValue)
+        XCTAssertEqual(lockItem?.state, .on, "a cue with no shape of its own is locked")
+        type(panel.startField, "5")
+        type(panel.endField, "50")
+        await assertEventually { self.panel.startTime == 5 && self.panel.endTime == 50 }
+        await answered()
+        XCTAssertEqual(wave.fadeInStart, 5)
+        XCTAssertEqual(wave.fadeOutEnd, 50)
+        XCTAssertEqual(wave.fadeLocation(.init(t: 0, v: 0), rising: true).x, wave.scale.x(5), accuracy: 0.01)
+        XCTAssertEqual(wave.fadeLocation(.init(t: 1, v: 0), rising: false).x, wave.scale.x(50), accuracy: 0.01)
+
+        pickFadeMenu(.lock)
+        await assertEventually { self.panel.fadeShape?.lock == false }
+        await answered()
+        XCTAssertEqual(modelKind?["fade_shape"]?["lock"], .bool(false))
+        XCTAssertEqual(lockItem?.state ?? .on, .off)
+        XCTAssertEqual(panel.fadeCurvePopup.selectedItem?.title, loc("fade.curve.linear"), "the pop-up shows the shape")
+        XCTAssertEqual(wave.fadeInStart, 0, "unlocked: the fade in starts with the file")
+        XCTAssertEqual(wave.fadeOutEnd, 62.5, "and the fade out ends with it")
+        type(panel.startField, "8")
+        await assertEventually { self.panel.startTime == 8 }
+        await answered()
+        XCTAssertEqual(wave.fadeInStart, 0, "a trim moved does not move an unlocked fade")
+
+        pickFadeMenu(.lock)
+        await assertEventually { self.panel.fadeShape?.lock == true }
+        await answered()
+        XCTAssertEqual(panel.fadeCurvePopup.menu?.item(withTag: TimeLoopsPanel.FadeMenuItem.lock.rawValue)?.state, .on)
+        XCTAssertEqual(wave.fadeInStart, 8, "locked again: the fade in starts at the start time")
+        type(panel.startField, "10")
+        type(panel.endField, "55")
+        await assertEventually { self.panel.startTime == 10 && self.panel.endTime == 55 }
+        await answered()
+        XCTAssertEqual(wave.fadeInStart, 10, "the locked fade in moves with the start time")
+        XCTAssertEqual(wave.fadeOutEnd, 55, "the locked fade out moves with the end time")
+        // The fade length handles sit where the fades are drawn.
+        let handle = wave.waveRect.minY + 2
+        XCTAssertTrue(wave.beginDrag(atX: wave.scale.x(30), y: handle))
+        XCTAssertEqual(wave.dragging, .fadeIn)
+        wave.endDrag()
     }
 
     /// The edits made in the tab produce the timing fields of the golden kind edit that the

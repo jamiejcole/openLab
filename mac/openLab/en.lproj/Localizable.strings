@@ -1355,6 +1355,7 @@
 "timeLoops.addSlices" = "New Slices";
 "timeLoops.deleteSlices" = "Delete Slices";
 "timeLoops.fades" = "Built-in fades";
+"timeLoops.fadeLock" = "Keep Fades to Start and End";
 "timeLoops.holdAtEnd" = "Keep last frame";
 "timeLoops.fadeIn" = "Fade in";
 "timeLoops.fadeOut" = "Fade out";

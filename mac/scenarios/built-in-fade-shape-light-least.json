@@ -1,0 +1,24 @@
+{
+  "about": "An Audio cue's built-in fades with a shape of their own (#905) in a light window at the least size: the fades on and lengthened; a point dragged on the fade in (linear, straight segments); Custom chosen (a smooth curve with its dashed guide); the shape menu with the lock ticked.",
+  "show": "Demo",
+  "media": {"media/a.wav": 60},
+  "window": {"width": 800, "height": 500},
+  "appearance": "light",
+  "steps": [
+    {"select": "1"},
+    {"tab": "timeLoops"},
+    {"advance": 1},
+    {"click": "time-loops-fades"},
+    {"advance": 0.3},
+    {"drag": "time-loops-waveform", "from": [0.0167, 0.18], "to": [0.4, 0.18]},
+    {"advance": 0.3},
+    {"shot": "fades-on"},
+    {"drag": "time-loops-waveform", "from": [0.2, 0.569], "to": [0.15, 0.35]},
+    {"advance": 0.3},
+    {"shot": "linear-point"},
+    {"choose": "time-loops-fade-curve", "item": "Custom"},
+    {"advance": 0.3},
+    {"open_menu": "time-loops-fade-curve"},
+    {"shot": "custom-menu"}
+  ]
+}

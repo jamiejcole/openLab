@@ -118,7 +118,12 @@ extension InspectorViewController {
     /// Sends `change` made to the cue as the model has it plus any edit not yet answered
     /// (`cueForEdit`), then shows that at once, so the next edit and the waveform build on it.
     func sendTimeLoops(_ change: TimeLoopsPanel.Change) {
-        sendKind({ TimeLoopsPanel.apply(change, to: $0) }, key: "timeLoops")
+        // Every step of one drag of a fade's point shares a coalesce key: the drag is one undo step.
+        var gesture: Int?
+        if case .fadePoints(_, _, let g) = change { gesture = g }
+        sendKind(
+            { TimeLoopsPanel.apply(change, to: $0) }, key: "timeLoops",
+            coalesce: gesture.map { g in { "fade_shape:\($0):\(Self.launchToken):\(g)" } })
         if let cue = cueForEdit, Self.timeLoopsKinds.contains(cue.kindType) { renderTimeLoops(cue) }
     }
 }
