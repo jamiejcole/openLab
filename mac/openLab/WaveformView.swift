@@ -169,7 +169,8 @@ class WaveformView: NSView {
             if !draggingFadePoint, let c = chosenFadePoint {
                 let before = oldValue?.side(rising: c.rising).points ?? []
                 let now = fadeShape?.side(rising: c.rising).points ?? []
-                chosenFadePoint = before.indices.contains(c.index)
+                chosenFadePoint =
+                    before.indices.contains(c.index)
                     ? now.firstIndex { abs($0.t - before[c.index].t) < 1e-9 }.map { (c.rising, $0) } : nil
             }
             needsDisplay = true
@@ -351,7 +352,7 @@ class WaveformView: NSView {
             guard adding, let rising = fadeLineNear(location) else { return false }
             var shape = fadeShape ?? BuiltInFadeShape()
             let side = shape.side(rising: rising)
-            // The point goes on the line as drawn, so the press itself changes nothing heard.
+            // The point goes on the line where it is drawn; the drag then moves it.
             var p = fadePoint(at: location, rising: rising)
             p.v = fadeValue(rising: rising, at: p.t)
             guard let added = FadeCurveSpec.adding(p, to: side.points) else { return false }

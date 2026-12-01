@@ -954,7 +954,8 @@ final class TimeLoopsPanel: NSObject, NSTextFieldDelegate {
 
     /// The menu's items, by tag: the two shapes, a standard curve an older show holds, the lock.
     enum FadeMenuItem: Int {
-        case linear = 0, custom, stored
+        case linear = 0
+        case custom, stored
         case lock = 10
     }
 

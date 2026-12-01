@@ -29,6 +29,7 @@ final class TimeLoopsTests: XCTestCase {
         "testViewportPanStopsAtTheFileEnds",
         "testAReadStillOutForAnotherCueDoesNotLandOnTheCueShown",
         "testOneReadIsOutAtATimeAndTheLatestAskIsMade", "testARefusedReadIsAskedAgain",
+        "testTheBuiltInFadeShapeReadsAndWritesTheEnginesForm", "testFadePointsKeepTheirOrderAndLimit",
     ]
 
     override func setUp() async throws {
@@ -1585,6 +1586,51 @@ final class TimeLoopsTests: XCTestCase {
 
     // MARK: Built-in fade shape (QLab 5 manual p. 180)
 
+    /// The shape reads and writes `kind.fade_shape` as the engine's fixture holds it; none is nil, and
+    /// a kind the built-in fades do not take reads as linear.
+    func testTheBuiltInFadeShapeReadsAndWritesTheEnginesForm() throws {
+        let command = try Fixtures.json("client", "command_set_built_in_fade_shape")
+        let stored = try XCTUnwrap(command["command"]?["property"]?["value"]?["fade_shape"])
+        let shape = try XCTUnwrap(BuiltInFadeShape(json: stored))
+        XCTAssertEqual(shape.rising.points, [FadeCurveSpec.Point(t: 0.4, v: 0.8)])
+        XCTAssertEqual(shape.kind, .linear)
+        XCTAssertTrue(shape.lock)
+        XCTAssertEqual(normalised(shape.json), normalised(stored))
+        XCTAssertNil(BuiltInFadeShape(json: .null))
+        XCTAssertNil(BuiltInFadeShape(json: nil))
+        var odd = stored
+        odd.set("rising", .object(["type": .string("s_curve"), "parameter": .double(1), "points": .array([])]))
+        odd.set("lock", .bool(false))
+        XCTAssertEqual(BuiltInFadeShape(json: odd)?.rising.kind, .linear)
+        XCTAssertEqual(BuiltInFadeShape(json: odd)?.lock, false)
+        // A point edit on a cue with none gives it a straight, locked shape; the other fade untouched.
+        let kind = TimeLoopsPanel.apply(
+            .fadePoints(rising: false, points: [.init(t: 0.5, v: 0.3)], gesture: nil),
+            to: .object(["fade_shape": .null]))
+        let made = try XCTUnwrap(BuiltInFadeShape(json: kind["fade_shape"]))
+        XCTAssertEqual(made.falling.points, [.init(t: 0.5, v: 0.3)])
+        XCTAssertEqual(made.rising.points, [])
+        XCTAssertEqual(made.kind, .linear)
+        XCTAssertTrue(made.lock)
+    }
+
+    /// The point rules both editors share: an added point keeps off the ends and its neighbours,
+    /// a 65th is refused, a move stays between its neighbours.
+    func testFadePointsKeepTheirOrderAndLimit() {
+        let two = [FadeCurveSpec.Point(t: 0.3, v: 0.2), .init(t: 0.6, v: 0.9)]
+        XCTAssertEqual(FadeCurveSpec.adding(.init(t: 0.5, v: 1.4), to: two)?.index, 1)
+        XCTAssertEqual(FadeCurveSpec.adding(.init(t: 0.5, v: 1.4), to: two)?.points[1].v, 1, "held to the graph")
+        XCTAssertEqual(FadeCurveSpec.adding(.init(t: 0, v: 0), to: two)?.points[0].t, FadeCurveSpec.pointGap)
+        XCTAssertNil(FadeCurveSpec.adding(.init(t: 0.3005, v: 0), to: two), "too near another")
+        let full = (1...FadeCurveSpec.maxPoints).map { FadeCurveSpec.Point(t: Double($0) / 100, v: 0.5) }
+        XCTAssertNil(FadeCurveSpec.adding(.init(t: 0.9, v: 0), to: full))
+        XCTAssertEqual(
+            FadeCurveSpec.moving(0, to: .init(t: 0.9, v: 0.5), in: two)?[0].t ?? 0, 0.6 - FadeCurveSpec.pointGap,
+            accuracy: 1e-12)
+        XCTAssertNil(FadeCurveSpec.moving(2, to: .init(t: 0.9, v: 0.5), in: two))
+        XCTAssertNil(FadeCurveSpec.moving(0, to: two[0], in: two), "not moved")
+    }
+
     /// The built-in fades on, 20 s each way (the fade in 200 points wide at 10 points a second).
     private func longFades() async {
         panel.fadeCheck.state = .on
@@ -1669,7 +1715,8 @@ final class TimeLoopsTests: XCTestCase {
         let smooth = FadeCurveSpec.drawn(custom!.rising, rising: true, at: 0.25)
         XCTAssertEqual(wave.fadeValue(rising: true, at: 0.25), smooth, accuracy: 1e-9)
         XCTAssertGreaterThan(abs(smooth - 0.45), 0.02, "not the straight line")
-        XCTAssertLessThan(wave.fadeValue(rising: true, at: 0.5), 0.9, "a custom curve passes near its point, not through it")
+        XCTAssertLessThan(
+            wave.fadeValue(rising: true, at: 0.5), 0.9, "a custom curve passes near its point, not through it")
         await rig.store.undo()
         await assertEventually("one undo takes the drag back, the custom shape stays") {
             self.modelRisingPoints == [] && BuiltInFadeShape(json: self.modelKind?["fade_shape"])?.kind == .custom

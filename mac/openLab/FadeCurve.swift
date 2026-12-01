@@ -182,7 +182,8 @@ struct BuiltInFadeShape: Equatable {
     /// offer reads as linear (the engine refuses one, so only a damaged message holds it).
     init?(json: JSONValue?) {
         guard let json, json.objectValue != nil else { return nil }
-        let whole = FadeCurveSpec(json: .object(["rising": json["rising"] ?? .null, "falling": json["falling"] ?? .null]))
+        let whole = FadeCurveSpec(
+            json: .object(["rising": json["rising"] ?? .null, "falling": json["falling"] ?? .null]))
         rising = whole.rising
         falling = whole.falling
         if !Self.kinds.contains(rising.kind) { rising.kind = .linear }
