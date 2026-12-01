@@ -26,6 +26,7 @@ use commands::{Outbox, Pending};
 use faults::{DisabledFlags, FaultLog, FaultWindow, Health, Stage, StageTracker};
 pub use faults::{DisabledUnits, FAULT_LIMIT, FAULT_WINDOW, FaultStage};
 use voice::Voice;
+pub use voice::{fade_out_level, fade_out_restart};
 
 /// Absolute time in frames at the device rate since the mixer started.
 pub type SampleTime = u64;
@@ -153,10 +154,11 @@ pub struct FadeEnvelope {
     pub out_after: u64,
 }
 
-/// A built-in fade-out restarted part way, by a devamp that left less audio than its length or
-/// an end moved into it: from gain `from` it falls, on the fade-out's curve or the envelope's
-/// shape, to silence on the voice's last frame, over the last `len` frames (the voice's own,
-/// at its device's rate), so the gain never jumps.
+/// A built-in fade-out restarted part way (a devamp's jump or a moved end that changed its frames
+/// left, or a voice taking over from another on a plan of its own; [`fade_out_restart`]): from
+/// gain `from` it falls, on the fade-out's curve or the envelope's shape, to silence on the
+/// voice's last frame, over the last `len` frames (the voice's own, at its device's rate), so
+/// the gain never jumps. Before those frames, and while no end is known, it holds `from`.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Refade {
     pub from: f32,
@@ -196,10 +198,10 @@ pub struct VoiceStart {
     /// the one it takes over from stops over as long. Never on the fades' own shape: the two
     /// sum to one.
     pub crossfade: Fade,
-    /// A voice taking over from one whose built-in fade-out had restarted part way (a devamp, a
-    /// moved end): it goes on with that restart, as [`Event::Refaded`] reported it, in this
-    /// voice's own frames; on another plan, one begun from that voice's gain there
-    /// ([`Refade::gain`]) over its own frames. `None`: the plain fade-out.
+    /// A voice taking over from another: its fade-out goes on from that voice's level without
+    /// a step, as the control thread works it out ([`fade_out_restart`], on the frame before the
+    /// swap read with [`fade_out_level`]), in this voice's own frames. `None`: the plain
+    /// fade-out.
     pub refade: Option<Refade>,
     /// Slice table (AUD-12) for the frames after the skip; replaces `play_frames`, which must
     /// then be `None`. Empty = play `play_frames` once.

@@ -208,6 +208,16 @@ impl Voices {
         let mut swap_after = 0;
         let mut preview = from.0 >= openlab_core::PREVIEW_RUN_BASE;
         let handed_on = matches!(to, SeekTo::Plan { .. });
+        // A Video cue's sound handed its picture's edited plan takes over from the voice it
+        // moves from as any move to an edited plan does (a seek of the cue does not).
+        let replanned = matches!(
+            to,
+            SeekTo::Plan {
+                planned: Some(_),
+                ..
+            }
+        );
+        let mut fade_from = None;
         let mut planned = match &to {
             SeekTo::Plan {
                 planned: Some(p), ..
@@ -256,6 +266,9 @@ impl Voices {
                 }
                 swap_after = r.swap_after;
                 gave_up = r.gave_up;
+                if replanned {
+                    fade_from = r.fade_out_at(at);
+                }
                 match &r.phase {
                     Phase::Playing if r.paused_at.is_some() => {
                         // Paused: silent already, so it goes at once.
@@ -275,6 +288,7 @@ impl Voices {
                         // its probe): this one takes its place, and the voice it was to replace.
                         paused |= *held;
                         replaces = r.replaces.take();
+                        fade_from = fade_from.or(r.fade_from.take());
                         drop_old = true;
                     }
                     Phase::Ended => {
@@ -330,6 +344,8 @@ impl Voices {
                 swap_limit: hand_over.unwrap_or(0),
                 gave_up: if hand_over.is_some() { gave_up } else { 0 },
                 fades,
+                replanned,
+                fade_from,
                 ..rec(cue, run, preview)
             },
         );
@@ -454,11 +470,6 @@ impl Voices {
         let fades = r.fades.clone();
         // A move following its cue's edited plan plays that plan.
         let replanning = plan.edited;
-        // A fade-out restarted part way goes on where it is; a restart reported later than
-        // this is taken on as the moved voice starts ([`Self::try_start`]). An edited plan's
-        // frames left are not the old voice's: its restart is made as it starts, from the old
-        // voice's level then.
-        let refade = r.refade.filter(|_| !replanning);
         let planned = plan.planned.take();
         r.retry_at = None;
         r.retired = true;
@@ -526,7 +537,10 @@ impl Voices {
                 source,
                 planned,
                 fades,
-                refade,
+                // Its fade-out as it stands on the swap, which the moved voice goes on from
+                // (read again as it starts while this voice still plays, so a restart reported
+                // meanwhile counts).
+                fade_from: plan.fade_from,
                 replanned: replanning,
                 ..rec(cue, run, false)
             },
@@ -899,33 +913,23 @@ impl Voices {
                 return;
             }
         }
-        // A move to another device goes on with the fade-out restart its old voice plays now
-        // (reported since the move was made, or as it was then if that voice has gone). A
-        // move to an edited plan (a Video cue's hand-over too) taking over from a voice whose
-        // fade-out restarted starts its own from that voice's level at the swap, over the
-        // frames its new plan has left. A seek or a start plays the plain fade-out.
-        let refade = self.recs.get(&id).and_then(|r| {
-            if r.relocated && !r.replanned {
-                return (r.moved_from)
-                    .and_then(|o| self.recs.get(&o))
-                    .map_or(r.refade, |o| o.refade);
+        // A voice taking over from another (a move to another device or to its cue's edited
+        // plan, a Video cue's hand-over) goes on from that voice's fade-out as it stands on the
+        // swap: read from it now while it plays on to the swap, else as it was when let go (a
+        // pause, its device lost). A seek plays the fades of the point it moves to.
+        let fade_from = self.recs.get(&id).and_then(|r| {
+            if !(r.relocated || r.replanned) {
+                return None;
             }
-            let old = match (r.replanned, r.hands_over) {
-                (true, _) => r.moved_from,
-                (false, true) => r.replaces,
-                (false, false) => None,
-            };
-            let o = self.recs.get(&old?)?;
             let Phase::Waiting {
-                prepared: Some(p),
-                start: Some(start),
-                ..
-            } = &r.phase
+                start: Some(start), ..
+            } = r.phase
             else {
                 return None;
             };
-            let table = (p.stream.slices.as_slice(), p.scale.local_rate());
-            o.refade_onto((*start).max(env.now), table)
+            let old = r.replaces.and_then(|o| self.recs.get(&o));
+            old.and_then(|o| o.fade_out_at(start.max(env.now)))
+                .or(r.fade_from)
         });
         let Some(r) = self.recs.get_mut(&id) else {
             return;
@@ -975,12 +979,14 @@ impl Voices {
             r.swap_after = at.saturating_add(swap_fade.frames);
         }
         let handed_over = std::mem::take(&mut r.hands_over);
-        // In the new voice's frames (its device's rate), as it is handed to it.
         let local = scale.local_rate();
-        let refade = refade.map(|(f, rate)| Refade {
-            from: f.from,
-            len: openlab_audio::frames_at_rate(f.len, rate, local).max(1),
+        let continues = r.relocated && !r.replanned;
+        let refade = fades.zip(fade_from).and_then(|(f, old)| {
+            let new = (table.as_slice(), local);
+            let (fout, envelope) = f.fade_out_at(scale);
+            take_over_fade(&old, continues, new, (fout, envelope.out_after))
         });
+        r.fade_from = None;
         let started = fades.and_then(|f| {
             let (mut vs, handle) = voice_start(env, cue, prepared, id, &f, (along, hand_over))?;
             vs.refade = refade;

@@ -48,7 +48,7 @@ pub use mixer::{
     FadeEnvelope, FaultStage, FinishReason, GainTarget, MAX_BLOCK_FRAMES, MAX_CUE_OUTPUTS,
     MAX_OUTPUT_CHANNELS, MAX_PATCHES, MAX_RAMP_SET, MAX_SAMPLE_RATE, MAX_VOICE_CHANNELS, Mixer,
     MixerConfig, PENDING_CAPACITY, Refade, RejectReason, SampleTime, ShapedRamp, VoiceId,
-    VoiceStart,
+    VoiceStart, fade_out_level, fade_out_restart,
 };
 pub use negotiate::{
     BufferChoice, BufferRange, ConfigRange, Latency, NegotiateError, Negotiated, Request,
