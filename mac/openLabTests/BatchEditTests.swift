@@ -32,17 +32,78 @@ final class PastePropertiesRuleTests: XCTestCase {
             ]))
     }
 
-    func testCategoriesThatApplyToNoneOfTheCuesAreLeftOut() throws {
+    func testCategoriesThatNotEveryCueTakesAreLeftOut() throws {
         let source = try audio("a")
         XCTAssertEqual(
-            PasteProperty.offered(from: source, to: [try fade("f")]).map(\.category), [.basics, .triggers],
-            "an Audio cue's output and levels are nothing a Fade can take")
+            PasteProperty.offered(from: source, to: [try fade("f")]).map(\.category), [.basics, .triggers, .levels],
+            "an Audio cue's levels are what a Fade fades to; its output patch is nothing a Fade has")
         let both = PasteProperty.offered(from: source, to: [try fade("f"), try audio("b")])
-        XCTAssertEqual(both.map(\.category), [.basics, .triggers, .io, .levels])
+        XCTAssertEqual(
+            both.map(\.category), [.basics, .triggers, .levels],
+            "Levels are offered when both take them; Output only when every cue has a patch")
         XCTAssertFalse(both[0].properties.contains(.duration), "an Audio cue's duration is its file's")
         let fades = PasteProperty.offered(from: try fade("f"), to: [try fade("g")])
-        XCTAssertEqual(fades.map(\.category), [.basics, .triggers, .levels, .fade])
+        XCTAssertEqual(fades.map(\.category), [.basics, .triggers, .levels, .geometry, .fade])
+        XCTAssertEqual(fades[3].properties, [.fadeGeometry], "a Fade's picture values go to a Fade")
         XCTAssertTrue(fades[0].properties.contains(.duration))
+    }
+
+    /// A Fade takes an Audio cue's levels as the levels it fades to: main, each output and each routed
+    /// crosspoint, no mutes, a silent crosspoint left out; the Fade keeps its other settings.
+    func testAnAudioCuesLevelsBecomeAFadesLevels() throws {
+        var kind = TestSnapshots.audioKind("a.wav")
+        var levels = kind["levels"] ?? .object([:])
+        levels.set("master_db", .double(-6))
+        levels.set(
+            "outputs",
+            .array([
+                .object(["db": .double(-3), "mute": .bool(true)]), .object(["db": .double(-9), "mute": .bool(false)]),
+            ]))
+        levels.set(
+            "crosspoints",
+            .array([
+                .object(["input": .int(0), "output": .int(0), "db": .double(-1), "mute": .bool(true)]),
+                .object(["input": .int(1), "output": .int(1), "db": .double(LevelText.silence), "mute": .bool(false)]),
+            ]))
+        kind.set("levels", levels)
+        let source = try cue("a", kind)
+        let target = try fade("f")
+        let commands = PasteProperty.levels.commands(from: source, to: target)
+        XCTAssertEqual(commands.count, 1)
+        let first = try XCTUnwrap(commands.first).json
+        XCTAssertEqual(first["id"]?.stringValue, target.id.raw)
+        XCTAssertEqual(first["property"]?["type"]?.stringValue, "kind_fields")
+        let sent = try XCTUnwrap(first["property"]?["value"]?["levels"], "\(first)")
+        XCTAssertEqual(sent["master_db"]?.doubleValue, -6)
+        XCTAssertEqual(sent["output_db"]?.arrayValue?.compactMap { $0.doubleValue }, [-3, -9])
+        let points = try XCTUnwrap(sent["crosspoints"]?.arrayValue)
+        XCTAssertEqual(points.count, 1, "a silent crosspoint is not listed")
+        XCTAssertNil(points[0]["mute"], "a Fade's crosspoint has no mute")
+        XCTAssertTrue(PasteProperty.levels.commands(from: try fade("g"), to: try audio("b")).isEmpty)
+        XCTAssertTrue(
+            PasteProperty.fadeGeometry.commands(from: try fade("g"), to: try fade("h")).isEmpty,
+            "nothing to give when the source Fade holds no picture values")
+        var withPicture = try fade("p").raw["kind"] ?? .null
+        withPicture.set("geometry", .object(["fade_opacity": .bool(true), "opacity": .double(0.5)]))
+        withPicture.set("path", .object(["on": .bool(false)]))
+        let geometry = PasteProperty.fadeGeometry.commands(from: try cue("p", withPicture), to: try fade("h"))
+        XCTAssertEqual(geometry.count, 2, "the picture values and the path go over whole")
+    }
+
+    func testPresetsToggleOnlyTheirVisibleBoxes() {
+        let visible: Set<PasteProperty> = [.name, .colour, .levels]
+        XCTAssertEqual(PastePreset.audioLevels.toggled([], visible: visible, previous: []), [.levels])
+        XCTAssertEqual(PastePreset.audioLevels.toggled([.levels, .name], visible: visible, previous: []), [.name])
+        XCTAssertEqual(
+            PastePreset.audioLevelsAndPatch.toggled([.name], visible: visible, previous: []), [.name, .levels],
+            "the patch is not shown: only the levels toggle")
+        XCTAssertEqual(PastePreset.videoGeometry.toggled([.name], visible: visible, previous: []), [.name])
+        XCTAssertEqual(PastePreset.all.toggled([.name], visible: visible, previous: []), visible)
+        XCTAssertEqual(PastePreset.clear.toggled(visible, visible: visible, previous: []), [])
+        XCTAssertEqual(
+            PastePreset.previous.toggled([], visible: visible, previous: [.colour, .outputPatch]), [.colour],
+            "a previous box that is not shown is left out")
+        XCTAssertEqual(PastePreset.previous.toggled([.name], visible: visible, previous: []), [.name])
     }
 
     func testCommandsSetEachTickedPropertyOnTheCuesThatCanTakeIt() throws {
@@ -51,8 +112,8 @@ final class PastePropertiesRuleTests: XCTestCase {
         let commands = PasteProperty.commands(
             [.colour, .levels], from: source, to: [try audio("b", master: -6), try fade("f")])
         let shapes = commands.map { ($0.json["id"]?.stringValue, $0.json["property"]?["type"]?.stringValue) }
-        XCTAssertEqual(shapes.map(\.0), ["b", "b", "f"])
-        XCTAssertEqual(shapes.map(\.1), ["color", "kind_fields", "color"], "no levels for the Fade")
+        XCTAssertEqual(shapes.map(\.0), ["b", "b", "f", "f"])
+        XCTAssertEqual(shapes.map(\.1), ["color", "kind_fields", "color", "kind_fields"], "the Fade takes levels too")
         XCTAssertTrue(PasteProperty.commands([], from: source, to: [try audio("b")]).isEmpty)
     }
 
@@ -150,12 +211,12 @@ final class PastePropertiesRuleTests: XCTestCase {
             [-5, -15])
     }
 
-    /// What is remembered: the ticks of the properties offered this time, others' earlier ticks kept.
-    func testTheTicksAreRememberedPerProperty() throws {
+    /// What is remembered is exactly the set applied, whichever properties that sheet offered.
+    func testTheRememberedSetIsExactlyTheLastApplied() throws {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: "paste-\(UUID().uuidString)"))
-        PastePropertiesSheet.remember([.levels, .colour], offered: [.levels, .colour, .name], in: defaults)
-        PastePropertiesSheet.remember([.name], offered: [.name, .colour], in: defaults)
-        XCTAssertEqual(PastePropertiesSheet.remembered(defaults), [.name, .levels])
+        PastePropertiesSheet.remember([.levels, .colour], in: defaults)
+        PastePropertiesSheet.remember([.name], in: defaults)
+        XCTAssertEqual(PastePropertiesSheet.remembered(defaults), [.name])
     }
 }
 
@@ -683,21 +744,21 @@ extension PlayheadFlowTests {
         await selectAll([cues[1], fade])
         try await chooseFromEditMenu()
         XCTAssertEqual(
-            Set(try XCTUnwrap(sheet).categoryChecks.keys), [.basics, .triggers, .io, .levels],
-            "cue 2 takes the Audio categories")
+            Set(try XCTUnwrap(sheet).categoryChecks.keys), [.basics, .triggers, .levels],
+            "the Fade cannot take an output patch, so a selection with it is not offered Output")
         XCTAssertNotNil(sheet?.propertyChecks[.name])
         XCTAssertNil(sheet?.propertyChecks[.duration], "an Audio cue's duration is not pasted")
         XCTAssertTrue(
             sheet?.titleLabel.stringValue.contains("1 \u{00B7} intro") == true, sheet?.titleLabel.stringValue ?? "")
         sheet?.cancel()
         await assertEventually { self.wc.window?.attachedSheet == nil }
-        // From the row menu, onto the Fade alone: the Audio categories are not listed.
+        // From the row menu, onto the Fade alone: its levels but no output patch are listed.
         await selectAll([fade])
         let row = try rowMenuItem(on: fade)
         XCTAssertTrue(row.isEnabled)
         _ = row.target?.perform(row.action, with: row)
         await assertEventually("the sheet is up") { self.wc.window?.attachedSheet != nil }
-        XCTAssertEqual(Set(try XCTUnwrap(sheet).categoryChecks.keys), [.basics, .triggers])
+        XCTAssertEqual(Set(try XCTUnwrap(sheet).categoryChecks.keys), [.basics, .triggers, .levels])
         sheet?.cancel()
     }
 
@@ -709,24 +770,29 @@ extension PlayheadFlowTests {
         _ = await wc.editor.copySelection(of: [cues[0]])
         await selectAll([cues[1], fade])
         try await chooseFromEditMenu()
+        XCTAssertNotNil(sheet?.propertyChecks[.levels], "a Fade takes an Audio cue's levels")
         try tick(.colour)
-        try tick(.levels)
         try pressInSheet("\r", code: 36)
-        await assertEventually("both red, cue 2 at -6") {
+        await assertEventually("both red") {
             self.raw(self.cues[1], "color")?.stringValue == "red" && self.raw(self.fade, "color")?.stringValue == "red"
-                && self.master(self.cues[1]) == -6
         }
         XCTAssertNil(wc.window?.attachedSheet)
         XCTAssertEqual(raw(cues[1], "name")?.stringValue ?? "", "", "the name was not ticked")
-        XCTAssertNotEqual(master(fade), -6, "a Fade does not take an Audio cue's levels")
+        XCTAssertNotEqual(master(fade), -6, "the levels were not ticked")
         await wc.editor.undo()
         await assertEventually("one undo") {
             self.raw(self.cues[1], "color")?.stringValue == "none"
                 && self.raw(self.fade, "color")?.stringValue == "none"
-                && self.master(self.cues[1]) == 0
         }
+        // Onto Audio cues alone the levels are offered and pasted.
+        await selectAll([cues[1]])
+        try await chooseFromEditMenu()
+        try tick(.levels)
+        try pressInSheet("\r", code: 36)
+        await assertEventually("cue 2 at -6") { self.master(self.cues[1]) == -6 }
         // Enter (the keypad's) applies too.
         try await chooseFromEditMenu()
+        try tick(.colour)
         try pressInSheet("\u{3}", code: 76)
         await assertEventually("Enter applied") { self.raw(self.cues[1], "color")?.stringValue == "red" }
         // Esc and Cancel change nothing.
@@ -746,28 +812,6 @@ extension PlayheadFlowTests {
         try await chooseFromEditMenu()
         try pressInSheet(" ", code: 49)
         XCTAssertEqual(goes(), 0)
-        sheet?.cancel()
-    }
-
-    func testTheSheetOpensWithTheBoxesTickedAsTheyWereTheLastTimeItWasUsed() async throws {
-        try await pasteWorkspace()
-        _ = await wc.editor.copySelection(of: [cues[0]])
-        await selectAll([cues[1]])
-        try await chooseFromEditMenu()
-        XCTAssertTrue(try XCTUnwrap(sheet).ticked.isEmpty, "nothing ticked the first time")
-        try tick(.colour)
-        try tick(.levels)
-        try XCTUnwrap(sheet).applyButton.performClick(nil)
-        await assertEventually { self.wc.window?.attachedSheet == nil }
-        try await chooseFromEditMenu()
-        XCTAssertEqual(sheet?.ticked, [.colour, .levels])
-        XCTAssertEqual(sheet?.categoryChecks[.levels]?.state, .on)
-        XCTAssertEqual(sheet?.categoryChecks[.basics]?.state, .mixed, "some of Basics")
-        // A cancelled sheet is not a use: what it had ticked is not remembered.
-        try tick(.name)
-        sheet?.cancel()
-        try await chooseFromEditMenu()
-        XCTAssertEqual(sheet?.ticked, [.colour, .levels])
         sheet?.cancel()
     }
 
@@ -818,7 +862,7 @@ extension PlayheadFlowTests {
         try await play(0.3)
         let before = try await peak()
         XCTAssertGreaterThan(before, 0.05, "cue 2 is heard")
-        await selectAll([cues[1], fade])
+        await selectAll([cues[1]])
         try await chooseFromEditMenu()
         try tick(.levels)
         try XCTUnwrap(sheet).applyButton.performClick(nil)
@@ -851,5 +895,302 @@ extension PlayheadFlowTests {
         await wc.editor.pasteProperties([.name], from: try XCTUnwrap(wc.editor.clipboardCue), onto: [cues[1]])
         await sync()
         XCTAssertEqual(wire.commands.count, sent, "nothing was sent")
+    }
+    // MARK: Presets (the issue's flows)
+
+    private func pressPresetKey(_ key: String) throws {
+        let codes: [String: UInt16] = ["a": 0, "c": 8, "p": 35, "1": 18, "2": 19, "3": 20, "4": 21, "5": 23]
+        try pressInSheet(key, code: try XCTUnwrap(codes[key]))
+    }
+
+    /// Opens the sheet for cue 2 with cue 1 copied.
+    private func openSheetOnAudio() async throws -> PastePropertiesSheet {
+        _ = await wc.editor.copySelection(of: [cues[0]])
+        await selectAll([cues[1]])
+        try await chooseFromEditMenu()
+        return try XCTUnwrap(sheet)
+    }
+
+    private func closeSheet() async {
+        sheet?.cancel()
+        await assertEventually("the sheet closed") { self.wc.window?.attachedSheet == nil }
+    }
+
+    private func chooseDefault(_ preset: PastePreset, in s: PastePropertiesSheet) throws {
+        s.defaultPopup.selectItem(at: try XCTUnwrap(PastePreset.allCases.firstIndex(of: preset)))
+        _ = s.defaultPopup.sendAction(s.defaultPopup.action, to: s.defaultPopup.target)
+    }
+
+    func testPresetsListIsThere() async throws {
+        try await pasteWorkspace()
+        let s = try await openSheetOnAudio()
+        XCTAssertEqual(
+            PastePreset.allCases.map(\.key), ["a", "c", "p", "1", "2", "3", "4", "5"],
+            "toggle all, clear, previous, 1 to 5")
+        for preset in PastePreset.allCases {
+            let row = try XCTUnwrap(s.presetRows[preset], "\(preset)")
+            XCTAssertEqual(row.accessibilityIdentifier(), "paste-preset-\(preset.key)")
+            XCTAssertFalse(try XCTUnwrap(row.accessibilityLabel()).isEmpty)
+        }
+        XCTAssertEqual(s.defaultPopup.itemTitles, PastePreset.allCases.map { loc($0.titleKey) })
+        XCTAssertEqual(s.defaultPopup.titleOfSelectedItem, loc("paste.preset.clear"), "first run: clear")
+        XCTAssertTrue(s.ticked.isEmpty)
+        XCTAssertFalse(s.categoryChecks.isEmpty, "the property list is still on the left")
+        await closeSheet()
+    }
+
+    func testAPresetKeyTogglesItsBoxes() async throws {
+        try await pasteWorkspace()
+        let s = try await openSheetOnAudio()
+        try pressPresetKey("4")
+        XCTAssertEqual(s.ticked, [.levels], "every audio-level box")
+        XCTAssertEqual(s.categoryChecks[.levels]?.state, .on)
+        try pressPresetKey("4")
+        XCTAssertTrue(s.ticked.isEmpty, "again clears them")
+        XCTAssertEqual(s.categoryChecks[.levels]?.state, .off)
+        try pressPresetKey("a")
+        XCTAssertEqual(s.ticked, s.visible, "every box")
+        try pressPresetKey("c")
+        XCTAssertTrue(s.ticked.isEmpty)
+        // Hand ticks stay unless the preset touches them; Space and the mouse still work.
+        try tick(.colour)
+        try pressPresetKey("5")
+        XCTAssertEqual(s.ticked, [.colour, .outputPatch])
+        try pressPresetKey("1")
+        XCTAssertEqual(s.ticked, [.colour, .outputPatch, .levels], "the preset ticks what is missing")
+        try pressPresetKey("1")
+        XCTAssertEqual(s.ticked, [.colour], "and clears its own when all were ticked")
+        try pressInSheet(" ", code: 49)
+        XCTAssertNotEqual(s.ticked, [.colour], "Space still ticks the highlighted row")
+        try userClick(try XCTUnwrap(s.propertyChecks[.flagged]))
+        XCTAssertTrue(s.ticked.contains(.flagged), "so does the mouse")
+        await closeSheet()
+    }
+
+    func testClickingAPresetRowDoesTheSameAsItsKey() async throws {
+        try await pasteWorkspace()
+        let s = try await openSheetOnAudio()
+        let row = try XCTUnwrap(s.presetRows[.audioLevels])
+        let window = try XCTUnwrap(wc.window?.attachedSheet)
+        func press() throws {
+            let down = try XCTUnwrap(
+                NSEvent.mouseEvent(
+                    with: .leftMouseDown, location: row.convert(NSPoint(x: 30, y: 10), to: nil),
+                    modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber, context: nil,
+                    eventNumber: 0, clickCount: 1, pressure: 1))
+            row.mouseDown(with: down)
+        }
+        try press()
+        XCTAssertEqual(s.ticked, [.levels], "a click on the row ticks its boxes")
+        try press()
+        XCTAssertTrue(s.ticked.isEmpty, "clicking again clears them")
+        // A key typed while a text control of the sheet holds the focus is text, not a preset.
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 50, height: 20))
+        window.contentView?.addSubview(field)
+        XCTAssertTrue(window.makeFirstResponder(field))
+        XCTAssertTrue(window.firstResponder is NSText)
+        XCTAssertNil(PasteSheetWindow.key(try key("4", code: 21, windowNumber: window.windowNumber)))
+        field.removeFromSuperview()
+        await closeSheet()
+    }
+
+    func testPresetsOnlyTouchWhatTheSheetShows() async throws {
+        try await pasteWorkspace()
+        _ = await wc.editor.copySelection(of: [cues[0]])
+        await selectAll([fade])
+        try await chooseFromEditMenu()
+        let s = try XCTUnwrap(sheet)
+        XCTAssertNil(s.propertyChecks[.outputPatch], "a Fade has no output patch")
+        try pressPresetKey("a")
+        XCTAssertEqual(s.ticked, s.visible)
+        try pressPresetKey("c")
+        let sent = wire.commands.count
+        try pressPresetKey("2")
+        try pressPresetKey("5")
+        XCTAssertTrue(s.ticked.isEmpty, "presets whose boxes are all hidden tick nothing, and show no error")
+        XCTAssertEqual(wire.commands.count, sent)
+        try pressPresetKey("a")
+        try pressInSheet("\r", code: 36)
+        await assertEventually("applied to the visible properties") { self.wc.window?.attachedSheet == nil }
+    }
+
+    /// Flow 4: an Audio cue copied, a Fade and an Audio cue selected: Output is not offered (a Fade has no
+    /// patch), preset 5 ticks nothing and Apply pastes no patch.
+    func testACategoryNotEverySelectedCueTakesIsHiddenAndNeverPasted() async throws {
+        try await pasteWorkspace()
+        try await setLevels(cues[1]) { $0.master = -10 }
+        _ = await wc.editor.copySelection(of: [cues[0]])
+        await selectAll([cues[1], fade])
+        try await chooseFromEditMenu()
+        let s = try XCTUnwrap(sheet)
+        XCTAssertNil(s.propertyChecks[.outputPatch], "the Fade cannot take an output patch")
+        XCTAssertNotNil(s.propertyChecks[.colour], "Basics are still offered")
+        try pressPresetKey("5")
+        XCTAssertTrue(s.ticked.isEmpty)
+        try tick(.colour)
+        try userClick(s.applyButton)
+        await assertEventually("applied") { self.wc.window?.attachedSheet == nil }
+        XCTAssertEqual(master(cues[1]), -10, "levels were not pasted")
+    }
+
+    /// An Audio cue copied onto a Fade and an Audio cue: Levels is offered, preset 4 ticks it, Apply gives
+    /// both cues the copied levels, and one undo puts both back.
+    func testAnAudioCuesLevelsPastedOntoAFadeAndAnAudioCueAreOneUndoStep() async throws {
+        try await pasteWorkspace()
+        try await setLevels(cues[0]) { $0.master = -6 }
+        try await setLevels(cues[1]) { $0.master = -10 }
+        try await setLevels(fade) { $0.master = -20 }
+        await sync()
+        _ = await wc.editor.copySelection(of: [cues[0]])
+        await selectAll([cues[1], fade])
+        try await chooseFromEditMenu()
+        let s = try XCTUnwrap(sheet)
+        XCTAssertNotNil(s.propertyChecks[.levels], "the Fade takes an Audio cue's levels")
+        try pressPresetKey("4")
+        XCTAssertEqual(s.ticked, [.levels])
+        try pressInSheet("\r", code: 36)
+        await assertEventually("both take the levels") {
+            self.master(self.cues[1]) == -6 && self.master(self.fade) == -6
+        }
+        await wc.editor.undo()
+        await assertEventually("one undo reverts both") {
+            self.master(self.cues[1]) == -10 && self.master(self.fade) == -20
+        }
+    }
+
+    /// The previous set is what the last Apply sent, not that merged with older ticks of properties a
+    /// different kind's sheet offered.
+    func testPreviousSetIsNotMergedWithEarlierTicks() async throws {
+        try await pasteWorkspace()
+        _ = await wc.editor.copySelection(of: [fade])
+        await selectAll([fade])
+        try await chooseFromEditMenu()
+        var s = try XCTUnwrap(sheet)
+        try tick(.fadeCurve)
+        try userClick(s.applyButton)
+        await assertEventually("applied") { self.wc.window?.attachedSheet == nil }
+        s = try await openSheetOnAudio()
+        try tick(.colour)
+        try userClick(s.applyButton)
+        await assertEventually("applied") { self.wc.window?.attachedSheet == nil }
+        _ = await wc.editor.copySelection(of: [fade])
+        await selectAll([fade])
+        try await chooseFromEditMenu()
+        s = try XCTUnwrap(sheet)
+        try pressPresetKey("p")
+        XCTAssertEqual(s.ticked, [.colour], "only the last applied set")
+        await closeSheet()
+    }
+
+    func testPreviousSetRemembersTheLastApply() async throws {
+        try await pasteWorkspace()
+        var s = try await openSheetOnAudio()
+        try pressPresetKey("p")
+        XCTAssertTrue(s.ticked.isEmpty, "first use: nothing applied yet, p ticks nothing")
+        try tick(.colour)
+        try tick(.levels)
+        try userClick(s.applyButton)
+        await assertEventually("applied") { self.wc.window?.attachedSheet == nil }
+        _ = await wc.editor.copySelection(of: [cues[0]])
+        await selectAll([cues[1]])
+        try await chooseFromEditMenu()
+        s = try XCTUnwrap(sheet)
+        try pressPresetKey("p")
+        XCTAssertEqual(s.ticked, [.colour, .levels], "exactly the last applied set")
+        // A cancelled sheet is not a use.
+        try pressPresetKey("c")
+        try tick(.name)
+        await closeSheet()
+        try await chooseFromEditMenu()
+        s = try XCTUnwrap(sheet)
+        try pressPresetKey("p")
+        XCTAssertEqual(s.ticked, [.colour, .levels])
+        await closeSheet()
+    }
+
+    func testDefaultPopUpSetsTheStartingTicks() async throws {
+        try await pasteWorkspace()
+        var s = try await openSheetOnAudio()
+        try chooseDefault(.audioLevels, in: s)
+        XCTAssertTrue(s.ticked.isEmpty, "the sheet in front keeps its boxes")
+        await closeSheet()
+        try await chooseFromEditMenu()
+        s = try XCTUnwrap(sheet)
+        XCTAssertEqual(s.ticked, [.levels], "audio levels start ticked")
+        XCTAssertEqual(s.defaultPopup.titleOfSelectedItem, loc("paste.preset.audioLevels"))
+        try pressInSheet("\r", code: 36)
+        await assertEventually("Return applied") { self.wc.window?.attachedSheet == nil }
+        // Previous set: the last applied ticks.
+        try await chooseFromEditMenu()
+        s = try XCTUnwrap(sheet)
+        try chooseDefault(.previous, in: s)
+        await closeSheet()
+        try await chooseFromEditMenu()
+        s = try XCTUnwrap(sheet)
+        XCTAssertEqual(s.ticked, [.levels], "the last applied ticks")
+        try chooseDefault(.all, in: s)
+        await closeSheet()
+        try await chooseFromEditMenu()
+        s = try XCTUnwrap(sheet)
+        XCTAssertEqual(s.ticked, s.visible, "everything visible")
+        await closeSheet()
+    }
+
+    func testTheDefaultSurvivesQuitAndRelaunchOnThisMac() async throws {
+        try await pasteWorkspace()
+        let suite = "paste-relaunch-\(UUID().uuidString)"
+        wc.pasteDefaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        var s = try await openSheetOnAudio()
+        try chooseDefault(.audioPatch, in: s)
+        await closeSheet()
+        // A relaunch reads the same per-Mac preferences again, whichever workspace is open: the choice is in
+        // the stored domain itself, which a new process loads from disk, not only in this object.
+        let stored = try XCTUnwrap(UserDefaults.standard.persistentDomain(forName: suite))
+        XCTAssertEqual(stored[PastePreset.defaultKey] as? String, PastePreset.audioPatch.rawValue)
+        wc.pasteDefaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        try await chooseFromEditMenu()
+        s = try XCTUnwrap(sheet)
+        XCTAssertEqual(s.defaultPopup.titleOfSelectedItem, loc("paste.preset.audioPatch"))
+        XCTAssertEqual(s.ticked, [.outputPatch])
+        await closeSheet()
+        // A damaged or unknown stored default falls back to clear; the sheet opens normally.
+        wc.pasteDefaults.set("no such preset", forKey: PastePreset.defaultKey)
+        try await chooseFromEditMenu()
+        s = try XCTUnwrap(sheet)
+        XCTAssertTrue(s.ticked.isEmpty)
+        XCTAssertEqual(s.defaultPopup.titleOfSelectedItem, loc("paste.preset.clear"))
+        await closeSheet()
+        wc.pasteDefaults.set(42, forKey: PastePreset.defaultKey)
+        try await chooseFromEditMenu()
+        XCTAssertTrue(try XCTUnwrap(sheet).ticked.isEmpty)
+        await closeSheet()
+        wc.pasteDefaults.removePersistentDomain(forName: suite)
+    }
+
+    func testApplyAndUndoWithAPresetCancelPastesNothingAndLeavesTheDefault() async throws {
+        try await pasteWorkspace()
+        try await setLevels(cues[0]) { $0.master = -6 }
+        await sync()
+        var s = try await openSheetOnAudio()
+        try pressPresetKey("4")
+        try pressInSheet("\r", code: 36)
+        await assertEventually("cue 2 takes the levels") { self.master(self.cues[1]) == -6 }
+        await wc.editor.undo()
+        await assertEventually("one undo reverts it") { self.master(self.cues[1]) == 0 }
+        await wc.editor.redo()
+        await assertEventually("redo reapplies") { self.master(self.cues[1]) == -6 }
+        await wc.editor.undo()
+        await assertEventually { self.master(self.cues[1]) == 0 }
+        // Esc and Cancel paste nothing and keep the Default.
+        let sent = wire.commands.count
+        try await chooseFromEditMenu()
+        s = try XCTUnwrap(sheet)
+        try pressPresetKey("4")
+        try userClick(s.cancelButton)
+        await assertEventually("Cancel closed it") { self.wc.window?.attachedSheet == nil }
+        await sync()
+        XCTAssertEqual(wire.commands.count, sent)
+        XCTAssertEqual(PastePreset.stored(wc.pasteDefaults), .clear, "the Default is as it was")
+        XCTAssertEqual(master(cues[1]), 0)
     }
 }

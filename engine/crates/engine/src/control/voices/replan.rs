@@ -219,6 +219,21 @@ fn replan_at(
     Some((table, seam))
 }
 
+/// What a run playing `table` (frames at the master rate `rate`, devamp `cuts` and `stop` as
+/// for [`here`]) plays after `played` frames of it once its cue's plan from the top is `top`,
+/// as an Audio cue's voice would ([`replan`]): a Video cue's picture follows its cue's edited
+/// slices and counts by it. `planned`: what `table` was planned from.
+pub fn replanned(
+    (table, cuts, stop): (&[Slice], &[u64], bool),
+    played: u64,
+    planned: Option<&Planned>,
+    top: &[Slice],
+    rate: NonZeroU32,
+) -> Option<Vec<Slice>> {
+    let at = here(table, cuts, stop, played)?;
+    replan_at(&at, planned, top, rate, rate.get()).map(|(table, _)| table)
+}
+
 /// The plan of move `r` waiting with no voice to take over from (paused, its old voice let
 /// go, or resumed and waiting for its stream) once its cue's slices or counts are edited
 /// again: its own table planned again from its start, the slice under way counted as the
@@ -334,11 +349,12 @@ impl Voices {
     }
 
     /// Whether waiting record `id` is a move to another device (or to follow its cue's edited
-    /// plan) of a voice that still plays: given up, that voice plays on.
+    /// plan, a Video cue's hand-over too) of a voice that still plays: given up, that voice
+    /// plays on.
     pub(super) fn replaces_playing(&self, id: VoiceId) -> bool {
         self.recs
             .get(&id)
-            .filter(|r| r.relocated)
+            .filter(|r| r.relocated || r.hands_over)
             .and_then(|r| r.replaces)
             .is_some_and(|o| self.recs.contains_key(&o))
     }
@@ -349,8 +365,9 @@ impl Voices {
     /// lead from where the sound is then, and a paused one from where it froze; either makes
     /// the cue engine forget a length told for the old plan. A start not in the mixer yet (a
     /// seek waiting for its stream to fill, a cue loaded) gets its stream prepared again. A
-    /// voice whose run the cue engine no longer runs (`runs`), a preview, one in a Video cue,
-    /// or one whose cue now names another file keeps its plan.
+    /// voice whose run the cue engine no longer runs (`runs`), a preview, one in a Video cue
+    /// (its picture hands it the plan it follows), or one whose cue now names another file
+    /// keeps its plan.
     pub fn follow_plan(&mut self, cue: CueId, runs: Held<'_>, env: &mut Env<'_>, fx: &mut Effects) {
         let mut ids: Vec<VoiceId> = (self.recs.iter())
             .filter(|(_, r)| r.cue == cue && !r.preview)

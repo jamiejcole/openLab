@@ -387,6 +387,7 @@ impl DocCx<'_> {
         self.doc.voices.expire_held(now, hold, &mut fx);
         self.expire_held_pictures(now, hold, &mut fx);
         self.start_waiting_pictures(now, &mut fx);
+        self.follow_late_hand_overs(now, &mut fx);
         self.start_seeks(now, &mut fx);
         let outputs = &self.eng.outputs;
         self.doc.voices.note_drifts(|v| outputs.drift(v));

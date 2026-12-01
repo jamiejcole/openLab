@@ -67,6 +67,23 @@ pub struct Effects {
     /// those reports of a Video cue's voice can be dropped wherever they were made: the
     /// picture alone tells them, once.
     pub pictured: Vec<(Option<SampleTime>, Input)>,
+    /// What became of the hand-overs of Video cues' runs to their cues' edited slices
+    /// ([`SeekTo::Plan`]'s `hand_over`), for their pictures to follow.
+    pub hand_overs: Vec<(RunId, HandOver)>,
+}
+
+/// What became of a Video cue's sound handed its picture's edited plan on a swap sample (the
+/// sample is the hand-over's, so news of one replaced since is told apart).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HandOver {
+    /// The moved voice swaps in on that sample: the picture takes the plan there.
+    Swapped(SampleTime),
+    /// Its stream was not ready by the swap's commit: nothing was sent, the old voice plays on,
+    /// and the picture plans the hand-over again a lead later.
+    Late(SampleTime),
+    /// Given up (its stream never got ready in time, could not be made, or its file is lost):
+    /// the old voice plays on with the run, picture and sound on their old plan.
+    Dropped(SampleTime),
 }
 
 impl Effects {
@@ -268,6 +285,10 @@ pub struct VoiceRec {
     /// A move following its cue's edited plan whose table starts on a seam of that plan at the
     /// swap (a loop set to end where the sound is then): the voices swap with no crossfade.
     hard_swap: bool,
+    /// A Video cue's seek handing it its picture's edited plan (`SeekTo::Plan`'s `hand_over`):
+    /// it swaps in on its start exactly, once that is in the commit window, or tells its
+    /// picture it is late; given up at `swap_limit`.
+    hands_over: bool,
     /// Its run's built-in fades, once a voice of the run has started (or taken from the voice
     /// it moves from): its start, or a move's, plays them.
     fades: Option<Box<Fades>>,
@@ -279,8 +300,9 @@ pub struct VoiceRec {
     /// loop) and has not been reported yet: a move to another device does not swap at or after
     /// it until it is ([`Self::refade_unknown`]).
     refade_due: Option<SampleTime>,
-    /// Made by a move to its cue's edited plan: it plays that plan's own fade-out, not the
-    /// restart of the voice it moves from, whose frames left differ from its own.
+    /// Made by a move to its cue's edited plan, whose frames left differ from those of the
+    /// voice it moves from: a restart of that voice's fade-out is not carried on as it is, but
+    /// begun again from its level on the swap ([`VoiceRec::refade_onto`]).
     replanned: bool,
 }
 
@@ -372,12 +394,19 @@ pub enum SeekTo {
     /// A Video cue's seek: `table` (at `rate`) is the rest of its picture's plan from the point,
     /// `offset` frames into its action, so picture and sound go on in one plan; `paused` while
     /// its picture is held there (the moved voice waits for the resume, even with no voice
-    /// left to move).
+    /// left to move). `planned`: what that plan is planned from now, when its cue's slices or
+    /// counts were edited (else the voice it moves from keeps its own). `hand_over`: a playing
+    /// picture takes the edited plan only once its sound does, so the moved voice swaps in on
+    /// its sample exactly or not at all (never late, which would put the picture back over
+    /// what it has shown): a stream not ready then is told ([`HandOver::Late`]) until this
+    /// sample, then given up.
     Plan {
         table: Vec<Slice>,
         rate: u32,
         offset: u64,
         paused: bool,
+        planned: Option<Planned>,
+        hand_over: Option<SampleTime>,
     },
 }
 
@@ -655,6 +684,9 @@ enum GiveUp {
     /// the file was moved): the old voice reads that from now on, and the move is tried again
     /// at once, untold.
     Reread,
+    /// A Video cue's hand-over its picture takes back (planned again, or something else came
+    /// for the run first): untold, and tried again at once if `retry`.
+    Withdrawn { retry: bool },
 }
 
 /// Why a voice could not be prepared.
@@ -747,6 +779,7 @@ mod queries;
 mod replan;
 
 pub(super) use end_time::{Planned, new_end};
+pub(super) use replan::replanned;
 
 impl VoiceRec {
     /// Its fade-out restart may change on sample `at`, or later (an end moved, a devamp leaving
@@ -778,6 +811,26 @@ impl VoiceRec {
     fn refade_unknown(&self, swap: SampleTime, now: SampleTime, wait: u64) -> bool {
         self.refade_due
             .is_some_and(|d| d <= swap && now < d.saturating_add(wait))
+    }
+
+    /// The fade-out restart a voice taking over from this one on sample `at` with a plan of its
+    /// own (`table`, frames at `rate`) starts with: from the gain this one's restart gives its
+    /// last frame before `at`, to silence on the new table's last frame. `None` (the new voice
+    /// plays its plain fade-out) when this one's fade-out has not restarted, it has nothing left
+    /// by `at`, or the new table has no end.
+    fn refade_onto(&self, at: SampleTime, (table, rate): (&[Slice], u32)) -> Option<(Refade, u32)> {
+        let (f, own) = self.refade?;
+        let fades = self.fades.as_deref()?;
+        let played = self
+            .position(at.max(self.start_at))?
+            .saturating_sub(self.offset);
+        let point = self.table_point(played);
+        let rest = rest_of_table(&self.table, &self.cuts, self.devamp_stop, point)?;
+        let left = total_frames(&rest)?;
+        let left = openlab_audio::frames_at_rate(left, self.scale.local_rate(), own);
+        let from = f.gain(fades.fade_out.curve, &fades.envelope, left);
+        let len = total_frames(table).filter(|&n| n > 0)?;
+        Some((Refade { from, len }, rate))
     }
 
     /// Notes that an accepted devamp leaves its loop on sample `at`. Answered again for the same
@@ -1057,6 +1110,7 @@ fn rec(cue: CueId, run: RunId, preview: bool) -> VoiceRec {
         scale: Scale::new(1, 1),
         planned: None,
         hard_swap: false,
+        hands_over: false,
         fades: None,
         refade: None,
         refade_due: None,

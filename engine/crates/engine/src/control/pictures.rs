@@ -18,6 +18,8 @@
 //! start with that loop cut there, and the cue engine is told where (`DevampScheduled`) and the
 //! new length. With hold at end the cue is told no length: it stays active on its last frame
 //! until it is stopped. The integrated fades go with each play for the stage host to draw.
+//! Slices or counts edited while it plays are followed from where the picture is, as an Audio
+//! cue's voice follows them, and its sound is handed the same plan.
 //!
 //! A GO on a Video cue whose file's probe has not answered yet (just after the show opened, or
 //! the file was changed, relinked or came back) waits for it, as an Audio cue's does: nothing
@@ -47,14 +49,17 @@ use openlab_core::video_probe::ProbeReport;
 use super::media::Probe;
 use openlab_audio::{MediaInfo, Plays as Passes, Slice, total_frames};
 use openlab_core::{
-    Action, BrokenReason, CueId, CueKind, CueState, Input, LevelParam, PREVIEW_RUN_BASE,
-    PictureFades, PictureParam, PictureRamp, PlanPass, RampCurve, RunId, SampleTime, StageId,
-    VideoGeometry, VideoTiming, plan_point, seconds_to_samples,
+    Action, BrokenReason, CueId, CueKind, CueState, Input, LevelParam, MAX_PLAN_PASSES,
+    PREVIEW_RUN_BASE, PictureFades, PictureParam, PictureRamp, PlanPass, RampCurve, RunId,
+    SampleTime, StageId, VideoGeometry, VideoTiming, plan_point, seconds_to_samples,
 };
 
 use super::plan::{PlanSpec, cue_slices, picture_info};
 
-use super::voices::{Effects, Planned, SeekTo, new_end, rest_of_table};
+use super::voices::{
+    Effects, HandOver, MOVE_LEAD, Planned, SEEK_CROSSFADE, SEEK_PRIME_WAIT, SeekTo, new_end,
+    replanned, rest_of_table,
+};
 use super::{DocCx, DocId, Engine};
 
 /// How far the engine's clock may move before the stage host is told it again (it moves the
@@ -134,6 +139,25 @@ struct Live {
     trial: Option<SampleTime>,
     /// Its start, waiting for its open.
     wait: Option<Wait>,
+    /// Its cue's edited slices, waiting for its sound to take them over.
+    hand_over: Option<Box<HandOverPlan>>,
+}
+
+/// A slice edit a playing movie run's picture takes once its sound has (`follow_run_plan`):
+/// the plan it takes on sample `swap`, `played` samples into its table then.
+struct HandOverPlan {
+    swap: SampleTime,
+    played: SampleTime,
+    /// The new plan from the top, and the table it plays now (a devamp under way cut in).
+    top: Vec<Slice>,
+    table: Vec<Slice>,
+    planned: Planned,
+    /// The cue is told the new plan's length (not with hold at end, unless a devamp stops it).
+    ends: bool,
+    /// Planned again a lead later while its sound's stream is late, until this sample.
+    limit: SampleTime,
+    /// Its sound's stream was late for the swap: planned again on the next tick.
+    late: bool,
 }
 
 /// A movie run's plan (engine samples, from the top of its action). `top` is the plan the run
@@ -407,6 +431,135 @@ fn devamped(table: &[Slice], elapsed: SampleTime, stop: bool) -> Option<(Vec<Sli
         start = start.saturating_add(whole);
     }
     None
+}
+
+/// What `table` has played after `played` frames of it, as a table of its own: its whole
+/// passes, then the part of the pass under way.
+fn played_part(table: &[Slice], played: u64) -> Vec<Slice> {
+    let mut out = Vec::new();
+    let mut left = played;
+    for s in table.iter().filter(|s| s.frames > 0) {
+        if left == 0 {
+            break;
+        }
+        let whole = match s.plays {
+            Passes::Times(n) => s.frames.saturating_mul(u64::from(n)),
+            Passes::Infinite => u64::MAX,
+        };
+        if left >= whole {
+            out.push(*s);
+            left -= whole;
+            continue;
+        }
+        if let Ok(n @ 1..) = u32::try_from(left / s.frames) {
+            out.push(Slice {
+                plays: Passes::Times(n),
+                ..*s
+            });
+        }
+        if let Some(within) = left.checked_rem(s.frames).filter(|&w| w > 0) {
+            out.push(Slice {
+                frames: within,
+                plays: Passes::Times(1),
+                ..*s
+            });
+        }
+        break;
+    }
+    out
+}
+
+/// What a movie run's picture tells its cue of a plan `total` samples long (`None`: it loops
+/// until devamped), its own time running `late` behind its action's.
+fn length_input(cue: CueId, run: RunId, total: Option<u64>, late: i64) -> Input {
+    match total {
+        Some(t) => Input::ActionLength {
+            cue,
+            run,
+            frames: plus_late(t, late),
+        },
+        None => Input::ActionLengthUnknown { cue, run },
+    }
+}
+
+/// `a - b`, saturating.
+fn signed(a: u64, b: u64) -> i64 {
+    if a >= b {
+        i64::try_from(a - b).unwrap_or(i64::MAX)
+    } else {
+        i64::try_from(b - a).map_or(i64::MIN, |d| -d)
+    }
+}
+
+/// Frames from `played` to the end of the pass `table` is in then; `None` past its end.
+fn to_pass_end(table: &[Slice], played: u64) -> Option<u64> {
+    let mut start = 0u64;
+    for s in table.iter().filter(|s| s.frames > 0) {
+        let whole = match s.plays {
+            Passes::Times(n) => s.frames.saturating_mul(u64::from(n)),
+            Passes::Infinite => u64::MAX,
+        };
+        let into = played.checked_sub(start)?;
+        if into < whole {
+            return Some(s.frames - into % s.frames);
+        }
+        start = start.saturating_add(whole);
+    }
+    None
+}
+
+/// A movie run's table once its cue's slices or counts were edited (Q886), the edit taking
+/// over `played` frames into it: what it has played to there, then what the new plan plays from
+/// there as an Audio cue's voice would ([`replanned`]; `base` is the run's table with any devamp
+/// cut still ahead, `planned` what it was planned from, `top` the edited plan from the top).
+/// The part of the pass under way before and after the point is one pass. `None` when the new
+/// plan cannot take over there, or the table would be longer than the stage host takes.
+fn edited_table(
+    base: (&[Slice], &[u64], bool),
+    played: u64,
+    planned: Option<&Planned>,
+    top: &[Slice],
+    rate: std::num::NonZeroU32,
+) -> Option<Vec<Slice>> {
+    let rest = replanned(base, played, planned, top, rate)?;
+    let mut out = played_part(base.0, played);
+    let mut rest = rest.into_iter().peekable();
+    if let (Some(last), Some(first)) = (out.last_mut(), rest.peek())
+        && last.index == first.index
+        && last.plays == Passes::Times(1)
+        && first.plays == Passes::Times(1)
+        && last.start.saturating_add(last.frames) == first.start
+    {
+        last.frames = last.frames.saturating_add(first.frames);
+        rest.next();
+    }
+    out.extend(rest);
+    (out.len() <= MAX_PLAN_PASSES).then_some(out)
+}
+
+/// The plan from the top and the table a movie run takes once its cue's slices or counts were
+/// edited, from `base` (what it plays, its plan from the top while a devamp is under way) by
+/// [`edited_table`] (`played`, `planned`, `top`, `rate` as there). A devamp under way (`cut`:
+/// the table frame it leaves its loop on, and its stop) is cut into the table alone: the plan
+/// from the top keeps the loop, as a devamp's own does, since a resume drops a devamp still
+/// pending (the cue engine asks again).
+fn edited_plans(
+    base: &[Slice],
+    cut: Option<(u64, bool)>,
+    (played, planned, top, rate): (u64, Option<&Planned>, &[Slice], std::num::NonZeroU32),
+) -> Option<(Vec<Slice>, Vec<Slice>)> {
+    match cut {
+        Some((at, stop)) => {
+            let table = edited_table((base, &[at], stop), played, planned, top, rate)?;
+            let whole = edited_table((base, &[], false), played, planned, top, rate)
+                .unwrap_or_else(|| table.clone());
+            Some((whole, table))
+        }
+        None => {
+            let table = edited_table((base, &[], false), played, planned, top, rate)?;
+            Some((table.clone(), table))
+        }
+    }
 }
 
 impl Engine {
@@ -1084,6 +1237,8 @@ impl DocCx<'_> {
             Action::PauseVoice {
                 run, at, offset, ..
             } => {
+                // An edit waiting for its sound is followed from where the pause holds both.
+                self.hand_back_run(run, true, fx);
                 if let Some(h) = self.eng.pictures.held_mut(doc, run) {
                     h.paused = true;
                     h.offset = offset;
@@ -1127,10 +1282,15 @@ impl DocCx<'_> {
                 from,
                 at,
                 position,
-            } => self.seek_picture(cue, run, from, at, position, fx),
+            } => {
+                // An edit waiting for its sound is followed from the point after the seek.
+                self.hand_back_run(from, true, fx);
+                self.seek_picture(cue, run, from, at, position, fx)
+            }
             Action::StopVoice {
                 cue, run, at, fade, ..
             } => {
+                self.hand_back_run(run, false, fx);
                 let frames = fade.map_or(0, |f| f.frames);
                 self.sound_action(action, fx);
                 self.eng.pictures.take_held(doc, run);
@@ -1145,6 +1305,7 @@ impl DocCx<'_> {
                 fx.pictured.push((Some(end), ended));
             }
             Action::UnloadVoice { run, .. } => {
+                self.hand_back_run(run, false, fx);
                 self.sound_action(action, fx);
                 self.eng.pictures.take_held(doc, run);
                 if let Some(id) = self.eng.pictures.find(doc, run) {
@@ -1153,6 +1314,9 @@ impl DocCx<'_> {
                 }
             }
             Action::DevampVoice { cue, run, at, stop } => {
+                // The voice that sounds leaves its loop with the picture; an edit waiting for
+                // that sound is followed after the devamp, from the devamped plan.
+                self.hand_back_run(run, true, fx);
                 // A start waiting for its open is devamped once it plays.
                 let waiting = (self.eng.pictures.find(doc, run))
                     .and_then(|id| self.eng.pictures.live.get_mut(&id))
@@ -1302,6 +1466,8 @@ impl DocCx<'_> {
             rate,
             offset: position,
             paused,
+            planned: None,
+            hand_over: None,
         };
         self.sound_seek(cue, (run, from), at, to, fx);
     }
@@ -1705,6 +1871,7 @@ impl DocCx<'_> {
                 held_back: false,
                 trial: None,
                 wait: None,
+                hand_over: None,
                 motion: None,
                 length,
                 still,
@@ -2222,6 +2389,391 @@ impl DocCx<'_> {
         }
     }
 
+    /// `cue`'s slice markers or play counts may have been edited (VID-07, Q886): each of its
+    /// movie runs' pictures playing an older plan of them follows the new one from where it
+    /// is, as an Audio cue's voice does, and hands its sound the same plan, so picture and
+    /// sound go on in one plan ([`Self::follow_run_plan`]).
+    pub(super) fn follow_picture_plan(&mut self, cue: CueId, now: SampleTime, fx: &mut Effects) {
+        let doc = self.doc.id;
+        let ids: Vec<u64> = (self.eng.pictures.live.iter())
+            .filter(|(_, l)| l.doc == doc && l.cue == cue && l.run.0 < PREVIEW_RUN_BASE)
+            .map(|(id, _)| *id)
+            .collect();
+        for id in ids {
+            self.follow_run_plan(id, now, true, fx);
+        }
+    }
+
+    /// The hand-overs whose sound's stream was late on their swap are planned again a lead from
+    /// now (each tick, before the seeks are moved on).
+    pub(super) fn follow_late_hand_overs(&mut self, now: SampleTime, fx: &mut Effects) {
+        let doc = self.doc.id;
+        let ids: Vec<u64> = (self.eng.pictures.live.iter())
+            .filter(|(_, l)| l.doc == doc && l.hand_over.as_ref().is_some_and(|h| h.late))
+            .map(|(id, _)| *id)
+            .collect();
+        for id in ids {
+            self.follow_run_plan(id, now, false, fx);
+        }
+    }
+
+    /// Picture `id` follows its cue's edited slices or counts, if it plays an older plan of
+    /// them (`fresh`: just edited; else planned again for a sound late to take it over).
+    ///
+    /// A playing picture takes the new plan over [`MOVE_LEAD`] from now, or on the end of the
+    /// pass under way if that comes within a crossfade after it (the sound's old and new voices
+    /// then play the same frames while they crossfade): what it has played to that point, then
+    /// the new plan from there, so the stage host meets the new plan's first jump as any seam.
+    /// A devamp under way still leaves at the end of its pass (in the table it plays; the plan
+    /// from the top a resume falls back on keeps the loop, as a resume drops a pending devamp).
+    ///
+    /// With a sound playing, picture and sound change plan on one sample or not at all: the
+    /// sound is handed the rest of the new plan for that sample (`SeekTo::Plan`'s `hand_over`)
+    /// and the picture keeps its own plan ([`HandOverPlan`]) until the sound's swap is in the
+    /// mixer ([`HandOver::Swapped`]), then takes the new one there. A stream not ready by then
+    /// moves the hand-over on by a lead for both ([`HandOver::Late`]), planned again from where
+    /// they are then, until [`SEEK_PRIME_WAIT`] past the first swap (later while the cue is
+    /// edited again); then both play on with their old plan and the edit is tried again later
+    /// ([`HandOver::Dropped`]), as when the sound's stream cannot be made at all. A hand-over
+    /// waiting is let go before anything else changes its picture's plan (a pause, a seek, a
+    /// devamp, a stop), and planned again after it.
+    ///
+    /// A paused picture is planned anew from where it froze, for its resume, and its sound with
+    /// it; so is a playing one without a sound to wait for. The cue is told the new length (none
+    /// while it loops for ever). A run whose cue now names another file, a stopping picture,
+    /// one waiting for its open, one its cue engine no longer runs, and one the new plan cannot
+    /// take over (nothing of it left past the point, or a table too long) keep their plan.
+    fn follow_run_plan(&mut self, id: u64, now: SampleTime, fresh: bool, fx: &mut Effects) {
+        let rate = self.eng.rate;
+        let Some(cue) = self.eng.pictures.live.get(&id).map(|l| l.cue) else {
+            return;
+        };
+        let plays = self.plays(cue);
+        let spec = match &plays {
+            Ok(Plays {
+                movie: Some((_, timing)),
+                ..
+            }) => Some(movie_spec(timing)),
+            _ => None,
+        };
+        // A hand-over already waiting for this very plan is left to its sound (a retry due
+        // elsewhere follows every sounding cue's plan again).
+        let waits = (self.eng.pictures.live.get(&id)).is_some_and(|l| {
+            let planned = l.plan.as_ref().and_then(|p| p.planned.as_ref());
+            match (&l.hand_over, planned, &spec) {
+                (Some(h), Some(old), Some(spec)) => old.edited(spec) == h.planned,
+                _ => false,
+            }
+        });
+        if fresh && waits {
+            return;
+        }
+        // Any other hand-over still waiting is planned afresh (or not followed at all) here.
+        let earlier = self.picture_hand_back(id, false, fx);
+        let Some(run) = (self.eng.pictures.live.get(&id))
+            .filter(|l| l.ends.is_none() && l.wait.is_none() && l.plan.is_some())
+            .map(|l| l.run)
+        else {
+            return;
+        };
+        if !self.doc.model.engine().runs_action(cue, run) {
+            return;
+        }
+        let (
+            Ok(Plays {
+                path,
+                movie: Some((_, timing)),
+                ..
+            }),
+            Some(spec),
+        ) = (&plays, spec)
+        else {
+            return;
+        };
+        let sound = self.sound_info(cue).is_some();
+        let hands_over = sound && self.sound_can_hand_over(run);
+        // Never inside the commit window, so a hand-over's stream always has a tick to be ready.
+        let lead = seconds_to_samples(MOVE_LEAD, rate).max(self.eng.block);
+        let crossfade = seconds_to_samples(SEEK_CROSSFADE, rate);
+        let Some(l) = self.eng.pictures.live.get_mut(&id) else {
+            return;
+        };
+        // Pointed at another file since it started: it plays its own to its end.
+        if !matches!(&l.load, ToStage::Load { file, .. } if file == path) {
+            return;
+        }
+        let (paused, held) = match l.motion {
+            Some((from, held)) => (from.is_none(), held),
+            None => return,
+        };
+        let Some(plan) = l.plan.as_mut() else {
+            return;
+        };
+        let Some(old) = (plan.planned.as_ref()).filter(|p| !p.same_slices(&spec)) else {
+            return;
+        };
+        let edited = old.edited(&spec);
+        let Some(new_top) = edited.top(rate).filter(|t| !t.is_empty()) else {
+            return;
+        };
+        // The sample the new plan takes over on, and how far into the table that is.
+        let (swap, played) = if paused {
+            (now, seconds_to_samples(held, rate))
+        } else {
+            let swap = now.saturating_add(lead).max(plan.at);
+            let played = plan.into.saturating_add(swap - plan.at);
+            match to_pass_end(&plan.table, played) {
+                Some(left) if left <= crossfade => {
+                    (swap.saturating_add(left), played.saturating_add(left))
+                }
+                _ => (swap, played),
+            }
+        };
+        // A devamp not reached yet leaves the loop at the end of its pass still; a paused
+        // picture's resume drops one, for the cue engine to ask again.
+        let pending = plan.devamp.filter(|&(_, leaves)| !paused && swap < leaves);
+        let cut = pending.map(|(stop, leaves)| {
+            let at = plan.into.saturating_add(leaves.saturating_sub(plan.at));
+            (at, stop)
+        });
+        let base = match cut {
+            Some(_) => &plan.top,
+            None if paused => plan.settled(played),
+            None => &plan.table,
+        };
+        let edit = (played, Some(old), new_top.as_slice(), rate);
+        let Some((top, table)) = edited_plans(base, cut, edit) else {
+            return;
+        };
+        // Its sound plays the same plan from the point.
+        let rest = match rest_of_table(&table, &[], false, played) {
+            Some(rest) if rest.len() <= openlab_audio::MAX_SLICES => Some(rest),
+            _ if sound => return,
+            _ => None,
+        };
+        let ends = !timing.hold_at_end || pending.is_some_and(|(stop, _)| stop);
+        let late = plan.late;
+        if hands_over && !paused {
+            let fresh_limit = swap.saturating_add(seconds_to_samples(SEEK_PRIME_WAIT, rate));
+            let limit = match (fresh, earlier) {
+                (true, Some(e)) => e.max(fresh_limit),
+                (false, Some(e)) => e,
+                (_, None) => fresh_limit,
+            };
+            l.hand_over = Some(Box::new(HandOverPlan {
+                swap,
+                played,
+                top,
+                table,
+                planned: edited.clone(),
+                ends,
+                limit,
+                late: false,
+            }));
+            if let Some(rest) = rest {
+                let to = SeekTo::Plan {
+                    table: rest,
+                    rate: rate.get(),
+                    offset: plus_late(played, late),
+                    paused,
+                    planned: Some(edited),
+                    hand_over: Some(limit),
+                };
+                self.sound_seek(cue, (run, run), swap, to, fx);
+            }
+            return;
+        }
+        let total = total_frames(&table);
+        plan.passes = passes(&table, rate.get());
+        plan.top = top;
+        plan.table = table;
+        plan.planned = Some(edited.clone());
+        plan.fades.end = total.map(|t| seconds(t, rate.get()).min(openlab_core::MAX_TIME));
+        if sound {
+            // The moved sound's drift is counted afresh from its start.
+            plan.followed = 0;
+        }
+        let (at, passes, fades) = (plan.at, plan.passes.clone(), plan.fades);
+        l.length = total.map(|t| seconds(t, rate.get())).filter(|_| ends);
+        if !paused
+            && let Some(ToStage::Play {
+                offset,
+                action,
+                into,
+                ..
+            }) = l.now.clone()
+        {
+            let message = ToStage::Play {
+                picture: id,
+                at,
+                offset,
+                action,
+                plan: passes,
+                into,
+                fades,
+            };
+            l.now = Some(message.clone());
+            if (l.first.as_ref())
+                .is_some_and(|f| matches!(f, ToStage::Play { at: first, .. } if *first == at))
+            {
+                l.first = Some(message.clone());
+            }
+            if !l.held_back {
+                self.eng.picture(message);
+            }
+        }
+        if ends {
+            fx.picture_says(length_input(cue, run, total, late));
+        }
+        if let (true, Some(rest)) = (sound, rest) {
+            let to = SeekTo::Plan {
+                table: rest,
+                rate: rate.get(),
+                offset: plus_late(played, late),
+                paused,
+                planned: Some(edited),
+                hand_over: None,
+            };
+            self.sound_seek(cue, (run, run), swap, to, fx);
+        }
+    }
+
+    /// `cue`'s end time may have been edited: a hand-over of its pictures to an edited plan
+    /// that is waiting for its sound is let go first, so the end is followed by the plan that
+    /// plays (picture and sound), and the edit's plan is then planned again from it.
+    pub(super) fn hand_back_for_end(&mut self, cue: CueId, fx: &mut Effects) {
+        let end = match self.plays(cue) {
+            Ok(Plays {
+                movie: Some((_, timing)),
+                ..
+            }) => timing.end_time,
+            _ => return,
+        };
+        let doc = self.doc.id;
+        let ids: Vec<u64> = (self.eng.pictures.live.iter())
+            .filter(|(_, l)| l.doc == doc && l.cue == cue && l.hand_over.is_some())
+            .filter(|(_, l)| {
+                (l.plan.as_ref().and_then(|p| p.planned.as_ref()))
+                    .is_some_and(|p| p.end_time() != end)
+            })
+            .map(|(id, _)| *id)
+            .collect();
+        for id in ids {
+            self.picture_hand_back(id, false, fx);
+        }
+    }
+
+    /// Lets go of the hand-over waiting for run `run`'s sound, if it has one
+    /// ([`Self::picture_hand_back`]).
+    fn hand_back_run(&mut self, run: RunId, retry: bool, fx: &mut Effects) {
+        if let Some(id) = self.eng.pictures.find(self.doc.id, run) {
+            self.picture_hand_back(id, retry, fx);
+        }
+    }
+
+    /// Lets go of picture `id`'s hand-over waiting for its sound, if it has one: the sound's
+    /// waiting voice goes and the voice it was to take over from keeps the run, picture and
+    /// sound on their old plan; their cue's edit is followed again on the next tick if `retry`.
+    /// Returns the hand-over's limit.
+    fn picture_hand_back(&mut self, id: u64, retry: bool, fx: &mut Effects) -> Option<SampleTime> {
+        let l = self.eng.pictures.live.get_mut(&id)?;
+        let h = l.hand_over.take()?;
+        let run = l.run;
+        self.withdraw_sound_hand_over(run, retry, fx);
+        Some(h.limit)
+    }
+
+    /// What became of the hand-over of run `run`'s sound to its edited plan: swapped in, its
+    /// picture takes the plan on that sample; late, it is planned again on the next tick; given
+    /// up, the picture keeps its old plan as its sound does. News of a hand-over replaced
+    /// since (another swap sample) is no one's.
+    pub(super) fn picture_hand_over(
+        &mut self,
+        run: RunId,
+        news: HandOver,
+        feedback: &mut Vec<Input>,
+    ) {
+        let Some(id) = self.eng.pictures.find(self.doc.id, run) else {
+            return;
+        };
+        let Some(l) = self.eng.pictures.live.get_mut(&id) else {
+            return;
+        };
+        let swap = match news {
+            HandOver::Swapped(at) | HandOver::Late(at) | HandOver::Dropped(at) => at,
+        };
+        let Some(h) = l.hand_over.as_mut().filter(|h| h.swap == swap) else {
+            return;
+        };
+        match news {
+            HandOver::Late(_) => h.late = true,
+            HandOver::Dropped(_) => l.hand_over = None,
+            HandOver::Swapped(at) => {
+                if let Some(h) = l.hand_over.take() {
+                    self.take_hand_over(id, at, *h, feedback);
+                }
+            }
+        }
+    }
+
+    /// Picture `id` takes the edited plan `h` on sample `at`, where its sound's moved voice
+    /// swapped in `h.played` samples into the new table: from there it plays the new table, in
+    /// step with that voice (the sound is the clock: by as much as the old voice's sound was
+    /// late or early on the swap, which the picture followed, the plan is put on or back).
+    /// Nothing before the swap changes: the play is dated on it.
+    fn take_hand_over(
+        &mut self,
+        id: u64,
+        at: SampleTime,
+        h: HandOverPlan,
+        feedback: &mut Vec<Input>,
+    ) {
+        let rate = self.eng.rate.get();
+        let Some(l) = self.eng.pictures.live.get_mut(&id) else {
+            return;
+        };
+        let (cue, run) = (l.cue, l.run);
+        // A stopping picture ends with its sound whatever the plan; a paused one let its
+        // hand-over go.
+        if l.ends.is_some() || !matches!(l.motion, Some((Some(_), _))) {
+            return;
+        }
+        let Some(plan) = l.plan.as_mut() else {
+            return;
+        };
+        let stands = plan.shift(at, 0);
+        plan.shift(at, signed(stands, h.played));
+        let total = total_frames(&h.table);
+        plan.passes = passes(&h.table, rate);
+        plan.top = h.top;
+        plan.table = h.table;
+        plan.planned = Some(h.planned);
+        plan.fades.end = total.map(|t| seconds(t, rate).min(openlab_core::MAX_TIME));
+        // The moved sound's drift is counted afresh from its start.
+        plan.followed = 0;
+        let own = seconds(h.played, rate).min(openlab_core::MAX_TIME);
+        let message = ToStage::Play {
+            picture: id,
+            at,
+            offset: position_in(&plan.passes, own).min(openlab_core::MAX_TIME),
+            action: own,
+            plan: plan.passes.clone(),
+            into: own,
+            fades: plan.fades,
+        };
+        let late = plan.late;
+        l.length = total.map(|t| seconds(t, rate)).filter(|_| h.ends);
+        l.now = Some(message.clone());
+        l.motion = Some((Some(at), own));
+        if !l.held_back {
+            self.eng.picture_clock(true);
+            self.eng.picture(message);
+        }
+        if h.ends {
+            feedback.push(length_input(cue, run, total, late));
+        }
+    }
+
     /// The run's sound plays on from sample `at`, `frames` later than planned (starved by the
     /// disk, or on a device whose clock runs slow; negative: earlier, on one whose clock runs
     /// fast): its picture is put back (or on) by as much from there (the sound is the clock),
@@ -2641,5 +3193,139 @@ mod tests {
         let finite = [slice(0, 0, 10, Passes::Times(2))];
         assert!(devamped(&finite, 20, false).is_none());
         assert!(devamped(&[], 0, false).is_none());
+    }
+
+    /// A slice edit taking over a movie run's plan part way through (Q886): what was played to
+    /// the point stays as it was, the pass under way is one pass across the point, and the new
+    /// plan follows from there; a devamp under way still leaves at the end of its pass.
+    #[test]
+    fn an_edited_table_keeps_what_was_played_and_follows_the_new_plan_from_the_point() {
+        let rate = std::num::NonZeroU32::new(100).unwrap();
+        let once = Passes::Times(1);
+        let looping = [slice(0, 0, 100, Passes::Infinite), slice(1, 100, 100, once)];
+        // The loop's marker removed in its third pass: two passes, then on forward from 0 to
+        // 200 as one pass (the third), and nothing after.
+        let merged = [slice(0, 0, 200, once)];
+        let t = edited_table((&looping, &[], false), 250, None, &merged, rate).unwrap();
+        assert_eq!(
+            t,
+            vec![slice(0, 0, 100, Passes::Times(2)), slice(0, 0, 200, once)]
+        );
+        assert_eq!(total_frames(&t), Some(400));
+        // A marker added after the loop while a devamp leaves it at the end of the third pass
+        // (table frame 300): the pass plays out, then the new slices after it; with a stop,
+        // nothing after it.
+        let marked = [
+            slice(0, 0, 100, Passes::Infinite),
+            slice(1, 100, 50, once),
+            slice(2, 150, 50, once),
+        ];
+        let t = edited_table((&looping, &[300], false), 250, None, &marked, rate).unwrap();
+        assert_eq!(
+            t,
+            vec![
+                slice(0, 0, 100, Passes::Times(2)),
+                slice(0, 0, 100, once),
+                slice(1, 100, 50, once),
+                slice(2, 150, 50, once),
+            ]
+        );
+        let t = edited_table((&looping, &[300], true), 250, None, &marked, rate).unwrap();
+        assert_eq!(total_frames(&t), Some(300));
+        // At the very start nothing was played: the new plan from the point.
+        let t = edited_table((&looping, &[], false), 0, None, &merged, rate).unwrap();
+        assert_eq!(t, vec![slice(0, 0, 200, once)]);
+        // Past the end of what plays there is nothing to follow.
+        let short = [slice(0, 0, 50, once)];
+        assert_eq!(
+            edited_table((&looping, &[], false), 280, None, &short, rate),
+            None
+        );
+        // A table longer than the stage host takes is not followed: the last of the most slices
+        // a table has, in its first pass, set to play three times instead of twice.
+        let many: Vec<Slice> = (0..MAX_PLAN_PASSES as u32)
+            .map(|i| slice(i, u64::from(i) * 10, 10, Passes::Times(2)))
+            .collect();
+        let mut more = many.clone();
+        if let Some(last) = more.last_mut() {
+            last.plays = Passes::Times(3);
+        }
+        let point = (MAX_PLAN_PASSES as u64 - 1) * 20 + 5;
+        assert_eq!(
+            edited_table((&many, &[], false), point, None, &more, rate),
+            None
+        );
+        // Set to once instead: the pass under way is its last, and the table fits.
+        if let Some(last) = more.last_mut() {
+            last.plays = once;
+        }
+        let t = edited_table((&many, &[], false), point, None, &more, rate).unwrap();
+        assert_eq!(t.len(), MAX_PLAN_PASSES);
+        assert_eq!(t.last(), Some(&slice(255, 2550, 10, once)));
+    }
+
+    /// A slice edit while a devamp is under way (Q886): the table the picture plays leaves the
+    /// loop at the end of the pass under way, while the plan from the top a resume falls back
+    /// on keeps the loop (a resume drops a pending devamp, which the cue engine asks again).
+    #[test]
+    fn a_devamp_under_way_is_cut_into_the_edited_table_but_not_its_plan_from_the_top() {
+        let rate = std::num::NonZeroU32::new(100).unwrap();
+        let once = Passes::Times(1);
+        let looping = [slice(0, 0, 100, Passes::Infinite), slice(1, 100, 100, once)];
+        let marked = [
+            slice(0, 0, 100, Passes::Infinite),
+            slice(1, 100, 50, once),
+            slice(2, 150, 50, once),
+        ];
+        // In the loop's third pass, the devamp leaving it at that pass's end (table frame 300).
+        let edit = (250, None, marked.as_slice(), rate);
+        let (top, table) = edited_plans(&looping, Some((300, false)), edit).unwrap();
+        assert_eq!(
+            table,
+            vec![
+                slice(0, 0, 100, Passes::Times(2)),
+                slice(0, 0, 100, once),
+                slice(1, 100, 50, once),
+                slice(2, 150, 50, once),
+            ]
+        );
+        assert_eq!(
+            top,
+            vec![
+                slice(0, 0, 100, Passes::Times(2)),
+                slice(0, 0, 100, once),
+                slice(0, 0, 100, Passes::Infinite),
+                slice(1, 100, 50, once),
+                slice(2, 150, 50, once),
+            ]
+        );
+        // With no devamp under way both are the same.
+        let (top, table) = edited_plans(&looping, None, edit).unwrap();
+        assert_eq!(top, table);
+        assert_eq!(total_frames(&table), None);
+    }
+
+    #[test]
+    fn played_part_and_pass_end_follow_the_passes_of_a_table() {
+        let table = [
+            slice(0, 0, 100, Passes::Times(3)),
+            slice(1, 100, 50, Passes::Times(1)),
+        ];
+        assert_eq!(played_part(&table, 0), vec![]);
+        assert_eq!(
+            played_part(&table, 250),
+            vec![
+                slice(0, 0, 100, Passes::Times(2)),
+                slice(0, 0, 50, Passes::Times(1))
+            ]
+        );
+        assert_eq!(
+            played_part(&table, 320),
+            vec![table[0], slice(1, 100, 20, Passes::Times(1))]
+        );
+        assert_eq!(played_part(&table, 900), table.to_vec());
+        assert_eq!(to_pass_end(&table, 250), Some(50));
+        assert_eq!(to_pass_end(&table, 300), Some(50));
+        assert_eq!(to_pass_end(&table, 350), None);
     }
 }

@@ -207,8 +207,21 @@ impl Voices {
         let mut paused = matches!(to, SeekTo::Plan { paused: true, .. });
         let mut swap_after = 0;
         let mut preview = from.0 >= openlab_core::PREVIEW_RUN_BASE;
-        let mut planned = None;
         let handed_on = matches!(to, SeekTo::Plan { .. });
+        let mut planned = match &to {
+            SeekTo::Plan {
+                planned: Some(p), ..
+            } => Some(Box::new(p.clone())),
+            _ => None,
+        };
+        let hand_over = match to {
+            SeekTo::Plan {
+                hand_over: Some(limit),
+                ..
+            } => Some(limit),
+            _ => None,
+        };
+        let mut gave_up = 0;
         let cue_file = cue_media(env.ws, cue);
         let (mut media, mut source, mut keeps_plan) = (cue_file.clone(), None, false);
         let mut fades = None;
@@ -226,7 +239,7 @@ impl Voices {
                 };
                 // A table handed on (a Video cue's seek) is the old voice's plan going on; one
                 // planned at a point of the file is planned from the cue when it is prepared.
-                if handed_on {
+                if handed_on && planned.is_none() {
                     planned = r.planned_now().cloned().map(Box::new);
                 }
                 // An Audio cue's moved voice goes on in the file this one plays (as a move to
@@ -242,6 +255,7 @@ impl Voices {
                     }
                 }
                 swap_after = r.swap_after;
+                gave_up = r.gave_up;
                 match &r.phase {
                     Phase::Playing if r.paused_at.is_some() => {
                         // Paused: silent already, so it goes at once.
@@ -275,6 +289,9 @@ impl Voices {
                 self.remove(old);
             }
         }
+        // A hand-over swaps from a voice that sounds, or there is nothing to hand over from.
+        let hand_over =
+            hand_over.filter(|_| !paused && replaces.is_some_and(|o| self.recs.contains_key(&o)));
         let (file, rest, offset) = match to {
             SeekTo::File(frame) => (Some(frame), None, 0),
             SeekTo::Plan {
@@ -309,11 +326,59 @@ impl Voices {
                 source,
                 keeps_plan,
                 planned,
+                hands_over: hand_over.is_some(),
+                swap_limit: hand_over.unwrap_or(0),
+                gave_up: if hand_over.is_some() { gave_up } else { 0 },
                 fades,
                 ..rec(cue, run, preview)
             },
         );
         self.advance_seek(id, env, fx);
+    }
+
+    /// Whether a Video cue's run `run` has a voice sounding that a hand-over to an edited plan
+    /// can swap from on a later sample (`SeekTo::Plan`'s `hand_over`): one playing, or a
+    /// hand-over already waiting to take over from one.
+    pub fn can_hand_over(&self, run: RunId) -> bool {
+        let Some(r) = self.by_run.get(&run).and_then(|id| self.recs.get(id)) else {
+            return false;
+        };
+        match &r.phase {
+            Phase::Playing => r.paused_at.is_none() && !r.retired,
+            Phase::Waiting { paused: false, .. } => {
+                r.hands_over && r.replaces.is_some_and(|o| self.recs.contains_key(&o))
+            }
+            _ => false,
+        }
+    }
+
+    /// Lets go of run `run`'s hand-over waiting to swap in, if it has one: the voice it was to
+    /// take over from keeps the run, as it was, and its cue's edit is followed again on the
+    /// next tick if `retry`. Its picture takes it back (to plan it again, or before a pause,
+    /// seek, devamp or stop of the run reaches the sound), so nothing is told.
+    pub fn withdraw_hand_over(&mut self, run: RunId, retry: bool, env: &Env<'_>, fx: &mut Effects) {
+        let Some(&id) = self.by_run.get(&run) else {
+            return;
+        };
+        let waiting = self.recs.get(&id).is_some_and(|r| {
+            r.hands_over && matches!(r.phase, Phase::Waiting { .. }) && r.replaces.is_some()
+        });
+        if waiting {
+            self.give_up_move(id, GiveUp::Withdrawn { retry }, env, fx);
+        }
+    }
+
+    /// A hand-over whose stream is not ready on the commit of its swap (or whose swap was
+    /// missed): told to its picture, which plans it a lead later, until `swap_limit`; past it,
+    /// given up.
+    fn hand_over_late(&mut self, id: VoiceId, start: SampleTime, env: &Env<'_>, fx: &mut Effects) {
+        let Some(r) = self.recs.get(&id) else {
+            return;
+        };
+        if env.now >= r.swap_limit {
+            return self.give_up_move(id, GiveUp::Late, env, fx);
+        }
+        fx.hand_overs.push((r.run, HandOver::Late(start)));
     }
 
     /// Moves the voice of run `from` to its patch's current device as run `run`
@@ -389,9 +454,10 @@ impl Voices {
         let fades = r.fades.clone();
         // A move following its cue's edited plan plays that plan.
         let replanning = plan.edited;
-        // A fade-out restarted part way goes on where it is (unless the plan is edited, so its
-        // frames left are not the old voice's); a restart reported later than this is taken on
-        // as the moved voice starts ([`Self::try_start`]).
+        // A fade-out restarted part way goes on where it is; a restart reported later than
+        // this is taken on as the moved voice starts ([`Self::try_start`]). An edited plan's
+        // frames left are not the old voice's: its restart is made as it starts, from the old
+        // voice's level then.
         let refade = r.refade.filter(|_| !replanning);
         let planned = plan.planned.take();
         r.retry_at = None;
@@ -754,9 +820,10 @@ impl Voices {
                     return;
                 }
                 Err(PrepError::Failed) if self.replaces_playing(id) => {
-                    // A move to another device (or to follow an edit to the cue's slices) whose
-                    // stream cannot be made (the open-stream limit): the old voice plays on as
-                    // it was, and the move is tried again later.
+                    // A move to another device (or to follow an edit to the cue's slices, a
+                    // Video cue's hand-over too) whose stream cannot be made (the open-stream
+                    // limit): the old voice plays on as it was, and the move is tried again
+                    // later.
                     return self.give_up_move(id, GiveUp::NoStream, env, fx);
                 }
                 Err(PrepError::Failed) => {
@@ -803,6 +870,25 @@ impl Voices {
                 if !primed && r.replaces.is_some() {
                     return self.replan_move(id, env, fx);
                 }
+            } else if r.hands_over {
+                // A hand-over to a Video cue's edited plan swaps on its sample, which its
+                // picture takes the plan on, sent once that is in the commit window. Its stream
+                // not ready then (or the swap missed, or a crossfade of the cue still playing):
+                // started late it would play again what the old voice has just played, and its
+                // picture with it. Its picture plans it a lead later instead.
+                if start >= env.now.saturating_add(env.window) {
+                    return;
+                }
+                // So is one swapping on or after a loop left or an end moved that the mixer has
+                // not reported yet: how the old voice's fade-out restarts there is what the new
+                // one goes on from.
+                let wait = seconds_to_samples(MOVE_LEAD, env.rate);
+                let refade_due = (r.replaces)
+                    .and_then(|o| self.recs.get(&o))
+                    .is_some_and(|o| o.refade_unknown(start, env.now, wait));
+                if !primed || start < env.now || start < r.swap_after || refade_due {
+                    return self.hand_over_late(id, start, env, fx);
+                }
             } else {
                 let limit = start.saturating_add(seconds_to_samples(SEEK_PRIME_WAIT, env.rate));
                 if !primed && env.now < limit {
@@ -814,17 +900,33 @@ impl Voices {
             }
         }
         // A move to another device goes on with the fade-out restart its old voice plays now
-        // (reported since the move was made, or as it was then if that voice has gone); a
-        // move to an edited plan, a seek or a start plays the plain fade-out.
-        let refade = self
-            .recs
-            .get(&id)
-            .and_then(|r| match r.relocated && !r.replanned {
-                true => (r.moved_from)
+        // (reported since the move was made, or as it was then if that voice has gone). A
+        // move to an edited plan (a Video cue's hand-over too) taking over from a voice whose
+        // fade-out restarted starts its own from that voice's level at the swap, over the
+        // frames its new plan has left. A seek or a start plays the plain fade-out.
+        let refade = self.recs.get(&id).and_then(|r| {
+            if r.relocated && !r.replanned {
+                return (r.moved_from)
                     .and_then(|o| self.recs.get(&o))
-                    .map_or(r.refade, |o| o.refade),
-                false => None,
-            });
+                    .map_or(r.refade, |o| o.refade);
+            }
+            let old = match (r.replanned, r.hands_over) {
+                (true, _) => r.moved_from,
+                (false, true) => r.replaces,
+                (false, false) => None,
+            };
+            let o = self.recs.get(&old?)?;
+            let Phase::Waiting {
+                prepared: Some(p),
+                start: Some(start),
+                ..
+            } = &r.phase
+            else {
+                return None;
+            };
+            let table = (p.stream.slices.as_slice(), p.scale.local_rate());
+            o.refade_onto((*start).max(env.now), table)
+        });
         let Some(r) = self.recs.get_mut(&id) else {
             return;
         };
@@ -872,6 +974,7 @@ impl Voices {
         if r.moved {
             r.swap_after = at.saturating_add(swap_fade.frames);
         }
+        let handed_over = std::mem::take(&mut r.hands_over);
         // In the new voice's frames (its device's rate), as it is handed to it.
         let local = scale.local_rate();
         let refade = refade.map(|(f, rate)| Refade {
@@ -921,6 +1024,11 @@ impl Voices {
                 if r.moved && !r.relocated && r.rest.is_some() && at > start {
                     let late = i64::try_from(at - start).unwrap_or(i64::MAX);
                     fx.late.push((run, at, late));
+                }
+                // A hand-over swaps in on its own sample (`at == start`): its picture takes the
+                // edited plan there.
+                if handed_over {
+                    fx.hand_overs.push((run, HandOver::Swapped(at)));
                 }
                 let delay = r.delay;
                 let preview = r.preview;
@@ -1042,16 +1150,29 @@ impl Voices {
     /// never tried again, and told once for the voice that plays on: in the run the seek
     /// began, which the cue engine counts from the seek's start.
     fn give_up_move(&mut self, id: VoiceId, why: GiveUp, env: &Env<'_>, fx: &mut Effects) {
-        let failed = !matches!(why, GiveUp::Ended | GiveUp::Reread);
+        let failed = !matches!(
+            why,
+            GiveUp::Ended | GiveUp::Reread | GiveUp::Withdrawn { .. }
+        );
         let now = env.now;
         let Some(r) = self.remove(id) else {
             return;
         };
-        // A seek's: the sample the cue engine counts its run from.
+        // A seek's: the sample the cue engine counts its run from. A hand-over moves no run.
         let seek = match r.phase {
-            Phase::Waiting { start, .. } if !r.relocated => start,
+            Phase::Waiting { start, .. } if !r.relocated && !r.hands_over => start,
             _ => None,
         };
+        // A hand-over given up here: its picture keeps the old plan with the old voice. One its
+        // picture took back itself is not told (it may already wait for another).
+        if r.hands_over
+            && !matches!(why, GiveUp::Withdrawn { .. })
+            && let Phase::Waiting {
+                start: Some(start), ..
+            } = r.phase
+        {
+            fx.hand_overs.push((r.run, HandOver::Dropped(start)));
+        }
         let devamps = match r.phase {
             Phase::Waiting { queue, .. } => queue
                 .into_iter()
@@ -1087,6 +1208,7 @@ impl Voices {
             let backoff = || seconds_to_samples(MOVE_RETRY, env.rate) << r.gave_up.min(4);
             let wait = match why {
                 GiveUp::Ended | GiveUp::Lost { retry: false } => None,
+                GiveUp::Withdrawn { retry } => retry.then_some(0),
                 GiveUp::Late | GiveUp::NoStream | GiveUp::Lost { retry: true } => Some(backoff()),
                 GiveUp::Reread => Some(0),
             };
@@ -1198,7 +1320,7 @@ impl Voices {
             return false;
         }
         let other = other_file(r, env);
-        let seek = !r.relocated;
+        let seek = !r.relocated && !r.hands_over;
         // A seek is not tried again: the operator asks for another if they like.
         let retry = !seek && matches!(other, Other::Probing);
         let playing = r.replaces.filter(|o| self.recs.contains_key(o));
