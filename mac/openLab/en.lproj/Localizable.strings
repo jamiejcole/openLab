@@ -1589,7 +1589,7 @@
 
 "paste.presets" = "Quick sets:";
 "paste.spaceHint" = "Space ticks the highlighted row";
-"paste.default" = "Start with:";
+"paste.default" = "Begin:";
 "paste.preset.all" = "every box";
 "paste.preset.clear" = "untick all";
 "paste.preset.previous" = "last applied set";

@@ -408,7 +408,8 @@ final class PastePresetRow: NSView {
         let keyLabel = NSTextField(labelWithString: preset.key)
         let name = loc(preset.titleKey)
         let title = NSTextField(
-            labelWithString: preset == .clear ? name.capitalized : String(format: loc("paste.preset.toggle"), name))
+            labelWithString: preset == .clear
+                ? name.prefix(1).uppercased() + name.dropFirst() : String(format: loc("paste.preset.toggle"), name))
         setAccessibilityLabel(title.stringValue)
         for l in [keyLabel, title] {
             l.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
