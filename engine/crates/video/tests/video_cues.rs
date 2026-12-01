@@ -6898,6 +6898,65 @@ fn integrated_fades_shape_the_sound_with_the_picture() {
     expect_state(&s, 1, CueState::Idle, "");
 }
 
+/// A slice edit during a Video cue's fade in hands its sound the edited plan with the fades
+/// its run started with: the sound goes on rising from where the fade in is (never back to
+/// silence, never straight to full), the picture's opacity with it, and the new plan's end
+/// fades out as the cue says. A linear 1 s fade in; at 0.3 s the first second is set to play
+/// twice: the hand-over swaps a lead later, inside the fade in.
+#[test]
+fn a_slice_edit_during_the_fade_in_hands_the_sound_on_with_its_fades() {
+    use openlab_core::PlayCount;
+    let dir = tempfile::tempdir().unwrap();
+    let movie = sound_movie!(dir.path(), "clip.mov", (50, 25), "pcm:2:48000");
+    let linear = |duration| openlab_core::FadeSpec {
+        duration,
+        curve: openlab_core::FadeCurve::Linear,
+    };
+    let mut s = video_show(vec![timed_sounding_cue(1, &movie, |t| {
+        t.fade_in = linear(1.0);
+        t.fade_out = linear(0.5);
+    })]);
+    let at = go(&mut s);
+    run_to(&mut s, at + samples(0.3));
+    set_slices(&mut s, 1, &[(1.0, PlayCount::from(2))], PlayCount::ONCE);
+    // Where in the file the new plan is `t` seconds after GO: the first second twice, then on.
+    let plan = |t: f64| if t < 1.0 { t } else { t - 1.0 };
+    run_to(&mut s, at + samples(0.75) + BLOCK);
+    let rising = red_at(&mut s);
+    run_to(&mut s, at + samples(1.5) + BLOCK);
+    let full = red_at(&mut s);
+    assert!(
+        (f64::from(rising) / f64::from(full) - 0.75).abs() <= 0.08,
+        "the picture three quarters into the fade in: {rising} of {full}"
+    );
+    let end = at + samples(3.0);
+    run_to(&mut s, end + 2 * BLOCK);
+    expect_state(&s, 1, CueState::Idle, "ended with the new plan");
+    // The level heard `t` seconds after GO: output 1 holds the file's second, one over 2048 a
+    // step, at unity.
+    let level = |t: f64| {
+        let (_, second) = outputs_at(&s, at + samples(t));
+        f64::from(second) * 2048.0 / (plan(t).floor() + 1.0)
+    };
+    for (t, want) in [
+        (0.25, 0.25),
+        (0.6, 0.6),
+        (0.75, 0.75),
+        (0.9, 0.9),
+        (1.5, 1.0),
+        (2.25, 1.0),
+        (2.75, 0.5),
+    ] {
+        let got = level(t);
+        assert!(
+            (got - want).abs() < 0.01,
+            "{t} s after GO the sound is at {got} of its level, not {want}"
+        );
+    }
+    heard_as(&s, at, (1.0, 2.5), plan, "the edited plan");
+    assert_eq!(s.stalls(), 0);
+}
+
 /// Flow 8 (e): GO while the file's probe is still pending → picture and sound start late,
 /// together, from the top.
 #[test]
