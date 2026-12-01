@@ -271,6 +271,7 @@ impl DocCx<'_> {
             warnings,
             late,
             pictured,
+            hand_overs,
         } = fx;
         // Of a Video cue's voice only failures are passed on: its run's length, end and
         // devamp are its picture's to tell. Dropped here, where every report of the voices
@@ -287,6 +288,10 @@ impl DocCx<'_> {
         }
         for (run, at, frames) in late {
             self.picture_late(run, at, frames, &mut feedback);
+        }
+        // After the late ones: a picture takes its hand-over from where those leave it.
+        for (run, news) in hand_overs {
+            self.picture_hand_over(run, news, &mut feedback);
         }
         for message in warnings {
             self.log(LogLevel::Warn, message);

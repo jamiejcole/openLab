@@ -140,6 +140,20 @@ impl DocCx<'_> {
         });
     }
 
+    /// Whether the sound of a Video cue's run `run` can take its picture's edited plan over on
+    /// a later sample (`Voices::can_hand_over`).
+    pub(super) fn sound_can_hand_over(&self, run: RunId) -> bool {
+        self.doc.voices.can_hand_over(run)
+    }
+
+    /// Lets go of the hand-over waiting for the sound of a Video cue's run `run`
+    /// (`Voices::withdraw_hand_over`).
+    pub(super) fn withdraw_sound_hand_over(&mut self, run: RunId, retry: bool, fx: &mut Effects) {
+        self.on_sound(fx, |voices, env, own| {
+            voices.withdraw_hand_over(run, retry, env, own);
+        });
+    }
+
     /// Runs `act` on the doc's voices; of what it reports, the run's length, end and devamp
     /// are left to the picture.
     fn on_sound(
@@ -174,6 +188,7 @@ impl DocCx<'_> {
         fx.reprobe.append(&mut own.reprobe);
         fx.warnings.append(&mut own.warnings);
         fx.late.append(&mut own.late);
+        fx.hand_overs.append(&mut own.hand_overs);
     }
 
     /// Whether `input` tells the length, end or devamp of a run that a picture tells them

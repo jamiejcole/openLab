@@ -6284,8 +6284,9 @@ fn a_slice_removed_just_before_the_end_of_a_pass_takes_over_on_that_end_in_pictu
 }
 
 /// A slice edit whose sound's new stream is slow to open (held 0.15 s, past the hand-over):
-/// the old sound plays on meanwhile, and once the new one swaps in the picture is put back to
-/// meet it, so the two go on forward together from the point and end together.
+/// picture and sound play on with the old plan meanwhile, and both take the new one on the
+/// sample the new stream swaps in, so the two go on forward together, where the new plan
+/// says (nothing played twice), and end together.
 #[test]
 fn a_slice_edit_whose_sound_is_slow_to_open_keeps_picture_and_sound_together() {
     use openlab_core::PlayCount;
@@ -6311,8 +6312,8 @@ fn a_slice_edit_whose_sound_is_slow_to_open_keeps_picture_and_sound_together() {
     release(&movie);
     run_to(&mut s, at + samples(2.3));
     let sound = in_step(&mut s, RATE, 25.0, "after the swap");
-    // On forward (1.3 s into the file, less what the slow open held it back), not looped back.
-    assert!(sound > 1.0 && sound < 1.3, "the sound at {sound} s");
+    // On forward (1.3 s into the file), not looped back nor held back by the slow open.
+    assert!((sound - 1.3).abs() < 0.01, "the sound at {sound} s");
     run_to(&mut s, at + samples(2.9));
     expect_state(&s, 1, CueState::Running, "still playing");
     in_step(&mut s, RATE, 25.0, "near the end");
@@ -6330,6 +6331,198 @@ fn a_slice_edit_whose_sound_is_slow_to_open_keeps_picture_and_sound_together() {
         2.0 - 100.0 / f64::from(RATE),
         "the file's end last",
     );
+}
+
+/// Where a movie with slices 0–0.5 s once and 0.5–1 s looping is `t` seconds after its GO,
+/// once the marker ending the loop is removed before 2 s: on forward from where it is.
+fn loop_then_forward(t: f64) -> f64 {
+    if t < 0.5 { t } else if t < 1.5 { 0.5 + (t - 0.5) % 0.5 } else { t - 1.0 }
+}
+
+/// A slice edit whose sound's new stream opens only 0.2 s after it, past the first hand-over
+/// planned for it: the hand-over moves on until that stream is ready, picture and sound playing
+/// on meanwhile, and neither ever goes back over what it has shown or played. Every frame shown
+/// across the hand-over is at or after the one before it, and the sound is where the plan says
+/// on every hundredth of a second (one going back would be heard twice).
+#[test]
+fn a_slice_edit_whose_sound_is_slow_to_open_never_shows_or_plays_anything_twice() {
+    use openlab_core::PlayCount;
+    let dir = tempfile::tempdir().unwrap();
+    let movie = sound_movie!(dir.path(), "clip.mov", (50, 25), "pcm:2:48000");
+    let ws = workspace(vec![timed_sounding_cue(1, &movie, |t| {
+        t.slices = markers(&[(0.5, PlayCount::ONCE), (1.0, PlayCount::Endless)]);
+    })]);
+    let mut s = video_show_config(
+        ws,
+        &[],
+        |_| {},
+        |c| {
+            c.prime_cues = 0;
+            c.streamer.before_open = gated_open;
+        },
+    );
+    let at = go(&mut s);
+    run_to(&mut s, at + samples(1.605));
+    s.take_outbound();
+    gate(&movie);
+    set_slices(&mut s, 1, &[(0.5, PlayCount::ONCE)], PlayCount::ONCE);
+    // Looked at every 20 ms while the stream is held, and on after it opens.
+    let mut frames = Vec::new();
+    for k in 1..=10 {
+        s.run_unsettled(at + samples(1.605 + 0.02 * f64::from(k)) - s.now());
+        frames.push(on_stage(&mut s, "while the stream is held"));
+    }
+    release(&movie);
+    frames.extend(frames_between(&mut s, at, 1.825, 2.405, 0.02));
+    assert!(
+        frames.windows(2).all(|w| w[0] <= w[1]),
+        "a frame shown again: {frames:?}"
+    );
+    in_step(&mut s, RATE, 25.0, "after the hand-over");
+    s.run(samples(0.1));
+    heard_as(&s, at, (0.0, 2.45), loop_then_forward, "slow to open");
+    assert!(
+        !notices(&mut s).iter().any(|c| c == "move_delayed"),
+        "it was ready in time"
+    );
+    assert_eq!(s.stalls(), 0);
+}
+
+/// A slice edit whose sound cannot take the new plan (its stream cannot be made at the
+/// open-stream limit, or is not ready within its wait): picture and sound both play on with
+/// the old plan, still looping together, and the operator is told why; the cue is not broken.
+/// A stream that is ready later takes the edit then, picture and sound together.
+#[test]
+fn a_slice_edit_whose_sound_cannot_follow_leaves_picture_and_sound_on_their_old_plan() {
+    use openlab_core::PlayCount;
+    let dir = tempfile::tempdir().unwrap();
+    let movie = sound_movie!(dir.path(), "clip.mov", (50, 25), "pcm:2:48000");
+    let looping = |t: &mut openlab_core::VideoTiming| {
+        t.slices = markers(&[(0.5, PlayCount::ONCE), (1.0, PlayCount::Endless)]);
+    };
+    let old_plan = |t: f64| if t < 0.5 { t } else { 0.5 + (t - 0.5) % 0.5 };
+    for no_stream in [true, false] {
+        let what = if no_stream { "no stream" } else { "never ready" };
+        let ws = workspace(vec![timed_sounding_cue(1, &movie, looping)]);
+        let mut s = video_show_config(
+            ws,
+            &[],
+            |_| {},
+            |c| {
+                c.prime_cues = 0;
+                c.streamer.before_open = gated_open;
+                if no_stream {
+                    c.streamer.max_streams = 1;
+                }
+            },
+        );
+        let at = go(&mut s);
+        run_to(&mut s, at + samples(1.625));
+        s.take_outbound();
+        if !no_stream {
+            gate(&movie);
+        }
+        set_slices(&mut s, 1, &[(0.5, PlayCount::ONCE)], PlayCount::ONCE);
+        if no_stream {
+            // Back to 0.5 s where the loop's pass ends, picture and sound.
+            let frames = frames_between(&mut s, at, 1.94, 2.06, 0.04);
+            assert_eq!(frames, vec![23, 24, 13, 14], "{what}: still looping");
+            run_to(&mut s, at + samples(2.3));
+            let sound = in_step(&mut s, RATE, 25.0, what);
+            assert!((sound - 0.8).abs() < 0.01, "{what}: the sound at {sound} s");
+            s.run(samples(0.1));
+            heard_as(&s, at, (0.0, 2.35), old_plan, what);
+        } else {
+            // Past the hand-over's wait (and the loop's seam at 2 s) before it opens.
+            s.run_unsettled(samples(0.45));
+            release(&movie);
+            s.run(samples(0.1));
+            heard_as(&s, at, (0.0, 2.05), old_plan, what);
+            // Tried again once it is ready: both on forward from where they are.
+            run_to(&mut s, at + samples(3.0));
+            let sound = in_step(&mut s, RATE, 25.0, &format!("{what}: tried again"));
+            assert!(sound > 1.0, "{what}: on forward at {sound} s");
+        }
+        expect_state(&s, 1, CueState::Running, what);
+        let told: Vec<(String, String)> = (notice_texts(&mut s).into_iter())
+            .filter(|(code, _)| code == "move_delayed")
+            .collect();
+        assert_eq!(told.len(), 1, "{what}: {told:?}");
+        let cause = if no_stream { "could not be streamed" } else { "in time" };
+        assert!(told[0].1.contains(cause), "{what}: {told:?}");
+        assert_eq!(s.stalls(), 0, "{what}");
+    }
+}
+
+/// A slice edit, then a pause or a devamp of the cue before picture and sound have taken it
+/// over: the pause holds both where they are and the resume plays the new plan from there,
+/// together; the devamp leaves the loop under way at the end of its pass with both, and the
+/// new slices after it follow, as if it had come before the edit.
+#[test]
+fn a_pause_or_a_devamp_before_a_slice_edit_is_taken_over_keeps_picture_and_sound_together() {
+    use openlab_core::PlayCount;
+    let dir = tempfile::tempdir().unwrap();
+    let movie = sound_movie!(dir.path(), "clip.mov", (50, 25), "pcm:2:48000");
+    // Paused in the loop's third pass, 25 ms after the marker ending it is removed (the
+    // hand-over is a tenth of a second after the edit): on the resume, forward from there.
+    let mut s = video_show(vec![timed_sounding_cue(1, &movie, |t| {
+        t.slices = markers(&[(0.5, PlayCount::ONCE), (1.0, PlayCount::Endless)]);
+    })]);
+    let at = go(&mut s);
+    run_to(&mut s, at + samples(1.6));
+    set_slices(&mut s, 1, &[(0.5, PlayCount::ONCE)], PlayCount::ONCE);
+    s.run(samples(0.025));
+    s.transport(TransportAction::Pause { cue: id(1) });
+    let paused = s.now();
+    s.run(samples(0.2));
+    expect_state(&s, 1, CueState::Paused, "paused");
+    s.transport(TransportAction::Resume { cue: id(1) });
+    let gap = s.now() - paused;
+    run_to(&mut s, at + gap + samples(2.3));
+    let sound = in_step(&mut s, RATE, 25.0, "after the resume");
+    assert!((sound - 1.3).abs() < 0.01, "on forward: {sound}");
+    // Devamped 25 ms after a marker is added in the last slice and the slice after it set to
+    // loop, in the loop's third pass (1.2–1.6 s after GO).
+    let mut s = video_show(vec![
+        timed_sounding_cue(1, &movie, |t| {
+            t.slices = markers(&[(0.4, PlayCount::ONCE), (0.8, PlayCount::Endless)]);
+        }),
+        devamp_cue(2),
+    ]);
+    let at = go(&mut s);
+    run_to(&mut s, at + samples(1.3));
+    set_slices(
+        &mut s,
+        1,
+        &[
+            (0.4, PlayCount::ONCE),
+            (0.8, PlayCount::Endless),
+            (1.4, PlayCount::ONCE),
+        ],
+        PlayCount::Endless,
+    );
+    s.run(samples(0.025));
+    start(&mut s, 2);
+    // 0.8–1.4 s once from 1.6 s, then 1.4–2 s looping from 2.2 s.
+    let plan = |t: f64| {
+        if t < 0.4 {
+            t
+        } else if t < 1.6 {
+            0.4 + (t - 0.4) % 0.4
+        } else if t < 2.2 {
+            0.8 + (t - 1.6)
+        } else {
+            1.4 + (t - 2.2) % 0.6
+        }
+    };
+    let frames = frames_between(&mut s, at, 2.74, 2.86, 0.04);
+    assert_eq!(frames, vec![48, 49, 35, 36], "the new loop's seam");
+    run_to(&mut s, at + samples(3.1));
+    in_step(&mut s, RATE, 25.0, "in the new loop");
+    s.run(samples(0.1));
+    heard_as(&s, at, (0.0, 3.1), plan, "edited, then devamped");
+    expect_state(&s, 1, CueState::Running, "looping");
+    assert_eq!(s.stalls(), 0);
 }
 
 /// A devamp under way when the slices are edited still leaves its loop at the end of the pass

@@ -67,6 +67,23 @@ pub struct Effects {
     /// those reports of a Video cue's voice can be dropped wherever they were made: the
     /// picture alone tells them, once.
     pub pictured: Vec<(Option<SampleTime>, Input)>,
+    /// What became of the hand-overs of Video cues' runs to their cues' edited slices
+    /// ([`SeekTo::Plan`]'s `hand_over`), for their pictures to follow.
+    pub hand_overs: Vec<(RunId, HandOver)>,
+}
+
+/// What became of a Video cue's sound handed its picture's edited plan on a swap sample (the
+/// sample is the hand-over's, so news of one replaced since is told apart).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HandOver {
+    /// The moved voice swaps in on that sample: the picture takes the plan there.
+    Swapped(SampleTime),
+    /// Its stream was not ready by the swap's commit: nothing was sent, the old voice plays on,
+    /// and the picture plans the hand-over again a lead later.
+    Late(SampleTime),
+    /// Given up (its stream never got ready in time, could not be made, or its file is lost):
+    /// the old voice plays on with the run, picture and sound on their old plan.
+    Dropped(SampleTime),
 }
 
 impl Effects {
@@ -268,6 +285,10 @@ pub struct VoiceRec {
     /// A move following its cue's edited plan whose table starts on a seam of that plan at the
     /// swap (a loop set to end where the sound is then): the voices swap with no crossfade.
     hard_swap: bool,
+    /// A Video cue's seek handing it its picture's edited plan (`SeekTo::Plan`'s `hand_over`):
+    /// it swaps in on its start exactly, once that is in the commit window, or tells its
+    /// picture it is late; given up at `swap_limit`.
+    hands_over: bool,
 }
 
 /// Frames of a voice's device against frames of the master clock. Every conversion between a
@@ -359,13 +380,18 @@ pub enum SeekTo {
     /// `offset` frames into its action, so picture and sound go on in one plan; `paused` while
     /// its picture is held there (the moved voice waits for the resume, even with no voice
     /// left to move). `planned`: what that plan is planned from now, when its cue's slices or
-    /// counts were edited (else the voice it moves from keeps its own).
+    /// counts were edited (else the voice it moves from keeps its own). `hand_over`: a playing
+    /// picture takes the edited plan only once its sound does, so the moved voice swaps in on
+    /// its sample exactly or not at all (never late, which would put the picture back over
+    /// what it has shown): a stream not ready then is told ([`HandOver::Late`]) until this
+    /// sample, then given up.
     Plan {
         table: Vec<Slice>,
         rate: u32,
         offset: u64,
         paused: bool,
         planned: Option<Planned>,
+        hand_over: Option<SampleTime>,
     },
 }
 
@@ -642,6 +668,9 @@ enum GiveUp {
     /// the file was moved): the old voice reads that from now on, and the move is tried again
     /// at once, untold.
     Reread,
+    /// A Video cue's hand-over its picture takes back (planned again, or something else came
+    /// for the run first): untold, and tried again at once if `retry`.
+    Withdrawn { retry: bool },
 }
 
 /// Why a voice could not be prepared.
@@ -1014,6 +1043,7 @@ fn rec(cue: CueId, run: RunId, preview: bool) -> VoiceRec {
         scale: Scale::new(1, 1),
         planned: None,
         hard_swap: false,
+        hands_over: false,
     }
 }
 

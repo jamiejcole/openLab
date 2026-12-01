@@ -349,11 +349,12 @@ impl Voices {
     }
 
     /// Whether waiting record `id` is a move to another device (or to follow its cue's edited
-    /// plan) of a voice that still plays: given up, that voice plays on.
+    /// plan, a Video cue's hand-over too) of a voice that still plays: given up, that voice
+    /// plays on.
     pub(super) fn replaces_playing(&self, id: VoiceId) -> bool {
         self.recs
             .get(&id)
-            .filter(|r| r.relocated)
+            .filter(|r| r.relocated || r.hands_over)
             .and_then(|r| r.replaces)
             .is_some_and(|o| self.recs.contains_key(&o))
     }

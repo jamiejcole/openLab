@@ -41,6 +41,9 @@ impl DocCx<'_> {
             return;
         }
         let mut fx = Effects::default();
+        for &cue in &footprint.edited {
+            self.hand_back_for_end(cue, &mut fx);
+        }
         {
             let floor = self.stop_floor();
             let engine = self.doc.model.engine();
