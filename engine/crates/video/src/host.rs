@@ -2193,6 +2193,7 @@ pub(crate) mod tests {
                 still: false,
                 offset: 0.0,
                 geometry: VideoGeometry::default(),
+                text: None,
             },
         )
     }
@@ -2785,6 +2786,7 @@ pub(crate) mod tests {
                 still: true,
                 offset: 0.0,
                 geometry: VideoGeometry::default(),
+                text: None,
             },
         );
         assert_eq!(failed(&out), vec![(1, "cannot open this".to_owned())]);

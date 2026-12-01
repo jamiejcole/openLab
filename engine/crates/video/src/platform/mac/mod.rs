@@ -26,9 +26,9 @@ mod media;
 mod monitor;
 mod probe;
 mod stage_view;
-mod text;
 #[cfg(feature = "test-support")]
 mod testmedia;
+mod text;
 
 use std::cell::RefCell;
 use std::collections::HashMap;

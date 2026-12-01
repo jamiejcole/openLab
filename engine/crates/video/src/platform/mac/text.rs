@@ -11,8 +11,8 @@ use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2_app_kit::{
     NSColor, NSFont, NSFontAttributeName, NSForegroundColorAttributeName, NSGraphicsContext,
-    NSLineBreakMode, NSMutableParagraphStyle, NSParagraphStyleAttributeName, NSStringNSExtendedStringDrawing,
-    NSStringDrawingOptions, NSTextAlignment,
+    NSLineBreakMode, NSMutableParagraphStyle, NSParagraphStyleAttributeName,
+    NSStringDrawingOptions, NSStringNSExtendedStringDrawing, NSTextAlignment,
 };
 use objc2_core_foundation::{CFRetained, CGFloat, CGPoint, CGRect, CGSize};
 use objc2_core_graphics::{
@@ -79,8 +79,8 @@ pub fn render(spec: &TextPicture) -> Result<((u32, u32), Vec<u8>), String> {
         )
     };
     let objects: [Retained<AnyObject>; 3] = [
-        Retained::into_super(Retained::into_super(font)).into(),
-        Retained::into_super(Retained::into_super(ink)).into(),
+        Retained::into_super(Retained::into_super(font)),
+        Retained::into_super(Retained::into_super(ink)),
         Retained::into_super(Retained::into_super(style)).into(),
     ];
     let attributes: Retained<NSDictionary<NSString, AnyObject>> =
@@ -91,7 +91,12 @@ pub fn render(spec: &TextPicture) -> Result<((u32, u32), Vec<u8>), String> {
     let room = CGSize::new(spec.width.map_or(UNBOUNDED, f64::from), UNBOUNDED);
     // SAFETY: a measure of a string with valid attributes; the result is checked below.
     let bounds = unsafe {
-        string.boundingRectWithSize_options_attributes_context(room, options, Some(&attributes), None)
+        string.boundingRectWithSize_options_attributes_context(
+            room,
+            options,
+            Some(&attributes),
+            None,
+        )
     };
     if !(bounds.size.width.is_finite() && bounds.size.height.is_finite()) {
         return Err("invalid size".into());
@@ -178,7 +183,7 @@ mod tests {
         // BGRA of the background in a corner; the text colour somewhere inside.
         assert_eq!(at(&px, w, 0, 0), [255, 0, 0, 255]);
         assert!(
-            px.as_chunks::<4>().0.iter().any(|p| *p == [0, 0, 255, 255]),
+            px.as_chunks::<4>().0.contains(&[0, 0, 255, 255]),
             "red text on the blue"
         );
         let wide = TextPicture {

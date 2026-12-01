@@ -123,9 +123,11 @@ impl CueEngine {
             if !seen.insert(c.id) {
                 continue;
             }
-            let Some(base) = c.kind.levels() else {
+            // A Text cue has a picture and no sound: only its picture values move.
+            let base = c.kind.levels();
+            if base.is_none() && !matches!(c.kind, CueKind::Text { .. }) {
                 continue;
-            };
+            }
             let outputs = level::cue_outputs(ws, &c.kind);
             let wanted =
                 level::fade_targets(levels, &c.kind, outputs, (!relative).then_some(limits));
@@ -162,7 +164,7 @@ impl CueEngine {
                     .levels
                     .get(&param)
                     .map(|l| l.value(start))
-                    .or_else(|| level::model_gain(base, param, outputs))
+                    .or_else(|| base.and_then(|b| level::model_gain(b, param, outputs)))
                     .unwrap_or(0.0);
                 // Relative: the level moves by the fade's dB from where it is now (so a silent
                 // level stays silent and is left alone), within the workspace limits.

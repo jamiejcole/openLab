@@ -53,8 +53,12 @@ fn example_older() -> Workspace {
     for list in &mut ws.cue_lists {
         // Cue-list numbers are an optional key only the current example has.
         list.number = None;
-        list.cues
-            .retain(|c| !matches!(c.kind, CueKind::Video { .. } | CueKind::Text { .. } | CueKind::Target { .. }));
+        list.cues.retain(|c| {
+            !matches!(
+                c.kind,
+                CueKind::Video { .. } | CueKind::Text { .. } | CueKind::Target { .. }
+            )
+        });
     }
     for output in ws.patches.iter_mut().flat_map(|p| p.outputs.iter_mut()) {
         output.name.clear();

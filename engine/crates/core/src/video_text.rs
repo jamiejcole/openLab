@@ -140,7 +140,8 @@ impl TextStyle {
             DEFAULT_FONT.clone_into(&mut self.font);
             changed.push("font");
         }
-        if !(self.font_size.is_finite() && (MIN_FONT_SIZE..=MAX_FONT_SIZE).contains(&self.font_size))
+        if !(self.font_size.is_finite()
+            && (MIN_FONT_SIZE..=MAX_FONT_SIZE).contains(&self.font_size))
         {
             self.font_size = if self.font_size.is_finite() {
                 self.font_size.clamp(MIN_FONT_SIZE, MAX_FONT_SIZE)
@@ -192,20 +193,16 @@ impl TextStyle {
     /// pixels. Never true for a picture that would play (QLab 5 manual p. 224, "invalid
     /// size").
     pub fn size_invalid(&self) -> bool {
-        let lines = self
-            .text
-            .split('\n')
-            .take(MAX_LINES_COUNTED)
-            .count()
-            .max(1);
+        let lines = self.text.split('\n').take(MAX_LINES_COUNTED).count().max(1);
         // At least the size of each line, whatever the font; wrapped lines only add to it.
         let height = lines as f64 * self.font_size * self.line_spacing;
         if height > f64::from(MAX_VIDEO_PIXELS) {
             return true;
         }
         // A width is at most `MAX_TEXT_WIDTH` after repair, so it fits a `u32`.
-        self.width
-            .is_some_and(|w| !picture_size_plays(w.ceil().max(1.0) as u32, height.ceil().max(1.0) as u32))
+        self.width.is_some_and(|w| {
+            !picture_size_plays(w.ceil().max(1.0) as u32, height.ceil().max(1.0) as u32)
+        })
     }
 }
 
@@ -261,15 +258,19 @@ mod tests {
 
     #[test]
     fn a_picture_beyond_the_stage_limits_is_an_invalid_size_and_a_normal_one_is_not() {
-        let mut s = TextStyle::default();
-        s.width = Some(600.0);
+        let mut s = TextStyle {
+            width: Some(600.0),
+            ..TextStyle::default()
+        };
         assert!(!s.size_invalid());
         s.width = Some(1e9);
         assert!(s.size_invalid());
-        s.width = None;
-        s.font_size = 1000.0;
-        s.text = "a\n".repeat(30);
-        assert!(s.size_invalid(), "31 lines of 1000 pixels");
+        let tall = TextStyle {
+            font_size: 1000.0,
+            text: "a\n".repeat(30),
+            ..TextStyle::default()
+        };
+        assert!(tall.size_invalid(), "31 lines of 1000 pixels");
     }
 
     #[test]

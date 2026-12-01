@@ -1151,7 +1151,10 @@ fn a_text_cues_text_and_style_are_set_one_field_at_a_time_undone_and_redone() {
     history
         .execute(&mut ws, set(1, fields(&[("background", json!(null))])))
         .unwrap();
-    assert_eq!((style(&ws, 1).width, style(&ws, 1).background), (None, None));
+    assert_eq!(
+        (style(&ws, 1).width, style(&ws, 1).background),
+        (None, None)
+    );
     // One undo step per edit, back to the start and forward again.
     for _ in 0..edits.len() + 2 {
         assert!(history.undo(&mut ws).unwrap());
@@ -1161,7 +1164,11 @@ fn a_text_cues_text_and_style_are_set_one_field_at_a_time_undone_and_redone() {
         assert!(history.redo(&mut ws).unwrap());
     }
     assert_eq!(style(&ws, 1).align, TextAlign::Right);
-    assert_eq!(style(&ws, 2), TextStyle::default(), "the other cue is untouched");
+    assert_eq!(
+        style(&ws, 2),
+        TextStyle::default(),
+        "the other cue is untouched"
+    );
 }
 
 /// A Text cue's geometry and stage are a Video cue's: the same fields, limits and refusals.
@@ -1169,8 +1176,11 @@ fn a_text_cues_text_and_style_are_set_one_field_at_a_time_undone_and_redone() {
 fn a_text_cues_geometry_and_stage_are_edited_as_a_video_cues_are() {
     use serde_json::json;
     let mut ws = text_ws();
-    ws.apply(set(1, fields(&[("opacity", json!(0.4)), ("layer", json!(7))])))
-        .unwrap();
+    ws.apply(set(
+        1,
+        fields(&[("opacity", json!(0.4)), ("layer", json!(7))]),
+    ))
+    .unwrap();
     ws.apply(set(
         1,
         fields(&[
@@ -1189,7 +1199,10 @@ fn a_text_cues_geometry_and_stage_are_edited_as_a_video_cues_are() {
         }
         other => panic!("{other:?}"),
     }
-    refused_value(ws.apply(set(1, fields(&[("opacity", json!(3.0))]))), "opacity");
+    refused_value(
+        ws.apply(set(1, fields(&[("opacity", json!(3.0))]))),
+        "opacity",
+    );
     ws.apply(set(
         1,
         CueProperty::Stage {
@@ -1198,9 +1211,10 @@ fn a_text_cues_geometry_and_stage_are_edited_as_a_video_cues_are() {
     ))
     .unwrap();
     // A field a Video cue has and a Text cue has not is refused.
-    assert!(ws
-        .apply(set(1, fields(&[("hold_at_end", json!(true))])))
-        .is_err());
+    assert!(
+        ws.apply(set(1, fields(&[("hold_at_end", json!(true))])))
+            .is_err()
+    );
 }
 
 /// Every limit of the text and style applies on every path that makes or changes a Text cue:
@@ -1210,12 +1224,18 @@ fn every_path_that_makes_a_text_cue_refuses_a_bad_text_or_style() {
     use serde_json::json;
     type Edit = Box<dyn Fn(&mut TextStyle)>;
     let cases: Vec<(&str, Edit)> = vec![
-        ("text", Box::new(|s| s.text = "x".repeat(MAX_TEXT_CUE_BYTES + 1))),
+        (
+            "text",
+            Box::new(|s| s.text = "x".repeat(MAX_TEXT_CUE_BYTES + 1)),
+        ),
         ("font", Box::new(|s| s.font = String::new())),
         ("font_size", Box::new(|s| s.font_size = 5000.0)),
         ("font_size", Box::new(|s| s.font_size = f64::NAN)),
         ("text_colour", Box::new(|s| s.text_colour = "red".into())),
-        ("background", Box::new(|s| s.background = Some("#12".into()))),
+        (
+            "background",
+            Box::new(|s| s.background = Some("#12".into())),
+        ),
         ("align", Box::new(|s| s.align = TextAlign::Invalid)),
         ("width", Box::new(|s| s.width = Some(0.0))),
         ("width", Box::new(|s| s.width = Some(-4.0))),
@@ -1279,7 +1299,10 @@ fn every_path_that_makes_a_text_cue_refuses_a_bad_text_or_style() {
         refused_value(ws.apply(set(1, fields(&[(field, value)]))), field);
     }
     // A width of the wrong type or an alignment that is not ours is refused too.
-    assert!(ws.apply(set(1, fields(&[("width", json!("wide"))]))).is_err());
+    assert!(
+        ws.apply(set(1, fields(&[("width", json!("wide"))])))
+            .is_err()
+    );
     assert!(ws.apply(set(1, fields(&[("align", json!(5))]))).is_err());
     assert_eq!(ws, before);
 }

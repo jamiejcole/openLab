@@ -1593,3 +1593,123 @@ fn an_edit_while_a_video_cue_previews_leaves_the_preview_playing_and_a_kind_chan
         "{after:?}"
     );
 }
+
+// ---------------------------------------------------------------------------------------------
+// Text cues (CT-05): a picture made from text, shown on a stage until stopped.
+
+fn text_on(n: u128, stage: Option<StageId>) -> Cue {
+    cue(
+        n,
+        CueKind::Text {
+            stage,
+            geometry: Default::default(),
+            style: Default::default(),
+        },
+    )
+}
+
+fn edit_style(rig: &mut Rig, n: u128, f: impl FnOnce(&mut TextStyle)) {
+    if let CueKind::Text { style, .. } = &mut rig.find_mut(n).kind {
+        f(style);
+    }
+    rig.engine.model_changed();
+}
+
+/// "Broken states": no stage, a stage that is gone, a font the stage host reported missing and a
+/// size no stage plays each break the cue with their reason, GO on it starts nothing and the
+/// next cue is still reached, and fixing each clears it.
+#[test]
+fn a_text_cue_is_broken_for_no_stage_a_missing_font_or_an_invalid_size_until_fixed() {
+    let mut rig = rig(vec![
+        text_on(1, None),
+        memo(2),
+        text_on(3, Some(stage_id(1))),
+    ]);
+    assert_eq!(rig.problems(1), vec![CueProblem::NoStage]);
+    assert_eq!(rig.state(1), CueState::Broken);
+    assert!(voice_starts(&rig.go(5)).is_empty());
+    assert!(rig.problems(3).is_empty());
+    // Given a good stage, it is ready.
+    if let CueKind::Text { stage, .. } = &mut rig.find_mut(1).kind {
+        *stage = Some(stage_id(1));
+    }
+    rig.engine.model_changed();
+    rig.tick(6);
+    assert!(rig.problems(1).is_empty());
+    // The stage host says the cue's font is not on this machine.
+    rig.at(
+        10,
+        Input::FontStatus {
+            fonts: vec![("Helvetica-Bold".into(), true)],
+        },
+    );
+    let missing = CueProblem::MissingFont {
+        font: "Helvetica-Bold".into(),
+    };
+    assert_eq!(rig.problems(1), vec![missing.clone()]);
+    assert_eq!(rig.problems(3), vec![missing.clone()]);
+    assert_eq!(rig.state(1), CueState::Broken);
+    // A cue in another font is not affected; choosing the other font clears it.
+    edit_style(&mut rig, 3, |s| s.font = "Menlo-Regular".into());
+    rig.tick(11);
+    assert!(rig.problems(3).is_empty());
+    // The stored name is kept as it was while the cue is broken.
+    match &rig.find_mut(1).kind {
+        CueKind::Text { style, .. } => assert_eq!(style.font, "Helvetica-Bold"),
+        other => panic!("{other:?}"),
+    }
+    // The font comes back (installed): the cue is ready again without an edit.
+    rig.at(
+        12,
+        Input::FontStatus {
+            fonts: vec![("Helvetica-Bold".into(), false)],
+        },
+    );
+    assert!(rig.problems(1).is_empty());
+    // An absurd width marks it broken ("invalid size") and fixing the value clears it.
+    edit_style(&mut rig, 1, |s| s.width = Some(1_000_000.0));
+    rig.tick(13);
+    assert_eq!(rig.problems(1), vec![CueProblem::InvalidSize]);
+    edit_style(&mut rig, 1, |s| s.width = Some(600.0));
+    rig.tick(14);
+    assert!(rig.problems(1).is_empty());
+    // The stage is removed: the cue breaks, and comes back with it.
+    let stages = std::mem::take(&mut rig.ws.stages);
+    rig.engine.model_changed();
+    rig.tick(15);
+    assert_eq!(
+        rig.problems(1),
+        vec![CueProblem::StageMissing { stage: stage_id(1) }]
+    );
+    rig.ws.stages = stages;
+    rig.engine.model_changed();
+    rig.tick(16);
+    assert!(rig.problems(1).is_empty());
+}
+
+/// A Text cue plays as a still shown until it is stopped: its voice starts at GO, it has no
+/// length of its own, and Stop ends it. A Fade cue may target it.
+#[test]
+fn a_text_cue_starts_a_picture_that_stays_until_it_is_stopped() {
+    let mut rig = rig(vec![
+        text_on(1, Some(stage_id(1))),
+        memo(2),
+        cue(3, fade(1)),
+    ]);
+    assert!(rig.problems(1).is_empty());
+    assert!(rig.problems(3).is_empty(), "a Fade may target a Text cue");
+    assert_eq!(voice_starts(&rig.go(5)), vec![(id(1), 5)]);
+    rig.tick(6000);
+    assert_eq!(
+        rig.state(1),
+        CueState::Running,
+        "nothing ends a text on its own"
+    );
+    let actions = rig.stop(6001, 1);
+    assert!(
+        actions
+            .iter()
+            .any(|a| matches!(a, Action::StopVoice { cue, .. } if *cue == id(1))),
+        "{actions:?}"
+    );
+}

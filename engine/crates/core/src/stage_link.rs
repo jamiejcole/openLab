@@ -251,7 +251,9 @@ impl TextPicture {
             && self.font_size.is_finite()
             && (MIN_FONT_SIZE..=MAX_FONT_SIZE).contains(&self.font_size)
             && self.align != TextAlign::Invalid
-            && self.width.is_none_or(|w| (1..=MAX_VIDEO_PIXELS).contains(&w))
+            && self
+                .width
+                .is_none_or(|w| (1..=MAX_VIDEO_PIXELS).contains(&w))
             && self.line_spacing.is_finite()
             && (MIN_LINE_SPACING..=MAX_LINE_SPACING).contains(&self.line_spacing)
     }

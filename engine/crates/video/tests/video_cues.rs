@@ -11386,3 +11386,352 @@ fn run_along_the_path_moves_the_picture_on_the_stage() {
     );
     expect_state(&s, 1, CueState::Running, "the target plays on at the end");
 }
+
+// ---------------------------------------------------------------------------------------------
+// Text cues (CT-05; QLab 5 manual pp. 222-224): the stage host draws the text into a picture
+// that sits on the stage as a Video cue's does.
+
+/// A Text cue on stage 1 whose picture is drawn at its own size in the middle of the stage,
+/// in green on blue.
+fn text_cue(n: u128, text: &str) -> Cue {
+    cue(
+        n,
+        CueKind::Text {
+            stage: Some(stage_id()),
+            geometry: VideoGeometry {
+                fill_stage: false,
+                ..VideoGeometry::default()
+            },
+            style: Box::new(openlab_core::TextStyle {
+                text: text.into(),
+                font: "Helvetica-Bold".into(),
+                font_size: 200.0,
+                text_colour: "#00ff00".into(),
+                background: Some("#0000ff".into()),
+                width: Some(800.0),
+                align: openlab_core::TextAlign::Right,
+                ..openlab_core::TextStyle::default()
+            }),
+        },
+    )
+}
+
+/// The colours of `count` points along `x` from `from` to `to` at height `y`.
+fn along_x(s: &mut OfflineShow, from: f32, to: f32, y: f32, count: usize) -> Vec<[u8; 4]> {
+    let points: Vec<[f32; 2]> = (0..count)
+        .map(|i| [from + (to - from) * i as f32 / (count - 1) as f32, y])
+        .collect();
+    colours(s, &points)
+}
+
+/// The colours of `count` points along `y` from `from` to `to` at `x`.
+fn along_y(s: &mut OfflineShow, from: f32, to: f32, x: f32, count: usize) -> Vec<[u8; 4]> {
+    let points: Vec<[f32; 2]> = (0..count)
+        .map(|i| [x, from + (to - from) * i as f32 / (count - 1) as f32])
+        .collect();
+    colours(s, &points)
+}
+
+/// How many separate runs of `colour` a row of samples has.
+fn runs_of(samples: &[[u8; 4]], colour: [u8; 4]) -> usize {
+    let near = |p: &[u8; 4]| p.iter().zip(colour).all(|(a, b)| a.abs_diff(b) < 40);
+    let mut runs = 0;
+    let mut inside = false;
+    for p in samples {
+        let now = near(p);
+        runs += usize::from(now && !inside);
+        inside = now;
+    }
+    runs
+}
+
+/// Flow "Edit the text, style and see it on the stage": two lines in a font and size, a text
+/// colour, a background colour and right alignment, then GO → the stage shows exactly that: the
+/// background is behind the text's picture only (the stage's black beside it), the lines are
+/// right-aligned inside the width, and the picture stays until the cue is stopped; a second
+/// start after the alignment is edited draws it left-aligned.
+#[test]
+fn a_text_cue_draws_its_two_lines_in_its_colours_and_alignment_until_it_is_stopped() {
+    let mut s = video_show(vec![text_cue(1, "H\nH")]);
+    assert_eq!(problems(&s, 1), vec![]);
+    assert_eq!(shown(&mut s), None, "nothing before GO");
+    for align in ["right", "left"] {
+        set_geometry(&mut s, 1, serde_json::json!({ "align": align }));
+        start(&mut s, 1);
+        s.run(samples(0.5));
+        assert_eq!(state(&s, 1), CueState::Running, "{align}");
+        // Inside the 800 px picture (x 560 to 1360 of 1920) and beside it.
+        let beside = colours(&mut s, &[[0.1, 0.5], [0.9, 0.5]]);
+        assert_eq!(
+            beside,
+            vec![BLACK, BLACK],
+            "the stage's black beside the picture"
+        );
+        // Two lines of an `H` 200 px tall: two runs of green down a stem, with blue between.
+        let stem = if align == "right" { 0.65 } else { 0.3073 };
+        let column = along_y(&mut s, 0.22, 0.78, stem, 60);
+        assert_eq!(runs_of(&column, GREEN), 2, "{align}: two lines\n{column:?}");
+        assert!(
+            runs_of(&column, BLUE) >= 2,
+            "the background is behind the text"
+        );
+        // The other side of the picture holds no text: only the background.
+        let empty = if align == "right" { 0.33 } else { 0.67 };
+        let side = along_y(&mut s, 0.22, 0.78, empty, 60);
+        assert_eq!(runs_of(&side, GREEN), 0, "{align}: empty on the far side");
+        assert!(runs_of(&side, BLUE) >= 1);
+        // It stays up until stopped, much later too.
+        s.run(samples(4.0));
+        assert_eq!(state(&s, 1), CueState::Running);
+        assert_eq!(colours(&mut s, &[[0.5, 0.05]]), vec![BLACK]);
+        s.transport(TransportAction::Stop {
+            cue: id(1),
+            fade_out: None,
+        });
+        s.run(BLOCK);
+        assert_eq!(state(&s, 1), CueState::Idle);
+        assert_eq!(
+            colours(&mut s, &[[0.5, 0.5]]),
+            vec![BLACK],
+            "gone once stopped"
+        );
+    }
+}
+
+/// With no background colour the stage's own black shows through; a text with no lines makes a
+/// picture that still plays.
+#[test]
+fn a_text_cue_with_no_background_leaves_the_stages_black_around_the_letters() {
+    let mut cue = text_cue(1, "H");
+    if let CueKind::Text { style, .. } = &mut cue.kind {
+        style.background = None;
+    }
+    let mut s = video_show(vec![cue]);
+    start(&mut s, 1);
+    s.run(samples(0.5));
+    let row = along_x(&mut s, 0.3, 0.7, 0.5, 60);
+    assert!(runs_of(&row, GREEN) >= 1, "the letter\n{row:?}");
+    assert_eq!(runs_of(&row, BLUE), 0, "no background drawn");
+    assert!(row.contains(&BLACK), "black through the picture");
+}
+
+/// Flow "Width, line spacing and the size readout" (the stage half): a width makes the picture
+/// that wide and the lines wrap inside it, so a narrow width stacks the same words into more
+/// lines than a wide one; line spacing moves the lines apart.
+#[test]
+fn a_text_cues_width_wraps_its_lines_and_line_spacing_moves_them_apart() {
+    let words = "AA BB CC";
+    let mut narrow = text_cue(1, words);
+    if let CueKind::Text { style, .. } = &mut narrow.kind {
+        style.font_size = 100.0;
+        style.align = openlab_core::TextAlign::Left;
+        style.width = Some(200.0);
+    }
+    let mut wide = narrow.clone();
+    wide.id = id(2);
+    if let CueKind::Text { style, .. } = &mut wide.kind {
+        style.width = Some(1000.0);
+    }
+    let mut s = video_show(vec![narrow, wide]);
+    // Narrow: three lines of 100 px in a 200 px picture (x 860 to 1060): the left stem of the
+    // first letters runs down three times.
+    start(&mut s, 1);
+    s.run(samples(0.5));
+    let lines = |s: &mut OfflineShow| runs_of(&along_y(s, 0.2, 0.8, 0.4531, 60), GREEN);
+    assert_eq!(lines(&mut s), 3, "three lines in 200 px");
+    s.transport(TransportAction::Stop {
+        cue: id(1),
+        fade_out: None,
+    });
+    s.run(BLOCK);
+    // Wide: the same words on one line.
+    start(&mut s, 2);
+    s.run(samples(0.5));
+    let wide_x = 0.5 - 500.0 / 1920.0 + 0.012;
+    let one = runs_of(&along_y(&mut s, 0.2, 0.8, wide_x, 60), GREEN);
+    assert_eq!(one, 1, "one line in 1000 px");
+    s.transport(TransportAction::Stop {
+        cue: id(2),
+        fade_out: None,
+    });
+    s.run(BLOCK);
+    // Looser line spacing: the three lines' picture is taller, so its top moves up and its
+    // bottom down (the picture is centred).
+    let extent = |s: &mut OfflineShow| -> f32 {
+        let column = along_y(s, 0.0, 1.0, 0.4531, 60);
+        let blue: Vec<usize> = column
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| p.iter().zip(BLUE).all(|(a, b)| a.abs_diff(b) < 40))
+            .map(|(i, _)| i)
+            .collect();
+        (blue.last().unwrap_or(&0) - blue.first().unwrap_or(&0)) as f32
+    };
+    start(&mut s, 1);
+    s.run(samples(0.5));
+    let tight = extent(&mut s);
+    s.transport(TransportAction::Stop {
+        cue: id(1),
+        fade_out: None,
+    });
+    s.run(BLOCK);
+    set_geometry(&mut s, 1, serde_json::json!({ "line_spacing": 2.0 }));
+    start(&mut s, 1);
+    s.run(samples(0.5));
+    let loose = extent(&mut s);
+    assert!(loose > tight * 1.5, "{loose} against {tight}");
+}
+
+/// Flow "Fade cues drive a Text cue": a Fade of opacity to 0 over 2 s fades the text out as it
+/// does a Video cue's picture, a second Fade moves it, and "stop target when done" stops it.
+#[test]
+fn fade_cues_fade_and_move_a_text_cue_and_stop_it_when_done() {
+    let mut fade = opacity_fade(2, 2.0, 0.0);
+    if let CueKind::Fade {
+        stop_target_when_done,
+        ..
+    } = &mut fade.kind
+    {
+        *stop_target_when_done = true;
+    }
+    let slide = picture_fade(
+        3,
+        1,
+        1.0,
+        openlab_core::FadeCurve::Linear,
+        openlab_core::FadeMode::Absolute,
+        |g| {
+            g.fade_translation = true;
+            g.translation = openlab_core::Pair { x: 600.0, y: 0.0 };
+        },
+    );
+    let mut s = video_show(vec![text_cue(1, "H\nH"), fade, slide]);
+    assert_eq!(problems(&s, 2), vec![]);
+    assert_eq!(problems(&s, 3), vec![]);
+    start(&mut s, 1);
+    s.run(samples(0.5));
+    // A point inside the picture's blue (left of the stem): full blue.
+    let inside = [0.31, 0.3];
+    assert_eq!(colours(&mut s, &[inside]), vec![BLUE]);
+    // The slide moves the picture right by 600 px (0.3125 of the stage): its left part is
+    // black where the picture was.
+    let slid = start(&mut s, 3);
+    run_to(&mut s, slid + samples(1.0) + BLOCK);
+    assert_eq!(colours(&mut s, &[inside]), vec![BLACK], "moved away");
+    assert_eq!(colours(&mut s, &[[0.62, 0.3]]), vec![BLUE], "moved there");
+    // The fade takes it to nothing in 2 s and stops it.
+    let faded = start(&mut s, 2);
+    run_to(&mut s, faded + samples(1.0));
+    let half = colours(&mut s, &[[0.62, 0.3]]);
+    assert!(
+        half[0][2] > 60 && half[0][2] < 200,
+        "half way down: {half:?}"
+    );
+    run_to(&mut s, faded + samples(2.0) + 2 * BLOCK);
+    assert_eq!(state(&s, 1), CueState::Idle, "stopped when done");
+    assert_eq!(colours(&mut s, &[[0.62, 0.3]]), vec![BLACK]);
+}
+
+/// Flow "Broken states": a Text cue whose font is not on this Mac is broken with a missing-font
+/// reason once the stage host has said so, GO draws nothing and the show goes on to the next
+/// cue, the stored font name stays, and choosing a font that is there clears it and draws.
+#[test]
+fn a_text_cue_in_a_font_this_mac_lacks_is_broken_until_another_is_chosen() {
+    let mut text = text_cue(1, "H");
+    if let CueKind::Text { style, .. } = &mut text.kind {
+        style.font = "No-Such-Font-For-Tests".into();
+    }
+    let mut after = text_cue(2, "H");
+    after.armed = true;
+    let mut s = video_show(vec![text, after]);
+    assert!(
+        s.wait_for(|c| !c.engine().problems(id(1)).is_empty()),
+        "the stage host's answer\n{}",
+        seen(&s)
+    );
+    assert_eq!(
+        problems(&s, 1),
+        vec![CueProblem::MissingFont {
+            font: "No-Such-Font-For-Tests".into()
+        }]
+    );
+    assert_eq!(problems(&s, 2), vec![], "a cue in a font that is there");
+    assert_eq!(state(&s, 1), CueState::Broken);
+    // GO on the broken cue draws nothing and the playhead goes on.
+    go(&mut s);
+    s.run(samples(0.5));
+    assert_eq!(shown(&mut s), None);
+    assert_eq!(colours(&mut s, &[[0.5, 0.5]]), vec![BLACK]);
+    go(&mut s);
+    s.run(samples(0.5));
+    assert_eq!(state(&s, 2), CueState::Running, "the show goes on");
+    assert_ne!(colours(&mut s, &[[0.4, 0.5]]), vec![BLACK]);
+    // Saving keeps the name: it is still the cue's own font.
+    match &s.control().workspace().find_cue(id(1)).unwrap().kind {
+        CueKind::Text { style, .. } => assert_eq!(style.font, "No-Such-Font-For-Tests"),
+        other => panic!("{other:?}"),
+    }
+    // Choosing a font that is there clears the problem.
+    set_geometry(&mut s, 1, serde_json::json!({ "font": "Helvetica-Bold" }));
+    assert!(
+        s.wait_for(|c| c.engine().problems(id(1)).is_empty()),
+        "{}",
+        seen(&s)
+    );
+}
+
+/// Flow "Broken states": an absurd width marks the cue broken with an invalid-size reason, which
+/// clears when the value is fixed; GO on it draws nothing.
+#[test]
+fn a_text_cue_with_an_absurd_width_is_broken_as_an_invalid_size_until_fixed() {
+    let mut s = video_show(vec![text_cue(1, "H")]);
+    set_geometry(&mut s, 1, serde_json::json!({ "width": 1_000_000.0 }));
+    assert_eq!(problems(&s, 1), vec![CueProblem::InvalidSize]);
+    go(&mut s);
+    s.run(samples(0.3));
+    assert_eq!(colours(&mut s, &[[0.5, 0.5]]), vec![BLACK]);
+    set_geometry(&mut s, 1, serde_json::json!({ "width": 600.0 }));
+    assert_eq!(problems(&s, 1), vec![]);
+    start(&mut s, 1);
+    s.run(samples(0.3));
+    assert_ne!(colours(&mut s, &[[0.5, 0.45]]), vec![BLACK]);
+}
+
+/// Flow "Geometry works as for Video cues": custom mode moves, scales and turns the text's
+/// picture, and fill-stage mode makes it fill the stage in a style; opacity and layer too.
+#[test]
+fn a_text_cues_geometry_moves_scales_fills_and_layers_its_picture() {
+    let mut s = video_show(vec![text_cue(1, "H")]);
+    start(&mut s, 1);
+    s.run(samples(0.5));
+    // Custom, unmoved: the 800 px picture is in the middle.
+    assert_eq!(
+        colours(&mut s, &[[0.5, 0.05], [0.31, 0.5]]),
+        vec![BLACK, BLUE]
+    );
+    // Moved up (y is up) by 300 px and scaled to half: 400 px wide around x 0.5, 0.2778 up.
+    set_geometry(
+        &mut s,
+        1,
+        serde_json::json!({ "translation": {"x": 0.0, "y": 300.0}, "scale": {"x": 0.5, "y": 0.5} }),
+    );
+    assert_eq!(
+        colours(&mut s, &[[0.31, 0.5], [0.45, 0.22]]),
+        vec![BLACK, BLUE],
+        "moved up and halved"
+    );
+    // Fill stage, stretched: the picture is the whole stage, blue at the corners.
+    set_geometry(
+        &mut s,
+        1,
+        serde_json::json!({ "fill_stage": true, "fill_style": "stretch" }),
+    );
+    assert_eq!(
+        colours(&mut s, &[[0.02, 0.02], [0.98, 0.98]]),
+        vec![BLUE, BLUE]
+    );
+    // Opacity: half blue over the black.
+    set_geometry(&mut s, 1, serde_json::json!({ "opacity": 0.5 }));
+    let half = colours(&mut s, &[[0.02, 0.02]])[0];
+    assert!((100..160).contains(&half[2]), "{half:?}");
+}
