@@ -343,7 +343,9 @@ class WaveformView: NSView {
     }
 
     /// A press on a fade point takes it; one on a fade's line adds a point there (a cue with no
-    /// shape of its own gets a straight, locked one) and takes it. Whether a point was taken.
+    /// shape of its own gets a straight, locked one) and takes it. Whether the press is the fade's:
+    /// a press on the line that cannot add a point (the shape is full, or another point is too near
+    /// in time) still is, so it never falls through to a click that moves the cue.
     private func takeFadePoint(at location: NSPoint, adding: Bool) -> Bool {
         guard fadePointsEditable else { return false }
         if let near = fadePointNear(location) {
@@ -355,7 +357,7 @@ class WaveformView: NSView {
             // The point goes on the line where it is drawn; the drag then moves it.
             var p = fadePoint(at: location, rising: rising)
             p.v = fadeValue(rising: rising, at: p.t)
-            guard let added = FadeCurveSpec.adding(p, to: side.points) else { return false }
+            guard let added = FadeCurveSpec.adding(p, to: side.points) else { return true }
             if rising { shape.rising.points = added.points } else { shape.falling.points = added.points }
             fadeShape = shape
             chosenFadePoint = (rising, added.index)
@@ -373,8 +375,10 @@ class WaveformView: NSView {
     /// Removes the chosen fade point. Whether there was one.
     @discardableResult
     func removeChosenFadePoint() -> Bool {
+        // A fade of no length draws no points, so none can be removed unseen.
         guard !isLocked, dragging == nil, let c = chosenFadePoint, var shape = fadeShape,
-            shape.side(rising: c.rising).points.indices.contains(c.index)
+            shape.side(rising: c.rising).points.indices.contains(c.index),
+            fadeSpan(rising: c.rising).length > 0
         else { return false }
         if c.rising { shape.rising.points.remove(at: c.index) } else { shape.falling.points.remove(at: c.index) }
         chosenFadePoint = nil

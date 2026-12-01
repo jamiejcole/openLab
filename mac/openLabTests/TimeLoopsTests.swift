@@ -1747,8 +1747,23 @@ final class TimeLoopsTests: XCTestCase {
         // Away from the line, inside the fade in: a press is a click on the waves.
         let off = wave.fadeLocation(.init(t: 0.5, v: 0.95), rising: true)
         XCTAssertFalse(wave.beginDrag(atX: off.x, y: off.y))
-        // Show Mode: the line takes no point.
+        // A full shape: a press on the line far from its points adds none, and is still not a
+        // click that moves the cue.
+        let full = (0..<FadeCurveSpec.maxPoints).map { FadeCurveSpec.Point(t: 0.01 + Double($0) * 0.004, v: 0.5) }
+        vc.sendTimeLoops(.fadePoints(rising: true, points: full, gesture: nil))
+        await assertEventually { BuiltInFadeShape(json: self.modelKind?["fade_shape"])?.rising.points.count == 64 }
+        await answered()
+        let past = onFadeIn(0.8)
+        XCTAssertTrue(wave.beginDrag(atX: past.x, y: past.y), "the press is the fade line's, not a click")
+        XCTAssertNil(wave.dragging)
+        wave.endDrag()
+        XCTAssertEqual(BuiltInFadeShape(json: modelKind?["fade_shape"])?.rising.points.count, 64)
+        // Show Mode: the line takes no point, and the chosen point is forgotten.
+        XCTAssertTrue(wave.beginDrag(atX: onFadeIn(0.01).x, y: onFadeIn(0.01).y))
+        wave.endDrag()
+        XCTAssertNotNil(wave.chosenFadePoint)
         panel.isLocked = true
+        XCTAssertNil(wave.chosenFadePoint)
         let line = onFadeIn(0.5)
         XCTAssertFalse(wave.beginDrag(atX: line.x, y: line.y))
         panel.isLocked = false

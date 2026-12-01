@@ -725,7 +725,10 @@ final class TimeLoopsPanel: NSObject, NSTextFieldDelegate {
         fadeCheck.isEnabled = !isLocked
         fadeCurvePopup.isEnabled = !isLocked && hasFades
         holdCheck.isEnabled = !off
-        if isLocked { endSliceCountEdit() }
+        if isLocked {
+            endSliceCountEdit()
+            waveform.forgetFadePoint()
+        }
         waveform.isLocked = isLocked
         waveform.window?.invalidateCursorRects(for: waveform)
     }
