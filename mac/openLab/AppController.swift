@@ -297,14 +297,19 @@ final class AppController {
             performNow(command, isRepeat: isRepeat)
             return nil
         }
-        // The list's own keys (edit a cell, flag, continue mode, `=`/`-`) only while its window is key:
-        // with the workspace's status window key, an editor opened behind it would take no typing,
-        // and the typing would fall through to GO and the cue hotkeys.
-        let listWindowKey = frontController?.isListWindow(keyWindow()) ?? false
+        // The list's own keys (edit a cell, flag, continue mode, `=`/`-`) only while a window showing the
+        // list is key (the workspace's own or a list window): with the workspace's status window key, an
+        // editor opened behind it would take no typing, and the typing would fall through to GO and the
+        // cue hotkeys.
+        let key = keyWindow()
+        let listWindowKey = frontController?.showsCueList(key) ?? false
         if listWindowKey, beginCellEdit(keys.editKey(for: chord), event: event) { return nil }
         // The Time & Loops waveform's own keys (Shift-I, Shift-O, M, Delete on a chosen fade point)
-        // while it has the focus go on to it, before a cue hotkey on the same key.
-        if listWindowKey, (keyWindow()?.firstResponder as? WaveformView)?.takesKey(event) == true {
+        // while it has the focus go on to it, before a cue hotkey on the same key; the inspector may be
+        // docked or popped out into its own window.
+        if frontController?.ownsKeys(of: key) == true,
+            (key?.firstResponder as? WaveformView)?.takesKey(event) == true
+        {
             return event
         }
         if swallowsDisabledMenuChord(chord) { return nil }

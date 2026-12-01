@@ -1954,7 +1954,8 @@ extension PlayheadFlowTests {
         wc.cueList.selectAsUser([id])
         await assertEventually("the inspector shows it") { self.wc.inspector.selection == [id] }
         wc.inspector.tabView.selectTabViewItem(withIdentifier: "timeLoops")
-        wc.window?.contentView?.layoutSubtreeIfNeeded()
+        // The window the inspector is in: the workspace's, or its own once popped out.
+        waveView.window?.contentView?.layoutSubtreeIfNeeded()
         XCTAssertGreaterThan(waveView.bounds.width, 300, "the waveform is laid out")
         if drawn { await waveformDrawn() }
     }
@@ -1972,7 +1973,7 @@ extension PlayheadFlowTests {
     private func waveMouse(_ type: NSEvent.EventType, x: CGFloat, y: CGFloat? = nil, clicks: Int = 1) -> NSEvent {
         let p = waveView.convert(NSPoint(x: x, y: y ?? WaveformView.rulerHeight + 30), to: nil)
         return NSEvent.mouseEvent(
-            with: type, location: p, modifierFlags: [], timestamp: 0, windowNumber: wc.window?.windowNumber ?? 0,
+            with: type, location: p, modifierFlags: [], timestamp: 0, windowNumber: waveView.window?.windowNumber ?? 0,
             context: nil, eventNumber: 0, clickCount: clicks, pressure: 1)!
     }
 
@@ -1980,7 +1981,7 @@ extension PlayheadFlowTests {
     /// which must be the waveform.
     private func pressWave(x: CGFloat, y: CGFloat? = nil, clicks: Int = 1) {
         let e = waveMouse(.leftMouseDown, x: x, y: y, clicks: clicks)
-        guard let content = wc.window?.contentView,
+        guard let content = waveView.window?.contentView,
             let target = content.hitTest(content.convert(e.locationInWindow, from: nil))
         else { return XCTFail("nothing under the pointer") }
         XCTAssertTrue(target === waveView, "the press lands on the waveform, not on \(target)")
@@ -2006,8 +2007,8 @@ extension PlayheadFlowTests {
 
     /// A key as the app's key monitor gets it; what it passes on goes to the window.
     private func waveKey(_ chars: String, code: UInt16, _ flags: NSEvent.ModifierFlags = []) throws {
-        let e = try key(chars, code: code, flags, windowNumber: wc.window?.windowNumber ?? 0)
-        if let passed = app.handleKeyDown(e) { wc.window?.sendEvent(passed) }
+        let e = try key(chars, code: code, flags, windowNumber: waveView.window?.windowNumber ?? 0)
+        if let passed = app.handleKeyDown(e) { waveView.window?.sendEvent(passed) }
     }
 
     private func shiftI() throws { try waveKey("I", code: 34, .shift) }
@@ -2247,6 +2248,32 @@ extension PlayheadFlowTests {
         try await play(0.5)
         await playsAt(id, 20.5)
         XCTAssertEqual(rowMark(id), runningMark)
+    }
+
+    /// The inspector popped out into its own window, the key one, with its waveform focused: M adds a
+    /// slice marker there, and a cue hotkey on M fires nothing (the waveform's keys come first, as docked).
+    func testWithTheInspectorPoppedOutMOnTheWaveformAddsASliceAndFiresNoCueHotkey() async throws {
+        let ids = try await waveTones(2)
+        guard
+            case .success = await store.send(
+                command: .setProperty(ids[1], .triggers(hotkey: KeyChord("m").hotkeyJSON, enabled: true)))
+        else { return XCTFail("hotkey") }
+        await assertEventually("the hotkey is on") {
+            self.store.model?.cueHotkeys.contains { $0.cue == ids[1] } == true
+        }
+        wc.popOutInspector(present: false)
+        let popped = try XCTUnwrap(wc.inspectorWindow?.window)
+        app.keyWindow = { popped }
+        await showWaveform(ids[0])
+        XCTAssertTrue(waveView.window === popped, "the waveform is in the inspector's window")
+        clickWave(at: 10)
+        XCTAssertTrue(popped.firstResponder === waveView, "the waveform has the focus")
+        try keyM()
+        await assertEventually("a marker at 10 s") { self.waveView.sliceMarks == [10] }
+        try await play(0.2)
+        XCTAssertFalse(
+            wire.sent.contains { if case .hotkey = $0 { return true } else { return false } }, "no hotkey sent")
+        XCTAssertNotEqual(store.cueStates[ids[1]]?.state, .running, "the hotkey's cue did not start")
     }
 
     func testLoopingSliceClickInALaterSliceOrInsideTheLoopPlaysFromThereAndTheLoopStillLoops() async throws {
