@@ -5940,6 +5940,449 @@ fn an_end_moved_while_the_old_end_is_due_in_the_window_keeps_picture_and_sound_o
     }
 }
 
+// Slice markers and play counts edited while a Video cue plays (Q886): picture and sound follow
+// the new plan from where they are, together.
+
+/// Cue `n`'s slice markers and play counts become `marks` (time in seconds, count of the slice
+/// the marker ends) and `last`, as the app's waveform and count fields send them. Nothing is
+/// rendered: the caller runs the show on (settled or not).
+fn set_slices(
+    s: &mut OfflineShow,
+    n: u128,
+    marks: &[(f64, openlab_core::PlayCount)],
+    last: openlab_core::PlayCount,
+) {
+    let slices: Vec<serde_json::Value> = (marks.iter())
+        .map(|(time, count)| serde_json::json!({ "time": time, "play_count": count }))
+        .collect();
+    let mut value = serde_json::Map::new();
+    value.insert("slices".into(), slices.into());
+    value.insert("last_slice_play_count".into(), serde_json::json!(last));
+    let request = s.request_id();
+    let replies = s.send(ClientMessage::Command {
+        id: request,
+        command: Box::new(openlab_core::Command::SetCueProperty {
+            id: id(n),
+            property: openlab_core::CueProperty::KindFields { value },
+        }),
+        coalesce: None,
+    });
+    assert!(
+        replies.iter().any(|m| matches!(
+            m,
+            ServerMessage::Result {
+                outcome: Outcome::Ok(_),
+                ..
+            }
+        )),
+        "the edit is taken: {replies:?}"
+    );
+}
+
+/// Slice markers at `marks` (time in seconds, count of the slice the marker ends).
+fn markers(marks: &[(f64, openlab_core::PlayCount)]) -> Vec<openlab_core::SliceMarker> {
+    (marks.iter())
+        .map(|&(time, play_count)| openlab_core::SliceMarker { time, play_count })
+        .collect()
+}
+
+/// The sound started at sample `at` is heard where `plan` says (the file's second at each second
+/// of play) on every hundredth of a second from `from` to `to` seconds of play, 2.5 ms off the
+/// hundredths (off every seam here): nothing missing, nothing twice, never interrupted. Not
+/// within 5 ms of a whole second of the file, where the test track's ramp wraps.
+fn heard_as(
+    s: &OfflineShow,
+    at: u64,
+    (from, to): (f64, f64),
+    plan: impl Fn(f64) -> f64,
+    what: &str,
+) {
+    for j in 0u32.. {
+        let t = 0.0025 + 0.01 * f64::from(j);
+        if t >= to {
+            break;
+        }
+        let want = plan(t);
+        if t < from || (want - want.round()).abs() <= 0.005 {
+            continue;
+        }
+        sound_is(s, at + samples(t), want, &format!("{what}, {t} s after GO"));
+    }
+}
+
+/// Where a movie with slices 0–0.5 s once, 0.5–1 s three times and 1–2 s once is, `t` seconds
+/// after its GO.
+fn three_passes(t: f64) -> f64 {
+    if t < 0.5 {
+        t
+    } else if t < 2.0 {
+        0.5 + (t - 0.5) % 0.5
+    } else {
+        t - 1.0
+    }
+}
+
+/// Flow: a Video cue playing before a new slice boundary, slice set to infinite loops → picture
+/// and sound loop that slice together. A marker put at 1 s of a 2 s movie, ahead of where it
+/// plays, the slice it ends set to loop until devamped: the movie plays on to the marker and
+/// both jump back to its start on each pass, a frame up at every look across each seam and the
+/// sound never interrupted; the cue runs on past the movie's end.
+#[test]
+fn a_video_cue_playing_before_a_new_slice_boundary_set_to_infinite_loops_loops_it_in_picture_and_sound()
+ {
+    use openlab_core::PlayCount;
+    let dir = tempfile::tempdir().unwrap();
+    let movie = sound_movie!(dir.path(), "clip.mov", (50, 25), "pcm:2:48000");
+    let mut s = video_show(vec![timed_sounding_cue(1, &movie, |_| {})]);
+    let at = go(&mut s);
+    run_to(&mut s, at + samples(0.3));
+    set_slices(&mut s, 1, &[(1.0, PlayCount::Endless)], PlayCount::ONCE);
+    for seam in [1.0, 2.0, 3.0] {
+        // (Half a frame off the frames' edges, where the plan's seconds round either way.)
+        let frames = frames_between(&mut s, at, seam - 0.06, seam + 0.06, 0.04);
+        assert_eq!(
+            frames,
+            vec![23, 24, 0, 1],
+            "across the seam {seam} s after GO"
+        );
+        run_to(&mut s, at + samples(seam + 0.5));
+        in_step(&mut s, RATE, 25.0, &format!("{} s after GO", seam + 0.5));
+    }
+    expect_state(&s, 1, CueState::Running, "it loops on past the movie's end");
+    s.run(samples(0.1));
+    heard_as(&s, at, (0.0, 3.5), |t| t % 1.0, "looped");
+    assert_eq!(s.stalls(), 0);
+}
+
+/// Flow: a loop count changed on the slice being played → the new count applies from the
+/// current pass, picture and sound in step. The movie's middle slice (0.5–1 s) plays four
+/// times; in its second pass the count becomes three: one pass more, then on into the last
+/// slice, the cue ending where the new plan does. Looping until devamped, in its third pass,
+/// set to two: the pass under way is its last.
+#[test]
+fn a_loop_count_changed_on_the_slice_being_played_applies_from_the_current_pass_in_picture_and_sound()
+ {
+    use openlab_core::PlayCount;
+    let dir = tempfile::tempdir().unwrap();
+    let movie = sound_movie!(dir.path(), "clip.mov", (50, 25), "pcm:2:48000");
+    for (from, to, edit_at) in [
+        (PlayCount::from(4), PlayCount::from(3), 1.125),
+        (PlayCount::Endless, PlayCount::from(2), 1.625),
+    ] {
+        let what = format!("{from:?} to {to:?}");
+        let mut s = video_show(vec![timed_sounding_cue(1, &movie, |t| {
+            t.slices = markers(&[(0.5, PlayCount::ONCE), (1.0, from)]);
+        })]);
+        let at = go(&mut s);
+        run_to(&mut s, at + samples(edit_at));
+        set_slices(
+            &mut s,
+            1,
+            &[(0.5, PlayCount::ONCE), (1.0, to)],
+            PlayCount::ONCE,
+        );
+        run_to(&mut s, at + samples(1.75));
+        in_step(&mut s, RATE, 25.0, &format!("{what}: in the last pass"));
+        // After the third pass the movie goes on into the last slice, not back.
+        let frames = frames_between(&mut s, at, 1.94, 2.06, 0.04);
+        assert_eq!(
+            frames,
+            vec![23, 24, 25, 26],
+            "{what}: on into the last slice"
+        );
+        run_to(&mut s, at + samples(2.5));
+        in_step(&mut s, RATE, 25.0, &format!("{what}: in the last slice"));
+        let end = at + samples(3.0);
+        run_to(&mut s, end - samples(0.1));
+        expect_state(&s, 1, CueState::Running, &what);
+        run_to(&mut s, end + 2 * BLOCK);
+        expect_state(
+            &s,
+            1,
+            CueState::Idle,
+            &format!("{what}: ended with the new plan"),
+        );
+        assert_eq!(shown(&mut s), None, "{what}: the picture is gone");
+        s.run(samples(0.1));
+        heard_as(&s, at, (0.0, 3.0), three_passes, &what);
+        assert!(
+            silent(&s, end + 8, s.rendered()),
+            "{what}: heard past the end"
+        );
+        assert_eq!(s.stalls(), 0, "{what}");
+    }
+}
+
+/// A loop count changed while the Video cue is paused in the slice: it stays paused, holding its
+/// frame, and its resume plays on from where it froze with the new count from the pass under
+/// way, picture and sound together, ending where the new plan does.
+#[test]
+fn a_loop_count_changed_while_a_video_cue_is_paused_applies_on_the_resume() {
+    use openlab_core::PlayCount;
+    let dir = tempfile::tempdir().unwrap();
+    let movie = sound_movie!(dir.path(), "clip.mov", (50, 25), "pcm:2:48000");
+    let mut s = video_show(vec![timed_sounding_cue(1, &movie, |t| {
+        t.slices = markers(&[(0.5, PlayCount::ONCE), (1.0, PlayCount::from(4))]);
+    })]);
+    let at = go(&mut s);
+    run_to(&mut s, at + samples(1.125));
+    s.transport(TransportAction::Pause { cue: id(1) });
+    let paused = s.now();
+    s.run(samples(0.1));
+    let held = on_stage(&mut s, "paused");
+    set_slices(
+        &mut s,
+        1,
+        &[(0.5, PlayCount::ONCE), (1.0, PlayCount::from(3))],
+        PlayCount::ONCE,
+    );
+    s.run(samples(0.1));
+    expect_state(&s, 1, CueState::Paused, "after the edit");
+    assert_eq!(shown(&mut s), Some(held), "the frame held");
+    s.transport(TransportAction::Resume { cue: id(1) });
+    let resumed = s.now();
+    // Play is counted from GO with the pause left out.
+    let gap = resumed - paused;
+    run_to(&mut s, at + gap + samples(1.9));
+    let sound = in_step(&mut s, RATE, 25.0, "in the third pass");
+    assert!((sound - 0.9).abs() < 0.02, "in the third pass: {sound}");
+    run_to(&mut s, at + gap + samples(2.25));
+    let sound = in_step(&mut s, RATE, 25.0, "after the third pass");
+    assert!(
+        (sound - 1.25).abs() < 0.02,
+        "on into the last slice: {sound}"
+    );
+    let end = at + gap + samples(3.0);
+    run_to(&mut s, end - samples(0.1));
+    expect_state(&s, 1, CueState::Running, "before the new end");
+    run_to(&mut s, end + samples(0.02));
+    expect_state(&s, 1, CueState::Idle, "ended with the new plan");
+    assert_eq!(shown(&mut s), None);
+    assert_eq!(s.stalls(), 0);
+}
+
+/// Flow: a slice removed while it loops → playback continues forward from where it is, no
+/// black frame, no audio gap. The middle slice (0.5–1 s) loops; in its third pass the marker
+/// that ends it is removed: picture and sound go on forward from where they are, through 1 s
+/// of the file to its end, a frame up at every look and the sound never interrupted, and the
+/// cue ends there. A movie without sound too: its picture alone.
+#[test]
+fn a_slice_removed_while_it_loops_plays_on_forward_with_no_black_frame_and_no_audio_gap() {
+    use openlab_core::PlayCount;
+    let dir = tempfile::tempdir().unwrap();
+    let loud = sound_movie!(dir.path(), "clip.mov", (50, 25), "pcm:2:48000");
+    let quiet = movie!(dir.path(), "quiet.mov", (50, 25));
+    let looping = |t: &mut openlab_core::VideoTiming| {
+        t.slices = markers(&[(0.5, PlayCount::ONCE), (1.0, PlayCount::Endless)]);
+    };
+    for with_sound in [true, false] {
+        let what = if with_sound {
+            "with sound"
+        } else {
+            "without sound"
+        };
+        let mut s = video_show(vec![if with_sound {
+            timed_sounding_cue(1, &loud, looping)
+        } else {
+            timed_cue(1, &quiet, looping)
+        }]);
+        let at = go(&mut s);
+        run_to(&mut s, at + samples(1.625));
+        set_slices(&mut s, 1, &[(0.5, PlayCount::ONCE)], PlayCount::ONCE);
+        // Where the loop would have jumped back (2 s after GO) the movie goes on forward.
+        let frames = frames_between(&mut s, at, 1.86, 2.14, 0.04);
+        assert_eq!(
+            frames,
+            (21..=28).collect::<Vec<u16>>(),
+            "{what}: on forward"
+        );
+        run_to(&mut s, at + samples(2.5));
+        if with_sound {
+            in_step(&mut s, RATE, 25.0, &format!("{what}: after the old seam"));
+        }
+        let end = at + samples(3.0);
+        run_to(&mut s, end - samples(0.1));
+        expect_state(&s, 1, CueState::Running, what);
+        run_to(&mut s, end + 2 * BLOCK);
+        expect_state(
+            &s,
+            1,
+            CueState::Idle,
+            &format!("{what}: ended at the file's end"),
+        );
+        assert_eq!(shown(&mut s), None, "{what}: the picture is gone");
+        if with_sound {
+            s.run(samples(0.1));
+            heard_as(
+                &s,
+                at,
+                (0.0, 3.0),
+                |t| if t < 1.5 { three_passes(t) } else { t - 1.0 },
+                what,
+            );
+            assert!(
+                silent(&s, end + 8, s.rendered()),
+                "{what}: heard past the end"
+            );
+        }
+        assert_eq!(s.stalls(), 0, "{what}");
+    }
+}
+
+/// The marker ending a loop removed just before the end of one of its passes, the edit coming
+/// at points two milliseconds apart from where it takes over a little before the crossfade to
+/// right on the pass's end: the old sound would jump back while it fades out under the new one
+/// going on, so the new plan takes over on the pass's end instead. Whether the loop's last pass
+/// is the one under way or the next, the sound is where the new plan says on every millisecond
+/// across the seam (nothing blended), and the picture with it.
+#[test]
+fn a_slice_removed_just_before_the_end_of_a_pass_takes_over_on_that_end_in_picture_and_sound() {
+    use openlab_core::PlayCount;
+    let dir = tempfile::tempdir().unwrap();
+    let movie = sound_movie!(dir.path(), "clip.mov", (50, 25), "pcm:2:48000");
+    // 0–0.4 s once, 0.4–0.8 s looping (its fourth pass ends 1.6 s after GO); the marker at
+    // 0.8 s removed, 0.4–2 s once.
+    let looping = |t: &mut openlab_core::VideoTiming| {
+        t.slices = markers(&[(0.4, PlayCount::ONCE), (0.8, PlayCount::Endless)]);
+    };
+    let seam = 1.6;
+    let mut taken = Vec::new();
+    for early in (0..=10u64).map(|k| k * 16) {
+        let what = format!("taken over {early} samples before the pass's end");
+        let mut s = video_show(vec![timed_sounding_cue(1, &movie, looping)]);
+        let at = go(&mut s);
+        run_to(&mut s, at + samples(seam - 0.1) - early);
+        set_slices(&mut s, 1, &[(0.4, PlayCount::ONCE)], PlayCount::ONCE);
+        run_to(&mut s, at + samples(seam + 0.2));
+        // On forward from the pass under way, or from the start of the next one.
+        let on = sound_at(&s, at + samples(seam + 0.1)).expect("heard");
+        let from = if (on - 0.9).abs() < 0.01 {
+            0.8
+        } else {
+            assert!((on - 0.5).abs() < 0.01, "{what}: at {on} s");
+            0.4
+        };
+        taken.push(from);
+        let plan = |t: f64| {
+            if t < seam {
+                0.4 + (t - 0.4) % 0.4
+            } else {
+                from + (t - seam)
+            }
+        };
+        for k in (at + samples(seam - 0.03)..at + samples(seam + 0.03)).step_by(8) {
+            let t = (k - at) as f64 / f64::from(RATE);
+            if (t - seam).abs() > 0.001 {
+                sound_is(&s, k, plan(t), &format!("{what}, {t} s after GO"));
+            }
+        }
+        in_step(&mut s, RATE, 25.0, &what);
+        assert_eq!(s.stalls(), 0, "{what}");
+    }
+    // Both happen: taken over before the pass's end, and moved onto it.
+    assert!(taken.contains(&0.8) && taken.contains(&0.4), "{taken:?}");
+}
+
+/// A slice edit whose sound's new stream is slow to open (held 0.15 s, past the hand-over):
+/// the old sound plays on meanwhile, and once the new one swaps in the picture is put back to
+/// meet it, so the two go on forward together from the point and end together.
+#[test]
+fn a_slice_edit_whose_sound_is_slow_to_open_keeps_picture_and_sound_together() {
+    use openlab_core::PlayCount;
+    let dir = tempfile::tempdir().unwrap();
+    let movie = sound_movie!(dir.path(), "clip.mov", (50, 25), "pcm:2:48000");
+    let ws = workspace(vec![timed_sounding_cue(1, &movie, |t| {
+        t.slices = markers(&[(0.5, PlayCount::ONCE), (1.0, PlayCount::Endless)]);
+    })]);
+    let mut s = video_show_config(
+        ws,
+        &[],
+        |_| {},
+        |c| {
+            c.prime_cues = 0;
+            c.streamer.before_open = gated_open;
+        },
+    );
+    let at = go(&mut s);
+    run_to(&mut s, at + samples(1.625));
+    gate(&movie);
+    set_slices(&mut s, 1, &[(0.5, PlayCount::ONCE)], PlayCount::ONCE);
+    s.run_unsettled(samples(0.15));
+    release(&movie);
+    run_to(&mut s, at + samples(2.3));
+    let sound = in_step(&mut s, RATE, 25.0, "after the swap");
+    // On forward (1.3 s into the file, less what the slow open held it back), not looped back.
+    assert!(sound > 1.0 && sound < 1.3, "the sound at {sound} s");
+    run_to(&mut s, at + samples(2.9));
+    expect_state(&s, 1, CueState::Running, "still playing");
+    in_step(&mut s, RATE, 25.0, "near the end");
+    run_to(&mut s, at + samples(3.5));
+    expect_state(&s, 1, CueState::Idle, "ended with its sound");
+    assert_eq!(shown(&mut s), None);
+    let last = (at..s.rendered())
+        .rev()
+        .find(|&k| sound_at(&s, k).is_some())
+        .expect("heard");
+    // Heard on to the file's end, not cut before it.
+    sound_is(
+        &s,
+        last - 100,
+        2.0 - 100.0 / f64::from(RATE),
+        "the file's end last",
+    );
+}
+
+/// A devamp under way when the slices are edited still leaves its loop at the end of the pass
+/// under way, and the new slices after the loop follow: a marker added in the last slice with
+/// the slice after it set to loop. Picture and sound leave together, play the new slice once
+/// and loop the next, past where the old plan ended.
+#[test]
+fn a_devamp_under_way_when_the_slices_are_edited_still_leaves_at_the_end_of_its_pass() {
+    use openlab_core::PlayCount;
+    let dir = tempfile::tempdir().unwrap();
+    let movie = sound_movie!(dir.path(), "clip.mov", (50, 25), "pcm:2:48000");
+    let looping = timed_sounding_cue(1, &movie, |t| {
+        t.slices = markers(&[(0.4, PlayCount::ONCE), (0.8, PlayCount::Endless)]);
+    });
+    let mut s = video_show(vec![looping, devamp_cue(2)]);
+    let at = go(&mut s);
+    // In the loop's third pass (1.2–1.6 s after GO): the devamp leaves it at 1.6 s.
+    run_to(&mut s, at + samples(1.3));
+    start(&mut s, 2);
+    run_to(&mut s, at + samples(1.4));
+    set_slices(
+        &mut s,
+        1,
+        &[
+            (0.4, PlayCount::ONCE),
+            (0.8, PlayCount::Endless),
+            (1.4, PlayCount::ONCE),
+        ],
+        PlayCount::Endless,
+    );
+    // 0.8–1.4 s once from 1.6 s, then 1.4–2 s looping from 2.2 s: the old plan ended at 2.8 s.
+    let plan = |t: f64| {
+        if t < 0.4 {
+            t
+        } else if t < 1.6 {
+            0.4 + (t - 0.4) % 0.4
+        } else if t < 2.2 {
+            0.8 + (t - 1.6)
+        } else {
+            1.4 + (t - 2.2) % 0.6
+        }
+    };
+    let frames = frames_between(&mut s, at, 2.74, 2.86, 0.04);
+    assert_eq!(frames, vec![48, 49, 35, 36], "the new loop's seam");
+    run_to(&mut s, at + samples(3.1));
+    let sound = in_step(&mut s, RATE, 25.0, "in the new loop");
+    assert!((sound - plan(3.1)).abs() < 0.01, "in the new loop: {sound}");
+    expect_state(&s, 1, CueState::Running, "past the old plan's end");
+    s.run(samples(0.1));
+    heard_as(&s, at, (0.0, 3.1), plan, "devamped and edited");
+    assert_eq!(s.stalls(), 0);
+}
+
 /// A pause while a devamp that stops the cue is pending, kept past the pass's planned end:
 /// picture and sound both hold, both play the rest of the pass after the resume, and both end
 /// on the pass's moved end.
