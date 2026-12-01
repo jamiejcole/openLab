@@ -18,16 +18,20 @@ extension AppController {
                 guard let self, let store else { return }
                 Task { await self.closeWorkspace(store) }
             }
-            wc.onGo = { [weak self] in Task { await self?.go(store) } }
+            wc.onGo = { [weak self, weak wc] in Task { await self?.go(store, list: wc?.cueList) } }
             wc.onPauseAll = { [weak self] in Task { await self?.run(.pauseAll, on: store) } }
             wc.onResumeAll = { [weak self] in Task { await self?.run(.resumeAll, on: store) } }
             wc.onPanic = { [weak self] in Task { _ = await self?.panicAll() } }
             wc.onResetAll = { [weak self] in Task { await self?.run(.resetAll, on: store) } }
             wc.onCommand = { [weak self, weak wc] command, cues in
-                Task { await self?.perform(command, on: wc, cues: cues) }
+                Task { await self?.perform(command, on: wc, cues: cues, list: wc?.cueList) }
+            }
+            wc.onListWindowCommand = { [weak self, weak wc] command, cues, list in
+                Task { await self?.perform(command, on: wc, cues: cues, list: list) }
             }
             wc.onCueAction = { [weak self] action in Task { await self?.run(action, on: store) } }
             wc.onRelink = { [weak self] in Task { await self?.findMissingFiles(on: store) } }
+            wc.keyWindow = { [weak self] in self?.keyWindow() }
             wc.showElsewhere = { [weak self, weak wc] in
                 self?.controllers.values.contains { $0 !== wc && $0.isShowMode } ?? false
             }
@@ -153,7 +157,7 @@ extension AppController {
 
     var frontController: WorkspaceWindowController? {
         guard let key = keyWindow() else { return nil }
-        return controllers.values.first { $0.window === key }
+        return controllers.values.first { $0.window === key || $0.isListWindow(key) || $0.isInspectorWindow(key) }
     }
 
     /// The workspace whose window or settings window (or a stage or route editor of it) is key:
@@ -161,7 +165,10 @@ extension AppController {
     /// from there.
     var undoController: WorkspaceWindowController? {
         guard let key = keyWindow() else { return nil }
-        return controllers.values.first { $0.window === key || $0.existingSettingsWindow?.owns(key) == true }
+        return controllers.values.first {
+            $0.window === key || $0.isListWindow(key) || $0.isInspectorWindow(key)
+                || $0.existingSettingsWindow?.owns(key) == true
+        }
     }
 }
 

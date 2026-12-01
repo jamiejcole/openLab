@@ -25,8 +25,8 @@ use crate::command::{Command, CommandError, Inverse, Position};
 use crate::cue::{CueKind, Hotkey, MAX_CUE_OUTPUTS, MAX_DEVICE_OUTPUTS};
 use crate::model::{
     CueId, CueListId, DeviceOutputLevel, NetworkPatch, NetworkPatchId, NetworkProtocol,
-    OutputPatch, PatchCrosspoint, PatchId, PatchOutput, StageId, TransportHotkeys, Workspace,
-    WorkspaceSettings, hotkey_field, is_reserved_key,
+    OutputPatch, PatchCrosspoint, PatchId, PatchOutput, RowSize, StageId, TransportHotkeys,
+    Workspace, WorkspaceSettings, hotkey_field, is_reserved_key,
 };
 use crate::model::{RegionId, RouteId};
 use crate::osc_access::{MAX_OSC_PASSCODES, OscPasscode, OscRights, is_valid_new_passcode};
@@ -146,6 +146,10 @@ pub enum WorkspaceSetting {
     /// Whether the show log records the OSC messages this workspace's Network cues send.
     LogOscOut {
         value: bool,
+    },
+    /// How large a cue list's rows are drawn (QLab 5, Display).
+    CueListRowSize {
+        value: RowSize,
     },
 }
 
@@ -285,6 +289,9 @@ impl WorkspaceSetting {
             Self::LogOscOut { .. } => Self::LogOscOut {
                 value: s.log_osc_out,
             },
+            Self::CueListRowSize { .. } => Self::CueListRowSize {
+                value: s.cue_list_row_size,
+            },
         }
     }
 
@@ -306,6 +313,7 @@ impl WorkspaceSetting {
             Self::CopyMediaOnAdd { value } => s.copy_media_on_add = *value,
             Self::LogOscIn { value } => s.log_osc_in = *value,
             Self::LogOscOut { value } => s.log_osc_out = *value,
+            Self::CueListRowSize { value } => s.cue_list_row_size = *value,
         }
     }
 

@@ -165,6 +165,27 @@ extension WorkspaceStore {
     func isOn(_ item: WorkspaceSwitch) -> Bool? { item.isOn(in: model) }
 }
 
+/// How large a cue list's rows are drawn (`settings.cue_list_row_size`, core's `RowSize`): QLab 5's
+/// small, medium and large display sizes. A show that never said is medium.
+enum RowSize: String, CaseIterable, Sendable {
+    case small, medium, large
+}
+
+extension Command {
+    /// `SetWorkspaceSetting { cue_list_row_size }`: undoable like every setting.
+    static func setCueListRowSize(_ size: RowSize) -> Command {
+        let setting = JSONValue.object(["type": .string("cue_list_row_size"), "value": .string(size.rawValue)])
+        return Command(.object(["type": .string("set_workspace_setting"), "setting": setting]))
+    }
+}
+
+extension WorkspaceStore {
+    /// The workspace's row size; medium while the show has no word on it (or one this app does not know).
+    var cueListRowSize: RowSize {
+        model?.settings["cue_list_row_size"]?.stringValue.flatMap(RowSize.init(rawValue:)) ?? .medium
+    }
+}
+
 extension Command {
     /// `SetWorkspaceSetting { hotkey { key, value } }`: one key of the map; nil clears it. The
     /// engine refuses Esc, Up/Down with any modifiers, a key already in the map and a cue's hotkey

@@ -140,6 +140,7 @@ impl Workspace {
                 copy_media_on_add: true,
                 log_osc_in: false,
                 log_osc_out: false,
+                cue_list_row_size: RowSize::Medium,
             },
             patches: vec![OutputPatch {
                 id: patch,
@@ -411,6 +412,20 @@ pub struct WorkspaceSettings {
     /// Logs, OSC output). Absent in a file: off.
     #[serde(default)]
     pub log_osc_out: bool,
+    /// How large the app draws a cue list's rows (QLab 5, Workspace Settings, General, Display;
+    /// manual p. 102). Absent in a file: medium. The engine only stores it; the app acts on it.
+    #[serde(default)]
+    pub cue_list_row_size: RowSize,
+}
+
+/// The display size of a cue list's rows: small shows the most cues, large reads best at a distance.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RowSize {
+    Small,
+    #[default]
+    Medium,
+    Large,
 }
 
 fn default_true() -> bool {

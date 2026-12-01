@@ -180,14 +180,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     // MARK: Cue editing (all refuse in Show Mode; `validateMenuItem` greys them)
 
     /// The editor of the key window's workspace.
-    @MainActor private var editor: CueEditor? { appController.frontController?.editor }
+    @MainActor private var editor: CueEditor? { appController.frontController?.keyEditor }
 
     /// Runs `edit` on the front window's editor with its selection as of now: the selection can move
     /// with the playhead before the Task runs, and the command is for what the operator saw.
     @MainActor private func onSelection(_ edit: @escaping @MainActor @Sendable (CueEditor, [ModelID]) async -> Void) {
         guard let front = appController.frontController else { return }
-        let editor = front.editor
-        let cues = front.cueList.selectedIDs()
+        let editor = front.keyEditor
+        let cues = front.keyList.selectedIDs()
         Task { await edit(editor, cues) }
     }
 
@@ -225,7 +225,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     /// Edit > Paste Cue Properties (ED-06): the sheet for the selected cues.
     @MainActor @objc func pasteCueProperties(_ sender: Any?) {
         guard let front = appController.frontController else { return }
-        front.promptPasteProperties(onto: front.cueList.selectedIDs())
+        front.promptPasteProperties(onto: front.keyList.selectedIDs())
     }
     /// Edit > Find (ED-09); Show Mode greys all three (`validateMenuItem`).
     @MainActor @objc func showFind(_ sender: Any?) { appController.frontController?.toggleFind() }
@@ -249,10 +249,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     @MainActor @objc func movePlayheadNext(_ sender: Any?) { appController.movePlayheadAdjacent(by: 1) }
     @MainActor @objc func movePlayheadPrevious(_ sender: Any?) { appController.movePlayheadAdjacent(by: -1) }
     @MainActor @objc func movePlayheadNextSequence(_ sender: Any?) {
-        appController.frontController?.cueList.movePlayheadBySequence(1)
+        appController.frontController?.keyList.movePlayheadBySequence(1)
     }
     @MainActor @objc func movePlayheadPreviousSequence(_ sender: Any?) {
-        appController.frontController?.cueList.movePlayheadBySequence(-1)
+        appController.frontController?.keyList.movePlayheadBySequence(-1)
     }
     @MainActor @objc func toggleSidebarTab(_ sender: Any?) { appController.frontController?.toggleSidebarTab() }
     @MainActor @objc func toggleWorkspaceFullScreen(_ sender: Any?) {
@@ -269,7 +269,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     }
     @MainActor @objc func loadToTime(_ sender: Any?) { appController.frontController?.toggleLoadToTime() }
     @MainActor @objc func revealTargetFile(_ sender: Any?) {
-        appController.frontController?.cueList.revealSelectedTarget()
+        appController.frontController?.keyList.revealSelectedTarget()
     }
     @MainActor @objc func jumpToTargets(_ sender: Any?) { appController.frontController?.jumpToTargets() }
     @MainActor @objc func showAbout(_ sender: Any?) { appController.aboutWindow.showWindow(nil) }
@@ -323,7 +323,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
 
     /// The front workspace's list has at least one cue selected: the items that act on the selection.
     @MainActor private var hasSelection: Bool {
-        appController.frontController.map { !$0.cueList.selectedIDs().isEmpty } ?? false
+        appController.frontController.map { !$0.keyList.selectedIDs().isEmpty } ?? false
     }
 
     /// The main menu has an item of this delegate's on `chord` and it is greyed out right now.
@@ -393,7 +393,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             // Not while a text field is edited: the jump would take its focus.
             return (appController.frontController?.canJumpToTargets ?? false) && !appController.isTextEditing()
         case #selector(revealTargetFile(_:))?:
-            return appController.frontController?.cueList.canRevealSelectedTarget ?? false
+            return appController.frontController?.keyList.canRevealSelectedTarget ?? false
         case #selector(findMissingFiles(_:))?: return appController.frontController?.canFindMissingFiles ?? false
         case #selector(closeAllWorkspaces(_:))?: return !appController.allWindows.isEmpty
         case #selector(showFind(_:))?, #selector(findNextCue(_:))?, #selector(findPreviousCue(_:))?:

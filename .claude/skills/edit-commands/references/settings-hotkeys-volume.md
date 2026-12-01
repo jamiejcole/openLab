@@ -7,6 +7,7 @@
   - `auto_number_new_cues` (default on) gates `AddCue.auto_number`; `Paste` and OSC never number. `lock_playhead` (on) and `go_needs_key_up` (off) are only stored: the app acts on them.
   - `osc_enabled` (on) is read by OSC (skill `osc`). `copy_media_on_add` (on) is read by the engine after each client command (skill `media-files`, copying media).
   - `log_osc_in` and `log_osc_out` (off) decide whether the show log records OSC received and Network cue messages sent (skill `osc`, Show log); the app's Logs page ticks set them.
+- `cue_list_row_size` (`small`, `medium` default, `large`; an enum, not a switch) is only stored: the app scales the cue list's rows by it.
 
 ## Hotkey map
 - The map (`TransportHotkeys`) holds the transport keys, the selected-cue keys and the cue-editing keys (`edit_number` ... `toggle_flag`, TRG-07). The engine does nothing on an editing key except keep it from starting a cue; the app edits the selected cues. A file older than v9 gets each editing key unless a cue hotkey or another key of its map is that chord.

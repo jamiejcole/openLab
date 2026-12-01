@@ -63,6 +63,7 @@ fn workspace(cues: Vec<Cue>) -> Workspace {
             copy_media_on_add: true,
             log_osc_in: false,
             log_osc_out: false,
+            cue_list_row_size: Default::default(),
         },
         patches: vec![],
         network_patches: vec![],

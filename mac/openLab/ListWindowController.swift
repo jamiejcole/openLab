@@ -1,0 +1,133 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+import AppKit
+
+/// A cue list in a window of its own (QLab 5, manual pp. 97-98, 133-134): the list with its own selection
+/// and scroll position, no toolbar and no inspector, and a footer that holds only a menu to choose which
+/// list the window shows (and the words SHOW MODE while the workspace is in it). It is another view on
+/// the workspace's store: GO, edits and Show Mode are the workspace's, and it closes with its main window.
+@MainActor
+final class ListWindowController: NSWindowController, NSWindowDelegate {
+    let store: WorkspaceStore
+    let cueList: CueListViewController
+    let editor: CueEditor
+    let picker = NSPopUpButton(frame: .zero, pullsDown: false)
+    let showModeLabel = NSTextField(labelWithString: loc("listWindow.showMode"))
+    /// The window was closed by the user (the main window forgets it).
+    var onClosed: ((ListWindowController) -> Void)?
+    /// The workspace's name, which leads the title.
+    var workspaceName = "" { didSet { refresh() } }
+    private var shownLists: [(id: ModelID, name: String)] = []
+    private(set) var isShowMode = false
+
+    static let footerHeight: CGFloat = 28
+    static let minSize = NSSize(width: 480, height: 200)
+
+    init(store: WorkspaceStore, list: ModelID) {
+        self.store = store
+        cueList = CueListViewController(store: store)
+        editor = CueEditor(store: store, cueList: cueList)
+        cueList.editor = editor
+        let window = WorkspaceWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 760, height: 480),
+            styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
+        window.identifier = NSUserInterfaceItemIdentifier(AX.listWindow)
+        window.isReleasedWhenClosed = false
+        window.minSize = Self.minSize
+        window.keyTarget = cueList.outlineView
+        super.init(window: window)
+        window.delegate = self
+        window.contentView = buildContent()
+        window.initialFirstResponder = cueList.outlineView
+        cueList.showList(list)
+        cueList.onModelApplied = { [weak self] in self?.refresh() }
+        editor.isLocked = { [weak self] in self?.isShowMode ?? true }
+        // Typed edits are committed where they are made; this window holds no other.
+        editor.commitPending = { [weak self] in
+            guard let edit = self?.cueList.takeCellEdit() else { return true }
+            return await self?.editor.setCell(edit.column, of: edit.id, text: edit.text) ?? true
+        }
+        cueList.onMove = { [weak self] ids, parent, index in
+            Task { await self?.editor.move(ids, to: parent, at: index) }
+        }
+        cueList.onDropTarget = { [weak self] cues, target in
+            Task { await self?.editor.setTarget(of: cues, to: target) }
+        }
+        cueList.onEditCell = { [weak self] id, column, text in
+            _ = await self?.editor.setCell(column, of: id, text: text)
+        }
+        cueList.onSetContinue = { [weak self] id, mode in Task { await self?.editor.setContinue(of: id, to: mode) } }
+        cueList.onKindDrop = { [weak self] kind, parent, index in
+            Task { await self?.editor.add(kind, after: self?.cueList.selectedIDs(), at: (parent, index)) }
+        }
+        refresh()
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+
+    private func buildContent() -> NSView {
+        picker.setAX(AX.listWindowPicker, label: loc("listWindow.picker"))
+        picker.controlSize = .small
+        picker.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        picker.target = self
+        picker.action = #selector(pickerChanged)
+        showModeLabel.font = .systemFont(ofSize: NSFont.smallSystemFontSize, weight: .semibold)
+        showModeLabel.setAX(AX.listWindowShowMode)
+        showModeLabel.isHidden = true
+        let footer = NSStackView(views: [picker, NSView(), showModeLabel])
+        footer.orientation = .horizontal
+        footer.spacing = 8
+        footer.edgeInsets = NSEdgeInsets(top: 0, left: 8, bottom: 0, right: 8)
+        footer.heightAnchor.constraint(equalToConstant: Self.footerHeight).isActive = true
+        let stack = NSStackView(views: [cueList.view, footer])
+        stack.orientation = .vertical
+        stack.spacing = 0
+        stack.distribution = .fill
+        for v in [cueList.view, footer] { v.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true }
+        cueList.view.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .vertical)
+        footer.setContentHuggingPriority(.required, for: .vertical)
+        footer.setContentCompressionResistancePriority(.required, for: .vertical)
+        cueList.view.heightAnchor.constraint(greaterThanOrEqualToConstant: WorkspaceWindowController.minCueListHeight)
+            .isActive = true
+        return stack
+    }
+
+    /// The window and the menu follow the model: the title names the workspace and the list shown, and the
+    /// menu holds the lists as they are now.
+    private func refresh() {
+        let lists = (store.model?.cueLists ?? []).map { (id: $0.id, name: $0.name) }
+        let shown = cueList.listID
+        if lists.map(\.id) != shownLists.map(\.id) || lists.map(\.name) != shownLists.map(\.name) {
+            shownLists = lists
+            picker.removeAllItems()
+            for list in lists {
+                picker.addItem(withTitle: list.name)
+                picker.lastItem?.representedObject = list.id.raw
+            }
+        }
+        if let shown, let index = lists.firstIndex(where: { $0.id == shown }) { picker.selectItem(at: index) }
+        let name = lists.first { $0.id == shown }?.name
+        let titled = name.map { String(format: loc("window.main.title.list"), workspaceName, $0) } ?? workspaceName
+        window?.title = isShowMode ? String(format: loc("window.main.title.showMode"), titled) : titled
+    }
+
+    @objc private func pickerChanged() {
+        guard let raw = picker.selectedItem?.representedObject as? String else { return }
+        cueList.showList(ModelID(raw))
+        refresh()
+    }
+
+    /// Show Mode is entered or left by the workspace: the list takes no edits and the footer says so.
+    func setShowMode(_ on: Bool) {
+        isShowMode = on
+        cueList.isEditLocked = on
+        showModeLabel.isHidden = !on
+        refresh()
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        if let window, let sheet = window.attachedSheet { window.endSheet(sheet, returnCode: .cancel) }
+        onClosed?(self)
+    }
+}

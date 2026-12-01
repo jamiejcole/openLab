@@ -1650,6 +1650,7 @@ fn any_settings() -> impl Strategy<Value = WorkspaceSettings> {
                     copy_media_on_add,
                     log_osc_in,
                     log_osc_out,
+                    cue_list_row_size: Default::default(),
                 }
             },
         )
@@ -2362,6 +2363,7 @@ fn a_file_without_the_basics_and_triggers_keys_loads_with_their_defaults() {
         "copy_media_on_add",
         "log_osc_in",
         "log_osc_out",
+        "cue_list_row_size",
     ] {
         doc["workspace"]["settings"]
             .as_object_mut()
@@ -2385,6 +2387,32 @@ fn a_file_without_the_basics_and_triggers_keys_loads_with_their_defaults() {
     assert!(!settings.go_needs_key_up);
     // The show log records no OSC in or out until the operator asks (QLab starts with them off).
     assert!(!settings.log_osc_in && !settings.log_osc_out);
+    assert_eq!(settings.cue_list_row_size, RowSize::Medium);
+}
+
+/// The cue list's row size is saved with the show: each size comes back as saved, and a value
+/// that is not one of the three refuses the file like any wrongly typed field.
+#[test]
+fn the_cue_list_row_size_is_saved_with_the_show() {
+    for size in [RowSize::Small, RowSize::Medium, RowSize::Large] {
+        let mut loaded = load_show(EXAMPLE).unwrap();
+        loaded.workspace.settings.cue_list_row_size = size;
+        let text = save_show(&loaded.workspace).unwrap();
+        assert_eq!(
+            load_show(&text)
+                .unwrap()
+                .workspace
+                .settings
+                .cue_list_row_size,
+            size
+        );
+    }
+    let mut doc: serde_json::Value = serde_json::from_str(EXAMPLE).unwrap();
+    doc["workspace"]["settings"]["cue_list_row_size"] = "huge".into();
+    assert!(matches!(
+        load_show(&doc.to_string()),
+        Err(LoadError::Model(_))
+    ));
 }
 
 /// A value that is not one of the colours (or not a boolean) is refused like any wrongly typed

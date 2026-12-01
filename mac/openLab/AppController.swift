@@ -300,11 +300,11 @@ final class AppController {
         // The list's own keys (edit a cell, flag, continue mode, `=`/`-`) only while its window is key:
         // with the workspace's status window key, an editor opened behind it would take no typing,
         // and the typing would fall through to GO and the cue hotkeys.
-        let listWindowKey = frontController.map { $0.window === keyWindow() } ?? false
+        let listWindowKey = frontController?.isListWindow(keyWindow()) ?? false
         if listWindowKey, beginCellEdit(keys.editKey(for: chord), event: event) { return nil }
         // The Time & Loops waveform's own keys (Shift-I, Shift-O, M, Delete on a chosen fade point)
         // while it has the focus go on to it, before a cue hotkey on the same key.
-        if listWindowKey, (frontController?.window?.firstResponder as? WaveformView)?.takesKey(event) == true {
+        if listWindowKey, (keyWindow()?.firstResponder as? WaveformView)?.takesKey(event) == true {
             return event
         }
         if swallowsDisabledMenuChord(chord) { return nil }
@@ -334,7 +334,7 @@ final class AppController {
     /// key equivalents: the menu bar takes no unmodified key, which a cue hotkey could then never use.
     private func moveBySequenceKey(_ chord: KeyChord, event: NSEvent) -> Bool {
         guard chord.mask == 0, chord.key == "=" || chord.key == "-", !event.isARepeat, !isTextEditing(),
-            let list = frontController?.cueList, frontController?.window?.firstResponder === list.outlineView
+            let list = frontController?.keyList, keyWindow()?.firstResponder === list.outlineView
         else { return false }
         list.movePlayheadBySequence(chord.key == "=" ? 1 : -1)
         return true
@@ -346,7 +346,7 @@ final class AppController {
     /// the focus: a field being typed in and a held key take nothing; Show Mode takes the key and
     /// does nothing (the list is locked).
     private func beginCellEdit(_ key: TransportKeys.EditKey?, event: NSEvent) -> Bool {
-        guard let key, !event.isARepeat, !isTextEditing(), let list = frontController?.cueList else { return false }
+        guard let key, !event.isARepeat, !isTextEditing(), let list = frontController?.keyList else { return false }
         switch key {
         case .cell(let column): return list.beginEditFromKey(column)
         case .notes: return list.beginNotesFromKey()

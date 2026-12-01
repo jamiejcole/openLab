@@ -796,6 +796,9 @@ fn the_general_switches_are_workspace_settings_with_undo() {
         WorkspaceSetting::CopyMediaOnAdd { value: false },
         WorkspaceSetting::LogOscIn { value: true },
         WorkspaceSetting::LogOscOut { value: true },
+        WorkspaceSetting::CueListRowSize {
+            value: RowSize::Large,
+        },
     ] {
         history
             .execute(&mut ws, Command::SetWorkspaceSetting { setting })
@@ -805,6 +808,7 @@ fn the_general_switches_are_workspace_settings_with_undo() {
     assert!(ws.settings.go_needs_key_up && !ws.settings.osc_enabled);
     assert!(!ws.settings.copy_media_on_add);
     assert!(ws.settings.log_osc_in && ws.settings.log_osc_out);
+    assert_eq!(ws.settings.cue_list_row_size, RowSize::Large);
     while history.undo(&mut ws).unwrap() {}
     assert_eq!(ws, before);
 }
