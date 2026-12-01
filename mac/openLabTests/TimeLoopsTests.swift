@@ -1653,6 +1653,14 @@ final class TimeLoopsTests: XCTestCase {
         fire(panel.fadeCurvePopup)
     }
 
+    /// A drag of the mouse to `point` (the waveform's coordinates), as AppKit delivers it.
+    private func mouseDragged(to point: NSPoint) {
+        let event = NSEvent.mouseEvent(
+            with: .leftMouseDragged, location: wave.convert(point, to: nil), modifierFlags: [], timestamp: 0,
+            windowNumber: wave.window?.windowNumber ?? 0, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+        wave.mouseDragged(with: event)
+    }
+
     /// The fade in's points in the model.
     private var modelRisingPoints: [FadeCurveSpec.Point]? {
         BuiltInFadeShape(json: modelKind?["fade_shape"])?.rising.points
@@ -1669,9 +1677,11 @@ final class TimeLoopsTests: XCTestCase {
         XCTAssertEqual(press.y, wave.fadeLocation(.init(t: 0.5, v: 0.5), rising: true).y, accuracy: 0.01)
         XCTAssertTrue(wave.beginDrag(atX: press.x, y: press.y), "a press on the fade line takes a point")
         XCTAssertEqual(wave.dragging, .fadePoint(rising: true, index: 0))
+        // Straight up, as the hand raises a level: the pointer never leaves the press's x.
         let top = wave.fadeLocation(.init(t: 0.5, v: 0.9), rising: true)
-        wave.drag(toX: top.x, y: (press.y + top.y) / 2)
-        wave.drag(toX: top.x, y: top.y)
+        XCTAssertEqual(top.x, press.x, accuracy: 0.01)
+        mouseDragged(to: NSPoint(x: top.x, y: (press.y + top.y) / 2))
+        mouseDragged(to: top)
         wave.endDrag()
         await assertEventually { self.modelRisingPoints?.count == 1 }
         await answered()
