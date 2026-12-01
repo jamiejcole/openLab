@@ -1,0 +1,15 @@
+{
+  "about": "The Keyboard page at the settings window's least size, light: a Capture waiting for a key and a refusal beside a field with Capture and Clear.",
+  "show": "Demo",
+  "appearance": "light",
+  "steps": [
+    {"focus": "settings"},
+    {"resize": [808, 552]},
+    {"tab": "keys"},
+    {"shot": "least-size"},
+    {"click": "settings-keys-capture-pause_resume_selected"},
+    {"shot": "waiting-least"},
+    {"key": "up"},
+    {"shot": "up-refused-least"}
+  ]
+}
