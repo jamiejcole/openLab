@@ -537,6 +537,31 @@ fn edited_table(
     (out.len() <= MAX_PLAN_PASSES).then_some(out)
 }
 
+/// The plan from the top and the table a movie run takes once its cue's slices or counts were
+/// edited, from `base` (what it plays, its plan from the top while a devamp is under way) by
+/// [`edited_table`] (`played`, `planned`, `top`, `rate` as there). A devamp under way (`cut`:
+/// the table frame it leaves its loop on, and its stop) is cut into the table alone: the plan
+/// from the top keeps the loop, as a devamp's own does, since a resume drops a devamp still
+/// pending (the cue engine asks again).
+fn edited_plans(
+    base: &[Slice],
+    cut: Option<(u64, bool)>,
+    (played, planned, top, rate): (u64, Option<&Planned>, &[Slice], std::num::NonZeroU32),
+) -> Option<(Vec<Slice>, Vec<Slice>)> {
+    match cut {
+        Some((at, stop)) => {
+            let table = edited_table((base, &[at], stop), played, planned, top, rate)?;
+            let whole = edited_table((base, &[], false), played, planned, top, rate)
+                .unwrap_or_else(|| table.clone());
+            Some((whole, table))
+        }
+        None => {
+            let table = edited_table((base, &[], false), played, planned, top, rate)?;
+            Some((table.clone(), table))
+        }
+    }
+}
+
 impl Engine {
     /// Sends a picture message to the stage host, if one runs.
     fn picture(&self, message: ToStage) {
@@ -2508,16 +2533,15 @@ impl DocCx<'_> {
             let at = plan.into.saturating_add(leaves.saturating_sub(plan.at));
             (at, stop)
         });
-        let cuts = cut.map(|(at, _)| [at]);
-        let base: (&[Slice], &[u64], bool) = match (&cuts, cut) {
-            (Some(cuts), Some((_, stop))) => (&plan.top, cuts, stop),
-            _ if paused => (plan.settled(played), &[], false),
-            _ => (&plan.table, &[], false),
+        let base = match cut {
+            Some(_) => &plan.top,
+            None if paused => plan.settled(played),
+            None => &plan.table,
         };
-        let Some(table) = edited_table(base, played, Some(old), &new_top, rate) else {
+        let edit = (played, Some(old), new_top.as_slice(), rate);
+        let Some((top, table)) = edited_plans(base, cut, edit) else {
             return;
         };
-        let top = table.clone();
         // Its sound plays the same plan from the point.
         let rest = match rest_of_table(&table, &[], false, played) {
             Some(rest) if rest.len() <= openlab_audio::MAX_SLICES => Some(rest),
@@ -3234,6 +3258,47 @@ mod tests {
         let t = edited_table((&many, &[], false), point, None, &more, rate).unwrap();
         assert_eq!(t.len(), MAX_PLAN_PASSES);
         assert_eq!(t.last(), Some(&slice(255, 2550, 10, once)));
+    }
+
+    /// A slice edit while a devamp is under way (Q886): the table the picture plays leaves the
+    /// loop at the end of the pass under way, while the plan from the top a resume falls back
+    /// on keeps the loop (a resume drops a pending devamp, which the cue engine asks again).
+    #[test]
+    fn a_devamp_under_way_is_cut_into_the_edited_table_but_not_its_plan_from_the_top() {
+        let rate = std::num::NonZeroU32::new(100).unwrap();
+        let once = Passes::Times(1);
+        let looping = [slice(0, 0, 100, Passes::Infinite), slice(1, 100, 100, once)];
+        let marked = [
+            slice(0, 0, 100, Passes::Infinite),
+            slice(1, 100, 50, once),
+            slice(2, 150, 50, once),
+        ];
+        // In the loop's third pass, the devamp leaving it at that pass's end (table frame 300).
+        let edit = (250, None, marked.as_slice(), rate);
+        let (top, table) = edited_plans(&looping, Some((300, false)), edit).unwrap();
+        assert_eq!(
+            table,
+            vec![
+                slice(0, 0, 100, Passes::Times(2)),
+                slice(0, 0, 100, once),
+                slice(1, 100, 50, once),
+                slice(2, 150, 50, once),
+            ]
+        );
+        assert_eq!(
+            top,
+            vec![
+                slice(0, 0, 100, Passes::Times(2)),
+                slice(0, 0, 100, once),
+                slice(0, 0, 100, Passes::Infinite),
+                slice(1, 100, 50, once),
+                slice(2, 150, 50, once),
+            ]
+        );
+        // With no devamp under way both are the same.
+        let (top, table) = edited_plans(&looping, None, edit).unwrap();
+        assert_eq!(top, table);
+        assert_eq!(total_frames(&table), None);
     }
 
     #[test]
