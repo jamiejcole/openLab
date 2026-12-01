@@ -407,9 +407,14 @@ final class PastePresetRow: NSView {
         setAccessibilityRole(.button)
         let keyLabel = NSTextField(labelWithString: preset.key)
         let name = loc(preset.titleKey)
-        let title = NSTextField(
-            labelWithString: preset == .clear
-                ? name.prefix(1).uppercased() + name.dropFirst() : String(format: loc("paste.preset.toggle"), name))
+        // "every box" does not flip each box: it ticks all, or clears all when all are ticked.
+        let text: String
+        switch preset {
+        case .clear: text = name.prefix(1).uppercased() + name.dropFirst()
+        case .all: text = loc("paste.preset.allRow")
+        default: text = String(format: loc("paste.preset.toggle"), name)
+        }
+        let title = NSTextField(labelWithString: text)
         setAccessibilityLabel(title.stringValue)
         for l in [keyLabel, title] {
             l.font = .systemFont(ofSize: NSFont.smallSystemFontSize)

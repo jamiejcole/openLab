@@ -3,7 +3,7 @@
   "show": "Demo",
   "appearance": "light",
   "steps": [
-    {"select": ["2.1", "2.2"]},
+    {"select": ["fade and stop Intro", "2.1"]},
     {"paste_properties": "1"},
     {"focus": "sheet"},
     {"key": "1"},

@@ -334,6 +334,7 @@
 "paste.property.stage" = "Stage";
 "paste.property.levels" = "Main, output and routing levels";
 "paste.property.videoGeometry" = "Placement, size, turn, crop and opacity";
+"paste.property.fadeGeometry" = "Picture values to fade, and the path";
 "paste.property.fadeCurve" = "Curve shape";
 "paste.property.fadeMode" = "Absolute or relative";
 "paste.property.fadeStopTarget" = "Stop target when done";
@@ -1589,7 +1590,7 @@
 
 "paste.presets" = "Quick sets:";
 "paste.spaceHint" = "Space ticks the highlighted row";
-"paste.default" = "Begin:";
+"paste.default" = "Open with:";
 "paste.preset.all" = "every box";
 "paste.preset.clear" = "untick all";
 "paste.preset.previous" = "last applied set";
@@ -1599,3 +1600,4 @@
 "paste.preset.audioLevels" = "audio volumes";
 "paste.preset.audioPatch" = "audio output";
 "paste.preset.toggle" = "Flip %@";
+"paste.preset.allRow" = "Tick all, or clear all";
