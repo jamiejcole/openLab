@@ -101,7 +101,8 @@ if [ "$want_bundle" = 1 ]; then
 fi
 if [ "$want_ui" != 0 ]; then
   # XCUITests drive the real screen: two at once (parallel agents) find each other's windows and fail.
-  # lockf waits for the other run to finish. CI runs the same tests when the same paths change.
+  # lockf waits for the other run to finish. A PR's merge gate runs them again on its pushed head
+  # (scripts/mac-local-gate.sh).
   if [ "$want_ui" = 2 ]; then ui_target=test-mac-ui-full; else ui_target=test-mac; fi
   step "test-mac-ui" lockf -k /tmp/openlab-xcuitest.lock make "$ui_target"
 elif [ "$want_mac_unit" = 1 ]; then

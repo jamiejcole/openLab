@@ -8,7 +8,7 @@ MAC_TESTS_WITH_LIMIT := scripts/run-mac-tests.sh $(XCODEBUILD) -destination "pla
 UI_SMOKE := $(foreach t,$(shell grep -Ev '^[[:space:]]*(\#|$$)' scripts/ui-smoke.txt),-only-testing:$(t))
 # The unit test classes `make test-mac` runs in its second test process.
 LATE_TEST_CLASSES := $(shell grep -hoE 'class [M-Z][A-Za-z0-9_]*: XCTestCase' mac/openLabTests/*.swift | sed 's/class //; s/:.*//' | sort -u)
-# The unit test classes shard 1 of the CI app job runs and shard 2 skips (scripts/mac-test-shards.txt):
+# The unit test classes shard 1 of `make test-mac-shard` runs and shard 2 skips (scripts/mac-test-shards.txt):
 # field 1 is the shard, field 2 the class; a comment's first field is `#`.
 SHARD1_CLASSES := $(shell awk '$$1 == "1" { print $$2 }' scripts/mac-test-shards.txt)
 # The everyday-flow tests (scripts/core-flows.txt), unit and UI, as -only-testing arguments.
@@ -116,14 +116,14 @@ define two_test_processes
 	exit $$rc
 endef
 
-# The engine-free unit tests: what every app PR runs. The tests that start the real engine report a
+# The engine-free unit tests (a quick local run). The tests that start the real engine report a
 # skip (OPENLAB_ENGINE_TESTS=skip reaches the test process through xcodebuild's TEST_RUNNER_ prefix).
 test-mac-unit: project
 	TEST_RUNNER_OPENLAB_ENGINE_TESTS=skip $(MAC_TESTS_WITH_LIMIT) -- -only-testing:openLabTests
 
 # Every unit test, real-engine ones included, plus the UI smoke set (scripts/ui-smoke.txt): what a PR
 # that changes the engine, the protocol, the app's engine client, its tests or project runs (scripts/paths.sh).
-# CI runs the same tests as two parallel shards (`test-mac-shard` below); this target stays the local run.
+# The local run; scripts/mac-local-gate.sh runs it as a PR's macOS gate. `test-mac-shard` below splits it in two.
 # Two test processes: later classes ran about twice as fast in a fresh one when a hang forced a restart
 # (one process gathers windows and connections over 1,100 tests). Both always run, so a failure in the
 # first still reports the second's, except after a run cut short by a proven stall (exit 75 of

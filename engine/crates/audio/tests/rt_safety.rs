@@ -8,8 +8,8 @@ mod common;
 use common::*;
 use openlab_audio::{
     CommandKind, Curve, Event, Fade, FadeEnvelope, FadeShape, FinishReason, GainTarget,
-    MAX_RAMP_SET, MixerConfig, PENDING_CAPACITY, Refade, RejectReason, ShapeDomain, ShapeKind,
-    ShapeSide, ShapedRamp, VoiceId, VoiceStart,
+    MAX_RAMP_SET, MixerConfig, PENDING_CAPACITY, Plays, Refade, RejectReason, ShapeDomain,
+    ShapeKind, ShapeSide, ShapedRamp, Slice, VoiceId, VoiceStart,
 };
 
 #[test]
@@ -55,6 +55,18 @@ fn no_allocation_across_a_busy_voice_lifecycle() {
                 from: 0.8,
                 len: 150 + id,
             });
+        }
+        // One taking over below full level onto a plan that loops until devamped: its
+        // restart holds that level while no end is known.
+        if id % 6 == 1 {
+            v.slices = vec![Slice {
+                index: 0,
+                start: 0,
+                frames: 500,
+                plays: Plays::Infinite,
+            }];
+            v.fade_out = Fade::new(300, curves[id as usize % 5]);
+            v.refade = Some(Refade { from: 0.6, len: 1 });
         }
         send_start(&mut ctl, id * 7, v);
         // An end moved (answered with the voice's restart, though it has no table to cut).

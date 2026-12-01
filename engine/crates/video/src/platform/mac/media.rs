@@ -298,6 +298,37 @@ impl Drop for Alive {
 }
 
 impl Picture {
+    /// A picture whose pixels are drawn already (a Text cue's), size `size`, in rows of
+    /// `size.0 * 4` bytes: open at once, with no file and no decode thread.
+    pub fn drawn(size: (u32, u32), pixels: Vec<u8>) -> Self {
+        let mail = Mail {
+            opened: Some(size),
+            frame: Some(Frame {
+                time: 0.0,
+                size,
+                pixels,
+                stride: size.0 as usize * 4,
+                hap: None,
+            }),
+            ..Mail::default()
+        };
+        Self {
+            shared: Arc::new(Shared {
+                mail: Mutex::new(mail),
+                wake: Condvar::new(),
+            }),
+            still: true,
+            started: now(),
+            told_open: false,
+            slots: [None, None],
+            front: None,
+            asked: (0, None),
+            told_upcoming: None,
+            limits: LIMITS,
+            hangs: false,
+        }
+    }
+
     /// Starts opening `file` on a decode thread of its own; returns at once. A movie's open
     /// includes decoding its frame at `offset` seconds, so a file that cannot be decoded (or
     /// crashes the decoder) does so before the picture is said to be open.

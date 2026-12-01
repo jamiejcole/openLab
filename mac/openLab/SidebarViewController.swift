@@ -262,6 +262,8 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         labels: [loc("sidebar.tab.cueLists"), loc("sidebar.tab.activeCues")],
         trackingMode: .selectOne, target: nil, action: nil)
     let newListButton = NSButton(title: loc("sidebar.newList"), target: nil, action: nil)
+    /// Opens the list that is shown in a window of its own; at the right of New List.
+    let openInWindowButton = NSButton(title: loc("sidebar.openInWindow"), target: nil, action: nil)
     /// The row under the tables that holds New List; only the Cue Lists tab has it.
     private let bottom = NSStackView()
     let listTable = NSTableView()
@@ -269,6 +271,8 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
 
     /// The user picked a list.
     var onSelectList: ((ModelID) -> Void)?
+    /// The user asked for a list in a window of its own (the button, or the list menu's item).
+    var onOpenInWindow: ((ModelID) -> Void)?
     /// The user chose a list row (or made a new list): the list itself, not a cue in it.
     var onChooseList: ((ModelID) -> Void)?
     /// A per-cue control was used (pause, resume, panic).
@@ -411,8 +415,19 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         newListButton.target = self
         newListButton.action = #selector(newListClicked)
         // Carts are not built, so there is no New Cart button.
+        openInWindowButton.setAX(AX.openListWindowButton)
+        openInWindowButton.bezelStyle = .rounded
+        openInWindowButton.target = self
+        openInWindowButton.action = #selector(openInWindowClicked)
+        // Small buttons, as QLab draws its sidebar's: at regular size the two titles need more than the
+        // column has at the sidebar's least width and would hold it wider.
+        for button in [newListButton, openInWindowButton] {
+            button.controlSize = .small
+            button.font = .systemFont(ofSize: NSFont.systemFontSize(for: .small))
+        }
         bottom.setViews([newListButton], in: .leading)
-        bottom.distribution = .fillEqually
+        bottom.setViews([openInWindowButton], in: .trailing)
+        bottom.distribution = .gravityAreas
 
         let column = NSStackView(views: [strip, tabs, listScroll, activeScroll, bottom])
         column.orientation = .vertical
@@ -504,6 +519,15 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
     /// may refuse; then nothing changes and no list is selected.
     @objc private func newListClicked() { addList() }
 
+    /// The button opens the list the window shows, which is the one picked here.
+    @objc private func openInWindowClicked() {
+        if let id = shownProvider() { onOpenInWindow?(id) }
+    }
+
+    @objc private func openListMenuItemClicked() {
+        if let id = menuListID { onOpenInWindow?(id) }
+    }
+
     /// Adds an empty list after the last and shows it once the engine accepts; nothing in Show Mode.
     func addList() {
         guard !listEditLocked else { return }
@@ -592,7 +616,7 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
 
     /// What the list menu's items do, in menu order (items after the header).
     enum ListMenuItem: Int, CaseIterable {
-        case rename, cut, copy, paste, pasteProperties, delete, warnings
+        case rename, cut, copy, paste, pasteProperties, delete, warnings, openInWindow
     }
 
     /// Where Paste and Cut look: the same pasteboard the cue list's copy writes (tests use a private one).
@@ -676,6 +700,7 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         rename.isEnabled = isEnabled(.rename, list: list)
         edit.submenu = editMenu
         menu.addItem(edit)
+        add(.openInWindow, loc("sidebar.list.openInWindow"), #selector(openListMenuItemClicked))
         menu.addItem(.separator())
         add(.cut, loc("menu.edit.cut"), #selector(cutListClicked))
         add(.copy, loc("menu.edit.copy"), #selector(copyListClicked))
@@ -700,7 +725,7 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         // A list has no cue properties of its own to paste onto.
         case .pasteProperties: return false
         case .delete: return !listEditLocked && lists.count > 1
-        case .warnings: return true
+        case .warnings, .openInWindow: return true
         }
     }
 

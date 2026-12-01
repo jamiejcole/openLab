@@ -174,7 +174,10 @@
       "lock_playhead": true,
       "go_needs_key_up": false,
       "osc_enabled": true,
-      "copy_media_on_add": true
+      "copy_media_on_add": true,
+      "log_osc_in": false,
+      "log_osc_out": false,
+      "cue_list_row_size": "medium"
     },
     "patches": [
       {
@@ -1345,6 +1348,79 @@
                 "gangs": []
               },
               "audio_track": 0
+            }
+          },
+          {
+            "id": "00000000-0000-0000-0000-000000000020",
+            "number": "22",
+            "name": "",
+            "notes": "",
+            "color": "none",
+            "second_color": "none",
+            "flagged": false,
+            "armed": true,
+            "auto_load": false,
+            "skip_if_disarmed": false,
+            "pre_wait": 0.0,
+            "post_wait": 0.0,
+            "continue_mode": "do_not_continue",
+            "triggers": {
+              "hotkey": null,
+              "hotkey_enabled": true
+            },
+            "second_trigger": "nothing",
+            "second_trigger_on_release": false,
+            "fade_and_stop_others": {
+              "enabled": false,
+              "scope": "peers",
+              "duration": 1.0
+            },
+            "duck_others": {
+              "enabled": false,
+              "db": -12.0,
+              "duration": 1.0
+            },
+            "kind": {
+              "type": "text",
+              "stage": "00000000-0000-0000-0000-000000000001",
+              "fill_stage": false,
+              "fill_style": "fit",
+              "translation": {
+                "x": 0.0,
+                "y": -300.0
+              },
+              "scale": {
+                "x": 1.0,
+                "y": 1.0
+              },
+              "scale_locked": true,
+              "orientation": {
+                "w": 1.0,
+                "x": 0.0,
+                "y": 0.0,
+                "z": 0.0
+              },
+              "crop": {
+                "top": 0.0,
+                "bottom": 0.0,
+                "left": 0.0,
+                "right": 0.0
+              },
+              "anchor": {
+                "x": 0.0,
+                "y": 0.0
+              },
+              "opacity": 1.0,
+              "layer": 1000,
+              "smooth": true,
+              "text": "Interval\nBack at 8:15",
+              "font": "Helvetica-Bold",
+              "font_size": 48.0,
+              "text_colour": "#ffd200",
+              "background": "#202020",
+              "align": "right",
+              "width": 600.0,
+              "line_spacing": 1.25
             }
           }
         ]

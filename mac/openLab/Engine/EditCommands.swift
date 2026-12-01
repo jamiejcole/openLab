@@ -137,8 +137,18 @@ enum WorkspaceSwitch: String, CaseIterable, Sendable {
     case goNeedsKeyUp = "go_needs_key_up"
     case oscEnabled = "osc_enabled"
     case copyMediaOnAdd = "copy_media_on_add"
+    /// Whether the engine's show log records the OSC messages received, and those this
+    /// workspace's Network cues send (the Logs page's ticks; off until asked, as in QLab).
+    case logOscIn = "log_osc_in"
+    case logOscOut = "log_osc_out"
 
-    var fallback: Bool { self != .goNeedsKeyUp }
+    var fallback: Bool { ![.goNeedsKeyUp, .logOscIn, .logOscOut].contains(self) }
+
+    /// The switch in `model`, or its default while the show has no word on it; nil without a show.
+    func isOn(in model: WorkspaceModel?) -> Bool? {
+        guard let settings = model?.settings else { return nil }
+        return settings[rawValue].map { $0 == .bool(true) } ?? fallback
+    }
 }
 
 extension Command {
@@ -152,9 +162,27 @@ extension Command {
 extension WorkspaceStore {
     /// The workspace's switch, or its default while the show has no word on it; nil until the
     /// show is in.
-    func isOn(_ item: WorkspaceSwitch) -> Bool? {
-        guard let settings = model?.settings else { return nil }
-        return settings[item.rawValue].map { $0 == .bool(true) } ?? item.fallback
+    func isOn(_ item: WorkspaceSwitch) -> Bool? { item.isOn(in: model) }
+}
+
+/// How large a cue list's rows are drawn (`settings.cue_list_row_size`, core's `RowSize`): QLab 5's
+/// small, medium and large display sizes. A show that never said is medium.
+enum RowSize: String, CaseIterable, Sendable {
+    case small, medium, large
+}
+
+extension Command {
+    /// `SetWorkspaceSetting { cue_list_row_size }`: undoable like every setting.
+    static func setCueListRowSize(_ size: RowSize) -> Command {
+        let setting = JSONValue.object(["type": .string("cue_list_row_size"), "value": .string(size.rawValue)])
+        return Command(.object(["type": .string("set_workspace_setting"), "setting": setting]))
+    }
+}
+
+extension WorkspaceStore {
+    /// The workspace's row size; medium while the show has no word on it (or one this app does not know).
+    var cueListRowSize: RowSize {
+        model?.settings["cue_list_row_size"]?.stringValue.flatMap(RowSize.init(rawValue:)) ?? .medium
     }
 }
 

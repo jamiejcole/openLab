@@ -140,6 +140,11 @@ impl Mirror {
         }
     }
 
+    /// Whether the workspace's show log records the OSC messages the engine receives.
+    pub fn logs_osc_in(&self) -> bool {
+        self.workspace.settings.log_osc_in
+    }
+
     /// Takes the active list over from the copy this one replaces, if it is the same workspace
     /// and the list is still there.
     pub fn inherit_active(&mut self, old: &Mirror) {
@@ -524,7 +529,9 @@ fn action_length(cue: &Cue, lengths: &HashMap<CueId, f64>) -> Option<f64> {
         CueKind::Wait { duration } | CueKind::Fade { duration, .. } => Some(*duration),
         // A Video cue's: its movie's length or its still's typed duration, as the engine
         // reports it (none while unknown, or for a still shown until stopped).
-        CueKind::Audio { .. } | CueKind::Video { .. } => lengths.get(&cue.id).copied(),
+        CueKind::Audio { .. } | CueKind::Video { .. } | CueKind::Text { .. } => {
+            lengths.get(&cue.id).copied()
+        }
         CueKind::Group { .. } => None,
         CueKind::Memo
         | CueKind::Start { .. }
@@ -562,6 +569,7 @@ fn kind_name(kind: &CueKind) -> &'static str {
         CueKind::Memo => "Memo",
         CueKind::Network { .. } => "Network",
         CueKind::Video { .. } => "Video",
+        CueKind::Text { .. } => "Text",
     }
 }
 
@@ -821,6 +829,9 @@ mod tests {
                 go_needs_key_up: false,
                 osc_enabled: true,
                 copy_media_on_add: true,
+                log_osc_in: false,
+                log_osc_out: false,
+                cue_list_row_size: Default::default(),
             },
             patches: vec![],
             network_patches: vec![],

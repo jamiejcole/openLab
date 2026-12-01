@@ -15,11 +15,10 @@ PATHS_ENGINE_RE='^(engine/|docs/osc\.md$)'
 # engine change rebuilds the app.
 PATHS_MAC_PR_RE='^(mac/|engine/fixtures/protocol/|engine/crates/core/src/(protocol|show_file)|engine/crates/engine/src/(main\.rs|host/)|engine/crates/video/|engine/Cargo\.(toml|lock)$|engine/rust-toolchain\.toml$)'
 PATHS_MAC_MAIN_RE='^(mac|engine)/'
-# The app tests that start the real engine (its virtual device) and the UI smoke set: expensive, so on
-# a pull request or push (two parallel CI shards, `make test-mac-shard`) only when the engine, the protocol, the app's engine client, the app's tests
-# (unit and UI: a new or changed real-engine test runs before merge), the test shows or the project
-# (how the tests and shows are built and bundled) change; nightly and on demand always. Other app
-# changes run the engine-free unit tests (`make test-mac-unit`; the real-engine tests report a skip).
+# The paths that reach the app built with the engine (the engine, its client, the tests, the test shows,
+# the project): with `PATHS_MAC_PR_RE` they decide whether a pull request or push runs the macOS job (its
+# format lint and, with `PATHS_BUNDLE_RE`, the Release bundle). The app tests themselves gate on the dev
+# Mac (scripts/mac-local-gate.sh) and run nightly and on demand on the hosted runners.
 PATHS_APP_ENGINE_RE='^(engine/|mac/openLab/Engine/|mac/TestShows/|mac/scripts/build-(engine|stage-host)\.sh$|mac/openLabTests/|mac/openLabUITests/|mac/project\.yml$)'
 # The Release universal build and bundle check (`make mac`, `make verify-bundle`): on main always,
 # on a pull request only when the build itself changes.

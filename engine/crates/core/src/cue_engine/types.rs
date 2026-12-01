@@ -319,6 +319,12 @@ pub enum Input {
     MediaSound {
         media: Vec<(MediaRef, bool)>,
     },
+    /// Which fonts Text cues name are on this machine, from the stage host's check: each
+    /// `(font, missing)` replaces what was known of that font. A font never reported is taken
+    /// as there (a machine with no stage host cannot draw text at all).
+    FontStatus {
+        fonts: Vec<(String, bool)>,
+    },
     /// Where an output patch can play now (`resolve_patch` against the devices present, M1-C).
     /// Every resolution but `Mapped` breaks the Audio cues on that patch.
     PatchStatus {
@@ -389,6 +395,13 @@ pub enum CueProblem {
     PathTooShort,
     /// An Audio or Video cue with no media file.
     NoMedia,
+    /// A Text cue's font is not on this machine (QLab 5 manual p. 223): it keeps its name and
+    /// draws nothing until the font is installed or another is chosen.
+    MissingFont {
+        font: String,
+    },
+    /// A Text cue's picture would be beyond what a stage plays (QLab 5 manual p. 224).
+    InvalidSize,
     /// A Video cue whose stage is "none" (QLab 5 manual p. 209: a Video cue must have a stage).
     NoStage,
     /// A Video cue's stage is not in the workspace.
@@ -482,6 +495,8 @@ impl fmt::Display for CueProblem {
             Self::NothingToFade => write!(f, "no levels or picture values set to fade"),
             Self::PathTooShort => write!(f, "its path needs at least two points"),
             Self::NoMedia => write!(f, "no media file"),
+            Self::MissingFont { font } => write!(f, "missing font {font}"),
+            Self::InvalidSize => write!(f, "invalid size"),
             Self::NoStage => write!(f, "no stage"),
             Self::StageMissing { stage } => write!(f, "stage {} does not exist", stage.0),
             Self::MediaMissing { media } => write!(f, "media file {} not found", media.as_str()),

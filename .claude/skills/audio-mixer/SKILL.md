@@ -111,7 +111,8 @@ The mixer renders voices into the device buffer on the audio thread. The control
 - `EndOfStream`: producer dropped and every whole frame consumed.
 - `OutPoint`: `play_frames` played, the slice table's last play ended, or a devamp stop.
   - **`EndAt { voice, entry, frames }`** (its cue's end time moved while it plays): entry `entry` becomes the table's last, `frames` long. A voice already past that point (or `frames` 0) ends on its next frame, so a paused one ends on the sample it resumes on.
-    - Only an entry played once changes length and only the last one grows; anything else is ignored. A grown entry needs its disk stream told the same (`StreamHandle::set_end`, skill `audio-streaming`), or the voice underruns at the old end. Truncating the table keeps its memory (nothing freed on the audio thread). A fade-out the change reaches restarts from the gain the voice has (as after a devamp), ending at 0.0 on the new last frame.
+    - Only an entry played once changes length and only the last one grows; anything else is ignored. A grown entry needs its disk stream told the same (`StreamHandle::set_end`, skill `audio-streaming`), or the voice underruns at the old end.
+    - Truncating the table keeps its memory (nothing freed on the audio thread). A change of its frames left restarts the fade-out by the one rule (`fade_out_restart`, reference `signal-and-curves`), as a devamp's jump does: from the gain the voice has, never a step.
     - Every `EndAt` a playing voice takes is answered with `Event::Refaded` (its restart, changed or not); every devamp jump into a later slice sends one too.
 - `Stopped`: `StopVoice` with `fade.frames == 0` cuts on sample `at`. With a fade the stop gain ramps to 0, finishing at `at + fade.frames`, the first sample where it is exactly 0. Nothing after that is read or counted as underrun.
 

@@ -28,6 +28,7 @@ mod probe;
 mod stage_view;
 #[cfg(feature = "test-support")]
 mod testmedia;
+mod text;
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -298,6 +299,22 @@ impl Platform for Mac {
         let source = media::Picture::open(file, still, offset, self.limits_of(file))?;
         self.media.insert(picture, source);
         Ok(())
+    }
+
+    fn open_text(
+        &mut self,
+        picture: u64,
+        spec: &openlab_core::stage_link::TextPicture,
+    ) -> Result<(), String> {
+        self.gpu.as_ref().map_err(|e| e.clone())?;
+        let (size, pixels) = text::render(spec)?;
+        self.media
+            .insert(picture, media::Picture::drawn(size, pixels));
+        Ok(())
+    }
+
+    fn missing_fonts(&mut self, fonts: &[String]) -> Vec<String> {
+        text::missing_fonts(fonts)
     }
 
     fn close_picture(&mut self, picture: u64) {

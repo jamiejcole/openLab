@@ -2207,3 +2207,93 @@ fn a_bad_built_in_fade_shape_in_a_file_loads_as_a_warning_with_no_shape() {
         .remove("fade_shape");
     assert_eq!(load_show(&doc.to_string()).unwrap().warnings, vec![]);
 }
+
+/// A show file's Text cue with hand-edited bad values opens with one warning per field and a
+/// safe stand-in for each (a huge size, an unknown alignment, an over-long text, a colour that
+/// is not hex, a width that is not above zero), never a refused file; keys missing from the
+/// file are the defaults; its geometry is a Video cue's. The repaired show saves and loads back
+/// unchanged.
+#[test]
+fn a_text_cues_bad_values_load_with_a_warning_each_and_a_stand_in() {
+    let mut ws = workspace(vec![cue(1, text()), cue(2, text())]);
+    ws.stages = vec![Stage::new(stage_id(1), "Stage 1", 1920, 1080)];
+    let mut doc: serde_json::Value = serde_json::from_str(&show_text(&ws)).unwrap();
+    let mut list = doc["workspace"]["cue_lists"][0]["cues"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let k = list[0]["kind"].as_object_mut().unwrap();
+    k.insert(
+        "text".into(),
+        serde_json::json!("x".repeat(MAX_TEXT_CUE_BYTES + 9)),
+    );
+    k.insert("font_size".into(), serde_json::json!(1.0e9));
+    k.insert("text_colour".into(), serde_json::json!("white"));
+    k.insert("background".into(), serde_json::json!("#12"));
+    k.insert("align".into(), serde_json::json!("diagonal"));
+    k.insert("width".into(), serde_json::json!(-5.0));
+    k.insert("line_spacing".into(), serde_json::json!(0.0));
+    k.insert("opacity".into(), serde_json::json!(3.0));
+    let k = list[1]["kind"].as_object_mut().unwrap();
+    for key in [
+        "text",
+        "font",
+        "font_size",
+        "text_colour",
+        "background",
+        "align",
+        "width",
+        "line_spacing",
+        "opacity",
+    ] {
+        k.remove(key);
+    }
+    doc["workspace"]["cue_lists"][0]["cues"] = serde_json::Value::Array(list);
+    let loaded = load_show(&doc.to_string()).unwrap();
+    let value = |field| warning(1, IssueKind::InvalidValue { field });
+    assert_eq!(
+        loaded.warnings,
+        vec![
+            value("opacity"),
+            value("text"),
+            value("font_size"),
+            value("text_colour"),
+            value("background"),
+            value("align"),
+            value("width"),
+            value("line_spacing"),
+        ]
+    );
+    let of = |n| match &loaded.workspace.find_cue(cue_id(n)).unwrap().kind {
+        CueKind::Text {
+            geometry, style, ..
+        } => (*geometry, (**style).clone()),
+        other => panic!("{other:?}"),
+    };
+    let (g, s) = of(1);
+    assert_eq!(g.opacity, 1.0);
+    assert_eq!(s.text.len(), MAX_TEXT_CUE_BYTES);
+    assert_eq!(s.font_size, MAX_FONT_SIZE);
+    assert_eq!(s.text_colour, DEFAULT_TEXT_COLOUR);
+    assert_eq!(
+        (s.background, s.align, s.width),
+        (None, TextAlign::Centre, None)
+    );
+    assert_eq!(s.line_spacing, MIN_LINE_SPACING);
+    assert_eq!(of(2), (VideoGeometry::default(), TextStyle::default()));
+    // Saved and loaded again: the same show, no warning left.
+    let again = load_show(&save_show(&loaded.workspace).unwrap()).unwrap();
+    assert!(again.warnings.is_empty());
+    assert_eq!(again.workspace, loaded.workspace);
+}
+
+/// A Text cue whose stage is not in the workspace warns, as a Video cue's does, and is kept.
+#[test]
+fn a_text_cue_on_a_missing_stage_loads_with_a_warning() {
+    let ws = workspace(vec![cue(1, text())]);
+    let loaded = load_show(&show_text(&ws)).unwrap();
+    assert_eq!(
+        loaded.warnings,
+        vec![warning(1, IssueKind::StageMissing { stage: stage_id(1) })]
+    );
+}

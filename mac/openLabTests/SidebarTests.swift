@@ -1033,8 +1033,9 @@ final class SidebarTests: XCTestCase {
         await assertEventually { (try? arrow(1)) == true }
     }
 
-    /// The right-click menu of a list: its name, an Edit submenu, cut, copy, paste, paste properties,
-    /// delete, and the list's warnings. No open-in-new-window item: there is no second window to open.
+    /// The right-click menu of a list: its name, an Edit submenu, open in a window of its own, cut, copy,
+    /// paste, paste properties, delete, and the list's warnings (QLab's order, UI map
+    /// `context.sidebar-list`, where opening in a window is on for the list already shown too).
     func testListMenuHasTheItemsInOrderWithTheirRules() async throws {
         let r = try await listMenuRig()
         let menu = NSMenu()
@@ -1042,7 +1043,8 @@ final class SidebarTests: XCTestCase {
         XCTAssertEqual(
             menu.items.map { $0.isSeparatorItem ? "-" : $0.title },
             [
-                "Second", loc("cuelist.menu.edit"), "-", loc("menu.edit.cut"), loc("menu.edit.copy"),
+                "Second", loc("cuelist.menu.edit"), loc("sidebar.list.openInWindow"), "-", loc("menu.edit.cut"),
+                loc("menu.edit.copy"),
                 loc("menu.edit.paste"), loc("menu.edit.pasteProperties"), loc("sidebar.list.delete"), "-",
                 String(format: loc("sidebar.list.warnings"), 0),
             ])
@@ -1050,8 +1052,9 @@ final class SidebarTests: XCTestCase {
         XCTAssertEqual(
             menu.items[1].submenu?.items.map(\.title), [loc("sidebar.list.rename")], "a list has only a name to edit")
         let enabled = menu.items.dropFirst().filter { !$0.isSeparatorItem }.map(\.isEnabled)
-        // Edit, Cut (empty list), Copy (empty), Paste (nothing copied), Paste Properties, Delete, Warnings.
-        XCTAssertEqual(enabled, [true, false, false, false, false, true, true])
+        // Edit, Open in New Window, Cut (empty list), Copy (empty), Paste (nothing copied), Paste Properties,
+        // Delete, Warnings.
+        XCTAssertEqual(enabled, [true, true, false, false, false, false, true, true])
         let none = NSMenu()
         r.side.prepareListMenu(none, row: -1)
         XCTAssertTrue(none.items.isEmpty, "a click on no list shows no menu")

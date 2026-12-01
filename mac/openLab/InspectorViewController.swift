@@ -20,6 +20,13 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
     let tabView = NSTabView()
     /// The tab titles, drawn flat at the left above the tab view (which draws none).
     let tabBar = InspectorTabBar()
+    /// At the right of the tab bar: pops the inspector out into a window of its own, or back in.
+    let popButton = NSButton()
+    /// Whether the inspector is in a window of its own (`WorkspaceWindowController.popOutInspector`).
+    private(set) var isPoppedOut = false
+    var onPopToggle: (() -> Void)?
+    /// A selection was applied (the popped-out window's title and count follow it).
+    var onSelectionApplied: (() -> Void)?
     let numberField = NSTextField()
     let nameField = NSTextField()
     let preWaitField = NSTextField()
@@ -145,6 +152,8 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
     /// A Video cue's rows of the I/O tab.
     let videoIO = VideoIOControls()
     let geometry = GeometryControls()
+    /// The Text cue's Text tab.
+    let textPanel = TextPanel()
     var outputPatchIDs: [ModelID] = []
     var outputPatchNames: [String] = []
     /// The patch menu ends with a separator and "none" (built for a Video cue).
@@ -542,10 +551,14 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         let network = networkTab(row: row, column: column)
         let io = ioTab(row: row, column: column)
         let geometryItem = geometryTab()
+        let textItem = textTab()
+        let videoFxItem = videoFxTab()
         let fadeGeometryItem = fadeGeometryTab()
         buildLevelsTabs()
         buildTimeLoopsTab()
-        for i in [item, triggers, devamp, network, io, geometryItem, fadeGeometryItem, newTarget]
+        for i in [
+            item, triggers, devamp, network, io, geometryItem, fadeGeometryItem, newTarget, textItem, videoFxItem,
+        ]
             + [modeItem, loadTimeItem, levelsItem, curveItem, fadeLevelsItem, timeLoopsItem].compactMap({ $0 })
         {
             if let id = i.identifier as? String { tabItems[id] = i }
@@ -561,7 +574,12 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         tabBar.onChoose = { [weak self] id in self?.tabView.selectTabViewItem(withIdentifier: id) }
         syncTabBar()
 
-        for v in [tabBar, tabView, cueListView, emptyLabel, messageLabel] {
+        popButton.isBordered = false
+        popButton.imagePosition = .imageOnly
+        popButton.target = self
+        popButton.action = #selector(popClicked)
+        showPopButton()
+        for v in [tabBar, tabView, cueListView, emptyLabel, messageLabel, popButton] {
             v.translatesAutoresizingMaskIntoConstraints = false
             root.addSubview(v)
         }
@@ -578,7 +596,11 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
             emptyLabel.centerYAnchor.constraint(equalTo: root.centerYAnchor),
             tabBar.topAnchor.constraint(equalTo: root.topAnchor, constant: 4),
             tabBar.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 4),
-            tabBar.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -4),
+            tabBar.trailingAnchor.constraint(equalTo: popButton.leadingAnchor, constant: -4),
+            popButton.topAnchor.constraint(equalTo: root.topAnchor, constant: 4),
+            popButton.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -8),
+            popButton.widthAnchor.constraint(equalToConstant: 22),
+            popButton.heightAnchor.constraint(equalToConstant: InspectorTabBar.height),
             tabView.topAnchor.constraint(equalTo: tabBar.bottomAnchor),
             tabView.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 4),
             tabView.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -4),
@@ -1022,6 +1044,21 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         return true
     }
 
+    func setPoppedOut(_ on: Bool) {
+        isPoppedOut = on
+        showPopButton()
+    }
+
+    private func showPopButton() {
+        let key = isPoppedOut ? "inspector.popIn" : "inspector.popOut"
+        popButton.image = (isPoppedOut ? Icon.inspectorPopIn : Icon.inspectorPopOut).image(loc(key), compact: true)
+        popButton.toolTip = loc(key)
+        popButton.setAccessibilityLabel(loc(key))
+        popButton.setAccessibilityIdentifier(isPoppedOut ? AX.inspectorPopIn : AX.inspectorPopOut)
+    }
+
+    @objc private func popClicked() { onPopToggle?() }
+
     func setSelection(_ ids: [ModelID], byFollow: Bool = false) {
         // The list re-announces an unchanged selection after model changes; that must not wipe
         // what the user is typing or the message they are reading.
@@ -1046,6 +1083,7 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         notesTypedFor = nil
         render(force: Set(InspectorField.allCases))
         keepKeyTarget()
+        onSelectionApplied?()
     }
 
     /// The window itself, or a control this cue's tabs no longer show, would leave the arrow keys
@@ -1137,6 +1175,7 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         renderNetwork(cue, model: model)
         renderIO(cue, model: model)
         renderGeometry(cueForKindEdit ?? cue, model: model)
+        renderText(cueForEdit ?? cue)
         renderLevels(cueForEdit ?? cue, model: model)
         renderFadeGeometry(cueForKindEdit ?? cue, model: model)
         renderTimeLoops(cueForEdit ?? cue)
@@ -1198,6 +1237,7 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         fadeGeometry.isLocked = isLocked
         timeLoops.isLocked = isLocked
         geometry.isLocked = isLocked
+        textPanel.isLocked = isLocked
         if shownCueList != nil { _ = renderCueList() }
         if isLocked, !stale.isEmpty { render(force: stale) }
     }

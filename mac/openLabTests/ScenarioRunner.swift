@@ -475,11 +475,12 @@ final class ScenarioRunner {
             let which = try string("focus")
             let known = [
                 "workspace", "settings", "sheet", "patch-editor", "stage-editor", "route-editor", "resize-stage",
-                "preferences", "status", "about", "launcher", "qlab-import", "qlab-notes",
+                "preferences", "status", "about", "launcher", "qlab-import", "qlab-notes", "list-window",
+                "inspector-window",
             ]
             guard known.contains(which) else {
                 throw Failure(
-                    "\"focus\" must be \"workspace\", \"settings\", \"patch-editor\", \"stage-editor\", \"route-editor\", \"resize-stage\", \"preferences\", \"status\", \"about\", \"launcher\", \"qlab-import\", \"qlab-notes\" or \"sheet\""
+                    "\"focus\" must be \"workspace\", \"settings\", \"patch-editor\", \"stage-editor\", \"route-editor\", \"resize-stage\", \"preferences\", \"status\", \"about\", \"launcher\", \"qlab-import\", \"qlab-notes\", \"list-window\", \"inspector-window\" or \"sheet\""
                 )
             }
             guard which == "launcher" else {
@@ -1229,6 +1230,20 @@ final class ScenarioRunner {
                 w.appearance = wc.window?.appearance
                 await sc.model.refresh()
                 sc.render()
+                focused = w
+            } else if which == "list-window" {
+                // The list the workspace window shows, in a window of its own, drawn off screen.
+                guard let id = wc.cueList.listID, let opened = wc.openListWindow(id, present: false),
+                    let w = opened.window
+                else { throw Failure("the workspace has no list to open in a window") }
+                w.appearance = wc.window?.appearance
+                focused = w
+            } else if which == "inspector-window" {
+                // The main inspector popped out into its own window, drawn off screen.
+                if wc.inspectorWindow == nil { wc.popOutInspector(present: false) }
+                guard let w = wc.inspectorWindow?.window else { throw Failure("the inspector could not be popped out") }
+                w.appearance = wc.window?.appearance
+                w.contentView?.layoutSubtreeIfNeeded()
                 focused = w
             } else if which == "about" {
                 // The About window, drawn off screen

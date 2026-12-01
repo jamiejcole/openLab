@@ -307,6 +307,30 @@ final class CueCell: NSTableCellView {
     /// An Audio cue's button in the Target cell, with or without a file; clicking it calls `onChoose`.
     let chooseButton = NSButton(title: "", target: nil, action: nil)
     var onChoose: (() -> Void)?
+    /// The marks' places and sizes, kept so the list's display size can change them (`apply(_:)`).
+    private var slotConstraints: [(x: NSLayoutConstraint, width: NSLayoutConstraint, height: NSLayoutConstraint)] = []
+    private var iconWidths: [NSLayoutConstraint] = []
+    private var chooseWidth = NSLayoutConstraint()
+    private(set) var rowSize: RowSize = .medium
+
+    /// Draws the cell's text and marks at a display size: the marks keep their slots, scaled with the text.
+    func apply(_ size: RowSize) {
+        guard size != rowSize else { return }
+        rowSize = size
+        label.font = size.font
+        let scale = size.scale
+        for (place, slot) in zip(slotConstraints, Self.statusSlots) {
+            place.x.constant = (slot.x * scale).rounded()
+            place.width.constant = (slot.width * scale).rounded()
+            place.height.constant = size.iconSide
+        }
+        for width in iconWidths { width.constant = size.iconSide }
+        chooseWidth.constant = size.iconSide
+        // A mark drawn larger than it is made is scaled up (Medium, the size they are made for, keeps them as they are).
+        let scaling: NSImageScaling = scale > 1 ? .scaleProportionallyUpOrDown : .scaleProportionallyDown
+        for image in images { image.imageScaling = scaling }
+        chooseButton.imageScaling = scaling
+    }
 
     init(identifier: NSUserInterfaceItemIdentifier) {
         super.init(frame: .zero)
@@ -323,11 +347,14 @@ final class CueCell: NSTableCellView {
                 let image = images[slot.image]
                 image.translatesAutoresizingMaskIntoConstraints = false
                 addSubview(image)
+                let place = (
+                    x: image.leadingAnchor.constraint(equalTo: leadingAnchor, constant: slot.x),
+                    width: image.widthAnchor.constraint(equalToConstant: slot.width),
+                    height: image.heightAnchor.constraint(equalToConstant: 16)
+                )
+                slotConstraints.append(place)
                 NSLayoutConstraint.activate([
-                    image.leadingAnchor.constraint(equalTo: leadingAnchor, constant: slot.x),
-                    image.widthAnchor.constraint(equalToConstant: slot.width),
-                    image.heightAnchor.constraint(equalToConstant: 16),
-                    image.centerYAnchor.constraint(equalTo: centerYAnchor),
+                    place.x, place.width, place.height, image.centerYAnchor.constraint(equalTo: centerYAnchor),
                 ])
             }
             fadingDots.isHidden = true
@@ -358,7 +385,9 @@ final class CueCell: NSTableCellView {
             ])
             for image in images {
                 image.setContentHuggingPriority(.required, for: .horizontal)
-                image.widthAnchor.constraint(equalToConstant: 16).isActive = true
+                let width = image.widthAnchor.constraint(equalToConstant: 16)
+                width.isActive = true
+                iconWidths.append(width)
             }
         }
         chooseButton.isBordered = false
@@ -368,9 +397,10 @@ final class CueCell: NSTableCellView {
         chooseButton.target = self
         chooseButton.action = #selector(chooseClicked)
         chooseButton.translatesAutoresizingMaskIntoConstraints = false
+        chooseWidth = chooseButton.widthAnchor.constraint(equalToConstant: 16)
         addSubview(chooseButton)
         NSLayoutConstraint.activate([
-            chooseButton.widthAnchor.constraint(equalToConstant: 16),
+            chooseWidth,
             chooseButton.centerXAnchor.constraint(equalTo: centerXAnchor),
             chooseButton.centerYAnchor.constraint(equalTo: centerYAnchor),
         ])
@@ -501,7 +531,6 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
         ("duration", "cuelist.col.duration", 84), ("postWait", "cuelist.col.postWait", 72),
         ("continue", nil, 26),
     ]
-    static let rowHeight: CGFloat = 24
     static let indentationPerLevel: CGFloat = 8
     /// The least the Name column shrinks to; a narrower list scrolls sideways.
     static let nameMinWidth: CGFloat = 60
@@ -675,14 +704,15 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
         for c in timed where preferredTimeWidths[c.identifier.rawValue] == nil {
             preferredTimeWidths[c.identifier.rawValue] = c.width
         }
+        let timeWidth = widestTimeWidth()
+        func least(_ c: NSTableColumn) -> CGFloat { max(c.minWidth, (timeWidth + 5).rounded(.up)) }
+        // Never under a whole time: a width given at a smaller row size cuts the larger text ("00:00...").
         func preferred(_ c: NSTableColumn) -> CGFloat {
-            max(preferredTimeWidths[c.identifier.rawValue] ?? c.width, c.minWidth)
+            max(preferredTimeWidths[c.identifier.rawValue] ?? c.width, least(c))
         }
         let giving = timed.filter { !draggedTimeColumns.contains($0.identifier.rawValue) }
         let fixed = columns.filter { $0 !== name && !giving.contains($0) }.reduce(0) { $0 + $1.width }
         let wanted = giving.reduce(0) { $0 + preferred($1) }
-        let timeWidth = widestTimeWidth()
-        func least(_ c: NSTableColumn) -> CGFloat { max(c.minWidth, (timeWidth + 5).rounded(.up)) }
         let slack = giving.reduce(0) { $0 + max(0, preferred($1) - least($1)) }
         let deficit = max(0, Self.nameComfortWidth - (room - fixed - wanted - extra))
         let take = slack > 0 ? min(1, deficit / slack) : 0
@@ -728,7 +758,7 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
     /// The width of the widest time a time column can show: `h:mm:ss.cc` where a time in the list
     /// reaches an hour, else `mm:ss.cc`, in the widest digit the font has (its digits are not all alike).
     func widestTimeWidth() -> CGFloat {
-        let font = WholeGlyphLabel(labelWithString: "").font ?? .systemFont(ofSize: NSFont.systemFontSize)
+        let font = rowSize.font
         func width(_ text: String) -> CGFloat { (text as NSString).size(withAttributes: [.font: font]).width }
         let digit = "0123456789".max { width(String($0)) < width(String($1)) }.map(String.init) ?? "0"
         let hours = listHasHours
@@ -757,7 +787,47 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
         return extra
     }
 
+    /// The display size the rows are drawn at (`WorkspaceStore.cueListRowSize`).
+    private(set) var rowSize: RowSize = .medium
+
+    /// Draws the rows at the workspace's display size when that changed: the rows' height, their text and
+    /// marks, the first column and the text a cell is edited in. Selection, scroll position and open groups stay.
+    func applyRowSize() {
+        let size = store.cueListRowSize
+        guard size != rowSize else { return }
+        rowSize = size
+        outlineView.rowHeight = size.rowHeight
+        if let status = outlineView.tableColumns.first(where: { $0.identifier.rawValue == "status" }) {
+            // Open the limits first: a minimum above the old maximum is clamped to it.
+            status.minWidth = 0
+            status.maxWidth = .greatestFiniteMagnitude
+            status.width = size.statusWidth
+            status.minWidth = size.statusWidth
+            status.maxWidth = size.statusWidth
+        }
+        cellEditor.font = size.font
+        // The time columns were sized for the old text: they are given room for the new, and fitted afresh.
+        preferredTimeWidths = [:]
+        for column in outlineView.tableColumns where Self.timeColumns.contains(column.identifier.rawValue) {
+            let spec = Self.columns.first { $0.id == column.identifier.rawValue }?.width ?? 72
+            column.width = max((spec * size.scale).rounded(), timeLeast(of: column))
+        }
+        // AppKit takes a new fixed row height only on a full reload, which drops the selection and the open
+        // groups: both are put back (the selection without moving the playhead).
+        let selected = selectedIDs()
+        let open = nodes.values.filter { $0.isGroup && outlineView.isItemExpanded($0) }
+        rebuilding = true
+        outlineView.reloadData()
+        for group in open { outlineView.expandItem(group) }
+        rebuilding = false
+        select(selected)
+        outlineView.tile()
+        view.needsLayout = true
+        placeCellEditor()
+    }
+
     override func loadView() {
+        rowSize = store.cueListRowSize
         for spec in Self.columns {
             let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(spec.id))
             column.title = spec.titleKey.map(loc) ?? ""
@@ -771,8 +841,8 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
             switch spec.id {
             case "status":
                 // The first column's marks sit in fixed slots: its width is fixed.
-                column.minWidth = spec.width
-                column.maxWidth = spec.width
+                column.minWidth = rowSize.statusWidth
+                column.maxWidth = rowSize.statusWidth
                 column.resizingMask = []
             case "name":
                 // The Name column takes up and gives up width with the window; the others keep theirs, so
@@ -783,7 +853,7 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
                 column.minWidth = least
                 column.resizingMask = [.userResizingMask]
             }
-            column.width = max(spec.width, column.minWidth)
+            column.width = spec.id == "status" ? rowSize.statusWidth : max(spec.width, column.minWidth)
             outlineView.addTableColumn(column)
         }
         // QLab's columns are resized only, never reordered, and a pressed header does not change.
@@ -806,7 +876,7 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
         // Letters are cue hotkeys and edit keys here; none may jump the selection, and with it the playhead.
         outlineView.allowsTypeSelect = false
         // A fixed height keeps AppKit from asking for every row's height.
-        outlineView.rowHeight = Self.rowHeight
+        outlineView.rowHeight = rowSize.rowHeight
         outlineView.dataSource = self
         outlineView.delegate = self
         outlineView.setAX(AX.cueList, label: loc("cuelist.label"))
@@ -832,7 +902,7 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
         cellEditor.delegate = self
         cellEditor.usesSingleLineMode = true
         cellEditor.cell?.isScrollable = true
-        cellEditor.font = .systemFont(ofSize: NSFont.systemFontSize)
+        cellEditor.font = rowSize.font
         let scroll = NSScrollView()
         scroll.contentView = BlankDeselectingClipView()
         scroll.documentView = outlineView
@@ -1189,17 +1259,27 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
         }
     }
 
-    /// Text is being typed in this window (an inspector field, the notes, the masthead's notes, a
-    /// cell being edited in the list), or a hotkey is being recorded: moving the selection would
-    /// take the operator's focus, and their next Space would fire GO.
+    /// The workspace's other windows whose typing edits what this list selects (the popped-out inspector
+    /// while it is key): set by the window that owns this list.
+    var typingWindows: () -> [NSWindow] = { [] }
+
+    /// The windows whose typing holds the selection: this list's own and `typingWindows`.
+    private var watchedWindows: [NSWindow] { (view.window.map { [$0] } ?? []) + typingWindows() }
+
+    /// Text is being typed in this window or one of `typingWindows` (an inspector field, the notes, the
+    /// masthead's notes, a cell being edited in the list), or a hotkey is being recorded: moving the
+    /// selection would take the operator's focus, and their next Space would fire GO.
     private var isTextEditing: Bool {
-        let responder = view.window?.firstResponder
-        return (responder as? NSText)?.isEditable == true || responder is HotkeyRecorder
+        watchedWindows.contains { window in
+            let responder = window.firstResponder
+            return (responder as? NSText)?.isEditable == true || responder is HotkeyRecorder
+        }
     }
 
-    /// Typing in this window ended: a playhead move held meanwhile is followed now.
+    /// Typing in one of those windows ended: a playhead move held meanwhile is followed now.
     @objc private func textEditingEnded(_ note: Notification) {
-        guard (note.object as? NSView)?.window === view.window else { return }
+        guard let ended = (note.object as? NSView)?.window, watchedWindows.contains(where: { $0 === ended })
+        else { return }
         resumeHeldFollow()
     }
 
@@ -1259,10 +1339,12 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
     func handle(_ change: StoreChange) {
         switch change {
         case .reset:
+            applyRowSize()
             rebuild()
             followAfterLoad()
             onModelApplied?()
         case .model(let upserts, let deletes):
+            applyRowSize()
             applyModel(upserts: upserts, deletes: deletes)
             updateEmptyState()
             takeSuccessor(after: deletes)
@@ -1828,7 +1910,7 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
     /// only while text is being typed or the focus is elsewhere (the key is a letter then).
     @discardableResult
     func beginEditFromKey(_ column: String) -> Bool {
-        guard !isTextEditing, view.window?.firstResponder === outlineView else { return false }
+        guard view.window?.firstResponder === outlineView else { return false }
         // From here the key is an edit key of the list: taken even when it does nothing (Show Mode, several
         // cues, a cue with nothing to edit), so it never goes on as a letter to the list.
         let selected = selectedIDs()
@@ -1858,7 +1940,7 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
     /// `beginEditFromKey`; it does nothing in Show Mode (the inspector is hidden there).
     @discardableResult
     func beginNotesFromKey() -> Bool {
-        guard !isTextEditing, view.window?.firstResponder === outlineView else { return false }
+        guard view.window?.firstResponder === outlineView else { return false }
         let selected = selectedIDs()
         guard !isEditLocked, !selected.isEmpty, selected.allSatisfy({ nodes[$0] != nil }) else { return true }
         onEditNotes?(selected)
@@ -1879,7 +1961,7 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
     /// p. 123). Taken or not as `beginEditFromKey`.
     @discardableResult
     func performEditKey(_ key: TransportKeys.EditKey) -> Bool {
-        guard !isTextEditing, view.window?.firstResponder === outlineView else { return false }
+        guard view.window?.firstResponder === outlineView else { return false }
         let selected = selectedIDs()
         guard !isEditLocked, let first = selected.first.flatMap({ node($0) })?.cue else { return true }
         let property: CueProperty
@@ -2120,6 +2202,7 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
     }
 
     private func fill(_ cell: CueCell, column: String, node: CueNode) {
+        cell.apply(rowSize)
         let cue = node.cue
         cell.label.stringValue = ""
         cell.label.alphaValue = cue.raw["armed"] == .bool(false) ? 0.5 : 1
@@ -2279,7 +2362,8 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
     }
 
     private func isStill(_ node: CueNode) -> Bool {
-        node.cue.kindType == "video" && store.mediaDurations[node.id]?.picture?.type == "still"
+        node.cue.kindType == "text"
+            || node.cue.kindType == "video" && store.mediaDurations[node.id]?.picture?.type == "still"
     }
 
     /// The time the Duration cell reads for a running cue: the time gone, or the time left when the column

@@ -1,0 +1,26 @@
+{
+  "about": "#636: a cue list in a window of its own. The sidebar's Open in New Window button beside New List and the list menu's item; the second window (no toolbar, no inspector, a footer with only the list menu) idle with the cue list as the main window has it, running after GO in the first window, and in Show Mode (SHOW MODE in its footer).",
+  "show": "Demo",
+  "media": {"media/a.wav": 30},
+  "window": {"width": 1200, "height": 800},
+  "steps": [
+    {"click": "toggle-sidebar"},
+    {"shot": "sidebar-button"},
+    {"list_menu": "Main"},
+    {"shot": "list-menu"},
+    {"focus": "list-window"},
+    {"resize": [760, 360]},
+    {"shot": "second-window-idle"},
+    {"focus": "workspace"},
+    {"select": "1"},
+    {"key": "space"},
+    {"advance": 2},
+    {"focus": "list-window"},
+    {"shot": "second-window-running"},
+    {"focus": "workspace"},
+    {"click": "mode-switch", "at": [0.75, 0.5]},
+    {"advance": 0.2},
+    {"focus": "list-window"},
+    {"shot": "second-window-show-mode"}
+  ]
+}

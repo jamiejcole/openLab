@@ -26,11 +26,12 @@ use openlab_core::protocol::{
 };
 use openlab_core::{CueKind, GroupMode, OscAccess, OscPasscode, OscRights, Workspace};
 use openlab_engine::control::{
-    Backend, Control, Inbox, OUTBOUND_CAPACITY, OutboundTx, Outgoing, ReplyTx, outbound_channel,
-    runner,
+    Backend, Control, Inbox, OUTBOUND_CAPACITY, OscLogTicket, OutboundTx, Outgoing, ReplyTx,
+    outbound_channel, runner,
 };
 use openlab_engine::net::{
-    MAX_HELD_INPUTS, OscConfig, OscListenerStats, ServerConfig, TAP_QUEUE, WsServer,
+    MAX_HELD_INPUTS, MAX_OSC_LOG_BATCHES_WAITING, OscConfig, OscListenerStats, ServerConfig,
+    TAP_QUEUE, WsServer,
 };
 use openlab_engine::osc::{SlipDecoder, SlipEvent, decode_packet, encode_message, slip_encode};
 use rosc::{OscMessage, OscType};
@@ -55,6 +56,13 @@ struct Stand {
     logs: Mutex<Vec<String>>,
     /// `Inbox::Trigger` (source, detail) pairs, in arrival order.
     triggers: Mutex<Vec<(String, String)>>,
+    /// `Inbox::OscReceived` (source, message) pairs, in arrival order.
+    received: Mutex<Vec<(String, String)>>,
+    /// `Inbox::OscReceived` batches taken, and their tickets while `hold_log` is set (a control
+    /// thread that has not got round to them).
+    batches: std::sync::atomic::AtomicUsize,
+    hold_log: std::sync::atomic::AtomicBool,
+    log_tickets: Mutex<Vec<OscLogTicket>>,
     /// While set, transports and commands are not answered.
     mute: std::sync::atomic::AtomicBool,
     /// While set, snapshot answers wait for [`Stand::release`].
@@ -293,6 +301,21 @@ fn control_thread(rx: &Receiver<Inbox>, c: &Stand) {
             }
             Inbox::Trigger { source, detail } => {
                 c.triggers.lock().unwrap().push((source, detail));
+                c.changed.notify_one();
+            }
+            Inbox::OscReceived {
+                source,
+                messages,
+                ticket,
+                ..
+            } => {
+                let mut held = c.received.lock().unwrap();
+                held.extend(messages.into_iter().map(|m| (source.clone(), m)));
+                drop(held);
+                c.batches.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                if c.hold_log.load(std::sync::atomic::Ordering::SeqCst) {
+                    c.log_tickets.lock().unwrap().push(ticket);
+                }
                 c.changed.notify_one();
             }
             Inbox::AppsGone | Inbox::AppConnected { .. } => {}
@@ -534,6 +557,12 @@ impl Fix {
         assert_eq!(self.udp_recv().await.addr, "/reply/version");
     }
 
+    /// As [`Fix::udp_sync`], skipping the replies to what was sent before.
+    async fn udp_sync_past_replies(&self) {
+        self.udp_send(&msg("/version", vec![])).await;
+        while self.udp_recv().await.addr != "/reply/version" {}
+    }
+
     async fn udp_subscribe(&self) {
         self.udp_send(&msg("/updates", vec![OscType::Int(1)])).await;
         self.udp_sync().await;
@@ -729,6 +758,128 @@ async fn an_osc_input_is_announced_to_control_with_its_source_before_the_input()
             "transport go, workspace \"test\" (doc 0)".to_owned()
         )]
     );
+}
+
+/// [`test_workspace`] with its OSC input log on (the Logs page's received tick).
+fn logging_workspace() -> Workspace {
+    let mut ws = test_workspace();
+    ws.settings.log_osc_in = true;
+    ws
+}
+
+#[tokio::test]
+async fn every_received_message_is_announced_with_address_and_arguments_handled_or_not() {
+    let f = fixture(logging_workspace()).await;
+    f.udp_send(&msg("/cue/1/name", vec![text("Renamed")])).await;
+    f.udp_send(&msg(
+        "/nothing/here",
+        vec![OscType::Int(3), OscType::Float(0.5), OscType::Bool(true)],
+    ))
+    .await;
+    // A TCP peer's message is announced the same way, with its own address as the source.
+    let t = f.tcp().await;
+    t.send(&msg("/go", vec![])).await;
+    f.control
+        .wait_for("three messages", |c| c.received.lock().unwrap().len() >= 3)
+        .await;
+    let held = f.control.received.lock().unwrap().clone();
+    let source = "osc 127.0.0.1".to_owned();
+    assert!(held.contains(&(source.clone(), "/cue/1/name \"Renamed\"".to_owned())));
+    assert!(held.contains(&(source.clone(), "/nothing/here 3 0.5 true".to_owned())));
+    assert!(held.contains(&(source, "/go".to_owned())));
+}
+
+#[tokio::test]
+async fn a_bundle_announces_each_of_its_messages() {
+    let f = fixture(logging_workspace()).await;
+    let bundle = rosc::OscPacket::Bundle(rosc::OscBundle {
+        timetag: rosc::OscTime {
+            seconds: 0,
+            fractional: 1,
+        },
+        content: vec![
+            rosc::OscPacket::Message(msg("/a", vec![])),
+            rosc::OscPacket::Message(msg("/b", vec![OscType::Int(1)])),
+        ],
+    });
+    f.udp_send_raw(&rosc::encoder::encode(&bundle).unwrap())
+        .await;
+    f.control
+        .wait_for("both messages", |c| c.received.lock().unwrap().len() >= 2)
+        .await;
+    let held: Vec<String> = f
+        .control
+        .received
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(_, m)| m.clone())
+        .collect();
+    assert_eq!(held, ["/a", "/b 1"]);
+}
+
+/// M3: with no workspace logging OSC input (QLab's default), received messages cost the
+/// control thread nothing: no batch is sent, the inputs still go.
+#[tokio::test]
+async fn received_messages_are_not_announced_while_no_workspace_logs_osc_input() {
+    let f = fixture(test_workspace()).await;
+    f.udp_send(&msg("/nothing/here", vec![OscType::Int(3)]))
+        .await;
+    f.udp_send(&msg("/go", vec![])).await;
+    f.control
+        .wait_for("the GO", |c| !c.triggers.lock().unwrap().is_empty())
+        .await;
+    f.udp_sync_past_replies().await;
+    assert!(f.control.received.lock().unwrap().is_empty());
+    assert_eq!(
+        f.control.batches.load(std::sync::atomic::Ordering::SeqCst),
+        0
+    );
+}
+
+/// M3: while the control thread has not taken the received batches already sent, a flood adds
+/// no more to its inbox: the messages are counted as not logged and reported, and once it
+/// catches up the log resumes.
+#[tokio::test]
+async fn a_flood_while_the_control_thread_is_behind_queues_no_more_log_batches() {
+    let f = fixture(logging_workspace()).await;
+    f.control
+        .hold_log
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    for n in 0..100 {
+        f.udp_send(&msg(&format!("/nothing/{n}"), vec![])).await;
+    }
+    // `/version` is a received message too: 101 in all.
+    f.udp_sync_past_replies().await;
+    f.wait_stats("the flood counted", |s| {
+        s.received_not_logged + MAX_OSC_LOG_BATCHES_WAITING as u64 == 101 - s.udp_dropped
+    })
+    .await;
+    f.control
+        .wait_for("the batches taken", |c| {
+            c.batches.load(std::sync::atomic::Ordering::SeqCst) == MAX_OSC_LOG_BATCHES_WAITING
+        })
+        .await;
+    assert_eq!(
+        f.control.received.lock().unwrap()[0].1,
+        "/nothing/0",
+        "the first ones are logged"
+    );
+    // The control thread catches up: the next message is logged again.
+    f.control
+        .hold_log
+        .store(false, std::sync::atomic::Ordering::SeqCst);
+    f.control.log_tickets.lock().unwrap().clear();
+    f.udp_send(&msg("/after", vec![])).await;
+    f.control
+        .wait_for("the next message", |c| {
+            c.received
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(_, m)| m == "/after")
+        })
+        .await;
 }
 
 #[tokio::test]

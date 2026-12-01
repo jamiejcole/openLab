@@ -1,0 +1,21 @@
+{
+  "about": "#890: the main inspector popped out. The window it opens in (workspace and cue in the title, count of selected cues lower left, pop-in button at the right of the tab bar), the main window with the cue list taking the freed room, several cues selected; then popped back in.",
+  "show": "Demo",
+  "media": {"media/a.wav": 30},
+  "window": {"width": 1200, "height": 800},
+  "steps": [
+    {"select": "1"},
+    {"shot": "docked"},
+    {"focus": "inspector-window"},
+    {"resize": [900, 340]},
+    {"shot": "popped-out"},
+    {"focus": "workspace"},
+    {"shot": "main-while-popped-out"},
+    {"select": ["1", "2.1"]},
+    {"focus": "inspector-window"},
+    {"shot": "popped-out-several-cues"},
+    {"click": "inspector-pop-in"},
+    {"focus": "workspace"},
+    {"shot": "popped-back-in"}
+  ]
+}

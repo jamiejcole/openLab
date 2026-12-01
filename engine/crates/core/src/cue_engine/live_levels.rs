@@ -129,7 +129,9 @@ impl CueEngine {
             } else {
                 tree.locate(ws, *id)
             };
-            let Some(CueKind::Video { geometry: now, .. }) = cue.map(|c| &c.kind) else {
+            let Some(CueKind::Video { geometry: now, .. } | CueKind::Text { geometry: now, .. }) =
+                cue.map(|c| &c.kind)
+            else {
                 continue;
             };
             if *now == was {

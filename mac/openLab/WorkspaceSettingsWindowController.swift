@@ -32,6 +32,14 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
     let lockPlayheadCheck = NSButton(
         checkboxWithTitle: loc("settings.general.lockPlayhead"), target: nil, action: nil)
     let copyMediaCheck = NSButton(checkboxWithTitle: loc("settings.general.copyMedia"), target: nil, action: nil)
+    /// Display size of the cue list's rows (QLab 5, General, Display): one radio button per size.
+    let rowSizeButtons: [RowSize: NSButton] = Dictionary(
+        uniqueKeysWithValues: RowSize.allCases.map {
+            (
+                $0,
+                NSButton(radioButtonWithTitle: loc("settings.general.rowSize.\($0.rawValue)"), target: nil, action: nil)
+            )
+        })
     // Audio: the patch table (`+Audio`) and the volume limits beside it.
     let maxLimitField = SettingsField(key: "limitMax")
     let minLimitField = SettingsField(key: "limitMin")

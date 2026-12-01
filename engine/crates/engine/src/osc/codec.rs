@@ -31,6 +31,97 @@ const SLIP_ESC_END: u8 = 0xDC;
 const SLIP_ESC_ESC: u8 = 0xDD;
 const BUNDLE_TAG: &[u8; 8] = b"#bundle\0";
 
+/// Longest text [`log_text`] and [`log_text_of`] give back, in characters: an address or
+/// string argument is whatever a stranger sent, and the show log keeps what it is given.
+pub const MAX_LOG_TEXT_CHARS: usize = 240;
+
+/// One OSC message as a show-log line: the address then each argument (strings quoted), cut at
+/// [`MAX_LOG_TEXT_CHARS`] with `...`. Rendering stops at the cut, so a huge argument list costs
+/// no more than a short one.
+pub fn log_text(message: &OscMessage) -> String {
+    use rosc::OscType;
+    log_text_of(
+        &message.addr,
+        message.args.iter().map(|a| match a {
+            OscType::Int(v) => v.to_string(),
+            OscType::Long(v) => v.to_string(),
+            OscType::Float(v) => v.to_string(),
+            OscType::Double(v) => v.to_string(),
+            OscType::String(v) => format!("{:?}", cut(v)),
+            OscType::Bool(v) => v.to_string(),
+            OscType::Char(v) => format!("{v:?}"),
+            OscType::Nil => "nil".to_owned(),
+            OscType::Inf => "inf".to_owned(),
+            OscType::Blob(v) => format!("blob({} bytes)", v.len()),
+            OscType::Array(v) => format!("array({})", v.content.len()),
+            OscType::Time(_) => "time".to_owned(),
+            OscType::Color(_) => "color".to_owned(),
+            OscType::Midi(_) => "midi".to_owned(),
+        }),
+    )
+}
+
+fn cut(text: &str) -> String {
+    text.chars().take(MAX_LOG_TEXT_CHARS).collect()
+}
+
+/// What a `/connect` message's arguments read as in a log line: they hold the passcode, and the
+/// show log goes to a file, the app and crash reports.
+pub const HIDDEN_PASSCODE: &str = "(passcode not logged)";
+
+/// Whether `address` is `/connect`, with or without a `/workspace/{id}` prefix, in any case and
+/// with any trailing slash: its arguments are a passcode. Wider than what the dispatcher takes
+/// as `/connect`, so a near miss that still carries a passcode is hidden too.
+fn is_connect(address: &str) -> bool {
+    address
+        .trim_end_matches('/')
+        .rsplit('/')
+        .next()
+        .is_some_and(|last| last.eq_ignore_ascii_case("connect"))
+}
+
+/// An address and already rendered arguments, joined and cut as [`log_text`]. The address is
+/// escaped as string arguments are (a newline in it reads `\n`, so one message is one line); a
+/// `/connect`'s arguments are replaced by [`HIDDEN_PASSCODE`].
+pub fn log_text_of(address: &str, args: impl IntoIterator<Item = String>) -> String {
+    // Judged on the whole address: the cut below could take the `connect` off a long one.
+    let connect = is_connect(address);
+    let address: String = address
+        .chars()
+        .take(MAX_LOG_TEXT_CHARS + 1)
+        .flat_map(char::escape_debug)
+        .collect();
+    let mut text = cut(&address);
+    let mut len = text.chars().count();
+    let mut more = address.chars().count() > len;
+    let mut args = args.into_iter().peekable();
+    if connect {
+        if args.peek().is_some() {
+            text.push(' ');
+            text.push_str(HIDDEN_PASSCODE);
+            len += 1 + HIDDEN_PASSCODE.chars().count();
+        }
+    } else {
+        for arg in args {
+            if len >= MAX_LOG_TEXT_CHARS {
+                more = true;
+                break;
+            }
+            text.push(' ');
+            text.push_str(&arg);
+            len += 1 + arg.chars().count();
+        }
+    }
+    if len > MAX_LOG_TEXT_CHARS {
+        text = cut(&text);
+        more = true;
+    }
+    if more {
+        text.push_str("...");
+    }
+    text
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum DecodeError {
     #[error("empty packet")]

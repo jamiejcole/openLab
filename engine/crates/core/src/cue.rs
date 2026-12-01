@@ -11,6 +11,7 @@ use crate::media_path::file_name;
 use crate::model::{CueId, NetworkPatchId, PatchId, StageId};
 use crate::video_geometry::VideoGeometry;
 use crate::video_sound::VideoSound;
+use crate::video_text::TextStyle;
 use crate::video_timing::VideoTiming;
 
 /// Levels at or below this are silence (−∞). The file writes this value for silence.
@@ -240,7 +241,22 @@ pub fn display_name(cue: &Cue) -> Cow<'_, str> {
         | CueKind::Video {
             media: Some(media), ..
         } => Cow::Borrowed(file_name(media.as_str())),
+        // A Text cue is named after its text's first line, as far as a cue name goes.
+        CueKind::Text { style, .. } => Cow::Borrowed(text_cue_name(&style.text)),
         _ => Cow::Borrowed(""),
+    }
+}
+
+/// The most characters of a Text cue's text its name takes.
+const TEXT_CUE_NAME_CHARS: usize = 64;
+
+/// The name a Text cue's text gives it: its first line, at most [`TEXT_CUE_NAME_CHARS`]
+/// characters.
+fn text_cue_name(text: &str) -> &str {
+    let line = text.split('\n').next().unwrap_or("");
+    match line.char_indices().nth(TEXT_CUE_NAME_CHARS) {
+        Some((end, _)) => line.get(..end).unwrap_or(line),
+        None => line,
     }
 }
 
@@ -941,6 +957,18 @@ pub enum CueKind {
         #[serde(flatten)]
         sound: Box<VideoSound>,
     },
+    /// Draws styled text on a stage (CT-05; QLab 5 manual p. 222) as a picture made from the
+    /// text: it sits on the stage as a Video cue's still does and stays until it is stopped.
+    Text {
+        /// The stage it is drawn on; `None` is "none", and the cue is broken.
+        stage: Option<StageId>,
+        /// How its picture sits on the stage, as a Video cue's (VID-04).
+        #[serde(flatten)]
+        geometry: VideoGeometry,
+        /// Its text and style, stored as fields of the kind.
+        #[serde(flatten)]
+        style: Box<TextStyle>,
+    },
 }
 
 impl CueKind {
@@ -1011,7 +1039,8 @@ impl CueKind {
             | Self::Wait { .. }
             | Self::Memo
             | Self::Network { .. }
-            | Self::Video { .. } => false,
+            | Self::Video { .. }
+            | Self::Text { .. } => false,
         }
     }
 
@@ -1025,6 +1054,7 @@ impl CueKind {
                 | Self::Memo
                 | Self::Network { .. }
                 | Self::Video { .. }
+                | Self::Text { .. }
         )
     }
 
@@ -1047,7 +1077,8 @@ impl CueKind {
             | Self::Wait { .. }
             | Self::Memo
             | Self::Network { .. }
-            | Self::Video { .. } => None,
+            | Self::Video { .. }
+            | Self::Text { .. } => None,
         }
     }
 

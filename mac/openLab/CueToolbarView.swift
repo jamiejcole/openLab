@@ -72,7 +72,7 @@ final class CueToolbarView: NSView {
     static let groups: [[(icon: Icon, key: String)]] = [
         [(.kindGroup, "cue.type.group")],
         [(.kindAudio, "cue.type.audio")],
-        [(.kindVideo, "cue.type.video")],
+        [(.kindVideo, "cue.type.video"), (.kindText, "cue.type.text")],
         [(.kindFade, "cue.type.fade")],
         [(.kindNetwork, "cue.type.network")],
         [

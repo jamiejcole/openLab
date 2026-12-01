@@ -12,3 +12,4 @@
 {"type":"picture_opened","picture":3}
 {"type":"picture_failed","picture":3,"reason":"the movie could not be read"}
 {"type":"monitor_closed","stage":"00000000-0000-0000-0000-000000000001"}
+{"type":"fonts","checked":["Helvetica-Bold","Zapfino"],"missing":["Zapfino"]}

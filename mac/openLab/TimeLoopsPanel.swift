@@ -97,6 +97,14 @@ final class TimeLoopsPanel: NSObject, NSTextFieldDelegate {
         case sliceCount(Double, SlicePlay)
         /// Built-in fade lengths (0: none) and the one curve of both; nil keeps what the cue has.
         case fades(fadeIn: Double?, fadeOut: Double?, curve: String?)
+        /// The fade in's (`rising`) or the fade out's control points; `gesture` names the drag the
+        /// edit belongs to (nil: a change in one go). A cue with no shape of its own gets a
+        /// straight, locked one.
+        case fadePoints(rising: Bool, points: [FadeCurveSpec.Point], gesture: Int?)
+        /// Both fades' shape kind (linear or custom); their points are kept.
+        case fadeKind(FadeCurveSpec.Kind)
+        /// The fades kept to the trims (on) or to the file's start and end.
+        case fadeLock(Bool)
         /// A Video cue's last frame stays up (and the cue active) until it is stopped.
         case holdAtEnd(Bool)
     }
@@ -167,6 +175,22 @@ final class TimeLoopsPanel: NSObject, NSTextFieldDelegate {
                 kind.set(key, spec)
             }
             return kind
+        case .fadePoints(let rising, let points, _):
+            var shape = BuiltInFadeShape(json: kind["fade_shape"]) ?? BuiltInFadeShape()
+            if rising { shape.rising.points = points } else { shape.falling.points = points }
+            kind.set("fade_shape", shape.json)
+            return kind
+        case .fadeKind(let k):
+            var shape = BuiltInFadeShape(json: kind["fade_shape"]) ?? BuiltInFadeShape()
+            shape.rising.kind = k
+            shape.falling.kind = k
+            kind.set("fade_shape", shape.json)
+            return kind
+        case .fadeLock(let on):
+            var shape = BuiltInFadeShape(json: kind["fade_shape"]) ?? BuiltInFadeShape()
+            shape.lock = on
+            kind.set("fade_shape", shape.json)
+            return kind
         }
         kind.set(
             "slices",
@@ -228,6 +252,9 @@ final class TimeLoopsPanel: NSObject, NSTextFieldDelegate {
     /// marker that ends it (nil: the last slice).
     private(set) var editingSlice: Int?
     private var editingMark: Double?
+    /// The drag of a fade point under way, whose edits share an undo step.
+    private(set) var fadeGesture: Int?
+    private static var fadeGestures = 0
 
     var onChange: ((Change) -> Void)?
     /// The preview button asked to start or stop the shown cue's preview, the reset button to end it.
@@ -359,6 +386,16 @@ final class TimeLoopsPanel: NSObject, NSTextFieldDelegate {
         waveform.onFadesCommit = { [weak self] fadeIn, fadeOut in
             guard let self, !isLocked else { return }
             onChange?(.fades(fadeIn: fadeIn, fadeOut: fadeOut, curve: nil))
+        }
+        waveform.onFadePoints = { [weak self] rising, points, phase in
+            guard let self, !isLocked else { return }
+            if phase == .began {
+                Self.fadeGestures += 1
+                fadeGesture = Self.fadeGestures
+            }
+            // Every step of one drag shares the drag's name, so the drag is one undo step.
+            onChange?(.fadePoints(rising: rising, points: points, gesture: phase == .once ? nil : fadeGesture))
+            if phase == .ended || phase == .once { fadeGesture = nil }
         }
         waveform.onDragBegan = { [weak self] in self?.onHold?(true) }
         waveform.onDragEnded = { [weak self] in
@@ -519,6 +556,8 @@ final class TimeLoopsPanel: NSObject, NSTextFieldDelegate {
     var fadeOut: Double { kind["fade_out"]?["duration"]?.doubleValue ?? 0 }
     /// The built-in fades' curve: the fade-in's, which the tab sets for both.
     var fadeCurve: String { kind["fade_in"]?["curve"]?.stringValue ?? "linear" }
+    /// The built-in fades' own shape and lock, or nil (they follow `fadeCurve`, kept to the trims).
+    var fadeShape: BuiltInFadeShape? { BuiltInFadeShape(json: kind["fade_shape"]) }
     /// The built-in fades are on while either has a length.
     var hasFades: Bool { fadeIn > 0 || fadeOut > 0 }
     var holdsAtEnd: Bool { kind["hold_at_end"] == .bool(true) }
@@ -544,6 +583,9 @@ final class TimeLoopsPanel: NSObject, NSTextFieldDelegate {
         silent = media == .still || media == .movie(track: nil)
         still = media == .still
         holdCheck.isHidden = media == .sound
+        // Only an Audio cue's built-in fades have a shape of their own (and its lock).
+        shapesOffered = media == .sound
+        waveform.fadePointsEditable = shapesOffered
         // A still's tab is its fades alone, typed: nothing else on it applies to a picture with no length.
         for v in timelineViews { v.isHidden = still }
         // A still keeps the built-in fades box with its curve pop-up, as a movie has; its lengths are typed below.
@@ -569,6 +611,7 @@ final class TimeLoopsPanel: NSObject, NSTextFieldDelegate {
             waveform.selection = nil
             // A press held on the cue shown before must not, let go, move this one.
             waveform.endPress()
+            waveform.forgetFadePoint()
             endSliceCountEdit()
         }
         if startField.currentEditor() == nil { startField.stringValue = CueTime.precise(startTime) }
@@ -585,7 +628,6 @@ final class TimeLoopsPanel: NSObject, NSTextFieldDelegate {
         if fadeInField.currentEditor() == nil { fadeInField.stringValue = CueTime.precise(fadeIn) }
         if fadeOutField.currentEditor() == nil { fadeOutField.stringValue = CueTime.precise(fadeOut) }
         fillFadeCurveMenu()
-        fadeCurvePopup.selectItem(at: fadeCurve == Self.linearShape ? 0 : 1)
         if fileChanged {
             waveform.duration = file?.duration
             waveform.peaks = nil
@@ -635,6 +677,7 @@ final class TimeLoopsPanel: NSObject, NSTextFieldDelegate {
         waveform.fadeIn = fadeIn
         waveform.fadeOut = fadeOut
         waveform.fadeCurve = fadeCurve
+        waveform.fadeShape = fadeShape
     }
 
     /// Draws the playhead line at `position`, where the engine says the cue is in the file while
@@ -682,7 +725,10 @@ final class TimeLoopsPanel: NSObject, NSTextFieldDelegate {
         fadeCheck.isEnabled = !isLocked
         fadeCurvePopup.isEnabled = !isLocked && hasFades
         holdCheck.isEnabled = !off
-        if isLocked { endSliceCountEdit() }
+        if isLocked {
+            endSliceCountEdit()
+            waveform.forgetFadePoint()
+        }
         waveform.isLocked = isLocked
         waveform.window?.invalidateCursorRects(for: waveform)
     }
@@ -804,7 +850,7 @@ final class TimeLoopsPanel: NSObject, NSTextFieldDelegate {
         switch handle {
         case .start: if let t { onChange?(.start(t)) }
         case .end: onChange?(.end(t))
-        case .slice, .fadeIn, .fadeOut: break
+        case .slice, .fadeIn, .fadeOut, .fadePoint: break
         }
     }
 
@@ -909,35 +955,87 @@ final class TimeLoopsPanel: NSObject, NSTextFieldDelegate {
         holdCheck.state = holdsAtEnd ? .on : .off
     }
 
+    /// The menu's items, by tag: the two shapes, a standard curve an older show holds, the lock.
+    enum FadeMenuItem: Int {
+        case linear = 0
+        case custom, stored
+        case lock = 10
+    }
+
     @objc private func fadeCurveChanged() {
         guard !isLocked else { return }
-        // The second item, when there is one, is the shape the cue already has: picking it changes nothing.
-        guard fadeCurvePopup.indexOfSelectedItem == 0 else { return }
-        let other = kind["fade_out"]?["curve"]?.stringValue ?? Self.linearShape
-        if fadeCurve != Self.linearShape || other != Self.linearShape {
-            onChange?(.fades(fadeIn: nil, fadeOut: nil, curve: Self.linearShape))
+        let picked = fadeCurvePopup.selectedItem.flatMap { FadeMenuItem(rawValue: $0.tag) }
+        // The pop-up shows the shape, never the lock: put the shown choice back at once (the edit
+        // shows itself when the inspector shows the cue again).
+        selectFadeMenuItem()
+        let shape = fadeShape
+        switch picked {
+        case .linear:
+            if let shape {
+                if shape.rising.kind != .linear || shape.falling.kind != .linear { onChange?(.fadeKind(.linear)) }
+            } else {
+                // With no shape of its own a cue follows its fades' curves: a standard one an older
+                // show holds is put straight.
+                let out = kind["fade_out"]?["curve"]?.stringValue ?? Self.linearShape
+                if fadeCurve != Self.linearShape || out != Self.linearShape {
+                    onChange?(.fades(fadeIn: nil, fadeOut: nil, curve: Self.linearShape))
+                }
+            }
+        case .custom:
+            if shape?.rising.kind != .custom || shape?.falling.kind != .custom { onChange?(.fadeKind(.custom)) }
+        case .lock:
+            onChange?(.fadeLock(!(shape?.lock ?? true)))
+        case .stored, nil:
+            // The shape the cue already has: picking it changes nothing.
+            break
         }
     }
 
-    /// The one shape the built-in fades' menu offers. QLab's menu has a linear and a custom shape; the
-    /// custom one needs a stored curve the engine plays and is not built, so a cue stored with another
-    /// shape (an older show) shows it as a second item until Linear is picked.
+    /// The shape the built-in fades take with no shape of their own, which the menu's first item
+    /// names. QLab's menu has a linear and a custom shape; a cue stored with another standard curve
+    /// (an older show) shows it as a third item until a shape is picked.
     static let linearShape = "linear"
 
     private var shownOtherShape: String?
+    /// The shown cue's fades take a shape of their own (an Audio cue's), and the menu offers it.
+    private var shapesOffered = true
+    private var menuOffersShapes: Bool?
 
-    /// The menu: Linear, then the shape the cue holds when that is another.
+    /// The menu: Linear, Custom, the standard curve the cue holds when that is another and it has
+    /// no shape of its own, then the lock, ticked while on (a cue with no shape is locked). A Video
+    /// cue's fades have no shape of their own: Linear and a stored curve only.
     private func fillFadeCurveMenu() {
-        let other = fadeCurve == Self.linearShape ? nil : fadeCurve
-        if fadeCurvePopup.numberOfItems > 0, other == shownOtherShape { return }
-        shownOtherShape = other
-        fadeCurvePopup.removeAllItems()
-        fadeCurvePopup.menu?.addItem(
-            NSMenuItem(title: loc("fade.curve.\(Self.linearShape)"), action: nil, keyEquivalent: ""))
-        if let other {
-            let title = loc("fade.curve.\(other)")
-            fadeCurvePopup.menu?.addItem(NSMenuItem(title: title, action: nil, keyEquivalent: ""))
+        let other = fadeShape == nil && fadeCurve != Self.linearShape ? fadeCurve : nil
+        if fadeCurvePopup.numberOfItems == 0 || other != shownOtherShape || menuOffersShapes != shapesOffered {
+            shownOtherShape = other
+            menuOffersShapes = shapesOffered
+            fadeCurvePopup.removeAllItems()
+            func add(_ title: String, _ tag: FadeMenuItem) {
+                let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+                item.tag = tag.rawValue
+                fadeCurvePopup.menu?.addItem(item)
+            }
+            add(loc("fade.curve.\(Self.linearShape)"), .linear)
+            if shapesOffered { add(loc("fade.shape.custom"), .custom) }
+            if let other { add(loc("fade.curve.\(other)"), .stored) }
+            if shapesOffered {
+                fadeCurvePopup.menu?.addItem(.separator())
+                add(loc("timeLoops.fadeLock"), .lock)
+            }
         }
+        fadeCurvePopup.menu?.item(withTag: FadeMenuItem.lock.rawValue)?.state = fadeShape?.lock == false ? .off : .on
+        selectFadeMenuItem()
+    }
+
+    /// Shows the cue's shape as the pop-up's choice.
+    private func selectFadeMenuItem() {
+        let shown: FadeMenuItem
+        if let shape = fadeShape {
+            shown = shape.kind == .custom ? .custom : .linear
+        } else {
+            shown = shownOtherShape == nil ? .linear : .stored
+        }
+        fadeCurvePopup.selectItem(withTag: shown.rawValue)
     }
 
     /// Opens the in-place editor on slice `index`'s play count (the last slice's is the cue's

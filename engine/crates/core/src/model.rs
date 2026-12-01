@@ -138,6 +138,9 @@ impl Workspace {
                 go_needs_key_up: false,
                 osc_enabled: true,
                 copy_media_on_add: true,
+                log_osc_in: false,
+                log_osc_out: false,
+                cue_list_row_size: RowSize::Medium,
             },
             patches: vec![OutputPatch {
                 id: patch,
@@ -400,6 +403,29 @@ pub struct WorkspaceSettings {
     /// Management; manual p. 100). Absent in a file: on. The engine does the copying.
     #[serde(default = "default_true")]
     pub copy_media_on_add: bool,
+    /// Whether the show log records each OSC message the engine receives (QLab 5, Workspace
+    /// Status, Logs, OSC input; manual p. 165: saved with the workspace since 5.5). Absent in a
+    /// file: off. While any open workspace has it on, every message is recorded.
+    #[serde(default)]
+    pub log_osc_in: bool,
+    /// Whether the show log records each message this workspace's Network cues send (QLab 5,
+    /// Logs, OSC output). Absent in a file: off.
+    #[serde(default)]
+    pub log_osc_out: bool,
+    /// How large the app draws a cue list's rows (QLab 5, Workspace Settings, General, Display;
+    /// manual p. 102). Absent in a file: medium. The engine only stores it; the app acts on it.
+    #[serde(default)]
+    pub cue_list_row_size: RowSize,
+}
+
+/// The display size of a cue list's rows: small shows the most cues, large reads best at a distance.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RowSize {
+    Small,
+    #[default]
+    Medium,
+    Large,
 }
 
 fn default_true() -> bool {

@@ -146,7 +146,7 @@ pub enum CueProperty {
     Media {
         value: Option<MediaRef>,
     },
-    /// Only for Video cues: the stage it is drawn on; `None` is "none". A stage that is not in
+    /// Only for Video and Text cues: the stage it is drawn on; `None` is "none". A stage that is not in
     /// the workspace is accepted, as a missing patch is: the cue shows broken (`stage_missing`).
     Stage {
         value: Option<StageId>,

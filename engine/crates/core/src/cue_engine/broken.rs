@@ -52,6 +52,8 @@ struct Facts {
     network: Option<NetworkFacts>,
     /// Video cues: the media reference and stage, and whether the stage exists.
     video: Option<VideoFacts>,
+    /// Text cues: the stage, the font and whether the picture's size is invalid.
+    text: Option<TextFacts>,
     /// Fade cues: the fade sets no level, so there is nothing to fade (QLab F4).
     nothing_to_fade: bool,
     /// Fade cues in Path mode whose path has fewer than two points.
@@ -75,6 +77,14 @@ struct VideoFacts {
     patch_exists: bool,
     /// What the cue's slice plan is built from, as of the model.
     plan: Option<PlanKey>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct TextFacts {
+    stage: Option<StageId>,
+    stage_exists: bool,
+    font: String,
+    invalid_size: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -180,6 +190,8 @@ pub(super) struct Problems {
     patches: BTreeMap<PatchId, PatchResolution>,
     /// Video cues' files the binary reported to have sound (`Input::MediaSound`).
     sound: BTreeSet<String>,
+    /// The fonts the stage host reported missing (`Input::FontStatus`).
+    missing_fonts: BTreeSet<String>,
     /// Audio and Video cues whose slices the binary reported unplayable, with why (`Input::SliceProblems`),
     /// and the plan inputs the cue had when it was reported ([`PlanKey`]): the report counts
     /// only while the cue still has them. Kept by cue id as reported, like `media`: the binary
@@ -211,6 +223,7 @@ impl Default for Problems {
             media: BTreeMap::new(),
             patches: BTreeMap::new(),
             sound: BTreeSet::new(),
+            missing_fonts: BTreeSet::new(),
             slices: BTreeMap::new(),
             current: BTreeMap::new(),
             started_broken: BTreeSet::new(),
@@ -812,6 +825,31 @@ impl CueEngine {
         self.refresh(cues, cx);
     }
 
+    /// Records which fonts the stage host found missing, and recomputes the problems of the
+    /// Text cues in fonts whose answer changed only.
+    pub(super) fn font_status(&mut self, fonts: Vec<(String, bool)>, cx: &mut Ctx) {
+        let p = &mut self.problems;
+        let mut changed = BTreeSet::new();
+        for (font, missing) in fonts {
+            let differs = if missing {
+                p.missing_fonts.insert(font.clone())
+            } else {
+                p.missing_fonts.remove(&font)
+            };
+            if differs {
+                changed.insert(font);
+            }
+        }
+        let cues: BTreeSet<CueId> = p
+            .model
+            .facts
+            .iter()
+            .filter(|(_, f)| f.text.as_ref().is_some_and(|t| changed.contains(&t.font)))
+            .map(|(cue, _)| *cue)
+            .collect();
+        self.refresh(cues, cx);
+    }
+
     /// Records which Audio and Video cues' slices the binary found unplayable (and which no longer are),
     /// and recomputes the problems of those cues only.
     pub(super) fn slice_problems(
@@ -1034,6 +1072,21 @@ fn combine(cue: CueId, f: &Facts, p: &Problems) -> Vec<CueProblem> {
         match v.stage {
             None => found.push(CueProblem::NoStage),
             Some(stage) if !v.stage_exists => found.push(CueProblem::StageMissing { stage }),
+            Some(_) => {}
+        }
+    }
+    if let Some(t) = &f.text {
+        if p.missing_fonts.contains(&t.font) {
+            found.push(CueProblem::MissingFont {
+                font: t.font.clone(),
+            });
+        }
+        if t.invalid_size {
+            found.push(CueProblem::InvalidSize);
+        }
+        match t.stage {
+            None => found.push(CueProblem::NoStage),
+            Some(stage) if !t.stage_exists => found.push(CueProblem::StageMissing { stage }),
             Some(_) => {}
         }
     }
@@ -1292,11 +1345,20 @@ fn facts_of<'w>(
         }),
         _ => None,
     };
+    let text = match &cue.kind {
+        CueKind::Text { stage, style, .. } => Some(TextFacts {
+            stage: *stage,
+            stage_exists: stage.is_some_and(&stage_exists),
+            font: style.font.clone(),
+            invalid_size: style.size_invalid(),
+        }),
+        _ => None,
+    };
     // A ticked picture value is something to fade (QLab 5 manual p. 247: a level or a
     // parameter) only for a target that has a picture: a Video cue, or a target not set or not
     // there yet (its own problem shows). An Audio or Group target is moved by levels alone.
     let pictured = |target: &Option<CueId>| match target.and_then(&cue_of) {
-        Some(t) => matches!(t.kind, CueKind::Video { .. }),
+        Some(t) => matches!(t.kind, CueKind::Video { .. } | CueKind::Text { .. }),
         None => true,
     };
     // A path to follow is something to fade too; in Path mode one with fewer than two points
@@ -1313,6 +1375,7 @@ fn facts_of<'w>(
         || audio.is_some()
         || network.is_some()
         || video.is_some()
+        || text.is_some()
         || nothing_to_fade
         || path_too_short)
         .then_some(Facts {
@@ -1321,6 +1384,7 @@ fn facts_of<'w>(
             audio,
             network,
             video,
+            text,
             nothing_to_fade,
             path_too_short,
         })

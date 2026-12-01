@@ -17,7 +17,8 @@ mod token;
 mod ws;
 
 pub use osc::{
-    MAX_HELD_INPUTS, OscConfig, OscListenerStats, OscPorts, OscServer, OscState, TAP_QUEUE,
+    MAX_HELD_INPUTS, MAX_OSC_LOG_BATCHES_WAITING, OscConfig, OscListenerStats, OscPorts, OscServer,
+    OscState, TAP_QUEUE,
 };
 pub use relaunch::{AppProcess, ProcessNameFn, Relaunch, RelaunchFn};
 pub use stopping::Stopping;

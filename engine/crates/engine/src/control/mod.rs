@@ -28,6 +28,7 @@ mod docs;
 mod edits;
 mod execute;
 mod faults;
+mod fonts;
 mod inbox;
 mod inspect;
 mod mapping;
@@ -88,8 +89,8 @@ pub use docs::{
     DocAnswer, DocHook, DocSource, EpochClock, FinalWrites, Loaded, ManualClock, SaveHook,
 };
 pub use inbox::{
-    Inbox, OUTBOUND_CAPACITY, OutboundRx, OutboundTx, Outgoing, ProbeAnswer, ReplyRx, ReplyTx,
-    outbound_channel, reply_channel,
+    Inbox, OUTBOUND_CAPACITY, OscLogTicket, OutboundRx, OutboundTx, Outgoing, ProbeAnswer, ReplyRx,
+    ReplyTx, outbound_channel, reply_channel,
 };
 pub use inspect::DocView;
 pub use media::{PROBE_WORKERS, ProbeClock};
@@ -506,6 +507,8 @@ struct Engine {
     inbox: Sender<Inbox>,
     /// The stage host and what it last said (video output).
     stages: stages::Stages,
+    /// The fonts Text cues name, and which this machine lacks (the stage host's word).
+    fonts: fonts::FontChecks,
     /// Video cues' pictures on the stage host.
     pictures: pictures::Pictures,
     /// The next doc's id; never reused.
@@ -592,6 +595,10 @@ struct Doc {
     /// Probe answers not yet handed to the engine (sent together as `Availability`).
     pending_media: Vec<(openlab_core::MediaRef, MediaStatus)>,
     ready_media: Vec<String>,
+    /// Every Text cue's font is to be asked about (a new document, or a new stage host), or
+    /// only the cues in `fonts_touched`, which an edit changed.
+    fonts_scan: bool,
+    fonts_touched: std::collections::BTreeSet<CueId>,
     primes_dirty: bool,
     warnings_dirty: bool,
     warnings: Vec<WireWarning>,
@@ -845,6 +852,7 @@ impl Control {
             lookups: LookupThreads::default(),
             inbox,
             stages: stages::Stages::default(),
+            fonts: fonts::FontChecks::default(),
             pictures: pictures::Pictures::default(),
             next_doc: 0,
             open_docs: 0,
@@ -1292,6 +1300,8 @@ impl Doc {
             deferred: Vec::new(),
             pending_media: Vec::new(),
             ready_media: Vec::new(),
+            fonts_scan: true,
+            fonts_touched: std::collections::BTreeSet::new(),
             primes_dirty: true,
             warnings_dirty: true,
             warnings: Vec::new(),
@@ -1775,6 +1785,9 @@ mod tests {
                 go_needs_key_up: false,
                 osc_enabled: true,
                 copy_media_on_add: true,
+                log_osc_in: false,
+                log_osc_out: false,
+                cue_list_row_size: Default::default(),
             },
             patches: vec![],
             network_patches: vec![],

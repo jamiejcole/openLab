@@ -195,7 +195,7 @@ final class VideoCueTests: XCTestCase {
     func testTheVideoToolbarButtonOrItsShortcutAddsAVideoCueBrokenWithNoFile() async throws {
         try await openNewWorkspace()
         let firstStage = try XCTUnwrap(store.model?.stages.first?.id, "a new workspace has a stage")
-        let group = try XCTUnwrap(CueToolbarView.kinds.firstIndex { $0 == [.video] }, "the Video button")
+        let group = try XCTUnwrap(CueToolbarView.kinds.firstIndex { $0 == [.video, .text] }, "the Video button")
         XCTAssertEqual(group, 2, "after Audio, as QLab's toolbar")
         let before = wc.cueList.roots.count
         wc.cueToolbar.add(group: group, segment: 0)
@@ -1472,6 +1472,9 @@ final class VideoCueTests: XCTestCase {
         let fadeIn = try XCTUnwrap(movieField("fade_in")?["duration"]?.doubleValue)
         XCTAssertTrue(panel.waveform.fadesShown, "drawn on the timeline")
         XCTAssertEqual(fadeIn, 1)
+        // A Video cue's fades have no shape of their own: Linear only, no lock, no points on the line.
+        XCTAssertEqual(panel.fadeCurvePopup.itemTitles, [loc("fade.curve.linear")])
+        XCTAssertFalse(panel.waveform.fadePointsEditable)
         // The Levels tab's meter reads the sound; the test track's first channel is as loud half
         // a second into every second of the file.
         try await show(Self.movie, tab: "levels")

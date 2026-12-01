@@ -13,6 +13,7 @@ enum PasteProperty: String, CaseIterable {
     case outputPatch, stage
     case levels
     case videoGeometry, fadeGeometry
+    case textStyle
     case fadeCurve, fadeMode, fadeStopTarget
     case groupMode
     case loadTime
@@ -20,7 +21,7 @@ enum PasteProperty: String, CaseIterable {
     case networkDestination, networkMessage
 
     enum Category: String, CaseIterable {
-        case basics, triggers, io, levels, geometry, fade, mode, loadTime, devamp, network
+        case basics, triggers, io, levels, geometry, text, fade, mode, loadTime, devamp, network
 
         var titleKey: String { "paste.category.\(rawValue)" }
         var properties: [PasteProperty] { PasteProperty.allCases.filter { $0.category == self } }
@@ -35,6 +36,7 @@ enum PasteProperty: String, CaseIterable {
         case .outputPatch, .stage: return .io
         case .levels: return .levels
         case .videoGeometry, .fadeGeometry: return .geometry
+        case .textStyle: return .text
         case .fadeCurve, .fadeMode, .fadeStopTarget: return .fade
         case .groupMode: return .mode
         case .loadTime: return .loadTime
@@ -56,14 +58,17 @@ enum PasteProperty: String, CaseIterable {
                 || from == "video" && to == "video"
         case .triggers: return true
         case .io:
-            if self == .stage { return from == "video" && to == "video" }
+            if self == .stage { return pictureKinds.contains(from) && pictureKinds.contains(to) }
             return Self.soundKinds.contains(from) && Self.soundKinds.contains(to)
         // An Audio cue's levels and a Video cue's are the same thing; a Fade's go to a Fade, and a sound
         // cue's go onto a Fade as the levels it fades to (QLab 5, manual pp. 154, 199-200).
         case .levels:
             return from == to && from == "fade"
                 || Self.soundKinds.contains(from) && (Self.soundKinds.contains(to) || to == "fade")
-        case .geometry: return self == .fadeGeometry ? from == "fade" && to == "fade" : from == "video" && to == "video"
+        case .geometry:
+            return self == .fadeGeometry
+                ? from == "fade" && to == "fade" : pictureKinds.contains(from) && pictureKinds.contains(to)
+        case .text: return from == "text" && to == "text"
         case .fade: return from == "fade" && to == "fade"
         case .mode: return from == "group" && to == "group"
         case .loadTime: return from == "load" && to == "load"
@@ -82,6 +87,12 @@ enum PasteProperty: String, CaseIterable {
     /// The kinds with an output patch and levels: which Video cues have sound is the cue's own
     /// question (`applies(from:to:media:)`).
     static let soundKinds: Set<String> = ["audio", "video"]
+
+    /// The kinds that draw a picture on a stage: a stage and a placement go between them.
+    var pictureKinds: Set<String> { ["video", "text"] }
+
+    /// The fields of a Text cue's kind that are its text and style (the engine's `TextStyle`).
+    static let textKeys = ["text", "font", "font_size", "text_colour", "background", "align", "width", "line_spacing"]
 
     /// Whether `cue` can take this property from `source`: by their kinds; an output patch or levels
     /// only from and to a cue with sound (an Audio cue, a Video cue whose movie has sound: a silent
@@ -199,6 +210,11 @@ enum PasteProperty: String, CaseIterable {
             guard let levels = from.pasted(onto: to).json(into: .object([:]))["levels"] else { return [] }
             return set(.kindFields(["levels": levels]))
         case .videoGeometry: return Self.geometryKeys.flatMap { field($0) }
+        // A background of none and an automatic width are values too: they go over as themselves.
+        case .textStyle:
+            return set(
+                .kindFields(
+                    Dictionary(uniqueKeysWithValues: Self.textKeys.compactMap { key in kind[key].map { (key, $0) } })))
         case .fadeGeometry: return field("geometry") + field("path")
         case .fadeCurve: return field("curve")
         case .fadeMode: return field("mode")

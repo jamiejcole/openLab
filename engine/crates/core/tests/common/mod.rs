@@ -110,6 +110,15 @@ pub fn video() -> CueKind {
     }
 }
 
+/// A Text cue on stage 1 with the default text and style.
+pub fn text() -> CueKind {
+    CueKind::Text {
+        stage: Some(stage_id(1)),
+        geometry: Default::default(),
+        style: Default::default(),
+    }
+}
+
 pub fn fade(target: u128) -> CueKind {
     CueKind::Fade {
         target: Some(cue_id(target)),
@@ -178,6 +187,9 @@ pub fn workspace(cues: Vec<Cue>) -> Workspace {
             go_needs_key_up: false,
             osc_enabled: true,
             copy_media_on_add: true,
+            log_osc_in: false,
+            log_osc_out: false,
+            cue_list_row_size: Default::default(),
         },
         patches: vec![patch(1, 2)],
         network_patches: vec![NetworkPatch {

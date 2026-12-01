@@ -45,8 +45,6 @@ final class FadeCurveView: NSView {
 
     /// How near (points) a press must be to a control point to take it.
     static let grab: CGFloat = 6
-    /// The least distance in time between two points, so a drag never puts one on another.
-    static let gap = 0.002
 
     init(rising: Bool) {
         self.rising = rising
@@ -100,13 +98,9 @@ final class FadeCurveView: NSView {
         {
             chosen = near
         } else {
-            guard points.count < FadeCurveSpec.maxPoints else { return }
-            var p = point(at: location)
-            p.t = min(max(p.t, Self.gap), 1 - Self.gap)
-            guard !points.contains(where: { abs($0.t - p.t) < Self.gap }) else { return }
-            let i = points.firstIndex { $0.t > p.t } ?? points.count
-            points.insert(p, at: i)
-            chosen = i
+            guard let added = FadeCurveSpec.adding(point(at: location), to: points) else { return }
+            points = added.points
+            chosen = added.index
         }
         dragging = chosen
         shape.points = points
@@ -115,14 +109,8 @@ final class FadeCurveView: NSView {
 
     /// The point being dragged goes to `location`, kept between its neighbours in time.
     func drag(to location: NSPoint) {
-        guard let i = dragging, shape.points.indices.contains(i) else { return }
-        var points = shape.points
-        var p = point(at: location)
-        let lo = (i > 0 ? points[i - 1].t : 0) + Self.gap
-        let hi = (i + 1 < points.count ? points[i + 1].t : 1) - Self.gap
-        p.t = min(max(p.t, lo), hi)
-        guard points[i] != p else { return }
-        points[i] = p
+        guard let i = dragging, let points = FadeCurveSpec.moving(i, to: point(at: location), in: shape.points)
+        else { return }
         shape.points = points
         onEdit?(points, .moved)
     }
@@ -184,20 +172,7 @@ final class FadeCurveView: NSView {
                 at: NSPoint(x: bounds.width * CGFloat(c) / CGFloat(columns) + 3, y: bounds.height - 14),
                 withAttributes: attrs)
         }
-        // A custom curve passes near its points, not through them: a dashed line joins the ends
-        // and the points in order, so each point's pull on the curve shows.
-        if shape.kind == .custom, !shape.points.isEmpty {
-            let ends = rising ? (0.0, 1.0) : (1.0, 0.0)
-            let knots = [FadeCurveSpec.Point(t: 0, v: ends.0)] + shape.points + [FadeCurveSpec.Point(t: 1, v: ends.1)]
-            let polygon = NSBezierPath()
-            for (i, p) in knots.enumerated() {
-                if i == 0 { polygon.move(to: location(p)) } else { polygon.line(to: location(p)) }
-            }
-            polygon.setLineDash([3, 3], count: 2, phase: 0)
-            polygon.lineWidth = 1
-            NSColor.systemIndigo.withAlphaComponent(0.8).setStroke()
-            polygon.stroke()
-        }
+        if shape.kind == .custom { Self.drawGuide(shape, rising: rising, at: location) }
         let line = NSBezierPath()
         let steps = max(2, Int(bounds.width))
         for i in 0...steps {
@@ -209,18 +184,7 @@ final class FadeCurveView: NSView {
         line.lineWidth = 1.5
         line.stroke()
         guard shape.kind.hasPoints else { return }
-        for (i, p) in shape.points.enumerated() {
-            let at = location(p)
-            let r: CGFloat = i == chosen ? 4.5 : 3.5
-            let dot = NSBezierPath(ovalIn: NSRect(x: at.x - r, y: at.y - r, width: 2 * r, height: 2 * r))
-            NSColor.systemYellow.setFill()
-            dot.fill()
-            if i == chosen {
-                NSColor.white.setStroke()
-                dot.lineWidth = 1
-                dot.stroke()
-            }
-        }
+        Self.drawPoints(shape.points.map(location), chosen: chosen)
         // While a point is dragged: where it is, as a share of the change and a time into the fade.
         if let i = dragging, shape.points.indices.contains(i) {
             let p = shape.points[i]
@@ -241,6 +205,38 @@ final class FadeCurveView: NSView {
     override func isAccessibilityElement() -> Bool { true }
     override func accessibilityRole() -> NSAccessibility.Role? { .image }
     override func accessibilityLabel() -> String? { loc(rising ? "fade.curve.rising" : "fade.curve.falling") }
+
+    /// A custom curve passes near its points, not through them: a dashed line joins the fixed ends
+    /// and the points in order (each placed by `at`), so each point's pull on the curve shows. Also
+    /// drawn over an Audio cue's waveform for its built-in fades.
+    static func drawGuide(_ shape: FadeCurveSpec.Shape, rising: Bool, at: (FadeCurveSpec.Point) -> NSPoint) {
+        guard !shape.points.isEmpty else { return }
+        let ends = rising ? (0.0, 1.0) : (1.0, 0.0)
+        let knots = [FadeCurveSpec.Point(t: 0, v: ends.0)] + shape.points + [FadeCurveSpec.Point(t: 1, v: ends.1)]
+        let polygon = NSBezierPath()
+        for (i, p) in knots.enumerated() {
+            if i == 0 { polygon.move(to: at(p)) } else { polygon.line(to: at(p)) }
+        }
+        polygon.setLineDash([3, 3], count: 2, phase: 0)
+        polygon.lineWidth = 1
+        NSColor.systemIndigo.withAlphaComponent(0.8).setStroke()
+        polygon.stroke()
+    }
+
+    /// The control points as yellow dots, the chosen one larger and ringed.
+    static func drawPoints(_ points: [NSPoint], chosen: Int?) {
+        for (i, at) in points.enumerated() {
+            let r: CGFloat = i == chosen ? 4.5 : 3.5
+            let dot = NSBezierPath(ovalIn: NSRect(x: at.x - r, y: at.y - r, width: 2 * r, height: 2 * r))
+            NSColor.systemYellow.setFill()
+            dot.fill()
+            if i == chosen {
+                NSColor.white.setStroke()
+                dot.lineWidth = 1
+                dot.stroke()
+            }
+        }
+    }
 }
 
 /// The Fade cue's Curve tab (CT-10, AUD-09; QLab 5 manual pp. 198-199), laid out as QLab's: a column

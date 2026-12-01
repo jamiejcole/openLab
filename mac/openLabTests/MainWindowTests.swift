@@ -308,9 +308,9 @@ final class MainWindowTests: XCTestCase {
             .targetFileCopying: "target-file-copying",
             .fieldClear: "field-clear", .fieldChoose: "field-choose", .fieldJump: "field-jump",
             .fieldReveal: "field-reveal",
-            .reservedPopOut: "reserved-pop-out",
+            .inspectorPopOut: "inspector-pop-out", .inspectorPopIn: "inspector-pop-in",
         ]
-        XCTAssertEqual(approved.count, 32)
+        XCTAssertEqual(approved.count, 33)
         for (icon, name) in approved {
             XCTAssertEqual(icon.drawing, name, "\(icon)")
             XCTAssertNil(icon.symbol, "\(icon) keeps a symbol")
@@ -325,7 +325,13 @@ final class MainWindowTests: XCTestCase {
                 Range(m.range(at: 1), in: text).map { String(text[$0]) }
             }.filter { NSImage(systemSymbolName: $0, accessibilityDescription: nil) != nil })
         XCTAssertEqual(symbols, Set(Icon.allCases.compactMap(\.symbol)), "only the rows still in use name symbols")
-        XCTAssertEqual(symbols, ["pause.fill", "play.fill", "trash"])
+        // The Text tab's alignment buttons have no drawing of their own yet, so they name the system's.
+        XCTAssertEqual(
+            symbols,
+            [
+                "pause.fill", "play.fill", "trash", "text.alignleft", "text.aligncenter", "text.justify",
+                "text.alignright",
+            ])
     }
 
     func testAMissingSymbolOrDrawingShowsTheLocalisedNameAndLogsOnce() {

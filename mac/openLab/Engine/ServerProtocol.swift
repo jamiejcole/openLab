@@ -545,6 +545,8 @@ struct LogKind: Hashable, Sendable, Decodable, ExpressibleByStringLiteral {
     static let cueStart: LogKind = "cue_start"
     static let cueStop: LogKind = "cue_stop"
     static let cueFail: LogKind = "cue_fail"
+    static let oscIn: LogKind = "osc_in"
+    static let oscOut: LogKind = "osc_out"
     static let device: LogKind = "device"
     static let document: LogKind = "document"
     static let engine: LogKind = "engine"

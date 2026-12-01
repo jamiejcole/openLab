@@ -39,6 +39,8 @@ final class VideoIOControls {
     var trackTitles: [String] = []
     /// The rows only a Video cue has: its picture format and stage (the grid's rows; hidden for an Audio cue).
     var videoRows: [NSGridRow] = []
+    /// The file's row: not a Text cue's, which has none.
+    var fileRow: NSGridRow?
     /// The sound-format row: shown only for a Video cue whose movie has sound.
     var soundRow: NSGridRow?
     /// The output patch's row: an Audio cue's, and a Video cue's whose movie has sound.
@@ -289,6 +291,7 @@ extension InspectorViewController {
             [labels[2], line([v.soundLabel, v.trackPopup, v.trackNote])],
             [labels[3], line([v.stagePopup, v.monitorButton, v.stageSizeLabel, v.editStageButton])],
         ])
+        v.fileRow = fileGrid.row(at: 0)
         v.videoRows = [fileGrid.row(at: 1), fileGrid.row(at: 3)]
         v.soundRow = fileGrid.row(at: 2)
         let patchLine = line([outputPatchPopup, editPatchButton])
@@ -342,6 +345,17 @@ extension InspectorViewController {
     /// always has a patch). Rebuilt only when the list changes, so an open menu is not disturbed. A
     /// cue whose patch is gone shows no choice.
     func renderIO(_ cue: Cue, model: WorkspaceModel) {
+        // A Text cue has no file and no sound: its I/O tab is the stage row alone (QLab 5 manual p. 222).
+        if cue.kindType == "text" {
+            videoIO.fileRow?.isHidden = true
+            videoIO.videoRows.first?.isHidden = true
+            videoIO.videoRows.last?.isHidden = false
+            videoIO.soundRow?.isHidden = true
+            videoIO.showOutputSection(false)
+            renderStageRow(cue, model: model)
+            return
+        }
+        videoIO.fileRow?.isHidden = false
         guard cue.takesFile else { return }
         let video = cue.kindType == "video"
         let sounds = cue.sounds(store.mediaDurations[cue.id])
@@ -541,6 +555,12 @@ extension InspectorViewController {
         v.formatLabel.stringValue =
             picture.map(VideoIOControls.formatText) ?? (media.isEmpty ? "" : loc("inspector.io.formatUnknown"))
         renderSoundFormat(cue)
+        renderStageRow(cue, model: model)
+    }
+
+    /// The stage pop-up with its size, Monitor and Edit buttons: a Video or Text cue's output row.
+    private func renderStageRow(_ cue: Cue, model: WorkspaceModel) {
+        let v = videoIO
         let stages = model.stages
         fillStageMenu(model: model)
         let current = cue.raw["kind"]?["stage"]?.stringValue
@@ -613,7 +633,7 @@ extension InspectorViewController {
     /// The stage the I/O tab's monitor button opens: the one every shown Video cue is on, if it is
     /// in the workspace.
     var monitoredStage: ModelID? {
-        let stages = Set(editCues.filter { $0.kindType == "video" }.map { $0.raw["kind"]?["stage"]?.stringValue })
+        let stages = Set(editCues.filter(\.hasPicture).map { $0.raw["kind"]?["stage"]?.stringValue })
         guard stages.count == 1, let raw = stages.first ?? nil else { return nil }
         return store.model?.stages.first { $0.id.raw == raw }?.id
     }
@@ -733,7 +753,7 @@ extension InspectorViewController {
             return render()
         }
         sendEach(key: "stage") { cue in
-            guard cue.kindType == "video", cue.raw["kind"]?["stage"]?.stringValue != stage?.raw else { return nil }
+            guard cue.hasPicture, cue.raw["kind"]?["stage"]?.stringValue != stage?.raw else { return nil }
             return .setProperty(cue.id, .stage(stage))
         }
     }
@@ -743,7 +763,7 @@ extension InspectorViewController {
     @objc func newStageChosen(_ sender: NSMenuItem) {
         guard !isLocked, let object = sender.representedObject as? String else { return }
         let (id, add) = VideoSettingsPane.newStage(on: object.isEmpty ? nil : ModelID(object), in: store.model)
-        let cues = editCues.filter { $0.kindType == "video" }
+        let cues = editCues.filter(\.hasPicture)
         guard let first = cues.first,
             let command = Command.transaction([add] + cues.map { .setProperty($0.id, .stage(id)) })
         else { return }

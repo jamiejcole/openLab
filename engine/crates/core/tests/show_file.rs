@@ -53,8 +53,12 @@ fn example_older() -> Workspace {
     for list in &mut ws.cue_lists {
         // Cue-list numbers are an optional key only the current example has.
         list.number = None;
-        list.cues
-            .retain(|c| !matches!(c.kind, CueKind::Video { .. } | CueKind::Target { .. }));
+        list.cues.retain(|c| {
+            !matches!(
+                c.kind,
+                CueKind::Video { .. } | CueKind::Text { .. } | CueKind::Target { .. }
+            )
+        });
     }
     for output in ws.patches.iter_mut().flat_map(|p| p.outputs.iter_mut()) {
         output.name.clear();
@@ -116,6 +120,7 @@ fn kind_name(kind: &CueKind) -> &'static str {
         CueKind::Memo => "memo",
         CueKind::Network { .. } => "network",
         CueKind::Video { .. } => "video",
+        CueKind::Text { .. } => "text",
     }
 }
 
@@ -140,7 +145,7 @@ fn golden_fixture_loads_cleanly_and_covers_every_cue_kind_and_group_mode() {
             }
         });
     }
-    assert_eq!(kinds.len(), 17, "{kinds:?}");
+    assert_eq!(kinds.len(), 18, "{kinds:?}");
     modes.sort_by_key(|d| format!("{d:?}"));
     modes.dedup();
     assert_eq!(modes.len(), 5);
@@ -1603,6 +1608,8 @@ fn any_settings() -> impl Strategy<Value = WorkspaceSettings> {
                 any::<bool>(),
                 any::<bool>(),
                 any::<bool>(),
+                any::<bool>(),
+                any::<bool>(),
             ),
         ),
     )
@@ -1620,6 +1627,8 @@ fn any_settings() -> impl Strategy<Value = WorkspaceSettings> {
                         go_needs_key_up,
                         osc_enabled,
                         copy_media_on_add,
+                        log_osc_in,
+                        log_osc_out,
                     ),
                 ),
             )| {
@@ -1639,6 +1648,9 @@ fn any_settings() -> impl Strategy<Value = WorkspaceSettings> {
                     go_needs_key_up,
                     osc_enabled,
                     copy_media_on_add,
+                    log_osc_in,
+                    log_osc_out,
+                    cue_list_row_size: Default::default(),
                 }
             },
         )
@@ -2349,6 +2361,9 @@ fn a_file_without_the_basics_and_triggers_keys_loads_with_their_defaults() {
         "go_needs_key_up",
         "osc_enabled",
         "copy_media_on_add",
+        "log_osc_in",
+        "log_osc_out",
+        "cue_list_row_size",
     ] {
         doc["workspace"]["settings"]
             .as_object_mut()
@@ -2370,6 +2385,34 @@ fn a_file_without_the_basics_and_triggers_keys_loads_with_their_defaults() {
     assert!(settings.auto_number_new_cues && settings.lock_playhead && settings.osc_enabled);
     assert!(settings.copy_media_on_add);
     assert!(!settings.go_needs_key_up);
+    // The show log records no OSC in or out until the operator asks (QLab starts with them off).
+    assert!(!settings.log_osc_in && !settings.log_osc_out);
+    assert_eq!(settings.cue_list_row_size, RowSize::Medium);
+}
+
+/// The cue list's row size is saved with the show: each size comes back as saved, and a value
+/// that is not one of the three refuses the file like any wrongly typed field.
+#[test]
+fn the_cue_list_row_size_is_saved_with_the_show() {
+    for size in [RowSize::Small, RowSize::Medium, RowSize::Large] {
+        let mut loaded = load_show(EXAMPLE).unwrap();
+        loaded.workspace.settings.cue_list_row_size = size;
+        let text = save_show(&loaded.workspace).unwrap();
+        assert_eq!(
+            load_show(&text)
+                .unwrap()
+                .workspace
+                .settings
+                .cue_list_row_size,
+            size
+        );
+    }
+    let mut doc: serde_json::Value = serde_json::from_str(EXAMPLE).unwrap();
+    doc["workspace"]["settings"]["cue_list_row_size"] = "huge".into();
+    assert!(matches!(
+        load_show(&doc.to_string()),
+        Err(LoadError::Model(_))
+    ));
 }
 
 /// A value that is not one of the colours (or not a boolean) is refused like any wrongly typed

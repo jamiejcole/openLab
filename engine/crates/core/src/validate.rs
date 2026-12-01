@@ -194,7 +194,7 @@ pub enum IssueKind {
     PatchMissing { patch: PatchId },
     /// The Network cue's destination does not exist.
     NetworkPatchMissing { patch: NetworkPatchId },
-    /// The Video cue's stage does not exist.
+    /// The Video or Text cue's stage does not exist.
     StageMissing { stage: StageId },
     /// A time was NaN, negative or above its maximum (24 h unless documented); it was clamped.
     InvalidTime { field: &'static str },
@@ -1532,6 +1532,15 @@ impl Checker {
                     self.warn(id, IssueKind::InvalidValue { field });
                 }
             }
+            // The text and style within their limits, with a warning each; the geometry as a
+            // Video cue's.
+            CueKind::Text {
+                geometry, style, ..
+            } => {
+                for field in geometry.repair().into_iter().chain(style.repair()) {
+                    self.warn(id, IssueKind::InvalidValue { field });
+                }
+            }
             CueKind::Network { address, args, .. } => {
                 self.too_large(id, "address", address.len(), MAX_NETWORK_ADDRESS_BYTES);
                 self.too_large(id, "args", args.len(), MAX_NETWORK_ARGS);
@@ -1910,6 +1919,11 @@ impl Checker {
                     CueKind::Audio { patch, .. } if !patches.contains(patch) => {
                         self.warn(id, IssueKind::PatchMissing { patch: *patch });
                     }
+                    CueKind::Text { stage, .. } => {
+                        if let Some(stage) = stage.filter(|s| !stages.contains(s)) {
+                            self.warn(id, IssueKind::StageMissing { stage });
+                        }
+                    }
                     CueKind::Video { stage, sound, .. } => {
                         if let Some(stage) = stage.filter(|s| !stages.contains(s)) {
                             self.warn(id, IssueKind::StageMissing { stage });
@@ -2055,7 +2069,10 @@ pub(crate) fn can_target(source: &CueKind, target: &CueKind) -> bool {
     match source {
         CueKind::Fade { .. } => matches!(
             target,
-            CueKind::Audio { .. } | CueKind::Video { .. } | CueKind::Group { .. }
+            CueKind::Audio { .. }
+                | CueKind::Video { .. }
+                | CueKind::Text { .. }
+                | CueKind::Group { .. }
         ),
         CueKind::Devamp { .. } => matches!(
             target,

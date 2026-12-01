@@ -107,7 +107,7 @@ impl CueEngine {
                 };
                 return cx.out.push(action);
             }
-            CueKind::Audio { .. } | CueKind::Video { .. } => false,
+            CueKind::Audio { .. } | CueKind::Video { .. } | CueKind::Text { .. } => false,
             CueKind::Group { .. } => true,
             _ => return cx.warn(ignored(PreviewIgnoredReason::NotAudio)),
         };
@@ -191,7 +191,7 @@ impl CueEngine {
         let timed = cx
             .ws
             .find_cue(cue)
-            .is_some_and(|c| matches!(c.kind, CueKind::Video { .. }));
+            .is_some_and(|c| matches!(c.kind, CueKind::Video { .. } | CueKind::Text { .. }));
         self.previews.insert(
             cue,
             Preview {
@@ -507,7 +507,10 @@ impl CueEngine {
             .copied()
             .filter(|cue| {
                 !ws.find_cue(*cue).is_some_and(|c| {
-                    matches!(c.kind, CueKind::Audio { .. } | CueKind::Video { .. })
+                    matches!(
+                        c.kind,
+                        CueKind::Audio { .. } | CueKind::Video { .. } | CueKind::Text { .. }
+                    )
                 })
             })
             .collect();

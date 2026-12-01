@@ -1622,6 +1622,20 @@ fn fixtures() -> Vec<(String, Sample)> {
         }),
     );
     add(
+        "log_entry_osc_in",
+        server(ServerMessage::LogEntry {
+            seq: 43,
+            entry: log_entry_sample(LogKind::OscIn),
+        }),
+    );
+    add(
+        "log_entry_osc_out",
+        server(ServerMessage::LogEntry {
+            seq: 44,
+            entry: log_entry_sample(LogKind::OscOut),
+        }),
+    );
+    add(
         "status",
         server(ServerMessage::Status {
             status: Box::new(status_sample()),
@@ -3506,7 +3520,7 @@ fn wire_warning_idx(w: &WireWarning) -> usize {
     }
 }
 
-const ENGINE_PROBLEM_COUNT: usize = 24;
+const ENGINE_PROBLEM_COUNT: usize = 26;
 fn engine_problem_idx(p: &CueProblem) -> usize {
     match p {
         CueProblem::NoTarget => 0,
@@ -3533,6 +3547,8 @@ fn engine_problem_idx(p: &CueProblem) -> usize {
         CueProblem::NewTargetWrongKind { .. } => 21,
         CueProblem::NewTargetUnnumbered { .. } => 22,
         CueProblem::PathTooShort => 23,
+        CueProblem::MissingFont { .. } => 24,
+        CueProblem::InvalidSize => 25,
     }
 }
 
@@ -3562,6 +3578,8 @@ fn wire_problem_idx(p: &WireProblem) -> usize {
         WireProblem::NewTargetWrongKind { .. } => 21,
         WireProblem::NewTargetUnnumbered { .. } => 22,
         WireProblem::PathTooShort => 23,
+        WireProblem::MissingFont { .. } => 24,
+        WireProblem::InvalidSize => 25,
     }
 }
 
@@ -3855,6 +3873,15 @@ fn problem_table() -> Vec<(CueProblem, WireProblem)> {
         ),
         (CueProblem::NothingToFade, WireProblem::NothingToFade),
         (CueProblem::PathTooShort, WireProblem::PathTooShort),
+        (
+            CueProblem::MissingFont {
+                font: "Zapfino".into(),
+            },
+            WireProblem::MissingFont {
+                font: "Zapfino".into(),
+            },
+        ),
+        (CueProblem::InvalidSize, WireProblem::InvalidSize),
         (CueProblem::NoNewTarget, WireProblem::NoNewTarget),
         (
             CueProblem::NewTargetMissing { target: t },
@@ -4014,7 +4041,7 @@ fn all_error_codes() -> Vec<ErrorCode> {
     ]
 }
 
-fn all_log_kinds() -> [LogKind; 9] {
+fn all_log_kinds() -> [LogKind; 11] {
     [
         LogKind::Go,
         LogKind::Transport,
@@ -4022,13 +4049,15 @@ fn all_log_kinds() -> [LogKind; 9] {
         LogKind::CueStart,
         LogKind::CueStop,
         LogKind::CueFail,
+        LogKind::OscIn,
+        LogKind::OscOut,
         LogKind::Device,
         LogKind::Document,
         LogKind::Engine,
     ]
 }
 
-const LOG_KIND_COUNT: usize = 9;
+const LOG_KIND_COUNT: usize = 11;
 fn log_kind_idx(k: LogKind) -> usize {
     match k {
         LogKind::Go => 0,
@@ -4040,6 +4069,8 @@ fn log_kind_idx(k: LogKind) -> usize {
         LogKind::Device => 6,
         LogKind::Document => 7,
         LogKind::Engine => 8,
+        LogKind::OscIn => 9,
+        LogKind::OscOut => 10,
     }
 }
 
@@ -4177,7 +4208,11 @@ fn log_entry_sample(kind: LogKind) -> LogEntry {
         kind,
         message: "message".into(),
         cue: with_cue.then(|| cue_id(10)),
-        source: (kind == LogKind::Trigger).then(|| "osc 192.0.2.7".to_owned()),
+        source: match kind {
+            LogKind::Trigger | LogKind::OscIn => Some("osc 192.0.2.7".to_owned()),
+            LogKind::OscOut => Some("network: Desk".to_owned()),
+            _ => None,
+        },
     }
 }
 
@@ -4562,6 +4597,9 @@ fn property_commands() -> Vec<(String, Command)> {
         },
         WorkspaceSetting::AutoNumberIncrement { value: 0.5 },
         WorkspaceSetting::NewCuesAutoLoad { value: true },
+        WorkspaceSetting::CueListRowSize {
+            value: RowSize::Large,
+        },
     ];
     let properties = [
         PatchProperty::Name {

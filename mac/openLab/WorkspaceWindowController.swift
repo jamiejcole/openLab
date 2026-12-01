@@ -74,6 +74,14 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
     }
     /// Find Missing Files was asked for from a Warnings row.
     var onRelink: (() -> Void)?
+    /// A transport command from the cue row menu of a list window, with that window's list.
+    var onListWindowCommand: ((TransportCommand, [ModelID], CueListViewController) -> Void)?
+    /// The cue lists open in windows of their own (`+ListWindows`).
+    var listWindows: [ListWindowController] = []
+    /// The main inspector, while it is popped out into a window of its own (`+InspectorWindow`).
+    var inspectorWindow: InspectorWindowController?
+    /// The key window (the app's seam): which of this workspace's windows the keyboard is in.
+    var keyWindow: () -> NSWindow? = { NSApp.keyWindow }
     let masthead = MastheadView()
     let cueToolbar = CueToolbarView()
     let findBar = FindBarView()
@@ -93,6 +101,10 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
             editor.pasteboard = cuePasteboard
             cueList.pasteboard = cuePasteboard
             sidebar.pasteboard = cuePasteboard
+            for open in listWindows {
+                open.editor.pasteboard = cuePasteboard
+                open.cueList.pasteboard = cuePasteboard
+            }
         }
     }
     private var sub: AnyCancellable?
@@ -193,8 +205,11 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
     /// The inspector's height until the operator drags it: room for the level faders and the notes.
     static let defaultInspectorHeight: CGFloat = 320
     static let minInspectorHeight: CGFloat = 180
+    static let minWindowWidth: CGFloat = 800
     static let minCueListWidth: CGFloat = 200
     var layoutObservers: [NSObjectProtocol] = []
+    /// The cue list's least height; it grows with the row size so a large row is never cut at the least window.
+    var cueListMinHeight: NSLayoutConstraint?
 
     init(store: WorkspaceStore) {
         self.store = store
@@ -210,7 +225,7 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
         window.title = loc("window.main.title")
         window.identifier = NSUserInterfaceItemIdentifier(AX.mainWindow)
         window.isReleasedWhenClosed = false  // closing must never destroy the window
-        window.minSize = NSSize(width: 800, height: Self.minWindowHeight)
+        window.minSize = NSSize(width: Self.minWindowWidth, height: Self.minWindowHeight)
         window.collectionBehavior.insert(.fullScreenPrimary)
         super.init(window: window)
         window.delegate = self
@@ -235,7 +250,17 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
             let point = content.superview?.convert(event.locationInWindow, from: nil) ?? event.locationInWindow
             if content.hitTest(point)?.isDescendant(of: self.cueList.view) == true { self.inspector.leaveCueList() }
         }
+        inspector.onPopToggle = { [weak self] in self?.toggleInspectorPop() }
+        inspector.onSelectionApplied = { [weak self] in self?.inspectorWindow?.refresh() }
         inspector.isFollowHeld = { [weak cueList] in cueList?.followHeld == true }
+        // Typing in the popped-out inspector holds this list's selection as typing in this window does: the
+        // inspector edits what this list selects. Not once the operator is back in this window or a list
+        // window: AppKit leaves a field editing when its window stops being key, and a field left half typed
+        // there must not hold this list while it runs the show. A list window's cell edits its own list.
+        cueList.typingWindows = { [weak self] in
+            guard let self, let window = inspectorWindow?.window else { return [] }
+            return showsCueList(keyWindow()) ? [] : [window]
+        }
         inspector.onGestureHold = { [weak cueList] in cueList?.setFollowHold(.gesture, $0) }
         window.keyTarget = cueList.outlineView
         editor.isLocked = { [weak self] in self?.isShowMode ?? true }
@@ -321,7 +346,9 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
         sub = store.changes.sink { [weak self] change in
             MainActor.assumeIsolated {
                 switch change {
-                case .reset, .model: self?.syncFooterCount()
+                case .reset, .model:
+                    self?.syncFooterCount()
+                    self?.syncRowSizeMinimums()
                 // Runtime ticks cannot change the shown list: only the standby cue moves. They do
                 // bring broken cues, problems and warnings.
                 case .runtime(let cues, _):
@@ -351,6 +378,7 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
             self?.cueList.showList(id)
         }
         sidebar.onNotice = { [weak self] in self?.showNotice($0) }
+        sidebar.onOpenInWindow = { [weak self] in self?.openListWindow($0) }
         sidebar.onWarnings = { [weak self] in _ = self?.showStatus(.warnings) }
         cueList.onFindMissingFiles = { [weak self] in self?.onRelink?() }
         sidebar.onChooseList = { [weak self] id in self?.inspector.showCueList(id) }
@@ -505,6 +533,7 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
         // Find Missing Files is an edit-time tool: Show Mode puts it away.
         missingFilesController?.showModeChanged(on)
         isShowMode = on
+        applyShowModeToListWindows(on)
         inspector.isLocked = on
         masthead.isLocked = on
         cueToolbar.isLocked = on
@@ -546,6 +575,8 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
     var notesPasteboard = NSPasteboard.general
     /// The Paste Cue Properties sheet while it is up, and where its ticks are remembered.
     var pasteSheet: PastePropertiesSheet?
+    /// The window `pasteSheet` is on: this window or a list window.
+    weak var pasteSheetHost: NSWindow?
     /// The Select Cue or Move Playhead to Cue sheet while it is up.
     var cuePrompt: CuePromptSheet?
     var pasteDefaults = UserDefaults.standard
@@ -677,7 +708,11 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
 
     /// The workspace's name (set by the app as the engine reports it); Show Mode adds a suffix.
     var workspaceName = loc("window.main.title") {
-        didSet { refreshTitle() }
+        didSet {
+            refreshTitle()
+            for open in listWindows { open.workspaceName = workspaceName }
+            inspectorWindow?.workspaceName = workspaceName
+        }
     }
 
     /// The window's title: the workspace, then the cue list it shows (QLab's "workspace — list").
@@ -697,6 +732,13 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
         let cue = id.flatMap { store.model?.cue($0) }
         masthead.show(standby: cue, name: cue.flatMap { store.model?.listName($0) })
         syncLoadBar()
+    }
+
+    /// A larger row needs a taller least list (a medium row is what `minCueListHeight` and the least window hold).
+    private func syncRowSizeMinimums() {
+        let extra = max(0, store.cueListRowSize.rowHeight - RowSize.medium.rowHeight)
+        cueListMinHeight?.constant = Self.minCueListHeight + extra
+        window?.minSize = NSSize(width: window?.minSize.width ?? 800, height: Self.minWindowHeight + extra)
     }
 
     /// The cue list has applied a change: the syncs that read its shown list and tree run now.
@@ -820,6 +862,8 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
         statusController?.close()
         settingsController?.close()
         missingFilesController?.close()
+        closeListWindows()
+        closeInspectorWindow()
     }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
@@ -843,7 +887,7 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
         saveLayout()
     }
 
-    private func show(_ area: LayoutArea, _ visible: Bool) {
+    func show(_ area: LayoutArea, _ visible: Bool) {
         switch area {
         case .toolbar:
             // While Find holds the row, the toggle only decides what comes back when it closes.
@@ -856,8 +900,14 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
             }
         case .masthead: masthead.isHidden = !visible
         case .inspector:
-            if !visible { inspector.endGestures() }
-            inspector.view.isHidden = !visible
+            if let popped = inspectorWindow {
+                // Popped out, the inspector's view is never hidden: Show Mode only locks it, and the
+                // toggle shows or hides its window.
+                if !isShowMode { visible ? popped.window?.orderFront(nil) : popped.window?.orderOut(nil) }
+            } else {
+                if !visible { inspector.endGestures() }
+                inspector.view.isHidden = !visible
+            }
         case .sidebar: setSidebarInSplit(visible)
         }
         if visible { applyPendingSplit(area) }
@@ -889,7 +939,9 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
             if find.isOpen { return !find.toolbarWasHidden }
             return loadTime.isOpen ? !loadTime.toolbarWasHidden : !cueToolbar.isHidden
         case .masthead: return !masthead.isHidden
-        case .inspector: return !inspector.view.isHidden
+        case .inspector:
+            if let popped = inspectorWindow { return popped.window?.isVisible == true }
+            return !inspector.view.isHidden
         case .sidebar: return sidebar.view.superview != nil
         }
     }
@@ -906,7 +958,9 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
         for v in [masthead, cueToolbar, findBar, loadBar, cueList.view] {
             v.widthAnchor.constraint(equalTo: column.widthAnchor).isActive = true
         }
-        cueList.view.heightAnchor.constraint(greaterThanOrEqualToConstant: Self.minCueListHeight).isActive = true
+        let listMin = cueList.view.heightAnchor.constraint(greaterThanOrEqualToConstant: Self.minCueListHeight)
+        listMin.isActive = true
+        cueListMinHeight = listMin
         // These views have no intrinsic height; without explicit heights the stack stretches them.
         cueToolbar.heightAnchor.constraint(equalToConstant: 36).isActive = true
         findBar.heightAnchor.constraint(equalToConstant: 36).isActive = true

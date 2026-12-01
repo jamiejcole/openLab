@@ -738,6 +738,7 @@ impl Control {
                 // A new stage host (after a crash too) shows the pictures that are up, and is
                 // sent the pictures opened ahead again, and stands back if the app asks.
                 self.eng.resend_pictures();
+                self.fonts_host_started();
                 if self.eng.stages.stand_back {
                     self.eng.set_stand_back(true, None);
                 }
@@ -833,6 +834,7 @@ impl Control {
                     self.reprime();
                 }
             }
+            StageEvent::Fonts { checked, missing } => self.fonts_answered(&checked, &missing),
             StageEvent::PictureFailed { picture, reason } => {
                 if self.eng.prime_failed(picture) {
                     self.reprime();
@@ -1487,7 +1489,7 @@ impl DocCx<'_> {
         let drawn = self.eng.cue_with_picture_on(self.doc.id, stage);
         let cue = ws.cues().find(|cue| {
             Some(cue.id) == drawn
-                || matches!(&cue.kind, CueKind::Video { stage: Some(s), .. } if *s == stage)
+                || matches!(&cue.kind, CueKind::Video { stage: Some(s), .. } | CueKind::Text { stage: Some(s), .. } if *s == stage)
                     && matches!(
                         engine.state(cue.id),
                         CueState::Loaded

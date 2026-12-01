@@ -706,7 +706,7 @@ impl CueEngine {
             0
         } else {
             match &cue.kind {
-                CueKind::Audio { .. } | CueKind::Video { .. } => {
+                CueKind::Audio { .. } | CueKind::Video { .. } | CueKind::Text { .. } => {
                     self.lengths.get(&cue.id).copied()?
                 }
                 CueKind::Wait { duration } | CueKind::Fade { duration, .. } => {

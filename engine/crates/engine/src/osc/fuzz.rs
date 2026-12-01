@@ -139,6 +139,8 @@ pub fn fuzz_osc(data: &[u8]) -> Result<(), String> {
         },
     ];
     let mut osc = Osc::new();
+    // The show-log text of what arrives is built from a stranger's bytes too.
+    osc.set_log_received(true);
     let udp = Peer::Udp(IpAddr::V4(Ipv4Addr::LOCALHOST));
     let tcp = Peer::Tcp {
         conn: 1,
@@ -161,6 +163,13 @@ pub fn fuzz_osc(data: &[u8]) -> Result<(), String> {
             || outcome.replies.len() > super::MAX_REPLIES_PER_CALL
         {
             return Err("inputs without their doc, or too many replies".into());
+        }
+        if outcome.received.len() > super::MAX_RECEIVED_LISTED_PER_CALL
+            || outcome.received.iter().any(|t| {
+                t.chars().count() > super::codec::MAX_LOG_TEXT_CHARS + 3 || t.contains(['\n', '\r'])
+            })
+        {
+            return Err("a received message's log text is too long or not one line".into());
         }
     }
     for reply in outcomes.iter().flat_map(|o| &o.replies) {

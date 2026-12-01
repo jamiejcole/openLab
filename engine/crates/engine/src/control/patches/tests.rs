@@ -88,6 +88,9 @@ fn ws_with(outputs: Vec<PatchOutput>) -> Workspace {
             go_needs_key_up: false,
             osc_enabled: true,
             copy_media_on_add: true,
+            log_osc_in: false,
+            log_osc_out: false,
+            cue_list_row_size: Default::default(),
         },
         patches: vec![OutputPatch {
             crosspoints: Vec::new(),

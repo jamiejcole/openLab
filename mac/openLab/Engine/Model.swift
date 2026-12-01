@@ -50,6 +50,8 @@ struct Cue: Hashable, Sendable, Decodable {
     var kindType: String { raw["kind"]?["type"]?.stringValue ?? "" }
     /// An Audio or Video cue: its target is a file (`media`), not a cue.
     var takesFile: Bool { kindType == "audio" || kindType == "video" }
+    /// A Video or Text cue: it draws a picture on a stage, placed by the Geometry tab and moved by Fade cues.
+    var hasPicture: Bool { kindType == "video" || kindType == "text" }
     /// The cue has sound with levels and an output patch of its own: an Audio cue, or a Video cue
     /// whose movie, as probed (`media`), has an audio track. A still, a movie without sound and a
     /// file not probed yet have none.
@@ -67,6 +69,16 @@ struct Cue: Hashable, Sendable, Decodable {
     var displayName: String {
         let typed = name
         if !typed.isEmpty { return typed }
+        // A Text cue is named after its text's first line, as far as a name goes (core's `text_cue_name`).
+        if kindType == "text" {
+            // Scalars, as core: "\r\n" is one Character but two scalars, and the cut is at 64 scalars.
+            let scalars = (raw["kind"]?["text"]?.stringValue ?? "").unicodeScalars
+            let line =
+                scalars.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false).first ?? scalars[...]
+            var out = String.UnicodeScalarView()
+            out.append(contentsOf: line.prefix(64))
+            return String(out)
+        }
         guard kindType == "audio" || kindType == "video", let media = raw["kind"]?["media"]?.stringValue else {
             return ""
         }
@@ -135,7 +147,8 @@ struct Cue: Hashable, Sendable, Decodable {
     /// `shownName`, or the kind's label when that is empty.
     func listName(lookup: (ModelID) -> Cue?) -> String {
         let shown = shownName(lookup: lookup)
-        return shown.isEmpty ? CueKindStyle.kindLabel(kindType) : shown
+        // A Text cue with no text has no name, in the list as here (core's `display_name`).
+        return shown.isEmpty && kindType != "text" ? CueKindStyle.kindLabel(kindType) : shown
     }
 
     init(from decoder: Decoder) throws {

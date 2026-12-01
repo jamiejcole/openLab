@@ -28,9 +28,12 @@ final class DisplayNameTests: XCTestCase {
         for c in all {
             let label = c["label"]?.stringValue ?? "?"
             let video = c["video"] == .bool(true)
-            let type = video ? "video" : c["audio"] == .bool(true) ? "audio" : "memo"
+            let fixtureText = c["text"]?.stringValue
+            let type =
+                fixtureText != nil ? "text" : video ? "video" : c["audio"] == .bool(true) ? "audio" : "memo"
             var kind: [String: JSONValue] = ["type": .string(type)]
-            if type != "memo", let media = c["media"]?.stringValue {
+            if let fixtureText { kind["text"] = .string(fixtureText) }
+            if type != "memo", type != "text", let media = c["media"]?.stringValue {
                 kind["media"] = .string(stored(media))
             }
             let cue = try Cue(
@@ -115,5 +118,22 @@ final class DisplayNameTests: XCTestCase {
         XCTAssertEqual(InspectorEdit.display(.name, cue: b, model: mb), "b.wav")
         let (typed, mt) = try unnamedAudio(media: "/s/b.wav", name: "Typed")
         XCTAssertEqual(InspectorEdit.display(.name, cue: typed, model: mt), "Typed")
+    }
+
+    /// A Text cue with no name is named after its text's first line, at most 64 characters, as core names it
+    /// (`display_name`); a typed name wins.
+    func testATextCueIsNamedAfterItsTextsFirstLine() throws {
+        func text(_ text: String, name: String = "") throws -> Cue {
+            try Cue(
+                json: .object([
+                    "id": .string("c1"), "name": .string(name),
+                    "kind": .object(["type": .string("text"), "text": .string(text)]),
+                ]))
+        }
+        XCTAssertEqual(try text("Text").displayName, "Text")
+        XCTAssertEqual(try text("Interval\nBack at 8:15").displayName, "Interval")
+        XCTAssertEqual(try text("").displayName, "")
+        XCTAssertEqual(try text(String(repeating: "\u{6295}", count: 100)).displayName.count, 64)
+        XCTAssertEqual(try text("Interval", name: "Act two").displayName, "Act two")
     }
 }
