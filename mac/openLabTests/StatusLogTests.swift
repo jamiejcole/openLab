@@ -196,8 +196,9 @@ final class StatusLogTests: XCTestCase {
         return try JSONDecoder().decode(ShowLogEntry.self, from: Data(json.utf8))
     }
 
-    /// Flow: a log with cue starts, an OSC message and a device record; untick Cue starts and the cue
-    /// rows go (the device row stays), untick OSC received and the OSC row goes; tick them and they return.
+    /// Flow: a log with cue starts, a GO, an OSC peer's trigger, an OSC message and a device record;
+    /// untick Cue starts and the cue rows go, the OSC trigger with them (a trigger from any source),
+    /// while the OSC message and the device row stay; tick it and they return.
     func testLogTicksChooseWhichCueAndOscRecordsAreListed() throws {
         let rig = try Rig.offline()
         let log = LogWindowController(store: rig.store)
@@ -205,18 +206,15 @@ final class StatusLogTests: XCTestCase {
         log.apply(
             tail: [
                 try logRecord(1, kind: "cue_start"), try logRecord(2, kind: "go", source: "ui"),
-                try logRecord(3, kind: "trigger", source: "osc 10.0.0.5"), try logRecord(4, kind: "device"),
+                try logRecord(3, kind: "trigger", source: "osc 10.0.0.5"),
+                try logRecord(4, kind: "osc_in", source: "osc 10.0.0.5"), try logRecord(5, kind: "device"),
             ], dropped: 0)
-        XCTAssertEqual(log.visible.count, 4)
+        XCTAssertEqual(log.visible.count, 5)
         log.cueTriggersCheck.performClick(nil)
-        XCTAssertEqual(log.visible.map(\.kind), ["trigger", "device"], "cue starts and GO gone, OSC kept")
-        log.oscInputCheck.performClick(nil)
-        XCTAssertEqual(log.visible.map(\.kind), ["device"])
-        XCTAssertEqual(log.table.numberOfRows, 1)
+        XCTAssertEqual(log.visible.map(\.kind), ["osc_in", "device"], "cue starts, GO and the trigger gone")
+        XCTAssertEqual(log.table.numberOfRows, 2)
         log.cueTriggersCheck.performClick(nil)
-        XCTAssertEqual(log.visible.map(\.kind), ["cue_start", "go", "device"])
-        log.oscInputCheck.performClick(nil)
-        XCTAssertEqual(log.visible.count, 4)
+        XCTAssertEqual(log.visible.count, 5)
         // A record that arrives while a tick is off is not listed either.
         log.cueTriggersCheck.performClick(nil)
         push(
@@ -239,7 +237,6 @@ final class StatusLogTests: XCTestCase {
                 try logRecord(4, kind: "trigger", source: "osc 10.0.0.5"),
             ], dropped: 0)
         log.cueTriggersCheck.performClick(nil)
-        log.oscInputCheck.performClick(nil)
         XCTAssertEqual(log.visible.map(\.level), [.warn, .error])
     }
 
@@ -585,10 +582,11 @@ final class StatusLogTests: XCTestCase {
         XCTAssertFalse(status.window?.isVisible == true)
     }
 
-    /// Flow: a console sends OSC to the engine, one message a known address and one nothing answers
-    /// to; each is a row naming its address, listed under the OSC received tick (off: they go, on:
-    /// they come back) and not under the OSC sent tick.
-    func testReceivedOscMessagesAreRowsNamingTheirAddressUnderTheReceivedTick() async throws {
+    /// Flow: a new workspace's Logs page has OSC received unticked (QLab starts with it off) and a
+    /// console's OSC makes no row. Tick it: the workspace's setting is on, and each message that
+    /// arrives, a known address or one nothing answers to, is a row naming its address and peer.
+    /// Untick it: newer messages make no row, the rows already there stay.
+    func testReceivedOscMessagesAreRowsWhileTheReceivedTickIsOn() async throws {
         let port = freeOscPort()
         let engine = try await TestEngine.start(settings: Data(#"{"settings_version":1,"osc_port":\#(port)}"#.utf8))
         defer { engine.stop() }
@@ -596,36 +594,56 @@ final class StatusLogTests: XCTestCase {
         let log = LogWindowController(store: rig.store)
         log.showWindow(nil)
         defer { log.close() }
+        await assertEventually { rig.store.model != nil }
+        XCTAssertEqual(log.oscInputCheck.state, .off, "off until asked")
+        XCTAssertEqual(log.oscOutputCheck.state, .off)
+        XCTAssertTrue(log.oscInputCheck.isEnabled)
         let client = try XCTUnwrap(OscTcpClient(port: port))
-        client.send("/nothing/here")
-        client.send("/cue/1/name")
         func row(_ address: String) -> LogWindowController.Row? {
             log.visible.first { $0.kind == "osc_in" && $0.message == address }
         }
+        // Sent while the tick is off; the GO's trigger row proves it arrived.
+        client.send("/nothing/before")
+        client.send("/go")
+        await assertEventually("the GO arrived") {
+            try? await rig.advance(0.02)
+            return log.visible.contains { $0.kind == "trigger" && $0.source == "osc 127.0.0.1" }
+        }
+        XCTAssertNil(row("/nothing/before"), "not recorded while the tick is off")
+        log.oscInputCheck.performClick(nil)
+        XCTAssertEqual(log.oscInputCheck.state, .on)
+        await assertEventually("the workspace logs OSC input") { rig.store.isOn(.logOscIn) == true }
+        client.send("/nothing/here")
+        client.send("/cue/1/name")
         await assertEventually("both messages are rows") {
             try? await rig.advance(0.02)
             return row("/nothing/here") != nil && row("/cue/1/name") != nil
         }
         XCTAssertEqual(row("/nothing/here")?.source, "osc 127.0.0.1")
-        log.oscOutputCheck.performClick(nil)
-        XCTAssertNotNil(row("/nothing/here"), "the sent tick does not hide what was received")
-        log.oscOutputCheck.performClick(nil)
+        XCTAssertEqual(log.oscInputCheck.state, .on, "the tick shows the setting")
         log.oscInputCheck.performClick(nil)
-        XCTAssertNil(row("/nothing/here"))
-        XCTAssertFalse(log.visible.contains { $0.kind == "osc_in" })
-        log.oscInputCheck.performClick(nil)
-        XCTAssertNotNil(row("/nothing/here"))
+        await assertEventually("the workspace stopped logging OSC input") { rig.store.isOn(.logOscIn) == false }
+        client.send("/nothing/after")
+        client.send("/go")
+        await assertEventually("the second GO arrived") {
+            try? await rig.advance(0.02)
+            return log.visible.filter { $0.kind == "trigger" && $0.source == "osc 127.0.0.1" }.count >= 2
+        }
+        XCTAssertNil(row("/nothing/after"))
+        XCTAssertNotNil(row("/nothing/here"), "rows recorded while it was on stay")
+        XCTAssertEqual(log.oscInputCheck.state, .off)
     }
 
-    /// Flow: GO starts a Network cue that sends an OSC message; the message goes out and the Logs page
-    /// has a row with its address, argument and destination, shown under the OSC sent tick (off: it
-    /// goes, on: it comes back) and not hidden by the OSC received tick.
-    func testASentOscMessageIsARowUnderTheSentTick() async throws {
+    /// Flow: a workspace saved with OSC sent ticked opens with the tick on; GO starts a Network cue
+    /// that sends an OSC message; the message goes out and the Logs page has a row with its address,
+    /// argument and destination. Untick it and the next GO sends the message with no new row.
+    func testASentOscMessageIsARowWhileTheSentTickIsOn() async throws {
         let listener = try UDPListener()
+        let cueID = "00000000-0000-0000-0000-0000000000a1"
         let cue = try XCTUnwrap(
             JSONValue.parse(
                 """
-                {"id":"00000000-0000-0000-0000-0000000000a1","number":"N","name":"Desk message","notes":"","color":"none",
+                {"id":"\(cueID)","number":"N","name":"Desk message","notes":"","color":"none",
                  "flagged":false,"armed":true,"pre_wait":0.0,"post_wait":0.0,"continue_mode":"do_not_continue",
                  "triggers":{"hotkey":null,"osc":null},"second_trigger":"nothing","second_trigger_on_release":false,
                  "kind":{"type":"network","destination":"00000000-0000-0000-0000-000000000001","address":"/test",
@@ -644,37 +662,41 @@ final class StatusLogTests: XCTestCase {
             cues.insert(cue, at: 0)
             lists[0].set("cues", .array(cues))
             workspace.set("cue_lists", .array(lists))
+            var settings = try XCTUnwrap(workspace["settings"])
+            settings.set("log_osc_out", .bool(true))
+            workspace.set("settings", settings)
             file.set("workspace", workspace)
             try file.text().write(to: url, atomically: true, encoding: .utf8)
         }
         let log = LogWindowController(store: rig.store)
         log.showWindow(nil)
         defer { log.close() }
-        await assertEventually("the Network cue is in the model") {
-            rig.store.model?.cue(ModelID("00000000-0000-0000-0000-0000000000a1")) != nil
+        await assertEventually("the Network cue is in the model") { rig.store.model?.cue(ModelID(cueID)) != nil }
+        XCTAssertEqual(log.oscOutputCheck.state, .on, "saved with the workspace")
+        XCTAssertEqual(log.oscInputCheck.state, .off)
+        func fire() async throws {
+            let playhead = TransportAction.setPlayhead(list: TestSnapshots.mainList, cue: ModelID(cueID))
+            guard case .success = await rig.store.transport(playhead) else { return XCTFail("playhead") }
+            guard case .success = await rig.store.go(list: TestSnapshots.mainList) else { return XCTFail("go") }
         }
-        guard
-            case .success = await rig.store.transport(
-                .setPlayhead(list: TestSnapshots.mainList, cue: ModelID("00000000-0000-0000-0000-0000000000a1")))
-        else { return XCTFail("playhead") }
-        guard case .success = await rig.store.go(list: TestSnapshots.mainList) else { return XCTFail("go") }
-        func sent() -> LogWindowController.Row? { log.visible.first { $0.kind == "osc_out" } }
+        func sent() -> [LogWindowController.Row] { log.visible.filter { $0.kind == "osc_out" } }
+        try await fire()
         await assertEventually("the message was sent and is a row") {
             try? await rig.advance(0.05)
-            return sent() != nil
+            return !sent().isEmpty
         }
         XCTAssertEqual(listener.receiveMessage(), "/test s:hello")
-        let row = try XCTUnwrap(sent())
+        let row = try XCTUnwrap(sent().first)
         XCTAssertTrue(row.message.hasPrefix("/test \"hello\" to "), row.message)
-        log.oscInputCheck.performClick(nil)
-        XCTAssertNotNil(sent(), "the received tick does not hide what was sent")
-        log.oscInputCheck.performClick(nil)
         log.oscOutputCheck.performClick(nil)
-        XCTAssertNil(sent())
-        log.oscOutputCheck.performClick(nil)
-        XCTAssertNotNil(sent())
-        // A warning is listed whatever the tick says.
-        log.oscOutputCheck.performClick(nil)
+        await assertEventually("the workspace stopped logging OSC output") { rig.store.isOn(.logOscOut) == false }
+        try await fire()
+        try await rig.advance(0.05)
+        XCTAssertEqual(listener.receiveMessage(), "/test s:hello", "sent all the same")
+        // The engine records a sent message before sending it: its log, read now, is complete.
+        await log.refresh()
+        XCTAssertEqual(sent().count, 1, "no row for the second message")
+        // A warning is listed whatever the ticks say.
         log.apply(tail: [try logRecord(1, kind: "osc_out", level: "warn")], dropped: 0)
         XCTAssertEqual(log.visible.count, 1)
     }
