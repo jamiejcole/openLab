@@ -238,6 +238,10 @@ extension VideoCueTests {
             XCTAssertEqual(wc.inspector.messageLabel.stringValue, loc("inspector.text.widthRefused"), bad)
             XCTAssertEqual(textKind(id)?["width"]?.doubleValue, 600)
         }
+        try typeInto(textPanel.widthField, "999999999")
+        XCTAssertEqual(textPanel.widthField.stringValue, "600", "an absurd width is put back")
+        XCTAssertEqual(wc.inspector.messageLabel.stringValue, loc("inspector.text.widthTooWide"))
+        XCTAssertEqual(textKind(id)?["width"]?.doubleValue, 600)
         try typeInto(textPanel.spacingField, "99")
         XCTAssertEqual(textPanel.spacingField.stringValue, "2")
         // An absurd width is accepted and breaks the cue with that reason; fixing it clears it.
@@ -249,6 +253,61 @@ extension VideoCueTests {
         XCTAssertLessThanOrEqual(needed + 8, field.frame.width, "a seven-digit width is not cut off")
         try typeInto(textPanel.widthField, "600")
         await soon("fixed") { self.brokenTip(id) == nil }
+    }
+
+    /// A line spacing under 1 never cuts a line: the picture the app draws holds as many rows of ink at 0.5 as at 1,
+    /// and is taller; the stage host's own test says the same of its picture.
+    func testALineSpacingUnderOneNeverCutsALine() throws {
+        func inkRows(_ spacing: Double) throws -> (rows: Int, height: Int) {
+            var spec = TextSpec()
+            (spec.text, spec.width, spec.lineSpacing, spec.background) = ("H", 200, spacing, nil)
+            let image = try XCTUnwrap(spec.image())
+            let rep = try XCTUnwrap(NSBitmapImageRep(data: try XCTUnwrap(image.tiffRepresentation)))
+            var rows = 0
+            for y in 0..<rep.pixelsHigh
+            where (0..<rep.pixelsWide).contains(where: { (rep.colorAt(x: $0, y: y)?.alphaComponent ?? 0) > 0.01 }) {
+                rows += 1
+            }
+            return (rows, rep.pixelsHigh)
+        }
+        let full = try inkRows(1)
+        let half = try inkRows(0.5)
+        XCTAssertEqual(half.rows, full.rows, "the whole glyph is drawn at 0.5")
+        XCTAssertGreaterThanOrEqual(half.height, full.rows)
+    }
+
+    /// The I/O tab is laid out the same whether it is opened directly or after the Triggers tab.
+    func testTheTextIOTabLaysOutTheSameAfterTheTriggersTab() async throws {
+        try await openNewWorkspace()
+        _ = try await addTextCue()
+        let popup = wc.inspector.videoIO.stagePopup
+        func width(via first: String) -> CGFloat {
+            wc.inspector.tabView.selectTabViewItem(withIdentifier: first)
+            wc.window?.layoutIfNeeded()
+            wc.inspector.tabView.selectTabViewItem(withIdentifier: "io")
+            wc.window?.layoutIfNeeded()
+            return popup.frame.width
+        }
+        let direct = width(via: "basics")
+        XCTAssertGreaterThan(direct, 400, "the menu fills the row")
+        XCTAssertEqual(width(via: "triggers"), direct, accuracy: 1)
+    }
+
+    /// The editing area stays black whatever the cue's background (that colour is behind the text only), keeps a
+    /// vertical scroller, and a Text cue with no text has no name in the masthead either.
+    func testTheEditingAreaStaysBlackAndAnEmptyTextCueHasNoName() async throws {
+        try await openNewWorkspace()
+        let id = try await addTextCue()
+        setColour(textPanel.backgroundWell, 0, 0, 1)
+        await soon("blue") { self.textKind(id)?["background"]?.stringValue == "#0000ff" }
+        XCTAssertEqual(textPanel.textView.backgroundColor, .black, "the editing area is black")
+        XCTAssertNotNil(textPanel.textView.textStorage?.attribute(.backgroundColor, at: 0, effectiveRange: nil))
+        XCTAssertFalse(textPanel.scroll.autohidesScrollers)
+        XCTAssertTrue(textPanel.scroll.hasVerticalScroller)
+        try typeText("")
+        await soon("empty") { self.textKind(id)?["text"]?.stringValue == "" }
+        let cue = try XCTUnwrap(store.model?.cue(id))
+        XCTAssertEqual(store.model?.listName(cue), "", "the name the list and the masthead show")
     }
 
     // MARK: Flow: The editor's preview zoom is only a view
@@ -385,8 +444,8 @@ extension VideoCueTests {
     // MARK: Flow: Broken states
 
     /// A Text cue in a font this Mac lacks is broken with that reason, the tab says the font is shown in another,
-    /// GO draws nothing and the show goes on to the next cue, the stored name is kept (also saved and reopened),
-    /// and choosing a font that is there clears it.
+    /// GO draws nothing and the show goes on to the next cue, and choosing a font that is there clears it; saving before
+    /// the font is installed makes the cue take the stand-in font, so it is not broken when reopened.
     func testBrokenStatesOfATextCue() async throws {
         try await openNewWorkspace()
         let id = try await addTextCue()
@@ -405,23 +464,26 @@ extension VideoCueTests {
         try await play(0.5)
         let none = await colours(stage, [[0.5, 0.5], [0.4, 0.5]])
         XCTAssertEqual(named(none), ["black", "black"])
-        // Saved without fixing: the stored name stays.
+        // Another font clears it.
+        click(id)
+        await soon("shown") { self.wc.inspector.cue?.id == id }
+        textPanel.apply(font: try XCTUnwrap(NSFont(name: "Helvetica", size: 72)))
+        await soon("fixed") { self.brokenTip(id) == nil }
+        // Saved before the missing font is installed, the cue takes the stand-in font (QLab 5 manual p. 224): the
+        // saved file holds it, and the cue is no longer broken after reopening.
+        await send(.setProperty(id, .kindFields(["font": .string("No-Such-Font-For-Tests")])), "font again")
+        await soon("broken again") { self.brokenTip(id)?.contains("No-Such-Font-For-Tests") == true }
         let path = engine.folder.appendingPathComponent("broken-font-\(UUID().uuidString).openlab").path
         guard case .success = await store.saveAs(path: path) else { return XCTFail("save") }
-        XCTAssertEqual(textKind(id)?["font"]?.stringValue, "No-Such-Font-For-Tests")
+        await soon("the stand-in is the cue's font") { self.textKind(id)?["font"]?.stringValue == "Helvetica-Bold" }
         _ = await app.session.close(doc: doc, discardChanges: true)
         guard case .success(let opened) = await app.session.open(path: path) else { return XCTFail("open") }
         doc = opened
         await assertEventually("the window shows the workspace") {
             self.app.windows[self.doc]?.store.model != nil && self.app.windows[self.doc]?.cueList.listID != nil
         }
-        XCTAssertEqual(textKind(id)?["font"]?.stringValue, "No-Such-Font-For-Tests", "kept")
-        await soon("still broken, still opens") { self.brokenTip(id)?.contains("No-Such-Font-For-Tests") == true }
-        // Another font clears it.
-        click(id)
-        await soon("shown") { self.wc.inspector.cue?.id == id }
-        textPanel.apply(font: try XCTUnwrap(NSFont(name: "Helvetica", size: 72)))
-        await soon("fixed") { self.brokenTip(id) == nil }
+        XCTAssertEqual(textKind(id)?["font"]?.stringValue, "Helvetica-Bold", "the saved file holds the stand-in")
+        await soon("not broken") { self.brokenTip(id) == nil }
     }
 
     // MARK: Flow: Save, reopen, undo

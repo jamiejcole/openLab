@@ -20,6 +20,9 @@ struct TextSpec: Equatable, Sendable {
     var width: Double?
     var lineSpacing = 1.0
 
+    /// The widest picture width the engine takes (core's `MAX_TEXT_WIDTH`).
+    static let maxWidth = 10_000_000.0
+
     static let aligns = ["left", "centre", "justified", "right"]
 
     init() {}
@@ -78,8 +81,10 @@ struct TextSpec: Equatable, Sendable {
     }
 
     /// The attributes the text is drawn with at `scale` (the editor's preview zoom; 1 for the picture).
-    func attributes(scale: Double = 1) -> [NSAttributedString.Key: Any] {
-        [.font: drawnFont(scale: scale), .foregroundColor: textColour, .paragraphStyle: paragraph]
+    func attributes(scale: Double = 1, multiple: Double? = nil) -> [NSAttributedString.Key: Any] {
+        let style = (paragraph.mutableCopy() as? NSMutableParagraphStyle) ?? NSMutableParagraphStyle()
+        if let multiple { style.lineHeightMultiple = CGFloat(multiple) }
+        return [.font: drawnFont(scale: scale), .foregroundColor: textColour, .paragraphStyle: style]
     }
 
     static let options: NSString.DrawingOptions = [.usesLineFragmentOrigin, .usesFontLeading]
@@ -88,11 +93,21 @@ struct TextSpec: Equatable, Sendable {
 
     /// The picture's size in pixels as the stage host makes it: as wide as the width (or the text), as tall as
     /// the lines. Nil where it is empty or no stage plays it (the cue is broken: `invalid_size`).
+    /// What a spacing under 1 takes off the first line's box: its glyphs would stand above the picture, so
+    /// the picture is this much taller and the text is drawn this much lower (as the stage host does).
+    func topPad() -> CGFloat {
+        guard lineSpacing < 1 else { return 0 }
+        let one = ("A" as NSString).boundingRect(
+            with: CGSize(width: Self.unbounded, height: Self.unbounded), options: Self.options,
+            attributes: attributes(multiple: 1))
+        return ceil((1 - CGFloat(lineSpacing)) * one.height)
+    }
+
     func pictureSize() -> CGSize? {
         let room = CGSize(width: width.map { CGFloat($0) } ?? Self.unbounded, height: Self.unbounded)
         let bounds = (text as NSString).boundingRect(with: room, options: Self.options, attributes: attributes())
         guard bounds.width.isFinite, bounds.height.isFinite else { return nil }
-        let height = max(1, ceil(bounds.height))
+        let height = max(1, ceil(bounds.height + topPad()))
         let w = width?.rounded() ?? max(1, ceil(bounds.width))
         guard w >= 1, w <= 16384, height <= 16384, w * height <= 16384 * 16384 / 4 else { return nil }
         return CGSize(width: w, height: height)
@@ -107,7 +122,8 @@ struct TextSpec: Equatable, Sendable {
                 back.setFill()
                 rect.fill()
             }
-            (spec.text as NSString).draw(with: rect, options: Self.options, attributes: spec.attributes())
+            let lowered = NSRect(x: rect.minX, y: rect.minY - spec.topPad(), width: rect.width, height: rect.height)
+            (spec.text as NSString).draw(with: lowered, options: Self.options, attributes: spec.attributes())
             return true
         }
     }

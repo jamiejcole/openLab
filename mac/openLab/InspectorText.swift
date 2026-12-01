@@ -70,6 +70,8 @@ final class TextPanel: NSObject, NSTextViewDelegate, NSTextFieldDelegate {
         textView.textContainerInset = NSSize(width: 4, height: 4)
         textView.isHorizontallyResizable = false
         textView.isVerticallyResizable = true
+        textView.minSize = NSSize(width: 0, height: 0)
+        textView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
         textView.autoresizingMask = [.width]
         textView.delegate = self
         textView.onFontChange = { [weak self] manager in self?.changeFont(manager) }
@@ -81,6 +83,9 @@ final class TextPanel: NSObject, NSTextViewDelegate, NSTextFieldDelegate {
             forName: NSView.frameDidChangeNotification, object: scroll.contentView, queue: .main
         ) { [weak self] _ in MainActor.assumeIsolated { self?.fitWidth() } }
         scroll.hasVerticalScroller = true
+        // Always there, so text running past the editor is plainly more to scroll to.
+        scroll.autohidesScrollers = false
+        scroll.scrollerStyle = .legacy
         scroll.borderType = .noBorder
         scroll.drawsBackground = true
         scroll.backgroundColor = .black
@@ -239,10 +244,12 @@ final class TextPanel: NSObject, NSTextViewDelegate, NSTextFieldDelegate {
     }
 
     /// The editing area drawn as the cue's style says at the preview zoom: black behind the text (the
-    /// background colour where the cue has one), the text in its font, colour and alignment.
+    /// cue's background colour behind the lines only), the text in its font, colour and alignment.
     private func restyle() {
-        let attributes = spec.attributes(scale: zoom)
-        textView.backgroundColor = spec.backgroundColour ?? .black
+        var attributes = spec.attributes(scale: zoom)
+        // The editing area stays black; the cue's background is drawn behind the text only, as on the stage.
+        textView.backgroundColor = .black
+        if let back = spec.backgroundColour { attributes[.backgroundColor] = back }
         textView.font = spec.drawnFont(scale: zoom)
         textView.textColor = spec.textColour
         textView.typingAttributes = attributes
@@ -351,6 +358,11 @@ final class TextPanel: NSObject, NSTextViewDelegate, NSTextFieldDelegate {
         guard let value = Double(text), value.isFinite, value > 0 else {
             widthField.stringValue = spec.width.map(Self.number) ?? ""
             onRefuse?(loc("inspector.text.widthRefused"))
+            return
+        }
+        guard value <= TextSpec.maxWidth else {
+            widthField.stringValue = spec.width.map(Self.number) ?? ""
+            onRefuse?(loc("inspector.text.widthTooWide"))
             return
         }
         if spec.width != value { onEdit?(["width": .double(value)], nil) }

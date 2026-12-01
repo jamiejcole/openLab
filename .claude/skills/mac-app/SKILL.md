@@ -280,7 +280,7 @@ Stack rules (Swift 6, AppKit, macOS 12.0, no SwiftUI/Observation/third-party pac
   - The Text tab (`InspectorText.swift`, `TextPanel`):
     black editing area (plain text, typing sends `kind_fields` `text`, merged into one undo step), Aa opens the font panel (`changeFont`: `font` PostScript name and `font_size`), two colour wells (`text_colour`, `background`, a clear button for none), four alignment buttons,
     Width (empty or `auto` = automatic; 0, negative or not a number is refused with the field restored) with the size readout (`TextSpec.pictureSize`, the stage host's own AppKit measure), Line Spacing with a stepper, Preview zoom (view only: scales the editing font, never sent or saved, works in Show Mode).
-    A missing font shows a note and draws a stand-in; the name is kept.
+    A missing font shows a note and draws a stand-in; the name is kept until a save, which makes the cue take the default font.
   - The Geometry tab previews the text drawn (`TextSpec.image`) at its measured size. A text edit is shown at once, before the answer. Show Mode locks every Text control but the zoom. Paste Properties has a Text category (`textStyle`) between Text cues.
 - A Video cue's Duration: a movie's from its probe, a still's typed (`InspectorEdit.editsDuration`, `videoDuration`; empty or 0 clears it, sent as `kindFields(["duration": null])`).
 - An Audio cue's I/O tab (`InspectorIO.swift`): the file row is a `TargetPathControl` (Basics' items; `configure`/`show(url:)`, its `box` a bordered `PathFieldBox` whose baseline is the path text's, its accessibility value the path) with clear and show-in-Finder buttons (`configureRevealButton`; Basics has the same plus Choose; I/O chooses by double-click).

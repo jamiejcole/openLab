@@ -1461,7 +1461,10 @@ impl DocCx<'_> {
     ) {
         match request {
             Request::Save => match self.doc.show_path.clone() {
-                Some(path) => self.start_save(id, to, path, others),
+                Some(path) => {
+                    self.adopt_stand_in_fonts();
+                    self.start_save(id, to, path, others)
+                }
                 None => fail(
                     to,
                     id,
@@ -1469,7 +1472,10 @@ impl DocCx<'_> {
                     "the workspace has never been saved; use save_as",
                 ),
             },
-            Request::SaveAs { path } => self.start_save(id, to, PathBuf::from(path), others),
+            Request::SaveAs { path } => {
+                self.adopt_stand_in_fonts();
+                self.start_save(id, to, PathBuf::from(path), others)
+            }
             other => fail(
                 to,
                 id,
@@ -1479,6 +1485,52 @@ impl DocCx<'_> {
                     super::request_name(&other)
                 ),
             ),
+        }
+    }
+
+    /// Saving a workspace whose Text cues name a font this machine lacks makes those cues take the
+    /// default font the stage drew them in meanwhile, so the saved file holds a font that exists
+    /// (QLab 5 manual p. 224). One undo step; nothing happens where no font is missing.
+    fn adopt_stand_in_fonts(&mut self) {
+        let commands: Vec<Command> = self
+            .doc
+            .model
+            .ws()
+            .cues()
+            .filter_map(|cue| match &cue.kind {
+                openlab_core::CueKind::Text { style, .. }
+                    if style.font != openlab_core::DEFAULT_FONT
+                        && self.eng.fonts.is_missing(&style.font) =>
+                {
+                    let mut value = serde_json::Map::new();
+                    value.insert("font".into(), openlab_core::DEFAULT_FONT.into());
+                    Some(Command::SetCueProperty {
+                        id: cue.id,
+                        property: openlab_core::CueProperty::KindFields { value },
+                    })
+                }
+                _ => None,
+            })
+            .collect();
+        if commands.is_empty() {
+            return;
+        }
+        let now = self.now();
+        let command = Command::Transaction { commands };
+        let footprint = command.footprint();
+        let mut edit = self.doc.model.edit();
+        let result = self.doc.history.execute(&mut edit, command);
+        edit.ended(&footprint, &result);
+        match result {
+            Ok(true) => {
+                self.edited(now, &footprint);
+                self.log(
+                    LogLevel::Info,
+                    "saved with the stand-in font in place of a missing one".into(),
+                );
+            }
+            Ok(false) => {}
+            Err(e) => self.partly_changed(now, &e),
         }
     }
 

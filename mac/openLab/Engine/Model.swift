@@ -147,7 +147,8 @@ struct Cue: Hashable, Sendable, Decodable {
     /// `shownName`, or the kind's label when that is empty.
     func listName(lookup: (ModelID) -> Cue?) -> String {
         let shown = shownName(lookup: lookup)
-        return shown.isEmpty ? CueKindStyle.kindLabel(kindType) : shown
+        // A Text cue with no text has no name, in the list as here (core's `display_name`).
+        return shown.isEmpty && kindType != "text" ? CueKindStyle.kindLabel(kindType) : shown
     }
 
     init(from decoder: Decoder) throws {

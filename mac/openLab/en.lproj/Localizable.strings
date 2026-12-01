@@ -951,7 +951,7 @@
 "problem.no_stage" = "No stage is chosen. Choose one on the I/O tab.";
 "problem.no_patch" = "Its file has sound but no output patch is chosen. Choose one on the I/O tab.";
 "problem.stage_missing" = "Its stage was deleted. Choose another stage on the I/O tab.";
-"problem.missing_font" = "Its font, {font}, is not installed on this Mac. Install it, or choose another font on the Text tab; the cue keeps the font's name meanwhile.";
+"problem.missing_font" = "Its font, {font}, is not installed on this Mac. Install it, or choose another font on the Text tab; saving the workspace before then makes the cue use the default font.";
 "problem.invalid_size" = "The picture its text makes is too large to draw. Make the font smaller, the width narrower or the text shorter on the Text tab.";
 "problem.started_broken" = "It was started while broken and has been fixed since; it runs normally next time.";
 
@@ -1220,6 +1220,7 @@
 "inspector.text.width" = "Width:";
 "inspector.text.auto" = "auto";
 "inspector.text.widthRefused" = "The width is a number of pixels above zero, or auto.";
+"inspector.text.widthTooWide" = "The width is at most 10,000,000 pixels.";
 "inspector.text.size" = "%d×%d";
 "inspector.text.size.ax" = "Picture size in pixels";
 "inspector.text.sizeInvalid" = "invalid size";
