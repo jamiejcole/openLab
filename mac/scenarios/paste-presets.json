@@ -7,6 +7,7 @@
     {"focus": "sheet"},
     {"shot": "opened"},
     {"key": "4"},
+    {"scroll": "paste-properties-list", "dy": -600},
     {"shot": "key-4"},
     {"click": "paste-preset-a"},
     {"shot": "toggle-all-clicked"},

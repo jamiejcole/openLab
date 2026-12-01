@@ -973,8 +973,8 @@ final class VideoCueTests: XCTestCase {
         wc.presentSheet = { _ in }
         wc.pasteDefaults = UserDefaults(suiteName: "openlab-test-\(UUID().uuidString)") ?? .standard
         wc.editor.pasteboard = NSPasteboard.withUniqueName()
-        guard case .success = await store.send(command: .setProperty(Self.long, .kindFields(["opacity": .double(0.25)])))
-        else { return XCTFail("opacity") }
+        let dim = Command.setProperty(Self.long, .kindFields(["opacity": .double(0.25)]))
+        guard case .success = await store.send(command: dim) else { return XCTFail("opacity") }
         await soon { self.store.model?.cue(Self.long)?.raw["kind"]?["opacity"]?.doubleValue == 0.25 }
         let copied = await wc.editor.copySelection(of: [Self.long])
         XCTAssertTrue(copied)

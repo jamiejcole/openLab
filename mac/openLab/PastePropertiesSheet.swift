@@ -101,6 +101,7 @@ final class PastePropertiesSheet: NSObject {
         flipped.addSubview(list)
         list.translatesAutoresizingMaskIntoConstraints = false
         let scroll = listScroll
+        scroll.setAccessibilityIdentifier("paste-properties-list")
         scroll.hasVerticalScroller = true
         // A list longer than the sheet shows its scroller whatever the system's scroll bar setting.
         scroll.scrollerStyle = .legacy
@@ -205,9 +206,6 @@ final class PastePropertiesSheet: NSObject {
         side.spacing = 6
         side.edgeInsets = NSEdgeInsets(top: 6, left: 8, bottom: 6, right: 8)
         side.setCustomSpacing(10, after: heading)
-        side.wantsLayer = true
-        side.layer?.backgroundColor = NSColor.controlBackgroundColor.withAlphaComponent(0.5).cgColor
-        side.layer?.cornerRadius = 6
         for v in [hint, heading, list, foot] {
             v.widthAnchor.constraint(equalTo: side.widthAnchor, constant: -16).isActive = true
         }
@@ -325,7 +323,10 @@ final class PastePropertiesSheet: NSObject {
 /// The sheet's window. Its keys go to the sheet before any control (a tick box may hold the focus
 /// when the system lets buttons take it): Up, Down, Space, Return and the keypad's Enter, Esc.
 final class PasteSheetWindow: NSWindow {
-    enum Key: Equatable { case up, down, toggle, apply, cancel, preset(PastePreset) }
+    enum Key: Equatable {
+        case up, down, toggle, apply, cancel
+        case preset(PastePreset)
+    }
     var onKey: ((Key) -> Bool)?
 
     static func key(_ event: NSEvent) -> Key? {
@@ -410,7 +411,8 @@ final class PastePresetRow: NSView {
         setAccessibilityRole(.button)
         let keyLabel = NSTextField(labelWithString: preset.key)
         let name = loc(preset.titleKey)
-        let title = NSTextField(labelWithString: String(format: loc("paste.preset.toggle"), name))
+        let title = NSTextField(
+            labelWithString: preset == .clear ? name.capitalized : String(format: loc("paste.preset.toggle"), name))
         setAccessibilityLabel(title.stringValue)
         for l in [keyLabel, title] {
             l.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
