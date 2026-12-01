@@ -146,6 +146,9 @@ struct Windows {
 struct DisplayWindow {
     window: Retained<NSWindow>,
     layer: Retained<CAMetalLayer>,
+    /// It shows only alignment guides: see-through between the lines, never taking a click,
+    /// above every window and never standing back (`overlay_level`).
+    overlay: bool,
 }
 
 impl Platform for Mac {
@@ -193,9 +196,25 @@ impl Platform for Mac {
             let window = open_window(windows.mtm, frame, gpu)?;
             windows.open.insert(display.id.clone(), window);
         }
-        let w = windows.open.get(&display.id).ok_or("window lost")?;
+        let w = windows.open.get_mut(&display.id).ok_or("window lost")?;
         w.window.setFrame_display(frame, false);
-        let level = level_for(self.standing_back.as_deref() == Some(display.id.as_str()));
+        // A window with only guides to draw lies over the operator's windows, whatever they are
+        // doing, and lets them (and their clicks) through between the lines.
+        let overlay = layers.is_empty() && !guides.is_empty();
+        if w.overlay != overlay {
+            w.overlay = overlay;
+            w.window.setOpaque(!overlay);
+            w.window.setIgnoresMouseEvents(overlay);
+            let colour = if overlay {
+                NSColor::clearColor()
+            } else {
+                NSColor::blackColor()
+            };
+            w.window.setBackgroundColor(Some(&colour));
+            w.layer.setOpaque(!overlay);
+        }
+        let level =
+            level_for(self.standing_back.as_deref() == Some(display.id.as_str()) && !w.overlay);
         if w.window.level() != level {
             w.window.setLevel(level);
         }
@@ -211,7 +230,7 @@ impl Platform for Mac {
         let device = gpu.device_owned();
         let (media, failed) = (&mut self.media, &mut self.failed);
         let mut drawn = Vec::new();
-        let cb = gpu.draw(&drawable.texture(), layers, guides, &mut |c| {
+        let cb = gpu.draw(&drawable.texture(), layers, guides, overlay, &mut |c| {
             drawn.push(c.picture);
             // Shown at the next refresh: the frame due then.
             let ahead = media::FRAME_AHEAD;
@@ -345,6 +364,7 @@ impl Platform for Mac {
             &drawable.texture(),
             std::slice::from_ref(layer),
             &[],
+            false,
             &mut |c| {
                 drawn.push(c.picture);
                 // The frame the displays show at the next refresh.
@@ -388,7 +408,8 @@ impl Platform for Mac {
         // display starved of drawables is not): the engine is told it is done right after.
         if let Some(windows) = &self.windows {
             for (id, w) in &windows.open {
-                let level = level_for(self.standing_back.as_deref() == Some(id.as_str()));
+                let level =
+                    level_for(self.standing_back.as_deref() == Some(id.as_str()) && !w.overlay);
                 if w.window.level() != level {
                     w.window.setLevel(level);
                 }
@@ -498,7 +519,11 @@ fn open_window(mtm: MainThreadMarker, frame: NSRect, gpu: &Gpu) -> Result<Displa
         .ok_or("the window has no content view")?;
     view.setLayer(Some(&layer));
     view.setWantsLayer(true);
-    Ok(DisplayWindow { window, layer })
+    Ok(DisplayWindow {
+        window,
+        layer,
+        overlay: false,
+    })
 }
 
 /// The collection behaviour of an output window: on every Space, staying put in Mission
@@ -590,6 +615,13 @@ pub struct Presentation {
     /// Dock take room on this screen (`visible_is_smaller`).
     pub holds_the_visible_frame: bool,
     pub visible_is_smaller: bool,
+    /// A window with alignment guides only (#887), presented while the app has a question up:
+    /// `[level, ignores clicks, opaque]`. It stays over every window and lets clicks and the
+    /// windows behind through.
+    pub guides_only_standing_back: Option<(isize, bool, bool)>,
+    /// The same window once a stage is drawn on it too: `[level, ignores clicks, opaque]`:
+    /// it stands back for the question as a stage does, and takes clicks.
+    pub guides_over_a_stage_standing_back: Option<(isize, bool, bool)>,
 }
 
 /// Test support: see [`Presentation`]. `None` without a GPU or a display with the menu bar.
@@ -637,6 +669,45 @@ fn presented_on_main(mtm: MainThreadMarker) -> Option<Presentation> {
     mac.close(&display.id);
     NEVER_ORDER_FRONT.with(|n| n.set(false));
     let ordered_front_at = ORDERED_FRONT_AT.with(|l| std::mem::take(&mut *l.borrow_mut()));
+    // Guides alone, then guides over a stage's black, each with the app's question up.
+    let guide = Guide {
+        route: openlab_core::RouteId(Default::default()),
+        name: "Built-in Display".into(),
+        colour: [0, 200, 255],
+        place: crate::host::Placement::whole(1920, 1080),
+    };
+    let layer = Layer {
+        stage: openlab_core::StageId(Default::default()),
+        width: 1920,
+        height: 1080,
+        place: crate::host::Placement::whole(1920, 1080),
+        picture: crate::host::Picture::Black,
+        cues: Vec::new(),
+    };
+    NEVER_ORDER_FRONT.with(|n| n.set(true));
+    let state = |mac: &Mac| {
+        (mac.windows.as_ref())
+            .and_then(|w| w.open.get(&display.id))
+            .map(|w| {
+                (
+                    w.window.level(),
+                    w.window.ignoresMouseEvents(),
+                    w.window.isOpaque(),
+                )
+            })
+    };
+    mac.stand_back(Some(&display.id));
+    let _ = mac.present(&display, &[], std::slice::from_ref(&guide));
+    let guides_only_standing_back = state(&mac);
+    let _ = mac.present(
+        &display,
+        std::slice::from_ref(&layer),
+        std::slice::from_ref(&guide),
+    );
+    let guides_over_a_stage_standing_back = state(&mac);
+    mac.close(&display.id);
+    NEVER_ORDER_FRONT.with(|n| n.set(false));
+    ORDERED_FRONT_AT.with(|l| l.borrow_mut().clear());
     let (level, got) = covering?;
     let same = |a: NSRect, b: NSRect| {
         a.origin.x == b.origin.x
@@ -654,6 +725,8 @@ fn presented_on_main(mtm: MainThreadMarker) -> Option<Presentation> {
             && got.origin.x + got.size.width >= visible.origin.x + visible.size.width
             && got.origin.y + got.size.height >= visible.origin.y + visible.size.height,
         visible_is_smaller: !same(visible, whole),
+        guides_only_standing_back,
+        guides_over_a_stage_standing_back,
     })
 }
 

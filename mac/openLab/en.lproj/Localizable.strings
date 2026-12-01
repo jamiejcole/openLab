@@ -44,6 +44,7 @@
 "undo.step.resize_route" = "Route Size";
 "undo.step.rotate_route" = "Route Rotation";
 "undo.step.route_scaling" = "Route Scaling";
+"undo.step.route_rear_projection" = "Route Rear Projection";
 "undo.step.edit_route" = "Output Route Settings";
 "undo.step.add_region" = "New Region";
 "undo.step.remove_region" = "Delete Region";
@@ -631,6 +632,8 @@
 "routeEditor.fromDisplay.tip" = "Make the route the size of the display chosen below";
 "routeEditor.rotation" = "Rotation:";
 "routeEditor.degrees" = "%d°";
+"routeEditor.rear" = "Rear projection";
+"routeEditor.rear.tip" = "Mirror the output left to right, for a picture projected onto the back of a screen";
 "routeEditor.scaling" = "Scaling:";
 "routeEditor.scaling.note.centre" = "Drawn pixel for pixel in the middle of the display: what does not fit is cut off, and black shows where the route does not reach.";
 "routeEditor.scaling.note.fit" = "Drawn as large as fits whole on the display, its shape kept, with black where it does not reach.";
@@ -694,6 +697,12 @@
 "stageEditor.removeRegion.ax" = "Remove region %@";
 "stageEditor.badNumber" = "Type a number of pixels.";
 "stageEditor.outside" = "A region must lie wholly inside its stage (%d × %d).";
+"settings.video.removeStage.title" = "Delete the stage “%@”?";
+"settings.video.removeStage.one" = "%@ is on this stage. It will be broken until you give it a stage again, which you can do in its I⁠/⁠O tab. You can also undo this.";
+"settings.video.removeStage.many" = "On this stage: %@. They will be broken until you give them a stage again, which you can do in their I⁠/⁠O tab. You can also undo this.";
+"settings.video.removeStage.none" = "No cue is on this stage. You can also undo this.";
+"settings.video.removeStage.more" = "%1$@ and %2$d more";
+"settings.video.removeStage.ok" = "Delete";
 "settings.video.inUse" = "“%1$@” cannot be removed while cue %2$@ uses it. Stop the cue first.";
 "settings.video.warn.noDisplay" = "No display on this computer: choose one to show this output.";
 "settings.video.warn.missing" = "Its display is not connected: this output is not shown until it is.";

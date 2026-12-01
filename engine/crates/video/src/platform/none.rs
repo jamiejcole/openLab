@@ -78,6 +78,7 @@ mod tests {
                     height: 8,
                     rotation: 0,
                     scaling: openlab_core::RouteScaling::Fill,
+                    rear: false,
                     display: None,
                     partial: None,
                     guide: None,

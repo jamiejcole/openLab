@@ -253,6 +253,7 @@
         "height": 1920,
         "rotation": 90,
         "scaling": "fit",
+        "rear_projection": true,
         "guide_colour": "#ff8200"
       }
     ],

@@ -276,12 +276,14 @@ impl Gpu {
     /// part placed by the layer's placement (its region filling its route, turned and scaled),
     /// and on each its cues' pictures (bottom first), each placed by its geometry, clipped to
     /// where the region lands, at its opacity; then `guides` over all of it, each placed as its
-    /// route's whole raster.
+    /// route's whole raster. With `see_through` the clear is transparent instead of black (a
+    /// window that shows only guides lets what is behind it show between the lines).
     pub fn draw(
         &mut self,
         target: &ProtocolObject<dyn MTLTexture>,
         layers: &[Layer],
         guides: &[Guide],
+        see_through: bool,
         pictures: &mut Pictures<'_>,
     ) -> Result<Retained<ProtocolObject<dyn MTLCommandBuffer>>, String> {
         let size = (
@@ -334,7 +336,7 @@ impl Gpu {
             red: 0.0,
             green: 0.0,
             blue: 0.0,
-            alpha: 1.0,
+            alpha: if see_through { 0.0 } else { 1.0 },
         });
         a.setStoreAction(MTLStoreAction::Store);
         let enc = cb
@@ -383,8 +385,7 @@ impl Gpu {
             ));
         }
         if let Some((texture, drawn)) = self.label(guide, size) {
-            let [l, t, r, b] = guide.label_box(size, drawn);
-            let name = Quad::flat([[l, t], [r, t], [l, b], [r, b]], [0.0, 0.0, 1.0, 1.0]);
+            let name = Quad::flat(guide.label_quad(size, drawn), [0.0, 0.0, 1.0, 1.0]);
             quads.push((
                 QuadBytes::placed(&name, place, size, 1.0, true, Colour::Premultiplied),
                 texture,
@@ -468,6 +469,21 @@ impl Gpu {
         points: &[[f32; 2]],
         pictures: &mut Pictures<'_>,
     ) -> Result<Vec<[u8; 4]>, String> {
+        self.probe_clear(size, layers, guides, false, points, pictures)
+    }
+
+    /// [`Gpu::probe`] with the clear transparent when `see_through` (as a window of guides only
+    /// is drawn).
+    #[cfg(feature = "test-support")]
+    pub fn probe_clear(
+        &mut self,
+        size: (u32, u32),
+        layers: &[Layer],
+        guides: &[Guide],
+        see_through: bool,
+        points: &[[f32; 2]],
+        pictures: &mut Pictures<'_>,
+    ) -> Result<Vec<[u8; 4]>, String> {
         let (w, h) = probe_size(size);
         // SAFETY: a plain 2D descriptor within Metal's size limits (probe_size caps it).
         let desc = unsafe {
@@ -489,7 +505,7 @@ impl Gpu {
             .device
             .newBufferWithLength_options(bytes, MTLResourceOptions::StorageModeShared)
             .ok_or("could not create the probe buffer")?;
-        let cb = self.draw(&target, layers, guides, pictures)?;
+        let cb = self.draw(&target, layers, guides, see_through, pictures)?;
         let blit = cb
             .blitCommandEncoder()
             .ok_or("could not create a Metal blit encoder")?;
@@ -735,6 +751,7 @@ mod tests {
             route,
             rotation,
             scaling,
+            mirror: false,
             screen: None,
             part: WHOLE_DISPLAY,
         };
@@ -888,6 +905,7 @@ mod tests {
             route: (1920, 1080),
             rotation,
             scaling,
+            mirror: false,
             screen: Some(display),
             part: WHOLE_DISPLAY,
         };
@@ -974,6 +992,29 @@ mod tests {
         );
         let unturned = grid(0.3, 0.225, 0.45, 0.275);
         assert!(!read(90, fit, true, &unturned).contains(&CYAN));
+        // The name is not turned with the route (#887): it is wider than high on the display,
+        // so it reaches left and right of its centre (x 0.61) where a turned name, a narrow
+        // column, would not.
+        let wide = grid(0.53, 0.22, 0.57, 0.28);
+        let tall = grid(0.605, 0.12, 0.62, 0.17);
+        assert!(read(90, fit, true, &wide).contains(&CYAN), "reads sideways");
+        assert!(
+            !read(90, fit, true, &tall).contains(&CYAN),
+            "not up and down"
+        );
+        // Guides alone are drawn see-through (#887): the lines opaque in their colour, between
+        // them nothing at all (the window shows what is behind it), the name in its colour.
+        let mut see = |points: &[[f32; 2]]| {
+            gpu.probe_clear(display, &[], &[guide(0, fill)], true, points, &mut |_| None)
+                .unwrap()
+        };
+        assert_eq!(see(&[[0.3, 0.001], [0.5, 0.8]]), [CYAN; 2], "the lines");
+        assert_eq!(
+            see(&[[0.75, 0.75], [0.62, 0.62]]),
+            [[0, 0, 0, 0]; 2],
+            "between the lines: transparent"
+        );
+        assert!(see(&name).contains(&CYAN), "the name over nothing");
     }
 
     /// Draws stage-sized pictures over black on a stage of `stage` in a target of `target`,
