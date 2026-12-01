@@ -93,9 +93,9 @@ struct TextSpec: Equatable, Sendable {
         let bounds = (text as NSString).boundingRect(with: room, options: Self.options, attributes: attributes())
         guard bounds.width.isFinite, bounds.height.isFinite else { return nil }
         let height = max(1, ceil(bounds.height))
-        let w = width ?? max(1, ceil(bounds.width))
+        let w = width?.rounded() ?? max(1, ceil(bounds.width))
         guard w >= 1, w <= 16384, height <= 16384, w * height <= 16384 * 16384 / 4 else { return nil }
-        return CGSize(width: ceil(w), height: height)
+        return CGSize(width: w, height: height)
     }
 
     /// The picture drawn, for the Geometry tab's preview.

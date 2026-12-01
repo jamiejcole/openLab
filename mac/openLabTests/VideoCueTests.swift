@@ -195,7 +195,7 @@ final class VideoCueTests: XCTestCase {
     func testTheVideoToolbarButtonOrItsShortcutAddsAVideoCueBrokenWithNoFile() async throws {
         try await openNewWorkspace()
         let firstStage = try XCTUnwrap(store.model?.stages.first?.id, "a new workspace has a stage")
-        let group = try XCTUnwrap(CueToolbarView.kinds.firstIndex { $0 == [.video] }, "the Video button")
+        let group = try XCTUnwrap(CueToolbarView.kinds.firstIndex { $0 == [.video, .text] }, "the Video button")
         XCTAssertEqual(group, 2, "after Audio, as QLab's toolbar")
         let before = wc.cueList.roots.count
         wc.cueToolbar.add(group: group, segment: 0)

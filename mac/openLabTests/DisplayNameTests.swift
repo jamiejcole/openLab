@@ -28,9 +28,12 @@ final class DisplayNameTests: XCTestCase {
         for c in all {
             let label = c["label"]?.stringValue ?? "?"
             let video = c["video"] == .bool(true)
-            let type = video ? "video" : c["audio"] == .bool(true) ? "audio" : "memo"
+            let fixtureText = c["text"]?.stringValue
+            let type =
+                fixtureText != nil ? "text" : video ? "video" : c["audio"] == .bool(true) ? "audio" : "memo"
             var kind: [String: JSONValue] = ["type": .string(type)]
-            if type != "memo", let media = c["media"]?.stringValue {
+            if let fixtureText { kind["text"] = .string(fixtureText) }
+            if type != "memo", type != "text", let media = c["media"]?.stringValue {
                 kind["media"] = .string(stored(media))
             }
             let cue = try Cue(

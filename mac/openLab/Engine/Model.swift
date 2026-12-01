@@ -71,12 +71,13 @@ struct Cue: Hashable, Sendable, Decodable {
         if !typed.isEmpty { return typed }
         // A Text cue is named after its text's first line, as far as a name goes (core's `text_cue_name`).
         if kindType == "text" {
+            // Scalars, as core: "\r\n" is one Character but two scalars, and the cut is at 64 scalars.
+            let scalars = (raw["kind"]?["text"]?.stringValue ?? "").unicodeScalars
             let line =
-                raw["kind"]?["text"]?.stringValue?.split(
-                    separator: "\n", maxSplits: 1, omittingEmptySubsequences: false
-                )
-                .first.map(String.init) ?? ""
-            return String(line.prefix(64))
+                scalars.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false).first ?? scalars[...]
+            var out = String.UnicodeScalarView()
+            out.append(contentsOf: line.prefix(64))
+            return String(out)
         }
         guard kindType == "audio" || kindType == "video", let media = raw["kind"]?["media"]?.stringValue else {
             return ""
