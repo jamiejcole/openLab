@@ -205,6 +205,7 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
     /// The inspector's height until the operator drags it: room for the level faders and the notes.
     static let defaultInspectorHeight: CGFloat = 320
     static let minInspectorHeight: CGFloat = 180
+    static let minWindowWidth: CGFloat = 800
     static let minCueListWidth: CGFloat = 200
     var layoutObservers: [NSObjectProtocol] = []
     /// The cue list's least height; it grows with the row size so a large row is never cut at the least window.
@@ -224,7 +225,7 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
         window.title = loc("window.main.title")
         window.identifier = NSUserInterfaceItemIdentifier(AX.mainWindow)
         window.isReleasedWhenClosed = false  // closing must never destroy the window
-        window.minSize = NSSize(width: 800, height: Self.minWindowHeight)
+        window.minSize = NSSize(width: Self.minWindowWidth, height: Self.minWindowHeight)
         window.collectionBehavior.insert(.fullScreenPrimary)
         super.init(window: window)
         window.delegate = self
@@ -252,6 +253,12 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
         inspector.onPopToggle = { [weak self] in self?.toggleInspectorPop() }
         inspector.onSelectionApplied = { [weak self] in self?.inspectorWindow?.refresh() }
         inspector.isFollowHeld = { [weak cueList] in cueList?.followHeld == true }
+        // Typing in the popped-out inspector, or in a cell of a list window, holds this list's selection as
+        // typing in this window does: the inspector edits what this list selects.
+        cueList.typingWindows = { [weak self] in
+            guard let self else { return [] }
+            return ([inspectorWindow?.window] + listWindows.map(\.window)).compactMap { $0 }
+        }
         inspector.onGestureHold = { [weak cueList] in cueList?.setFollowHold(.gesture, $0) }
         window.keyTarget = cueList.outlineView
         editor.isLocked = { [weak self] in self?.isShowMode ?? true }
@@ -566,6 +573,8 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
     var notesPasteboard = NSPasteboard.general
     /// The Paste Cue Properties sheet while it is up, and where its ticks are remembered.
     var pasteSheet: PastePropertiesSheet?
+    /// The window `pasteSheet` is on: this window or a list window.
+    weak var pasteSheetHost: NSWindow?
     /// The Select Cue or Move Playhead to Cue sheet while it is up.
     var cuePrompt: CuePromptSheet?
     var pasteDefaults = UserDefaults.standard

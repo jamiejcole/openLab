@@ -3280,6 +3280,42 @@ final class PlayheadFlowTests: XCTestCase {
         XCTAssertNotEqual(store.model?.cue(cues[2])?.name, "half typed")
     }
 
+    /// The same with the inspector popped out into its own window, the key one: the typing there holds the
+    /// main list's selection, so the field keeps its text and focus and Space does not GO.
+    func testWithTheInspectorPoppedOutAPlayheadMoveWhileTypingKeepsTheFocusAndSpaceDoesNotGo() async throws {
+        try await threeCues()
+        wc.popOutInspector(present: false)
+        let popped = try XCTUnwrap(wc.inspectorWindow?.window)
+        app.keyWindow = { popped }
+        app.isTextEditing = { (popped.firstResponder as? NSText)?.isEditable == true }
+        let field = wc.inspector.nameField
+        XCTAssertTrue(field.window === popped)
+        XCTAssertTrue(popped.makeFirstResponder(field))
+        let editor = try XCTUnwrap(field.currentEditor() as? NSTextView)
+        editor.insertText("half typed", replacementRange: editor.selectedRange())
+        try await moveElsewhere(to: cues[2])
+        await assertEventually { self.store.playheads[self.list] == self.cues[2] }
+        await settle()
+        XCTAssertEqual(wc.cueList.selectedIDs(), [cues[0]], "the selection stays")
+        XCTAssertTrue(field.currentEditor() === editor, "still typing")
+        XCTAssertTrue(popped.firstResponder === editor, "the field keeps the focus")
+        let space = try key(" ", code: 49, windowNumber: popped.windowNumber)
+        XCTAssertTrue(app.handleKeyDown(space) === space, "Space goes to the field")
+        await settle()
+        try await play(0.1)
+        XCTAssertEqual(goes(), 0, "no GO")
+        for id in cues { XCTAssertFalse(running(id)) }
+        XCTAssertEqual(editor.string, "half typed")
+        XCTAssertNotEqual(store.model?.cue(cues[0])?.name, "half typed", "nothing committed yet")
+        // The typing ends: the name goes to its own cue and the selection follows the playhead.
+        popped.makeFirstResponder(nil)
+        await assertEventually("the selection followed") { self.wc.cueList.selectedIDs() == [self.cues[2]] }
+        await assertEventually("the name went to its own cue") {
+            self.store.model?.cue(self.cues[0])?.name == "half typed"
+        }
+        XCTAssertNotEqual(store.model?.cue(cues[2])?.name, "half typed")
+    }
+
     /// The same in the inspector's notes.
     func testAPlayheadMoveWhileTypingNotesKeepsTheSelection() async throws {
         try await threeCues()
