@@ -2698,6 +2698,146 @@ fn a_devamp_before_a_count_edit_takes_over_leaves_into_the_edited_plan() {
     assert_eq!(s.stalls(), 0);
 }
 
+/// #919: two seconds of [`dc_wav`] with a 2 s linear built-in fade-out, the first second
+/// looping until devamped and the second once; a Devamp cue 1.5 s in leaves the loop 2 s in,
+/// with less left than the fade-out, which restarts there from full level to silence over the
+/// last second. `edit` seconds in its slices become `marks` and `last`. Returns channel 0 from
+/// the cue's start and the edit's frame in it.
+fn restarted_then_edited(
+    edit: f64,
+    marks: &[(f64, PlayCount)],
+    last: PlayCount,
+) -> (Vec<f32>, usize) {
+    let path = dc_wav(2 * R48 as usize);
+    let mut c = with_counts(
+        faded(10, &path, (0.0, None), (0.0, 2.0)),
+        &[(1.0, ENDLESS)],
+        ONCE,
+    );
+    if let CueKind::Audio { fade_out, .. } = &mut c.kind {
+        fade_out.curve = FadeCurve::Linear;
+    }
+    let devamp = cue(
+        12,
+        CueKind::Devamp {
+            target: Some(id(10)),
+            start_next_cue: false,
+            stop_target_when_slice_ends: false,
+            devamp_mode: openlab_core::DevampMode::CurrentSlice,
+        },
+    );
+    let mut s = app_show(&[c, devamp], R48);
+    let at = start(&mut s, 10);
+    let run_to = |s: &mut OfflineShow, k: usize| s.run((at + k) as u64 - s.now());
+    run_to(&mut s, 3 * R48 as usize / 2);
+    start(&mut s, 12);
+    let edit = (edit * f64::from(R48)).round() as usize;
+    run_to(&mut s, edit);
+    set_slices(&mut s, 10, marks, last);
+    s.run(4 * u64::from(R48));
+    assert_eq!(state(&s, 10), CueState::Idle);
+    assert_eq!(s.stalls(), 0);
+    (s.channel(0)[at..].to_vec(), edit)
+}
+
+/// The cue of [`restarted_then_edited`] not edited, `k` frames from its start: full level to
+/// the devamp's jump 2 s in, then the restarted fade, 0 on the last frame.
+fn restarted_level(k: usize) -> f64 {
+    let (jump, len) = (2 * R48 as usize, R48 as usize);
+    match k.checked_sub(jump) {
+        None => 0.5,
+        Some(p) if p < len => 0.5 * (1.0 - (p + 1) as f64 / len as f64),
+        Some(_) => 0.0,
+    }
+}
+
+/// #919 flow (Audio cue): a restarted fade-out, then a live slice edit that leaves the same
+/// frames to play (a marker added in the tail) → the level goes on across the swap on the
+/// restarted fade, sample by sample, to 0 on the same last frame (it did step from 0.70 to
+/// 0.34, the new plan's plain fade-out).
+#[test]
+fn a_restarted_fade_out_then_a_marker_added_in_the_tail_goes_on_across_the_swap() {
+    let (out, _) = restarted_then_edited(2.2, &[(1.0, ENDLESS), (1.5, ONCE)], ONCE);
+    for (k, &v) in out.iter().enumerate() {
+        let want = restarted_level(k);
+        assert!(
+            (f64::from(v) - want).abs() <= 1.1e-6,
+            "frame {k}: {v}, want {want}"
+        );
+    }
+}
+
+/// #919 flow (Audio cue): a restarted fade-out, then the last slice set to play twice live (a
+/// second more to play) → up to the swap the restarted fade; past the swap's crossfade, from
+/// the level the old voice had at the swap to 0 on the new plan's last frame, sample by sample
+/// (it did step from 0.70 to 0.84, the new plan's plain fade-out); between, never outside the
+/// two.
+#[test]
+fn a_restarted_fade_out_then_the_last_slice_played_twice_fades_on_over_the_new_plan() {
+    let (out, edit) = restarted_then_edited(2.2, &[(1.0, ENDLESS)], PlayCount::from(2));
+    assert_fades_on_over_the_new_plan(&out, edit, 2);
+}
+
+/// #919: a slice edit whose swap would fall on the very sample the devamp leaves its loop (a
+/// lead after the edit, moved onto the end of the pass), before the mixer has said how the
+/// fade-out restarts there: the move waits for that and goes on with the restart. The last
+/// slice set to play three times, so the new plan's plain fade-out is not the restart.
+#[test]
+fn a_slice_edit_due_on_the_devamps_jump_waits_for_the_restarted_fade_out() {
+    let edit = 2.0 - 0.1 - 0.004;
+    let (out, edit) = restarted_then_edited(edit, &[(1.0, ENDLESS)], PlayCount::from(3));
+    assert_fades_on_over_the_new_plan(&out, edit, 3);
+}
+
+/// Checks channel 0 of [`restarted_then_edited`] with the last slice set to play `plays` times
+/// on frame `edit`: up to the swap the restarted fade; past the swap's crossfade, from the level
+/// the old voice had at the swap to 0 on the new plan's last frame, `plays − 1` seconds later
+/// than the old plan's, sample by sample; between, never outside the two; then silence.
+fn assert_fades_on_over_the_new_plan(out: &[f32], edit: usize, plays: usize) {
+    let (jump, more) = (2 * R48 as usize, (plays - 1) * R48 as usize);
+    let end = jump + R48 as usize + more;
+    // Frame `k` of the new plan once it took over on frame `swap`: from the restarted fade's
+    // level on the frame before the swap, down to 0 on the new last frame.
+    let after = |swap: usize, k: usize| {
+        let from = (jump + R48 as usize - swap) as f64 / f64::from(R48);
+        0.5 * from * (1.0 - (k - swap + 1) as f64 / (end - swap) as f64)
+    };
+    // The swap, read from the level 0.4 s past the edit: there it is `0.5 · a / (a + more) ·
+    // c / R48` for the `a` frames the old plan had left on the swap and `c` frames after the
+    // probe, whatever the swap.
+    let probe = edit + 2 * R48 as usize / 5;
+    let w = f64::from(out[probe]) * 2.0 * f64::from(R48) / (end - probe - 1) as f64;
+    let a = (w * more as f64 / (1.0 - w)).round() as usize;
+    let guess = jump + R48 as usize - a;
+    let xfade = R48 as usize / 100;
+    let fits = |swap: usize| {
+        (swap + xfade..end).all(|k| (f64::from(out[k]) - after(swap, k)).abs() <= 1.1e-6)
+    };
+    let swap = (guess.saturating_sub(3)..=guess + 3)
+        .find(|&s| s > edit && fits(s))
+        .unwrap_or_else(|| {
+            let at = 2.0 * f64::from(out[probe]);
+            panic!("no swap near frame {guess} fits the new plan's fade (level {at} on {probe})")
+        });
+    assert!(swap < edit + R48 as usize / 4, "swapped on frame {swap}");
+    for (k, &v) in out.iter().enumerate().take(swap) {
+        let want = restarted_level(k);
+        assert!(
+            (f64::from(v) - want).abs() <= 1.1e-6,
+            "frame {k} before the swap: {v}, want {want}"
+        );
+    }
+    for (k, &v) in out.iter().enumerate().take(swap + xfade).skip(swap) {
+        let (old, new) = (restarted_level(k), after(swap, k));
+        let v = f64::from(v);
+        assert!(
+            v >= old.min(new) - 1.1e-6 && v <= old.max(new) + 1.1e-6,
+            "frame {k} in the crossfade: {v}, between {old} and {new}"
+        );
+    }
+    assert!(out[end..].iter().all(|&v| v == 0.0), "silent after");
+}
+
 /// A playing cue pointed at another file (a relink) plays its own file on to its end; a count
 /// edited after that does not move it onto the new file mid-play: it plays its old file and
 /// plan to their end, sample-exact.

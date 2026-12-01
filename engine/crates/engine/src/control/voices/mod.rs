@@ -300,8 +300,9 @@ pub struct VoiceRec {
     /// loop) and has not been reported yet: a move to another device does not swap at or after
     /// it until it is ([`Self::refade_unknown`]).
     refade_due: Option<SampleTime>,
-    /// Made by a move to its cue's edited plan: it plays that plan's own fade-out, not the
-    /// restart of the voice it moves from, whose frames left differ from its own.
+    /// Made by a move to its cue's edited plan, whose frames left differ from those of the
+    /// voice it moves from: a restart of that voice's fade-out is not carried on as it is, but
+    /// begun again from its level on the swap ([`VoiceRec::refade_onto`]).
     replanned: bool,
 }
 
@@ -810,6 +811,26 @@ impl VoiceRec {
     fn refade_unknown(&self, swap: SampleTime, now: SampleTime, wait: u64) -> bool {
         self.refade_due
             .is_some_and(|d| d <= swap && now < d.saturating_add(wait))
+    }
+
+    /// The fade-out restart a voice taking over from this one on sample `at` with a plan of its
+    /// own (`table`, frames at `rate`) starts with: from the gain this one's restart gives its
+    /// last frame before `at`, to silence on the new table's last frame. `None` (the new voice
+    /// plays its plain fade-out) when this one's fade-out has not restarted, it has nothing left
+    /// by `at`, or the new table has no end.
+    fn refade_onto(&self, at: SampleTime, (table, rate): (&[Slice], u32)) -> Option<(Refade, u32)> {
+        let (f, own) = self.refade?;
+        let fades = self.fades.as_deref()?;
+        let played = self
+            .position(at.max(self.start_at))?
+            .saturating_sub(self.offset);
+        let point = self.table_point(played);
+        let rest = rest_of_table(&self.table, &self.cuts, self.devamp_stop, point)?;
+        let left = total_frames(&rest)?;
+        let left = openlab_audio::frames_at_rate(left, self.scale.local_rate(), own);
+        let from = f.gain(fades.fade_out.curve, &fades.envelope, left);
+        let len = total_frames(table).filter(|&n| n > 0)?;
+        Some((Refade { from, len }, rate))
     }
 
     /// Notes that an accepted devamp leaves its loop on sample `at`. Answered again for the same
