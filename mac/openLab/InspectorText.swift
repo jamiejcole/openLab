@@ -44,6 +44,8 @@ final class TextPanel: NSObject, NSTextViewDelegate, NSTextFieldDelegate {
     /// The cue shown, and what it holds now.
     private(set) var shownCue: ModelID?
     private(set) var spec = TextSpec()
+    /// What was typed and sent that the engine has not yet answered with.
+    private var sentTexts: [String] = []
     /// The preview zoom: a view only, never sent and never saved.
     private(set) var zoom = 1.0
     var isLocked = false {
@@ -68,12 +70,22 @@ final class TextPanel: NSObject, NSTextViewDelegate, NSTextFieldDelegate {
         textView.textContainerInset = NSSize(width: 4, height: 4)
         textView.isHorizontallyResizable = false
         textView.isVerticallyResizable = true
+        textView.minSize = NSSize(width: 0, height: 0)
+        textView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
         textView.autoresizingMask = [.width]
         textView.delegate = self
         textView.onFontChange = { [weak self] manager in self?.changeFont(manager) }
         textView.setAX("inspector-text-view", label: loc("inspector.text.editor"))
         scroll.documentView = textView
+        scroll.contentView.postsBoundsChangedNotifications = true
+        scroll.contentView.postsFrameChangedNotifications = true
+        NotificationCenter.default.addObserver(
+            forName: NSView.frameDidChangeNotification, object: scroll.contentView, queue: .main
+        ) { [weak self] _ in MainActor.assumeIsolated { self?.fitWidth() } }
         scroll.hasVerticalScroller = true
+        // Always there, so text running past the editor is plainly more to scroll to.
+        scroll.autohidesScrollers = false
+        scroll.scrollerStyle = .legacy
         scroll.borderType = .noBorder
         scroll.drawsBackground = true
         scroll.backgroundColor = .black
@@ -127,7 +139,7 @@ final class TextPanel: NSObject, NSTextViewDelegate, NSTextFieldDelegate {
 
         widthField.alignment = .center
         widthField.placeholderString = loc("inspector.text.auto")
-        widthField.widthAnchor.constraint(equalToConstant: 56).isActive = true
+        widthField.widthAnchor.constraint(equalToConstant: 76).isActive = true
         widthField.delegate = self
         widthField.target = self
         widthField.action = #selector(widthCommitted)
@@ -200,7 +212,16 @@ final class TextPanel: NSObject, NSTextViewDelegate, NSTextFieldDelegate {
         let newCue = shownCue != cue
         shownCue = cue
         spec = TextSpec(kind: kind)
-        let editing = textView.window?.firstResponder === textView && !newCue
+        // While the keys are held the engine's answers to what was typed come back as the same text; any other
+        // text (an undo or redo, another window's edit) is the cue's and replaces what is shown.
+        var echo = false
+        if let i = sentTexts.firstIndex(of: spec.text), !newCue {
+            sentTexts.removeFirst(i + 1)
+            echo = true
+        } else {
+            sentTexts.removeAll()
+        }
+        let editing = textView.window?.firstResponder === textView && !newCue && echo
         restyle()
         if !editing, textView.string != spec.text { textView.string = spec.text }
         restyle()
@@ -223,16 +244,37 @@ final class TextPanel: NSObject, NSTextViewDelegate, NSTextFieldDelegate {
     }
 
     /// The editing area drawn as the cue's style says at the preview zoom: black behind the text (the
-    /// background colour where the cue has one), the text in its font, colour and alignment.
+    /// cue's background colour behind the lines only), the text in its font, colour and alignment.
     private func restyle() {
-        let attributes = spec.attributes(scale: zoom)
-        textView.backgroundColor = spec.backgroundColour ?? .black
+        var attributes = spec.attributes(scale: zoom)
+        // The editing area stays black; the cue's background is drawn behind the text only, as on the stage.
+        textView.backgroundColor = .black
+        if let back = spec.backgroundColour { attributes[.backgroundColor] = back }
         textView.font = spec.drawnFont(scale: zoom)
         textView.textColor = spec.textColour
         textView.typingAttributes = attributes
         let all = NSRange(location: 0, length: textView.textStorage?.length ?? 0)
         textView.textStorage?.setAttributes(attributes, range: all)
         textView.defaultParagraphStyle = spec.paragraph
+        fitWidth()
+    }
+
+    /// Wraps the editing area at the cue's Width, as the stage does (centred in the editor); with an auto width
+    /// it wraps at the editor's own width.
+    func fitWidth() {
+        guard let container = textView.textContainer else { return }
+        let available = scroll.contentSize.width
+        if let width = spec.width, width >= 1 {
+            let picture = CGFloat(width.rounded()) * CGFloat(zoom)
+            container.widthTracksTextView = false
+            container.lineFragmentPadding = 0
+            container.size = NSSize(width: picture, height: TextSpec.unbounded)
+            textView.textContainerInset = NSSize(width: max(4, ((available - picture) / 2).rounded(.down)), height: 4)
+        } else {
+            container.widthTracksTextView = true
+            container.lineFragmentPadding = 5
+            textView.textContainerInset = NSSize(width: 4, height: 4)
+        }
     }
 
     static func number(_ v: Double) -> String {
@@ -258,6 +300,8 @@ final class TextPanel: NSObject, NSTextViewDelegate, NSTextFieldDelegate {
 
     func textDidChange(_ notification: Notification) {
         guard !isLocked, let cue = shownCue else { return }
+        sentTexts.append(textView.string)
+        if sentTexts.count > 100 { sentTexts.removeFirst() }
         onEdit?(["text": .string(textView.string)], "text.typing:\(cue.raw)")
     }
 
@@ -314,6 +358,11 @@ final class TextPanel: NSObject, NSTextViewDelegate, NSTextFieldDelegate {
         guard let value = Double(text), value.isFinite, value > 0 else {
             widthField.stringValue = spec.width.map(Self.number) ?? ""
             onRefuse?(loc("inspector.text.widthRefused"))
+            return
+        }
+        guard value <= TextSpec.maxWidth else {
+            widthField.stringValue = spec.width.map(Self.number) ?? ""
+            onRefuse?(loc("inspector.text.widthTooWide"))
             return
         }
         if spec.width != value { onEdit?(["width": .double(value)], nil) }

@@ -50,6 +50,17 @@ extension VideoCueTests {
         return zip(points, seen).filter { $0.1 == colour }.map { $0.0[0] }
     }
 
+    /// The lines the editing area lays the text out in.
+    func editorLines() -> Int {
+        guard let layout = textPanel.textView.layoutManager, let container = textPanel.textView.textContainer else {
+            return 0
+        }
+        layout.ensureLayout(for: container)
+        var lines = 0
+        layout.enumerateLineFragments(forGlyphRange: layout.glyphRange(for: container)) { _, _, _, _, _ in lines += 1 }
+        return lines
+    }
+
     func readoutSize() -> (Int, Int)? {
         let parts = textPanel.sizeLabel.stringValue.split(separator: "\u{d7}").compactMap { Int($0) }
         return parts.count == 2 ? (parts[0], parts[1]) : nil
@@ -201,6 +212,16 @@ extension VideoCueTests {
         let narrow = try XCTUnwrap(readoutSize())
         XCTAssertEqual(narrow.0, 600)
         XCTAssertGreaterThan(narrow.1, auto.1, "the lines wrap inside the width")
+        // The editing area wraps at the Width too, not at its own width, and shows it centred.
+        wc.window?.layoutIfNeeded()
+        XCTAssertEqual(textPanel.textView.textContainer?.size.width, 600, "the editor wraps at the picture's width")
+        XCTAssertGreaterThan(editorLines(), 1)
+        // A fractional width reads as the stage host rounds it.
+        try typeInto(textPanel.widthField, "600.4")
+        await soon("600.4") { self.textKind(id)?["width"]?.doubleValue == 600.4 }
+        XCTAssertEqual(try XCTUnwrap(readoutSize()).0, 600)
+        try typeInto(textPanel.widthField, "600")
+        await soon("600 back") { self.textKind(id)?["width"]?.doubleValue == 600 }
         try typeInto(textPanel.widthField, "")
         await soon("auto again") { self.textKind(id)?["width"] == .null }
         XCTAssertEqual(try XCTUnwrap(readoutSize()).0, auto.0)
@@ -217,13 +238,76 @@ extension VideoCueTests {
             XCTAssertEqual(wc.inspector.messageLabel.stringValue, loc("inspector.text.widthRefused"), bad)
             XCTAssertEqual(textKind(id)?["width"]?.doubleValue, 600)
         }
+        try typeInto(textPanel.widthField, "999999999")
+        XCTAssertEqual(textPanel.widthField.stringValue, "600", "an absurd width is put back")
+        XCTAssertEqual(wc.inspector.messageLabel.stringValue, loc("inspector.text.widthTooWide"))
+        XCTAssertEqual(textKind(id)?["width"]?.doubleValue, 600)
         try typeInto(textPanel.spacingField, "99")
         XCTAssertEqual(textPanel.spacingField.stringValue, "2")
         // An absurd width is accepted and breaks the cue with that reason; fixing it clears it.
         try typeInto(textPanel.widthField, "1000000")
         await soon("invalid size") { self.brokenTip(id)?.contains(loc("problem.invalid_size")) == true }
+        wc.window?.layoutIfNeeded()
+        let field = textPanel.widthField
+        let needed = (field.stringValue as NSString).size(withAttributes: [.font: try XCTUnwrap(field.font)]).width
+        XCTAssertLessThanOrEqual(needed + 8, field.frame.width, "a seven-digit width is not cut off")
         try typeInto(textPanel.widthField, "600")
         await soon("fixed") { self.brokenTip(id) == nil }
+    }
+
+    /// A line spacing under 1 never cuts a line: the picture the app draws holds as many rows of ink at 0.5 as at 1,
+    /// and is taller; the stage host's own test says the same of its picture.
+    func testALineSpacingUnderOneNeverCutsALine() throws {
+        func inkRows(_ spacing: Double) throws -> (rows: Int, height: Int) {
+            var spec = TextSpec()
+            (spec.text, spec.width, spec.lineSpacing, spec.background) = ("H", 200, spacing, nil)
+            let image = try XCTUnwrap(spec.image())
+            let rep = try XCTUnwrap(NSBitmapImageRep(data: try XCTUnwrap(image.tiffRepresentation)))
+            var rows = 0
+            for y in 0..<rep.pixelsHigh
+            where (0..<rep.pixelsWide).contains(where: { (rep.colorAt(x: $0, y: y)?.alphaComponent ?? 0) > 0.01 }) {
+                rows += 1
+            }
+            return (rows, rep.pixelsHigh)
+        }
+        let full = try inkRows(1)
+        let half = try inkRows(0.5)
+        XCTAssertEqual(half.rows, full.rows, "the whole glyph is drawn at 0.5")
+        XCTAssertGreaterThanOrEqual(half.height, full.rows)
+    }
+
+    /// The I/O tab is laid out the same whether it is opened directly or after the Triggers tab.
+    func testTheTextIOTabLaysOutTheSameAfterTheTriggersTab() async throws {
+        try await openNewWorkspace()
+        _ = try await addTextCue()
+        let popup = wc.inspector.videoIO.stagePopup
+        func width(via first: String) -> CGFloat {
+            wc.inspector.tabView.selectTabViewItem(withIdentifier: first)
+            wc.window?.layoutIfNeeded()
+            wc.inspector.tabView.selectTabViewItem(withIdentifier: "io")
+            wc.window?.layoutIfNeeded()
+            return popup.frame.width
+        }
+        let direct = width(via: "basics")
+        XCTAssertGreaterThan(direct, 400, "the menu fills the row")
+        XCTAssertEqual(width(via: "triggers"), direct, accuracy: 1)
+    }
+
+    /// The editing area stays black whatever the cue's background (that colour is behind the text only), keeps a
+    /// vertical scroller, and a Text cue with no text has no name in the masthead either.
+    func testTheEditingAreaStaysBlackAndAnEmptyTextCueHasNoName() async throws {
+        try await openNewWorkspace()
+        let id = try await addTextCue()
+        setColour(textPanel.backgroundWell, 0, 0, 1)
+        await soon("blue") { self.textKind(id)?["background"]?.stringValue == "#0000ff" }
+        XCTAssertEqual(textPanel.textView.backgroundColor, .black, "the editing area is black")
+        XCTAssertNotNil(textPanel.textView.textStorage?.attribute(.backgroundColor, at: 0, effectiveRange: nil))
+        XCTAssertFalse(textPanel.scroll.autohidesScrollers)
+        XCTAssertTrue(textPanel.scroll.hasVerticalScroller)
+        try typeText("")
+        await soon("empty") { self.textKind(id)?["text"]?.stringValue == "" }
+        let cue = try XCTUnwrap(store.model?.cue(id))
+        XCTAssertEqual(store.model?.listName(cue), "", "the name the list and the masthead show")
     }
 
     // MARK: Flow: The editor's preview zoom is only a view
@@ -295,6 +379,19 @@ extension VideoCueTests {
         XCTAssertTrue((100...160).contains(Int(half[0][2])), "\(half)")
         try typeInto(g.layerField, "3")
         await soon("layer") { self.textKind(id)?["layer"]?.doubleValue == 3 }
+        // A drag on the preview moves the picture on the stage (back to the middle), a turn is stored as the
+        // orientation, and the stage shows both.
+        g.dragged(to: CGPoint(x: 0, y: 0), ended: true)
+        await soon("dragged") { self.textKind(id)?["translation"]?["x"]?.doubleValue == 0 }
+        let middle = await colours(stage, [[0.5, 0.5], [260.0 / 1920, 0.5]])
+        XCTAssertTrue((100...160).contains(Int(middle[0][2])), "the picture is in the middle now: \(middle)")
+        XCTAssertEqual(named([middle[1]]), ["black"], "and gone from where it was")
+        let quarter = (0.5).squareRoot() / 2
+        g.turned(Orientation(w: 2 * quarter, x: 0, y: 0, z: 2 * quarter), ended: true)
+        await soon("turned") {
+            let o = self.textKind(id)?["orientation"]
+            return abs((o?["z"]?.doubleValue ?? 0) - (0.5).squareRoot()) < 0.001
+        }
     }
 
     // MARK: Flow: Fade cues drive a Text cue
@@ -347,8 +444,8 @@ extension VideoCueTests {
     // MARK: Flow: Broken states
 
     /// A Text cue in a font this Mac lacks is broken with that reason, the tab says the font is shown in another,
-    /// GO draws nothing and the show goes on to the next cue, the stored name is kept (also saved and reopened),
-    /// and choosing a font that is there clears it.
+    /// GO draws nothing and the show goes on to the next cue, and choosing a font that is there clears it; saving before
+    /// the font is installed makes the cue take the stand-in font, so it is not broken when reopened.
     func testBrokenStatesOfATextCue() async throws {
         try await openNewWorkspace()
         let id = try await addTextCue()
@@ -367,23 +464,26 @@ extension VideoCueTests {
         try await play(0.5)
         let none = await colours(stage, [[0.5, 0.5], [0.4, 0.5]])
         XCTAssertEqual(named(none), ["black", "black"])
-        // Saved without fixing: the stored name stays.
+        // Another font clears it.
+        click(id)
+        await soon("shown") { self.wc.inspector.cue?.id == id }
+        textPanel.apply(font: try XCTUnwrap(NSFont(name: "Helvetica", size: 72)))
+        await soon("fixed") { self.brokenTip(id) == nil }
+        // Saved before the missing font is installed, the cue takes the stand-in font (QLab 5 manual p. 224): the
+        // saved file holds it, and the cue is no longer broken after reopening.
+        await send(.setProperty(id, .kindFields(["font": .string("No-Such-Font-For-Tests")])), "font again")
+        await soon("broken again") { self.brokenTip(id)?.contains("No-Such-Font-For-Tests") == true }
         let path = engine.folder.appendingPathComponent("broken-font-\(UUID().uuidString).openlab").path
         guard case .success = await store.saveAs(path: path) else { return XCTFail("save") }
-        XCTAssertEqual(textKind(id)?["font"]?.stringValue, "No-Such-Font-For-Tests")
+        await soon("the stand-in is the cue's font") { self.textKind(id)?["font"]?.stringValue == "Helvetica-Bold" }
         _ = await app.session.close(doc: doc, discardChanges: true)
         guard case .success(let opened) = await app.session.open(path: path) else { return XCTFail("open") }
         doc = opened
         await assertEventually("the window shows the workspace") {
             self.app.windows[self.doc]?.store.model != nil && self.app.windows[self.doc]?.cueList.listID != nil
         }
-        XCTAssertEqual(textKind(id)?["font"]?.stringValue, "No-Such-Font-For-Tests", "kept")
-        await soon("still broken, still opens") { self.brokenTip(id)?.contains("No-Such-Font-For-Tests") == true }
-        // Another font clears it.
-        click(id)
-        await soon("shown") { self.wc.inspector.cue?.id == id }
-        textPanel.apply(font: try XCTUnwrap(NSFont(name: "Helvetica", size: 72)))
-        await soon("fixed") { self.brokenTip(id) == nil }
+        XCTAssertEqual(textKind(id)?["font"]?.stringValue, "Helvetica-Bold", "the saved file holds the stand-in")
+        await soon("not broken") { self.brokenTip(id) == nil }
     }
 
     // MARK: Flow: Save, reopen, undo
@@ -443,6 +543,17 @@ extension VideoCueTests {
         wc.inspector.tabView.selectTabViewItem(withIdentifier: "text")
         XCTAssertEqual(textPanel.sizeLabel.stringValue, readout)
         XCTAssertEqual(textPanel.textView.string, "Saved\nText")
+        // Undo and redo of a text edit bring back the text and the picture's size.
+        try typeText("Short")
+        await soon("short") { self.textKind(id)?["text"]?.stringValue == "Short" }
+        XCTAssertNotEqual(textPanel.sizeLabel.stringValue, readout, "a different text, a different picture")
+        _ = await store.undo()
+        await soon("text undone") { self.textKind(id)?["text"]?.stringValue == "Saved\nText" }
+        XCTAssertEqual(textPanel.sizeLabel.stringValue, readout, "the picture is the old one's")
+        XCTAssertEqual(textPanel.textView.string, "Saved\nText")
+        _ = await store.redo()
+        await soon("text redone") { self.textKind(id)?["text"]?.stringValue == "Short" }
+        XCTAssertEqual(textPanel.textView.string, "Short")
         // Show Mode: the controls lock.
         wc.setShowMode(true)
         XCTAssertFalse(textPanel.fontButton.isEnabled)
@@ -477,5 +588,16 @@ extension VideoCueTests {
             return k?["text"]?.stringValue == "Carried" && k?["font_size"]?.doubleValue == 55
                 && k?["background"]?.stringValue == "#00ff00" && k?["width"]?.doubleValue == 500
         }
+        // Copy and paste of the cue itself: the copy has every setting.
+        let board = NSPasteboard.withUniqueName()
+        wc.editor.pasteboard = board
+        wc.cueList.pasteboard = board
+        let before = Set(wc.cueList.roots.map(\.id))
+        _ = await wc.editor.copySelection(of: [id])
+        await wc.editor.paste(after: [id])
+        await soon("the copy is added") { self.wc.cueList.roots.count == before.count + 1 }
+        let copy = try XCTUnwrap(wc.cueList.roots.map(\.id).first { !before.contains($0) })
+        XCTAssertEqual(textKind(copy), textKind(id), "text, style, width and geometry are carried")
+        XCTAssertEqual(textKind(copy)?["width"]?.doubleValue, 500)
     }
 }

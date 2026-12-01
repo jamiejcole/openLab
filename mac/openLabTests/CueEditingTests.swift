@@ -699,10 +699,11 @@ final class CueEditingTests: XCTestCase {
         XCTAssertEqual(keys["group"], "0")
         XCTAssertEqual(keys["audio"], "1")
         XCTAssertEqual(keys["video"], "3")
+        XCTAssertEqual(keys["text"], "5")
         XCTAssertEqual(keys["fade"], "7")
         XCTAssertEqual(keys["network"], "8")
         // Types QLab gives no menu key (or that openLab alone has) stay unbound.
-        for kind in NewCueKind.allCases where ![.group, .audio, .video, .fade, .network].contains(kind) {
+        for kind in NewCueKind.allCases where ![.group, .audio, .video, .text, .fade, .network].contains(kind) {
             XCTAssertEqual(keys[kind.rawValue], "", "\(kind)")
         }
         let edit = MainMenu.make().edit

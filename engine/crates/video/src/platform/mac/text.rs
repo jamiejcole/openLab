@@ -65,10 +65,6 @@ pub fn render(spec: &TextPicture) -> Result<((u32, u32), Vec<u8>), String> {
     // unless the font went between the check and the start.
     let font = font_named(&spec.font, spec.font_size)
         .unwrap_or_else(|| NSFont::systemFontOfSize(spec.font_size));
-    let style = NSMutableParagraphStyle::new();
-    style.setAlignment(alignment(spec.align));
-    style.setLineHeightMultiple(spec.line_spacing);
-    style.setLineBreakMode(NSLineBreakMode::ByWordWrapping);
     let ink = colour(spec.text_colour);
     // SAFETY: the three attribute names are AppKit's constants, valid for the process's life.
     let (font_key, ink_key, style_key) = unsafe {
@@ -78,13 +74,21 @@ pub fn render(spec: &TextPicture) -> Result<((u32, u32), Vec<u8>), String> {
             NSParagraphStyleAttributeName,
         )
     };
-    let objects: [Retained<AnyObject>; 3] = [
-        Retained::into_super(Retained::into_super(font)),
-        Retained::into_super(Retained::into_super(ink)),
-        Retained::into_super(Retained::into_super(style)).into(),
-    ];
-    let attributes: Retained<NSDictionary<NSString, AnyObject>> =
-        NSDictionary::from_retained_objects(&[font_key, ink_key, style_key], &objects);
+    let attributes_for = |multiple: f64| {
+        let style = NSMutableParagraphStyle::new();
+        style.setAlignment(alignment(spec.align));
+        style.setLineHeightMultiple(multiple);
+        style.setLineBreakMode(NSLineBreakMode::ByWordWrapping);
+        let objects: [Retained<AnyObject>; 3] = [
+            Retained::into_super(Retained::into_super(font.clone())),
+            Retained::into_super(Retained::into_super(ink.clone())),
+            Retained::into_super(Retained::into_super(style)).into(),
+        ];
+        let dict: Retained<NSDictionary<NSString, AnyObject>> =
+            NSDictionary::from_retained_objects(&[font_key, ink_key, style_key], &objects);
+        dict
+    };
+    let attributes = attributes_for(spec.line_spacing);
     let string = NSString::from_str(&spec.text);
     let options =
         NSStringDrawingOptions::UsesLineFragmentOrigin | NSStringDrawingOptions::UsesFontLeading;
@@ -101,7 +105,23 @@ pub fn render(spec: &TextPicture) -> Result<((u32, u32), Vec<u8>), String> {
     if !(bounds.size.width.is_finite() && bounds.size.height.is_finite()) {
         return Err("invalid size".into());
     }
-    let height = bounds.size.height.ceil().max(1.0);
+    // A spacing under 1 shortens every line box, the first too, so its glyphs would stand above the
+    // picture: the picture holds that much more and the text is drawn lower by it.
+    let pad = if spec.line_spacing < 1.0 {
+        // SAFETY: a measure of a one-letter string with valid attributes, as above.
+        let one_line = unsafe {
+            NSString::from_str("A").boundingRectWithSize_options_attributes_context(
+                room,
+                options,
+                Some(&attributes_for(1.0)),
+                None,
+            )
+        };
+        ((1.0 - spec.line_spacing) * one_line.size.height).ceil()
+    } else {
+        0.0
+    };
+    let height = (bounds.size.height + pad).ceil().max(1.0);
     // An automatic width is the text's own; a given one holds whatever the lines need.
     let width = spec
         .width
@@ -138,6 +158,10 @@ pub fn render(spec: &TextPicture) -> Result<((u32, u32), Vec<u8>), String> {
             CGPoint::new(0.0, 0.0),
             CGSize::new(f64::from(w), f64::from(h)),
         );
+        let text_rect = CGRect::new(
+            CGPoint::new(0.0, -pad),
+            CGSize::new(f64::from(w), f64::from(h)),
+        );
         if let Some(back) = spec.background {
             let [r, g, b] = back.map(|v| f64::from(v) / 255.0);
             CGContext::set_rgb_fill_color(Some(&ctx), r, g, b, 1.0);
@@ -146,7 +170,7 @@ pub fn render(spec: &TextPicture) -> Result<((u32, u32), Vec<u8>), String> {
         let drawing = NSGraphicsContext::graphicsContextWithCGContext_flipped(&ctx, false);
         NSGraphicsContext::saveGraphicsState_class();
         NSGraphicsContext::setCurrentContext(Some(&drawing));
-        string.drawWithRect_options_attributes_context(all, options, Some(&attributes), None);
+        string.drawWithRect_options_attributes_context(text_rect, options, Some(&attributes), None);
         NSGraphicsContext::restoreGraphicsState_class();
     }
     Ok(((w, h), px))
@@ -198,6 +222,29 @@ mod tests {
             missing_fonts(&["Helvetica-Bold".into(), "No-Such-Font-XYZ".into()]),
             ["No-Such-Font-XYZ"]
         );
+    }
+
+    /// A spacing under 1 never cuts a line: a single line at 0.5 has as many rows of ink as at 1.
+    #[test]
+    fn a_line_spacing_under_one_never_cuts_a_line() {
+        let ink_rows = |spacing: f64| {
+            let one = TextPicture {
+                text: "H".into(),
+                background: None,
+                width: Some(200),
+                line_spacing: spacing,
+                ..spec()
+            };
+            let ((w, h), px) = render(&one).unwrap();
+            let rows = (0..h)
+                .filter(|&y| (0..w).any(|x| at(&px, w, x, y)[3] != 0))
+                .count();
+            (rows, h)
+        };
+        let (full, _) = ink_rows(1.0);
+        let (half, height) = ink_rows(0.5);
+        assert_eq!(half, full, "the whole glyph is there at 0.5");
+        assert!(height >= full as u32);
     }
 
     /// Lines wrap inside a width, so a narrow width makes a taller picture; an absurd size is

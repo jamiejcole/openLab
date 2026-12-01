@@ -21,6 +21,9 @@ struct Case {
     /// A Video cue instead (absent: false).
     #[serde(default)]
     video: bool,
+    /// A Text cue with this text instead (absent: none).
+    #[serde(default)]
+    text: Option<String>,
     name: String,
     media: Option<String>,
     expected: String,
@@ -32,7 +35,13 @@ fn fixture_cases() {
         serde_json::from_str(include_str!("../../../fixtures/display_name.json")).unwrap();
     assert!(fixture.cases.len() >= 6);
     for case in fixture.cases {
-        let kind = if case.video {
+        let kind = if let Some(text) = &case.text {
+            let mut kind = text_kind();
+            if let CueKind::Text { style, .. } = &mut kind {
+                style.text = text.clone();
+            }
+            kind
+        } else if case.video {
             CueKind::Video {
                 media: case.media.as_deref().map(MediaRef::new),
                 stage: None,

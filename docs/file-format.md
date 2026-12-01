@@ -386,7 +386,7 @@ A sound key missing from a file is its default (`patch` `null`, `levels` at unit
 | `stage` | stage id or `null` | As a Video cue's: `null` is "none" and the cue shows as broken (`no_stage`); a stage the workspace lacks warns `StageMissing` and shows broken (`stage_missing`). |
 | geometry fields | as `video` | `fill_stage`, `fill_style`, `translation`, `scale`, `scale_locked`, `orientation`, `crop`, `anchor`, `opacity`, `layer`, `smooth`: stored, loaded and checked exactly as a Video cue's (the picture is the text's, at its own pixel size in custom mode). |
 | `text` | string | The words; lines are separated by `\n`. At most 32768 bytes, no NUL. Default `"Text"`. |
-| `font` | string | The font's PostScript name, kept as chosen even where this machine has no such font (the cue then shows broken, `missing_font`, until the font is installed or another is chosen). 1 to 256 bytes, no control characters. Default `"Helvetica-Bold"`. |
+| `font` | string | The font's PostScript name, kept as chosen even where this machine has no such font while the workspace is open (the cue then shows broken, `missing_font`, until the font is installed or another is chosen); saving makes a cue whose font this machine lacks take the default font, so a saved file holds a font the saving machine had. 1 to 256 bytes, no control characters. Default `"Helvetica-Bold"`. |
 | `font_size` | number | Pixels, 1 to 1000. Default 72. |
 | `text_colour` | `"#rrggbb"` | Default `"#ffffff"`. |
 | `background` | `"#rrggbb"` or `null` | Behind the text, filling the picture; `null` (default) is clear, so the stage's own black shows through. |

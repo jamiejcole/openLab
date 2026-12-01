@@ -51,6 +51,11 @@ impl FontChecks {
             .collect()
     }
 
+    /// Whether the stage host said this machine lacks `name`.
+    pub(super) fn is_missing(&self, name: &str) -> bool {
+        matches!(self.known.get(name), Some(Some(true)))
+    }
+
     /// A new stage host: everything is asked again, as its fonts may differ.
     pub(super) fn forget(&mut self) {
         self.known.clear();

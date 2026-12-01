@@ -12040,8 +12040,9 @@ fn a_text_cue_with_an_absurd_width_is_broken_as_an_invalid_size_until_fixed() {
     assert_ne!(colours(&mut s, &[[0.5, 0.45]]), vec![BLACK]);
 }
 
-/// Flow "Geometry works as for Video cues": custom mode moves, scales and turns the text's
-/// picture, and fill-stage mode makes it fill the stage in a style; opacity and layer too.
+/// Flow "Geometry works as for Video cues": custom mode moves and scales the text's
+/// picture, and fill-stage mode makes it fill the stage in a style; opacity too (rotation and
+/// layer are in the test after).
 #[test]
 fn a_text_cues_geometry_moves_scales_fills_and_layers_its_picture() {
     let mut s = video_show(vec![text_cue(1, "H")]);
@@ -12077,4 +12078,45 @@ fn a_text_cues_geometry_moves_scales_fills_and_layers_its_picture() {
     set_geometry(&mut s, 1, serde_json::json!({ "opacity": 0.5 }));
     let half = colours(&mut s, &[[0.02, 0.02]])[0];
     assert!((100..160).contains(&half[2]), "{half:?}");
+}
+
+/// The same flow's rotation and layer parts: a quarter turn stands the picture up, and of two
+/// Text cues on one stage the higher layer is on top whatever the start order.
+#[test]
+fn a_text_cue_turns_and_stacks_by_layer() {
+    let mut s = video_show(vec![text_cue(1, "H")]);
+    start(&mut s, 1);
+    s.run(samples(0.5));
+    // Upright: the wide picture covers the middle row and not the top.
+    assert_eq!(
+        colours(&mut s, &[[0.31, 0.5], [0.5, 0.2]]),
+        vec![BLUE, BLACK]
+    );
+    set_geometry(
+        &mut s,
+        1,
+        serde_json::json!({"orientation": turned(openlab_core::Axis::Z, 90.0)}),
+    );
+    let turned_up = colours(&mut s, &[[0.31, 0.5], [0.5, 0.2]]);
+    assert_eq!(turned_up[0], BLACK, "no longer wide");
+    assert_ne!(turned_up[1], BLACK, "a quarter turn: tall instead of wide");
+    // Layers: a red background for cue 2, started later; layer 10 for cue 1 keeps blue on top.
+    let mut s = video_show(vec![text_cue(1, "H"), text_cue(2, "H")]);
+    set_geometry(&mut s, 2, serde_json::json!({"background": "#ff0000"}));
+    let point = [[0.31, 0.5]];
+    set_geometry(&mut s, 1, serde_json::json!({"layer": 10}));
+    set_geometry(&mut s, 2, serde_json::json!({"layer": 5}));
+    start(&mut s, 1);
+    s.run(samples(0.2));
+    start(&mut s, 2);
+    s.run(samples(0.3));
+    assert_eq!(colours(&mut s, &point), vec![BLUE], "layer 10 over layer 5");
+    set_geometry(&mut s, 2, serde_json::json!({"layer": 10}));
+    assert_eq!(
+        colours(&mut s, &point),
+        vec![RED],
+        "same layer: later-started"
+    );
+    set_geometry(&mut s, 1, serde_json::json!({"layer": 11}));
+    assert_eq!(colours(&mut s, &point), vec![BLUE], "raised while playing");
 }
