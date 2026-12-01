@@ -134,7 +134,7 @@ This is the master list. Scope for each release (starting with v0.0.1) is chosen
 - [x] **PB-03** `v0.0.1` Panic / Stop All: fades all cues out over a configurable time; a second press during the fade stops instantly.
 - [x] **PB-04** `v0.0.1` Pause All / Resume All.
 - [x] **PB-05** `v0.0.1` Playhead navigation (next/previous, jump to cue by number) without firing.
-- [ ] **PB-06** Load-to-time: start the show (or a cue) from an arbitrary point with correct state, including what should already be playing (for rehearsal pick-ups).
+- ~~**PB-06** Whole-show load-to-time: start the show from an arbitrary point with correct state, including what should already be playing.~~ *(dropped 2026-11-30 by the owner: QLab 5 has none; its Load to Time on the standing-by cue or sequence is built.)*
 - [x] **PB-07** `v0.0.1` Active Cues panel: running cues with elapsed/remaining time, progress, and per-cue stop/pause/fade-out controls. No meters here (QLab 5 has none).
 - [ ] **PB-08** Per-cue live level adjustment while running (temporary, not saved unless chosen).
 - [ ] **PB-09** Audition / preview: play a cue to a separate audition output without affecting show outputs or triggering follow-ons.
