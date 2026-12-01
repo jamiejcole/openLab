@@ -358,12 +358,14 @@ pub enum SeekTo {
     /// A Video cue's seek: `table` (at `rate`) is the rest of its picture's plan from the point,
     /// `offset` frames into its action, so picture and sound go on in one plan; `paused` while
     /// its picture is held there (the moved voice waits for the resume, even with no voice
-    /// left to move).
+    /// left to move). `planned`: what that plan is planned from now, when its cue's slices or
+    /// counts were edited (else the voice it moves from keeps its own).
     Plan {
         table: Vec<Slice>,
         rate: u32,
         offset: u64,
         paused: bool,
+        planned: Option<Planned>,
     },
 }
 
@@ -732,6 +734,7 @@ mod queries;
 mod replan;
 
 pub(super) use end_time::{Planned, new_end};
+pub(super) use replan::replanned;
 
 impl VoiceRec {
     /// Notes that an accepted devamp leaves its loop on sample `at`. Answered again for the same

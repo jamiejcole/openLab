@@ -207,8 +207,13 @@ impl Voices {
         let mut paused = matches!(to, SeekTo::Plan { paused: true, .. });
         let mut swap_after = 0;
         let mut preview = from.0 >= openlab_core::PREVIEW_RUN_BASE;
-        let mut planned = None;
         let handed_on = matches!(to, SeekTo::Plan { .. });
+        let mut planned = match &to {
+            SeekTo::Plan {
+                planned: Some(p), ..
+            } => Some(Box::new(p.clone())),
+            _ => None,
+        };
         let cue_file = cue_media(env.ws, cue);
         let (mut media, mut source, mut keeps_plan) = (cue_file.clone(), None, false);
         if let Some(&old) = self.by_run.get(&from) {
@@ -218,7 +223,7 @@ impl Voices {
                 preview = r.preview;
                 // A table handed on (a Video cue's seek) is the old voice's plan going on; one
                 // planned at a point of the file is planned from the cue when it is prepared.
-                if handed_on {
+                if handed_on && planned.is_none() {
                     planned = r.planned_now().cloned().map(Box::new);
                 }
                 // An Audio cue's moved voice goes on in the file this one plays (as a move to

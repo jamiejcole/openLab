@@ -72,10 +72,11 @@ impl DocCx<'_> {
         self.follow_plans(now, footprint.edited.iter().copied().collect());
     }
 
-    /// Slice markers or play counts edited while their Audio cue plays are heard at once: each
+    /// Slice markers or play counts edited while their cue plays are heard at once: each
     /// voice of `cues` that plays an older plan of them is replaced in step by one playing the
-    /// new plan from where its sound is (`Voices::follow_plan`). After the end times, so a
-    /// voice the edit ends already is planned from what is left of it.
+    /// new plan from where its sound is (`Voices::follow_plan`), and a Video cue's picture
+    /// takes the new plan from where it is, its sound with it (`follow_picture_plan`). After
+    /// the end times, so a run the edit ends already is planned from what is left of it.
     pub(super) fn follow_plans(&mut self, now: SampleTime, cues: Vec<CueId>) {
         if cues.is_empty() {
             return;
@@ -102,6 +103,10 @@ impl DocCx<'_> {
             for &cue in &cues {
                 self.doc.voices.follow_plan(cue, &runs, &mut env, &mut fx);
             }
+        }
+        // A Video cue's picture follows them, and hands its sound the plan it follows.
+        for &cue in &cues {
+            self.follow_picture_plan(cue, now, &mut fx);
         }
         self.follow(fx, now);
     }
