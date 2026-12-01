@@ -68,28 +68,24 @@ jobs:
           if [ "$all" = true ] || match "$PATHS_APP_ENGINE_RE"; then echo "app_engine=true"; else echo "app_engine=false"; fi >> "$GITHUB_OUTPUT"
           if [ "$EVENT" != pull_request ] || [ "$all" = true ] || match "$PATHS_BUNDLE_RE"; then echo "bundle=true"; else echo "bundle=false"; fi >> "$GITHUB_OUTPUT"
 
-      # The macOS app job's matrix. A pull request or push that runs the real-engine app tests (app_engine)
-      # splits them into two shards (scripts/mac-test-shards.txt); one that does not runs the engine-free
-      # unit tests in one job (a fraction of the time, so a split would only add setups). When the build
-      # changes (bundle), one more entry builds and checks the Release bundle in parallel with the tests, so
-      # it adds no time to a shard. Nightly and on demand run the core flows, the whole UI suite (minus scripts/ui-local-only.txt) and the
-      # bundle in one job. `lint` marks the one entry that runs the format lint; `bundle` the one that
-      # builds the bundle.
+      # The macOS app job's matrix. A pull request or push runs the format lint only (its app tests gate on
+      # the dev Mac, `mac-local`); when the build changes (bundle), one more entry builds and checks the
+      # Release bundle. Nightly and on demand run the core flows, the whole UI suite (minus
+      # scripts/ui-local-only.txt) and the bundle in one job. `lint` marks the one entry that runs the
+      # format lint; `bundle` the one that builds the bundle.
       - id: matrix
         env:
           EVENT: ${{ github.event_name }}
-          APP_ENGINE: ${{ steps.diff.outputs.app_engine }}
           BUNDLE: ${{ steps.diff.outputs.bundle }}
         run: |
           case "$EVENT" in
             schedule|workflow_dispatch)
               m='[{"name":"macOS app","shard":"full","target":"test-mac-ui-full","lint":true,"bundle":true}]' ;;
             *)
-              if [ "$APP_ENGINE" = true ]; then
-                m='[{"name":"macOS app (1/2)","shard":"1","target":"test-mac-shard SHARD=1","lint":true,"bundle":false},{"name":"macOS app (2/2)","shard":"2","target":"test-mac-shard SHARD=2","lint":false,"bundle":false}'
-              else
-                m='[{"name":"macOS app","shard":"unit","target":"test-mac-unit","lint":true,"bundle":false}'
-              fi
+              # A PR or push runs no app tests here: they gate on the dev Mac (`mac-local` status,
+              # scripts/mac-local-gate.sh). The hosted runners ran them several times slower than a Mac and
+              # stalled in the GPU driver; nightly still runs them all, a failure opening a ci-red issue.
+              m='[{"name":"macOS app (lint)","shard":"unit","target":"","lint":true,"bundle":false}'
               if [ "$BUNDLE" = true ]; then
                 m="$m"',{"name":"macOS app (bundle)","shard":"bundle","target":"","lint":false,"bundle":true}'
               fi
@@ -305,9 +301,9 @@ jobs:
           key: ${{ matrix.check }}
       - run: make ${{ matrix.check }} SAN_TOOLCHAIN="$SAN_TOOLCHAIN" SAN_TARGET="$SAN_TARGET"
 
-  # Pull request or push with the real-engine app tests: two shards in parallel, each building the app and
-  # running its share (`make test-mac-shard`, scripts/mac-test-shards.txt); shard 2 also runs the UI smoke
-  # set. Otherwise one job (see the `changes` job's matrix step).
+  # Pull request or push: the format lint, and the Release bundle when the build changed; the app tests gate
+  # on the dev Mac instead (`mac-local` status, scripts/mac-local-gate.sh). Nightly and on demand: every app
+  # test in one job (see the `changes` job's matrix step).
   mac:
     name: ${{ matrix.name }}
     needs: changes
@@ -357,12 +353,9 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: swift format lint --strict -r mac/
         if: matrix.lint
-      # The app tests that start the real engine are expensive: a PR or push runs them in two shards, the UI
-      # smoke set in shard 2 (`make test-mac-shard`, together the same tests as `make test-mac`), only when the
-      # engine, the protocol, the app's engine client, its tests or project changed (`changes.app_engine`,
-      # scripts/paths.sh); otherwise the engine-free unit tests (`make test-mac-unit`, where the real-engine
-      # tests report a skip). The full UI suite is slow and flaky,
-      # so it runs on the nightly schedule (and on demand), where a failure turns the run red and the
+      # The app tests run here only on the nightly schedule (and on demand): a PR or push gates them on the dev
+      # Mac (owner decision 2026-12-01). The full UI suite is slow and flaky on these runners,
+      # so a nightly failure turns the run red and the
       # `alert` job opens the ci-red issue, unless its spindump proves the runner's WindowServer wedged
       # and a retry passes (scripts/run-mac-tests.sh).
       # Nightly the core flows run first, so a broken everyday flow is named by its own step. The full suite
