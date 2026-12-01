@@ -16,7 +16,7 @@ Acceptance flows passing on the real engine: n/n (tests: …), or "none: simple 
 ## Review
 R1, R2: H n fixed · M n fixed · M downgraded by the user: <quote + link, or none> · Lows fixed n · Lows dropped: <one line each, or none>
 Highs filed (pre-existing High findings only; Mediums and Lows are never filed): #… (or none)
-`make test-mac-local-only` result, for the PR that lands a milestone: <pass line, or n/a>
+`mac-local` status on the head (scripts/mac-local-gate.sh): <pass line>
 
 ## Docs and skills
 Skills updated for behaviour changes (or none):

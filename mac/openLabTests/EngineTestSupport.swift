@@ -243,7 +243,7 @@ final class TestEngine {
         return try await launch(displays: displays, settings: nil)
     }
 
-    /// `make test-mac-unit` (every app PR) runs the engine-free tests only (scripts/paths.sh).
+    /// `make test-mac-unit` runs the engine-free tests only.
     private static func skipIfOff() throws {
         if ProcessInfo.processInfo.environment["OPENLAB_ENGINE_TESTS"] == "skip" {
             throw XCTSkip("real-engine tests are off in this run (make test-mac-unit)")
