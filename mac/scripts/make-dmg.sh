@@ -15,12 +15,12 @@ out="${2:?usage: make-dmg.sh <openLab.app> <out dir>}"
 "$(dirname "$0")/verify-bundle.sh" "$app"
 version=$(/usr/libexec/PlistBuddy -c "Print :CFBundleShortVersionString" "$app/Contents/Info.plist")
 stage=$(mktemp -d)
-trap 'rm -rf "$stage"' EXIT
+art=$(mktemp -d)
+trap 'rm -rf "$stage" "$art"' EXIT
 # ditto keeps the signature's extended attributes and symlinks.
 ditto "$app" "$stage/openLab $version.app"
 ln -s /Applications "$stage/Applications"
 mkdir "$stage/.background"
-art=$(mktemp -d)
 swift "$(dirname "$0")/dmg-background.swift" "$art"
 # One TIFF with both densities: Finder picks the 2x picture on a Retina screen.
 tiffutil -cathidpicheck "$art/background.png" "$art/background@2x.png" -out "$stage/.background/background.tiff" >/dev/null

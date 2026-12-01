@@ -119,10 +119,23 @@ final class AppController {
     var crashFolders: @MainActor () -> [URL] = AppController.defaultCrashFolders
     /// Looks for a file a menu action is about to reveal, off the main thread.
     let fileReach = FileReachChecker()
-    /// Opens the licence texts (read from the app bundle) in a text viewer.
-    var openLicences: @MainActor ([URL]) -> Void = { urls in
+    /// Opens the licence texts (read from the app bundle) in a text viewer. Read-only copies are opened:
+    /// a typed key in an editor showing the bundle's own file would change a sealed resource of the app.
+    var openLicences: @MainActor ([URL]) -> Void = { bundled in
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("openLab licences", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let urls = bundled.map { source -> URL in
+            let copy = dir.appendingPathComponent(source.lastPathComponent)
+            try? FileManager.default.removeItem(at: copy)
+            guard (try? FileManager.default.copyItem(at: source, to: copy)) != nil else { return source }
+            try? FileManager.default.setAttributes([.posixPermissions: 0o444], ofItemAtPath: copy.path)
+            return copy
+        }
         let edit = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.TextEdit")
-        guard let edit else { NSWorkspace.shared.activateFileViewerSelecting(urls); return }
+        guard let edit else {
+            NSWorkspace.shared.activateFileViewerSelecting(urls)
+            return
+        }
         NSWorkspace.shared.open(urls, withApplicationAt: edit, configuration: NSWorkspace.OpenConfiguration())
     }
     /// Where the licence texts are looked for (the app's own bundle).

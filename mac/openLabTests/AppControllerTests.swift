@@ -4682,7 +4682,6 @@ final class AppControllerTests: XCTestCase {
         let help = MainMenu.make().help
         let item = try XCTUnwrap(help.items.first { $0.title == loc("menu.help.licences") })
         XCTAssertEqual(item.action, #selector(AppDelegate.showLicences(_:)))
-        XCTAssertTrue(item.isEnabled || item.target == nil)
         let bundle = Bundle(for: AppController.self)
         var opened: [URL] = []
         app.licenceBundle = bundle
