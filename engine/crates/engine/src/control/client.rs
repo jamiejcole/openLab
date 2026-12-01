@@ -7,8 +7,8 @@ use std::path::PathBuf;
 
 use openlab_core::Command;
 use openlab_core::protocol::{
-    ClientMessage, ErrorCode, HotkeyPhase, LogKind, MAX_COALESCE_KEY, OkBody, Outcome,
-    PatchMappingEntry, Request, ResultData, ServerMessage, TransportAction, WireResolution,
+    ClientMessage, ErrorCode, HotkeyPhase, MAX_COALESCE_KEY, OkBody, Outcome, PatchMappingEntry,
+    Request, ResultData, ServerMessage, TransportAction, WireResolution,
 };
 
 use super::docs::DocSource;
@@ -105,11 +105,18 @@ impl Control {
             }
             Inbox::Log { level, message } => self.eng.log(level, message),
             Inbox::Trigger { source, detail } => self.eng.observe_trigger(source, detail),
-            Inbox::OscReceived { source, messages } => {
-                for message in messages {
-                    self.eng
-                        .observe_osc(LogKind::OscIn, source.clone(), message);
+            Inbox::OscReceived {
+                source,
+                messages,
+                more,
+                ticket,
+            } => {
+                // The OSC task's copy of the setting may be a moment old: a tick just turned
+                // off stops the records here.
+                if self.docs.iter().any(|d| d.model.ws().settings.log_osc_in) {
+                    self.eng.observe_osc_received(source, messages, more);
                 }
+                drop(ticket);
             }
             Inbox::Stage(event) => self.stage_event(event),
             Inbox::AppConnected { pid } => self.eng.set_app(true, pid),

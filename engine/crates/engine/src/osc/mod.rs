@@ -22,7 +22,7 @@ use rosc::OscMessage;
 use serde_json::json;
 
 pub use codec::{
-    DecodeError, EncodeError, MAX_ARRAY_DEPTH, MAX_BUNDLE_DEPTH, MAX_FRAME_BYTES,
+    DecodeError, EncodeError, HIDDEN_PASSCODE, MAX_ARRAY_DEPTH, MAX_BUNDLE_DEPTH, MAX_FRAME_BYTES,
     MAX_MESSAGES_PER_PACKET, MAX_PACKET_BYTES, MAX_UNAUTH_FRAME_BYTES, SlipDecoder, SlipEvent,
     decode_packet, encode_message, log_text, log_text_of, slip_encode,
 };
@@ -107,6 +107,11 @@ pub const MAX_INPUTS_PER_CALL: usize = 1024;
 /// us build gigabytes for one small message.
 pub const MAX_REPLY_BYTES_PER_CALL: usize = 2 * 1024 * 1024;
 
+/// Most received messages one datagram or stream read lists for the show log; the rest are
+/// counted. The log keeps 50 per source per 10 s anyway, so text past that would be built only
+/// to be thrown away.
+pub const MAX_RECEIVED_LISTED_PER_CALL: usize = 64;
+
 /// What handling some bytes produced.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Outcome {
@@ -117,9 +122,12 @@ pub struct Outcome {
     pub input_docs: Vec<DocId>,
     /// Warnings for the show log (a workspace name that several docs share).
     pub warnings: Vec<String>,
-    /// Every message that arrived, address and arguments as a show-log line, in order: whatever
-    /// its address, and whether or not it was acted on or answered.
+    /// While [`Osc::set_log_received`] is on: the messages that arrived, address and arguments
+    /// as a show-log line ([`log_text`]), in order, whatever their address and whether or not
+    /// they were acted on or answered. At most [`MAX_RECEIVED_LISTED_PER_CALL`].
     pub received: Vec<String>,
+    /// Messages that arrived past [`MAX_RECEIVED_LISTED_PER_CALL`]: counted, not listed.
+    pub received_more: u64,
     /// To send back to the peer that sent the bytes: UDP to its address on [`OSC_REPLY_PORT`]
     /// (or the port it set with `/udpReplyPort`, see [`Osc::reply_port`]),
     /// TCP SLIP-framed on the same connection.
@@ -188,6 +196,9 @@ pub struct Osc {
     /// Pattern-matching steps left for the call being handled (all its messages, for every doc,
     /// share them: fanning a message out to several docs does not multiply the work).
     call_match_budget: u64,
+    /// Whether received messages are listed in [`Outcome::received`] (an open workspace logs
+    /// OSC input). Off: no text is built.
+    log_received: bool,
 }
 
 impl Default for Osc {
@@ -242,6 +253,7 @@ impl Osc {
             info,
             call_reply_bytes: 0,
             call_match_budget: MATCH_BUDGET,
+            log_received: false,
         }
     }
 
@@ -249,6 +261,12 @@ impl Osc {
     /// ([`DUPLICATE_WINDOW`] by default; zero drops nothing).
     pub fn set_duplicate_window(&mut self, window: Duration) {
         self.dedupe.set_window(window);
+    }
+
+    /// Whether the messages handled from now on are listed in [`Outcome::received`] for the
+    /// show log. Off by default, as a workspace's OSC input log is.
+    pub fn set_log_received(&mut self, on: bool) {
+        self.log_received = on;
     }
 
     pub fn stats(&self) -> &OscStats {
@@ -660,7 +678,13 @@ impl Osc {
         out: &mut Outcome,
     ) {
         self.stats.messages += 1;
-        out.received.push(log_text(message));
+        if self.log_received {
+            if out.received.len() < MAX_RECEIVED_LISTED_PER_CALL {
+                out.received.push(log_text(message));
+            } else {
+                out.received_more += 1;
+            }
+        }
         // QLab ignores a message identical to the peer's previous one a moment before.
         if let Ok(encoded) = encode_message(message)
             && self.dedupe.is_duplicate(peer, arrived, &encoded)

@@ -152,6 +152,8 @@ patch plays through, are stored on each machine, not in the show file (WS-07).
 | `go_needs_key_up` | bool | Optional (absent: `false`). The app accepts another GO from the GO key only after the key was released. |
 | `osc_enabled` | bool | Optional (absent: `true`). Off: every OSC message to this workspace is refused with `denied`. |
 | `copy_media_on_add` | bool | Optional (absent: `true`). A file set as a cue's target (a new cue with a file, a replaced file; not a paste) is copied into the show folder's `audio` or `video` folder and the cue pointed at the copy (QLab 5: copy files into the project folder when adding). A show never saved copies nothing. |
+| `log_osc_in` | bool | Optional (absent: `false`). The show log records every OSC message the engine receives while any open workspace has it on (QLab 5: the Logs tab's OSC input tick, saved with the workspace). A `/connect` message is recorded without its arguments. |
+| `log_osc_out` | bool | Optional (absent: `false`). The show log records each message this workspace's Network cues send (QLab 5: the Logs tab's OSC output tick). |
 | `new_cues_auto_load` | bool | Optional (absent: `false`). A cue made while it is on (`AddCue`, not a paste or an undo) gets `auto_load`, a group's children too; cues already there keep theirs. |
 
 ### 4.3 Media paths

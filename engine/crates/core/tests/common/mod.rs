@@ -178,6 +178,8 @@ pub fn workspace(cues: Vec<Cue>) -> Workspace {
             go_needs_key_up: false,
             osc_enabled: true,
             copy_media_on_add: true,
+            log_osc_in: false,
+            log_osc_out: false,
         },
         patches: vec![patch(1, 2)],
         network_patches: vec![NetworkPatch {

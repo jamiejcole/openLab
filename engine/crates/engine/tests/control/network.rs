@@ -62,16 +62,30 @@ fn show_of(
     patch: NetworkPatch,
     transport: Option<Arc<Fake>>,
 ) -> OfflineShow {
+    show_logging(cues, patch, transport, false).0
+}
+
+/// [`show_of`] with the workspace's OSC output log set to `log_out` (the Logs page's sent
+/// tick) and a wall clock moved by hand, for the show log's 10 s windows.
+fn show_logging(
+    cues: Vec<openlab_core::Cue>,
+    patch: NetworkPatch,
+    transport: Option<Arc<Fake>>,
+    log_out: bool,
+) -> (OfflineShow, openlab_engine::control::ManualClock) {
     let mut ws = workspace(cues);
     ws.network_patches = vec![patch];
+    ws.settings.log_osc_out = log_out;
     let mut c = config(&ws);
+    let clock = openlab_engine::control::ManualClock::new(1_700_000_000_000);
+    c.clock = clock.clock();
     if let Some(t) = transport {
         c.net = NetTransport(t);
     }
     let mut s = show_with(ws, c);
     s.settle_net();
     s.take_outbound();
-    s
+    (s, clock)
 }
 
 /// A transport that records what it is asked to send, answers look-ups from a table, and can
@@ -303,10 +317,11 @@ fn osc_out_log(s: &mut OfflineShow) -> Vec<openlab_core::protocol::LogEntry> {
 #[test]
 fn a_network_cues_sent_message_is_logged_with_address_arguments_and_destination() {
     let fake = Arc::new(Fake::default());
-    let mut s = show_of(
+    let (mut s, _clock) = show_logging(
         vec![osc(1, "/lx/go", args())],
         patch("127.0.0.1", 9000, NetworkProtocol::Udp),
         Some(Arc::clone(&fake)),
+        true,
     );
     go(&mut s);
     s.run(256);
@@ -322,10 +337,11 @@ fn a_network_cues_sent_message_is_logged_with_address_arguments_and_destination(
 #[test]
 fn a_message_the_override_holds_back_is_not_logged_as_sent() {
     let fake = Arc::new(Fake::default());
-    let mut s = show_of(
+    let (mut s, _clock) = show_logging(
         vec![osc(1, "/lx/go", args())],
         patch("127.0.0.1", 9000, NetworkProtocol::Udp),
         Some(Arc::clone(&fake)),
+        true,
     );
     override_request(&mut s, true);
     go(&mut s);
@@ -345,19 +361,84 @@ fn a_run_of_network_cues_logs_only_what_was_queued_and_never_more_than_the_limit
             c
         })
         .collect();
-    let mut s = show_of(
+    let (mut s, clock) = show_logging(
         cues,
         patch("127.0.0.1", 9000, NetworkProtocol::Udp),
         Some(Arc::clone(&fake)),
+        true,
     );
     go(&mut s);
     s.run(512);
     s.settle_net();
     // A full queue refuses the rest with a warning; a refused message is not a sent one.
+    let sent = fake.sent().len();
+    assert!(sent > 50, "the run goes past the limit: {sent}");
     let log = osc_out_log(&mut s);
-    assert_eq!(log.len(), fake.sent().len().min(50), "{}", log.len());
-    assert!(!log.is_empty());
+    assert_eq!(log.len(), 50, "{}", log.len());
     assert_eq!(log[0].message, "/fade/1 0.5 to Desk");
+    // When the window ends, one row says how many more were sent and not logged.
+    clock.advance(10_000);
+    s.run(64);
+    let log = osc_out_log(&mut s);
+    assert_eq!(log.len(), 51, "{log:#?}");
+    let summary = &log[50];
+    assert_eq!(
+        summary.message,
+        format!(
+            "{} more OSC message(s) not logged (too many too fast)",
+            sent - 50
+        )
+    );
+    assert_eq!(summary.source.as_deref(), Some("network: Desk"));
+}
+
+/// QLab 5 records OSC output only while the Logs tab's tick is on, and starts with it off
+/// (manual p. 165): a workspace that never asked logs no sent message, even one that went out.
+#[test]
+fn a_sent_message_is_not_logged_while_the_workspace_does_not_log_osc_output() {
+    let fake = Arc::new(Fake::default());
+    let mut s = show_of(
+        vec![osc(1, "/lx/go", args())],
+        patch("127.0.0.1", 9000, NetworkProtocol::Udp),
+        Some(Arc::clone(&fake)),
+    );
+    go(&mut s);
+    s.run(256);
+    s.settle_net();
+    assert_eq!(fake.sent().len(), 1, "sent all the same");
+    assert!(osc_out_log(&mut s).is_empty());
+}
+
+/// M1: a Network cue that connects to another machine's OSC with a passcode sends it, but the
+/// show log does not keep it.
+#[test]
+fn a_network_cues_connect_passcode_is_not_logged() {
+    let fake = Arc::new(Fake::default());
+    let (mut s, _clock) = show_logging(
+        vec![osc(
+            1,
+            "/workspace/ABC/connect",
+            vec![OscArg::String {
+                value: "desk-passcode-55".into(),
+            }],
+        )],
+        patch("127.0.0.1", 9000, NetworkProtocol::Udp),
+        Some(Arc::clone(&fake)),
+        true,
+    );
+    go(&mut s);
+    s.run(256);
+    s.settle_net();
+    assert_eq!(fake.sent().len(), 1);
+    let log = osc_out_log(&mut s);
+    assert_eq!(
+        log[0].message,
+        format!(
+            "/workspace/ABC/connect {} to Desk",
+            openlab_engine::osc::HIDDEN_PASSCODE
+        )
+    );
+    assert!(log.iter().all(|e| !e.message.contains("desk-passcode")));
 }
 
 #[test]

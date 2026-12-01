@@ -81,7 +81,9 @@ impl DocCx<'_> {
             Err(e) => return self.net_warning(cue, format!("message not sent: {e}")),
         };
         match self.doc.net.send(&patch, cue, packet) {
-            SendOutcome::Queued => {
+            // Only while the workspace's OSC output log is on (QLab's Logs tab tick); off, not
+            // even the text is built.
+            SendOutcome::Queued if self.doc.model.ws().settings.log_osc_out => {
                 // Address and arguments as the cue holds them, so the log shows what the desk
                 // was sent; a failed delivery is its own warning later.
                 let text = log_text_of(address, args.iter().map(osc_arg_text));
@@ -91,7 +93,7 @@ impl DocCx<'_> {
                     format!("{text} to {}", patch.name),
                 );
             }
-            SendOutcome::Suppressed => {}
+            SendOutcome::Queued | SendOutcome::Suppressed => {}
             SendOutcome::Refused(why) => {
                 self.net_warning(cue, format!("message to {} not sent: {why}", patch.name));
             }

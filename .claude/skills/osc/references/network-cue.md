@@ -41,7 +41,7 @@ Raw UDP/TCP string messages and OSC parameter fades are not implemented.
 - Each sender holds its own address snapshot, so a replaced sender's old worker never sees the new destination's.
 
 ## Show log
-A message handed to its destination's worker is one `osc_out` show-log record (address, arguments, `to <patch>`), limited to 50 per patch per 10 s. A message the override holds back or a refused one is not (the override has its own info line, a refusal its warning).
+While the workspace's `log_osc_out` setting is on (the Logs page's OSC sent tick; off in a new workspace, as in QLab), a message handed to its destination's worker is one `osc_out` show-log record (address, arguments, `to <patch>`; a `/connect`'s arguments hidden), limited to 50 per patch per 10 s. A message the override holds back or a refused one is not (the override has its own info line, a refusal its warning).
 
 ## Output override (PB-10)
 - `Request::SetOutputOverrides { network_disabled }` sets one engine-wide flag shared by every doc's `NetOut` and send threads, settable through any doc. It is in memory only: not in a show file, machine setting or undo step; a restarted engine starts with output on.

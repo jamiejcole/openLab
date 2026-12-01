@@ -12,7 +12,7 @@ use openlab_core::protocol::{
     ServerMessage, TransportAction,
 };
 use openlab_engine::control::offline::OfflineShow;
-use openlab_engine::control::{ControlConfig, Inbox, ManualClock};
+use openlab_engine::control::{ControlConfig, Inbox, ManualClock, OscLogTicket};
 use openlab_engine::diag::{LogLimits, LogSink, LogWriter, ShowLog};
 
 const T0: i64 = 1_700_000_000_000;
@@ -714,15 +714,32 @@ fn status_carries_the_newest_seq_so_a_push_lost_on_the_way_is_noticed() {
     assert_eq!(status.log_seq, seen + 1, "the client learns it missed one");
 }
 
+/// `messages` arrived from `source` as the OSC task reports them.
+fn received(source: &str, messages: Vec<String>) -> Inbox {
+    Inbox::OscReceived {
+        source: source.into(),
+        messages,
+        more: 0,
+        ticket: OscLogTicket::default(),
+    }
+}
+
+/// A workspace whose OSC input log is on (the Logs page's received tick).
+fn logging_in(cues: Vec<openlab_core::Cue>) -> openlab_core::Workspace {
+    let mut ws = workspace(cues);
+    ws.settings.log_osc_in = true;
+    ws
+}
+
 #[test]
 fn received_osc_messages_are_logged_with_address_and_arguments_even_when_unhandled() {
-    let ws = workspace(vec![]);
+    let ws = logging_in(vec![]);
     let (c, _clock) = timed(&ws);
     let mut s = show_with(ws, c);
-    s.deliver(Inbox::OscReceived {
-        source: "osc 10.0.0.9".into(),
-        messages: vec!["/go".into(), "/no/such/address 1 2.5 \"x\" true".into()],
-    });
+    s.deliver(received(
+        "osc 10.0.0.9",
+        vec!["/go".into(), "/no/such/address 1 2.5 \"x\" true".into()],
+    ));
     let log = events(&mut s);
     assert_eq!(kinds(&log), [LogKind::OscIn, LogKind::OscIn], "{log:#?}");
     assert_eq!(log[0].message, "/go");
@@ -734,25 +751,44 @@ fn received_osc_messages_are_logged_with_address_and_arguments_even_when_unhandl
     );
 }
 
+/// QLab 5 records OSC input only while its Logs tab's tick is on (manual p. 165), and starts
+/// with it off: a batch that reaches the control thread after the tick went off is not logged.
+#[test]
+fn received_osc_messages_are_not_logged_while_the_workspace_does_not_log_osc_input() {
+    let ws = workspace(vec![]);
+    assert!(!ws.settings.log_osc_in, "off in a new workspace");
+    let (c, _clock) = timed(&ws);
+    let mut s = show_with(ws, c);
+    s.deliver(received("osc 10.0.0.9", vec!["/go".into()]));
+    assert!(
+        !events(&mut s).iter().any(|e| e.kind == LogKind::OscIn),
+        "nothing recorded"
+    );
+}
+
 #[test]
 fn an_osc_flood_is_bounded_per_source_summarised_and_leaves_other_records_alone() {
     let path = wav(&dc(800, 0.5));
-    let ws = workspace(vec![audio(1, &path, 0)]);
+    let ws = logging_in(vec![audio(1, &path, 0)]);
     let (c, clock) = timed(&ws);
     let mut s = show_with(ws, c);
+    s.deliver(received(
+        "osc 10.0.0.9",
+        (0..400).map(|n| format!("/fader/{n} 0.5")).collect(),
+    ));
+    // Messages the OSC task counted but did not list count against the same allowance.
     s.deliver(Inbox::OscReceived {
         source: "osc 10.0.0.9".into(),
-        messages: (0..400).map(|n| format!("/fader/{n} 0.5")).collect(),
+        messages: vec![],
+        more: 25,
+        ticket: OscLogTicket::default(),
     });
     // The same address's trigger records and another source keep their own allowance.
     s.deliver(Inbox::Trigger {
         source: "osc 10.0.0.9".into(),
         detail: "transport go".into(),
     });
-    s.deliver(Inbox::OscReceived {
-        source: "osc 10.0.0.10".into(),
-        messages: vec!["/go".into()],
-    });
+    s.deliver(received("osc 10.0.0.10", vec!["/go".into()]));
     go(&mut s);
     let from = |log: &[LogEntry], kind: LogKind, who: &str| {
         log.iter()
@@ -772,8 +808,38 @@ fn an_osc_flood_is_bounded_per_source_summarised_and_leaves_other_records_alone(
     let log = events(&mut s);
     let summary = log
         .iter()
-        .find(|e| e.message.contains("350 more OSC message(s) not logged"))
+        .find(|e| e.message.contains("375 more OSC message(s) not logged"))
         .unwrap_or_else(|| panic!("{log:#?}"));
     assert_eq!(summary.kind, LogKind::OscIn);
     assert_eq!(summary.source.as_deref(), Some("osc 10.0.0.9"));
+}
+
+/// M4: OSC from hundreds of forged source addresses fills the OSC table only; a console's
+/// trigger records keep their own source name instead of being folded into "other sources".
+#[test]
+fn osc_from_many_forged_sources_does_not_crowd_triggers_out_of_their_own_sources() {
+    let ws = logging_in(vec![]);
+    let (c, _clock) = timed(&ws);
+    let mut s = show_with(ws, c);
+    for n in 0..600 {
+        s.deliver(received(
+            &format!("osc 10.9.{}.{}", n / 256, n % 256),
+            vec!["/x".into()],
+        ));
+    }
+    s.deliver(Inbox::Trigger {
+        source: "osc 192.0.2.7".into(),
+        detail: "transport go".into(),
+    });
+    let log = events(&mut s);
+    let trigger = log
+        .iter()
+        .find(|e| e.kind == LogKind::Trigger)
+        .unwrap_or_else(|| panic!("{log:#?}"));
+    assert_eq!(trigger.source.as_deref(), Some("osc 192.0.2.7"));
+    // The OSC table itself is still bounded: past 256 sources they share one entry.
+    assert!(
+        log.iter()
+            .any(|e| e.kind == LogKind::OscIn && e.source.as_deref() == Some("other sources"))
+    );
 }

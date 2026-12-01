@@ -139,6 +139,14 @@ pub enum WorkspaceSetting {
     CopyMediaOnAdd {
         value: bool,
     },
+    /// Whether the show log records the OSC messages received.
+    LogOscIn {
+        value: bool,
+    },
+    /// Whether the show log records the OSC messages this workspace's Network cues send.
+    LogOscOut {
+        value: bool,
+    },
 }
 
 /// The wire form of [`WorkspaceSetting::Hotkeys`]: every key present (`null` = no key) and no
@@ -271,6 +279,12 @@ impl WorkspaceSetting {
             Self::CopyMediaOnAdd { .. } => Self::CopyMediaOnAdd {
                 value: s.copy_media_on_add,
             },
+            Self::LogOscIn { .. } => Self::LogOscIn {
+                value: s.log_osc_in,
+            },
+            Self::LogOscOut { .. } => Self::LogOscOut {
+                value: s.log_osc_out,
+            },
         }
     }
 
@@ -290,6 +304,8 @@ impl WorkspaceSetting {
             Self::GoNeedsKeyUp { value } => s.go_needs_key_up = *value,
             Self::OscEnabled { value } => s.osc_enabled = *value,
             Self::CopyMediaOnAdd { value } => s.copy_media_on_add = *value,
+            Self::LogOscIn { value } => s.log_osc_in = *value,
+            Self::LogOscOut { value } => s.log_osc_out = *value,
         }
     }
 

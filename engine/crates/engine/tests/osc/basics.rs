@@ -22,12 +22,12 @@ use openlab_core::{
 };
 use openlab_engine::osc::{
     Address, CUE_VERBS, CueField, CuePattern, DecodeError, GLOBAL_MAX_FAILURES, GLOBAL_WINDOW,
-    LOCKOUT, MATCH_BUDGET, MAX_ARRAY_DEPTH, MAX_BAD_PASSCODES, MAX_BUNDLE_DEPTH, MAX_FRAME_BYTES,
-    MAX_KNOWN_IPS, MAX_MATCH_CHARS, MAX_MATCHES, MAX_MESSAGES_PER_PACKET, MAX_PACKET_BYTES,
-    MAX_PEERS, MAX_REPLIES_PER_CALL, MAX_REPLY_BYTES_PER_CALL, MAX_REPLY_JSON_BYTES,
-    MAX_UDP_DATAGRAM_BYTES, Osc, OscInput, OscShow, Outcome, Peer, Reply, SHAPES, SINGLE_DOC,
-    Sessions, SlipDecoder, SlipEvent, Target, UDP_IDLE, WORDS, decode_packet, encode_message,
-    parse_address, reply_message, slip_encode, upper,
+    HIDDEN_PASSCODE, LOCKOUT, MATCH_BUDGET, MAX_ARRAY_DEPTH, MAX_BAD_PASSCODES, MAX_BUNDLE_DEPTH,
+    MAX_FRAME_BYTES, MAX_KNOWN_IPS, MAX_MATCH_CHARS, MAX_MATCHES, MAX_MESSAGES_PER_PACKET,
+    MAX_PACKET_BYTES, MAX_PEERS, MAX_RECEIVED_LISTED_PER_CALL, MAX_REPLIES_PER_CALL,
+    MAX_REPLY_BYTES_PER_CALL, MAX_REPLY_JSON_BYTES, MAX_UDP_DATAGRAM_BYTES, Osc, OscInput, OscShow,
+    Outcome, Peer, Reply, SHAPES, SINGLE_DOC, Sessions, SlipDecoder, SlipEvent, Target, UDP_IDLE,
+    WORDS, decode_packet, encode_message, parse_address, reply_message, slip_encode, upper,
 };
 use proptest::prelude::*;
 use rosc::{OscMessage, OscPacket, OscTime, OscType};
@@ -243,12 +243,6 @@ fn s(text: &str) -> OscType {
 }
 
 const T0: Duration = Duration::from_secs(100);
-
-/// What came out apart from the list of what was received: "nothing happened".
-fn quiet(mut out: Outcome) -> Outcome {
-    out.received.clear();
-    out
-}
 
 /// Sends one message as a datagram and returns what came out.
 fn send(osc: &mut Osc, show: &Show, peer: Peer, now: Duration, m: &OscMessage) -> Outcome {
@@ -640,7 +634,7 @@ fn unknown_addresses_get_an_error_reply_and_unusable_ones_are_dropped_and_counte
     let long = format!("/{}", "a".repeat(300));
     for addr in ["/cue//start", "//go", "/a/b/c/d/e/f/g/h/i", long.as_str()] {
         let out = send(&mut osc, &show, udp(), T0, &msg(addr, vec![]));
-        assert_eq!(quiet(out), Outcome::default(), "{addr}");
+        assert_eq!(out, Outcome::default(), "{addr}");
     }
     assert_eq!(osc.stats().bad_address, 4);
     // A trailing slash is tolerated.
@@ -1340,7 +1334,7 @@ fn passcodes_of_other_lengths_do_not_match() {
 #[test]
 fn every_decoded_message_is_listed_as_received_whatever_became_of_it() {
     let show = Show::open();
-    let mut osc = quiet_osc();
+    let mut osc = logging_osc();
     let first = send(&mut osc, &show, udp(), T0, &msg("/go", vec![]));
     assert_eq!(first.received, ["/go"]);
     // Unknown address, odd arguments, and a repeat inside the duplicate window (dropped as a
@@ -1379,7 +1373,7 @@ fn every_decoded_message_is_listed_as_received_whatever_became_of_it() {
 #[test]
 fn a_hostile_address_or_argument_is_cut_in_the_received_text() {
     let show = Show::open();
-    let mut osc = quiet_osc();
+    let mut osc = logging_osc();
     let long = "x".repeat(20_000);
     let out = send(
         &mut osc,
@@ -1405,6 +1399,117 @@ fn a_hostile_address_or_argument_is_cut_in_the_received_text() {
         &msg("/many", vec![OscType::Int(123_456); 1000]),
     );
     assert!(many.received[0].chars().count() <= 243);
+    // A control character in the address is escaped as in a string argument: one message is
+    // one log line.
+    let out = send(
+        &mut osc,
+        &show,
+        udp(),
+        T0,
+        &msg("/a\nforged line\r/b", vec![s("x\ny")]),
+    );
+    assert_eq!(out.received, ["/a\\nforged line\\r/b \"x\\ny\""]);
+    assert!(!out.received[0].contains(['\n', '\r']));
+}
+
+/// An endpoint that lists what it receives, as while a workspace logs OSC input.
+fn logging_osc() -> Osc {
+    let mut osc = quiet_osc();
+    osc.set_log_received(true);
+    osc
+}
+
+#[test]
+fn received_messages_are_listed_only_while_logging_is_on() {
+    let show = Show::open();
+    let mut osc = quiet_osc();
+    let out = send(&mut osc, &show, udp(), T0, &msg("/go", vec![]));
+    assert!(out.received.is_empty() && out.received_more == 0);
+    assert_eq!(out.inputs.len(), 1, "handled all the same");
+    osc.set_log_received(true);
+    assert_eq!(
+        send(&mut osc, &show, udp(), T0, &msg("/go", vec![])).received,
+        ["/go"]
+    );
+    osc.set_log_received(false);
+    assert!(
+        send(&mut osc, &show, udp(), T0, &msg("/go", vec![]))
+            .received
+            .is_empty()
+    );
+}
+
+#[test]
+fn a_read_lists_at_most_its_share_of_received_messages_and_counts_the_rest() {
+    let show = Show::open();
+    let mut osc = logging_osc();
+    let mut decoder = SlipDecoder::default();
+    let frames: Vec<u8> = (0..MAX_RECEIVED_LISTED_PER_CALL + 36)
+        .flat_map(|n| slip_encode(&bytes(&msg(&format!("/fader/{n}"), vec![]))))
+        .collect();
+    let out = osc.handle_stream(tcp_peer(1), T0, &mut decoder, &frames, &show);
+    assert_eq!(out.received.len(), MAX_RECEIVED_LISTED_PER_CALL);
+    assert_eq!(out.received_more, 36);
+    assert_eq!(out.received[0], "/fader/0");
+}
+
+/// M1: a `/connect`'s argument is the passcode; the show log goes to a file, the app and crash
+/// reports, so no form of the address lists it, right or wrong, over UDP or TCP.
+#[test]
+fn a_connect_passcode_is_never_in_the_received_text() {
+    const CODE: &str = "s3cret-passcode-71";
+    let show = Show::with_passcode(CODE);
+    let mut osc = logging_osc();
+    let prefixed = format!("/workspace/{}/connect", upper(workspace()));
+    let long_prefix = format!("/workspace/{}/connect", "w".repeat(400));
+    let addresses = [
+        "/connect",
+        prefixed.as_str(),
+        "/connect/",
+        "/CONNECT",
+        "//connect",
+        long_prefix.as_str(),
+    ];
+    let mut texts = Vec::new();
+    for (n, address) in addresses.iter().enumerate() {
+        for code in ["wrong-guess-42", CODE] {
+            let peer = Peer::Udp(IpAddr::V4(Ipv4Addr::new(10, 0, 7, n as u8)));
+            let out = send(&mut osc, &show, peer, T0, &msg(address, vec![s(code)]));
+            texts.extend(out.received);
+            texts.extend(out.warnings);
+        }
+    }
+    let mut decoder = SlipDecoder::default();
+    let frame = slip_encode(&bytes(&msg("/connect", vec![s(CODE), OscType::Int(1)])));
+    let out = osc.handle_stream(tcp_peer(9), T0, &mut decoder, &frame, &show);
+    texts.extend(out.received);
+    assert_eq!(texts.len(), addresses.len() * 2 + 1, "{texts:?}");
+    for text in &texts {
+        assert!(
+            !text.contains(CODE) && !text.contains("wrong-guess"),
+            "{text}"
+        );
+    }
+    assert_eq!(texts[0], format!("/connect {HIDDEN_PASSCODE}"));
+    // The connect worked: hiding is the log's business only.
+    assert_eq!(
+        send(
+            &mut osc,
+            &show,
+            Peer::Udp(IpAddr::V4(Ipv4Addr::new(10, 0, 7, 0))),
+            T0,
+            &msg("/go", vec![])
+        )
+        .inputs
+        .len(),
+        1
+    );
+    // Without an argument there is nothing to hide, and an address that only ends in the
+    // letters is not a connect.
+    let bare = send(&mut osc, &show, udp(), T0, &msg("/connect", vec![]));
+    assert_eq!(bare.received, ["/connect"]);
+    let other = send(&mut osc, &show, udp(), T0, &msg("/reconnect", vec![s("x")]));
+    assert_eq!(other.received, ["/reconnect \"x\""]);
 }
 
 #[test]
@@ -2575,12 +2680,12 @@ fn an_identical_message_within_a_hundred_milliseconds_is_dropped_go_included() {
     // message that was handled (a dropped one does not renew it): handled. 150 ms: dropped.
     assert_eq!(send(&mut osc, &show, udp(), at(0), &go).inputs.len(), 1);
     assert_eq!(
-        quiet(send(&mut osc, &show, udp(), at(50), &go)),
+        send(&mut osc, &show, udp(), at(50), &go),
         Outcome::default()
     );
     assert_eq!(send(&mut osc, &show, udp(), at(100), &go).inputs.len(), 1);
     assert_eq!(
-        quiet(send(&mut osc, &show, udp(), at(150), &go)),
+        send(&mut osc, &show, udp(), at(150), &go),
         Outcome::default()
     );
     assert_eq!(osc.stats().duplicates_dropped, 2);
@@ -2589,11 +2694,11 @@ fn an_identical_message_within_a_hundred_milliseconds_is_dropped_go_included() {
     let out = send(&mut osc, &show, udp(), at(1000), &read);
     assert_eq!(out.replies.len(), 1);
     assert_eq!(
-        quiet(send(&mut osc, &show, udp(), at(1000), &read)),
+        send(&mut osc, &show, udp(), at(1000), &read),
         Outcome::default()
     );
     assert_eq!(
-        quiet(send(&mut osc, &show, udp(), at(1000), &read)),
+        send(&mut osc, &show, udp(), at(1000), &read),
         Outcome::default()
     );
     // 120 ms apart they are all handled.
@@ -2677,7 +2782,7 @@ fn an_unauthenticated_tcp_peer_may_send_only_small_frames_and_a_connected_one_la
     let big = |len: usize| slip_encode(&bytes(&msg("/cue/1/notes", vec![s(&"x".repeat(len))])));
     // Before `/connect`: a frame over 4 KiB is skipped and counted.
     let out = osc.handle_stream(tcp, T0, &mut decoder, &big(MAX_UNAUTH_FRAME_BYTES), &show);
-    assert_eq!(quiet(out), Outcome::default());
+    assert_eq!(out, Outcome::default());
     assert_eq!(osc.stats().oversize_frames, 1);
     let connect = slip_encode(&bytes(&msg("/connect", vec![s("1234")])));
     let out = osc.handle_stream(tcp, T0, &mut decoder, &connect, &show);
@@ -2689,7 +2794,7 @@ fn an_unauthenticated_tcp_peer_may_send_only_small_frames_and_a_connected_one_la
     assert_eq!(osc.stats().malformed, 0);
     // And one over 1 MiB is not.
     let out = osc.handle_stream(tcp, T0, &mut decoder, &big(MAX_FRAME_BYTES), &show);
-    assert_eq!(quiet(out), Outcome::default());
+    assert_eq!(out, Outcome::default());
     assert_eq!(osc.stats().oversize_frames, 2);
 }
 
@@ -3179,7 +3284,7 @@ fn a_huge_nesting_of_bundles_is_refused_without_overflowing_the_stack() {
     assert_eq!(decode_packet(&packet), Err(DecodeError::BundleTooDeep));
     let mut osc = quiet_osc();
     let out = osc.handle_datagram(udp(), T0, &packet, &Show::open());
-    assert_eq!(quiet(out), Outcome::default());
+    assert_eq!(out, Outcome::default());
     assert_eq!(osc.stats().malformed, 1);
 }
 
@@ -3249,7 +3354,7 @@ fn malformed_packets_are_counted_and_dropped() {
     let count = cases.len() as u64;
     for case in &cases {
         let out = osc.handle_datagram(udp(), T0, case, &show);
-        assert_eq!(quiet(out), Outcome::default(), "{case:?}");
+        assert_eq!(out, Outcome::default(), "{case:?}");
     }
     assert_eq!(osc.stats().malformed, count);
     assert_eq!(osc.stats().packets, count);
@@ -3262,7 +3367,7 @@ fn malformed_packets_are_counted_and_dropped() {
     // A datagram over what UDP can carry is malformed; a frame of that size over TCP is not.
     let before = osc.stats().malformed;
     let out = osc.handle_datagram(udp(), T0, &vec![0; MAX_PACKET_BYTES + 1], &show);
-    assert_eq!(quiet(out), Outcome::default());
+    assert_eq!(out, Outcome::default());
     assert_eq!(osc.stats().malformed, before + 1);
 }
 

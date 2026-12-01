@@ -1603,6 +1603,8 @@ fn any_settings() -> impl Strategy<Value = WorkspaceSettings> {
                 any::<bool>(),
                 any::<bool>(),
                 any::<bool>(),
+                any::<bool>(),
+                any::<bool>(),
             ),
         ),
     )
@@ -1620,6 +1622,8 @@ fn any_settings() -> impl Strategy<Value = WorkspaceSettings> {
                         go_needs_key_up,
                         osc_enabled,
                         copy_media_on_add,
+                        log_osc_in,
+                        log_osc_out,
                     ),
                 ),
             )| {
@@ -1639,6 +1643,8 @@ fn any_settings() -> impl Strategy<Value = WorkspaceSettings> {
                     go_needs_key_up,
                     osc_enabled,
                     copy_media_on_add,
+                    log_osc_in,
+                    log_osc_out,
                 }
             },
         )
@@ -2349,6 +2355,8 @@ fn a_file_without_the_basics_and_triggers_keys_loads_with_their_defaults() {
         "go_needs_key_up",
         "osc_enabled",
         "copy_media_on_add",
+        "log_osc_in",
+        "log_osc_out",
     ] {
         doc["workspace"]["settings"]
             .as_object_mut()
@@ -2370,6 +2378,8 @@ fn a_file_without_the_basics_and_triggers_keys_loads_with_their_defaults() {
     assert!(settings.auto_number_new_cues && settings.lock_playhead && settings.osc_enabled);
     assert!(settings.copy_media_on_add);
     assert!(!settings.go_needs_key_up);
+    // The show log records no OSC in or out until the operator asks (QLab starts with them off).
+    assert!(!settings.log_osc_in && !settings.log_osc_out);
 }
 
 /// A value that is not one of the colours (or not a boolean) is refused like any wrongly typed
