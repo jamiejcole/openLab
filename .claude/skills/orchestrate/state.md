@@ -23,12 +23,27 @@ Rules learned:
 - Before `make test-mac-local-only`, look at the screen (`screencapture`): a system dialog over the test window (a permission prompt, a crash reporter box) makes its drag and scroll tests fail. The orchestrator cannot answer those dialogs, so the owner clears them (2026-11-29).
 
 In flight 2026-11-30 (verify against git first):
-- Owner feedback round 3 (2026-11-30, 37 notes) → issues #879-#899 plus follow-ups #900, #902, #905, #910, #911, #913, #914. Owner decisions this session: features owner reported (#889 stage editor/warp/blends/masks, #890 pop-out inspector, #636 list window, #832 live fade preview, #891 Text cue, #892 playback rate) are in v0.1.0; video effects and carts stay v0.2; PB-06 whole-show load to time dropped (REQUIREMENTS edited locally, uncommitted — ride along in a PR); tree-diff picks filed (#895-#898; rest #899 v0.2); rotation fields show the cue's actual angles; CI shard step limit 45 (PR #912).
-- Owner 2026-12-01: combine reviewed branches into one PR so CI runs once. #918 merged 9f9f8af1 (CI step 45; #887 #888 #896 #911 #913 #914; #905 engine half). Next batch: #894 (worktree agent-ae3634e5053cd2d57, head 740c07f9, fix-checked, no High) (Opus agent merging main into it: conflicts in control/voices with #918's fades/refade; must keep both and re-test) + #898 (worktree agent-af83a4f884147a261, head 9b243d1b, fix-checked, no High; dropped M1 no real-engine fadeGeometry test, M2 pastedOntoFade duplicates setFadeLevelsFromTarget) + the local REQUIREMENTS.md PB-06 drop + this state file → one PR.
-- Next after those: #905 mac half (BLOCKED: owner QLab shot of a built-in fade with points drawn), #910 (OSC sent/received log rows), #891, #892, then #889 (stage editor grid/warp/blends/masks; big), #890 pop-out inspector, #636 list window (+#897's last item), #832 live fade preview. Owner questions open: list Cut/Copy/Paste semantics (Q880); the QLab fade shot. Usage 2026-12-01 ~10:50 Sydney: weekly 65%. Tree-diff: scratchpad/treediff (run.sh before release). Before a release: re-run tree-diff, full UI sweep, owner checks a build.
+- Owner feedback round 3 (2026-11-30, 37 notes) → issues #879-#899 plus follow-ups #900, #902, #905, #910, #911, #913, #914. Owner decisions this session: features owner reported (#889 stage editor/warp/blends/masks, #890 pop-out inspector, #636 list window, #832 live fade preview, #891 Text cue, #892 playback rate) are in v0.1.0;
+  - video effects and carts stay v0.2
+  - PB-06 whole-show load to time dropped (REQUIREMENTS edited locally, uncommitted — ride along in a PR)
+  - tree-diff picks filed (#895-#898
+  - rest #899 v0.2)
+  - rotation fields show the cue's actual angles
+  - CI shard step limit 45 (PR #912).
+- Owner 2026-12-01: combine reviewed branches into one PR so CI runs once. #918 merged 9f9f8af1 (CI step 45;
+  - #887 #888 #896 #911 #913 #914
+  - #905 engine half). Next batch: #894 (worktree agent-ae3634e5053cd2d57, head 740c07f9, fix-checked, no High) (Opus agent merging main into it: conflicts in control/voices with #918's fades/refade
+  - must keep both and re-test) + #898 (worktree agent-af83a4f884147a261, head 9b243d1b, fix-checked, no High
+  - dropped M1 no real-engine fadeGeometry test, M2 pastedOntoFade duplicates setFadeLevelsFromTarget) + the local REQUIREMENTS.md PB-06 drop + this state file → one PR.
+- Next after those: #905 mac half (BLOCKED: owner QLab shot of a built-in fade with points drawn), #910 (OSC sent/received log rows), #891, #892, then #889 (stage editor grid/warp/blends/masks;
+  - big), #890 pop-out inspector, #636 list window (+#897's last item), #832 live fade preview. Owner questions open: list Cut/Copy/Paste semantics (Q880)
+  - the QLab fade shot. Usage 2026-12-01 ~10:50 Sydney: weekly 65%. Tree-diff: scratchpad/treediff (run.sh before release). Before a release: re-run tree-diff, full UI sweep, owner checks a build.
 
 In flight 2026-11-29 ~22:50 Sydney (verify against git first):
 - #877 merged 92386ce0 (Closes #875 + settings-window fix + audit cleanup + docs). v0.1.0 milestone: 0 open. Worktrees removed. Policy-health line updated.
-- #878 merged 9021547c. Owner 2026-11-30: NO release/tag until they build and check it. Validation done: nightly dispatch run 46315655942 all green (#864 closed); local ui-full 2193 unit + 55/55 UI (3 first failed under a leftover crash dialog from the deliberate stage/diag crash tests; pass once dismissed). Recap .claude/feedback-recap-2026-11-30.md (48 fixed, 5 not a bug, 3 open + #876, 2 unclear). Owner pinged; waiting on their build check. Then: version bump PR 0.1.0 + tag only on their word.
+- #878 merged 9021547c. Owner 2026-11-30: NO release/tag until they build and check it. Validation done: nightly dispatch run 46315655942 all green (#864 closed);
+  - local ui-full 2193 unit + 55/55 UI (3 first failed under a leftover crash dialog from the deliberate stage/diag crash tests
+  - pass once dismissed). Recap .claude/feedback-recap-2026-11-30.md (48 fixed, 5 not a bug, 3 open + #876, 2 unclear). Owner pinged
+  - waiting on their build check. Then: version bump PR 0.1.0 + tag only on their word.
 - Watch tonight's nightly (#864: AppControllerTests one-off hang; VideoUITests fix landed in #877).
 
