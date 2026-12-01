@@ -5,8 +5,9 @@ import XCTest
 @testable import openLab
 
 /// The main inspector popped out into a window of its own and back in, against the real engine with the
-/// app's controller (the harness of `ListWindowTests`). Each test is one acceptance flow.
-extension ListWindowTests {
+/// app's controller (`ListWindowHarness`). Each test is one acceptance flow.
+@MainActor
+final class InspectorWindowTests: ListWindowHarness {
     private func clickPop() { wc.inspector.popButton.performClick(nil) }
 
     /// Checklist: Edit Mode, a cue selected, inspector shown → the pop-out button at the right of the tab bar →
@@ -50,12 +51,44 @@ extension ListWindowTests {
         wc.cueList.selectAsUser([intro, fade])
         XCTAssertEqual(popped.countLabel.stringValue, "2 selected cues")
         XCTAssertTrue(wc.inspector.isBatch, "common fields")
-        // The playhead moves (View > Move Playhead; a GO moves it the same way) and the selection with it.
+        // GO moves the playhead on, and the selection and the popped-out inspector with it.
         wc.cueList.selectAsUser([intro])
-        await assertEventually { self.store.playheads[self.list] == self.intro }
-        wc.cueList.setPlayhead(fade)
-        await assertEventually { self.wc.inspector.selection == [self.fade] }
+        // The click's move of the playhead is sent from a task: it goes out before the GO.
+        await settle()
+        _ = await store.client.send({ .request(id: $0, .listPatchMappings) })
+        await assertEventually { self.store.engineHeads[self.list] == self.intro }
+        keyDoc = app.windows.keys.first
+        await app.perform(.go)
+        try await real.advance(seconds: 0.05)
+        await assertEventually {
+            self.store.cueStates[self.intro]?.state == .running && self.store.playheads[self.list] == self.fade
+        }
+        await assertEventually("the inspector followed the playhead") { self.wc.inspector.selection == [self.fade] }
+        XCTAssertEqual(wc.cueList.selectedIDs(), [fade])
+        XCTAssertEqual(popped.window?.title, "Demo \u{2014} fade and stop Intro")
         XCTAssertEqual(popped.countLabel.stringValue, "1 selected cue")
+    }
+
+    /// The popped-out window cannot be made smaller than the docked inspector's least size (the least workspace
+    /// window's width, the inspector's least height), so its tabs draw whole as they do docked.
+    func testThePoppedOutInspectorKeepsTheDockedInspectorsLeastSize() async throws {
+        wc.cueList.selectAsUser([intro])
+        clickPop()
+        let popped = try XCTUnwrap(wc.inspectorWindow?.window)
+        XCTAssertEqual(popped.contentMinSize.width, try XCTUnwrap(wc.window).minSize.width)
+        XCTAssertEqual(
+            popped.contentMinSize.height,
+            WorkspaceWindowController.minInspectorHeight + InspectorWindowController.footerHeight)
+        XCTAssertGreaterThanOrEqual(popped.contentLayoutRect.width, popped.contentMinSize.width, "it opens no smaller")
+        // At that size the Basics tab's target row lies inside the inspector, as docked at the least window.
+        popped.setContentSize(popped.contentMinSize)
+        wc.inspector.tabView.selectTabViewItem(withIdentifier: "basics")
+        popped.contentView?.layoutSubtreeIfNeeded()
+        let path = wc.inspector.targetPath
+        XCTAssertFalse(path.isHiddenOrHasHiddenAncestor)
+        let frame = path.convert(path.bounds, to: wc.inspector.view)
+        XCTAssertGreaterThan(frame.width, 100, "the path keeps its room")
+        XCTAssertLessThanOrEqual(frame.maxX, wc.inspector.view.bounds.maxX + 0.5)
     }
 
     /// Checklist: popped out → a field is edited there → the cue's row redraws at once; Undo in either window
@@ -124,6 +157,7 @@ extension ListWindowTests {
         wc.cueList.selectAsUser([intro])
         clickPop()
         let popped = try XCTUnwrap(wc.inspectorWindow?.window)
+        // Closed with its window.
         guard case .success = await store.send(command: .setProperty(fade, .notes("unsaved"))) else {
             return XCTFail("edit")
         }
@@ -134,5 +168,23 @@ extension ListWindowTests {
         XCTAssertEqual(alerts.log.filter { $0.hasPrefix("unsaved:") }.count, 1, "asked to save once")
         XCTAssertFalse(popped.isVisible, "no orphan window")
         XCTAssertTrue(NSApp.windows.filter { $0.identifier?.rawValue == AX.inspectorWindow && $0.isVisible }.isEmpty)
+    }
+
+    /// Checklist (the same flow, by Quit): popped out with an unsaved change → Quit → one question to save,
+    /// and the inspector window goes with the workspace.
+    func testQuitWithThePoppedOutInspectorAsksToSaveOnce() async throws {
+        wc.cueList.selectAsUser([intro])
+        clickPop()
+        let popped = try XCTUnwrap(wc.inspectorWindow?.window)
+        guard case .success = await store.send(command: .setProperty(fade, .notes("unsaved"))) else {
+            return XCTFail("edit")
+        }
+        await assertEventually { self.store.document?.dirty == true }
+        alerts.saveChoices = [.dontSave]
+        let quits = await app.prepareToQuit()
+        XCTAssertTrue(quits, "the app may quit")
+        XCTAssertTrue(app.windows.isEmpty, "the quit closed the workspace")
+        XCTAssertEqual(alerts.log.filter { $0.hasPrefix("unsaved:") }.count, 1, "asked to save once")
+        XCTAssertFalse(popped.isVisible, "no orphan window")
     }
 }

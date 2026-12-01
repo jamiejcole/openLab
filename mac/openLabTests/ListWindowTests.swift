@@ -8,7 +8,7 @@ import XCTest
 /// with the app's controller. Each test is one acceptance flow: the sidebar's button or the list menu,
 /// GO or an edit in one window, and what the other window then draws.
 @MainActor
-final class ListWindowTests: XCTestCase {
+class ListWindowHarness: XCTestCase {
     var app: AppController!
     var real: TestEngine!
     var alerts: ScriptedAlerts!
@@ -16,8 +16,8 @@ final class ListWindowTests: XCTestCase {
     var keyWindowOverride: NSWindow?
     var saveURL: URL?
     var openURL: URL?
-    private let sessionScheduler = ManualScheduler()
-    private let quitScheduler = ManualScheduler()
+    let sessionScheduler = ManualScheduler()
+    let quitScheduler = ManualScheduler()
     var infoURL: URL!
 
     let list: ModelID = "00000000-0000-0000-0000-000000000001"
@@ -61,7 +61,7 @@ final class ListWindowTests: XCTestCase {
     var store: WorkspaceStore { wc.store }
 
     /// A new list named `name` holding one Memo cue, and the list's id.
-    private func addList(_ name: String) async throws -> ModelID {
+    func addList(_ name: String) async throws -> ModelID {
         let id = ModelID(UUID().uuidString.lowercased())
         guard case .success = await store.send(command: .addCueList(id: id, name: name, index: 1)) else {
             XCTFail("add list")
@@ -73,7 +73,7 @@ final class ListWindowTests: XCTestCase {
 
     /// Clicks the sidebar's Open in New Window button as the user does, with `id` the list shown.
     @discardableResult
-    private func openFromSidebar(_ id: ModelID) async throws -> ListWindowController {
+    func openFromSidebar(_ id: ModelID) async throws -> ListWindowController {
         wc.sidebar.view.layoutSubtreeIfNeeded()
         wc.cueList.showList(id)
         XCTAssertTrue(wc.sidebar.openInWindowButton.isEnabled)
@@ -88,6 +88,11 @@ final class ListWindowTests: XCTestCase {
         return cell?.label.stringValue
     }
 
+}
+
+/// CL-07, UI-03: the list window's acceptance flows on `ListWindowHarness`.
+@MainActor
+final class ListWindowTests: ListWindowHarness {
     // MARK: Opening
 
     /// Checklist: a list is picked in the sidebar → its open-in-window button → a second window shows that
@@ -115,6 +120,18 @@ final class ListWindowTests: XCTestCase {
         _ = opened.picker.target?.perform(opened.picker.action, with: opened.picker)
         XCTAssertEqual(opened.cueList.listID, other)
         XCTAssertEqual(wc.cueList.listID, list, "choosing a list in the second window leaves the first")
+    }
+
+    /// An empty list in a window of its own says so without pointing at a toolbar the window does not have.
+    func testAnEmptyListInItsOwnWindowSaysSoWithoutNamingAToolbar() async throws {
+        let empty = try await addList("Empty")
+        let opened = try XCTUnwrap(wc.openListWindow(empty))
+        await assertEventually { opened.cueList.listID == empty && opened.cueList.roots.isEmpty }
+        let label = try XCTUnwrap(opened.cueList.emptyLabel)
+        XCTAssertFalse(label.isHidden)
+        XCTAssertEqual(label.stringValue, loc("cuelist.empty.window"))
+        XCTAssertFalse(label.stringValue.contains("toolbar"))
+        XCTAssertEqual(wc.cueList.emptyLabel?.stringValue, loc("cuelist.empty"), "the main window keeps its own")
     }
 
     /// The same item in the list's right-click menu opens the window too (and one list is not opened twice).
@@ -152,6 +169,9 @@ final class ListWindowTests: XCTestCase {
             XCTAssertEqual(vc.displayState(intro).state, .running)
             XCTAssertTrue(vc.isPlayheadRow(fade), "the playhead is on the Fade in both windows")
         }
+        await assertEventually("the selection follows the playhead in both windows") {
+            self.wc.cueList.selectedIDs() == [self.fade] && opened.cueList.selectedIDs() == [self.fade]
+        }
         // And GO with the main window key fires on: the Fade runs, the playhead leaves it in both.
         keyWindowOverride = nil
         keyDoc = doc
@@ -162,6 +182,11 @@ final class ListWindowTests: XCTestCase {
         }
         XCTAssertFalse(wc.cueList.isPlayheadRow(fade))
         XCTAssertFalse(opened.cueList.isPlayheadRow(fade))
+        let head = store.playheads[list]
+        await assertEventually("and again in both windows") {
+            self.wc.cueList.selectedIDs() == head.map { [$0] } ?? []
+                && opened.cueList.selectedIDs() == head.map { [$0] } ?? []
+        }
     }
 
     /// GO addresses the list of the window the key is in: a second list in a window of its own fires that
@@ -193,6 +218,46 @@ final class ListWindowTests: XCTestCase {
         let back = await wc.editor.setCell("name", of: intro, text: "Overture")
         XCTAssertTrue(back)
         await assertEventually { (try? self.nameText(opened.cueList, self.intro)) == "Overture" }
+    }
+
+    /// Edit > Paste Cue Properties with a list window key, and the item of that window's row menu: the
+    /// sheet opens on the list window the command came from, not on the main window. Closing the list
+    /// window with the sheet up cancels it, so the next one can open.
+    func testPasteCuePropertiesFromAListWindowOpensItsSheetOnThatWindow() async throws {
+        wc.cuePasteboard = NSPasteboard.withUniqueName()
+        wc.pasteDefaults = try XCTUnwrap(UserDefaults(suiteName: "paste-\(UUID().uuidString)"))
+        let opened = try await openFromSidebar(list)
+        let copied = await wc.editor.copySelection(of: [intro])
+        XCTAssertTrue(copied)
+        opened.cueList.select([fade])
+        keyWindowOverride = opened.window
+        let delegate = AppDelegate()
+        delegate.appController = app
+        let item = try XCTUnwrap(
+            MainMenu.make().bar.items.compactMap(\.submenu).flatMap(\.items).first {
+                $0.action == #selector(AppDelegate.pasteCueProperties(_:))
+            })
+        XCTAssertTrue(delegate.validateMenuItem(item), "the item is on")
+        delegate.pasteCueProperties(item)
+        await assertEventually("the sheet is on the list window") { opened.window?.attachedSheet != nil }
+        XCTAssertNil(wc.window?.attachedSheet, "not on the main window")
+        XCTAssertFalse(delegate.validateMenuItem(item), "off while the sheet is up")
+        wc.pasteSheet?.cancel()
+        await assertEventually { opened.window?.attachedSheet == nil && self.wc.pasteSheet == nil }
+        // The list window's row menu.
+        let menu = NSMenu()
+        opened.cueList.prepareRowMenu(menu, row: opened.cueList.outlineView.row(forItem: opened.cueList.node(fade)))
+        let row = try XCTUnwrap(menu.items.first { $0.title == loc("menu.edit.pasteProperties") })
+        XCTAssertTrue(row.isEnabled)
+        _ = row.target?.perform(row.action, with: row)
+        await assertEventually("the row menu's sheet is on the list window") { opened.window?.attachedSheet != nil }
+        XCTAssertNil(wc.window?.attachedSheet)
+        opened.window?.close()
+        XCTAssertNil(wc.pasteSheet, "closing the window cancelled its sheet")
+        keyWindowOverride = nil
+        keyDoc = app.windows.keys.first
+        wc.cueList.select([fade])
+        XCTAssertTrue(delegate.validateMenuItem(item), "the next paste can open")
     }
 
     // MARK: Closing and Show Mode
