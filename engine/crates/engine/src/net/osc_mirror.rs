@@ -529,7 +529,9 @@ fn action_length(cue: &Cue, lengths: &HashMap<CueId, f64>) -> Option<f64> {
         CueKind::Wait { duration } | CueKind::Fade { duration, .. } => Some(*duration),
         // A Video cue's: its movie's length or its still's typed duration, as the engine
         // reports it (none while unknown, or for a still shown until stopped).
-        CueKind::Audio { .. } | CueKind::Video { .. } => lengths.get(&cue.id).copied(),
+        CueKind::Audio { .. } | CueKind::Video { .. } | CueKind::Text { .. } => {
+            lengths.get(&cue.id).copied()
+        }
         CueKind::Group { .. } => None,
         CueKind::Memo
         | CueKind::Start { .. }
@@ -567,6 +569,7 @@ fn kind_name(kind: &CueKind) -> &'static str {
         CueKind::Memo => "Memo",
         CueKind::Network { .. } => "Network",
         CueKind::Video { .. } => "Video",
+        CueKind::Text { .. } => "Text",
     }
 }
 

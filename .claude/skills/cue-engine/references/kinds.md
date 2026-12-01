@@ -70,6 +70,13 @@ A running Wait takes an edited duration (`broken-and-edits.md`); its pending aut
 - A Fade cue may target it (it fades its sound's levels as an Audio cue's; a cue without sound has no voice to fade) and so may a Devamp cue; preview is a timed one: its run id is the preview's own, the binary tells the action's length (`ActionLength`) and the preview ends that long after its start, less what it had played before a Pause All (a still with no duration stays until stopped); the show run of the same cue ending leaves its preview's picture alone, and Panic fades it as any preview.
 - Its sound's patch problems (`no_patch`, `patch_missing`, `device_unavailable`) count only while the binary has told its file has sound (`Input::MediaSound`).
 
+## Text cue (core side, CT-05)
+- A still picture of its text, shown until stopped: GO, stop, panic, fades and previews are a still Video cue's (`Act::Voice`; the binary plays it on the stage host, `control/pictures.rs` `plays`). No length (`CueLengths` none), no sound, no file, nothing probed.
+- Problems: `no_stage`, `stage_missing` as a Video cue's; `missing_font { font }` while the binary has reported the font missing (`Input::FontStatus { fonts: [(name, missing)] }`, from the stage host's `check_fonts` answer; a font never reported counts as there); `invalid_size` from `TextStyle::size_invalid` (width and line count alone: never true for a picture that would play).
+- A Fade cue targets it: its picture values move (opacity, position, scale, rotation) and "stop target when done" stops it; it has no levels (`CueKind::levels()` none), so only its picture values are candidates (`fade.rs`).
+- Its geometry edits follow while it is up (`live_levels.rs`); its text and style are read when it starts.
+
 ## Display name
 `Cue::display_name`: the stored `name` if non-empty; else for an Audio or Video cue with media, the file name with its extension (last `/`-separated component of the stored `MediaRef`, as stored: no case or Unicode-form change; a backslash is a file-name character); else empty.
+A Text cue with no `name` shows its text's first line, at most 64 characters (`text_cue_name`).
 Assigning or relinking a file never writes `name`, so a named cue keeps its name and an unnamed one follows the file. OSC `/cue/{n}/name` returns the stored name. Shared fixture `engine/fixtures/display_name.json` is used by the Rust and Swift tests.

@@ -234,6 +234,7 @@
 "cue.type.disarm" = "Disarm";
 "cue.type.network" = "Network";
 "cue.type.video" = "Video";
+"cue.type.text" = "Text";
 
 "cuelist.label" = "Cue list";
 "cuelist.col.number" = "Number";
@@ -309,6 +310,7 @@
 "paste.category.io" = "Output";
 "paste.category.levels" = "Levels";
 "paste.category.geometry" = "Video geometry";
+"paste.category.text" = "Text";
 "paste.category.fade" = "Fade curve";
 "paste.category.mode" = "Group mode";
 "paste.category.loadTime" = "Load time";
@@ -335,6 +337,7 @@
 "paste.property.stage" = "Stage";
 "paste.property.levels" = "Main, output and routing levels";
 "paste.property.videoGeometry" = "Placement, size, turn, crop and opacity";
+"paste.property.textStyle" = "Text, font, colours, alignment, width and line spacing";
 "paste.property.fadeGeometry" = "Picture values to fade, and the path";
 "paste.property.fadeCurve" = "Curve shape";
 "paste.property.fadeMode" = "Absolute or relative";
@@ -948,6 +951,8 @@
 "problem.no_stage" = "No stage is chosen. Choose one on the I/O tab.";
 "problem.no_patch" = "Its file has sound but no output patch is chosen. Choose one on the I/O tab.";
 "problem.stage_missing" = "Its stage was deleted. Choose another stage on the I/O tab.";
+"problem.missing_font" = "Its font, {font}, is not installed on this Mac. Install it, or choose another font on the Text tab; the cue keeps the font's name meanwhile.";
+"problem.invalid_size" = "The picture its text makes is too large to draw. Make the font smaller, the width narrower or the text shorter on the Text tab.";
 "problem.started_broken" = "It was started while broken and has been fixed since; it runs normally next time.";
 
 "warning.unknown" = "This warning has no description in this version of openLab. Check the log for details.";
@@ -1197,6 +1202,31 @@
 "inspector.io.audioCodec.vorbis" = "Vorbis";
 "inspector.io.audioCodec.opus" = "Opus";
 "inspector.io.audioCodec.other" = "Other codec";
+/* A Text cue's Text and Video FX tabs (CT-05) */
+"inspector.tab.text" = "Text";
+"inspector.tab.videoFx" = "Video FX";
+"inspector.videoFx.none" = "There are no video effects to set yet.";
+"inspector.text.editor" = "Text";
+"inspector.text.font" = "Font, size and style";
+"inspector.text.fontMissing" = "%@ is not installed; shown in another font";
+"inspector.text.colour" = "Text colour";
+"inspector.text.background" = "Background colour";
+"inspector.text.noBackground" = "No background colour";
+"inspector.text.align" = "Alignment";
+"inspector.text.align.left" = "Align left";
+"inspector.text.align.centre" = "Centre";
+"inspector.text.align.justified" = "Justify";
+"inspector.text.align.right" = "Align right";
+"inspector.text.width" = "Width:";
+"inspector.text.auto" = "auto";
+"inspector.text.widthRefused" = "The width is a number of pixels above zero, or auto.";
+"inspector.text.size" = "%d×%d";
+"inspector.text.size.ax" = "Picture size in pixels";
+"inspector.text.sizeInvalid" = "invalid size";
+"inspector.text.spacing" = "Line Spacing:";
+"inspector.text.spacingRefused" = "The line spacing is a number from 0.1 to 10.";
+"inspector.text.preview" = "Preview:";
+"inspector.text.refused" = "That text or style was refused.";
 /* A Video cue's Geometry tab (VID-04) */
 "inspector.tab.geometry" = "Geometry";
 "inspector.geometry.mode" = "Placement";

@@ -11,7 +11,9 @@ import os
 enum Icon: CaseIterable {
     // Cue kinds (the toolbar and the cue list's type column).
     case kindAudio, kindGroup, kindMemo, kindWait, kindFade, kindStart, kindStop, kindPause, kindLoad
-    case kindReset, kindDevamp, kindGoTo, kindTarget, kindArm, kindDisarm, kindNetwork, kindVideo
+    case kindReset, kindDevamp, kindGoTo, kindTarget, kindArm, kindDisarm, kindNetwork, kindVideo, kindText
+    // The Text tab's alignment buttons.
+    case alignLeft, alignCentre, alignJustified, alignRight
     // A Group cue's icon follows its mode (the timeline mode uses `kindGroup`).
     case kindGroupPlaylist, kindGroupEnter, kindGroupNext, kindGroupRandom
     // Cue states (UI-04: each state the list marks has its own shape; a wait shows the running mark, as QLab).
@@ -60,6 +62,7 @@ enum Icon: CaseIterable {
         case .kindDisarm: return "kind-disarm"
         case .kindNetwork: return "kind-network"
         case .kindVideo: return "kind-video"
+        case .kindText: return "kind-text"
         case .kindGroupPlaylist: return "kind-group-playlist"
         case .kindGroupEnter: return "kind-group-enter"
         case .kindGroupNext: return "kind-group-next"
@@ -107,6 +110,7 @@ enum Icon: CaseIterable {
         case .videoStage: return "video-stage"
         case .reservedPopOut: return "reserved-pop-out"
         case .transportPanic, .activeCuePause, .activeCueResume, .targetFileMissing: return nil
+        case .alignLeft, .alignCentre, .alignJustified, .alignRight: return nil
         }
     }
 
@@ -116,6 +120,10 @@ enum Icon: CaseIterable {
         case .activeCuePause: return "pause.fill"
         case .activeCueResume: return "play.fill"
         case .targetFileMissing: return "trash"
+        case .alignLeft: return "text.alignleft"
+        case .alignCentre: return "text.aligncenter"
+        case .alignJustified: return "text.justify"
+        case .alignRight: return "text.alignright"
         default: return nil
         }
     }

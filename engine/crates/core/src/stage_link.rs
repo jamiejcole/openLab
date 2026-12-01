@@ -18,10 +18,15 @@ use crate::video::{
     MAX_REGIONS, MAX_ROUTES, MAX_STAGES, RouteScaling, rotation_ok, route_side_ok, side_ok,
 };
 use crate::video_geometry::{PictureParam, PictureRamp, VideoGeometry};
+use crate::video_probe::MAX_VIDEO_PIXELS;
+use crate::video_text::{
+    MAX_FONT_NAME_BYTES, MAX_FONT_SIZE, MAX_LINE_SPACING, MAX_TEXT_CUE_BYTES, MIN_FONT_SIZE,
+    MIN_LINE_SPACING, TextAlign, TextStyle, font_name_problem, parse_text_colour,
+};
 use crate::video_timing::{PictureFades, PlanPass, picture_run_ok};
 
 /// The link version both ends speak; a stage host answering another version is not used.
-pub const LINK_VERSION: u32 = 14;
+pub const LINK_VERSION: u32 = 15;
 /// Longest line either end accepts, newline excluded: enough for a `stages` set of
 /// [`MAX_LINK_STAGES`] stages of [`MAX_REGIONS`] regions each whose monitor titles are all
 /// [`MAX_TEXT_BYTES`] long, and [`MAX_LINK_ROUTES`] routes whose display ids and guide names are
@@ -43,6 +48,8 @@ pub const MAX_PROBE_POINTS: usize = 64;
 pub const MAX_PATH_BYTES: usize = 4096;
 /// Most pictures (Video cues' runs) the stage host holds at once: far more than any show plays.
 pub const MAX_PICTURES: usize = 256;
+/// Most font names one `check_fonts` carries.
+pub const MAX_CHECK_FONTS: usize = 256;
 /// Highest sample rate a `clock` may name (the engine's own limit).
 pub const MAX_CLOCK_RATE: u32 = 384_000;
 
@@ -89,7 +96,14 @@ pub enum ToStage {
         offset: f64,
         /// How it sits on its stage, how opaque and on which layer (VID-04).
         geometry: VideoGeometry,
+        /// A Text cue's picture: with it `file` is empty and the stage host draws the text
+        /// into a still of its own (CT-05).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        text: Option<Box<TextPicture>>,
     },
+    /// Which of these fonts (PostScript names) this machine does not have, answered by `fonts`
+    /// with the same names. Asked for the fonts Text cues name.
+    CheckFonts { fonts: Vec<String> },
     /// The picture's geometry changed (an edit while it is up): it is drawn so from the next
     /// frame, its run untouched.
     Geometry {
@@ -182,6 +196,67 @@ pub enum ToStage {
     /// and frames.
     #[cfg(feature = "test-support")]
     AdvanceMediaClock { ms: u64 },
+}
+
+/// A Text cue's picture as the stage host draws it (CT-05): the text in one font and size, its
+/// colours, alignment, width and line spacing. The picture is as wide as `width`, or as the text;
+/// as tall as the lines.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TextPicture {
+    pub text: String,
+    pub font: String,
+    pub font_size: f64,
+    pub text_colour: [u8; 3],
+    /// Behind the text; `None`: clear.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background: Option<[u8; 3]>,
+    pub align: TextAlign,
+    /// Pixels; `None`: as wide as the text.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<u32>,
+    pub line_spacing: f64,
+}
+
+impl TextPicture {
+    /// The picture a Text cue's style draws, or `None` where it cannot be one (a colour that is
+    /// not `#rrggbb`, a width beyond any picture): the cue is broken or repaired before then.
+    pub fn of(style: &TextStyle) -> Option<Self> {
+        let width = match style.width {
+            None => None,
+            Some(w) if w.is_finite() && w > 0.0 && w <= f64::from(MAX_VIDEO_PIXELS) => {
+                Some(w.round().max(1.0) as u32)
+            }
+            Some(_) => return None,
+        };
+        Some(Self {
+            text: style.text.clone(),
+            font: style.font.clone(),
+            font_size: style.font_size,
+            text_colour: parse_text_colour(&style.text_colour)?,
+            background: match &style.background {
+                None => None,
+                Some(b) => Some(parse_text_colour(b)?),
+            },
+            align: style.align,
+            width,
+            line_spacing: style.line_spacing,
+        })
+    }
+
+    fn is_valid(&self) -> bool {
+        self.text.len() <= MAX_TEXT_CUE_BYTES
+            && !self.text.contains('\0')
+            && font_name_problem(&self.font).is_none()
+            && self.font.len() <= MAX_FONT_NAME_BYTES
+            && self.font_size.is_finite()
+            && (MIN_FONT_SIZE..=MAX_FONT_SIZE).contains(&self.font_size)
+            && self.align != TextAlign::Invalid
+            && self
+                .width
+                .is_none_or(|w| (1..=MAX_VIDEO_PIXELS).contains(&w))
+            && self.line_spacing.is_finite()
+            && (MIN_LINE_SPACING..=MAX_LINE_SPACING).contains(&self.line_spacing)
+    }
 }
 
 /// One stage as the stage host draws it.
@@ -290,6 +365,11 @@ pub enum FromStage {
     /// send a load again to a stage host that started after one died with it still opening.
     PictureOpened {
         picture: u64,
+    },
+    /// The answer to `check_fonts`: of the names asked, the ones this machine does not have.
+    Fonts {
+        checked: Vec<String>,
+        missing: Vec<String>,
     },
     /// A picture could not be opened, decoded or drawn: it is gone from its stage.
     PictureFailed {
@@ -506,13 +586,32 @@ fn check_to_stage(message: &ToStage) -> Result<(), LinkError> {
         ToStage::Clock { rate, .. } if *rate == 0 || *rate > MAX_CLOCK_RATE => {
             Err(LinkError::Invalid("clock rate out of range"))
         }
-        ToStage::Load { file, offset, .. }
-            if file.is_empty()
-                || file.len() > MAX_PATH_BYTES
-                || file.chars().any(char::is_control)
-                || !offset_ok(*offset) =>
+        // A text picture has no file; a file picture has one.
+        ToStage::Load {
+            file,
+            offset,
+            text: None,
+            ..
+        } if file.is_empty()
+            || file.len() > MAX_PATH_BYTES
+            || file.chars().any(char::is_control)
+            || !offset_ok(*offset) =>
         {
             Err(LinkError::Invalid("bad picture file or offset"))
+        }
+        ToStage::Load {
+            file,
+            offset,
+            text: Some(text),
+            ..
+        } if !file.is_empty() || !offset_ok(*offset) || !text.is_valid() => {
+            Err(LinkError::Invalid("bad text picture"))
+        }
+        ToStage::CheckFonts { fonts }
+            if fonts.len() > MAX_CHECK_FONTS
+                || fonts.iter().any(|f| font_name_problem(f).is_some()) =>
+        {
+            Err(LinkError::Invalid("bad font names"))
         }
         ToStage::Load { geometry, .. } | ToStage::Geometry { geometry, .. }
             if !geometry.is_valid() =>
@@ -647,6 +746,16 @@ fn check_from_stage(message: &FromStage) -> Result<(), LinkError> {
         FromStage::Log { message, .. } if !message_ok(message) => {
             Err(LinkError::Invalid("bad log message"))
         }
+        FromStage::Fonts { checked, missing }
+            if checked.len() > MAX_CHECK_FONTS
+                || missing.len() > MAX_CHECK_FONTS
+                || checked
+                    .iter()
+                    .chain(missing)
+                    .any(|f| font_name_problem(f).is_some()) =>
+        {
+            Err(LinkError::Invalid("bad font names"))
+        }
         FromStage::PictureFailed { reason, .. } if !text_ok(reason) => {
             Err(LinkError::Invalid("bad picture failure reason"))
         }
@@ -725,6 +834,92 @@ pub fn read_line(input: &mut impl BufRead, buf: &mut Vec<u8>) -> std::io::Result
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A text picture and a font check are refused when they are out of the limits, on either
+    /// end of the link, whatever a hostile or broken peer sends.
+    #[test]
+    fn a_bad_text_picture_or_font_check_is_refused() {
+        let good = TextPicture::of(&TextStyle::default()).unwrap();
+        let load = |text: TextPicture, file: &str| ToStage::Load {
+            picture: 1,
+            stage: StageId(uuid::Uuid::from_u128(1)),
+            file: file.into(),
+            still: true,
+            offset: 0.0,
+            geometry: VideoGeometry::default(),
+            text: Some(Box::new(text)),
+        };
+        assert!(decode_to_stage(encode(&load(good.clone(), "")).unwrap().as_bytes()).is_ok());
+        let bad = [
+            load(good.clone(), "/a/file.png"),
+            load(
+                TextPicture {
+                    font_size: 5000.0,
+                    ..good.clone()
+                },
+                "",
+            ),
+            load(
+                TextPicture {
+                    width: Some(0),
+                    ..good.clone()
+                },
+                "",
+            ),
+            load(
+                TextPicture {
+                    width: Some(MAX_VIDEO_PIXELS + 1),
+                    ..good.clone()
+                },
+                "",
+            ),
+            load(
+                TextPicture {
+                    line_spacing: f64::NAN,
+                    ..good.clone()
+                },
+                "",
+            ),
+            load(
+                TextPicture {
+                    text: "x".repeat(MAX_TEXT_CUE_BYTES + 1),
+                    ..good.clone()
+                },
+                "",
+            ),
+            load(
+                TextPicture {
+                    font: String::new(),
+                    ..good.clone()
+                },
+                "",
+            ),
+            ToStage::CheckFonts {
+                fonts: vec!["a".into(); MAX_CHECK_FONTS + 1],
+            },
+            ToStage::CheckFonts {
+                fonts: vec!["bad\nname".into()],
+            },
+        ];
+        for m in bad {
+            let line = encode(&m).unwrap();
+            assert!(decode_to_stage(line.as_bytes()).is_err(), "{m:?}");
+        }
+        // An alignment that is none of ours is read, then refused.
+        let line = encode(&load(good, "")).unwrap().replace("centre", "bogus");
+        assert!(decode_to_stage(line.as_bytes()).is_err());
+        let too_many = FromStage::Fonts {
+            checked: Vec::new(),
+            missing: vec!["a".into(); MAX_CHECK_FONTS + 1],
+        };
+        assert!(decode_from_stage(encode(&too_many).unwrap().as_bytes()).is_err());
+        // A style that cannot be a picture (a width past any picture) makes none.
+        let wide = TextStyle {
+            width: Some(1e7),
+            ..TextStyle::default()
+        };
+        assert!(TextPicture::of(&wide).is_none());
+    }
     use uuid::Uuid;
 
     /// A pipe read that a signal interrupts is read again: the line comes through whole and
@@ -839,6 +1034,19 @@ mod tests {
                 still: false,
                 offset: 1.5,
                 geometry: VideoGeometry::default(),
+                text: None,
+            },
+            ToStage::Load {
+                picture: 5,
+                stage: stage(1),
+                file: String::new(),
+                still: true,
+                offset: 0.0,
+                geometry: VideoGeometry::default(),
+                text: Some(Box::new(TextPicture::of(&TextStyle::default()).unwrap())),
+            },
+            ToStage::CheckFonts {
+                fonts: vec!["Helvetica-Bold".into(), "Zapfino".into()],
             },
             ToStage::Geometry {
                 picture: 4,
@@ -901,6 +1109,10 @@ mod tests {
             FromStage::Pong { seq: 7 },
             FromStage::StoodBack { seq: 3 },
             FromStage::PictureOpened { picture: 3 },
+            FromStage::Fonts {
+                checked: vec!["Helvetica-Bold".into(), "Zapfino".into()],
+                missing: vec!["Zapfino".into()],
+            },
             FromStage::MonitorClosed { stage: stage(1) },
             FromStage::PictureFailed {
                 picture: 3,

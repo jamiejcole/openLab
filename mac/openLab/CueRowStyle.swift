@@ -109,6 +109,7 @@ enum CueKindStyle {
         "target": (.kindTarget, "cue.type.target"), "arm": (.kindArm, "cue.type.arm"),
         "disarm": (.kindDisarm, "cue.type.disarm"),
         "network": (.kindNetwork, "cue.type.network"), "video": (.kindVideo, "cue.type.video"),
+        "text": (.kindText, "cue.type.text"),
     ]
 
     static func kindLabel(_ type: String) -> String { kinds[type].map { loc($0.labelKey) } ?? type }

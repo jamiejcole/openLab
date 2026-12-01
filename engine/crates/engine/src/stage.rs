@@ -243,6 +243,11 @@ pub enum StageEvent {
     PictureOpened {
         picture: u64,
     },
+    /// Which of the fonts asked about (`check_fonts`) the stage host does not have.
+    Fonts {
+        checked: Vec<String>,
+        missing: Vec<String>,
+    },
     /// A Video cue's picture could not be opened, decoded or drawn; it is gone from its stage.
     PictureFailed {
         picture: u64,
@@ -827,6 +832,7 @@ impl Supervisor {
             FromStage::PictureFailed { picture, reason } => {
                 StageEvent::PictureFailed { picture, reason }
             }
+            FromStage::Fonts { checked, missing } => StageEvent::Fonts { checked, missing },
             FromStage::Log { .. } if r.logs >= MAX_LOGS_PER_SECOND => return,
             FromStage::Log { level, message } => {
                 r.logs += 1;

@@ -70,7 +70,7 @@ cue, and the cue shows as broken where it cannot run.
 | An Audio cue's `patch` or a Network cue's `destination` does not exist | Warning; the cue shows as broken |
 | A play count (§5) that is not a whole number 0 to 4294967295 or `"skip"` | Refused (wrong type) |
 | Every slice of an Audio or Video cue inside its trims has the play count `"skip"` | Loads as it is, no warning; the cue shows as broken (`nothing_plays`) once its file is read |
-| A Video cue's `stage` does not exist | Warning (`StageMissing`); kept, and the cue shows as broken. A `stage` of `null` ("none") loads quietly and the cue shows as broken |
+| A Video or Text cue's `stage` does not exist | Warning (`StageMissing`); kept, and the cue shows as broken. A `stage` of `null` ("none") loads quietly and the cue shows as broken |
 | Two output routes with one id, or two regions (of any stages) with one id | Refused (`DuplicateRouteId`, `DuplicateRegionId`) |
 | An output route's size outside 1 to 30000, or its rotation not 0, 90, 180 or 270 | Warning (`RouteSize`, `RouteRotation`); the size clamped, the rotation set to 0 |
 | More than 64 output routes, or more than 16 regions on a stage | Warning (`TooManyRoutes`, `TooManyRegions`); the extra ones dropped |
@@ -112,7 +112,7 @@ cue, and the cue shows as broken where it cannot run.
 | A workspace, cue list, patch or network patch name over 1024 characters or with a control character other than a newline, or a network host over 253 bytes or with one, or a network interface name that is not 1 to 15 ASCII letters, digits and `. _ - :` | Warning (`InvalidName`, one per kind of field); kept as it is, so the show opens; commands refuse such a new value, and undo restores a loaded one |
 | Settings outside their ranges (§4.2), or an auto-number increment that is not greater than 0 | Warning; clamped (an invalid increment becomes 1) |
 
-Valid targets: a Fade cue targets an Audio, Video or Group cue; a Devamp cue targets an Audio cue or a
+Valid targets: a Fade cue targets an Audio, Video, Text or Group cue; a Devamp cue targets an Audio cue or a
 Playlist group; a Target cue targets a cue that targets a cue, other than a Fade; every other
 targeting cue may target any cue except itself.
 
@@ -377,6 +377,23 @@ manual p. 209). A video's length is not stored; it comes from the file.
 | `audio_track` | whole number, 0 or more | Which of the file's audio tracks plays, counted from 0 in file order. A number the file does not have plays its first track, with an `audio_track_missing` warning. |
 
 A sound key missing from a file is its default (`patch` `null`, `levels` at unity with no outputs or crosspoints, `audio_track` 0). A geometry key missing from a file is its default (fill stage, fit, no move, scale 1, locked, upright, no crop, anchor at the centre, opacity 1, layer 1000, smooth). Out of range: clamped (not finite: the default) with an `InvalidValue` warning naming the field. A time-and-loops key missing from a file is its default (no trims, no fades or slices, played once, not held); out of range they warn and are repaired as an Audio cue's (§3).
+
+**`text`** — draws styled text on a stage (CT-05; QLab 5 manual pp. 222-224). The stage host draws the text into a picture (one font at one size) that sits on the stage as a Video cue's does and stays until the cue is stopped (a Fade cue's *stop target when done* too); it has no length of its own and no sound.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `stage` | stage id or `null` | As a Video cue's: `null` is "none" and the cue shows as broken (`no_stage`); a stage the workspace lacks warns `StageMissing` and shows broken (`stage_missing`). |
+| geometry fields | as `video` | `fill_stage`, `fill_style`, `translation`, `scale`, `scale_locked`, `orientation`, `crop`, `anchor`, `opacity`, `layer`, `smooth`: stored, loaded and checked exactly as a Video cue's (the picture is the text's, at its own pixel size in custom mode). |
+| `text` | string | The words; lines are separated by `\n`. At most 32768 bytes, no NUL. Default `"Text"`. |
+| `font` | string | The font's PostScript name, kept as chosen even where this machine has no such font (the cue then shows broken, `missing_font`, until the font is installed or another is chosen). 1 to 256 bytes, no control characters. Default `"Helvetica-Bold"`. |
+| `font_size` | number | Pixels, 1 to 1000. Default 72. |
+| `text_colour` | `"#rrggbb"` | Default `"#ffffff"`. |
+| `background` | `"#rrggbb"` or `null` | Behind the text, filling the picture; `null` (default) is clear, so the stage's own black shows through. |
+| `align` | `"left"`, `"centre"`, `"justified"` or `"right"` | How the lines sit in the picture's width. Default `"centre"`. |
+| `width` | pixels or `null` | The picture's width; lines wrap inside it. `null` (default): as wide as the text. Above zero and at most 10000000; a width past 16384 is kept and shows the cue broken (`invalid_size`). |
+| `line_spacing` | number | A multiple of the font's line height, 0.1 to 10. Default 1. |
+
+A key missing from a file is its default. A value out of its limit loads with an `InvalidValue` warning naming the field and a safe stand-in: a number at the end of its range (not finite: its default), a `text` over its limit cut at a character, a colour that is not `#rrggbb` its default (a `background` none), an unknown `align` the default, a `width` that is not above zero automatic. A cue is broken (`invalid_size`) when the picture its text makes cannot be a picture a stage plays, judged from its width and its count of lines at the least height a line has (`font_size` times `line_spacing`); the stage host refuses one it cannot draw at the start (the cue breaks as a picture that fails).
 
 **`network`** — sends one OSC message.
 

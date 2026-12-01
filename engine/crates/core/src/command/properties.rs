@@ -85,7 +85,9 @@ impl CueProperty {
                 _ => return None,
             },
             Self::Stage { .. } => match &cue.kind {
-                CueKind::Video { stage, .. } => Self::Stage { value: *stage },
+                CueKind::Video { stage, .. } | CueKind::Text { stage, .. } => {
+                    Self::Stage { value: *stage }
+                }
                 _ => return None,
             },
             Self::Destination { .. } => match &cue.kind {
@@ -164,7 +166,7 @@ impl CueProperty {
                 _ => return false,
             },
             Self::Stage { value } => match &mut cue.kind {
-                CueKind::Video { stage, .. } => *stage = *value,
+                CueKind::Video { stage, .. } | CueKind::Text { stage, .. } => *stage = *value,
                 _ => return false,
             },
             Self::Destination { value } => match &mut cue.kind {

@@ -96,7 +96,9 @@ impl CueEngine {
         let picture_curve = RampCurve::of_fade(curve, AudioDomain::Linear, limits.min_db);
         let candidates: Vec<&Cue> = match &target_model.kind {
             // A Video cue's sound fades as an Audio cue's.
-            CueKind::Audio { .. } | CueKind::Video { .. } => vec![target_model],
+            CueKind::Audio { .. } | CueKind::Video { .. } | CueKind::Text { .. } => {
+                vec![target_model]
+            }
             // A group fades the cues with sound inside it (any depth) that are playing now.
             CueKind::Group { .. } => group::descendants(target_model)
                 .into_iter()
@@ -121,9 +123,11 @@ impl CueEngine {
             if !seen.insert(c.id) {
                 continue;
             }
-            let Some(base) = c.kind.levels() else {
+            // A Text cue has a picture and no sound: only its picture values move.
+            let base = c.kind.levels();
+            if base.is_none() && !matches!(c.kind, CueKind::Text { .. }) {
                 continue;
-            };
+            }
             let outputs = level::cue_outputs(ws, &c.kind);
             let wanted =
                 level::fade_targets(levels, &c.kind, outputs, (!relative).then_some(limits));
@@ -160,7 +164,7 @@ impl CueEngine {
                     .levels
                     .get(&param)
                     .map(|l| l.value(start))
-                    .or_else(|| level::model_gain(base, param, outputs))
+                    .or_else(|| base.and_then(|b| level::model_gain(b, param, outputs)))
                     .unwrap_or(0.0);
                 // Relative: the level moves by the fade's dB from where it is now (so a silent
                 // level stays silent and is left alone), within the workspace limits.
@@ -209,7 +213,9 @@ impl CueEngine {
             // A picture's values: only of a Video cue the Fade names itself (a group's Fade moves
             // levels only).
             let moves = match &c.kind {
-                CueKind::Video { geometry, .. } if c.id == target => {
+                CueKind::Video { geometry, .. } | CueKind::Text { geometry, .. }
+                    if c.id == target =>
+                {
                     picture_moves(run, geometry, picture, path, relative, (start, pass))
                 }
                 _ => Vec::new(),
@@ -247,7 +253,8 @@ impl CueEngine {
                 cx.out.push(level::with_shape(ramp, &level, from));
                 run.levels.insert(param, level);
                 if run.geometry.is_none()
-                    && let CueKind::Video { geometry, .. } = &c.kind
+                    && let CueKind::Video { geometry, .. } | CueKind::Text { geometry, .. } =
+                        &c.kind
                 {
                     run.geometry = Some(*geometry);
                 }
@@ -554,7 +561,7 @@ impl CueEngine {
 pub(super) fn loops_forever(ws: &Workspace, kind: &CueKind) -> bool {
     matches!(kind, CueKind::Fade { path, target: Some(target), .. }
         if path.loops()
-            && matches!(ws.find_cue(*target).map(|c| &c.kind), Some(CueKind::Video { .. })))
+            && matches!(ws.find_cue(*target).map(|c| &c.kind), Some(CueKind::Video { .. } | CueKind::Text { .. })))
 }
 
 /// One value of a picture a Fade moves: from `from` to `to`, about `turn` (a `Rotation`) or

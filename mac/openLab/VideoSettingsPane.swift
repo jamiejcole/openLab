@@ -1407,7 +1407,7 @@ final class VideoSettingsPane: NSObject, NSTextFieldDelegate {
         var found: [String] = []
         func walk(_ cues: [Cue]) {
             for cue in cues {
-                if cue.kindType == "video", cue.raw["kind"]?["stage"]?.stringValue == stage.raw {
+                if cue.hasPicture, cue.raw["kind"]?["stage"]?.stringValue == stage.raw {
                     found.append(WarningRows.cueLabel(cue, name: model.listName(cue)))
                 }
                 walk(cue.children)

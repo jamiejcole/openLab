@@ -5,7 +5,7 @@ import Foundation
 /// The cue kinds the toolbar and Cues menu can add (the model's kinds that need no choice first;
 /// Audio takes the first audio patch and Network the first network patch).
 enum NewCueKind: String, CaseIterable, Sendable {
-    case audio, video, group, memo, wait, fade, start, stop, pause, load, reset, devamp, goto, target, arm, disarm
+    case audio, video, text, group, memo, wait, fade, start, stop, pause, load, reset, devamp, goto, target, arm, disarm
     case network
 
     var titleKey: String { "cue.type.\(rawValue)" }
@@ -41,6 +41,9 @@ enum NewCueKind: String, CaseIterable, Sendable {
                 "patch": patch.map { .string($0.id.raw) } ?? .null, "levels": Self.defaultLevels(patch: patch),
                 "audio_track": .int(0),
             ]) { a, _ in a }
+        // The stage like a Video cue's; its text and style are the engine's defaults (QLab 5 manual p. 222: a
+        // short placeholder word on a transparent background).
+        case .text: fields["stage"] = stage.map { .string($0.raw) } ?? .null
         case .group:
             fields.merge(["mode": .object(["type": .string("timeline")]), "children": .array([])]) { a, _ in a }
         case .memo: break

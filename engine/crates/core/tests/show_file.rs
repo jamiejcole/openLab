@@ -53,8 +53,12 @@ fn example_older() -> Workspace {
     for list in &mut ws.cue_lists {
         // Cue-list numbers are an optional key only the current example has.
         list.number = None;
-        list.cues
-            .retain(|c| !matches!(c.kind, CueKind::Video { .. } | CueKind::Target { .. }));
+        list.cues.retain(|c| {
+            !matches!(
+                c.kind,
+                CueKind::Video { .. } | CueKind::Text { .. } | CueKind::Target { .. }
+            )
+        });
     }
     for output in ws.patches.iter_mut().flat_map(|p| p.outputs.iter_mut()) {
         output.name.clear();
@@ -116,6 +120,7 @@ fn kind_name(kind: &CueKind) -> &'static str {
         CueKind::Memo => "memo",
         CueKind::Network { .. } => "network",
         CueKind::Video { .. } => "video",
+        CueKind::Text { .. } => "text",
     }
 }
 
@@ -140,7 +145,7 @@ fn golden_fixture_loads_cleanly_and_covers_every_cue_kind_and_group_mode() {
             }
         });
     }
-    assert_eq!(kinds.len(), 17, "{kinds:?}");
+    assert_eq!(kinds.len(), 18, "{kinds:?}");
     modes.sort_by_key(|d| format!("{d:?}"));
     modes.dedup();
     assert_eq!(modes.len(), 5);

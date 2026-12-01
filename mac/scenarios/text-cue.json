@@ -1,0 +1,85 @@
+{
+  "about": "The Text cue (#891): the Text tab with the default placeholder, a styled two-line cue (right-aligned, colours, width and spacing), the I/O tab with the stage row alone, the Geometry tab with the text as its preview, the Video FX tab, and the broken states (missing font, invalid size, no stage).",
+  "show": "text-cues.openlab",
+  "displays": "V1:1920x1080",
+  "steps": [
+    {
+      "advance": 0.3
+    },
+    {
+      "select": "1"
+    },
+    {
+      "tab": "text"
+    },
+    {
+      "shot": "text-default"
+    },
+    {
+      "tab": "basics"
+    },
+    {
+      "shot": "basics"
+    },
+    {
+      "tab": "io"
+    },
+    {
+      "shot": "io"
+    },
+    {
+      "tab": "geometry"
+    },
+    {
+      "shot": "geometry-fill-stage"
+    },
+    {
+      "tab": "videoFx"
+    },
+    {
+      "shot": "video-fx"
+    },
+    {
+      "select": "2"
+    },
+    {
+      "tab": "text"
+    },
+    {
+      "shot": "text-styled"
+    },
+    {
+      "tab": "geometry"
+    },
+    {
+      "shot": "geometry-custom"
+    },
+    {
+      "advance": 0.1
+    },
+    {
+      "select": "3"
+    },
+    {
+      "tab": "text"
+    },
+    {
+      "shot": "text-missing-font"
+    },
+    {
+      "select": "4"
+    },
+    {
+      "shot": "text-invalid-size"
+    },
+    {
+      "select": "5"
+    },
+    {
+      "tab": "io"
+    },
+    {
+      "shot": "io-no-stage"
+    }
+  ]
+}

@@ -145,6 +145,8 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
     /// A Video cue's rows of the I/O tab.
     let videoIO = VideoIOControls()
     let geometry = GeometryControls()
+    /// The Text cue's Text tab.
+    let textPanel = TextPanel()
     var outputPatchIDs: [ModelID] = []
     var outputPatchNames: [String] = []
     /// The patch menu ends with a separator and "none" (built for a Video cue).
@@ -542,10 +544,14 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         let network = networkTab(row: row, column: column)
         let io = ioTab(row: row, column: column)
         let geometryItem = geometryTab()
+        let textItem = textTab()
+        let videoFxItem = videoFxTab()
         let fadeGeometryItem = fadeGeometryTab()
         buildLevelsTabs()
         buildTimeLoopsTab()
-        for i in [item, triggers, devamp, network, io, geometryItem, fadeGeometryItem, newTarget]
+        for i in [
+            item, triggers, devamp, network, io, geometryItem, fadeGeometryItem, newTarget, textItem, videoFxItem,
+        ]
             + [modeItem, loadTimeItem, levelsItem, curveItem, fadeLevelsItem, timeLoopsItem].compactMap({ $0 })
         {
             if let id = i.identifier as? String { tabItems[id] = i }
@@ -1137,6 +1143,7 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         renderNetwork(cue, model: model)
         renderIO(cue, model: model)
         renderGeometry(cueForKindEdit ?? cue, model: model)
+        renderText(cueForEdit ?? cue)
         renderLevels(cueForEdit ?? cue, model: model)
         renderFadeGeometry(cueForKindEdit ?? cue, model: model)
         renderTimeLoops(cueForEdit ?? cue)
@@ -1198,6 +1205,7 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         fadeGeometry.isLocked = isLocked
         timeLoops.isLocked = isLocked
         geometry.isLocked = isLocked
+        textPanel.isLocked = isLocked
         if shownCueList != nil { _ = renderCueList() }
         if isLocked, !stale.isEmpty { render(force: stale) }
     }

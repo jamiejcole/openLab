@@ -43,7 +43,7 @@ mod sequence;
 use std::collections::BTreeMap;
 
 use openlab_core::protocol::LogLevel;
-use openlab_core::stage_link::ToStage;
+use openlab_core::stage_link::{TextPicture, ToStage};
 use openlab_core::video_probe::ProbeReport;
 
 use super::media::Probe;
@@ -335,6 +335,8 @@ struct Plays {
     /// What a movie's plan is built on (its length as media on the engine's clock, or the
     /// probe of the audio track its sound plays), and its time and loops.
     movie: Option<(MediaInfo, VideoTiming)>,
+    /// A Text cue's picture, which the stage host draws itself (no file).
+    text: Option<Box<TextPicture>>,
 }
 
 /// A movie's plan at `rate` from the top of its action, and the action's length (`None` if it
@@ -956,6 +958,26 @@ fn seconds(samples: SampleTime, rate: u32) -> f64 {
 impl DocCx<'_> {
     /// What `cue` plays, if it is a Video cue whose file has been probed and plays.
     fn plays(&self, cue: CueId) -> Result<Plays, Refused> {
+        // A Text cue has no file to probe: the stage host draws its text. One that cannot be a
+        // picture (its size is beyond any stage) is the cue's own problem and never gets here.
+        if let Some(CueKind::Text {
+            stage: Some(stage),
+            geometry,
+            style,
+        }) = self.cue(cue).map(|c| &c.kind)
+        {
+            let text = TextPicture::of(style).ok_or(Refused::Failed("invalid size"))?;
+            return Ok(Plays {
+                path: String::new(),
+                still: true,
+                stage: *stage,
+                geometry: *geometry,
+                length: None,
+                still_fades: PictureFades::NONE,
+                movie: None,
+                text: Some(Box::new(text)),
+            });
+        }
         let Some(CueKind::Video {
             media: Some(media),
             stage: Some(stage),
@@ -995,6 +1017,7 @@ impl DocCx<'_> {
                         .unwrap_or_else(|| picture_info(d, self.eng.rate)),
                     (**timing).clone(),
                 )),
+                text: None,
             },
             ProbeReport::Still { .. } => Plays {
                 path,
@@ -1009,6 +1032,7 @@ impl DocCx<'_> {
                     restart: None,
                 },
                 movie: None,
+                text: None,
             },
             ProbeReport::Missing | ProbeReport::Unsupported { .. } => {
                 return Err(Refused::Failed("its file cannot be played"));
@@ -1044,7 +1068,10 @@ impl DocCx<'_> {
                 .held
                 .iter()
                 .any(|h| h.doc == self.doc.id && h.cue == cue)
-            || matches!(self.cue(cue).map(|c| &c.kind), Some(CueKind::Video { .. }))
+            || matches!(
+                self.cue(cue).map(|c| &c.kind),
+                Some(CueKind::Video { .. } | CueKind::Text { .. })
+            )
     }
 
     /// `cue` in the workspace, found through the media catalog's cue index (not a walk of
@@ -1076,7 +1103,9 @@ impl DocCx<'_> {
                     return None;
                 };
                 match self.cue(l.cue).map(|c| &c.kind) {
-                    Some(CueKind::Video { geometry, .. }) if geometry != sent => {
+                    Some(CueKind::Video { geometry, .. } | CueKind::Text { geometry, .. })
+                        if geometry != sent =>
+                    {
                         Some((*id, *geometry))
                     }
                     _ => None,
@@ -1836,6 +1865,7 @@ impl DocCx<'_> {
             still: plays.still,
             offset: at_file.min(openlab_core::MAX_TIME),
             geometry: plays.geometry,
+            text: plays.text,
         };
         Ok((load, plays.length, plays.still))
     }
@@ -1998,11 +2028,11 @@ impl DocCx<'_> {
     /// Whether picture `id` is still of what `cue` plays now: the same file, probed and
     /// playable (a file changed since it was loaded is not).
     fn still_plays(&self, id: u64, cue: CueId) -> bool {
-        let loaded = match self.eng.pictures.live.get(&id).map(|l| &l.load) {
-            Some(ToStage::Load { file, .. }) => file.as_str(),
+        let (loaded, text) = match self.eng.pictures.live.get(&id).map(|l| &l.load) {
+            Some(ToStage::Load { file, text, .. }) => (file.as_str(), text),
             _ => return false,
         };
-        matches!(self.plays(cue), Ok(p) if p.path == loaded)
+        matches!(self.plays(cue), Ok(p) if p.path == loaded && p.text == *text)
     }
 
     /// Plays the run's picture from sample `at`, `offset` into its action; `late` is how much

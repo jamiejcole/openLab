@@ -14,6 +14,13 @@ Built so far: stages with regions, output routes and their per-machine display a
 Probing Video cues' files and playing their pictures on stages in step with the engine's clock are built (below), and the app's Video cue (toolbar, drops, I/O tab; skill `mac-app`). Geometry is built (below), time and loops (below) and the sound of a movie's audio track through the mixer (below; the app's Levels tab, sound-format line, track and patch pop-ups: skill `mac-app`). Fade cues on pictures are built (below).
 HAP, HAP Alpha and HAP Q movies play (below). Monitor windows are built (below). Not built: HAP's other flavours (HAP Q Alpha and the rest), effects and blend modes, and fading the rate.
 
+## Text cues (CT-05)
+- A Text cue (`CueKind::Text { stage, geometry, style }`, `core/video_text.rs`) is a picture the stage host draws from text: `load` carries `text` (`TextPicture`) with an empty `file`, the host renders it with AppKit's string drawing into its own bitmap (`platform/mac/text.rs`, `Picture::drawn`) and from then it is a still: geometry, ramps, fades, stop and unload are the Video cue's.
+  The stage host is the only process that draws, so the app only measures and previews the text for its own panels (`TextSpec`).
+- Fonts: the engine asks the stage host once per font name (`check_fonts` / `fonts`, `control/fonts.rs`; only cues an edit touched, everything again when a stage host starts) and feeds `Input::FontStatus`; a cue in a missing font is broken (`missing_font`), keeps the stored name, draws nothing at GO. A font lost between the check and the start draws in the system font.
+- A picture no stage plays (`picture_size_plays`) is refused before anything is allocated: `invalid size`. Text edited while its picture is up shows at the next start; its geometry follows at once.
+- Tests: `video_cues.rs` (the stage read back by colour: text, background, alignment, width, fades, missing font, invalid size), `text.rs` unit tests, `core/tests/commands_video.rs` and `validation.rs` (limits on every path).
+
 ## Must not break
 - A stage with keep-black on and its black up (below) shows black over each of its regions' places on their routes' connected displays whenever nothing plays on it, never a frozen frame (VID-12). The stage host draws that black while it runs; in its gaps (the engine's death until a relaunched engine's stage host is up, a stage host crash or kill until its relaunch, about 150 ms, the whole `retry_after` pause after repeated crashes) the app's black backstop shows instead (below).
 - The engine links no GUI framework and no video decoder. Everything that touches windows, displays, the GPU or (later) media is in `openlab-stage`, so a crash or hang there never stops sound.

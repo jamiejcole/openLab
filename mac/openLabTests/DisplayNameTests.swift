@@ -116,4 +116,21 @@ final class DisplayNameTests: XCTestCase {
         let (typed, mt) = try unnamedAudio(media: "/s/b.wav", name: "Typed")
         XCTAssertEqual(InspectorEdit.display(.name, cue: typed, model: mt), "Typed")
     }
+
+    /// A Text cue with no name is named after its text's first line, at most 64 characters, as core names it
+    /// (`display_name`); a typed name wins.
+    func testATextCueIsNamedAfterItsTextsFirstLine() throws {
+        func text(_ text: String, name: String = "") throws -> Cue {
+            try Cue(
+                json: .object([
+                    "id": .string("c1"), "name": .string(name),
+                    "kind": .object(["type": .string("text"), "text": .string(text)]),
+                ]))
+        }
+        XCTAssertEqual(try text("Text").displayName, "Text")
+        XCTAssertEqual(try text("Interval\nBack at 8:15").displayName, "Interval")
+        XCTAssertEqual(try text("").displayName, "")
+        XCTAssertEqual(try text(String(repeating: "\u{6295}", count: 100)).displayName.count, 64)
+        XCTAssertEqual(try text("Interval", name: "Act two").displayName, "Act two")
+    }
 }
