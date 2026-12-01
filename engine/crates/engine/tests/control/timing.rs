@@ -736,3 +736,52 @@ fn a_small_block_keeps_its_floor_below_the_window() {
     s.run(2000);
     assert_eq!(first_nonzero(&s.channel(0)), Some(at + 1000));
 }
+
+/// GO as OSC `/go` or a socket message reaches the control loop (the same transport action): with a
+/// half-second double-GO interval, GOs a second apart each start the next cue and none is ignored;
+/// the log's limit of five trigger lines per source per ten seconds changes nothing about that.
+#[test]
+fn goes_a_second_apart_each_start_the_next_cue_and_two_close_together_are_one() {
+    let path = wav(&dc(100, 0.5));
+    let mut ws = workspace((1..=5).map(|n| audio(n, &path, 0)).collect());
+    ws.settings.min_go_interval = 0.5;
+    let mut s = show(ws);
+    s.run(BLOCK);
+    let _ = s.take_outbound();
+    for n in 1..=5u128 {
+        go(&mut s);
+        s.run(u64::from(RATE));
+        let msgs = s.take_outbound();
+        assert!(
+            states(&msgs, id(n))
+                .iter()
+                .any(|st| st.0 == WireCueState::Running),
+            "GO {n} started cue {n}"
+        );
+        assert!(
+            !warnings(&msgs)
+                .iter()
+                .any(|w| matches!(w, WireWarning::GoIgnored { .. })),
+            "GO {n} is not ignored"
+        );
+    }
+
+    // Two GOs 0.2 s apart: the second is a double GO and starts nothing.
+    let mut ws = workspace((1..=2).map(|n| audio(n, &path, 0)).collect());
+    ws.settings.min_go_interval = 0.5;
+    let mut s = show(ws);
+    s.run(BLOCK);
+    let _ = s.take_outbound();
+    go(&mut s);
+    s.run(u64::from(RATE) / 5);
+    go(&mut s);
+    s.run(u64::from(RATE));
+    let msgs = s.take_outbound();
+    assert!(
+        warnings(&msgs)
+            .iter()
+            .any(|w| matches!(w, WireWarning::GoIgnored { .. })),
+        "the second GO is ignored"
+    );
+    assert!(states(&msgs, id(2)).is_empty(), "cue 2 never started");
+}

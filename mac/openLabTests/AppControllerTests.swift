@@ -759,6 +759,42 @@ final class AppControllerTests: XCTestCase {
         XCTAssertTrue(transports(.panic).isEmpty, "the app-scope panic message, not transport: panic")
     }
 
+    /// Esc while the key map's Capture field waits for a key cancels the wait and is still the panic: one
+    /// panic goes out and the action's key is unchanged.
+    func testEscDuringAKeyCaptureCancelsItAndStillPanics() async throws {
+        keyDoc = "1"
+        let wc = try XCTUnwrap(app.windows["1"])
+        let sc = wc.settingsWindow
+        await sc.present().value
+        sc.tabs.selectTabViewItem(withIdentifier: "keys")
+        let field = try XCTUnwrap(sc.keyFields[.editNotes])
+        app.isRecordingKey = { sc.window?.firstResponder is HotkeyRecorder }
+        sc.keyCaptureButtons[.editNotes]?.performClick(nil)
+        XCTAssertTrue(sc.window?.firstResponder === field, "waiting for a key")
+        let esc = try escEvent()
+        XCTAssertTrue(app.handleKeyDown(esc) === esc, "passed on to the field")
+        field.keyDown(with: esc)  // the window gives it to the field
+        await assertEventually("the Esc panicked") { panics().count == 1 }
+        XCTAssertTrue(sc.window?.firstResponder !== field, "the capture is cancelled")
+        XCTAssertEqual(wc.store.model?.hotkey(.editNotes)?["key"]?.stringValue, "o", "the key is unchanged")
+    }
+
+    /// A key captured for an action is that action's key at once: pressing it does what the action does.
+    func testACapturedKeyFiresItsAction() async throws {
+        keyDoc = "1"
+        let wc = try XCTUnwrap(app.windows["1"])
+        let sc = wc.settingsWindow
+        app.isRecordingKey = { sc.window?.firstResponder is HotkeyRecorder }
+        sc.keyCaptureButtons[.pauseAll]?.performClick(nil)
+        try XCTUnwrap(sc.keyFields[.pauseAll]).keyDown(with: try keyEvent("j"))
+        await assertEventually("the engine holds J") {
+            wc.store.model?.hotkey(.pauseAll)?["key"]?.stringValue == "j"
+        }
+        await assertEventually("the app reads J") { self.app.frontKeys.chord(for: .pauseAll) == KeyChord("j") }
+        XCTAssertNil(app.handleKeyDown(try keyEvent("j")), "taken")
+        await assertEventually { !transports(.pauseAll).isEmpty }
+    }
+
     /// The Select Cue prompt has no Cancel button: Command-W (and its close control) closes it without a
     /// panic, where Esc is the panic key. The key goes through the key monitor, then the window's key
     /// equivalents, as the app dispatches it.

@@ -332,8 +332,14 @@ impl Mixer {
                 entry,
                 frames,
             } => {
-                if let Some(v) = self.voice_mut(voice) {
+                let Mixer { voices, outbox, .. } = self;
+                if let Some(v) = voices.iter_mut().find(|v| v.is_active() && v.id == voice) {
                     v.end_at(entry, frames);
+                    outbox.emit(Event::Refaded {
+                        voice,
+                        at: t,
+                        refade: v.refade,
+                    });
                 }
             }
             CommandKind::PauseVoice { voice } => {

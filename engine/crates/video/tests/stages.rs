@@ -250,10 +250,11 @@ fn a_stage_on_its_chosen_display_shows_black_and_then_the_test_card() {
 }
 
 /// A new workspace on a Mac with two displays has one stage, "Stage 1", on the main display
-/// (the first listed): with its pixel size, shown on it on this machine, keeping black, and
+/// (the first listed) and a route for each display (#887): with its pixel size, shown on it on
+/// this machine, keeping black, and
 /// hidden until a picture plays on it (#708), so no display is covered before then.
 #[test]
-fn a_new_workspace_has_one_stage_on_the_main_display() {
+fn a_new_workspace_has_one_stage_on_the_main_display_and_a_route_for_each_display() {
     let mut c: ControlConfig = config(&workspace(vec![]));
     c.stage_host = Some(virtual_host());
     let mut s = OfflineShow::empty(mixer_config(), c).unwrap();
@@ -275,7 +276,7 @@ fn a_new_workspace_has_one_stage_on_the_main_display() {
             .iter()
             .map(|e| e.mapping.as_ref().map(|m| m.display.as_str()))
             .collect::<Vec<_>>(),
-        [Some("V1")]
+        [Some("V1"), Some("V2")]
     );
     assert!(entries.iter().all(|e| e.state == Some(RouteState::Hidden)));
     let (_, stages) = route_displays(&mut s);

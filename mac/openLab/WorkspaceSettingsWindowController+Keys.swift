@@ -15,7 +15,7 @@ extension WorkspaceSettingsWindowController {
             let stack = NSStackView(views: [heading] + rows + footer)
             stack.orientation = .vertical
             stack.alignment = .leading
-            stack.spacing = 4
+            stack.spacing = 2
             // Each row takes the column's width, so its name and reason wrap within it.
             for row in rows { row.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true }
             return stack
@@ -77,14 +77,28 @@ extension WorkspaceSettingsWindowController {
             })
         keyFields[key] = field
 
-        let clear = NSButton(title: "", target: self, action: #selector(keyClearClicked(_:)))
-        clear.image = NSImage(systemSymbolName: "xmark.circle", accessibilityDescription: loc("settings.keys.clear"))
-        clear.isBordered = false
-        clear.imagePosition = .imageOnly
-        clear.identifier = NSUserInterfaceItemIdentifier(key.rawValue)
+        let capture = NSButton(
+            title: loc("settings.keys.capture"), target: self, action: #selector(keyCaptureClicked(_:)))
+        let clear = NSButton(title: loc("settings.keys.clear"), target: self, action: #selector(keyClearClicked(_:)))
+        for button in [capture, clear] {
+            button.bezelStyle = .roundRect
+            button.controlSize = .small
+            button.font = .systemFont(ofSize: 11)
+            button.identifier = NSUserInterfaceItemIdentifier(key.rawValue)
+            button.setContentHuggingPriority(.required, for: .horizontal)
+            button.setContentCompressionResistancePriority(.required, for: .horizontal)
+        }
+        capture.setAX(
+            "\(AX.settingsKeys)-capture-\(key.rawValue)", label: String(format: loc("settings.keys.captureKey"), title))
         clear.setAX(
             "\(AX.settingsKeys)-clear-\(key.rawValue)", label: String(format: loc("settings.keys.clearKey"), title))
-        clear.setContentHuggingPriority(.required, for: .horizontal)
+        // A pushed Capture button is the one whose field waits for a key.
+        capture.setButtonType(.pushOnPushOff)
+        field.onWaiting = { [weak capture] waiting in
+            capture?.state = waiting ? .on : .off
+            capture?.title = loc(waiting ? "settings.keys.waiting" : "settings.keys.capture")
+        }
+        keyCaptureButtons[key] = capture
         keyClearButtons[key] = clear
 
         let name = NSTextField(wrappingLabelWithString: title)
@@ -106,7 +120,7 @@ extension WorkspaceSettingsWindowController {
         for label in [name, reason] { label.widthAnchor.constraint(equalTo: words.widthAnchor).isActive = true }
         words.setHuggingPriority(NSLayoutConstraint.Priority(1), for: .horizontal)
 
-        let row = NSStackView(views: [field, clear, words])
+        let row = NSStackView(views: [field, capture, clear, words])
         row.orientation = .horizontal
         row.alignment = .firstBaseline
         row.distribution = .fill  // the words take what the field and button leave
@@ -119,8 +133,9 @@ extension WorkspaceSettingsWindowController {
     func renderKeys(_ keys: [WorkspaceKey: KeyChord], refusal: KeyRefusal?) {
         let enabled = model.store.model != nil
         for (key, field) in keyFields {
-            if window?.firstResponder !== field { field.stringValue = keys[key]?.display ?? "" }
+            field.show(keys[key]?.keyMapDisplay ?? "")
             field.isEnabled = enabled
+            keyCaptureButtons[key]?.isEnabled = enabled
             keyClearButtons[key]?.isEnabled = enabled && keys[key] != nil
             let reason = keyReasons[key]
             reason?.stringValue = refusal?.key == key ? refusal?.text ?? "" : ""
@@ -150,6 +165,19 @@ extension WorkspaceSettingsWindowController {
             lastDrawn = nil
             render()
         }
+    }
+
+    /// Ends any wait for a key (the page changed, the window lost focus): the keys come back as the
+    /// workspace has them.
+    func endKeyCapture() {
+        guard let field = window?.firstResponder as? HotkeyRecorder, keyFields.values.contains(field) else { return }
+        window?.makeFirstResponder(nil)
+    }
+
+    @objc private func keyCaptureClicked(_ sender: NSButton) {
+        guard let raw = sender.identifier?.rawValue, let key = WorkspaceKey(rawValue: raw) else { return }
+        sender.state = keyFields[key]?.isEnabled == true ? .on : .off
+        keyFields[key]?.beginCapture()
     }
 
     @objc private func keyClearClicked(_ sender: NSButton) {

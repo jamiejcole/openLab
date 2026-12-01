@@ -23,14 +23,22 @@ extension KeyChord {
         return .object(["key": .string(name), "modifiers": .object(mods)])
     }
 
+    /// How the key map's narrow field shows it: as `display`, with Space as a symbol so that every
+    /// modifier and Space still fit the field whole.
+    var keyMapDisplay: String {
+        key == " " ? display(space: loc("settings.keys.space")) : display
+    }
+
     /// How the recorder shows it: `⌃⌥⇧⌘` then the key.
-    var display: String {
+    var display: String { display(space: loc("inspector.hotkey.space")) }
+
+    private func display(space: String) -> String {
         let marks: [(NSEvent.ModifierFlags, String)] = [
             (.control, "⌃"), (.option, "⌥"), (.shift, "⇧"), (.command, "⌘"),
         ]
         let prefix = marks.filter { modifiers.contains($0.0) }.map(\.1).joined()
         let symbols = [Self.up: "↑", Self.down: "↓", Self.left: "←", Self.right: "→", "\r": "↩", "\t": "⇥"]
-        if key == " " { return prefix + loc("inspector.hotkey.space") }
+        if key == " " { return prefix + space }
         if let s = symbols[key] { return prefix + s }
         if let n = Self.names.first(where: { $0.value == key && $0.key.hasPrefix("f") })?.key {
             return prefix + n.uppercased()
@@ -138,8 +146,22 @@ final class HotkeyRecorder: NSTextField {
     /// if none is pressed.
     var clearsWhileRecording = false
     private var shownBeforeRecording: String?
+    /// Called with true when the field starts waiting for a key and false when it stops.
+    var onWaiting: ((Bool) -> Void)?
+    /// Sets the key the field shows. While it waits for a key that is kept for when the wait ends, so
+    /// a key changed meanwhile (Clear pressed beside it) is not undone by the old one coming back.
+    func show(_ text: String) {
+        if shownBeforeRecording != nil { shownBeforeRecording = text } else { stringValue = text }
+    }
     /// The focus came with a click (not with Tab from the control before it).
     private var clicked = false
+
+    /// Starts waiting for a key as a click does (a plain Tab is a key to record), for a Capture button.
+    func beginCapture() {
+        guard isEnabled, let window else { return }
+        clicked = true
+        if window.firstResponder !== self, !window.makeFirstResponder(self) { clicked = false }
+    }
 
     override var acceptsFirstResponder: Bool { isEnabled }
     override func mouseDown(with event: NSEvent) {
@@ -152,7 +174,9 @@ final class HotkeyRecorder: NSTextField {
             shownBeforeRecording = stringValue
             stringValue = ""
         }
-        return super.becomeFirstResponder()
+        let became = super.becomeFirstResponder()
+        if became { onWaiting?(true) }
+        return became
     }
     override func resignFirstResponder() -> Bool {
         placeholderString = idlePlaceholder
@@ -160,7 +184,9 @@ final class HotkeyRecorder: NSTextField {
         shownBeforeRecording = nil
         clicked = false
         NotificationCenter.default.post(name: Self.didEndRecording, object: self)
-        return super.resignFirstResponder()
+        let resigned = super.resignFirstResponder()
+        if resigned { onWaiting?(false) }
+        return resigned
     }
 
     override func keyDown(with event: NSEvent) {

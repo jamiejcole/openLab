@@ -82,6 +82,10 @@ pub struct OutputRoute {
     pub rotation: u16,
     #[serde(default)]
     pub scaling: RouteScaling,
+    /// Rear projection: what the route shows is mirrored left to right on its display (the
+    /// picture is seen from behind a translucent screen). Not saved when off.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub rear_projection: bool,
     /// The colour its alignment guides are drawn in (p. 233), as the operator picked it on the
     /// Output Routing page. A route is given one when it is added to a workspace or loaded
     /// without one ([`next_guide_colour`]) and keeps it whatever happens to the other routes;
@@ -184,6 +188,7 @@ impl OutputRoute {
             height: height.clamp(1, MAX_ROUTE_PIXELS),
             rotation: 0,
             scaling: RouteScaling::Fill,
+            rear_projection: false,
             guide_colour: None,
         }
     }
@@ -571,6 +576,10 @@ pub enum RouteProperty {
     Scaling {
         value: RouteScaling,
     },
+    /// Mirrored left to right on its display (rear projection).
+    RearProjection {
+        value: bool,
+    },
     /// The colour its guides are drawn in; `None`: a default no other route has
     /// ([`next_guide_colour`]). Saved with the show but no undo step (`Command::is_view_aid`).
     GuideColour {
@@ -595,6 +604,9 @@ impl RouteProperty {
             Self::Scaling { .. } => Self::Scaling {
                 value: route.scaling,
             },
+            Self::RearProjection { .. } => Self::RearProjection {
+                value: route.rear_projection,
+            },
             Self::GuideColour { .. } => Self::GuideColour {
                 value: route.guide_colour,
             },
@@ -610,6 +622,7 @@ impl RouteProperty {
             }
             Self::Rotation { value } => route.rotation = *value,
             Self::Scaling { value } => route.scaling = *value,
+            Self::RearProjection { value } => route.rear_projection = *value,
             Self::GuideColour { value } => route.guide_colour = *value,
         }
     }

@@ -88,7 +88,8 @@ fn event_at(e: &Event) -> u64 {
         | Event::DevampScheduled { at, .. }
         | Event::DevampIgnored { at, .. }
         | Event::MoveEnded { at, .. }
-        | Event::StageFaulted { at, .. } => at,
+        | Event::StageFaulted { at, .. }
+        | Event::Refaded { at, .. } => at,
     }
 }
 
@@ -895,6 +896,12 @@ fn repeated_devamp_is_idempotent() {
             // One devamp, carried out once: the next slice plays straight through.
             let next: Vec<f32> = (100..300).map(marker).collect();
             assert_eq!(&out[200..400], &next[..]);
+            // The jump restarts no fade-out (there is none).
+            want.push(Event::Refaded {
+                voice: VoiceId(1),
+                at: 200,
+                refade: None,
+            });
             want.push(Event::SliceEnded {
                 voice: VoiceId(1),
                 at: 400,

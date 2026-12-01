@@ -57,8 +57,9 @@ final class ScenarioRunner {
         case hover(id: String, at: CGPoint, part: Part?)
         /// `{"open_menu": id}`: a pop-up button's menu shown open in the next shots, its items as
         /// listed (a tick for the chosen one, grey for those that are off) and in `steps.log`. Any
-        /// step but a shot closes it, a `choose` after it picks from it.
-        case openMenu(id: String)
+        /// step but a shot closes it, a `choose` after it picks from it. `submenu`: the title of an item
+        /// whose sub-menu is drawn open beside it.
+        case openMenu(id: String, submenu: String?)
         /// `{"menu_command": "undo"}`: a menu-bar Edit command (undo, redo, delete, cut, copy, paste)
         /// sent as the menu sends it, along the responder chain from the window's first responder to
         /// the app's menu actions. A command the menu would grey out stops the run.
@@ -76,6 +77,10 @@ final class ScenarioRunner {
         /// confirmation drawn over the window in the next shots and nothing deleted; `delete` or `cancel`:
         /// the question answered so.
         case deleteList(name: String, answer: String)
+        /// `{"remove_stage": "Stage 1", "answer": "show"}`: the Video Outputs page's remove button of that
+        /// stage (the settings window focused). `show`: the confirmation a stage cues use asks for, drawn
+        /// over the window in the next shots and nothing removed; `delete` or `cancel`: answered so.
+        case removeStage(name: String, answer: String)
         /// `{"type": id, "text": "...", "enter": true}`: the control focused, its text replaced, Return.
         case type(id: String, text: String, enter: Bool)
         /// `{"key": "space", "modifiers": ["command"]}`: a key press as the app's key handling takes it.
@@ -190,6 +195,7 @@ final class ScenarioRunner {
         "select", "click", "double_click", "drag", "type", "key", "scroll", "magnify", "advance", "resize", "tab",
         "focus", "paste_properties", "cue_prompt", "shot", "inside", "device", "set_media", "find_missing_files",
         "choose", "hover", "open_menu", "menu_command", "tool", "list", "list_menu", "row_menu", "delete_list",
+        "remove_stage",
     ]
 
     /// The Edit menu's commands a `menu_command` step sends, by name.
@@ -309,9 +315,9 @@ final class ScenarioRunner {
             "shot": ["display", "monitor", "monitor_size"],
             "type": ["text", "enter"], "key": ["modifiers"], "scroll": ["dx", "dy", "precise", "modifiers", "at"],
             "magnify": ["by", "at"], "paste_properties": ["tick"], "inside": ["of"], "set_media": ["file"],
-            "choose": ["item"], "device": ["output"],
+            "choose": ["item"], "device": ["output"], "open_menu": ["submenu"],
             "find_missing_files": ["folder"], "list_menu": ["path"], "row_menu": ["path"],
-            "delete_list": ["answer"],
+            "delete_list": ["answer"], "remove_stage": ["answer"],
             "focus": ["recents", "state", "size", "notice"],
         ]
         let allowed = options[kind, default: []].union([kind])
@@ -390,7 +396,9 @@ final class ScenarioRunner {
         case "hover":
             let aimed = try part()
             return .hover(id: try string("hover"), at: try point("at", beyond: aimed != nil), part: aimed)
-        case "open_menu": return .openMenu(id: try string("open_menu"))
+        case "open_menu":
+            let submenu = o["submenu"] == nil ? nil : try string("submenu")
+            return .openMenu(id: try string("open_menu"), submenu: submenu)
         case "menu_command":
             let name = try string("menu_command")
             guard menuCommands[name] != nil else {
@@ -412,6 +420,12 @@ final class ScenarioRunner {
                 throw Failure("\"answer\" must be \"show\", \"delete\" or \"cancel\"")
             }
             return .deleteList(name: try string("delete_list"), answer: answer)
+        case "remove_stage":
+            let answer = o["answer"] as? String ?? "show"
+            guard ["show", "delete", "cancel"].contains(answer) else {
+                throw Failure("\"answer\" must be \"show\", \"delete\" or \"cancel\"")
+            }
+            return .removeStage(name: try string("remove_stage"), answer: answer)
         case "type":
             guard let text = o["text"] as? String else { throw Failure("\"text\" must be a string") }
             return .type(id: try string("type"), text: text, enter: o["enter"] as? Bool ?? true)
@@ -817,6 +831,8 @@ final class ScenarioRunner {
     /// What a shot draws over the window: a pop-up's open menu, a hovered control's tooltip. Any
     /// step that is not a shot or a wait ends them, as a click or a key does.
     private var openMenu: NSPopUpButton?
+    /// The item of the open menu whose sub-menu is drawn beside it, and that menu.
+    private var openSubmenu: (title: String, menu: NSMenu)?
     /// A context menu's open levels (each a menu's items, with the row of the one opened in the next) and
     /// where the first was clicked; a confirmation alert shown as a sheet.
     private var contextLevels: [[NSMenuItem]] = []
@@ -828,7 +844,7 @@ final class ScenarioRunner {
     private func perform(_ step: Step) async throws {
         switch step {
         case .shot, .advance, .inside, .openMenu, .hover: break
-        default: (openMenu, tip) = (nil, nil)
+        default: (openMenu, openSubmenu, tip) = (nil, nil, nil)
         }
         switch step {
         case .shot, .advance, .inside, .contextMenu, .deleteList: break
@@ -915,7 +931,7 @@ final class ScenarioRunner {
             note(
                 "hover \(id)\(Self.partText(part)) at \(Self.text(p)): tooltip \"\(text)\" "
                     + "(the bubble in shots is drawn by the runner, not AppKit)")
-        case .openMenu(let id):
+        case .openMenu(let id, let submenu):
             await catchUp()
             guard let popup = try control(id) as? NSPopUpButton else {
                 throw Failure("\"\(id)\" is not a pop-up button")
@@ -924,7 +940,15 @@ final class ScenarioRunner {
             let items = Self.shownItems(of: popup)
             guard !items.isEmpty else { throw Failure("\"\(id)\" has no items to show") }
             openMenu = popup
+            openSubmenu = nil
             note("open_menu \(id): \(items.map(Self.menuLine).joined(separator: " | "))")
+            if let submenu {
+                guard let opened = items.first(where: { $0.title == submenu })?.submenu else {
+                    throw Failure("\"\(id)\" has no item \"\(submenu)\" with a sub-menu")
+                }
+                openSubmenu = (submenu, opened)
+                note("  \(submenu): \(opened.items.map(Self.menuLine).joined(separator: " | "))")
+            }
         case .menuCommand(let name):
             await catchUp()
             guard let edit = Self.menuCommands[name] else { throw Failure("unknown command \(name)") }
@@ -1016,6 +1040,36 @@ final class ScenarioRunner {
                 await sidebar.confirmAndDelete(list: list.id)
                 sidebar.presentAlert = kept
                 note("delete_list \(name): \(answer)")
+            }
+        case .removeStage(let name, let answer):
+            contextLevels = []
+            await catchUp()
+            guard let sc = wc.existingSettingsWindow else { throw Failure("the settings window is not open") }
+            let pane = sc.videoPane
+            guard let at = pane.shown?.firstIndex(where: { $0.name == name }), let row = pane.shown?[at] else {
+                throw Failure("no stage named \"\(name)\" on the Video Outputs page")
+            }
+            let users = VideoSettingsPane.cues(onStage: row.id, in: rig.store.model)
+            if answer == "show" && users.isEmpty {
+                // The app asks nothing for a stage no cue is on.
+                alertWindow = nil
+                note("remove_stage \(name): no confirmation (no cue is on it)")
+            } else if answer == "show" {
+                let alert = VideoSettingsPane.removeStageAlert(stage: name, cues: users)
+                alert.layout()
+                alertWindow = alert.window
+                note(
+                    "remove_stage \(name): \"\(alert.messageText)\" / \"\(alert.informativeText)\" [\(alert.buttons.map(\.title).joined(separator: ", "))]"
+                )
+            } else {
+                alertWindow = nil
+                let kept = pane.presentAlert
+                pane.presentAlert = { _ in answer == "delete" ? .alertSecondButtonReturn : .alertFirstButtonReturn }
+                guard at < pane.removeButtons.count else { throw Failure("the stage's remove button is not there") }
+                pane.removeButtons[at].performClick(nil)
+                await pane.pending?.value
+                pane.presentAlert = kept
+                note("remove_stage \(name): \(answer) (\(users.count) cue(s) on it)")
             }
         case .list(let name):
             let sidebar = wc.sidebar
@@ -1818,8 +1872,9 @@ final class ScenarioRunner {
         let rowHeight: CGFloat = 22
         let heights = items.map { $0.isSeparatorItem ? CGFloat(9) : rowHeight }
         let widest = items.map { ($0.title as NSString).size(withAttributes: [.font: font]).width }.max() ?? 0
+        let iconRoom = items.compactMap { $0.image?.size.width }.max().map { $0 + 6 } ?? 0
         let button = popup.convert(popup.bounds, to: nil)
-        let size = NSSize(width: max(button.width, widest + 44), height: heights.reduce(0, +) + 10)
+        let size = NSSize(width: max(button.width, widest + 44 + iconRoom), height: heights.reduce(0, +) + 10)
         // A pop-up's menu opens with the chosen item over the button; a pull-down's opens below it.
         var above: CGFloat = 5
         if popup.pullsDown {
@@ -1849,10 +1904,70 @@ final class ScenarioRunner {
             if item.state == .on {
                 ("\u{2713}" as NSString).draw(at: NSPoint(x: box.minX + 8, y: y), withAttributes: attributes)
             }
-            (item.title as NSString).draw(at: NSPoint(x: box.minX + 26, y: y), withAttributes: attributes)
+            if let image = item.image {
+                Self.menuIcon(image, colour).draw(
+                    in: NSRect(
+                        x: box.minX + 24, y: top + (height - image.size.height) / 2, width: image.size.width,
+                        height: image.size.height))
+            }
+            let textX = 26 + (item.image.map { $0.size.width + 6 } ?? 0)
+            (item.title as NSString).draw(at: NSPoint(x: box.minX + textX, y: y), withAttributes: attributes)
             if item.submenu != nil {
                 ("\u{25B8}" as NSString).draw(at: NSPoint(x: box.maxX - 16, y: y), withAttributes: attributes)
             }
+            if let open = openSubmenu, open.title == item.title {
+                drawSubmenu(open.menu, besideRowTop: top + height, of: box, within: area)
+            }
+        }
+    }
+
+    /// A menu item's icon as AppKit draws it: a template image takes the text's colour.
+    private static func menuIcon(_ image: NSImage, _ colour: NSColor) -> NSImage {
+        guard image.isTemplate else { return image }
+        return NSImage(size: image.size, flipped: false) { rect in
+            image.draw(in: rect)
+            colour.set()
+            rect.fill(using: .sourceIn)
+            return true
+        }
+    }
+
+    /// `menu` (a sub-menu) drawn open to the right of the row of its parent that ends at `rowTop`.
+    private func drawSubmenu(_ menu: NSMenu, besideRowTop rowTop: CGFloat, of parent: NSRect, within area: NSRect) {
+        let font = NSFont.menuFont(ofSize: 0)
+        let items = menu.items.filter { !$0.isHidden }
+        let rowHeight: CGFloat = 22
+        let heights = items.map { $0.isSeparatorItem ? CGFloat(9) : rowHeight }
+        let widest = items.map { ($0.title as NSString).size(withAttributes: [.font: font]).width }.max() ?? 0
+        let iconRoom: CGFloat = items.contains { $0.image != nil } ? 28 : 0
+        let size = NSSize(width: widest + 52 + iconRoom, height: heights.reduce(0, +) + 10)
+        var box = NSRect(x: parent.maxX - 4, y: rowTop + 5 - size.height, width: size.width, height: size.height)
+        box.origin.x = min(max(area.minX + 4, box.minX), area.maxX - size.width - 4)
+        box.origin.y = min(max(area.minY + 4, box.minY), area.maxY - size.height - 4)
+        let shape = NSBezierPath(roundedRect: box, xRadius: 6, yRadius: 6)
+        NSColor.windowBackgroundColor.setFill()
+        shape.fill()
+        NSColor.separatorColor.setStroke()
+        shape.stroke()
+        var top = box.maxY - 5
+        for (item, height) in zip(items, heights) {
+            top -= height
+            if item.isSeparatorItem { continue }
+            let colour = item.isEnabled ? NSColor.labelColor : NSColor.disabledControlTextColor
+            let attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: colour]
+            let y = top + (height - font.boundingRectForFont.height) / 2 - font.descender / 2
+            if item.state == .on {
+                ("\u{2713}" as NSString).draw(at: NSPoint(x: box.minX + 8, y: y), withAttributes: attributes)
+            }
+            var textX: CGFloat = 26
+            if let image = item.image {
+                Self.menuIcon(image, colour).draw(
+                    in: NSRect(
+                        x: box.minX + 24, y: top + (height - image.size.height) / 2, width: image.size.width,
+                        height: image.size.height))
+                textX += image.size.width + 6
+            }
+            (item.title as NSString).draw(at: NSPoint(x: box.minX + textX, y: y), withAttributes: attributes)
         }
     }
 
@@ -2080,12 +2195,13 @@ final class ScenarioRunner {
         case .click(let id, _, _, let n): return "\(n == 2 ? "double_click" : "click") \(id)"
         case .drag(let id, _, _, _, let part, _): return "drag \(id)\(partText(part))"
         case .hover(let id, _, let part): return "hover \(id)\(partText(part))"
-        case .openMenu(let id): return "open_menu \(id)"
+        case .openMenu(let id, _): return "open_menu \(id)"
         case .menuCommand(let name): return "menu_command \(name)"
         case .tool(let name): return "tool \(name)"
         case .list(let name): return "list \(name)"
         case .contextMenu(let onRow, let name, _): return "\(onRow ? "row_menu" : "list_menu") \(name)"
         case .deleteList(let name, let answer): return "delete_list \(name) \(answer)"
+        case .removeStage(let name, let answer): return "remove_stage \(name) \(answer)"
         case .type(let id, _, _): return "type \(id)"
         case .key(let k, let m): return "key \(modifierText(m))\(k)"
         case .scroll(let id, _, _, _, _, _): return "scroll \(id)"

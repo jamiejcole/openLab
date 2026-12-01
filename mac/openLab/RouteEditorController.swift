@@ -19,6 +19,8 @@ final class RouteEditorController: NSWindowController, NSTextFieldDelegate {
     let heightField = NSTextField()
     let fromDisplayButton = NSButton(title: loc("routeEditor.fromDisplay"), target: nil, action: nil)
     let rotationPopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    /// Rear projection: the route's output mirrored left to right on its display.
+    let rearCheck = NSButton(checkboxWithTitle: loc("routeEditor.rear"), target: nil, action: nil)
     let scalingPopup = NSPopUpButton(frame: .zero, pullsDown: false)
     /// What the chosen scaling does, in a sentence.
     let scalingNote = NSTextField(wrappingLabelWithString: "")
@@ -30,7 +32,7 @@ final class RouteEditorController: NSWindowController, NSTextFieldDelegate {
     /// The displays this Mac has, as the settings page last read them.
     private let displays: [StageDisplay]
     /// The route as it was when the sheet opened, and its display here.
-    private let original: (name: String, width: Int, height: Int, rotation: Int, scaling: String)
+    private let original: (name: String, width: Int, height: Int, rotation: Int, scaling: String, rear: Bool)
     private let originalDisplay: String?
     /// The part of that display it is on (a splitter's output): kept while the display is, and its
     /// size is the device's size for Set from Device.
@@ -56,7 +58,8 @@ final class RouteEditorController: NSWindowController, NSTextFieldDelegate {
         originalPartial = entry?.mapping?.partial
         original = (
             raw["name"]?.stringValue ?? "", Int(raw["width"]?.doubleValue ?? 0), Int(raw["height"]?.doubleValue ?? 0),
-            Int(raw["rotation"]?.doubleValue ?? 0), raw["scaling"]?.stringValue ?? "fill"
+            Int(raw["rotation"]?.doubleValue ?? 0), raw["scaling"]?.stringValue ?? "fill",
+            { if case .bool(let on)? = raw["rear_projection"] { return on } else { return false } }()
         )
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 460, height: 300), styleMask: [.titled], backing: .buffered,
@@ -105,6 +108,8 @@ final class RouteEditorController: NSWindowController, NSTextFieldDelegate {
         }
         rotationPopup.target = self
         rotationPopup.action = #selector(rotationChosen)
+        rearCheck.setAX("route-editor-rear", label: loc("routeEditor.rear"))
+        rearCheck.toolTip = loc("routeEditor.rear.tip")
         scalingPopup.setAX("route-editor-scaling", label: loc("routeEditor.scaling"))
         scalingPopup.target = self
         scalingPopup.action = #selector(scalingChosen)
@@ -137,7 +142,8 @@ final class RouteEditorController: NSWindowController, NSTextFieldDelegate {
         let size = NSStackView(views: [widthField, by, heightField, fromDisplayButton])
         size.spacing = 6
         size.setCustomSpacing(16, after: heightField)
-        let rotation = NSStackView(views: [rotationPopup])
+        let rotation = NSStackView(views: [rotationPopup, rearCheck])
+        rotation.spacing = 14
         let grid = NSGridView(views: [
             [label("routeEditor.name"), nameField],
             [label("routeEditor.size"), size],
@@ -186,6 +192,7 @@ final class RouteEditorController: NSWindowController, NSTextFieldDelegate {
         heightField.stringValue = String(original.height)
         rotationPopup.selectItem(at: Self.rotations.firstIndex(of: original.rotation) ?? 0)
         shownRotation = original.rotation
+        rearCheck.state = original.rear ? .on : .off
         VideoSettingsPane.fillScalings(scalingPopup, chosen: original.scaling)
         scalingChosen()
         displayChosen()
@@ -292,6 +299,11 @@ final class RouteEditorController: NSWindowController, NSTextFieldDelegate {
         }
         if scaling != original.scaling {
             changes.append(.setRoute(routeID, .object(["type": .string("scaling"), "value": .string(scaling)])))
+        }
+        let rear = rearCheck.state == .on
+        if rear != original.rear {
+            changes.append(
+                .setRoute(routeID, .object(["type": .string("rear_projection"), "value": .bool(rear)])))
         }
         let display = displayPopup.selectedItem?.representedObject as? String
         let route = routeID

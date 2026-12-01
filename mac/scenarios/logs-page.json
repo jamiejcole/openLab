@@ -1,0 +1,24 @@
+{
+  "about": "Status Logs page: ticks for cue starts and OSC received, a search field, Empty Log. Cues are started so records exist; Cue starts is unticked and the cue records go; a search narrows the rows; Empty Log empties the page.",
+  "show": "Demo",
+  "steps": [
+    {"select": "1"},
+    {"key": "space"},
+    {"advance": 1},
+    {"key": "space"},
+    {"advance": 1},
+    {"focus": "status"},
+    {"tab": "logs"},
+    {"shot": "logs-all"},
+    {"click": "log-cue-tick"},
+    {"shot": "cue-triggers-off"},
+    {"click": "log-cue-tick"},
+    {"type": "log-search", "text": "start"},
+    {"shot": "search-start"},
+    {"type": "log-search", "text": "zzzz"},
+    {"shot": "search-no-match"},
+    {"type": "log-search", "text": ""},
+    {"click": "log-clear"},
+    {"shot": "cleared"}
+  ]
+}

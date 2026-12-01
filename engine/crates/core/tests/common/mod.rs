@@ -75,6 +75,7 @@ pub fn no_fade() -> FadeSpec {
 /// Audio cue on patch 1 (which [`workspace`] provides).
 pub fn audio() -> CueKind {
     CueKind::Audio {
+        fade_shape: None,
         media: Some(MediaRef::new("media/a.wav")),
         patch: patch_id(1),
         start_time: 0.0,

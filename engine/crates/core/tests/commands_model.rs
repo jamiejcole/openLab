@@ -2174,6 +2174,7 @@ fn routes_can_be_added_removed_moved_and_edited() {
         RouteProperty::Scaling {
             value: RouteScaling::Centre,
         },
+        RouteProperty::RearProjection { value: true },
     ] {
         let after = round_trip(&ws, route_prop(1, property.clone()));
         let fp = route_prop(1, property).footprint();
@@ -2911,6 +2912,10 @@ fn route_region_and_stage_steps_are_named_through_undo_and_redo() {
                 },
             ),
             StepName::RouteScaling,
+        ),
+        (
+            route_prop(3, RouteProperty::RearProjection { value: true }),
+            StepName::RouteRearProjection,
         ),
         (
             Command::MoveRoute {

@@ -7,9 +7,9 @@ mod common;
 
 use common::*;
 use openlab_audio::{
-    CommandKind, Curve, Event, Fade, FadeShape, FinishReason, GainTarget, MAX_RAMP_SET,
-    MixerConfig, PENDING_CAPACITY, RejectReason, ShapeDomain, ShapeKind, ShapeSide, ShapedRamp,
-    VoiceId, VoiceStart,
+    CommandKind, Curve, Event, Fade, FadeEnvelope, FadeShape, FinishReason, GainTarget,
+    MAX_RAMP_SET, MixerConfig, PENDING_CAPACITY, Refade, RejectReason, ShapeDomain, ShapeKind,
+    ShapeSide, ShapedRamp, VoiceId, VoiceStart,
 };
 
 #[test]
@@ -39,7 +39,33 @@ fn no_allocation_across_a_busy_voice_lifecycle() {
             v.play_frames = Some(2000);
             v.fade_out = Fade::new(300, curves[(id as usize + 2) % 5]);
         }
+        // A built-in fade on the cue's own shape, some kept to the file.
+        if id % 2 == 1 {
+            v.envelope = FadeEnvelope {
+                shape: Some(bent_as(ShapeKind::Custom, 0.7, ShapeDomain::Linear)),
+                in_before: id % 4 * 50,
+                out_after: id % 4 * 100,
+            };
+        }
+        // A voice taking over from another: a hand-over crossfade on top of its fades, and the
+        // restart of its fade-out the other had.
+        if id % 3 == 0 {
+            v.crossfade = Fade::new(120, Curve::Linear);
+            v.refade = Some(Refade {
+                from: 0.8,
+                len: 150 + id,
+            });
+        }
         send_start(&mut ctl, id * 7, v);
+        // An end moved (answered with the voice's restart, though it has no table to cut).
+        ctl.send(
+            700 + id,
+            CommandKind::EndAt {
+                voice: VoiceId(id),
+                entry: 0,
+                frames: 1_000,
+            },
+        );
         let target = GainTarget::Crosspoint {
             input: 1,
             output: (id % 8) as u16,
@@ -109,6 +135,11 @@ fn no_allocation_across_a_busy_voice_lifecycle() {
         voice: VoiceId(100),
         at: 200
     }));
+    let answered = ev
+        .iter()
+        .filter(|e| matches!(e, Event::Refaded { .. }))
+        .count();
+    assert!(answered > 0, "no end moved was answered");
     assert_eq!(ctl.collect_returns(), 64);
     assert_eq!(ctl.faults(), 0);
     assert_eq!(ctl.leaked_returns(), 0);

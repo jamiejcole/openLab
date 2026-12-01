@@ -9810,12 +9810,13 @@ fn log_len(s: &OfflineShow) -> usize {
     s.control().show_log().tail(10_000).len()
 }
 
-/// #813 N1: a new workspace on a Mac with a main display and another → one route, "Output 1",
-/// sized as the main display, shown on it, filling it, not turned; one stage, "Stage 1", the
-/// same size, with one region covering it sent to Output 1. A Video cue on Stage 1 shows on the
-/// main display only.
+/// #813 N1, #887: a new workspace on a Mac with a main display and another → a route for each
+/// ("Output 1" sized as the main display and shown on it, "Output 2" the other's size on the
+/// other), filling their displays, not turned; one stage, "Stage 1", the main display's size,
+/// with one region covering it sent to Output 1. A Video cue on Stage 1 shows on the main
+/// display only.
 #[test]
-fn a_new_workspace_has_output_1_on_the_main_display_and_stage_1_filling_it() {
+fn a_new_workspace_has_a_route_for_each_display_and_stage_1_filling_the_main_one() {
     let dir = tempfile::tempdir().unwrap();
     let png = make(dir.path(), "card.png", "png", None);
     let mut c: ControlConfig = config_at(&workspace(vec![]), RATE, BLOCK);
@@ -9829,8 +9830,8 @@ fn a_new_workspace_has_output_1_on_the_main_display_and_stage_1_filling_it() {
     s.open_doc(openlab_engine::control::DocSource::New).unwrap();
     s.settle_stages();
     let ws = s.control().workspace().clone();
-    let [route] = ws.routes.as_slice() else {
-        panic!("one route: {:?}", ws.routes)
+    let [route, other] = ws.routes.as_slice() else {
+        panic!("a route for each of the two displays: {:?}", ws.routes)
     };
     assert_eq!(
         (
@@ -9842,6 +9843,15 @@ fn a_new_workspace_has_output_1_on_the_main_display_and_stage_1_filling_it() {
         ),
         ("Output 1", 1920, 1080, 0, openlab_core::RouteScaling::Fill)
     );
+    assert_eq!(
+        (other.name.as_str(), other.width, other.height),
+        ("Output 2", 1280, 1024),
+        "the other display's route is sized as it"
+    );
+    assert_ne!(
+        route.guide_colour, other.guide_colour,
+        "each route has its own guide colour"
+    );
     // #821: Output 1 gets its own guide colour when the workspace is made, so a route added next
     // gets another, not the same default.
     let first = route
@@ -9850,10 +9860,10 @@ fn a_new_workspace_has_output_1_on_the_main_display_and_stage_1_filling_it() {
     edited(
         &mut s,
         openlab_core::Command::AddRoute {
-            index: 1,
+            index: 2,
             route: OutputRoute::new(
                 RouteId(uuid::Uuid::from_u128(0x9821)),
-                "Output 2",
+                "Output 3",
                 1280,
                 720,
             ),
@@ -9861,16 +9871,19 @@ fn a_new_workspace_has_output_1_on_the_main_display_and_stage_1_filling_it() {
         },
     );
     let routes = s.control().workspace().routes.clone();
-    assert_eq!(routes.len(), 2);
+    assert_eq!(routes.len(), 3);
     assert_eq!(routes[0].guide_colour, Some(first));
-    let second = routes[1]
+    let third = routes[2]
         .guide_colour
         .expect("an added route has a guide colour");
-    assert_ne!(first, second, "each route its own colour");
+    assert!(
+        third != first && Some(third) != routes[1].guide_colour,
+        "each route its own colour"
+    );
     assert!(matches!(
         edit(
             &mut s,
-            openlab_core::Command::RemoveRoute { id: routes[1].id }
+            openlab_core::Command::RemoveRoute { id: routes[2].id }
         ),
         Outcome::Ok(_)
     ));
@@ -9894,7 +9907,8 @@ fn a_new_workspace_has_output_1_on_the_main_display_and_stage_1_filling_it() {
         ),
         (Some(route.id), 0, 0, 1920, 1080)
     );
-    // The route's display, as clients are told.
+    // Each route's display, as clients are told: Output 1 on the main display, Output 2 on the
+    // other.
     let entry = match ask(&mut s, Request::ListRouteDisplays) {
         Outcome::Ok(body) => match body.data {
             Some(ResultData::RouteDisplays { routes, .. }) => routes,
@@ -9902,13 +9916,15 @@ fn a_new_workspace_has_output_1_on_the_main_display_and_stage_1_filling_it() {
         },
         Outcome::Error(e) => panic!("{e:?}"),
     };
-    assert_eq!(
+    let shown_on = |id| {
         entry
-            .first()
+            .iter()
+            .find(|e| e.route == id)
             .and_then(|e| e.mapping.as_ref())
-            .map(|m| m.display.as_str()),
-        Some("B")
-    );
+            .map(|m| m.display.clone())
+    };
+    assert_eq!(shown_on(route.id).as_deref(), Some("B"));
+    assert_eq!(shown_on(other.id).as_deref(), Some("A"));
     // A Video cue on Stage 1 shows on B only.
     let mut cue = still_cue(1, &png, None);
     if let CueKind::Video { stage: on, .. } = &mut cue.kind {
@@ -10860,6 +10876,99 @@ fn route_guides_are_drawn_over_their_display_follow_the_route_and_go_with_it() {
         code(set_guides(&mut s, &many, true)),
         openlab_core::protocol::ErrorCode::BadRequest
     );
+}
+
+/// #887: guides name the display they are on, as the display calls itself (never the route's
+/// name); a route moved to another display names that one.
+#[test]
+fn guides_name_their_display_and_not_their_route() {
+    let mut s = routed_show(
+        split_workspace(vec![]),
+        "V1:1920x1080,V2:1920x1080",
+        &[(1, "V1"), (2, "V2")],
+    );
+    assert_eq!(s.control().sent_guide_name(route_n(1)), None, "hidden");
+    assert!(matches!(set_guides(&mut s, &[1], true), Outcome::Ok(_)));
+    let name_of = |s: &OfflineShow, id: &str| {
+        s.control()
+            .displays()
+            .iter()
+            .find(|d| d.id == id)
+            .map(|d| d.name.clone())
+            .expect("the display is listed")
+    };
+    let v1 = name_of(&s, "V1");
+    assert_eq!(s.control().sent_guide_name(route_n(1)), Some(v1.as_str()));
+    assert_ne!(Some(v1.as_str()), Some("Output 1"));
+    let outcome = ask(
+        &mut s,
+        Request::SetRouteDisplay {
+            route: route_n(1),
+            display: Some("V2".into()),
+            partial: None,
+        },
+    );
+    assert!(matches!(outcome, Outcome::Ok(_)), "{outcome:?}");
+    s.run(BLOCK);
+    s.settle_stages();
+    let v2 = name_of(&s, "V2");
+    assert_eq!(s.control().sent_guide_name(route_n(1)), Some(v2.as_str()));
+}
+
+/// #887: a route with rear projection ticked shows its picture mirrored left to right on its
+/// display, the cue running on; unticked, as it was; turned half a turn as well it is mirrored
+/// up and down. The tick is saved with the route, one undo step.
+#[test]
+fn rear_projection_shows_the_picture_mirrored_left_to_right_on_its_display() {
+    let dir = tempfile::tempdir().unwrap();
+    let png = make(dir.path(), "card.png", "png", None);
+    let mut ws = workspace(vec![over_stage(still_cue(1, &png, None))]);
+    ws.routes = vec![output_route(1, 1920, 1080)];
+    ws.stages = vec![regioned_stage(1920, &[(0, 1920, Some(1))])];
+    let mut s = routed_show(ws, "D:1920x1080", &[(1, "D")]);
+    go(&mut s);
+    s.run(samples(0.2));
+    let set = |s: &mut OfflineShow, property| {
+        edited(
+            s,
+            openlab_core::Command::SetRouteProperty {
+                id: route_n(1),
+                property,
+            },
+        );
+    };
+    let quads = [[0.4, 0.3], [0.6, 0.3], [0.4, 0.7], [0.6, 0.7]];
+    assert_eq!(
+        display_shows(&mut s, "D", &quads).1,
+        [RED, GREEN, BLUE, YELLOW]
+    );
+    set(
+        &mut s,
+        openlab_core::RouteProperty::RearProjection { value: true },
+    );
+    assert_eq!(
+        display_shows(&mut s, "D", &quads).1,
+        [GREEN, RED, YELLOW, BLUE],
+        "mirrored left to right"
+    );
+    set(&mut s, openlab_core::RouteProperty::Rotation { value: 180 });
+    assert_eq!(
+        display_shows(&mut s, "D", &quads).1,
+        [BLUE, YELLOW, RED, GREEN],
+        "turned half a turn too: up and down"
+    );
+    set(&mut s, openlab_core::RouteProperty::Rotation { value: 0 });
+    for _ in 0..3 {
+        stepped(&mut s, true);
+    }
+    s.run(BLOCK);
+    assert_eq!(
+        display_shows(&mut s, "D", &quads).1,
+        [RED, GREEN, BLUE, YELLOW],
+        "all three undone"
+    );
+    assert!(!s.control().workspace().routes[0].rear_projection);
+    expect_state(&s, 1, CueState::Running, "the cue keeps running");
 }
 
 /// #821 GD13: guides on Output 2 while its display V2 is unplugged: the route says its display
