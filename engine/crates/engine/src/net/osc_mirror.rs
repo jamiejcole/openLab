@@ -140,6 +140,11 @@ impl Mirror {
         }
     }
 
+    /// Whether the workspace's show log records the OSC messages the engine receives.
+    pub fn logs_osc_in(&self) -> bool {
+        self.workspace.settings.log_osc_in
+    }
+
     /// Takes the active list over from the copy this one replaces, if it is the same workspace
     /// and the list is still there.
     pub fn inherit_active(&mut self, old: &Mirror) {
@@ -821,6 +826,8 @@ mod tests {
                 go_needs_key_up: false,
                 osc_enabled: true,
                 copy_media_on_add: true,
+                log_osc_in: false,
+                log_osc_out: false,
             },
             patches: vec![],
             network_patches: vec![],

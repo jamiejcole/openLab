@@ -40,6 +40,9 @@ Raw UDP/TCP string messages and OSC parameter fades are not implemented.
 - These timers run on **sample time**, which stands still during an audio outage; retries resume once audio is back.
 - Each sender holds its own address snapshot, so a replaced sender's old worker never sees the new destination's.
 
+## Show log
+While the workspace's `log_osc_out` setting is on (the Logs page's OSC sent tick; off in a new workspace, as in QLab), a message handed to its destination's worker is one `osc_out` show-log record (address, arguments, `to <patch>`; a `/connect`'s arguments hidden), limited to 50 per patch per 10 s. A message the override holds back or a refused one is not (the override has its own info line, a refusal its warning).
+
 ## Output override (PB-10)
 - `Request::SetOutputOverrides { network_disabled }` sets one engine-wide flag shared by every doc's `NetOut` and send threads, settable through any doc. It is in memory only: not in a show file, machine setting or undo step; a restarted engine starts with output on.
 - With it set, `SendOsc` is received and dropped (info log, nothing queued): Network cues still run, complete and continue. Turning it on also drops what is queued (the sender checks before each send); only a message already being sent goes out.

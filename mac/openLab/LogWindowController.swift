@@ -53,10 +53,14 @@ final class LogWindowController: NSWindowController, NSTableViewDataSource, NSTa
     let filterPopup = NSPopUpButton(frame: .zero, pullsDown: false)
     let refreshButton = NSButton(title: loc("log.refresh"), target: nil, action: nil)
     let note = NSTextField(labelWithString: "")
-    /// What is logged on this page: cue starts and the inputs that trigger cues, and OSC arriving. A
-    /// record of another kind (warnings, devices, documents) is always listed. Both start on.
+    /// The cue tick chooses whether cue starts and the inputs that trigger cues (from any source)
+    /// are listed; it is this page's own and starts on. The two OSC ticks are the workspace's
+    /// `log_osc_in` and `log_osc_out` settings: whether the engine records OSC arriving and OSC
+    /// sent by Network cues at all (off until asked, saved with the show, as in QLab). Every other
+    /// record (warnings, devices, documents) is always listed.
     let cueTriggersCheck = NSButton(checkboxWithTitle: loc("log.tick.cue"), target: nil, action: nil)
     let oscInputCheck = NSButton(checkboxWithTitle: loc("log.tick.oscIn"), target: nil, action: nil)
+    let oscOutputCheck = NSButton(checkboxWithTitle: loc("log.tick.oscOut"), target: nil, action: nil)
     let searchField = NSSearchField()
     let clearButton = NSButton(title: loc("log.clear"), target: nil, action: nil)
     /// The sentence over a log with nothing to show: no records yet, or none the filter lets through.
@@ -73,6 +77,9 @@ final class LogWindowController: NSWindowController, NSTableViewDataSource, NSTa
     private var pushSub: AnyCancellable?
     private var runSub: AnyCancellable?
     private var noteSub: AnyCancellable?
+    private var modelSub: AnyCancellable?
+    /// OSC ticks clicked and not answered yet: they stay as clicked until the engine says.
+    private var ticksWaiting: [WorkspaceSwitch: Int] = [:]
     /// The engine's records held, oldest first, by record number (`seq`; 0: a tail from an engine
     /// that numbers none). Only `log_tail` and `log_entry` feed it: `log` notices are the same
     /// records again (docs/protocol.md "Show log entries and status").
@@ -133,6 +140,10 @@ final class LogWindowController: NSWindowController, NSTableViewDataSource, NSTa
         // held is of the old one, and numbers below it would be taken for records already shown.
         runSub = store.logRuns.sink { [weak self] in
             MainActor.assumeIsolated { self?.newRun() }
+        }
+        // `$model` tells before the store holds the new model, so the value it gives is read.
+        modelSub = store.$model.sink { [weak self] model in
+            MainActor.assumeIsolated { self?.renderOscTicks(model) }
         }
     }
 
@@ -288,19 +299,20 @@ final class LogWindowController: NSWindowController, NSTableViewDataSource, NSTa
         note.stringValue = parts.joined(separator: "  ")
     }
 
-    /// The inputs that start or stop cues: a record of these kinds is listed only while the cue tick is on.
+    /// The inputs that start or stop cues, an OSC peer's included: a record of these kinds is listed
+    /// only while the cue tick is on.
     private static let cueKinds: Set<String> = ["go", "transport", "trigger", "cue_start", "cue_stop"]
 
     /// Whether a record passes the level, the ticks and the search.
     func shows(_ r: Row) -> Bool {
         guard r.level.severity >= minimumLevel.severity else { return false }
         // Warnings and errors are always listed, whatever the ticks say.
-        if r.level.severity < LogLevel.warn.severity {
-            if r.source?.hasPrefix("osc ") == true {
-                if oscInputCheck.state == .off { return false }
-            } else if Self.cueKinds.contains(r.kind), cueTriggersCheck.state == .off {
-                return false
-            }
+        // The OSC ticks decide what the engine records, not what is listed: rows recorded while
+        // they were on stay.
+        if r.level.severity < LogLevel.warn.severity, Self.cueKinds.contains(r.kind),
+            cueTriggersCheck.state == .off
+        {
+            return false
         }
         let words = searchField.stringValue.trimmingCharacters(in: .whitespaces)
         guard !words.isEmpty else { return true }
@@ -350,13 +362,15 @@ final class LogWindowController: NSWindowController, NSTableViewDataSource, NSTa
         for (check, id, tip) in [
             (cueTriggersCheck, AX.logCueTick, "log.tick.cue.help"),
             (oscInputCheck, AX.logOscInTick, "log.tick.oscIn.help"),
+            (oscOutputCheck, AX.logOscOutTick, "log.tick.oscOut.help"),
         ] {
-            check.state = .on
             check.target = self
-            check.action = #selector(filterChanged)
+            check.action = check === cueTriggersCheck ? #selector(filterChanged) : #selector(oscTickClicked)
             check.toolTip = loc(tip)
             check.setAX(id, label: check.title)
         }
+        cueTriggersCheck.state = .on
+        renderOscTicks(store.model)
         searchField.placeholderString = loc("log.search")
         searchField.sendsSearchStringImmediately = true
         searchField.target = self
@@ -367,7 +381,7 @@ final class LogWindowController: NSWindowController, NSTableViewDataSource, NSTa
         clearButton.target = self
         clearButton.action = #selector(clearClicked)
         clearButton.setAX(AX.logClear, label: loc("log.clear"))
-        let ticks = NSStackView(views: [cueTriggersCheck, oscInputCheck])
+        let ticks = NSStackView(views: [cueTriggersCheck, oscInputCheck, oscOutputCheck])
         ticks.spacing = 12
         let spacer = NSView()
         spacer.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .horizontal)
@@ -410,6 +424,33 @@ final class LogWindowController: NSWindowController, NSTableViewDataSource, NSTa
     }
 
     @objc func filterChanged() { rebuild() }
+
+    private func check(for item: WorkspaceSwitch) -> NSButton {
+        item == .logOscOut ? oscOutputCheck : oscInputCheck
+    }
+
+    /// The OSC ticks show the workspace's settings, except one clicked and not answered yet.
+    private func renderOscTicks(_ model: WorkspaceModel?) {
+        for item in [WorkspaceSwitch.logOscIn, .logOscOut] {
+            let box = check(for: item)
+            box.isEnabled = model != nil
+            if ticksWaiting[item, default: 0] == 0 { box.state = item.isOn(in: model) == true ? .on : .off }
+        }
+    }
+
+    /// An OSC tick turns the engine's recording of those messages on or off for this workspace
+    /// (an edit of the show, as any workspace setting); a refused edit puts the tick back.
+    @objc func oscTickClicked(_ sender: NSButton) {
+        let item: WorkspaceSwitch = sender === oscOutputCheck ? .logOscOut : .logOscIn
+        let on = sender.state == .on
+        ticksWaiting[item, default: 0] += 1
+        Task {
+            _ = await store.send(command: .setSwitch(item, on))
+            ticksWaiting[item, default: 1] -= 1
+            renderOscTicks(store.model)
+        }
+    }
+
     @objc func clearClicked() { clearLogs() }
     @objc private func refreshClicked() { Task { await refresh() } }
 

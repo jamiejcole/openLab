@@ -8,8 +8,20 @@ use std::sync::atomic::Ordering;
 use openlab_core::protocol::{LogKind, LogLevel, RuntimeChange};
 use openlab_core::{CueId, NetworkPatchId, OscArg};
 
+use crate::osc::log_text_of;
+
 use super::netout::{self, NetAnswer, SendOutcome};
 use super::{DocCx, Engine, notice};
+
+/// An argument of a Network cue's message as a log line writes it (as received ones are).
+fn osc_arg_text(arg: &OscArg) -> String {
+    match arg {
+        OscArg::Int { value } => value.to_string(),
+        OscArg::Float { value } => value.to_string(),
+        OscArg::String { value } => format!("{:?}", value.chars().take(240).collect::<String>()),
+        OscArg::Bool { value } => value.to_string(),
+    }
+}
 
 impl Engine {
     /// PB-10, for every doc.
@@ -69,6 +81,18 @@ impl DocCx<'_> {
             Err(e) => return self.net_warning(cue, format!("message not sent: {e}")),
         };
         match self.doc.net.send(&patch, cue, packet) {
+            // Only while the workspace's OSC output log is on (QLab's Logs tab tick); off, not
+            // even the text is built.
+            SendOutcome::Queued if self.doc.model.ws().settings.log_osc_out => {
+                // Address and arguments as the cue holds them, so the log shows what the desk
+                // was sent; a failed delivery is its own warning later.
+                let text = log_text_of(address, args.iter().map(osc_arg_text));
+                self.eng.observe_osc(
+                    LogKind::OscOut,
+                    format!("network: {}", patch.name),
+                    format!("{text} to {}", patch.name),
+                );
+            }
             SendOutcome::Queued | SendOutcome::Suppressed => {}
             SendOutcome::Refused(why) => {
                 self.net_warning(cue, format!("message to {} not sent: {why}", patch.name));

@@ -526,7 +526,7 @@ pub struct LogEntry {
 }
 
 /// What a show-log record is about.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LogKind {
     /// A GO, with the cue it starts.
@@ -539,6 +539,11 @@ pub enum LogKind {
     CueStop,
     /// A cue broke while running or could not start.
     CueFail,
+    /// An OSC message arrived at the engine's OSC port, whatever its address and whether or not
+    /// anything handled it; `source` is `osc <ip>`. Rate-limited per source.
+    OscIn,
+    /// An OSC message a Network cue sent; `source` names the destination. Rate-limited.
+    OscOut,
     /// Audio device events.
     Device,
     /// Open, save, close.

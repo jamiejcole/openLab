@@ -29,6 +29,12 @@ The address space follows QLab 5's OSC dictionary so existing remotes work. Anyt
 - Bundle time tags are ignored: every message runs on arrival, in bundle order. Bundles are flattened (a bundle of two starts starts both).
 - Without a passcode, OSC is for trusted networks only: any host can read, subscribe, and direct our replies at a forged source (bounded by the per-IP budget). The passcode travels in clear and is compared without early exit (time depends on the longer string).
 
+## Show log
+- Only while some open doc's `log_osc_in` setting is on (the actor reads it from its copies and calls `Osc::set_log_received`; off, no text is built) is every decoded message listed in `Outcome::received`, before dedupe or any rights check: at most 64 per read, the rest counted in `received_more`.
+- The text (`osc::log_text`): address and arguments, control characters escaped, a `/connect`'s arguments (any case, prefix or trailing slash) replaced by `HIDDEN_PASSCODE`. A Network cue's message is written the same way.
+- The OSC task sends them as one `Inbox::OscReceived` per read holding an `OscLogTicket`: at most 32 wait in the inbox; past that they are counted (`received_not_logged`, in the 10 s problems warning), never queued.
+- The control loop records them as kind `osc_in`, source `osc <ip>`, only while some doc still logs OSC input, limited per source (see `engine-lifecycle` diagnostics). A Network cue's queued message is logged as `osc_out` by `control/network.rs` while its doc's `log_osc_out` is on. These rows are in addition to the `trigger` row a transport input also gets.
+
 ## Which doc a message reaches
 - Workspace addresses may be prefixed `/workspace/{id}`. `{id}` is an open doc's id in **upper case** as replies write it, or its name exactly as written. An id is tried first, then the one doc with that name.
 - A doc's name here, and in `/workspaces` `displayName`, is the name the app shows (`openlab_core::workspace_shown_name`): the saved file's name without its extension, whatever name the show stores inside (so `frozen.openlab` is `/workspace/frozen/...`); a never-saved doc keeps its stored name. The engine's `workspaces` list sends that name too. A name containing `/` cannot be addressed.

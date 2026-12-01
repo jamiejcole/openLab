@@ -56,6 +56,22 @@
           "time_ms": 1700000000123,
           "show_time": 12.5,
           "level": "info",
+          "kind": "osc_in",
+          "message": "message",
+          "source": "osc 192.0.2.7"
+        },
+        {
+          "time_ms": 1700000000123,
+          "show_time": 12.5,
+          "level": "info",
+          "kind": "osc_out",
+          "message": "message",
+          "source": "network: Desk"
+        },
+        {
+          "time_ms": 1700000000123,
+          "show_time": 12.5,
+          "level": "info",
           "kind": "device",
           "message": "message"
         },

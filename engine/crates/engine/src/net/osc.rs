@@ -33,7 +33,7 @@ use tokio::time::{Instant, MissedTickBehavior, interval_at, sleep_until, timeout
 use super::hub::{Tap, TapSlot};
 use super::osc_mirror::{Applied, Mirror, MirrorShow, Update, UpdateId};
 use super::refusals::Refusals;
-use crate::control::{Inbox, Outgoing, ReplyRx, ReplyTx, reply_channel};
+use crate::control::{Inbox, OscLogTicket, Outgoing, ReplyRx, ReplyTx, reply_channel};
 use crate::osc::{
     DocShow, MAX_PACKET_BYTES, OSC_PORT, OSC_REPLY_PORT, Osc, OscInput, OscShow, OscStats,
     Outcome as OscOutcome, Peer, ServerInfo, SlipDecoder, encode_message, named_workspaces,
@@ -75,6 +75,11 @@ const MAX_HELD_INPUT_BYTES: usize = 16 * 1024 * 1024;
 const MAX_HELD_BROADCASTS: usize = TAP_QUEUE;
 /// Messages waiting to be written to one TCP connection.
 const TCP_WRITE_QUEUE: usize = 256;
+/// Show-log batches of received messages (`Inbox::OscReceived`, each at most
+/// `MAX_RECEIVED_LISTED_PER_CALL` lines) waiting for the control thread. Past it the messages are
+/// counted as not logged instead: a flood must not queue work for the control thread faster
+/// than it does it.
+pub const MAX_OSC_LOG_BATCHES_WAITING: usize = 32;
 /// Bytes waiting to be written to one TCP connection, and to all of them together. A reply may
 /// be large (a 1 MiB note, `/cueLists`), and a peer that sends queries and does not read must not
 /// make us hold gigabytes before the write timeout closes it: past either cap the reply is
@@ -111,9 +116,11 @@ pub struct OscConfig {
     /// over a flaky network is not locked out by its own dead connections.
     pub max_tcp_connections_per_host: usize,
     /// Requests to the control loop that have not been answered. Past it new inputs are dropped
-    /// and counted: the actor never blocks, so this is what keeps a UDP flood from piling up in
-    /// the control inbox. The default is above the 1024 inputs one datagram can make (a wildcard
-    /// action), so one message is not cut short while the control loop is keeping up.
+    /// and counted: the actor never blocks, so this (with [`MAX_OSC_LOG_BATCHES_WAITING`] for
+    /// the show log's received messages, sent only while a workspace logs OSC input) is what
+    /// keeps a UDP flood from piling up in the control inbox. The default is above the 1024
+    /// inputs one datagram can make (a wildcard action), so one message is not cut short while
+    /// the control loop is keeping up.
     pub max_inflight: usize,
     /// One write to a TCP peer that takes longer than this closes the connection.
     pub write_timeout: Duration,
@@ -180,6 +187,9 @@ pub struct OscListenerStats {
     pub send_failed: u64,
     /// Inputs the control loop answered with an error.
     pub control_refused: u64,
+    /// Received messages left out of the show log while a workspace logs OSC input: the
+    /// control thread had [`MAX_OSC_LOG_BATCHES_WAITING`] batches still to take.
+    pub received_not_logged: u64,
     /// Open TCP connections.
     pub tcp_connections: usize,
     /// Bytes of replies and updates queued for TCP connections and not yet written.
@@ -321,6 +331,7 @@ pub fn start(
         start: Instant::now(),
         listener: OscListenerStats::default(),
         reported: Problems::default(),
+        log_waiting: Arc::new(AtomicUsize::new(0)),
     };
     runtime.spawn(actor.run(
         Queues {
@@ -810,6 +821,7 @@ struct Problems {
     throttled: u64,
     capped: u64,
     overload: u64,
+    unlogged: u64,
 }
 
 impl Problems {
@@ -821,6 +833,7 @@ impl Problems {
             throttled: s.osc.replies_throttled + s.osc.updates_dropped,
             capped: s.osc.matches_capped + s.osc.inputs_capped,
             overload: s.udp_dropped + s.inputs_dropped + s.send_failed,
+            unlogged: s.received_not_logged,
         }
     }
 
@@ -843,6 +856,10 @@ impl Problems {
             (
                 self.overload.saturating_sub(before.overload),
                 "dropped under load",
+            ),
+            (
+                self.unlogged.saturating_sub(before.unlogged),
+                "received but not in the show log (the engine was busy)",
             ),
         ]
         .into_iter()
@@ -978,6 +995,8 @@ struct Actor {
     start: Instant,
     listener: OscListenerStats,
     reported: Problems,
+    /// `Inbox::OscReceived` batches the control thread has not taken yet.
+    log_waiting: Arc<AtomicUsize>,
 }
 
 impl Actor {
@@ -1538,6 +1557,13 @@ impl Actor {
     }
 
     fn event(&mut self, event: Event) {
+        // Received messages are listed for the show log only while an open workspace logs OSC
+        // input (its copy's setting): off, no text is built and nothing goes to the inbox.
+        let log = self
+            .docs
+            .iter()
+            .any(|d| d.mirror.as_ref().is_some_and(Mirror::logs_osc_in));
+        self.osc.set_log_received(log);
         match event {
             Event::Datagram { ip, bytes, at } => {
                 let stale = at.elapsed() >= self.config.max_input_age;
@@ -1686,8 +1712,34 @@ impl Actor {
             inputs,
             input_docs,
             warnings,
+            received,
+            received_more,
             replies,
         } = outcome;
+        // Before the inputs, so the show log reads message, then what it did. One inbox entry
+        // per datagram or read; the control loop applies the per-source limit.
+        if !received.is_empty() || received_more > 0 {
+            match OscLogTicket::take(&self.log_waiting, MAX_OSC_LOG_BATCHES_WAITING) {
+                Some(ticket) => {
+                    let ip = match peer {
+                        Peer::Udp(ip) | Peer::Tcp { ip, .. } => ip,
+                    };
+                    let _ = self.inbox.send(Inbox::OscReceived {
+                        source: format!("osc {ip}"),
+                        messages: received,
+                        more: received_more,
+                        ticket,
+                    });
+                }
+                None => {
+                    self.listener.received_not_logged = self
+                        .listener
+                        .received_not_logged
+                        .saturating_add(received.len() as u64)
+                        .saturating_add(received_more);
+                }
+            }
+        }
         for message in warnings {
             let _ = self.inbox.send(Inbox::Log {
                 level: LogLevel::Warn,

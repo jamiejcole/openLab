@@ -9,6 +9,8 @@ One structured record per event, made on the control thread (`control/observe.rs
 | `kind` | When |
 |---|---|
 | `trigger` | A transport action from a client (`ui`) or OSC peer (`osc <ip>`), logged just before it is acted on. Edits and requests are not triggers. Rate-limited per source. For OSC it names the workspace: an un-prefixed GO is one record per open doc |
+| `osc_in` | An OSC message arrived, while some open workspace's `log_osc_in` is on (`Inbox::OscReceived`, one per read, sent by the OSC task before the read's inputs): address and arguments, every decoded message of a packet or bundle whether it is handled, answered, refused or dropped as a repeat; a `/connect`'s arguments (the passcode) are never written. `source` `osc <ip>`. Rate-limited per source and kind |
+| `osc_out` | A Network cue's message was queued for its destination while its workspace's `log_osc_out` is on (not one the output override held back; a failed delivery is its own warning): address, arguments and `to <patch>`; `source` `network: <patch>`. Rate-limited per source |
 | `go` | A GO, before it runs; `cue` = the cue at the playhead, or none (the engine then warns) |
 | `transport` | Every other transport action |
 | `cue_start` | A cue's state becomes `pre_waiting` or `running` from idle, loaded or broken. A resume or the end of a pre-wait is not a start |
@@ -18,7 +20,11 @@ One structured record per event, made on the control thread (`control/observe.rs
 | `document` | Workspace opened or created, saved, save failed |
 | `engine` | Everything else the loop reports: cue-engine warnings (`warn`; `target_not_running`, a Fade or Devamp of a cue that is not running, `info`, as the app lists no warning for it), faults, lost events, clients not keeping up |
 
-- **Trigger limit:** 5 per source per 10 s (wall clock); the rest are counted and one record at window end says `N more input(s) not logged`. Why: a chatty controller must not flush GO history out of the ring or rotated files. `go` records are not limited. At most 256 sources tracked; later ones share one `other sources` entry.
+- **OSC limit:** 50 `osc_in` or `osc_out` records per source per 10 s, the rest summarised as `N more OSC message(s) not logged`. Same windows as triggers. A received message's text is cut at 240 characters (`osc::log_text`).
+  - Each kind has its own table of at most 256 sources (more share an `other sources` entry), so OSC from forged addresses cannot push a console's triggers or a Network cue's destination into the shared entry.
+  - Off by default: both are workspace settings (the Logs page's OSC ticks, as QLab's Logs tab).
+  They go to the show log file like every record; the rate limit bounds how fast they come and rotation bounds the file. Tests: `tests/diag/log.rs`, `tests/control/network.rs`, `tests/net/osc.rs`, `tests/osc/basics.rs`.
+- **Trigger limit:** 5 per source per 10 s (wall clock); the rest are counted and one record at window end says `N more input(s) not logged`. Why: a chatty controller must not flush GO history out of the ring or rotated files. `go` records are not limited. At most 256 trigger sources tracked; later ones share one `other sources` entry.
 - Every message the loop sends as `log` is still sent unchanged and also recorded; the other kinds are only in the log. A client reads history with `log_tail` and follows with `log_entry`.
 - **Workspace prefix:** while more than one workspace is open, a record a workspace caused (cue start/stop/fail, GO, transport, document event, warning) begins with its name in brackets, `[Hamlet] cue 5 "Storm" started` (`[workspace <doc>]` if unnamed). Engine records (device, health, triggers) and every record with one workspace open have no prefix. The crash report's workspace line lists every open show file, `; `-separated.
 - **Ring:** newest `RING_CAPACITY` records feed `log_tail` and the crash report. Messages are cut at 2 KiB.

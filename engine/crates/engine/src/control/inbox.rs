@@ -9,10 +9,42 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use openlab_audio::{MediaError, Preloaded, Probed, Waveform, WaveformError, WaveformPartial};
 use openlab_core::protocol::{ClientMessage, LogLevel, ServerMessage};
 use tokio::sync::mpsc::{self, error::TrySendError};
+
+/// One [`Inbox::OscReceived`] waiting in the inbox: counted from when the OSC task takes it until
+/// the control thread is done with it (or the inbox is dropped), so a peer flooding the OSC port
+/// cannot queue show-log work without bound while the control thread is behind.
+#[derive(Debug)]
+pub struct OscLogTicket(Arc<AtomicUsize>);
+
+impl OscLogTicket {
+    /// A ticket on `waiting` if fewer than `max` are out; `None`: the control thread is behind.
+    pub fn take(waiting: &Arc<AtomicUsize>, max: usize) -> Option<Self> {
+        waiting
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
+                (n < max).then_some(n + 1)
+            })
+            .ok()
+            .map(|_| Self(Arc::clone(waiting)))
+    }
+}
+
+impl Default for OscLogTicket {
+    /// A ticket counted on a counter of its own.
+    fn default() -> Self {
+        Self(Arc::new(AtomicUsize::new(1)))
+    }
+}
+
+impl Drop for OscLogTicket {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
 
 /// Everything that wakes the control thread besides its timers.
 #[derive(Debug)]
@@ -75,6 +107,16 @@ pub enum Inbox {
     /// An input from a client or OSC peer is about to arrive: sent by the network layer just
     /// before it, so the show log shows what triggered a GO and from where (DX-02).
     Trigger { source: String, detail: String },
+    /// OSC messages arrived from one peer in one datagram or stream read, each as its address
+    /// and arguments, whatever became of it (internal feedback from the OSC task, sent only while
+    /// an open workspace logs OSC input). At most `MAX_RECEIVED_LISTED_PER_CALL` are listed;
+    /// `more` counts the rest. The ticket bounds how many of these wait in the inbox.
+    OscReceived {
+        source: String,
+        messages: Vec<String>,
+        more: u64,
+        ticket: OscLogTicket,
+    },
     /// The stage host supervisor's report (video output).
     Stage(crate::stage::StageEvent),
     /// An app connection (one bound to no workspace) said `hello`, naming its process `pid` if it

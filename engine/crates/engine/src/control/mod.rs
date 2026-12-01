@@ -88,8 +88,8 @@ pub use docs::{
     DocAnswer, DocHook, DocSource, EpochClock, FinalWrites, Loaded, ManualClock, SaveHook,
 };
 pub use inbox::{
-    Inbox, OUTBOUND_CAPACITY, OutboundRx, OutboundTx, Outgoing, ProbeAnswer, ReplyRx, ReplyTx,
-    outbound_channel, reply_channel,
+    Inbox, OUTBOUND_CAPACITY, OscLogTicket, OutboundRx, OutboundTx, Outgoing, ProbeAnswer, ReplyRx,
+    ReplyTx, outbound_channel, reply_channel,
 };
 pub use inspect::DocView;
 pub use media::{PROBE_WORKERS, ProbeClock};
@@ -1775,6 +1775,8 @@ mod tests {
                 go_needs_key_up: false,
                 osc_enabled: true,
                 copy_media_on_add: true,
+                log_osc_in: false,
+                log_osc_out: false,
             },
             patches: vec![],
             network_patches: vec![],
