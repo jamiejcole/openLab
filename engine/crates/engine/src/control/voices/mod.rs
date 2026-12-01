@@ -834,7 +834,7 @@ impl VoiceRec {
             .saturating_sub(self.offset);
         let point = self.table_point(played);
         let passed = self.cuts.partition_point(|&c| c <= point);
-        let (done, ahead) = self.cuts.split_at(passed);
+        let (done, ahead) = self.cuts.split_at_checked(passed)?;
         let rest = rest_of_table(&self.table, done, self.devamp_stop, point)?;
         let left = total_frames(&rest);
         let rate = self.scale.local_rate();
