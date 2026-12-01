@@ -1686,8 +1686,20 @@ impl Actor {
             inputs,
             input_docs,
             warnings,
+            received,
             replies,
         } = outcome;
+        // Before the inputs, so the show log reads message, then what it did. One inbox entry
+        // per packet; the control loop applies the per-source limit.
+        if !received.is_empty() {
+            let ip = match peer {
+                Peer::Udp(ip) | Peer::Tcp { ip, .. } => ip,
+            };
+            let _ = self.inbox.send(Inbox::OscReceived {
+                source: format!("osc {ip}"),
+                messages: received,
+            });
+        }
         for message in warnings {
             let _ = self.inbox.send(Inbox::Log {
                 level: LogLevel::Warn,

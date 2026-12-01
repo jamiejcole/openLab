@@ -24,7 +24,7 @@ use serde_json::json;
 pub use codec::{
     DecodeError, EncodeError, MAX_ARRAY_DEPTH, MAX_BUNDLE_DEPTH, MAX_FRAME_BYTES,
     MAX_MESSAGES_PER_PACKET, MAX_PACKET_BYTES, MAX_UNAUTH_FRAME_BYTES, SlipDecoder, SlipEvent,
-    decode_packet, encode_message, slip_encode,
+    decode_packet, encode_message, log_text, log_text_of, slip_encode,
 };
 pub use dedupe::{DUPLICATE_WINDOW, Dedupe, MAX_PEERS as MAX_DEDUPE_PEERS};
 pub use dispatch::{
@@ -117,6 +117,9 @@ pub struct Outcome {
     pub input_docs: Vec<DocId>,
     /// Warnings for the show log (a workspace name that several docs share).
     pub warnings: Vec<String>,
+    /// Every message that arrived, address and arguments as a show-log line, in order: whatever
+    /// its address, and whether or not it was acted on or answered.
+    pub received: Vec<String>,
     /// To send back to the peer that sent the bytes: UDP to its address on [`OSC_REPLY_PORT`]
     /// (or the port it set with `/udpReplyPort`, see [`Osc::reply_port`]),
     /// TCP SLIP-framed on the same connection.
@@ -657,6 +660,7 @@ impl Osc {
         out: &mut Outcome,
     ) {
         self.stats.messages += 1;
+        out.received.push(log_text(message));
         // QLab ignores a message identical to the peer's previous one a moment before.
         if let Ok(encoded) = encode_message(message)
             && self.dedupe.is_duplicate(peer, arrived, &encoded)

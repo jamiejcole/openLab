@@ -713,3 +713,67 @@ fn status_carries_the_newest_seq_so_a_push_lost_on_the_way_is_noticed() {
     assert_eq!(status.log_seq, newest);
     assert_eq!(status.log_seq, seen + 1, "the client learns it missed one");
 }
+
+#[test]
+fn received_osc_messages_are_logged_with_address_and_arguments_even_when_unhandled() {
+    let ws = workspace(vec![]);
+    let (c, _clock) = timed(&ws);
+    let mut s = show_with(ws, c);
+    s.deliver(Inbox::OscReceived {
+        source: "osc 10.0.0.9".into(),
+        messages: vec!["/go".into(), "/no/such/address 1 2.5 \"x\" true".into()],
+    });
+    let log = events(&mut s);
+    assert_eq!(kinds(&log), [LogKind::OscIn, LogKind::OscIn], "{log:#?}");
+    assert_eq!(log[0].message, "/go");
+    assert_eq!(log[1].message, "/no/such/address 1 2.5 \"x\" true");
+    assert!(log.iter().all(|e| e.level == LogLevel::Info));
+    assert!(
+        log.iter()
+            .all(|e| e.source.as_deref() == Some("osc 10.0.0.9"))
+    );
+}
+
+#[test]
+fn an_osc_flood_is_bounded_per_source_summarised_and_leaves_other_records_alone() {
+    let path = wav(&dc(800, 0.5));
+    let ws = workspace(vec![audio(1, &path, 0)]);
+    let (c, clock) = timed(&ws);
+    let mut s = show_with(ws, c);
+    s.deliver(Inbox::OscReceived {
+        source: "osc 10.0.0.9".into(),
+        messages: (0..400).map(|n| format!("/fader/{n} 0.5")).collect(),
+    });
+    // The same address's trigger records and another source keep their own allowance.
+    s.deliver(Inbox::Trigger {
+        source: "osc 10.0.0.9".into(),
+        detail: "transport go".into(),
+    });
+    s.deliver(Inbox::OscReceived {
+        source: "osc 10.0.0.10".into(),
+        messages: vec!["/go".into()],
+    });
+    go(&mut s);
+    let from = |log: &[LogEntry], kind: LogKind, who: &str| {
+        log.iter()
+            .filter(|e| e.kind == kind && e.source.as_deref() == Some(who))
+            .count()
+    };
+    let log = events(&mut s);
+    assert_eq!(from(&log, LogKind::OscIn, "osc 10.0.0.9"), 50);
+    assert_eq!(from(&log, LogKind::Trigger, "osc 10.0.0.9"), 1);
+    assert_eq!(from(&log, LogKind::OscIn, "osc 10.0.0.10"), 1);
+    assert!(
+        log.iter().any(|e| e.kind == LogKind::Go),
+        "GO is not limited"
+    );
+    clock.advance(10_000);
+    s.tick();
+    let log = events(&mut s);
+    let summary = log
+        .iter()
+        .find(|e| e.message.contains("350 more OSC message(s) not logged"))
+        .unwrap_or_else(|| panic!("{log:#?}"));
+    assert_eq!(summary.kind, LogKind::OscIn);
+    assert_eq!(summary.source.as_deref(), Some("osc 10.0.0.9"));
+}

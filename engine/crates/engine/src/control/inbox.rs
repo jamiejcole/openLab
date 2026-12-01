@@ -75,6 +75,13 @@ pub enum Inbox {
     /// An input from a client or OSC peer is about to arrive: sent by the network layer just
     /// before it, so the show log shows what triggered a GO and from where (DX-02).
     Trigger { source: String, detail: String },
+    /// The OSC messages of one packet arrived (internal feedback from the OSC task), each as
+    /// its address and arguments, whatever became of it. At most one packet's worth
+    /// (`MAX_MESSAGES_PER_PACKET`).
+    OscReceived {
+        source: String,
+        messages: Vec<String>,
+    },
     /// The stage host supervisor's report (video output).
     Stage(crate::stage::StageEvent),
     /// An app connection (one bound to no workspace) said `hello`, naming its process `pid` if it

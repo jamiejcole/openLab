@@ -55,6 +55,8 @@ struct Stand {
     logs: Mutex<Vec<String>>,
     /// `Inbox::Trigger` (source, detail) pairs, in arrival order.
     triggers: Mutex<Vec<(String, String)>>,
+    /// `Inbox::OscReceived` (source, message) pairs, in arrival order.
+    received: Mutex<Vec<(String, String)>>,
     /// While set, transports and commands are not answered.
     mute: std::sync::atomic::AtomicBool,
     /// While set, snapshot answers wait for [`Stand::release`].
@@ -293,6 +295,12 @@ fn control_thread(rx: &Receiver<Inbox>, c: &Stand) {
             }
             Inbox::Trigger { source, detail } => {
                 c.triggers.lock().unwrap().push((source, detail));
+                c.changed.notify_one();
+            }
+            Inbox::OscReceived { source, messages } => {
+                let mut held = c.received.lock().unwrap();
+                held.extend(messages.into_iter().map(|m| (source.clone(), m)));
+                drop(held);
                 c.changed.notify_one();
             }
             Inbox::AppsGone | Inbox::AppConnected { .. } => {}
@@ -729,6 +737,57 @@ async fn an_osc_input_is_announced_to_control_with_its_source_before_the_input()
             "transport go, workspace \"test\" (doc 0)".to_owned()
         )]
     );
+}
+
+#[tokio::test]
+async fn every_received_message_is_announced_with_address_and_arguments_handled_or_not() {
+    let f = fixture(test_workspace()).await;
+    f.udp_send(&msg("/cue/1/name", vec![text("Renamed")])).await;
+    f.udp_send(&msg(
+        "/nothing/here",
+        vec![OscType::Int(3), OscType::Float(0.5), OscType::Bool(true)],
+    ))
+    .await;
+    // A TCP peer's message is announced the same way, with its own address as the source.
+    let mut t = f.tcp().await;
+    t.send(&msg("/go", vec![])).await;
+    f.control
+        .wait_for("three messages", |c| c.received.lock().unwrap().len() >= 3)
+        .await;
+    let held = f.control.received.lock().unwrap().clone();
+    let source = "osc 127.0.0.1".to_owned();
+    assert!(held.contains(&(source.clone(), "/cue/1/name \"Renamed\"".to_owned())));
+    assert!(held.contains(&(source.clone(), "/nothing/here 3 0.5 true".to_owned())));
+    assert!(held.contains(&(source, "/go".to_owned())));
+}
+
+#[tokio::test]
+async fn a_bundle_announces_each_of_its_messages() {
+    let f = fixture(test_workspace()).await;
+    let bundle = rosc::OscPacket::Bundle(rosc::OscBundle {
+        timetag: rosc::OscTime {
+            seconds: 0,
+            fractional: 1,
+        },
+        content: vec![
+            rosc::OscPacket::Message(msg("/a", vec![])),
+            rosc::OscPacket::Message(msg("/b", vec![OscType::Int(1)])),
+        ],
+    });
+    f.udp_send_raw(&rosc::encoder::encode(&bundle).unwrap())
+        .await;
+    f.control
+        .wait_for("both messages", |c| c.received.lock().unwrap().len() >= 2)
+        .await;
+    let held: Vec<String> = f
+        .control
+        .received
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|(_, m)| m.clone())
+        .collect();
+    assert_eq!(held, ["/a", "/b 1"]);
 }
 
 #[tokio::test]

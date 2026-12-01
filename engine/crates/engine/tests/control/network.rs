@@ -275,6 +275,91 @@ fn go_sends_a_slip_frame_over_tcp() {
     assert_eq!(frames, [&expected_bytes()]);
 }
 
+/// The OSC records of the show log (`log_tail`), oldest first.
+fn osc_out_log(s: &mut OfflineShow) -> Vec<openlab_core::protocol::LogEntry> {
+    use openlab_core::protocol::{LogKind, OkBody, ResultData};
+    let id = s.request_id();
+    let replies = s.send(ClientMessage::Request {
+        id,
+        request: Request::LogTail { max: None },
+    });
+    match replies.last() {
+        Some(ServerMessage::Result {
+            outcome:
+                Outcome::Ok(OkBody {
+                    data: Some(ResultData::LogTail { entries, .. }),
+                    ..
+                }),
+            ..
+        }) => entries
+            .iter()
+            .filter(|e| e.kind == LogKind::OscOut)
+            .cloned()
+            .collect(),
+        other => panic!("no log tail: {other:?}"),
+    }
+}
+
+#[test]
+fn a_network_cues_sent_message_is_logged_with_address_arguments_and_destination() {
+    let fake = Arc::new(Fake::default());
+    let mut s = show_of(
+        vec![osc(1, "/lx/go", args())],
+        patch("127.0.0.1", 9000, NetworkProtocol::Udp),
+        Some(Arc::clone(&fake)),
+    );
+    go(&mut s);
+    s.run(256);
+    s.settle_net();
+    assert_eq!(fake.sent().len(), 1);
+    let log = osc_out_log(&mut s);
+    assert_eq!(log.len(), 1, "{log:#?}");
+    assert_eq!(log[0].message, "/lx/go 7 0.5 \"x\" true to Desk");
+    assert_eq!(log[0].source.as_deref(), Some("network: Desk"));
+    assert_eq!(log[0].level, openlab_core::protocol::LogLevel::Info);
+}
+
+#[test]
+fn a_message_the_override_holds_back_is_not_logged_as_sent() {
+    let fake = Arc::new(Fake::default());
+    let mut s = show_of(
+        vec![osc(1, "/lx/go", args())],
+        patch("127.0.0.1", 9000, NetworkProtocol::Udp),
+        Some(Arc::clone(&fake)),
+    );
+    override_request(&mut s, true);
+    go(&mut s);
+    s.run(256);
+    s.settle_net();
+    assert!(fake.sent().is_empty());
+    assert!(osc_out_log(&mut s).is_empty());
+}
+
+#[test]
+fn a_run_of_network_cues_cannot_swamp_the_log() {
+    let fake = Arc::new(Fake::default());
+    let cues: Vec<_> = (1..=80u128)
+        .map(|n| {
+            let mut c = osc(n, &format!("/fade/{n}"), vec![OscArg::Float { value: 0.5 }]);
+            c.continue_mode = ContinueMode::AutoFollow;
+            c
+        })
+        .collect();
+    let mut s = show_of(
+        cues,
+        patch("127.0.0.1", 9000, NetworkProtocol::Udp),
+        Some(Arc::clone(&fake)),
+    );
+    go(&mut s);
+    s.run(512);
+    s.settle_net();
+    // Every message went out; only the first 50 are listed.
+    assert_eq!(fake.sent().len(), 80);
+    let log = osc_out_log(&mut s);
+    assert_eq!(log.len(), 50, "{}", log.len());
+    assert_eq!(log[0].message, "/fade/1 0.5 to Desk");
+}
+
 #[test]
 fn the_override_makes_network_cues_run_but_send_nothing() {
     let fake = Arc::new(Fake::default());

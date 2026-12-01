@@ -1332,6 +1332,76 @@ fn passcodes_of_other_lengths_do_not_match() {
 }
 
 #[test]
+fn every_decoded_message_is_listed_as_received_whatever_became_of_it() {
+    let show = Show::open();
+    let mut osc = quiet_osc();
+    let first = send(&mut osc, &show, udp(), T0, &msg("/go", vec![]));
+    assert_eq!(first.received, ["/go"]);
+    // Unknown address, odd arguments, and a repeat inside the duplicate window (dropped as a
+    // double tap) are all received.
+    let odd = msg(
+        "/no/such",
+        vec![
+            OscType::Int(1),
+            OscType::Float(0.5),
+            s("a b"),
+            OscType::Bool(false),
+            OscType::Blob(vec![1, 2, 3]),
+            OscType::Nil,
+        ],
+    );
+    let out = send(&mut osc, &show, udp(), T0, &odd);
+    assert_eq!(
+        out.received,
+        ["/no/such 1 0.5 \"a b\" false blob(3 bytes) nil"]
+    );
+    let again = send(&mut osc, &show, udp(), T0, &odd);
+    assert_eq!(again.received.len(), 1);
+    // A bundle lists its messages in order; undecodable bytes list nothing.
+    let packet = bundle(&[bytes(&msg("/a", vec![])), bytes(&msg("/b", vec![]))]);
+    assert_eq!(
+        osc.handle_datagram(udp(), T0, &packet, &show).received,
+        ["/a", "/b"]
+    );
+    assert!(
+        osc.handle_datagram(udp(), T0, b"junk", &show)
+            .received
+            .is_empty()
+    );
+}
+
+#[test]
+fn a_hostile_address_or_argument_is_cut_in_the_received_text() {
+    let show = Show::open();
+    let mut osc = quiet_osc();
+    let long = "x".repeat(20_000);
+    let out = send(
+        &mut osc,
+        &show,
+        udp(),
+        T0,
+        &msg(
+            &format!("/{long}"),
+            vec![s(&long), s(&long), OscType::Int(1)],
+        ),
+    );
+    let [text] = out.received.as_slice() else {
+        panic!("{:?}", out.received);
+    };
+    assert!(text.chars().count() <= 243, "{}", text.chars().count());
+    assert!(text.ends_with("..."));
+    // A message with a thousand arguments costs no more text than a short one.
+    let many = send(
+        &mut osc,
+        &show,
+        udp(),
+        T0,
+        &msg("/many", vec![OscType::Int(123_456); 1000]),
+    );
+    assert!(many.received[0].chars().count() <= 243);
+}
+
+#[test]
 fn replies_per_call_are_capped() {
     let show = Show::open();
     let mut osc = quiet_osc();

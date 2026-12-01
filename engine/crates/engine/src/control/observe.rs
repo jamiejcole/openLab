@@ -27,6 +27,9 @@ const DROP_NOTE_GAP_MS: i64 = 10_000;
 /// controller must not flush the GO history out of the 1000-entry ring).
 const TRIGGER_WINDOW_MS: i64 = 10_000;
 const TRIGGERS_LOGGED_PER_WINDOW: u32 = 5;
+/// OSC message records (received, or sent by Network cues) per source per window: room for a
+/// controller's fader and a cue sequence, not for a flood. The rest are counted and summarised.
+const OSC_LOGGED_PER_WINDOW: u32 = 50;
 /// Live `log_entry` pushes per window, on the same 10 s wall-clock window as the
 /// trigger records: a burst (a GO that starts a hundred cues) goes out whole, a flood is cut
 /// to 20 a second on average. A record over the budget is not pushed (the client sees the gap
@@ -54,7 +57,9 @@ pub(super) struct Observe {
     seen_log_dropped: u64,
     /// When the "fell behind" notice was last logged.
     last_drop_note_ms: Option<i64>,
-    triggers: HashMap<String, TriggerWindow>,
+    /// Per record kind and source: a source's trigger records and its OSC records are limited
+    /// apart.
+    triggers: HashMap<(LogKind, String), TriggerWindow>,
     /// The open docs' show files last told to the crash hook.
     paths: Vec<Option<PathBuf>>,
     /// The `log_entry` budget: (window start, pushes in it).
@@ -176,8 +181,27 @@ impl Engine {
     /// An input reached the control thread from a client or OSC peer (sent by the network
     /// layer just before the input itself, on the same channel, so the order holds).
     pub(super) fn observe_trigger(&mut self, source: String, detail: String) {
+        self.limited(
+            LogKind::Trigger,
+            TRIGGERS_LOGGED_PER_WINDOW,
+            source,
+            detail,
+            "input(s)",
+        );
+    }
+
+    /// An OSC message arrived (`OscIn`, `source` `osc <ip>`) or a Network cue sent one
+    /// (`OscOut`, `source` names the destination); `text` is its address and arguments.
+    pub(super) fn observe_osc(&mut self, kind: LogKind, source: String, text: String) {
+        self.limited(kind, OSC_LOGGED_PER_WINDOW, source, text, "OSC message(s)");
+    }
+
+    /// Records `detail` as `kind` from `source` unless that source has used its `limit` for the
+    /// current window; what is held back is counted and summarised when the window ends (or
+    /// the next record of the source opens a new one).
+    fn limited(&mut self, kind: LogKind, limit: u32, source: String, detail: String, noun: &str) {
         let now = self.config.clock.now_ms();
-        let key = if self.observe.triggers.contains_key(&source)
+        let key = if self.observe.triggers.contains_key(&(kind, source.clone()))
             || self.observe.triggers.len() < MAX_TRIGGER_SOURCES
         {
             source
@@ -187,7 +211,7 @@ impl Engine {
         let window = self
             .observe
             .triggers
-            .entry(key.clone())
+            .entry((kind, key.clone()))
             .or_insert(TriggerWindow {
                 start_ms: now,
                 logged: 0,
@@ -199,24 +223,24 @@ impl Engine {
             window.start_ms = now;
             window.logged = 0;
         }
-        let log_it = window.logged < TRIGGERS_LOGGED_PER_WINDOW;
+        let log_it = window.logged < limit;
         if log_it {
             window.logged += 1;
         } else {
             window.suppressed += 1;
         }
-        self.note_suppressed(&key, summary);
+        self.note_suppressed(kind, &key, summary, noun);
         if log_it {
-            self.record(LogKind::Trigger, LogLevel::Info, detail, None, Some(key));
+            self.record(kind, LogLevel::Info, detail, None, Some(key));
         }
     }
 
-    fn note_suppressed(&mut self, source: &str, suppressed: u64) {
+    fn note_suppressed(&mut self, kind: LogKind, source: &str, suppressed: u64, noun: &str) {
         if suppressed > 0 {
             self.record(
-                LogKind::Trigger,
+                kind,
                 LogLevel::Info,
-                format!("{suppressed} more input(s) not logged (too many too fast)"),
+                format!("{suppressed} more {noun} not logged (too many too fast)"),
                 None,
                 Some(source.to_owned()),
             );
@@ -225,7 +249,7 @@ impl Engine {
 
     /// Summarises and forgets the sources whose window is over.
     fn flush_trigger_windows(&mut self, now: i64) {
-        let over: Vec<String> = self
+        let over: Vec<(LogKind, String)> = self
             .observe
             .triggers
             .iter()
@@ -234,7 +258,12 @@ impl Engine {
             .collect();
         for key in over {
             if let Some(w) = self.observe.triggers.remove(&key) {
-                self.note_suppressed(&key, w.suppressed);
+                let noun = if key.0 == LogKind::Trigger {
+                    "input(s)"
+                } else {
+                    "OSC message(s)"
+                };
+                self.note_suppressed(key.0, &key.1, w.suppressed, noun);
             }
         }
     }

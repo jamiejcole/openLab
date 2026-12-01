@@ -31,6 +31,64 @@ const SLIP_ESC_END: u8 = 0xDC;
 const SLIP_ESC_ESC: u8 = 0xDD;
 const BUNDLE_TAG: &[u8; 8] = b"#bundle\0";
 
+/// Longest text [`log_text`] and [`log_text_of`] give back, in characters: an address or
+/// string argument is whatever a stranger sent, and the show log keeps what it is given.
+pub const MAX_LOG_TEXT_CHARS: usize = 240;
+
+/// One OSC message as a show-log line: the address then each argument (strings quoted), cut at
+/// [`MAX_LOG_TEXT_CHARS`] with `...`. Rendering stops at the cut, so a huge argument list costs
+/// no more than a short one.
+pub fn log_text(message: &OscMessage) -> String {
+    use rosc::OscType;
+    log_text_of(
+        &message.addr,
+        message.args.iter().map(|a| match a {
+            OscType::Int(v) => v.to_string(),
+            OscType::Long(v) => v.to_string(),
+            OscType::Float(v) => v.to_string(),
+            OscType::Double(v) => v.to_string(),
+            OscType::String(v) => format!("{:?}", cut(v)),
+            OscType::Bool(v) => v.to_string(),
+            OscType::Char(v) => format!("{v:?}"),
+            OscType::Nil => "nil".to_owned(),
+            OscType::Inf => "inf".to_owned(),
+            OscType::Blob(v) => format!("blob({} bytes)", v.len()),
+            OscType::Array(v) => format!("array({})", v.content.len()),
+            OscType::Time(_) => "time".to_owned(),
+            OscType::Color(_) => "color".to_owned(),
+            OscType::Midi(_) => "midi".to_owned(),
+        }),
+    )
+}
+
+fn cut(text: &str) -> String {
+    text.chars().take(MAX_LOG_TEXT_CHARS).collect()
+}
+
+/// An address and already rendered arguments, joined and cut as [`log_text`].
+pub fn log_text_of(address: &str, args: impl IntoIterator<Item = String>) -> String {
+    let mut text = cut(address);
+    let mut len = text.chars().count();
+    let mut more = address.chars().count() > len;
+    for arg in args {
+        if len >= MAX_LOG_TEXT_CHARS {
+            more = true;
+            break;
+        }
+        text.push(' ');
+        text.push_str(&arg);
+        len += 1 + arg.chars().count();
+    }
+    if len > MAX_LOG_TEXT_CHARS {
+        text = cut(&text);
+        more = true;
+    }
+    if more {
+        text.push_str("...");
+    }
+    text
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub enum DecodeError {
     #[error("empty packet")]
