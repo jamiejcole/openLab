@@ -454,9 +454,10 @@ impl Voices {
         let fades = r.fades.clone();
         // A move following its cue's edited plan plays that plan.
         let replanning = plan.edited;
-        // A fade-out restarted part way goes on where it is (unless the plan is edited, so its
-        // frames left are not the old voice's); a restart reported later than this is taken on
-        // as the moved voice starts ([`Self::try_start`]).
+        // A fade-out restarted part way goes on where it is; a restart reported later than
+        // this is taken on as the moved voice starts ([`Self::try_start`]). An edited plan's
+        // frames left are not the old voice's: its restart is made as it starts, from the old
+        // voice's level then.
         let refade = r.refade.filter(|_| !replanning);
         let planned = plan.planned.take();
         r.retry_at = None;
@@ -878,7 +879,14 @@ impl Voices {
                 if start >= env.now.saturating_add(env.window) {
                     return;
                 }
-                if !primed || start < env.now || start < r.swap_after {
+                // So is one swapping on or after a loop left or an end moved that the mixer has
+                // not reported yet: how the old voice's fade-out restarts there is what the new
+                // one goes on from.
+                let wait = seconds_to_samples(MOVE_LEAD, env.rate);
+                let refade_due = (r.replaces)
+                    .and_then(|o| self.recs.get(&o))
+                    .is_some_and(|o| o.refade_unknown(start, env.now, wait));
+                if !primed || start < env.now || start < r.swap_after || refade_due {
                     return self.hand_over_late(id, start, env, fx);
                 }
             } else {
@@ -892,17 +900,33 @@ impl Voices {
             }
         }
         // A move to another device goes on with the fade-out restart its old voice plays now
-        // (reported since the move was made, or as it was then if that voice has gone); a
-        // move to an edited plan, a seek or a start plays the plain fade-out.
-        let refade = self
-            .recs
-            .get(&id)
-            .and_then(|r| match r.relocated && !r.replanned {
-                true => (r.moved_from)
+        // (reported since the move was made, or as it was then if that voice has gone). A
+        // move to an edited plan (a Video cue's hand-over too) taking over from a voice whose
+        // fade-out restarted starts its own from that voice's level at the swap, over the
+        // frames its new plan has left. A seek or a start plays the plain fade-out.
+        let refade = self.recs.get(&id).and_then(|r| {
+            if r.relocated && !r.replanned {
+                return (r.moved_from)
                     .and_then(|o| self.recs.get(&o))
-                    .map_or(r.refade, |o| o.refade),
-                false => None,
-            });
+                    .map_or(r.refade, |o| o.refade);
+            }
+            let old = match (r.replanned, r.hands_over) {
+                (true, _) => r.moved_from,
+                (false, true) => r.replaces,
+                (false, false) => None,
+            };
+            let o = self.recs.get(&old?)?;
+            let Phase::Waiting {
+                prepared: Some(p),
+                start: Some(start),
+                ..
+            } = &r.phase
+            else {
+                return None;
+            };
+            let table = (p.stream.slices.as_slice(), p.scale.local_rate());
+            o.refade_onto((*start).max(env.now), table)
+        });
         let Some(r) = self.recs.get_mut(&id) else {
             return;
         };

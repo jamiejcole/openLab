@@ -198,7 +198,8 @@ pub struct VoiceStart {
     pub crossfade: Fade,
     /// A voice taking over from one whose built-in fade-out had restarted part way (a devamp, a
     /// moved end): it goes on with that restart, as [`Event::Refaded`] reported it, in this
-    /// voice's own frames. `None`: the plain fade-out.
+    /// voice's own frames; on another plan, one begun from that voice's gain there
+    /// ([`Refade::gain`]) over its own frames. `None`: the plain fade-out.
     pub refade: Option<Refade>,
     /// Slice table (AUD-12) for the frames after the skip; replaces `play_frames`, which must
     /// then be `None`. Empty = play `play_frames` once.
