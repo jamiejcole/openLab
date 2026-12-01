@@ -74,16 +74,26 @@ pub struct Effects {
 
 /// What became of a Video cue's sound handed its picture's edited plan on a swap sample (the
 /// sample is the hand-over's, so news of one replaced since is told apart).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub enum HandOver {
-    /// The moved voice swaps in on that sample: the picture takes the plan there.
-    Swapped(SampleTime),
+    /// The moved voice swaps in on that sample: the picture takes the plan there, its fade out
+    /// going on as the voice's does (`None`: the new plan's plain fade out).
+    Swapped(SampleTime, Option<SoundRestart>),
     /// Its stream was not ready by the swap's commit: nothing was sent, the old voice plays on,
     /// and the picture plans the hand-over again a lead later.
     Late(SampleTime),
     /// Given up (its stream never got ready in time, could not be made, or its file is lost):
     /// the old voice plays on with the run, picture and sound on their old plan.
     Dropped(SampleTime),
+}
+
+/// A voice's built-in fade out restarted when it took over from another
+/// ([`take_over_fade`]): `from` until its last `seconds` before its end (throughout while it
+/// has none), then falling to silence there.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SoundRestart {
+    pub from: f32,
+    pub seconds: f64,
 }
 
 impl Effects {

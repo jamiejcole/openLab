@@ -21,7 +21,7 @@ use crate::video_geometry::{PictureParam, PictureRamp, VideoGeometry};
 use crate::video_timing::{PictureFades, PlanPass, picture_run_ok};
 
 /// The link version both ends speak; a stage host answering another version is not used.
-pub const LINK_VERSION: u32 = 13;
+pub const LINK_VERSION: u32 = 14;
 /// Longest line either end accepts, newline excluded: enough for a `stages` set of
 /// [`MAX_LINK_STAGES`] stages of [`MAX_REGIONS`] regions each whose monitor titles are all
 /// [`MAX_TEXT_BYTES`] long, and [`MAX_LINK_ROUTES`] routes whose display ids and guide names are
@@ -1103,6 +1103,7 @@ mod tests {
                 fade_in: fade,
                 fade_out: fade,
                 end,
+                restart: None,
             },
         };
         let pass = |from, length, plays| PlanPass {
@@ -1130,6 +1131,24 @@ mod tests {
         );
         let line = encode(&largest).unwrap();
         assert_eq!(decode_to_stage(line.as_bytes()).unwrap(), largest);
+        // A fade out restarted part way reads back; one whose level is out of 0..1 is refused.
+        let fall = |from, len, end| crate::FadeFall { from, len, end };
+        let restarted = |from| {
+            let mut p = play(vec![pass(0.0, 4.0, 1)], 1.0, Some(4.0));
+            if let ToStage::Play { fades, .. } = &mut p {
+                fades.restart = Some(crate::FadeRestart {
+                    since: 2.0,
+                    before: fall(1.0, 0.5, None),
+                    after: fall(from, 2.0, Some(4.0)),
+                });
+            }
+            p
+        };
+        let good = restarted(0.7);
+        assert_eq!(
+            decode_to_stage(encode(&good).unwrap().as_bytes()).unwrap(),
+            good
+        );
         for bad in [
             play(vec![pass(-1.0, 2.0, 1)], 0.0, None),
             play(vec![pass(0.0, 0.0, 1)], 0.0, None),
@@ -1155,6 +1174,8 @@ mod tests {
                 into: -1.0,
                 fades: PictureFades::NONE,
             },
+            restarted(1.5),
+            restarted(-0.1),
         ] {
             let line = encode(&bad).unwrap();
             assert!(

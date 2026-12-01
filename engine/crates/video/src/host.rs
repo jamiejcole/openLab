@@ -2411,6 +2411,7 @@ pub(crate) mod tests {
                     fade_in: linear(1.0),
                     fade_out: linear(1.0),
                     end: Some(4.0),
+                    restart: None,
                 },
             },
         );

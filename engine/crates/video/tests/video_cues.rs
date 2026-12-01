@@ -7250,6 +7250,186 @@ fn a_video_cues_slice_edit_while_paused_in_a_restarted_fade_out_resumes_from_its
     );
 }
 
+/// The red of `movie`'s test card at full opacity: played alone, with no fades.
+fn unfaded_red(movie: &Path) -> f64 {
+    let mut s = video_show(vec![timed_sounding_cue(1, movie, |_| {})]);
+    let at = go(&mut s);
+    run_to(&mut s, at + samples(0.5));
+    f64::from(red_at(&mut s))
+}
+
+/// The picture's opacity now (its red over `full`) and the sound's level on the frame just
+/// rendered (output 1 over the track's level there, `second` the file's second heard).
+fn picture_and_sound(s: &mut OfflineShow, full: f64, second: f64) -> (f64, f64) {
+    let opacity = f64::from(red_at(s)) / full;
+    let (_, heard) = outputs_at(s, s.rendered() - 1);
+    (opacity, f64::from(heard) * 2048.0 / (second + 1.0))
+}
+
+/// Picture and sound of a Video cue at `t` seconds after GO (`at`) fall together: the
+/// picture's opacity within a red step and a block of the sound's level, which is `want`
+/// (within the block); the file's `second` is heard then.
+fn falling_together(s: &mut OfflineShow, (at, t): (u64, f64), full: f64, second: f64, want: f64) {
+    run_to(s, at + samples(t));
+    let (picture, sound) = picture_and_sound(s, full, second);
+    assert!(
+        (sound - want).abs() < 0.01,
+        "{t} s: the sound at {sound}, not {want}"
+    );
+    assert!(
+        (picture - sound).abs() < 0.02,
+        "{t} s: the picture at {picture}, the sound at {sound}"
+    );
+}
+
+/// #920 case A, the picture (M2): a Video cue under a 2 s linear fade-out, falling from its
+/// first frame; 0.6 s in its only slice is set to play twice → after the hand-over the
+/// picture's opacity falls on with the sound from the level both had at the swap to 0 on the
+/// new plan's end, 4 s in (it went back to full opacity, the new plan's plain fade-out, while
+/// the sound kept falling).
+#[test]
+fn a_video_cues_picture_falls_on_with_its_sound_when_the_last_slice_is_played_twice() {
+    use openlab_core::PlayCount;
+    let dir = tempfile::tempdir().unwrap();
+    let movie = sound_movie!(dir.path(), "clip.mov", (50, 25), &format!("pcm:2:{RATE}"));
+    let full = unfaded_red(&movie);
+    let mut s = faded_video_show(&movie, &[]);
+    let at = go(&mut s);
+    run_to(&mut s, at + samples(0.6));
+    set_slices(&mut s, 1, &[], PlayCount::from(2));
+    // Once the sound has taken over it falls in a straight line from the old plan's level at
+    // the swap (a lead after the edit: 0.6 to 0.85 s in, at 1 − t/2) to 0 at 4 s.
+    run_to(&mut s, at + samples(1.25));
+    let (_, level) = picture_and_sound(&mut s, full, 1.0);
+    assert!((0.5..0.57).contains(&level), "{level} 1.25 s in");
+    for t in [1.25, 1.75, 2.25, 2.75, 3.25, 3.75] {
+        let want = level * (4.0 - t) / (4.0 - 1.25);
+        falling_together(&mut s, (at, t), full, (t % 2.0).floor(), want);
+    }
+    run_to(&mut s, at + samples(4.0) + 2 * BLOCK);
+    expect_state(&s, 1, CueState::Idle, "ended with the new plan");
+    assert_eq!(s.stalls(), 0);
+}
+
+/// The loop case, the picture (M2): a Video cue under a 2 s linear fade-out, falling from its
+/// first frame, sliced at 1 s; 0.6 s in its first slice is set to loop until devamped → the
+/// picture holds the level the sound holds while the loop plays (it went to full opacity, no
+/// end being known, while the sound held about 0.7); a devamp 3.5 s in leaves the loop 4 s
+/// in, and over the second slice both fall from that level to 0.
+#[test]
+fn a_video_cues_picture_holds_with_its_sound_when_a_loop_is_set_during_the_fade_out() {
+    use openlab_core::PlayCount;
+    let dir = tempfile::tempdir().unwrap();
+    let movie = sound_movie!(dir.path(), "clip.mov", (50, 25), &format!("pcm:2:{RATE}"));
+    let full = unfaded_red(&movie);
+    let mut s = faded_video_show(&movie, &[(1.0, PlayCount::ONCE)]);
+    let at = go(&mut s);
+    run_to(&mut s, at + samples(0.6));
+    set_slices(&mut s, 1, &[(1.0, PlayCount::Endless)], PlayCount::ONCE);
+    run_to(&mut s, at + samples(1.3));
+    let (_, held) = picture_and_sound(&mut s, full, 0.0);
+    assert!((0.6..0.7).contains(&held), "held at {held}");
+    for t in [1.3, 2.3, 3.3] {
+        falling_together(&mut s, (at, t), full, 0.0, held);
+    }
+    run_to(&mut s, at + samples(3.5));
+    start(&mut s, 2);
+    for t in [3.7, 4.25, 4.5, 4.75] {
+        let want = if t < 4.0 { held } else { held * (5.0 - t) };
+        let second = if t < 4.0 { 0.0 } else { 1.0 };
+        falling_together(&mut s, (at, t), full, second, want);
+    }
+    run_to(&mut s, at + samples(5.0) + 2 * BLOCK);
+    expect_state(&s, 1, CueState::Idle, "ended after the second slice");
+    assert_eq!(s.stalls(), 0);
+}
+
+/// A devamp leaving a loop with less than the fade-out after it: the picture keeps full
+/// opacity with the sound up to the jump, then both fall from there to 0 on the end (the
+/// picture began the new end's plain fade-out as soon as the devamp was taken, and stood at
+/// half opacity on the jump while the sound was at full level).
+#[test]
+fn a_video_cues_picture_restarts_its_fade_out_with_its_sound_at_a_devamps_jump() {
+    let dir = tempfile::tempdir().unwrap();
+    let movie = sound_movie!(dir.path(), "clip.mov", (50, 25), &format!("pcm:2:{RATE}"));
+    let full = unfaded_red(&movie);
+    let (mut s, at) = restarted_video_show(&movie);
+    for (t, second, want) in [
+        (1.75, 0.0, 1.0),
+        (1.95, 0.0, 1.0),
+        (2.25, 1.0, 0.75),
+        (2.5, 1.0, 0.5),
+        (2.75, 1.0, 0.25),
+    ] {
+        falling_together(&mut s, (at, t), full, second, want);
+    }
+    run_to(&mut s, at + samples(3.0) + 2 * BLOCK);
+    expect_state(&s, 1, CueState::Idle, "ended");
+    assert_eq!(s.stalls(), 0);
+}
+
+/// An end time moved later while the fade-out falls: from the level it has then the picture
+/// falls on with the sound to 0 on the new end (it went back up to the new end's plain
+/// fade-out while the sound fell on from its level). A Video cue trimmed to end 1.5 s in under
+/// a 2 s linear fade-out; 0.6 s in its end moves to 2 s.
+#[test]
+fn a_video_cues_picture_falls_on_with_its_sound_when_its_end_moves_during_the_fade_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let movie = sound_movie!(dir.path(), "clip.mov", (50, 25), &format!("pcm:2:{RATE}"));
+    let full = unfaded_red(&movie);
+    let mut s = video_show(vec![timed_sounding_cue(1, &movie, |t| {
+        t.end_time = Some(1.5);
+        t.fade_out = openlab_core::FadeSpec {
+            duration: 2.0,
+            curve: openlab_core::FadeCurve::Linear,
+        };
+    })]);
+    let at = go(&mut s);
+    run_to(&mut s, at + samples(0.6));
+    set_geometry(&mut s, 1, serde_json::json!({ "end_time": 2.0 }));
+    // From about 0.45 (the old fade-out, (1.5 − t) / 2) on the edit, in a straight line to 0
+    // at 2 s.
+    run_to(&mut s, at + samples(0.9));
+    let (_, level) = picture_and_sound(&mut s, full, 0.0);
+    assert!((0.33..0.37).contains(&level), "{level} 0.9 s in");
+    for (t, second) in [(0.9, 0.0), (1.25, 1.0), (1.5, 1.0), (1.75, 1.0)] {
+        let want = level * (2.0 - t) / (2.0 - 0.9);
+        falling_together(&mut s, (at, t), full, second, want);
+    }
+    run_to(&mut s, at + samples(2.0) + 2 * BLOCK);
+    expect_state(&s, 1, CueState::Idle, "ended on the new end");
+    assert_eq!(s.stalls(), 0);
+}
+
+/// #920 case C, the picture: the cue of [`restarted_video_show`] paused 2.2 s in, during the
+/// fade-out the devamp restarted; its last slice set to play twice while paused; then resumed
+/// → picture and sound go on together from the level they paused at, falling to 0 on the new
+/// plan's end, as they do (paused or not) while a loop holds a level.
+#[test]
+fn a_video_cues_picture_resumes_with_its_sound_after_a_slice_edit_while_paused() {
+    use openlab_core::PlayCount;
+    let dir = tempfile::tempdir().unwrap();
+    let movie = sound_movie!(dir.path(), "clip.mov", (50, 25), &format!("pcm:2:{RATE}"));
+    let full = unfaded_red(&movie);
+    let (mut s, at) = restarted_video_show(&movie);
+    run_to(&mut s, at + samples(2.2));
+    s.transport(TransportAction::Pause { cue: id(1) });
+    s.run(samples(0.25));
+    set_slices(&mut s, 1, &[(1.0, PlayCount::Endless)], PlayCount::from(2));
+    s.run(samples(0.25));
+    let resumed = s.now();
+    s.transport(TransportAction::Resume { cue: id(1) });
+    // Paused at 0.8 of full level (2.2 s in, a second to fall from full at 2 s); 1.8 s of the
+    // new plan are left, its second slice's two passes less the 0.2 s played.
+    for t in [0.25, 0.75, 1.25] {
+        let want = 0.8 * (1.8 - t) / 1.8;
+        falling_together(&mut s, (resumed, t), full, 1.0, want);
+    }
+    run_to(&mut s, resumed + samples(1.8) + 2 * BLOCK);
+    expect_state(&s, 1, CueState::Idle, "ended");
+    assert_eq!(s.stalls(), 0);
+}
+
 /// Flow 8 (e): GO while the file's probe is still pending → picture and sound start late,
 /// together, from the top.
 #[test]

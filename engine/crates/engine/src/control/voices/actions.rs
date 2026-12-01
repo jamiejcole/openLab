@@ -1034,7 +1034,11 @@ impl Voices {
                 // A hand-over swaps in on its own sample (`at == start`): its picture takes the
                 // edited plan there.
                 if handed_over {
-                    fx.hand_overs.push((run, HandOver::Swapped(at)));
+                    let restart = refade.map(|f| SoundRestart {
+                        from: f.from,
+                        seconds: f.len as f64 / f64::from(local.max(1)),
+                    });
+                    fx.hand_overs.push((run, HandOver::Swapped(at, restart)));
                 }
                 let delay = r.delay;
                 let preview = r.preview;
