@@ -225,7 +225,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     /// Edit > Paste Cue Properties (ED-06): the sheet for the selected cues.
     @MainActor @objc func pasteCueProperties(_ sender: Any?) {
         guard let front = appController.frontController else { return }
-        front.promptPasteProperties(onto: front.keyList.selectedIDs())
+        front.promptPasteProperties(onto: front.keyList.selectedIDs(), in: front.keyList.view.window)
     }
     /// Edit > Find (ED-09); Show Mode greys all three (`validateMenuItem`).
     @MainActor @objc func showFind(_ sender: Any?) { appController.frontController?.toggleFind() }

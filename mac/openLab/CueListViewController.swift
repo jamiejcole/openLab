@@ -704,14 +704,15 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
         for c in timed where preferredTimeWidths[c.identifier.rawValue] == nil {
             preferredTimeWidths[c.identifier.rawValue] = c.width
         }
+        let timeWidth = widestTimeWidth()
+        func least(_ c: NSTableColumn) -> CGFloat { max(c.minWidth, (timeWidth + 5).rounded(.up)) }
+        // Never under a whole time: a width given at a smaller row size cuts the larger text ("00:00...").
         func preferred(_ c: NSTableColumn) -> CGFloat {
-            max(preferredTimeWidths[c.identifier.rawValue] ?? c.width, c.minWidth)
+            max(preferredTimeWidths[c.identifier.rawValue] ?? c.width, least(c))
         }
         let giving = timed.filter { !draggedTimeColumns.contains($0.identifier.rawValue) }
         let fixed = columns.filter { $0 !== name && !giving.contains($0) }.reduce(0) { $0 + $1.width }
         let wanted = giving.reduce(0) { $0 + preferred($1) }
-        let timeWidth = widestTimeWidth()
-        func least(_ c: NSTableColumn) -> CGFloat { max(c.minWidth, (timeWidth + 5).rounded(.up)) }
         let slack = giving.reduce(0) { $0 + max(0, preferred($1) - least($1)) }
         let deficit = max(0, Self.nameComfortWidth - (room - fixed - wanted - extra))
         let take = slack > 0 ? min(1, deficit / slack) : 0
@@ -1258,17 +1259,27 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
         }
     }
 
-    /// Text is being typed in this window (an inspector field, the notes, the masthead's notes, a
-    /// cell being edited in the list), or a hotkey is being recorded: moving the selection would
-    /// take the operator's focus, and their next Space would fire GO.
+    /// The workspace's other windows whose typing edits what this list selects (the popped-out inspector,
+    /// the list windows): set by the window that owns this list.
+    var typingWindows: () -> [NSWindow] = { [] }
+
+    /// The windows whose typing holds the selection: this list's own and `typingWindows`.
+    private var watchedWindows: [NSWindow] { (view.window.map { [$0] } ?? []) + typingWindows() }
+
+    /// Text is being typed in this window or one of `typingWindows` (an inspector field, the notes, the
+    /// masthead's notes, a cell being edited in the list), or a hotkey is being recorded: moving the
+    /// selection would take the operator's focus, and their next Space would fire GO.
     private var isTextEditing: Bool {
-        let responder = view.window?.firstResponder
-        return (responder as? NSText)?.isEditable == true || responder is HotkeyRecorder
+        watchedWindows.contains { window in
+            let responder = window.firstResponder
+            return (responder as? NSText)?.isEditable == true || responder is HotkeyRecorder
+        }
     }
 
-    /// Typing in this window ended: a playhead move held meanwhile is followed now.
+    /// Typing in one of those windows ended: a playhead move held meanwhile is followed now.
     @objc private func textEditingEnded(_ note: Notification) {
-        guard (note.object as? NSView)?.window === view.window else { return }
+        guard let ended = (note.object as? NSView)?.window, watchedWindows.contains(where: { $0 === ended })
+        else { return }
         resumeHeldFollow()
     }
 
@@ -1899,7 +1910,7 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
     /// only while text is being typed or the focus is elsewhere (the key is a letter then).
     @discardableResult
     func beginEditFromKey(_ column: String) -> Bool {
-        guard !isTextEditing, view.window?.firstResponder === outlineView else { return false }
+        guard view.window?.firstResponder === outlineView else { return false }
         // From here the key is an edit key of the list: taken even when it does nothing (Show Mode, several
         // cues, a cue with nothing to edit), so it never goes on as a letter to the list.
         let selected = selectedIDs()
@@ -1929,7 +1940,7 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
     /// `beginEditFromKey`; it does nothing in Show Mode (the inspector is hidden there).
     @discardableResult
     func beginNotesFromKey() -> Bool {
-        guard !isTextEditing, view.window?.firstResponder === outlineView else { return false }
+        guard view.window?.firstResponder === outlineView else { return false }
         let selected = selectedIDs()
         guard !isEditLocked, !selected.isEmpty, selected.allSatisfy({ nodes[$0] != nil }) else { return true }
         onEditNotes?(selected)
@@ -1950,7 +1961,7 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
     /// p. 123). Taken or not as `beginEditFromKey`.
     @discardableResult
     func performEditKey(_ key: TransportKeys.EditKey) -> Bool {
-        guard !isTextEditing, view.window?.firstResponder === outlineView else { return false }
+        guard view.window?.firstResponder === outlineView else { return false }
         let selected = selectedIDs()
         guard !isEditLocked, let first = selected.first.flatMap({ node($0) })?.cue else { return true }
         let property: CueProperty

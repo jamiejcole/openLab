@@ -23,6 +23,17 @@ extension WorkspaceWindowController {
         return listWindows.contains { $0.window === window }
     }
 
+    /// Whether `window` shows one of this workspace's cue lists: its own window or a list window. The list's
+    /// own keys (a cell to edit, flag, continue mode, `=` and `-`) act only with such a window key.
+    func showsCueList(_ window: NSWindow?) -> Bool {
+        guard let window else { return false }
+        return window === self.window || isListWindow(window)
+    }
+
+    /// Whether `window` belongs to this workspace as a window its keys act in: one showing a cue list, or the
+    /// popped-out inspector (whose waveform takes its own keys there).
+    func ownsKeys(of window: NSWindow?) -> Bool { showsCueList(window) || isInspectorWindow(window) }
+
     /// Opens `id` in a window of its own (the sidebar's button and list menu), or brings the window that
     /// already shows it forward. Nil for a list the workspace does not have.
     @discardableResult
@@ -58,7 +69,12 @@ extension WorkspaceWindowController {
     private func wireListWindow(_ made: ListWindowController) {
         let list = made.cueList
         let editor = made.editor
-        made.onClosed = { [weak self] closed in self?.listWindows.removeAll { $0 === closed } }
+        made.onClosed = { [weak self] closed in
+            guard let self else { return }
+            listWindows.removeAll { $0 === closed }
+            // A Paste Properties sheet the window held goes with it, as its Cancel, so the next can open.
+            if pasteSheetHost === closed.window { pasteSheet?.cancel() }
+        }
         list.pasteboard = cuePasteboard
         editor.pasteboard = cuePasteboard
         list.onCommand = { [weak self, weak list] command, cues in
@@ -66,7 +82,9 @@ extension WorkspaceWindowController {
             self?.onListWindowCommand?(command, cues, list)
         }
         list.onFindMissingFiles = { [weak self] in self?.onRelink?() }
-        list.onPasteProperties = { [weak self] cues in self?.promptPasteProperties(onto: cues) }
+        list.onPasteProperties = { [weak self, weak list] cues in
+            self?.promptPasteProperties(onto: cues, in: list?.view.window)
+        }
         list.onEditedCueGone = { [weak self] in self?.showNotice(loc("cuelist.edit.cueGone")) }
         editor.notify = { [weak self] message in self?.showNotice(message) }
         editor.refuseTarget = { [weak self] message in self?.showNotice(message) }

@@ -28,7 +28,7 @@ extension WorkspaceWindowController {
         inspector.view.removeFromSuperview()
         inspector.view.isHidden = false
         let size = NSSize(
-            width: min(max(window.frame.width * 0.75, 700), 1200),
+            width: min(max(window.frame.width * 0.75, InspectorWindowController.leastContentSize.width), 1200),
             height: height + InspectorWindowController.footerHeight)
         let popped = InspectorWindowController(store: store, inspector: inspector, size: size)
         popped.workspaceName = workspaceName

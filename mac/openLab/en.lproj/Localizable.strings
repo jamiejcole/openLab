@@ -1595,6 +1595,7 @@
 "warning.notice.video_decode_failed" = "Its picture could not be decoded, so the cue stopped. Try a different copy of the file.";
 "warning.notice.video_unplayable" = "openLab cannot show this file. Try a different copy of it.";
 "cuelist.empty" = "This cue list is empty. Add a cue from the toolbar, or drop audio or video files here.";
+"cuelist.empty.window" = "This cue list is empty. Add cues in the workspace window, or drop audio or video files here.";
 "log.empty" = "No log records yet.";
 "log.empty.filtered" = "No records match. Change the ticks, the search or Show to see more.";
 "settings.network.empty" = "No network destinations yet. Choose New Destination to add one, then send messages to it from Network cues.";

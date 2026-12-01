@@ -5,10 +5,11 @@ import AppKit
 /// Edit > Paste Cue Properties (ED-06; QLab 5, manual p. 154): a cue copied, other cues selected, a
 /// sheet of the copied cue's properties to set on them. Off in Show Mode, which opens no sheet.
 extension WorkspaceWindowController {
-    /// The item can be chosen: Edit Mode, a cue on the pasteboard, cues selected, no sheet up.
+    /// The item can be chosen: Edit Mode, a cue on the pasteboard, cues selected in the list the keys are in,
+    /// no sheet up on its window.
     var canPasteProperties: Bool {
-        !isShowMode && pasteSheet == nil && window?.attachedSheet == nil && !cueList.selectedIDs().isEmpty
-            && editor.clipboardCue != nil
+        !isShowMode && pasteSheet == nil && keyList.view.window?.attachedSheet == nil
+            && !keyList.selectedIDs().isEmpty && editor.clipboardCue != nil
     }
 
     /// A cue's label for the sheet's one-line title: at most 60 characters, cut in the middle.
@@ -19,10 +20,11 @@ extension WorkspaceWindowController {
     }
 
     /// Opens the sheet for `cues` (the selection when it was chosen: the playhead may move it while
-    /// the sheet is up, and the paste is for what the operator chose).
-    func promptPasteProperties(onto cues: [ModelID]) {
-        guard !isShowMode, pasteSheet == nil, let window, window.attachedSheet == nil, let source = editor.clipboardCue,
-            let model = store.model
+    /// the sheet is up, and the paste is for what the operator chose) on `host`, the window of the list the
+    /// command came from (this workspace's window when nil).
+    func promptPasteProperties(onto cues: [ModelID], in host: NSWindow? = nil) {
+        guard !isShowMode, pasteSheet == nil, let window = host ?? window, window.attachedSheet == nil,
+            let source = editor.clipboardCue, let model = store.model
         else { return NSSound.beep() }
         let targets = cues.compactMap { model.cue($0) }
         let offered = PasteProperty.offered(
@@ -38,6 +40,7 @@ extension WorkspaceWindowController {
             title: title, offered: offered, previous: PastePropertiesSheet.remembered(pasteDefaults),
             defaults: pasteDefaults)
         pasteSheet = sheet
+        pasteSheetHost = window
         sheet.window.appearance = window.appearance
         sheet.onDone = { [weak self] ticked in
             guard let self else { return }

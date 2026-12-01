@@ -20,6 +20,9 @@ final class InspectorWindowController: NSWindowController, NSWindowDelegate {
     private var closingForWorkspace = false
 
     static let footerHeight: CGFloat = 28
+    static let leastContentSize = NSSize(
+        width: WorkspaceWindowController.minWindowWidth,
+        height: WorkspaceWindowController.minInspectorHeight + footerHeight)
 
     init(store: WorkspaceStore, inspector: InspectorViewController, size: NSSize) {
         self.store = store
@@ -29,7 +32,9 @@ final class InspectorWindowController: NSWindowController, NSWindowDelegate {
             styleMask: [.titled, .closable, .miniaturizable, .resizable], backing: .buffered, defer: false)
         window.identifier = NSUserInterfaceItemIdentifier(AX.inspectorWindow)
         window.isReleasedWhenClosed = false
-        window.minSize = NSSize(width: 560, height: WorkspaceWindowController.minInspectorHeight + Self.footerHeight)
+        // The docked inspector's least size: as wide as the least workspace window, which it spans, and its least
+        // height, so every tab draws inside it as it does docked.
+        window.contentMinSize = Self.leastContentSize
         super.init(window: window)
         window.delegate = self
         window.contentView = buildContent()

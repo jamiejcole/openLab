@@ -38,6 +38,8 @@ final class ListWindowController: NSWindowController, NSWindowDelegate {
         super.init(window: window)
         window.delegate = self
         window.contentView = buildContent()
+        // This window has no toolbar to add a cue from.
+        cueList.emptyLabel?.stringValue = loc("cuelist.empty.window")
         window.initialFirstResponder = cueList.outlineView
         cueList.showList(list)
         cueList.onModelApplied = { [weak self] in self?.refresh() }
