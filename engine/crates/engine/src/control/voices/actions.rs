@@ -211,11 +211,19 @@ impl Voices {
         let handed_on = matches!(to, SeekTo::Plan { .. });
         let cue_file = cue_media(env.ws, cue);
         let (mut media, mut source, mut keeps_plan) = (cue_file.clone(), None, false);
+        let mut fades = None;
         if let Some(&old) = self.by_run.get(&from) {
             let stop_at = self.stop_date(old, at, env.floor);
             let mut drop_old = false;
             if let Some(r) = self.recs.get_mut(&old) {
                 preview = r.preview;
+                // The moved voice plays the fades the run started with; a run loaded part way
+                // in and not started yet plays none of the fade-in.
+                fades = match &r.fades {
+                    Some(f) => Some(f.clone()),
+                    None if !r.moved && r.shown != 0 => Fades::of(env, cue, false).map(Box::new),
+                    None => None,
+                };
                 // A table handed on (a Video cue's seek) is the old voice's plan going on; one
                 // planned at a point of the file is planned from the cue when it is prepared.
                 if handed_on {
@@ -301,6 +309,7 @@ impl Voices {
                 source,
                 keeps_plan,
                 planned,
+                fades,
                 ..rec(cue, run, preview)
             },
         );
@@ -374,10 +383,16 @@ impl Voices {
         let swap_after = r.swap_after;
         let gave_up = r.gave_up;
         // The moved voice goes on in the file this one plays, which a relink since its start
-        // does not change: the cue's new file is for its next start.
+        // does not change: the cue's new file is for its next start. It plays the fades the run
+        // started with.
         let (media, source) = (r.media.clone(), r.source.clone());
+        let fades = r.fades.clone();
         // A move following its cue's edited plan plays that plan.
         let replanning = plan.edited;
+        // A fade-out restarted part way goes on where it is (unless the plan is edited, so its
+        // frames left are not the old voice's); a restart reported later than this is taken on
+        // as the moved voice starts ([`Self::try_start`]).
+        let refade = r.refade.filter(|_| !replanning);
         let planned = plan.planned.take();
         r.retry_at = None;
         r.retired = true;
@@ -444,6 +459,9 @@ impl Voices {
                 media,
                 source,
                 planned,
+                fades,
+                refade,
+                replanned: replanning,
                 ..rec(cue, run, false)
             },
         );
@@ -770,9 +788,12 @@ impl Voices {
                 }
                 // A devamp sent to the old voice not answered yet: where it leaves its loop is
                 // not known, so the swap moves on by a lead, as for a late stream.
+                // So is an end moved or a loop left, not reported yet, that may have restarted
+                // the old voice's fade-out, which the moved one goes on with.
+                let wait = seconds_to_samples(MOVE_LEAD, env.rate);
                 let answer_due = (r.moved_from)
                     .and_then(|o| self.recs.get(&o))
-                    .is_some_and(|o| o.devamps_out > 0);
+                    .is_some_and(|o| o.devamps_out > 0 || o.refade_unknown(start, env.now, wait));
                 if answer_due && r.replaces.is_some() {
                     return self.replan_move(id, env, fx);
                 }
@@ -792,6 +813,18 @@ impl Voices {
                 return;
             }
         }
+        // A move to another device goes on with the fade-out restart its old voice plays now
+        // (reported since the move was made, or as it was then if that voice has gone); a
+        // move to an edited plan, a seek or a start plays the plain fade-out.
+        let refade = self
+            .recs
+            .get(&id)
+            .and_then(|r| match r.relocated && !r.replanned {
+                true => (r.moved_from)
+                    .and_then(|o| self.recs.get(&o))
+                    .map_or(r.refade, |o| o.refade),
+                false => None,
+            });
         let Some(r) = self.recs.get_mut(&id) else {
             return;
         };
@@ -823,20 +856,35 @@ impl Voices {
         // the one voice to the other there: the seam is the plan's own, and a crossfade would
         // blend the frames before it with those after.
         let swap_fade = if r.hard_swap { Fade::NONE } else { crossfade };
-        let fade_in = if r.moved {
-            FadeIn::Crossfade(swap_fade)
-        } else if r.shown == 0 {
-            FadeIn::Cue
-        } else {
-            FadeIn::None
+        // A start from the top fades in from silence; one part way in (load to time) begins
+        // past the fade-in. A voice taking over from another plays the fades its run started
+        // with, the fade-in on from where the run's time is, under the hand-over crossfade.
+        let (along, hand_over) = match r.moved {
+            true => (r.shown, swap_fade),
+            false => (0, Fade::NONE),
+        };
+        let fades = match r.fades.as_deref() {
+            Some(f) => Some(*f),
+            None => Fades::of(env, cue, r.moved || r.shown == 0),
         };
         let replaces = r.replaces.take();
         r.moved_from = None;
         if r.moved {
             r.swap_after = at.saturating_add(swap_fade.frames);
         }
-        match voice_start(env, cue, prepared, id, fade_in) {
-            Some((vs, handle)) => {
+        // In the new voice's frames (its device's rate), as it is handed to it.
+        let local = scale.local_rate();
+        let refade = refade.map(|(f, rate)| Refade {
+            from: f.from,
+            len: openlab_audio::frames_at_rate(f.len, rate, local).max(1),
+        });
+        let started = fades.and_then(|f| {
+            let (mut vs, handle) = voice_start(env, cue, prepared, id, &f, (along, hand_over))?;
+            vs.refade = refade;
+            Some(((vs, handle), f))
+        });
+        match started {
+            Some(((vs, handle), fades)) => {
                 // The voice it moves from fades out as this one fades in, on the same sample.
                 if let Some(old) = replaces {
                     let old_at = self.stop_date(old, at, env.floor);
@@ -852,6 +900,8 @@ impl Voices {
                     return;
                 };
                 r.stream = Some(handle);
+                r.fades = Some(Box::new(fades));
+                r.refade = refade.map(|f| (f, local));
                 r.start_at = at;
                 r.total = total;
                 r.table = table;

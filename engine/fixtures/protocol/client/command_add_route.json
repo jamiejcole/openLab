@@ -10,7 +10,8 @@
       "width": 1920,
       "height": 1080,
       "rotation": 90,
-      "scaling": "fit"
+      "scaling": "fit",
+      "rear_projection": true
     },
     "regions": [
       "00000000-0000-0000-0000-0000000000a0"

@@ -1,0 +1,43 @@
+{
+  "about": "#888: deleting a stage some cue uses asks first (naming the stage and the cues, saying they will be broken and can be given a stage later); Cancel keeps it; Delete removes it and the cue is broken, its I/O tab's Stage menu showing no stage and listing the remaining stages.",
+  "show": "Video",
+  "displays": "V1:1920x1080,V2:1280x720",
+  "media": {
+    "media/clip.mov": 4,
+    "media/still.png": 1,
+    "media/card.jpg": 1,
+    "media/A very long name for a projection clip used in the second act.mov": 2
+  },
+  "settings": {
+    "settings_version": 1,
+    "workspaces": {
+      "00000000-0000-0000-0000-0000000000f0": {
+        "patches": {},
+        "routes": {
+          "00000000-0000-0000-0000-0000000000f1": {
+            "display": "V1",
+            "name": "Virtual V1",
+            "width": 1920,
+            "height": 1080
+          }
+        }
+      }
+    }
+  },
+  "window": { "width": 1760, "height": 929 },
+  "steps": [
+    { "focus": "settings" },
+    { "tab": "video" },
+    { "remove_stage": "Stage 1", "answer": "show" },
+    { "shot": "confirmation" },
+    { "remove_stage": "Stage 1", "answer": "cancel" },
+    { "shot": "cancelled-stage-kept" },
+    { "remove_stage": "Side screen", "answer": "delete" },
+    { "shot": "side-screen-deleted" },
+    { "focus": "workspace" },
+    { "select": "5" },
+    { "tab": "io" },
+    { "open_menu": "inspector-io-stage" },
+    { "shot": "stage-menu-after-delete" }
+  ]
+}

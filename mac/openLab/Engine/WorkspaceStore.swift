@@ -598,6 +598,10 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
 
     private func applyModelChange(revision rev: UInt64, upserts: [Upsert], deletes: [Delete]) -> ApplyOutcome {
         if rev <= revision { return .ignored }
+        // Every newer revision is a change the file lacks, a gap's too. The engine's `document` follows
+        // the `model_changed` and can arrive after the `result` of the edit, so a Close or Quit that
+        // looks right after the answer must not see a stale "saved".
+        if document?.dirty == false { document?.dirty = true }
         guard rev == revision + 1, var m = model else { return .gap }
         for d in deletes {
             switch d {

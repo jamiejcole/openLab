@@ -149,11 +149,11 @@ final class ProtocolFixtureTests: XCTestCase {
         guard case .videoOutputs(let outputs) = try ServerMessage.decode(try Fixtures.text("server", "video_outputs"))
         else { return XCTFail("video_outputs") }
         XCTAssertEqual(outputs.displays.map(\.main), [true])
-        XCTAssertEqual(outputs.routes.map { $0.state?.state }, ["display_missing", "hidden"])
+        XCTAssertEqual(outputs.routes.map { $0.state?.state }, ["display_missing", "guides_only"])
         XCTAssertEqual(outputs.stages.map(\.panicked), [false, true])
         XCTAssertEqual(outputs.stages.map(\.monitor), [true, false])
         // #821: each route's guides and their colour.
-        XCTAssertEqual(outputs.routes.map(\.guides), [true, false])
+        XCTAssertEqual(outputs.routes.map(\.guides), [true, true])
         XCTAssertEqual(outputs.routes.map(\.guideColour), ["#00c8ff", "#00c800"])
         guard
             case .request(_, .setRouteGuides(let shown, let show)) = try JSONDecoder().decode(

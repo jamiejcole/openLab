@@ -234,20 +234,33 @@ impl FadeShape {
     /// [`Self::value`] at `pos, pos + 1, …` into `out`, positions before `len`: two exact
     /// evaluations per knot interval, the samples between by the same operations as `value`.
     pub(crate) fn fill(&self, from: f32, to: f32, pos: u64, len: u64, out: &mut [f32]) {
+        self.apply(from, to, pos, len, out, |o, v| *o = v);
+    }
+
+    /// [`Self::fill`], each value handed to `f` with its slot of `out` instead of written there.
+    pub(crate) fn apply(
+        &self,
+        from: f32,
+        to: f32,
+        pos: u64,
+        len: u64,
+        out: &mut [f32],
+        mut f: impl FnMut(&mut f32, f32),
+    ) {
         let (a, b) = (f64::from(from), f64::from(to));
         let mut p = pos;
         let mut rest = out;
         while !rest.is_empty() {
             if p == 0 {
                 if let Some((o, tail)) = std::mem::take(&mut rest).split_first_mut() {
-                    *o = from;
+                    f(o, from);
                     rest = tail;
                 }
                 p = 1;
                 continue;
             }
             if p >= len {
-                rest.fill(to);
+                rest.iter_mut().for_each(|o| f(o, to));
                 return;
             }
             let k0 = p - p % SHAPE_KNOT;
@@ -260,7 +273,7 @@ impl FadeShape {
             let (seg, tail) = std::mem::take(&mut rest).split_at_mut(m);
             for (j, o) in seg.iter_mut().enumerate() {
                 let q = p + j as u64;
-                *o = (v0 + (v1 - v0) * ((q - k0) as f64 * inv)) as f32;
+                f(o, (v0 + (v1 - v0) * ((q - k0) as f64 * inv)) as f32);
             }
             p += m as u64;
             rest = tail;

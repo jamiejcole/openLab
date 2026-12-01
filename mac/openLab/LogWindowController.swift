@@ -37,6 +37,8 @@ final class LogWindowController: NSWindowController, NSTableViewDataSource, NSTa
         let level: LogLevel
         let kind: String
         let message: String
+        /// Where the engine says the input came from (`ui`, `osc <ip>`); nil for a note or a record with none.
+        var source: String?
     }
 
     static let maxRows = 1000
@@ -51,12 +53,21 @@ final class LogWindowController: NSWindowController, NSTableViewDataSource, NSTa
     let filterPopup = NSPopUpButton(frame: .zero, pullsDown: false)
     let refreshButton = NSButton(title: loc("log.refresh"), target: nil, action: nil)
     let note = NSTextField(labelWithString: "")
+    /// What is logged on this page: cue starts and the inputs that trigger cues, and OSC arriving. A
+    /// record of another kind (warnings, devices, documents) is always listed. Both start on.
+    let cueTriggersCheck = NSButton(checkboxWithTitle: loc("log.tick.cue"), target: nil, action: nil)
+    let oscInputCheck = NSButton(checkboxWithTitle: loc("log.tick.oscIn"), target: nil, action: nil)
+    let searchField = NSSearchField()
+    let clearButton = NSButton(title: loc("log.clear"), target: nil, action: nil)
     /// The sentence over a log with nothing to show: no records yet, or none the filter lets through.
     private(set) var emptyLabel: NSTextField?
     private let scroll = NSScrollView()
     private(set) var rows: [Row] = []
     private(set) var visible: [Row] = []
     private var dropped: UInt64 = 0
+    /// Records up to this number were cleared from the page (the engine keeps them in its log
+    /// file); a re-read of the tail drops them again. 0: none cleared in this run.
+    private var clearedUpTo: UInt64 = 0
     private var tailFailed = false
     private var gapSub: AnyCancellable?
     private var pushSub: AnyCancellable?
@@ -133,10 +144,10 @@ final class LogWindowController: NSWindowController, NSTableViewDataSource, NSTa
     private func newRun() {
         epoch += 1
         records = []
+        clearedUpTo = 0
         contiguous = 0
         // The old run's numbers mean nothing now; the notes stay, before the new run's records.
         notes = notes.map { (0, $0.row) }
-        dropped = 0
         tailFailed = false
         rebuild()
         if isOpen() { refreshAfterGap(newest: 0) }
@@ -198,7 +209,7 @@ final class LogWindowController: NSWindowController, NSTableViewDataSource, NSTa
             let older = merge ? records.filter { $0.seq > 0 && $0.seq < first } : []
             // Pushed records above the read stay; those inside it are in it.
             let newer = records.filter { $0.seq > seq }
-            records = older + fresh + newer
+            records = (older + fresh + newer).filter { $0.seq > clearedUpTo }
             contiguous = max(contiguous, seq)
             advanceContiguous()
         }
@@ -222,7 +233,7 @@ final class LogWindowController: NSWindowController, NSTableViewDataSource, NSTa
     private func row(_ e: ShowLogEntry) -> Row {
         Row(
             time: timeFormatter.string(from: Date(timeIntervalSince1970: Double(e.timeMs) / 1000)),
-            level: e.level, kind: e.kind.raw, message: text(of: e))
+            level: e.level, kind: e.kind.raw, message: text(of: e), source: e.source)
     }
 
     /// The engine logs a warning as `warning` and its wire record; the page says it in the
@@ -265,7 +276,7 @@ final class LogWindowController: NSWindowController, NSTableViewDataSource, NSTa
         merged += notes[next...].map(\.row)
         rows = Array(merged.suffix(Self.maxRows))
         let wasAtBottom = isAtBottom
-        visible = rows.filter { $0.level.severity >= minimumLevel.severity }
+        visible = rows.filter(shows)
         guard isViewLoaded else { return }
         table.reloadData()
         emptyLabel?.isHidden = !visible.isEmpty
@@ -275,6 +286,38 @@ final class LogWindowController: NSWindowController, NSTableViewDataSource, NSTa
         if tailFailed { parts.append(loc("log.tailFailed")) }
         if dropped > 0 { parts.append(String(format: loc("log.dropped"), Int(dropped))) }
         note.stringValue = parts.joined(separator: "  ")
+    }
+
+    /// The inputs that start or stop cues: a record of these kinds is listed only while the cue tick is on.
+    private static let cueKinds: Set<String> = ["go", "transport", "trigger", "cue_start", "cue_stop"]
+
+    /// Whether a record passes the level, the ticks and the search.
+    func shows(_ r: Row) -> Bool {
+        guard r.level.severity >= minimumLevel.severity else { return false }
+        // Warnings and errors are always listed, whatever the ticks say.
+        if r.level.severity < LogLevel.warn.severity {
+            if r.source?.hasPrefix("osc ") == true {
+                if oscInputCheck.state == .off { return false }
+            } else if Self.cueKinds.contains(r.kind), cueTriggersCheck.state == .off {
+                return false
+            }
+        }
+        let words = searchField.stringValue.trimmingCharacters(in: .whitespaces)
+        guard !words.isEmpty else { return true }
+        return [r.time, r.level.title, r.kind, r.message, r.source ?? ""].contains {
+            $0.range(of: words, options: [.caseInsensitive, .diacriticInsensitive]) != nil
+        }
+    }
+
+    /// Empties the page (the Empty Log button): the records and notes held go; the engine's log file and
+    /// ring are untouched, and only newer records show from now on.
+    func clearLogs() {
+        clearedUpTo = max(records.last?.seq ?? 0, contiguous)
+        records = []
+        notes = []
+        dropped = 0
+        tailFailed = false
+        rebuild()
     }
 
     /// Whether the log is on show: its own window, or the status window it is a page of (which says
@@ -304,10 +347,36 @@ final class LogWindowController: NSWindowController, NSTableViewDataSource, NSTa
         refreshButton.action = #selector(refreshClicked)
         note.textColor = .secondaryLabelColor
         note.lineBreakMode = .byTruncatingTail
-        let bar = NSStackView(views: [
-            NSTextField(labelWithString: loc("log.filter.label")), filterPopup, refreshButton, note,
-        ])
+        for (check, id, tip) in [
+            (cueTriggersCheck, AX.logCueTick, "log.tick.cue.help"),
+            (oscInputCheck, AX.logOscInTick, "log.tick.oscIn.help"),
+        ] {
+            check.state = .on
+            check.target = self
+            check.action = #selector(filterChanged)
+            check.toolTip = loc(tip)
+            check.setAX(id, label: check.title)
+        }
+        searchField.placeholderString = loc("log.search")
+        searchField.sendsSearchStringImmediately = true
+        searchField.target = self
+        searchField.action = #selector(filterChanged)
+        searchField.setAX(AX.logSearch, label: loc("log.search"))
+        searchField.widthAnchor.constraint(equalToConstant: 180).isActive = true
+        clearButton.bezelStyle = .rounded
+        clearButton.target = self
+        clearButton.action = #selector(clearClicked)
+        clearButton.setAX(AX.logClear, label: loc("log.clear"))
+        let ticks = NSStackView(views: [cueTriggersCheck, oscInputCheck])
+        ticks.spacing = 12
+        let spacer = NSView()
+        spacer.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .horizontal)
+        let bar = NSStackView(views: [ticks, spacer, searchField])
         bar.spacing = 8
+        let foot = NSStackView(views: [
+            clearButton, NSTextField(labelWithString: loc("log.filter.label")), filterPopup, refreshButton, note,
+        ])
+        foot.spacing = 8
 
         for (id, key, width) in [
             ("time", "log.column.time", 100), ("level", "log.column.level", 64), ("kind", "log.column.kind", 80),
@@ -330,15 +399,18 @@ final class LogWindowController: NSWindowController, NSTableViewDataSource, NSTa
         scroll.borderType = .bezelBorder
         emptyLabel = EmptyState.label(loc("log.empty"), over: scroll, top: 48, identifier: "log-empty")
 
-        let root = NSStackView(views: [bar, scroll])
+        let root = NSStackView(views: [bar, scroll, foot])
         root.orientation = .vertical
+        root.alignment = .leading
         root.spacing = 8
         root.edgeInsets = NSEdgeInsets(top: 10, left: 10, bottom: 10, right: 10)
         scroll.widthAnchor.constraint(equalTo: root.widthAnchor, constant: -20).isActive = true
+        bar.widthAnchor.constraint(equalTo: root.widthAnchor, constant: -20).isActive = true
         return root
     }
 
     @objc func filterChanged() { rebuild() }
+    @objc func clearClicked() { clearLogs() }
     @objc private func refreshClicked() { Task { await refresh() } }
 
     // MARK: Table

@@ -51,6 +51,7 @@
             "duration": 0.0,
             "curve": "linear"
           },
+          "fade_shape": null,
           "slices": [],
           "last_slice_play_count": 1,
           "levels": {
@@ -142,7 +143,8 @@
         "width": 1920,
         "height": 1080,
         "rotation": 90,
-        "scaling": "fit"
+        "scaling": "fit",
+        "rear_projection": true
       }
     },
     {

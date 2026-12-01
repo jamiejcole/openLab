@@ -263,6 +263,7 @@
                   "duration": 0.0,
                   "curve": "linear"
                 },
+                "fade_shape": null,
                 "slices": [],
                 "last_slice_play_count": 1,
                 "levels": {

@@ -116,9 +116,9 @@ final class KeyMapPageTests: XCTestCase {
 
     private func stored(_ key: WorkspaceKey) -> String? { rig.store.model?.hotkey(key)?["key"]?.stringValue }
 
-    /// A refused key's reason goes when its field is left with no key pressed (Esc too), not for a change
-    /// of another action's key; a key refused again says so again.
-    func testARefusedKeysReasonGoesWhenItsFieldIsLeftAndNotForAnotherActionsKey() async throws {
+    /// A refused key's reason goes when its field is left with no key pressed (Esc too) and when the next
+    /// key edit (a key or a clear, on any row) is accepted; a key refused again says so again.
+    func testARefusedKeysReasonGoesWhenItsFieldIsLeftOrTheNextEditIsAccepted() async throws {
         func refuse() async throws {
             try type("\u{F700}", code: 126, into: .editName)  // Up
             await assertEventually("refused") { self.reason(.editName) != nil }
@@ -126,103 +126,149 @@ final class KeyMapPageTests: XCTestCase {
         try await refuse()
         try type("g", code: 5, into: .editNotes)
         await assertEventually { self.stored(.editNotes) == "g" }
-        await settle()
-        XCTAssertNotNil(reason(.editName), "another action's key leaves it up")
+        await assertEventually("another row's accepted key ends it") { self.reason(.editName) == nil }
+        try await refuse()
         sc.keyClearButtons[.editNotes]?.performClick(nil)
         await assertEventually { self.stored(.editNotes) == nil }
-        await settle()
-        XCTAssertNotNil(reason(.editName), "another action's clear leaves it up")
+        await assertEventually("another row's accepted clear ends it") { self.reason(.editName) == nil }
+        try await refuse()
         try type("\u{1b}", code: 53, into: .editName)
-        await assertEventually("Esc") { self.reason(.editName) == nil }
-        try await refuse()
-        let field = try XCTUnwrap(sc.keyFields[.editName])
-        sc.window?.makeFirstResponder(field)
-        sc.window?.makeFirstResponder(nil)
-        await assertEventually("left with no key") { self.reason(.editName) == nil }
-        try await refuse()
+        await assertEventually { self.reason(.editName) == nil }
+    }
+
+    /// Clear pressed while that row's Capture waits, then the wait dropped (another row's Capture): the
+    /// field shows what the workspace has, which is no key, and its Clear is off.
+    func testClearWhileCaptureWaitsThenTheWaitDroppedShowsNoKey() async throws {
+        let field = try XCTUnwrap(sc.keyFields[.editNotes])
+        sc.keyCaptureButtons[.editNotes]?.performClick(nil)
+        XCTAssertTrue(sc.window?.firstResponder === field)
+        sc.keyClearButtons[.editNotes]?.performClick(nil)
+        await assertEventually { self.stored(.editNotes) == nil }
+        sc.keyCaptureButtons[.editName]?.performClick(nil)
+        XCTAssertTrue(sc.window?.firstResponder !== field)
         await settle()
-        XCTAssertNotNil(reason(.editName))
+        XCTAssertEqual(field.stringValue, "", "the field shows the key the workspace has: none")
+        XCTAssertEqual(sc.keyClearButtons[.editNotes]?.isEnabled, false)
     }
 
-    /// The page holds a column of workspace actions and one of cue-editing actions, each with its key;
-    /// a key typed into a field becomes that action's key, and the clear button takes it away.
-    func testTheKeyMapPageHasAWorkspaceColumnAndACueEditingColumnTypingAssignsAndClearRemoves() async throws {
-        let columns = try XCTUnwrap(
-            sc.tabs.tabViewItem(at: sc.tabs.indexOfTabViewItem(withIdentifier: "keys")).view?.subviews.first
-                as? NSStackView)
-        XCTAssertEqual(columns.arrangedSubviews.count, 2)
-        func inColumn(_ index: Int, _ key: WorkspaceKey) -> Bool {
-            sc.keyFields[key].map { $0.isDescendant(of: columns.arrangedSubviews[index]) } ?? false
+    /// The same when the wait ends because the settings page changed.
+    func testClearWhileCaptureWaitsThenThePageChangedShowsNoKey() async throws {
+        let field = try XCTUnwrap(sc.keyFields[.editNotes])
+        sc.keyCaptureButtons[.editNotes]?.performClick(nil)
+        sc.keyClearButtons[.editNotes]?.performClick(nil)
+        await assertEventually { self.stored(.editNotes) == nil }
+        sc.tabs.selectTabViewItem(withIdentifier: "general")
+        sc.tabs.selectTabViewItem(withIdentifier: "keys")
+        await settle()
+        XCTAssertEqual(field.stringValue, "")
+        XCTAssertEqual(sc.keyClearButtons[.editNotes]?.isEnabled, false)
+    }
+
+    /// A waiting Capture shows it on the button, and the wait ends with the page or with the window
+    /// losing focus; the key the row had stays.
+    func testACaptureWaitShowsOnItsButtonAndEndsWithThePageOrFocus() async throws {
+        let button = try XCTUnwrap(sc.keyCaptureButtons[.editNotes])
+        let other = try XCTUnwrap(sc.keyCaptureButtons[.editName])
+        let field = try XCTUnwrap(sc.keyFields[.editNotes])
+        XCTAssertEqual(button.state, .off)
+        button.performClick(nil)
+        XCTAssertEqual(button.state, .on, "the waiting row's button is pushed in")
+        XCTAssertEqual(button.title, loc("settings.keys.waiting"), "and says so")
+        XCTAssertEqual(other.title, loc("settings.keys.capture"))
+        XCTAssertEqual(other.state, .off, "no other row's is")
+        sc.tabs.selectTabViewItem(withIdentifier: "general")
+        XCTAssertTrue(sc.window?.firstResponder !== field, "a change of page ends the wait")
+        XCTAssertEqual(button.state, .off)
+        XCTAssertEqual(button.title, loc("settings.keys.capture"))
+        sc.tabs.selectTabViewItem(withIdentifier: "keys")
+        button.performClick(nil)
+        XCTAssertEqual(button.state, .on)
+        sc.windowDidResignKey(Notification(name: NSWindow.didResignKeyNotification))
+        XCTAssertTrue(sc.window?.firstResponder !== field, "the window losing focus ends the wait")
+        XCTAssertEqual(button.state, .off)
+        XCTAssertEqual(field.stringValue, "O")
+    }
+
+    /// The longest key name (Control-Option-Shift-Command and Space) is drawn whole in its field.
+    func testAKeyWithEveryModifierAndSpaceIsReadableInItsField() async throws {
+        let chord = KeyChord(" ", [.control, .option, .shift, .command])
+        let ok = await sc.model.assignKey(.go, chord)
+        XCTAssertTrue(ok)
+        await assertEventually { self.sc.keyFields[.go]?.stringValue == chord.keyMapDisplay }
+        for size in [sc.window?.frame.size, sc.window?.contentMinSize] {
+            if let size { sc.window?.setContentSize(size) }
+            sc.window?.contentView?.layoutSubtreeIfNeeded()
+            let field = try XCTUnwrap(sc.keyFields[.go])
+            let needed = try XCTUnwrap(field.cell).cellSize(forBounds: NSRect(x: 0, y: 0, width: 1000, height: 30))
+                .width
+            XCTAssertLessThanOrEqual(needed, field.bounds.width, "\(chord.keyMapDisplay) is cut in its field")
         }
-        XCTAssertTrue(WorkspaceKey.workspaceActions.allSatisfy { inColumn(0, $0) })
-        XCTAssertTrue(WorkspaceKey.editingActions.allSatisfy { inColumn(1, $0) })
-        XCTAssertEqual(WorkspaceKey.editingActions.count, 9)
-        let shown = WorkspaceKey.editingActions.map { sc.keyFields[$0]?.stringValue }
-        XCTAssertEqual(shown, ["N", "Q", "O", "T", "E", "D", "W", "C", "F"])
-        XCTAssertEqual(sc.keyFields[.go]?.stringValue, loc("inspector.hotkey.space"))
-
-        try type("g", code: 5, into: .editNotes)
-        await assertEventually("the engine holds G") { self.stored(.editNotes) == "g" }
-        await assertEventually("the field shows G") { self.sc.keyFields[.editNotes]?.stringValue == "G" }
-        XCTAssertNil(reason(.editNotes))
-        XCTAssertTrue(sc.window?.firstResponder !== sc.keyFields[.editNotes], "the field gave up the focus")
-
-        let clear = try XCTUnwrap(sc.keyClearButtons[.editNotes])
-        XCTAssertTrue(clear.isEnabled)
-        clear.performClick(nil)
-        await assertEventually("the engine holds no key") { self.rig.store.model?.hotkey(.editNotes) == nil }
-        await assertEventually("the field is empty") { self.sc.keyFields[.editNotes]?.stringValue == "" }
-        XCTAssertEqual(sc.keyFields[.editNotes]?.placeholderString, loc("settings.keys.none"))
-        XCTAssertFalse(clear.isEnabled, "nothing left to clear")
-        XCTAssertEqual(rig.store.model?.settings["hotkeys"]?["edit_notes"], JSONValue.null, "saved as no key")
-
-        // The workspace column works the same way.
-        try type("j", code: 38, into: .loadSelected)
-        await assertEventually { self.stored(.loadSelected) == "j" }
     }
 
-    /// A key that another action or a cue's hotkey has, or Esc or Up, is not taken: the reason
-    /// is beside that field, the field keeps its key and nothing reaches the engine.
-    func testAKeyUsedByAnotherActionOrACueHotkeyIsRefusedWithTheReasonBesideTheField() async throws {
-        let cue = try XCTUnwrap(rig.store.model?.cueLists.first?.cues.first)
-        guard
-            case .success = await rig.store.send(
-                command: .setProperty(
-                    cue.id,
-                    .triggers(
-                        hotkey: KeyChord("x").hotkeyJSON, enabled: true)))
-        else { return XCTFail("cue hotkey") }
-        await assertEventually { self.rig.store.model?.cueHotkeys.count == 1 }
+    /// Capture: pressing an action's Capture button makes its field wait for a key (a plain Tab is a key
+    /// too); the key pressed is the action's key and the field stops waiting.
+    func testCaptureThenAKeySetsThatActionsKey() async throws {
+        let capture = try XCTUnwrap(sc.keyCaptureButtons[.editNotes])
+        XCTAssertEqual(capture.title, loc("settings.keys.capture"))
+        capture.performClick(nil)
+        let field = try XCTUnwrap(sc.keyFields[.editNotes])
+        XCTAssertTrue(sc.window?.firstResponder === field, "the field waits for a key")
+        XCTAssertEqual(field.placeholderString, loc("settings.keys.press"))
+        field.keyDown(with: try key("\t", code: 48))
+        await assertEventually("Tab is a key here") { self.stored(.editNotes) == "tab" }
+        XCTAssertTrue(sc.window?.firstResponder !== field, "the field stopped waiting")
+        capture.performClick(nil)
+        field.keyDown(with: try key("g", code: 5))
+        await assertEventually { self.stored(.editNotes) == "g" }
+        await assertEventually { field.stringValue == "G" }
+    }
+
+    /// Esc while a field waits cancels the wait: the key it had stays, nothing reaches the engine.
+    func testEscWhileCapturingKeepsTheKeyAndSendsNothing() async throws {
         let sent = rig.wire.commands.count
-        let title = WarningRows.cueTitle(
-            try XCTUnwrap(rig.store.model?.cue(cue.id)), name: try XCTUnwrap(rig.store.model?.listName(cue)))
-
-        let cases: [(String, UInt16, NSEvent.ModifierFlags, String)] = [
-            ("x", 7, [], String(format: loc("settings.keys.refused.cue"), title)),
-            (" ", 49, [], String(format: loc("settings.keys.refused.action"), loc("menu.transport.go"))),
-            ("d", 2, [], String(format: loc("settings.keys.refused.action"), loc("keymap.action.edit_duration"))),
-            (KeyChord.up, 126, [], loc("settings.keys.refused.reserved")),
-        ]
-        for (chars, code, flags, text) in cases {
-            try type(chars, code: code, flags, into: .editName)
-            await assertEventually("the reason for \(chars)") { self.reason(.editName) == text }
-            XCTAssertEqual(sc.keyFields[.editName]?.stringValue, "Q", "the field keeps its key")
-            XCTAssertNil(reason(.go), "the reason is beside the field typed into only")
-        }
+        sc.keyCaptureButtons[.editNotes]?.performClick(nil)
+        let field = try XCTUnwrap(sc.keyFields[.editNotes])
+        field.keyDown(with: try key("\u{1b}", code: 53))
+        XCTAssertTrue(sc.window?.firstResponder !== field)
+        await settle()
         await rig.sync()
-        XCTAssertEqual(rig.wire.commands.count, sent, "nothing went to the engine")
+        XCTAssertEqual(rig.wire.commands.count, sent)
+        XCTAssertEqual(stored(.editNotes), "o")
+        XCTAssertEqual(field.stringValue, "O", "the key it had comes back")
+    }
+
+    /// A clash through Capture is refused with its reason, as typing into the field is.
+    func testCapturingAKeyAnotherActionHasIsRefused() async throws {
+        sc.keyCaptureButtons[.editNotes]?.performClick(nil)
+        try XCTUnwrap(sc.keyFields[.editNotes]).keyDown(with: try key("q", code: 12))
+        let text = String(format: loc("settings.keys.refused.action"), loc("keymap.action.edit_name"))
+        await assertEventually("refused") { self.reason(.editNotes) == text }
+        XCTAssertEqual(stored(.editNotes), "o")
         XCTAssertEqual(stored(.editName), "q")
+    }
 
-        // A key the workspace column has is refused there too, naming the cue-editing action.
-        try type("f", code: 3, into: .pauseAll)
-        let flag = String(format: loc("settings.keys.refused.action"), loc("keymap.action.toggle_flag"))
-        await assertEventually { self.reason(.pauseAll) == flag }
-        XCTAssertNil(reason(.editName), "one reason at a time")
+    /// The clear button is a labelled button beside Capture and takes the key away.
+    func testClearButtonRemovesTheKey() async throws {
+        let clear = try XCTUnwrap(sc.keyClearButtons[.pauseResumeSelected])
+        XCTAssertEqual(clear.title, loc("settings.keys.clear"))
+        XCTAssertEqual(stored(.pauseResumeSelected), "p")
+        clear.performClick(nil)
+        await assertEventually { self.rig.store.model?.hotkey(.pauseResumeSelected) == nil }
+        await assertEventually { self.sc.keyFields[.pauseResumeSelected]?.stringValue == "" }
+    }
 
-        // A free key is taken and the reason goes.
-        try type("k", code: 40, into: .pauseAll)
-        await assertEventually { self.stored(.pauseAll) == "k" }
-        await assertEventually { self.reason(.pauseAll) == nil }
+    /// Every action QLab's key map lists that openLab has (load last selected, pause/resume selected,
+    /// the edit keys and the rest: all of the engine's twenty) has a row that can be given a key.
+    func testEveryActionHasARowThatTakesAKey() async throws {
+        let free = Array("1234567890abghijkmru")
+        XCTAssertEqual(free.count, WorkspaceKey.allCases.count)
+        for (action, ch) in zip(WorkspaceKey.allCases, free) {
+            let capture = try XCTUnwrap(sc.keyCaptureButtons[action], "\(action) has a Capture button")
+            XCTAssertNotNil(sc.keyClearButtons[action])
+            capture.performClick(nil)
+            try XCTUnwrap(sc.keyFields[action]).keyDown(with: try key(String(ch), code: 0))
+            await assertEventually("\(action) holds \(ch)") { self.stored(action) == String(ch) }
+        }
     }
 
     /// At the window's least size, with a cue's long name in a refusal beside a wrapped action name,

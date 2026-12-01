@@ -1,0 +1,24 @@
+{
+  "about": "Keyboard page with a Capture and a Clear button on every action: Capture on Edit notes waits for a key, G is taken, Esc during a capture only cancels it, a key another action has is refused beside the field, Clear takes the key away.",
+  "show": "Demo",
+  "steps": [
+    {"focus": "settings"},
+    {"tab": "keys"},
+    {"shot": "buttons-on-every-row"},
+    {"click": "settings-keys-capture-edit_notes"},
+    {"shot": "capture-waiting"},
+    {"key": "g"},
+    {"shot": "notes-on-g"},
+    {"click": "settings-keys-capture-edit_notes"},
+    {"key": "escape"},
+    {"shot": "esc-cancelled-keeps-g"},
+    {"click": "settings-keys-capture-edit_name"},
+    {"key": "g"},
+    {"shot": "g-refused-already-notes"},
+    {"click": "settings-keys-capture-load_selected"},
+    {"key": "j"},
+    {"shot": "load-on-j"},
+    {"click": "settings-keys-clear-load_selected"},
+    {"shot": "load-cleared"}
+  ]
+}

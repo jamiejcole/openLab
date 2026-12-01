@@ -544,11 +544,12 @@ extension InspectorViewController {
         let stages = model.stages
         fillStageMenu(model: model)
         let current = cue.raw["kind"]?["stage"]?.stringValue
-        // A stage that is gone shows no choice.
+        // A stage that is gone reads "No stage", as the cue plays on none.
+        let stageGone = current != nil && !stages.contains { $0.id.raw == current }
         let chosen =
             v.stageChoices.firstIndex { choice in
                 if case .stage(let id) = choice { return id.raw == current }
-                return current == nil && choice == .none
+                return (current == nil || stageGone) && choice == .none
             } ?? -1
         if v.stagePopup.indexOfSelectedItem != chosen { v.stagePopup.selectItem(at: chosen) }
         v.stagePopup.isEnabled = !isLocked

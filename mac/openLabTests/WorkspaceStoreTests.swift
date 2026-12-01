@@ -88,6 +88,20 @@ final class WorkspaceStoreTests: XCTestCase {
         XCTAssertEqual(store.model?.cueLists.first(where: { $0.id == list.id })?.cues.first?.id, cueID)
     }
 
+    /// The engine's `document` comes after the `model_changed` of an edit and can be behind the
+    /// edit's `result`: a saved workspace is unsaved from the edit on, so Close and Quit ask.
+    func testAnEditMarksTheDocumentUnsavedBeforeItsDocumentMessageArrives() async throws {
+        let rig = try await connectedRig()
+        let store = rig.store
+        _ = store.receive(
+            try msg(
+                #"{"type":"document","document":{"path":"/x.openlab","dirty":false,"can_undo":false,"can_redo":false}}"#
+            ))
+        XCTAssertEqual(store.document?.dirty, false)
+        XCTAssertEqual(store.receive(.modelChanged(revision: store.revision + 1, upserts: [], deletes: [])), .applied)
+        XCTAssertEqual(store.document?.dirty, true)
+    }
+
     /// A number text never traps on a value that has no Int: NaN, infinity or one past Int.max reads
     /// as the plain double.
     func testNumberTextsDoNotTrapOnNaNInfinityOrHugeValues() async throws {

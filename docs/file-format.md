@@ -89,6 +89,7 @@ cue, and the cue shows as broken where it cannot run.
 | An Audio or Video cue's `end_time` not after its `start_time` | Warning; `end_time` cleared (play to end) |
 | An Audio or Video cue's `end_time` less than 50 ms after its `start_time` (`MIN_SLICE_SECONDS`) | Warning; `end_time` moved to `start_time` + 50 ms (QLab 5's shortest trim) |
 | A Fade cue's `curve` with a value out of range (§5.2 "Fade cue curve": a parameter outside 0.01 to 100, more than 64 points, a point outside the graph, on an end or out of time order) | Warning (`InvalidValue` naming `curve`); both shapes become the default, the audio domain is kept. An edit, add or paste carrying one is refused |
+| An Audio cue's `fade_shape` with a value out of range (§5.3: a shape a Fade cue curve may not hold, or a `type` other than `linear` or `custom`) | Warning (`InvalidValue` naming `fade_shape`); it becomes `null`, so the fades follow their curves. An edit, add or paste carrying one is refused |
 | Slice markers out of order | Warning; sorted |
 | A slice marker at or before `start_time`, or at or after `end_time` | Warning; removed |
 | Two slice markers at the same time | Warning; the second is removed |
@@ -241,6 +242,7 @@ An output route (QLab 5 manual pp. 232-234) is a raster its regions fill, turned
 | `width`, `height` | integer 1–30000 | Pixel size. 0 or above 30000 (up to 4294967295) is clamped with a warning (`RouteSize`); a negative, fractional or larger number, or null, refuses the file. |
 | `rotation` | integer, optional | Clockwise quarter turns in degrees: 0 (the default), 90, 180 or 270. Another whole number 0 to 65535 is set to 0 with a warning (`RouteRotation`). |
 | `scaling` | `"centre"`, `"fit"`, `"stretch"` or `"fill"`, optional | How the turned route is put on its display: one route pixel per display pixel, centred; as large as fits whole, shape kept; squeezed to the display's shape; covering the display, shape kept. Default `"fill"`. Another string refuses the file. |
+| `rear_projection` | boolean, optional | Mirror what the route shows left to right on its display (a picture seen from behind a translucent screen), after the turn. Absent: false; written only when true. |
 | `guide_colour` | `"#rrggbb"`, optional | The colour the route's alignment guides are drawn in (QLab 5 manual p. 233), as picked. A route is given one when it is added (the first of eight defaults no other route has, cycling when all are used) and keeps it whatever happens to the others; absent on load: one is given in list order, with no warning. Anything but `#` and six hex digits refuses the file. Whether the guides show is not stored: a workspace opens with them hidden. |
 
 At most 64 routes; a file with more keeps the first 64 with a warning (`TooManyRoutes`).
@@ -295,6 +297,7 @@ Option on macOS).
 | `start_time` | seconds | Trim in point, from the start of the file. |
 | `end_time` | seconds or `null` | Trim out point; `null` = end of file. Must be at least 50 ms after `start_time`. |
 | `fade_in`, `fade_out` | fade spec | Fades built into the cue. |
+| `fade_shape` | object or `null` | The built-in fades' own shape (QLab 5 manual p. 180): `{"rising": shape, "falling": shape, "lock": bool}`, the shapes as a Fade cue curve's (§5.2) with `type` `"linear"` or `"custom"` only. The fade in follows `rising` and the fade out `falling`, evenly in amplitude, instead of their `curve`s. `lock` true keeps the fades to the trims (the fade in starts at `start_time`, the fade out ends at the end of what plays); false keeps them to the file: the fade in starts at the file's start and the fade out ends at its end, so a trim cuts into them (a cue starting past its fade in has none; one ending before its fade out ends stops part way down it). `null` or absent: the fades follow their `curve`s, kept to the trims. Read when the cue starts: an edit while it plays is heard from its next start, and a seek or a move of the playing cue (to another device, or to its edited slices or end) keeps the shape, lock and fades it started with. A shape out of range (a value a Fade cue curve may not hold, or another `type`): `null`, with an `InvalidValue` warning naming `fade_shape`; an edit, add or paste carrying one is refused. |
 | `slices` | array of `{"time", "play_count"}` | Slice markers in increasing time order, seconds from the start of the file, strictly between the trim points, each slice at least 50 ms long. Each marker ends a slice; `play_count` says how that slice plays (below). |
 | `last_slice_play_count` | play count | How the slice after the last marker plays (the whole file when there are none). |
 | `levels.master_db` | level | Cue master. |

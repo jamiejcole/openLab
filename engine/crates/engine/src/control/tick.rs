@@ -360,7 +360,8 @@ fn event_voice(e: &Event) -> Option<VoiceId> {
         | Event::SliceEnded { voice, .. }
         | Event::DevampScheduled { voice, .. }
         | Event::DevampIgnored { voice, .. }
-        | Event::MoveEnded { voice, .. } => Some(*voice),
+        | Event::MoveEnded { voice, .. }
+        | Event::Refaded { voice, .. } => Some(*voice),
         Event::PendingFull { .. } | Event::StageFaulted { .. } => None,
     }
 }
