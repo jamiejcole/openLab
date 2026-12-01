@@ -933,10 +933,15 @@ final class VideoCueTests: XCTestCase {
         wc.promptPasteProperties(onto: [Self.still, Self.movie])
         let offered = try XCTUnwrap(wc.pasteSheet)
         XCTAssertNotNil(offered.propertyChecks[.stage], "the I/O category offers the stage")
-        XCTAssertNotNil(offered.propertyChecks[.duration], "a still's duration is offered")
+        XCTAssertNil(offered.propertyChecks[.duration], "a movie cannot take a duration, so it is not offered")
         XCTAssertNil(offered.propertyChecks[.outputPatch], "no audio patch for Video cues")
         offered.cancelButton.performClick(nil)
-        try paste(onto: [Self.still, Self.movie], [.stage, .duration])
+        try paste(onto: [Self.still, Self.movie], [.stage])
+        wc.cueList.selectAsUser([Self.still])
+        wc.promptPasteProperties(onto: [Self.still])
+        XCTAssertNotNil(try XCTUnwrap(wc.pasteSheet).propertyChecks[.duration], "a still's duration is offered")
+        wc.pasteSheet?.cancelButton.performClick(nil)
+        try paste(onto: [Self.still], [.duration])
         await soon("both on the side screen") {
             [Self.still, Self.movie].allSatisfy {
                 self.store.model?.cue($0)?.raw["kind"]?["stage"]?.stringValue == Self.side.raw
@@ -952,8 +957,10 @@ final class VideoCueTests: XCTestCase {
                 && io.stageSizeLabel.stringValue == "1280 × 720"
         }
 
+        // Two pastes, two undo steps.
         await wc.editor.undo()
-        await soon("one undo puts both back") {
+        await wc.editor.undo()
+        await soon("the undos put both back") {
             [Self.still, Self.movie].allSatisfy {
                 self.store.model?.cue($0)?.raw["kind"]?["stage"]?.stringValue == Self.stage.raw
             } && self.cell(Self.still, "duration") == "00:00.00"
@@ -965,6 +972,35 @@ final class VideoCueTests: XCTestCase {
         try paste(onto: [Self.timedStill], [.duration])
         await soon("no duration, not 0") { self.store.model?.cue(Self.timedStill)?.raw["kind"]?["duration"] == .null }
         XCTAssertEqual(cell(Self.timedStill, "duration"), "00:00.00")
+    }
+
+    /// Preset 2 toggles the video geometry box; applying it puts the copied cue's picture placement
+    /// on the other Video cue in one undo step.
+    func testTheVideoGeometryPresetPastesAVideoCuesPlacement() async throws {
+        try await openVideoShow()
+        wc.presentSheet = { _ in }
+        wc.pasteDefaults = UserDefaults(suiteName: "openlab-test-\(UUID().uuidString)") ?? .standard
+        wc.editor.pasteboard = NSPasteboard.withUniqueName()
+        let dim = Command.setProperty(Self.long, .kindFields(["opacity": .double(0.25)]))
+        guard case .success = await store.send(command: dim) else { return XCTFail("opacity") }
+        await soon { self.store.model?.cue(Self.long)?.raw["kind"]?["opacity"]?.doubleValue == 0.25 }
+        let copied = await wc.editor.copySelection(of: [Self.long])
+        XCTAssertTrue(copied)
+        wc.cueList.selectAsUser([Self.still])
+        wc.promptPasteProperties(onto: [Self.still])
+        let sheet = try XCTUnwrap(wc.pasteSheet)
+        XCTAssertNotNil(sheet.propertyChecks[.videoGeometry], "a Video cue copied onto a Video cue offers it")
+        sheet.press(preset: .videoGeometry)
+        XCTAssertEqual(sheet.ticked, [.videoGeometry])
+        XCTAssertEqual(sheet.categoryChecks[.geometry]?.state, .on)
+        sheet.applyButton.performClick(nil)
+        await soon("the still takes the placement") {
+            self.store.model?.cue(Self.still)?.raw["kind"]?["opacity"]?.doubleValue == 0.25
+        }
+        await wc.editor.undo()
+        await soon("one undo reverts it") {
+            self.store.model?.cue(Self.still)?.raw["kind"]?["opacity"]?.doubleValue != 0.25
+        }
     }
 
     /// A cue copied while on a stage that is then removed: Paste Properties does not offer that

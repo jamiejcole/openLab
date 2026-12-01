@@ -4,14 +4,15 @@ import Foundation
 
 /// A property Paste Cue Properties can copy from the copied cue onto the selected cues (ED-06; QLab 5,
 /// manual p. 154), and the category the sheet lists it under. A property is offered when the copied
-/// cue has it and at least one selected cue can take it; it is set on the cues that can and left
-/// alone on the others. Pure: the editor supplies the cues.
+/// cue has it and every selected cue can take it, so it is set on all of them. Pure: the editor
+/// supplies the cues.
 enum PasteProperty: String, CaseIterable {
     case name, notes, preWait, postWait, duration, continueMode, colour, secondColour, flagged, autoLoad, armed
     case skipIfDisarmed
     case fadeAndStopOthers, duckOthers, secondTrigger, secondTriggerOnRelease, wallClock
     case outputPatch, stage
     case levels
+    case videoGeometry, fadeGeometry
     case fadeCurve, fadeMode, fadeStopTarget
     case groupMode
     case loadTime
@@ -19,7 +20,7 @@ enum PasteProperty: String, CaseIterable {
     case networkDestination, networkMessage
 
     enum Category: String, CaseIterable {
-        case basics, triggers, io, levels, fade, mode, loadTime, devamp, network
+        case basics, triggers, io, levels, geometry, fade, mode, loadTime, devamp, network
 
         var titleKey: String { "paste.category.\(rawValue)" }
         var properties: [PasteProperty] { PasteProperty.allCases.filter { $0.category == self } }
@@ -33,6 +34,7 @@ enum PasteProperty: String, CaseIterable {
         case .fadeAndStopOthers, .duckOthers, .secondTrigger, .secondTriggerOnRelease, .wallClock: return .triggers
         case .outputPatch, .stage: return .io
         case .levels: return .levels
+        case .videoGeometry, .fadeGeometry: return .geometry
         case .fadeCurve, .fadeMode, .fadeStopTarget: return .fade
         case .groupMode: return .mode
         case .loadTime: return .loadTime
@@ -56,9 +58,12 @@ enum PasteProperty: String, CaseIterable {
         case .io:
             if self == .stage { return from == "video" && to == "video" }
             return Self.soundKinds.contains(from) && Self.soundKinds.contains(to)
-        // An Audio cue's levels and a Video cue's are the same thing; a Fade's go to a Fade.
+        // An Audio cue's levels and a Video cue's are the same thing; a Fade's go to a Fade, and a sound
+        // cue's go onto a Fade as the levels it fades to (QLab 5, manual pp. 154, 199-200).
         case .levels:
-            return from == to && from == "fade" || Self.soundKinds.contains(from) && Self.soundKinds.contains(to)
+            return from == to && from == "fade"
+                || Self.soundKinds.contains(from) && (Self.soundKinds.contains(to) || to == "fade")
+        case .geometry: return self == .fadeGeometry ? from == "fade" && to == "fade" : from == "video" && to == "video"
         case .fade: return from == "fade" && to == "fade"
         case .mode: return from == "group" && to == "group"
         case .loadTime: return from == "load" && to == "load"
@@ -66,6 +71,13 @@ enum PasteProperty: String, CaseIterable {
         case .network: return from == "network" && to == "network"
         }
     }
+
+    /// The fields of a Video cue's kind that say how its picture sits on the stage (the engine's
+    /// `VideoGeometry`), each set on its own as a geometry edit sets it.
+    static let geometryKeys = [
+        "fill_stage", "fill_style", "translation", "scale", "scale_locked", "orientation", "crop", "anchor",
+        "opacity", "layer", "smooth",
+    ]
 
     /// The kinds with an output patch and levels: which Video cues have sound is the cue's own
     /// question (`applies(from:to:media:)`).
@@ -97,19 +109,20 @@ enum PasteProperty: String, CaseIterable {
             guard let model else { return true }
             return model.patches.contains { $0.id.raw == patch }
         case .levels:
-            return source.kindType == "fade" || source.sounds(media[source.id]) && cue.sounds(media[cue.id])
+            if source.kindType == "fade" { return true }
+            return source.sounds(media[source.id]) && (cue.kindType == "fade" || cue.sounds(media[cue.id]))
         default: return true
         }
     }
 
-    /// The categories the sheet lists for `source` pasted onto `cues`, each with the properties at
-    /// least one of the cues can take, in the sheet's order. Categories with none are left out.
+    /// The categories the sheet lists for `source` pasted onto `cues`, each with the properties every
+    /// one of the cues can take, in the sheet's order. Categories with none are left out.
     static func offered(
         from source: Cue, to cues: [Cue], media: [ModelID: CueMediaDuration] = [:], model: WorkspaceModel? = nil
     ) -> [(category: Category, properties: [PasteProperty])] {
         Category.allCases.compactMap { category in
             let properties = category.properties.filter { p in
-                cues.contains { p.applies(from: source, to: $0, media: media, model: model) }
+                cues.allSatisfy { p.applies(from: source, to: $0, media: media, model: model) }
             }
             return properties.isEmpty ? nil : (category, properties)
         }
@@ -173,11 +186,20 @@ enum PasteProperty: String, CaseIterable {
         case .outputPatch: return set(.kindFields(["patch": kind["patch"] ?? .null]))
         case .stage: return set(.stage(kind["stage"]?.stringValue.map { ModelID($0) }))
         case .levels:
-            if cue.kindType == "fade" { return field("levels") }
+            if cue.kindType == "fade" {
+                if source.kindType == "fade" { return field("levels") }
+                // A sound cue's levels become the levels the Fade fades to.
+                guard let from = LevelSet(kind: kind), let to = LevelSet(kind: cue.raw["kind"] ?? .null),
+                    let levels = from.pastedOntoFade(to).json(into: .object([:]))["levels"]
+                else { return [] }
+                return set(.kindFields(["levels": levels]))
+            }
             // An Audio or Video cue keeps its own outputs: the levels are fitted to them.
             guard let from = LevelSet(kind: kind), let to = LevelSet(kind: cue.raw["kind"] ?? .null) else { return [] }
             guard let levels = from.pasted(onto: to).json(into: .object([:]))["levels"] else { return [] }
             return set(.kindFields(["levels": levels]))
+        case .videoGeometry: return Self.geometryKeys.flatMap { field($0) }
+        case .fadeGeometry: return field("geometry") + field("path")
         case .fadeCurve: return field("curve")
         case .fadeMode: return field("mode")
         case .fadeStopTarget: return field("stop_target_when_done")
@@ -211,6 +233,17 @@ extension LevelSet {
         d.crosspoints = crosspoints
         d.unread = unread
         d.gangs = gangs.map { $0.filter { $0 < count } }.filter { !$0.isEmpty }
+        return d
+    }
+
+    /// These levels of an Audio or Video cue as the levels a Fade with `dest`'s settings fades to: the
+    /// main level, every output's level and each routed crosspoint (mutes are not a fade's to set, and a
+    /// silent crosspoint stays unlisted, as Set Levels from Target does).
+    func pastedOntoFade(_ dest: LevelSet) -> LevelSet {
+        var d = dest
+        d.master = master
+        d.outputs = outputs.map { Output(db: $0.db) }
+        d.crosspoints = crosspoints.filter { $0.value.db > LevelText.silence }.mapValues { Cross(db: $0.db) }
         return d
     }
 

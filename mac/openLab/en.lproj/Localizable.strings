@@ -308,6 +308,7 @@
 "paste.category.triggers" = "Triggers";
 "paste.category.io" = "Output";
 "paste.category.levels" = "Levels";
+"paste.category.geometry" = "Video geometry";
 "paste.category.fade" = "Fade curve";
 "paste.category.mode" = "Group mode";
 "paste.category.loadTime" = "Load time";
@@ -333,6 +334,8 @@
 "paste.property.outputPatch" = "Output patch";
 "paste.property.stage" = "Stage";
 "paste.property.levels" = "Main, output and routing levels";
+"paste.property.videoGeometry" = "Placement, size, turn, crop and opacity";
+"paste.property.fadeGeometry" = "Picture values to fade, and the path";
 "paste.property.fadeCurve" = "Curve shape";
 "paste.property.fadeMode" = "Absolute or relative";
 "paste.property.fadeStopTarget" = "Stop target when done";
@@ -1603,3 +1606,17 @@
 "inspector.fadePath.badSize" = "A side of the canvas is a number from 1 to 10000000.";
 "inspector.fadePath.badMerge" = "Merge is a number from 0 to 100 percent.";
 "inspector.fadePath.badPoint" = "A point's value is a number between -10000000 and 10000000.";
+
+"paste.presets" = "Quick sets:";
+"paste.spaceHint" = "Space ticks the highlighted row";
+"paste.default" = "Open with:";
+"paste.preset.all" = "every box";
+"paste.preset.clear" = "untick all";
+"paste.preset.previous" = "last applied set";
+"paste.preset.audioLevelsAndPatch" = "audio levels with patch";
+"paste.preset.videoGeometry" = "video placement";
+"paste.preset.fadeCurve" = "fade shape";
+"paste.preset.audioLevels" = "audio volumes";
+"paste.preset.audioPatch" = "audio output";
+"paste.preset.toggle" = "Flip %@";
+"paste.preset.allRow" = "Tick all, or clear all";
