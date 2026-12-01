@@ -52,6 +52,7 @@ impl Control {
         self.eng.resend_closed();
         self.publish_workspaces();
         self.sync_stages();
+        self.each_doc(|cx| cx.fonts_tick());
         self.eng.stages_alive();
         self.eng.answer_late_stand_backs();
         let now = self.eng.now();

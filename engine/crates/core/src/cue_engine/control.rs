@@ -82,7 +82,8 @@ impl CueEngine {
             | CueKind::Wait { .. }
             | CueKind::Memo
             | CueKind::Network { .. }
-            | CueKind::Video { .. } => {}
+            | CueKind::Video { .. }
+            | CueKind::Text { .. } => {}
         }
     }
 

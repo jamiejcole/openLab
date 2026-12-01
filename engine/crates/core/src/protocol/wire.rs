@@ -180,6 +180,12 @@ pub enum WireProblem {
     /// Every slice inside the cue's trims is skipped: no part of its file plays.
     NothingPlays,
     StartedBroken,
+    /// A Text cue's font is not on this machine.
+    MissingFont {
+        font: String,
+    },
+    /// A Text cue's picture would be beyond what a stage plays.
+    InvalidSize,
     /// A Video cue whose stage is "none".
     NoStage,
     /// A Video cue's stage is not in the workspace.
@@ -250,6 +256,8 @@ impl From<&CueProblem> for WireProblem {
             },
             CueProblem::NothingPlays => Self::NothingPlays,
             CueProblem::StartedBroken => Self::StartedBroken,
+            CueProblem::MissingFont { font } => Self::MissingFont { font: font.clone() },
+            CueProblem::InvalidSize => Self::InvalidSize,
             CueProblem::NoStage => Self::NoStage,
             CueProblem::StageMissing { stage } => Self::StageMissing { stage: *stage },
         }

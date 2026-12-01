@@ -37,6 +37,7 @@ mod video;
 mod video_geometry;
 pub mod video_probe;
 mod video_sound;
+mod video_text;
 mod video_timing;
 mod wall_clock;
 
@@ -70,6 +71,7 @@ pub use validate::*;
 pub use video::*;
 pub use video_geometry::*;
 pub use video_sound::*;
+pub use video_text::*;
 pub use video_timing::*;
 pub use wall_clock::*;
 

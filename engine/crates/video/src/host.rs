@@ -10,7 +10,7 @@ use std::time::Instant;
 
 use openlab_core::stage_link::{
     Display, FromStage, LINK_VERSION, Line, LinkLevel, RouteOutput, RouteState, StageOutput,
-    ToStage, decode_to_stage, encode, read_line,
+    TextPicture, ToStage, decode_to_stage, encode, read_line,
 };
 use openlab_core::{
     HOLD_BEFORE_END, PictureFades, PictureParam, PictureRamp, PlanPass, RouteId, RouteScaling,
@@ -646,6 +646,15 @@ pub trait Platform {
     ) -> Result<(), String> {
         Err("this computer's openLab has no video output".into())
     }
+    /// Opens a Text cue's picture for `picture`: the text drawn into a still of its own. Made
+    /// here at once (the text is small); its open is a [`PictureEvent`] like a file's.
+    fn open_text(&mut self, _picture: u64, _text: &TextPicture) -> Result<(), String> {
+        Err("this computer's openLab has no video output".into())
+    }
+    /// Which of the fonts (PostScript names) this machine does not have.
+    fn missing_fonts(&mut self, _fonts: &[String]) -> Vec<String> {
+        Vec::new()
+    }
     /// Lets the picture's file go.
     fn close_picture(&mut self, _picture: u64) {}
     /// What happened to pictures since the last call: opened, opened again after its reader
@@ -867,6 +876,7 @@ impl<P: Platform> Host<P> {
                 still,
                 offset,
                 geometry,
+                text,
             } => {
                 self.drop_picture(picture);
                 if !self.stages.iter().any(|s| s.id == stage) {
@@ -880,7 +890,11 @@ impl<P: Platform> Host<P> {
                         reason: "too many pictures at once".into(),
                     });
                 } else {
-                    match self.platform.open_picture(picture, &file, still, offset) {
+                    let opened = match &text {
+                        Some(text) => self.platform.open_text(picture, text),
+                        None => self.platform.open_picture(picture, &file, still, offset),
+                    };
+                    match opened {
                         Ok(()) => {
                             self.pics.insert(
                                 picture,
@@ -1206,6 +1220,13 @@ impl<P: Platform> Host<P> {
                 self.apply(out);
             }
             ToStage::Ping { seq } => out.push(FromStage::Pong { seq }),
+            ToStage::CheckFonts { fonts } => {
+                let missing = self.platform.missing_fonts(&fonts);
+                out.push(FromStage::Fonts {
+                    checked: fonts,
+                    missing,
+                });
+            }
             ToStage::Quit => {
                 for display in std::mem::take(&mut self.presented) {
                     self.platform.close(&display);

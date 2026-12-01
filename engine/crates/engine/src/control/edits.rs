@@ -154,6 +154,14 @@ impl DocCx<'_> {
         // the cost of the edit's cues. The walk is the fallback.
         self.doc.media.sync_cues(self.doc.model.ws(), footprint);
         self.follow_picture_geometry();
+        self.touch_fonts(
+            footprint
+                .added
+                .iter()
+                .chain(&footprint.edited)
+                .chain(&footprint.moved)
+                .copied(),
+        );
         let (upserts, deletes) =
             model_changes_indexed(self.doc.model.ws(), footprint, self.doc.media.index())
                 .unwrap_or_else(|| {
