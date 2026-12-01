@@ -31,7 +31,6 @@ jobs:
     outputs:
       engine: ${{ steps.diff.outputs.engine }}
       mac: ${{ steps.diff.outputs.mac }}
-      app_engine: ${{ steps.diff.outputs.app_engine }}
       bundle: ${{ steps.diff.outputs.bundle }}
       mac_matrix: ${{ steps.matrix.outputs.mac_matrix }}
     steps:
@@ -52,7 +51,6 @@ jobs:
           if [ -z "$base" ] || ! git cat-file -e "$base^{commit}" 2>/dev/null; then
             echo "engine=true" >> "$GITHUB_OUTPUT"
             echo "mac=true" >> "$GITHUB_OUTPUT"
-            echo "app_engine=true" >> "$GITHUB_OUTPUT"
             echo "bundle=true" >> "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -65,7 +63,6 @@ jobs:
           if [ "$all" = true ] || match "$PATHS_ENGINE_RE"; then echo "engine=true"; else echo "engine=false"; fi >> "$GITHUB_OUTPUT"
           if [ "$EVENT" = pull_request ]; then mac_re="$PATHS_MAC_PR_RE"; else mac_re="$PATHS_MAC_MAIN_RE"; fi
           if [ "$all" = true ] || match "$mac_re" || match "$PATHS_APP_ENGINE_RE"; then echo "mac=true"; else echo "mac=false"; fi >> "$GITHUB_OUTPUT"
-          if [ "$all" = true ] || match "$PATHS_APP_ENGINE_RE"; then echo "app_engine=true"; else echo "app_engine=false"; fi >> "$GITHUB_OUTPUT"
           if [ "$EVENT" != pull_request ] || [ "$all" = true ] || match "$PATHS_BUNDLE_RE"; then echo "bundle=true"; else echo "bundle=false"; fi >> "$GITHUB_OUTPUT"
 
       # The macOS app job's matrix. A pull request or push runs the format lint only (its app tests gate on
@@ -316,8 +313,8 @@ jobs:
     runs-on: xcode-27
     # Backstop: a hung test fails the job (seen holding a runner past 75 min). Setup before the test step is
     # about 0.7 min; the app and engine build (about 5 min) is inside the test step. Job limit = setup + step
-    # limits, with headroom, so the step is cancelled first: shard 0.7 + 45 (about 5 build + 20-30 tests) -> 50;
-    # engine-free 0.7 + 30 -> 35; bundle entry 0.7 + about 11 for the three bundle steps (it shares the shards' 50); nightly and on
+    # limits, with headroom, so the step is cancelled first: PR lint entry (shard `unit`, no test step) well
+    # inside 35; bundle entry 0.7 + about 11 for the three bundle steps (50); nightly and on
     # demand 0.7 + core flows 12 + tests 55 = 67.7, leaving 22 of the 90 for the bundle (about 11) and rebuild.
     timeout-minutes: ${{ matrix.shard == 'full' && 90 || (matrix.shard == 'unit' && 35 || 50) }}
     steps:
@@ -334,12 +331,16 @@ jobs:
             echo "::error::Selected SDK minimum deployment target $min is above macOS 12.0"
             exit 1
           fi
+      # The PR lint entry builds nothing, so it skips the build setup.
       - run: brew install xcodegen
+        if: matrix.target != '' || matrix.bundle
       - run: rustup toolchain install
+        if: matrix.target != '' || matrix.bundle
         working-directory: engine
       # A hosted runner's cache extract can hang (gtar | unzstd seen stuck 40+ min on macos-26-intel);
       # give up on the cache and build cold instead of holding the job until its timeout.
       - uses: Swatinem/rust-cache@v2
+        if: matrix.target != '' || matrix.bundle
         timeout-minutes: 10
         continue-on-error: true
         with:
