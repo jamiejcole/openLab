@@ -156,8 +156,8 @@ Voices without a slice table report only `VoiceFinished`.
 - Second line of defence: the disk stream fails the stream (`BadSlices`, the voice ends) for a cut that is not on the end of a play of a loop, instead of cutting anywhere else. A randomized test drives tables and devamp sequences with the worker held at random against a reference model; keep it passing.
 
 **Integrated fade-out with slices** follows the planned end: it ends on the last frame of the table's last play.
-- A voice heading into an infinite loop has no known end, so no fade-out applies until a devamp continues it into a finite part.
-- If the devamp leaves fewer frames than the fade-out's length, the fade restarts from the gain the last frame before the jump had and reaches exactly 0.0 on the new last frame, same curve: the gain never jumps.
+- A voice heading into an infinite loop has no known end, so no fade-out applies until a devamp continues it into a finite part (a restart it carries holds its level meanwhile).
+- At the jump the fade-out restarts by the mixer's one rule (`fade_out_restart`, skill `audio-mixer`): from the gain the last frame before the jump had, it reaches exactly 0.0 on the new last frame, same curve, when the devamp leaves fewer frames than the fade-out's length or that gain is below full level; else the plain fade-out. The gain never jumps.
 - A devamp stop ends at the loop boundary without the fade-out.
 
 ## Waveform overview (AUD-14)
