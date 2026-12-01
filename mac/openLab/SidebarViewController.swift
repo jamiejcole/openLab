@@ -419,6 +419,12 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         openInWindowButton.bezelStyle = .rounded
         openInWindowButton.target = self
         openInWindowButton.action = #selector(openInWindowClicked)
+        // Small buttons, as QLab draws its sidebar's: at regular size the two titles need more than the
+        // column has at the sidebar's least width and would hold it wider.
+        for button in [newListButton, openInWindowButton] {
+            button.controlSize = .small
+            button.font = .systemFont(ofSize: NSFont.systemFontSize(for: .small))
+        }
         bottom.setViews([newListButton], in: .leading)
         bottom.setViews([openInWindowButton], in: .trailing)
         bottom.distribution = .gravityAreas
