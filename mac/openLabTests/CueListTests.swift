@@ -3280,6 +3280,23 @@ final class PlayheadFlowTests: XCTestCase {
         XCTAssertNotEqual(store.model?.cue(cues[2])?.name, "half typed")
     }
 
+    /// Typing left half done in the popped-out inspector holds the main list no longer once the operator is
+    /// back in the main window: the selection follows the playhead there as it does after a click away from
+    /// a docked field.
+    func testWithTheInspectorPoppedOutHalfTypedTheMainWindowKeyFollowsThePlayhead() async throws {
+        try await threeCues()
+        wc.popOutInspector(present: false)
+        let popped = try XCTUnwrap(wc.inspectorWindow?.window)
+        let field = wc.inspector.nameField
+        XCTAssertTrue(popped.makeFirstResponder(field))
+        let editor = try XCTUnwrap(field.currentEditor() as? NSTextView)
+        editor.insertText("half typed", replacementRange: editor.selectedRange())
+        wc.keyWindow = { self.wc.window }
+        try await moveElsewhere(to: cues[2])
+        await assertEventually { self.store.playheads[self.list] == self.cues[2] }
+        await assertEventually { self.wc.cueList.selectedIDs() == [self.cues[2]] }
+    }
+
     /// The same with the inspector popped out into its own window, the key one: the typing there holds the
     /// main list's selection, so the field keeps its text and focus and Space does not GO.
     func testWithTheInspectorPoppedOutAPlayheadMoveWhileTypingKeepsTheFocusAndSpaceDoesNotGo() async throws {

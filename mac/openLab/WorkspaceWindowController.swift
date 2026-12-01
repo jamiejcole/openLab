@@ -253,11 +253,13 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
         inspector.onPopToggle = { [weak self] in self?.toggleInspectorPop() }
         inspector.onSelectionApplied = { [weak self] in self?.inspectorWindow?.refresh() }
         inspector.isFollowHeld = { [weak cueList] in cueList?.followHeld == true }
-        // Typing in the popped-out inspector, or in a cell of a list window, holds this list's selection as
-        // typing in this window does: the inspector edits what this list selects.
+        // Typing in the popped-out inspector holds this list's selection as typing in this window does: the
+        // inspector edits what this list selects. Not once the operator is back in this window or a list
+        // window: AppKit leaves a field editing when its window stops being key, and a field left half typed
+        // there must not hold this list while it runs the show. A list window's cell edits its own list.
         cueList.typingWindows = { [weak self] in
-            guard let self else { return [] }
-            return ([inspectorWindow?.window] + listWindows.map(\.window)).compactMap { $0 }
+            guard let self, let window = inspectorWindow?.window else { return [] }
+            return showsCueList(keyWindow()) ? [] : [window]
         }
         inspector.onGestureHold = { [weak cueList] in cueList?.setFollowHold(.gesture, $0) }
         window.keyTarget = cueList.outlineView

@@ -1259,8 +1259,8 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
         }
     }
 
-    /// The workspace's other windows whose typing edits what this list selects (the popped-out inspector,
-    /// the list windows): set by the window that owns this list.
+    /// The workspace's other windows whose typing edits what this list selects (the popped-out inspector
+    /// while it is key): set by the window that owns this list.
     var typingWindows: () -> [NSWindow] = { [] }
 
     /// The windows whose typing holds the selection: this list's own and `typingWindows`.
