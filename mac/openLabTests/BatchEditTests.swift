@@ -32,13 +32,14 @@ final class PastePropertiesRuleTests: XCTestCase {
             ]))
     }
 
-    func testCategoriesThatApplyToNoneOfTheCuesAreLeftOut() throws {
+    func testCategoriesThatNotEveryCueTakesAreLeftOut() throws {
         let source = try audio("a")
         XCTAssertEqual(
             PasteProperty.offered(from: source, to: [try fade("f")]).map(\.category), [.basics, .triggers],
             "an Audio cue's output and levels are nothing a Fade can take")
         let both = PasteProperty.offered(from: source, to: [try fade("f"), try audio("b")])
-        XCTAssertEqual(both.map(\.category), [.basics, .triggers, .io, .levels])
+        XCTAssertEqual(
+            both.map(\.category), [.basics, .triggers], "a category is offered only when every selected cue takes it")
         XCTAssertFalse(both[0].properties.contains(.duration), "an Audio cue's duration is its file's")
         let fades = PasteProperty.offered(from: try fade("f"), to: [try fade("g")])
         XCTAssertEqual(fades.map(\.category), [.basics, .triggers, .levels, .fade])
@@ -166,12 +167,12 @@ final class PastePropertiesRuleTests: XCTestCase {
             [-5, -15])
     }
 
-    /// What is remembered: the ticks of the properties offered this time, others' earlier ticks kept.
-    func testTheTicksAreRememberedPerProperty() throws {
+    /// What is remembered is exactly the set applied, whichever properties that sheet offered.
+    func testTheRememberedSetIsExactlyTheLastApplied() throws {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: "paste-\(UUID().uuidString)"))
-        PastePropertiesSheet.remember([.levels, .colour], offered: [.levels, .colour, .name], in: defaults)
-        PastePropertiesSheet.remember([.name], offered: [.name, .colour], in: defaults)
-        XCTAssertEqual(PastePropertiesSheet.remembered(defaults), [.name, .levels])
+        PastePropertiesSheet.remember([.levels, .colour], in: defaults)
+        PastePropertiesSheet.remember([.name], in: defaults)
+        XCTAssertEqual(PastePropertiesSheet.remembered(defaults), [.name])
     }
 }
 
@@ -699,8 +700,8 @@ extension PlayheadFlowTests {
         await selectAll([cues[1], fade])
         try await chooseFromEditMenu()
         XCTAssertEqual(
-            Set(try XCTUnwrap(sheet).categoryChecks.keys), [.basics, .triggers, .io, .levels],
-            "cue 2 takes the Audio categories")
+            Set(try XCTUnwrap(sheet).categoryChecks.keys), [.basics, .triggers],
+            "the Fade cannot take the Audio categories, so a selection with it is not offered them")
         XCTAssertNotNil(sheet?.propertyChecks[.name])
         XCTAssertNil(sheet?.propertyChecks[.duration], "an Audio cue's duration is not pasted")
         XCTAssertTrue(
@@ -725,12 +726,11 @@ extension PlayheadFlowTests {
         _ = await wc.editor.copySelection(of: [cues[0]])
         await selectAll([cues[1], fade])
         try await chooseFromEditMenu()
+        XCTAssertNil(sheet?.propertyChecks[.levels], "a Fade does not take an Audio cue's levels")
         try tick(.colour)
-        try tick(.levels)
         try pressInSheet("\r", code: 36)
-        await assertEventually("both red, cue 2 at -6") {
+        await assertEventually("both red") {
             self.raw(self.cues[1], "color")?.stringValue == "red" && self.raw(self.fade, "color")?.stringValue == "red"
-                && self.master(self.cues[1]) == -6
         }
         XCTAssertNil(wc.window?.attachedSheet)
         XCTAssertEqual(raw(cues[1], "name")?.stringValue ?? "", "", "the name was not ticked")
@@ -739,8 +739,13 @@ extension PlayheadFlowTests {
         await assertEventually("one undo") {
             self.raw(self.cues[1], "color")?.stringValue == "none"
                 && self.raw(self.fade, "color")?.stringValue == "none"
-                && self.master(self.cues[1]) == 0
         }
+        // Onto Audio cues alone the levels are offered and pasted.
+        await selectAll([cues[1]])
+        try await chooseFromEditMenu()
+        try tick(.levels)
+        try pressInSheet("\r", code: 36)
+        await assertEventually("cue 2 at -6") { self.master(self.cues[1]) == -6 }
         // Enter (the keypad's) applies too.
         try await chooseFromEditMenu()
         try tick(.colour)
@@ -813,7 +818,7 @@ extension PlayheadFlowTests {
         try await play(0.3)
         let before = try await peak()
         XCTAssertGreaterThan(before, 0.05, "cue 2 is heard")
-        await selectAll([cues[1], fade])
+        await selectAll([cues[1]])
         try await chooseFromEditMenu()
         try tick(.levels)
         try XCTUnwrap(sheet).applyButton.performClick(nil)
@@ -964,6 +969,52 @@ extension PlayheadFlowTests {
         try pressPresetKey("a")
         try pressInSheet("\r", code: 36)
         await assertEventually("applied to the visible properties") { self.wc.window?.attachedSheet == nil }
+    }
+
+    /// Flow 4: an Audio cue copied, a Fade and an Audio cue selected: Output and Levels are not offered,
+    /// presets 4 and 5 tick nothing, and Apply pastes nothing of them.
+    func testACategoryNotEverySelectedCueTakesIsHiddenAndNeverPasted() async throws {
+        try await pasteWorkspace()
+        try await setLevels(cues[1]) { $0.master = -10 }
+        _ = await wc.editor.copySelection(of: [cues[0]])
+        await selectAll([cues[1], fade])
+        try await chooseFromEditMenu()
+        let s = try XCTUnwrap(sheet)
+        XCTAssertNil(s.propertyChecks[.levels], "the Fade cannot take Audio levels")
+        XCTAssertNil(s.propertyChecks[.outputPatch], "the Fade cannot take an output patch")
+        XCTAssertNotNil(s.propertyChecks[.colour], "Basics are still offered")
+        try pressPresetKey("4")
+        try pressPresetKey("5")
+        try pressPresetKey("1")
+        XCTAssertTrue(s.ticked.isEmpty)
+        try tick(.colour)
+        try userClick(s.applyButton)
+        await assertEventually("applied") { self.wc.window?.attachedSheet == nil }
+        XCTAssertEqual(master(cues[1]), -10, "levels were not pasted")
+    }
+
+    /// The previous set is what the last Apply sent, not that merged with older ticks of properties a
+    /// different kind's sheet offered.
+    func testPreviousSetIsNotMergedWithEarlierTicks() async throws {
+        try await pasteWorkspace()
+        _ = await wc.editor.copySelection(of: [fade])
+        await selectAll([fade])
+        try await chooseFromEditMenu()
+        var s = try XCTUnwrap(sheet)
+        try tick(.fadeCurve)
+        try userClick(s.applyButton)
+        await assertEventually("applied") { self.wc.window?.attachedSheet == nil }
+        s = try await openSheetOnAudio()
+        try tick(.colour)
+        try userClick(s.applyButton)
+        await assertEventually("applied") { self.wc.window?.attachedSheet == nil }
+        _ = await wc.editor.copySelection(of: [fade])
+        await selectAll([fade])
+        try await chooseFromEditMenu()
+        s = try XCTUnwrap(sheet)
+        try pressPresetKey("p")
+        XCTAssertEqual(s.ticked, [.colour], "only the last applied set")
+        await closeSheet()
     }
 
     func testPreviousSetRemembersTheLastApply() async throws {

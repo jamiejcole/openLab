@@ -310,13 +310,9 @@ final class PastePropertiesSheet: NSObject {
         Set((defaults.stringArray(forKey: defaultsKey) ?? []).compactMap(PasteProperty.init(rawValue:)))
     }
 
-    /// What is remembered after an Apply: the ticks of the properties the sheet offered, and the
-    /// earlier ticks of those it did not (another kind of cue's), so each comes back next time.
-    static func remember(
-        _ ticked: Set<PasteProperty>, offered: Set<PasteProperty>, in defaults: UserDefaults
-    ) {
-        let kept = remembered(defaults).subtracting(offered).union(ticked)
-        defaults.set(kept.map(\.rawValue).sorted(), forKey: defaultsKey)
+    /// What is remembered after an Apply: exactly the set applied, the next "last applied set".
+    static func remember(_ ticked: Set<PasteProperty>, in defaults: UserDefaults) {
+        defaults.set(ticked.map(\.rawValue).sorted(), forKey: defaultsKey)
     }
 }
 

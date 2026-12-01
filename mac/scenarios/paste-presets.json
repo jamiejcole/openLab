@@ -16,7 +16,7 @@
     {"shot": "cleared-previous-empty"},
     {"open_menu": "paste-default-popup"},
     {"shot": "default-menu"},
-    {"choose": "paste-default-popup", "item": "audio levels"},
+    {"choose": "paste-default-popup", "item": "audio volumes"},
     {"shot": "default-chosen"},
     {"click": "paste-properties-cancel"}
   ]

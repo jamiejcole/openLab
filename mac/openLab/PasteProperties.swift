@@ -112,14 +112,14 @@ enum PasteProperty: String, CaseIterable {
         }
     }
 
-    /// The categories the sheet lists for `source` pasted onto `cues`, each with the properties at
-    /// least one of the cues can take, in the sheet's order. Categories with none are left out.
+    /// The categories the sheet lists for `source` pasted onto `cues`, each with the properties every
+    /// one of the cues can take, in the sheet's order. Categories with none are left out.
     static func offered(
         from source: Cue, to cues: [Cue], media: [ModelID: CueMediaDuration] = [:], model: WorkspaceModel? = nil
     ) -> [(category: Category, properties: [PasteProperty])] {
         Category.allCases.compactMap { category in
             let properties = category.properties.filter { p in
-                cues.contains { p.applies(from: source, to: $0, media: media, model: model) }
+                cues.allSatisfy { p.applies(from: source, to: $0, media: media, model: model) }
             }
             return properties.isEmpty ? nil : (category, properties)
         }

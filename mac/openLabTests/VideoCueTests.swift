@@ -932,10 +932,15 @@ final class VideoCueTests: XCTestCase {
         wc.promptPasteProperties(onto: [Self.still, Self.movie])
         let offered = try XCTUnwrap(wc.pasteSheet)
         XCTAssertNotNil(offered.propertyChecks[.stage], "the I/O category offers the stage")
-        XCTAssertNotNil(offered.propertyChecks[.duration], "a still's duration is offered")
+        XCTAssertNil(offered.propertyChecks[.duration], "a movie cannot take a duration, so it is not offered")
         XCTAssertNil(offered.propertyChecks[.outputPatch], "no audio patch for Video cues")
         offered.cancelButton.performClick(nil)
-        try paste(onto: [Self.still, Self.movie], [.stage, .duration])
+        try paste(onto: [Self.still, Self.movie], [.stage])
+        wc.cueList.selectAsUser([Self.still])
+        wc.promptPasteProperties(onto: [Self.still])
+        XCTAssertNotNil(try XCTUnwrap(wc.pasteSheet).propertyChecks[.duration], "a still's duration is offered")
+        wc.pasteSheet?.cancelButton.performClick(nil)
+        try paste(onto: [Self.still], [.duration])
         await soon("both on the side screen") {
             [Self.still, Self.movie].allSatisfy {
                 self.store.model?.cue($0)?.raw["kind"]?["stage"]?.stringValue == Self.side.raw
@@ -951,8 +956,10 @@ final class VideoCueTests: XCTestCase {
                 && io.stageSizeLabel.stringValue == "1280 × 720"
         }
 
+        // Two pastes, two undo steps.
         await wc.editor.undo()
-        await soon("one undo puts both back") {
+        await wc.editor.undo()
+        await soon("the undos put both back") {
             [Self.still, Self.movie].allSatisfy {
                 self.store.model?.cue($0)?.raw["kind"]?["stage"]?.stringValue == Self.stage.raw
             } && self.cell(Self.still, "duration") == "00:00.00"

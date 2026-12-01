@@ -34,7 +34,6 @@ extension WorkspaceWindowController {
         let title =
             targets.count == 1
             ? String(format: loc("paste.title.one"), label) : String(format: loc("paste.title"), label, targets.count)
-        let all = Set(offered.flatMap(\.properties))
         let sheet = PastePropertiesSheet(
             title: title, offered: offered, previous: PastePropertiesSheet.remembered(pasteDefaults),
             defaults: pasteDefaults)
@@ -44,7 +43,7 @@ extension WorkspaceWindowController {
             guard let self else { return }
             pasteSheet = nil
             guard let ticked else { return }
-            PastePropertiesSheet.remember(ticked, offered: all, in: pasteDefaults)
+            PastePropertiesSheet.remember(ticked, in: pasteDefaults)
             Task { await self.editor.pasteProperties(ticked, from: source, onto: cues) }
         }
         if let presentSheet { presentSheet(sheet.window) } else { StandBack.beginSheet(sheet.window, on: window) }
@@ -54,9 +53,10 @@ extension WorkspaceWindowController {
     var canPasteLevels: Bool {
         guard !isShowMode, let source = editor.clipboardCue, let model = store.model else { return false }
         let targets = cueList.selectedIDs().compactMap { model.cue($0) }
-        return !targets.isEmpty
-            && PasteProperty.offered(from: source, to: targets, media: store.mediaDurations, model: model)
-                .contains { $0.properties.contains(.levels) }
+        // The sheet offers a category only when every selected cue takes it; this one goes onto those that do.
+        return targets.contains {
+            PasteProperty.levels.applies(from: source, to: $0, media: store.mediaDurations, model: model)
+        }
     }
 
     func pasteLevels() {

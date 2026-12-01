@@ -1587,15 +1587,15 @@
 "inspector.fadePath.badMerge" = "Merge is a number from 0 to 100 percent.";
 "inspector.fadePath.badPoint" = "A point's value is a number between -10000000 and 10000000.";
 
-"paste.presets" = "Presets:";
+"paste.presets" = "Quick sets:";
 "paste.spaceHint" = "Space ticks the highlighted row";
-"paste.default" = "Default:";
-"paste.preset.all" = "all";
-"paste.preset.clear" = "clear";
-"paste.preset.previous" = "previous set";
-"paste.preset.audioLevelsAndPatch" = "audio levels and patch";
-"paste.preset.videoGeometry" = "video geometry";
-"paste.preset.fadeCurve" = "fade curve";
-"paste.preset.audioLevels" = "audio levels";
-"paste.preset.audioPatch" = "audio patch";
-"paste.preset.toggle" = "Toggle %@";
+"paste.default" = "Start with:";
+"paste.preset.all" = "every box";
+"paste.preset.clear" = "untick all";
+"paste.preset.previous" = "last applied set";
+"paste.preset.audioLevelsAndPatch" = "audio levels with patch";
+"paste.preset.videoGeometry" = "video placement";
+"paste.preset.fadeCurve" = "fade shape";
+"paste.preset.audioLevels" = "audio volumes";
+"paste.preset.audioPatch" = "audio output";
+"paste.preset.toggle" = "Flip %@";
