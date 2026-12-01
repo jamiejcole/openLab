@@ -25,7 +25,7 @@ harness = false
 test-support = ["openlab-core/test-support"]
 
 [dependencies]
-openlab-core = { version = "0.0.1", path = "../core" }
+openlab-core = { version = "0.1.0", path = "../core" }
 # HAP movie frames are packed with Snappy (approved 2026-11-13, design #641).
 snap = "1.1.2"
 
@@ -50,7 +50,7 @@ objc2-quartz-core = { version = "0.3.2", default-features = false, features = ["
 openlab-video = { path = ".", features = ["test-support"] }
 openlab-core = { path = "../core", features = ["test-support"] }
 openlab-engine = { path = "../engine", features = ["test-support"] }
-openlab-audio = { version = "0.0.1", path = "../audio" }
+openlab-audio = { version = "0.1.0", path = "../audio" }
 uuid = { version = "1.29.0", default-features = false }
 # Used by the engine's control-test helpers the stage tests share (`engine/tests/show`).
 crossbeam-channel = "0.5.17"
