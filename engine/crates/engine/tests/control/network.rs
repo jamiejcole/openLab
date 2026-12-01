@@ -355,11 +355,7 @@ fn a_message_the_override_holds_back_is_not_logged_as_sent() {
 fn a_run_of_network_cues_logs_only_what_was_queued_and_never_more_than_the_limit() {
     let fake = Arc::new(Fake::default());
     let cues: Vec<_> = (1..=80u128)
-        .map(|n| {
-            let mut c = osc(n, &format!("/fade/{n}"), vec![OscArg::Float { value: 0.5 }]);
-            c.continue_mode = ContinueMode::AutoFollow;
-            c
-        })
+        .map(|n| osc(n, &format!("/fade/{n}"), vec![OscArg::Float { value: 0.5 }]))
         .collect();
     let (mut s, clock) = show_logging(
         cues,
@@ -367,12 +363,16 @@ fn a_run_of_network_cues_logs_only_what_was_queued_and_never_more_than_the_limit
         Some(Arc::clone(&fake)),
         true,
     );
-    go(&mut s);
-    s.run(512);
-    s.settle_net();
-    // A full queue refuses the rest with a warning; a refused message is not a sent one.
+    // Eighty GOs inside one logging window (the wall clock stands still), each message sent before
+    // the next: a run all in one tick would fill the send queue first, and how much of it a full
+    // queue refuses depends on how fast the machine's sender drains it.
+    for _ in 0..80 {
+        go(&mut s);
+        s.run(4);
+        s.settle_net();
+    }
     let sent = fake.sent().len();
-    assert!(sent > 50, "the run goes past the limit: {sent}");
+    assert_eq!(sent, 80, "every GO's message went out");
     let log = osc_out_log(&mut s);
     assert_eq!(log.len(), 50, "{}", log.len());
     assert_eq!(log[0].message, "/fade/1 0.5 to Desk");
