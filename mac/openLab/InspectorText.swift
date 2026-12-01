@@ -243,7 +243,8 @@ final class TextPanel: NSObject, NSTextViewDelegate, NSTextFieldDelegate {
     }
 
     private func applyLock() {
-        for c in [fontButton, colourWell, backgroundWell, alignment, widthField, spacingField, spacingStepper] as [NSControl]
+        for c in [fontButton, colourWell, backgroundWell, alignment, widthField, spacingField, spacingStepper]
+            as [NSControl]
         {
             c.isEnabled = !isLocked
         }

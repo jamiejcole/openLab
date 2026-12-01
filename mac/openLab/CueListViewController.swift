@@ -2279,7 +2279,8 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
     }
 
     private func isStill(_ node: CueNode) -> Bool {
-        node.cue.kindType == "text" || node.cue.kindType == "video" && store.mediaDurations[node.id]?.picture?.type == "still"
+        node.cue.kindType == "text"
+            || node.cue.kindType == "video" && store.mediaDurations[node.id]?.picture?.type == "still"
     }
 
     /// The time the Duration cell reads for a running cue: the time gone, or the time left when the column

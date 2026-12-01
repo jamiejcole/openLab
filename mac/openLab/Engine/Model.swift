@@ -71,7 +71,10 @@ struct Cue: Hashable, Sendable, Decodable {
         if !typed.isEmpty { return typed }
         // A Text cue is named after its text's first line, as far as a name goes (core's `text_cue_name`).
         if kindType == "text" {
-            let line = raw["kind"]?["text"]?.stringValue?.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false)
+            let line =
+                raw["kind"]?["text"]?.stringValue?.split(
+                    separator: "\n", maxSplits: 1, omittingEmptySubsequences: false
+                )
                 .first.map(String.init) ?? ""
             return String(line.prefix(64))
         }

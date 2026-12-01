@@ -69,3 +69,29 @@ fn renaming_the_file_changes_the_display_name_but_not_a_typed_name() {
     c.name = "Typed".into();
     assert_eq!(c.display_name(), "Typed");
 }
+
+/// A Text cue with no name is named after its text's first line (at most 64 characters, whole
+/// characters); a typed name wins and the text never writes `name`.
+#[test]
+fn a_text_cue_is_named_after_its_texts_first_line() {
+    let named = |text: &str| {
+        let mut c = cue(1, text_kind());
+        if let CueKind::Text { style, .. } = &mut c.kind {
+            style.text = text.into();
+        }
+        c
+    };
+    assert_eq!(named("Text").display_name(), "Text", "the default text");
+    assert_eq!(named("Interval\nBack at 8:15").display_name(), "Interval");
+    assert_eq!(named("").display_name(), "");
+    let long = "\u{6295}".repeat(100);
+    assert_eq!(named(&long).display_name().chars().count(), 64);
+    let mut typed = named("Interval");
+    typed.name = "Act two".into();
+    assert_eq!(typed.display_name(), "Act two");
+    assert_eq!(typed.name, "Act two");
+}
+
+fn text_kind() -> CueKind {
+    text()
+}

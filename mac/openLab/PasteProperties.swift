@@ -66,7 +66,8 @@ enum PasteProperty: String, CaseIterable {
             return from == to && from == "fade"
                 || Self.soundKinds.contains(from) && (Self.soundKinds.contains(to) || to == "fade")
         case .geometry:
-            return self == .fadeGeometry ? from == "fade" && to == "fade" : pictureKinds.contains(from) && pictureKinds.contains(to)
+            return self == .fadeGeometry
+                ? from == "fade" && to == "fade" : pictureKinds.contains(from) && pictureKinds.contains(to)
         case .text: return from == "text" && to == "text"
         case .fade: return from == "fade" && to == "fade"
         case .mode: return from == "group" && to == "group"
@@ -211,7 +212,9 @@ enum PasteProperty: String, CaseIterable {
         case .videoGeometry: return Self.geometryKeys.flatMap { field($0) }
         // A background of none and an automatic width are values too: they go over as themselves.
         case .textStyle:
-            return set(.kindFields(Dictionary(uniqueKeysWithValues: Self.textKeys.compactMap { key in kind[key].map { (key, $0) } })))
+            return set(
+                .kindFields(
+                    Dictionary(uniqueKeysWithValues: Self.textKeys.compactMap { key in kind[key].map { (key, $0) } })))
         case .fadeGeometry: return field("geometry") + field("path")
         case .fadeCurve: return field("curve")
         case .fadeMode: return field("mode")

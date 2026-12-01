@@ -264,7 +264,8 @@ extension VideoCueTests {
         setColour(textPanel.backgroundWell, 0, 0, 1)
         setColour(textPanel.colourWell, 0, 0, 1)
         await soon("blue") {
-            self.textKind(id)?["background"]?.stringValue == "#0000ff" && self.textKind(id)?["text_colour"]?.stringValue == "#0000ff"
+            self.textKind(id)?["background"]?.stringValue == "#0000ff"
+                && self.textKind(id)?["text_colour"]?.stringValue == "#0000ff"
         }
         wc.inspector.tabView.selectTabViewItem(withIdentifier: "geometry")
         wc.window?.layoutIfNeeded()
@@ -282,7 +283,8 @@ extension VideoCueTests {
         try typeInto(g.xField, "-700")
         try typeInto(g.scaleXField, "0.5")
         await soon("moved and scaled") {
-            self.textKind(id)?["translation"]?["x"]?.doubleValue == -700 && self.textKind(id)?["scale"]?["x"]?.doubleValue == 0.5
+            self.textKind(id)?["translation"]?["x"]?.doubleValue == -700
+                && self.textKind(id)?["scale"]?["x"]?.doubleValue == 0.5
         }
         // 700 px left of the centre of a 1920 px stage is x 260 (0.135).
         let moved = await colours(stage, [[0.5, 0.5], [260.0 / 1920, 0.5]])
@@ -306,7 +308,8 @@ extension VideoCueTests {
         setColour(textPanel.backgroundWell, 0, 0, 1)
         setColour(textPanel.colourWell, 0, 0, 1)
         await soon("blue") {
-            self.textKind(id)?["background"]?.stringValue == "#0000ff" && self.textKind(id)?["text_colour"]?.stringValue == "#0000ff"
+            self.textKind(id)?["background"]?.stringValue == "#0000ff"
+                && self.textKind(id)?["text_colour"]?.stringValue == "#0000ff"
         }
         let added = await wc.editor.add(.fade)
         let fade = try XCTUnwrap(added)
