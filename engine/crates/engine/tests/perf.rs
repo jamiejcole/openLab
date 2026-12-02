@@ -601,7 +601,7 @@ fn copy_budget(path: &std::path::Path) {
             let t = Instant::now();
             s.tick();
             run_applying.push(t.elapsed());
-            assert!(run_applying.len() < 1000, "the copy never ended");
+            assert!(run_applying.len() < 10_000, "the copy never ended");
         }
         // And the wake after the last part, which takes up its files.
         let t = Instant::now();

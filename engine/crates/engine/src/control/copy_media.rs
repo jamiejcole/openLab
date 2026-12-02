@@ -30,8 +30,10 @@ use crate::persist::{
 };
 
 /// Cues pointed at their copies per control wake: each wake is an edit of this many cues, so a
-/// copy of thousands of files never makes one long wake.
-pub const APPLY_PER_WAKE: usize = 8;
+/// copy of thousands of files never makes one long wake. Each part also costs a fixed share (the
+/// doc's checks after an edit, joining the copy's growing undo step), so the parts are small: at 8
+/// a 2,000-cue copy's wakes passed the wake budget on the slowest CI runner.
+pub const APPLY_PER_WAKE: usize = 2;
 
 /// Files of a finished copy sorted into counts and cues to retarget per control wake: this work
 /// is a part of the copy's end, so a copy of thousands of files does not make one long wake.
