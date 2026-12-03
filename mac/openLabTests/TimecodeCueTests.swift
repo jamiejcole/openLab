@@ -254,7 +254,7 @@ extension VideoCueTests {
         choose(loc("inspector.timecode.rate.fps_29_97_df"), in: timecodePanel.ratePopup)
         await soon("the End field is in the drop-frame form") {
             let text = self.timecodePanel.endField.stringValue
-            return text.contains(";") && text == TimecodeRate.fps2997df.label(of: 162_000)
+            return text == "1:30:00;00"
         }
         try typeInto(timecodePanel.startField, "1:00:00:99")
         XCTAssertEqual(wc.inspector.messageLabel.stringValue, loc("inspector.timecode.timeRefused"))
