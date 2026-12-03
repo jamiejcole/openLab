@@ -155,3 +155,11 @@ Q1015 | The Text tab's whole text is styled as one: one font, size, colour and a
 Q1016 | A text edited while its picture is up shows at the cue's next start; its geometry follows at once | assumed 2026-12-01 (searched: text cue edit while running)
 Q1017 | A Text cue's I/O tab is the stage row alone (stage pop-up, Monitor, the stage's pixel size, Edit): no file, format, sound or patch | UI map inspector.text.i-o; manual p. 222
 Q1018 | The Text button sits beside Video in the toolbar and Cues > Text is Cmd-5 | UI map menus.json (Cmd-5 Text)
+
+## Timecode cue (CT-33, LTC)
+
+Q1040 | A Timecode cue sends LTC on one output channel of an audio patch; the channel starts at 0, which is no channel, so a new cue is broken until one is chosen; a channel beyond the patch's outputs is broken too | manual pp. 378-379
+Q1041 | With an end set the cue stops by itself when its duration has passed; with none it runs until stopped. Duration is end minus start at the real frame rate (29.97 non-drop, 1:00:00:00 to 2:00:00:00: 3603.6 s); editing the duration moves the end | manual p. 379
+Q1042 | The LTC is a -6 dBFS peak square wave whose edges rise in about 25 µs (one-pole smoothing) | assumed 2026-12-03 for #929 (searched: timecode level LTC; the manual says only line level and warns it is loud)
+Q1043 | Stop and panic end a Timecode cue's LTC at once with only the mixer's declick, never a fade (a fading LTC is damaged code); level ramps and ducks pass it by: it has no levels | assumed 2026-12-03 for #929 (searched: timecode stop panic fade)
+Q1044 | A rate change keeps the cue's frame indices (each put within the new rate's 24 hours); frame labels then read in the new rate | assumed 2026-12-03 for #929 (searched: timecode frame rate change start time)

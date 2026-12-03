@@ -153,7 +153,7 @@ impl TimecodeRate {
         if !self.drop_frame() {
             return Some(number);
         }
-        if s == 0 && f < 2 && m % 10 != 0 {
+        if s == 0 && f < 2 && !m.is_multiple_of(10) {
             return None;
         }
         Some(number - 2 * (minutes - minutes / 10))
