@@ -113,9 +113,12 @@ extension VideoCueTests {
     /// 2:00:00:00 with the duration 01:00:03.60, three tabs, and no channel chosen so the row is broken.
     func testAddATimecodeCue() async throws {
         try await openNewWorkspace()
-        let group = try XCTUnwrap(CueToolbarView.kinds.firstIndex { $0 == [.timecode] }, "a Timecode button")
+        // Beside Network, as in QLab 5's toolbar.
+        let group = try XCTUnwrap(CueToolbarView.kinds.firstIndex { $0.contains(.timecode) }, "a Timecode button")
+        let segment = try XCTUnwrap(CueToolbarView.kinds[group].firstIndex(of: .timecode))
+        XCTAssertEqual(CueToolbarView.kinds[group], [.network, .timecode])
         let before = wc.cueList.roots.count
-        wc.cueToolbar.add(group: group, segment: 0)
+        wc.cueToolbar.add(group: group, segment: segment)
         await soon("a cue was added and selected") {
             self.wc.cueList.roots.count == before + 1 && self.wc.cueList.selectedIDs().count == 1
         }
