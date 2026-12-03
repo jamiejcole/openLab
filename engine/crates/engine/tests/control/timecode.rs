@@ -196,3 +196,57 @@ fn flow_6_stop_and_panic_silence_the_code_at_once() {
         assert!(s.channel(1).iter().all(|v| *v == 0.0));
     }
 }
+
+/// Sends an edit to cue 1 and asserts it was accepted.
+fn edit(
+    s: &mut openlab_engine::control::offline::OfflineShow,
+    property: openlab_core::CueProperty,
+) {
+    use openlab_core::protocol::{ClientMessage, Outcome, ServerMessage};
+    let id = s.request_id();
+    let replies = s.send(ClientMessage::Command {
+        id,
+        command: Box::new(openlab_core::Command::SetCueProperty {
+            id: crate::show::id(1),
+            property,
+        }),
+        coalesce: None,
+    });
+    assert!(
+        !replies.iter().any(|m| matches!(
+            m,
+            ServerMessage::Result {
+                outcome: Outcome::Error(_),
+                ..
+            }
+        )),
+        "{replies:?}"
+    );
+}
+
+#[test]
+fn flow_3_an_edited_end_time_or_duration_is_where_the_code_stops() {
+    let rate = TimecodeRate::Fps25;
+    let start = rate.parse("1:00:00:00").unwrap();
+    for by_duration in [false, true] {
+        // A new cue's long default end, edited down to half a second.
+        let ws = workspace(vec![timecode_cue(1, rate, start, Some(start + 90_000))]);
+        let mut s = show_at(ws, R48, B);
+        if by_duration {
+            edit(&mut s, openlab_core::CueProperty::Duration { value: 0.5 });
+        } else {
+            let mut value = serde_json::Map::new();
+            value.insert("end_frame".into(), serde_json::json!(start + 12));
+            edit(&mut s, openlab_core::CueProperty::KindFields { value });
+        }
+        let at = go(&mut s) as usize;
+        s.run(u64::from(R48));
+        let left = s.channel(0);
+        let frames = decode(&left, f64::from(R48) / (80.0 * 25.0));
+        let n = if by_duration { 13 } else { 12 };
+        assert_eq!(frames.len(), n, "by duration {by_duration}");
+        assert_eq!(label(&frames[n - 1], rate), Some(start + n as u32 - 1));
+        let last = last_nonzero(&left).unwrap();
+        assert!(last < at + n * 1920 + B as usize, "{last} vs {at}");
+    }
+}

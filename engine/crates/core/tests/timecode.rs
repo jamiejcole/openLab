@@ -298,7 +298,7 @@ fn no_duration_or_an_end_at_the_start_runs_until_stopped() {
 }
 
 #[test]
-fn a_show_file_keeps_every_setting_and_repairs_bad_frames_with_warnings() {
+fn flow_5_a_show_file_keeps_every_setting_and_repairs_bad_frames_with_warnings() {
     let mut c = cue(1, timecode(2));
     if let CueKind::Timecode {
         rate,
