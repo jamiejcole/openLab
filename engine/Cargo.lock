@@ -926,6 +926,7 @@ dependencies = [
  "assert_no_alloc",
  "cpal",
  "openlab-audio",
+ "openlab-core",
  "proptest",
  "rtrb",
  "rubato",

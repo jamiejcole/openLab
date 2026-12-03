@@ -1016,11 +1016,11 @@ impl CueKind {
         }
     }
 
-    /// The output patch a cue that can sound plays on: an Audio cue's, or a Video cue's when
-    /// it has one set.
+    /// The output patch a cue that can sound plays on: an Audio or Timecode cue's, or a Video
+    /// cue's when it has one set.
     pub fn sound_patch(&self) -> Option<PatchId> {
         match self {
-            Self::Audio { patch, .. } => Some(*patch),
+            Self::Audio { patch, .. } | Self::Timecode { patch, .. } => Some(*patch),
             Self::Video { sound, .. } => sound.patch,
             _ => None,
         }

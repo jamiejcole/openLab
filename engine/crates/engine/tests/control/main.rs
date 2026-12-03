@@ -29,6 +29,7 @@ mod protocol;
 mod real_audio;
 mod seek;
 mod shutdown;
+mod timecode;
 mod timing;
 mod undo_active;
 mod wall_clock;
