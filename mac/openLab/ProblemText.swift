@@ -15,7 +15,8 @@ enum ProblemText {
     /// device selected (`docs/protocol.md`, `list_patch_mappings`).
     static let systemOutputName = "system output"
 
-    static func problem(_ p: WireProblem, label: Label) -> String {
+    /// `kind` is the wire kind of the cue the problem is on, for the problems whose fix is on another tab for it.
+    static func problem(_ p: WireProblem, label: Label, kind: String? = nil) -> String {
         var fields = p.json
         // The resolution of a device problem is a variant of its own: its fields join the problem's.
         var specific: String?
@@ -32,6 +33,8 @@ enum ProblemText {
         if p.type == "network_patch_missing", p.json["patch"]?.stringValue == ModelID.unpatched.raw {
             specific = "none"
         }
+        // A Timecode cue's patch is chosen on its Settings tab, not the I/O tab.
+        if p.type == "patch_missing", kind == "timecode" { specific = "timecode" }
         return render("problem", p.type, specific: specific, fields: fields, label: label)
     }
 
@@ -281,7 +284,7 @@ enum WarningRows {
                 let run = store.cueStates[cue.id]
                 let reason = run?.reason
                 if !problems.isEmpty || reason != nil {
-                    var reasons = problems.map { ProblemText.problem($0, label: label) }
+                    var reasons = problems.map { ProblemText.problem($0, label: label, kind: cue.kindType) }
                     if reason == .decodeFailed, let why = pictureFailures[cue.id] {
                         reasons.append(why)
                     } else if let reason {

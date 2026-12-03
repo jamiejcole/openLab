@@ -109,7 +109,8 @@ struct TimecodeSpec: Equatable, Sendable {
     }
 
     var startLabel: String { rate.label(of: start) }
-    var endLabel: String { end.map(rate.label(of:)) ?? "" }
+    /// With no end the cue runs until stopped and the End field shows the start (QLab 5 manual p. 379).
+    var endLabel: String { rate.label(of: end ?? start) }
 
     /// Seconds the cue runs; nil when it runs until stopped.
     var duration: Double? { end.map { rate.duration(start: start, end: $0) } }

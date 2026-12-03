@@ -84,22 +84,16 @@ final class TimecodePanel: NSObject, NSTextFieldDelegate {
         startField.action = #selector(startCommitted)
         endField.action = #selector(endCommitted)
         channelField.placeholderString = "0"
-        endField.placeholderString = loc("inspector.timecode.untilStopped")
         for f in [channelField, startField, endField] {
             f.widthAnchor.constraint(equalToConstant: f === channelField ? 56 : 110).isActive = true
         }
 
-        let typeLine = NSStackView(views: [ltcRadio, mtcRadio])
+        let typeLine = NSStackView(views: [mtcRadio, ltcRadio])
         typeLine.spacing = 14
-        let channelNote = NSTextField(labelWithString: loc("inspector.timecode.channelNote"))
-        channelNote.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
-        channelNote.textColor = .secondaryLabelColor
-        let channelLine = NSStackView(views: [channelField, channelNote])
-        channelLine.spacing = 8
         let grid = NSGridView(views: [
             [label("inspector.timecode.type"), typeLine],
             [label("inspector.timecode.patch"), patchPopup],
-            [label("inspector.timecode.channel"), channelLine],
+            [label("inspector.timecode.channel"), channelField],
             [label("inspector.timecode.rate"), ratePopup],
             [label("inspector.timecode.start"), startField],
             [label("inspector.timecode.end"), endField],
@@ -155,12 +149,57 @@ final class TimecodePanel: NSObject, NSTextFieldDelegate {
             ratePopup.selectItem(at: i)
         }
         func set(_ field: NSTextField, _ text: String) {
-            if field.currentEditor() == nil, field.stringValue != text { field.stringValue = text }
+            // Return leaves the caret in the field: only text typed and not taken is kept.
+            if field !== typing, field.stringValue != text { field.stringValue = text }
         }
         set(channelField, String(spec.channel))
         set(startField, spec.startLabel)
         set(endField, spec.endLabel)
         applyLock()
+    }
+
+    /// Tab or a click elsewhere ends the typing as Return does: what was typed is taken. Return's own action has
+    /// sent it already.
+    func controlTextDidEndEditing(_ notification: Notification) {
+        guard let field = notification.object as? NSTextField,
+            (notification.userInfo?["NSTextMovement"] as? Int) != NSReturnTextMovement
+        else { return }
+        if cancelled {
+            cancelled = false
+            return
+        }
+        if field === channelField {
+            channelCommitted()
+        } else if field === startField {
+            startCommitted()
+        } else if field === endField {
+            endCommitted()
+        }
+    }
+
+    /// The field with text typed in it that has not been taken yet.
+    private var typing: NSTextField?
+
+    func controlTextDidChange(_ notification: Notification) {
+        typing = notification.object as? NSTextField
+    }
+
+    /// Escape gives the field back what the cue holds.
+    private var cancelled = false
+
+    func control(_ control: NSControl, textView: NSTextView, doCommand selector: Selector) -> Bool {
+        guard selector == #selector(NSResponder.cancelOperation(_:)), let spec else { return false }
+        cancelled = true
+        typing = nil
+        if control === channelField {
+            channelField.stringValue = String(spec.channel)
+        } else if control === startField {
+            startField.stringValue = spec.startLabel
+        } else if control === endField {
+            endField.stringValue = spec.endLabel
+        }
+        control.window?.makeFirstResponder(nil)
+        return true
     }
 
     @objc private func typeClicked() {
@@ -186,6 +225,7 @@ final class TimecodePanel: NSObject, NSTextFieldDelegate {
     }
 
     @objc private func channelCommitted() {
+        typing = nil
         guard !isLocked, let spec else { return }
         let text = channelField.stringValue.trimmingCharacters(in: .whitespaces)
         guard let value = Int(text), (0...Int(UInt16.max)).contains(value) else {
@@ -197,6 +237,7 @@ final class TimecodePanel: NSObject, NSTextFieldDelegate {
     }
 
     @objc private func startCommitted() {
+        typing = nil
         guard !isLocked, let spec else { return }
         guard let frame = spec.rate.index(of: startField.stringValue) else {
             startField.stringValue = spec.startLabel
@@ -213,10 +254,11 @@ final class TimecodePanel: NSObject, NSTextFieldDelegate {
     }
 
     @objc private func endCommitted() {
+        typing = nil
         guard !isLocked, let spec else { return }
         let text = endField.stringValue.trimmingCharacters(in: .whitespaces)
         if text.isEmpty {
-            if spec.end != nil { onEdit?(["end_frame": .null]) }
+            if spec.end != nil { onEdit?(["end_frame": .null]) } else { endField.stringValue = spec.endLabel }
             return
         }
         guard let frame = spec.rate.index(of: text) else {
@@ -230,7 +272,7 @@ final class TimecodePanel: NSObject, NSTextFieldDelegate {
             return
         }
         endField.stringValue = spec.rate.label(of: frame)
-        if frame != spec.end { onEdit?(["end_frame": .int(Int64(frame))]) }
+        if frame != (spec.end ?? spec.start) { onEdit?(["end_frame": .int(Int64(frame))]) }
     }
 }
 

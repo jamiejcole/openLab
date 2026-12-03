@@ -70,6 +70,8 @@ extension InspectorViewController {
 
     func tabView(_ tabView: NSTabView, didSelect tabViewItem: NSTabViewItem?) {
         endGestures()
+        // What a tab refused belongs to that tab.
+        messageLabel.stringValue = ""
         // Every choice through the tab view is the user's (`syncTabs` detaches this delegate while it
         // falls back), and is kept for cues of the shown cue's type.
         if let id = tabViewItem?.identifier as? String { chosenTabs[shownKind] = id }

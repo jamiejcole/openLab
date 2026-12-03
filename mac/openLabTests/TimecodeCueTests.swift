@@ -65,8 +65,28 @@ final class TimecodeSpecTests: XCTestCase {
         XCTAssertEqual(spec.channel, 2)
         XCTAssertEqual(spec.startLabel, "1:00:00:00")
         XCTAssertNil(spec.duration, "no end: until stopped")
-        XCTAssertEqual(spec.endLabel, "")
+        XCTAssertEqual(spec.endLabel, "1:00:00:00", "no end: the End field shows the start")
         XCTAssertNil(TimecodeSpec(kind: JSONValue.parse(#"{"type":"timecode","rate":"fps_99"}"#)))
+    }
+}
+
+/// A Timecode cue's patch problem points at its own tab.
+final class TimecodeProblemTextTests: XCTestCase {
+    func testPatchMissingOnATimecodeCueNamesTheSettingsTab() throws {
+        let decoded = try ServerMessage.decode(
+            #"{"type":"runtime","seq":1,"changes":[{"type":"problems","cue":"c","problems":[{"type":"patch_missing","patch":"p"}]}]}"#
+        )
+        guard case .runtime(_, let changes) = decoded, case .problems(_, let list) = changes.first else {
+            return XCTFail("\(decoded)")
+        }
+        let timecode = try XCTUnwrap(
+            CueStateStyle.brokenDetail(
+                reason: nil, problems: list, groupWarning: false, label: \.raw, kind: "timecode"))
+        XCTAssertEqual(timecode, loc("problem.patch_missing.timecode"))
+        XCTAssertTrue(timecode.contains("Settings tab"), timecode)
+        let audio = CueStateStyle.brokenDetail(
+            reason: nil, problems: list, groupWarning: false, label: \.raw, kind: "audio")
+        XCTAssertEqual(audio, loc("problem.patch_missing"), "an Audio cue still points at the I/O tab")
     }
 }
 
@@ -163,34 +183,112 @@ extension VideoCueTests {
         await soon("the end field shows it") { self.timecodePanel.endField.stringValue == "1:09:59:12" }
         // The list's own Duration cell edits it too.
         XCTAssertTrue(wc.cueList.beginCellEdit(id, column: "duration"), "a Timecode cue's duration is typed")
-        wc.window?.endEditing(for: nil)
+        try typeInto(wc.cueList.cellEditor, "5:00.00")
+        await soon("the list's Duration cell moved the end") {
+            self.timecodeKind(id)?["end_frame"]?.doubleValue == 116_991
+        }
         // Refusals.
         try typeInto(timecodePanel.startField, "1:00:00:45")
         XCTAssertEqual(wc.inspector.messageLabel.stringValue, loc("inspector.timecode.timeRefused"))
         XCTAssertEqual(timecodePanel.startField.stringValue, "1:00:00:00")
         try typeInto(timecodePanel.endField, "0:30:00:00")
         XCTAssertEqual(wc.inspector.messageLabel.stringValue, loc("inspector.timecode.endBeforeStart"))
-        XCTAssertEqual(timecodeKind(id)?["end_frame"]?.doubleValue, 125_982)
-        // An empty end runs until stopped.
+        XCTAssertEqual(timecodeKind(id)?["end_frame"]?.doubleValue, 116_991)
+        // An empty end runs until stopped; the End field then shows the start (QLab 5 manual p. 379) and the list
+        // and Basics both read a zero duration.
         try typeInto(timecodePanel.endField, "")
         await soon("no end") { self.timecodeKind(id)?["end_frame"] == .null }
+        await soon("the End field shows the start") { self.timecodePanel.endField.stringValue == "1:00:00:00" }
+        XCTAssertEqual(cell(id, "duration"), CueTime.running(0))
+        wc.inspector.tabView.selectTabViewItem(withIdentifier: "basics")
+        XCTAssertEqual(wc.inspector.durationField.stringValue, CueTime.precise(0))
+        // Typing the start label as the end is the same: until stopped.
+        wc.inspector.tabView.selectTabViewItem(withIdentifier: "timecode")
+        try typeInto(timecodePanel.endField, "1:30:00:00")
+        await soon("an end again") { self.timecodeKind(id)?["end_frame"]?.doubleValue == 162_000 }
+        try typeInto(timecodePanel.endField, "1:00:00:00")
+        await soon("end equal to start: until stopped") { self.timecodeKind(id)?["end_frame"] == .null }
+    }
+
+    // MARK: Fields commit as they are left
+
+    /// Tab or a click elsewhere takes what was typed, as Return does; Escape gives the field back what the cue holds.
+    func testLeavingAFieldTakesWhatWasTyped() async throws {
+        try await openNewWorkspace()
+        let id = try await addTimecodeCue()
+        let window = try XCTUnwrap(wc.window)
+        func type(_ field: NSTextField, _ text: String) throws {
+            XCTAssertTrue(window.makeFirstResponder(field))
+            let editor = try XCTUnwrap(window.firstResponder as? NSTextView)
+            editor.selectAll(nil)
+            editor.insertText(text, replacementRange: editor.selectedRange())
+        }
+        try type(timecodePanel.channelField, "3")
+        let tab = try XCTUnwrap(
+            NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
+                context: nil, characters: "\t", charactersIgnoringModifiers: "\t", isARepeat: false, keyCode: 48))
+        window.sendEvent(tab)
+        await soon("Tab took the channel") { self.timecodeKind(id)?["channel"]?.doubleValue == 3 }
+        try type(timecodePanel.startField, "1:00:10:00")
+        XCTAssertTrue(window.makeFirstResponder(nil), "a click elsewhere")
+        await soon("click-away took the start") { self.timecodeKind(id)?["start_frame"]?.doubleValue == 108_300 }
+        try type(timecodePanel.endField, "1:30:00:00")
+        _ = timecodePanel.control(
+            timecodePanel.endField, textView: try XCTUnwrap(window.firstResponder as? NSTextView),
+            doCommand: #selector(NSResponder.cancelOperation(_:)))
+        XCTAssertEqual(timecodePanel.endField.stringValue, "2:00:00:00", "Escape gives back the stored end")
+        XCTAssertEqual(timecodeKind(id)?["end_frame"]?.doubleValue, 216_000, "and nothing was sent")
+    }
+
+    // MARK: Fields follow the model
+
+    /// A time typed and committed is shown in the new rate's format after a rate change, even with the caret still
+    /// in the field (Return leaves it there); the Settings tab's refusal does not follow to the Basics tab; the
+    /// Channel field carries no note and the unnamed cue's start is the Basics name's hint, not its text.
+    func testFieldsFollowTheModelAndTheSettingsTabIsPlain() async throws {
+        try await openNewWorkspace()
+        let id = try await addTimecodeCue()
+        try typeInto(timecodePanel.endField, "1:30:00:00")
+        await soon("end moved") { self.timecodeKind(id)?["end_frame"]?.doubleValue == 162_000 }
+        choose(loc("inspector.timecode.rate.fps_29_97_df"), in: timecodePanel.ratePopup)
+        await soon("the End field is in the drop-frame form") {
+            let text = self.timecodePanel.endField.stringValue
+            return text.contains(";") && text == TimecodeRate.fps2997df.label(of: 162_000)
+        }
+        try typeInto(timecodePanel.startField, "1:00:00:99")
+        XCTAssertEqual(wc.inspector.messageLabel.stringValue, loc("inspector.timecode.timeRefused"))
+        wc.inspector.tabView.selectTabViewItem(withIdentifier: "basics")
+        XCTAssertEqual(wc.inspector.messageLabel.stringValue, "", "the refusal belongs to the Settings tab")
+        XCTAssertEqual(wc.inspector.nameField.stringValue, "", "nothing is typed as the name")
+        XCTAssertEqual(wc.inspector.nameField.placeholderString, timecodePanel.spec?.startLabel)
+        XCTAssertEqual(cell(id, "name"), timecodePanel.spec?.startLabel, "the list still names it")
+        var labels: [String] = []
+        func collect(_ v: NSView) {
+            for sub in v.subviews {
+                if let t = sub as? NSTextField, !t.isEditable { labels.append(t.stringValue) }
+                collect(sub)
+            }
+        }
+        collect(timecodePanel.view)
+        XCTAssertFalse(labels.contains { $0.contains("sends nothing") }, "no note beside Channel")
     }
 
     // MARK: Flow: Change the frame rate
 
-    /// A different frame rate keeps the frame numbers: the labels and the Duration follow the new rate; a
-    /// drop-frame rate writes its labels with ';'.
-    func testChangingTheFrameRateKeepsTheFrames() async throws {
+    /// A different frame rate keeps the labels (1:00:00:00 stays 1:00:00:00); a drop-frame rate writes them with ';'.
+    func testChangingTheFrameRateKeepsTheLabels() async throws {
         try await openNewWorkspace()
         let id = try await addTimecodeCue()
         choose(loc("inspector.timecode.rate.fps_25"), in: timecodePanel.ratePopup)
         await soon("25 fps") { self.timecodeKind(id)?["rate"]?.stringValue == "fps_25" }
-        XCTAssertEqual(timecodeKind(id)?["start_frame"]?.doubleValue, 108_000)
-        await soon("labels follow") { self.timecodePanel.startField.stringValue == "1:12:00:00" }
-        XCTAssertEqual(cell(id, "duration"), "1:12:00.00")
+        await soon("the labels stay") { self.timecodePanel.startField.stringValue == "1:00:00:00" }
+        XCTAssertEqual(timecodePanel.endField.stringValue, "2:00:00:00")
+        XCTAssertEqual(timecodeKind(id)?["start_frame"]?.doubleValue, 90_000, "the frame behind the label follows")
+        XCTAssertEqual(cell(id, "duration"), "1:00:00.00", "an hour of 25 fps")
         choose(loc("inspector.timecode.rate.fps_29_97_df"), in: timecodePanel.ratePopup)
         await soon("drop frame") { self.timecodeKind(id)?["rate"]?.stringValue == "fps_29_97_df" }
-        await soon("drop-frame labels") { self.timecodePanel.startField.stringValue.contains(";") }
+        await soon("drop-frame labels") { self.timecodePanel.startField.stringValue == "1:00:00;00" }
     }
 
     // MARK: Flow: Save and reopen

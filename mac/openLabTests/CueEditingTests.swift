@@ -334,6 +334,20 @@ final class CueEditingTests: XCTestCase {
         XCTAssertEqual(notices, [loc("edit.error.noPatch")], "refused before anything is sent")
     }
 
+    /// A Timecode cue plays on an audio patch too: with none it is refused with its own words, not the Audio cue's.
+    func testAddTimecodeWithoutAPatchIsRefusedWithItsOwnMessage() async throws {
+        var snapshot = try H.demoSnapshot()
+        snapshot["workspace"]?.set("patches", .array([]))
+        let h = try await H(snapshot: snapshot)
+        let editor = CueEditor(store: h.store, cueList: h.vc)
+        var notices: [String] = []
+        editor.notify = { notices.append($0) }
+        let id = await editor.add(.timecode)
+        XCTAssertNil(id)
+        XCTAssertEqual(notices, [loc("edit.error.noPatchTimecode")], "refused before anything is sent")
+        XCTAssertFalse(loc("edit.error.noPatchTimecode").contains("Audio cue"))
+    }
+
     func testAddNetworkCueUsesTheFirstNetworkPatchAndIsSelected() async throws {
         let (h, editor, log) = try await harness()
         let desk = try XCTUnwrap(h.store.model?.networkPatches.first)

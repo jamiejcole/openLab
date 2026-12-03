@@ -47,8 +47,9 @@ enum NewCueKind: String, CaseIterable, Sendable {
         // Linear timecode on the first audio patch, with no channel chosen yet (the cue shows broken until one is):
         // 29.97 fps non-drop from 1:00:00:00 to 2:00:00:00 (QLab 5 manual pp. 378-379).
         case .timecode:
+            guard let patch else { return nil }
             fields.merge([
-                "patch": patch.map { .string($0.id.raw) } ?? .null, "channel": .int(0),
+                "patch": .string(patch.id.raw), "channel": .int(0),
                 "rate": .string(TimecodeRate.fps2997nd.rawValue), "start_frame": .int(Int64(TimecodeSpec.newStart)),
                 "end_frame": .int(Int64(TimecodeSpec.newEnd)),
             ]) { a, _ in a }

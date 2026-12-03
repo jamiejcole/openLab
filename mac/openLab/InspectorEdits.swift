@@ -114,7 +114,7 @@ enum InspectorEdit {
         case .number: return cue.number ?? ""
         // Real text, as in QLab: an unnamed cue shows the name it follows. Committing the text
         // unchanged sends nothing (below), so the derived name is never written back.
-        case .name: return cue.displayName
+        case .name: return cue.kindType == "timecode" && cue.name.isEmpty ? "" : cue.displayName
         case .notes: return cue.raw["notes"]?.stringValue ?? ""
         case .preWait: return shown(cue.raw["pre_wait"]?.doubleValue ?? 0)
         case .postWait:

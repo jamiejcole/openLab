@@ -36,11 +36,12 @@ struct CueStateStyle: Equatable {
     /// group's warning about a descendant.
     /// Problems read as the Warnings list words them, fields filled in (`label` names ids).
     static func brokenDetail(
-        reason: WireBrokenReason?, problems: [WireProblem], groupWarning: Bool, label: ProblemText.Label
+        reason: WireBrokenReason?, problems: [WireProblem], groupWarning: Bool, label: ProblemText.Label,
+        kind: String? = nil
     ) -> String? {
         if let reason { return ProblemText.reason(reason) }
         if !problems.isEmpty {
-            return problems.map { ProblemText.problem($0, label: label) }.joined(separator: "\n")
+            return problems.map { ProblemText.problem($0, label: label, kind: kind) }.joined(separator: "\n")
         }
         return groupWarning ? loc("cue.broken.group") : nil
     }
@@ -92,7 +93,7 @@ extension WorkspaceStore {
         guard state == .broken else { return (state, nil) }
         let detail = CueStateStyle.brokenDetail(
             reason: run?.reason, problems: found, groupWarning: groupWarnings.contains(id),
-            label: WarningRows.labeler(model))
+            label: WarningRows.labeler(model), kind: model?.cue(id)?.kindType)
         return (state, detail)
     }
 }

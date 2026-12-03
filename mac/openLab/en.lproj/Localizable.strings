@@ -103,6 +103,7 @@
 "edit.renumber.ok" = "Renumber";
 "edit.networkPatch.defaultName" = "Network 1";
 "edit.error.noPatch" = "This workspace has no audio patch, so an Audio cue cannot be added.";
+"edit.error.noPatchTimecode" = "This workspace has no audio patch, so a Timecode cue cannot be added. Add one in the workspace settings first.";
 "edit.error.renumberValues" = "Enter a first number of 0 or more and an increment above 0.";
 "edit.drop.skipped.one" = "1 dropped file was not a sound, movie or image and was left out.";
 "edit.drop.skipped" = "%d dropped files were not sounds, movies or images and were left out.";
@@ -948,6 +949,7 @@
 "problem.media_missing" = "The file “{media}” cannot be found. Choose it again on the Basics tab, or use Find Missing Files.";
 "problem.media_unsupported" = "openLab cannot play “{media}”. Choose a different file, or convert it first.";
 "problem.patch_missing" = "Its audio patch was deleted. Choose a patch on the I/O tab.";
+"problem.patch_missing.timecode" = "Its audio patch was deleted. Choose a patch on the Settings tab.";
 "problem.no_channel" = "No output channel is chosen. Choose one on the Settings tab.";
 "problem.channel_missing" = "Patch {patch} has no output channel {channel}. Choose another channel on the Settings tab.";
 "problem.device_unavailable" = "The audio device for patch {patch} is not available. Choose a device in Workspace Settings > Audio.";
@@ -1232,11 +1234,9 @@
 "inspector.timecode.type.mtcUnavailable" = "openLab has no MIDI, so only linear timecode can be sent.";
 "inspector.timecode.patch" = "Audio patch:";
 "inspector.timecode.channel" = "Channel:";
-"inspector.timecode.channelNote" = "0 sends nothing";
 "inspector.timecode.rate" = "Frame rate:";
 "inspector.timecode.start" = "Start time:";
 "inspector.timecode.end" = "End time:";
-"inspector.timecode.untilStopped" = "until stopped";
 "inspector.timecode.rate.fps_23_976" = "23.976 fps";
 "inspector.timecode.rate.fps_24" = "24 fps";
 "inspector.timecode.rate.fps_24_975" = "24.975 fps";
