@@ -3520,7 +3520,7 @@ fn wire_warning_idx(w: &WireWarning) -> usize {
     }
 }
 
-const ENGINE_PROBLEM_COUNT: usize = 26;
+const ENGINE_PROBLEM_COUNT: usize = 28;
 fn engine_problem_idx(p: &CueProblem) -> usize {
     match p {
         CueProblem::NoTarget => 0,
@@ -3549,6 +3549,8 @@ fn engine_problem_idx(p: &CueProblem) -> usize {
         CueProblem::PathTooShort => 23,
         CueProblem::MissingFont { .. } => 24,
         CueProblem::InvalidSize => 25,
+        CueProblem::NoChannel => 26,
+        CueProblem::ChannelMissing { .. } => 27,
     }
 }
 
@@ -3580,6 +3582,8 @@ fn wire_problem_idx(p: &WireProblem) -> usize {
         WireProblem::PathTooShort => 23,
         WireProblem::MissingFont { .. } => 24,
         WireProblem::InvalidSize => 25,
+        WireProblem::NoChannel => 26,
+        WireProblem::ChannelMissing { .. } => 27,
     }
 }
 
@@ -3882,6 +3886,17 @@ fn problem_table() -> Vec<(CueProblem, WireProblem)> {
             },
         ),
         (CueProblem::InvalidSize, WireProblem::InvalidSize),
+        (CueProblem::NoChannel, WireProblem::NoChannel),
+        (
+            CueProblem::ChannelMissing {
+                patch: patch_id(5),
+                channel: 3,
+            },
+            WireProblem::ChannelMissing {
+                patch: patch_id(5),
+                channel: 3,
+            },
+        ),
         (CueProblem::NoNewTarget, WireProblem::NoNewTarget),
         (
             CueProblem::NewTargetMissing { target: t },

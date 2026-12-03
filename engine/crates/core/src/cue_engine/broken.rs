@@ -54,6 +54,8 @@ struct Facts {
     video: Option<VideoFacts>,
     /// Text cues: the stage, the font and whether the picture's size is invalid.
     text: Option<TextFacts>,
+    /// Timecode cues: the patch, whether it exists, and what is wrong with the channel.
+    timecode: Option<TimecodeFacts>,
     /// Fade cues: the fade sets no level, so there is nothing to fade (QLab F4).
     nothing_to_fade: bool,
     /// Fade cues in Path mode whose path has fewer than two points.
@@ -77,6 +79,14 @@ struct VideoFacts {
     patch_exists: bool,
     /// What the cue's slice plan is built from, as of the model.
     plan: Option<PlanKey>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct TimecodeFacts {
+    patch: PatchId,
+    patch_exists: bool,
+    /// No output chosen, or one the patch does not have.
+    channel: Option<CueProblem>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -155,8 +165,9 @@ struct ModelFacts {
     /// Empty sets are removed, so a rebuilt model equals an incrementally kept one.
     by_target: HashMap<CueId, BTreeSet<CueId>>,
     target_of: HashMap<CueId, Refs>,
-    /// The patch ids `facts` were computed against (a change rebuilds everything).
-    patch_ids: Vec<PatchId>,
+    /// The patch ids and output counts `facts` were computed against (a change rebuilds
+    /// everything).
+    patch_ids: Vec<(PatchId, usize)>,
     /// The network patches `facts` were computed against (any change rebuilds everything).
     network_patches: Vec<NetworkPatch>,
     /// The stage ids `facts` were computed against (a change rebuilds everything).
@@ -381,7 +392,10 @@ impl CueEngine {
         let patch = p.model.facts.get(&cue).and_then(|f| {
             let audio = f.audio.as_ref().filter(|a| a.patch_exists).map(|a| a.patch);
             let video = f.video.as_ref().filter(|v| v.patch_exists);
-            audio.or(video.and_then(|v| v.patch))
+            let timecode = (f.timecode.as_ref())
+                .filter(|t| t.patch_exists)
+                .map(|t| t.patch);
+            audio.or(video.and_then(|v| v.patch)).or(timecode)
         });
         patch.is_some_and(|patch| {
             matches!(p.patches.get(&patch), Some(PatchResolution::Mapped { .. }))
@@ -430,7 +444,12 @@ impl CueEngine {
                 facts_of(
                     c,
                     |t| ws.find_cue(t),
-                    |p| ws.patches.iter().any(|x| x.id == p),
+                    |p| {
+                        ws.patches
+                            .iter()
+                            .find(|x| x.id == p)
+                            .map(|x| x.outputs.len())
+                    },
                     |n| ws.network_patches.iter().find(|x| x.id == n),
                     |s| ws.stages.iter().any(|x| x.id == s),
                 )
@@ -502,7 +521,7 @@ impl CueEngine {
         let same_patches = ws
             .patches
             .iter()
-            .map(|p| p.id)
+            .map(|p| (p.id, p.outputs.len()))
             .eq(model.patch_ids.iter().copied())
             && ws.network_patches == model.network_patches
             && ws
@@ -538,7 +557,12 @@ impl CueEngine {
             let facts = facts_of(
                 cue,
                 |t| model.tree.locate(ws, t),
-                |p| ws.patches.iter().any(|x| x.id == p),
+                |p| {
+                    ws.patches
+                        .iter()
+                        .find(|x| x.id == p)
+                        .map(|x| x.outputs.len())
+                },
                 |n| ws.network_patches.iter().find(|x| x.id == n),
                 |s| ws.stages.iter().any(|x| x.id == s),
             );
@@ -1075,6 +1099,19 @@ fn combine(cue: CueId, f: &Facts, p: &Problems) -> Vec<CueProblem> {
             Some(_) => {}
         }
     }
+    if let Some(t) = &f.timecode {
+        if !t.patch_exists {
+            found.push(CueProblem::PatchMissing { patch: t.patch });
+        } else if let Some(resolution) = patches.get(&t.patch)
+            && !matches!(resolution, PatchResolution::Mapped { .. })
+        {
+            found.push(CueProblem::DeviceUnavailable {
+                patch: t.patch,
+                resolution: resolution.clone(),
+            });
+        }
+        found.extend(t.channel.iter().cloned());
+    }
     if let Some(t) = &f.text {
         if p.missing_fonts.contains(&t.font) {
             found.push(CueProblem::MissingFont {
@@ -1119,13 +1156,14 @@ fn model_facts(ws: &Workspace) -> ModelFacts {
     let mut order: Vec<&Cue> = Vec::new();
     let tree = CueIndex::build_visiting(ws, |c| order.push(c));
     let by_id: HashMap<CueId, &Cue> = order.iter().map(|c| (c.id, *c)).collect();
-    let patches: HashSet<PatchId> = ws.patches.iter().map(|p| p.id).collect();
+    let patches: HashMap<PatchId, usize> =
+        ws.patches.iter().map(|p| (p.id, p.outputs.len())).collect();
     let network: HashMap<NetworkPatchId, &NetworkPatch> =
         ws.network_patches.iter().map(|p| (p.id, p)).collect();
     let stages: HashSet<StageId> = ws.stages.iter().map(|s| s.id).collect();
     let mut out = ModelFacts {
         tree,
-        patch_ids: ws.patches.iter().map(|p| p.id).collect(),
+        patch_ids: ws.patches.iter().map(|p| (p.id, p.outputs.len())).collect(),
         network_patches: ws.network_patches.clone(),
         stage_ids: ws.stages.iter().map(|s| s.id).collect(),
         ..ModelFacts::default()
@@ -1134,7 +1172,7 @@ fn model_facts(ws: &Workspace) -> ModelFacts {
         let facts = facts_of(
             cue,
             |t| by_id.get(&t).copied(),
-            |p| patches.contains(&p),
+            |p| patches.get(&p).copied(),
             |n| network.get(&n).copied(),
             |s| stages.contains(&s),
         );
@@ -1169,6 +1207,9 @@ impl ModelFacts {
                 self.by_patch.entry(patch).or_default().insert(id);
             }
         }
+        if let Some(t) = facts.as_ref().and_then(|f| f.timecode.as_ref()) {
+            self.by_patch.entry(t.patch).or_default().insert(id);
+        }
         if let Some(facts) = facts {
             self.facts.insert(id, facts);
         }
@@ -1185,15 +1226,18 @@ impl ModelFacts {
     /// matters).
     fn forget(&mut self, id: CueId) {
         let removed = self.facts.remove(&id);
-        if let Some(patch) = removed
-            .as_ref()
+        let video_patch = (removed.as_ref())
             .and_then(|f| f.video.as_ref())
-            .and_then(|v| v.patch)
-            && let Some(on) = self.by_patch.get_mut(&patch)
-        {
-            on.remove(&id);
-            if on.is_empty() {
-                self.by_patch.remove(&patch);
+            .and_then(|v| v.patch);
+        let timecode_patch = (removed.as_ref())
+            .and_then(|f| f.timecode.as_ref())
+            .map(|t| t.patch);
+        for patch in video_patch.into_iter().chain(timecode_patch) {
+            if let Some(on) = self.by_patch.get_mut(&patch) {
+                on.remove(&id);
+                if on.is_empty() {
+                    self.by_patch.remove(&patch);
+                }
             }
         }
         if let Some(file) = removed
@@ -1253,10 +1297,11 @@ fn own_refs(cue: &Cue) -> Refs {
 fn facts_of<'w>(
     cue: &Cue,
     cue_of: impl Fn(CueId) -> Option<&'w Cue>,
-    patch_exists: impl Fn(PatchId) -> bool,
+    patch_outputs: impl Fn(PatchId) -> Option<usize>,
     network_patch: impl Fn(NetworkPatchId) -> Option<&'w NetworkPatch>,
     stage_exists: impl Fn(StageId) -> bool,
 ) -> Option<Facts> {
+    let patch_exists = |p: PatchId| patch_outputs(p).is_some();
     let target = if cue.kind.has_target() {
         match cue.kind.target() {
             None => Some(CueProblem::NoTarget),
@@ -1340,9 +1385,29 @@ fn facts_of<'w>(
             stage: *stage,
             stage_exists: stage.is_some_and(&stage_exists),
             patch: sound.patch,
-            patch_exists: sound.patch.is_some_and(&patch_exists),
+            patch_exists: sound.patch.is_some_and(patch_exists),
             plan: PlanKey::of(&cue.kind),
         }),
+        _ => None,
+    };
+    // QLab 5 (manual p. 378): output 0 is none, so a new Timecode cue is broken until one is
+    // chosen; an output beyond the patch's is broken too (only judged while the patch exists).
+    let timecode = match &cue.kind {
+        CueKind::Timecode { patch, channel, .. } => {
+            let outputs = patch_outputs(*patch);
+            Some(TimecodeFacts {
+                patch: *patch,
+                patch_exists: outputs.is_some(),
+                channel: match outputs {
+                    _ if *channel == 0 => Some(CueProblem::NoChannel),
+                    Some(n) if usize::from(*channel) > n => Some(CueProblem::ChannelMissing {
+                        patch: *patch,
+                        channel: *channel,
+                    }),
+                    _ => None,
+                },
+            })
+        }
         _ => None,
     };
     let text = match &cue.kind {
@@ -1376,6 +1441,7 @@ fn facts_of<'w>(
         || network.is_some()
         || video.is_some()
         || text.is_some()
+        || timecode.is_some()
         || nothing_to_fade
         || path_too_short)
         .then_some(Facts {
@@ -1385,6 +1451,7 @@ fn facts_of<'w>(
             network,
             video,
             text,
+            timecode,
             nothing_to_fade,
             path_too_short,
         })

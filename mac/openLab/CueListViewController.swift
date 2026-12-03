@@ -2362,7 +2362,8 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
     }
 
     private func isStill(_ node: CueNode) -> Bool {
-        node.cue.kindType == "text"
+        // A Timecode cue with no end runs until stopped too (QLab 5 manual p. 379).
+        node.cue.kindType == "text" || node.cue.kindType == "timecode"
             || node.cue.kindType == "video" && store.mediaDurations[node.id]?.picture?.type == "still"
     }
 

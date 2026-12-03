@@ -76,7 +76,14 @@ A running Wait takes an edited duration (`broken-and-edits.md`); its pending aut
 - A Fade cue targets it: its picture values move (opacity, position, scale, rotation) and "stop target when done" stops it; it has no levels (`CueKind::levels()` none), so only its picture values are candidates (`fade.rs`).
 - Its geometry edits follow while it is up (`live_levels.rs`); its text and style are read when it starts.
 
+## Timecode cue (core side, CT-33)
+- Rates, frame indices and labels live in `timecode.rs` (`TimecodeRate`): an index counts frames at the nominal rate with the dropped labels of a drop-frame rate left out, so every index has a label; `label`, `parse`, `frame_of`, `seconds_between` and `end_for` convert.
+- It runs as a voice (`Act::Voice`): the binary streams its LTC and the voice ends at the end frame, which completes the cue; a group's span reads its duration from its frames (none with no end). It has no levels and no Fade can target it.
+- Problems: `no_channel` (channel 0), `channel_missing` (beyond the patch's outputs; the problem facts rebuild when a patch's output count changes), and an Audio cue's `patch_missing` and `device_unavailable`.
+- The `Duration` property sets its end frame (refused unless finite and 0 to 24 h; 0 is no end; the inverse is the whole kind).
+- `set_property` relabels a frame a rate edit did not set itself (`TimecodeRate::relabel`: the label kept, frames clamped to the second, a skipped drop-frame label moved on); `clamp_kind` and `clamp_new_cues` then keep both within the day and store an end at the start as none. An end before the start is a validation issue, so every edit path refuses it and load drops it with a warning.
+
 ## Display name
 `Cue::display_name`: the stored `name` if non-empty; else for an Audio or Video cue with media, the file name with its extension (last `/`-separated component of the stored `MediaRef`, as stored: no case or Unicode-form change; a backslash is a file-name character); else empty.
-A Text cue with no `name` shows its text's first line, at most 64 characters (`text_cue_name`).
+A Text cue with no `name` shows its text's first line, at most 64 characters (`text_cue_name`). A Timecode cue with no name shows its start frame's label (`1:00:00:00`, `1:00:00;00` for drop frame).
 Assigning or relinking a file never writes `name`, so a named cue keeps its name and an unnamed one follows the file. OSC `/cue/{n}/name` returns the stored name. Shared fixture `engine/fixtures/display_name.json` is used by the Rust and Swift tests.

@@ -5,6 +5,19 @@ use super::*;
 impl Voices {
     /// Carries out one engine action; non-voice actions are ignored.
     pub fn apply(&mut self, action: &Action, env: &mut Env<'_>, fx: &mut Effects) {
+        // A Timecode cue's LTC has no levels: no ramp, duck or panic fade moves it, and a stop
+        // ends it at once (a fade would send damaged timecode).
+        if let Action::StopVoice { cue, run, at, .. } | Action::PreviewStop { cue, run, at, .. } =
+            *action
+            && is_timecode(env, cue)
+        {
+            return self.stop(run, at, None, env.floor, fx);
+        }
+        if let Action::Ramp { cue, .. } | Action::DuckVoice { cue, .. } = *action
+            && is_timecode(env, cue)
+        {
+            return;
+        }
         match *action {
             Action::LoadVoice { cue, run, offset } => {
                 self.load(cue, run, offset, None, env, fx);
@@ -1645,4 +1658,12 @@ impl Voices {
             self.aliases.remove(&o);
         }
     }
+}
+
+/// Whether `cue` is a Timecode cue.
+fn is_timecode(env: &Env<'_>, cue: CueId) -> bool {
+    matches!(
+        cue_of(env, cue).map(|c| &c.kind),
+        Some(CueKind::Timecode { .. })
+    )
 }

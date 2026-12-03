@@ -227,7 +227,7 @@ enum MainMenu {
     /// Wait and Memo. Kinds QLab has but openLab lacks are absent.
     static let cueMenuGroups: [[NewCueKind]] = [
         [.group, .audio, .video, .text], [.fade],
-        [.network, .start, .stop, .pause, .load, .reset, .devamp, .goto, .target, .arm, .disarm],
+        [.network, .timecode, .start, .stop, .pause, .load, .reset, .devamp, .goto, .target, .arm, .disarm],
         [.wait, .memo],
     ]
 

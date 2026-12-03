@@ -1532,6 +1532,18 @@ impl Checker {
                     self.warn(id, IssueKind::InvalidValue { field });
                 }
             }
+            // Frames within the rate's day and the end not before the start, with a warning
+            // each.
+            CueKind::Timecode {
+                rate,
+                start_frame,
+                end_frame,
+                ..
+            } => {
+                for field in crate::timecode::repair_frames(*rate, start_frame, end_frame) {
+                    self.warn(id, IssueKind::InvalidValue { field });
+                }
+            }
             // The text and style within their limits, with a warning each; the geometry as a
             // Video cue's.
             CueKind::Text {
@@ -1916,7 +1928,9 @@ impl Checker {
                     self.warn(id, IssueKind::TriggerCycle);
                 }
                 match &cue.kind {
-                    CueKind::Audio { patch, .. } if !patches.contains(patch) => {
+                    CueKind::Audio { patch, .. } | CueKind::Timecode { patch, .. }
+                        if !patches.contains(patch) =>
+                    {
                         self.warn(id, IssueKind::PatchMissing { patch: *patch });
                     }
                     CueKind::Text { stage, .. } => {

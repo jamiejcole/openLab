@@ -1422,6 +1422,45 @@
               "width": 600.0,
               "line_spacing": 1.25
             }
+          },
+          {
+            "id": "00000000-0000-0000-0000-000000000021",
+            "number": "23",
+            "name": "",
+            "notes": "",
+            "color": "none",
+            "second_color": "none",
+            "flagged": false,
+            "armed": true,
+            "auto_load": false,
+            "skip_if_disarmed": false,
+            "pre_wait": 0.0,
+            "post_wait": 0.0,
+            "continue_mode": "do_not_continue",
+            "triggers": {
+              "hotkey": null,
+              "hotkey_enabled": true
+            },
+            "second_trigger": "nothing",
+            "second_trigger_on_release": false,
+            "fade_and_stop_others": {
+              "enabled": false,
+              "scope": "peers",
+              "duration": 1.0
+            },
+            "duck_others": {
+              "enabled": false,
+              "db": -12.0,
+              "duration": 1.0
+            },
+            "kind": {
+              "type": "timecode",
+              "patch": "00000000-0000-0000-0000-000000000001",
+              "channel": 2,
+              "rate": "fps_29_97_df",
+              "start_frame": 107892,
+              "end_frame": 109690
+            }
           }
         ]
       },

@@ -198,7 +198,7 @@ final class CueEditor {
                 id: id, patch: store.model?.patches.first, networkPatch: network, target: target,
                 stage: store.model?.stages.first?.id)
         else {
-            notify(loc("edit.error.noPatch"))
+            notify(loc(kind == .timecode ? "edit.error.noPatchTimecode" : "edit.error.noPatch"))
             return nil
         }
         let roots = cueList?.roots ?? []

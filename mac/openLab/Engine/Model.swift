@@ -79,6 +79,8 @@ struct Cue: Hashable, Sendable, Decodable {
             out.append(contentsOf: line.prefix(64))
             return String(out)
         }
+        // A Timecode cue is named after the time it starts at.
+        if kindType == "timecode", let spec = TimecodeSpec(kind: raw["kind"]) { return spec.startLabel }
         guard kindType == "audio" || kindType == "video", let media = raw["kind"]?["media"]?.stringValue else {
             return ""
         }
@@ -107,6 +109,8 @@ struct Cue: Hashable, Sendable, Decodable {
         if name.isEmpty, kindType == "wait" {
             return String(format: loc("cue.name.wait"), CueTime.running(raw["kind"]?["duration"]?.doubleValue ?? 0))
         }
+        // A Timecode cue's is its start time, the hint in the name field.
+        if name.isEmpty, kindType == "timecode", let spec = TimecodeSpec(kind: raw["kind"]) { return spec.startLabel }
         if name.isEmpty, kindType == "network" {
             let address = raw["kind"]?["address"]?.stringValue ?? ""
             return address.isEmpty

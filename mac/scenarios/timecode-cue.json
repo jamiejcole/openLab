@@ -1,0 +1,43 @@
+{
+  "about": "The Timecode cue (#929): the Settings tab with the defaults (no channel: broken), with a channel chosen, a drop-frame rate, a cue that runs until stopped, and the Basics tab.",
+  "show": "timecode-cues.openlab",
+  "displays": "V1:1920x1080",
+  "steps": [
+    {
+      "advance": 0.3
+    },
+    {
+      "select": "1"
+    },
+    {
+      "tab": "timecode"
+    },
+    {
+      "shot": "timecode-default"
+    },
+    {
+      "select": "2"
+    },
+    {
+      "shot": "timecode-channel"
+    },
+    {
+      "select": "3"
+    },
+    {
+      "shot": "timecode-drop-frame"
+    },
+    {
+      "select": "4"
+    },
+    {
+      "shot": "timecode-until-stopped"
+    },
+    {
+      "tab": "basics"
+    },
+    {
+      "shot": "timecode-basics"
+    }
+  ]
+}

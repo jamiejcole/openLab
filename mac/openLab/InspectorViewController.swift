@@ -154,6 +154,8 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
     let geometry = GeometryControls()
     /// The Text cue's Text tab.
     let textPanel = TextPanel()
+    /// The Timecode cue's Settings tab.
+    let timecodePanel = TimecodePanel()
     var outputPatchIDs: [ModelID] = []
     var outputPatchNames: [String] = []
     /// The patch menu ends with a separator and "none" (built for a Video cue).
@@ -553,11 +555,13 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         let geometryItem = geometryTab()
         let textItem = textTab()
         let videoFxItem = videoFxTab()
+        let timecodeItem = timecodeTab()
         let fadeGeometryItem = fadeGeometryTab()
         buildLevelsTabs()
         buildTimeLoopsTab()
         for i in [
             item, triggers, devamp, network, io, geometryItem, fadeGeometryItem, newTarget, textItem, videoFxItem,
+            timecodeItem,
         ]
             + [modeItem, loadTimeItem, levelsItem, curveItem, fadeLevelsItem, timeLoopsItem].compactMap({ $0 })
         {
@@ -1176,6 +1180,7 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         renderIO(cue, model: model)
         renderGeometry(cueForKindEdit ?? cue, model: model)
         renderText(cueForEdit ?? cue)
+        renderTimecode(cueForEdit ?? cue, model: model)
         renderLevels(cueForEdit ?? cue, model: model)
         renderFadeGeometry(cueForKindEdit ?? cue, model: model)
         renderTimeLoops(cueForEdit ?? cue)
@@ -1238,6 +1243,7 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         timeLoops.isLocked = isLocked
         geometry.isLocked = isLocked
         textPanel.isLocked = isLocked
+        timecodePanel.isLocked = isLocked
         if shownCueList != nil { _ = renderCueList() }
         if isLocked, !stale.isEmpty { render(force: stale) }
     }

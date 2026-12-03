@@ -575,6 +575,7 @@ fn reopen(media: &Media) -> Option<Media> {
         Media::Path(p) => Some(Media::Path(p.clone())),
         Media::Preloaded(p) => Some(Media::Preloaded(Arc::clone(p))),
         Media::Track(t) => Some(Media::Track(t.clone())),
+        Media::Timecode(s) => Some(Media::Timecode(*s)),
         Media::Reader(..) => None,
     }
 }
@@ -1388,6 +1389,13 @@ fn plan_spec(kind: &CueKind) -> Option<PlanSpec<'_>> {
             slices,
             last_slice_play_count: *last_slice_play_count,
         }),
+        // A Timecode cue's LTC plays once, start to end (its source is that long).
+        CueKind::Timecode { .. } => Some(PlanSpec {
+            start_time: 0.0,
+            end_time: None,
+            slices: &[],
+            last_slice_play_count: openlab_core::PlayCount::ONCE,
+        }),
         // A Video cue's sound plays its picture's plan.
         CueKind::Video { timing, .. } => Some(PlanSpec {
             start_time: timing.start_time,
@@ -1414,6 +1422,18 @@ fn cue_media(ws: &Workspace, cue: CueId) -> Option<String> {
     }
 }
 
+/// A Timecode cue's levels and fades: none.
+static NO_LEVELS: CueLevels = CueLevels {
+    master_db: 0.0,
+    outputs: Vec::new(),
+    crosspoints: Vec::new(),
+    gangs: Vec::new(),
+};
+static NO_FADE: FadeSpec = FadeSpec {
+    duration: 0.0,
+    curve: FadeCurve::Linear,
+};
+
 /// What a cue's voice is routed and faded by: its patch, its levels and its integrated fades
 /// (an Audio cue's, or those of a Video cue with a patch for its sound).
 fn sound_of(kind: &CueKind) -> Option<(PatchId, &CueLevels, &FadeSpec, &FadeSpec)> {
@@ -1431,6 +1451,8 @@ fn sound_of(kind: &CueKind) -> Option<(PatchId, &CueLevels, &FadeSpec, &FadeSpec
             &timing.fade_in,
             &timing.fade_out,
         )),
+        // No levels or fades of its own: `voice_start` routes it to its one output.
+        CueKind::Timecode { patch, .. } => Some((*patch, &NO_LEVELS, &NO_FADE, &NO_FADE)),
         _ => None,
     }
 }
@@ -1479,6 +1501,26 @@ fn sig_of(env: &Env<'_>, cue: CueId) -> Option<Sig> {
         } => {
             let (ready, _) = env.media.sound(media.as_str(), sound.audio_track)?;
             (media, Arc::as_ptr(&ready) as usize, false)
+        }
+        // A Timecode cue's stream is its rate and frames at its device's rate.
+        CueKind::Timecode {
+            rate,
+            start_frame,
+            end_frame,
+            ..
+        } => {
+            return Some(Sig {
+                media: format!(
+                    "timecode {rate:?} {start_frame} {end_frame:?} {}",
+                    rate_for(env, cue)
+                ),
+                probe: 0,
+                preloaded: false,
+                start: 0,
+                end: None,
+                marks: Vec::new(),
+                last: openlab_core::PlayCount::ONCE,
+            });
         }
         _ => return None,
     };
@@ -1615,6 +1657,17 @@ fn voice_start(
     let width = patch_outputs.clamp(1, env.cue_outputs.max(1));
     let (mut vs, handle) = prepared.into_voice(id, width);
     vs.patch = mixer_patch;
+    // A Timecode cue's LTC goes at its own level to its one output, and nowhere else.
+    if let CueKind::Timecode { channel, .. } = &c.kind {
+        let output = usize::from(*channel).checked_sub(1)?;
+        if output >= patch_outputs.min(width) {
+            return None;
+        }
+        vs.gain = 1.0;
+        vs.cue_outputs.fill(1.0);
+        vs.set_crosspoint(0, output, 1.0);
+        return Some((Box::new(vs), handle));
+    }
     vs.gain = db_to_gain(levels.master_db);
     for (o, g) in vs.cue_outputs.iter_mut().enumerate() {
         *g = match levels.outputs.get(o) {

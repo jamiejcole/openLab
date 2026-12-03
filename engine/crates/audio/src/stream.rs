@@ -611,7 +611,7 @@ impl DiskStreamer {
         let entries = slices.len();
         let opening = match media {
             // Already in memory: nothing to wait for, the worker builds it on its first step.
-            Media::Preloaded(_) => Opening::Here(media),
+            Media::Preloaded(_) | Media::Timecode(_) => Opening::Here(media),
             media => {
                 let (reply, rx) = mpsc::channel();
                 let volume = match (&media, self.config.volume_of) {
@@ -921,7 +921,7 @@ fn run_opener(queue: &Arc<OpenQueue>, extra: bool) {
         match &job.media {
             Media::Path(path) => (job.before_open)(path),
             Media::Track(t) => (job.before_open)(&t.path),
-            Media::Reader(..) | Media::Preloaded(_) => {}
+            Media::Reader(..) | Media::Preloaded(_) | Media::Timecode(_) => {}
         }
         let OpenJob {
             volume,

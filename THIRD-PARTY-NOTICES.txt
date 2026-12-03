@@ -68,7 +68,7 @@ objc2-core-foundation 0.3.2 - Zlib OR Apache-2.0 OR MIT
 objc2-encode 4.1.0 - MIT
 objc2-foundation 0.3.2 - MIT
 option-ext 0.2.0 - MPL-2.0
-pin-project-lite 0.2.17 - Apache-2.0 OR MIT
+pin-project-lite 0.2.19 - Apache-2.0 OR MIT
 ppv-lite86 0.2.21 - MIT OR Apache-2.0
 primal-check 0.3.4 - MIT OR Apache-2.0
 proc-macro2 1.0.107 - MIT OR Apache-2.0
@@ -3107,7 +3107,7 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 
 ==============================================================================
-Applies to: itoa 1.0.18, lazy_static 1.5.1, minimal-lexical 0.2.1, pin-project-lite 0.2.17, proc-macro2 1.0.107, quote 1.0.47, rtrb 0.4.0, serde 1.0.229, serde_core 1.0.229, serde_json 1.0.154, syn 2.0.119, syn 3.0.9, thiserror 2.0.21, unicode-ident 1.0.27, zmij 1.0.23
+Applies to: itoa 1.0.18, lazy_static 1.5.1, minimal-lexical 0.2.1, pin-project-lite 0.2.19, proc-macro2 1.0.107, quote 1.0.47, rtrb 0.4.0, serde 1.0.229, serde_core 1.0.229, serde_json 1.0.154, syn 2.0.119, syn 3.0.9, thiserror 2.0.21, unicode-ident 1.0.27, zmij 1.0.23
 ==============================================================================
 
 Permission is hereby granted, free of charge, to any
@@ -3898,7 +3898,7 @@ Exhibit B - "Incompatible With Secondary Licenses" Notice
   defined by the Mozilla Public License, v. 2.0.
 
 ==============================================================================
-Applies to: pin-project-lite 0.2.17
+Applies to: pin-project-lite 0.2.19
 ==============================================================================
 
 Apache License

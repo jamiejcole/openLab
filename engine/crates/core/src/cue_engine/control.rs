@@ -83,7 +83,8 @@ impl CueEngine {
             | CueKind::Memo
             | CueKind::Network { .. }
             | CueKind::Video { .. }
-            | CueKind::Text { .. } => {}
+            | CueKind::Text { .. }
+            | CueKind::Timecode { .. } => {}
         }
     }
 
