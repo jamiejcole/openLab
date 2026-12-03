@@ -46,6 +46,21 @@ impl Workspace {
     pub(crate) fn clamp_kind(&self, kind: &mut CueKind) {
         let fades = self.limits_apply_to_fades(kind);
         kind.clamp_levels(self.settings.limits(), fades);
+        // A Timecode cue keeps its frame indices across a rate change, within the new rate's
+        // day; an end before the start is still refused.
+        if let CueKind::Timecode {
+            rate,
+            start_frame,
+            end_frame,
+            ..
+        } = kind
+        {
+            let max = rate.max_frame();
+            *start_frame = (*start_frame).min(max);
+            if let Some(end) = end_frame {
+                *end = (*end).min(max);
+            }
+        }
     }
 
     /// Puts the levels of cues about to be added within the limits. A Fade may be aimed at a Group

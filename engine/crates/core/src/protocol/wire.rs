@@ -194,6 +194,13 @@ pub enum WireProblem {
     },
     /// A Video cue whose file has sound has its output patch set to "none".
     NoPatch,
+    /// A Timecode cue with no output channel chosen (channel 0).
+    NoChannel,
+    /// A Timecode cue's output channel is beyond its patch's outputs.
+    ChannelMissing {
+        patch: PatchId,
+        channel: u16,
+    },
     /// A Target cue with no new target set.
     NoNewTarget,
     /// A Target cue's new target is not in the workspace.
@@ -236,6 +243,11 @@ impl From<&CueProblem> for WireProblem {
                 reason: reason.clone(),
             },
             CueProblem::NoPatch => Self::NoPatch,
+            CueProblem::NoChannel => Self::NoChannel,
+            CueProblem::ChannelMissing { patch, channel } => Self::ChannelMissing {
+                patch: *patch,
+                channel: *channel,
+            },
             CueProblem::PatchMissing { patch } => Self::PatchMissing { patch: *patch },
             CueProblem::DeviceUnavailable { patch, resolution } => Self::DeviceUnavailable {
                 patch: *patch,

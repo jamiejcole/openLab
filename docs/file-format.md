@@ -67,7 +67,7 @@ cue, and the cue shows as broken where it cannot run.
 | An empty `number` (`""`) | Treated as `null`, no warning |
 | A target that does not exist, targets the cue itself, or is the wrong kind of cue | Warning; the target is kept and the cue shows as broken |
 | A Target cue's `new_target` that does not exist, or that its target cannot act on | Warning; it is kept and the cue shows as broken (also without a number or with none set, which load without a warning) |
-| An Audio cue's `patch` or a Network cue's `destination` does not exist | Warning; the cue shows as broken |
+| An Audio or Timecode cue's `patch` or a Network cue's `destination` does not exist | Warning; the cue shows as broken |
 | A play count (§5) that is not a whole number 0 to 4294967295 or `"skip"` | Refused (wrong type) |
 | Every slice of an Audio or Video cue inside its trims has the play count `"skip"` | Loads as it is, no warning; the cue shows as broken (`nothing_plays`) once its file is read |
 | A Video or Text cue's `stage` does not exist | Warning (`StageMissing`); kept, and the cue shows as broken. A `stage` of `null` ("none") loads quietly and the cue shows as broken |
@@ -395,6 +395,18 @@ A sound key missing from a file is its default (`patch` `null`, `levels` at unit
 | `line_spacing` | number | A multiple of the font's line height, 0.1 to 10. Default 1. |
 
 A key missing from a file is its default. A value out of its limit loads with an `InvalidValue` warning naming the field and a safe stand-in: a number at the end of its range (not finite: its default), a `text` over its limit cut at a character, a colour that is not `#rrggbb` its default (a `background` none), an unknown `align` the default, a `width` that is not above zero automatic. A cue is broken (`invalid_size`) when the picture its text makes cannot be a picture a stage plays, judged from its width and its count of lines at the least height a line has (`font_size` times `line_spacing`); the stage host refuses one it cannot draw at the start (the cue breaks as a picture that fails).
+
+**`timecode`** — sends linear timecode (LTC) as sound on one output of an audio patch (CT-33; QLab 5 manual pp. 378-379), from its start frame until its end frame (then it completes) or until it is stopped. It has no levels or fades of its own and a Fade cue cannot target it. The signal is clocked by the patch's device, so it never drifts from it.
+
+| Field | Type | Meaning |
+|---|---|---|
+| `patch` | patch id | The audio output patch (§4.4) it plays on. A new cue gets the workspace's default patch, as a new Audio cue does. A patch the workspace lacks warns `PatchMissing` on load and the cue is broken. |
+| `channel` | integer 0-65535 | The 1-based output of `patch` that carries the timecode. `0` is none chosen (a new cue's value): the cue is broken (`no_channel`). One beyond the patch's outputs is broken too (`channel_missing`). |
+| `rate` | string | `"fps_23_976"`, `"fps_24"`, `"fps_24_975"`, `"fps_25"`, `"fps_29_97_df"`, `"fps_29_97_nd"` (a new cue's), `"fps_30_df"` or `"fps_30_nd"`. Labels count 24, 24, 25, 25, 30, 30, 30 and 30 frames a second; 23.976, 24.975 and both 29.97 rates run 1000/1001 slower than their labels. The two drop-frame rates write `;` before the frames and skip labels `00` and `01` of each minute but every tenth. |
+| `start_frame` | integer | The frame it starts at: frames since 0:00:00:00 counted at the label rate, the skipped labels of a drop-frame rate not counted (so every index has a label). At most the rate's last frame of 24 hours (23:59:59 and its last frame). A new cue's is `108000` (1:00:00:00 at 29.97 non-drop). |
+| `end_frame` | integer or `null` | The frame it stops at, counted as `start_frame`; `null` runs until stopped. Never before `start_frame`. A new cue's is `216000` (2:00:00:00). |
+
+Its duration is `(end_frame - start_frame)` over the real frame rate (29.97 non-drop, `108000` to `216000`: 3603.6 s). Setting the cue's duration moves `end_frame` to the start plus that many seconds of frames, rounded to a whole frame. A changed `rate` keeps both indices, each put within the new rate's day. A frame beyond the rate's day loads at the last frame, and an `end_frame` before `start_frame` loads as `start_frame`, each with an `InvalidValue` warning naming the field; an edit that puts the end before the start is refused. With no name the cue is named by its start label, e.g. `1:00:00:00`.
 
 **`network`** — sends one OSC message.
 

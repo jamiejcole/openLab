@@ -421,6 +421,13 @@ pub enum CueProblem {
     PatchMissing {
         patch: PatchId,
     },
+    /// A Timecode cue with no output chosen (output 0).
+    NoChannel,
+    /// A Timecode cue's output is beyond the outputs of its patch.
+    ChannelMissing {
+        patch: PatchId,
+        channel: u16,
+    },
     /// An Audio cue's patch has no device to play on (`resolution` is never `Mapped`).
     DeviceUnavailable {
         patch: PatchId,
@@ -509,6 +516,10 @@ impl fmt::Display for CueProblem {
             }
             Self::NoPatch => write!(f, "its file has sound and no output patch is set"),
             Self::PatchMissing { patch } => write!(f, "patch {patch} does not exist"),
+            Self::NoChannel => write!(f, "no output channel is set"),
+            Self::ChannelMissing { patch, channel } => {
+                write!(f, "patch {patch} has no output {channel}")
+            }
             Self::DeviceUnavailable { patch, resolution } => match resolution {
                 PatchResolution::Unmapped => {
                     write!(f, "patch {patch} is not mapped to a device on this machine")
