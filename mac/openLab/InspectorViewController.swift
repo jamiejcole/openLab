@@ -560,7 +560,8 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         buildLevelsTabs()
         buildTimeLoopsTab()
         for i in [
-            item, triggers, devamp, network, io, geometryItem, fadeGeometryItem, newTarget, textItem, videoFxItem, timecodeItem,
+            item, triggers, devamp, network, io, geometryItem, fadeGeometryItem, newTarget, textItem, videoFxItem,
+            timecodeItem,
         ]
             + [modeItem, loadTimeItem, levelsItem, curveItem, fadeLevelsItem, timeLoopsItem].compactMap({ $0 })
         {

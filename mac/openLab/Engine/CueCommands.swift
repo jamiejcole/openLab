@@ -5,7 +5,8 @@ import Foundation
 /// The cue kinds the toolbar and Cues menu can add (the model's kinds that need no choice first;
 /// Audio takes the first audio patch and Network the first network patch).
 enum NewCueKind: String, CaseIterable, Sendable {
-    case audio, video, text, timecode, group, memo, wait, fade, start, stop, pause, load, reset, devamp, goto, target, arm, disarm
+    case audio, video, text, timecode, group, memo, wait, fade, start, stop, pause, load, reset, devamp, goto, target,
+        arm, disarm
     case network
 
     var titleKey: String { "cue.type.\(rawValue)" }
