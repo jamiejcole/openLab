@@ -1385,7 +1385,7 @@ fn facts_of<'w>(
             stage: *stage,
             stage_exists: stage.is_some_and(&stage_exists),
             patch: sound.patch,
-            patch_exists: sound.patch.is_some_and(&patch_exists),
+            patch_exists: sound.patch.is_some_and(patch_exists),
             plan: PlanKey::of(&cue.kind),
         }),
         _ => None,

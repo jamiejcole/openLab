@@ -9,6 +9,7 @@ mod device;
 mod fade_shape;
 mod fuzzing;
 mod gain;
+mod ltc;
 mod meter;
 mod mixer;
 mod mp4_check;
@@ -42,6 +43,7 @@ pub use gain::{
     Curve, Fade, MAX_GAIN, MAX_GAIN_DB, RAMP_TOLERANCE, SILENCE_DB, db_to_linear, linear_to_db,
     ramp_value, sanitize_gain,
 };
+pub use ltc::{LTC_LEVEL, LtcSpec, frame_word};
 pub use meter::XrunNotifier;
 pub use mixer::{
     COMMAND_CAPACITY, CommandKind, ConfigError, DisabledUnits, Event, FAULT_LIMIT, FAULT_WINDOW,

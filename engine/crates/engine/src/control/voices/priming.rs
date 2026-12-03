@@ -314,6 +314,34 @@ pub(super) fn cue_file(c: &Cue, env: &Env<'_>) -> Result<(Arc<media::Ready>, Med
             }
             (env.media.sound(key, sound.audio_track)).ok_or(PrepError::Failed)
         }
+        // A Timecode cue's LTC, made at its device's rate: no file to wait for.
+        CueKind::Timecode {
+            rate,
+            start_frame,
+            end_frame,
+            ..
+        } => {
+            let spec = openlab_audio::LtcSpec {
+                rate: *rate,
+                start_frame: *start_frame,
+                end_frame: *end_frame,
+                sample_rate: super::rate_for(env, c.id),
+            };
+            let probed = openlab_audio::Probed {
+                info: spec.info(),
+                codec: None,
+                warnings: Vec::new(),
+                seeking: openlab_audio::Seeking::Direct,
+            };
+            let media = Media::Timecode(spec);
+            Ok((
+                Arc::new(media::Ready {
+                    path: std::path::PathBuf::new(),
+                    probed,
+                }),
+                media,
+            ))
+        }
         _ => Err(PrepError::Failed),
     }
 }

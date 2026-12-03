@@ -325,6 +325,8 @@ pub enum Media {
     Preloaded(Arc<Preloaded>),
     /// One sound track of a movie file (MP4 or QuickTime).
     Track(MovieTrack),
+    /// A Timecode cue's LTC, made as it is read (no file).
+    Timecode(crate::ltc::LtcSpec),
 }
 
 /// One sound track of a movie file.
@@ -469,6 +471,7 @@ impl fmt::Debug for Media {
             Media::Reader(_, hint) => f.debug_tuple("Reader").field(hint).finish(),
             Media::Preloaded(p) => f.debug_tuple("Preloaded").field(&p.info).finish(),
             Media::Track(t) => f.debug_tuple("Track").field(t).finish(),
+            Media::Timecode(s) => f.debug_tuple("Timecode").field(s).finish(),
         }
     }
 }
@@ -547,6 +550,12 @@ pub fn probe_media(media: Media) -> Result<Probed, MediaError> {
             info: p.info,
             codec: None,
             warnings: p.warnings.clone(),
+            seeking: Seeking::Direct,
+        }),
+        Media::Timecode(spec) => Ok(Probed {
+            info: spec.info(),
+            codec: None,
+            warnings: Vec::new(),
             seeking: Seeking::Direct,
         }),
         other => contain(|| {
@@ -755,6 +764,7 @@ pub(crate) fn open_source(
 ) -> Result<Box<dyn FrameSource>, MediaError> {
     match media {
         Media::Preloaded(p) => Ok(Box::new(MemorySource { data: p, pos: 0 })),
+        Media::Timecode(spec) => Ok(Box::new(crate::ltc::LtcSource::new(spec))),
         Media::Track(MovieTrack {
             path,
             track,
@@ -831,7 +841,7 @@ fn open_media(media: Media) -> Result<Opened, MediaError> {
                 Decoder::open(Media::Reader(inner, ext)).map(|d| Opened::Sym(Box::new(d)))
             }
         }
-        Media::Preloaded(_) | Media::Track(_) => {
+        Media::Preloaded(_) | Media::Track(_) | Media::Timecode(_) => {
             Decoder::open(media).map(|d| Opened::Sym(Box::new(d)))
         }
     }
@@ -1357,9 +1367,9 @@ impl Decoder {
                 gapless = crate::mp4_priming::scan_mp4_gapless(&mut inner);
                 Box::new(ReaderSource { inner, len })
             }
-            Media::Preloaded(_) => {
+            Media::Preloaded(_) | Media::Timecode(_) => {
                 return Err(MediaError::Unsupported(
-                    "preloaded media has no decoder".into(),
+                    "preloaded or made media has no decoder".into(),
                 ));
             }
         };
