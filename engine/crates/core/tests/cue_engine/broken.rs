@@ -1921,3 +1921,46 @@ fn a_playlists_mark_after_its_device_returns_is_the_child_its_start_plays() {
         "the marked child is the one the start plays"
     );
 }
+
+#[test]
+fn a_timecode_cue_is_broken_until_it_has_an_output_its_patch_has() {
+    let mut rig = Rig::new(vec![
+        cue(1, timecode(0)),
+        cue(2, timecode(3)),
+        cue(3, timecode(2)),
+    ]);
+    rig.check_cache = true;
+    assert_eq!(rig.problems(1), vec![CueProblem::NoChannel]);
+    assert_eq!(
+        rig.problems(2),
+        vec![CueProblem::ChannelMissing {
+            patch: patch_id(1),
+            channel: 3
+        }]
+    );
+    assert!(rig.problems(3).is_empty());
+    assert_eq!(rig.state(1), CueState::Broken);
+    // Output 1 chosen: the mark clears and GO starts its voice.
+    if let CueKind::Timecode { channel, .. } = &mut rig.find_mut(1).kind {
+        *channel = 1;
+    }
+    rig.engine.model_changed();
+    rig.tick(5);
+    assert!(rig.problems(1).is_empty());
+    rig.set_playhead(6, 1);
+    assert_eq!(voice_starts(&rig.go(7)), vec![(id(1), 7)]);
+    // A patch that gains a third output mends cue 2; one with no such patch is broken by it.
+    rig.ws.patches[0].outputs.push(patch_output());
+    rig.engine.model_changed();
+    rig.tick(8);
+    assert!(rig.problems(2).is_empty());
+    if let CueKind::Timecode { patch, .. } = &mut rig.find_mut(3).kind {
+        *patch = patch_id(9);
+    }
+    rig.engine.model_changed();
+    rig.tick(9);
+    assert_eq!(
+        rig.problems(3),
+        vec![CueProblem::PatchMissing { patch: patch_id(9) }]
+    );
+}

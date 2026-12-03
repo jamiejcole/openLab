@@ -119,6 +119,17 @@ pub fn text() -> CueKind {
     }
 }
 
+/// A new Timecode cue as the app makes one (QLab 5 manual p. 378) on patch 1, output `channel`.
+pub fn timecode(channel: u16) -> CueKind {
+    CueKind::Timecode {
+        patch: patch_id(1),
+        channel,
+        rate: TimecodeRate::Fps29_97Nd,
+        start_frame: NEW_TIMECODE_START_FRAME,
+        end_frame: Some(NEW_TIMECODE_END_FRAME),
+    }
+}
+
 pub fn fade(target: u128) -> CueKind {
     CueKind::Fade {
         target: Some(cue_id(target)),
