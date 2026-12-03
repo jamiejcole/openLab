@@ -748,6 +748,7 @@ version = "0.1.0"
 dependencies = [
  "assert_no_alloc",
  "cpal",
+ "openlab-core",
  "rtrb",
  "rubato",
  "symphonia",

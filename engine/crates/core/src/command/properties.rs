@@ -194,6 +194,8 @@ impl CueProperty {
                     end_frame,
                     ..
                 } => match rate.end_for(*start_frame, *value) {
+                    // No duration: it runs until stopped (QLab 5 manual p. 379).
+                    Some(end) if end == *start_frame => *end_frame = None,
                     Some(end) => *end_frame = Some(end),
                     None => return false,
                 },
@@ -341,6 +343,33 @@ pub(super) fn set_property(
     // A level beyond the workspace limits is put at them, as QLab does for every way a level is
     // set; an undo or redo puts back a value that was within them.
     let mut property = property;
+    // A Timecode cue's new rate keeps the labels its start and end read, where this edit did
+    // not set them itself.
+    if !restoring
+        && let CueKind::Timecode {
+            rate: was,
+            start_frame: old_start,
+            end_frame: old_end,
+            ..
+        } = cue.kind
+        && let CueProperty::Kind {
+            value:
+                CueKind::Timecode {
+                    rate,
+                    start_frame,
+                    end_frame,
+                    ..
+                },
+        } = &mut property
+        && *rate != was
+    {
+        if *start_frame == old_start {
+            *start_frame = was.relabel(*rate, old_start);
+        }
+        if *end_frame == old_end {
+            *end_frame = old_end.map(|e| was.relabel(*rate, e));
+        }
+    }
     if !restoring && let CueProperty::Kind { value } = &mut property {
         ws.clamp_kind(value);
     }

@@ -192,48 +192,109 @@ fn an_end_before_the_start_is_refused_on_every_edit_path() {
         auto_number: false,
     }));
     assert_eq!(ws, before);
-    // No end (runs until stopped) and an end equal to the start are both fine.
+    // No end runs until stopped.
     ws.apply(set(1, fields(&[("end_frame", serde_json::Value::Null)])))
         .unwrap();
     assert_eq!(frames(&ws, 1).2, None);
-    ws.apply(set(1, fields(&[("end_frame", 108_000.into())])))
-        .unwrap();
 }
 
 #[test]
-fn a_rate_change_keeps_the_frames_within_the_new_rates_day() {
+fn flow_4_a_rate_change_keeps_the_start_and_end_labels() {
     let mut ws = workspace(vec![cue(1, timecode(1))]);
-    ws.apply(set(1, fields(&[("rate", "fps_25".into())])))
-        .unwrap();
+    let labels = |ws: &Workspace| {
+        let (rate, start, end) = frames(ws, 1);
+        (rate.label(start), end.map(|e| rate.label(e)))
+    };
+    let rate = |ws: &mut Workspace, r: &str| {
+        ws.apply(set(1, fields(&[("rate", r.into())]))).unwrap();
+    };
+    rate(&mut ws, "fps_25");
+    assert_eq!(frames(&ws, 1), (TimecodeRate::Fps25, 90_000, Some(180_000)));
     assert_eq!(
-        frames(&ws, 1),
-        (TimecodeRate::Fps25, 108_000, Some(216_000))
+        labels(&ws),
+        ("1:00:00:00".into(), Some("2:00:00:00".into()))
     );
-    assert_eq!(TimecodeRate::Fps25.label(108_000), "1:12:00:00");
-    // 30 fps frames near the end of the day are beyond 24 fps's day: put at its last frame.
-    ws.apply(set(1, fields(&[("rate", "fps_30_nd".into())])))
-        .unwrap();
+    // Frames beyond the new rate's last of a second are that last one.
+    rate(&mut ws, "fps_30_nd");
+    let r30 = TimecodeRate::Fps30Nd;
     ws.apply(set(
         1,
         fields(&[
-            ("start_frame", 2_000_000.into()),
-            ("end_frame", 2_500_000.into()),
+            ("start_frame", r30.parse("1:00:59:29").unwrap().into()),
+            ("end_frame", r30.parse("1:02:00:27").unwrap().into()),
         ]),
     ))
     .unwrap();
-    ws.apply(set(1, fields(&[("rate", "fps_24".into())])))
-        .unwrap();
-    let max = TimecodeRate::Fps24.max_frame();
-    assert_eq!(frames(&ws, 1), (TimecodeRate::Fps24, 2_000_000, Some(max)));
-    // A drop-frame rate takes any index: none holds a skipped label.
-    ws.apply(set(1, fields(&[("rate", "fps_29_97_df".into())])))
-        .unwrap();
-    assert_eq!(frames(&ws, 1).0, TimecodeRate::Fps29_97Df);
+    rate(&mut ws, "fps_25");
+    assert_eq!(
+        labels(&ws),
+        ("1:00:59:24".into(), Some("1:02:00:24".into()))
+    );
+    // A label a drop-frame rate skips is the next one it has.
+    rate(&mut ws, "fps_30_nd");
+    ws.apply(set(
+        1,
+        fields(&[
+            ("start_frame", r30.parse("1:01:00:00").unwrap().into()),
+            ("end_frame", r30.parse("1:01:00:01").unwrap().into()),
+        ]),
+    ))
+    .unwrap();
+    rate(&mut ws, "fps_29_97_df");
+    // Both land on 1:01:00;02: an end at its start is no end.
+    assert_eq!(labels(&ws), ("1:01:00;02".into(), None));
+    // An edit that sets the rate and a frame together keeps the frame it gives.
+    ws.apply(set(
+        1,
+        fields(&[("rate", "fps_24".into()), ("start_frame", 10.into())]),
+    ))
+    .unwrap();
+    assert_eq!(frames(&ws, 1).1, 10);
+    // Undo puts the old rate and frames back exactly.
+    let mut history = History::default();
+    let before = ws.clone();
+    assert!(
+        history
+            .execute(&mut ws, set(1, fields(&[("rate", "fps_25".into())])))
+            .unwrap()
+    );
+    assert!(history.undo(&mut ws).unwrap());
+    assert_eq!(ws, before);
     let refused = ws.apply(set(1, fields(&[("rate", "fps_48".into())])));
     assert!(
         matches!(refused, Err(CommandError::InvalidValue(_))),
         "{refused:?}"
     );
+}
+
+#[test]
+fn no_duration_or_an_end_at_the_start_runs_until_stopped() {
+    let mut ws = workspace(vec![cue(1, timecode(1))]);
+    ws.apply(set(1, CueProperty::Duration { value: 0.0 }))
+        .unwrap();
+    assert_eq!(frames(&ws, 1).2, None);
+    ws.apply(set(1, CueProperty::Duration { value: 1.0 }))
+        .unwrap();
+    assert_eq!(frames(&ws, 1).2, Some(108_030));
+    ws.apply(set(1, fields(&[("end_frame", 108_000.into())])))
+        .unwrap();
+    assert_eq!(frames(&ws, 1).2, None);
+    // A new cue whose end is its start, too.
+    let mut c = cue(2, timecode(1));
+    if let CueKind::Timecode { end_frame, .. } = &mut c.kind {
+        *end_frame = Some(NEW_TIMECODE_START_FRAME);
+    }
+    ws.apply(Command::AddCue {
+        at: Position {
+            list: list_id(1),
+            parent: None,
+            index: 1,
+        },
+        cue: c,
+        auto_number: false,
+    })
+    .unwrap();
+    assert_eq!(frames(&ws, 2).2, None);
 }
 
 #[test]
@@ -269,7 +330,7 @@ fn a_show_file_keeps_every_setting_and_repairs_bad_frames_with_warnings() {
     let max = TimecodeRate::Fps24_975.max_frame();
     assert_eq!(
         frames(&loaded.workspace, 1),
-        (TimecodeRate::Fps24_975, max, Some(max))
+        (TimecodeRate::Fps24_975, max, None)
     );
     let fields: Vec<_> = loaded.warnings.iter().map(|w| w.kind.clone()).collect();
     assert!(fields.contains(&IssueKind::InvalidValue {

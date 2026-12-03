@@ -177,6 +177,19 @@ impl TimecodeRate {
         self.frame_of(h, m, s, f)
     }
 
+    /// The index at rate `to` of the label frame `frame` has at this rate, so a rate change keeps
+    /// what the fields read (QLab 5, issue flow): frames past `to`'s last frame of a second are
+    /// that last frame (`:29` is `:24` at 25 fps), and a label `to` drops is the next one it has
+    /// (`1:01:00;00` is `1:01:00;02`).
+    pub fn relabel(self, to: Self, frame: u32) -> u32 {
+        let (h, m, s, f) = self.fields(frame);
+        let f = f.min(to.nominal_fps() - 1);
+        to.frame_of(h, m, s, f)
+            .or_else(|| to.frame_of(h, m, s, 2))
+            .unwrap_or(to.max_frame())
+            .min(to.max_frame())
+    }
+
     /// Seconds from frame `start` to frame `end` at the real rate (0 when `end` is before it).
     pub fn seconds_between(self, start: u32, end: u32) -> f64 {
         f64::from(end.saturating_sub(start)) / self.real_fps()
@@ -199,9 +212,23 @@ impl TimecodeRate {
     }
 }
 
-/// A Timecode cue's frames put within its rate's day: each index at most the rate's last frame,
-/// and the end not before the start (the end is moved to the start). Returns the fields it
-/// changed.
+/// A Timecode cue's frames as every edit stores them: each index within the rate's day, and an
+/// end at the start stored as none (QLab 5 manual p. 379: no duration runs until stopped). An end
+/// before the start is left for validation to refuse.
+pub fn normalize_frames(rate: TimecodeRate, start: &mut u32, end: &mut Option<u32>) {
+    let max = rate.max_frame();
+    *start = (*start).min(max);
+    if let Some(e) = end {
+        *e = (*e).min(max);
+    }
+    if *end == Some(*start) {
+        *end = None;
+    }
+}
+
+/// A Timecode cue's frames put within its rate's day as a show file is loaded: each index at
+/// most the rate's last frame, and an end before the start dropped (it runs until stopped), with
+/// the fields it changed; an end at the start is stored as none without a warning.
 pub fn repair_frames(
     rate: TimecodeRate,
     start: &mut u32,
@@ -213,17 +240,20 @@ pub fn repair_frames(
         *start = max;
         changed.push("start_frame");
     }
-    if let Some(e) = end {
-        if *e > max {
-            *e = max;
+    if let Some(e) = end
+        && *e > max
+    {
+        *e = max;
+        changed.push("end_frame");
+    }
+    if end.is_some_and(|e| e < *start) {
+        *end = None;
+        if !changed.contains(&"end_frame") {
             changed.push("end_frame");
         }
-        if *e < *start {
-            *e = *start;
-            if !changed.contains(&"end_frame") {
-                changed.push("end_frame");
-            }
-        }
+    }
+    if *end == Some(*start) {
+        *end = None;
     }
     changed
 }

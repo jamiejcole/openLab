@@ -119,7 +119,8 @@ fn label(d: &Decoded, rate: TimecodeRate) -> Option<u32> {
 fn play(rate: TimecodeRate, start: u32, end: Option<u32>, run: u64) -> (Vec<f32>, Vec<f32>, usize) {
     let ws = workspace(vec![timecode_cue(2, rate, start, end)]);
     let mut s = show_at(ws, R48, B);
-    let at = crate::show::start(&mut s, 1) as usize;
+    // GO on the playhead, which stands on it.
+    let at = go(&mut s) as usize;
     s.run(run);
     (s.channel(0), s.channel(1), at)
 }
