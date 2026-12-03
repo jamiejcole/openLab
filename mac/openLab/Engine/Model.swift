@@ -79,6 +79,8 @@ struct Cue: Hashable, Sendable, Decodable {
             out.append(contentsOf: line.prefix(64))
             return String(out)
         }
+        // A Timecode cue is named after the time it starts at.
+        if kindType == "timecode", let spec = TimecodeSpec(kind: raw["kind"]) { return spec.startLabel }
         guard kindType == "audio" || kindType == "video", let media = raw["kind"]?["media"]?.stringValue else {
             return ""
         }

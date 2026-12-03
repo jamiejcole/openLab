@@ -245,6 +245,7 @@
 "cue.type.network" = "Network";
 "cue.type.video" = "Video";
 "cue.type.text" = "Text";
+"cue.type.timecode" = "Timecode";
 
 "cuelist.label" = "Cue list";
 "cuelist.col.number" = "Number";
@@ -1221,6 +1222,31 @@
 /* A Text cue's Text and Video FX tabs (CT-05) */
 "inspector.tab.text" = "Text";
 "inspector.tab.videoFx" = "Video FX";
+/* A Timecode cue's Settings tab (CT-33) */
+"inspector.tab.timecode" = "Settings";
+"inspector.timecode.type" = "Type:";
+"inspector.timecode.type.ltc" = "Linear timecode (LTC)";
+"inspector.timecode.type.mtc" = "MIDI timecode (MTC)";
+"inspector.timecode.type.mtcUnavailable" = "openLab has no MIDI, so only linear timecode can be sent.";
+"inspector.timecode.patch" = "Audio patch:";
+"inspector.timecode.channel" = "Channel:";
+"inspector.timecode.channelNote" = "0 sends nothing";
+"inspector.timecode.rate" = "Frame rate:";
+"inspector.timecode.start" = "Start time:";
+"inspector.timecode.end" = "End time:";
+"inspector.timecode.untilStopped" = "until stopped";
+"inspector.timecode.rate.fps_23_976" = "23.976 fps";
+"inspector.timecode.rate.fps_24" = "24 fps";
+"inspector.timecode.rate.fps_24_975" = "24.975 fps";
+"inspector.timecode.rate.fps_25" = "25 fps";
+"inspector.timecode.rate.fps_29_97_df" = "29.97 fps drop-frame";
+"inspector.timecode.rate.fps_29_97_nd" = "29.97 fps non-drop";
+"inspector.timecode.rate.fps_30_df" = "30 fps drop-frame";
+"inspector.timecode.rate.fps_30_nd" = "30 fps non-drop";
+"inspector.timecode.channelRefused" = "The channel is a whole number from 0 up; 0 means none is chosen.";
+"inspector.timecode.timeRefused" = "A time is hours, minutes, seconds and frames, like 1:00:00:00, with a frame number the rate has.";
+"inspector.timecode.endBeforeStart" = "The end time cannot come before the start time.";
+"inspector.timecode.refused" = "The timecode setting was not accepted.";
 "inspector.videoFx.none" = "There are no video effects to set yet.";
 "inspector.text.editor" = "Text";
 "inspector.text.font" = "Font, size and style";

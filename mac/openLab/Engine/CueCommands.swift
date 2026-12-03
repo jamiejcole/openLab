@@ -5,7 +5,7 @@ import Foundation
 /// The cue kinds the toolbar and Cues menu can add (the model's kinds that need no choice first;
 /// Audio takes the first audio patch and Network the first network patch).
 enum NewCueKind: String, CaseIterable, Sendable {
-    case audio, video, text, group, memo, wait, fade, start, stop, pause, load, reset, devamp, goto, target, arm, disarm
+    case audio, video, text, timecode, group, memo, wait, fade, start, stop, pause, load, reset, devamp, goto, target, arm, disarm
     case network
 
     var titleKey: String { "cue.type.\(rawValue)" }
@@ -44,6 +44,14 @@ enum NewCueKind: String, CaseIterable, Sendable {
         // The stage like a Video cue's; its text and style are the engine's defaults (QLab 5 manual p. 222: a
         // short placeholder word on a transparent background).
         case .text: fields["stage"] = stage.map { .string($0.raw) } ?? .null
+        // Linear timecode on the first audio patch, with no channel chosen yet (the cue shows broken until one is):
+        // 29.97 fps non-drop from 1:00:00:00 to 2:00:00:00 (QLab 5 manual pp. 378-379).
+        case .timecode:
+            fields.merge([
+                "patch": patch.map { .string($0.id.raw) } ?? .null, "channel": .int(0),
+                "rate": .string(TimecodeRate.fps2997nd.rawValue), "start_frame": .int(Int64(TimecodeSpec.newStart)),
+                "end_frame": .int(Int64(TimecodeSpec.newEnd)),
+            ]) { a, _ in a }
         case .group:
             fields.merge(["mode": .object(["type": .string("timeline")]), "children": .array([])]) { a, _ in a }
         case .memo: break

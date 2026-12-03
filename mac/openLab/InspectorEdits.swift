@@ -77,6 +77,7 @@ enum InspectorEdit {
         case "fade", "wait": return cue.raw["kind"]?["duration"]?.doubleValue ?? 0
         case "audio": return media?.shownDuration
         case "video": return videoDuration(cue, media: media)
+        case "timecode": return TimecodeSpec(kind: cue.raw["kind"])?.duration
         default: return nil
         }
     }
@@ -86,7 +87,7 @@ enum InspectorEdit {
     /// file; a Video cue whose file is not probed yet (`media` nil) is taken as a still, so a typed
     /// duration is kept for when it is one, and the engine ignores it for a movie.
     static func editsDuration(_ cue: Cue, media: CueMediaDuration?) -> Bool {
-        if durationKinds.contains(cue.kindType) { return true }
+        if durationKinds.contains(cue.kindType) || cue.kindType == "timecode" { return true }
         return cue.kindType == "video" && media?.picture?.type != "video"
     }
 
@@ -131,6 +132,7 @@ enum InspectorEdit {
                 return (videoDuration(cue, media: media) ?? (media?.picture?.type == "still" ? 0 : nil)).map(shown)
                     ?? ""
             }
+            if cue.kindType == "timecode" { return shown(TimecodeSpec(kind: cue.raw["kind"])?.duration ?? 0) }
             // A kind with no duration of its own reads zero (off), as the list's column and QLab's field do.
             guard durationKinds.contains(cue.kindType) else { return shown(0) }
             return shown(cue.raw["kind"]?["duration"]?.doubleValue ?? 0)
@@ -313,6 +315,11 @@ extension InspectorEdit {
         switch time(text) {
         case .failure(let r): return .failure(r)
         case .success(let seconds):
+            // A Timecode cue's duration is its end time less its start: the engine moves the end.
+            if cue.kindType == "timecode" {
+                let had = TimecodeSpec(kind: cue.raw["kind"])?.duration ?? 0
+                return .success(abs(had - seconds) < 0.0005 ? nil : .setProperty(cue.id, .duration(seconds)))
+            }
             if seconds == (cue.raw["kind"]?["duration"]?.doubleValue ?? 0) { return .success(nil) }
             return .success(.setProperty(cue.id, .duration(seconds)))
         }

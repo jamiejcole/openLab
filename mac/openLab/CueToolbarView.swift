@@ -74,6 +74,7 @@ final class CueToolbarView: NSView {
         [(.kindAudio, "cue.type.audio")],
         [(.kindVideo, "cue.type.video"), (.kindText, "cue.type.text")],
         [(.kindFade, "cue.type.fade")],
+        [(.kindTimecode, "cue.type.timecode")],
         [(.kindNetwork, "cue.type.network")],
         [
             (.kindStart, "cue.type.start"), (.kindStop, "cue.type.stop"),

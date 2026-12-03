@@ -17,6 +17,7 @@ enum InspectorTabs {
         case "devamp": return common + ["devamp"]
         case "network": return common + ["network"]
         case "video": return common + ["io", "geometry", "timeLoops"]
+        case "timecode": return common + ["timecode"]
         case "text": return common + ["io", "geometry", "text", "videoFx"]
         default: return common
         }
