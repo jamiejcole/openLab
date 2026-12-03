@@ -9,6 +9,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::media_path::file_name;
 use crate::model::{CueId, NetworkPatchId, PatchId, StageId};
+use crate::timecode::TimecodeRate;
 use crate::video_geometry::VideoGeometry;
 use crate::video_sound::VideoSound;
 use crate::video_text::TextStyle;
@@ -243,6 +244,10 @@ pub fn display_name(cue: &Cue) -> Cow<'_, str> {
         } => Cow::Borrowed(file_name(media.as_str())),
         // A Text cue is named after its text's first line, as far as a cue name goes.
         CueKind::Text { style, .. } => Cow::Borrowed(text_cue_name(&style.text)),
+        // A Timecode cue is named after the label it starts at (QLab 5 manual p. 378).
+        CueKind::Timecode {
+            rate, start_frame, ..
+        } => Cow::Owned(rate.label(*start_frame)),
         _ => Cow::Borrowed(""),
     }
 }
@@ -969,6 +974,18 @@ pub enum CueKind {
         #[serde(flatten)]
         style: Box<TextStyle>,
     },
+    /// Sends linear timecode (LTC) as sound on one output of an audio patch (CT-33; QLab 5
+    /// manual pp. 378-379), from `start_frame` until `end_frame` or until it is stopped. It has
+    /// no levels or fades of its own. Frames are indices at `rate` ([`TimecodeRate`]).
+    Timecode {
+        patch: PatchId,
+        /// 1-based output of `patch`; 0 is none chosen, and the cue is broken.
+        channel: u16,
+        rate: TimecodeRate,
+        start_frame: u32,
+        /// `None`: it runs until it is stopped. Never before `start_frame`.
+        end_frame: Option<u32>,
+    },
 }
 
 impl CueKind {
@@ -1040,7 +1057,8 @@ impl CueKind {
             | Self::Memo
             | Self::Network { .. }
             | Self::Video { .. }
-            | Self::Text { .. } => false,
+            | Self::Text { .. }
+            | Self::Timecode { .. } => false,
         }
     }
 
@@ -1055,6 +1073,7 @@ impl CueKind {
                 | Self::Network { .. }
                 | Self::Video { .. }
                 | Self::Text { .. }
+                | Self::Timecode { .. }
         )
     }
 
@@ -1078,7 +1097,8 @@ impl CueKind {
             | Self::Memo
             | Self::Network { .. }
             | Self::Video { .. }
-            | Self::Text { .. } => None,
+            | Self::Text { .. }
+            | Self::Timecode { .. } => None,
         }
     }
 

@@ -56,7 +56,10 @@ fn example_older() -> Workspace {
         list.cues.retain(|c| {
             !matches!(
                 c.kind,
-                CueKind::Video { .. } | CueKind::Text { .. } | CueKind::Target { .. }
+                CueKind::Video { .. }
+                    | CueKind::Text { .. }
+                    | CueKind::Target { .. }
+                    | CueKind::Timecode { .. }
             )
         });
     }
@@ -121,6 +124,7 @@ fn kind_name(kind: &CueKind) -> &'static str {
         CueKind::Network { .. } => "network",
         CueKind::Video { .. } => "video",
         CueKind::Text { .. } => "text",
+        CueKind::Timecode { .. } => "timecode",
     }
 }
 
@@ -145,7 +149,7 @@ fn golden_fixture_loads_cleanly_and_covers_every_cue_kind_and_group_mode() {
             }
         });
     }
-    assert_eq!(kinds.len(), 18, "{kinds:?}");
+    assert_eq!(kinds.len(), 19, "{kinds:?}");
     modes.sort_by_key(|d| format!("{d:?}"));
     modes.dedup();
     assert_eq!(modes.len(), 5);

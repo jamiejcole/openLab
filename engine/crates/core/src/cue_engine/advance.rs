@@ -151,7 +151,11 @@ impl CueEngine {
         let act = match &model.kind {
             _ if skipped => Act::Silent(0),
             // A Video cue's picture is a voice too: the binary plays it on the stage host.
-            CueKind::Audio { .. } | CueKind::Video { .. } | CueKind::Text { .. } => Act::Voice,
+            // A Timecode cue's LTC is a voice the binary plays on its patch.
+            CueKind::Audio { .. }
+            | CueKind::Video { .. }
+            | CueKind::Text { .. }
+            | CueKind::Timecode { .. } => Act::Voice,
             CueKind::Wait { duration } => Act::Silent(cx.secs(*duration, &self.config)),
             CueKind::Memo => Act::Silent(0),
             CueKind::Group { .. } => Act::Group,

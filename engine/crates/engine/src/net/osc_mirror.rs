@@ -533,6 +533,13 @@ fn action_length(cue: &Cue, lengths: &HashMap<CueId, f64>) -> Option<f64> {
             lengths.get(&cue.id).copied()
         }
         CueKind::Group { .. } => None,
+        // From its frames; none while it runs until stopped.
+        CueKind::Timecode {
+            rate,
+            start_frame,
+            end_frame,
+            ..
+        } => end_frame.map(|end| rate.seconds_between(*start_frame, end)),
         CueKind::Memo
         | CueKind::Start { .. }
         | CueKind::Stop { .. }
@@ -570,6 +577,7 @@ fn kind_name(kind: &CueKind) -> &'static str {
         CueKind::Network { .. } => "Network",
         CueKind::Video { .. } => "Video",
         CueKind::Text { .. } => "Text",
+        CueKind::Timecode { .. } => "Timecode",
     }
 }
 

@@ -3,7 +3,7 @@
 //! Cue property commands (`SetCueProperty`, `BatchSet`; ED-04): reading, checking and
 //! writing one [`CueProperty`] of a cue. Same rules as every command (see `command.rs`).
 
-use crate::cue::{ContinueMode, Cue, CueColor, CueKind, OscArg, SecondTrigger, Triggers};
+use crate::cue::{ContinueMode, Cue, CueColor, CueKind, MAX_TIME, OscArg, SecondTrigger, Triggers};
 use crate::model::{CueId, Workspace};
 use crate::network::MessageIssue;
 use crate::tree::{cue_at, cue_at_mut, find_path};
@@ -112,6 +112,10 @@ impl CueProperty {
                 CueKind::Wait { duration } | CueKind::Fade { duration, .. } => {
                     Self::Duration { value: *duration }
                 }
+                // Its duration is held as its end frame: the whole kind puts that back exactly.
+                CueKind::Timecode { .. } => Self::Kind {
+                    value: cue.kind.clone(),
+                },
                 _ => return None,
             },
             Self::LoadToTime { .. } => match &cue.kind {
@@ -183,6 +187,16 @@ impl CueProperty {
             },
             Self::Duration { value } => match &mut cue.kind {
                 CueKind::Wait { duration } | CueKind::Fade { duration, .. } => *duration = *value,
+                // The end moves to the frame that far after the start (QLab 5 manual p. 379).
+                CueKind::Timecode {
+                    rate,
+                    start_frame,
+                    end_frame,
+                    ..
+                } => match rate.end_for(*start_frame, *value) {
+                    Some(end) => *end_frame = Some(end),
+                    None => return false,
+                },
                 _ => return false,
             },
             Self::LoadToTime { value } => match &mut cue.kind {
@@ -334,6 +348,13 @@ pub(super) fn set_property(
         && (matches!(cue.kind, CueKind::Group { .. }) || matches!(value, CueKind::Group { .. }))
     {
         return Err(CommandError::KindChangeInvolvesGroup(id));
+    }
+    if let (CueProperty::Duration { value }, CueKind::Timecode { .. }) = (&property, &cue.kind)
+        && (!value.is_finite() || *value < 0.0 || *value > MAX_TIME)
+    {
+        return Err(CommandError::InvalidValue(
+            "a duration is a finite time from 0 to 24 hours",
+        ));
     }
     let old = property
         .current(cue)

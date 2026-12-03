@@ -712,6 +712,15 @@ impl CueEngine {
                 CueKind::Wait { duration } | CueKind::Fade { duration, .. } => {
                     cx.secs(*duration, &self.config)
                 }
+                CueKind::Timecode {
+                    rate,
+                    start_frame,
+                    end_frame,
+                    ..
+                } => cx.secs(
+                    rate.seconds_between(*start_frame, (*end_frame)?),
+                    &self.config,
+                ),
                 CueKind::Group { mode, children } => {
                     if depth > crate::validate::MAX_GROUP_DEPTH {
                         return None;
