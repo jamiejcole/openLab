@@ -36,11 +36,11 @@ enum TimecodeRate: String, CaseIterable, Sendable {
 
     var titleKey: String { "inspector.timecode.rate.\(rawValue)" }
 
-    /// The frames in 24 hours: the largest index.
+    /// The largest index: the last frame of 23:59:59, as the engine counts.
     var maxFrame: Int {
         let all = 24 * 3600 * nominal
         // Drop frame skips 2 labels in each minute but every tenth.
-        return isDropFrame ? all - 2 * (24 * 60 - 24 * 6) : all
+        return (isDropFrame ? all - 2 * (24 * 60 - 24 * 6) : all) - 1
     }
 
     /// The label of frame `index` (clamped to the day): "H:MM:SS:FF", with ';' before the frames when drop frame.

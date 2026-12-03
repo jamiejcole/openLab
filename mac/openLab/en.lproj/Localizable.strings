@@ -948,6 +948,8 @@
 "problem.media_missing" = "The file “{media}” cannot be found. Choose it again on the Basics tab, or use Find Missing Files.";
 "problem.media_unsupported" = "openLab cannot play “{media}”. Choose a different file, or convert it first.";
 "problem.patch_missing" = "Its audio patch was deleted. Choose a patch on the I/O tab.";
+"problem.no_channel" = "No output channel is chosen. Choose one on the Settings tab.";
+"problem.channel_missing" = "Patch {patch} has no output channel {channel}. Choose another channel on the Settings tab.";
 "problem.device_unavailable" = "The audio device for patch {patch} is not available. Choose a device in Workspace Settings > Audio.";
 "problem.device_unavailable.mapped" = "Patch {patch} is still being set up on “{device}”. If this stays, check Workspace Settings > Audio.";
 "problem.device_unavailable.unmapped" = "Patch {patch} has no audio device chosen. Choose one in Workspace Settings > Audio.";

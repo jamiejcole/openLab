@@ -11,7 +11,7 @@ final class TimecodeSpecTests: XCTestCase {
         XCTAssertEqual(TimecodeRate.fps2997nd.label(of: 0), "0:00:00:00")
         XCTAssertEqual(TimecodeRate.fps25.label(of: 25 * 3600 + 24), "1:00:00:24")
         XCTAssertEqual(TimecodeRate.fps24.label(of: 24 * 60 + 5), "0:01:00:05")
-        XCTAssertEqual(TimecodeRate.fps30nd.label(of: TimecodeRate.fps30nd.maxFrame), "24:00:00:00")
+        XCTAssertEqual(TimecodeRate.fps30nd.label(of: TimecodeRate.fps30nd.maxFrame), "23:59:59:29")
     }
 
     func testDropFrameSkipsTheDroppedLabels() {
@@ -25,8 +25,8 @@ final class TimecodeSpecTests: XCTestCase {
         XCTAssertNil(df.index(of: "0:01:00;01"))
         XCTAssertNotNil(df.index(of: "0:01:01;00"))
         XCTAssertEqual(df.index(of: "1:00:00:00"), 107_892, "':' is taken as ';'")
-        XCTAssertEqual(df.maxFrame, 2_589_408)
-        XCTAssertEqual(df.label(of: df.maxFrame), "24:00:00;00")
+        XCTAssertEqual(df.maxFrame, 2_589_407)
+        XCTAssertEqual(df.label(of: df.maxFrame), "23:59:59;29")
     }
 
     func testLabelAndIndexAreInverseOnEveryRate() {
@@ -42,12 +42,12 @@ final class TimecodeSpecTests: XCTestCase {
         let r = TimecodeRate.fps25
         for bad in [
             "", "1:00:00", "1:00:00:00:00", "a:00:00:00", "1:60:00:00", "1:00:60:00", "1:00:00:25", "-1:00:00:00",
-            "24:00:00:01", "1::00:00", "1:00:00:0x", "99999:00:00:00",
+            "24:00:00:00", "1::00:00", "1:00:00:0x", "99999:00:00:00",
         ] {
             XCTAssertNil(r.index(of: bad), bad)
         }
         XCTAssertEqual(r.index(of: " 1:00:00:24 "), 25 * 3600 + 24, "spaces around are fine")
-        XCTAssertEqual(r.index(of: "24:00:00:00"), r.maxFrame)
+        XCTAssertEqual(r.index(of: "23:59:59:24"), r.maxFrame)
     }
 
     func testDurationFollowsTheRealFrameRate() {
@@ -106,7 +106,7 @@ extension VideoCueTests {
         XCTAssertEqual(Icon.drawing(shownBy: type.image), .kindTimecode)
         XCTAssertEqual(type.accessibilityLabel(), loc("cue.type.timecode"))
         XCTAssertEqual(cell(id, "name"), "1:00:00:00")
-        XCTAssertEqual(cell(id, "duration"), "01:00:03.60")
+        XCTAssertEqual(cell(id, "duration"), "1:00:03.60")
         let tabs = wc.inspector.tabView.tabViewItems.compactMap { $0.identifier as? String }
         XCTAssertEqual(tabs, ["basics", "triggers", "timecode"])
         wc.inspector.tabView.selectTabViewItem(withIdentifier: "timecode")
@@ -187,7 +187,7 @@ extension VideoCueTests {
         await soon("25 fps") { self.timecodeKind(id)?["rate"]?.stringValue == "fps_25" }
         XCTAssertEqual(timecodeKind(id)?["start_frame"]?.doubleValue, 108_000)
         await soon("labels follow") { self.timecodePanel.startField.stringValue == "1:12:00:00" }
-        XCTAssertEqual(cell(id, "duration"), "01:12:00.00")
+        XCTAssertEqual(cell(id, "duration"), "1:12:00.00")
         choose(loc("inspector.timecode.rate.fps_29_97_df"), in: timecodePanel.ratePopup)
         await soon("drop frame") { self.timecodeKind(id)?["rate"]?.stringValue == "fps_29_97_df" }
         await soon("drop-frame labels") { self.timecodePanel.startField.stringValue.contains(";") }
@@ -201,7 +201,9 @@ extension VideoCueTests {
         let id = try await addTimecodeCue()
         try typeInto(timecodePanel.channelField, "2")
         choose(loc("inspector.timecode.rate.fps_24"), in: timecodePanel.ratePopup)
+        await soon("24 fps") { self.timecodeKind(id)?["rate"]?.stringValue == "fps_24" }
         try typeInto(timecodePanel.startField, "0:10:00:00")
+        await soon("start moved") { self.timecodeKind(id)?["start_frame"]?.doubleValue == 14_400 }
         try typeInto(timecodePanel.endField, "0:20:00:00")
         await soon("every edit is in the model") {
             let k = self.timecodeKind(id)
