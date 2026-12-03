@@ -108,7 +108,10 @@ final class MainMenuTests: XCTestCase {
         let kinds = MainMenu.make().cues.items.compactMap { $0.representedObject as? String }
         XCTAssertEqual(
             kinds,
-            ["group", "audio", "video", "text", "fade", "network", "timecode", "start", "stop", "pause", "load", "reset"]
+            [
+                "group", "audio", "video", "text", "fade", "network", "timecode", "start", "stop", "pause", "load",
+                "reset",
+            ]
                 + ["devamp", "goto", "target", "arm", "disarm", "wait", "memo"])
         let toolbar = CueToolbarView.kinds.flatMap { $0 }.compactMap { $0 }
         XCTAssertEqual(Set(kinds), Set(toolbar.map(\.rawValue)), "every toolbar button has a menu item")
