@@ -67,15 +67,14 @@ final class CueToolbarView: NSView {
         return item
     }
 
-    /// QLab 5's order for the kinds openLab has: Group, Audio, Video, Fade, Network, then the cues
+    /// QLab 5's order for the kinds openLab has: Group, Audio, Video, Fade, Network and Timecode, then the cues
     /// that act on cues, with Wait and Memo last.
     static let groups: [[(icon: Icon, key: String)]] = [
         [(.kindGroup, "cue.type.group")],
         [(.kindAudio, "cue.type.audio")],
         [(.kindVideo, "cue.type.video"), (.kindText, "cue.type.text")],
         [(.kindFade, "cue.type.fade")],
-        [(.kindTimecode, "cue.type.timecode")],
-        [(.kindNetwork, "cue.type.network")],
+        [(.kindNetwork, "cue.type.network"), (.kindTimecode, "cue.type.timecode")],
         [
             (.kindStart, "cue.type.start"), (.kindStop, "cue.type.stop"),
             (.kindPause, "cue.type.pause"), (.kindLoad, "cue.type.load"),

@@ -2788,8 +2788,8 @@ final class UserTestFlowTests: XCTestCase {
         XCTAssertEqual(
             CueToolbarView.kinds.flatMap { $0 },
             [
-                .group, .audio, .video, .text, .fade, .network, .start, .stop, .pause, .load, .reset, .devamp, .goto,
-                .target, .arm, .disarm, .wait, .memo,
+                .group, .audio, .video, .text, .fade, .network, .timecode, .start, .stop, .pause, .load, .reset,
+                .devamp, .goto, .target, .arm, .disarm, .wait, .memo,
             ])
     }
 
