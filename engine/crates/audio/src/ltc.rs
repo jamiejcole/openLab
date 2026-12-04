@@ -8,6 +8,12 @@
 //! exact integer arithmetic on the real frame rate, so no rounding builds up over a long run and
 //! the frames advance with the device's own sample clock, which consumes the stream.
 //!
+//! A reader counts a bit cell only once the edge that opens the next one closes it, so after
+//! the end frame the stream sends that edge, holds it half a bit and falls silent: without it
+//! the end frame's last bit, and so the frame, is never read. A cue with no end has no tail:
+//! its stream is one whole day of labels from the start frame, wrapping at midnight, which the
+//! voice loops until it is stopped.
+//!
 //! It is read on a disk worker, never on the audio thread; a read allocates nothing.
 
 use openlab_core::TimecodeRate;
@@ -21,28 +27,44 @@ pub const LTC_LEVEL: f32 = 0.501_187_2;
 const RISE_SECONDS: f64 = 25e-6;
 /// Half-bits in a frame.
 const HALVES: u64 = 160;
+/// Half-bits after the end frame: the closing edge held for one, then one falling to silence.
+const TAIL_HALVES: u64 = 2;
 
 /// What a Timecode cue sends, at one sample rate.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LtcSpec {
     pub rate: TimecodeRate,
     pub start_frame: u32,
-    /// `None`: to the end of the rate's day.
+    /// `None`: no end; the stream is one whole day of labels, looped until stopped.
     pub end_frame: Option<u32>,
     pub sample_rate: u32,
 }
 
 impl LtcSpec {
-    /// Frames of the stream at `sample_rate`: from the start to the first sample of the end
-    /// frame. At least 1, so an empty cue still makes a stream (it ends at once).
+    /// Frames of the stream at `sample_rate`: from the start through the end frame and the
+    /// closing edge's [`TAIL_HALVES`], or one whole day with no end. At least 1, so an empty
+    /// cue still makes a stream (silent; it ends at once).
     pub fn samples(&self) -> u64 {
-        let end = self.end_frame.unwrap_or(self.rate.frames_per_day());
-        let frames = u128::from(end.saturating_sub(self.start_frame));
         let (num, den) = self.rate.real_fps_ratio();
-        // ceil(frames * den * sr / num)
-        let n = frames * u128::from(den) * u128::from(self.sample_rate);
-        let s = n.div_ceil(u128::from(num.max(1)));
-        u64::try_from(s).unwrap_or(u64::MAX).max(1)
+        // ceil(halves * den * sr / (HALVES * num))
+        let n = u128::from(self.halves()) * u128::from(den) * u128::from(self.sample_rate);
+        let d = u128::from(HALVES) * u128::from(num.max(1));
+        u64::try_from(n.div_ceil(d)).unwrap_or(u64::MAX).max(1)
+    }
+
+    /// Half-bits the stream lasts.
+    fn halves(&self) -> u64 {
+        match self.end_halves() {
+            Some(0) => 0,
+            Some(end) => end + TAIL_HALVES,
+            None => u64::from(self.rate.frames_per_day()) * HALVES,
+        }
+    }
+
+    /// The half-bit the end frame would start on; `None` with no end.
+    fn end_halves(&self) -> Option<u64> {
+        let end = self.end_frame?;
+        Some(u64::from(end.saturating_sub(self.start_frame)) * HALVES)
     }
 
     /// What a probe of it reads: one channel at its sample rate.
@@ -121,12 +143,20 @@ impl LtcSource {
         u64::try_from(n / d).unwrap_or(u64::MAX)
     }
 
-    /// The square wave's level (±1) at sample `k`, before smoothing.
+    /// The square wave's level (±1, or 0 once silent) at sample `k`, before smoothing.
     fn level(&mut self, k: u64) -> f32 {
         let hb = self.half_bit(k);
+        if let Some(end) = self.spec.end_halves()
+            && hb >= end
+        {
+            // Every frame ends low, so the edge that closes the end frame rises.
+            return if hb == end && end > 0 { 1.0 } else { 0.0 };
+        }
         let frame = hb / HALVES;
         if self.frame != Some(frame) {
-            let index = u64::from(self.spec.start_frame).saturating_add(frame);
+            // Labels wrap at midnight: a cue with no end runs past it.
+            let day = u64::from(self.spec.rate.frames_per_day().max(1));
+            let index = u64::from(self.spec.start_frame).saturating_add(frame) % day;
             let index = u32::try_from(index).unwrap_or(u32::MAX);
             self.word = frame_word(self.spec.rate, self.spec.rate.fields(index));
             self.frame = Some(frame);
@@ -185,5 +215,49 @@ mod tests {
                 assert_eq!((w >> 10) & 1 == 1, rate.drop_frame());
             }
         }
+    }
+
+    fn spec(start: u32, end: Option<u32>) -> LtcSpec {
+        LtcSpec {
+            rate: TimecodeRate::Fps25,
+            start_frame: start,
+            end_frame: end,
+            sample_rate: 48_000,
+        }
+    }
+
+    #[test]
+    fn a_stream_with_an_end_closes_its_last_frame_with_an_edge_then_falls_silent() {
+        // One frame (1920 samples) and one bit (24): the edge, held half a bit, then silence.
+        let s = spec(5, Some(6));
+        assert_eq!(s.samples(), 1944);
+        let mut src = LtcSource::new(s);
+        let mut out = vec![0.0f32; 2000];
+        assert_eq!(src.read(&mut out).unwrap(), 1944);
+        assert!(out[1919] < -0.9 * LTC_LEVEL, "{}", out[1919]);
+        assert!(out[1922..1932].iter().all(|v| *v > 0.9 * LTC_LEVEL));
+        assert!(out[1943].abs() < 1e-4, "{}", out[1943]);
+        // An empty stream is one silent sample.
+        let mut empty = LtcSource::new(spec(5, Some(5)));
+        assert_eq!(empty.spec.samples(), 1);
+        assert_eq!(empty.read(&mut out).unwrap(), 1);
+        assert_eq!(out[0], 0.0);
+    }
+
+    #[test]
+    fn a_stream_with_no_end_is_a_day_of_labels_wrapping_at_midnight() {
+        let s = spec(10, None);
+        assert_eq!(s.samples(), 86_400 * 48_000);
+        let mut src = LtcSource::new(s);
+        // Its last frame is the one before the start: the loop goes on from there unbroken.
+        src.seek(s.samples() - 1920).unwrap();
+        let mut out = vec![0.0f32; 1920];
+        assert_eq!(src.read(&mut out).unwrap(), 1920);
+        let rate = TimecodeRate::Fps25;
+        assert_eq!(src.word, frame_word(rate, rate.fields(9)));
+        // Midnight: the frame after 23:59:59:24 is 0:00:00:00.
+        let day = u64::from(rate.frames_per_day());
+        src.seek((day - 10) * 1920).unwrap();
+        assert_eq!(src.word, frame_word(rate, rate.fields(0)));
     }
 }

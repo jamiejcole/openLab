@@ -109,6 +109,11 @@ fn duration_is_the_frames_at_the_real_rate() {
     assert!((TimecodeRate::Fps23_976.real_fps() - 24_000.0 / 1001.0).abs() < 1e-12);
     assert!((TimecodeRate::Fps30Df.real_fps() - 30.0).abs() < 1e-12);
     assert_eq!(r.seconds_between(10, 5), 0.0);
+    // The code sounds one bit longer: the edge closing the end frame, then silence.
+    let f25 = TimecodeRate::Fps25;
+    assert!((f25.sounding_seconds(0, 250) - (10.0 + 1.0 / 2000.0)).abs() < 1e-12);
+    assert_eq!(f25.sounding_seconds(250, 250), 0.0);
+    assert_eq!(f25.sounding_seconds(251, 250), 0.0);
     assert_eq!(r.end_for(108_000, 3603.6), Some(216_000));
     assert_eq!(r.end_for(0, 1e9), Some(r.max_frame()));
     assert_eq!(r.end_for(0, f64::NAN), None);

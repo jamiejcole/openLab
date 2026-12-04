@@ -47,8 +47,10 @@ struct Decoded {
     at: usize,
 }
 
-/// Reads LTC from `x`: edges by sign change (the signal's start and end count as edges),
-/// cells of one bit period (a zero) or two half periods (a one), frames by the sync word.
+/// Reads LTC from `x`: edges by sign change (the signal's first sound counts as one; falling
+/// back to silence does not), cells of one bit period (a zero) or two half periods (a one),
+/// frames by the sync word. As a hardware reader (libltc), a cell counts only once the edge
+/// that closes it is heard, so a signal cut at the end of its last frame loses that frame.
 fn decode(x: &[f32], bit_samples: f64) -> Vec<Decoded> {
     let mut edges = Vec::new();
     let mut last = 0.0f32;
@@ -60,9 +62,6 @@ fn decode(x: &[f32], bit_samples: f64) -> Vec<Decoded> {
             edges.push(i);
         }
         last = v;
-    }
-    if let Some(end) = last_nonzero(x) {
-        edges.push(end + 1);
     }
     // Bits with the sample each started on.
     let mut bits: Vec<(u8, usize)> = Vec::new();
@@ -143,10 +142,11 @@ fn flow_2_the_output_carries_ltc_from_the_start_frame_advancing_at_the_rate() {
         // One frame every 1/25 s, to the sample: 1920 samples apart.
         assert_eq!(f.at - frames[0].at, i * 1920, "{f:?}");
     }
-    // Flow 3: it stops by itself at its end frame (1 s), and nothing follows.
+    // Flow 3: it stops by itself at its end frame (1 s) and the edge closing it (one bit,
+    // 24 samples), and nothing follows.
     let last = last_nonzero(&right).unwrap();
     assert!(
-        (last as i64 - (first as i64 + R48 as i64)).abs() <= 2,
+        (last as i64 - (first as i64 + R48 as i64 + 24)).abs() <= 2,
         "{last} vs {first}"
     );
     let peak = right.iter().fold(0.0f32, |m, v| m.max(v.abs()));
@@ -249,4 +249,30 @@ fn flow_3_an_edited_end_time_or_duration_is_where_the_code_stops() {
         let last = last_nonzero(&left).unwrap();
         assert!(last < at + n * 1920 + B as usize, "{last} vs {at}");
     }
+}
+
+/// Issue #931: a reader counts a bit only once the edge after it closes it, so the end frame is
+/// read only if that edge is sent. After the end frame the code rises (every frame ends low),
+/// holds half a bit and falls silent; the cue ends there, a bit after its end frame.
+#[test]
+fn the_end_frame_is_closed_by_an_edge_so_a_reader_reads_it() {
+    let rate = TimecodeRate::Fps25;
+    let start = rate.parse("1:00:00:00").unwrap();
+    let (_, right, at) = play(rate, start, Some(start + 250), u64::from(R48) * 11);
+    let first = first_nonzero(&right).unwrap();
+    let frames = decode(&right, f64::from(R48) / (80.0 * 25.0));
+    assert_eq!(frames.len(), 250, "every frame, the last included");
+    assert_eq!(rate.label(label(&frames[249], rate).unwrap()), "1:00:09:24");
+    // The end frame ends low on sample first + 10 s; the closing edge rises there.
+    let end = first + 10 * R48 as usize;
+    assert!(right[end - 1] < -0.4, "{}", right[end - 1]);
+    assert!(
+        right[end + 2..end + 12].iter().all(|v| *v > 0.45),
+        "{:?}",
+        &right[end..end + 12]
+    );
+    // Then silence within the bit, and nothing after it.
+    assert!(right[end + 23].abs() < 1e-3, "{}", right[end + 23]);
+    assert!(right[end + 24..].iter().all(|v| *v == 0.0));
+    assert!(last_nonzero(&right).unwrap() < at + 10 * R48 as usize + 24 + B as usize);
 }

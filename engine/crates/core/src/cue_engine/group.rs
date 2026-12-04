@@ -718,7 +718,7 @@ impl CueEngine {
                     end_frame,
                     ..
                 } => cx.secs(
-                    rate.seconds_between(*start_frame, (*end_frame)?),
+                    rate.sounding_seconds(*start_frame, (*end_frame)?),
                     &self.config,
                 ),
                 CueKind::Group { mode, children } => {
