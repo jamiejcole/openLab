@@ -276,3 +276,73 @@ fn the_end_frame_is_closed_by_an_edge_so_a_reader_reads_it() {
     assert!(right[end + 24..].iter().all(|v| *v == 0.0));
     assert!(last_nonzero(&right).unwrap() < at + 10 * R48 as usize + 24 + B as usize);
 }
+
+/// The progress items reported for cue 1, as `(elapsed, remaining)` in seconds.
+fn progress_of(msgs: &[openlab_core::protocol::ServerMessage]) -> Vec<(f64, Option<f64>)> {
+    msgs.iter()
+        .filter_map(|m| match m {
+            openlab_core::protocol::ServerMessage::Progress { items, .. } => Some(items),
+            _ => None,
+        })
+        .flatten()
+        .filter(|i| i.cue == crate::show::id(1))
+        .map(|i| (i.elapsed, i.remaining))
+        .collect()
+}
+
+/// Issue #931 (QLab 5 manual p. 379): a cue with no end runs until stopped, so Active Cues has
+/// no remaining time or bar for it: the engine reports none, and the cue goes on past midnight,
+/// its labels wrapping to 0:00:00:00, until it is stopped.
+#[test]
+fn a_timecode_cue_with_no_end_reports_no_remaining_time_and_runs_past_midnight() {
+    let rate = TimecodeRate::Fps25;
+    let start = rate.parse("23:59:59:00").unwrap();
+    let ws = workspace(vec![timecode_cue(1, rate, start, None)]);
+    let mut s = show_at(ws, R48, B);
+    go(&mut s);
+    s.take_outbound();
+    s.run(u64::from(R48) * 2);
+    let shown = progress_of(&s.take_outbound());
+    assert!(shown.len() >= 20, "{shown:?}");
+    assert!(shown.iter().all(|(_, left)| left.is_none()), "{shown:?}");
+    assert!(shown.last().unwrap().0 > 1.9, "{shown:?}");
+    assert_eq!(
+        s.control().engine().state(crate::show::id(1)),
+        openlab_core::CueState::Running
+    );
+    // The code wraps at midnight and goes on.
+    let left = s.channel(0);
+    let frames = decode(&left, f64::from(R48) / (80.0 * 25.0));
+    assert!(frames.len() >= 49, "{}", frames.len());
+    let day = rate.frames_per_day();
+    for (i, f) in frames.iter().enumerate() {
+        assert_eq!(label(f, rate), Some((start + i as u32) % day), "{f:?}");
+    }
+    assert_eq!(rate.label(label(&frames[25], rate).unwrap()), "0:00:00:00");
+    // Stopped, it ends at once.
+    s.transport(TransportAction::StopAll);
+    s.run(u64::from(R48) / 10);
+    assert_eq!(
+        s.control().engine().state(crate::show::id(1)),
+        openlab_core::CueState::Idle
+    );
+}
+
+/// A cue with an end counts down to it: elapsed and remaining add up to its frames and the
+/// edge closing them.
+#[test]
+fn a_timecode_cue_with_an_end_reports_its_remaining_time() {
+    let rate = TimecodeRate::Fps25;
+    let start = rate.parse("1:00:00:00").unwrap();
+    let ws = workspace(vec![timecode_cue(1, rate, start, Some(start + 50))]);
+    let mut s = show_at(ws, R48, B);
+    go(&mut s);
+    s.take_outbound();
+    s.run(u64::from(R48));
+    let shown = progress_of(&s.take_outbound());
+    assert!(shown.len() >= 20, "{shown:?}");
+    for (elapsed, left) in &shown {
+        let left = left.expect("a remaining time");
+        assert!((elapsed + left - 2.0005).abs() < 1e-3, "{elapsed} + {left}");
+    }
+}
