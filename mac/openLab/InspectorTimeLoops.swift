@@ -68,6 +68,15 @@ extension InspectorViewController {
         timeLoops.isActive = timeLoopsItem != nil && tabView.selectedTabViewItem === timeLoopsItem
     }
 
+    /// Typing in the tab being left is taken while that tab is still the one shown: left to the swap, the field's
+    /// commit runs in the middle of it, and the refresh it causes puts the tab view back on the tab being left.
+    func tabView(_ tabView: NSTabView, willSelect tabViewItem: NSTabViewItem?) {
+        guard let window = view.window, let editing = window.firstResponder as? NSTextView,
+            let current = tabView.selectedTabViewItem?.view, editing.isDescendant(of: current)
+        else { return }
+        window.makeFirstResponder(nil)
+    }
+
     func tabView(_ tabView: NSTabView, didSelect tabViewItem: NSTabViewItem?) {
         endGestures()
         // What a tab refused belongs to that tab.
