@@ -244,6 +244,38 @@ extension VideoCueTests {
         XCTAssertEqual(timecodeKind(id)?["end_frame"]?.doubleValue, 216_000, "and nothing was sent")
     }
 
+    /// Choosing another tab while a field still holds typed text takes the text, and the tab bar marks the tab the
+    /// panel shows when Settings is chosen again (the commit's refresh must not leave a stale tab marked).
+    func testChoosingATabWithTypedTextTakesItAndTheBarFollows() async throws {
+        try await openNewWorkspace()
+        let id = try await addTimecodeCue()
+        let window = try XCTUnwrap(wc.window)
+        let inspector = wc.inspector
+        func chosenInBar() -> String? { inspector.tabBar.buttons.first { $0.isChosen }?.tabID }
+        func assertAgree(_ tab: String, _ note: String) {
+            XCTAssertEqual(inspector.tabView.selectedTabViewItem?.identifier as? String, tab, note)
+            XCTAssertEqual(chosenInBar(), tab, "the bar marks the tab shown: \(note)")
+        }
+        let cases: [(NSTextField, String, String, String, Double)] = [
+            (timecodePanel.endField, "1:00:06:00", "end", "end_frame", 108_180),
+            (timecodePanel.startField, "1:00:01:00", "start", "start_frame", 108_030),
+            (timecodePanel.channelField, "2", "channel", "channel", 2),
+        ]
+        for (field, text, name, key, value) in cases {
+            XCTAssertTrue(window.makeFirstResponder(field))
+            let editor = try XCTUnwrap(window.firstResponder as? NSTextView)
+            editor.selectAll(nil)
+            editor.insertText(text, replacementRange: editor.selectedRange())
+            // The tab bar's own button path.
+            inspector.tabBar.onChoose?("basics")
+            assertAgree("basics", "\(name) typed, Basics chosen")
+            await soon("the \(name) was taken") { self.timecodeKind(id)?[key]?.doubleValue == value }
+            inspector.tabBar.onChoose?("timecode")
+            assertAgree("timecode", "\(name): back to Settings")
+            XCTAssertNil(field.currentEditor(), "\(name) is not left being edited")
+        }
+    }
+
     // MARK: Fields follow the model
 
     /// A time typed and committed is shown in the new rate's format after a rate change, even with the caret still

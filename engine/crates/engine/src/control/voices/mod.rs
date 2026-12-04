@@ -1389,12 +1389,14 @@ fn plan_spec(kind: &CueKind) -> Option<PlanSpec<'_>> {
             slices,
             last_slice_play_count: *last_slice_play_count,
         }),
-        // A Timecode cue's LTC plays once, start to end (its source is that long).
-        CueKind::Timecode { .. } => Some(PlanSpec {
+        // A Timecode cue's LTC plays once, start to end (its source is that long). With no end
+        // it runs until stopped (QLab 5 manual p. 379): its source, a day of labels wrapping at
+        // midnight, loops, so like any endless loop it has no length to report.
+        CueKind::Timecode { end_frame, .. } => Some(PlanSpec {
             start_time: 0.0,
             end_time: None,
             slices: &[],
-            last_slice_play_count: openlab_core::PlayCount::ONCE,
+            last_slice_play_count: timecode_plays(*end_frame),
         }),
         // A Video cue's sound plays its picture's plan.
         CueKind::Video { timing, .. } => Some(PlanSpec {
@@ -1404,6 +1406,14 @@ fn plan_spec(kind: &CueKind) -> Option<PlanSpec<'_>> {
             last_slice_play_count: timing.last_slice_play_count,
         }),
         _ => None,
+    }
+}
+
+/// How often a Timecode cue's LTC stream plays: once to its end, or looped with none.
+fn timecode_plays(end_frame: Option<u32>) -> openlab_core::PlayCount {
+    match end_frame {
+        Some(_) => openlab_core::PlayCount::ONCE,
+        None => openlab_core::PlayCount::Endless,
     }
 }
 
@@ -1519,7 +1529,7 @@ fn sig_of(env: &Env<'_>, cue: CueId) -> Option<Sig> {
                 start: 0,
                 end: None,
                 marks: Vec::new(),
-                last: openlab_core::PlayCount::ONCE,
+                last: timecode_plays(*end_frame),
             });
         }
         _ => return None,

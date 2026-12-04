@@ -2599,6 +2599,41 @@ fn load_within_the_span_of_a_playlist_still_loads_the_child_it_reaches() {
 }
 
 #[test]
+fn load_inside_the_closing_edge_of_a_timecode_child_still_loads_it() {
+    // 24 frames at 24 fps are one second to the end frame, and the LTC sounds half a bit
+    // (about 0.5 ms) longer for the edge that closes its last frame. Loaded 0.3 ms past the
+    // frames but inside that edge, the child still has sound left: the playlist is not spent.
+    let mut tc = timecode(1);
+    if let CueKind::Timecode {
+        rate,
+        start_frame,
+        end_frame,
+        ..
+    } = &mut tc
+    {
+        *rate = TimecodeRate::Fps24;
+        *start_frame = 0;
+        *end_frame = Some(24);
+    }
+    let g = followed(grp(
+        1,
+        playlist(false, false),
+        vec![cue(10, tc), cue(11, CueKind::Memo)],
+    ));
+    let mut rig = Rig::with_config(vec![g, memo(2)], EngineConfig::new(192_000, 0, 1).unwrap());
+    rig.at(
+        0,
+        Input::Load {
+            cue: id(1),
+            time: 1.0003,
+        },
+    );
+    rig.start(1000, 1);
+    assert_eq!(rig.state(1), CueState::Running);
+    assert_eq!(rig.state(10), CueState::Running);
+}
+
+#[test]
 fn load_past_a_looping_playlist_does_not_clamp() {
     let g = followed(grp(
         1,

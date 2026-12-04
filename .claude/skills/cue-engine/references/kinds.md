@@ -78,7 +78,8 @@ A running Wait takes an edited duration (`broken-and-edits.md`); its pending aut
 
 ## Timecode cue (core side, CT-33)
 - Rates, frame indices and labels live in `timecode.rs` (`TimecodeRate`): an index counts frames at the nominal rate with the dropped labels of a drop-frame rate left out, so every index has a label; `label`, `parse`, `frame_of`, `seconds_between` and `end_for` convert.
-- It runs as a voice (`Act::Voice`): the binary streams its LTC and the voice ends at the end frame, which completes the cue; a group's span reads its duration from its frames (none with no end). It has no levels and no Fade can target it.
+- It runs as a voice (`Act::Voice`): the binary streams its LTC and the voice ends one LTC bit after the last frame sent (the one before the exclusive end frame; the closing edge lets a reader read that frame, `TimecodeRate::sounding_seconds`), which completes the cue.
+- A Timecode cue's group span reads that time from its frames. With no end its voice loops (labels wrapping at midnight) and the binary tells no `ActionLength`: it runs until stopped, its progress has no remaining time, and a group's span has no end. It has no levels and no Fade can target it.
 - Problems: `no_channel` (channel 0), `channel_missing` (beyond the patch's outputs; the problem facts rebuild when a patch's output count changes), and an Audio cue's `patch_missing` and `device_unavailable`.
 - The `Duration` property sets its end frame (refused unless finite and 0 to 24 h; 0 is no end; the inverse is the whole kind).
 - `set_property` relabels a frame a rate edit did not set itself (`TimecodeRate::relabel`: the label kept, frames clamped to the second, a skipped drop-frame label moved on); `clamp_kind` and `clamp_new_cues` then keep both within the day and store an end at the start as none. An end before the start is a validation issue, so every edit path refuses it and load drops it with a warning.

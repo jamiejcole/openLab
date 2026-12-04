@@ -195,6 +195,16 @@ impl TimecodeRate {
         f64::from(end.saturating_sub(start)) / self.real_fps()
     }
 
+    /// How long a Timecode cue's LTC sounds from `start` to `end`: its frames, then the edge
+    /// that closes the last one (a reader needs it to read that frame) and the rest of that
+    /// bit's time, falling silent. 0 when `end` is not after `start`.
+    pub fn sounding_seconds(self, start: u32, end: u32) -> f64 {
+        if end <= start {
+            return 0.0;
+        }
+        self.seconds_between(start, end) + 1.0 / (80.0 * self.real_fps())
+    }
+
     /// The end frame that makes a cue starting at `start` last `seconds` (rounded to a whole
     /// frame), within [`Self::max_frame`]. `None` for a time that is not finite or negative.
     pub fn end_for(self, start: u32, seconds: f64) -> Option<u32> {
