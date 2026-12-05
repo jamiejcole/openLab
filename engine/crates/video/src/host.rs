@@ -2656,7 +2656,11 @@ pub(crate) mod tests {
         let mut out = Vec::new();
         let flow = burst(first, &rx, &mut |m, out| h.step(m, out), &mut out);
         assert_eq!(flow, Flow::Continue);
-        assert_eq!(h.platform.presents, before + 1, "one frame for the three lines");
+        assert_eq!(
+            h.platform.presents,
+            before + 1,
+            "one frame for the three lines"
+        );
         let on: Vec<u64> = cues(&mut h, 1).iter().map(|c| c.0).collect();
         assert_eq!(on, vec![2], "the new picture, the old one gone");
     }

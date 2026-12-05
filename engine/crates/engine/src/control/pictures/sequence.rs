@@ -305,11 +305,7 @@ impl DocCx<'_> {
     }
 
     /// Sends the held stops `take` picks now, never before the sample they were dated.
-    fn release_stops_where(
-        &mut self,
-        take: impl Fn(&Held) -> bool,
-        panic_end: Option<SampleTime>,
-    ) {
+    fn release_stops_where(&mut self, take: impl Fn(&Held) -> bool, panic_end: Option<SampleTime>) {
         let now = self.now();
         let held = std::mem::take(&mut self.eng.pictures.sequence.stops);
         let (mine, rest): (Vec<_>, Vec<_>) = (held.into_iter()).partition(|h| take(h));
