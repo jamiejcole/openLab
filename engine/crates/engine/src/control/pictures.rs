@@ -271,6 +271,8 @@ struct Held {
     /// When its start began to wait: the hold limit counts from here.
     since: Option<SampleTime>,
     paused: bool,
+    /// The sequence its start belongs to (`Wait::group`): the sequence waits for its probe too.
+    group: Option<u64>,
 }
 
 /// Every open doc's pictures, and the clock the stage host was last told.
@@ -819,7 +821,10 @@ impl Engine {
             self.picture(ToStage::Unload { picture });
         }
         self.pictures.held.retain(|h| h.doc != doc);
-        self.pictures.sequence.drop_doc(doc);
+        // A picture whose stop was held may have left `live` on its end: it goes too.
+        for picture in self.pictures.sequence.drop_doc(doc) {
+            self.picture(ToStage::Unload { picture });
+        }
     }
 
     /// Test support: the stage host is told the clock now, before it draws for a probe.
@@ -1172,6 +1177,7 @@ impl DocCx<'_> {
                     start: None,
                     since: None,
                     paused: false,
+                    group: None,
                 }),
                 Err(Refused::Failed(why)) => self.picture_refused(cue, run, why, false, fx),
             },
@@ -1181,8 +1187,10 @@ impl DocCx<'_> {
                 at,
                 offset,
             } => {
+                let group = self.eng.pictures.sequence.batch();
                 if let Some(h) = self.eng.pictures.held_mut(doc, run) {
                     h.start = Some((at, offset));
+                    h.group = group;
                     return self.hold_start(cue, run, fx);
                 }
                 // A picture loaded on a file that has changed since (relinked, replaced, or
@@ -1208,6 +1216,7 @@ impl DocCx<'_> {
                                 start: Some((at, offset)),
                                 since: None,
                                 paused: false,
+                                group,
                             });
                             return self.hold_start(cue, run, fx);
                         }
@@ -1644,6 +1653,7 @@ impl DocCx<'_> {
                     start: (!wait.paused).then_some((at, position)),
                     since: None,
                     paused: wait.paused,
+                    group: None,
                 });
                 if !wait.paused {
                     self.hold_start(cue, run, fx);
@@ -1783,9 +1793,15 @@ impl DocCx<'_> {
                 }
             }
             if let (Some((at, offset)), false) = (h.start, h.paused) {
-                // From its head, as a held audio start: what it waited is late.
+                // From its head, as a held audio start: what it waited is late. It waits in
+                // its sequence, which goes once its file is open too.
                 let from = offset;
+                let was = self.eng.pictures.sequence.set_batch(h.group);
                 self.start_or_wait(h.cue, h.run, (at, offset), from, true, &mut fx);
+                self.eng.pictures.sequence.set_batch(was);
+                if let Some(group) = h.group {
+                    self.start_sequence_if_open(group, &mut fx);
+                }
             } else if h.paused && h.since.is_some() {
                 // A start paused before its file was known waits, paused, for its open: the
                 // resume plays it from where its action stood once the file is open.
@@ -1913,11 +1929,8 @@ impl DocCx<'_> {
             },
         );
         // A file suspected of a crash while it was opened ahead stays suspected in the run.
-        let file = match &load {
-            ToStage::Load { file, .. } => file.as_str(),
-            _ => "",
-        };
-        if let Some((count, since)) = self.eng.pictures.primes.take_suspicion(file)
+        let key = primes::prime_key(&load).unwrap_or_default();
+        if let Some((count, since)) = self.eng.pictures.primes.take_suspicion(&key)
             && let Some(l) = self.eng.pictures.live.get_mut(&id)
         {
             l.suspected = count;
@@ -2075,6 +2088,7 @@ impl DocCx<'_> {
                     start: Some((at, offset)),
                     since: None,
                     paused: false,
+                    group: self.eng.pictures.sequence.batch(),
                 });
                 return self.hold_start(cue, run, fx);
             }
@@ -3021,12 +3035,6 @@ impl DocCx<'_> {
                 return end;
             }
             l.ends = Some(end);
-            l.stop = Some(ToStage::Stop {
-                picture: id,
-                at,
-                fade: frames,
-                cut,
-            });
         }
         let stop = ToStage::Stop {
             picture: id,
@@ -3034,8 +3042,12 @@ impl DocCx<'_> {
             fade: frames,
             cut,
         };
-        // Stopped by a GO that starts other pictures: it leaves the stage after they play.
+        // Stopped by a GO that starts other pictures: it leaves the stage after they play (a
+        // new stage host is sent the stop only once it went, as it went).
         if !shown || !self.hold_stop(&stop) {
+            if let Some(l) = self.eng.pictures.live.get_mut(&id) {
+                l.stop = Some(stop.clone());
+            }
             self.eng.picture(stop);
         }
         end

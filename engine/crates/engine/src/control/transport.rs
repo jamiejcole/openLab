@@ -62,6 +62,11 @@ impl DocCx<'_> {
             self.feed(Input::Panic, now);
         }
         if let Some(scope) = scope {
+            // Stops held for a GO's pictures to open go with everything else, not after it.
+            if matches!(scope, Scope::All) {
+                let end = (self.doc.model.engine().panic_end()).filter(|e| panic && *e > now);
+                self.release_held_stops(end);
+            }
             self.silence_orphans(scope, now);
         }
         // QLab 5 manual p. 227: a panic takes down the black of every stage that keeps it,

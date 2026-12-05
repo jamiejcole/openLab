@@ -266,7 +266,8 @@ fn sounds(kind: &CueKind) -> bool {
     }
 }
 
-/// Cues whose picture is opened ahead: Video cues with a file and a stage.
+/// Cues whose picture is opened ahead: Video cues with a file and a stage, and Text cues with
+/// a stage (their picture is drawn by the stage host, which answers its open as a still's).
 fn pictures(kind: &CueKind) -> bool {
     matches!(
         kind,
@@ -274,7 +275,7 @@ fn pictures(kind: &CueKind) -> bool {
             media: Some(_),
             stage: Some(_),
             ..
-        }
+        } | CueKind::Text { stage: Some(_), .. }
     )
 }
 

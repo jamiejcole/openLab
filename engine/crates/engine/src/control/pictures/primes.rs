@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Video cues standing by (VID-03): the Video cues near each playhead (the cues whose sound
-//! is primed, their targets and armed hotkeys, in that order) have their pictures loaded on the
-//! stage host ahead, so the file is open and its first frame decoded before their GO. A prime
+//! Video and Text cues standing by (VID-03): the Video and Text cues near each playhead (the
+//! cues whose sound is primed, their targets and armed hotkeys, in that order) have their
+//! pictures loaded on the stage host ahead, so the file is open (or the text drawn) and its
+//! first frame ready before their GO. A prime
 //! is never drawn: a run's load from the same point (file, stage and start) takes it over
 //! instead of opening the file again; one that differs lets it go.
 //!
@@ -63,8 +64,8 @@ impl Primes {
         if self.unprimed.len() >= MAX_UNPRIMED {
             self.unprimed.clear();
         }
-        if let Some(file) = file_of(load) {
-            self.unprimed.insert(file.to_owned());
+        if let Some(key) = prime_key(load) {
+            self.unprimed.insert(key);
         }
     }
 
@@ -102,8 +103,8 @@ impl Primes {
     }
 }
 
-/// Whether two loads open the same file on the same stage at the same point (geometry, which
-/// follows edits, apart).
+/// Whether two loads open the same file (or a Text cue's same text) on the same stage at the
+/// same point (geometry, which follows edits, apart).
 fn same_point(a: &ToStage, b: &ToStage) -> bool {
     match (a, b) {
         (
@@ -112,6 +113,7 @@ fn same_point(a: &ToStage, b: &ToStage) -> bool {
                 file,
                 still,
                 offset,
+                text,
                 ..
             },
             ToStage::Load {
@@ -119,16 +121,26 @@ fn same_point(a: &ToStage, b: &ToStage) -> bool {
                 file: f,
                 still: st,
                 offset: o,
+                text: t,
                 ..
             },
-        ) => stage == s && file == f && still == st && offset.to_bits() == o.to_bits(),
+        ) => stage == s && file == f && still == st && offset.to_bits() == o.to_bits() && text == t,
         _ => false,
     }
 }
 
-fn file_of(load: &ToStage) -> Option<&str> {
+/// What a prime opens, as failures and crashes are counted against it: a Video cue's file, or
+/// a Text cue's drawn text (all its style; a NUL first, so never a path), which the next edit
+/// of that text frees.
+pub(super) fn prime_key(load: &ToStage) -> Option<String> {
     match load {
-        ToStage::Load { file, .. } => Some(file),
+        ToStage::Load {
+            text: Some(text), ..
+        } => Some(format!(
+            "\0text:{}",
+            serde_json::to_string(text).unwrap_or_default()
+        )),
+        ToStage::Load { file, .. } => Some(file.clone()),
         _ => None,
     }
 }
@@ -148,8 +160,8 @@ impl Engine {
         };
         p.opened = true;
         // Opened without a crash: not suspected any more.
-        if let Some(file) = file_of(&p.load) {
-            self.pictures.primes.suspected.remove(file);
+        if let Some(key) = prime_key(&p.load) {
+            self.pictures.primes.suspected.remove(&key);
         }
         if p.dropped {
             self.pictures.primes.by_id.remove(&picture);
@@ -175,9 +187,8 @@ impl Engine {
         let primes = &mut self.pictures.primes;
         let opening = (primes.by_id.values())
             .find(|p| p.opening())
-            .and_then(|p| file_of(&p.load))
-            .filter(|_| crashed)
-            .map(str::to_owned);
+            .and_then(|p| prime_key(&p.load))
+            .filter(|_| crashed);
         primes.forget_sent();
         opening
     }
@@ -189,7 +200,9 @@ impl Engine {
     /// host's restart limit, blacking out every stage each time).
     pub(super) fn bar_prime_file(&mut self, file: &str) {
         let primes = &mut self.pictures.primes;
-        primes.by_id.retain(|_, p| file_of(&p.load) != Some(file));
+        primes
+            .by_id
+            .retain(|_, p| prime_key(&p.load).as_deref() != Some(file));
         if primes.unprimed.len() >= MAX_UNPRIMED {
             primes.unprimed.clear();
         }
@@ -269,9 +282,9 @@ impl DocCx<'_> {
             let Ok((load, ..)) = self.picture_load(cue, 0) else {
                 continue;
             };
-            let refused = file_of(&load).is_some_and(|f| {
-                self.eng.pictures.primes.unprimed.contains(f)
-                    || self.doc.media.volume_stalled(Path::new(f))
+            let refused = prime_key(&load).is_some_and(|key| {
+                self.eng.pictures.primes.unprimed.contains(&key)
+                    || self.doc.media.volume_stalled(Path::new(&key))
             });
             if !refused {
                 want.push((cue, load));

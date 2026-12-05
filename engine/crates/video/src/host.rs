@@ -724,9 +724,9 @@ struct Monitor {
     closed: bool,
 }
 
-/// How far past the last clock message the stage host moves the clock on by itself: three of
-/// the engine's clock periods (it tells the clock at least every 10 ms), so one late tick does
-/// not stop a picture.
+/// How far past the last clock message the stage host moves the clock on by itself. The
+/// engine tells the clock at most every 10 ms and only as its device's blocks pass (about
+/// every 11 to 21 ms at 512 to 1024 frames), so this covers a block and a late wake.
 const CLOCK_HOLD: std::time::Duration = std::time::Duration::from_millis(30);
 
 /// What became of a picture's file on the platform.
@@ -861,6 +861,15 @@ impl<P: Platform> Host<P> {
         let (sample, rate) = self.now();
         match message {
             ToStage::Clock { sample, rate } => {
+                // The clock told again (before each play the engine sends it, several in one
+                // of its blocks alike): it runs on from when it was first told, never back, so
+                // a picture already drawn from a later sample is not hidden again.
+                if self
+                    .clock
+                    .is_some_and(|c| c.sample == sample && c.rate == rate)
+                {
+                    return;
+                }
                 // Drawn by the platform's own frame loop (or a probe), not on every clock.
                 self.clock = Some(Clock {
                     sample,
@@ -2539,6 +2548,27 @@ pub(crate) mod tests {
             1000 + 48 * 30,
             "a minute later: held at the cap"
         );
+    }
+
+    /// The same clock told twice (two plays in one engine block) keeps running from when it
+    /// was first told: the second does not take it back to that sample.
+    #[test]
+    fn the_same_clock_told_again_does_not_take_the_clock_back() {
+        let mut h = host(&["D"]);
+        h.platform.live = true;
+        let tell = |h: &mut Host<Fake>| {
+            send(
+                h,
+                ToStage::Clock {
+                    sample: 1000,
+                    rate: 48_000,
+                },
+            );
+        };
+        tell(&mut h);
+        let first = h.clock.map(|c| c.told);
+        tell(&mut h);
+        assert_eq!(h.clock.map(|c| c.told), first, "runs on from the first");
     }
 
     /// Two pictures on one stage: the later-started is drawn last (on top), whatever their ids.

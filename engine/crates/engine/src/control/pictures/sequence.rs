@@ -49,9 +49,24 @@ impl Sequences {
         self.batch
     }
 
-    /// A doc closed: its held stops go with its pictures.
-    pub(super) fn drop_doc(&mut self, doc: DocId) {
-        self.stops.retain(|(d, ..)| *d != doc);
+    /// Carries out what follows as part of sequence `batch` (a start its probe held, released
+    /// later): returns the batch before, to put back.
+    pub(super) fn set_batch(&mut self, batch: Option<u64>) -> Option<u64> {
+        std::mem::replace(&mut self.batch, batch)
+    }
+
+    /// A doc closed: its held stops go with its pictures. Returns the pictures they stopped.
+    pub(super) fn drop_doc(&mut self, doc: DocId) -> Vec<u64> {
+        let (mine, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut self.stops)
+            .into_iter()
+            .partition(|(d, ..)| *d == doc);
+        self.stops = rest;
+        (mine.into_iter())
+            .filter_map(|(.., stop)| match stop {
+                HeldStop::Picture(ToStage::Stop { picture, .. }) => Some(picture),
+                _ => None,
+            })
+            .collect()
     }
 }
 
@@ -99,6 +114,10 @@ impl DocCx<'_> {
     /// held. `false` while one still opens.
     pub(super) fn start_sequence_if_open(&mut self, group: u64, fx: &mut Effects) -> bool {
         let doc = self.doc.id;
+        // A member still waiting for its file's probe has not even begun to open.
+        if self.probing_in(group) {
+            return false;
+        }
         let opens = self.eng.opens_pictures();
         let mut members: Vec<(u64, Wait, CueId, RunId)> = Vec::new();
         for (id, l) in &self.eng.pictures.live {
@@ -134,6 +153,13 @@ impl DocCx<'_> {
         self.open_sounds(group, shift, fx);
         self.send_stops(group, shift, fx);
         true
+    }
+
+    /// Whether a start of sequence `group` waits for its file's probe (`Held`).
+    fn probing_in(&self, group: u64) -> bool {
+        let doc = self.doc.id;
+        (self.eng.pictures.held.iter())
+            .any(|h| h.doc == doc && h.group == Some(group) && h.start.is_some() && !h.paused)
     }
 
     /// Holds `stop` with the sequence of the call being carried out, if there is one: `false`
@@ -193,10 +219,58 @@ impl DocCx<'_> {
         for group in groups {
             let waits = (self.eng.pictures.live.values()).any(|l| {
                 l.doc == doc && l.wait.is_some_and(|w| w.group == Some(group) && !w.paused)
-            });
+            }) || self.probing_in(group);
             if !waits {
                 self.start_sequence_if_open(group, fx);
             }
+        }
+    }
+
+    /// A stop or reset of everything (`panic_end`: a Panic's, ending its fade there): this
+    /// doc's held stops go now, never before the sample they were dated. Under a Panic the
+    /// held sounds are left to it (it fades every voice, an orphan's too) and the held
+    /// pictures fade out with it, so nothing it would fade is cut.
+    pub(in crate::control) fn release_held_stops(&mut self, panic_end: Option<SampleTime>) {
+        let doc = self.doc.id;
+        let now = self.now();
+        let held = std::mem::take(&mut self.eng.pictures.sequence.stops);
+        let (mine, rest): (Vec<_>, Vec<_>) = (held.into_iter()).partition(|(d, ..)| *d == doc);
+        self.eng.pictures.sequence.stops = rest;
+        let mut commands = Vec::new();
+        for (.., stop) in mine {
+            match stop {
+                HeldStop::Picture(ToStage::Stop {
+                    picture,
+                    at,
+                    fade,
+                    cut,
+                }) => {
+                    let stop = match panic_end {
+                        Some(end) => ToStage::Stop {
+                            picture,
+                            at: now,
+                            fade: end.saturating_sub(now),
+                            cut: None,
+                        },
+                        None => ToStage::Stop {
+                            picture,
+                            at: at.max(now),
+                            fade,
+                            cut: cut.map(|c| c.max(now)),
+                        },
+                    };
+                    if let Some(l) = self.eng.pictures.live.get_mut(&picture) {
+                        l.stop = Some(stop.clone());
+                    }
+                    self.eng.picture(stop);
+                }
+                HeldStop::Picture(other) => self.eng.picture(other),
+                HeldStop::Sound(..) if panic_end.is_some() => {}
+                HeldStop::Sound(at, command) => commands.push((at.max(now), command)),
+            }
+        }
+        if !commands.is_empty() {
+            self.send_commands(commands);
         }
     }
 
