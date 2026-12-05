@@ -12,22 +12,92 @@
 //! panic, pause, resume or level change on it is carried out on that waiting start as on any
 //! (a stop ends it with nothing heard, a pause keeps it from starting until its resume, a level
 //! change is queued for its start), and the sequence lets it go (`Voices::open_gate`).
+//!
+//! The stops the same call makes of pictures already drawn and of sounds already playing (a
+//! Stop cue in the group) are held with it too, and sent after its plays, as late as they
+//! were, so nothing goes before what replaces it starts: the stage host draws once for each
+//! burst of lines it reads together, and a stop in a burst before the play's leaves a frame
+//! with neither picture (black, or the stage's background), for the whole open if the new
+//! picture's file is not open yet; a sound stopped on the GO's sample would leave silence for
+//! as long as the open. Read after the play, the old picture is under the new one (later
+//! started, on top) for that frame.
+//!
+//! A picture stop a later call makes (a Fade cue's stop when done, a Stop cue after a wait, the
+//! next GO) while a sequence still waits for a picture on the same stage is held with that
+//! sequence too, so the stage is not left empty until the new picture opens; that call's sound
+//! stops are held with it. No stop is held longer than `STOP_HOLD_LIMIT_S`: past it, an open
+//! that slow (a hung disk) no longer keeps up what the operator stopped; it goes then, the
+//! sequence still waiting. A picture whose stop is held is kept among those up, so the stage
+//! host is told the clock until that stop, once sent, is over.
 
+use openlab_audio::CommandKind;
 use openlab_core::{Action, CueId, RunId, SampleTime};
 
+use openlab_core::protocol::LogLevel;
+use openlab_core::{StageId, seconds_to_samples};
+
 use super::super::voices::{Effects, Env};
-use super::{DocCx, Wait};
+use super::{DocCx, DocId, ToStage, Wait, cue_stage};
+
+/// The most a stop is held for the sequence that replaces it (seconds).
+const STOP_HOLD_LIMIT_S: f64 = 2.0;
 
 #[derive(Default)]
 pub(in crate::control) struct Sequences {
     /// The sequence of the call being carried out, while it starts a picture.
     batch: Option<u64>,
     next: u64,
+    /// Stops held with a sequence.
+    stops: Vec<Held>,
+    /// The sequence a picture stop of the call being carried out (one that starts no picture)
+    /// was held with: that call's sound stops are held with it too.
+    later: Option<u64>,
+}
+
+/// A stop held with a sequence.
+struct Held {
+    doc: DocId,
+    group: u64,
+    /// When it was held, for `STOP_HOLD_LIMIT_S`.
+    since: SampleTime,
+    /// Made by the sequence's own call: it moves with the sequence's hold. A later call's
+    /// stop keeps its date (never before it is sent).
+    shifts: bool,
+    stop: HeldStop,
+}
+
+/// A stop held with a sequence.
+enum HeldStop {
+    /// A picture's `stop` line.
+    Picture(ToStage),
+    /// A sound's mixer stop, and its date.
+    Sound(SampleTime, CommandKind),
 }
 
 impl Sequences {
     pub(super) fn batch(&self) -> Option<u64> {
         self.batch
+    }
+
+    /// Carries out what follows as part of sequence `batch` (a start its probe held, released
+    /// later): returns the batch before, to put back.
+    pub(super) fn set_batch(&mut self, batch: Option<u64>) -> Option<u64> {
+        std::mem::replace(&mut self.batch, batch)
+    }
+
+    /// A doc closed: its held stops go with its pictures.
+    pub(super) fn drop_doc(&mut self, doc: DocId) {
+        self.stops.retain(|h| h.doc != doc);
+    }
+
+    /// The pictures whose stop is held.
+    pub(super) fn held_pictures(&self) -> Vec<u64> {
+        (self.stops.iter())
+            .filter_map(|h| match h.stop {
+                HeldStop::Picture(ToStage::Stop { picture, .. }) => Some(picture),
+                _ => None,
+            })
+            .collect()
     }
 }
 
@@ -43,6 +113,7 @@ impl DocCx<'_> {
         let starts = (actions.iter().zip(pictures))
             .any(|(a, p)| *p && matches!(a, Action::StartVoice { .. }));
         let seq = &mut self.eng.pictures.sequence;
+        seq.later = None;
         seq.batch = starts.then(|| {
             seq.next += 1;
             seq.next
@@ -54,9 +125,30 @@ impl DocCx<'_> {
     }
 
     /// After one call's picture actions: its sequence starts now if every picture in it is
-    /// open.
+    /// open. The call's sound stops are held with it, as its picture stops are (`hold_stop`);
+    /// a later call's are held with the sequence it held a picture stop with, so a scene
+    /// stopped after a wait keeps its sound as long as its picture.
     pub(in crate::control) fn end_sequence(&mut self, fx: &mut Effects) {
-        if let Some(group) = self.eng.pictures.sequence.batch.take() {
+        let seq = &mut self.eng.pictures.sequence;
+        let (group, shifts) = match (seq.batch.take(), seq.later.take()) {
+            (Some(group), _) => (group, true),
+            (None, Some(group)) => (group, false),
+            (None, None) => return,
+        };
+        let (doc, since) = (self.doc.id, self.now());
+        let (stops, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut fx.commands)
+            .into_iter()
+            .partition(|(_, c)| matches!(c, CommandKind::StopVoice { .. }));
+        fx.commands = rest;
+        let held = (stops.into_iter()).map(|(at, c)| Held {
+            doc,
+            group,
+            since,
+            shifts,
+            stop: HeldStop::Sound(at, c),
+        });
+        self.eng.pictures.sequence.stops.extend(held);
+        if shifts {
             self.start_sequence_if_open(group, fx);
         }
     }
@@ -67,6 +159,10 @@ impl DocCx<'_> {
     /// held. `false` while one still opens.
     pub(super) fn start_sequence_if_open(&mut self, group: u64, fx: &mut Effects) -> bool {
         let doc = self.doc.id;
+        // A member still waiting for its file's probe has not even begun to open.
+        if self.probing_in(group) {
+            return false;
+        }
         let opens = self.eng.opens_pictures();
         let mut members: Vec<(u64, Wait, CueId, RunId)> = Vec::new();
         for (id, l) in &self.eng.pictures.live {
@@ -85,8 +181,10 @@ impl DocCx<'_> {
             .chain(self.doc.voices.gated(group))
             .min();
         let Some(first) = first else {
-            // Only paused starts are left: they start on their resume.
+            // Only paused starts are left: they start on their resume. Nothing is waited for,
+            // so the stops go now.
             self.open_sounds(group, 0, fx);
+            self.send_stops(group, 0, fx);
             return false;
         };
         let shift = self.now().saturating_sub(first);
@@ -98,20 +196,166 @@ impl DocCx<'_> {
             self.play_from(cue, run, (w.at, w.offset), w.from, on, w.devamp, fx);
         }
         self.open_sounds(group, shift, fx);
+        self.send_stops(group, shift, fx);
         true
     }
 
+    /// Whether a start of sequence `group` waits for its file's probe (`Held`).
+    fn probing_in(&self, group: u64) -> bool {
+        let doc = self.doc.id;
+        (self.eng.pictures.held.iter())
+            .any(|h| h.doc == doc && h.group == Some(group) && h.start.is_some() && !h.paused)
+    }
+
+    /// Holds `stop` with the sequence of the call being carried out, if there is one, else
+    /// with a sequence of this doc still waiting for a picture on `stage`: `false` when there
+    /// is neither, to send it now.
+    pub(super) fn hold_stop(&mut self, stop: &ToStage, stage: Option<StageId>) -> bool {
+        let (doc, since) = (self.doc.id, self.now());
+        let (group, shifts) = match self.eng.pictures.sequence.batch {
+            Some(group) => (group, true),
+            None => match stage.and_then(|stage| self.waiting_on(stage)) {
+                Some(group) => {
+                    self.eng.pictures.sequence.later = Some(group);
+                    (group, false)
+                }
+                None => return false,
+            },
+        };
+        self.eng.pictures.sequence.stops.push(Held {
+            doc,
+            group,
+            since,
+            shifts,
+            stop: HeldStop::Picture(stop.clone()),
+        });
+        true
+    }
+
+    /// The earliest sequence of this doc with a start still waiting (for its open or its
+    /// file's probe, not paused) to show a picture on `stage`.
+    fn waiting_on(&self, stage: StageId) -> Option<u64> {
+        let doc = self.doc.id;
+        let pictures = &self.eng.pictures;
+        let opening = (pictures.live.values())
+            .filter(|l| l.doc == doc && l.stage() == Some(stage))
+            .filter_map(|l| l.wait.filter(|w| !w.paused)?.group);
+        let ws = self.doc.model.ws();
+        let probing = (pictures.held.iter())
+            .filter(|h| h.doc == doc && h.start.is_some() && !h.paused)
+            .filter(|h| ws.find_cue(h.cue).and_then(|c| cue_stage(&c.kind)) == Some(stage))
+            .filter_map(|h| h.group);
+        opening.chain(probing).min()
+    }
+
+    /// Sends the stops held with `group` after the sequence's plays, never before now: those
+    /// its own call made each `shift` after its dated sample (a picture's cut, where its action
+    /// ends anyway, stays), a later call's on its date.
+    fn send_stops(&mut self, group: u64, shift: SampleTime, fx: &mut Effects) {
+        let now = self.now();
+        let held = std::mem::take(&mut self.eng.pictures.sequence.stops);
+        let doc = self.doc.id;
+        let (mine, rest): (Vec<_>, Vec<_>) =
+            (held.into_iter()).partition(|h| h.doc == doc && h.group == group);
+        self.eng.pictures.sequence.stops = rest;
+        for h in mine {
+            let shift = if h.shifts { shift } else { 0 };
+            match h.stop {
+                HeldStop::Picture(mut stop) => {
+                    if let ToStage::Stop { at, .. } = &mut stop {
+                        *at = at.saturating_add(shift).max(now);
+                    }
+                    self.eng.send_held_stop(stop);
+                }
+                HeldStop::Sound(at, command) => {
+                    fx.commands
+                        .push((at.saturating_add(shift).max(now), command));
+                }
+            }
+        }
+    }
+
     /// Each tick: a sequence whose pictures have all gone (stopped, failed, or paused) lets its
-    /// held sounds go.
+    /// held sounds and stops go.
     pub(super) fn start_lone_sounds(&mut self, fx: &mut Effects) {
         let doc = self.doc.id;
-        for group in self.doc.voices.gated_groups() {
+        let mut groups = self.doc.voices.gated_groups();
+        self.release_stale_stops();
+        let stops = &self.eng.pictures.sequence.stops;
+        groups.extend((stops.iter()).filter(|h| h.doc == doc).map(|h| h.group));
+        groups.sort_unstable();
+        groups.dedup();
+        for group in groups {
             let waits = (self.eng.pictures.live.values()).any(|l| {
                 l.doc == doc && l.wait.is_some_and(|w| w.group == Some(group) && !w.paused)
-            });
+            }) || self.probing_in(group);
             if !waits {
                 self.start_sequence_if_open(group, fx);
             }
+        }
+    }
+
+    /// A stop or reset of everything (`panic_end`: a Panic's, ending its fade there): this
+    /// doc's held stops go now, never before the sample they were dated. Under a Panic the
+    /// held sounds are left to it (it fades every voice, an orphan's too) and the held
+    /// pictures fade out with it, so nothing it would fade is cut.
+    pub(in crate::control) fn release_held_stops(&mut self, panic_end: Option<SampleTime>) {
+        let doc = self.doc.id;
+        self.release_stops_where(|h| h.doc == doc, panic_end);
+    }
+
+    /// Stops held `STOP_HOLD_LIMIT_S` go now, their sequence still waiting.
+    fn release_stale_stops(&mut self) {
+        let doc = self.doc.id;
+        let limit = seconds_to_samples(STOP_HOLD_LIMIT_S, self.eng.rate);
+        let stale = self.now().saturating_sub(limit);
+        if (self.eng.pictures.sequence.stops.iter()).any(|h| h.doc == doc && h.since <= stale) {
+            self.log(
+                LogLevel::Warn,
+                format!("a cue's picture was slow to open: its GO's stops went after {STOP_HOLD_LIMIT_S} s"),
+            );
+            self.release_stops_where(|h| h.doc == doc && h.since <= stale, None);
+        }
+    }
+
+    /// Sends the held stops `take` picks now, never before the sample they were dated.
+    fn release_stops_where(&mut self, take: impl Fn(&Held) -> bool, panic_end: Option<SampleTime>) {
+        let now = self.now();
+        let held = std::mem::take(&mut self.eng.pictures.sequence.stops);
+        let (mine, rest): (Vec<_>, Vec<_>) = (held.into_iter()).partition(|h| take(h));
+        self.eng.pictures.sequence.stops = rest;
+        let mut commands = Vec::new();
+        for h in mine {
+            match h.stop {
+                HeldStop::Picture(ToStage::Stop {
+                    picture,
+                    at,
+                    fade,
+                    cut,
+                }) => {
+                    let stop = match panic_end {
+                        Some(end) => ToStage::Stop {
+                            picture,
+                            at: now,
+                            fade: end.saturating_sub(now),
+                            cut: None,
+                        },
+                        None => ToStage::Stop {
+                            picture,
+                            at: at.max(now),
+                            fade,
+                            cut: cut.map(|c| c.max(now)),
+                        },
+                    };
+                    self.eng.send_held_stop(stop);
+                }
+                HeldStop::Picture(other) => self.eng.picture(other),
+                HeldStop::Sound(..) if panic_end.is_some() => {}
+                HeldStop::Sound(at, command) => commands.push((at.max(now), command)),
+            }
+        }
+        if !commands.is_empty() {
+            self.send_commands(commands);
         }
     }
 

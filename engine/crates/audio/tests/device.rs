@@ -13,7 +13,7 @@ mod common;
 use common::*;
 use openlab_audio::{
     CallbackTime, ClockAnchor, Curve, Fade, HostError, Mixer, MixerConfig, MixerController,
-    OfflineRenderer, OutputHost, OutputSample, SCRATCH_FRAMES, StreamErrors,
+    OfflineRenderer, OutputHost, OutputSample, SCRATCH_FRAMES, StreamErrors, host_now_ns,
 };
 
 const FRAMES: usize = 6000;
@@ -295,6 +295,39 @@ fn a_playback_time_before_the_callback_gives_no_latency() {
         }),
     );
     assert_eq!(link.monitor().device_latency_seconds(), None);
+}
+
+/// The sample heard at a host time, from an anchor: on after the anchor's time, counted back
+/// before it (the samples still on their way to the output), never below zero.
+#[test]
+fn an_anchor_gives_the_sample_reaching_the_output_at_any_host_time() {
+    let a = ClockAnchor {
+        sample: 48_000,
+        host_ns: 2_000_000_000,
+    };
+    assert_eq!(a.sample_at(2_000_000_000, 48_000), 48_000);
+    assert_eq!(a.sample_at(2_010_000_000, 48_000), 48_480, "10 ms after");
+    assert_eq!(a.sample_at(1_975_000_000, 48_000), 46_800, "25 ms before");
+    assert_eq!(a.sample_at(0, 48_000), 0, "long before: not below zero");
+    let end = ClockAnchor {
+        sample: u64::MAX - 10,
+        host_ns: 0,
+    };
+    assert_eq!(end.sample_at(u64::MAX, 192_000), u64::MAX, "no overflow");
+}
+
+/// The host clock the audio timestamps are on can be read where it is known (macOS), and
+/// never runs back.
+#[test]
+fn the_host_clock_reads_on_macos_and_never_runs_back() {
+    let first = host_now_ns();
+    let second = host_now_ns();
+    if cfg!(target_os = "macos") {
+        let (first, second) = (first.unwrap(), second.unwrap());
+        assert!(first > 0 && second >= first, "{first} then {second}");
+    } else {
+        assert_eq!((first, second), (None, None));
+    }
 }
 
 /// The clock anchor (video follows it): each timed callback publishes the mixer sample its

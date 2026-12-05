@@ -271,6 +271,26 @@ struct Held {
     /// When its start began to wait: the hold limit counts from here.
     since: Option<SampleTime>,
     paused: bool,
+    /// The sequence its start belongs to (`Wait::group`): the sequence waits for its probe too.
+    group: Option<u64>,
+}
+
+impl Live {
+    /// The stage its load put it on.
+    fn stage(&self) -> Option<StageId> {
+        match &self.load {
+            ToStage::Load { stage, .. } => Some(*stage),
+            _ => None,
+        }
+    }
+}
+
+/// The stage a Video or Text cue shows its picture on.
+fn cue_stage(kind: &CueKind) -> Option<StageId> {
+    match kind {
+        CueKind::Video { stage, .. } | CueKind::Text { stage, .. } => *stage,
+        _ => None,
+    }
 }
 
 /// Every open doc's pictures, and the clock the stage host was last told.
@@ -280,6 +300,8 @@ pub(super) struct Pictures {
     live: BTreeMap<u64, Live>,
     held: Vec<Held>,
     clock_sent: Option<SampleTime>,
+    /// The latest clock told (`Engine::picture_sample`): the next is never behind it.
+    clock_told: SampleTime,
     /// Pictures opened ahead for the cues standing by.
     primes: primes::Primes,
     /// Cues started together that wait for a picture among them to open.
@@ -573,13 +595,22 @@ impl Engine {
         }
     }
 
+    /// The clock the stage host draws by: the sample the listener hears now
+    /// ([`Engine::heard`]), never behind the last one told, so a picture is never taken back
+    /// when the device's latency grows or the device changes (it holds instead).
+    fn picture_sample(&mut self) -> SampleTime {
+        let sample = self.heard().max(self.pictures.clock_told);
+        self.pictures.clock_told = sample;
+        sample
+    }
+
     /// Tells the stage host the clock now, when it moved far enough since it was last told
     /// (or `force`) and any picture is up.
     pub(super) fn picture_clock(&mut self, force: bool) {
         if self.pictures.live.is_empty() {
             return;
         }
-        let now = self.now();
+        let now = self.picture_sample();
         let every = u64::from(self.rate.get()) * CLOCK_EVERY_MS / 1000;
         if !force
             && self
@@ -787,12 +818,36 @@ impl Engine {
         }
     }
 
-    /// Pictures whose stop is over at `now` are forgotten.
-    pub(super) fn prune_pictures(&mut self, now: SampleTime) {
+    /// Sends a stop held with a sequence (`ToStage::Stop`, its date and fade as it goes). The
+    /// picture leaves the stage host when that stop is over, so its end moves there: it is
+    /// kept, and the clock kept going, until the stage host is told a clock past it.
+    fn send_held_stop(&mut self, stop: ToStage) {
+        if let ToStage::Stop {
+            picture, at, fade, ..
+        } = &stop
+            && let Some(l) = self.pictures.live.get_mut(picture)
+        {
+            let end = at.saturating_add(*fade);
+            l.ends = Some(l.ends.map_or(end, |e| e.max(end)));
+            // A new stage host is sent it as it went.
+            l.stop = Some(stop.clone());
+        }
+        self.picture(stop);
+    }
+
+    /// Pictures whose stop is over by the clock the stage host draws by (heard, so after the
+    /// engine's own clock by the device's latency) are forgotten. One whose stop is still held
+    /// stays: its stop has yet to go, and the clock must reach that stop's end.
+    pub(super) fn prune_pictures(&mut self) {
+        if self.pictures.live.is_empty() {
+            return;
+        }
+        let now = self.picture_sample();
         let before = self.pictures.live.len();
+        let held = self.pictures.sequence.held_pictures();
         self.pictures
             .live
-            .retain(|_, l| l.ends.is_none_or(|end| end >= now));
+            .retain(|id, l| held.contains(id) || l.ends.is_none_or(|end| end >= now));
         // The clock past their ends, so the stage host drops them now: with no picture left up
         // no more clocks go, and one held short of an end would keep its last frame drawn.
         if self.pictures.live.len() < before {
@@ -819,12 +874,13 @@ impl Engine {
             self.picture(ToStage::Unload { picture });
         }
         self.pictures.held.retain(|h| h.doc != doc);
+        self.pictures.sequence.drop_doc(doc);
     }
 
     /// Test support: the stage host is told the clock now, before it draws for a probe.
     #[cfg(feature = "test-support")]
     pub(super) fn picture_clock_now(&mut self) {
-        let now = self.now();
+        let now = self.picture_sample();
         self.pictures.clock_sent = Some(now);
         self.picture(ToStage::Clock {
             sample: now,
@@ -1171,6 +1227,7 @@ impl DocCx<'_> {
                     start: None,
                     since: None,
                     paused: false,
+                    group: None,
                 }),
                 Err(Refused::Failed(why)) => self.picture_refused(cue, run, why, false, fx),
             },
@@ -1180,8 +1237,10 @@ impl DocCx<'_> {
                 at,
                 offset,
             } => {
+                let group = self.eng.pictures.sequence.batch();
                 if let Some(h) = self.eng.pictures.held_mut(doc, run) {
                     h.start = Some((at, offset));
+                    h.group = group;
                     return self.hold_start(cue, run, fx);
                 }
                 // A picture loaded on a file that has changed since (relinked, replaced, or
@@ -1207,6 +1266,7 @@ impl DocCx<'_> {
                                 start: Some((at, offset)),
                                 since: None,
                                 paused: false,
+                                group,
                             });
                             return self.hold_start(cue, run, fx);
                         }
@@ -1643,6 +1703,7 @@ impl DocCx<'_> {
                     start: (!wait.paused).then_some((at, position)),
                     since: None,
                     paused: wait.paused,
+                    group: None,
                 });
                 if !wait.paused {
                     self.hold_start(cue, run, fx);
@@ -1782,9 +1843,15 @@ impl DocCx<'_> {
                 }
             }
             if let (Some((at, offset)), false) = (h.start, h.paused) {
-                // From its head, as a held audio start: what it waited is late.
+                // From its head, as a held audio start: what it waited is late. It waits in
+                // its sequence, which goes once its file is open too.
                 let from = offset;
+                let was = self.eng.pictures.sequence.set_batch(h.group);
                 self.start_or_wait(h.cue, h.run, (at, offset), from, true, &mut fx);
+                self.eng.pictures.sequence.set_batch(was);
+                if let Some(group) = h.group {
+                    self.start_sequence_if_open(group, &mut fx);
+                }
             } else if h.paused && h.since.is_some() {
                 // A start paused before its file was known waits, paused, for its open: the
                 // resume plays it from where its action stood once the file is open.
@@ -1912,11 +1979,8 @@ impl DocCx<'_> {
             },
         );
         // A file suspected of a crash while it was opened ahead stays suspected in the run.
-        let file = match &load {
-            ToStage::Load { file, .. } => file.as_str(),
-            _ => "",
-        };
-        if let Some((count, since)) = self.eng.pictures.primes.take_suspicion(file)
+        let key = primes::prime_key(&load).unwrap_or_default();
+        if let Some((count, since)) = self.eng.pictures.primes.take_suspicion(&key)
             && let Some(l) = self.eng.pictures.live.get_mut(&id)
         {
             l.suspected = count;
@@ -2074,6 +2138,7 @@ impl DocCx<'_> {
                     start: Some((at, offset)),
                     since: None,
                     paused: false,
+                    group: self.eng.pictures.sequence.batch(),
                 });
                 return self.hold_start(cue, run, fx);
             }
@@ -2992,11 +3057,15 @@ impl DocCx<'_> {
     /// is gone on. A playing picture whose action ends before that fade is over (its range's
     /// end, or the end of the pass a devamp stops it at) fades with its sound until then and
     /// is cut there, as its sound is, and its cue ends there too: a picture held on its last
-    /// frame would be the action's end drawn on.
+    /// frame would be the action's end drawn on. A stop made by a call that starts pictures, or
+    /// while a start waits to show one on its stage, is held with them (`hold_stop`).
     fn stop_picture(&mut self, id: u64, at: SampleTime, frames: SampleTime) -> SampleTime {
         let mut end = at.saturating_add(frames);
         let mut cut = None;
+        let mut shown = true;
+        let mut stage = None;
         if let Some(l) = self.eng.pictures.live.get_mut(&id) {
+            stage = l.stage();
             let playing = matches!(l.motion, Some((Some(_), _)));
             // Its plan's end on the engine's clock; none while it loops for ever or holds its
             // last frame (hold at end with no devamp to stop it).
@@ -3012,24 +3081,27 @@ impl DocCx<'_> {
             {
                 (end, cut) = (plan_end, Some(plan_end));
             }
-            l.wait = None;
+            // A start still waiting for its open has drawn nothing: its stop is never held.
+            shown = l.wait.take().is_none();
             if l.ends.is_some_and(|e| e <= end) {
                 return end;
             }
             l.ends = Some(end);
-            l.stop = Some(ToStage::Stop {
-                picture: id,
-                at,
-                fade: frames,
-                cut,
-            });
         }
-        self.eng.picture(ToStage::Stop {
+        let stop = ToStage::Stop {
             picture: id,
             at,
             fade: frames,
             cut,
-        });
+        };
+        // Stopped by a GO that starts other pictures: it leaves the stage after they play (a
+        // new stage host is sent the stop only once it went, as it went).
+        if !shown || !self.hold_stop(&stop, stage) {
+            if let Some(l) = self.eng.pictures.live.get_mut(&id) {
+                l.stop = Some(stop.clone());
+            }
+            self.eng.picture(stop);
+        }
         end
     }
 

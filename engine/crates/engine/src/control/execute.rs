@@ -224,9 +224,11 @@ impl DocCx<'_> {
                 self.picture_action(action, &mut fx);
             }
         }
-        self.end_sequence(&mut fx);
+        // A picture or sound whose cue's action is over in this call ends with the others its
+        // stops took: held with the call's sequence, if it starts pictures.
         self.end_pictures(actions);
-        self.end_sounds(actions);
+        self.end_sounds(actions, &mut fx);
+        self.end_sequence(&mut fx);
         for action in actions {
             match action {
                 Action::SetArmed { cue, armed: value } => {

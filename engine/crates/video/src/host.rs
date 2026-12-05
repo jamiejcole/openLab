@@ -724,9 +724,9 @@ struct Monitor {
     closed: bool,
 }
 
-/// How far past the last clock message the stage host moves the clock on by itself: three of
-/// the engine's clock periods (it tells the clock at least every 10 ms), so one late tick does
-/// not stop a picture.
+/// How far past the last clock message the stage host moves the clock on by itself. The
+/// engine tells the clock at most every 10 ms and only as its device's blocks pass (about
+/// every 11 to 21 ms at 512 to 1024 frames), so this covers a block and a late wake.
 const CLOCK_HOLD: std::time::Duration = std::time::Duration::from_millis(30);
 
 /// What became of a picture's file on the platform.
@@ -744,6 +744,8 @@ struct Clock {
     sample: u64,
     rate: u32,
     told: Instant,
+    /// Where it had run on to when told (live only): it never goes back behind it.
+    floor: u64,
 }
 
 /// What the host loop does after a message.
@@ -792,6 +794,9 @@ pub struct Host<P: Platform> {
     /// A failed picture was dropped since the stages were last drawn: the next poll draws them
     /// again, so its last frame never stays in a window.
     redraw_due: bool,
+    /// Picture lines are being read in a burst (`step`): each marks the stages to draw, drawn
+    /// once at its end, so one GO's pictures land on one frame.
+    deferring: bool,
     /// Monitor windows the engine asked for, by stage.
     monitors: BTreeMap<StageId, Monitor>,
 }
@@ -817,6 +822,7 @@ impl<P: Platform> Host<P> {
             silence_limit: ENGINE_SILENCE,
             app_connected: true,
             redraw_due: false,
+            deferring: false,
             monitors: BTreeMap::new(),
         }
     }
@@ -837,7 +843,7 @@ impl<P: Platform> Host<P> {
             Some(c) if self.platform.live() => {
                 let since = since.unwrap_or_default().min(CLOCK_HOLD);
                 let ran = since.as_secs_f64() * f64::from(c.rate);
-                (c.sample.saturating_add(ran as u64), c.rate)
+                (c.sample.saturating_add(ran as u64).max(c.floor), c.rate)
             }
             Some(c) => (c.sample, c.rate),
         }
@@ -861,11 +867,36 @@ impl<P: Platform> Host<P> {
         let (sample, rate) = self.now();
         match message {
             ToStage::Clock { sample, rate } => {
+                // The clock told again (before each play the engine sends it, several in one
+                // of its blocks alike): it runs on from when it was first told, never back, so
+                // a picture already drawn from a later sample is not hidden again.
+                if self
+                    .clock
+                    .is_some_and(|c| c.sample == sample && c.rate == rate)
+                {
+                    return;
+                }
+                // Run on past the clock now told (the engine held its clock while its device's
+                // latency rose): it holds there until the clock catches up rather than step back
+                // and hide a picture already drawn. A step back further than it can run on is
+                // the clock really going back, and is followed.
+                let ran = self.now().0;
+                let hold = (CLOCK_HOLD.as_secs_f64() * f64::from(rate)) as u64;
+                let floor = match self.clock {
+                    Some(c) if self.platform.live() && c.rate == rate => ran,
+                    _ => 0,
+                };
+                let floor = if floor > sample.saturating_add(hold) {
+                    0
+                } else {
+                    floor
+                };
                 // Drawn by the platform's own frame loop (or a probe), not on every clock.
                 self.clock = Some(Clock {
                     sample,
                     rate,
                     told: Instant::now(),
+                    floor,
                 });
                 return;
             }
@@ -1003,7 +1034,11 @@ impl<P: Platform> Host<P> {
             },
             _ => return,
         }
-        self.apply(out);
+        if self.deferring {
+            self.redraw_due = true;
+        } else {
+            self.apply(out);
+        }
     }
 
     /// Reports the pictures the platform opened, or could not open, decode or draw, since it
@@ -1034,7 +1069,8 @@ impl<P: Platform> Host<P> {
 
     /// Between messages: reports what became of pictures' files (an open that ended, a decode
     /// that failed or fell behind) and the monitor windows the operator closed.
-    pub fn poll(&mut self, out: &mut Vec<FromStage>) {
+    /// Returns whether it drew.
+    pub fn poll(&mut self, out: &mut Vec<FromStage>) -> bool {
         let now = Instant::now();
         self.platform.keep_keys_with_operator();
         self.check_silence(now, out);
@@ -1044,11 +1080,20 @@ impl<P: Platform> Host<P> {
         // tried again when due, likewise.
         let retry =
             (self.starved.values()).any(|&t| now.saturating_duration_since(t) >= SKIP_RETRY);
-        if self.redraw_due || retry {
+        let draw = self.redraw_due || retry;
+        if draw {
             self.apply(out);
         }
         for stage in self.platform.take_closed_monitors() {
             self.monitor_closed(stage, out);
+        }
+        draw
+    }
+
+    /// Draws what lines read in a burst changed (`step`), once.
+    pub fn draw_due(&mut self, out: &mut Vec<FromStage>) {
+        if self.redraw_due {
+            self.apply(out);
         }
     }
 
@@ -1095,10 +1140,16 @@ impl<P: Platform> Host<P> {
     /// goes, and a stage left with nothing to show is hidden or kept black.
     pub fn step(&mut self, message: Option<ToStage>, out: &mut Vec<FromStage>) -> Flow {
         match message {
-            Some(message) => self.handle(message, out),
+            Some(message) => {
+                self.deferring = true;
+                let flow = self.handle(message, out);
+                self.deferring = false;
+                flow
+            }
             None => {
-                self.poll(out);
-                self.redraw(out);
+                if !self.poll(out) {
+                    self.redraw(out);
+                }
                 Flow::Continue
             }
         }
@@ -1933,17 +1984,8 @@ pub fn serve(
     let mut answers = Vec::new();
     loop {
         let flow = match rx.recv_timeout(POLL_EVERY) {
-            Ok(Incoming::Message(message)) => handle(Some(message), &mut answers),
-            Ok(Incoming::Skipped(warning)) => {
-                answers.push(FromStage::Log {
-                    level: LinkLevel::Warn,
-                    message: warning,
-                });
-                Flow::Continue
-            }
-            Ok(Incoming::End) | Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-                return Flow::Quit;
-            }
+            Ok(incoming) => burst(incoming, &rx, &mut handle, &mut answers),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return Flow::Quit,
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => handle(None, &mut answers),
         };
         if write_all(output, &mut answers).is_err() {
@@ -1959,6 +2001,44 @@ pub fn serve(
             }
         }
     }
+}
+
+/// The most lines one burst handles before it draws.
+const MAX_BURST: usize = 256;
+
+/// Handles `first` and the lines already read after it (one GO's plays and stops come
+/// together), then draws once (`handle` with no message): a burst is one frame, so pictures
+/// started and stopped together change on the same frame, and none is presented between them.
+fn burst(
+    first: Incoming,
+    rx: &std::sync::mpsc::Receiver<Incoming>,
+    handle: &mut impl FnMut(Option<ToStage>, &mut Vec<FromStage>) -> Flow,
+    answers: &mut Vec<FromStage>,
+) -> Flow {
+    let mut next = Some(first);
+    let mut read = 0;
+    while let Some(incoming) = next.take() {
+        let flow = match incoming {
+            Incoming::Message(message) => handle(Some(message), answers),
+            Incoming::Skipped(warning) => {
+                answers.push(FromStage::Log {
+                    level: LinkLevel::Warn,
+                    message: warning,
+                });
+                Flow::Continue
+            }
+            Incoming::End => return Flow::Quit,
+        };
+        if flow != Flow::Continue {
+            return flow;
+        }
+        read += 1;
+        if read < MAX_BURST {
+            // Disconnected reads as empty: the next wait finds it.
+            next = rx.try_recv().ok();
+        }
+    }
+    handle(None, answers)
 }
 
 /// The reader thread: each line of `input` as a message, until it ends.
@@ -2539,6 +2619,99 @@ pub(crate) mod tests {
             1000 + 48 * 30,
             "a minute later: held at the cap"
         );
+    }
+
+    /// The engine holds its clock (the heard sample fell back after a latency rise) while the
+    /// stage host ran on past it: the next clock, behind where it ran to, holds the picture
+    /// there until it catches up, never steps back, so a picture drawn meanwhile stays drawn.
+    #[test]
+    fn a_clock_told_behind_where_it_ran_on_to_holds_and_never_steps_back() {
+        let mut h = host(&["D"]);
+        h.platform.live = true;
+        let tell = |h: &mut Host<Fake>, sample| {
+            send(
+                h,
+                ToStage::Clock {
+                    sample,
+                    rate: 48_000,
+                },
+            );
+        };
+        tell(&mut h, 1000);
+        // As if told 60 ms ago: it ran on to the cap.
+        let ago = std::time::Duration::from_millis(60);
+        if let Some(c) = h.clock.as_mut() {
+            c.told = c.told.checked_sub(ago).unwrap();
+        }
+        let ran = 1000 + 48 * 30;
+        assert_eq!(h.now().0, ran);
+        tell(&mut h, 1000 + 48 * 10);
+        let zero = Some(std::time::Duration::ZERO);
+        assert_eq!(h.now_after(zero).0, ran, "held where it ran to");
+        let after = Some(std::time::Duration::from_millis(25));
+        assert_eq!(h.now_after(after).0, 1000 + 48 * 35, "on again once past");
+    }
+
+    /// The same clock told twice (two plays in one engine block) keeps running from when it
+    /// was first told: the second does not take it back to that sample.
+    #[test]
+    fn the_same_clock_told_again_does_not_take_the_clock_back() {
+        let mut h = host(&["D"]);
+        h.platform.live = true;
+        let tell = |h: &mut Host<Fake>| {
+            send(
+                h,
+                ToStage::Clock {
+                    sample: 1000,
+                    rate: 48_000,
+                },
+            );
+        };
+        tell(&mut h);
+        let first = h.clock.map(|c| c.told);
+        tell(&mut h);
+        assert_eq!(h.clock.map(|c| c.told), first, "runs on from the first");
+    }
+
+    /// One GO's lines read together (the clock, a play and a stop) are handled before anything
+    /// is drawn, then drawn once: the new picture and the old one's going land on one frame,
+    /// and no frame is presented between them.
+    #[test]
+    fn lines_read_together_are_drawn_on_one_frame() {
+        let mut h = greeted(&["D"]);
+        send(&mut h, stages_msg(vec![stage(1, Some("D"), false)]));
+        clock(&mut h, 0);
+        load(&mut h, 1, 1);
+        load(&mut h, 2, 1);
+        send(&mut h, plain_play(1, 0, 0.0));
+        let before = h.platform.presents;
+        let (tx, rx) = std::sync::mpsc::sync_channel(8);
+        let lines = [
+            plain_play(2, 100, 0.0),
+            ToStage::Stop {
+                picture: 1,
+                at: 100,
+                fade: 0,
+                cut: None,
+            },
+        ];
+        for line in lines {
+            tx.send(Incoming::Message(line)).unwrap();
+        }
+        let first = Incoming::Message(ToStage::Clock {
+            sample: 100,
+            rate: 1000,
+        });
+        let mut out = Vec::new();
+        let flow = burst(first, &rx, &mut |m, out| h.step(m, out), &mut out);
+        assert_eq!(flow, Flow::Continue);
+        assert_eq!(
+            h.platform.presents,
+            before + 1,
+            "one frame for the three lines"
+        );
+        let on: Vec<u64> = cues(&mut h, 1).iter().map(|c| c.0).collect();
+        assert_eq!(on, vec![2], "the new picture, the old one gone");
     }
 
     /// Two pictures on one stage: the later-started is drawn last (on top), whatever their ids.

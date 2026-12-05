@@ -1003,7 +1003,7 @@ fn read_engine() {
                 .map_err(|e| format!("ignored a message from the engine: {e}")),
         };
         match message {
-            Ok(message) => DispatchQueue::main().exec_async(move || on_main(message)),
+            Ok(message) => queue_for_main(message),
             Err(warning) => send(vec![FromStage::Log {
                 level: LinkLevel::Warn,
                 message: warning,
@@ -1030,11 +1030,11 @@ fn frames() {
                 REDRAW_QUEUED.store(false, Ordering::Release);
                 let mut out = Vec::new();
                 HOST.with(|h| {
-                    if let Some(host) = h.borrow_mut().as_mut() {
-                        host.poll(&mut out);
-                        if host.playing() {
-                            host.redraw(&mut out);
-                        }
+                    if let Some(host) = h.borrow_mut().as_mut()
+                        && !host.poll(&mut out)
+                        && host.playing()
+                    {
+                        host.redraw(&mut out);
                     }
                 });
                 send(out);
@@ -1043,12 +1043,44 @@ fn frames() {
     }
 }
 
-fn on_main(message: ToStage) {
+/// Lines read and not yet handled on the main thread.
+static INBOX: std::sync::Mutex<Vec<ToStage>> = std::sync::Mutex::new(Vec::new());
+
+/// Queues `message` for the main thread, with one task to handle the queue at a time: the
+/// lines read while it waits (one GO's plays and stops come together) are handled together and
+/// drawn once, so they change on one frame.
+fn queue_for_main(message: ToStage) {
+    let first = match INBOX.lock() {
+        Ok(mut inbox) => {
+            inbox.push(message);
+            inbox.len() == 1
+        }
+        // A panic on the main thread while it held the queue: nothing more can be drawn.
+        Err(_) => end_now(),
+    };
+    if first {
+        DispatchQueue::main().exec_async(on_main);
+    }
+}
+
+fn on_main() {
+    let messages = match INBOX.lock() {
+        Ok(mut inbox) => std::mem::take(&mut *inbox),
+        Err(_) => end_now(),
+    };
     let mut out = Vec::new();
     let flow = HOST.with(|h| {
-        h.borrow_mut()
-            .as_mut()
-            .map(|host| host.handle(message, &mut out))
+        let mut h = h.borrow_mut();
+        let host = h.as_mut()?;
+        let mut flow = Flow::Continue;
+        for message in messages {
+            flow = host.step(Some(message), &mut out);
+            if flow != Flow::Continue {
+                break;
+            }
+        }
+        host.draw_due(&mut out);
+        Some(flow)
     });
     send(out);
     if flow == Some(Flow::Quit) {

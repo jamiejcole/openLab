@@ -123,7 +123,13 @@ struct State {
     silent_next_open: bool,
     /// Every open of this device fails, as a device another program holds does.
     refuse_opens: Option<String>,
+    /// The primary's callbacks carry timestamps: the host clock read at each, and how long
+    /// after it their first frame reaches the output (nanoseconds).
+    output_time: Option<(HostClock, u64)>,
 }
+
+/// A host clock in nanoseconds, as `ControlConfig::host_clock`.
+type HostClock = fn() -> Option<u64>;
 
 /// The stand-in host audio system, shared by the layer (device thread) and the test.
 pub struct Fake {
@@ -226,6 +232,12 @@ impl Fake {
         drop(held);
     }
 
+    /// The primary's callbacks from now on carry timestamps on host clock `clock`, their first
+    /// frame reaching the output `latency_ns` after the callback (a host's output latency).
+    pub fn set_output_time(&self, clock: HostClock, latency_ns: u64) {
+        self.state.lock().unwrap().output_time = Some((clock, latency_ns));
+    }
+
     /// Streams opened from now on call back with `frames` frames.
     pub fn set_block(&self, frames: u32) {
         self.state.lock().unwrap().block = frames;
@@ -325,13 +337,23 @@ impl Fake {
     /// channel count and interleaved frames.
     fn render(&self, frames: usize) -> Vec<(String, usize, Vec<f32>)> {
         let mut s = self.state.lock().unwrap();
+        let (primary, output_time) = (s.primary.clone(), s.output_time);
         s.live
             .iter_mut()
             .filter(|l| l.rendering)
             .map(|l| {
                 let ch = l.host.device_channels();
                 let mut buf = vec![0.0f32; l.frames_in(frames) * ch];
-                l.host.render(&mut buf, None);
+                let time = output_time
+                    .filter(|_| l.id == primary)
+                    .and_then(|(clock, latency)| {
+                        let at = clock()?;
+                        Some(openlab_audio::CallbackTime {
+                            callback_ns: at,
+                            playback_ns: at + latency,
+                        })
+                    });
+                l.host.render(&mut buf, time);
                 (l.id.clone(), ch, buf)
             })
             .collect()

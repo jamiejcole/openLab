@@ -28,7 +28,7 @@ use openlab_core::{
 };
 use openlab_engine::control::ControlConfig;
 use openlab_engine::control::offline::OfflineShow;
-use openlab_engine::stage::StageHostConfig;
+use openlab_engine::stage::{StageHostConfig, WriterGate};
 use openlab_engine::stage_probe::{PROBE_PROCESS_LIMIT, probe_file};
 use show::*;
 use uuid::Uuid;
@@ -1133,6 +1133,57 @@ fn go_plays_the_movie_from_its_first_frame_in_step_and_ends_at_its_last() {
     run_to(&mut s, at + samples(2.0) + BLOCK);
     expect_state(&s, 1, CueState::Idle, "");
     assert_eq!(shown(&mut s), None);
+    assert_eq!(s.control().pictures_live(), 0);
+}
+
+/// Flow (#933): a device whose sound reaches the listener 100 ms after it is rendered (its
+/// output latency) → GO: the stage shows the movie's frame for the sample being heard, not
+/// for the sample the engine schedules a block ahead: nothing until its first sound is heard,
+/// then in step with it, and its last frame until its last sound is heard. The latency grown
+/// mid-play holds the frame until the heard sound reaches it; the picture never goes back.
+#[test]
+fn the_picture_follows_the_sample_heard_through_the_devices_output_latency() {
+    let dir = tempfile::tempdir().unwrap();
+    let movie = movie!(dir.path(), "clip.mov", (100, 25));
+    let ws = workspace(vec![video_cue(1, Some(&movie))]);
+    let latency = Duration::from_millis(100);
+    let mut s = video_show_config(ws, &[], |_| {}, |c| c.output_latency = Some(latency));
+    let heard = |s: &OfflineShow, late: f64| s.rendered() - samples(late);
+    let at = go(&mut s);
+    run_to(&mut s, at + samples(0.05));
+    assert_eq!(shown(&mut s), None, "its first sound is not heard yet");
+    for want in [0.5, 1.0, 1.5] {
+        run_to(&mut s, at + samples(want));
+        let played = (heard(&s, 0.1) - at) as f64 / f64::from(RATE);
+        let ahead = (s.now() - at) as f64 / f64::from(RATE);
+        let frame = on_stage(&mut s, "playing");
+        assert_eq!(frame, frame_at(played), "heard {played} s in");
+        assert!(
+            frame_at(ahead) >= frame + 2,
+            "{frame}: not the frame a block ahead ({ahead} s)"
+        );
+    }
+    // Its latency grows by 200 ms: the frame holds, never back, until the heard sound is there.
+    let before = on_stage(&mut s, "before the latency grows");
+    s.control_mut()
+        .set_output_latency(Some(Duration::from_millis(300)));
+    for _ in 0..(samples(0.15) / BLOCK) {
+        s.run(BLOCK);
+        assert_eq!(on_stage(&mut s, "held"), before, "held, not taken back");
+    }
+    run_to(&mut s, at + samples(2.5));
+    let played = (heard(&s, 0.3) - at) as f64 / f64::from(RATE);
+    assert_eq!(on_stage(&mut s, "after"), frame_at(played), "{played} s");
+    // Four seconds long: the cue ends then, its last frame up until its last sound is heard.
+    run_to(&mut s, at + samples(4.0) + BLOCK);
+    expect_state(&s, 1, CueState::Idle, "ended at its length");
+    let played = (heard(&s, 0.3) - at) as f64 / f64::from(RATE);
+    assert_eq!(
+        on_stage(&mut s, "its last sound not heard yet"),
+        frame_at(played)
+    );
+    run_to(&mut s, at + samples(4.3) + 2 * BLOCK);
+    assert_eq!(shown(&mut s), None, "gone once its last sound is heard");
     assert_eq!(s.control().pictures_live(), 0);
 }
 
@@ -2352,13 +2403,27 @@ fn release_probe(path: &Path) {
 
 /// A show like `video_show_of` whose picture probes go through `gated_probe`.
 fn gated_video_show(cues: Vec<Cue>) -> OfflineShow {
-    let mut ws = workspace(cues);
+    gated_video_show_of(workspace(cues))
+}
+
+/// As `gated_video_show`, of a whole workspace.
+fn gated_video_show_of(ws: Workspace) -> OfflineShow {
+    gated_video_show_host(ws, |_| {})
+}
+
+/// As `gated_video_show_of`, its stage host set up by `host` too.
+fn gated_video_show_host(
+    mut ws: Workspace,
+    host: impl FnOnce(&mut StageHostConfig),
+) -> OfflineShow {
     let mut stage = Stage::new(stage_id(), "Stage 1", 1920, 1080);
     stage.keep_black = true;
     set_stages(&mut ws, vec![stage]);
     let mut c: ControlConfig = config(&ws);
     slow_media_ok(&mut c);
-    c.stage_host = Some(test_stage_host(&[]));
+    let mut h = test_stage_host(&[]);
+    host(&mut h);
+    c.stage_host = Some(h);
     c.picture_probe = Some(gated_probe);
     let mut s = OfflineShow::new(ws, mixer_config(), c).unwrap();
     s.set_settle_timeout(SETTLE);
@@ -8832,6 +8897,68 @@ fn picture_and_sound_stay_within_one_frame_on_a_second_device_100_ppm_off() {
     assert_eq!(s.control().live_voices(), 0);
 }
 
+/// The stand-in host clock of [`the_picture_on_a_device_with_output_latency_shows_the_frame_heard`]:
+/// moved by the test with each callback.
+static HOST_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn host_ns() -> Option<u64> {
+    Some(HOST_NS.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+/// Flow (#933) on a device: its callbacks say their first frame reaches the output 100 ms
+/// after the callback → GO on a movie: the stage shows the frame for the sample the listener
+/// hears then (the last callback's first frame, 100 ms back), not the one the engine schedules
+/// a block ahead. A device reporting a latency past a second has its picture put back by a
+/// second only.
+#[test]
+fn the_picture_on_a_device_with_output_latency_shows_the_frame_heard() {
+    let dir = tempfile::tempdir().unwrap();
+    let movie = movie!(dir.path(), "clip.mov", (100, 25));
+    let ws = workspace(vec![video_cue(1, Some(&movie))]);
+    let one = [("fake:1", "Fake 1", RATE)];
+    let mut s = device_video_show_with(ws, &one, &[(patch_id(), "Fake 1")], |c| {
+        c.host_clock = host_ns;
+    });
+    let block_ns = BLOCK * 1_000_000_000 / u64::from(RATE);
+    HOST_NS.store(5_000_000_000, std::sync::atomic::Ordering::Relaxed);
+    s.fake.set_output_time(host_ns, 100_000_000);
+    let step = |s: &mut show::device::DeviceShow| {
+        HOST_NS.fetch_add(block_ns, std::sync::atomic::Ordering::Relaxed);
+        s.step();
+    };
+    step(&mut s);
+    let at = s.now();
+    s.transport(TransportAction::Start { cue: id(1) });
+    for t in [0.5, 1.0, 1.5] {
+        while s.control().rendered() < at + samples(t) {
+            step(&mut s);
+        }
+        // The callback's first frame, heard 100 ms after it (the host clock stands at it).
+        let heard = s.control().rendered() - BLOCK - samples(0.1);
+        let played = (heard - at) as f64 / f64::from(RATE);
+        let frame = device_shown(&mut s).unwrap_or_else(|| panic!("{t} s: no picture"));
+        assert_eq!(frame, frame_at(played), "heard {played} s in");
+    }
+    // A device reporting ten seconds (a wrong figure): the picture is put back one second at
+    // most, so it still shows.
+    s.fake.set_output_time(host_ns, 10_000_000_000);
+    s.transport(TransportAction::Stop {
+        cue: id(1),
+        fade_out: None,
+    });
+    for _ in 0..(samples(0.2) / BLOCK) {
+        step(&mut s);
+    }
+    let at = s.now();
+    s.transport(TransportAction::Start { cue: id(1) });
+    while s.control().rendered() < at + samples(1.5) {
+        step(&mut s);
+    }
+    let played = (s.now() - samples(1.0) - at) as f64 / f64::from(RATE);
+    let frame = device_shown(&mut s).unwrap_or_else(|| panic!("no picture with 10 s"));
+    assert_eq!(frame, frame_at(played), "{played} s in");
+}
+
 /// A second device that was away (its counter stood while the master clock ran on) is no
 /// drift: a Video cue started on it once it is back is in step from its first second, its
 /// picture never moved by the time the device was away.
@@ -12119,4 +12246,461 @@ fn a_text_cue_turns_and_stacks_by_layer() {
     );
     set_geometry(&mut s, 1, serde_json::json!({"layer": 11}));
     assert_eq!(colours(&mut s, &point), vec![BLUE], "raised while playing");
+}
+
+// ---------------------------------------------------------------------------------------------
+// A GO that stops one picture and starts another (#933).
+
+/// Two timeline groups: 10 holds Video cue 1, 20 holds Video cue 3 and Stop cue 4 (no fade)
+/// aimed at cue 1, each Video cue showing `first` and `second`. With `sound`, group 10 also
+/// plays it (Audio cue 2, on output 0) and group 20 stops it (Stop cue 5, no fade).
+fn scene_change(first: &Path, second: &Path, sound: Option<&Path>) -> Workspace {
+    let group = |n: u128, children: Vec<Cue>| {
+        cue(
+            n,
+            CueKind::Group {
+                mode: openlab_core::GroupMode::Timeline,
+                children,
+            },
+        )
+    };
+    let stop = |n: u128, target: u128| {
+        cue(
+            n,
+            CueKind::Stop {
+                target: Some(id(target)),
+                fade_out: openlab_core::FadeSpec {
+                    duration: 0.0,
+                    curve: openlab_core::FadeCurve::Linear,
+                },
+            },
+        )
+    };
+    let mut one = vec![still_cue(1, first, None)];
+    let mut two = vec![still_cue(3, second, None), stop(4, 1)];
+    if let Some(sound) = sound {
+        one.push(audio(2, sound, 0));
+        two.push(stop(5, 2));
+    }
+    workspace(vec![group(10, one), group(20, two)])
+}
+
+/// The picture id and sample of each line of `lines` of type `kind` (`play`, `stop`).
+fn link_dates(lines: &[String], kind: &str) -> Vec<(usize, u64, u64)> {
+    (lines.iter().enumerate())
+        .filter_map(|(i, line)| {
+            let v: serde_json::Value = serde_json::from_str(line).ok()?;
+            let field = |name: &str| v.get(name).cloned().unwrap_or_default();
+            if field("type") != kind {
+                return None;
+            }
+            Some((i, field("picture").as_u64()?, field("at").as_u64()?))
+        })
+        .collect()
+}
+
+/// Flow (#933): two groups each showing the same still, the second's Stop cue aimed at the
+/// first's Video cue, the second's picture opened ahead → GO → the stage never draws a frame
+/// with neither picture. The stage host draws after every line it reads, so the second
+/// picture's play must reach it before the first's stop: a stop read first is a frame of the
+/// stage's black (#933 measured one in most GOs on a real display). Both are dated alike, and
+/// the stage shows the still on every block after the GO.
+#[test]
+fn two_groups_showing_the_same_still_go_never_draws_a_frame_with_neither_picture() {
+    let dir = tempfile::tempdir().unwrap();
+    let png = make(dir.path(), "card.png", "png", None);
+    let gate = WriterGate::default();
+    let mut s = video_show_host(scene_change(&png, &png, None), &[], |h| {
+        h.writer_gate = Some(gate.clone());
+    });
+    go(&mut s);
+    s.run(samples(0.5));
+    assert_eq!(on_stage(&mut s, "the first group's still"), 0);
+    assert!(
+        s.wait_for(|c| c.pictures_primed() == (1, 1)),
+        "{}",
+        seen(&s)
+    );
+    let first = link_dates(&gate.written(), "play");
+    let [(_, old, _)] = first[..] else {
+        panic!("one play for the first GO: {first:?}");
+    };
+    let from = gate.written().len();
+    let at = go(&mut s);
+    for _ in 0..(samples(0.2) / BLOCK) {
+        s.run(BLOCK);
+        assert_eq!(on_stage(&mut s, "after the second GO"), 0);
+    }
+    expect_state(&s, 1, CueState::Idle, "stopped by cue 4");
+    expect_state(&s, 3, CueState::Running, "");
+    let lines = gate.written().split_off(from);
+    let plays = link_dates(&lines, "play");
+    let stops = link_dates(&lines, "stop");
+    let ([(play, new, play_at)], [(stop, stopped, stop_at)]) = (&plays[..], &stops[..]) else {
+        panic!("one play and one stop for the second GO: {lines:#?}");
+    };
+    assert_eq!(*stopped, old, "the first picture is stopped");
+    assert_ne!(*new, old);
+    assert_eq!((*play_at, *stop_at), (at, at), "on the GO's sample");
+    assert!(play < stop, "the play is read before the stop: {lines:#?}");
+}
+
+/// Flow (#933): as above, the first group also playing a sound the second group's Stop cue
+/// stops, and the second group's picture still opening at the GO (its file on a slow disk, not
+/// opened ahead) → the first picture stays on the stage and its sound is heard until the
+/// second starts, then the second shows and the sound is silent; the stage is never black in
+/// between.
+#[test]
+fn a_still_opening_at_the_go_leaves_the_stopped_picture_and_sound_until_it_starts() {
+    let dir = tempfile::tempdir().unwrap();
+    let png = make(dir.path(), "card.png", "png", None);
+    let slow = dir.path().join("openlab-test-slow-open.png");
+    std::fs::copy(&png, &slow).unwrap();
+    let tone = wav(&dc(usize::try_from(samples(10.0)).unwrap(), 0.5));
+    let ws = scene_change(&png, &slow, Some(&tone));
+    let mut s = video_show_config(ws, &HAND_LIMITS, |_| {}, |c| c.prime_cues = 0);
+    go(&mut s);
+    s.run(samples(0.5));
+    assert_eq!(on_stage(&mut s, "the first group's still"), 0);
+    s.wait_for_pictures(false);
+    let at = go(&mut s);
+    run_to(&mut s, at + samples(0.3));
+    expect_state(&s, 1, CueState::Idle, "stopped by cue 4");
+    expect_state(&s, 2, CueState::Idle, "stopped by cue 5");
+    assert_eq!(s.control().pictures_waiting(), 1, "{}", seen(&s));
+    assert_eq!(
+        on_stage(&mut s, "while the second opens"),
+        0,
+        "the first picture is still up"
+    );
+    let heard = s.channel(0);
+    assert!(
+        heard[usize::try_from(at).unwrap()..]
+            .iter()
+            .all(|x| *x > 0.4),
+        "the sound plays on while the second opens"
+    );
+    s.control().advance_stage_media_clock(SLOW_OPEN_MS);
+    assert!(s.wait_for(|c| c.pictures_waiting() == 0), "{}", seen(&s));
+    s.wait_for_pictures(true);
+    let started = s.rendered();
+    for _ in 0..(samples(0.1) / BLOCK) {
+        s.run(BLOCK);
+        assert_eq!(on_stage(&mut s, "once the second starts"), 0);
+    }
+    let ended = started + samples(0.05);
+    assert!(
+        silent(&s, ended, s.rendered()),
+        "the sound stops with the second's start"
+    );
+    assert!(
+        s.wait_for(|c| c.pictures_live() == 1),
+        "only the second picture is left: {}",
+        seen(&s)
+    );
+}
+
+/// Flow (#933): as above, and the operator panics while the second picture still opens → the
+/// first group's sound, kept playing for the open, fades out over the panic time as every
+/// other sound would, never cut at once.
+#[test]
+fn a_panic_while_a_go_waits_for_its_picture_fades_the_sound_it_kept_playing() {
+    let dir = tempfile::tempdir().unwrap();
+    let png = make(dir.path(), "card.png", "png", None);
+    let slow = dir.path().join("openlab-test-slow-open.png");
+    std::fs::copy(&png, &slow).unwrap();
+    let tone = wav(&dc(usize::try_from(samples(10.0)).unwrap(), 0.5));
+    let mut ws = scene_change(&png, &slow, Some(&tone));
+    ws.settings.panic_duration = 1.0;
+    let mut s = video_show_config(ws, &HAND_LIMITS, |_| {}, |c| c.prime_cues = 0);
+    go(&mut s);
+    s.run(samples(0.5));
+    s.wait_for_pictures(false);
+    let at = go(&mut s);
+    run_to(&mut s, at + samples(0.2));
+    assert_eq!(s.control().pictures_waiting(), 1, "{}", seen(&s));
+    s.transport(TransportAction::Panic);
+    let panicked = s.rendered();
+    run_to(&mut s, panicked + samples(0.6));
+    let heard = s.channel(0);
+    let level = |t: f64| heard[usize::try_from(panicked + samples(t)).unwrap()];
+    assert!(level(0.25) > 0.1, "still fading 0.25 s in: {}", level(0.25));
+    assert!(level(0.5) > 0.0, "still fading 0.5 s in: {}", level(0.5));
+    assert!(
+        level(0.5) < level(0.1),
+        "falling: {} then {}",
+        level(0.1),
+        level(0.5)
+    );
+}
+
+/// Flow (#933): as above, the second group's Stop cue waiting 0.2 s before it stops the first
+/// picture, the second still opening then → the first picture stays on the stage until the
+/// second starts; the stage is never empty in between.
+#[test]
+fn a_stop_cue_after_a_wait_leaves_the_stopped_picture_until_the_one_still_opening_starts() {
+    let dir = tempfile::tempdir().unwrap();
+    let png = make(dir.path(), "card.png", "png", None);
+    let slow = dir.path().join("openlab-test-slow-open.png");
+    std::fs::copy(&png, &slow).unwrap();
+    let mut ws = scene_change(&png, &slow, None);
+    ws.find_cue_mut(id(4)).unwrap().pre_wait = 0.2;
+    let mut s = video_show_config(ws, &HAND_LIMITS, |_| {}, |c| c.prime_cues = 0);
+    go(&mut s);
+    s.run(samples(0.5));
+    s.wait_for_pictures(false);
+    let at = go(&mut s);
+    run_to(&mut s, at + samples(0.5));
+    expect_state(&s, 1, CueState::Idle, "stopped by cue 4");
+    assert_eq!(s.control().pictures_waiting(), 1, "{}", seen(&s));
+    assert_eq!(
+        on_stage(&mut s, "while the second opens"),
+        0,
+        "the first picture is still up"
+    );
+    s.control().advance_stage_media_clock(SLOW_OPEN_MS);
+    assert!(s.wait_for(|c| c.pictures_waiting() == 0), "{}", seen(&s));
+    s.wait_for_pictures(true);
+    for _ in 0..(samples(0.1) / BLOCK) {
+        s.run(BLOCK);
+        assert_eq!(on_stage(&mut s, "once the second starts"), 0);
+    }
+    assert!(
+        s.wait_for(|c| c.pictures_live() == 1),
+        "only the second picture is left: {}",
+        seen(&s)
+    );
+}
+
+/// #933 review: as above, the second group's Stop cues (one for the first picture, one for its
+/// sound) both waiting 0.2 s, the second picture's open hung → the sound plays on with the
+/// picture while the second opens, and goes 2 s after the Stop cues fired, never cut to
+/// silence at their wait.
+#[test]
+fn a_stop_cue_after_a_wait_keeps_the_stopped_sound_with_its_picture_no_longer_than_two_seconds() {
+    let dir = tempfile::tempdir().unwrap();
+    let png = make(dir.path(), "card.png", "png", None);
+    let slow = dir.path().join("openlab-test-slow-open.png");
+    std::fs::copy(&png, &slow).unwrap();
+    let tone = wav(&dc(usize::try_from(samples(10.0)).unwrap(), 0.5));
+    let mut ws = scene_change(&png, &slow, Some(&tone));
+    for n in [4, 5] {
+        ws.find_cue_mut(id(n)).unwrap().pre_wait = 0.2;
+    }
+    let mut s = video_show_config(ws, &HAND_LIMITS, |_| {}, |c| c.prime_cues = 0);
+    go(&mut s);
+    s.run(samples(0.5));
+    s.wait_for_pictures(false);
+    let at = go(&mut s);
+    run_to(&mut s, at + samples(2.6));
+    expect_state(&s, 2, CueState::Idle, "stopped by cue 5");
+    assert_eq!(s.control().pictures_waiting(), 1, "{}", seen(&s));
+    let heard = s.channel(0);
+    let from = usize::try_from(at).unwrap();
+    let to = usize::try_from(at + samples(2.1)).unwrap();
+    assert!(
+        heard[from..to].iter().all(|x| *x > 0.4),
+        "the sound plays on with the picture while the second opens"
+    );
+    assert!(
+        silent(&s, at + samples(2.35), s.rendered()),
+        "the sound went 2 s after the Stop cues"
+    );
+}
+
+/// Flow (#933): as above, the second picture's open hung (a stalled disk) → the first picture
+/// and its sound, stopped by the GO, go 2 s after it, the second still waiting; once the second
+/// opens it shows.
+#[test]
+fn a_hung_open_keeps_the_stopped_picture_and_sound_no_longer_than_two_seconds() {
+    let dir = tempfile::tempdir().unwrap();
+    let png = make(dir.path(), "card.png", "png", None);
+    let slow = dir.path().join("openlab-test-slow-open.png");
+    std::fs::copy(&png, &slow).unwrap();
+    let tone = wav(&dc(usize::try_from(samples(10.0)).unwrap(), 0.5));
+    let ws = scene_change(&png, &slow, Some(&tone));
+    let mut s = video_show_config(ws, &HAND_LIMITS, |_| {}, |c| c.prime_cues = 0);
+    go(&mut s);
+    s.run(samples(0.5));
+    s.wait_for_pictures(false);
+    let at = go(&mut s);
+    run_to(&mut s, at + samples(1.5));
+    assert_eq!(
+        on_stage(&mut s, "1.5 s in"),
+        0,
+        "the first picture is still up"
+    );
+    run_to(&mut s, at + samples(2.5));
+    assert_eq!(s.control().pictures_waiting(), 1, "{}", seen(&s));
+    assert_eq!(shown(&mut s), None, "the first picture went: {}", seen(&s));
+    let heard = s.channel(0);
+    assert!(
+        heard[usize::try_from(at + samples(1.5)).unwrap()] > 0.4,
+        "heard 1.5 s in"
+    );
+    assert!(
+        silent(&s, at + samples(2.1), s.rendered()),
+        "the sound went 2 s in"
+    );
+    s.control().advance_stage_media_clock(SLOW_OPEN_MS);
+    assert!(s.wait_for(|c| c.pictures_waiting() == 0), "{}", seen(&s));
+    s.wait_for_pictures(true);
+    s.run(BLOCK);
+    assert_eq!(on_stage(&mut s, "once the second starts"), 0);
+}
+
+/// Flow (#933): as above, the second group's Video cue just given a new file whose probe has
+/// not answered at the GO → the first picture stays on the stage and its sound plays on until
+/// the second picture is read and starts; the stage is never empty in between.
+#[test]
+fn a_go_waiting_for_its_new_files_probe_leaves_the_stopped_picture_and_sound_until_it_starts() {
+    let dir = tempfile::tempdir().unwrap();
+    let a = make(dir.path(), "a.png", "png", None);
+    let b = make(dir.path(), "b.png", "png", None);
+    let tone = wav(&dc(usize::try_from(samples(10.0)).unwrap(), 0.5));
+    let mut s = gated_video_show_of(scene_change(&a, &a, Some(&tone)));
+    go(&mut s);
+    s.run(samples(0.5));
+    assert_eq!(shown(&mut s), Some(0), "the first group's still");
+    GATED.lock().unwrap().push(b.clone());
+    set_media(&mut s, 3, &b);
+    let at = go(&mut s);
+    run_to(&mut s, at + samples(0.5));
+    expect_state(&s, 1, CueState::Idle, "stopped by cue 4");
+    assert_eq!(shown(&mut s), Some(0), "the first picture is still up");
+    let heard = s.channel(0);
+    assert!(
+        heard[usize::try_from(at).unwrap()..]
+            .iter()
+            .all(|x| *x > 0.4),
+        "the sound plays on while the second's file is read"
+    );
+    release_probe(&b);
+    s.settle_media();
+    assert!(s.wait_for(|c| c.pictures_waiting() == 0), "{}", seen(&s));
+    let started = s.rendered();
+    for _ in 0..(samples(0.1) / BLOCK) {
+        s.run(BLOCK);
+        assert_eq!(shown(&mut s), Some(0), "once the second starts");
+    }
+    assert!(
+        silent(&s, started + samples(0.05), s.rendered()),
+        "the sound stops with the second's start"
+    );
+    assert!(
+        s.wait_for(|c| c.pictures_live() == 1),
+        "only the second picture is left: {}",
+        seen(&s)
+    );
+}
+
+/// The latest clock told the stage host in `lines`.
+fn last_link_clock(lines: &[String]) -> Option<u64> {
+    (lines.iter())
+        .filter_map(|line| {
+            let v: serde_json::Value = serde_json::from_str(line).ok()?;
+            (v.get("type")? == "clock").then(|| v.get("sample")?.as_u64())?
+        })
+        .max()
+}
+
+/// The first group's still up and the second's cue given a new file whose probe is held, GO,
+/// then `meanwhile` (a Panic, the hold limit, the probe failing) lets the first picture's held
+/// stop go, with no new picture up to keep clocks going: the stage host, which draws by the clock it is told, is told a clock at or past
+/// the stop's end (its `at` and fade), so the stopped picture leaves the stage.
+fn a_held_stop_is_followed_by_a_clock_past_its_end(
+    meanwhile: impl FnOnce(&mut OfflineShow, &Path),
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let a = make(dir.path(), "a.png", "png", None);
+    let b = make(dir.path(), "b.png", "png", None);
+    let gate = WriterGate::default();
+    let mut s = gated_video_show_host(scene_change(&a, &a, None), |h| {
+        h.writer_gate = Some(gate.clone());
+    });
+    go(&mut s);
+    s.run(samples(0.5));
+    assert_eq!(shown(&mut s), Some(0), "the first group's still");
+    let from = gate.written().len();
+    GATED.lock().unwrap().push(b.clone());
+    set_media(&mut s, 3, &b);
+    go(&mut s);
+    meanwhile(&mut s, &b);
+    s.run(samples(5.0));
+    release_probe(&b);
+    let lines = gate.written().split_off(from);
+    let stops = link_dates(&lines, "stop");
+    let [(i, _, at)] = stops[..] else {
+        panic!("one stop: {lines:#?}");
+    };
+    let v: serde_json::Value = serde_json::from_str(lines.get(i).unwrap()).unwrap();
+    let end = at
+        + v.get("fade")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0);
+    let clock = last_link_clock(&lines).unwrap_or(0);
+    assert!(
+        clock >= end,
+        "the last clock told ({clock}) passes the stop's end ({end}): {lines:#?}"
+    );
+}
+
+/// #933 review: the operator panics while a GO waits for its picture's file to be read → the
+/// stopped picture fades out over the panic time and leaves the stage.
+#[test]
+fn a_panic_while_a_go_waits_for_its_probe_takes_the_stopped_picture_off_the_stage() {
+    a_held_stop_is_followed_by_a_clock_past_its_end(|s, _| {
+        s.run(samples(0.5));
+        s.transport(TransportAction::Panic);
+        s.run(samples(3.0));
+    });
+}
+
+/// #933 review: a GO's picture's file is read for longer than the hold limit → the stopped
+/// picture's stop goes then and it leaves the stage.
+#[test]
+fn a_probe_slower_than_the_hold_limit_takes_the_stopped_picture_off_the_stage() {
+    a_held_stop_is_followed_by_a_clock_past_its_end(|s, _| s.run(samples(3.0)));
+}
+
+/// #933 review: a GO's picture's file turns out unreadable → the stopped picture's stop goes
+/// and it leaves the stage.
+#[test]
+fn a_probe_that_fails_takes_the_stopped_picture_off_the_stage() {
+    a_held_stop_is_followed_by_a_clock_past_its_end(|s, b| {
+        s.run(samples(0.5));
+        std::fs::write(b, b"not a picture").unwrap();
+        release_probe(b);
+        s.settle_media();
+    });
+}
+
+/// Flow "GO a Text cue standing by": a Text cue at the playhead is drawn on the stage host ahead,
+/// as a Video cue's file is opened ahead, so its GO starts it on time with no wait for the
+/// stage host and no late-start notice; text edited after it was drawn ahead is drawn again,
+/// and the GO shows the edited text.
+#[test]
+fn a_text_cue_standing_by_starts_at_its_go_with_no_wait_and_shows_its_text_as_last_edited() {
+    let mut s = video_show(vec![text_cue(1, "H")]);
+    assert!(
+        s.wait_for(|c| c.pictures_primed() == (1, 1)),
+        "drawn ahead: {:?}",
+        s.control().pictures_primed()
+    );
+    set_geometry(&mut s, 1, serde_json::json!({ "text": "H\nH" }));
+    assert!(
+        s.wait_for(|c| c.pictures_primed() == (1, 1)),
+        "the edited text drawn ahead: {:?}",
+        s.control().pictures_primed()
+    );
+    s.wait_for_pictures(false);
+    notices(&mut s);
+    go(&mut s);
+    s.run(BLOCK);
+    assert_eq!(s.control().pictures_waiting(), 0, "started at its GO");
+    s.run(samples(0.2));
+    assert_eq!(notices(&mut s), Vec::<String>::new(), "no late start");
+    // Two lines of an `H` right-aligned in its 800 px picture: two runs of green down a stem.
+    let column = along_y(&mut s, 0.22, 0.78, 0.65, 60);
+    assert_eq!(runs_of(&column, GREEN), 2, "the edited text\n{column:?}");
 }

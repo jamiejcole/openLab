@@ -143,6 +143,64 @@ pub struct ClockAnchor {
     pub host_ns: u64,
 }
 
+impl ClockAnchor {
+    /// The mixer sample reaching the device output at host time `now_ns`, at `rate` frames a
+    /// second: before the anchor's time, the samples still on their way are counted back.
+    pub fn sample_at(&self, now_ns: u64, rate: u32) -> u64 {
+        let frames = |ns: u64| {
+            let f = u128::from(ns) * u128::from(rate) / 1_000_000_000;
+            u64::try_from(f).unwrap_or(u64::MAX)
+        };
+        match now_ns.checked_sub(self.host_ns) {
+            Some(after) => self.sample.saturating_add(frames(after)),
+            None => self.sample.saturating_sub(frames(self.host_ns - now_ns)),
+        }
+    }
+}
+
+/// The host's clock now, as [`CallbackTime`] counts it (nanoseconds), where it can be read:
+/// macOS, whose audio timestamps are its host time. `None` elsewhere.
+pub fn host_now_ns() -> Option<u64> {
+    host_clock::now_ns()
+}
+
+#[cfg(target_os = "macos")]
+mod host_clock {
+    #[repr(C)]
+    #[derive(Default)]
+    struct MachTimebaseInfo {
+        numer: u32,
+        denom: u32,
+    }
+
+    unsafe extern "C" {
+        fn mach_absolute_time() -> u64;
+        fn mach_timebase_info(info: *mut MachTimebaseInfo) -> i32;
+    }
+
+    /// Host time in nanoseconds, converted as the audio host converts its timestamps.
+    pub fn now_ns() -> Option<u64> {
+        let mut info = MachTimebaseInfo::default();
+        // SAFETY: `info` is a valid, writable `mach_timebase_info_data_t` (two `u32`s);
+        // `mach_timebase_info` only writes into it.
+        let rc = unsafe { mach_timebase_info(&mut info) };
+        if rc != 0 || info.denom == 0 {
+            return None;
+        }
+        // SAFETY: `mach_absolute_time` takes no arguments and has no preconditions.
+        let ticks = unsafe { mach_absolute_time() };
+        let ns = u128::from(ticks) * u128::from(info.numer) / u128::from(info.denom);
+        u64::try_from(ns).ok()
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+mod host_clock {
+    pub fn now_ns() -> Option<u64> {
+        None
+    }
+}
+
 /// The latest [`ClockAnchor`], written by the audio thread and read by any thread: a sequence
 /// lock of three atomics, so the writer never waits (three stores, no allocation, no lock, no
 /// syscall). An odd sequence means a write is in progress; a reader retries a bounded number of

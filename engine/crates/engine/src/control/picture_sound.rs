@@ -202,8 +202,8 @@ impl DocCx<'_> {
     /// go: a picture that failed takes its sound with it. A voice that ended by itself, or is
     /// already stopping to that sample, is not there to cut. A run the cue started since is
     /// left alone.
-    pub(super) fn end_sounds(&mut self, actions: &[Action]) {
-        let mut commands = Vec::new();
+    pub(super) fn end_sounds(&mut self, actions: &[Action], fx: &mut Effects) {
+        let commands = &mut fx.commands;
         for action in actions {
             let Action::StateChanged { cue, state, at } = *action else {
                 continue;
@@ -232,9 +232,6 @@ impl DocCx<'_> {
                     ));
                 }
             }
-        }
-        if !commands.is_empty() {
-            self.send_commands(commands);
         }
     }
 }
