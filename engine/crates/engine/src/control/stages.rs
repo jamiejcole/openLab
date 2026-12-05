@@ -1394,6 +1394,13 @@ impl Control {
         }
     }
 
+    /// Test support: the offline driver's output latency from now on
+    /// (`ControlConfig::output_latency`), as a device's that changed.
+    #[cfg(feature = "test-support")]
+    pub fn set_output_latency(&mut self, latency: Option<std::time::Duration>) {
+        self.eng.config.output_latency = latency;
+    }
+
     /// Test support: moves the stage host's media clock on by `ms` (one started with
     /// `--media-clock-by-hand`).
     #[cfg(feature = "test-support")]

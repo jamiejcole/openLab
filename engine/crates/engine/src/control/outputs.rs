@@ -311,6 +311,24 @@ impl Outputs {
         }
     }
 
+    /// The master sample the primary device's output gives the listener at host time `now_ns`
+    /// (`openlab_audio::host_now_ns`), from its latest clock anchor, never past what is
+    /// rendered. `None` while the master clock is not the primary's or the primary gives no
+    /// timestamps (a host without them, the offline driver, a virtual device).
+    pub fn heard_at(&self, now_ns: u64) -> Option<SampleTime> {
+        if self.clock != Clock::Primary || !self.primary.is_up() {
+            return None;
+        }
+        let Backend::Device(d) = &self.primary.backend else {
+            return None;
+        };
+        let anchor = d.info().monitor.clock_anchor()?;
+        let heard = anchor
+            .sample_at(now_ns, self.rate)
+            .saturating_add(self.offset);
+        Some(heard.min(self.rendered()))
+    }
+
     /// The master clock stands still: no device plays.
     pub fn is_frozen(&self) -> bool {
         matches!(self.clock, Clock::Frozen { .. })

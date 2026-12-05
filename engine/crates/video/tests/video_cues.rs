@@ -1136,6 +1136,57 @@ fn go_plays_the_movie_from_its_first_frame_in_step_and_ends_at_its_last() {
     assert_eq!(s.control().pictures_live(), 0);
 }
 
+/// Flow (#933): a device whose sound reaches the listener 100 ms after it is rendered (its
+/// output latency) → GO: the stage shows the movie's frame for the sample being heard, not
+/// for the sample the engine schedules a block ahead: nothing until its first sound is heard,
+/// then in step with it, and its last frame until its last sound is heard. The latency grown
+/// mid-play holds the frame until the heard sound reaches it; the picture never goes back.
+#[test]
+fn the_picture_follows_the_sample_heard_through_the_devices_output_latency() {
+    let dir = tempfile::tempdir().unwrap();
+    let movie = movie!(dir.path(), "clip.mov", (100, 25));
+    let ws = workspace(vec![video_cue(1, Some(&movie))]);
+    let latency = Duration::from_millis(100);
+    let mut s = video_show_config(ws, &[], |_| {}, |c| c.output_latency = Some(latency));
+    let heard = |s: &OfflineShow, late: f64| s.rendered() - samples(late);
+    let at = go(&mut s);
+    run_to(&mut s, at + samples(0.05));
+    assert_eq!(shown(&mut s), None, "its first sound is not heard yet");
+    for want in [0.5, 1.0, 1.5] {
+        run_to(&mut s, at + samples(want));
+        let played = (heard(&s, 0.1) - at) as f64 / f64::from(RATE);
+        let ahead = (s.now() - at) as f64 / f64::from(RATE);
+        let frame = on_stage(&mut s, "playing");
+        assert_eq!(frame, frame_at(played), "heard {played} s in");
+        assert!(
+            frame_at(ahead) >= frame + 2,
+            "{frame}: not the frame a block ahead ({ahead} s)"
+        );
+    }
+    // Its latency grows by 200 ms: the frame holds, never back, until the heard sound is there.
+    let before = on_stage(&mut s, "before the latency grows");
+    s.control_mut()
+        .set_output_latency(Some(Duration::from_millis(300)));
+    for _ in 0..(samples(0.15) / BLOCK) {
+        s.run(BLOCK);
+        assert_eq!(on_stage(&mut s, "held"), before, "held, not taken back");
+    }
+    run_to(&mut s, at + samples(2.5));
+    let played = (heard(&s, 0.3) - at) as f64 / f64::from(RATE);
+    assert_eq!(on_stage(&mut s, "after"), frame_at(played), "{played} s");
+    // Four seconds long: the cue ends then, its last frame up until its last sound is heard.
+    run_to(&mut s, at + samples(4.0) + BLOCK);
+    expect_state(&s, 1, CueState::Idle, "ended at its length");
+    let played = (heard(&s, 0.3) - at) as f64 / f64::from(RATE);
+    assert_eq!(
+        on_stage(&mut s, "its last sound not heard yet"),
+        frame_at(played)
+    );
+    run_to(&mut s, at + samples(4.3) + 2 * BLOCK);
+    assert_eq!(shown(&mut s), None, "gone once its last sound is heard");
+    assert_eq!(s.control().pictures_live(), 0);
+}
+
 /// The frame the clock has reached `played` seconds into a 25 fps movie.
 fn frame_at(played: f64) -> u16 {
     (played * 25.0 + 1e-9).floor() as u16
@@ -8836,6 +8887,68 @@ fn picture_and_sound_stay_within_one_frame_on_a_second_device_100_ppm_off() {
     assert_eq!(s.control().live_voices(), 0);
 }
 
+/// The stand-in host clock of [`the_picture_on_a_device_with_output_latency_shows_the_frame_heard`]:
+/// moved by the test with each callback.
+static HOST_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+fn host_ns() -> Option<u64> {
+    Some(HOST_NS.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+/// Flow (#933) on a device: its callbacks say their first frame reaches the output 100 ms
+/// after the callback → GO on a movie: the stage shows the frame for the sample the listener
+/// hears then (the last callback's first frame, 100 ms back), not the one the engine schedules
+/// a block ahead. A device reporting a latency past a second has its picture put back by a
+/// second only.
+#[test]
+fn the_picture_on_a_device_with_output_latency_shows_the_frame_heard() {
+    let dir = tempfile::tempdir().unwrap();
+    let movie = movie!(dir.path(), "clip.mov", (100, 25));
+    let ws = workspace(vec![video_cue(1, Some(&movie))]);
+    let one = [("fake:1", "Fake 1", RATE)];
+    let mut s = device_video_show_with(ws, &one, &[(patch_id(), "Fake 1")], |c| {
+        c.host_clock = host_ns;
+    });
+    let block_ns = BLOCK * 1_000_000_000 / u64::from(RATE);
+    HOST_NS.store(5_000_000_000, std::sync::atomic::Ordering::Relaxed);
+    s.fake.set_output_time(host_ns, 100_000_000);
+    let step = |s: &mut show::device::DeviceShow| {
+        HOST_NS.fetch_add(block_ns, std::sync::atomic::Ordering::Relaxed);
+        s.step();
+    };
+    step(&mut s);
+    let at = s.now();
+    s.transport(TransportAction::Start { cue: id(1) });
+    for t in [0.5, 1.0, 1.5] {
+        while s.control().rendered() < at + samples(t) {
+            step(&mut s);
+        }
+        // The callback's first frame, heard 100 ms after it (the host clock stands at it).
+        let heard = s.control().rendered() - BLOCK - samples(0.1);
+        let played = (heard - at) as f64 / f64::from(RATE);
+        let frame = device_shown(&mut s).unwrap_or_else(|| panic!("{t} s: no picture"));
+        assert_eq!(frame, frame_at(played), "heard {played} s in");
+    }
+    // A device reporting ten seconds (a wrong figure): the picture is put back one second at
+    // most, so it still shows.
+    s.fake.set_output_time(host_ns, 10_000_000_000);
+    s.transport(TransportAction::Stop {
+        cue: id(1),
+        fade_out: None,
+    });
+    for _ in 0..(samples(0.2) / BLOCK) {
+        step(&mut s);
+    }
+    let at = s.now();
+    s.transport(TransportAction::Start { cue: id(1) });
+    while s.control().rendered() < at + samples(1.5) {
+        step(&mut s);
+    }
+    let played = (s.now() - samples(1.0) - at) as f64 / f64::from(RATE);
+    let frame = device_shown(&mut s).unwrap_or_else(|| panic!("no picture with 10 s"));
+    assert_eq!(frame, frame_at(played), "{played} s in");
+}
+
 /// A second device that was away (its counter stood while the master clock ran on) is no
 /// drift: a Video cue started on it once it is back is in step from its first second, its
 /// picture never moved by the time the device was away.
@@ -12366,7 +12479,11 @@ fn a_hung_open_keeps_the_stopped_picture_and_sound_no_longer_than_two_seconds() 
     s.wait_for_pictures(false);
     let at = go(&mut s);
     run_to(&mut s, at + samples(1.5));
-    assert_eq!(on_stage(&mut s, "1.5 s in"), 0, "the first picture is still up");
+    assert_eq!(
+        on_stage(&mut s, "1.5 s in"),
+        0,
+        "the first picture is still up"
+    );
     run_to(&mut s, at + samples(2.5));
     assert_eq!(s.control().pictures_waiting(), 1, "{}", seen(&s));
     assert_eq!(shown(&mut s), None, "the first picture went: {}", seen(&s));

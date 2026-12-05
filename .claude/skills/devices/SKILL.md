@@ -71,6 +71,7 @@ Two layers. **Mechanism** is in `openlab-audio`: `negotiate.rs` (pure), `output.
 - **Latency:** `OutputStream::latency()`: `buffer_frames` (host buffer, else last callback size, else the requested size) and `device_seconds` (playback minus callback time from the last callback's timestamps, when usable; CoreAudio includes device latency and safety offset).
 - **Clock anchor** (`output.rs`, video follows it): the callback, when its `CallbackTime` has a known playback time and the host holds the mixer, writes `ClockAnchor { sample, host_ns }` (the mixer sample its buffer starts on, the host time that sample reaches the output). The writer is the audio thread only: a sequence lock of three atomics (odd sequence while writing, then sample and time, then even), so no allocation, lock or syscall.
 - `DeviceMonitor::clock_anchor()` reads it from any thread with at most `ANCHOR_READ_TRIES` (16) tries and never spins longer. `None` before the first timed callback, and when every try met a write in progress (ask again next tick). An unknown playback time (`u64::MAX`) leaves the last anchor in place.
+- `ClockAnchor::sample_at(now_ns, rate)` is the sample reaching the output at a host time; `host_now_ns()` reads the host clock the timestamps are on (macOS host time, as cpal converts it; `None` elsewhere). The control thread reads both for the picture clock (skill `video`). Tests: `an_anchor_gives_the_sample_reaching_the_output_at_any_host_time`, `the_host_clock_reads_on_macos_and_never_runs_back`.
 
 ## Mixer handoff
 

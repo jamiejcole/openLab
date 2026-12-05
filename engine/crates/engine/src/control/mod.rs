@@ -152,6 +152,11 @@ pub const DOC_TIMEOUT: Duration = Duration::from_secs(20);
 pub const SHUTDOWN_WAIT: Duration = Duration::from_secs(10);
 /// A probe worker stuck on one file this long is replaced.
 pub const PROBE_TIMEOUT: Duration = Duration::from_secs(30);
+/// The most the clock pictures are drawn by is put back for a device's output latency
+/// (seconds): past any wired or Bluetooth output, so a device reporting a wrong latency never
+/// keeps a picture from showing. An output slower still (a network speaker) has its picture
+/// ahead of its sound by the rest.
+pub const MAX_HEARD_LAG_S: f64 = 1.0;
 /// Feedback rounds one input may cause before the loop stops following them (a safety net; the
 /// cue engine bounds its own chains).
 const FEEDBACK_LIMIT: usize = 4096;
@@ -272,6 +277,9 @@ pub struct ControlConfig {
     pub push_log: bool,
     /// Process CPU seconds for `status` (tests inject a fake).
     pub cpu_probe: fn() -> Option<f64>,
+    /// The host clock the audio devices' timestamps are on (`openlab_audio::host_now_ns`;
+    /// tests inject a stand-in): what the sample heard is read at.
+    pub host_clock: fn() -> Option<u64>,
     /// What Network cues send through and host names are looked up with (tests inject a
     /// stand-in).
     pub net: NetTransport,
@@ -294,6 +302,10 @@ pub struct ControlConfig {
     /// whose media framework is slow).
     #[cfg(feature = "test-support")]
     pub picture_probe_limit: Duration,
+    /// Test support: the offline driver's sound taken as reaching the listener this long after
+    /// it is rendered, as a device's does by its output latency (pictures follow it).
+    #[cfg(feature = "test-support")]
+    pub output_latency: Option<Duration>,
     /// The virtual devices the backend's streams run on (`--virtual-device`): they answer the
     /// test-only `advance`, `lose_device`, `restore_device`, `set_default_device` and `drop_out` requests.
     #[cfg(feature = "test-support")]
@@ -338,6 +350,7 @@ impl ControlConfig {
             status: None,
             push_log: false,
             cpu_probe: crate::diag::cpu::process_cpu_seconds,
+            host_clock: openlab_audio::host_now_ns,
             net: NetTransport::default(),
             watch: watch::WatchConfig::default(),
             awake: None,
@@ -347,6 +360,8 @@ impl ControlConfig {
             picture_probe: None,
             #[cfg(feature = "test-support")]
             picture_probe_limit: crate::stage_probe::PROBE_PROCESS_LIMIT,
+            #[cfg(feature = "test-support")]
+            output_latency: None,
             #[cfg(feature = "test-support")]
             virtual_device: None,
         }
@@ -943,6 +958,33 @@ impl Engine {
             .rendered()
             .saturating_add(self.block)
             .max(self.now_floor)
+    }
+
+    /// The sample the listener hears now on the primary device: its latest clock anchor read
+    /// at the host's time (`ControlConfig::host_clock`, [`Outputs::heard_at`]), so after the scheduling time by a block and
+    /// a little more and by the device's output latency. The scheduling time where that is not
+    /// known (no timestamps, the offline driver, the primary away). Never more than
+    /// [`MAX_HEARD_LAG_S`] behind it, whatever a device reports.
+    fn heard(&self) -> SampleTime {
+        let now = self.now();
+        let heard = (self.config.host_clock)().and_then(|ns| self.outputs.heard_at(ns));
+        #[cfg(feature = "test-support")]
+        let heard = heard.or_else(|| self.offline_heard());
+        let lag = openlab_core::seconds_to_samples(MAX_HEARD_LAG_S, self.rate);
+        let floor = now.saturating_sub(lag);
+        heard.map_or(now, |h| h.min(now).max(floor))
+    }
+
+    /// Test support: the offline driver taken as a device whose sound reaches the listener
+    /// `ControlConfig::output_latency` after it is rendered.
+    #[cfg(feature = "test-support")]
+    fn offline_heard(&self) -> Option<SampleTime> {
+        let latency = self.config.output_latency?;
+        let Backend::Offline = self.outputs.primary().backend else {
+            return None;
+        };
+        let frames = latency.as_secs_f64() * f64::from(self.rate.get());
+        Some(self.rendered().saturating_sub(frames as SampleTime))
     }
 
     /// The master clock: samples of show time rendered ([`Outputs::rendered`]).

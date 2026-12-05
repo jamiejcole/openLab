@@ -55,8 +55,8 @@ impl Control {
         self.each_doc(|cx| cx.fonts_tick());
         self.eng.stages_alive();
         self.eng.answer_late_stand_backs();
+        self.eng.prune_pictures();
         let now = self.eng.now();
-        self.eng.prune_pictures(now);
         self.eng.try_held_back_pictures(now);
         if self.eng.trials_ended() {
             self.reprime();

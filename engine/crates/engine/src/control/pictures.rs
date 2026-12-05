@@ -300,6 +300,8 @@ pub(super) struct Pictures {
     live: BTreeMap<u64, Live>,
     held: Vec<Held>,
     clock_sent: Option<SampleTime>,
+    /// The latest clock told (`Engine::picture_sample`): the next is never behind it.
+    clock_told: SampleTime,
     /// Pictures opened ahead for the cues standing by.
     primes: primes::Primes,
     /// Cues started together that wait for a picture among them to open.
@@ -593,13 +595,22 @@ impl Engine {
         }
     }
 
+    /// The clock the stage host draws by: the sample the listener hears now
+    /// ([`Engine::heard`]), never behind the last one told, so a picture is never taken back
+    /// when the device's latency grows or the device changes (it holds instead).
+    fn picture_sample(&mut self) -> SampleTime {
+        let sample = self.heard().max(self.pictures.clock_told);
+        self.pictures.clock_told = sample;
+        sample
+    }
+
     /// Tells the stage host the clock now, when it moved far enough since it was last told
     /// (or `force`) and any picture is up.
     pub(super) fn picture_clock(&mut self, force: bool) {
         if self.pictures.live.is_empty() {
             return;
         }
-        let now = self.now();
+        let now = self.picture_sample();
         let every = u64::from(self.rate.get()) * CLOCK_EVERY_MS / 1000;
         if !force
             && self
@@ -807,8 +818,13 @@ impl Engine {
         }
     }
 
-    /// Pictures whose stop is over at `now` are forgotten.
-    pub(super) fn prune_pictures(&mut self, now: SampleTime) {
+    /// Pictures whose stop is over by the clock the stage host draws by (heard, so after the
+    /// engine's own clock by the device's latency) are forgotten.
+    pub(super) fn prune_pictures(&mut self) {
+        if self.pictures.live.is_empty() {
+            return;
+        }
+        let now = self.picture_sample();
         let before = self.pictures.live.len();
         self.pictures
             .live
@@ -848,7 +864,7 @@ impl Engine {
     /// Test support: the stage host is told the clock now, before it draws for a probe.
     #[cfg(feature = "test-support")]
     pub(super) fn picture_clock_now(&mut self) {
-        let now = self.now();
+        let now = self.picture_sample();
         self.pictures.clock_sent = Some(now);
         self.picture(ToStage::Clock {
             sample: now,
