@@ -12311,6 +12311,81 @@ fn a_panic_while_a_go_waits_for_its_picture_fades_the_sound_it_kept_playing() {
     );
 }
 
+/// Flow (#933): as above, the second group's Stop cue waiting 0.2 s before it stops the first
+/// picture, the second still opening then → the first picture stays on the stage until the
+/// second starts; the stage is never empty in between.
+#[test]
+fn a_stop_cue_after_a_wait_leaves_the_stopped_picture_until_the_one_still_opening_starts() {
+    let dir = tempfile::tempdir().unwrap();
+    let png = make(dir.path(), "card.png", "png", None);
+    let slow = dir.path().join("openlab-test-slow-open.png");
+    std::fs::copy(&png, &slow).unwrap();
+    let mut ws = scene_change(&png, &slow, None);
+    ws.find_cue_mut(id(4)).unwrap().pre_wait = 0.2;
+    let mut s = video_show_config(ws, &HAND_LIMITS, |_| {}, |c| c.prime_cues = 0);
+    go(&mut s);
+    s.run(samples(0.5));
+    s.wait_for_pictures(false);
+    let at = go(&mut s);
+    run_to(&mut s, at + samples(0.5));
+    expect_state(&s, 1, CueState::Idle, "stopped by cue 4");
+    assert_eq!(s.control().pictures_waiting(), 1, "{}", seen(&s));
+    assert_eq!(
+        on_stage(&mut s, "while the second opens"),
+        0,
+        "the first picture is still up"
+    );
+    s.control().advance_stage_media_clock(SLOW_OPEN_MS);
+    assert!(s.wait_for(|c| c.pictures_waiting() == 0), "{}", seen(&s));
+    s.wait_for_pictures(true);
+    for _ in 0..(samples(0.1) / BLOCK) {
+        s.run(BLOCK);
+        assert_eq!(on_stage(&mut s, "once the second starts"), 0);
+    }
+    assert!(
+        s.wait_for(|c| c.pictures_live() == 1),
+        "only the second picture is left: {}",
+        seen(&s)
+    );
+}
+
+/// Flow (#933): as above, the second picture's open hung (a stalled disk) → the first picture
+/// and its sound, stopped by the GO, go 2 s after it, the second still waiting; once the second
+/// opens it shows.
+#[test]
+fn a_hung_open_keeps_the_stopped_picture_and_sound_no_longer_than_two_seconds() {
+    let dir = tempfile::tempdir().unwrap();
+    let png = make(dir.path(), "card.png", "png", None);
+    let slow = dir.path().join("openlab-test-slow-open.png");
+    std::fs::copy(&png, &slow).unwrap();
+    let tone = wav(&dc(usize::try_from(samples(10.0)).unwrap(), 0.5));
+    let ws = scene_change(&png, &slow, Some(&tone));
+    let mut s = video_show_config(ws, &HAND_LIMITS, |_| {}, |c| c.prime_cues = 0);
+    go(&mut s);
+    s.run(samples(0.5));
+    s.wait_for_pictures(false);
+    let at = go(&mut s);
+    run_to(&mut s, at + samples(1.5));
+    assert_eq!(on_stage(&mut s, "1.5 s in"), 0, "the first picture is still up");
+    run_to(&mut s, at + samples(2.5));
+    assert_eq!(s.control().pictures_waiting(), 1, "{}", seen(&s));
+    assert_eq!(shown(&mut s), None, "the first picture went: {}", seen(&s));
+    let heard = s.channel(0);
+    assert!(
+        heard[usize::try_from(at + samples(1.5)).unwrap()] > 0.4,
+        "heard 1.5 s in"
+    );
+    assert!(
+        silent(&s, at + samples(2.1), s.rendered()),
+        "the sound went 2 s in"
+    );
+    s.control().advance_stage_media_clock(SLOW_OPEN_MS);
+    assert!(s.wait_for(|c| c.pictures_waiting() == 0), "{}", seen(&s));
+    s.wait_for_pictures(true);
+    s.run(BLOCK);
+    assert_eq!(on_stage(&mut s, "once the second starts"), 0);
+}
+
 /// Flow (#933): as above, the second group's Video cue just given a new file whose probe has
 /// not answered at the GO → the first picture stays on the stage and its sound plays on until
 /// the second picture is read and starts; the stage is never empty in between.

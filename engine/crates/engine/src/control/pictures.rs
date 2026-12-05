@@ -275,6 +275,24 @@ struct Held {
     group: Option<u64>,
 }
 
+impl Live {
+    /// The stage its load put it on.
+    fn stage(&self) -> Option<StageId> {
+        match &self.load {
+            ToStage::Load { stage, .. } => Some(*stage),
+            _ => None,
+        }
+    }
+}
+
+/// The stage a Video or Text cue shows its picture on.
+fn cue_stage(kind: &CueKind) -> Option<StageId> {
+    match kind {
+        CueKind::Video { stage, .. } | CueKind::Text { stage, .. } => *stage,
+        _ => None,
+    }
+}
+
 /// Every open doc's pictures, and the clock the stage host was last told.
 #[derive(Default)]
 pub(super) struct Pictures {
@@ -3007,13 +3025,15 @@ impl DocCx<'_> {
     /// is gone on. A playing picture whose action ends before that fade is over (its range's
     /// end, or the end of the pass a devamp stops it at) fades with its sound until then and
     /// is cut there, as its sound is, and its cue ends there too: a picture held on its last
-    /// frame would be the action's end drawn on. A stop made by a call that starts pictures is
-    /// held with them (`hold_stop`).
+    /// frame would be the action's end drawn on. A stop made by a call that starts pictures, or
+    /// while a start waits to show one on its stage, is held with them (`hold_stop`).
     fn stop_picture(&mut self, id: u64, at: SampleTime, frames: SampleTime) -> SampleTime {
         let mut end = at.saturating_add(frames);
         let mut cut = None;
         let mut shown = true;
+        let mut stage = None;
         if let Some(l) = self.eng.pictures.live.get_mut(&id) {
+            stage = l.stage();
             let playing = matches!(l.motion, Some((Some(_), _)));
             // Its plan's end on the engine's clock; none while it loops for ever or holds its
             // last frame (hold at end with no devamp to stop it).
@@ -3044,7 +3064,7 @@ impl DocCx<'_> {
         };
         // Stopped by a GO that starts other pictures: it leaves the stage after they play (a
         // new stage host is sent the stop only once it went, as it went).
-        if !shown || !self.hold_stop(&stop) {
+        if !shown || !self.hold_stop(&stop, stage) {
             if let Some(l) = self.eng.pictures.live.get_mut(&id) {
                 l.stop = Some(stop.clone());
             }
