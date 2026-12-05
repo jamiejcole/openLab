@@ -818,17 +818,36 @@ impl Engine {
         }
     }
 
+    /// Sends a stop held with a sequence (`ToStage::Stop`, its date and fade as it goes). The
+    /// picture leaves the stage host when that stop is over, so its end moves there: it is
+    /// kept, and the clock kept going, until the stage host is told a clock past it.
+    fn send_held_stop(&mut self, stop: ToStage) {
+        if let ToStage::Stop {
+            picture, at, fade, ..
+        } = &stop
+            && let Some(l) = self.pictures.live.get_mut(picture)
+        {
+            let end = at.saturating_add(*fade);
+            l.ends = Some(l.ends.map_or(end, |e| e.max(end)));
+            // A new stage host is sent it as it went.
+            l.stop = Some(stop.clone());
+        }
+        self.picture(stop);
+    }
+
     /// Pictures whose stop is over by the clock the stage host draws by (heard, so after the
-    /// engine's own clock by the device's latency) are forgotten.
+    /// engine's own clock by the device's latency) are forgotten. One whose stop is still held
+    /// stays: its stop has yet to go, and the clock must reach that stop's end.
     pub(super) fn prune_pictures(&mut self) {
         if self.pictures.live.is_empty() {
             return;
         }
         let now = self.picture_sample();
         let before = self.pictures.live.len();
+        let held = self.pictures.sequence.held_pictures();
         self.pictures
             .live
-            .retain(|_, l| l.ends.is_none_or(|end| end >= now));
+            .retain(|id, l| held.contains(id) || l.ends.is_none_or(|end| end >= now));
         // The clock past their ends, so the stage host drops them now: with no picture left up
         // no more clocks go, and one held short of an end would keep its last frame drawn.
         if self.pictures.live.len() < before {
@@ -855,10 +874,7 @@ impl Engine {
             self.picture(ToStage::Unload { picture });
         }
         self.pictures.held.retain(|h| h.doc != doc);
-        // A picture whose stop was held may have left `live` on its end: it goes too.
-        for picture in self.pictures.sequence.drop_doc(doc) {
-            self.picture(ToStage::Unload { picture });
-        }
+        self.pictures.sequence.drop_doc(doc);
     }
 
     /// Test support: the stage host is told the clock now, before it draws for a probe.

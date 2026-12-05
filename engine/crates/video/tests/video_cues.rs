@@ -2407,13 +2407,23 @@ fn gated_video_show(cues: Vec<Cue>) -> OfflineShow {
 }
 
 /// As `gated_video_show`, of a whole workspace.
-fn gated_video_show_of(mut ws: Workspace) -> OfflineShow {
+fn gated_video_show_of(ws: Workspace) -> OfflineShow {
+    gated_video_show_host(ws, |_| {})
+}
+
+/// As `gated_video_show_of`, its stage host set up by `host` too.
+fn gated_video_show_host(
+    mut ws: Workspace,
+    host: impl FnOnce(&mut StageHostConfig),
+) -> OfflineShow {
     let mut stage = Stage::new(stage_id(), "Stage 1", 1920, 1080);
     stage.keep_black = true;
     set_stages(&mut ws, vec![stage]);
     let mut c: ControlConfig = config(&ws);
     slow_media_ok(&mut c);
-    c.stage_host = Some(test_stage_host(&[]));
+    let mut h = test_stage_host(&[]);
+    host(&mut h);
+    c.stage_host = Some(h);
     c.picture_probe = Some(gated_probe);
     let mut s = OfflineShow::new(ws, mixer_config(), c).unwrap();
     s.set_settle_timeout(SETTLE);
@@ -12462,6 +12472,42 @@ fn a_stop_cue_after_a_wait_leaves_the_stopped_picture_until_the_one_still_openin
     );
 }
 
+/// #933 review: as above, the second group's Stop cues (one for the first picture, one for its
+/// sound) both waiting 0.2 s, the second picture's open hung → the sound plays on with the
+/// picture while the second opens, and goes 2 s after the Stop cues fired, never cut to
+/// silence at their wait.
+#[test]
+fn a_stop_cue_after_a_wait_keeps_the_stopped_sound_with_its_picture_no_longer_than_two_seconds() {
+    let dir = tempfile::tempdir().unwrap();
+    let png = make(dir.path(), "card.png", "png", None);
+    let slow = dir.path().join("openlab-test-slow-open.png");
+    std::fs::copy(&png, &slow).unwrap();
+    let tone = wav(&dc(usize::try_from(samples(10.0)).unwrap(), 0.5));
+    let mut ws = scene_change(&png, &slow, Some(&tone));
+    for n in [4, 5] {
+        ws.find_cue_mut(id(n)).unwrap().pre_wait = 0.2;
+    }
+    let mut s = video_show_config(ws, &HAND_LIMITS, |_| {}, |c| c.prime_cues = 0);
+    go(&mut s);
+    s.run(samples(0.5));
+    s.wait_for_pictures(false);
+    let at = go(&mut s);
+    run_to(&mut s, at + samples(2.6));
+    expect_state(&s, 2, CueState::Idle, "stopped by cue 5");
+    assert_eq!(s.control().pictures_waiting(), 1, "{}", seen(&s));
+    let heard = s.channel(0);
+    let from = usize::try_from(at).unwrap();
+    let to = usize::try_from(at + samples(2.1)).unwrap();
+    assert!(
+        heard[from..to].iter().all(|x| *x > 0.4),
+        "the sound plays on with the picture while the second opens"
+    );
+    assert!(
+        silent(&s, at + samples(2.35), s.rendered()),
+        "the sound went 2 s after the Stop cues"
+    );
+}
+
 /// Flow (#933): as above, the second picture's open hung (a stalled disk) → the first picture
 /// and its sound, stopped by the GO, go 2 s after it, the second still waiting; once the second
 /// opens it shows.
@@ -12546,6 +12592,87 @@ fn a_go_waiting_for_its_new_files_probe_leaves_the_stopped_picture_and_sound_unt
         "only the second picture is left: {}",
         seen(&s)
     );
+}
+
+/// The latest clock told the stage host in `lines`.
+fn last_link_clock(lines: &[String]) -> Option<u64> {
+    (lines.iter())
+        .filter_map(|line| {
+            let v: serde_json::Value = serde_json::from_str(line).ok()?;
+            (v.get("type")? == "clock").then(|| v.get("sample")?.as_u64())?
+        })
+        .max()
+}
+
+/// The first group's still up and the second's cue given a new file whose probe is held, GO,
+/// then `meanwhile` (a Panic, the hold limit, the probe failing) lets the first picture's held
+/// stop go, with no new picture up to keep clocks going: the stage host, which draws by the clock it is told, is told a clock at or past
+/// the stop's end (its `at` and fade), so the stopped picture leaves the stage.
+fn a_held_stop_is_followed_by_a_clock_past_its_end(
+    meanwhile: impl FnOnce(&mut OfflineShow, &Path),
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let a = make(dir.path(), "a.png", "png", None);
+    let b = make(dir.path(), "b.png", "png", None);
+    let gate = WriterGate::default();
+    let mut s = gated_video_show_host(scene_change(&a, &a, None), |h| {
+        h.writer_gate = Some(gate.clone());
+    });
+    go(&mut s);
+    s.run(samples(0.5));
+    assert_eq!(shown(&mut s), Some(0), "the first group's still");
+    let from = gate.written().len();
+    GATED.lock().unwrap().push(b.clone());
+    set_media(&mut s, 3, &b);
+    go(&mut s);
+    meanwhile(&mut s, &b);
+    s.run(samples(5.0));
+    release_probe(&b);
+    let lines = gate.written().split_off(from);
+    let stops = link_dates(&lines, "stop");
+    let [(i, _, at)] = stops[..] else {
+        panic!("one stop: {lines:#?}");
+    };
+    let v: serde_json::Value = serde_json::from_str(lines.get(i).unwrap()).unwrap();
+    let end = at
+        + v.get("fade")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0);
+    let clock = last_link_clock(&lines).unwrap_or(0);
+    assert!(
+        clock >= end,
+        "the last clock told ({clock}) passes the stop's end ({end}): {lines:#?}"
+    );
+}
+
+/// #933 review: the operator panics while a GO waits for its picture's file to be read → the
+/// stopped picture fades out over the panic time and leaves the stage.
+#[test]
+fn a_panic_while_a_go_waits_for_its_probe_takes_the_stopped_picture_off_the_stage() {
+    a_held_stop_is_followed_by_a_clock_past_its_end(|s, _| {
+        s.run(samples(0.5));
+        s.transport(TransportAction::Panic);
+        s.run(samples(3.0));
+    });
+}
+
+/// #933 review: a GO's picture's file is read for longer than the hold limit → the stopped
+/// picture's stop goes then and it leaves the stage.
+#[test]
+fn a_probe_slower_than_the_hold_limit_takes_the_stopped_picture_off_the_stage() {
+    a_held_stop_is_followed_by_a_clock_past_its_end(|s, _| s.run(samples(3.0)));
+}
+
+/// #933 review: a GO's picture's file turns out unreadable → the stopped picture's stop goes
+/// and it leaves the stage.
+#[test]
+fn a_probe_that_fails_takes_the_stopped_picture_off_the_stage() {
+    a_held_stop_is_followed_by_a_clock_past_its_end(|s, b| {
+        s.run(samples(0.5));
+        std::fs::write(b, b"not a picture").unwrap();
+        release_probe(b);
+        s.settle_media();
+    });
 }
 
 /// Flow "GO a Text cue standing by": a Text cue at the playhead is drawn on the stage host ahead,

@@ -15,17 +15,20 @@
 //!
 //! The stops the same call makes of pictures already drawn and of sounds already playing (a
 //! Stop cue in the group) are held with it too, and sent after its plays, as late as they
-//! were, so nothing goes before what replaces it starts: the stage host draws after every line
-//! it reads, and a stop it reads first leaves a frame with neither picture (black, or the
-//! stage's background) until the play's line comes, or until the new picture's file is open;
-//! a sound stopped on the GO's sample would leave silence for as long as the open. Read after
-//! the play, the old picture is under the new one (later started, on top) for that frame.
+//! were, so nothing goes before what replaces it starts: the stage host draws once for each
+//! burst of lines it reads together, and a stop in a burst before the play's leaves a frame
+//! with neither picture (black, or the stage's background), for the whole open if the new
+//! picture's file is not open yet; a sound stopped on the GO's sample would leave silence for
+//! as long as the open. Read after the play, the old picture is under the new one (later
+//! started, on top) for that frame.
 //!
 //! A picture stop a later call makes (a Fade cue's stop when done, a Stop cue after a wait, the
 //! next GO) while a sequence still waits for a picture on the same stage is held with that
-//! sequence too, so the stage is not left empty until the new picture opens. No stop is held
-//! longer than `STOP_HOLD_LIMIT_S`: past it, an open that slow (a hung disk) no longer keeps
-//! up what the operator stopped; it goes then, the sequence still waiting.
+//! sequence too, so the stage is not left empty until the new picture opens; that call's sound
+//! stops are held with it. No stop is held longer than `STOP_HOLD_LIMIT_S`: past it, an open
+//! that slow (a hung disk) no longer keeps up what the operator stopped; it goes then, the
+//! sequence still waiting. A picture whose stop is held is kept among those up, so the stage
+//! host is told the clock until that stop, once sent, is over.
 
 use openlab_audio::CommandKind;
 use openlab_core::{Action, CueId, RunId, SampleTime};
@@ -46,6 +49,9 @@ pub(in crate::control) struct Sequences {
     next: u64,
     /// Stops held with a sequence.
     stops: Vec<Held>,
+    /// The sequence a picture stop of the call being carried out (one that starts no picture)
+    /// was held with: that call's sound stops are held with it too.
+    later: Option<u64>,
 }
 
 /// A stop held with a sequence.
@@ -79,13 +85,14 @@ impl Sequences {
         std::mem::replace(&mut self.batch, batch)
     }
 
-    /// A doc closed: its held stops go with its pictures. Returns the pictures they stopped.
-    pub(super) fn drop_doc(&mut self, doc: DocId) -> Vec<u64> {
-        let (mine, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut self.stops)
-            .into_iter()
-            .partition(|h| h.doc == doc);
-        self.stops = rest;
-        (mine.into_iter())
+    /// A doc closed: its held stops go with its pictures.
+    pub(super) fn drop_doc(&mut self, doc: DocId) {
+        self.stops.retain(|h| h.doc != doc);
+    }
+
+    /// The pictures whose stop is held.
+    pub(super) fn held_pictures(&self) -> Vec<u64> {
+        (self.stops.iter())
             .filter_map(|h| match h.stop {
                 HeldStop::Picture(ToStage::Stop { picture, .. }) => Some(picture),
                 _ => None,
@@ -106,6 +113,7 @@ impl DocCx<'_> {
         let starts = (actions.iter().zip(pictures))
             .any(|(a, p)| *p && matches!(a, Action::StartVoice { .. }));
         let seq = &mut self.eng.pictures.sequence;
+        seq.later = None;
         seq.batch = starts.then(|| {
             seq.next += 1;
             seq.next
@@ -117,23 +125,30 @@ impl DocCx<'_> {
     }
 
     /// After one call's picture actions: its sequence starts now if every picture in it is
-    /// open.
+    /// open. The call's sound stops are held with it, as its picture stops are (`hold_stop`);
+    /// a later call's are held with the sequence it held a picture stop with, so a scene
+    /// stopped after a wait keeps its sound as long as its picture.
     pub(in crate::control) fn end_sequence(&mut self, fx: &mut Effects) {
-        if let Some(group) = self.eng.pictures.sequence.batch.take() {
-            // The call's sound stops are held with it, as its picture stops are (`hold_stop`).
-            let (doc, since) = (self.doc.id, self.now());
-            let (stops, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut fx.commands)
-                .into_iter()
-                .partition(|(_, c)| matches!(c, CommandKind::StopVoice { .. }));
-            fx.commands = rest;
-            let held = (stops.into_iter()).map(|(at, c)| Held {
-                doc,
-                group,
-                since,
-                shifts: true,
-                stop: HeldStop::Sound(at, c),
-            });
-            self.eng.pictures.sequence.stops.extend(held);
+        let seq = &mut self.eng.pictures.sequence;
+        let (group, shifts) = match (seq.batch.take(), seq.later.take()) {
+            (Some(group), _) => (group, true),
+            (None, Some(group)) => (group, false),
+            (None, None) => return,
+        };
+        let (doc, since) = (self.doc.id, self.now());
+        let (stops, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut fx.commands)
+            .into_iter()
+            .partition(|(_, c)| matches!(c, CommandKind::StopVoice { .. }));
+        fx.commands = rest;
+        let held = (stops.into_iter()).map(|(at, c)| Held {
+            doc,
+            group,
+            since,
+            shifts,
+            stop: HeldStop::Sound(at, c),
+        });
+        self.eng.pictures.sequence.stops.extend(held);
+        if shifts {
             self.start_sequence_if_open(group, fx);
         }
     }
@@ -200,7 +215,10 @@ impl DocCx<'_> {
         let (group, shifts) = match self.eng.pictures.sequence.batch {
             Some(group) => (group, true),
             None => match stage.and_then(|stage| self.waiting_on(stage)) {
-                Some(group) => (group, false),
+                Some(group) => {
+                    self.eng.pictures.sequence.later = Some(group);
+                    (group, false)
+                }
                 None => return false,
             },
         };
@@ -244,14 +262,10 @@ impl DocCx<'_> {
             let shift = if h.shifts { shift } else { 0 };
             match h.stop {
                 HeldStop::Picture(mut stop) => {
-                    if let ToStage::Stop { picture, at, .. } = &mut stop {
+                    if let ToStage::Stop { at, .. } = &mut stop {
                         *at = at.saturating_add(shift).max(now);
-                        // A new stage host is sent it as it went.
-                        if let Some(l) = self.eng.pictures.live.get_mut(picture) {
-                            l.stop = Some(stop.clone());
-                        }
                     }
-                    self.eng.picture(stop);
+                    self.eng.send_held_stop(stop);
                 }
                 HeldStop::Sound(at, command) => {
                     fx.commands
@@ -333,10 +347,7 @@ impl DocCx<'_> {
                             cut: cut.map(|c| c.max(now)),
                         },
                     };
-                    if let Some(l) = self.eng.pictures.live.get_mut(&picture) {
-                        l.stop = Some(stop.clone());
-                    }
-                    self.eng.picture(stop);
+                    self.eng.send_held_stop(stop);
                 }
                 HeldStop::Picture(other) => self.eng.picture(other),
                 HeldStop::Sound(..) if panic_end.is_some() => {}
