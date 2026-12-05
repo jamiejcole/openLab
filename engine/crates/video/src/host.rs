@@ -744,6 +744,8 @@ struct Clock {
     sample: u64,
     rate: u32,
     told: Instant,
+    /// Where it had run on to when told (live only): it never goes back behind it.
+    floor: u64,
 }
 
 /// What the host loop does after a message.
@@ -841,7 +843,7 @@ impl<P: Platform> Host<P> {
             Some(c) if self.platform.live() => {
                 let since = since.unwrap_or_default().min(CLOCK_HOLD);
                 let ran = since.as_secs_f64() * f64::from(c.rate);
-                (c.sample.saturating_add(ran as u64), c.rate)
+                (c.sample.saturating_add(ran as u64).max(c.floor), c.rate)
             }
             Some(c) => (c.sample, c.rate),
         }
@@ -874,11 +876,27 @@ impl<P: Platform> Host<P> {
                 {
                     return;
                 }
+                // Run on past the clock now told (the engine held its clock while its device's
+                // latency rose): it holds there until the clock catches up rather than step back
+                // and hide a picture already drawn. A step back further than it can run on is
+                // the clock really going back, and is followed.
+                let ran = self.now().0;
+                let hold = (CLOCK_HOLD.as_secs_f64() * f64::from(rate)) as u64;
+                let floor = match self.clock {
+                    Some(c) if self.platform.live() && c.rate == rate => ran,
+                    _ => 0,
+                };
+                let floor = if floor > sample.saturating_add(hold) {
+                    0
+                } else {
+                    floor
+                };
                 // Drawn by the platform's own frame loop (or a probe), not on every clock.
                 self.clock = Some(Clock {
                     sample,
                     rate,
                     told: Instant::now(),
+                    floor,
                 });
                 return;
             }
@@ -2601,6 +2619,37 @@ pub(crate) mod tests {
             1000 + 48 * 30,
             "a minute later: held at the cap"
         );
+    }
+
+    /// The engine holds its clock (the heard sample fell back after a latency rise) while the
+    /// stage host ran on past it: the next clock, behind where it ran to, holds the picture
+    /// there until it catches up, never steps back, so a picture drawn meanwhile stays drawn.
+    #[test]
+    fn a_clock_told_behind_where_it_ran_on_to_holds_and_never_steps_back() {
+        let mut h = host(&["D"]);
+        h.platform.live = true;
+        let tell = |h: &mut Host<Fake>, sample| {
+            send(
+                h,
+                ToStage::Clock {
+                    sample,
+                    rate: 48_000,
+                },
+            );
+        };
+        tell(&mut h, 1000);
+        // As if told 60 ms ago: it ran on to the cap.
+        let ago = std::time::Duration::from_millis(60);
+        if let Some(c) = h.clock.as_mut() {
+            c.told = c.told.checked_sub(ago).unwrap();
+        }
+        let ran = 1000 + 48 * 30;
+        assert_eq!(h.now().0, ran);
+        tell(&mut h, 1000 + 48 * 10);
+        let zero = Some(std::time::Duration::ZERO);
+        assert_eq!(h.now_after(zero).0, ran, "held where it ran to");
+        let after = Some(std::time::Duration::from_millis(25));
+        assert_eq!(h.now_after(after).0, 1000 + 48 * 35, "on again once past");
     }
 
     /// The same clock told twice (two plays in one engine block) keeps running from when it
