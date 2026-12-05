@@ -819,6 +819,7 @@ impl Engine {
             self.picture(ToStage::Unload { picture });
         }
         self.pictures.held.retain(|h| h.doc != doc);
+        self.pictures.sequence.drop_doc(doc);
     }
 
     /// Test support: the stage host is told the clock now, before it draws for a probe.
@@ -2992,10 +2993,12 @@ impl DocCx<'_> {
     /// is gone on. A playing picture whose action ends before that fade is over (its range's
     /// end, or the end of the pass a devamp stops it at) fades with its sound until then and
     /// is cut there, as its sound is, and its cue ends there too: a picture held on its last
-    /// frame would be the action's end drawn on.
+    /// frame would be the action's end drawn on. A stop made by a call that starts pictures is
+    /// held with them (`hold_stop`).
     fn stop_picture(&mut self, id: u64, at: SampleTime, frames: SampleTime) -> SampleTime {
         let mut end = at.saturating_add(frames);
         let mut cut = None;
+        let mut shown = true;
         if let Some(l) = self.eng.pictures.live.get_mut(&id) {
             let playing = matches!(l.motion, Some((Some(_), _)));
             // Its plan's end on the engine's clock; none while it loops for ever or holds its
@@ -3012,7 +3015,8 @@ impl DocCx<'_> {
             {
                 (end, cut) = (plan_end, Some(plan_end));
             }
-            l.wait = None;
+            // A start still waiting for its open has drawn nothing: its stop is never held.
+            shown = l.wait.take().is_none();
             if l.ends.is_some_and(|e| e <= end) {
                 return end;
             }
@@ -3024,12 +3028,16 @@ impl DocCx<'_> {
                 cut,
             });
         }
-        self.eng.picture(ToStage::Stop {
+        let stop = ToStage::Stop {
             picture: id,
             at,
             fade: frames,
             cut,
-        });
+        };
+        // Stopped by a GO that starts other pictures: it leaves the stage after they play.
+        if !shown || !self.hold_stop(&stop) {
+            self.eng.picture(stop);
+        }
         end
     }
 

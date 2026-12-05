@@ -12,22 +12,36 @@
 //! panic, pause, resume or level change on it is carried out on that waiting start as on any
 //! (a stop ends it with nothing heard, a pause keeps it from starting until its resume, a level
 //! change is queued for its start), and the sequence lets it go (`Voices::open_gate`).
+//!
+//! The stops of pictures already drawn that the same call makes (a Stop cue in the group, the
+//! old cue of a crossfade) are held with it too, and sent after its plays, as late as they
+//! were: the stage host draws after every line it reads, and a stop it reads first leaves a
+//! frame with neither picture (black, or the stage's background) until the play's line comes,
+//! or until the new picture's file is open. Read after the play, the old picture is under the
+//! new one (later started, on top) for that frame instead.
 
 use openlab_core::{Action, CueId, RunId, SampleTime};
 
 use super::super::voices::{Effects, Env};
-use super::{DocCx, Wait};
+use super::{DocCx, DocId, ToStage, Wait};
 
 #[derive(Default)]
 pub(in crate::control) struct Sequences {
     /// The sequence of the call being carried out, while it starts a picture.
     batch: Option<u64>,
     next: u64,
+    /// Stops held with a sequence: its doc, the sequence and the `stop` as dated.
+    stops: Vec<(DocId, u64, ToStage)>,
 }
 
 impl Sequences {
     pub(super) fn batch(&self) -> Option<u64> {
         self.batch
+    }
+
+    /// A doc closed: its held stops go with its pictures.
+    pub(super) fn drop_doc(&mut self, doc: DocId) {
+        self.stops.retain(|(d, ..)| *d != doc);
     }
 }
 
@@ -85,8 +99,10 @@ impl DocCx<'_> {
             .chain(self.doc.voices.gated(group))
             .min();
         let Some(first) = first else {
-            // Only paused starts are left: they start on their resume.
+            // Only paused starts are left: they start on their resume. Nothing is waited for,
+            // so the stops go now.
             self.open_sounds(group, 0, fx);
+            self.send_stops(group, 0);
             return false;
         };
         let shift = self.now().saturating_sub(first);
@@ -98,14 +114,54 @@ impl DocCx<'_> {
             self.play_from(cue, run, (w.at, w.offset), w.from, on, w.devamp, fx);
         }
         self.open_sounds(group, shift, fx);
+        self.send_stops(group, shift);
         true
     }
 
+    /// Holds `stop` with the sequence of the call being carried out, if there is one: `false`
+    /// when there is none, to send it now.
+    pub(super) fn hold_stop(&mut self, stop: &ToStage) -> bool {
+        let doc = self.doc.id;
+        let seq = &mut self.eng.pictures.sequence;
+        let Some(group) = seq.batch else {
+            return false;
+        };
+        seq.stops.push((doc, group, stop.clone()));
+        true
+    }
+
+    /// Sends the stops held with `group`, each `shift` after its dated sample (a cut, where its
+    /// action ends anyway, stays), after the sequence's plays.
+    fn send_stops(&mut self, group: u64, shift: SampleTime) {
+        let held = std::mem::take(&mut self.eng.pictures.sequence.stops);
+        let (mine, rest): (Vec<_>, Vec<_>) = (held.into_iter()).partition(|(_, g, _)| *g == group);
+        self.eng.pictures.sequence.stops = rest;
+        for (_, _, mut stop) in mine {
+            if let ToStage::Stop { picture, at, .. } = &mut stop {
+                *at = at.saturating_add(shift);
+                // A new stage host is sent it as it went.
+                if let Some(l) = self.eng.pictures.live.get_mut(picture) {
+                    l.stop = Some(stop.clone());
+                }
+            }
+            self.eng.picture(stop);
+        }
+    }
+
     /// Each tick: a sequence whose pictures have all gone (stopped, failed, or paused) lets its
-    /// held sounds go.
+    /// held sounds and stops go.
     pub(super) fn start_lone_sounds(&mut self, fx: &mut Effects) {
         let doc = self.doc.id;
-        for group in self.doc.voices.gated_groups() {
+        let mut groups = self.doc.voices.gated_groups();
+        let stops = &self.eng.pictures.sequence.stops;
+        groups.extend(
+            (stops.iter())
+                .filter(|(d, ..)| *d == doc)
+                .map(|(_, g, _)| *g),
+        );
+        groups.sort_unstable();
+        groups.dedup();
+        for group in groups {
             let waits = (self.eng.pictures.live.values()).any(|l| {
                 l.doc == doc && l.wait.is_some_and(|w| w.group == Some(group) && !w.paused)
             });

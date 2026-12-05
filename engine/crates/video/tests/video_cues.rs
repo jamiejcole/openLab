@@ -28,7 +28,7 @@ use openlab_core::{
 };
 use openlab_engine::control::ControlConfig;
 use openlab_engine::control::offline::OfflineShow;
-use openlab_engine::stage::StageHostConfig;
+use openlab_engine::stage::{StageHostConfig, WriterGate};
 use openlab_engine::stage_probe::{PROBE_PROCESS_LIMIT, probe_file};
 use show::*;
 use uuid::Uuid;
@@ -12119,4 +12119,133 @@ fn a_text_cue_turns_and_stacks_by_layer() {
     );
     set_geometry(&mut s, 1, serde_json::json!({"layer": 11}));
     assert_eq!(colours(&mut s, &point), vec![BLUE], "raised while playing");
+}
+
+// ---------------------------------------------------------------------------------------------
+// A GO that stops one picture and starts another (#933).
+
+/// Two timeline groups: 10 holds Video cue 1, 20 holds Video cue 3 and Stop cue 4 (no fade)
+/// aimed at cue 1, each Video cue showing `first` and `second`.
+fn scene_change(first: &Path, second: &Path) -> Workspace {
+    let group = |n: u128, children: Vec<Cue>| {
+        cue(
+            n,
+            CueKind::Group {
+                mode: openlab_core::GroupMode::Timeline,
+                children,
+            },
+        )
+    };
+    let stop = cue(
+        4,
+        CueKind::Stop {
+            target: Some(id(1)),
+            fade_out: openlab_core::FadeSpec {
+                duration: 0.0,
+                curve: openlab_core::FadeCurve::Linear,
+            },
+        },
+    );
+    workspace(vec![
+        group(10, vec![still_cue(1, first, None)]),
+        group(20, vec![still_cue(3, second, None), stop]),
+    ])
+}
+
+/// The picture id and sample of each line of `lines` of type `kind` (`play`, `stop`).
+fn link_dates(lines: &[String], kind: &str) -> Vec<(usize, u64, u64)> {
+    (lines.iter().enumerate())
+        .filter_map(|(i, line)| {
+            let v: serde_json::Value = serde_json::from_str(line).ok()?;
+            let field = |name: &str| v.get(name).cloned().unwrap_or_default();
+            if field("type") != kind {
+                return None;
+            }
+            Some((i, field("picture").as_u64()?, field("at").as_u64()?))
+        })
+        .collect()
+}
+
+/// Flow (#933): two groups each showing the same still, the second's Stop cue aimed at the
+/// first's Video cue, the second's picture opened ahead → GO → the stage never draws a frame
+/// with neither picture. The stage host draws after every line it reads, so the second
+/// picture's play must reach it before the first's stop: a stop read first is a frame of the
+/// stage's black (#933 measured one in most GOs on a real display). Both are dated alike, and
+/// the stage shows the still on every block after the GO.
+#[test]
+fn two_groups_showing_the_same_still_go_never_draws_a_frame_with_neither_picture() {
+    let dir = tempfile::tempdir().unwrap();
+    let png = make(dir.path(), "card.png", "png", None);
+    let gate = WriterGate::default();
+    let mut s = video_show_host(scene_change(&png, &png), &[], |h| {
+        h.writer_gate = Some(gate.clone());
+    });
+    go(&mut s);
+    s.run(samples(0.5));
+    assert_eq!(on_stage(&mut s, "the first group's still"), 0);
+    assert!(
+        s.wait_for(|c| c.pictures_primed() == (1, 1)),
+        "{}",
+        seen(&s)
+    );
+    let first = link_dates(&gate.written(), "play");
+    let [(_, old, _)] = first[..] else {
+        panic!("one play for the first GO: {first:?}");
+    };
+    let from = gate.written().len();
+    let at = go(&mut s);
+    for _ in 0..(samples(0.2) / BLOCK) {
+        s.run(BLOCK);
+        assert_eq!(on_stage(&mut s, "after the second GO"), 0);
+    }
+    expect_state(&s, 1, CueState::Idle, "stopped by cue 4");
+    expect_state(&s, 3, CueState::Running, "");
+    let lines = gate.written().split_off(from);
+    let plays = link_dates(&lines, "play");
+    let stops = link_dates(&lines, "stop");
+    let ([(play, new, play_at)], [(stop, stopped, stop_at)]) = (&plays[..], &stops[..]) else {
+        panic!("one play and one stop for the second GO: {lines:#?}");
+    };
+    assert_eq!(*stopped, old, "the first picture is stopped");
+    assert_ne!(*new, old);
+    assert_eq!((*play_at, *stop_at), (at, at), "on the GO's sample");
+    assert!(play < stop, "the play is read before the stop: {lines:#?}");
+}
+
+/// Flow (#933): as above, the second group's picture still opening at the GO (its file on a
+/// slow disk, not opened ahead) → the first picture stays on the stage until the second
+/// starts, then the second shows; the stage is never black in between.
+#[test]
+fn a_still_opening_at_the_go_leaves_the_stopped_picture_up_until_it_starts() {
+    let dir = tempfile::tempdir().unwrap();
+    let png = make(dir.path(), "card.png", "png", None);
+    let slow = dir.path().join("openlab-test-slow-open.png");
+    std::fs::copy(&png, &slow).unwrap();
+    let ws = scene_change(&png, &slow);
+    let mut s = video_show_config(ws, &HAND_LIMITS, |_| {}, |c| c.prime_cues = 0);
+    go(&mut s);
+    s.run(samples(0.5));
+    assert_eq!(on_stage(&mut s, "the first group's still"), 0);
+    s.wait_for_pictures(false);
+    let at = go(&mut s);
+    run_to(&mut s, at + samples(0.3));
+    expect_state(&s, 1, CueState::Idle, "stopped by cue 4");
+    assert_eq!(s.control().pictures_waiting(), 1, "{}", seen(&s));
+    assert_eq!(
+        on_stage(&mut s, "while the second opens"),
+        0,
+        "the first picture is still up"
+    );
+    s.control().advance_stage_media_clock(SLOW_OPEN_MS);
+    assert!(s.wait_for(|c| c.pictures_waiting() == 0), "{}", seen(&s));
+    s.wait_for_pictures(true);
+    for _ in 0..(samples(0.1) / BLOCK) {
+        s.run(BLOCK);
+        assert_eq!(on_stage(&mut s, "once the second starts"), 0);
+    }
+    assert!(
+        s.wait_for(|c| c.pictures_live() == 1),
+        "only the second picture is left: {}",
+        seen(&s)
+    );
 }
