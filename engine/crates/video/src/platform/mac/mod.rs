@@ -1030,10 +1030,11 @@ fn frames() {
                 REDRAW_QUEUED.store(false, Ordering::Release);
                 let mut out = Vec::new();
                 HOST.with(|h| {
-                    if let Some(host) = h.borrow_mut().as_mut() {
-                        if !host.poll(&mut out) && host.playing() {
-                            host.redraw(&mut out);
-                        }
+                    if let Some(host) = h.borrow_mut().as_mut()
+                        && !host.poll(&mut out)
+                        && host.playing()
+                    {
+                        host.redraw(&mut out);
                     }
                 });
                 send(out);
