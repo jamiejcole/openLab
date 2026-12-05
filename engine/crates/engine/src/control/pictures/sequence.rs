@@ -13,13 +13,15 @@
 //! (a stop ends it with nothing heard, a pause keeps it from starting until its resume, a level
 //! change is queued for its start), and the sequence lets it go (`Voices::open_gate`).
 //!
-//! The stops of pictures already drawn that the same call makes (a Stop cue in the group, the
-//! old cue of a crossfade) are held with it too, and sent after its plays, as late as they
-//! were: the stage host draws after every line it reads, and a stop it reads first leaves a
-//! frame with neither picture (black, or the stage's background) until the play's line comes,
-//! or until the new picture's file is open. Read after the play, the old picture is under the
-//! new one (later started, on top) for that frame instead.
+//! The stops the same call makes of pictures already drawn and of sounds already playing (a
+//! Stop cue in the group) are held with it too, and sent after its plays, as late as they
+//! were, so nothing goes before what replaces it starts: the stage host draws after every line
+//! it reads, and a stop it reads first leaves a frame with neither picture (black, or the
+//! stage's background) until the play's line comes, or until the new picture's file is open;
+//! a sound stopped on the GO's sample would leave silence for as long as the open. Read after
+//! the play, the old picture is under the new one (later started, on top) for that frame.
 
+use openlab_audio::CommandKind;
 use openlab_core::{Action, CueId, RunId, SampleTime};
 
 use super::super::voices::{Effects, Env};
@@ -30,8 +32,16 @@ pub(in crate::control) struct Sequences {
     /// The sequence of the call being carried out, while it starts a picture.
     batch: Option<u64>,
     next: u64,
-    /// Stops held with a sequence: its doc, the sequence and the `stop` as dated.
-    stops: Vec<(DocId, u64, ToStage)>,
+    /// Stops held with a sequence: its doc, the sequence and the stop as dated.
+    stops: Vec<(DocId, u64, HeldStop)>,
+}
+
+/// A stop held with a sequence.
+enum HeldStop {
+    /// A picture's `stop` line.
+    Picture(ToStage),
+    /// A sound's mixer stop, and its date.
+    Sound(SampleTime, CommandKind),
 }
 
 impl Sequences {
@@ -71,6 +81,14 @@ impl DocCx<'_> {
     /// open.
     pub(in crate::control) fn end_sequence(&mut self, fx: &mut Effects) {
         if let Some(group) = self.eng.pictures.sequence.batch.take() {
+            // The call's sound stops are held with it, as its picture stops are (`hold_stop`).
+            let doc = self.doc.id;
+            let (stops, rest): (Vec<_>, Vec<_>) = std::mem::take(&mut fx.commands)
+                .into_iter()
+                .partition(|(_, c)| matches!(c, CommandKind::StopVoice { .. }));
+            fx.commands = rest;
+            let held = (stops.into_iter()).map(|(at, c)| (doc, group, HeldStop::Sound(at, c)));
+            self.eng.pictures.sequence.stops.extend(held);
             self.start_sequence_if_open(group, fx);
         }
     }
@@ -102,7 +120,7 @@ impl DocCx<'_> {
             // Only paused starts are left: they start on their resume. Nothing is waited for,
             // so the stops go now.
             self.open_sounds(group, 0, fx);
-            self.send_stops(group, 0);
+            self.send_stops(group, 0, fx);
             return false;
         };
         let shift = self.now().saturating_sub(first);
@@ -114,7 +132,7 @@ impl DocCx<'_> {
             self.play_from(cue, run, (w.at, w.offset), w.from, on, w.devamp, fx);
         }
         self.open_sounds(group, shift, fx);
-        self.send_stops(group, shift);
+        self.send_stops(group, shift, fx);
         true
     }
 
@@ -126,25 +144,36 @@ impl DocCx<'_> {
         let Some(group) = seq.batch else {
             return false;
         };
-        seq.stops.push((doc, group, stop.clone()));
+        seq.stops
+            .push((doc, group, HeldStop::Picture(stop.clone())));
         true
     }
 
-    /// Sends the stops held with `group`, each `shift` after its dated sample (a cut, where its
-    /// action ends anyway, stays), after the sequence's plays.
-    fn send_stops(&mut self, group: u64, shift: SampleTime) {
+    /// Sends the stops held with `group`, each `shift` after its dated sample, after the
+    /// sequence's plays: a picture's (a cut, where its action ends anyway, stays) and a sound's
+    /// (never before now).
+    fn send_stops(&mut self, group: u64, shift: SampleTime, fx: &mut Effects) {
+        let now = self.now();
         let held = std::mem::take(&mut self.eng.pictures.sequence.stops);
         let (mine, rest): (Vec<_>, Vec<_>) = (held.into_iter()).partition(|(_, g, _)| *g == group);
         self.eng.pictures.sequence.stops = rest;
-        for (_, _, mut stop) in mine {
-            if let ToStage::Stop { picture, at, .. } = &mut stop {
-                *at = at.saturating_add(shift);
-                // A new stage host is sent it as it went.
-                if let Some(l) = self.eng.pictures.live.get_mut(picture) {
-                    l.stop = Some(stop.clone());
+        for (_, _, stop) in mine {
+            match stop {
+                HeldStop::Picture(mut stop) => {
+                    if let ToStage::Stop { picture, at, .. } = &mut stop {
+                        *at = at.saturating_add(shift);
+                        // A new stage host is sent it as it went.
+                        if let Some(l) = self.eng.pictures.live.get_mut(picture) {
+                            l.stop = Some(stop.clone());
+                        }
+                    }
+                    self.eng.picture(stop);
+                }
+                HeldStop::Sound(at, command) => {
+                    fx.commands
+                        .push((at.saturating_add(shift).max(now), command));
                 }
             }
-            self.eng.picture(stop);
         }
     }
 
