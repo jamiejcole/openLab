@@ -474,15 +474,21 @@ impl PathRamp {
 mod tests {
     use super::*;
 
+    // Lengths come from `hypot`, which is not exactly rounded (Miri adds a little error on
+    // purpose), so values along a track are compared within a tolerance, never exactly.
+    fn close(a: f64, b: f64) -> bool {
+        (a - b).abs() < 1e-9
+    }
+
     fn near(a: [f64; 2], b: [f64; 2]) -> bool {
-        (a[0] - b[0]).abs() < 1e-9 && (a[1] - b[1]).abs() < 1e-9
+        close(a[0], b[0]) && close(a[1], b[1])
     }
 
     #[test]
     fn a_track_is_followed_evenly_by_length() {
         // An L: 300 along x then 100 up y.
         let t = PathTrack::new(&[[0.0, 0.0], [300.0, 0.0], [300.0, 100.0]], false);
-        assert_eq!(t.length(), 400.0);
+        assert!(close(t.length(), 400.0));
         assert!(near(t.at(0.0), [0.0, 0.0]));
         assert!(near(t.at(0.5), [200.0, 0.0]));
         assert!(near(t.at(0.875), [300.0, 50.0]));
@@ -518,11 +524,11 @@ mod tests {
             0.25,
         );
         // Starts where the picture was (0), on the path by a quarter.
-        assert_eq!(r.value(0.0, 0), 0.0);
-        assert_eq!(r.value(0.0, 250), 200.0);
-        assert_eq!(r.value(0.0, 500), 300.0);
-        assert_eq!(r.value(0.0, 1000), 500.0);
-        assert_eq!(r.value(0.0, 5000), 500.0, "held at the end");
+        assert!(close(r.value(0.0, 0), 0.0));
+        assert!(close(r.value(0.0, 250), 200.0));
+        assert!(close(r.value(0.0, 500), 300.0));
+        assert!(close(r.value(0.0, 1000), 500.0));
+        assert!(close(r.value(0.0, 5000), 500.0), "held at the end");
         // No merge: on the path's start at once.
         let jump = PathRamp::new(
             vec![[100.0, 0.0], [500.0, 0.0]],
@@ -533,7 +539,7 @@ mod tests {
             0.0,
             0.0,
         );
-        assert_eq!(jump.value(0.0, 0), 100.0);
+        assert!(close(jump.value(0.0, 0), 100.0));
         // Its y follows the same path.
         let y = PathRamp::new(
             vec![[0.0, 10.0], [0.0, 30.0]],
@@ -544,7 +550,7 @@ mod tests {
             0.0,
             0.0,
         );
-        assert_eq!(y.value(0.0, 500), 20.0);
+        assert!(close(y.value(0.0, 500), 20.0));
     }
 
     #[test]
@@ -558,8 +564,8 @@ mod tests {
             0.0,
             0.0,
         );
-        assert_eq!(r.value(0.0, 500), 50.0);
-        assert_eq!(r.value(0.0, 1500), 50.0, "the second time round");
+        assert!(close(r.value(0.0, 500), 50.0));
+        assert!(close(r.value(0.0, 1500), 50.0), "the second time round");
         // Merging, each time round comes onto the path again from where it began.
         let merging = PathRamp::new(
             vec![[100.0, 0.0], [500.0, 0.0]],
@@ -570,11 +576,11 @@ mod tests {
             0.0,
             0.25,
         );
-        assert_eq!(merging.value(0.0, 250), 200.0);
-        assert_eq!(merging.value(0.0, 1000), 500.0, "the end of a pass");
+        assert!(close(merging.value(0.0, 250), 200.0));
+        assert!(close(merging.value(0.0, 1000), 500.0), "the end of a pass");
         assert!(merging.value(0.0, 1001) < 1.0, "again from where it began");
-        assert_eq!(merging.value(0.0, 1250), 200.0);
-        assert_eq!(r.share_at(1250), 0.25);
+        assert!(close(merging.value(0.0, 1250), 200.0));
+        assert!(close(r.share_at(1250), 0.25));
         let resumed = PathRamp::new(
             vec![[0.0, 0.0], [100.0, 0.0]],
             false,
@@ -584,8 +590,8 @@ mod tests {
             0.5,
             0.0,
         );
-        assert_eq!(resumed.value(0.0, 0), 50.0);
-        assert_eq!(resumed.value(0.0, 250), 75.0);
+        assert!(close(resumed.value(0.0, 0), 50.0));
+        assert!(close(resumed.value(0.0, 250), 75.0));
     }
 
     #[test]
