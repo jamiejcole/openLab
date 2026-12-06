@@ -4,6 +4,13 @@
 Each release lists what an operator would notice. Versions follow `MAJOR.MINOR.PATCH`; until 1.0.0 the show-file
 format may change between releases, and openLab is not yet meant for production shows.
 
+## 0.1.0 (beta 2, 2026-12-07)
+
+- Timecode cues: send LTC on an audio output channel at any of the usual frame rates, from a start time to an end
+  time or until stopped.
+- A GO that swaps one picture for another shows no black frame and leaves no gap in the sound; pictures change
+  together with their sound.
+
 ## 0.1.0 (beta 1, 2026-12-01)
 
 - The disk image opens as the usual drag-to-Applications window; the licence texts moved into the app (Help > Licences…).
