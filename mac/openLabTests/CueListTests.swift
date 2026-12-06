@@ -4119,7 +4119,13 @@ final class PlayheadFlowTests: XCTestCase {
         cues = await wc.editor.addFiles(try tempFiles((0..<200).map { "f\($0).wav" }), parent: nil, index: 0)
         XCTAssertEqual(cues.count, 200)
         await sync()
-        await assertEventually { self.wc.cueList.nodeCount == 200 && self.store.playheads[self.list] == self.cues[199] }
+        // The engine's own head, not the one shown ahead of it: until the engine has the add's move, its
+        // answer and echo are still on their way, and a stalled runner can lose them to a reconnect, which
+        // puts the head back on the engine's (the first cue) under the clicks below.
+        await assertEventually("the engine has the move to the last cue") {
+            self.wc.cueList.nodeCount == 200 && self.store.engineHeads[self.list] == self.cues[199]
+                && self.store.playheads[self.list] == self.cues[199]
+        }
         let drawn = { (id: ModelID) -> [ModelID] in
             self.wc.cueList.roots.map(\.id).filter { self.status($0, 0) == loc("cue.playhead") && $0 == id }
         }
