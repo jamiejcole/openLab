@@ -8,9 +8,10 @@ use std::collections::{HashMap, HashSet};
 
 use crate::cue::Cue;
 use crate::model::{CueId, Workspace};
-use crate::tree::walk_mut;
+use crate::tree::{find_path, walk_mut};
 use crate::validate::{MAX_AUTO_NUMBER, visit};
 
+use super::structure::Taken;
 use super::{Command, CommandError, Inverse, NumberAssignment, Position, no_change};
 
 /// Largest cue number auto-numbering reads from existing cues; larger ones are ignored.
@@ -25,28 +26,30 @@ const NUMBERING_LIMIT: f64 = 1e12;
 /// `None`: no step fits (the next number is not above the one before, or the gap is under
 /// [`SMALLEST_STEP`]), so the cue gets no number.
 pub fn next_auto_number(ws: &Workspace, at: &Position) -> Result<Option<String>, CommandError> {
+    next_number(ws, at, &Taken::of(ws))
+}
+
+/// [`next_auto_number`] with the numbers the workspace's cues hold in `taken`.
+pub(super) fn next_number(
+    ws: &Workspace,
+    at: &Position,
+    taken: &Taken,
+) -> Result<Option<String>, CommandError> {
     let increment = ws.settings.auto_number_increment;
     check_increment(increment)?;
-    let mut used = HashSet::new();
-    for list in &ws.cue_lists {
-        visit(&list.cues, &mut |cue| {
-            if let Some(number) = &cue.number {
-                used.insert(number.as_str());
-            }
-        });
-    }
     let (before, after) = neighbours(ws, at);
     let before = before.unwrap_or(0.0);
-    let fits = |step: f64| after.is_none_or(|a| round(before + step) < round(a));
-    let Some(step) = steps(increment).into_iter().find(|&step| fits(step)) else {
+    let after = after.map(round);
+    let fits = |step: f64| after.is_none_or(|a| round(before + step) < a);
+    let Some(step) = steps(increment).find(|&step| fits(step)) else {
         return Ok(None);
     };
     // Each pass steps over one distinct used number, so this many passes always find a free one.
     let mut next = before;
-    for _ in 0..=used.len() {
+    for _ in 0..=taken.numbers() {
         next = round(next + step);
         let text = format_number(next);
-        if !used.contains(text.as_str()) {
+        if !taken.number_used(&text) {
             return Ok(Some(text));
         }
     }
@@ -58,19 +61,48 @@ const SMALLEST_STEP: f64 = 0.001;
 
 /// The steps to try, largest first: the increment, then 5 and 1 times each power of ten below it
 /// (increment 1: 1, 0.5, 0.1, 0.05, 0.01, 0.005, 0.001; increment 5: 5, 1, 0.5, ...).
-fn steps(increment: f64) -> Vec<f64> {
-    let mut steps = vec![increment];
-    let mut power = 1e12;
-    while power >= SMALLEST_STEP {
-        for step in [5.0 * power, power] {
-            if round(step) < round(increment) && round(step) >= SMALLEST_STEP {
-                steps.push(round(step));
-            }
-        }
-        power /= 10.0;
-    }
-    steps
+fn steps(increment: f64) -> impl Iterator<Item = f64> {
+    let limit = round(increment);
+    std::iter::once(increment).chain(SMALLER_STEPS.into_iter().filter(move |&s| s < limit))
 }
+
+/// 5 and 1 times each power of ten from 10^12 down to [`SMALLEST_STEP`], largest first, as
+/// written (each the double nearest its decimal value, which [`round`] leaves as it is). A table,
+/// not worked out per cue: a drop of many files numbers each of them.
+const SMALLER_STEPS: [f64; 32] = [
+    5e12,
+    1e12,
+    5e11,
+    1e11,
+    5e10,
+    1e10,
+    5e9,
+    1e9,
+    5e8,
+    1e8,
+    5e7,
+    1e7,
+    5e6,
+    1e6,
+    5e5,
+    1e5,
+    5e4,
+    1e4,
+    5e3,
+    1e3,
+    500.0,
+    100.0,
+    50.0,
+    10.0,
+    5.0,
+    1.0,
+    0.5,
+    0.1,
+    0.05,
+    0.01,
+    0.005,
+    SMALLEST_STEP,
+];
 
 /// A value without float noise, to the nine decimals `format_number` keeps.
 fn round(value: f64) -> f64 {
@@ -89,40 +121,67 @@ fn numeric(number: &str) -> Option<f64> {
 
 /// The numeric numbers of the nearest numbered cue before and after where a cue made at `at`
 /// would sit, in the order the list shows its cues (groups before their children).
+///
+/// Read outwards from the place, so it costs the distance to the nearest numbered cues, not the
+/// size of the list: a drop of many files numbers each of them.
 fn neighbours(ws: &Workspace, at: &Position) -> (Option<f64>, Option<f64>) {
-    let Some(list) = ws.cue_lists.iter().find(|l| l.id == at.list) else {
+    let Some((list_index, list)) = ws
+        .cue_lists
+        .iter()
+        .enumerate()
+        .find(|(_, l)| l.id == at.list)
+    else {
         return (None, None);
     };
-    let flat: Vec<&Cue> = crate::tree::descendants(&list.cues).collect();
-    let children: &[Cue] = match at.parent {
-        None => &list.cues,
-        Some(parent) => match flat.iter().find(|c| c.id == parent) {
-            Some(cue) => cue.children(),
-            None => return (None, None),
-        },
-    };
-    let place = match children.get(at.index) {
-        Some(cue) => flat.iter().position(|c| c.id == cue.id),
-        None => match at.parent {
-            None => Some(flat.len()),
-            Some(parent) => flat.iter().position(|c| c.id == parent).map(|i| {
-                let own: usize = crate::tree::descendants(
-                    flat.get(i).map_or(&[][..], |c| std::slice::from_ref(*c)),
-                )
-                .count();
-                i + own
-            }),
-        },
-    };
-    let Some(place) = place else {
-        return (None, None);
-    };
-    let value = |cue: &&Cue| cue.number.as_deref().and_then(numeric);
-    let before = flat
-        .get(..place)
-        .and_then(|s| s.iter().rev().find_map(value));
-    let after = flat.get(place..).and_then(|s| s.iter().find_map(value));
+    // Each level from the top: the cues there and the index of the next level's group in them;
+    // the last level is the container and the index the cue would take.
+    let mut levels: Vec<(&[Cue], usize)> = Vec::new();
+    let mut cues: &[Cue] = &list.cues;
+    if let Some(parent) = at.parent {
+        let Some(path) = find_path(ws, parent).filter(|p| p.list == list_index) else {
+            return (None, None);
+        };
+        for &i in &path.indices {
+            let Some(group) = cues.get(i) else {
+                return (None, None);
+            };
+            levels.push((cues, i));
+            cues = group.children();
+        }
+    }
+    levels.push((cues, at.index.min(cues.len())));
+    let inner = levels.len() - 1;
+    // Before: the container's cues before the place, then each enclosing group and the cues
+    // before it, innermost first, each read from its end.
+    let before = levels.iter().enumerate().rev().find_map(|(k, &(cues, i))| {
+        let group = (k < inner).then(|| cues.get(i)).flatten();
+        group
+            .and_then(value)
+            .or_else(|| cues.get(..i).and_then(last_numbered))
+    });
+    // After: the container's cues from the place on, then the cues after each enclosing group.
+    let after = levels.iter().enumerate().rev().find_map(|(k, &(cues, i))| {
+        let from = if k < inner { i + 1 } else { i };
+        cues.get(from..).and_then(first_numbered)
+    });
     (before, after)
+}
+
+fn value(cue: &Cue) -> Option<f64> {
+    cue.number.as_deref().and_then(numeric)
+}
+
+/// The number of the first numbered cue among `cues`, in the order the list shows them.
+fn first_numbered(cues: &[Cue]) -> Option<f64> {
+    cues.iter()
+        .find_map(|c| value(c).or_else(|| first_numbered(c.children())))
+}
+
+/// The number of the last numbered cue among `cues`, in the order the list shows them.
+fn last_numbered(cues: &[Cue]) -> Option<f64> {
+    cues.iter()
+        .rev()
+        .find_map(|c| last_numbered(c.children()).or_else(|| value(c)))
 }
 
 fn check_numbering(start: f64, increment: f64) -> Result<(), CommandError> {
@@ -286,4 +345,31 @@ pub(super) fn set_numbers(
         });
     }
     Ok(Command::SetCueNumbers { numbers: old })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The table holds the steps a power of ten divided down from 10^12 gives once its float
+    /// noise is taken off, and the increment always comes first.
+    #[test]
+    fn the_step_table_is_each_power_of_ten_without_noise() {
+        let mut worked_out = Vec::new();
+        let mut power = 1e12;
+        while power >= SMALLEST_STEP {
+            for step in [5.0 * power, power] {
+                if round(step) >= SMALLEST_STEP {
+                    worked_out.push(round(step));
+                }
+            }
+            power /= 10.0;
+        }
+        assert_eq!(worked_out, SMALLER_STEPS);
+        assert!(SMALLER_STEPS.iter().all(|&s| round(s) == s));
+        let five: Vec<f64> = steps(5.0).take(4).collect();
+        assert_eq!(five, [5.0, 1.0, 0.5, 0.1]);
+        let quarter: Vec<f64> = steps(0.25).take(3).collect();
+        assert_eq!(quarter, [0.25, 0.1, 0.05]);
+    }
 }

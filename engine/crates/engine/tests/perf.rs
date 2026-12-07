@@ -204,6 +204,38 @@ fn first_audio_ids(ws: &openlab_core::Workspace, n: usize) -> Vec<openlab_core::
         .collect()
 }
 
+/// Files dropped on the list at once (one Audio cue each).
+const DROPPED: usize = 200;
+
+/// [`DROPPED`] short sound files, made once.
+fn dropped_files() -> &'static [std::path::PathBuf] {
+    static FILES: std::sync::OnceLock<Vec<std::path::PathBuf>> = std::sync::OnceLock::new();
+    FILES.get_or_init(|| (0..DROPPED).map(|_| wav(&dc(64, 0.25))).collect())
+}
+
+/// A drop of [`DROPPED`] files from the Finder half way down the list, as the app sends it: one
+/// transaction of auto-numbered adds, one undo step. It is one edit on the control thread, so
+/// an add that read the whole show would make the drop cost its size times the show's and hold
+/// any GO behind it.
+fn drop_files(ws: &openlab_core::Workspace) -> Command {
+    let middle = ws.cue_lists[0].cues.len() / 2;
+    Command::Transaction {
+        commands: dropped_files()
+            .iter()
+            .enumerate()
+            .map(|(i, path)| Command::AddCue {
+                at: Position {
+                    list: list_id(),
+                    parent: None,
+                    index: middle + i,
+                },
+                cue: audio(9_100_000 + i as u128, path, 0),
+                auto_number: true,
+            })
+            .collect(),
+    }
+}
+
 /// The edits a user makes, each one command.
 fn edits(ws: &openlab_core::Workspace) -> Vec<(&'static str, Command)> {
     let group = ws.cue_lists[0].cues[0].id;
@@ -254,6 +286,9 @@ fn edits(ws: &openlab_core::Workspace) -> Vec<(&'static str, Command)> {
             },
         ),
         ("remove a group", Command::RemoveCue { id: group }),
+        // Last: the dropped files are probed over the next ticks, and each probe checks its
+        // cue's plan, which a later edit's count would otherwise take for its own.
+        ("drop 200 files", drop_files(ws)),
     ]
 }
 
@@ -333,8 +368,13 @@ fn an_edit_rebuilds_only_what_it_changed() {
             .filter(|m| matches!(m, ServerMessage::ModelChanged { .. }))
             .count();
         assert_eq!(model_changed, 1, "{name}");
-        // No slice cue was touched: no plan may be rebuilt (an edit never replans the show).
-        assert_eq!(s.control().plan_builds(), before, "{name}");
+        // No slice cue was touched: no plan of the show may be rebuilt (an edit never replans
+        // the show). A cue the edit added has its own plan checked once its file is probed.
+        let builds = s.control().plan_builds() - before;
+        assert!(
+            builds as usize <= fp.added.len(),
+            "{name}: {builds} plans built"
+        );
     }
 }
 

@@ -20,7 +20,7 @@ use openlab_audio::MediaError;
 use openlab_core::protocol::{
     ClientMessage, Outcome, Request, ResultData, ServerMessage, TransportAction,
 };
-use openlab_core::stage_link::RouteState;
+use openlab_core::stage_link::{RouteState, ToStage};
 use openlab_core::video_probe::{ProbeReport, StillFormat, VideoCodec};
 use openlab_core::{
     Crosspoint, Cue, CueKind, CueLevels, CueOutput, CueProblem, CueState, DisplayChoice, MediaRef,
@@ -12594,6 +12594,34 @@ fn a_go_waiting_for_its_new_files_probe_leaves_the_stopped_picture_and_sound_unt
     );
 }
 
+/// The lines `gate` recorded once the stage host's writer has written every line the engine
+/// sent it so far. The writer is a thread of its own, behind the supervisor's queue: an offline
+/// run renders seconds of show in milliseconds and can end before a loaded machine has written
+/// its last lines. So a marker (the unload of a picture the engine never made, which the stage
+/// host ignores) is sent behind them on the same queue and waited for; the lines are those
+/// before it.
+fn link_lines_sent(s: &mut OfflineShow, gate: &WriterGate) -> Vec<String> {
+    const MARKER_PICTURE: u64 = 1 << 52;
+    s.control().send_stage_picture(ToStage::Unload {
+        picture: MARKER_PICTURE,
+    });
+    let marker = |line: &String| {
+        serde_json::from_str::<serde_json::Value>(line).is_ok_and(|v| {
+            v.get("type").is_some_and(|t| t == "unload")
+                && v.get("picture").and_then(serde_json::Value::as_u64) == Some(MARKER_PICTURE)
+        })
+    };
+    assert!(
+        s.wait_for(|_| gate.written().iter().any(marker)),
+        "the stage host's writer never wrote the marker: {}",
+        seen(s)
+    );
+    let mut lines = gate.written();
+    let at = lines.iter().position(marker).unwrap();
+    lines.truncate(at);
+    lines
+}
+
 /// The latest clock told the stage host in `lines`.
 fn last_link_clock(lines: &[String]) -> Option<u64> {
     (lines.iter())
@@ -12628,7 +12656,7 @@ fn a_held_stop_is_followed_by_a_clock_past_its_end(
     meanwhile(&mut s, &b);
     s.run(samples(5.0));
     release_probe(&b);
-    let lines = gate.written().split_off(from);
+    let lines = link_lines_sent(&mut s, &gate).split_off(from);
     let stops = link_dates(&lines, "stop");
     let [(i, _, at)] = stops[..] else {
         panic!("one stop: {lines:#?}");

@@ -68,14 +68,55 @@ pub(super) fn position_of(ws: &Workspace, path: &CuePath) -> Option<Position> {
 // ---------------------------------------------------------------------------------------------
 // Add, paste, remove, move
 
+/// The ids and numbers the cues of a workspace hold, which new cues must not repeat. Kept by a
+/// transaction while its commands add cues one after another (a drop of many files is one
+/// transaction of adds), so each add is checked against it instead of collecting the whole show
+/// again: that made a drop cost the square of its size.
+#[derive(Default)]
+pub(super) struct Taken {
+    ids: HashSet<CueId>,
+    numbers: HashMap<String, CueId>,
+}
+
+impl Taken {
+    pub(super) fn of(ws: &Workspace) -> Self {
+        let mut taken = Self::default();
+        for list in &ws.cue_lists {
+            visit(&list.cues, &mut |cue| {
+                taken.ids.insert(cue.id);
+                if let Some(number) = &cue.number {
+                    taken.numbers.insert(number.clone(), cue.id);
+                }
+            });
+        }
+        taken
+    }
+
+    pub(super) fn number_used(&self, number: &str) -> bool {
+        self.numbers.contains_key(number)
+    }
+
+    /// How many distinct numbers the cues hold.
+    pub(super) fn numbers(&self) -> usize {
+        self.numbers.len()
+    }
+
+    fn take(&mut self, fresh: Taken) {
+        self.ids.extend(fresh.ids);
+        self.numbers.extend(fresh.numbers);
+    }
+}
+
 /// With `restoring` (undo, redo, rollback: the cues are ones the workspace held), values are
 /// not judged, as for a property set: a cue load kept with a warning must be able to come back.
 /// Ids, numbers, positions and nesting still are.
+/// `taken` holds the workspace's ids and numbers; once the cues are in, it holds theirs too.
 pub(super) fn insert(
     ws: &mut Workspace,
     at: &Position,
     cues: Vec<Cue>,
     restoring: bool,
+    taken: &mut Taken,
 ) -> Result<(), CommandError> {
     let dest = resolve(ws, at)?;
     let len = container(ws, dest.list, &dest.parents)
@@ -92,55 +133,54 @@ pub(super) fn insert(
     if depth - 1 + height(&cues, MAX_GROUP_DEPTH) > MAX_GROUP_DEPTH {
         return Err(CommandError::NestingTooDeep);
     }
-    check_new_cues(ws, &cues, depth, restoring)?;
+    let fresh = check_new_cues(ws, &cues, depth, restoring, taken)?;
     let list = container_mut(ws, dest.list, &dest.parents).ok_or(CommandError::Internal)?;
-    insert_all(list, at.index, cues).map_err(|_| CommandError::Internal)
+    insert_all(list, at.index, cues).map_err(|_| CommandError::Internal)?;
+    taken.take(fresh);
+    Ok(())
 }
 
-/// Ids and numbers must be unique across the workspace and, unless `restoring`, values valid.
+/// Ids and numbers must be unique across the workspace (`taken`) and the new cues and, unless
+/// `restoring`, values valid. The new cues' ids and numbers.
 fn check_new_cues(
     ws: &Workspace,
     cues: &[Cue],
     depth: usize,
     restoring: bool,
-) -> Result<(), CommandError> {
-    let mut ids = HashSet::new();
-    let mut numbers = HashMap::new();
-    for list in &ws.cue_lists {
-        visit(&list.cues, &mut |cue| {
-            ids.insert(cue.id);
-            if let Some(number) = &cue.number {
-                numbers.insert(number.clone(), cue.id);
-            }
-        });
-    }
+    taken: &Taken,
+) -> Result<Taken, CommandError> {
+    let mut fresh = Taken::default();
     let mut problem = None;
     visit(cues, &mut |cue| {
         if problem.is_some() {
             return;
         }
-        if !ids.insert(cue.id) {
+        if taken.ids.contains(&cue.id) || !fresh.ids.insert(cue.id) {
             problem = Some(CommandError::DuplicateCueId(cue.id));
         } else if let Some(number) = &cue.number {
             if number.is_empty() {
                 problem = Some(CommandError::EmptyNumber(cue.id));
-            } else if let Some(&used_by) = numbers.get(number) {
+            } else if let Some(&used_by) = taken
+                .numbers
+                .get(number)
+                .or_else(|| fresh.numbers.get(number))
+            {
                 problem = Some(CommandError::DuplicateNumber {
                     number: number.clone(),
                     used_by,
                 });
             } else {
-                numbers.insert(number.clone(), cue.id);
+                fresh.numbers.insert(number.clone(), cue.id);
             }
         }
     });
     if let Some(error) = problem {
         return Err(error);
     }
-    if restoring {
-        return Ok(());
+    if !restoring {
+        refuse(subtree_issues(ws, cues, depth))?;
     }
-    refuse(subtree_issues(ws, cues, depth))
+    Ok(fresh)
 }
 
 pub(super) fn remove(ws: &mut Workspace, id: CueId) -> Result<Inverse, CommandError> {
