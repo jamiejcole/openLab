@@ -423,7 +423,8 @@ mod tests {
 
     /// `grey`, but a file named `hang.txt` waits until [`STUCK`] opens.
     fn stalls(path: &str, size: (u32, u32)) -> Result<Vec<u8>, String> {
-        if path.ends_with("/hang.txt") {
+        // By file name, not a "/" suffix: a Windows path ends `\hang.txt`.
+        if std::path::Path::new(path).file_name() == Some("hang.txt".as_ref()) {
             let (lock, wake) = &STUCK;
             let mut open = lock.lock().unwrap();
             while !*open {
