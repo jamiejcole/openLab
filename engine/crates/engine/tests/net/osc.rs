@@ -181,6 +181,7 @@ fn snapshot(ws: &Workspace, revision: u64) -> Snapshot {
             undo_name: None,
             redo_name: None,
             show_mode: false,
+            live_fade_preview: false,
         },
         workspace: ws.clone(),
         cue_states: vec![],
@@ -2032,6 +2033,7 @@ async fn a_document_with_another_path_asks_for_a_new_snapshot() {
             undo_name: None,
             redo_name: None,
             show_mode: false,
+            live_fade_preview: false,
         },
     };
     // Same path: nothing to do. Another path: the workspace may be another one.
@@ -2969,6 +2971,7 @@ async fn the_active_list_survives_a_resync_and_a_snapshot_so_go_fires_the_same_l
                 undo_name: None,
                 redo_name: None,
                 show_mode: false,
+                live_fade_preview: false,
             },
         })
         .await

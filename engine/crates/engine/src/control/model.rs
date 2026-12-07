@@ -61,6 +61,11 @@ impl DocModel {
         self.engine.handle(&self.ws, input, now)
     }
 
+    /// [`CueEngine::set_live_fade_preview`].
+    pub(super) fn set_live_fade_preview(&mut self, on: bool) {
+        self.engine.set_live_fade_preview(on);
+    }
+
     /// [`CueEngine::set_lookahead`].
     pub(super) fn set_lookahead(&mut self, lookahead: SampleTime) -> Result<(), EngineConfigError> {
         self.engine.set_lookahead(lookahead)

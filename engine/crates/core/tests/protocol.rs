@@ -88,6 +88,7 @@ fn snapshot() -> Snapshot {
             undo_name: None,
             redo_name: None,
             show_mode: false,
+            live_fade_preview: false,
         },
         workspace: workspace(vec![sample_cue(), cue(11, fade(10))]),
         cue_states: vec![CueStateEntry {
@@ -420,6 +421,10 @@ fn all_requests() -> Vec<(&'static str, Request)> {
                     display: Some("37D8832A-2D66-02CA-B9F7-8F30A301B230".into()),
                 }],
             },
+        ),
+        (
+            "set_live_fade_preview",
+            Request::SetLiveFadePreview { on: true },
         ),
     ]
 }
@@ -1323,6 +1328,22 @@ fn fixtures() -> Vec<(String, Sample)> {
                 undo_name: None,
                 redo_name: None,
                 show_mode: false,
+                live_fade_preview: false,
+            },
+        }),
+    );
+    add(
+        "document_live_fade_preview",
+        server(ServerMessage::Document {
+            document: DocumentState {
+                path: None,
+                dirty: false,
+                can_undo: false,
+                can_redo: false,
+                undo_name: None,
+                redo_name: None,
+                show_mode: false,
+                live_fade_preview: true,
             },
         }),
     );
@@ -1337,6 +1358,7 @@ fn fixtures() -> Vec<(String, Sample)> {
                 undo_name: Some(StepName::RenameRoute),
                 redo_name: Some(StepName::AddRegion),
                 show_mode: true,
+                live_fade_preview: false,
             },
         }),
     );
@@ -2574,7 +2596,7 @@ fn every_message_type_and_variant_has_a_fixture() {
         }
     }
     assert_eq!(all_actions().len(), 25);
-    assert_eq!(all_requests().len(), 36);
+    assert_eq!(all_requests().len(), 37);
 }
 
 #[test]
@@ -5355,6 +5377,7 @@ fn arb_request() -> impl Strategy<Value = Request> {
         ("[ -~]{1,20}", any::<u32>())
             .prop_map(|(device, frames)| Request::SetBufferSize { device, frames }),
         any::<bool>().prop_map(|on| Request::SetShowMode { on }),
+        any::<bool>().prop_map(|on| Request::SetLiveFadePreview { on }),
         (
             any::<u128>(),
             proptest::option::of(("[ -~]{1,20}", proptest::collection::vec(0u32..64, 0..8))),

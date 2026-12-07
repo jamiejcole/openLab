@@ -708,6 +708,13 @@ impl DocCx<'_> {
                     }
                     reply(to, ok(id, None));
                 }
+                Request::SetLiveFadePreview { on } => {
+                    if self.doc.model.engine().live_fade_preview() != on {
+                        self.doc.model.set_live_fade_preview(on);
+                        self.document();
+                    }
+                    reply(to, ok(id, None));
+                }
                 Request::ListPatchMappings => {
                     let workspace = self.doc.model.ws().id;
                     let patches = self

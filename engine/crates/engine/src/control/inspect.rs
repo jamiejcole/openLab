@@ -95,6 +95,7 @@ impl Control {
                     undo_name: None,
                     redo_name: None,
                     show_mode: false,
+                    live_fade_preview: false,
                 },
                 workspace: self.none.ws.clone(),
                 cue_states: Vec::new(),

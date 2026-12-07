@@ -880,6 +880,10 @@ pub struct DocumentState {
     /// Absent: `false`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub show_mode: bool,
+    /// The workspace's live fade preview is on (`set_live_fade_preview`): kept by the engine
+    /// while it runs, not saved. Absent: `false`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub live_fade_preview: bool,
 }
 
 /// An entity that was added, changed or moved. A group's upsert carries its whole subtree and

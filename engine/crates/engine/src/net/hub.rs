@@ -429,6 +429,7 @@ mod tests {
                     undo_name: None,
                     redo_name: None,
                     show_mode: false,
+                    live_fade_preview: false,
                 },
                 workspace,
                 cue_states: vec![],
@@ -538,6 +539,7 @@ mod tap_tests {
                 undo_name: None,
                 redo_name: None,
                 show_mode: false,
+                live_fade_preview: false,
             },
             workspace: Workspace::new_empty(
                 WorkspaceId(uuid::Uuid::from_u128(1)),
@@ -587,6 +589,7 @@ mod tap_tests {
                     undo_name: None,
                     redo_name: None,
                     show_mode: false,
+                    live_fade_preview: false,
                 },
             },
         ));
