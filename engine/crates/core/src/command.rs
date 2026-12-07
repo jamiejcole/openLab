@@ -43,9 +43,9 @@ use crate::validate::{IssueKind, MAX_GROUP_DEPTH, ValidationIssue, visit};
 use crate::video::{OutputRoute, Region, RegionProperty, RouteProperty, Stage, StageProperty};
 pub use numbers::next_auto_number;
 
-use numbers::{renumber, set_numbers};
+use numbers::{next_number, renumber, set_numbers};
 use properties::{batch_set, set_property};
-use structure::{insert, position_of, relocate, remove};
+use structure::{Taken, insert, position_of, relocate, remove};
 
 /// What undoes a command. Applying it gives the command that redoes the original.
 pub type Inverse = Command;
@@ -619,8 +619,21 @@ fn transaction_with(
     undo: impl FnMut(&mut Workspace, Command) -> Result<Inverse, CommandError>,
 ) -> Result<Inverse, CommandError> {
     let mut undo_steps = Vec::with_capacity(commands.len());
+    // The show's ids and numbers, collected once for a run of adds and kept up to date by them;
+    // any other command may change them, so it lets them go.
+    let mut taken: Option<Taken> = None;
     for (index, command) in commands.into_iter().enumerate() {
-        match single(ws, command, restoring) {
+        let applied = match command {
+            Command::AddCue { .. } | Command::Paste { .. } => {
+                let taken = taken.get_or_insert_with(|| Taken::of(ws));
+                add(ws, command, restoring, taken)
+            }
+            other => {
+                taken = None;
+                single(ws, other, restoring)
+            }
+        };
+        match applied {
             Ok(inverse) => undo_steps.push(inverse),
             Err(error) => {
                 let source = Box::new(error);
@@ -670,8 +683,14 @@ fn roll_back(
     Ok(())
 }
 
-/// Everything except a plain transaction. Each arm is atomic.
-fn single(ws: &mut Workspace, command: Command, restoring: bool) -> Result<Inverse, CommandError> {
+/// `AddCue` and `Paste`, checked against `taken` (the workspace's ids and numbers), which then
+/// holds the added cues' too. Atomic; anything else is [`single`].
+fn add(
+    ws: &mut Workspace,
+    command: Command,
+    restoring: bool,
+    taken: &mut Taken,
+) -> Result<Inverse, CommandError> {
     match command {
         Command::AddCue {
             at,
@@ -679,7 +698,7 @@ fn single(ws: &mut Workspace, command: Command, restoring: bool) -> Result<Inver
             auto_number,
         } => {
             if auto_number && ws.settings.auto_number_new_cues {
-                cue.number = next_auto_number(ws, &at)?;
+                cue.number = next_number(ws, &at, taken)?;
             }
             if !restoring {
                 ws.clamp_new_cues(std::slice::from_mut(&mut cue));
@@ -690,7 +709,7 @@ fn single(ws: &mut Workspace, command: Command, restoring: bool) -> Result<Inver
                 }
             }
             let id = cue.id;
-            insert(ws, &at, vec![cue], restoring)?;
+            insert(ws, &at, vec![cue], restoring, taken)?;
             Ok(Command::RemoveCue { id })
         }
         Command::Paste { at, mut cues } => {
@@ -698,13 +717,24 @@ fn single(ws: &mut Workspace, command: Command, restoring: bool) -> Result<Inver
                 ws.clamp_new_cues(&mut cues);
             }
             let ids: Vec<CueId> = cues.iter().map(|c| c.id).collect();
-            insert(ws, &at, cues, restoring)?;
+            insert(ws, &at, cues, restoring, taken)?;
             Ok(Command::Transaction {
                 commands: ids
                     .into_iter()
                     .map(|id| Command::RemoveCue { id })
                     .collect(),
             })
+        }
+        other => single(ws, other, restoring),
+    }
+}
+
+/// Everything except a plain transaction. Each arm is atomic.
+fn single(ws: &mut Workspace, command: Command, restoring: bool) -> Result<Inverse, CommandError> {
+    match command {
+        Command::AddCue { .. } | Command::Paste { .. } => {
+            let mut taken = Taken::of(ws);
+            add(ws, command, restoring, &mut taken)
         }
         Command::PasteClipboard { .. } => Err(CommandError::NotPrepared),
         Command::RemoveCue { id } => remove(ws, id),

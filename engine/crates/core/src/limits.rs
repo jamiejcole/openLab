@@ -52,9 +52,21 @@ impl Workspace {
     /// Puts the levels of cues about to be added within the limits. A Fade may be aimed at a Group
     /// of the workspace or among the new cues.
     pub(crate) fn clamp_new_cues(&self, cues: &mut [Cue]) {
+        // Only a Fade aimed at a cue asks which cues are Groups, so adding other cues reads none
+        // of the show (a drop of many files adds them one by one).
         let mut groups = HashSet::new();
-        group_ids(self.cues(), &mut groups);
-        group_ids(descendants(cues), &mut groups);
+        if descendants(cues).any(|c| {
+            matches!(
+                c.kind,
+                CueKind::Fade {
+                    target: Some(_),
+                    ..
+                }
+            )
+        }) {
+            group_ids(self.cues(), &mut groups);
+            group_ids(descendants(cues), &mut groups);
+        }
         let limits = self.settings.limits();
         walk_mut(cues, &mut |cue| {
             let fades = match &cue.kind {
