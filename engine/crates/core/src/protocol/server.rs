@@ -792,6 +792,18 @@ pub struct RelinkReport {
     /// out are in neither list (nor in `unmatched`) and are found again by the next search.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub capped: bool,
+    /// Stages whose mask file is missing, each with the files of its name the folder holds: a
+    /// preview lists every one; a relink lists those it left (none found, or more than one).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub masks: Vec<MaskMatch>,
+}
+
+/// A stage whose mask file is missing, and the files of that name a `relink` found, in the form
+/// the show file would store them (none: not found; more than one: the operator picks).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MaskMatch {
+    pub stage: crate::StageId,
+    pub files: Vec<String>,
 }
 
 /// A missing file that matched exactly one file in a `relink` preview's folder. `file` is in the

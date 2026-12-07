@@ -41,8 +41,8 @@ pub use recovery_scan::{
     MAX_NAME_READ_BYTES, MAX_RECOVERY_ENTRIES, RecoveryEntry, RecoveryScan, scan_recovery,
 };
 pub use relink::{
-    FolderScan, FoundRelinks, ScanLimits, find_in_folder, media_path, missing_media, scan_folder,
-    scan_folder_with,
+    FolderScan, FoundRelinks, MaskFound, ScanLimits, find_in_folder, media_path, missing_media,
+    scan_folder, scan_folder_with,
 };
 pub use save::{SaveReport, save_workspace, save_workspace_with};
 pub use settings::{

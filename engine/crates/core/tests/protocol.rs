@@ -2172,6 +2172,7 @@ fn fixtures() -> Vec<(String, Sample)> {
                     skipped: 2,
                     matches: Vec::new(),
                     capped: false,
+                    masks: Vec::new(),
                 }))),
             }),
         }),
@@ -2193,6 +2194,10 @@ fn fixtures() -> Vec<(String, Sample)> {
                         file: "media/rain.wav".into(),
                     }],
                     capped: true,
+                    masks: vec![MaskMatch {
+                        stage: StageId(uuid::Uuid::from_u128(0x80)),
+                        files: vec!["masks/oval.png".into()],
+                    }],
                 }))),
             }),
         }),

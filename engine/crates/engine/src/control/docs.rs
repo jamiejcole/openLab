@@ -334,6 +334,8 @@ pub struct RelinkFound {
     /// applied only to a cue that still has that reference (the workspace may have been edited
     /// while the folder was walked).
     before: Vec<(CueId, MediaRef)>,
+    /// Missing stage masks and the files found for each.
+    masks: Vec<crate::persist::MaskFound>,
     truncated: bool,
     skipped: usize,
 }
@@ -1202,6 +1204,7 @@ fn relink_scan(
         ticket,
         found: Box::new(RelinkFound {
             plan: found.plan,
+            masks: found.masks,
             before: media_of_cues(workspace),
             truncated: found.truncated,
             skipped: found.skipped,
@@ -1212,6 +1215,8 @@ fn relink_scan(
 /// What a `relink` result lists: the matches and the ambiguous cues' candidates, in cue order,
 /// until their paths reach [`MAX_RELINK_LIST_BYTES`] (a cue is listed whole or not at all).
 struct Listed {
+    /// Bytes of paths listed.
+    bytes: usize,
     matches: Vec<RelinkMatch>,
     ambiguous: Vec<AmbiguousMatch>,
     capped: bool,
@@ -1219,6 +1224,7 @@ struct Listed {
 
 fn list_relinks(matches: &[Relink], ambiguous: &[AmbiguousRelink]) -> Listed {
     let mut listed = Listed {
+        bytes: 0,
         matches: Vec::new(),
         ambiguous: Vec::new(),
         capped: false,
@@ -1251,6 +1257,7 @@ fn list_relinks(matches: &[Relink], ambiguous: &[AmbiguousRelink]) -> Listed {
             candidates: a.candidates.iter().map(|c| c.as_str().to_owned()).collect(),
         });
     }
+    listed.bytes = MAX_RELINK_LIST_BYTES - budget;
     listed
 }
 
@@ -1561,9 +1568,25 @@ impl DocCx<'_> {
         let RelinkFound {
             plan,
             before,
+            masks,
             truncated,
             skipped,
         } = found;
+        // A mask changed while the folder was walked keeps what it was changed to.
+        let masks: Vec<_> = masks
+            .into_iter()
+            .filter(|m| {
+                self.doc
+                    .model
+                    .ws()
+                    .stages
+                    .iter()
+                    .any(|s| s.id == m.stage && s.mask.as_ref() == Some(&m.was))
+            })
+            .collect();
+        let (mask_moves, mask_left): (Vec<_>, Vec<_>) = masks
+            .into_iter()
+            .partition(|m| !preview && m.files.len() == 1);
         let current = media_of_cues(self.doc.model.ws());
         let unchanged = |cue: CueId| {
             fn media_of(list: &[(CueId, MediaRef)], cue: CueId) -> Option<&MediaRef> {
@@ -1580,9 +1603,19 @@ impl DocCx<'_> {
         let (relinked, revision) = if preview {
             (0, None)
         } else {
-            let relinked = relinks.len() as u64;
+            let relinked = (relinks.len() + mask_moves.len()) as u64;
             let now = self.now();
-            let command = relink_command(self.doc.model.ws(), &relinks);
+            let mut command = relink_command(self.doc.model.ws(), &relinks);
+            if let Command::Transaction { commands } = &mut command {
+                commands.extend(mask_moves.iter().filter_map(|m| {
+                    Some(Command::SetStageProperty {
+                        id: m.stage,
+                        property: openlab_core::StageProperty::Mask {
+                            value: Some(m.files.first()?.clone()),
+                        },
+                    })
+                }));
+            }
             let footprint = command.footprint();
             let mut edit = self.doc.model.edit();
             let result = self.doc.history.execute(&mut edit, command);
@@ -1607,6 +1640,28 @@ impl DocCx<'_> {
                 }
             }
         };
+        // The masks' files share the reply's bound on listed paths with the cues'.
+        let mut budget = MAX_RELINK_LIST_BYTES.saturating_sub(listed.bytes);
+        let mut masks_capped = false;
+        let listed_masks: Vec<openlab_core::protocol::MaskMatch> = mask_left
+            .into_iter()
+            .map(|m| {
+                let mut files = Vec::new();
+                for f in &m.files {
+                    match budget.checked_sub(f.as_str().len()) {
+                        Some(left) => {
+                            budget = left;
+                            files.push(f.as_str().to_owned());
+                        }
+                        None => masks_capped = true,
+                    }
+                }
+                openlab_core::protocol::MaskMatch {
+                    stage: m.stage,
+                    files,
+                }
+            })
+            .collect();
         reply(
             to,
             ServerMessage::Result {
@@ -1620,7 +1675,8 @@ impl DocCx<'_> {
                         truncated,
                         skipped: skipped as u64,
                         matches: listed.matches,
-                        capped: listed.capped,
+                        capped: listed.capped || masks_capped,
+                        masks: listed_masks,
                     }))),
                 }),
             },

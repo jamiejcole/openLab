@@ -16,6 +16,7 @@ Hold limits for a GO on an unanswered probe (`PROBE_HOLD_LIMIT`) and on a stream
 - **A volume counts as stalled only on corroboration** (the watch says so, or two different files' probes are stuck on it). One slow file is not a dead mount.
 - **A half-copied file is never probed**: Back and Changed need two identical watch passes.
 - **Relink never guesses.** Ambiguous matches are left to the operator; a match whose cue changed meanwhile is dropped (the edit wins); one relink is one undo step.
+- **Stage masks are relinked with the cues.** `persist::missing_masks` lists stages whose mask file is gone; `find_in_folder` matches them by file name (`MaskFound`); a relink sets each mask found once (`SetStageProperty` mask) in the same transaction and lists the rest in `RelinkReport.masks`, a preview lists all. The app lists them in Find Missing Files beside the cues (`MissingFilesWindowController.Row.stage`).
 - **The watch cannot be starved or silenced by one hung volume**: stuck stats are abandoned and replaced, bounded, with a notice.
 - A stuck thread is **leaked, never joined**; no code path blocks on it.
 

@@ -39,24 +39,35 @@ fn rig_with(
     names: &[&str],
     tweak: impl FnOnce(&mut openlab_engine::control::ControlConfig),
 ) -> Rig {
-    rig_inner(names, false, tweak)
+    rig_inner(names, &[], false, tweak)
 }
 
 /// `saved`: the show has a file (`<env>/show/My Show.openlab`), so Save works.
 fn rig_inner(
     names: &[&str],
+    masks: &[&str],
     saved: bool,
     tweak: impl FnOnce(&mut openlab_engine::control::ControlConfig),
 ) -> Rig {
     let env = env();
     let gone = env.root.path().join("gone");
-    let ws = workspace(
+    let mut ws = workspace(
         names
             .iter()
             .enumerate()
             .map(|(i, n)| audio(i as u128 + 1, &gone.join(n), 0))
             .collect(),
     );
+    // A stage per mask, its mask `<gone>/<name>`.
+    ws.stages = masks
+        .iter()
+        .enumerate()
+        .map(|(i, n)| {
+            let mut stage = openlab_core::Stage::new(stage_id(i), format!("Stage {i}"), 1920, 1080);
+            stage.mask = Some(openlab_core::MediaRef::new(portable(&gone.join(n))));
+            stage
+        })
+        .collect();
     let clock = ManualClock::new(T0);
     let mut c = config(&ws);
     c.app_dirs = Some(env.dirs.clone());
@@ -168,6 +179,74 @@ fn media(s: &OfflineShow, n: u128) -> String {
         .unwrap()
 }
 
+fn stage_id(i: usize) -> openlab_core::StageId {
+    openlab_core::StageId(uuid::Uuid::from_u128(0x5000 + i as u128))
+}
+
+fn mask(s: &OfflineShow, i: usize) -> Option<String> {
+    let ws = s.control().workspace();
+    let stage = ws.stages.iter().find(|st| st.id == stage_id(i))?;
+    stage.mask.as_ref().map(|m| m.as_str().to_owned())
+}
+
+/// A stage's missing mask is found like a cue's file: a preview lists it with the files of its
+/// name; a relink re-points it in the same undo step as the cues, leaves one found twice or not
+/// at all for the operator (listed), and one undo puts every reference back.
+#[test]
+fn relink_finds_missing_stage_masks_with_the_cues_in_one_undo_step() {
+    let mut r = rig_inner(
+        &["a.wav"],
+        &["oval.png", "twice.png", "nowhere.png"],
+        false,
+        |_| {},
+    );
+    touch(&r.lib.join("a.wav"));
+    touch(&r.lib.join("masks/OVAL.png"));
+    touch(&r.lib.join("x/twice.png"));
+    touch(&r.lib.join("y/twice.png"));
+    let gone = portable(&r.gone);
+    let lib = portable(&r.lib);
+    let listed = report(&preview(&mut r)).masks;
+    let found: Vec<(openlab_core::StageId, usize)> =
+        listed.iter().map(|m| (m.stage, m.files.len())).collect();
+    assert_eq!(
+        found,
+        vec![(stage_id(0), 1), (stage_id(1), 2), (stage_id(2), 0)]
+    );
+    assert_eq!(listed[0].files, vec![format!("{lib}/masks/OVAL.png")]);
+    assert_eq!(
+        mask(&r.s, 0),
+        Some(format!("{gone}/oval.png")),
+        "a preview changes nothing"
+    );
+    let replies = relink(&mut r);
+    let done = report(&replies);
+    assert_eq!(done.relinked, 2, "the cue and the one mask found once");
+    assert_eq!(
+        done.masks.iter().map(|m| m.stage).collect::<Vec<_>>(),
+        vec![stage_id(1), stage_id(2)],
+        "left for the operator"
+    );
+    assert_eq!(mask(&r.s, 0), Some(format!("{lib}/masks/OVAL.png")));
+    assert_eq!(mask(&r.s, 1), Some(format!("{gone}/twice.png")));
+    let id = r.s.request_id();
+    r.s.send(ClientMessage::Undo { id });
+    assert_eq!(mask(&r.s, 0), Some(format!("{gone}/oval.png")));
+    assert_eq!(media(&r.s, 1), format!("{gone}/a.wav"));
+}
+
+/// With only a mask missing the folder is still searched.
+#[test]
+fn a_missing_mask_alone_is_searched_for() {
+    let mut r = rig_inner(&[], &["oval.png"], false, |_| {});
+    touch(&r.lib.join("oval.png"));
+    assert_eq!(report(&relink(&mut r)).relinked, 1);
+    assert_eq!(
+        mask(&r.s, 0),
+        Some(format!("{}/oval.png", portable(&r.lib)))
+    );
+}
+
 #[test]
 fn relink_finds_moved_files_in_one_undo_step_and_undo_restores() {
     let mut r = rig(&["a.wav", "b.wav", "c.wav"]);
@@ -266,13 +345,13 @@ fn a_preview_lists_the_matches_and_changes_nothing() {
 #[test]
 fn a_previewed_match_sent_as_a_file_edit_is_stored_as_relink_stores_it() {
     let found = |r: &Rig| r._env.show_dir().join("found/a.wav");
-    let mut applied = rig_inner(&["a.wav"], true, |_| {});
+    let mut applied = rig_inner(&["a.wav"], &[], true, |_| {});
     touch(&found(&applied));
     applied.lib = applied._env.show_dir();
     assert_eq!(counts(&relink(&mut applied)).0, 1);
     assert_eq!(media(&applied.s, 1), "found/a.wav");
 
-    let mut r = rig_inner(&["a.wav"], true, |_| {});
+    let mut r = rig_inner(&["a.wav"], &[], true, |_| {});
     touch(&found(&r));
     r.lib = r._env.show_dir();
     assert_eq!(
@@ -691,7 +770,7 @@ fn save_works_while_a_relink_walk_is_pending_and_saves_the_model_as_it_is() {
     // #200: Save does not use the single pending document-request slot, so a walk stuck on a
     // slow volume does not stop the operator saving.
     let (hook, entered, release) = hold_first_job();
-    let mut r = rig_inner(&["a.wav"], true, |c| c.doc_hook = Some(hook));
+    let mut r = rig_inner(&["a.wav"], &[], true, |c| c.doc_hook = Some(hook));
     touch(&r.lib.join("a.wav"));
     let folder = r.lib.to_string_lossy().into_owned();
     let (_, mut walk) = deliver(
