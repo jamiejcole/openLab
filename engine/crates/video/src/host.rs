@@ -4280,6 +4280,8 @@ pub(crate) mod tests {
         use openlab_core::{Warp, WarpKind};
         let mut good = Warp::identity(2, 1);
         good.points[3] = [400_000, 100_000];
+        let drawn = good.triangles(WarpKind::Perspective).len();
+        assert!(drawn > 2 * 6, "a mesh finer than 1 x 1 is cut into pieces");
         let good = RegionWarp::of(&good, WarpKind::Perspective);
         assert_eq!(good.points.len(), 6, "the nodes only");
         let bad = [
@@ -4312,7 +4314,7 @@ pub(crate) mod tests {
                 warned[0].0 == LinkLevel::Warn && warned[0].1.contains("region 2"),
                 "{warned:?}"
             );
-            assert_eq!(h.platform.warps["D1"], [2 * 6], "A warped: two cells");
+            assert_eq!(h.platform.warps["D1"], [drawn], "A warped");
             assert_eq!(h.platform.warps["D2"], [0], "B unwarped");
             assert_eq!(h.platform.shown["D2"], [id(1)], "B still drawn");
         }
