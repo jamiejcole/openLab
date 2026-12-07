@@ -1298,6 +1298,34 @@ fn i6_a_cue_has_its_hotkey_ticked_only_when_the_qlab_cue_has_one() {
 }
 
 #[test]
+fn a_play_count_of_minus_one_imports_as_the_endless_loop() {
+    let file = one_list(|a| {
+        let audio = |a: &mut Archive, id: &str, count: i64| {
+            qcue(a, "AudioCue", id, &[("playCount", V::Int(count))])
+        };
+        vec![
+            audio(a, "endless", -1),
+            audio(a, "three", 3),
+            audio(a, "odd", -5),
+        ]
+    });
+    let import = read(&file).unwrap();
+    let plays = |q: &str| {
+        let (_, id) = import.cues.iter().find(|(c, _)| c == q).unwrap();
+        match &import.workspace.find_cue(*id).unwrap().kind {
+            CueKind::Audio {
+                last_slice_play_count,
+                ..
+            } => *last_slice_play_count,
+            other => panic!("{other:?}"),
+        }
+    };
+    assert_eq!(plays("endless"), PlayCount::Endless);
+    assert_eq!(plays("three"), PlayCount::from_stored(3));
+    assert_eq!(plays("odd"), PlayCount::ONCE, "no other negative is a loop");
+}
+
+#[test]
 fn i7_each_qlab_route_scaling_mode_maps_to_the_same_mode() {
     let mut top = Archive::new();
     let routes: Vec<V> = [(0, "c"), (1, "s"), (2, "f"), (3, "t")]

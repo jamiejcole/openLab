@@ -931,6 +931,57 @@ final class TimeLoopsTests: XCTestCase {
 
     private func frame(_ v: NSView) -> NSRect { vc.view.convert(v.bounds, from: v) }
 
+    /// Flow: at the inspector's narrowest, the play and infinite rows (choice, count field, infinity mark) stay
+    /// on one line each, whole, inside the inspector and clear of each other, for an Audio cue, a Video cue
+    /// and the several-cue tab with a mixed count.
+    func testAtTheInspectorsNarrowestTheSelectorRowsAreWholeAndClear() async {
+        await showIntro()
+        window.setContentSize(NSSize(width: 10, height: 300))  // the layout's own least width wins
+        vc.view.layoutSubtreeIfNeeded()
+        let least = max(vc.view.fittingSize.width, 10)
+        window.setContentSize(NSSize(width: least, height: 300))
+        vc.view.layoutSubtreeIfNeeded()
+        func check(
+            _ what: String, play: NSButton, loop: NSButton, count: NSTextField, mark: NSTextField,
+            in host: NSView? = nil
+        ) {
+            let host = host ?? vc.view
+            func frame(_ v: NSView) -> NSRect { host.convert(v.bounds, from: v) }
+            let (p, l, c, m) = (frame(play), frame(loop), frame(count), frame(mark))
+            for (name, f) in [("play", p), ("loop", l), ("count", c), ("mark", m)] {
+                XCTAssertTrue(host.bounds.contains(f), "\(what) \(name) \(f) inside \(host.bounds)")
+            }
+            XCTAssertGreaterThanOrEqual(c.minX, p.maxX - 1, "\(what): the count is right of Play, no overlap")
+            XCTAssertGreaterThanOrEqual(m.minX, l.maxX - 1, "\(what): the mark is right of the loop choice")
+            XCTAssertEqual(c.midY, p.midY, accuracy: 3, "\(what): one line")
+            XCTAssertEqual(m.midY, l.midY, accuracy: 3, "\(what): one line")
+            XCTAssertFalse(p.intersects(l), "\(what): the rows do not overlap")
+            XCTAssertGreaterThanOrEqual(p.width + 0.5, play.fittingSize.width, "\(what): Play not cut")
+            XCTAssertGreaterThanOrEqual(l.width + 0.5, loop.fittingSize.width, "\(what): Loop not cut")
+            XCTAssertGreaterThanOrEqual(c.width, 30, "\(what): the field shows its number")
+        }
+        check("Audio", play: panel.playRadio, loop: panel.loopRadio, count: panel.countField, mark: panel.loopMark)
+        let cue = Self.intro
+        let kind = rig.store.model?.cue(cue)?.raw["kind"] ?? .null
+        panel.show(cue: cue, kind: kind, duration: 10, media: .movie(track: nil))
+        vc.view.layoutSubtreeIfNeeded()
+        check("Video", play: panel.playRadio, loop: panel.loopRadio, count: panel.countField, mark: panel.loopMark)
+        // The several-cue tab, hosted at the same width (its tab exists only for a several-cue selection).
+        let b = BatchPlayControls()
+        b.show(counts: [.times(2), .times(3)])
+        let host = NSView(frame: NSRect(x: 0, y: 0, width: least, height: 300))
+        b.view.translatesAutoresizingMaskIntoConstraints = false
+        host.addSubview(b.view)
+        NSLayoutConstraint.activate([
+            b.view.leadingAnchor.constraint(equalTo: host.leadingAnchor, constant: 12),
+            b.view.topAnchor.constraint(equalTo: host.topAnchor, constant: 12),
+        ])
+        host.layoutSubtreeIfNeeded()
+        XCTAssertEqual(b.countField.stringValue, "", "mixed")
+        check(
+            "Several", play: b.playRadio, loop: b.loopRadio, count: b.countField, mark: b.loopMark, in: host)
+    }
+
     /// Flow: an Audio cue's tab has two choices in a column under Start and End, the count field beside the
     /// first (1, chosen) and the infinity mark, with no field, beside the second (not chosen); a Video cue's
     /// tab has the same pair.
