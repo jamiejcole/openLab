@@ -566,19 +566,19 @@ pub(super) fn loops_forever(ws: &Workspace, kind: &CueKind) -> bool {
 
 /// One value of a picture a Fade moves: from `from` to `to`, about `turn` (a `Rotation`) or
 /// along `path`.
-struct Move {
-    param: PictureParam,
-    from: f64,
-    to: f64,
-    turn: Option<Turn>,
-    path: Option<PathRamp>,
+pub(super) struct Move {
+    pub(super) param: PictureParam,
+    pub(super) from: f64,
+    pub(super) to: f64,
+    pub(super) turn: Option<Turn>,
+    pub(super) path: Option<PathRamp>,
 }
 
 /// What a Fade does to a Video target `run` whose own geometry is `own`, starting on
 /// `start` (VID-05): each ticked value (absolute, to it; relative, by it) from where the
 /// picture is then, its turn, and in Path mode the path's two values along the path (a pass
 /// of `pass` samples), which those two values then follow instead of their curve.
-fn picture_moves(
+pub(super) fn picture_moves(
     run: &super::run::Run,
     own: &VideoGeometry,
     picture: &FadeGeometry,

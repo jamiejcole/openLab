@@ -567,3 +567,141 @@ fn an_edit_after_a_stopped_fade_is_heard() {
     );
     assert_eq!(rig.engine.fade_level(id(1), M, 700), None);
 }
+
+// Live fade preview: an edit of a Fade cue is heard on its playing target.
+
+impl Rig {
+    /// Edits Fade cue `n`'s levels and runs a call at `now`.
+    fn edit_fade(
+        &mut self,
+        now: SampleTime,
+        n: u128,
+        f: impl FnOnce(&mut FadeLevels),
+    ) -> Vec<Action> {
+        let cue = find_mut(&mut self.ws.cue_lists[0].cues, id(n)).unwrap();
+        let CueKind::Fade { levels, .. } = &mut cue.kind else {
+            panic!("not a fade");
+        };
+        f(levels);
+        self.tick(now)
+    }
+}
+
+fn preview_rig() -> Rig {
+    let mut rig = Rig::new(vec![sound(1), fade_master(2, 1, 1.0, -20.0)]);
+    rig.engine.set_live_fade_preview(true);
+    rig.tick(1);
+    rig
+}
+
+#[test]
+fn preview_on_a_fade_level_edit_moves_the_playing_target_at_once() {
+    let mut rig = preview_rig();
+    rig.start(10, 1);
+    let out = rig.edit_fade(100, 2, |l| l.master_db = Some(-12.0));
+    assert_eq!(ramps(&out), vec![edit(100, M, -12.0)]);
+    // The engine's own tracking of what is heard is the edit ramp's end.
+    let heard = rig.engine.fade_level(id(1), M, 100 + EDIT).unwrap();
+    assert!((heard - db_to_gain(-12.0)).abs() < 1e-6);
+    // An output level the Fade lists too.
+    let out = rig.edit_fade(200, 2, |l| l.output_db = vec![Some(-6.0)]);
+    assert!(ramps(&out).contains(&edit(200, O0, -6.0)), "{out:?}");
+    // Nothing starts or stops.
+    assert_eq!(rig.engine.state(id(1)), CueState::Running);
+    assert_eq!(rig.engine.state(id(2)), CueState::Idle);
+}
+
+#[test]
+fn preview_off_a_fade_level_edit_leaves_the_target_and_running_applies_it() {
+    let mut rig = Rig::new(vec![sound(1), fade_master(2, 1, 1.0, -20.0)]);
+    rig.start(10, 1);
+    let out = rig.edit_fade(100, 2, |l| l.master_db = Some(-12.0));
+    assert!(ramps(&out).is_empty(), "{out:?}");
+    let out = rig.start(200, 2);
+    let fade_ramp = ramps(&out).into_iter().find(|r| r.param == M).unwrap();
+    assert_eq!(fade_ramp.gain, db_to_gain(-12.0));
+    assert_eq!(fade_ramp.frames, 1000);
+}
+
+#[test]
+fn preview_on_an_edit_for_a_target_that_is_not_playing_is_only_stored() {
+    let mut rig = preview_rig();
+    let out = rig.edit_fade(100, 2, |l| l.master_db = Some(-12.0));
+    assert!(ramps(&out).is_empty(), "{out:?}");
+    assert_eq!(rig.engine.state(id(1)), CueState::Idle);
+    // The target starts at its own levels, not the Fade's.
+    let out = rig.start(200, 1);
+    assert!(ramps(&out).is_empty(), "{out:?}");
+}
+
+#[test]
+fn preview_switched_on_changes_nothing_until_a_fade_is_edited() {
+    let mut rig = Rig::new(vec![sound(1), fade_master(2, 1, 1.0, -20.0)]);
+    rig.start(10, 1);
+    rig.engine.set_live_fade_preview(true);
+    assert!(rig.engine.live_fade_preview());
+    assert!(ramps(&rig.tick(50)).is_empty());
+    rig.engine.set_live_fade_preview(false);
+    assert!(!rig.engine.live_fade_preview());
+    let out = rig.edit_fade(100, 2, |l| l.master_db = Some(-12.0));
+    assert!(ramps(&out).is_empty());
+}
+
+#[test]
+fn preview_on_editing_the_running_fade_does_not_jump_the_target() {
+    let mut rig = preview_rig();
+    rig.start(10, 1);
+    rig.start(100, 2);
+    let before = rig.engine.fade_level(id(1), M, 600).unwrap();
+    let out = rig.edit_fade(600, 2, |l| l.master_db = Some(-40.0));
+    assert!(ramps(&out).is_empty(), "{out:?}");
+    // The running Fade goes on along the ramp it started with.
+    let after = rig.engine.fade_level(id(1), M, 600).unwrap();
+    assert_eq!(before, after);
+    assert_eq!(rig.engine.state(id(2)), CueState::Running);
+}
+
+#[test]
+fn preview_then_an_edit_of_the_targets_own_level_takes_it_back() {
+    let mut rig = preview_rig();
+    rig.start(10, 1);
+    rig.edit_fade(100, 2, |l| l.master_db = Some(-12.0));
+    let out = rig.edit(300, 1, |l| l.master_db = -3.0);
+    assert_eq!(ramps(&out), vec![edit(300, M, -3.0)]);
+    assert_eq!(rig.engine.fade_level(id(1), M, 300), None);
+}
+
+#[test]
+fn preview_on_a_video_fade_edit_moves_the_playing_picture_at_once() {
+    let mut fade = fade_master(2, 1, 1.0, 0.0);
+    if let CueKind::Fade {
+        geometry, levels, ..
+    } = &mut fade.kind
+    {
+        levels.master_db = None;
+        geometry.fade_opacity = true;
+        geometry.opacity = 1.0;
+    }
+    let mut ws = workspace(vec![cue(1, video()), fade]);
+    ws.stages = vec![Stage::new(stage_id(1), "Stage 1", 1920, 1080)];
+    let mut rig = Rig::on(ws, EngineConfig::new(RATE, 0, 1).unwrap());
+    rig.engine.set_live_fade_preview(true);
+    rig.tick(1);
+    rig.start(10, 1);
+    let cue = find_mut(&mut rig.ws.cue_lists[0].cues, id(2)).unwrap();
+    if let CueKind::Fade { geometry, .. } = &mut cue.kind {
+        geometry.opacity = 0.25;
+    }
+    let out = rig.tick(100);
+    let opacity = out.iter().find_map(|a| match a {
+        Action::Ramp {
+            cue,
+            param: LevelParam::Picture(PictureParam::Opacity),
+            gain,
+            at,
+            ..
+        } if *cue == id(1) => Some((*gain, *at)),
+        _ => None,
+    });
+    assert_eq!(opacity, Some((0.25, 100)), "{out:?}");
+}
