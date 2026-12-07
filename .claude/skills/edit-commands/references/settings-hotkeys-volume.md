@@ -10,7 +10,8 @@
 - `cue_list_row_size` (`small`, `medium` default, `large`; an enum, not a switch) is only stored: the app scales the cue list's rows by it.
 
 ## Hotkey map
-- The map (`TransportHotkeys`) holds the transport keys, the selected-cue keys and the cue-editing keys (`edit_number` ... `toggle_flag`, TRG-07, and `cycle_target_type`, Option-T by default, which steps a Fade or Reset between a cue and a patch target). A current-version file without `cycle_target_type` gets Option-T (serde default). The engine does nothing on an editing key except keep it from starting a cue; the app edits the selected cues. A file older than v9 gets each editing key unless a cue hotkey or another key of its map is that chord.
+- The map (`TransportHotkeys`) holds the transport keys, the selected-cue keys and the cue-editing keys (`edit_number` ... `toggle_flag`, TRG-07, and `cycle_target_type`, Option-T by default, which steps a Fade or Reset between a cue and a patch target).
+  - A current-version file without `cycle_target_type` gets Option-T (serde default). The engine does nothing on an editing key except keep it from starting a cue; the app edits the selected cues. A file older than v9 gets each editing key unless a cue hotkey or another key of its map is that chord.
 - `hotkeys { value }` replaces the whole key map (`settings.hotkeys`), for swapping two keys or a Reset, which one key at a time would refuse halfway. **Every key must be present** (`null` for none); an unknown field is refused as `bad_request`, so a client bug cannot silently clear keys it left out.
 - A key the edit **changes to a value** is refused (`HotkeyRefused { field, reason }`, as `command_refused`) when it:
   - is reserved: Esc with any modifiers (always panic), Up or Down with any modifiers (`is_reserved_key`);

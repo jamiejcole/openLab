@@ -181,8 +181,12 @@ final class PatchTargetTests: XCTestCase {
     /// broken; Cue again brings back its cue target.
     func testChoosingPatchShowsThePatchesTheTargetCellAndMatrixAndCueAgainKeepsTheCueTarget() async throws {
         await select(Self.fade)
+        XCTAssertFalse(cell("name", Self.fade)?.label.stringValue.isEmpty ?? true, "named after its cue target")
         try choose(inspector.targetTypePopup, 1)
         await assertEventually("aimed at a patch") { self.onPatch(Self.fade) }
+        await assertEventually("not named after the cue target it keeps") {
+            self.cell("name", Self.fade)?.label.stringValue == ""
+        }
         XCTAssertEqual(patch(of: Self.fade), Self.main, "the first patch")
         await assertEventually { !self.inspector.targetPatchPopup.isHidden }
         XCTAssertEqual(titles(inspector.targetPatchPopup), ["Main", "Side"])
@@ -386,7 +390,8 @@ final class PatchTargetTests: XCTestCase {
     /// whose patch was renamed → they reopen aimed at their patches, the renamed one by its new name;
     /// the one at the removed patch shows broken saying its patch is gone. No crash.
     func testAShowWithPatchTargetsReopensAimedAtThemAndOneAtAGonePatchIsBrokenWithANotice() async throws {
-        _ = await store.send(command: .setPatchProperty(Self.side, ["type": .string("name"), "value": .string("Side B")]))
+        _ = await store.send(
+            command: .setPatchProperty(Self.side, ["type": .string("name"), "value": .string("Side B")]))
         try await rig.advance()
         await assertEventually { self.targetCell(Self.sideReset) == "Side B" }
         if case .failure(let e) = await store.save() { XCTFail("save: \(e)") }

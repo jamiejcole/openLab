@@ -457,7 +457,8 @@ final class ProtocolFixtureTests: XCTestCase {
         XCTAssertEqual(waits.last?.elapsed, 0.5)
         XCTAssertEqual(waits.last?.remaining, 1.5)
         // An older engine sends no `waits`.
-        guard case .progress(_, let none, let patches) = try ServerMessage.decode(try Fixtures.text("server", "progress"))
+        guard
+            case .progress(_, let none, let patches) = try ServerMessage.decode(try Fixtures.text("server", "progress"))
         else {
             return XCTFail("progress")
         }
