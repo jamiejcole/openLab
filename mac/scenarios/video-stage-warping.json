@@ -50,8 +50,8 @@
     {
       "drag": "stage-editor-warp-canvas",
       "from": [
-        0.8245,
-        0.0443
+        0.81,
+        0.045
       ],
       "to": [
         0.72,
