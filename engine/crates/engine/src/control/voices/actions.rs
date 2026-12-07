@@ -221,16 +221,6 @@ impl Voices {
         let mut swap_after = 0;
         let mut preview = from.0 >= openlab_core::PREVIEW_RUN_BASE;
         let handed_on = matches!(to, SeekTo::Plan { .. });
-        // A Video cue's sound handed its picture's edited plan takes over from the voice it
-        // moves from as any move to an edited plan does (a seek of the cue does not).
-        let replanned = matches!(
-            to,
-            SeekTo::Plan {
-                planned: Some(_),
-                ..
-            }
-        );
-        let mut fade_from = None;
         let mut planned = match &to {
             SeekTo::Plan {
                 planned: Some(p), ..
@@ -279,9 +269,6 @@ impl Voices {
                 }
                 swap_after = r.swap_after;
                 gave_up = r.gave_up;
-                if replanned {
-                    fade_from = r.fade_out_at(at);
-                }
                 match &r.phase {
                     Phase::Playing if r.paused_at.is_some() => {
                         // Paused: silent already, so it goes at once.
@@ -301,7 +288,6 @@ impl Voices {
                         // its probe): this one takes its place, and the voice it was to replace.
                         paused |= *held;
                         replaces = r.replaces.take();
-                        fade_from = fade_from.or(r.fade_from.take());
                         drop_old = true;
                     }
                     Phase::Ended => {
@@ -357,8 +343,6 @@ impl Voices {
                 swap_limit: hand_over.unwrap_or(0),
                 gave_up: if hand_over.is_some() { gave_up } else { 0 },
                 fades,
-                replanned,
-                fade_from,
                 ..rec(cue, run, preview)
             },
         );
@@ -550,11 +534,6 @@ impl Voices {
                 source,
                 planned,
                 fades,
-                // Its fade-out as it stands on the swap, which the moved voice goes on from
-                // (read again as it starts while this voice still plays, so a restart reported
-                // meanwhile counts).
-                fade_from: plan.fade_from,
-                replanned: replanning,
                 ..rec(cue, run, false)
             },
         );
@@ -882,12 +861,9 @@ impl Voices {
                 }
                 // A devamp sent to the old voice not answered yet: where it leaves its loop is
                 // not known, so the swap moves on by a lead, as for a late stream.
-                // So is an end moved or a loop left, not reported yet, that may have restarted
-                // the old voice's fade-out, which the moved one goes on with.
-                let wait = seconds_to_samples(MOVE_LEAD, env.rate);
                 let answer_due = (r.moved_from)
                     .and_then(|o| self.recs.get(&o))
-                    .is_some_and(|o| o.devamps_out > 0 || o.refade_unknown(start, env.now, wait));
+                    .is_some_and(|o| o.devamps_out > 0);
                 if answer_due && r.replaces.is_some() {
                     return self.replan_move(id, env, fx);
                 }
@@ -906,14 +882,7 @@ impl Voices {
                 if start >= env.now.saturating_add(env.window) {
                     return;
                 }
-                // So is one swapping on or after a loop left or an end moved that the mixer has
-                // not reported yet: how the old voice's fade-out restarts there is what the new
-                // one goes on from.
-                let wait = seconds_to_samples(MOVE_LEAD, env.rate);
-                let refade_due = (r.replaces)
-                    .and_then(|o| self.recs.get(&o))
-                    .is_some_and(|o| o.refade_unknown(start, env.now, wait));
-                if !primed || start < env.now || start < r.swap_after || refade_due {
+                if !primed || start < env.now || start < r.swap_after {
                     return self.hand_over_late(id, start, env, fx);
                 }
             } else {
@@ -926,24 +895,6 @@ impl Voices {
                 return;
             }
         }
-        // A voice taking over from another (a move to another device or to its cue's edited
-        // plan, a Video cue's hand-over) goes on from that voice's fade-out as it stands on the
-        // swap: read from it now while it plays on to the swap, else as it was when let go (a
-        // pause, its device lost). A seek plays the fades of the point it moves to.
-        let fade_from = self.recs.get(&id).and_then(|r| {
-            if !(r.relocated || r.replanned) {
-                return None;
-            }
-            let Phase::Waiting {
-                start: Some(start), ..
-            } = r.phase
-            else {
-                return None;
-            };
-            let old = r.replaces.and_then(|o| self.recs.get(&o));
-            old.and_then(|o| o.fade_out_at(start.max(env.now)))
-                .or(r.fade_from)
-        });
         let Some(r) = self.recs.get_mut(&id) else {
             return;
         };
@@ -977,11 +928,12 @@ impl Voices {
         let swap_fade = if r.hard_swap { Fade::NONE } else { crossfade };
         // A start from the top fades in from silence; one part way in (load to time) begins
         // past the fade-in. A voice taking over from another plays the fades its run started
-        // with, the fade-in on from where the run's time is, under the hand-over crossfade.
-        let (along, hand_over) = match r.moved {
-            true => (r.shown, swap_fade),
-            false => (0, Fade::NONE),
+        // with, of the file frames it plays, under the hand-over crossfade.
+        let hand_over = match r.moved {
+            true => swap_fade,
+            false => Fade::NONE,
         };
+        let first = table.first().map_or(0, |s| scale.master(s.start));
         let fades = match r.fades.as_deref() {
             Some(f) => Some(*f),
             None => Fades::of(env, cue, r.moved || r.shown == 0),
@@ -992,18 +944,9 @@ impl Voices {
             r.swap_after = at.saturating_add(swap_fade.frames);
         }
         let handed_over = std::mem::take(&mut r.hands_over);
-        let local = scale.local_rate();
-        let continues = r.relocated && !r.replanned;
-        let refade = fades.zip(fade_from).and_then(|(f, old)| {
-            let new = (table.as_slice(), local);
-            let (fout, envelope) = f.fade_out_at(scale);
-            take_over_fade(&old, continues, new, (fout, envelope.out_after))
-        });
-        r.fade_from = None;
         let started = fades.and_then(|f| {
-            let (mut vs, handle) = voice_start(env, cue, prepared, id, &f, (along, hand_over))?;
-            vs.refade = refade;
-            Some(((vs, handle), f))
+            let started = voice_start(env, cue, prepared, id, &f, (first, hand_over))?;
+            Some((started, f))
         });
         match started {
             Some(((vs, handle), fades)) => {
@@ -1023,7 +966,6 @@ impl Voices {
                 };
                 r.stream = Some(handle);
                 r.fades = Some(Box::new(fades));
-                r.refade = refade.map(|f| (f, local));
                 r.start_at = at;
                 r.total = total;
                 r.table = table;
@@ -1047,11 +989,7 @@ impl Voices {
                 // A hand-over swaps in on its own sample (`at == start`): its picture takes the
                 // edited plan there.
                 if handed_over {
-                    let restart = refade.map(|f| SoundRestart {
-                        from: f.from,
-                        seconds: f.len as f64 / f64::from(local.max(1)),
-                    });
-                    fx.hand_overs.push((run, HandOver::Swapped(at, restart)));
+                    fx.hand_overs.push((run, HandOver::Swapped(at)));
                 }
                 let delay = r.delay;
                 let preview = r.preview;

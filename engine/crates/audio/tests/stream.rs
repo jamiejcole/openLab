@@ -352,12 +352,6 @@ fn devamp_continues_exactly_at_the_end_of_the_current_play() {
                 at: 2_000
             },
             slice_ended(2_000, 1),
-            // The jump restarts no fade-out (there is none).
-            Event::Refaded {
-                voice: VoiceId(1),
-                at: 2_000,
-                refade: None,
-            },
             slice_ended(3_000, 2),
             finished(3_000, FinishReason::OutPoint),
         ]
@@ -1405,18 +1399,10 @@ fn an_end_moved_while_streaming_is_where_voice_and_stream_stop() {
         out.extend(render_synced(&mut r, &mut ctl, &h, 30_000 - done, 0));
         let want: Vec<f32> = (0..plays).map(marker).collect();
         assert_plays(&out, 0, &want);
-        // Each end moved is answered (no fade-out to restart).
-        let mut want: Vec<Event> = (moves.iter())
-            .map(|&(t, _)| Event::Refaded {
-                voice: VoiceId(1),
-                at: t,
-                refade: None,
-            })
-            .collect();
-        want.extend([
+        let want = vec![
             slice_ended(plays, 0),
             finished(plays, FinishReason::OutPoint),
-        ]);
+        ];
         assert_eq!(events(&mut ctl), want, "{what}");
         assert_eq!(ctl.underrun_frames(), 0, "{what}");
     }

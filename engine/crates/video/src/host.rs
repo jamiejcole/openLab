@@ -574,7 +574,7 @@ impl Pic {
             None => 1.0,
         };
         let place = Self::place(run, clock, rate);
-        let faded = fade_factor(&self.fades, place.action) as f32;
+        let faded = fade_factor(&self.fades, place.action, place.position) as f32;
         Some(CuePicture {
             picture,
             position: place.position,
@@ -2513,7 +2513,7 @@ pub(crate) mod tests {
                     fade_in: linear(1.0),
                     fade_out: linear(1.0),
                     end: Some(4.0),
-                    restart: None,
+                    file: None,
                 },
             },
         );

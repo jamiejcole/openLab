@@ -8,8 +8,8 @@ mod common;
 use common::*;
 use openlab_audio::{
     CommandKind, Curve, Event, Fade, FadeEnvelope, FadeShape, FinishReason, GainTarget,
-    MAX_RAMP_SET, MixerConfig, PENDING_CAPACITY, Plays, Refade, RejectReason, ShapeDomain,
-    ShapeKind, ShapeSide, ShapedRamp, Slice, VoiceId, VoiceStart,
+    MAX_RAMP_SET, MixerConfig, PENDING_CAPACITY, Plays, RejectReason, ShapeDomain, ShapeKind,
+    ShapeSide, ShapedRamp, Slice, VoiceId, VoiceStart,
 };
 
 #[test]
@@ -47,35 +47,38 @@ fn no_allocation_across_a_busy_voice_lifecycle() {
                 out_after: id % 4 * 100,
             };
         }
-        // A voice taking over from another: a hand-over crossfade on top of its fades, and the
-        // restart of its fade-out the other had.
+        // A voice taking over from another: a hand-over crossfade on top of its fades.
         if id % 3 == 0 {
             v.crossfade = Fade::new(120, Curve::Linear);
-            v.refade = Some(Refade {
-                from: 0.8,
-                len: 150 + id,
-            });
         }
-        // One taking over below full level onto a plan that loops until devamped: its
-        // restart holds that level while no end is known.
+        // A table with a loop inside its fade-out, the fade replayed by file frame each pass,
+        // and a last slice whose end moves while it plays (the fade-out glides to the new end).
         if id % 6 == 1 {
-            v.slices = vec![Slice {
-                index: 0,
-                start: 0,
-                frames: 500,
-                plays: Plays::Infinite,
-            }];
-            v.fade_out = Fade::new(300, curves[id as usize % 5]);
-            v.refade = Some(Refade { from: 0.6, len: 1 });
+            v.slices = vec![
+                Slice {
+                    index: 0,
+                    start: 0,
+                    frames: 500,
+                    plays: Plays::Times(2),
+                },
+                Slice {
+                    index: 1,
+                    start: 500,
+                    frames: 1_000,
+                    plays: Plays::Times(1),
+                },
+            ];
+            v.fade_out = Fade::new(700, curves[id as usize % 5]);
         }
         send_start(&mut ctl, id * 7, v);
-        // An end moved (answered with the voice's restart, though it has no table to cut).
+        // An end moved: ignored without a table to cut, a glide with one.
+        let entry = if id % 6 == 1 { 1 } else { 0 };
         ctl.send(
             700 + id,
             CommandKind::EndAt {
                 voice: VoiceId(id),
-                entry: 0,
-                frames: 1_000,
+                entry,
+                frames: 800,
             },
         );
         let target = GainTarget::Crosspoint {
@@ -147,11 +150,6 @@ fn no_allocation_across_a_busy_voice_lifecycle() {
         voice: VoiceId(100),
         at: 200
     }));
-    let answered = ev
-        .iter()
-        .filter(|e| matches!(e, Event::Refaded { .. }))
-        .count();
-    assert!(answered > 0, "no end moved was answered");
     assert_eq!(ctl.collect_returns(), 64);
     assert_eq!(ctl.faults(), 0);
     assert_eq!(ctl.leaked_returns(), 0);

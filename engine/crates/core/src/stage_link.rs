@@ -26,7 +26,7 @@ use crate::video_text::{
 use crate::video_timing::{PictureFades, PlanPass, picture_run_ok};
 
 /// The link version both ends speak; a stage host answering another version is not used.
-pub const LINK_VERSION: u32 = 15;
+pub const LINK_VERSION: u32 = 16;
 /// Longest line either end accepts, newline excluded: enough for a `stages` set of
 /// [`MAX_LINK_STAGES`] stages of [`MAX_REGIONS`] regions each whose monitor titles are all
 /// [`MAX_TEXT_BYTES`] long, and [`MAX_LINK_ROUTES`] routes whose display ids and guide names are
@@ -1315,7 +1315,7 @@ mod tests {
                 fade_in: fade,
                 fade_out: fade,
                 end,
-                restart: None,
+                file: None,
             },
         };
         let pass = |from, length, plays| PlanPass {
@@ -1343,20 +1343,15 @@ mod tests {
         );
         let line = encode(&largest).unwrap();
         assert_eq!(decode_to_stage(line.as_bytes()).unwrap(), largest);
-        // A fade out restarted part way reads back; one whose level is out of 0..1 is refused.
-        let fall = |from, len, end| crate::FadeFall { from, len, end };
-        let restarted = |from| {
+        // A movie's fades in its file read back; ones outside the file's limits are refused.
+        let in_file = |from| {
             let mut p = play(vec![pass(0.0, 4.0, 1)], 1.0, Some(4.0));
             if let ToStage::Play { fades, .. } = &mut p {
-                fades.restart = Some(crate::FadeRestart {
-                    since: 2.0,
-                    before: fall(1.0, 0.5, None),
-                    after: fall(from, 2.0, Some(4.0)),
-                });
+                fades.file = Some(crate::FileFades { from, to: 4.0 });
             }
             p
         };
-        let good = restarted(0.7);
+        let good = in_file(0.5);
         assert_eq!(
             decode_to_stage(encode(&good).unwrap().as_bytes()).unwrap(),
             good
@@ -1386,8 +1381,8 @@ mod tests {
                 into: -1.0,
                 fades: PictureFades::NONE,
             },
-            restarted(1.5),
-            restarted(-0.1),
+            in_file(-0.1),
+            in_file(1e12),
         ] {
             let line = encode(&bad).unwrap();
             assert!(
