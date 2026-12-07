@@ -2368,11 +2368,12 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
     }
 
     /// The time the Duration cell reads for a running cue: the time gone, or the time left when the column
-    /// shows that; inside the pass for a cue looping with no end.
+    /// shows that. A cue looping with no end counts its time gone through the passes, as one counting plays does;
+    /// the time left is the pass's.
     private func shownRunningTime(_ node: CueNode, _ p: ProgressItem) -> Double {
         let remaining = timeShown["duration"] == .remaining
         if let left = p.remaining { return remaining ? left : p.elapsed }
-        if let pass = loopPass(node, p) { return remaining ? pass.length - pass.gone : pass.gone }
+        if remaining, let pass = loopPass(node, p) { return pass.length - pass.gone }
         return p.elapsed
     }
 

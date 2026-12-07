@@ -35,6 +35,62 @@ extension InspectorViewController {
         ])
         item.view = box
         timeLoopsItem = item
+        buildBatchLoopsTab()
+    }
+
+    /// The tab several Audio or Video cues share (see `BatchPlayControls`).
+    private func buildBatchLoopsTab() {
+        batchLoops.onInvalid = { [weak self] key in self?.showRefusal(loc(key)) }
+        batchLoops.onSet = { [weak self] change in
+            guard let self else { return }
+            // A cue with slices keeps its own counts: the one count is for cues with none.
+            let kept = self.timeLoops.keptCounts
+            self.sendKindEach(
+                { cue, kind in
+                    guard TimeLoopsPanel.marks(of: kind).isEmpty else { return kind }
+                    let now = SlicePlay(json: kind["last_slice_play_count"]) ?? 1
+                    switch change {
+                    case .endless: return TimeLoopsPanel.apply(.playCount(.endless), to: kind)
+                    case .count(let n): return TimeLoopsPanel.apply(.playCount(.times(n)), to: kind)
+                    case .play:
+                        guard now == .endless else { return kind }
+                        return TimeLoopsPanel.apply(.playCount(.times(max(1, kept[cue.id] ?? 1))), to: kind)
+                    }
+                }, key: "timeLoops")
+            if case .count(let n) = change {
+                for cue in self.editCues where TimeLoopsPanel.marks(of: cue.raw["kind"] ?? .null).isEmpty {
+                    self.timeLoops.keptCounts[cue.id] = n
+                }
+            }
+        }
+        let item = NSTabViewItem(identifier: "timeLoopsBatch")
+        item.label = loc("inspector.tab.timeLoops")
+        let box = NSView()
+        let content = batchLoops.view
+        content.translatesAutoresizingMaskIntoConstraints = false
+        box.addSubview(content)
+        NSLayoutConstraint.activate([
+            content.topAnchor.constraint(equalTo: box.topAnchor, constant: 8),
+            content.leadingAnchor.constraint(equalTo: box.leadingAnchor, constant: 12),
+            content.trailingAnchor.constraint(lessThanOrEqualTo: box.trailingAnchor, constant: -12),
+        ])
+        item.view = box
+        batchLoopsItem = item
+    }
+
+    /// Several Audio or Video cues: the count they share, or mixed.
+    func renderBatchLoops(_ cues: [Cue]) {
+        guard cues.allSatisfy({ Self.timeLoopsKinds.contains($0.kindType) }) else { return }
+        let counts: [SlicePlay?] = cues.map { cue in
+            let kind = cue.raw["kind"] ?? .null
+            guard TimeLoopsPanel.marks(of: kind).isEmpty else { return nil }
+            return SlicePlay(json: kind["last_slice_play_count"]) ?? 1
+        }
+        // A cue shown as fixed counts its number as its own last one.
+        for (cue, count) in zip(cues, counts) {
+            if case .times(let n)? = count { timeLoops.keptCounts[cue.id] = n }
+        }
+        batchLoops.show(counts: counts, kept: cues.map { timeLoops.keptCounts[$0.id] ?? 1 })
     }
 
     /// Fills the tab (see `InspectorTabs`) for an Audio or Video cue. A movie's has the hold-at-end

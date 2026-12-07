@@ -339,7 +339,9 @@ extension PlayheadFlowTests {
         await sync()
         await selectAll([cues[0], cues[1]])
         XCTAssertTrue(inspector.emptyLabel.isHidden, "the inspector stays live")
-        XCTAssertEqual(tabIDs(), ["basics", "triggers", "io", "levels"], "Time & Loops is one cue's file")
+        XCTAssertEqual(
+            tabIDs(), ["basics", "triggers", "io", "timeLoopsBatch", "levels"],
+            "Time & Loops shows the play count alone")
         XCTAssertEqual(inspector.nameField.stringValue, "")
         XCTAssertEqual(inspector.nameField.placeholderString, loc("inspector.mixed"), "intro and the file name")
         XCTAssertEqual(inspector.preWaitField.stringValue, "")

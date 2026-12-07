@@ -126,6 +126,9 @@ extension InspectorViewController {
     /// The tab a tab list shows: the last choice on this cue type when the list has it, else its first tab.
     static func shownTab(chosen: String?, wanted: [String]) -> String? {
         if let chosen, wanted.contains(chosen) { return chosen }
+        // One cue's Time & Loops tab and the one several cues share are the same place for the operator.
+        let pair = ["timeLoops": "timeLoopsBatch", "timeLoopsBatch": "timeLoops"]
+        if let chosen, let other = pair[chosen], wanted.contains(other) { return other }
         return wanted.first
     }
 

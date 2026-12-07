@@ -71,9 +71,9 @@ enum SlicePlay: Equatable, ExpressibleByIntegerLiteral {
         }
     }
 
-    /// As the play-count field of a cue without slices shows it (Loop is the switch beside it,
-    /// so an endless cue shows the 1 it would play with the switch off).
-    var fieldText: String { self == .endless ? "1" : label }
+    /// As the play-count field of a cue without slices shows it: an endless cue's field is off and
+    /// shows the count it would play with the infinite-loop choice off (`kept`, else 1).
+    func fieldText(kept: Int?) -> String { self == .endless ? String(kept ?? 1) : label }
 }
 
 @MainActor
@@ -226,6 +226,13 @@ final class TimeLoopsPanel: NSObject, NSTextFieldDelegate {
     let countField = NSTextField()
     let playRadio = NSButton(radioButtonWithTitle: loc("timeLoops.play"), target: nil, action: nil)
     let loopRadio = NSButton(radioButtonWithTitle: loc("timeLoops.loop"), target: nil, action: nil)
+    /// The infinity mark in the count column beside the infinite-loop choice (it has no field).
+    let loopMark = NSTextField(labelWithString: SlicePlay.endlessMark)
+    private var playRow = NSStackView()
+    private var loopRow = NSStackView()
+    /// The count each cue last played a fixed number of times, which its greyed field keeps while
+    /// the infinite choice is on (the show stores one number: 0 is infinite).
+    var keptCounts: [ModelID: Int] = [:]
     let slicesNote = NSTextField(wrappingLabelWithString: loc("timeLoops.slicesNote"))
     let waveform = WaveformView()
     let zoomOutButton = NSButton()
@@ -439,8 +446,17 @@ final class TimeLoopsPanel: NSObject, NSTextFieldDelegate {
             s.spacing = 6
             return s
         }
-        let playRow = NSStackView(views: [playRadio, countField, NSTextField(labelWithString: loc("timeLoops.times"))])
+        // Two choices in a column, as QLab 5's tab: the count field beside the first, the infinity mark
+        // (no field) beside the second.
+        playRadio.widthAnchor.constraint(equalToConstant: 105).isActive = true
+        loopRadio.widthAnchor.constraint(equalToConstant: 105).isActive = true
+        loopMark.alignment = .center
+        loopMark.textColor = .secondaryLabelColor
+        loopMark.widthAnchor.constraint(equalToConstant: 50).isActive = true
+        playRow = NSStackView(views: [playRadio, countField])
         playRow.spacing = 6
+        loopRow = NSStackView(views: [loopRadio, loopMark])
+        loopRow.spacing = 6
         // The slice buttons stand at the foot of the left column, level with the zoom and preview buttons
         // under the timeline (QLab's Delete All and Add Slice).
         let sliceButtons = NSStackView(views: [deleteSlicesButton, addSliceButton])
@@ -452,7 +468,7 @@ final class TimeLoopsPanel: NSObject, NSTextFieldDelegate {
             b.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
         }
         let left = NSStackView(views: [
-            row(loc("timeLoops.start"), startField), row(loc("timeLoops.end"), endField), playRow, loopRadio,
+            row(loc("timeLoops.start"), startField), row(loc("timeLoops.end"), endField), playRow, loopRow,
             holdCheck, slicesNote,
         ])
         left.orientation = .vertical
@@ -619,7 +635,8 @@ final class TimeLoopsPanel: NSObject, NSTextFieldDelegate {
             endField.stringValue = (endTime ?? duration).map(CueTime.precise) ?? ""
         }
         let looping = playCount == .endless
-        if countField.currentEditor() == nil { countField.stringValue = playCount.fieldText }
+        if case .times(let n) = playCount { keptCounts[cue] = n }
+        if countField.currentEditor() == nil { countField.stringValue = playCount.fieldText(kept: keptCounts[cue]) }
         playRadio.state = looping ? .off : .on
         loopRadio.state = looping ? .on : .off
         slicesNote.isHidden = !hasSlices
@@ -715,8 +732,11 @@ final class TimeLoopsPanel: NSObject, NSTextFieldDelegate {
         let off = isLocked || still
         for f in [fadeInField, fadeOutField] { f.isEnabled = !isLocked }
         for c in [startField, endField] as [NSControl] { c.isEnabled = !off }
-        // With slices each slice has its own count (QLab: edited on the slice markers).
+        // With slices the choices and the count give way to the note: each slice has its own count.
+        playRow.isHidden = sliced
+        loopRow.isHidden = sliced
         for c in [playRadio, loopRadio] as [NSControl] { c.isEnabled = !off && !sliced }
+        loopMark.textColor = off ? .disabledControlTextColor : .secondaryLabelColor
         countField.isEnabled = !off && !sliced && playCount != .endless
         deleteSlicesButton.isEnabled = !off && sliced
         addSliceButton.isEnabled = !off && (waveform.insertion != nil || waveform.selection != nil)
@@ -1131,7 +1151,7 @@ final class TimeLoopsPanel: NSObject, NSTextFieldDelegate {
         } else if field === endField {
             field.stringValue = (endTime ?? file?.duration).map(CueTime.precise) ?? ""
         } else {
-            field.stringValue = playCount.fieldText
+            field.stringValue = playCount.fieldText(kept: shownCue.flatMap { keptCounts[$0] })
         }
     }
 
@@ -1140,7 +1160,7 @@ final class TimeLoopsPanel: NSObject, NSTextFieldDelegate {
         if sender === loopRadio {
             if playCount != .endless { onChange?(.playCount(.endless)) }
         } else if playCount == .endless {
-            onChange?(.playCount(.times(max(1, Int(countField.stringValue) ?? 1))))
+            onChange?(.playCount(.times(max(1, shownCue.flatMap { keptCounts[$0] } ?? 1))))
         }
     }
 }

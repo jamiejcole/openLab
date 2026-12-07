@@ -9,8 +9,8 @@ import AppKit
 /// sets that one value on every selected cue, the rest of each cue kept, as one undo step. A cue's
 /// number and hotkey name one cue, so they are not edited here.
 extension InspectorViewController {
-    /// The kind tabs that hold fields set on several cues at once. Time & Loops (each cue's own file)
-    /// and a Fade's curve and levels (each fades its own target) are edited one cue at a time.
+    /// The kind tabs that hold fields set on several cues at once. Time & Loops shows the play count alone (each
+    /// cue's own file holds the rest) and a Fade's curve and levels (each fades its own target) are edited one cue at a time.
     static let batchKindTabs: [String: [String]] = [
         "audio": ["io", "levels"], "group": ["mode"], "load": ["loadTime"], "devamp": ["devamp"],
         "network": ["network"], "video": ["io"], "target": ["newTarget"],
@@ -20,9 +20,14 @@ extension InspectorViewController {
     /// which gives Video cues the Levels tab Audio cues have.
     static func batchTabs(forKinds kinds: Set<String>, allSound: Bool = false) -> [String] {
         let common = ["basics", "triggers"]
-        guard kinds.count == 1, let kind = kinds.first else { return common }
+        // Audio and Video cues share the play count, even mixed.
+        let loops = kinds.isSubset(of: timeLoopsKinds)
+        guard kinds.count == 1, let kind = kinds.first else { return loops ? common + ["timeLoopsBatch"] : common }
         let own = Set(batchKindTabs[kind] ?? [])
-        let ids = InspectorTabs.ids(forKind: kind).filter { common.contains($0) || own.contains($0) }
+        var ids = InspectorTabs.ids(forKind: kind).filter {
+            common.contains($0) || own.contains($0) || $0 == "timeLoops"
+        }
+        if let i = ids.firstIndex(of: "timeLoops") { ids[i] = "timeLoopsBatch" }
         return kind == "video" && allSound ? ids + ["levels"] : ids
     }
 
@@ -74,6 +79,7 @@ extension InspectorViewController {
         kindIcon.image = style.map { $0.icon.image($0.label, compact: true) }
         renderBatchTarget(cues, kinds: kinds)
         for c in singleCueControls { c.isEnabled = false }
+        renderBatchLoops(cues)
         let modes = cues.map { $0.raw["continue_mode"]?.stringValue ?? "do_not_continue" }
         // Typed when every cue's is (Wait and Fade cues, stills).
         durationField.isEnabled = cues.allSatisfy {

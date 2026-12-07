@@ -1057,7 +1057,8 @@ final class VideoCueTests: XCTestCase {
         wc.cueList.selectAsUser([Self.movie, Self.still])
         await soon { inspector.isBatch }
         XCTAssertEqual(
-            inspector.tabView.tabViewItems.compactMap { $0.identifier as? String }, ["basics", "triggers", "io"])
+            inspector.tabView.tabViewItems.compactMap { $0.identifier as? String },
+            ["basics", "triggers", "io", "timeLoopsBatch"])
         let v = inspector.videoIO
         XCTAssertEqual(v.stagePopup.titleOfSelectedItem?.hasPrefix("Stage 1 ("), true, "the stage both share")
         XCTAssertEqual(v.filePath.pathItems.map(\.title), [loc("inspector.mixed")])
@@ -1201,9 +1202,9 @@ final class VideoCueTests: XCTestCase {
         XCTAssertEqual(status(Self.movie), loc("cue.state.running"), "it loops on")
         let looped = await shownFrame()
         XCTAssertEqual(Double(looped ?? 99), 25, accuracy: 1, "a second into its fifth pass")
-        // The Duration cell counts inside the pass, its bar half full, as an Audio cue's loop.
+        // The Duration cell counts the time gone through the passes, its bar half full for the pass under way.
         await soon("progress in the pass") { self.store.progress[Self.movie]?.position != nil }
-        XCTAssertEqual(duration(Self.movie) ?? -1, 1.02, accuracy: 0.1, "time into the pass")
+        XCTAssertEqual(duration(Self.movie) ?? -1, 9.02, accuracy: 0.1, "time gone through the passes")
         let bar = cueCell(Self.movie, "duration")?.progress.progress?.fraction
         XCTAssertEqual(bar ?? -1, 0.51, accuracy: 0.05, "the bar shows the place in the pass")
     }
@@ -1267,7 +1268,7 @@ final class VideoCueTests: XCTestCase {
         click(Self.movie)
         try await go()
         try await play(3)
-        XCTAssertLessThan(duration(Self.movie) ?? 99, 2.01, "inside the loop the cell counts one pass")
+        XCTAssertEqual(duration(Self.movie) ?? 99, 3, accuracy: 0.3, "inside the loop the cell counts the time gone")
         try await perform(.startSelected, on: devamp)
         try await play(2.5)
         let held = try XCTUnwrap(store.progress[Self.movie], "a held cue still has times")
@@ -1287,7 +1288,7 @@ final class VideoCueTests: XCTestCase {
     }
 
     /// A Video cue looping until devamped, on its third pass: the Duration cell and the cue's Active Cues row
-    /// show the same time, the time into the current pass.
+    /// show the same time gone, and the bar the place in the current pass.
     func testALoopingVideoCueOnItsThirdPassShowsTheSameTimeInTheCellAndInActiveCues() async throws {
         try await openVideoShow()
         let panel = try await timeLoopsTab()
@@ -1299,8 +1300,8 @@ final class VideoCueTests: XCTestCase {
         try await go()
         try await play(4.7)
         let cell = try XCTUnwrap(duration(Self.movie), "the cell shows a time")
-        XCTAssertLessThan(cell, 2.01, "inside the third pass the cell counts the pass, not the whole time")
-        // The row the user sees in the open Active Cues tab: the time into the pass and the time left in it.
+        XCTAssertEqual(cell, 4.7, accuracy: 0.2, "inside the third pass the cell counts the whole time gone")
+        // The row the user sees in the open Active Cues tab: the same time, and the time left in the pass.
         wc.setVisible(.sidebar, true)
         wc.sidebar.tabs.selectedSegment = 1
         wc.sidebar.tabs.performClick(nil)
@@ -1312,7 +1313,8 @@ final class VideoCueTests: XCTestCase {
             row.times.stringValue.hasPrefix(CueTime.running(cell)), "Active Cues: \(row.times.stringValue) vs \(cell)")
         XCTAssertTrue(row.times.stringValue.contains("  -"), "and the time left in the pass: \(row.times.stringValue)")
         XCTAssertEqual(
-            row.bar.doubleValue, cell / 2, accuracy: 0.01, "and a bar for how far through the 2 s pass it is")
+            row.bar.doubleValue, cell.truncatingRemainder(dividingBy: 2) / 2, accuracy: 0.01,
+            "and a bar for how far through the 2 s pass it is")
     }
 
     /// A real click in the Video cue's timeline, as the operator makes it: a press and release on the

@@ -123,6 +123,9 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
     /// one is selected.
     let timeLoops = TimeLoopsPanel()
     var timeLoopsItem: NSTabViewItem?
+    /// The same tab while several Audio or Video cues are selected: the play count alone.
+    let batchLoops = BatchPlayControls()
+    var batchLoopsItem: NSTabViewItem?
     /// A levels or fade edit sends only its changed `kind_fields`, but is built from the kind as the
     /// previous unanswered edit left it, so those fields start from what was sent (as `pendingTriggers`).
     var pendingKinds: [ModelID: JSONValue] = [:]
@@ -564,6 +567,7 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
             timecodeItem,
         ]
             + [modeItem, loadTimeItem, levelsItem, curveItem, fadeLevelsItem, timeLoopsItem].compactMap({ $0 })
+            + [batchLoopsItem].compactMap({ $0 })
         {
             if let id = i.identifier as? String { tabItems[id] = i }
         }
@@ -1241,6 +1245,7 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         fadeSettings.isLocked = isLocked
         fadeGeometry.isLocked = isLocked
         timeLoops.isLocked = isLocked
+        batchLoops.isLocked = isLocked
         geometry.isLocked = isLocked
         textPanel.isLocked = isLocked
         timecodePanel.isLocked = isLocked
