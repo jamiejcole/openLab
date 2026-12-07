@@ -319,7 +319,9 @@ final class StageEditorWindowController: NSWindowController, NSTextFieldDelegate
         maskBox.layer?.borderWidth = 1
         maskBox.layer?.borderColor = NSColor.separatorColor.cgColor
         maskBox.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .horizontal)
-        let sizeRow = NSStackView(views: [label("stageEditor.size"), sizeLabel, resizeButton, label("stageEditor.mask"), maskBox])
+        let sizeRow = NSStackView(views: [
+            label("stageEditor.size"), sizeLabel, resizeButton, label("stageEditor.mask"), maskBox,
+        ])
         sizeRow.spacing = 8
         sizeRow.setCustomSpacing(12, after: sizeLabel)
         sizeRow.setCustomSpacing(16, after: resizeButton)
@@ -1446,7 +1448,8 @@ final class StageEditorWindowController: NSWindowController, NSTextFieldDelegate
         case gammaField:
             guard let gamma = BlendGamma.typed(text) else {
                 return refuse(
-                    String(format: loc("stageEditor.gamma.bad"), BlendGamma.text(BlendGamma.least),
+                    String(
+                        format: loc("stageEditor.gamma.bad"), BlendGamma.text(BlendGamma.least),
                         BlendGamma.text(BlendGamma.most)))
             }
             setStage(["type": .string("blend_gamma"), "value": .double(gamma)])

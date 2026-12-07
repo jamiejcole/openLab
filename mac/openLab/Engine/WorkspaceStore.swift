@@ -403,7 +403,8 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
         return Task { [client] in
             let result = await client.send { .request(id: $0, .setLiveFadePreview(on: on)) }
             if case .failure(let e) = result {
-                engineLog.error("Live fade preview was not told to the engine: \(String(describing: e), privacy: .public)")
+                engineLog.error(
+                    "Live fade preview was not told to the engine: \(String(describing: e), privacy: .public)")
                 if self.liveFadePreview == on { self.liveFadePreview = self.document?.liveFadePreview ?? false }
             }
             return result

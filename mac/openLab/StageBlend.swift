@@ -54,7 +54,8 @@ struct EdgeBlend: Equatable {
             return
         }
         let n = { (key: String) in max(0, Int(raw[key]?.doubleValue ?? 0)) }
-        self.init(auto: raw["auto"] != .bool(false), top: n("top"), left: n("left"), right: n("right"), bottom: n("bottom"))
+        self.init(
+            auto: raw["auto"] != .bool(false), top: n("top"), left: n("left"), right: n("right"), bottom: n("bottom"))
     }
 
     /// Each region's widths in force (top, left, right, bottom), as the engine sends them to the

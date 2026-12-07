@@ -134,7 +134,9 @@ extension Command {
 
     /// `SetRegionProperty` `blend`: the region's edge blends.
     static func setRegionBlend(stage: ModelID, _ id: ModelID, _ blend: EdgeBlend) -> Command {
-        setRegion(stage: stage, id, .object(["type": .string("blend"), "value": blend.json ?? .object(["auto": .bool(true)])]))
+        setRegion(
+            stage: stage, id,
+            .object(["type": .string("blend"), "value": blend.json ?? .object(["auto": .bool(true)])]))
     }
 
     /// `SetRegionProperty` `mesh_splits`: the warp re-meshed by the engine as its route's kind

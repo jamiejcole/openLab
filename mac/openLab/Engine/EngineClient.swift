@@ -495,8 +495,10 @@ extension ClientMessage {
                 .setBufferSize,
                 .listPatchMappings, .preshowCheck, .logTail,
                 .setOutputOverrides,
-                .setShowMode, .setLiveFadePreview, .setPatchMapping, .listDisplays, .listRouteDisplays, .setRouteDisplay,
-                .setStageMonitor, .setRouteGuides, .setRegionGrids, .setGridShade, .setGridBlends, .sequenceSpan, .snapshot, .copyMedia:
+                .setShowMode, .setLiveFadePreview, .setPatchMapping, .listDisplays, .listRouteDisplays,
+                .setRouteDisplay,
+                .setStageMonitor, .setRouteGuides, .setRegionGrids, .setGridShade, .setGridBlends, .sequenceSpan,
+                .snapshot, .copyMedia:
                 return true
             #if DEBUG
                 // A stepped engine waits for its background work (up to 30 s) before it answers these.

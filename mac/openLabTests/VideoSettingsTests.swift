@@ -4704,7 +4704,8 @@ extension VideoSettingsTests {
             "C runs the stage's height under both: no top band")
         XCTAssertEqual(editor.blendsInForce(editor.regions), editor.canvas.regions.map(\.blend))
         _ = await rig.store.send(
-            command: .setRegionBounds(stage: ModelID(stageA), c, RegionBounds(x: 1200, y: 800, width: 1000, height: 280)))
+            command: .setRegionBounds(
+                stage: ModelID(stageA), c, RegionBounds(x: 1200, y: 800, width: 1000, height: 280)))
         await editorSettled(sc, editor) { editor.canvas.regions[0].blend == [0, 0, 720, 280] }
         XCTAssertEqual(editor.canvas.regions[2].blend, [0, 720, 720, 0])
         _ = await rig.store.send(command: .removeRegion(stage: ModelID(stageA), c))
@@ -4792,7 +4793,9 @@ extension VideoSettingsTests {
         // The stage's monitor shows the same masked picture.
         _ = await rig.store.setStageMonitor(ModelID(stageA), open: true)
         await assertEventually("the monitor is masked too") {
-            guard let shown = await self.monitorShows(rig, self.stageA, 680, 216, [[400.0 / 3400, 0.3], [1200.0 / 3400, 0.3]]),
+            guard
+                let shown = await self.monitorShows(
+                    rig, self.stageA, 680, 216, [[400.0 / 3400, 0.3], [1200.0 / 3400, 0.3]]),
                 shown.1.count == 2
             else { return false }
             let sums = shown.1.map { Int($0[0]) + Int($0[1]) + Int($0[2]) }
@@ -4855,7 +4858,8 @@ extension VideoSettingsTests {
     /// reopen brings the mask back.
     func testBlendsMaskFilesThatChangeOrFail() async throws {
         let (rig, editor, sc) = try await openBlends()
-        let folder = try XCTUnwrap(rig.store.document?.path.map { URL(fileURLWithPath: $0).deletingLastPathComponent() })
+        let folder = try XCTUnwrap(
+            rig.store.document?.path.map { URL(fileURLWithPath: $0).deletingLastPathComponent() })
         let url = folder.appendingPathComponent("mask.png")
         try writeMask(url) { $0 < 100 ? 255 : 0 }
         editor.loadMask(url)
@@ -4947,8 +4951,10 @@ extension VideoSettingsTests {
         }
         let two = [row(0, 1920), row(1480, 1920)]
         XCTAssertEqual(EdgeBlend.inForce(two) { $0.route != nil }, [[0, 0, 440, 0], [0, 440, 0, 0]])
-        XCTAssertEqual(EdgeBlend.inForce([row(0, 1920), row(1480, 1920, route: false)]) { $0.route != nil }[0], [0, 0, 0, 0])
-        XCTAssertEqual(EdgeBlend.inForce([row(0, 1920), row(100, 200)]) { _ in true }, [[0, 0, 0, 0], [0, 0, 0, 0]], "inside")
+        XCTAssertEqual(
+            EdgeBlend.inForce([row(0, 1920), row(1480, 1920, route: false)]) { $0.route != nil }[0], [0, 0, 0, 0])
+        XCTAssertEqual(
+            EdgeBlend.inForce([row(0, 1920), row(100, 200)]) { _ in true }, [[0, 0, 0, 0], [0, 0, 0, 0]], "inside")
         let typed = row(0, 100, blend: EdgeBlend(auto: false, top: 5000, right: 50))
         XCTAssertEqual(EdgeBlend.inForce([typed]) { _ in true }, [[1080, 0, 50, 0]], "cut to the region")
         XCTAssertNil(EdgeBlend().json)
