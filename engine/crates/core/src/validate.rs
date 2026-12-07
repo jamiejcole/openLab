@@ -327,6 +327,8 @@ fn field_words(field: &str) -> (String, bool) {
         "settings.output_max_db" => ("maximum volume limit", false),
         "settings.output_min_db" => ("minimum volume limit", false),
         "settings.panic_duration" => ("panic fade time", false),
+        "settings.open_cue" => ("cue to start when the workspace opens", false),
+        "settings.close_cue" => ("cue to offer when the workspace closes", false),
         other => {
             if let Some(action) = other.strip_prefix("settings.hotkeys.") {
                 return (format!("{} key", action_words(action)), false);
@@ -851,6 +853,7 @@ pub fn repair(workspace: &mut Workspace) -> Vec<ValidationIssue> {
     }
     checker.fades_within_limits(&mut workspace.cue_lists);
     checker.references(workspace);
+    checker.open_close_cues(workspace);
     if checker.below_minimum {
         checker.warn(None, IssueKind::LevelsBelowMinimum);
     }
@@ -1865,6 +1868,27 @@ impl Checker {
         for (field, odd) in fields {
             if odd {
                 self.warn(None, IssueKind::InvalidName { field });
+            }
+        }
+    }
+
+    /// The open and close cue of the settings must be cues of the workspace: one that is not is
+    /// cleared (a missing cue cannot be run, and the app has nothing to show for it).
+    fn open_close_cues(&mut self, workspace: &mut Workspace) {
+        let mut ids: HashSet<CueId> = HashSet::new();
+        for list in &workspace.cue_lists {
+            visit(&list.cues, &mut |cue| {
+                ids.insert(cue.id);
+            });
+        }
+        let s = &mut workspace.settings;
+        for (slot, field) in [
+            (&mut s.open_cue, "settings.open_cue"),
+            (&mut s.close_cue, "settings.close_cue"),
+        ] {
+            if slot.is_some_and(|id| !ids.contains(&id)) {
+                *slot = None;
+                self.warn(None, IssueKind::InvalidValue { field });
             }
         }
     }

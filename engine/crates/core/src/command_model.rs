@@ -151,6 +151,14 @@ pub enum WorkspaceSetting {
     CueListRowSize {
         value: RowSize,
     },
+    /// The cue the app starts when the workspace opens; `null`: none. The cue must exist.
+    OpenCue {
+        value: Option<CueId>,
+    },
+    /// The cue the app offers to run before the workspace closes; `null`: none.
+    CloseCue {
+        value: Option<CueId>,
+    },
 }
 
 /// The wire form of [`WorkspaceSetting::Hotkeys`]: every key present (`null` = no key) and no
@@ -292,6 +300,8 @@ impl WorkspaceSetting {
             Self::CueListRowSize { .. } => Self::CueListRowSize {
                 value: s.cue_list_row_size,
             },
+            Self::OpenCue { .. } => Self::OpenCue { value: s.open_cue },
+            Self::CloseCue { .. } => Self::CloseCue { value: s.close_cue },
         }
     }
 
@@ -314,6 +324,8 @@ impl WorkspaceSetting {
             Self::LogOscIn { value } => s.log_osc_in = *value,
             Self::LogOscOut { value } => s.log_osc_out = *value,
             Self::CueListRowSize { value } => s.cue_list_row_size = *value,
+            Self::OpenCue { value } => s.open_cue = *value,
+            Self::CloseCue { value } => s.close_cue = *value,
         }
     }
 
@@ -514,6 +526,14 @@ fn set_setting(
     }
     if !restoring {
         check_key_map(ws, &ws.settings.hotkeys, &candidate.hotkeys)?;
+        // A cue set here must exist now; one deleted later stays named (an undo of the delete
+        // brings it back), which an undo or redo of this setting must not judge.
+        if let WorkspaceSetting::OpenCue { value: Some(id) }
+        | WorkspaceSetting::CloseCue { value: Some(id) } = setting
+            && ws.find_cue(*id).is_none()
+        {
+            return Err(CommandError::CueNotFound(*id));
+        }
     }
     if old == *setting {
         return Ok(no_change());

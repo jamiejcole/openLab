@@ -141,6 +141,8 @@ impl Workspace {
                 log_osc_in: false,
                 log_osc_out: false,
                 cue_list_row_size: RowSize::Medium,
+                open_cue: None,
+                close_cue: None,
             },
             patches: vec![OutputPatch {
                 id: patch,
@@ -416,6 +418,15 @@ pub struct WorkspaceSettings {
     /// manual p. 102). Absent in a file: medium. The engine only stores it; the app acts on it.
     #[serde(default)]
     pub cue_list_row_size: RowSize,
+    /// The cue the app starts when it opens the workspace (QLab 5, Workspace Settings, General;
+    /// manual p. 100); `None`: none. Stored by id so renumbering keeps the link. A cue deleted
+    /// since leaves its id here (an undo of the delete restores it): the app says so, and a load
+    /// clears it with a warning. The engine only stores it; the app acts on it.
+    #[serde(default)]
+    pub open_cue: Option<CueId>,
+    /// The cue the app offers to run before it closes the workspace; as `open_cue` otherwise.
+    #[serde(default)]
+    pub close_cue: Option<CueId>,
 }
 
 /// The display size of a cue list's rows: small shows the most cues, large reads best at a distance.

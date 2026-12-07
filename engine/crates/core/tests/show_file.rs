@@ -1655,6 +1655,8 @@ fn any_settings() -> impl Strategy<Value = WorkspaceSettings> {
                     log_osc_in,
                     log_osc_out,
                     cue_list_row_size: Default::default(),
+                    open_cue: None,
+                    close_cue: None,
                 }
             },
         )
@@ -2368,6 +2370,8 @@ fn a_file_without_the_basics_and_triggers_keys_loads_with_their_defaults() {
         "log_osc_in",
         "log_osc_out",
         "cue_list_row_size",
+        "open_cue",
+        "close_cue",
     ] {
         doc["workspace"]["settings"]
             .as_object_mut()
@@ -2392,6 +2396,41 @@ fn a_file_without_the_basics_and_triggers_keys_loads_with_their_defaults() {
     // The show log records no OSC in or out until the operator asks (QLab starts with them off).
     assert!(!settings.log_osc_in && !settings.log_osc_out);
     assert_eq!(settings.cue_list_row_size, RowSize::Medium);
+    assert_eq!((settings.open_cue, settings.close_cue), (None, None));
+}
+
+/// The open and close cues are saved with the show and come back as set. One naming a cue the
+/// file does not have loads cleared, with a warning, so the app never holds a cue it cannot find.
+#[test]
+fn the_open_and_close_cues_are_saved_and_a_missing_one_loads_cleared_with_a_warning() {
+    let mut loaded = load_show(EXAMPLE).unwrap();
+    let first = loaded.workspace.cue_lists[0].cues[0].id;
+    loaded.workspace.settings.open_cue = Some(first);
+    loaded.workspace.settings.close_cue = Some(first);
+    let text = save_show(&loaded.workspace).unwrap();
+    let again = load_show(&text).unwrap();
+    assert_eq!(again.warnings, vec![]);
+    assert_eq!(again.workspace.settings.open_cue, Some(first));
+    assert_eq!(again.workspace.settings.close_cue, Some(first));
+
+    let mut doc: serde_json::Value = serde_json::from_str(&text).unwrap();
+    doc["workspace"]["settings"]["open_cue"] = "00000000-0000-0000-0000-00000000dead".into();
+    let bad = load_show(&doc.to_string()).unwrap();
+    assert_eq!(bad.workspace.settings.open_cue, None);
+    assert_eq!(bad.workspace.settings.close_cue, Some(first));
+    assert_eq!(bad.warnings.len(), 1, "{:?}", bad.warnings);
+    assert!(
+        bad.warnings[0]
+            .to_string()
+            .contains("cue to start when the workspace opens"),
+        "{}",
+        bad.warnings[0]
+    );
+    doc["workspace"]["settings"]["open_cue"] = 7.into();
+    assert!(
+        load_show(&doc.to_string()).is_err(),
+        "a wrongly typed id refuses the file"
+    );
 }
 
 /// The cue list's row size is saved with the show: each size comes back as saved, and a value

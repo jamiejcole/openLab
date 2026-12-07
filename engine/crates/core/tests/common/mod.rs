@@ -201,6 +201,8 @@ pub fn workspace(cues: Vec<Cue>) -> Workspace {
             log_osc_in: false,
             log_osc_out: false,
             cue_list_row_size: Default::default(),
+            open_cue: None,
+            close_cue: None,
         },
         patches: vec![patch(1, 2)],
         network_patches: vec![NetworkPatch {

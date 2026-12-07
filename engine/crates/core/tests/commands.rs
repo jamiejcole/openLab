@@ -1050,6 +1050,75 @@ fn the_general_switches_are_workspace_settings_with_undo() {
     assert_eq!(ws, before);
 }
 
+/// The open and close cues are stored by cue id (Workspace Settings, General; manual p. 100):
+/// only a cue the workspace has can be set, a new number keeps the link, one undo step undoes the
+/// setting, and a cue deleted later stays named until an undo brings it back.
+#[test]
+fn the_open_and_close_cues_are_stored_by_id_and_survive_renumbering_and_delete_undo() {
+    let mut ws = workspace(vec![memo(1), memo(2)]);
+    let before = ws.clone();
+    let mut history = History::new();
+    let set = |setting| Command::SetWorkspaceSetting { setting };
+    assert!(matches!(
+        history.execute(
+            &mut ws,
+            set(WorkspaceSetting::OpenCue {
+                value: Some(cue_id(9))
+            })
+        ),
+        Err(CommandError::CueNotFound(_))
+    ));
+    assert_eq!(ws, before, "a cue the workspace lacks is refused");
+    history
+        .execute(
+            &mut ws,
+            set(WorkspaceSetting::OpenCue {
+                value: Some(cue_id(1)),
+            }),
+        )
+        .unwrap();
+    history
+        .execute(
+            &mut ws,
+            set(WorkspaceSetting::CloseCue {
+                value: Some(cue_id(2)),
+            }),
+        )
+        .unwrap();
+    assert_eq!(ws.settings.open_cue, Some(cue_id(1)));
+    assert_eq!(ws.settings.close_cue, Some(cue_id(2)));
+    // A new number does not move the link.
+    history
+        .execute(
+            &mut ws,
+            Command::SetCueNumbers {
+                numbers: vec![NumberAssignment {
+                    id: cue_id(1),
+                    number: Some("77".into()),
+                }],
+            },
+        )
+        .unwrap();
+    assert_eq!(ws.settings.open_cue, Some(cue_id(1)));
+    // Deleting the cue leaves the id named; undoing the delete brings the cue back under it.
+    history
+        .execute(&mut ws, Command::RemoveCue { id: cue_id(1) })
+        .unwrap();
+    assert_eq!(ws.settings.open_cue, Some(cue_id(1)));
+    assert!(ws.find_cue(cue_id(1)).is_none());
+    assert!(history.undo(&mut ws).unwrap());
+    assert!(ws.find_cue(cue_id(1)).is_some());
+    // Clearing is allowed, and each setting is one undo step.
+    history
+        .execute(&mut ws, set(WorkspaceSetting::OpenCue { value: None }))
+        .unwrap();
+    assert_eq!(ws.settings.open_cue, None);
+    assert!(history.undo(&mut ws).unwrap());
+    assert_eq!(ws.settings.open_cue, Some(cue_id(1)));
+    while history.undo(&mut ws).unwrap() {}
+    assert_eq!(ws, before);
+}
+
 /// Workspace Settings, General, "new cues auto-load" (QLab 5, manual p. 128): a cue made
 /// afterwards has auto-load set (a group's children with it); cues already there, a pasted copy
 /// and an undo keep what they had.
