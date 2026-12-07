@@ -3672,10 +3672,11 @@ extension VideoSettingsTests {
 
     /// Grid options: show every grid ticks every box and draws them all, hide every grid clears
     /// them; with some ticked both still work; the light shade draws black lines on the canvas and
-    /// the displays; the edge-blends switch is off and disabled (blends are not built).
+    /// the displays; the edge-blends switch starts on (its flow is `testBlendsGridAndEdgeBlends`).
     func testStageEditorGridOptionsShowHideAllAndShade() async throws {
         let (_, editor, sc) = try await openModes()
-        XCTAssertFalse(editor.edgeBlendsSwitch.isEnabled)
+        XCTAssertTrue(editor.edgeBlendsSwitch.isEnabled)
+        XCTAssertEqual(editor.edgeBlendsSwitch.state, .on)
         XCTAssertEqual(
             editor.gridTitle.stringValue, String(format: loc("stageEditor.gridOptions.title"), "Stage 1"))
         editor.gridChecks[1].performClick(nil)
@@ -4102,7 +4103,7 @@ extension VideoSettingsTests {
                     with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil,
                     characters: "w", charactersIgnoringModifiers: "w", isARepeat: false, keyCode: 13)))
         XCTAssertEqual(tab.selectedPoint, 0)
-        let middle = try canvasColour(editor, 960, 700)
+        let middle = try canvasColour(editor, 700, 650)
         XCTAssertGreaterThan(middle.blueComponent, middle.redComponent + 0.2, "A's blue")
         let corner = try canvasColour(editor, 2, 2)
         XCTAssertGreaterThan(corner.redComponent, 0.8)
@@ -4503,5 +4504,344 @@ extension VideoSettingsTests {
         XCTAssertEqual(big.points.count, 97 * 97)
         XCTAssertLessThan(big.meshLines(.bezier).reduce(0) { $0 + $1.count } + big.outline(.bezier).count, 15_000)
         XCTAssertTrue(fine.isIdentity)
+    }
+
+    // MARK: D. Edge blends and masks (#889 part 3)
+
+    /// Stage 1 at 3400 x 1080: A (0 to 1920) on Output 1 shown on V1 and B (1480 to 3400) on
+    /// Output 2 shown on V2, overlapping 440 px, both blended automatically; the stage showing its
+    /// test card (red and blue left of 1700, green and yellow right); the editor open on A.
+    private func openBlends() async throws -> (Rig, StageEditorWindowController, WorkspaceSettingsWindowController) {
+        let (rig, sc) = try await openRouted(
+            routes: [(route1, "Output 1", 1920, 1080), (route2, "Output 2", 1920, 1080)], width: 3400,
+            regions: [(regionA, route1, 0, 1920), (regionB, route2, 1480, 1920)],
+            displays: [(route1, "V1"), (route2, "V2")])
+        _ = await rig.client.send({ .request(id: $0, .stageTestCard(stage: ModelID(self.stageA), frame: 5)) })
+        let editor = sc.openStageEditor(ModelID(stageA))
+        editor.presentsDialogs = false
+        await editorSettled(sc, editor) { editor.regionRows.count == 2 }
+        editor.window?.contentView?.layoutSubtreeIfNeeded()
+        editor.layoutCanvas()
+        return (rig, editor, sc)
+    }
+
+    /// The brightness (sum of red, green and blue) the output shows at stage pixel `x`, a third of
+    /// the way down: A's on V1, B's on V2.
+    private func shownAt(_ x: Double, on region: String) async -> Int {
+        let (display, left) = region == regionA ? ("V1", 0.0) : ("V2", 1480.0)
+        let c = await displayColours(display, [[(x - left) / 1920, 0.3]])
+        return c.first.map { Int($0[0]) + Int($0[1]) + Int($0[2]) } ?? -1
+    }
+
+    private func blendFieldTexts(_ editor: StageEditorWindowController) -> [String] {
+        editor.blendFields.map(\.stringValue)
+    }
+
+    private func modelBlend(_ editor: StageEditorWindowController, _ i: Int) -> EdgeBlend {
+        editor.regions.indices.contains(i) ? editor.regions[i].blend : EdgeBlend()
+    }
+
+    /// Overlapping regions: with Auto ticked the boxes show the overlap on the side it reaches
+    /// (440, read only), the canvas shades both bands, and each output fades towards its edge
+    /// across the overlap while the other shows nearly all of the same stage pixels there.
+    func testBlendsOverlappingRegions() async throws {
+        let (_, editor, sc) = try await openBlends()
+        XCTAssertEqual(editor.autoBlendCheck.state, .on)
+        XCTAssertEqual(blendFieldTexts(editor), ["0", "0", "440", "0"])
+        XCTAssertFalse(editor.blendFields.contains { $0.isEnabled }, "read only while Auto is ticked")
+        XCTAssertEqual(editor.canvas.regions.map(\.blend), [[0, 0, 440, 0], [0, 440, 0, 0]])
+        XCTAssertTrue(editor.canvas.hatchesOverlaps)
+        XCTAssertEqual(editor.canvas.blendBands(editor.canvas.regions[0], editor.canvas.regionFrames[0]).count, 1)
+        editor.selectRegion(index: 1)
+        await editorSettled(sc, editor) { self.blendFieldTexts(editor) == ["0", "440", "0", "0"] }
+        // Near A's right edge A shows almost nothing of the red there, B almost all of it.
+        await assertEventually("A fades out towards its edge") {
+            let a = await self.shownAt(1910, on: self.regionA)
+            let b = await self.shownAt(1910, on: self.regionB)
+            let full = await self.shownAt(1200, on: self.regionA)
+            return a >= 0 && full > 200 && a < full / 3 && b > full * 2 / 3
+        }
+        // Outside the overlap both show the card as it is.
+        let aFull = await shownAt(400, on: regionA)
+        let bFull = await shownAt(3000, on: regionB)
+        XCTAssertGreaterThan(aFull, 200)
+        XCTAssertGreaterThan(bFull, 200)
+    }
+
+    /// Blend curve: the gamma box (0.8 by default) sets the curve: at a quarter of the way into the
+    /// overlap a higher gamma darkens both regions' shares and a lower one lightens them; a
+    /// non-number, zero or a value out of range is refused with the old value kept; one undo
+    /// restores the old gamma.
+    func testBlendsBlendCurve() async throws {
+        let (rig, editor, sc) = try await openBlends()
+        XCTAssertEqual(editor.gammaField.stringValue, "0.8")
+        func shares() async -> (Int, Int) {
+            (await shownAt(1590, on: regionA), await shownAt(1810, on: regionB))
+        }
+        func gamma() -> Double? { rig.store.model?.stages.first?.raw["blend_gamma"]?.doubleValue }
+        type("1", into: editor.gammaField, editor)
+        await editorSettled(sc, editor) { gamma() == 1 }
+        var straight = (0, 0)
+        await assertEventually("straight ramps drawn") {
+            straight = await shares()
+            return straight.0 > 0 && straight.1 > 0
+        }
+        type("3", into: editor.gammaField, editor)
+        await editorSettled(sc, editor) { gamma() == 3 }
+        await assertEventually("a higher gamma darkens the shares") {
+            let s = await shares()
+            return s.0 < straight.0 && s.1 < straight.1
+        }
+        let undoName = rig.store.document?.undoName
+        XCTAssertEqual(undoName, "stage_blend_gamma")
+        for bad in ["x", "0", "5.5", "-1", "0.05"] {
+            type(bad, into: editor.gammaField, editor)
+            XCTAssertEqual(
+                editor.messageLabel.stringValue,
+                String(format: loc("stageEditor.gamma.bad"), "0.1", "5"), "\(bad) refused")
+            XCTAssertEqual(editor.gammaField.stringValue, "3", "\(bad): the old value shows")
+            XCTAssertEqual(gamma(), 3)
+        }
+        type("0.4", into: editor.gammaField, editor)
+        await editorSettled(sc, editor) { gamma() == 0.4 }
+        await assertEventually("a lower gamma lightens the shares") {
+            let s = await shares()
+            return s.0 > straight.0 && s.1 > straight.1
+        }
+        _ = await rig.store.undo()
+        await editorSettled(sc, editor) { gamma() == 3 && editor.gammaField.stringValue == "3" }
+    }
+
+    /// Manual blend widths: unticking Auto keeps the widths shown and makes them editable; a typed
+    /// right of 200 is stored and drawn; wider than the region or negative is refused with the old
+    /// value kept; re-ticking Auto drops the typed widths; undo restores each step.
+    func testBlendsManualBlendWidths() async throws {
+        let (rig, editor, sc) = try await openBlends()
+        editor.autoBlendCheck.state = .off
+        editor.autoBlendClicked()
+        await editorSettled(sc, editor) { !self.modelBlend(editor, 0).auto }
+        XCTAssertEqual(modelBlend(editor, 0), EdgeBlend(auto: false, right: 440))
+        XCTAssertTrue(editor.blendFields.allSatisfy(\.isEnabled))
+        XCTAssertEqual(rig.store.document?.undoName, "region_blend")
+        let before = await shownAt(1780, on: regionA)
+        type("200", into: editor.blendFields[2], editor)
+        await editorSettled(sc, editor) { self.modelBlend(editor, 0).right == 200 }
+        XCTAssertEqual(editor.canvas.regions[0].blend, [0, 0, 200, 0])
+        // 1780 is past the 200 px band's start at 1720 but further from A's edge: A shows more of it.
+        await assertEventually("the fade is 200 px wide") { await self.shownAt(1780, on: self.regionA) > before }
+        for bad in ["1921", "-1", "x"] {
+            type(bad, into: editor.blendFields[2], editor)
+            XCTAssertEqual(editor.messageLabel.stringValue, String(format: loc("stageEditor.blend.bad"), 1920), bad)
+            XCTAssertEqual(editor.blendFields[2].stringValue, "200")
+        }
+        type("1080", into: editor.blendFields[0], editor)
+        await editorSettled(sc, editor) { self.modelBlend(editor, 0).top == 1080 }
+        type("1081", into: editor.blendFields[0], editor)
+        XCTAssertEqual(editor.messageLabel.stringValue, String(format: loc("stageEditor.blend.bad"), 1080))
+        editor.autoBlendCheck.state = .on
+        editor.autoBlendClicked()
+        await editorSettled(sc, editor) { self.modelBlend(editor, 0) == EdgeBlend() }
+        XCTAssertEqual(blendFieldTexts(editor), ["0", "0", "440", "0"])
+        _ = await rig.store.undo()
+        await editorSettled(sc, editor) { self.modelBlend(editor, 0).top == 1080 }
+        _ = await rig.store.undo()
+        await editorSettled(sc, editor) { self.modelBlend(editor, 0) == EdgeBlend(auto: false, right: 200) }
+        _ = await rig.store.undo()
+        _ = await rig.store.undo()
+        await editorSettled(sc, editor) { self.modelBlend(editor, 0) == EdgeBlend() }
+    }
+
+    /// More than two overlaps: a third region over both gets its own blends and changes theirs;
+    /// a move recomputes the bands live; removing it puts them back. (An overlap that runs a
+    /// region's whole height blends neither its top nor its bottom.)
+    func testBlendsMoreThanTwoOverlaps() async throws {
+        let (rig, editor, sc) = try await openBlends()
+        let c = ModelID(UUID().uuidString.lowercased())
+        _ = await rig.store.send(
+            command: .addRegion(
+                stage: ModelID(stageA), index: 2, id: c, route: ModelID(route1),
+                bounds: RegionBounds(x: 1200, y: 600, width: 1000, height: 480)))
+        await editorSettled(sc, editor) { editor.canvas.regions.count == 3 }
+        XCTAssertEqual(
+            editor.canvas.regions.map(\.blend), [[0, 0, 720, 480], [0, 720, 0, 480], [0, 720, 720, 0]],
+            "C runs the stage's height under both: no top band")
+        XCTAssertEqual(editor.blendsInForce(editor.regions), editor.canvas.regions.map(\.blend))
+        _ = await rig.store.send(
+            command: .setRegionBounds(stage: ModelID(stageA), c, RegionBounds(x: 1200, y: 800, width: 1000, height: 280)))
+        await editorSettled(sc, editor) { editor.canvas.regions[0].blend == [0, 0, 720, 280] }
+        XCTAssertEqual(editor.canvas.regions[2].blend, [0, 720, 720, 0])
+        _ = await rig.store.send(command: .removeRegion(stage: ModelID(stageA), c))
+        await editorSettled(sc, editor) { editor.canvas.regions.count == 2 }
+        XCTAssertEqual(editor.canvas.regions.map(\.blend), [[0, 0, 440, 0], [0, 440, 0, 0]])
+        // The output still fades A out at its edge.
+        await assertEventually("A still blended") {
+            let edge = await self.shownAt(1910, on: self.regionA)
+            let full = await self.shownAt(1200, on: self.regionA)
+            return edge < full / 4
+        }
+    }
+
+    /// Grid and edge blends: the switch, turned off, does nothing while no grid shows; once a grid
+    /// of the stage shows the output's edges are hard and the canvas bands and hatch are gone;
+    /// hiding the grids brings the blends back. Neither is an undo step or saved.
+    func testBlendsGridAndEdgeBlends() async throws {
+        let (rig, editor, sc) = try await openBlends()
+        let undo = rig.store.document?.undoName
+        XCTAssertTrue(editor.edgeBlendsSwitch.isEnabled)
+        XCTAssertEqual(editor.edgeBlendsSwitch.state, .on)
+        editor.edgeBlendsSwitch.state = .off
+        editor.edgeBlendsSwitched()
+        await editorSettled(sc, editor) { rig.store.videoOutputs.stage(ModelID(self.stageA))?.gridBlendsOff == true }
+        XCTAssertEqual(editor.canvas.regions[0].blend, [0, 0, 440, 0], "no grid shows: still blended")
+        let blended = await shownAt(1910, on: regionA)
+        editor.gridChecks[1].performClick(nil)
+        await editorSettled(sc, editor) { editor.canvas.regions[1].grid }
+        XCTAssertEqual(editor.canvas.regions.map(\.blend), [[0, 0, 0, 0], [0, 0, 0, 0]])
+        XCTAssertFalse(editor.canvas.hatchesOverlaps)
+        // A's own grid is hidden: its place near the edge shows the whole card again.
+        await assertEventually("hard edges") { await self.shownAt(1910, on: self.regionA) > blended + 100 }
+        editor.hideAllGridsButton.performClick(nil)
+        await editorSettled(sc, editor) { !editor.canvas.regions[1].grid }
+        XCTAssertEqual(editor.canvas.regions[0].blend, [0, 0, 440, 0])
+        XCTAssertTrue(editor.canvas.hatchesOverlaps)
+        await assertEventually("blended again") { await self.shownAt(1910, on: self.regionA) < blended + 30 }
+        XCTAssertEqual(rig.store.document?.undoName, undo, "no undo step")
+        XCTAssertNil(rig.store.model?.stages.first?.raw["grid_blends"], "not in the show")
+        editor.edgeBlendsSwitch.state = .on
+        editor.edgeBlendsSwitched()
+        await editorSettled(sc, editor) { rig.store.videoOutputs.stage(ModelID(self.stageA))?.gridBlendsOff == false }
+    }
+
+    /// A PNG of `width` x `height` at `url`, grey `level(x)` (0 black to 255 white) by column.
+    private func writeMask(_ url: URL, width: Int = 340, height: Int = 108, _ level: (Int) -> UInt8) throws {
+        var px = [UInt8](repeating: 0, count: width * height)
+        for y in 0..<height { for x in 0..<width { px[y * width + x] = level(x) } }
+        let provider = try XCTUnwrap(CGDataProvider(data: Data(px) as CFData))
+        let image = try XCTUnwrap(
+            CGImage(
+                width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 8, bytesPerRow: width,
+                space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGBitmapInfo(rawValue: 0), provider: provider,
+                decode: nil, shouldInterpolate: false, intent: .defaultIntent))
+        let rep = NSBitmapImageRep(cgImage: image)
+        try XCTUnwrap(rep.representation(using: .png, properties: [:])).write(to: url)
+    }
+
+    /// Load a mask: the row shows the file and a clear button; the output shows the picture where
+    /// the mask is white and black where it is black (an image of another size, scaled to the
+    /// stage); clear makes it whole again; one undo step each.
+    func testBlendsLoadAMask() async throws {
+        let (rig, editor, sc) = try await openBlends()
+        XCTAssertEqual(editor.maskText.stringValue, loc("stageEditor.mask.hint"))
+        XCTAssertTrue(editor.clearMaskButton.isHidden)
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("left half.png")
+        // White over the stage's left 1000 px (100 of 340 columns), black beyond.
+        try writeMask(url) { $0 < 100 ? 255 : 0 }
+        let whole = await shownAt(400, on: regionA)
+        XCTAssertGreaterThan(whole, 200)
+        editor.loadMask(url)
+        await editorSettled(sc, editor) { editor.maskText.stringValue == "left half.png" }
+        XCTAssertFalse(editor.clearMaskButton.isHidden)
+        XCTAssertEqual(rig.store.document?.undoName, "stage_mask")
+        await assertEventually("masked: black beyond the white") {
+            let a = await self.shownAt(1200, on: self.regionA)
+            let b = await self.shownAt(3000, on: self.regionB)
+            return a == 0 && b == 0
+        }
+        let inside = await shownAt(400, on: regionA)
+        XCTAssertGreaterThan(inside, whole - 30, "the picture shows where the mask is white")
+        // The stage's monitor shows the same masked picture.
+        _ = await rig.store.setStageMonitor(ModelID(stageA), open: true)
+        await assertEventually("the monitor is masked too") {
+            guard let shown = await self.monitorShows(rig, self.stageA, 680, 216, [[400.0 / 3400, 0.3], [1200.0 / 3400, 0.3]]),
+                shown.1.count == 2
+            else { return false }
+            let sums = shown.1.map { Int($0[0]) + Int($0[1]) + Int($0[2]) }
+            return sums[0] > 200 && sums[1] == 0
+        }
+        editor.clearMaskClicked()
+        await editorSettled(sc, editor) { editor.clearMaskButton.isHidden }
+        XCTAssertEqual(editor.maskText.stringValue, loc("stageEditor.mask.hint"))
+        await assertEventually("whole again") { await self.shownAt(1200, on: self.regionA) > 200 }
+        _ = await rig.store.undo()
+        await editorSettled(sc, editor) { editor.maskText.stringValue == "left half.png" }
+        await assertEventually("masked after the undo") { await self.shownAt(1200, on: self.regionA) == 0 }
+    }
+
+    /// Mask files that change or fail: a changed file is drawn without any action; a deleted one
+    /// keeps the last mask and the row says why; so does a file that is not an image; save and
+    /// reopen brings the mask back.
+    func testBlendsMaskFilesThatChangeOrFail() async throws {
+        let (rig, editor, sc) = try await openBlends()
+        let folder = try XCTUnwrap(rig.store.document?.path.map { URL(fileURLWithPath: $0).deletingLastPathComponent() })
+        let url = folder.appendingPathComponent("mask.png")
+        try writeMask(url) { $0 < 100 ? 255 : 0 }
+        editor.loadMask(url)
+        await editorSettled(sc, editor) { editor.maskText.stringValue == "mask.png" }
+        XCTAssertEqual(rig.store.model?.stages.first?.raw["mask"]?.stringValue, "mask.png", "stored beside the show")
+        await assertEventually("masked") { await self.shownAt(1200, on: self.regionA) == 0 }
+        // The file changed elsewhere: all white.
+        try writeMask(url) { _ in 255 }
+        await assertEventually("redrawn with the new mask") { await self.shownAt(1200, on: self.regionA) > 200 }
+        // Back to the left half, then gone: the last mask read stays and the row says why.
+        try writeMask(url) { $0 < 100 ? 255 : 0 }
+        await assertEventually("masked again") { await self.shownAt(1200, on: self.regionA) == 0 }
+        try FileManager.default.removeItem(at: url)
+        await editorSettled(sc, editor) {
+            editor.maskText.textColor == .systemRed && editor.maskText.stringValue.hasPrefix("mask.png: ")
+        }
+        let kept = await shownAt(1200, on: regionA)
+        XCTAssertEqual(kept, 0, "the last mask stays")
+        // Not an image: refused by the stage host, the last mask kept, the row says why.
+        try Data("not a picture".utf8).write(to: url)
+        await editorSettled(sc, editor) {
+            rig.store.videoOutputs.stage(ModelID(self.stageA))?.maskProblem?.isEmpty == false
+                && editor.maskText.textColor == .systemRed
+        }
+        let stillMasked = await shownAt(1200, on: regionA)
+        XCTAssertEqual(stillMasked, 0, "the last mask stays")
+        // A good file again, then save and reopen: the mask is back.
+        try writeMask(url) { $0 < 100 ? 255 : 0 }
+        await editorSettled(sc, editor) { rig.store.videoOutputs.stage(ModelID(self.stageA))?.maskProblem == nil }
+        let path = try XCTUnwrap(rig.store.document?.path)
+        guard case .success = await rig.store.save() else { return XCTFail("save") }
+        sc.close()
+        guard case .success = await rig.testEngine.app.send({ .close(id: $0, doc: rig.doc, discardChanges: false) })
+        else { return XCTFail("close") }
+        let doc = try await engine.open(path: path)
+        let again = Rig(engine: engine, workspace: doc)
+        guard await again.connect() else { return XCTFail("connect") }
+        _ = await again.client.send({ .request(id: $0, .stageTestCard(stage: ModelID(self.stageA), frame: 5)) })
+        XCTAssertEqual(again.store.model?.stages.first?.raw["mask"]?.stringValue, "mask.png")
+        await assertEventually("masked after reopening") { await self.shownAt(1200, on: self.regionA) == 0 }
+    }
+
+    /// The app's copy of the engine's auto widths and its limits.
+    func testEdgeBlendRules() {
+        func row(_ x: Int, _ w: Int, route: Bool = true, blend: EdgeBlend = EdgeBlend()) -> RegionRow {
+            RegionRow(
+                id: ModelID(UUID().uuidString), route: route ? ModelID("r") : nil,
+                bounds: RegionBounds(x: x, y: 0, width: w, height: 1080), blend: blend)
+        }
+        let two = [row(0, 1920), row(1480, 1920)]
+        XCTAssertEqual(EdgeBlend.inForce(two) { $0.route != nil }, [[0, 0, 440, 0], [0, 440, 0, 0]])
+        XCTAssertEqual(EdgeBlend.inForce([row(0, 1920), row(1480, 1920, route: false)]) { $0.route != nil }[0], [0, 0, 0, 0])
+        XCTAssertEqual(EdgeBlend.inForce([row(0, 1920), row(100, 200)]) { _ in true }, [[0, 0, 0, 0], [0, 0, 0, 0]], "inside")
+        let typed = row(0, 100, blend: EdgeBlend(auto: false, top: 5000, right: 50))
+        XCTAssertEqual(EdgeBlend.inForce([typed]) { _ in true }, [[1080, 0, 50, 0]], "cut to the region")
+        XCTAssertNil(EdgeBlend().json)
+        XCTAssertEqual(EdgeBlend(EdgeBlend(auto: false, left: 3).json), EdgeBlend(auto: false, left: 3))
+        XCTAssertEqual(EdgeBlend(.null), EdgeBlend())
+        XCTAssertEqual(BlendGamma.typed("0,5"), 0.5)
+        XCTAssertNil(BlendGamma.typed("nan"))
+        XCTAssertNil(BlendGamma.typed("5.01"))
+        XCTAssertEqual(BlendGamma.text(0.8), "0.8")
+        XCTAssertEqual(BlendGamma.text(2), "2")
+        let entry = try? JSONDecoder().decode(
+            StageEntry.self, from: Data(#"{"stage":"s","grid_blends_off":true,"mask_problem":"gone"}"#.utf8))
+        XCTAssertEqual(entry?.gridBlendsOff, true)
+        XCTAssertEqual(entry?.maskProblem, "gone")
     }
 }
