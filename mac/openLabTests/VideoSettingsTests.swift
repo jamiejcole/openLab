@@ -4768,6 +4768,49 @@ extension VideoSettingsTests {
         _ = await rig.store.undo()
         await editorSettled(sc, editor) { editor.maskText.stringValue == "left half.png" }
         await assertEventually("masked after the undo") { await self.shownAt(1200, on: self.regionA) == 0 }
+        // A colour image is read as grey: pure red over the left shows part of the picture there.
+        let colour = dir.appendingPathComponent("red.png")
+        try writeColourMask(colour) { $0 < 100 ? (255, 0, 0) : (0, 0, 0) }
+        editor.loadMask(colour)
+        await editorSettled(sc, editor) { editor.maskText.stringValue == "red.png" }
+        await assertEventually("red reads as a grey between black and white") {
+            let partial = await self.shownAt(400, on: self.regionA)
+            let outside = await self.shownAt(1200, on: self.regionA)
+            return partial > 20 && partial < whole - 40 && outside == 0
+        }
+        // A stage below on the same display shows through where the mask is black: its own card
+        // there is green (the right half of a 1920-wide stage), where stage 1's is red.
+        let below = ModelID(UUID().uuidString.lowercased())
+        _ = await rig.store.send(
+            command: .addStage(
+                id: below, name: "Below", width: 1920, height: 1080, index: 1, route: ModelID(route1),
+                region: ModelID(UUID().uuidString.lowercased())))
+        _ = await rig.store.send(command: .setStage(below, .object(["type": .string("layer"), "value": .int(0)])))
+        _ = await rig.client.send({ .request(id: $0, .stageTestCard(stage: below, frame: 9)) })
+        await assertEventually("the stage below shows where the mask is black") {
+            let c = await self.displayColours("V1", [[1200.0 / 1920, 0.3]])
+            guard let px = c.first else { return false }
+            return px[1] > 200 && px[0] < 40
+        }
+    }
+
+    /// A PNG of `width` x `height` at `url`, colour `rgb(x)` by column.
+    private func writeColourMask(
+        _ url: URL, width: Int = 340, height: Int = 108, _ rgb: (Int) -> (UInt8, UInt8, UInt8)
+    ) throws {
+        let rep = try XCTUnwrap(
+            NSBitmapImageRep(
+                bitmapDataPlanes: nil, pixelsWide: width, pixelsHigh: height, bitsPerSample: 8, samplesPerPixel: 3,
+                hasAlpha: false, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: width * 3, bitsPerPixel: 24))
+        let data = try XCTUnwrap(rep.bitmapData)
+        for y in 0..<height {
+            for x in 0..<width {
+                let (r, g, b) = rgb(x)
+                let p = (y * width + x) * 3
+                (data[p], data[p + 1], data[p + 2]) = (r, g, b)
+            }
+        }
+        try XCTUnwrap(rep.representation(using: .png, properties: [:])).write(to: url)
     }
 
     /// Mask files that change or fail: a changed file is drawn without any action; a deleted one
@@ -4794,6 +4837,42 @@ extension VideoSettingsTests {
         }
         let kept = await shownAt(1200, on: regionA)
         XCTAssertEqual(kept, 0, "the last mask stays")
+        // The Warnings list names the stage and offers Relink; Find Missing Files finds the file
+        // moved into another folder and points the mask at it, one undo step.
+        let warning = try XCTUnwrap(WarningRows.make(store: rig.store).first { $0.id == "mask:\(stageA)" })
+        XCTAssertEqual(warning.title, String(format: loc("warnings.mask"), "Stage 1"))
+        XCTAssertTrue(warning.canRelink)
+        XCTAssertEqual(MissingFilesWindowController.missingMasks(in: rig.store).map(\.id), [ModelID(stageA)])
+        let moved = folder.appendingPathComponent("moved-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: moved, withIntermediateDirectories: true)
+        try writeMask(moved.appendingPathComponent("mask.png")) { _ in 255 }
+        let tool = MissingFilesWindowController(store: rig.store, title: "Demo")
+        tool.presentSheet = { _ in }
+        addTeardownBlock { @MainActor in tool.close() }
+        await tool.search(moved)
+        XCTAssertEqual(tool.rows.map(\.title), [String(format: loc("missingFiles.mask"), "Stage 1")])
+        XCTAssertEqual(tool.rows.first?.stage, true)
+        XCTAssertEqual(tool.rows.first?.ticked, true)
+        await tool.relink()
+        let relinkedTo = rig.store.model?.stages.first?.raw["mask"]?.stringValue
+        XCTAssertEqual(relinkedTo?.hasSuffix("/mask.png"), true)
+        XCTAssertNotEqual(relinkedTo, "mask.png")
+        await assertEventually("drawn with the relinked mask") { await self.shownAt(1200, on: self.regionA) > 200 }
+        await editorSettled(sc, editor, "the warning goes") {
+            !WarningRows.make(store: rig.store).contains { $0.id == "mask:\(self.stageA)" }
+                && editor.maskText.textColor != .systemRed
+        }
+        _ = await rig.store.undo()
+        await editorSettled(sc, editor) { rig.store.model?.stages.first?.raw["mask"]?.stringValue == "mask.png" }
+        await editorSettled(sc, editor, "missing again: the warning is back") {
+            WarningRows.make(store: rig.store).contains { $0.id == "mask:\(self.stageA)" }
+        }
+        // The file comes back: drawn again and the warning clears.
+        try writeMask(url) { $0 < 100 ? 255 : 0 }
+        await assertEventually("masked again from the file") { await self.shownAt(1200, on: self.regionA) == 0 }
+        await editorSettled(sc, editor, "recovered: no warning") {
+            !WarningRows.make(store: rig.store).contains { $0.id == "mask:\(self.stageA)" }
+        }
         // Not an image: refused by the stage host, the last mask kept, the row says why.
         try Data("not a picture".utf8).write(to: url)
         await editorSettled(sc, editor) {

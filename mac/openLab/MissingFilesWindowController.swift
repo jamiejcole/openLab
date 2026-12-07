@@ -14,7 +14,10 @@ final class MissingFilesWindowController: NSWindowController, NSWindowDelegate, 
     /// One cue whose file was found: once (`chosen` set by the search) or several times (`chosen`
     /// set by the operator's pick).
     struct Row: Equatable {
+        /// The cue, or the stage for a stage's mask (`stage`).
         let cue: ModelID
+        /// The row is a stage's mask, not a cue's file.
+        var stage = false
         /// Number and name, as the Warnings list titles a cue.
         let title: String
         /// The reference the cue had when the search answered: the cue is relinked only if it
@@ -76,6 +79,18 @@ final class MissingFilesWindowController: NSWindowController, NSWindowDelegate, 
     // MARK: What is missing now
 
     func missingCues() -> [Cue] { Self.missingCues(in: store) }
+
+    /// The stages whose mask the stage host cannot read, in stage order.
+    static func missingMasks(in store: WorkspaceStore) -> [ModelObject] {
+        (store.model?.stages ?? []).filter {
+            $0.raw["mask"]?.stringValue != nil && store.videoOutputs.stage($0.id)?.maskProblem != nil
+        }
+    }
+
+    /// A stage's mask row's title.
+    static func maskTitle(_ stage: ModelObject) -> String {
+        String(format: loc("missingFiles.mask"), stage.raw["name"]?.stringValue ?? "")
+    }
 
     /// The cues the engine reports missing their file, in list order, whatever their kind.
     static func missingCues(in store: WorkspaceStore) -> [Cue] {
@@ -155,10 +170,22 @@ final class MissingFilesWindowController: NSWindowController, NSWindowDelegate, 
                 cue: cue.id, title: title(of: cue), was: Self.media(of: cue), candidates: files, chosen: only,
                 ticked: only != nil)
         }
+        // Then the stages' masks found, in stage order.
+        let foundMasks = report.masks.filter { !$0.files.isEmpty }
+        for stage in store.model?.stages ?? [] {
+            guard let m = foundMasks.first(where: { $0.stage == stage.id }) else { continue }
+            let files = m.files.map(full)
+            let only = files.count == 1 ? files.first : nil
+            rows.append(
+                Row(
+                    cue: stage.id, stage: true, title: Self.maskTitle(stage), was: stage.raw["mask"]?.stringValue,
+                    candidates: files, chosen: only, ticked: only != nil))
+        }
         toAsk = rows.filter { $0.chosen == nil }.map(\.cue)
+        let unmatchedMasks = report.masks.count - foundMasks.count
         summaryLabel.stringValue = Self.searchSummary(
-            found: rows.count, missing: rows.count + report.unmatched.count, truncated: report.truncated,
-            capped: report.capped)
+            found: rows.count, missing: rows.count + report.unmatched.count + unmatchedMasks,
+            truncated: report.truncated, capped: report.capped)
     }
 
     static func searchSummary(found: Int, missing: Int, truncated: Bool, capped: Bool) -> String {
@@ -245,10 +272,20 @@ final class MissingFilesWindowController: NSWindowController, NSWindowDelegate, 
     func relink() async {
         guard !isBusy, !store.showMode, let model = store.model else { return }
         let ticked = rows.filter { row in
-            row.ticked && row.chosen != nil && model.cue(row.cue).map { Self.media(of: $0) == row.was } == true
+            guard row.ticked, row.chosen != nil else { return false }
+            // A reference changed since the search keeps its change.
+            if row.stage {
+                return model.stages.first { $0.id == row.cue }.map { $0.raw["mask"]?.stringValue == row.was } == true
+            }
+            return model.cue(row.cue).map { Self.media(of: $0) == row.was } == true
         }
-        let commands = ticked.compactMap { row in
-            row.chosen.map { Command.setProperty(row.cue, .media(CueEditor.mediaPath(URL(fileURLWithPath: $0)))) }
+        let commands = ticked.compactMap { row -> Command? in
+            guard let file = row.chosen else { return nil }
+            let path = CueEditor.mediaPath(URL(fileURLWithPath: file))
+            if row.stage {
+                return .setStage(row.cue, .object(["type": .string("mask"), "value": .string(path)]))
+            }
+            return .setProperty(row.cue, .media(path))
         }
         guard let command = Command.transaction(commands) else { return }
         isBusy = true
@@ -259,7 +296,9 @@ final class MissingFilesWindowController: NSWindowController, NSWindowDelegate, 
         case .success:
             let done = Set(ticked.map(\.cue))
             rows.removeAll { done.contains($0.cue) }
-            let left = missingCues().filter { !done.contains($0.id) }.count
+            let left =
+                missingCues().filter { !done.contains($0.id) }.count
+                + Self.missingMasks(in: store).filter { !done.contains($0.id) }.count
             summaryLabel.stringValue = Self.relinkSummary(relinked: done.count, left: left)
             _ = store.receive(.log(.info, summaryLabel.stringValue))
         case .failure(let e):

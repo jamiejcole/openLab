@@ -173,7 +173,11 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
         return mc
     }
     /// Tools > Find Missing Files can be chosen: Edit Mode and a cue whose file is missing.
-    var canFindMissingFiles: Bool { !isShowMode && !MissingFilesWindowController.missingCues(in: store).isEmpty }
+    var canFindMissingFiles: Bool {
+        !isShowMode
+            && !(MissingFilesWindowController.missingCues(in: store).isEmpty
+                && MissingFilesWindowController.missingMasks(in: store).isEmpty)
+    }
     let footer = FooterBar()
     /// The audio file chosen for an Audio cue (nil: cancelled). A seam for tests.
     var pickFile: @MainActor (NewCueKind) -> URL? = WorkspaceWindowController.filePanel

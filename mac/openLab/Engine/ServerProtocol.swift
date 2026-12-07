@@ -679,6 +679,13 @@ struct RelinkMatch: Hashable, Sendable, Decodable {
     let file: String
 }
 
+/// A stage whose mask file is missing and the files of its name a `relink` found (show-file form;
+/// none: not found).
+struct MaskMatch: Hashable, Sendable, Decodable {
+    let stage: ModelID
+    let files: [String]
+}
+
 /// The answer to `relink`: what was applied (none for a preview), what was found, and how the
 /// walk ended.
 struct RelinkResult: Hashable, Sendable {
@@ -691,6 +698,8 @@ struct RelinkResult: Hashable, Sendable {
     let matches: [RelinkMatch]
     /// The lists stopped at the engine's byte cap; the cues left out are found by the next search.
     let capped: Bool
+    /// Missing stage masks: every one for a preview, those left for a relink.
+    var masks: [MaskMatch] = []
 }
 
 struct RecoveryEntryInfo: Hashable, Sendable, Decodable {
@@ -994,7 +1003,8 @@ enum ResultData: Sendable, Equatable, Decodable {
                     truncated: try c.decode(Bool.self, forKey: "truncated"),
                     skipped: try c.decode(Int.self, forKey: "skipped"),
                     matches: try c.decodeIfPresent([RelinkMatch].self, forKey: "matches") ?? [],
-                    capped: try c.decodeIfPresent(Bool.self, forKey: "capped") ?? false))
+                    capped: try c.decodeIfPresent(Bool.self, forKey: "capped") ?? false,
+                    masks: try c.decodeIfPresent([MaskMatch].self, forKey: "masks") ?? []))
         case "recovery_offer":
             self = .recoveryOffer(
                 path: try c.decode(String.self, forKey: "path"),

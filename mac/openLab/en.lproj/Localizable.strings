@@ -687,6 +687,8 @@
 "stageEditor.upperRight" = "Upper right:";
 "stageEditor.resize" = "Change Size…";
 "stageEditor.mask" = "Mask:";
+"warnings.mask" = "Mask of stage %@";
+"missingFiles.mask" = "Mask of stage %@";
 "stageEditor.mask.load" = "Choose Mask…";
 "stageEditor.mask.hint" = "Where the mask image is darker, less of the stage shows.";
 "stageEditor.mask.tip" = "Choose a still image: white shows the stage, black hides it, greys show part of it";
