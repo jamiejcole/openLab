@@ -90,6 +90,9 @@ struct Shared {
     reading_since: Option<Instant>,
     /// The host has changed `wanted`: look now.
     poke: bool,
+    /// The thread has seen `wanted` empty and returned (set under the lock as it does, so a
+    /// host that finds it unset can still hand it a file).
+    ended: bool,
 }
 
 type Link = Arc<(Mutex<Shared>, Condvar)>;
@@ -163,7 +166,7 @@ impl Masks {
             }
         }
         // Readers that finished their last read have ended.
-        self.idle.retain(|_, link| Arc::strong_count(link) > 1);
+        self.idle.retain(|_, link| !lock(link).ended);
         for (stage, (path, size)) in want {
             let slot = match self.slots.get_mut(&stage) {
                 Some(slot) => slot,
@@ -208,7 +211,16 @@ impl Masks {
     fn reader(&mut self, stage: StageId, wanted: (String, (u32, u32))) -> Option<Link> {
         let decode = self.decode?;
         if let Some(link) = self.idle.remove(&stage) {
-            return Some(link);
+            // Handed the file under the lock it checks `wanted` under, so it either takes it or
+            // has already ended (then a new reader starts).
+            let mut shared = lock(&link);
+            if !shared.ended {
+                shared.wanted = Some(wanted);
+                shared.poke = true;
+                link.1.notify_one();
+                drop(shared);
+                return Some(link);
+            }
         }
         if self.slots.len() + self.idle.len() >= MAX_MASK_READERS {
             return None;
@@ -320,6 +332,7 @@ fn run(link: &Link, decode: Decoder) {
             }
             s.poke = false;
             let Some(wanted) = s.wanted.clone() else {
+                s.ended = true;
                 return;
             };
             s.reading_since = Some(Instant::now());
@@ -584,6 +597,34 @@ mod tests {
             m.get(a).is_some() && t.contains(&(a, None))
         });
         assert_eq!(masks.get(a).unwrap().pixels[0], 50);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A stage masked again whose old reader ended after the idle readers were last pruned
+    /// gets a new reader, not the ended one (which would leave it unmasked with no word), and
+    /// the new one reads its file.
+    #[test]
+    fn a_stage_masked_again_gets_a_live_reader() {
+        let dir = dir("again");
+        let file = dir.join("mask.txt");
+        std::fs::write(&file, "70").unwrap();
+        let path = file.to_str().unwrap().to_owned();
+        let stage = StageId(Uuid::from_u128(6));
+        let mut masks = Masks::new(Some(grey));
+        // An idle reader that has ended, as one whose stuck read returned just now.
+        let ended: Link = Arc::new((Mutex::new(Shared::default()), Condvar::new()));
+        lock(&ended).ended = true;
+        masks.idle.insert(stage, Arc::clone(&ended));
+        let link = masks.reader(stage, (path.clone(), (8, 4))).unwrap();
+        assert!(!Arc::ptr_eq(&link, &ended), "a new reader");
+        let end = Instant::now() + Duration::from_secs(20);
+        while lock(&link).done.is_empty() {
+            assert!(Instant::now() < end, "the new reader read nothing");
+            std::thread::yield_now();
+        }
+        assert_eq!(lock(&link).done[0].result.as_ref().unwrap()[0], 70);
+        lock(&link).wanted = None;
+        link.1.notify_one();
         let _ = std::fs::remove_dir_all(&dir);
     }
 
