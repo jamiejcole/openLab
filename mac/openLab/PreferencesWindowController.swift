@@ -25,6 +25,8 @@ final class PreferencesWindowController: NSWindowController, NSTabViewDelegate, 
     let launchPopup = NSPopUpButton(frame: .zero, pullsDown: false)
     /// How many backups of each workspace are kept (0: none), a machine setting (`+` the engine).
     let backupField = NSTextField()
+    /// Ask before a workspace's open cue runs (QLab 5 keeps it in its General preferences).
+    let askOpenCueCheck = NSButton(checkboxWithTitle: loc("prefs.general.askOpenCue"), target: nil, action: nil)
     let backupOffNote = PreferencesWindowController.help("")
     let generalMessage = PreferencesWindowController.help("")
     /// Sized before its tabs are added: a zero-sized tab view lays its tab strip out at a negative width.
@@ -192,8 +194,12 @@ final class PreferencesWindowController: NSWindowController, NSTabViewDelegate, 
         generalMessage.setAX(AX.preferencesGeneralMessage)
         generalMessage.isHidden = true
 
+        askOpenCueCheck.target = self
+        askOpenCueCheck.action = #selector(askOpenCueChanged)
+        askOpenCueCheck.setAX(AX.preferencesAskOpenCue)
         let grid = Self.formGrid([
             (loc("prefs.launch.label"), Self.cell(launchPopup, [launchHelp])),
+            ("", Self.cell(askOpenCueCheck, [Self.help(loc("prefs.general.askOpenCue.note"))])),
             (
                 loc("prefs.general.backups"),
                 Self.cell(
@@ -312,6 +318,7 @@ final class PreferencesWindowController: NSWindowController, NSTabViewDelegate, 
     /// Shows the stored choices (the window is reused between openings) and reads the devices.
     func reload() {
         launchPopup.selectItem(at: LaunchBehavior.allCases.firstIndex(of: preferences.behavior) ?? 0)
+        askOpenCueCheck.state = preferences.askBeforeOpenCue ? .on : .off
         renderAudio()
         guard let audio else { return }
         refreshing = Task {
@@ -461,6 +468,10 @@ final class PreferencesWindowController: NSWindowController, NSTabViewDelegate, 
             backupField.stringValue = audio.backupKeep.map(String.init) ?? ""
             renderAudio()
         }
+    }
+
+    @objc private func askOpenCueChanged() {
+        preferences.askBeforeOpenCue = askOpenCueCheck.state == .on
     }
 
     @objc private func launchChanged() {

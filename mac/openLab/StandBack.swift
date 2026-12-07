@@ -126,6 +126,12 @@ struct StandingBackAlerts: WorkspaceAlerts {
     func confirmQuitInShowMode() -> Bool { asking { base.confirmQuitInShowMode() } }
     func confirmQuitDisconnected() -> Bool { asking { base.confirmQuitDisconnected() } }
     func unsavedChanges(workspace: String) -> SaveChoice { asking { base.unsavedChanges(workspace: workspace) } }
+    func closeCueQuestion(workspace: String, cue: String, context: CloseCueContext) -> CloseCueChoice {
+        asking { base.closeCueQuestion(workspace: workspace, cue: cue, context: context) }
+    }
+    func confirmRunOpenCue(workspace: String, cue: String) -> Bool {
+        asking { base.confirmRunOpenCue(workspace: workspace, cue: cue) }
+    }
     func showError(_ message: String) { asking { base.showError(message) } }
     func showInfo(_ message: String) { asking { base.showInfo(message) } }
     func recoveryOffer(workspace: String, modifiedMs: Int64) -> RecoveryChoice? {

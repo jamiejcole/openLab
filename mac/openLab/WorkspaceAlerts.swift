@@ -4,6 +4,16 @@ import AppKit
 
 enum SaveChoice: Equatable { case save, dontSave, cancel }
 
+/// The answer to the question a workspace with a close cue asks before it closes.
+enum CloseCueChoice: Equatable { case run, closeWithout, cancel }
+
+/// What the close-cue question says about the workspace besides the cue: closing it while cues play,
+/// or in Show Mode, would otherwise each ask a question of its own (one question, not a pair).
+struct CloseCueContext: Equatable {
+    var playing = false
+    var showMode = false
+}
+
 /// Typed notes that were not saved: what to tell the operator, and the text itself so it can be
 /// copied out instead of lost. Nothing is held afterwards.
 struct NotesNotice: Equatable {
@@ -31,6 +41,11 @@ protocol WorkspaceAlerts {
     /// The engine is not answering at quit. True: quit anyway.
     func confirmQuitDisconnected() -> Bool
     func unsavedChanges(workspace: String) -> SaveChoice
+    /// A workspace with a close cue is closing (Close, Close All or Quit): run `cue` first, close
+    /// without running it, or cancel the close.
+    func closeCueQuestion(workspace: String, cue: String, context: CloseCueContext) -> CloseCueChoice
+    /// A workspace with an open cue was opened and the app is set to ask first. True: run `cue`.
+    func confirmRunOpenCue(workspace: String, cue: String) -> Bool
     func showError(_ message: String)
     func showInfo(_ message: String)
     /// `open` found an autosave newer than the show file (NFR-05). nil: Cancel, nothing opens.
@@ -91,6 +106,25 @@ struct AlertSpec: Equatable {
             buttons: [loc("alert.save"), loc("alert.cancel"), loc("alert.dontSave")])
     }
 
+    /// The close-cue question. The buttons follow the save question's: the action first, the way
+    /// out without it, Cancel.
+    static func closeCue(workspace: String, cue: String, context: CloseCueContext) -> AlertSpec {
+        var message = loc("alert.closeCue.message")
+        if context.playing { message += " " + loc("alert.closeCue.playing") }
+        if context.showMode { message += " " + loc("alert.closeCue.showMode") }
+        return AlertSpec(
+            title: String(format: loc("alert.closeCue.title"), cue, workspace), message: message,
+            buttons: [loc("alert.closeCue.run"), loc("alert.closeCue.skip"), loc("alert.cancel")])
+    }
+
+    /// The open-cue question: not running is the default button, as the preference is there to
+    /// protect against a cue nobody expected.
+    static func openCue(workspace: String, cue: String) -> AlertSpec {
+        AlertSpec(
+            title: String(format: loc("alert.openCue.title"), cue, workspace), message: loc("alert.openCue.message"),
+            buttons: [loc("alert.openCue.skip"), loc("alert.openCue.run")])
+    }
+
     static func deleteAutosave(name: String) -> AlertSpec {
         AlertSpec(
             title: String(format: loc("alert.autosaveDelete.title"), name),
@@ -130,6 +164,18 @@ struct AppKitAlerts: WorkspaceAlerts {
         case 2: return .dontSave
         default: return .cancel
         }
+    }
+
+    func closeCueQuestion(workspace: String, cue: String, context: CloseCueContext) -> CloseCueChoice {
+        switch run(.closeCue(workspace: workspace, cue: cue, context: context)) {
+        case 0: return .run
+        case 1: return .closeWithout
+        default: return .cancel
+        }
+    }
+
+    func confirmRunOpenCue(workspace: String, cue: String) -> Bool {
+        run(.openCue(workspace: workspace, cue: cue)) == 1
     }
 
     func showError(_ message: String) {
@@ -219,6 +265,12 @@ struct ShowModeGatedAlerts: WorkspaceAlerts {
     func confirmQuitInShowMode() -> Bool { base.confirmQuitInShowMode() }
     func confirmQuitDisconnected() -> Bool { base.confirmQuitDisconnected() }
     func unsavedChanges(workspace: String) -> SaveChoice { base.unsavedChanges(workspace: workspace) }
+    func closeCueQuestion(workspace: String, cue: String, context: CloseCueContext) -> CloseCueChoice {
+        base.closeCueQuestion(workspace: workspace, cue: cue, context: context)
+    }
+    func confirmRunOpenCue(workspace: String, cue: String) -> Bool {
+        base.confirmRunOpenCue(workspace: workspace, cue: cue)
+    }
     func recoveryOffer(workspace: String, modifiedMs: Int64) -> RecoveryChoice? {
         base.recoveryOffer(workspace: workspace, modifiedMs: modifiedMs)
     }

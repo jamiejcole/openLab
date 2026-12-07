@@ -51,6 +51,21 @@ final class ScriptedAlerts: WorkspaceAlerts {
         return saveChoices.isEmpty ? .cancel : saveChoices.removeFirst()
     }
 
+    /// What the close-cue question is answered with, and the questions asked as `closeCue:<workspace>:<cue>`.
+    var closeCueChoice: CloseCueChoice = .run
+    private(set) var closeCueContexts: [CloseCueContext] = []
+    func closeCueQuestion(workspace: String, cue: String, context: CloseCueContext) -> CloseCueChoice {
+        log.append("closeCue:\(workspace):\(cue)")
+        closeCueContexts.append(context)
+        return closeCueChoice
+    }
+
+    var runOpenCue = true
+    func confirmRunOpenCue(workspace: String, cue: String) -> Bool {
+        log.append("openCue:\(workspace):\(cue)")
+        return runOpenCue
+    }
+
     func showError(_ message: String) { errors.append(message) }
     func showInfo(_ message: String) { log.append("info:\(message)") }
 

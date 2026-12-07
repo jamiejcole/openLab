@@ -26,6 +26,7 @@ extension WorkspaceSettingsWindowController {
         autosaveField.send = { [model] in await model.setAutosaveInterval($0) }
         autoNumberField.engineText = { [model] in model.autoNumberStep.map(Self.format) }
         autoNumberField.send = { [model] in await model.setAutoNumberStep($0) }
+        buildStartCues()
         let boxes: [(NSButton, String, Selector)] = [
             (keyUpCheck, "settings-key-up", #selector(switchClicked(_:))),
             (autoNumberCheck, "settings-auto-number", #selector(switchClicked(_:))),
@@ -59,6 +60,12 @@ extension WorkspaceSettingsWindowController {
         rule()
         grid.addRow(with: [label("settings.general.panic"), panicField, unit()])
         rule()
+        grid.addRow(with: [openCueCheck, openCueField])
+        let openNote = grid.addRow(with: [note("settings.general.openCue.note")])
+        let openLine = grid.addRow(with: [openCueLine])
+        grid.addRow(with: [closeCueCheck, closeCueField])
+        let closeLine = grid.addRow(with: [closeCueLine])
+        rule()
         grid.addRow(with: [label("settings.general.autosave"), autosaveField, unit()])
         rule()
         grid.addRow(with: [autoNumberCheck, autoNumberField])
@@ -80,11 +87,11 @@ extension WorkspaceSettingsWindowController {
         }
         grid.addRow(with: [label("settings.general.rowSize"), sizes])
         // A rule and the note run the whole width: their cells are merged once every column exists.
-        for row in rules + [noteRow] { row.mergeCells(in: NSRange(location: 0, length: grid.numberOfColumns)) }
+        for row in rules + [noteRow, openNote, openLine, closeLine] { row.mergeCells(in: NSRange(location: 0, length: grid.numberOfColumns)) }
         return grid
     }
 
-    private func note(_ key: String) -> NSTextField {
+    func note(_ key: String) -> NSTextField {
         let label = NSTextField(wrappingLabelWithString: loc(key))
         label.font = .systemFont(ofSize: 11)
         label.textColor = .secondaryLabelColor
@@ -135,6 +142,77 @@ extension WorkspaceSettingsWindowController {
         guard let size = rowSizeButtons.first(where: { $0.value === sender })?.key else { return }
         for (item, button) in rowSizeButtons { button.state = item == size ? .on : .off }
         act("settings-row-size") { [model] in await model.setRowSize(size) }
+    }
+
+    // MARK: Start cues
+
+    private func buildStartCues() {
+        for (which, check, field, line) in startCueRows {
+            check.setAX("settings-\(which == .open ? "open" : "close")-cue", label: check.title)
+            check.target = self
+            check.action = #selector(startCueTickClicked(_:))
+            // A long label wraps in its own column instead of pushing the field out of the window.
+            check.lineBreakMode = .byWordWrapping
+            check.cell?.wraps = true
+            check.widthAnchor.constraint(lessThanOrEqualToConstant: 380).isActive = true
+            field.setAX("settings-\(which == .open ? "open" : "close")-cue-field", label: check.title)
+            field.alignment = .right
+            field.delegate = self
+            field.widthAnchor.constraint(equalToConstant: 70).isActive = true
+            field.engineText = { [store = model.store] in
+                if case .cue(_, let number) = store.startCue(which) { return number }
+                return ""
+            }
+            field.send = { [model] in await model.setStartCue(which, number: $0) }
+            line.font = .systemFont(ofSize: 11)
+            line.textColor = .systemRed
+            line.preferredMaxLayoutWidth = 340
+            line.setAX("settings-\(which == .open ? "open" : "close")-cue-line")
+            line.isHidden = true
+        }
+    }
+
+    var startCueRows: [(StartCue, NSButton, SettingsField, NSTextField)] {
+        [(.open, openCueCheck, openCueField, openCueLine), (.close, closeCueCheck, closeCueField, closeCueLine)]
+    }
+
+    /// Ticked rows show their cue's number; a cue the show names that is gone is said so in red under the row.
+    func renderStartCues() {
+        for (which, check, field, line) in startCueRows {
+            let state = model.store.startCue(which)
+            let waiting = startCuesAwaitingNumber.contains(which)
+            if case .off = state {} else { startCuesAwaitingNumber.remove(which) }
+            let ticked = state != .off || waiting
+            drawBox(check, ticked)
+            check.isEnabled = model.store.model != nil
+            show(field)
+            field.allow(enabled: ticked && model.store.model != nil)
+            switch state {
+            case .missing:
+                line.stringValue = loc("settings.general.startCue.gone")
+            case .cue(_, let number) where number.isEmpty:
+                line.stringValue = loc("settings.general.startCue.unnumbered")
+            default:
+                line.stringValue = ""
+            }
+            line.isHidden = line.stringValue.isEmpty
+            field.textColor = line.isHidden ? .labelColor : .systemRed
+        }
+    }
+
+    @objc private func startCueTickClicked(_ sender: NSButton) {
+        guard let (which, _, field, _) = startCueRows.first(where: { $0.1 === sender }) else { return }
+        if sender.state == .on {
+            // A tick needs a number: the field takes the caret, and nothing is stored until one is given.
+            startCuesAwaitingNumber.insert(which)
+            field.allow(enabled: true)
+            window?.makeFirstResponder(field)
+        } else {
+            startCuesAwaitingNumber.remove(which)
+            field.dropTyped()
+            act("startCue-\(which.rawValue)") { [model] in await model.clearStartCue(which) }
+        }
+        redraw()
     }
 
     func renderAutoLoad() {
