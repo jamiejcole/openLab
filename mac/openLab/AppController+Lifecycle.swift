@@ -99,7 +99,9 @@ extension AppController {
         defer { closing.remove(doc) }
         // One prompt: a workspace with a close cue asks about it, and that question carries the warning
         // that cues play or that it is in Show Mode. Without one, playing outranks Show Mode (QLab
-        // asks before closing a workspace in Show Mode).
+        // asks before closing a workspace in Show Mode). A close-cue number still being typed is taken
+        // first, so the question asked is the one for the cue the settings show.
+        guard await commitStartCues(doc) else { return false }
         var runCloseCue: CloseCueOffer?
         if let offer = closeCueOffer(of: doc) {
             guard let run = askCloseCue(offer) else { return false }
@@ -167,9 +169,16 @@ extension AppController {
         for doc in session.order {
             if await windows[doc]?.commitPendingEdits() == false { return false }
         }
+        // The close cues are looked at once, after a close-cue number still being typed is taken: the
+        // same list decides which workspaces the quit's own confirmation is for and which are asked
+        // about their cue, so none quits unwarned and none is warned twice.
+        for doc in session.order {
+            if await !commitStartCues(doc) { return false }
+        }
+        let offers = session.order.compactMap { closeCueOffer(of: $0) }
+        let asking = Set(offers.map(\.doc))
         // A workspace that has a close cue to offer asks about it, with the same warning in it, so the
         // quit's own confirmation is for the workspaces that ask nothing else.
-        let asking = Set(session.order.filter { closeCueOffer(of: $0, announce: false) != nil })
         let unasked = session.orderedStores.filter { !asking.contains($0.doc) }
         if unasked.contains(where: { isPlaying($0.store) }) {
             if !alerts.confirmQuitWhilePlaying() { return false }
@@ -184,8 +193,7 @@ extension AppController {
         }
         // Each workspace with a close cue asks in turn, its window in front; Cancel on any stops the quit.
         var closeCues: [CloseCueOffer] = []
-        for doc in session.order {
-            guard let offer = closeCueOffer(of: doc) else { continue }
+        for offer in offers where session.stores[offer.doc] != nil {
             guard let run = askCloseCue(offer) else { return false }
             if run { closeCues.append(offer) }
         }
@@ -236,16 +244,20 @@ extension AppController {
     /// `op`'s result, or nil if it has not finished within `timeout`. The timer holds only the gate,
     /// never this controller, and is cancelled once `op` answers: a timer outliving the close kept
     /// the controller, and with it every workspace window it had made, until it ran out.
-    func bounded<T: Sendable>(_ op: @escaping @MainActor () async -> T) async -> T? {
+    /// `cancelOnTimeout`: `op` is cancelled when the bound passes, for a wait that would otherwise
+    /// go on holding what it watches (a closed workspace's store) for as long as the app runs.
+    func bounded<T: Sendable>(cancelOnTimeout: Bool = false, _ op: @escaping @MainActor () async -> T) async -> T? {
         let gate = Gate<T>()
         let (scheduler, timeout) = (scheduler, timeout)
         return await withCheckedContinuation { (cont: CheckedContinuation<T?, Never>) in
             gate.cont = cont
             let timer = Task { @MainActor in
                 try? await scheduler.sleep(seconds: timeout)
+                guard !Task.isCancelled else { return }
                 gate.finish(nil)
+                if cancelOnTimeout { gate.op?.cancel() }
             }
-            Task { @MainActor in
+            gate.op = Task { @MainActor in
                 gate.finish(await op())
                 timer.cancel()
             }
@@ -254,6 +266,7 @@ extension AppController {
 
     @MainActor private final class Gate<T: Sendable> {
         var cont: CheckedContinuation<T?, Never>?
+        var op: Task<Void, Never>?
         func finish(_ value: T?) {
             cont?.resume(returning: value)
             cont = nil
@@ -290,6 +303,11 @@ extension AppController {
     /// Typed-in inspector edits go to the engine before a save, close or quit looks at the workspace.
     private func commitEdits(_ doc: ModelID) async -> Bool {
         await windows[doc]?.commitPendingEdits() ?? true
+    }
+
+    /// A start-cue number still being typed in the workspace settings, before a close or quit asks.
+    private func commitStartCues(_ doc: ModelID) async -> Bool {
+        await windows[doc]?.existingSettingsWindow?.commitStartCueEdits() ?? true
     }
 
     /// What is typed in the workspace settings, before a close or quit looks at the workspace.

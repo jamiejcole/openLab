@@ -24,12 +24,18 @@ extension AppController {
     }
 
     private func runOpenCue(of doc: ModelID, skipped: Bool) async {
-        guard let store = session.stores[doc], await modelArrived(store) else { return }
-        let state = store.startCue(.open)
-        guard state != .off else { return }
+        guard let store = session.stores[doc] else { return }
         func notify(_ text: String, _ error: Bool) {
             controllers[ObjectIdentifier(store)]?.quietNotice(text, error: error)
         }
+        guard await modelArrived(store) else {
+            // Still open but its show never came: whether it has an open cue cannot be known, so say
+            // that nothing was started rather than leave the operator expecting a cue.
+            if session.stores[doc] === store { notify(loc("openCue.noModel"), true) }
+            return
+        }
+        let state = store.startCue(.open)
+        guard state != .off else { return }
         guard case .cue(let cue, let number) = state else { return notify(loc("openCue.gone"), true) }
         if skipped { return notify(String(format: loc("openCue.skipped"), number), false) }
         if let why = Self.cannotStart(cue, in: store, disarmed: "openCue.disarmed", broken: "openCue.broken") {
@@ -51,7 +57,8 @@ extension AppController {
     /// does not answer must not leave the open cue waiting for ever.
     private func modelArrived(_ store: WorkspaceStore) async -> Bool {
         if store.model != nil { return true }
-        let arrived: Bool? = await bounded {
+        // Cancelled when the bound passes, so the wait does not hold the store after it closes.
+        let arrived: Bool? = await bounded(cancelOnTimeout: true) {
             for await model in store.$model.values where model != nil { return true }
             return false
         }
@@ -77,10 +84,9 @@ extension AppController {
 
     /// The close cue of `doc` to offer, if it has one that can run. A cue that is gone, disarmed or
     /// broken is not offered, and the footer and the log say so.
-    func closeCueOffer(of doc: ModelID, announce: Bool = true) -> CloseCueOffer? {
+    func closeCueOffer(of doc: ModelID) -> CloseCueOffer? {
         guard let store = session.stores[doc] else { return nil }
         func say(_ key: String, _ number: String?) {
-            guard announce else { return }
             let text = number.map { String(format: loc(key), $0) } ?? loc(key)
             controllers[ObjectIdentifier(store)]?.quietNotice(text, error: true)
         }
@@ -122,11 +128,16 @@ extension AppController {
             controllers[ObjectIdentifier(store)]?.quietNotice(
                 String(format: loc("closeCue.failed"), offer.number, describe(e)), error: true)
         case .success:
-            _ = await bounded { await Self.awaitEnd(of: offer.cue, in: store, playedBefore: before) }
+            // Cancelled when the bound passes: a cue that runs on must not keep the closed
+            // workspace's store watched, and so held, for as long as the app runs.
+            _ = await bounded(cancelOnTimeout: true) {
+                await Self.awaitEnd(of: offer.cue, in: store, playedBefore: before)
+            }
         }
     }
 
-    /// Returns once `cue` has been seen to play and is not live any more.
+    /// Returns once `cue` has been seen to play and is not live any more, or when cancelled (the
+    /// publishers' sequence ends then).
     private static func awaitEnd(of cue: ModelID, in store: WorkspaceStore, playedBefore: Bool) async {
         var seenLive = false
         for await (states, played) in store.$cueStates.combineLatest(store.$played).values {
