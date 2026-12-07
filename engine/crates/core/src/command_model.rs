@@ -151,6 +151,17 @@ pub enum WorkspaceSetting {
     CueListRowSize {
         value: RowSize,
     },
+    /// The open-cue row: whether it is ticked and the cue it names (kept while unticked). A
+    /// ticked row needs a cue; a cue set or ticked here must exist.
+    OpenCue {
+        on: bool,
+        cue: Option<CueId>,
+    },
+    /// The close-cue row; as `OpenCue`.
+    CloseCue {
+        on: bool,
+        cue: Option<CueId>,
+    },
 }
 
 /// The wire form of [`WorkspaceSetting::Hotkeys`]: every key present (`null` = no key) and no
@@ -292,6 +303,14 @@ impl WorkspaceSetting {
             Self::CueListRowSize { .. } => Self::CueListRowSize {
                 value: s.cue_list_row_size,
             },
+            Self::OpenCue { .. } => Self::OpenCue {
+                on: s.open_cue_on,
+                cue: s.open_cue,
+            },
+            Self::CloseCue { .. } => Self::CloseCue {
+                on: s.close_cue_on,
+                cue: s.close_cue,
+            },
         }
     }
 
@@ -314,6 +333,8 @@ impl WorkspaceSetting {
             Self::LogOscIn { value } => s.log_osc_in = *value,
             Self::LogOscOut { value } => s.log_osc_out = *value,
             Self::CueListRowSize { value } => s.cue_list_row_size = *value,
+            Self::OpenCue { on, cue } => (s.open_cue_on, s.open_cue) = (*on, *cue),
+            Self::CloseCue { on, cue } => (s.close_cue_on, s.close_cue) = (*on, *cue),
         }
     }
 
@@ -514,6 +535,27 @@ fn set_setting(
     }
     if !restoring {
         check_key_map(ws, &ws.settings.hotkeys, &candidate.hotkeys)?;
+        // A ticked row needs a cue, and a cue named anew or ticked must exist now. One deleted
+        // later stays named (an undo of the delete brings it back), so unticking it is allowed;
+        // an undo or redo of this setting is not judged.
+        if let (
+            WorkspaceSetting::OpenCue { on, cue } | WorkspaceSetting::CloseCue { on, cue },
+            WorkspaceSetting::OpenCue { cue: was, .. }
+            | WorkspaceSetting::CloseCue { cue: was, .. },
+        ) = (setting, &old)
+        {
+            match cue {
+                None if *on => {
+                    return Err(CommandError::InvalidValue(
+                        "a ticked open or close cue needs a cue",
+                    ));
+                }
+                Some(id) if (*on || cue != was) && ws.find_cue(*id).is_none() => {
+                    return Err(CommandError::CueNotFound(*id));
+                }
+                _ => {}
+            }
+        }
     }
     if old == *setting {
         return Ok(no_change());

@@ -26,6 +26,7 @@ extension WorkspaceSettingsWindowController {
         autosaveField.send = { [model] in await model.setAutosaveInterval($0) }
         autoNumberField.engineText = { [model] in model.autoNumberStep.map(Self.format) }
         autoNumberField.send = { [model] in await model.setAutoNumberStep($0) }
+        buildStartCues()
         let boxes: [(NSButton, String, Selector)] = [
             (keyUpCheck, "settings-key-up", #selector(switchClicked(_:))),
             (autoNumberCheck, "settings-auto-number", #selector(switchClicked(_:))),
@@ -43,21 +44,32 @@ extension WorkspaceSettingsWindowController {
         let label = { (key: String) in NSTextField(labelWithString: loc(key)) }
         let unit = { NSTextField(labelWithString: loc("settings.seconds")) }
         let grid = NSGridView()
+        // Spaced so every row fits the window's least height (552 pt) without scrolling.
         grid.columnSpacing = 10
-        grid.rowSpacing = 10
+        grid.rowSpacing = 6
         var rules: [NSGridRow] = []
         func rule() {
             let line = NSBox()
             line.boxType = .separator
             let row = grid.addRow(with: [line])
-            row.topPadding = 4
-            row.bottomPadding = 4
+            row.topPadding = 1
+            row.bottomPadding = 1
             rules.append(row)
         }
         grid.addRow(with: [label("settings.general.goInterval"), goIntervalField, unit()])
         grid.addRow(with: [keyUpCheck])
         rule()
         grid.addRow(with: [label("settings.general.panic"), panicField, unit()])
+        rule()
+        grid.addRow(with: [openCueCheck, openCueField])
+        let openNote = grid.addRow(with: [note("settings.general.openCue.note")])
+        openNote.topPadding = -4
+        let openLine = grid.addRow(with: [openCueLine])
+        grid.addRow(with: [closeCueCheck, closeCueField])
+        let closeLine = grid.addRow(with: [closeCueLine])
+        // A line row takes no room until it has something to say.
+        startCueLineRows = [openLine, closeLine]
+        for row in startCueLineRows { row.topPadding = -3 }
         rule()
         grid.addRow(with: [label("settings.general.autosave"), autosaveField, unit()])
         rule()
@@ -80,15 +92,18 @@ extension WorkspaceSettingsWindowController {
         }
         grid.addRow(with: [label("settings.general.rowSize"), sizes])
         // A rule and the note run the whole width: their cells are merged once every column exists.
-        for row in rules + [noteRow] { row.mergeCells(in: NSRange(location: 0, length: grid.numberOfColumns)) }
+        for row in rules + [noteRow, openNote, openLine, closeLine] {
+            row.mergeCells(in: NSRange(location: 0, length: grid.numberOfColumns))
+        }
         return grid
     }
 
-    private func note(_ key: String) -> NSTextField {
+    func note(_ key: String) -> NSTextField {
         let label = NSTextField(wrappingLabelWithString: loc(key))
         label.font = .systemFont(ofSize: 11)
         label.textColor = .secondaryLabelColor
-        label.preferredMaxLayoutWidth = 340
+        // Wide enough that each note takes as few lines as the least window allows.
+        label.preferredMaxLayoutWidth = 460
         return label
     }
 
@@ -135,6 +150,97 @@ extension WorkspaceSettingsWindowController {
         guard let size = rowSizeButtons.first(where: { $0.value === sender })?.key else { return }
         for (item, button) in rowSizeButtons { button.state = item == size ? .on : .off }
         act("settings-row-size") { [model] in await model.setRowSize(size) }
+    }
+
+    // MARK: Start cues
+
+    private func buildStartCues() {
+        for (which, check, field, line) in startCueRows {
+            check.setAX("settings-\(which == .open ? "open" : "close")-cue", label: check.title)
+            check.target = self
+            check.action = #selector(startCueTickClicked(_:))
+            field.setAX("settings-\(which == .open ? "open" : "close")-cue-field", label: check.title)
+            field.alignment = .right
+            field.delegate = self
+            field.widthAnchor.constraint(equalToConstant: 70).isActive = true
+            // The number is kept while the row is unticked, as QLab keeps it beside an empty box.
+            field.engineText = { [store = model.store] in store.startCueNumber(which) }
+            field.send = { [model] in await model.setStartCue(which, number: $0) }
+            line.font = .systemFont(ofSize: 11)
+            line.textColor = .systemRed
+            line.preferredMaxLayoutWidth = 460
+            line.setAX("settings-\(which == .open ? "open" : "close")-cue-line")
+            line.isHidden = true
+        }
+    }
+
+    var startCueRows: [(StartCue, NSButton, SettingsField, NSTextField)] {
+        [(.open, openCueCheck, openCueField, openCueLine), (.close, closeCueCheck, closeCueField, closeCueLine)]
+    }
+
+    /// Each row shows its tick and the number of the cue it names (kept while unticked); a ticked cue that
+    /// is gone, or has no number now, is said so in red under the row. A number too long for the field
+    /// is in its tooltip.
+    func renderStartCues() {
+        let lineRows: [NSGridRow?] = startCueLineRows.count == 2 ? startCueLineRows : [nil, nil]
+        for ((which, check, field, line), lineRow) in zip(startCueRows, lineRows) {
+            let state = model.store.startCue(which)
+            if state != .off { startCuesAwaitingNumber.remove(which) }
+            // A tick waiting for its number ends when the caret leaves the field with none stored.
+            if startCuesAwaitingNumber.contains(which), !field.isHeld,
+                !edits.isWaiting(field.key), !edits.isWaiting("startCue-\(which.rawValue)")
+            {
+                startCuesAwaitingNumber.remove(which)
+            }
+            let ticked = state != .off || startCuesAwaitingNumber.contains(which)
+            drawBox(check, ticked)
+            check.isEnabled = model.store.model != nil
+            show(field)
+            field.allow(enabled: ticked && model.store.model != nil)
+            let number = model.store.startCueNumber(which)
+            field.toolTip = number.isEmpty ? nil : number
+            switch state {
+            case .missing:
+                line.stringValue = loc("settings.general.startCue.gone")
+            case .cue(_, let number) where number.isEmpty:
+                line.stringValue = loc("settings.general.startCue.unnumbered")
+            default:
+                line.stringValue = ""
+            }
+            line.isHidden = line.stringValue.isEmpty
+            lineRow?.isHidden = line.isHidden
+            field.textColor = line.isHidden ? .labelColor : .systemRed
+        }
+    }
+
+    @objc private func startCueTickClicked(_ sender: NSButton) {
+        guard let (which, _, field, _) = startCueRows.first(where: { $0.1 === sender }) else { return }
+        if sender.state == .on {
+            if let kept = model.store.keptStartCue(which) {
+                // The cue kept while the box was empty runs again.
+                act("startCue-\(which.rawValue)") { [model] in await model.tickStartCue(which, cue: kept) }
+            } else {
+                // A tick needs a number: the field takes the caret, and nothing is stored until one is given.
+                startCuesAwaitingNumber.insert(which)
+                field.allow(enabled: true)
+                window?.makeFirstResponder(field)
+            }
+        } else {
+            startCuesAwaitingNumber.remove(which)
+            field.dropTyped()
+            act("startCue-\(which.rawValue)") { [model] in await model.untickStartCue(which) }
+        }
+        redraw()
+    }
+
+    /// The caret left a start-cue field ticked and waiting with nothing typed: the tick is not kept, and
+    /// the line says a number is needed.
+    func startCueFieldLeftEmpty(_ field: SettingsField) {
+        guard let (which, _, _, _) = startCueRows.first(where: { $0.2 === field }),
+            startCuesAwaitingNumber.contains(which), model.store.startCue(which) == .off
+        else { return }
+        startCuesAwaitingNumber.remove(which)
+        model.refuseEmptyStartCue()
     }
 
     func renderAutoLoad() {

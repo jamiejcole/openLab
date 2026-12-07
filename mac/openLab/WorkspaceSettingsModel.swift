@@ -268,6 +268,9 @@ final class WorkspaceSettingsModel: ObservableObject {
         var autoNumberStep: Double?
         var autosaveInterval: Double?
         var rowSize: RowSize
+        var openCue: StartCueState
+        var closeCue: StartCueState
+        var startCueNumbers: [String]
         var showMode: Bool
     }
 
@@ -280,7 +283,8 @@ final class WorkspaceSettingsModel: ObservableObject {
             switches: Dictionary(
                 uniqueKeysWithValues: WorkspaceSwitch.allCases.compactMap { item in isOn(item).map { (item, $0) } }),
             autoNumberStep: autoNumberStep, autosaveInterval: autosaveInterval, rowSize: store.cueListRowSize,
-            showMode: store.showMode)
+            openCue: store.startCue(.open), closeCue: store.startCue(.close),
+            startCueNumbers: StartCue.allCases.map(store.startCueNumber), showMode: store.showMode)
     }
 
     /// What keeps the patch from playing now, as the engine resolves it (or, from an engine that

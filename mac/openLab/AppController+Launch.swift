@@ -10,6 +10,7 @@ extension AppController {
     /// Called as the app starts, before the engine is up: the launcher shows now unless another
     /// choice is made, which keeps it away until `applyLaunchBehavior` has run.
     func beginLaunch() {
+        skipOpenCuesAtLaunch = skipKeysHeld
         launcher.apply(state: .starting)
         launching = launchPreferences.behavior != .launcher
         awaitingLaunch = true
@@ -34,7 +35,8 @@ extension AppController {
     }
 
     /// Carries out the choice once the engine is up and its recovery check has been asked.
-    /// Restoring only opens files: no cue is started and no playhead moves.
+    /// Restoring opens files, each as the operator's own Open would: a workspace's open cue starts
+    /// (or is asked about) unless Control and Option are held; no playhead moves.
     /// An engine that already runs workspaces (the app was restarted under a running show; its
     /// welcome lists them) keeps them as the show: nothing is opened beside them.
     func applyLaunchBehavior() async {
@@ -55,6 +57,7 @@ extension AppController {
         for url in asked { await openNow(url: url) }
         launching = false
         launchApplied = true
+        skipOpenCuesAtLaunch = false
         // Asked for while those were opening.
         let late = filesToOpen
         filesToOpen = []
@@ -80,6 +83,8 @@ extension AppController {
     func openFiles(_ urls: [URL]) {
         let shows = urls.filter { $0.pathExtension.lowercased() == "openlab" }
         guard !shows.isEmpty else { return }
+        // Read now: a file asked for while the app starts opens later, when the keys may be up.
+        if skipKeysHeld { skipOpenCuePaths.formUnion(shows.map(\.path)) }
         if !launchApplied {
             filesToOpen += shows
         } else {
@@ -94,7 +99,7 @@ extension AppController {
         for path in paths {
             await windowsKnowTheirMode()
             var failed: EngineError?
-            await openNow(url: URL(fileURLWithPath: path)) { failed = $0 }
+            await openNow(url: URL(fileURLWithPath: path), skipOpenCue: skipOpenCuesAtLaunch) { failed = $0 }
             if let failed {
                 let name = Self.fileName(URL(fileURLWithPath: path))
                 let message: String

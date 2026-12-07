@@ -22,10 +22,18 @@ struct LaunchPreferences {
     let defaults: UserDefaults?
     private static let behaviorKey = "launch-behavior"
     private static let filesKey = "launch-open-files"
+    private static let askOpenCueKey = "ask-before-open-cue"
 
     var behavior: LaunchBehavior {
         get { defaults?.string(forKey: Self.behaviorKey).flatMap(LaunchBehavior.init) ?? .launcher }
         nonmutating set { defaults?.set(newValue.rawValue, forKey: Self.behaviorKey) }
+    }
+
+    /// Ask before running the cue a workspace starts when it opens (QLab 5's "Prompt before running
+    /// the workspace open cue"); off until chosen.
+    var askBeforeOpenCue: Bool {
+        get { defaults?.bool(forKey: Self.askOpenCueKey) ?? false }
+        nonmutating set { defaults?.set(newValue, forKey: Self.askOpenCueKey) }
     }
 
     /// The saved files open at the last quit, in open order.

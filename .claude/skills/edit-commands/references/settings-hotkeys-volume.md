@@ -7,6 +7,8 @@
   - `auto_number_new_cues` (default on) gates `AddCue.auto_number`; `Paste` and OSC never number. `lock_playhead` (on) and `go_needs_key_up` (off) are only stored: the app acts on them.
   - `osc_enabled` (on) is read by OSC (skill `osc`). `copy_media_on_add` (on) is read by the engine after each client command (skill `media-files`, copying media).
   - `log_osc_in` and `log_osc_out` (off) decide whether the show log records OSC received and Network cue messages sent (skill `osc`, Show log); the app's Logs page ticks set them.
+- `open_cue` / `close_cue` (`on` bool, `cue` a cue id or null; one undo step for both): the open-cue / close-cue row, ticked or not, and the cue it names, kept while unticked. `set_setting` refuses `on` without a cue (`InvalidValue`) and a cue the workspace lacks when it is named anew or ticked (`CueNotFound`), unless it is an undo or redo; unticking a cue deleted since is allowed (it stays named, and an Undo of the delete restores it).
+  A load clears an id with no cue and turns its row off, and turns off a row ticked without a cue, each with a `StartCueOff` warning. Only stored: the app acts on them (skill `mac-app`).
 - `cue_list_row_size` (`small`, `medium` default, `large`; an enum, not a switch) is only stored: the app scales the cue list's rows by it.
 
 ## Hotkey map

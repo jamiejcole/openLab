@@ -141,6 +141,10 @@ impl Workspace {
                 log_osc_in: false,
                 log_osc_out: false,
                 cue_list_row_size: RowSize::Medium,
+                open_cue: None,
+                open_cue_on: false,
+                close_cue: None,
+                close_cue_on: false,
             },
             patches: vec![OutputPatch {
                 id: patch,
@@ -416,6 +420,24 @@ pub struct WorkspaceSettings {
     /// manual p. 102). Absent in a file: medium. The engine only stores it; the app acts on it.
     #[serde(default)]
     pub cue_list_row_size: RowSize,
+    /// The cue named in the open-cue row (QLab 5, Workspace Settings, General; manual p. 100);
+    /// `None`: none. Kept while the row is unticked, as QLab keeps the number beside an empty box.
+    /// Stored by id so renumbering keeps the link. A cue deleted since leaves its id here (an undo
+    /// of the delete restores it): the app says so, and a load clears it with a warning. The
+    /// engine only stores it; the app acts on it.
+    #[serde(default)]
+    pub open_cue: Option<CueId>,
+    /// Whether the open-cue row is ticked: the app starts `open_cue` when it opens the workspace.
+    /// Never on without a cue.
+    #[serde(default)]
+    pub open_cue_on: bool,
+    /// The cue named in the close-cue row; as `open_cue` otherwise.
+    #[serde(default)]
+    pub close_cue: Option<CueId>,
+    /// Whether the close-cue row is ticked: the app offers `close_cue` before it closes the
+    /// workspace. Never on without a cue.
+    #[serde(default)]
+    pub close_cue_on: bool,
 }
 
 /// The display size of a cue list's rows: small shows the most cues, large reads best at a distance.
