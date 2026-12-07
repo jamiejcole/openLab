@@ -246,7 +246,13 @@ fn preview(s: &mut OfflineShow, on: bool) {
 
 /// Edits Fade cue `n`'s master level as its Levels tab does; returns the sample it is dated on.
 fn set_fade_master(s: &mut OfflineShow, n: u128, db: f64) -> usize {
-    let mut kind = s.control().workspace().find_cue(id(n)).unwrap().kind.clone();
+    let mut kind = s
+        .control()
+        .workspace()
+        .find_cue(id(n))
+        .unwrap()
+        .kind
+        .clone();
     let CueKind::Fade { levels, .. } = &mut kind else {
         panic!("not a fade");
     };

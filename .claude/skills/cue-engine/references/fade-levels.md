@@ -68,6 +68,10 @@ An edit of an Audio cue's levels (master, output levels and mutes, crosspoints a
 - A paused Fade's resume and a re-timed Fade's end are limited too.
 - None of this is the operator taking a level over: the Fade keeps its level, stop-target-when-done and auto-follow, and the sweep does not jump the voice to the cue's new level. Raising a limit (undo included) puts back the cue's own levels as an edit and leaves what a Fade holds.
 
+## Live fade preview (`preview_fade.rs`, Q1230-Q1234)
+- `CueEngine::set_live_fade_preview(on)` (per workspace, runtime only; on, `preview_seen` holds each Fade cue as last seen). After the call's level edits are followed, a Fade cue whose target, mode, levels or ticked picture values changed since then, and that is not running, moves its playing target (a started, unbroken Audio, Video or Text cue not inside a group) to the Fade's absolute values: a linear `Ramp` of `EDIT_RAMP_SECONDS` per level, kept in `Run::levels` with no owner (a later Fade starts from them; an edit of the target's own level takes them over). Picture values go the same way through `picture_moves` with no path.
+- Not previewed: relative Fades, Fades of a group, paths, a running Fade, a target that is not playing, switching the preview on, a new Fade cue. Work: one comparison per Fade cue, only on a model change with the preview on.
+
 ## Duck or boost others
 - A cue with `duck_others.enabled` ducks from its action start (after its pre-wait) while it is in its action and not broken (paused or fading out to a stop it still ducks): `others.rs`, `ducks` by ducking cue.
 - It reaches every audio voice of its cue list (any depth) but its own and those inside it (a ducking group's children are its own content). The gain goes to the voice's own `Duck` stage (`Action::DuckVoice`), so the cue's levels, a level edit and a Fade cue move `Master` relative to it, and a new voice starts at 1.0.

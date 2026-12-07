@@ -152,6 +152,7 @@ Every run segment gets its own `VoiceId` from the engine-wide `VoiceIds`; `RunId
 - A mapped patch routes cue output `o` to its device channel at patch master x output level (muted 0; polarity: negative gain); all else 0. Only changed entries are sent. A workspace has no global master: `SetMaster` is never sent (unity). Level changes ramp with the de-zipper.
 - **Volume limits** (`settings.output_max_db`/`output_min_db`): every level the model holds is within them; a command clamps what it sets; a limit change puts every level above it at the limit **in the same undo step** (`Command::prepare`, one transaction). The cue engine pulls a Fade's or moving level within a narrowed limit in the same call, so nothing plays louder than the maximum 10 ms after it is lowered.
 - Default mapping and the set-mapping request: reference `patch-slots`.
+- Live fade preview: `set_live_fade_preview` sets `CueEngine::set_live_fade_preview` on the doc's engine (skill `cue-engine`, reference `fade-levels.md`); `DocumentState::live_fade_preview` reads it back. Runtime only: not in the show file, no undo step, off at open. The previews are ordinary `Ramp` actions, carried out as any level edit.
 - Mixer outputs have no per-device-output setting and no per-output delay; a patch output's level, mute and polarity are its matrix gains.
 - A cue's `meters` entry has one peak per output of its patch (`Engine::cue_outputs` is only the read stride); a patch's output meters come from its device's mixer, one per mapped channel.
 

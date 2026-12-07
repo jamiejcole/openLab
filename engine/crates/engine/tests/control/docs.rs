@@ -2877,22 +2877,23 @@ fn show_mode_is_saved_with_the_workspace_and_restored_on_open() {
 fn live_fade_preview_is_per_workspace_unsaved_and_off_at_open() {
     let mut r = saved_rig(memo_ws("one", &[1]));
     let path = r.env.show_path();
-    let replies = request(
-        &mut r.s,
-        Request::SetLiveFadePreview { on: true },
-    );
+    let replies = request(&mut r.s, Request::SetLiveFadePreview { on: true });
     ok_result(&replies);
     let mut seen = replies;
     r.s.run(100);
     seen.extend(r.s.take_outbound());
-    let reported = seen.iter().any(|m| {
-        matches!(m, ServerMessage::Document { document } if document.live_fade_preview)
-    });
+    let reported = seen
+        .iter()
+        .any(|m| matches!(m, ServerMessage::Document { document } if document.live_fade_preview));
     assert!(reported, "{seen:?}");
     assert!(!r.s.control().is_unsaved(), "a toggle is not an edit");
     assert!(r.s.control().engine().live_fade_preview());
     save_as(&mut r.s, &path);
-    assert!(!fs::read_to_string(&path).unwrap().contains("live_fade_preview"));
+    assert!(
+        !fs::read_to_string(&path)
+            .unwrap()
+            .contains("live_fade_preview")
+    );
     // Another workspace starts with it off; so does this one reopened.
     let replies = request(&mut r.s, Request::New {});
     assert!(!snapshot(&replies).document.live_fade_preview);
