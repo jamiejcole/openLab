@@ -2530,3 +2530,19 @@ fn a_fade_curve_and_its_audio_domain_survive_save_and_load() {
     assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
     assert_eq!(loaded.workspace, ws);
 }
+
+/// A `show_mode` nested far deeper than any show (a damaged or crafted file) is refused or read
+/// as damage, never a crash: its raw text is checked apart from the model (RUSTSEC-2026-0650).
+#[test]
+fn a_show_mode_nested_too_deep_is_refused_without_a_crash() {
+    let nested = format!("{}{}", "[".repeat(100_000), "]".repeat(100_000));
+    let text = EXAMPLE.replacen(
+        "\"workspace\": {",
+        &format!("\"workspace\": {{\"show_mode\": {nested},"),
+        1,
+    );
+    assert_ne!(text, EXAMPLE, "the fixture's workspace key moved");
+    if let Ok(loaded) = load_show(&text) {
+        assert!(!loaded.workspace.show_mode);
+    }
+}

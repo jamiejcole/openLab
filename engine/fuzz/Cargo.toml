@@ -17,7 +17,7 @@ openlab-engine = { path = "../crates/engine" }
 # The osc_session target checks the engine's OSC replies and updates with these (same
 # versions as the engine crate).
 rosc = { version = "0.11.4", default-features = false }
-serde_json = "1.0.154"
+serde_json = "1.0.157"
 # The qlab target hands the reader ids, as the engine does.
 uuid = { version = "1.29.0", default-features = false }
 
