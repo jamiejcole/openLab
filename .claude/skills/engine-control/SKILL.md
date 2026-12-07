@@ -202,6 +202,7 @@ Numbers are asserted in `engine/crates/engine/tests/perf.rs` (a 2,110-cue show b
 | Idle loop (every `cargo test`, virtual time) | one wake per `MAX_WAIT`, never zero-wait; no work, no sends, no plan rebuilds on a wake; empty workspace wakes at the same rate |
 | Open (read, parse, validate, control state, probes, snapshot encoded) | < 1.5 s |
 | One edit (command, `model_changed`, engine follow-up, next tick) | < 12 ms |
+| A drop of 200 files half way down the list (one transaction of auto-numbered adds) | one edit: < 12 ms |
 | Idle tick | < 1% of a core at one wake per 5 ms |
 | 4x the cues | < 12x the time (linear is 4x, quadratic 16x) |
 | Media watch with 2,000 files | < 1% of a core |
