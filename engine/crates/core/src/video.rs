@@ -8,7 +8,9 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::cue::MediaRef;
 use crate::model::{RegionId, RouteId, StageId};
+use crate::video_blend::{BlendGamma, EdgeBlend, mask_problem};
 
 /// Largest stage side in pixels (QLab 5 manual p. 208).
 pub const MAX_STAGE_PIXELS: u32 = 16_384;
@@ -43,6 +45,13 @@ pub struct Stage {
     /// letter and colour come from its place in this list.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub regions: Vec<Region>,
+    /// The curve of every edge blend of its regions (`video_blend`); absent: the default.
+    #[serde(default, skip_serializing_if = "BlendGamma::is_default")]
+    pub blend_gamma: BlendGamma,
+    /// A still image whose grey level is how much of the stage shows (white all, black none),
+    /// stored as a media path is; `None`: no mask.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mask: Option<MediaRef>,
 }
 
 /// Largest output route side in pixels (QLab 5 manual p. 233). No buffer of a route's size is
@@ -271,6 +280,9 @@ pub struct Region {
     /// At least 1; the region lies wholly inside its stage.
     pub width: u32,
     pub height: u32,
+    /// How its edges blend; absent: auto with nothing set.
+    #[serde(default, skip_serializing_if = "EdgeBlend::is_default")]
+    pub blend: EdgeBlend,
 }
 
 impl Region {
@@ -283,6 +295,7 @@ impl Region {
             y: 0,
             width,
             height,
+            blend: EdgeBlend::default(),
         }
     }
 
@@ -329,8 +342,11 @@ impl Region {
             y: top,
             width: right.saturating_sub(left),
             height: bottom.saturating_sub(top),
+            blend: self.blend,
         };
         out.move_inside(to);
+        let (w, h) = (out.width, out.height);
+        out.blend.clamp_to(w, h);
         out
     }
 }
@@ -354,6 +370,8 @@ impl Stage {
             keep_black: true,
             layer: DEFAULT_STAGE_LAYER,
             regions: Vec::new(),
+            blend_gamma: BlendGamma::default(),
+            mask: None,
         }
     }
 
@@ -464,6 +482,15 @@ pub enum StageProperty {
     Layer {
         value: u16,
     },
+    /// [`crate::MIN_BLEND_GAMMA`] to [`crate::MAX_BLEND_GAMMA`].
+    BlendGamma {
+        value: BlendGamma,
+    },
+    /// The mask image; `None`: none.
+    Mask {
+        #[serde(default)]
+        value: Option<MediaRef>,
+    },
 }
 
 impl StageProperty {
@@ -481,6 +508,12 @@ impl StageProperty {
                 value: stage.keep_black,
             },
             Self::Layer { .. } => Self::Layer { value: stage.layer },
+            Self::BlendGamma { .. } => Self::BlendGamma {
+                value: stage.blend_gamma,
+            },
+            Self::Mask { .. } => Self::Mask {
+                value: stage.mask.clone(),
+            },
         }
     }
 
@@ -506,6 +539,8 @@ impl StageProperty {
             }
             Self::KeepBlack { value } => stage.keep_black = *value,
             Self::Layer { value } => stage.layer = *value,
+            Self::BlendGamma { value } => stage.blend_gamma = *value,
+            Self::Mask { value } => stage.mask.clone_from(value),
         }
     }
 }
@@ -519,6 +554,12 @@ pub(crate) fn stage_problem(stage: &Stage) -> Option<&'static str> {
         return Some("a stage layer is 0 to 1000");
     }
     if let Some(why) = regions_problem(stage) {
+        return Some(why);
+    }
+    if !stage.blend_gamma.ok() {
+        return Some("a blend gamma is 0.1 to 5");
+    }
+    if let Some(why) = stage.mask.as_ref().and_then(mask_problem) {
         return Some(why);
     }
     crate::validate::name_problem(&stage.name)
@@ -536,6 +577,9 @@ pub(crate) fn regions_problem(stage: &Stage) -> Option<&'static str> {
         .any(|r| !r.inside((stage.width, stage.height)))
     {
         return Some("a region lies wholly inside its stage");
+    }
+    if let Some(why) = (stage.regions.iter()).find_map(|r| r.blend.problem(r.width, r.height)) {
+        return Some(why);
     }
     let mut ids: Vec<RegionId> = stage.regions.iter().map(|r| r.id).collect();
     ids.sort();
@@ -638,9 +682,15 @@ pub enum RegionProperty {
         y: u32,
         width: u32,
         height: u32,
+        /// Its edge blends put back with the bounds (an undo of a resize that cut them); either
+        /// way the widths are then cut to the new size.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        blend: Option<EdgeBlend>,
     },
     /// The route it is sent to; `None`: none.
     Route { value: Option<RouteId> },
+    /// How its edges blend; each width at most the side it runs across.
+    Blend { value: EdgeBlend },
 }
 
 impl RegionProperty {
@@ -651,9 +701,13 @@ impl RegionProperty {
                 y: region.y,
                 width: region.width,
                 height: region.height,
+                blend: Some(region.blend),
             },
             Self::Route { .. } => Self::Route {
                 value: region.route,
+            },
+            Self::Blend { .. } => Self::Blend {
+                value: region.blend,
             },
         }
     }
@@ -665,13 +719,19 @@ impl RegionProperty {
                 y,
                 width,
                 height,
+                blend,
             } => {
                 region.x = *x;
                 region.y = *y;
                 region.width = *width;
                 region.height = *height;
+                if let Some(blend) = blend {
+                    region.blend = *blend;
+                }
+                region.blend.clamp_to(*width, *height);
             }
             Self::Route { value } => region.route = *value,
+            Self::Blend { value } => region.blend = *value,
         }
     }
 }

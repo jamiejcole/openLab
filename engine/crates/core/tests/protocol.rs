@@ -4474,6 +4474,7 @@ fn sample_region() -> Region {
         y: 0,
         width: 960,
         height: 1080,
+        blend: Default::default(),
     }
 }
 
@@ -4866,6 +4867,7 @@ fn property_commands() -> Vec<(String, Command)> {
             y: 0,
             width: 960,
             height: 540,
+            blend: None,
         },
         RegionProperty::Route { value: None },
     ] {

@@ -22,6 +22,8 @@ pub enum StepName {
     ResizeStage,
     StageKeepBlack,
     StageLayer,
+    StageBlendGamma,
+    StageMask,
     AddRoute,
     RemoveRoute,
     MoveRoute,
@@ -37,6 +39,7 @@ pub enum StepName {
     ResizeRegion,
     MoveRegion,
     RegionRoute,
+    RegionBlend,
     AddCue,
     RemoveCue,
     MoveCue,
@@ -76,6 +79,8 @@ pub fn step_name(command: &Command, workspace: &Workspace) -> Option<StepName> {
             StageProperty::Size { .. } => StepName::ResizeStage,
             StageProperty::KeepBlack { .. } => StepName::StageKeepBlack,
             StageProperty::Layer { .. } => StepName::StageLayer,
+            StageProperty::BlendGamma { .. } => StepName::StageBlendGamma,
+            StageProperty::Mask { .. } => StepName::StageMask,
         },
         Command::AddCue { .. } => StepName::AddCue,
         Command::RemoveCue { .. } => StepName::RemoveCue,
@@ -108,6 +113,7 @@ pub fn step_name(command: &Command, workspace: &Workspace) -> Option<StepName> {
             property,
         } => match property {
             RegionProperty::Route { .. } => StepName::RegionRoute,
+            RegionProperty::Blend { .. } => StepName::RegionBlend,
             RegionProperty::Bounds { width, height, .. } => {
                 let old = workspace
                     .stages

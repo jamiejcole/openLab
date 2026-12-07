@@ -2097,6 +2097,7 @@ fn region_n(n: u128, route: Option<u128>, x: u32, width: u32) -> Region {
         y: 0,
         width,
         height: 1080,
+        blend: Default::default(),
     }
 }
 
@@ -2625,6 +2626,7 @@ fn regions_can_be_added_removed_and_edited_within_their_stage() {
                 y: 1079,
                 width: 1,
                 height: 1,
+                blend: None,
             },
         ),
     );
@@ -2665,7 +2667,8 @@ fn regions_can_be_added_removed_and_edited_within_their_stage() {
                         x,
                         y,
                         width,
-                        height
+                        height,
+                        blend: None,
                     }
                 )
             ),
@@ -2871,6 +2874,7 @@ fn route_region_and_stage_steps_are_named_through_undo_and_redo() {
         y: 0,
         width,
         height: 1080,
+        blend: None,
     };
     let steps = [
         (
@@ -4546,4 +4550,118 @@ fn a_level_set_beyond_the_limits_is_put_at_them_on_every_path() {
             .iter()
             .all(|i| i.severity != Severity::Error)
     );
+}
+
+/// VID-09 "Manual blend widths" and "Blend curve": a region's blends, the stage's gamma and its
+/// mask are each one exact undo step; a width wider than the region, a gamma out of range and a
+/// mask path that cannot be one are refused with the old value kept, on the command path any
+/// client (the app, OSC, a transaction) takes.
+#[test]
+fn blends_gamma_and_masks_are_undo_steps_and_bad_values_are_refused() {
+    let ws = two_route_workspace();
+    let manual = EdgeBlend {
+        auto: false,
+        top: 0,
+        left: 0,
+        right: 200,
+        bottom: 0,
+    };
+    let after = round_trip(
+        &ws,
+        region_prop(1, 1, RegionProperty::Blend { value: manual }),
+    );
+    assert_eq!(after.stages[0].regions[0].blend, manual);
+    let region_width = ws.stages[0].regions[0].width;
+    for bad in [
+        EdgeBlend {
+            right: region_width + 1,
+            ..manual
+        },
+        EdgeBlend {
+            top: 1081,
+            ..manual
+        },
+    ] {
+        refused(&ws, region_prop(1, 1, RegionProperty::Blend { value: bad }));
+    }
+    let gamma = round_trip(
+        &ws,
+        stage_prop(
+            1,
+            StageProperty::BlendGamma {
+                value: BlendGamma(1.0),
+            },
+        ),
+    );
+    assert_eq!(gamma.stages[0].blend_gamma, BlendGamma(1.0));
+    for bad in [0.0, -1.0, 0.09, 5.01, f64::NAN, f64::INFINITY] {
+        refused(
+            &ws,
+            stage_prop(
+                1,
+                StageProperty::BlendGamma {
+                    value: BlendGamma(bad),
+                },
+            ),
+        );
+    }
+    let masked = round_trip(
+        &ws,
+        stage_prop(
+            1,
+            StageProperty::Mask {
+                value: Some(MediaRef::new("/shows/oval.png")),
+            },
+        ),
+    );
+    round_trip(&masked, stage_prop(1, StageProperty::Mask { value: None }));
+    for bad in ["", "a\u{7}b.png"] {
+        refused(
+            &ws,
+            stage_prop(
+                1,
+                StageProperty::Mask {
+                    value: Some(MediaRef::new(bad)),
+                },
+            ),
+        );
+    }
+    refused(
+        &ws,
+        stage_prop(
+            1,
+            StageProperty::Mask {
+                value: Some(MediaRef::new("x".repeat(MAX_MASK_PATH_BYTES + 1))),
+            },
+        ),
+    );
+    // A stage shrunk under a region's typed blend cuts it to the region; one undo puts it back.
+    let shrunk = round_trip(
+        &after,
+        stage_prop(
+            1,
+            StageProperty::Size {
+                width: 384,
+                height: 108,
+                regions: None,
+            },
+        ),
+    );
+    assert_eq!(shrunk.stages[0].regions[0].blend.right, 192);
+    // So does a region resized under it.
+    let narrow = round_trip(
+        &after,
+        region_prop(
+            1,
+            1,
+            RegionProperty::Bounds {
+                x: 0,
+                y: 0,
+                width: 100,
+                height: 1080,
+                blend: None,
+            },
+        ),
+    );
+    assert_eq!(narrow.stages[0].regions[0].blend.right, 100);
 }

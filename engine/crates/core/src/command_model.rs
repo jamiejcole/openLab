@@ -1516,6 +1516,7 @@ fn set_region_property(
                 y: 0,
                 width: 1,
                 height: 1,
+                blend: crate::EdgeBlend::default(),
             }],
             &ws.routes,
         )
@@ -1538,6 +1539,12 @@ fn set_region_property(
         return Err(CommandError::InvalidValue(
             "a region lies wholly inside its stage",
         ));
+    }
+    // Typed widths past the region are refused; a resize cuts them (`RegionProperty::write`).
+    if let RegionProperty::Blend { value } = property
+        && let Some(why) = value.problem(changed.width, changed.height)
+    {
+        return Err(CommandError::InvalidValue(why));
     }
     if changed == *region {
         return Ok(no_change());

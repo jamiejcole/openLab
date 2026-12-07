@@ -820,6 +820,8 @@ fn build_model(ws: &Workspace, op: u8, p: &Pick) -> Option<Command> {
                 } else {
                     Vec::new()
                 },
+                blend_gamma: BlendGamma((p.a % 60) as f64 / 10.0),
+                mask: p.d.is_multiple_of(4).then(|| MediaRef::new("mask.png")),
             },
         },
         30 => Command::RemoveStage { id: some_stage() },
@@ -829,9 +831,16 @@ fn build_model(ws: &Workspace, op: u8, p: &Pick) -> Option<Command> {
         },
         32 => Command::SetStageProperty {
             id: some_stage(),
-            property: match p.c % 4 {
+            property: match p.c % 6 {
                 0 => StageProperty::Name {
                     value: name_pool(p.d),
+                },
+                4 => StageProperty::BlendGamma {
+                    value: BlendGamma((p.d % 60) as f64 / 10.0),
+                },
+                5 => StageProperty::Mask {
+                    value: vec![None, Some(MediaRef::new("")), Some(MediaRef::new("m.png"))]
+                        .swap_remove(p.d as usize % 3),
                 },
                 1 => StageProperty::Size {
                     width: stage_side(p.d),
@@ -925,6 +934,16 @@ fn build_model(ws: &Workspace, op: u8, p: &Pick) -> Option<Command> {
                 RegionProperty::Route {
                     value: (!p.b.is_multiple_of(4)).then(some_route),
                 }
+            } else if p.d % 3 == 1 {
+                RegionProperty::Blend {
+                    value: EdgeBlend {
+                        auto: p.a.is_multiple_of(2),
+                        top: p.b,
+                        left: p.c.wrapping_mul(300),
+                        right: p.a % 5000,
+                        bottom: p.d,
+                    },
+                }
             } else {
                 let r = region(0, None, p);
                 RegionProperty::Bounds {
@@ -932,6 +951,7 @@ fn build_model(ws: &Workspace, op: u8, p: &Pick) -> Option<Command> {
                     y: r.y,
                     width: r.width,
                     height: r.height,
+                    blend: None,
                 }
             },
         },
@@ -978,6 +998,7 @@ fn region(n: u32, route: Option<RouteId>, p: &Pick) -> Region {
         y,
         width,
         height,
+        blend: Default::default(),
     }
 }
 

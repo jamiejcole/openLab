@@ -1955,6 +1955,7 @@ fn region(n: u128, route: Option<u128>, bounds: (u32, u32, u32, u32)) -> Region 
         y: bounds.1,
         width: bounds.2,
         height: bounds.3,
+        blend: Default::default(),
     }
 }
 
@@ -2296,4 +2297,63 @@ fn a_text_cue_on_a_missing_stage_loads_with_a_warning() {
         loaded.warnings,
         vec![warning(1, IssueKind::StageMissing { stage: stage_id(1) })]
     );
+}
+
+/// VID-09 "Manual blend widths" (the show file path): a blend wider than its region, a blend
+/// gamma out of range and a mask path that cannot be one load with one warning each, the width
+/// cut to the region, the gamma within range and the mask dropped; good values load as saved.
+#[test]
+fn bad_blends_gamma_and_mask_in_a_file_load_repaired_with_a_warning_each() {
+    let mut ws = workspace(vec![]);
+    ws.routes = vec![route(1, 1920, 1080)];
+    let mut good = stage(1, 3400, 1080);
+    let mut a = region(1, Some(1), (0, 0, 1920, 1080));
+    a.blend = EdgeBlend {
+        auto: false,
+        top: 0,
+        left: 0,
+        right: 200,
+        bottom: 0,
+    };
+    good.regions = vec![a];
+    good.blend_gamma = BlendGamma(1.6);
+    good.mask = Some(MediaRef::new("masks/oval.png"));
+    let mut bad = stage(2, 1920, 1080);
+    let mut b = region(2, Some(1), (0, 0, 1000, 500));
+    b.blend = EdgeBlend {
+        auto: false,
+        top: 501,
+        left: 4000,
+        right: 0,
+        bottom: 0,
+    };
+    bad.regions = vec![b];
+    bad.blend_gamma = BlendGamma(0.0);
+    bad.mask = Some(MediaRef::new(""));
+    ws.stages = vec![good.clone(), bad];
+    let loaded = load_show(&show_text(&ws)).unwrap();
+    let w = &loaded.workspace;
+    assert_eq!(w.stages[0], good, "good values load as saved");
+    let repaired = &w.stages[1];
+    assert_eq!(repaired.regions[0].blend.sides(), [500, 1000, 0, 0]);
+    assert_eq!(repaired.blend_gamma, BlendGamma(MIN_BLEND_GAMMA));
+    assert_eq!(repaired.mask, None);
+    let sid = StageId(uuid::Uuid::from_u128(2));
+    let got: Vec<IssueKind> = loaded.warnings.iter().map(|w| w.kind.clone()).collect();
+    assert_eq!(
+        got,
+        [
+            IssueKind::StageBlendGamma { stage: sid },
+            IssueKind::StageMask { stage: sid },
+            IssueKind::RegionBlend {
+                region: RegionId(uuid::Uuid::from_u128(2)),
+            },
+        ]
+    );
+    // A gamma that is not a number at all refuses nothing else: JSON has no NaN, so a string
+    // there is a wrong type, as for every other number of a stage.
+    let text = show_text(&ws);
+    assert!(text.contains("\"blend_gamma\":0.0"), "{text}");
+    let text = text.replace("\"blend_gamma\":0.0", "\"blend_gamma\":\"x\"");
+    assert!(load_show(&text).is_err());
 }

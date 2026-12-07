@@ -32,6 +32,7 @@ use crate::video::{
     MAX_REGIONS, MAX_ROUTE_PIXELS, MAX_ROUTES, MAX_STAGE_LAYER, MAX_STAGE_PIXELS, MAX_STAGES,
     OutputRoute, Stage,
 };
+use crate::video_blend::{MAX_BLEND_GAMMA, MIN_BLEND_GAMMA};
 
 /// Longest name of a workspace, cue list, patch or network patch, in Unicode scalar values (not
 /// bytes: a name in any script gets the same room, and a UI text field counts characters).
@@ -175,6 +176,12 @@ pub enum IssueKind {
     RegionBounds { stage: StageId, region: RegionId },
     /// The region named a route the workspace does not have; it now has none.
     RegionRouteMissing { region: RegionId, route: RouteId },
+    /// An edge blend of the region was wider than its side; it was cut to the side.
+    RegionBlend { region: RegionId },
+    /// The stage's blend gamma was not a number from 0.1 to 5; it was set within that.
+    StageBlendGamma { stage: StageId },
+    /// The stage's mask path was empty, too long or had control characters; it was removed.
+    StageMask { stage: StageId },
     /// Error: the cue is nested deeper than [`MAX_GROUP_DEPTH`].
     NestingTooDeep,
     /// `number` was already used by `first`; this cue's number was cleared.
@@ -506,6 +513,21 @@ impl ValidationIssue {
                 f,
                 "region {}: its output route {} was not found, so it now has none",
                 region.0, route.0
+            ),
+            IssueKind::RegionBlend { region } => write!(
+                f,
+                "region {}: an edge blend was wider than the region, so it was cut to the region",
+                region.0
+            ),
+            IssueKind::StageBlendGamma { stage } => write!(
+                f,
+                "stage {}: its blend gamma was not from {MIN_BLEND_GAMMA} to {MAX_BLEND_GAMMA}, so it was set to the nearest allowed value",
+                stage.0
+            ),
+            IssueKind::StageMask { stage } => write!(
+                f,
+                "stage {}: its mask path could not be used, so the stage has no mask",
+                stage.0
             ),
             IssueKind::DuplicateNetworkPatchId { id } => {
                 write!(f, "duplicate network patch id {}", id.0)
@@ -1245,6 +1267,17 @@ impl Checker {
             if stage.clamp_layer() {
                 self.warn(None, IssueKind::StageLayer { stage: stage.id });
             }
+            if stage.blend_gamma.repair() {
+                self.warn(None, IssueKind::StageBlendGamma { stage: stage.id });
+            }
+            if stage
+                .mask
+                .as_ref()
+                .is_some_and(|m| crate::video_blend::mask_problem(m).is_some())
+            {
+                stage.mask = None;
+                self.warn(None, IssueKind::StageMask { stage: stage.id });
+            }
             if stage.regions.len() > MAX_REGIONS {
                 stage.regions.truncate(MAX_REGIONS);
                 self.warn(None, IssueKind::TooManyRegions { stage: stage.id });
@@ -1259,6 +1292,10 @@ impl Checker {
                             region: region.id,
                         },
                     );
+                }
+                let (w, h) = (region.width, region.height);
+                if region.blend.clamp_to(w, h) {
+                    self.warn(None, IssueKind::RegionBlend { region: region.id });
                 }
                 if let Some(route) = region.route
                     && !routes.iter().any(|r| r.id == route)
