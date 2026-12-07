@@ -12,7 +12,8 @@ use openlab_core::protocol::{
     ServerMessage, StageEntry,
 };
 use openlab_core::stage_link::{
-    Display, GridShade, LinkLevel, RegionOutput, RouteGuide, RouteOutput, RouteState, StageOutput,
+    Display, GridShade, LinkLevel, RegionOutput, RegionWarp, RouteGuide, RouteOutput, RouteState,
+    StageOutput,
 };
 use openlab_core::{Command, CommandError, CueKind, CueState, RouteId, StageId};
 
@@ -583,6 +584,7 @@ impl Control {
                         .filter_map(|r| {
                             let route =
                                 r.route.filter(|id| ws.routes.iter().any(|x| x.id == *id))?;
+                            let kind = ws.routes.iter().find(|x| x.id == route)?.warp;
                             Some(RegionOutput {
                                 route,
                                 x: r.x,
@@ -594,6 +596,7 @@ impl Control {
                                     .shown
                                     .contains(&r.id)
                                     .then(|| doc.grids.shade(stage.id)),
+                                warp: r.warp.as_ref().map(|w| RegionWarp::of(w, kind)),
                             })
                         })
                         .collect(),

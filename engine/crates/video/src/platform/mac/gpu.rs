@@ -9,6 +9,8 @@ use std::ptr::NonNull;
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2_foundation::NSString;
+#[cfg(feature = "test-support")]
+use objc2_metal::MTLBlitCommandEncoder;
 use objc2_metal::{
     MTLBlendFactor, MTLClearColor, MTLCommandBuffer, MTLCommandEncoder, MTLCommandQueue,
     MTLCreateSystemDefaultDevice, MTLDevice, MTLLibrary, MTLLoadAction, MTLOrigin, MTLPixelFormat,
@@ -16,15 +18,14 @@ use objc2_metal::{
     MTLRenderPipelineDescriptor, MTLRenderPipelineState, MTLScissorRect, MTLSize, MTLStoreAction,
     MTLTexture, MTLTextureDescriptor, MTLTextureUsage,
 };
-#[cfg(feature = "test-support")]
-use objc2_metal::{MTLBlitCommandEncoder, MTLBuffer, MTLResourceOptions, MTLStorageMode};
+use objc2_metal::{MTLBuffer, MTLResourceOptions, MTLStorageMode};
 
 #[cfg(all(test, feature = "test-support"))]
 use openlab_core::VideoGeometry;
-use openlab_core::{Quad, quad};
+use openlab_core::{Quad, RouteScaling, WarpVertex, quad};
 
 use crate::hap::Variant;
-use crate::host::{CuePicture, Guide, Layer, Picture, Placement, grid_bars};
+use crate::host::{CuePicture, Guide, Layer, Picture, Placement, WHOLE_DISPLAY, grid_bars};
 use openlab_core::stage_link::GridShade;
 
 /// A texture the stage drawing samples.
@@ -110,6 +111,17 @@ fragment float4 quad_fragment(V in [[stage_in]], texture2d<float> tex [[texture(
     }
     return c * q.opacity;
 }
+struct MeshV { float4 pos; float2 uv; float2 pad; };
+vertex V mesh_vertex(uint vid [[vertex_id]], const device MeshV* v [[buffer(0)]]) {
+    V o;
+    o.pos = v[vid].pos;
+    o.uv = v[vid].uv;
+    return o;
+}
+fragment float4 mesh_fragment(V in [[stage_in]], texture2d<float> tex [[texture(0)]]) {
+    constexpr sampler linear(filter::linear, address::clamp_to_edge);
+    return tex.sample(linear, in.uv);
+}
 "#;
 
 /// The bytes of the shader's `Quad`.
@@ -155,6 +167,72 @@ impl QuadBytes {
             pad: 0.0,
         }
     }
+}
+
+/// The bytes of the shader's `MeshV`: one corner of a warped region's triangle.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct MeshBytes {
+    pos: [f32; 4],
+    uv: [f32; 2],
+    pad: [f32; 2],
+}
+
+/// One thing a render pass draws, in order.
+enum Item {
+    /// A quad of a texture, cut to a scissor.
+    Quad(QuadBytes, Texture, MTLScissorRect),
+    /// A warped region: what it shows drawn unwarped into `texture`, then drawn through the
+    /// `count` corners (triangles) in `buffer`, cut to a scissor.
+    Mesh {
+        buffer: Retained<ProtocolObject<dyn MTLBuffer>>,
+        count: usize,
+        texture: Texture,
+        clip: MTLScissorRect,
+    },
+}
+
+/// The largest side of the texture a warped region is drawn into before it is warped.
+const MAX_WARP_TARGET_SIDE: u32 = 8192;
+/// Warp textures kept between frames (each the size of a region on its display).
+const MAX_WARP_TARGETS: usize = 32;
+
+/// The pixel size a warped region is drawn at before it is warped: its route's raster as large
+/// as it lands on a target of `size` (turned back to the route's own way up), at most twice the
+/// target's larger side and [`MAX_WARP_TARGET_SIDE`] a side.
+fn warp_target_size(place: &Placement, (w, h): (u32, u32)) -> (u32, u32) {
+    let [l, t, r, b] = place.dest((w, h));
+    let (across, down) = ((r - l) * f64::from(w), (b - t) * f64::from(h));
+    let (across, down) = if matches!(place.rotation, 90 | 270) {
+        (down, across)
+    } else {
+        (across, down)
+    };
+    let most = f64::from(MAX_WARP_TARGET_SIDE.min(w.max(h).saturating_mul(2)).max(1));
+    let side = |v: f64| v.round().clamp(1.0, most) as u32;
+    (side(across), side(down))
+}
+
+/// A warped region's triangles placed on a target of `size` by `place`, in normalised device
+/// coordinates; a Perspective cell's weight `q` goes in as `w = 1 / q`, so the texture is read
+/// in the cell's true perspective.
+fn mesh_bytes(mesh: &[WarpVertex], place: &Placement, size: (u32, u32)) -> Vec<MeshBytes> {
+    mesh.iter()
+        .map(|v| {
+            let [x, y] = place.map_route(size, v.at);
+            let (x, y) = ((x * 2.0 - 1.0) as f32, (1.0 - y * 2.0) as f32);
+            let w = if v.q.is_finite() && v.q > 1e-6 {
+                (1.0 / v.q) as f32
+            } else {
+                1.0
+            };
+            MeshBytes {
+                pos: [x * w, y * w, 0.0, w],
+                uv: [v.uv[0] as f32, v.uv[1] as f32],
+                pad: [0.0; 2],
+            }
+        })
+        .collect()
 }
 
 /// Where `place`'s region lands on its part of the display, in normalised device coordinates:
@@ -208,6 +286,10 @@ pub struct Gpu {
     device: Retained<ProtocolObject<dyn MTLDevice>>,
     queue: Retained<ProtocolObject<dyn MTLCommandQueue>>,
     pipeline: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
+    /// Draws a warped region's triangles from the texture it was drawn into.
+    mesh_pipeline: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
+    /// Textures warped regions were drawn into lately, with their sizes, oldest first.
+    warp_targets: Vec<((u32, u32), Texture)>,
     /// One black pixel: a stage keeping black is a black quad over what is below it.
     black: Retained<ProtocolObject<dyn MTLTexture>>,
     /// Test cards drawn lately, by frame number.
@@ -234,28 +316,34 @@ impl Gpu {
                 .newFunctionWithName(&NSString::from_str(name))
                 .ok_or_else(|| format!("stage shader has no {name}"))
         };
-        let desc = MTLRenderPipelineDescriptor::new();
-        let vertex = function("quad_vertex")?;
-        let fragment = function("quad_fragment")?;
-        desc.setVertexFunction(Some(&vertex));
-        desc.setFragmentFunction(Some(&fragment));
-        // SAFETY: colour attachment 0 always exists on a pipeline descriptor.
-        let attachment = unsafe { desc.colorAttachments().objectAtIndexedSubscript(0) };
-        attachment.setPixelFormat(MTLPixelFormat::BGRA8Unorm);
-        // Premultiplied "over": the shader has scaled the whole colour by the opacity.
-        attachment.setBlendingEnabled(true);
-        attachment.setSourceRGBBlendFactor(MTLBlendFactor::One);
-        attachment.setDestinationRGBBlendFactor(MTLBlendFactor::OneMinusSourceAlpha);
-        attachment.setSourceAlphaBlendFactor(MTLBlendFactor::One);
-        attachment.setDestinationAlphaBlendFactor(MTLBlendFactor::OneMinusSourceAlpha);
-        let pipeline = device
-            .newRenderPipelineStateWithDescriptor_error(&desc)
-            .map_err(|e| format!("could not build the stage pipeline: {e}"))?;
+        let pipeline = |vertex: &str, fragment: &str| {
+            let desc = MTLRenderPipelineDescriptor::new();
+            let vertex = function(vertex)?;
+            let fragment = function(fragment)?;
+            desc.setVertexFunction(Some(&vertex));
+            desc.setFragmentFunction(Some(&fragment));
+            // SAFETY: colour attachment 0 always exists on a pipeline descriptor.
+            let attachment = unsafe { desc.colorAttachments().objectAtIndexedSubscript(0) };
+            attachment.setPixelFormat(MTLPixelFormat::BGRA8Unorm);
+            // Premultiplied "over": the shader has scaled the whole colour by the opacity.
+            attachment.setBlendingEnabled(true);
+            attachment.setSourceRGBBlendFactor(MTLBlendFactor::One);
+            attachment.setDestinationRGBBlendFactor(MTLBlendFactor::OneMinusSourceAlpha);
+            attachment.setSourceAlphaBlendFactor(MTLBlendFactor::One);
+            attachment.setDestinationAlphaBlendFactor(MTLBlendFactor::OneMinusSourceAlpha);
+            device
+                .newRenderPipelineStateWithDescriptor_error(&desc)
+                .map_err(|e| format!("could not build the stage pipeline: {e}"))
+        };
+        let quads = pipeline("quad_vertex", "quad_fragment")?;
+        let mesh_pipeline = pipeline("mesh_vertex", "mesh_fragment")?;
         let black = texture(&device, 1, 1, &mut [0, 0, 0, 255])?;
         Ok(Self {
             device,
             queue,
-            pipeline,
+            pipeline: quads,
+            mesh_pipeline,
+            warp_targets: Vec::new(),
             black,
             #[cfg(feature = "test-support")]
             cards: Vec::new(),
@@ -291,60 +379,94 @@ impl Gpu {
             u32::try_from(target.width()).unwrap_or(u32::MAX),
             u32::try_from(target.height()).unwrap_or(u32::MAX),
         );
-        let mut quads = Vec::with_capacity(layers.len());
+        let mut items = Vec::with_capacity(layers.len());
+        // Warped regions: each drawn unwarped into its own texture first (one pass each).
+        let mut passes: Vec<(Texture, Vec<Item>)> = Vec::new();
+        let mut used: Vec<usize> = Vec::new();
         for layer in layers {
             let place = &layer.place;
             let clip = scissor(lands_ndc(place, size), size);
-            let (w, h) = (f64::from(layer.width), f64::from(layer.height));
-            let whole = Quad::flat(
-                [[0.0, 0.0], [w, 0.0], [0.0, h], [w, h]],
-                [0.0, 0.0, 1.0, 1.0],
-            );
-            quads.push((
-                QuadBytes::placed(&whole, place, size, 1.0, false, Colour::Premultiplied),
-                self.texture_for(layer.picture)?,
-                clip,
-            ));
-            for cue in &layer.cues {
-                let Some((texture, picture, colour)) = pictures(cue) else {
-                    continue;
-                };
-                let g = &cue.geometry;
-                let Some(quad) = quad(g, picture, (layer.width, layer.height)) else {
-                    continue;
-                };
-                let opacity = (cue.opacity * g.opacity as f32).clamp(0.0, 1.0);
-                quads.push((
-                    QuadBytes::placed(&quad, place, size, opacity, g.smooth, colour),
-                    texture,
-                    clip,
-                ));
+            let Some(mesh) = layer.warp.as_deref().filter(|m| !m.is_empty()) else {
+                self.layer_items(layer, place, size, clip, pictures, &mut items)?;
+                continue;
+            };
+            let inner_size = warp_target_size(place, size);
+            // The region filling the texture, not turned or mirrored: the turn, the mirror and
+            // the scaling are the triangles' (placed by `place` below).
+            let inner = Placement {
+                region: place.region,
+                route: inner_size,
+                rotation: 0,
+                scaling: RouteScaling::Stretch,
+                mirror: false,
+                screen: None,
+                part: WHOLE_DISPLAY,
+            };
+            let whole = MTLScissorRect {
+                x: 0,
+                y: 0,
+                width: inner_size.0 as usize,
+                height: inner_size.1 as usize,
+            };
+            let mut inside = Vec::new();
+            self.layer_items(layer, &inner, inner_size, whole, pictures, &mut inside)?;
+            if let Some(shade) = layer.grid {
+                self.grid_items(layer, shade, &inner, inner_size, whole, &mut inside)?;
             }
+            let texture = self.warp_target(inner_size, &mut used)?;
+            let corners = mesh_bytes(mesh, place, size);
+            let bytes = NonNull::new(corners.as_ptr().cast_mut().cast::<c_void>())
+                .ok_or("no warp corners")?;
+            // SAFETY: `corners` is `MeshBytes`, plain `repr(C)` floats laid out as the shader's
+            // `MeshV` (32 bytes: a float4 and two float2), alive for the call; Metal copies the
+            // bytes into the new buffer before returning.
+            let buffer = unsafe {
+                self.device.newBufferWithBytes_length_options(
+                    bytes,
+                    size_of_val(corners.as_slice()),
+                    MTLResourceOptions::StorageModeShared,
+                )
+            }
+            .ok_or("could not create a warp buffer")?;
+            items.push(Item::Mesh {
+                buffer,
+                count: corners.len(),
+                texture: texture.clone(),
+                clip,
+            });
+            passes.push((texture, inside));
         }
         for layer in layers {
             let Some(shade) = layer.grid else { continue };
+            if layer.warp.as_deref().is_some_and(|m| !m.is_empty()) {
+                continue;
+            }
             let place = &layer.place;
             let clip = scissor(lands_ndc(place, size), size);
-            let solid = self.solid(match shade {
-                GridShade::Dark => [255, 255, 255],
-                GridShade::Light => [0, 0, 0],
-            })?;
-            for corners in grid_bars((layer.width, layer.height), place.region) {
-                let bar = Quad::flat(corners, [0.0, 0.0, 1.0, 1.0]);
-                quads.push((
-                    QuadBytes::placed(&bar, place, size, 1.0, false, Colour::Premultiplied),
-                    solid.clone(),
-                    clip,
-                ));
-            }
+            self.grid_items(layer, shade, place, size, clip, &mut items)?;
         }
         for guide in guides {
-            self.guide_quads(guide, size, &mut quads)?;
+            self.guide_quads(guide, size, &mut items)?;
         }
         let cb = self
             .queue
             .commandBuffer()
             .ok_or("could not create a Metal command buffer")?;
+        for (texture, inside) in &passes {
+            self.encode(&cb, texture, true, inside)?;
+        }
+        self.encode(&cb, target, see_through, &items)?;
+        Ok(cb)
+    }
+
+    /// Encodes a pass into `target`: a clear to black (transparent when `clear`), then `items`.
+    fn encode(
+        &self,
+        cb: &ProtocolObject<dyn MTLCommandBuffer>,
+        target: &ProtocolObject<dyn MTLTexture>,
+        clear: bool,
+        items: &[Item],
+    ) -> Result<(), String> {
         let pass = MTLRenderPassDescriptor::new();
         // SAFETY: colour attachment 0 always exists on a render pass descriptor.
         let a = unsafe { pass.colorAttachments().objectAtIndexedSubscript(0) };
@@ -354,32 +476,178 @@ impl Gpu {
             red: 0.0,
             green: 0.0,
             blue: 0.0,
-            alpha: if see_through { 0.0 } else { 1.0 },
+            alpha: if clear { 0.0 } else { 1.0 },
         });
         a.setStoreAction(MTLStoreAction::Store);
         let enc = cb
             .renderCommandEncoderWithDescriptor(&pass)
             .ok_or("could not create a Metal render encoder")?;
+        let mut meshes = false;
         enc.setRenderPipelineState(&self.pipeline);
-        for (quad, texture, clip) in &quads {
-            if clip.width == 0 || clip.height == 0 {
-                continue;
-            }
-            let bytes = NonNull::from(quad).cast::<c_void>();
-            // SAFETY: `quad` is `QuadBytes`, plain `repr(C)` floats laid out as the shader's
-            // `Quad` (112 bytes: four float4, four float2, four floats), alive for the call (Metal copies inline bytes); texture index 0
-            // is the shader's `tex`; a strip of 4 vertices is the shader's quad; the scissor
-            // rect lies within the target (`scissor` clamps it).
-            unsafe {
-                enc.setScissorRect(*clip);
-                enc.setVertexBytes_length_atIndex(bytes, size_of::<QuadBytes>(), 0);
-                enc.setFragmentBytes_length_atIndex(bytes, size_of::<QuadBytes>(), 0);
-                enc.setFragmentTexture_atIndex(Some(texture), 0);
-                enc.drawPrimitives_vertexStart_vertexCount(MTLPrimitiveType::TriangleStrip, 0, 4);
+        for item in items {
+            match item {
+                Item::Quad(quad, texture, clip) => {
+                    if clip.width == 0 || clip.height == 0 {
+                        continue;
+                    }
+                    if meshes {
+                        enc.setRenderPipelineState(&self.pipeline);
+                        meshes = false;
+                    }
+                    let bytes = NonNull::from(quad).cast::<c_void>();
+                    // SAFETY: `quad` is `QuadBytes`, plain `repr(C)` floats laid out as the
+                    // shader's `Quad` (112 bytes: four float4, four float2, four floats), alive
+                    // for the call (Metal copies inline bytes); texture index 0 is the shader's
+                    // `tex`; a strip of 4 vertices is the shader's quad; the scissor rect lies
+                    // within the target (`scissor` clamps it).
+                    unsafe {
+                        enc.setScissorRect(*clip);
+                        enc.setVertexBytes_length_atIndex(bytes, size_of::<QuadBytes>(), 0);
+                        enc.setFragmentBytes_length_atIndex(bytes, size_of::<QuadBytes>(), 0);
+                        enc.setFragmentTexture_atIndex(Some(texture), 0);
+                        enc.drawPrimitives_vertexStart_vertexCount(
+                            MTLPrimitiveType::TriangleStrip,
+                            0,
+                            4,
+                        );
+                    }
+                }
+                Item::Mesh {
+                    buffer,
+                    count,
+                    texture,
+                    clip,
+                } => {
+                    if clip.width == 0 || clip.height == 0 || *count == 0 {
+                        continue;
+                    }
+                    if !meshes {
+                        enc.setRenderPipelineState(&self.mesh_pipeline);
+                        meshes = true;
+                    }
+                    // SAFETY: `buffer` holds `count` `MeshBytes` (the shader's `MeshV`), made
+                    // from them just before; texture index 0 is the shader's `tex`; the
+                    // scissor lies within the target (`scissor` clamps it); a triangle list of
+                    // `count` vertices (a multiple of three) reads only those.
+                    unsafe {
+                        enc.setScissorRect(*clip);
+                        enc.setVertexBuffer_offset_atIndex(Some(buffer), 0, 0);
+                        enc.setFragmentTexture_atIndex(Some(texture), 0);
+                        enc.drawPrimitives_vertexStart_vertexCount(
+                            MTLPrimitiveType::Triangle,
+                            0,
+                            *count,
+                        );
+                    }
+                }
             }
         }
         enc.endEncoding();
-        Ok(cb)
+        Ok(())
+    }
+
+    /// A texture of `size` to draw a warped region into, one not yet `used` by this draw: kept
+    /// from an earlier frame if one of that size is, else made (the oldest kept dropped past
+    /// [`MAX_WARP_TARGETS`]).
+    fn warp_target(&mut self, size: (u32, u32), used: &mut Vec<usize>) -> Result<Texture, String> {
+        if let Some(at) = (self.warp_targets.iter().enumerate())
+            .position(|(i, (s, _))| *s == size && !used.contains(&i))
+            && let Some((_, t)) = self.warp_targets.get(at)
+        {
+            used.push(at);
+            return Ok(t.clone());
+        }
+        // SAFETY: a plain 2D descriptor; `warp_target_size` keeps the size within Metal's
+        // limits.
+        let desc = unsafe {
+            MTLTextureDescriptor::texture2DDescriptorWithPixelFormat_width_height_mipmapped(
+                MTLPixelFormat::BGRA8Unorm,
+                size.0 as usize,
+                size.1 as usize,
+                false,
+            )
+        };
+        desc.setUsage(MTLTextureUsage::RenderTarget | MTLTextureUsage::ShaderRead);
+        desc.setStorageMode(MTLStorageMode::Private);
+        let t = self
+            .device
+            .newTextureWithDescriptor(&desc)
+            .ok_or("could not create a warp texture")?;
+        if self.warp_targets.len() >= MAX_WARP_TARGETS {
+            // The oldest goes; the indices this draw used shift with it.
+            self.warp_targets.remove(0);
+            used.retain(|i| *i > 0);
+            for i in used.iter_mut() {
+                *i -= 1;
+            }
+        }
+        self.warp_targets.push((size, t.clone()));
+        used.push(self.warp_targets.len() - 1);
+        Ok(t)
+    }
+
+    /// What `layer` shows behind and in its cues' pictures, placed by `place` on a target of
+    /// `size`, cut to `clip`: its picture (black, or the test card), then each cue's picture.
+    fn layer_items(
+        &mut self,
+        layer: &Layer,
+        place: &Placement,
+        size: (u32, u32),
+        clip: MTLScissorRect,
+        pictures: &mut Pictures<'_>,
+        items: &mut Vec<Item>,
+    ) -> Result<(), String> {
+        let (w, h) = (f64::from(layer.width), f64::from(layer.height));
+        let whole = Quad::flat(
+            [[0.0, 0.0], [w, 0.0], [0.0, h], [w, h]],
+            [0.0, 0.0, 1.0, 1.0],
+        );
+        items.push(Item::Quad(
+            QuadBytes::placed(&whole, place, size, 1.0, false, Colour::Premultiplied),
+            self.texture_for(layer.picture)?,
+            clip,
+        ));
+        for cue in &layer.cues {
+            let Some((texture, picture, colour)) = pictures(cue) else {
+                continue;
+            };
+            let g = &cue.geometry;
+            let Some(quad) = quad(g, picture, (layer.width, layer.height)) else {
+                continue;
+            };
+            let opacity = (cue.opacity * g.opacity as f32).clamp(0.0, 1.0);
+            items.push(Item::Quad(
+                QuadBytes::placed(&quad, place, size, opacity, g.smooth, colour),
+                texture,
+                clip,
+            ));
+        }
+        Ok(())
+    }
+
+    /// `layer`'s grid in `shade`, placed by `place` on a target of `size`, cut to `clip`.
+    fn grid_items(
+        &mut self,
+        layer: &Layer,
+        shade: GridShade,
+        place: &Placement,
+        size: (u32, u32),
+        clip: MTLScissorRect,
+        items: &mut Vec<Item>,
+    ) -> Result<(), String> {
+        let solid = self.solid(match shade {
+            GridShade::Dark => [255, 255, 255],
+            GridShade::Light => [0, 0, 0],
+        })?;
+        for corners in grid_bars((layer.width, layer.height), place.region) {
+            let bar = Quad::flat(corners, [0.0, 0.0, 1.0, 1.0]);
+            items.push(Item::Quad(
+                QuadBytes::placed(&bar, place, size, 1.0, false, Colour::Premultiplied),
+                solid.clone(),
+                clip,
+            ));
+        }
+        Ok(())
     }
 
     /// `guide`'s lines and name on a target of `size` pixels, added to `quads`. A name that
@@ -389,14 +657,14 @@ impl Gpu {
         &mut self,
         guide: &Guide,
         size: (u32, u32),
-        quads: &mut Vec<(QuadBytes, Texture, MTLScissorRect)>,
+        quads: &mut Vec<Item>,
     ) -> Result<(), String> {
         let place = &guide.place;
         let clip = scissor(lands_ndc(place, size), size);
         let solid = self.solid(guide.colour)?;
         for corners in guide.quads(size) {
             let bar = Quad::flat(corners, [0.0, 0.0, 1.0, 1.0]);
-            quads.push((
+            quads.push(Item::Quad(
                 QuadBytes::placed(&bar, place, size, 1.0, false, Colour::Premultiplied),
                 solid.clone(),
                 clip,
@@ -404,7 +672,7 @@ impl Gpu {
         }
         if let Some((texture, drawn)) = self.label(guide, size) {
             let name = Quad::flat(guide.label_quad(size, drawn), [0.0, 0.0, 1.0, 1.0]);
-            quads.push((
+            quads.push(Item::Quad(
                 QuadBytes::placed(&name, place, size, 1.0, true, Colour::Premultiplied),
                 texture,
                 clip,
@@ -721,6 +989,7 @@ mod tests {
             picture,
             cues: Vec::new(),
             grid: None,
+            warp: None,
         };
         let points = card::barcode_points();
         let read = |gpu: &mut Gpu, layers: &[Layer]| {
@@ -762,6 +1031,7 @@ mod tests {
                 picture: Picture::TestCard(1),
                 cues: Vec::new(),
                 grid: None,
+                warp: None,
             };
             gpu.probe(target, &[layer], &[], &corners, &mut |_| None)
                 .unwrap()
@@ -812,6 +1082,7 @@ mod tests {
                 picture: Picture::TestCard(1),
                 cues: Vec::new(),
                 grid: None,
+                warp: None,
             };
             gpu.probe((1080, 1920), &[layer], &[], points, &mut |_| None)
                 .unwrap()
@@ -852,6 +1123,7 @@ mod tests {
                 picture: Picture::TestCard(1),
                 cues: Vec::new(),
                 grid: None,
+                warp: None,
             };
             gpu.probe(
                 (1000, 1000),
@@ -881,6 +1153,7 @@ mod tests {
             picture,
             cues: Vec::new(),
             grid: None,
+            warp: None,
         };
         let black = gpu
             .probe(
@@ -940,6 +1213,7 @@ mod tests {
             picture: Picture::TestCard(1),
             cues: Vec::new(),
             grid: None,
+            warp: None,
         };
         let guide = |rotation, scaling| Guide {
             route: openlab_core::RouteId(uuid::Uuid::nil()),
@@ -1079,6 +1353,7 @@ mod tests {
                 })
                 .collect(),
             grid: None,
+            warp: None,
         };
         gpu.probe(target, &[layer], &[], points, &mut |c| {
             let i = c.picture as usize;
@@ -1256,6 +1531,7 @@ mod tests {
                 },
             }],
             grid: None,
+            warp: None,
         };
         gpu.probe((64, 64), &[layer], &[], points, &mut |_| {
             Some((texture.clone(), size, colour))
@@ -1373,6 +1649,7 @@ mod tests {
             picture: Picture::Black,
             cues: vec![cue(0), cue(1)],
             grid: None,
+            warp: None,
         };
         let read = gpu
             .probe((64, 64), &[layer], &[], &[[0.5, 0.5]], &mut |c| {
