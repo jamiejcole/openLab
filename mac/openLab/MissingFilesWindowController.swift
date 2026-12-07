@@ -80,10 +80,10 @@ final class MissingFilesWindowController: NSWindowController, NSWindowDelegate, 
 
     func missingCues() -> [Cue] { Self.missingCues(in: store) }
 
-    /// The stages whose mask the stage host cannot read, in stage order.
+    /// The stages whose mask file is not there, in stage order.
     static func missingMasks(in store: WorkspaceStore) -> [ModelObject] {
         (store.model?.stages ?? []).filter {
-            $0.raw["mask"]?.stringValue != nil && store.videoOutputs.stage($0.id)?.maskProblem != nil
+            $0.raw["mask"]?.stringValue != nil && store.videoOutputs.stage($0.id)?.maskMissing == true
         }
     }
 

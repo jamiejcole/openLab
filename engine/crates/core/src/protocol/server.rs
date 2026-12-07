@@ -357,6 +357,10 @@ pub struct StageEntry {
     /// no mask, or the mask is in use.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mask_problem: Option<String>,
+    /// The mask's problem is that its file is not there (Find Missing Files can point the stage
+    /// at another). Absent: `false`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mask_missing: bool,
 }
 
 fn is_dark(shade: &crate::stage_link::GridShade) -> bool {

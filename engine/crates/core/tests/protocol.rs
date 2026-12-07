@@ -1267,6 +1267,7 @@ fn fixtures() -> Vec<(String, Sample)> {
                     grid_shade: openlab_core::stage_link::GridShade::Light,
                     grid_blends_off: true,
                     mask_problem: Some("the file is missing".into()),
+                    mask_missing: true,
                 },
                 StageEntry {
                     stage: StageId(uuid::Uuid::from_u128(0x81)),
@@ -1276,6 +1277,7 @@ fn fixtures() -> Vec<(String, Sample)> {
                     grid_shade: openlab_core::stage_link::GridShade::Dark,
                     grid_blends_off: false,
                     mask_problem: None,
+                    mask_missing: false,
                 },
             ],
         }),
@@ -2042,6 +2044,7 @@ fn fixtures() -> Vec<(String, Sample)> {
                     stages: vec![StageEntry {
                         grid_blends_off: false,
                         mask_problem: None,
+                        mask_missing: false,
                         stage: StageId(uuid::Uuid::from_u128(0x80)),
                         panicked: false,
                         monitor: false,

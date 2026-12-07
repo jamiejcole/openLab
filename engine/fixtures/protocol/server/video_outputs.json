@@ -41,7 +41,8 @@
       ],
       "grid_shade": "light",
       "grid_blends_off": true,
-      "mask_problem": "the file is missing"
+      "mask_problem": "the file is missing",
+      "mask_missing": true
     },
     {
       "stage": "00000000-0000-0000-0000-000000000081",

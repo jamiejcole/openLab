@@ -454,10 +454,12 @@ struct StageEntry: Hashable, Sendable, Decodable {
     var gridBlendsOff = false
     /// Why its mask cannot be used (absent: none set, or in use).
     var maskProblem: String?
+    /// The mask's problem is that its file is not there (absent: false).
+    var maskMissing = false
 
     init(
         stage: ModelID, panicked: Bool = false, monitor: Bool = false, grids: [ModelID] = [],
-        gridShade: String = "dark", gridBlendsOff: Bool = false, maskProblem: String? = nil
+        gridShade: String = "dark", gridBlendsOff: Bool = false, maskProblem: String? = nil, maskMissing: Bool = false
     ) {
         self.stage = stage
         self.panicked = panicked
@@ -466,6 +468,7 @@ struct StageEntry: Hashable, Sendable, Decodable {
         self.gridShade = gridShade
         self.gridBlendsOff = gridBlendsOff
         self.maskProblem = maskProblem
+        self.maskMissing = maskMissing
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -473,6 +476,7 @@ struct StageEntry: Hashable, Sendable, Decodable {
         case gridShade = "grid_shade"
         case gridBlendsOff = "grid_blends_off"
         case maskProblem = "mask_problem"
+        case maskMissing = "mask_missing"
     }
 
     init(from decoder: Decoder) throws {
@@ -484,6 +488,7 @@ struct StageEntry: Hashable, Sendable, Decodable {
         gridShade = try c.decodeIfPresent(String.self, forKey: .gridShade) ?? "dark"
         gridBlendsOff = try c.decodeIfPresent(Bool.self, forKey: .gridBlendsOff) ?? false
         maskProblem = try c.decodeIfPresent(String.self, forKey: .maskProblem)
+        maskMissing = try c.decodeIfPresent(Bool.self, forKey: .maskMissing) ?? false
     }
 }
 

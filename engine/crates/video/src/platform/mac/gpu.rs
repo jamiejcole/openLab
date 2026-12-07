@@ -22,7 +22,7 @@ use objc2_metal::{MTLBuffer, MTLResourceOptions, MTLStorageMode};
 
 #[cfg(all(test, feature = "test-support"))]
 use openlab_core::VideoGeometry;
-use openlab_core::{Quad, RouteScaling, WarpVertex, quad};
+use openlab_core::{Quad, RouteScaling, StageId, WarpVertex, quad};
 
 use crate::hap::Variant;
 use crate::host::{CuePicture, Guide, Layer, Picture, Placement, WHOLE_DISPLAY, grid_bars};
@@ -472,8 +472,8 @@ pub struct Gpu {
     effect_pipeline: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
     /// One white grey pixel: the mask of a stage without one.
     unmasked: Texture,
-    /// Masks drawn lately, by generation, oldest first.
-    masks: Vec<(u64, Texture)>,
+    /// Each stage's mask drawn lately, by its generation, oldest first.
+    masks: Vec<(StageId, u64, Texture)>,
     /// Textures warped regions were drawn into lately, with their sizes, oldest first (at most
     /// [`MAX_WARP_KEPT_PIXELS`] together, past those one draw uses).
     warp_targets: Vec<((u32, u32), Texture)>,
@@ -525,7 +525,7 @@ impl Gpu {
         let quads = pipeline("quad_vertex", "quad_fragment")?;
         let mesh_pipeline = pipeline("mesh_vertex", "mesh_fragment")?;
         let effect_pipeline = pipeline("mesh_vertex", "effect_fragment")?;
-        let unmasked = grey_texture(&device, 1, 1, &mut [255])?;
+        let unmasked = grey_texture(&device, 1, 1, &[255])?;
         let black = texture(&device, 1, 1, &mut [0, 0, 0, 255])?;
         Ok(Self {
             device,
@@ -640,7 +640,7 @@ impl Gpu {
             .ok_or("could not create a warp buffer")?;
             let effect = if effect {
                 let mask = match &layer.mask {
-                    Some(m) => self.mask_texture(m)?,
+                    Some(m) => self.mask_texture(layer.stage, m)?,
                     None => self.unmasked.clone(),
                 };
                 Some((Box::new(BlendBytes::of(layer)), mask))
@@ -789,21 +789,28 @@ impl Gpu {
     }
 
     /// `mask` as a texture, made once per generation.
-    fn mask_texture(&mut self, mask: &crate::mask::Mask) -> Result<Texture, String> {
-        if let Some((_, t)) = self.masks.iter().find(|(g, _)| *g == mask.generation) {
+    fn mask_texture(
+        &mut self,
+        stage: StageId,
+        mask: &crate::mask::Mask,
+    ) -> Result<Texture, String> {
+        if let Some((_, _, t)) =
+            (self.masks.iter()).find(|(s, g, _)| *s == stage && *g == mask.generation)
+        {
             return Ok(t.clone());
         }
-        let mut px = mask.pixels.as_ref().clone();
         let t = grey_texture(
             &self.device,
             mask.width as usize,
             mask.height as usize,
-            &mut px,
+            &mask.pixels,
         )?;
+        // A stage's older mask is used no more.
+        self.masks.retain(|(s, _, _)| *s != stage);
         if self.masks.len() >= MAX_MASK_TEXTURES {
             self.masks.remove(0);
         }
-        self.masks.push((mask.generation, t.clone()));
+        self.masks.push((stage, mask.generation, t.clone()));
         Ok(t)
     }
 
@@ -1189,7 +1196,7 @@ fn grey_texture(
     device: &ProtocolObject<dyn MTLDevice>,
     width: usize,
     height: usize,
-    px: &mut [u8],
+    px: &[u8],
 ) -> Result<Texture, String> {
     if px.len() != width * height || width == 0 || height == 0 {
         return Err("mask pixels of the wrong size".into());
@@ -1215,9 +1222,10 @@ fn grey_texture(
             depth: 1,
         },
     };
-    let bytes = NonNull::new(px.as_mut_ptr().cast::<c_void>()).ok_or("no pixels")?;
+    let bytes = NonNull::from(px).cast::<c_void>();
     // SAFETY: `px` holds exactly width x height one-byte pixels in rows of `width` bytes
-    // (checked above), the texture's size and format; Metal copies them before returning.
+    // (checked above), the texture's size and format; Metal only reads them, copying them
+    // before returning.
     unsafe { texture.replaceRegion_mipmapLevel_withBytes_bytesPerRow(region, 0, bytes, width) };
     Ok(texture)
 }
@@ -2269,6 +2277,33 @@ mod tests {
             read[0][0] >= 252 && read[1][0] >= 252 && read[2][0] >= 252,
             "{read:?}"
         );
+    }
+
+    /// A stage's mask uploaded again for a new generation replaces its old texture, so the GPU
+    /// keeps one mask a stage however often its file changes.
+    #[cfg(feature = "test-support")]
+    #[test]
+    fn a_stages_new_mask_replaces_its_old_texture() {
+        let mut gpu = Gpu::new().unwrap();
+        let mask = |generation| crate::mask::Mask {
+            generation,
+            width: 2,
+            height: 1,
+            pixels: std::sync::Arc::new(vec![0, 255]),
+        };
+        let (a, b) = (
+            StageId(uuid::Uuid::from_u128(1)),
+            StageId(uuid::Uuid::from_u128(2)),
+        );
+        for generation in 1..40 {
+            gpu.mask_texture(a, &mask(generation)).unwrap();
+        }
+        gpu.mask_texture(b, &mask(40)).unwrap();
+        let kept: Vec<(StageId, u64)> = gpu.masks.iter().map(|(s, g, _)| (*s, *g)).collect();
+        assert_eq!(kept, [(a, 39), (b, 40)]);
+        // The same generation again is the texture already made.
+        gpu.mask_texture(a, &mask(39)).unwrap();
+        assert_eq!(gpu.masks.len(), 2);
     }
 
     /// Stage masks on the GPU: white shows the stage, black lets what is below show through

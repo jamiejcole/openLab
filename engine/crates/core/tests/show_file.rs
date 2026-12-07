@@ -207,7 +207,10 @@ fn golden_fixture_is_in_canonical_form() {
     let stage = &loaded.workspace.stages[0];
     assert_eq!(stage.blend_gamma, BlendGamma(1.2));
     assert_eq!(stage.mask, Some(MediaRef::new("media/stage-mask.png")));
-    assert_eq!((stage.regions[1].blend.left, stage.regions[1].blend.bottom), (120, 60));
+    assert_eq!(
+        (stage.regions[1].blend.left, stage.regions[1].blend.bottom),
+        (120, 60)
+    );
     assert!(loaded.warnings.is_empty());
 }
 

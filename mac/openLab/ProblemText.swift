@@ -412,7 +412,8 @@ enum WarningRows {
                     detail: why, canRelink: false))
         }
         // A stage whose mask the stage host cannot read (missing, damaged, too large): the last
-        // mask read stays in use, and Find Missing Files can point it at another file.
+        // mask read stays in use. Find Missing Files can point it at another file when its file
+        // is not there; it cannot mend one that is there but unreadable.
         for entry in store.videoOutputs.stages {
             guard let why = entry.maskProblem,
                 let stage = model?.stages.first(where: { $0.id == entry.stage }),
@@ -423,7 +424,7 @@ enum WarningRows {
             rows.append(
                 WarningRow(
                     id: "mask:\(entry.stage.raw)", cue: nil, title: String(format: loc("warnings.mask"), String(name)),
-                    detail: why.prefix(1).uppercased() + why.dropFirst(), canRelink: true))
+                    detail: why.prefix(1).uppercased() + why.dropFirst(), canRelink: entry.maskMissing))
         }
         return rows
     }

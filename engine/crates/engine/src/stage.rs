@@ -261,6 +261,8 @@ pub enum StageEvent {
     MaskStatus {
         stage: StageId,
         problem: Option<String>,
+        /// The problem is that the file is not there.
+        missing: bool,
     },
     /// Test support: a probe's answer.
     #[cfg(feature = "test-support")]
@@ -841,7 +843,15 @@ impl Supervisor {
             {
                 return;
             }
-            FromStage::MaskStatus { stage, problem } => StageEvent::MaskStatus { stage, problem },
+            FromStage::MaskStatus {
+                stage,
+                problem,
+                missing,
+            } => StageEvent::MaskStatus {
+                stage,
+                problem,
+                missing,
+            },
             FromStage::PictureOpened { picture } => StageEvent::PictureOpened { picture },
             FromStage::PictureFailed { picture, reason } => {
                 StageEvent::PictureFailed { picture, reason }

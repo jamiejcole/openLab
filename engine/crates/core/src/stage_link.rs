@@ -507,11 +507,14 @@ pub enum FromStage {
     },
     /// The stage's mask as the stage host now has it: `problem` says why the file named could
     /// not be used (the stage then draws unmasked, or with the last mask read while its file is
-    /// gone); `None`: it is in use. Sent when that changes.
+    /// gone); `None`: it is in use. `missing`: the problem is that the file is not there.
+    /// Sent when that changes.
     MaskStatus {
         stage: StageId,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         problem: Option<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        missing: bool,
     },
     /// Test support: the answer to `probe`: the frame number read from the barcode, if the
     /// stage shows one, and the colour (RGBA, 0-255) at each point asked for.
@@ -1188,6 +1191,7 @@ mod tests {
         let status = FromStage::MaskStatus {
             stage: stage(1),
             problem: Some("the file is missing".into()),
+            missing: true,
         };
         let line = encode(&status).unwrap();
         assert_eq!(decode_from_stage(line.as_bytes()).unwrap(), status);

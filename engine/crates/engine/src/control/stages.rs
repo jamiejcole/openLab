@@ -130,8 +130,9 @@ pub(super) struct Stages {
     monitors: HashSet<StageId>,
     /// Counts changes to [`Stages::monitors`].
     monitor_changes: u64,
-    /// Why each stage's mask is not in use, as the stage host last said.
-    mask_problems: HashMap<StageId, String>,
+    /// Why each stage's mask is not in use, as the stage host last said, and whether because
+    /// its file is not there.
+    mask_problems: HashMap<StageId, (String, bool)>,
     /// When the control thread last told the supervisor it runs (control clock, ms).
     alive_ms: Option<i64>,
     /// The app asked the stage on the display with the menu bar to stand back
@@ -771,25 +772,27 @@ impl Control {
             .ws()
             .stages
             .iter()
-            .map(|s| StageEntry {
-                stage: s.id,
-                // Whether or not it keeps black now: a stage whose keep-black is ticked again
-                // after a panic took its black down keeps it down until its next picture, and the
-                // app must not put its own black up meanwhile.
-                panicked: !self.eng.stages.armed.contains(&s.id),
-                monitor: self.eng.stages.monitors.contains(&s.id),
-                grids: s
-                    .regions
-                    .iter()
-                    .map(|r| r.id)
-                    .filter(|id| doc.grids.shown.contains(id))
-                    .collect(),
-                grid_shade: doc.grids.shade(s.id),
-                grid_blends_off: doc.grids.hard.contains(&s.id),
-                mask_problem: s
-                    .mask
-                    .as_ref()
-                    .and_then(|_| self.eng.stages.mask_problems.get(&s.id).cloned()),
+            .map(|s| {
+                let problem =
+                    (s.mask.as_ref()).and_then(|_| self.eng.stages.mask_problems.get(&s.id));
+                StageEntry {
+                    stage: s.id,
+                    // Whether or not it keeps black now: a stage whose keep-black is ticked again
+                    // after a panic took its black down keeps it down until its next picture, and the
+                    // app must not put its own black up meanwhile.
+                    panicked: !self.eng.stages.armed.contains(&s.id),
+                    monitor: self.eng.stages.monitors.contains(&s.id),
+                    grids: s
+                        .regions
+                        .iter()
+                        .map(|r| r.id)
+                        .filter(|id| doc.grids.shown.contains(id))
+                        .collect(),
+                    grid_shade: doc.grids.shade(s.id),
+                    grid_blends_off: doc.grids.hard.contains(&s.id),
+                    mask_problem: problem.map(|(why, _)| why.clone()),
+                    mask_missing: problem.is_some_and(|(_, missing)| *missing),
+                }
             })
             .collect()
     }
@@ -909,7 +912,11 @@ impl Control {
                     self.sync_stages();
                 }
             }
-            StageEvent::MaskStatus { stage, problem } => self.mask_status(stage, problem),
+            StageEvent::MaskStatus {
+                stage,
+                problem,
+                missing,
+            } => self.mask_status(stage, problem, missing),
             StageEvent::StoodBack { seq } => self.eng.stood_back(Some(seq)),
             StageEvent::PictureOpened { picture } => {
                 if self.eng.picture_opened(picture) {
@@ -1241,16 +1248,17 @@ impl Control {
     /// The stage host's word on `stage`'s mask: a problem is a warning in the show log naming
     /// the stage (the stage draws unmasked, or with its last mask while the file is gone), its
     /// end an info line; both reach clients in `video_outputs`.
-    fn mask_status(&mut self, stage: StageId, problem: Option<String>) {
+    fn mask_status(&mut self, stage: StageId, problem: Option<String>, missing: bool) {
         let name = self.stage_name(stage);
         match problem {
             Some(why) => {
-                if self.eng.stages.mask_problems.get(&stage) != Some(&why) {
+                let now = (why, missing);
+                if self.eng.stages.mask_problems.get(&stage) != Some(&now) {
                     self.eng.log(
                         LogLevel::Warn,
-                        format!("the mask of stage '{name}' cannot be used: {why}"),
+                        format!("the mask of stage '{name}' cannot be used: {}", now.0),
                     );
-                    self.eng.stages.mask_problems.insert(stage, why);
+                    self.eng.stages.mask_problems.insert(stage, now);
                     self.eng.stages.push_due = true;
                 }
             }

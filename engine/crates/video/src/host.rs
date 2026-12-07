@@ -1189,7 +1189,8 @@ impl<P: Platform> Host<P> {
         for (stage, problem) in told {
             out.push(FromStage::MaskStatus {
                 stage,
-                problem: problem.map(short),
+                missing: problem.as_ref().is_some_and(|p| p.missing),
+                problem: problem.map(|p| short(p.why)),
             });
         }
     }
