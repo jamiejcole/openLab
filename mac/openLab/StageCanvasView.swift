@@ -13,8 +13,11 @@ struct CanvasRegion: Equatable {
     var bounds: RegionBounds
     /// Its test grid shows (the Grid box ticked).
     var grid = false
-    /// Its blend widths in force (top, left, right, bottom, stage pixels): the bands drawn fading.
+    /// Its blend widths in force (top, left, right, bottom, stage pixels).
     var blend = [0, 0, 0, 0]
+    /// Its widths come from its overlaps (Auto): it blends where other blended regions cover it,
+    /// rather than across its typed bands.
+    var autoBlend = true
 }
 
 /// What a drag on the canvas does.
@@ -29,7 +32,7 @@ enum StageCanvasMode {
 /// (openLab's own simple grid), fitted to the view, its name and size in a box at its centre, and
 /// each region on it as a rectangle of its colour labelled "A → route"; the selected region is
 /// filled darker, a region with no route is lighter with a dashed outline and labelled by its letter
-/// alone, and where regions overlap the overlap is hatched. A click on a region selects it (the
+/// alone, and where a region blends its blend area is hatched. A click on a region selects it (the
 /// topmost under the pointer, the last in the list).
 @MainActor
 final class StageCanvasView: NSView {
@@ -42,7 +45,7 @@ final class StageCanvasView: NSView {
     var mode = StageCanvasMode.move { didSet { if mode != oldValue { cancelGesture() } } }
     /// The grids are drawn black on white (light) rather than white on black (dark).
     var gridLight = false { didSet { needsDisplay = true } }
-    /// Overlaps are hatched (off while the stage's blends are switched off for its grids).
+    /// Blend areas are hatched (off while the stage's blends are switched off for its grids).
     var hatchesOverlaps = true { didSet { needsDisplay = true } }
     /// A region was dragged to `bounds` (`final`: the mouse went up).
     var onRegionChanged: ((Int, RegionBounds, Bool) -> Void)?
@@ -127,34 +130,38 @@ final class StageCanvasView: NSView {
         return "\(name)…\n\(size)"
     }
 
-    /// Where two regions overlap, in view coordinates (each pair once).
-    var overlaps: [NSRect] {
-        let frames = regionFrames
-        var out: [NSRect] = []
-        for i in frames.indices {
-            for j in frames.indices where j > i {
-                let r = frames[i].intersection(frames[j])
-                if !r.isEmpty, r.width > 0, r.height > 0 { out.append(r) }
-            }
-        }
-        return out
-    }
-
-    /// A region's blend bands in view coordinates, each with the angle its fade darkens towards
-    /// (the region's edge; the view is flipped, so the stage's top is the frame's least y).
-    func blendBands(_ r: CanvasRegion, _ frame: NSRect) -> [(rect: NSRect, angle: CGFloat)] {
+    /// A region's typed blend bands in view coordinates (the view is flipped, so the stage's top
+    /// is the frame's least y).
+    func blendBands(_ r: CanvasRegion, _ frame: NSRect) -> [NSRect] {
         guard stageSize.width > 0, stageSize.height > 0, r.blend.count == 4 else { return [] }
         let sx = stageFrame.width / stageSize.width
         let sy = stageFrame.height / stageSize.height
         let (top, left, right, bottom) = (
             CGFloat(r.blend[0]) * sy, CGFloat(r.blend[1]) * sx, CGFloat(r.blend[2]) * sx, CGFloat(r.blend[3]) * sy
         )
-        var out: [(NSRect, CGFloat)] = []
-        if top > 0 { out.append((NSRect(x: frame.minX, y: frame.minY, width: frame.width, height: top), 270)) }
-        if left > 0 { out.append((NSRect(x: frame.minX, y: frame.minY, width: left, height: frame.height), 180)) }
-        if right > 0 { out.append((NSRect(x: frame.maxX - right, y: frame.minY, width: right, height: frame.height), 0)) }
-        if bottom > 0 {
-            out.append((NSRect(x: frame.minX, y: frame.maxY - bottom, width: frame.width, height: bottom), 90))
+        var out: [NSRect] = []
+        if top > 0 { out.append(NSRect(x: frame.minX, y: frame.minY, width: frame.width, height: top)) }
+        if left > 0 { out.append(NSRect(x: frame.minX, y: frame.minY, width: left, height: frame.height)) }
+        if right > 0 { out.append(NSRect(x: frame.maxX - right, y: frame.minY, width: right, height: frame.height)) }
+        if bottom > 0 { out.append(NSRect(x: frame.minX, y: frame.maxY - bottom, width: frame.width, height: bottom)) }
+        return out
+    }
+
+    /// Where the regions blend, in view coordinates: an Auto region where another blended region
+    /// covers it (where its picture fades), a typed one across its bands.
+    var blendAreas: [NSRect] {
+        let frames = regionFrames
+        var out: [NSRect] = []
+        for (i, (r, frame)) in zip(regions, frames).enumerated() where r.blend.contains(where: { $0 > 0 }) {
+            guard r.autoBlend else {
+                out += blendBands(r, frame)
+                continue
+            }
+            for (j, (o, other)) in zip(regions, frames).enumerated()
+            where j != i && o.blend.contains(where: { $0 > 0 }) {
+                let both = frame.intersection(other)
+                if both.width > 0, both.height > 0, !out.contains(both) { out.append(both) }
+            }
         }
         return out
     }
@@ -200,27 +207,23 @@ final class StageCanvasView: NSView {
             r.colour.setStroke()
             outline.stroke()
         }
-        // Each blend band shaded darker towards the region's edge, as the fade runs.
-        for (r, frame) in zip(regions, frames) {
-            for band in blendBands(r, frame) {
-                NSGraphicsContext.saveGraphicsState()
-                NSBezierPath.clip(band.rect)
-                NSGradient(starting: NSColor(white: 0, alpha: 0), ending: NSColor(white: 0, alpha: 0.35))?
-                    .draw(in: band.rect, angle: band.angle)
-                NSGraphicsContext.restoreGraphicsState()
-            }
-        }
-        // Overlaps hatched, over the regions' fills.
-        for o in hatchesOverlaps ? overlaps : [] {
+        // Blend areas hatched over the regions' fills, as one shape so where they cross the
+        // lines are drawn once.
+        let areas = hatchesOverlaps ? blendAreas : []
+        if let whole = areas.first.map({ areas.dropFirst().reduce($0) { $0.union($1) } }) {
             NSGraphicsContext.saveGraphicsState()
-            NSBezierPath.clip(o)
+            let shape = NSBezierPath()
+            shape.windingRule = .nonZero
+            for a in areas { shape.appendRect(a) }
+            shape.addClip()
             NSColor(white: 0.15, alpha: 0.45).setStroke()
             let hatch = NSBezierPath()
             hatch.lineWidth = 1
-            var x = o.minX - o.height
-            while x < o.maxX {
-                hatch.move(to: NSPoint(x: x, y: o.minY))
-                hatch.line(to: NSPoint(x: x + o.height, y: o.maxY))
+            // Lines every 8 points from the stage's corner, so the areas' hatches line up.
+            var x = stage.minX + ((whole.minX - whole.height - stage.minX) / 8).rounded(.down) * 8
+            while x < whole.maxX {
+                hatch.move(to: NSPoint(x: x, y: whole.minY))
+                hatch.line(to: NSPoint(x: x + whole.height, y: whole.maxY))
                 x += 8
             }
             hatch.stroke()

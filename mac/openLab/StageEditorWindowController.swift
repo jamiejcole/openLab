@@ -663,7 +663,7 @@ final class StageEditorWindowController: NSWindowController, NSTextFieldDelegate
         } else {
             maskText.stringValue = loc("stageEditor.mask.hint")
             maskText.textColor = .secondaryLabelColor
-            maskText.toolTip = nil
+            maskText.toolTip = loc("stageEditor.mask.tip")
             maskText.lineBreakMode = .byTruncatingTail
         }
         clearMaskButton.isHidden = state.mask == nil
@@ -734,7 +734,7 @@ final class StageEditorWindowController: NSWindowController, NSTextFieldDelegate
         var shown = regions.enumerated().map { i, r in
             CanvasRegion(
                 letter: RegionColour.letter(i), colour: RegionColour.of(i), route: routeName(r.route), bounds: r.bounds,
-                grid: state.grids.contains(r.id), blend: hard ? [0, 0, 0, 0] : inForce[i])
+                grid: state.grids.contains(r.id), blend: hard ? [0, 0, 0, 0] : inForce[i], autoBlend: r.blend.auto)
         }
         // A region under the pointer keeps the place the drag shows until the engine has it.
         if let d = canvas.draggedIndex, shown.indices.contains(d), canvas.regions.indices.contains(d) {

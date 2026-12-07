@@ -690,7 +690,7 @@
 "warnings.mask" = "Mask of stage %@";
 "missingFiles.mask" = "Mask of stage %@";
 "stageEditor.mask.load" = "Choose Mask…";
-"stageEditor.mask.hint" = "Where the mask image is darker, less of the stage shows.";
+"stageEditor.mask.hint" = "None: the whole stage shows.";
 "stageEditor.mask.tip" = "Choose a still image: white shows the stage, black hides it, greys show part of it";
 "stageEditor.mask.clear" = "Remove the mask";
 "stageEditor.mask.problem" = "%1$@: %2$@";

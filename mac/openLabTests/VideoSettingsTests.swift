@@ -2797,7 +2797,7 @@ extension VideoSettingsTests {
         await editorSettled(sc, editor) { editor.regions[1].bounds.width == 960 }
         XCTAssertEqual([editor.lowerLeftXField.stringValue, editor.lowerLeftYField.stringValue], ["-960", "-540"])
         XCTAssertEqual([editor.upperRightXLabel.stringValue, editor.upperRightYLabel.stringValue], ["0", "540"])
-        XCTAssertEqual(editor.canvas.overlaps, [editor.canvas.regionFrames[1]], "B over A is hatched")
+        XCTAssertEqual(editor.canvas.blendAreas, [], "B inside A blends neither: nothing hatched")
         XCTAssertEqual(rig.store.document?.undoName, "resize_region")
         type("540", into: editor.regionHeightField, editor)
         await editorSettled(sc, editor) { editor.regions[1].bounds.height == 540 }
@@ -2915,7 +2915,7 @@ extension VideoSettingsTests {
         XCTAssertEqual(frames[0].minX, stage.minX, accuracy: 0.5)
         XCTAssertEqual(frames[0].width, stage.width / 2, accuracy: 0.5)
         XCTAssertEqual(frames[1].maxX, stage.maxX, accuracy: 0.5)
-        XCTAssertTrue(editor.canvas.overlaps.isEmpty, "side by side: nothing hatched")
+        XCTAssertTrue(editor.canvas.blendAreas.isEmpty, "side by side: nothing hatched")
         XCTAssertEqual(editor.canvas.selected, 0)
         let atB = editor.canvas.convert(NSPoint(x: frames[1].midX, y: frames[1].midY), to: nil)
         XCTAssertTrue(window.contentView?.hitTest(atB) === editor.canvas)
@@ -3032,8 +3032,9 @@ extension VideoSettingsTests {
                 editor.nameField, editor.layerField, editor.layerStepper, editor.blackCheck, editor.sizeLabel,
                 editor.resizeButton, editor.regionWidthField, editor.aspectLock, editor.regionHeightField,
                 editor.lowerLeftXField, editor.lowerLeftYField, editor.upperRightYLabel, editor.newRegionPopup,
-                editor.canvasScroll, editor.guidesCheck, editor.scalePopup,
+                editor.canvasScroll, editor.guidesCheck, editor.scalePopup, editor.maskText,
             ] + editor.regionRoutePopups + editor.regionRemoveButtons
+        XCTAssertEqual(editor.maskText.stringValue, loc("stageEditor.mask.hint"), "no mask: the hint, whole")
         for v in controls {
             let f = frame(v, in: window)
             XCTAssertTrue(content.contains(f), "\(v.accessibilityIdentifier()) \(f) inside \(content)")
@@ -4579,7 +4580,8 @@ extension VideoSettingsTests {
         XCTAssertFalse(editor.blendFields.contains { $0.isEnabled }, "read only while Auto is ticked")
         XCTAssertEqual(editor.canvas.regions.map(\.blend), [[0, 0, 440, 0], [0, 440, 0, 0]])
         XCTAssertTrue(editor.canvas.hatchesOverlaps)
-        XCTAssertEqual(editor.canvas.blendBands(editor.canvas.regions[0], editor.canvas.regionFrames[0]).count, 1)
+        let frames = editor.canvas.regionFrames
+        XCTAssertEqual(editor.canvas.blendAreas, [frames[0].intersection(frames[1])], "the overlap is hatched")
         editor.selectRegion(index: 1)
         await editorSettled(sc, editor) { self.blendFieldTexts(editor) == ["0", "440", "0", "0"] }
         // Near A's right edge A shows almost nothing of the red there, B almost all of it.
@@ -4655,6 +4657,11 @@ extension VideoSettingsTests {
         type("200", into: editor.blendFields[2], editor)
         await editorSettled(sc, editor) { self.modelBlend(editor, 0).right == 200 }
         XCTAssertEqual(editor.canvas.regions[0].blend, [0, 0, 200, 0])
+        // A's typed band is hatched 200 wide; B (Auto) still blends across the whole overlap.
+        let frames = editor.canvas.regionFrames
+        let band = editor.canvas.blendBands(editor.canvas.regions[0], frames[0])
+        XCTAssertEqual(band.map(\.width).map { ($0 * 3400 / editor.canvas.stageFrame.width).rounded() }, [200])
+        XCTAssertEqual(editor.canvas.blendAreas, band + [frames[0].intersection(frames[1])])
         // 1780 is past the 200 px band's start at 1720 but further from A's edge: A shows more of it.
         await assertEventually("the fade is 200 px wide") { await self.shownAt(1780, on: self.regionA) > before }
         for bad in ["1921", "-1", "x"] {
@@ -4664,6 +4671,8 @@ extension VideoSettingsTests {
         }
         type("1080", into: editor.blendFields[0], editor)
         await editorSettled(sc, editor) { self.modelBlend(editor, 0).top == 1080 }
+        // A typed band on an edge nothing overlaps is hatched too: the whole of A here.
+        XCTAssertTrue(editor.canvas.blendAreas.contains(editor.canvas.regionFrames[0]))
         type("1081", into: editor.blendFields[0], editor)
         XCTAssertEqual(editor.messageLabel.stringValue, String(format: loc("stageEditor.blend.bad"), 1080))
         editor.autoBlendCheck.state = .on
@@ -4909,6 +4918,10 @@ extension VideoSettingsTests {
         }
         let stillMasked = await shownAt(1200, on: regionA)
         XCTAssertEqual(stillMasked, 0, "the last mask stays")
+        // The file is there, so the row offers no Find Missing Files, and that tool lists no mask.
+        let unreadable = try XCTUnwrap(WarningRows.make(store: rig.store).first { $0.id == "mask:\(stageA)" })
+        XCTAssertFalse(unreadable.canRelink)
+        XCTAssertTrue(MissingFilesWindowController.missingMasks(in: rig.store).isEmpty)
         // A good file again, then save and reopen: the mask is back.
         try writeMask(url) { $0 < 100 ? 255 : 0 }
         await editorSettled(sc, editor) { rig.store.videoOutputs.stage(ModelID(self.stageA))?.maskProblem == nil }
