@@ -279,6 +279,7 @@ mod tests {
         hub.deliver(&Outgoing::all(ServerMessage::Progress {
             items: vec![],
             waits: vec![],
+            patches: vec![],
         }));
         let kinds = drain(&mut r.rx);
         assert_eq!(kinds.len(), CLIENT_QUEUE / 2);
@@ -291,6 +292,7 @@ mod tests {
         hub.deliver(&Outgoing::all(ServerMessage::Progress {
             items: vec![],
             waits: vec![],
+            patches: vec![],
         }));
         hub.deliver(&Outgoing::all(state(0)));
         let kinds = drain(&mut r.rx);
@@ -609,6 +611,7 @@ mod tap_tests {
             ServerMessage::Progress {
                 items: vec![],
                 waits: vec![],
+                patches: vec![],
             },
         ));
         // A workspace replacement is announced by its snapshot alone.

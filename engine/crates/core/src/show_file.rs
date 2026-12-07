@@ -553,18 +553,20 @@ fn fade_curve_object(cue: &mut serde_json::Map<String, Value>) {
 /// it up, so no cue loses its hotkey to the new workspace key. A reader that predates them ignored unknown keys, so
 /// a hand-added value is replaced. A document without a key map is left for the model parse.
 fn add_v9_keys(document: &mut Value) -> Result<(), String> {
-    const ADDED_KEYS: [(&str, &str); 11] = [
-        ("preview_selected", "v"),
-        ("panic_selected", "s"),
-        ("edit_number", "n"),
-        ("edit_name", "q"),
-        ("edit_notes", "o"),
-        ("edit_target", "t"),
-        ("edit_pre_wait", "e"),
-        ("edit_duration", "d"),
-        ("edit_post_wait", "w"),
-        ("cycle_continue", "c"),
-        ("toggle_flag", "f"),
+    const ADDED_KEYS: [(&str, &str, bool); 12] = [
+        ("preview_selected", "v", false),
+        ("panic_selected", "s", false),
+        ("edit_number", "n", false),
+        ("edit_name", "q", false),
+        ("edit_notes", "o", false),
+        ("edit_target", "t", false),
+        ("edit_pre_wait", "e", false),
+        ("edit_duration", "d", false),
+        ("edit_post_wait", "w", false),
+        ("cycle_continue", "c", false),
+        ("toggle_flag", "f", false),
+        // Option-T.
+        ("cycle_target_type", "t", true),
     ];
     let mut taken = document
         .get("workspace")
@@ -580,13 +582,16 @@ fn add_v9_keys(document: &mut Value) -> Result<(), String> {
     };
     taken.extend(
         keys.iter()
-            .filter(|(k, _)| !ADDED_KEYS.iter().any(|(field, _)| field == k))
+            .filter(|(k, _)| !ADDED_KEYS.iter().any(|(field, ..)| field == k))
             .filter_map(|(_, v)| Hotkey::deserialize(v).ok()),
     );
-    for (field, key) in ADDED_KEYS {
+    for (field, key, alt) in ADDED_KEYS {
         let hotkey = Hotkey {
             key: key.into(),
-            modifiers: Modifiers::default(),
+            modifiers: Modifiers {
+                alt,
+                ..Modifiers::default()
+            },
         };
         let value = if taken.contains(&hotkey) {
             Value::Null

@@ -153,6 +153,15 @@
             "alt": false,
             "command": false
           }
+        },
+        "cycle_target_type": {
+          "key": "t",
+          "modifiers": {
+            "shift": false,
+            "control": false,
+            "alt": true,
+            "command": false
+          }
         }
       }
     }

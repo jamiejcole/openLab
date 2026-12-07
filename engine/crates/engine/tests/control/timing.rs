@@ -327,6 +327,9 @@ fn a_fade_cue_ramps_a_running_voice() {
             mode: Default::default(),
             geometry: Default::default(),
             path: Default::default(),
+            patch_levels: Default::default(),
+            target_patch: None,
+            target_type: Default::default(),
         },
     );
     let mut s = show(workspace(vec![audio(1, &a, 0), fade]));

@@ -35,6 +35,8 @@ enum ProblemText {
         }
         // A Timecode cue's patch is chosen on its Settings tab, not the I/O tab.
         if p.type == "patch_missing", kind == "timecode" { specific = "timecode" }
+        // A Fade or Reset cue's patch is its target, chosen on the Basics tab.
+        if p.type == "patch_missing", kind == "fade" || kind == "reset" { specific = "target" }
         return render("problem", p.type, specific: specific, fields: fields, label: label)
     }
 

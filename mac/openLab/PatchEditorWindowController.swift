@@ -124,6 +124,7 @@ final class PatchEditorWindowController: NSWindowController, NSTextFieldDelegate
         window.center()
         let later: (Any) -> Void = { [weak self] _ in DispatchQueue.main.async { self?.render() } }
         subs.append(store.$model.sink(receiveValue: later))
+        subs.append(store.$livePatchLevels.removeDuplicates().sink(receiveValue: later))
         subs.append(model.$patches.sink(receiveValue: later))
         subs.append(model.$devices.sink(receiveValue: later))
         subs.append(model.$message.sink { [weak self] text in self?.messageLabel.stringValue = text ?? "" })
@@ -416,24 +417,28 @@ final class PatchEditorWindowController: NSWindowController, NSTextFieldDelegate
     // MARK: Drawing the model
 
     private var patch: ModelObject? { store.model?.patches.first { $0.id == patchID } }
+    /// The patch as it plays: with the levels a Fade cue has moved in place of the saved ones.
+    private var playing: JSONValue? {
+        patch.map { PatchLive.overlay($0.raw, store.livePatchLevels[patchID] ?? []) }
+    }
     private var row: PatchRow? { model.patches.first { $0.id == patchID } }
     private var limits: VolumeLimits { store.volumeLimits }
 
     /// Redraws every control from the model, except a field being typed in or a fader being dragged.
     func render() {
-        guard let patch else {
+        guard let patch = playing else {
             window?.close()  // the patch is gone
             return
         }
-        let outputs = patch.raw["outputs"]?.arrayValue ?? []
+        let outputs = patch["outputs"]?.arrayValue ?? []
         let row = self.row
         let state = Drawn(
-            limits: limits, main: patch.raw["master_db"]?.doubleValue ?? 0,
+            limits: limits, main: patch["master_db"]?.doubleValue ?? 0,
             levels: outputs.map { $0["level_db"]?.doubleValue ?? 0 },
-            names: outputs.map { $0["name"]?.stringValue ?? "" }, name: patch.raw["name"]?.stringValue ?? "",
+            names: outputs.map { $0["name"]?.stringValue ?? "" }, name: patch["name"]?.stringValue ?? "",
             row: row, devices: model.devices,
             usable: row.flatMap(model.deviceName(of:)).map(model.usableChannels(of:)) ?? 0,
-            loaded: model.loaded, routing: PatchRouting(patch: patch.raw, mapping: row?.mapping),
+            loaded: model.loaded, routing: PatchRouting(patch: patch, mapping: row?.mapping),
             others: otherPatches.map(\.name))
         if let drawn, drawn == state, typedField == nil, !dragging { return }
         guard !dragging else { return }

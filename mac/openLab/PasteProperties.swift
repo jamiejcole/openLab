@@ -198,7 +198,8 @@ enum PasteProperty: String, CaseIterable {
         case .stage: return set(.stage(kind["stage"]?.stringValue.map { ModelID($0) }))
         case .levels:
             if cue.kindType == "fade" {
-                if source.kindType == "fade" { return field("levels") }
+                // A Fade's patch levels go with its cue levels, for a Fade aimed at a patch.
+                if source.kindType == "fade" { return field("levels") + field("patch_levels") }
                 // A sound cue's levels become the levels the Fade fades to.
                 guard let from = LevelSet(kind: kind), let to = LevelSet(kind: cue.raw["kind"] ?? .null),
                     let levels = from.pastedOntoFade(to).json(into: .object([:]))["levels"]

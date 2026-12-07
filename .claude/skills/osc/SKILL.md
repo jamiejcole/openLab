@@ -90,6 +90,8 @@ A message that succeeds gets **no reply** (actions, writes, `/updates`). A failu
 | `/cue/{number}/armed`, `/flagged` | int 0/1 or OSC boolean | `command set_cue_property` |
 | `/cue/{number}/opacity`, `/layer`, `/fillStage`, `/fillStyle`, `/smooth`, `/preserveAspectRatio`, `/cropTop` ... `/cropRight` | opacity 0 to 1; layer whole 0 to 1000; fill style int 0 fit, 1 fill, 2 stretch; flags 0/1 or boolean; crop pixels 0 to 16384 | Video cues only (`error` for others): `kind_fields` with the one field (a crop edge sends `crop` with that edge alone; core merges it, so edges sent back to back all hold). Position, scale, rotation and anchor have no address yet (Q446) |
 | `/cue/{number}/pathSmooth` | flag 0/1 or boolean | Fade cues only (`error` for others): `kind_fields` `path { smooth }` (#870) |
+| `/cue/{number}/targetMode` | int 0 or 1 | Fade and Reset cues only: `kind_fields` `target_type` (`0` cue, `1` patch; QLab 5 manual p. 570); reads `0` or `1` |
+| `/cue/{number}/patchTargetID` | string (a unique id) | Fade and Reset cues only: `kind_fields` `target_patch`; reads the patch's id upper case, empty for none |
 | `/cue/{number}/{property}` | none | reply with current value. Also readable, read-only: `uniqueID`, `isLoaded`, `isRunning`, `isPaused`, `isBroken` (a write is `error`) |
 | `/cue_id/{ID}/...` | as `/cue/{number}/...` | cue found by id (UUID, upper case) |
 | `/cue/selected/{verb}`, `/cue/playhead/{verb}` | as the verb | cue at the active list's playhead: reads, writes and actions (QLab 5.6.5 measured, Q359) |

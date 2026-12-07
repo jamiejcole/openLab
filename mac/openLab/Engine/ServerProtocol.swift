@@ -163,6 +163,33 @@ struct ProgressItem: Hashable, Sendable, Decodable {
     let position: Double?
 }
 
+/// The levels of an output patch a Fade cue aimed at it has moved, as they are now (CT-10). A level
+/// not listed is at the patch's saved value, which such a Fade never changes.
+struct PatchLiveLevels: Hashable, Sendable, Decodable {
+    let patch: ModelID
+    let levels: [PatchLiveLevel]
+}
+
+/// One moved level of a patch: its main level, a cue output's, a crosspoint's or a device output's
+/// (0-based), in dB (-120 silent).
+struct PatchLiveLevel: Hashable, Sendable, Decodable {
+    enum Level: String, Hashable, Sendable, Decodable {
+        case master
+        case output
+        case crosspoint
+        case deviceOutput = "device_output"
+    }
+    let level: Level
+    let output: Int?
+    let deviceOutput: Int?
+    let db: Double
+
+    enum CodingKeys: String, CodingKey {
+        case level, output, db
+        case deviceOutput = "device_output"
+    }
+}
+
 /// A pre-wait or post-wait counting down, in seconds; it always has an end.
 struct WaitProgress: Hashable, Sendable, Decodable {
     enum Kind: String, Hashable, Sendable, Decodable {
@@ -1123,8 +1150,9 @@ enum ServerMessage: Sendable, Decodable {
     case modelChanged(revision: UInt64, upserts: [Upsert], deletes: [Delete])
     case document(DocumentState)
     case runtime(seq: UInt64, changes: [RuntimeChange])
-    /// Actions in progress, and pre-wait / post-wait countdowns (`waits`, absent: none).
-    case progress([ProgressItem], waits: [WaitProgress])
+    /// Actions in progress, pre-wait / post-wait countdowns (`waits`, absent: none) and the patch
+    /// levels Fade cues have moved (`patches`, absent: none).
+    case progress([ProgressItem], waits: [WaitProgress], patches: [PatchLiveLevels])
     case meters(outputs: [OutputMeter], cues: [CueMeter])
     case log(LogLevel, String)
     /// One new show-log record. Lossy and rate-limited: a gap in `seq` means records to
@@ -1168,7 +1196,9 @@ enum ServerMessage: Sendable, Decodable {
         case "document": self = .document(try d("document"))
         case "runtime": self = .runtime(seq: try d("seq"), changes: try d("changes"))
         case "progress":
-            self = .progress(try d("items"), waits: try c.decodeIfPresent([WaitProgress].self, forKey: "waits") ?? [])
+            self = .progress(
+                try d("items"), waits: try c.decodeIfPresent([WaitProgress].self, forKey: "waits") ?? [],
+                patches: try c.decodeIfPresent([PatchLiveLevels].self, forKey: "patches") ?? [])
         case "meters": self = .meters(outputs: try d("outputs"), cues: try d("cues"))
         case "log": self = .log(try d("level"), try d("message"))
         case "log_entry": self = .logEntry(seq: try d("seq"), try d("entry"))

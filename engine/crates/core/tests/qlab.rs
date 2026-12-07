@@ -1444,3 +1444,131 @@ fn groups_nested_past_the_depth_limit_import_and_save() {
     let saved = save_show(&ws).expect("a converted workspace saves");
     load_show(&saved).unwrap();
 }
+
+/// Checklist (import part): a Fade or Reset aimed at a patch in QLab (`targetMode` 1, its patch
+/// in `uniqueIDForSettingsTargetMode`) is aimed at the patch it became; the Fade's cells of the
+/// patch's matrix become its patch levels (row 0 column 0 the master, a row's column 0 that cue
+/// output, row 0 a device output, the rest crosspoints). A patch the file lacks leaves it with
+/// none and a note; one aimed at an audio map (2) is a placeholder.
+#[test]
+fn fades_and_resets_aimed_at_a_patch_import_aimed_at_it() {
+    let mut top = Archive::new();
+    let device = top.dict_str(&[("outputChannels", V::Int(4))]);
+    let pid = top.string("P");
+    let p = top.object(
+        "AudioOutputPatch",
+        &[
+            ("uniqueID", pid),
+            ("cueOutputChannels", V::Int(2)),
+            ("deviceDescription", device),
+        ],
+    );
+    let patches = top.array(&[p]);
+    let audio = top.dict_str(&[("audioOutputPatches", patches)]);
+    let settings = top.dict_str(&[("Audio", audio)]);
+    let mut a = Archive::new();
+    let cell = |a: &mut Archive, row: i64, column: i64, gain: f64| {
+        a.object(
+            "LevelEntry",
+            &[
+                ("row", V::Int(row)),
+                ("column", V::Int(column)),
+                ("endValue", V::Real(gain)),
+                ("live", V::Bool(true)),
+            ],
+        )
+    };
+    let cells = [
+        cell(&mut a, 0, 0, 0.5),
+        cell(&mut a, 2, 0, 0.25),
+        cell(&mut a, 1, 2, 1.0),
+        cell(&mut a, 0, 3, 0.5),
+    ];
+    let keys: Vec<(V, V)> = cells
+        .iter()
+        .enumerate()
+        .map(|(i, c)| (a.string(&format!("{i}")), *c))
+        .collect();
+    let entries = a.dict(&keys);
+    let fade = a.object("FadeFunction", &[("entries", entries)]);
+    let (n1, n2, n3, p_id, q_id) = (
+        a.string("F1"),
+        a.string("R1"),
+        a.string("F2"),
+        a.string("P"),
+        a.string("Q"),
+    );
+    let on_patch = qcue(
+        &mut a,
+        "FadeCue",
+        "f1",
+        &[
+            ("number", n1),
+            ("targetMode", V::Int(1)),
+            ("uniqueIDForSettingsTargetMode", p_id),
+            ("fade", fade),
+        ],
+    );
+    let reset = qcue(
+        &mut a,
+        "ResetCue",
+        "r1",
+        &[
+            ("number", n2),
+            ("targetMode", V::Int(1)),
+            ("uniqueIDForSettingsTargetMode", q_id),
+        ],
+    );
+    let map = qcue(
+        &mut a,
+        "FadeCue",
+        "f2",
+        &[("number", n3), ("targetMode", V::Int(2))],
+    );
+    let file = qlab_file(
+        "patch targets",
+        top,
+        Some(settings),
+        a,
+        vec![("Main", vec![on_patch, reset, map])],
+    );
+    let import = read(&file).unwrap();
+    let ws = &import.workspace;
+    let patch = ws.patches[0].id;
+    let fade = &by_number(ws, "F1").kind;
+    assert_eq!(fade.target_type(), TargetType::Patch);
+    assert_eq!(fade.target_patch(), Some(patch));
+    let CueKind::Fade { patch_levels, .. } = fade else {
+        panic!("{fade:?}");
+    };
+    let db = |g: f64| 20.0 * g.log10();
+    let close = |a: Option<f64>, b: f64| a.is_some_and(|a| (a - b).abs() < 1e-3);
+    assert!(close(patch_levels.master_db, db(0.5)), "{patch_levels:?}");
+    assert_eq!(patch_levels.output_db.len(), 2);
+    assert!(close(patch_levels.output_db[1], db(0.25)));
+    assert_eq!(patch_levels.output_db[0], None);
+    assert!(close(patch_levels.device_output_db[2], db(0.5)));
+    assert_eq!(
+        patch_levels.crosspoints,
+        vec![PatchCrosspoint {
+            output: 0,
+            device_output: 1,
+            db: 0.0
+        }]
+    );
+    let reset = &by_number(ws, "R1").kind;
+    assert_eq!(reset.target_type(), TargetType::Patch);
+    assert_eq!(reset.target_patch(), None);
+    assert!(
+        import
+            .report
+            .notes
+            .iter()
+            .any(|n| n.number == "R1" && n.kind == QlabNoteKind::Target)
+    );
+    assert!(
+        import.placeholders.iter().any(|p| p.qlab_id == "f2"),
+        "{:?}",
+        import.placeholders
+    );
+}

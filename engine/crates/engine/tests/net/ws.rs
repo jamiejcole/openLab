@@ -814,6 +814,7 @@ async fn meters_and_progress_are_relayed() {
         .try_send(ServerMessage::Progress {
             items: vec![],
             waits: vec![],
+            patches: vec![],
         })
         .unwrap();
     assert!(matches!(

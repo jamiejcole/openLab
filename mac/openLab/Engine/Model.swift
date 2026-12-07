@@ -116,7 +116,8 @@ struct Cue: Hashable, Sendable, Decodable {
             return address.isEmpty
                 ? "" : NetworkMessage.format(address: address, args: raw["kind"]?["args"]?.arrayValue ?? [])
         }
-        guard name.isEmpty, Self.namedAfterTarget.contains(kindType), depth < 8,
+        // One aimed at a patch keeps its cue target for later but is not named after it.
+        guard name.isEmpty, Self.namedAfterTarget.contains(kindType), depth < 8, !PatchTarget.isPatch(self),
             let id = raw["kind"]?["target"]?.stringValue.map({ ModelID($0) }), let target = lookup(id)
         else { return "" }
         var shown = target.displayName

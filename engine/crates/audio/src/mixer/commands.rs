@@ -13,8 +13,8 @@ use crate::gain::{Curve, Fade, sanitize_gain};
 use crate::plan::{MAX_SLICES, Plays};
 
 use super::{
-    Command, CommandKind, Event, FinishReason, GainTarget, Mixer, PENDING_CAPACITY, RejectReason,
-    Returned, SampleTime, ShapedRamp, Shared, Voice, VoiceId, VoiceStart,
+    Command, CommandKind, Event, FinishReason, GainTarget, Mixer, PENDING_CAPACITY, PatchRamp,
+    RejectReason, Returned, SampleTime, ShapedRamp, Shared, Voice, VoiceId, VoiceStart,
 };
 
 /// Audio-thread side of the queues back to the controller.
@@ -53,6 +53,10 @@ impl Outbox {
         self.hand_back(Returned::Shaped(ramp));
     }
 
+    fn give_back_patch(&mut self, ramp: Box<PatchRamp>) {
+        self.hand_back(Returned::Patch(ramp));
+    }
+
     fn hand_back(&mut self, item: Returned) {
         if let Err(PushError::Full(item)) = self.returns.push(item) {
             // The return queue is sized so this cannot happen while the controller drains it;
@@ -61,6 +65,7 @@ impl Outbox {
                 Returned::Start(start) => leak_start(start),
                 Returned::Gains(gains) => leak_gains(gains),
                 Returned::Shaped(ramp) => std::mem::forget(ramp),
+                Returned::Patch(ramp) => std::mem::forget(ramp),
             }
             self.shared.leaked_returns.fetch_add(1, Ordering::Relaxed);
         }
@@ -273,16 +278,56 @@ impl Mixer {
                 gain,
             } => {
                 let (o, d) = (usize::from(cue_output), usize::from(device_output));
+                let Mixer {
+                    patches, scratch, ..
+                } = self;
                 if o < self.cue_outputs
                     && d < outs
-                    && let Some(p) = self.patches.get_mut(usize::from(patch))
+                    && let Some(p) = patches.get_mut(usize::from(patch))
                     && !p.health.disabled
                     && let Some(g) = p.gains.get_mut(o * outs + d)
                 {
-                    g.ramp_to(sanitize_gain(gain), dezip, Curve::Linear);
+                    // From where it is, also part way along a patch Fade's own curve.
+                    let from = g.current_own(&mut scratch.shapes, &p.fade_shapes);
+                    g.ramp_shaped(from, sanitize_gain(gain), dezip, Curve::Linear, None);
                     p.dirty = true;
                     p.dirty_rows = p.dirty_rows.max(o + 1);
                 }
+            }
+            CommandKind::RampPatch(ramp) => {
+                let cue_outputs = self.cue_outputs;
+                let Mixer {
+                    patches,
+                    scratch,
+                    outbox,
+                    ..
+                } = self;
+                if let Some(p) = patches.get_mut(usize::from(ramp.patch))
+                    && !p.health.disabled
+                {
+                    let frames = ramp.frames.max(1);
+                    let slot = ramp.shape.as_ref().and_then(|s| p.own_shape(s));
+                    if ramp.shape.is_some() && slot.is_none() {
+                        outbox
+                            .shared
+                            .shapeless_ramps
+                            .fetch_add(1, Ordering::Relaxed);
+                    }
+                    for &(o, d, gain) in &*ramp.gains {
+                        let (o, d) = (usize::from(o), usize::from(d));
+                        if o >= cue_outputs || d >= outs {
+                            continue;
+                        }
+                        let Some(g) = p.gains.get_mut(o * outs + d) else {
+                            continue;
+                        };
+                        let from = g.current_own(&mut scratch.shapes, &p.fade_shapes);
+                        g.ramp_shaped(from, sanitize_gain(gain), frames, ramp.curve, slot);
+                        p.dirty = true;
+                        p.dirty_rows = p.dirty_rows.max(o + 1);
+                    }
+                }
+                self.outbox.give_back_patch(ramp);
             }
             CommandKind::SnapPatch { patch } => {
                 if let Some(p) = self.patches.get_mut(usize::from(patch))

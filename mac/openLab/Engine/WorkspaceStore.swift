@@ -55,6 +55,9 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
     /// the last move came before the `runtime` messages up to its `seq` (they travel separately).
     private var settleAt: [ModelID: UInt64] = [:]
     @Published private(set) var previewing: Set<ModelID> = []
+    /// The levels of each output patch a Fade cue has moved, as the engine last reported them (none:
+    /// every level at the patch's saved value). Runtime only: the patch in the model is unchanged.
+    @Published private(set) var livePatchLevels: [ModelID: [PatchLiveLevel]] = [:]
     /// Cues started since they were last reset: their rows show the second colour, if they have one.
     @Published private(set) var played: Set<ModelID> = []
     /// Each Playlist group's next child, by group: the list marks it on the group's box.
@@ -497,7 +500,9 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
             document = d
             // Another client (or the engine) changed it: the engine's word is the mode now.
             if engineChanged, d.showMode != showMode, !showModeUnsent { showMode = d.showMode }
-        case .progress(let items, let w):
+        case .progress(let items, let w, let moved):
+            let patchLevels = Dictionary(moved.map { ($0.patch, $0.levels) }, uniquingKeysWith: { $1 })
+            if patchLevels != livePatchLevels { livePatchLevels = patchLevels }
             let old = progress
             let oldPreviews = previews
             let oldWaits = waits
@@ -575,6 +580,8 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
             s.cueStates.map { ($0.cue, CueRunState(state: $0.state, reason: $0.reason)) }, uniquingKeysWith: { $1 })
         problems = Dictionary(s.problems.map { ($0.cue, $0.problems) }, uniquingKeysWith: { $1 })
         groupWarnings = Set(s.groupWarnings)
+        // The engine reports them again after a snapshot.
+        livePatchLevels = [:]
         playheads = Dictionary(s.playheads.compactMap { e in e.cue.map { (e.list, $0) } }, uniquingKeysWith: { $1 })
         engineHeads = playheads
         movesInFlight = [:]

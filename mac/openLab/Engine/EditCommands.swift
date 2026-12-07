@@ -127,6 +127,7 @@ enum WorkspaceKey: String, CaseIterable, Hashable, Sendable {
     case editPostWait = "edit_post_wait"
     case cycleContinue = "cycle_continue"
     case toggleFlag = "toggle_flag"
+    case cycleTargetType = "cycle_target_type"
 }
 
 /// The on/off switches of the workspace settings that are the engine's to store (`WorkspaceSetting`

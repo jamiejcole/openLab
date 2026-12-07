@@ -384,7 +384,7 @@ final class AppController {
         switch key {
         case .cell(let column): return list.beginEditFromKey(column)
         case .notes: return list.beginNotesFromKey()
-        case .cycleContinue, .toggleFlag: return list.performEditKey(key)
+        case .cycleContinue, .toggleFlag, .cycleTargetType: return list.performEditKey(key)
         }
     }
 

@@ -8,7 +8,7 @@
 
 use std::collections::BTreeSet;
 
-use crate::cue::{Cue, CueKind};
+use crate::cue::{Cue, CueKind, TargetType};
 use crate::fade_curve::{AudioDomain, RampCurve};
 use crate::fade_path::{FadePath, PathAxis, PathRamp};
 use crate::model::{CueId, Workspace};
@@ -77,6 +77,28 @@ impl CueEngine {
                 end: Some(end),
             };
         }
+        // Aimed at an output patch: its levels move, no cue's.
+        if ws
+            .find_cue(cue)
+            .is_some_and(|c| c.kind.target_type() == TargetType::Patch)
+        {
+            let level_curve =
+                RampCurve::of_fade(curve, curve.audio_domain, ws.settings.limits().min_db);
+            let patch = self.patch_fade_begin(cue, (seq, at, end, offset), cx);
+            if let Some(Slot::Active(run)) = self.slots.get_mut(&cue) {
+                run.fade = Some(FadeRun {
+                    ramps: Vec::new(),
+                    patch,
+                    targets: Vec::new(),
+                    stop_target: None,
+                    picture_curve: level_curve.clone(),
+                    curve: level_curve,
+                    retimed: false,
+                    taken_over: false,
+                });
+            }
+            return;
+        }
         // A cue with target problems never reaches its action (see `broken.rs`), so these only
         // act when the static problems are out of date: a model change the binary did not
         // signal (`model_changed`) inside a cue or group. They are also how the types say "no
@@ -109,6 +131,7 @@ impl CueEngine {
         };
         let mut fade = FadeRun {
             ramps: Vec::new(),
+            patch: None,
             targets: Vec::new(),
             stop_target: stop_target_when_done.then_some(target),
             curve: level_curve.clone(),
@@ -332,6 +355,9 @@ impl CueEngine {
                 level.owner = None;
             }
         }
+        if let Some(patch) = &fade.patch {
+            self.patch_fade_release(cue, seq, patch);
+        }
         self.unfade(cue, &fade, at, cx);
     }
 
@@ -346,6 +372,9 @@ impl CueEngine {
         keep: bool,
         cx: &mut Ctx,
     ) {
+        if let Some(patch) = &fade.patch {
+            self.patch_fade_hold((cue, seq), patch, at, keep, cx);
+        }
         for r in &fade.ramps {
             let Some(Slot::Active(run)) = self.slots.get_mut(&r.cue) else {
                 continue;
@@ -417,6 +446,15 @@ impl CueEngine {
         let length = end.saturating_sub(action_start).saturating_add(offset);
         let rate = self.config.sample_rate().get();
         let limits = cx.ws.settings.limits();
+        if let Some(patch) = &fade.patch {
+            self.patch_fade_resume(
+                (cue, seq),
+                patch,
+                (at, action_start, end, offset),
+                (fade.retimed, &fade.curve),
+                cx,
+            );
+        }
         let mut moving = BTreeSet::new();
         for r in &fade.ramps {
             let Some(Slot::Active(target)) = self.slots.get_mut(&r.cue) else {

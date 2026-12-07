@@ -649,6 +649,7 @@ impl RuntimeChange {
             | Action::PauseVoice { .. }
             | Action::ResumeVoice { .. }
             | Action::Ramp { .. }
+            | Action::PatchRamp { .. }
             | Action::Picture { .. }
             | Action::DevampVoice { .. }
             | Action::DuckVoice { .. }

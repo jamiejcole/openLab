@@ -627,6 +627,8 @@ struct Doc {
     last_progress: Option<SampleTime>,
     /// The loaded cues' places the last progress message carried.
     last_loaded: Vec<LoadedPoint>,
+    /// The live patch levels the last progress message carried.
+    last_patch_levels: Vec<openlab_core::protocol::PatchLiveLevels>,
     /// Where the voices of cues a lost device left paused stood when it went (`progress`'s
     /// values): their time is shown as a paused voice's, the loop pass and file position
     /// included. Kept while the cue shows the mark.
@@ -789,7 +791,8 @@ impl Control {
             pool.set_volume_of(volume);
         }
         let (cue_outputs, device_outputs) = (mixer.cue_outputs(), mixer.device_outputs());
-        let patches = Patches::new(config.mixer_patches, cue_outputs, device_outputs);
+        let dezip = openlab_audio::dezip_frames(mixer.sample_rate());
+        let patches = Patches::new(config.mixer_patches, cue_outputs, device_outputs, dezip);
         let name = match backend.device() {
             Some(d) => d.info().name.clone(),
             None => config
@@ -1352,6 +1355,7 @@ impl Doc {
             resend_warnings: false,
             last_progress: None,
             last_loaded: Vec::new(),
+            last_patch_levels: Vec::new(),
             lost_progress: Vec::new(),
             meters_live: false,
             waveforms: waveforms::Waveforms::default(),

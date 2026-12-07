@@ -36,6 +36,7 @@ out[d]       = dev[d] * global_master(t)
 - `Duck` is a second whole-voice gain, 1.0 at every start. At exactly 1.0 and not ramping it is skipped, so a voice no cue ducks pays nothing for it. It ramps evenly in dB (`DbParam`); the ramp's curve is not read.
 - `DuckCap` ramps like any gain (a voice's first cap is set at once; `MAX_GAIN` at every start) and bounds master x duck, per sample, while the duck boosts. It never takes a voice below its own master.
 | `SetPatchRouting { patch, cue_output, device_output, gain }` | one patch's cue-output to device-output gain; default is identity in every patch (AUD-07) |
+| `RampPatch(Box<PatchRamp>)` | a patch Fade: `(cue output, device output, gain)` entries of one matrix ramp together from where each is, over `frames` on `curve` or the Fade's `FadeShape` in one of the patch's `PATCH_SHAPES` (2) slots (`Patch::own_shape`; all slots taken: `curve`, counted in `shapeless_ramps`). Bad entries and patches are ignored; the box returns. Gains are read through the slots (`current_own`, `fill_own`), so `SetPatchRouting` mid-ramp starts where it is |
 | `SnapPatch { patch }` | the matrix takes the gains its routing is ramping to at once. Used for a matrix just given to a patch that nothing plays through, so a cue started on that sample is heard at its level on that patch's outputs only. Unknown patch ignored |
 | `MoveVoice { voice, patch }` | moves a playing voice to another patch matrix |
 | `SetMaster { gain }` | the mixer's own master. The control loop never sends it (no global master, PB-11) |

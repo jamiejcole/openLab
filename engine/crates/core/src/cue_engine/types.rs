@@ -732,6 +732,19 @@ pub enum Action {
         frames: SampleTime,
         curve: RampCurve,
     },
+    /// Move one level of output patch `patch` (a Fade cue aimed at it) to `gain` (linear) over
+    /// `frames` samples from sample `at` with `curve`, from where it is on `at`; every cue
+    /// playing through the patch is heard at it. `None`: the patch's saved level again (a Reset,
+    /// an edit of that level). `frames` 0 is the de-zipper. Runtime only: the model's patch is
+    /// not changed.
+    PatchRamp {
+        patch: crate::model::PatchId,
+        at: SampleTime,
+        param: super::PatchParam,
+        gain: Option<f32>,
+        frames: SampleTime,
+        curve: RampCurve,
+    },
     /// Move one value of the run's picture (a Video cue's, VID-05) from `from` on `at` to `to`
     /// over `frames` samples with `curve` (0 frames: `to` from `at`), or along `path` (then `to`
     /// is its end); a `Rotation` value is the angle of `turn`, the picture's orientation being

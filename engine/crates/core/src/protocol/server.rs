@@ -84,6 +84,12 @@ pub enum ServerMessage {
         items: Vec<ProgressItem>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         waits: Vec<WaitProgress>,
+        /// Every output patch a Fade cue aimed at it has moved, with each level it moved as it
+        /// is now (CT-10; the patch in the workspace is not changed). In every progress message
+        /// while there are any, and in one of its own when they change. Absent: none, every
+        /// patch is at its saved levels.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        patches: Vec<PatchLiveLevels>,
     },
     /// Peak levels, at most 30 Hz, only while something plays.
     Meters {
@@ -1011,6 +1017,61 @@ pub struct ProgressItem {
     pub position: Option<f64>,
 }
 
+/// The levels of one output patch a Fade cue has moved ([`ServerMessage::Progress`]).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PatchLiveLevels {
+    pub patch: PatchId,
+    pub levels: Vec<PatchLiveLevel>,
+}
+
+/// One moved level of a patch, in dB (`-120`: silent); outputs 0-based.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "level", rename_all = "snake_case")]
+pub enum PatchLiveLevel {
+    Master {
+        db: f64,
+    },
+    Output {
+        output: u32,
+        db: f64,
+    },
+    Crosspoint {
+        output: u32,
+        device_output: u32,
+        db: f64,
+    },
+    DeviceOutput {
+        device_output: u32,
+        db: f64,
+    },
+}
+
+impl PatchLiveLevel {
+    /// Level `param` of a patch at linear gain `gain`.
+    pub fn of(param: crate::PatchParam, gain: f32) -> Self {
+        let db = if gain.is_finite() && gain > 0.0 {
+            (20.0 * f64::from(gain).log10()).clamp(crate::SILENCE_DB, crate::MAX_DB)
+        } else {
+            crate::SILENCE_DB
+        };
+        match param {
+            crate::PatchParam::Master => Self::Master { db },
+            crate::PatchParam::Output(output) => Self::Output { output, db },
+            crate::PatchParam::Crosspoint {
+                output,
+                device_output,
+            } => Self::Crosspoint {
+                output,
+                device_output,
+                db,
+            },
+            crate::PatchParam::DeviceOutput(device_output) => {
+                Self::DeviceOutput { device_output, db }
+            }
+        }
+    }
+}
+
 /// A pre-wait or post-wait counting down, in seconds. A cue can have both an action item and a
 /// post-wait at once.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -1065,7 +1126,7 @@ impl ServerMessage {
     pub fn sanitise(&mut self) {
         let clean = |v: f64| if v.is_finite() && v > 0.0 { v } else { 0.0 };
         match self {
-            Self::Progress { items, waits } => {
+            Self::Progress { items, waits, .. } => {
                 for item in items {
                     item.elapsed = clean(item.elapsed);
                     item.remaining = item.remaining.map(clean);
