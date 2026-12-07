@@ -759,6 +759,243 @@ fn auto_number_with_huge_neighbours_still_answers() {
     assert!(after_number(&["1"], "1", 1e-9).is_some());
 }
 
+/// The number a new cue made at `at` in `ws` gets.
+fn number_made_at(mut ws: Workspace, at: Position) -> Option<String> {
+    ws.apply(Command::AddCue {
+        at,
+        cue: memo(99),
+        auto_number: true,
+    })
+    .unwrap();
+    number(&ws, 99)
+}
+
+/// The neighbours are read in the order the list shows its cues, a group before its children:
+/// at the top of a group the group itself is before, at its end its last child is, and after a
+/// group the cue after it is after; an unnumbered group is looked past.
+#[test]
+fn auto_number_reads_its_neighbours_through_groups() {
+    let ws = || {
+        workspace(vec![
+            numbered(1, "1", CueKind::Memo),
+            numbered(2, "2", group(vec![numbered(3, "2.5", CueKind::Memo)])),
+            numbered(4, "3", CueKind::Memo),
+        ])
+    };
+    assert_eq!(number_made_at(ws(), pos(None, 1)).as_deref(), Some("1.5"));
+    assert_eq!(
+        number_made_at(ws(), pos(Some(2), 0)).as_deref(),
+        Some("2.1")
+    );
+    assert_eq!(
+        number_made_at(ws(), pos(Some(2), 1)).as_deref(),
+        Some("2.6")
+    );
+    assert_eq!(number_made_at(ws(), pos(None, 2)).as_deref(), Some("2.6"));
+    let nested = || {
+        workspace(vec![
+            numbered(1, "1", CueKind::Memo),
+            numbered(
+                2,
+                "2",
+                group(vec![cue(5, group(vec![numbered(6, "2.2", CueKind::Memo)]))]),
+            ),
+            numbered(4, "3", CueKind::Memo),
+        ])
+    };
+    assert_eq!(
+        number_made_at(nested(), pos(Some(5), 0)).as_deref(),
+        Some("2.1")
+    );
+    assert_eq!(
+        number_made_at(nested(), pos(Some(5), 1)).as_deref(),
+        Some("2.7")
+    );
+    assert_eq!(
+        number_made_at(nested(), pos(Some(2), 1)).as_deref(),
+        Some("2.7")
+    );
+}
+
+/// Every place in a list of nested groups, numbered and not, gets the number the list's order
+/// gives it: the nearest numbered cue before and after the place in the flattened list.
+#[test]
+fn auto_number_at_every_place_follows_the_flattened_list() {
+    let n = |id: u128, number: &str, kind: CueKind| {
+        if number == "-" {
+            cue(id, kind)
+        } else {
+            numbered(id, number, kind)
+        }
+    };
+    let memo_n = |id: u128, number: &str| n(id, number, CueKind::Memo);
+    let ws = workspace(vec![
+        memo_n(1, "-"),
+        n(
+            2,
+            "2",
+            group(vec![
+                memo_n(3, "-"),
+                n(4, "-", group(vec![memo_n(5, "2.4"), memo_n(6, "-")])),
+                n(7, "2.8", group(vec![])),
+            ]),
+        ),
+        n(8, "-", group(vec![memo_n(9, "-")])),
+        memo_n(10, "5"),
+        n(11, "-", group(vec![])),
+    ]);
+    let flat: Vec<&Cue> = openlab_core::descendants(&ws.cue_lists[0].cues).collect();
+    let value = |c: &&Cue| c.number.as_deref().and_then(|t| t.parse::<f64>().ok());
+    let mut places: Vec<(Option<u128>, usize)> = (0..=5).map(|i| (None, i)).collect();
+    for (group_id, len) in [(2, 3), (4, 2), (7, 0), (8, 1), (11, 0)] {
+        places.extend((0..=len).map(|i| (Some(group_id), i)));
+    }
+    for (parent, index) in places {
+        let container: &[Cue] = match parent {
+            None => &ws.cue_lists[0].cues,
+            Some(p) => ws.find_cue(cue_id(p)).unwrap().children(),
+        };
+        // Where the place is in the flattened list: before the cue at `index`, or after the
+        // container's last cue (or the group itself when it is empty).
+        let place = match container.get(index) {
+            Some(c) => flat.iter().position(|f| f.id == c.id).unwrap(),
+            None => match parent {
+                None => flat.len(),
+                Some(p) => {
+                    let at = flat.iter().position(|f| f.id == cue_id(p)).unwrap();
+                    at + openlab_core::descendants(std::slice::from_ref(flat[at])).count()
+                }
+            },
+        };
+        let before = flat[..place].iter().rev().find_map(value).unwrap_or(0.0);
+        let after = flat[place..].iter().find_map(value);
+        let got = number_made_at(ws.clone(), pos(parent, index));
+        let expected = [1.0, 0.5, 0.1]
+            .into_iter()
+            .map(|step| before + step)
+            .find(|v| after.is_none_or(|a| *v < a - 1e-9))
+            .map(|v| format!("{}", (v * 1000.0).round() / 1000.0));
+        assert_eq!(
+            got, expected,
+            "at {parent:?} {index}: before {before}, after {after:?}"
+        );
+    }
+}
+
+/// A drop of many files is one transaction of adds, each auto-numbered: each is numbered from the
+/// ones added before it, a number one of them took is never taken again, and a duplicate id or
+/// number among them refuses the whole transaction and leaves the workspace as it was. Undo and
+/// redo give back the same cues.
+#[test]
+fn a_transaction_of_many_adds_numbers_each_from_the_last_and_refuses_a_repeat() {
+    let mut ws = list_of(&["1", "2"]);
+    let adds = |ids: std::ops::Range<u128>| Command::Transaction {
+        commands: ids
+            .enumerate()
+            .map(|(i, n)| Command::AddCue {
+                at: pos(None, 2 + i),
+                cue: memo(n),
+                auto_number: true,
+            })
+            .collect(),
+    };
+    let mut history = History::new();
+    history.execute(&mut ws, adds(10..15)).unwrap();
+    let numbers: Vec<_> = (10..15).map(|n| number(&ws, n).unwrap()).collect();
+    assert_eq!(numbers, ["3", "4", "5", "6", "7"]);
+    assert_clean(&ws);
+    let after = ws.clone();
+    let before = ws.clone();
+    // A number an add gave, and one a renumber between the adds gave, are both taken.
+    let add_numbered = |n: u128, number: &str| Command::AddCue {
+        at: pos(None, 0),
+        cue: numbered(n, number, CueKind::Memo),
+        auto_number: false,
+    };
+    let renumber = |n: u128, number: &str| Command::SetCueNumbers {
+        numbers: vec![NumberAssignment {
+            id: cue_id(n),
+            number: Some(number.into()),
+        }],
+    };
+    for repeat in ["0.5", "0.7"] {
+        let mixed = Command::Transaction {
+            commands: vec![
+                Command::AddCue {
+                    at: pos(None, 0),
+                    cue: memo(20),
+                    auto_number: true,
+                },
+                Command::Paste {
+                    at: pos(None, 0),
+                    cues: vec![numbered(21, "0.9", CueKind::Memo)],
+                },
+                renumber(1, "0.7"),
+                add_numbered(22, repeat),
+            ],
+        };
+        let refused = history.execute(&mut ws, mixed).unwrap_err();
+        assert!(
+            matches!(
+                refused,
+                CommandError::InTransaction { index: 3, ref source }
+                    if matches!(**source, CommandError::DuplicateNumber { ref number, .. } if number == repeat)
+            ),
+            "{refused:?}"
+        );
+        assert_eq!(bytes(&ws), bytes(&before));
+    }
+    // The same id twice in one run of adds.
+    let twice = Command::Transaction {
+        commands: vec![
+            Command::AddCue {
+                at: pos(None, 0),
+                cue: memo(30),
+                auto_number: true,
+            },
+            Command::AddCue {
+                at: pos(None, 0),
+                cue: memo(30),
+                auto_number: true,
+            },
+        ],
+    };
+    let refused = history.execute(&mut ws, twice).unwrap_err();
+    assert!(
+        matches!(
+            refused,
+            CommandError::InTransaction { index: 1, ref source }
+                if matches!(**source, CommandError::DuplicateCueId(id) if id == cue_id(30))
+        ),
+        "{refused:?}"
+    );
+    assert_eq!(bytes(&ws), bytes(&before));
+    // A number a renumber between the adds let go of is free again.
+    let freed = Command::Transaction {
+        commands: vec![
+            Command::AddCue {
+                at: pos(None, 0),
+                cue: memo(40),
+                auto_number: true,
+            },
+            renumber(2, "2b"),
+            add_numbered(41, "2"),
+        ],
+    };
+    history.execute(&mut ws, freed).unwrap();
+    assert_eq!(number(&ws, 41).as_deref(), Some("2"));
+    assert_clean(&ws);
+    let freed = ws.clone();
+    assert!(history.undo(&mut ws).unwrap());
+    assert_eq!(ws, after);
+    assert!(history.undo(&mut ws).unwrap());
+    assert_eq!(ws, list_of(&["1", "2"]));
+    assert!(history.redo(&mut ws).unwrap());
+    assert_eq!(ws, after);
+    assert!(history.redo(&mut ws).unwrap());
+    assert_eq!(ws, freed);
+}
+
 /// With auto-numbering off a cue made with `auto_number` keeps the number it has (none for a
 /// new cue); paste and the clipboard never number.
 #[test]

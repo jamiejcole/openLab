@@ -60,6 +60,8 @@ Variants are in `command.rs` / `command_model.rs`; only non-obvious rules here.
 | `SetWorkspaceSetting`, `AddOscPasscode`, `RemoveOscPasscode`, `SetOscRights` | `references/settings-hotkeys-volume.md` (settings) and below (passcodes). |
 | Patch, network patch, cue list commands | Below. |
 
+A run of `AddCue`/`Paste` in a `Transaction` is checked against one index of the show's ids and numbers (`Taken`), collected once and kept up to date by the adds (any other command drops it); an auto number reads only the cues near its place. So a drop of many files costs its size, not its size times the show's.
+
 `Position { list, parent, index }`: `parent` is `None` for the top level. `index` counts the cues already there (after taking out the moved cue, when moving).
 
 **`SetCueProperty`.** `CueProperty` names the simple fields (name, notes, colour, second colour, flagged, armed, auto-load, skip if disarmed, waits, continue mode, triggers (the hotkey and its on/off switch), fade and stop others (its time judged as a pre-wait is), duck or boost others (dB -120 to +12, time as a pre-wait), target, group mode, ...), the whole `Kind` (never to or from Group), or `KindFields`.
