@@ -4897,3 +4897,63 @@ fn a_warp_drag_is_one_undo_step() {
     assert!(history.redo(&mut work).unwrap());
     assert_eq!(warp_of(&work, 0), last);
 }
+
+/// Regression: undo after a Perspective drag puts a Bézier curve made earlier back exactly, not
+/// with its handles straightened (an undo restores, it does not edit).
+#[test]
+fn undo_of_a_warp_on_a_perspective_route_brings_back_a_bezier_curve_exactly() {
+    let mut work = two_route_workspace();
+    let mut history = History::new();
+    let kind = |value| route_prop(1, RouteProperty::WarpKind { value });
+    history.execute(&mut work, kind(WarpKind::Bezier)).unwrap();
+    let mut curve = Warp::identity(1, 1);
+    curve.points[1] = [333_333, 200_000];
+    history
+        .execute(
+            &mut work,
+            region_prop(
+                1,
+                1,
+                RegionProperty::Warp {
+                    value: Some(curve.clone()),
+                },
+            ),
+        )
+        .unwrap();
+    assert_eq!(
+        warp_of(&work, 0),
+        Some(curve.clone()),
+        "Bézier keeps the handle"
+    );
+    history
+        .execute(&mut work, kind(WarpKind::Perspective))
+        .unwrap();
+    let mut dragged = curve.clone();
+    dragged.points[3] = [900_000, 100_000];
+    history
+        .execute(
+            &mut work,
+            region_prop(
+                1,
+                1,
+                RegionProperty::Warp {
+                    value: Some(dragged),
+                },
+            ),
+        )
+        .unwrap();
+    assert_ne!(
+        warp_of(&work, 0).map(|w| w.points[1]),
+        Some(curve.points[1]),
+        "straightened"
+    );
+    assert!(history.undo(&mut work).unwrap());
+    assert_eq!(
+        warp_of(&work, 0),
+        Some(curve.clone()),
+        "the curve back exactly"
+    );
+    assert!(history.undo(&mut work).unwrap());
+    assert!(history.redo(&mut work).unwrap());
+    assert_eq!(warp_of(&work, 0), Some(curve));
+}

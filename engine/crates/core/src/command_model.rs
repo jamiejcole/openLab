@@ -1517,6 +1517,7 @@ fn set_region_property(
     stage: StageId,
     id: RegionId,
     property: &RegionProperty,
+    restoring: bool,
 ) -> Result<Inverse, CommandError> {
     let (s, r) = region_on(ws, stage, id)?;
     if let RegionProperty::Route { value } = property
@@ -1568,8 +1569,10 @@ fn set_region_property(
             return Err(CommandError::InvalidValue(why));
         }
         // A route that draws only the nodes keeps the handles on straight lines between them, so a
-        // later Bézier starts from the shape the operator saw.
-        if matches!(property, RegionProperty::Warp { .. }) && kind != WarpKind::Bezier {
+        // later Bézier starts from the shape the operator saw. An undo or redo puts back exactly
+        // what was there (a Bézier curve kept while the route drew Perspective).
+        if matches!(property, RegionProperty::Warp { .. }) && kind != WarpKind::Bezier && !restoring
+        {
             warp.straighten();
         }
     }
@@ -1913,7 +1916,7 @@ pub(crate) fn apply_model(
             stage,
             id,
             property,
-        } => set_region_property(ws, *stage, *id, property),
+        } => set_region_property(ws, *stage, *id, property, restoring),
         Command::AddCueList { index, id, name } => add_cue_list(ws, *index, *id, name, restoring),
         Command::RemoveCueList { id } => remove_cue_list(ws, *id),
         Command::MoveCueList { id, index } => list_index(ws, *id).and_then(|from| {
