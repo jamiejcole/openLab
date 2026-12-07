@@ -1956,6 +1956,7 @@ fn region(n: u128, route: Option<u128>, bounds: (u32, u32, u32, u32)) -> Region 
         width: bounds.2,
         height: bounds.3,
         blend: Default::default(),
+        warp: None,
     }
 }
 
@@ -2356,4 +2357,71 @@ fn bad_blends_gamma_and_mask_in_a_file_load_repaired_with_a_warning_each() {
     assert!(text.contains("\"blend_gamma\":0.0"), "{text}");
     let text = text.replace("\"blend_gamma\":0.0", "\"blend_gamma\":\"x\"");
     assert!(load_show(&text).is_err());
+}
+
+/// VID-08: a show file whose warps are damaged opens: a warp of the wrong shape or type, one
+/// whose numbers are out of range, an unknown warp type, and warps past the workspace's limit
+/// are each dropped (the region unwarped) or repaired with a warning; a good warp and the route's
+/// kind are kept through save and reopen.
+#[test]
+fn a_damaged_warp_in_a_file_is_dropped_with_a_warning_and_the_show_opens() {
+    let mut ws = workspace(vec![]);
+    let mut linear = route(1, 1920, 1080);
+    linear.warp = WarpKind::Linear;
+    ws.routes = vec![linear, route(2, 1920, 1080)];
+    let mut s = stage(1, 1920, 1080);
+    let mut good = Warp::identity(2, 1);
+    good.points[3] = [600_000, 100_000];
+    good.straighten();
+    s.regions = (0..10u128)
+        .map(|n| region(n + 1, Some(1), (0, 0, 1920, 1080)))
+        .collect();
+    s.regions[0].warp = Some(good.clone());
+    // Regions 6 to 10 each at the finest mesh: the fifth of them is past the limit.
+    for r in &mut s.regions[5..] {
+        r.warp = Some(Warp::identity(32, 32));
+    }
+    ws.stages = vec![s];
+    let mut file: serde_json::Value = serde_json::from_str(&show_text(&ws)).unwrap();
+    let regions = file["workspace"]["stages"][0]["regions"]
+        .as_array_mut()
+        .unwrap();
+    regions[1]["warp"] = serde_json::json!({"columns": 3, "rows": 1, "points": []});
+    regions[2]["warp"] = serde_json::json!("bent");
+    regions[3]["warp"] = serde_json::json!({"columns": 1, "rows": 1, "points": [[-5, 0]]});
+    regions[4]["warp"] =
+        serde_json::json!({"columns": 1, "rows": 1, "points": vec![[2_000_000u32, 0]; 16]});
+    file["workspace"]["routes"][1]["warp"] = serde_json::json!("spherical");
+    let loaded = load_show(&file.to_string()).unwrap();
+    let w = &loaded.workspace;
+    let regions = &w.stages[0].regions;
+    assert_eq!(regions[0].warp, Some(good), "the good warp is kept");
+    for r in &regions[1..5] {
+        assert_eq!(r.warp, None);
+    }
+    assert!(regions[5..9].iter().all(|r| r.warp.is_some()));
+    assert_eq!(regions[9].warp, None, "past the limit");
+    assert_eq!(w.routes[0].warp, WarpKind::Linear);
+    assert_eq!(w.routes[1].warp, WarpKind::Perspective);
+    let sid = StageId(uuid::Uuid::from_u128(1));
+    let gid = |n| RegionId(uuid::Uuid::from_u128(n));
+    let got: Vec<IssueKind> = loaded.warnings.iter().map(|w| w.kind.clone()).collect();
+    let mut expected: Vec<IssueKind> = [2, 3, 4, 5, 10]
+        .into_iter()
+        .map(|n| IssueKind::RegionWarp {
+            stage: sid,
+            region: gid(n),
+        })
+        .collect();
+    expected.push(IssueKind::RouteWarp {
+        route: RouteId(uuid::Uuid::from_u128(2)),
+    });
+    assert_eq!(got.len(), expected.len(), "{got:?}");
+    for kind in expected {
+        assert!(got.contains(&kind), "{kind:?} in {got:?}");
+    }
+    // Saved and reopened: the same warps and kinds, nothing to repair.
+    let again = load_show(&save_show(w).unwrap()).unwrap();
+    assert!(again.warnings.is_empty(), "{:?}", again.warnings);
+    assert_eq!(&again.workspace, w);
 }

@@ -3985,4 +3985,523 @@ extension VideoSettingsTests {
         let v1 = await displayColours("V1", [[0.0005, 0.3]])
         XCTAssertNotEqual(Array(v1[0].prefix(3)), [255, 255, 255])
     }
+
+    // MARK: D. The Warping tab (#889 part 2, VID-08)
+
+    /// Stage 1 at 3840 x 1080 with A (its left half) on Output 1 shown on V1 and B (its right half)
+    /// on `bRoute` (default Output 2 on V2), the stage showing its test card; the editor open on its
+    /// Warping tab with its canvas laid out.
+    private func openWarping(bRoute: String? = nil) async throws
+        -> (Rig, StageEditorWindowController, WorkspaceSettingsWindowController)
+    {
+        let (rig, sc) = try await openRouted(
+            routes: [(route1, "Output 1", 1920, 1080), (route2, "Output 2", 1280, 720)], width: 3840,
+            regions: [(regionA, route1, 0, 1920), (regionB, bRoute ?? route2, 1920, 1920)],
+            displays: [(route1, "V1"), (route2, "V2")])
+        _ = await rig.client.send({ .request(id: $0, .stageTestCard(stage: ModelID(self.stageA), frame: 5)) })
+        let editor = sc.openStageEditor(ModelID(stageA))
+        editor.presentsDialogs = false
+        await editorSettled(sc, editor) { editor.regionRows.count == 2 }
+        editor.tabControl.selectedSegment = 1
+        editor.tabChosen()
+        editor.window?.contentView?.layoutSubtreeIfNeeded()
+        editor.layoutCanvas()
+        await editorSettled(sc, editor) { editor.warping.canvas.regions.count == (bRoute == self.route1 ? 2 : 1) }
+        return (rig, editor, sc)
+    }
+
+    /// Region `i`'s warp as the engine holds it.
+    private func warp(_ editor: StageEditorWindowController, _ i: Int) -> RegionWarp {
+        RegionWarp(json: editor.regions[i].warp) ?? .identity()
+    }
+
+    /// One drag on the Warping canvas from route pixel `from` to `to`.
+    private func dragWarp(
+        _ editor: StageEditorWindowController, from: (Double, Double), to: (Double, Double), snapping: Bool = false,
+        fine: Bool = false, option: Bool = false
+    ) {
+        let c = editor.warping.canvas
+        c.pointerDown(at: c.viewPoint(x: from.0, y: from.1), option: option)
+        for i in 1...3 {
+            let f = Double(i) / 3
+            c.pointerDragged(
+                to: c.viewPoint(x: from.0 + (to.0 - from.0) * f, y: from.1 + (to.1 - from.1) * f), snapping: snapping,
+                fine: fine)
+        }
+        c.pointerUp(at: c.viewPoint(x: to.0, y: to.1), snapping: snapping, fine: fine)
+    }
+
+    /// A one-cell warp with its corners at these route fractions.
+    private func quad(_ tl: CGPoint, _ tr: CGPoint, _ bl: CGPoint, _ br: CGPoint) -> RegionWarp {
+        var w = RegionWarp.identity()
+        for (i, p) in [(0, tl), (3, tr), (12, bl), (15, br)] { w = WarpGesture.move(w, .perspective, point: i, to: p) }
+        return w
+    }
+
+    private func setWarp(_ rig: Rig, _ region: String, _ w: RegionWarp) async {
+        guard
+            case .success = await rig.store.send(
+                command: .setRegionWarp(stage: ModelID(stageA), ModelID(region), w.json))
+        else { return XCTFail("warp refused") }
+    }
+
+    /// The colour the Warping canvas draws at route pixel `(x, y)`.
+    private func canvasColour(_ editor: StageEditorWindowController, _ x: Double, _ y: Double) throws -> NSColor {
+        let c = editor.warping.canvas
+        let rep = try XCTUnwrap(c.bitmapImageRepForCachingDisplay(in: c.bounds))
+        c.cacheDisplay(in: c.bounds, to: rep)
+        let p = c.viewPoint(x: x, y: y)
+        let scale = CGFloat(rep.pixelsWide) / c.bounds.width
+        return try XCTUnwrap(rep.colorAt(x: Int(p.x * scale), y: Int(p.y * scale))?.usingColorSpace(.sRGB))
+    }
+
+    /// Probes over V1: the four corners just inside, the middle and a 3 x 3 grid between.
+    private var warpProbes: [[Double]] {
+        [[0.02, 0.02], [0.98, 0.02], [0.02, 0.98], [0.98, 0.98], [0.5, 0.5]]
+            + [0.3, 0.5, 0.7].flatMap { y in [0.3, 0.5, 0.7].map { [$0, y] } }
+    }
+
+    /// Open the tab: Warping keeps the region table; the box shows the middle, no point (dashes)
+    /// and a 1 x 1 mesh; both resets; the type pop-up (Perspective, Linear, Bézier), the links menu,
+    /// the guide lines (1x1 to 4x4, 4x4 chosen) and the scale; the canvas draws the route grey,
+    /// A in its colour outlined yellow with four corner points. Layout and back keeps the region;
+    /// a region on no route says so and takes no edit.
+    func testWarpingOpenTheTab() async throws {
+        let (rig, editor, sc) = try await openWarping()
+        let tab = editor.warping
+        XCTAssertEqual(editor.regionRows.count, 2, "the table stays")
+        XCTAssertTrue(editor.canvasScroll.isHidden)
+        XCTAssertFalse(tab.scroll.isHidden)
+        XCTAssertEqual(tab.heading.stringValue, String(format: loc("stageEditor.regionHeading"), "A"))
+        XCTAssertEqual([tab.centreXField.stringValue, tab.centreYField.stringValue], ["0", "0"])
+        XCTAssertEqual([tab.pointXField.stringValue, tab.pointYField.stringValue], ["—", "—"])
+        XCTAssertEqual([tab.columnsLabel.stringValue, tab.rowsLabel.stringValue], ["1", "1"])
+        XCTAssertEqual(
+            [tab.stageSizeButton.title, tab.routeSizeButton.title],
+            [loc("stageEditor.warp.stageSize"), loc("stageEditor.warp.routeSize")])
+        XCTAssertEqual(
+            tab.kindPopup.itemTitles,
+            [
+                loc("stageEditor.warp.kind.perspective"), loc("stageEditor.warp.kind.linear"),
+                loc("stageEditor.warp.kind.bezier"),
+            ])
+        XCTAssertEqual(tab.kindPopup.indexOfSelectedItem, 0)
+        XCTAssertEqual(
+            Array(tab.linkMenu.itemTitles.dropFirst()), [loc("stageEditor.warp.link"), loc("stageEditor.warp.unlink")])
+        XCTAssertEqual(tab.guidesPopup.itemTitles.count, 16)
+        XCTAssertEqual(tab.guidesPopup.itemTitles.first, "1×1")
+        XCTAssertEqual(tab.guidesPopup.titleOfSelectedItem, "4×4")
+        XCTAssertEqual(editor.scalePopup.titleOfSelectedItem, loc("stageEditor.scale.fit"))
+        XCTAssertEqual(tab.routeLabel.stringValue.hasPrefix("Output 1"), true)
+        XCTAssertEqual(tab.canvas.routeSize, NSSize(width: 1920, height: 1080))
+        XCTAssertEqual(tab.canvas.shownPoints.count, 4, "four corner points")
+        // Drawn: A in its colour over the route; the top-left point, picked by W, filled yellow.
+        tab.canvas.keyDown(
+            with: try XCTUnwrap(
+                NSEvent.keyEvent(
+                    with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil,
+                    characters: "w", charactersIgnoringModifiers: "w", isARepeat: false, keyCode: 13)))
+        XCTAssertEqual(tab.selectedPoint, 0)
+        let middle = try canvasColour(editor, 960, 700)
+        XCTAssertGreaterThan(middle.blueComponent, middle.redComponent + 0.2, "A's blue")
+        let corner = try canvasColour(editor, 2, 2)
+        XCTAssertGreaterThan(corner.redComponent, 0.8)
+        XCTAssertGreaterThan(corner.greenComponent, 0.6)
+        XCTAssertLessThan(corner.blueComponent, 0.3, "yellow")
+        // Pinned in, the route's raster shows grey where A no longer is.
+        await setWarp(
+            rig, regionA, quad(.init(x: 0, y: 0), .init(x: 0.5, y: 0.3), .init(x: 0, y: 1), .init(x: 1, y: 1)))
+        await editorSettled(sc, editor) { !self.warp(editor, 0).isIdentity }
+        let raster = try canvasColour(editor, 1800, 60)
+        XCTAssertEqual(raster.redComponent, raster.blueComponent, accuracy: 0.02, "grey")
+        // B chosen, Layout and back: B stays chosen, on Output 2.
+        editor.selectRegion(index: 1)
+        editor.tabControl.selectedSegment = 0
+        editor.tabChosen()
+        XCTAssertFalse(editor.canvasScroll.isHidden)
+        XCTAssertEqual(editor.canvas.selected, 1)
+        editor.tabControl.selectedSegment = 1
+        editor.tabChosen()
+        await editorSettled(sc, editor) { tab.canvas.routeSize == NSSize(width: 1280, height: 720) }
+        XCTAssertEqual(tab.heading.stringValue, String(format: loc("stageEditor.regionHeading"), "B"))
+        // A region on no route: the canvas says so, nothing is editable.
+        let id = ModelID(UUID().uuidString.lowercased())
+        _ = await rig.store.send(
+            command: .addRegion(
+                stage: ModelID(stageA), index: 2, id: id, route: nil,
+                bounds: RegionBounds(x: 0, y: 0, width: 500, height: 500)))
+        await editorSettled(sc, editor) { editor.regionRows.count == 3 }
+        editor.selectRegion(index: 2)
+        await editorSettled(sc, editor) { tab.canvas.message != nil }
+        XCTAssertEqual(tab.canvas.message, String(format: loc("stageEditor.warp.noRoute"), "C"))
+        for c in [tab.centreXField, tab.columnsStepper, tab.stageSizeButton, tab.kindPopup, tab.linkMenu] as [NSControl]
+        {
+            XCTAssertFalse(c.isEnabled, "\(c.accessibilityIdentifier())")
+        }
+        let undo = rig.store.document?.undoName
+        dragWarp(editor, from: (10, 10), to: (500, 500))
+        await editorSettled(sc, editor) { true }
+        XCTAssertEqual(rig.store.document?.undoName, undo, "no edit")
+        XCTAssertNil(editor.regions[2].warp)
+    }
+
+    /// Corner pin: A's top-right point dragged in → V1 shows the picture pinched there (black
+    /// beyond it) and the other corners as before; the point's fields show it and typing moves it;
+    /// it snaps to a guideline unless Command is held; Shift moves a tenth; one undo restores the
+    /// output exactly and redo repeats it.
+    func testWarpingCornerPin() async throws {
+        let (rig, editor, sc) = try await openWarping()
+        let tab = editor.warping
+        let before = await displayColours("V1", warpProbes)
+        dragWarp(editor, from: (1920, 0), to: (1500, 300))
+        await editorSettled(sc, editor) { self.warp(editor, 0).points[3] == CGPoint(x: 0.78125, y: 0.277778) }
+        XCTAssertEqual(rig.store.document?.undoName, "warp_region")
+        XCTAssertEqual([tab.pointXField.stringValue, tab.pointYField.stringValue], ["540", "240"])
+        let pinned = await displayColours("V1", warpProbes)
+        XCTAssertEqual(Array(pinned[1].prefix(3)), [0, 0, 0], "beyond the pinned corner: black")
+        XCTAssertEqual([pinned[0], pinned[2], pinned[3]], [before[0], before[2], before[3]], "the other corners stay")
+        XCTAssertNotEqual(pinned, before)
+        _ = await rig.store.undo()
+        await editorSettled(sc, editor) { self.warp(editor, 0).isIdentity }
+        await assertEventually("the unwarped picture back") {
+            await self.displayColours("V1", self.warpProbes) == before
+        }
+        _ = await rig.store.redo()
+        await editorSettled(sc, editor) { !self.warp(editor, 0).isIdentity }
+        await assertEventually("redone") { await self.displayColours("V1", self.warpProbes) == pinned }
+        // Typed: x 800 from the centre is 1760 from the left.
+        tab.pointXField.stringValue = "800"
+        tab.controlTextDidEndEditing(
+            Notification(name: NSControl.textDidEndEditingNotification, object: tab.pointXField))
+        await editorSettled(sc, editor) { abs(self.warp(editor, 0).points[3].x - 1760.0 / 1920) < 1e-6 }
+        // Snapping: near the 3/4 guideline (1440) it lands on it; with Command held it does not.
+        dragWarp(editor, from: (1760, 300), to: (1446, 300), snapping: true)
+        await editorSettled(sc, editor) { self.warp(editor, 0).points[3].x == 0.75 }
+        dragWarp(editor, from: (1440, 300), to: (1446, 300), snapping: false)
+        await editorSettled(sc, editor) { abs(self.warp(editor, 0).points[3].x - 1446.0 / 1920) < 1e-4 }
+        // Shift: a 100-pixel drag moves the point 10.
+        dragWarp(editor, from: (1446, 300), to: (1346, 300), fine: true)
+        await editorSettled(sc, editor) { abs(self.warp(editor, 0).points[3].x - 1436.0 / 1920) < 1e-4 }
+    }
+
+    /// Move and edge drags on a region pinned inside its route: inside moves it whole and the
+    /// middle follows; Option on a point moves it whole by that point; an edge moves both its
+    /// points, just inside an edge only across it; W A S D pick points; arrows step one pixel,
+    /// Shift ten; a typed middle moves the region; a drag past the raster is held at its edge.
+    func testWarpingMoveAndEdgeDrags() async throws {
+        let (rig, editor, sc) = try await openWarping()
+        let tab = editor.warping
+        let inset = quad(
+            .init(x: 0.25, y: 0.25), .init(x: 0.75, y: 0.25), .init(x: 0.25, y: 0.75), .init(x: 0.75, y: 0.75))
+        await setWarp(rig, regionA, inset)
+        await editorSettled(sc, editor) { self.warp(editor, 0) == inset }
+        func corners() -> [CGPoint] { [0, 3, 12, 15].map { self.warp(editor, 0).points[$0] } }
+        // Inside: the whole region moves 192 x 108 pixels (a tenth each way).
+        dragWarp(editor, from: (960, 540), to: (1152, 648))
+        await editorSettled(sc, editor) { abs(corners()[0].x - 0.35) < 1e-6 }
+        XCTAssertEqual(corners()[1].y, 0.35, accuracy: 1e-6)
+        XCTAssertEqual([tab.centreXField.stringValue, tab.centreYField.stringValue], ["192", "-108"])
+        // Option on the top-left point: the whole region moves by it.
+        dragWarp(editor, from: (672, 378), to: (480, 270), option: true)
+        await editorSettled(sc, editor) { abs(corners()[0].x - 0.25) < 1e-6 }
+        XCTAssertEqual(corners()[3].x, 0.75, accuracy: 1e-6, "the shape kept")
+        // The top edge dragged on it: both its points move, both ways.
+        dragWarp(editor, from: (960, 270), to: (1056, 162))
+        await editorSettled(sc, editor) { abs(corners()[0].y - 0.15) < 1e-6 }
+        XCTAssertEqual(corners()[0].x, 0.3, accuracy: 1e-6)
+        XCTAssertEqual(corners()[1].x, 0.8, accuracy: 1e-6)
+        XCTAssertEqual(corners()[2].y, 0.75, accuracy: 1e-6, "the bottom stays")
+        _ = await rig.store.undo()
+        await editorSettled(sc, editor) { abs(corners()[0].y - 0.25) < 1e-6 }
+        // Just inside the left edge: only across it.
+        dragWarp(editor, from: (480 + 40, 540), to: (480 - 56, 540 + 200))
+        await editorSettled(sc, editor) { abs(corners()[0].x - 0.2) < 1e-6 }
+        XCTAssertEqual(corners()[0].y, 0.25, accuracy: 1e-6)
+        XCTAssertEqual(corners()[2].x, 0.2, accuracy: 1e-6)
+        // Keys: W picks the top left first, D the top right, S the bottom right; arrows step it.
+        let c = tab.canvas
+        func key(_ chars: String, _ code: UInt16, _ flags: NSEvent.ModifierFlags = []) throws {
+            c.keyDown(
+                with: try XCTUnwrap(
+                    NSEvent.keyEvent(
+                        with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: 0,
+                        context: nil, characters: chars, charactersIgnoringModifiers: chars, isARepeat: false,
+                        keyCode: code)))
+        }
+        try key("w", 13)
+        XCTAssertEqual(tab.selectedPoint, 0)
+        try key("d", 2)
+        try key("s", 1)
+        XCTAssertEqual(tab.selectedPoint, 15)
+        try key("a", 0)
+        XCTAssertEqual(tab.selectedPoint, 12)
+        try key("w", 13)
+        XCTAssertEqual(tab.selectedPoint, 0)
+        let x0 = corners()[0].x
+        try key("", 124)
+        await editorSettled(sc, editor) { abs(corners()[0].x - (x0 + 1.0 / 1920)) < 2e-6 }
+        try key("", 124, .shift)
+        await editorSettled(sc, editor) { abs(corners()[0].x - (x0 + 11.0 / 1920)) < 2e-6 }
+        // A typed middle moves the region.
+        tab.centreXField.stringValue = "0"
+        tab.controlTextDidEndEditing(
+            Notification(name: NSControl.textDidEndEditingNotification, object: tab.centreXField))
+        await editorSettled(sc, editor) { tab.centreXField.stringValue == "0" }
+        // Far past the raster: held inside it, nothing refused.
+        dragWarp(editor, from: (960, 540), to: (-5000, -5000))
+        await editorSettled(sc, editor, "held at the raster's corner") {
+            let w = self.warp(editor, 0)
+            return w.points.map(\.x).min() == 0 && w.points.map(\.y).min() == 0
+        }
+        XCTAssertTrue(warp(editor, 0).points.allSatisfy { (0...1).contains($0.x) && (0...1).contains($0.y) })
+        XCTAssertEqual(editor.messageLabel.stringValue, "")
+    }
+
+    /// Mesh splits: the across arrow steps 1, 2, 4, 8, 16, 32 and stops; each step leaves V1 as it
+    /// was; an inner point moved bends only its part; a step down keeps the shape's corners.
+    func testWarpingMeshSplits() async throws {
+        let (rig, editor, sc) = try await openWarping()
+        let tab = editor.warping
+        let before = await displayColours("V1", warpProbes)
+        let lineBefore = await displayColours("V1", [[0.5, 0.58]])
+        for n in [2, 4, 8, 16, 32] {
+            tab.columnsStepper.integerValue += 1
+            _ = tab.columnsStepper.sendAction(tab.columnsStepper.action, to: tab.columnsStepper.target)
+            await editorSettled(sc, editor) { self.warp(editor, 0).columns == n }
+            XCTAssertEqual(tab.columnsLabel.stringValue, String(n))
+            await assertEventually("the picture is as it was at \(n)") {
+                await self.displayColours("V1", self.warpProbes) == before
+            }
+        }
+        XCTAssertEqual(tab.columnsStepper.integerValue, Int(tab.columnsStepper.maxValue), "stops at 32")
+        XCTAssertEqual(rig.store.document?.undoName, "warp_region")
+        // Back to 2 x 2, an inner point moved: the far corner's part is as it was.
+        tab.columnsStepper.integerValue = 1
+        tab.rowsStepper.integerValue = 1
+        _ = tab.rowsStepper.sendAction(tab.rowsStepper.action, to: tab.rowsStepper.target)
+        await editorSettled(sc, editor) { self.warp(editor, 0).columns == 2 && self.warp(editor, 0).rows == 2 }
+        XCTAssertEqual(tab.canvas.shownPoints.count, 9)
+        dragWarp(editor, from: (960, 540), to: (1200, 700))
+        await editorSettled(sc, editor) { self.warp(editor, 0).points[self.warp(editor, 0).index(3, 3)].x > 0.6 }
+        // Just under the card's red-blue line in the middle: blue before, red once the middle is pulled down.
+        let bent = await displayColours("V1", warpProbes + [[0.5, 0.58]])
+        XCTAssertEqual([bent[0], bent[1], bent[2], bent[3]], [before[0], before[1], before[2], before[3]], "corners")
+        XCTAssertEqual(bent.last.map { Array($0.prefix(3)) }, [255, 0, 0], "the middle moved")
+        XCTAssertEqual(lineBefore.first.map { Array($0.prefix(3)) }, [0, 0, 255], "blue before")
+        // A step down keeps the corners where they were.
+        tab.columnsStepper.integerValue = 0
+        tab.rowsStepper.integerValue = 0
+        _ = tab.rowsStepper.sendAction(tab.rowsStepper.action, to: tab.rowsStepper.target)
+        await editorSettled(sc, editor) { self.warp(editor, 0).columns == 1 && self.warp(editor, 0).rows == 1 }
+        XCTAssertEqual(tab.columnsStepper.integerValue, 0, "stops at 1")
+        XCTAssertTrue(warp(editor, 0).isIdentity)
+    }
+
+    /// Warp type: A and B on Output 1, each half its raster, A pinned → Linear redraws V1 and
+    /// both regions take it; Bézier shows 16 points a cell; Perspective brings the first picture
+    /// back exactly; undo and redo of the type are one step each. Linked points move together.
+    func testWarpingWarpType() async throws {
+        let (rig, editor, sc) = try await openWarping(bRoute: route1)
+        let tab = editor.warping
+        let a = quad(.init(x: 0.1, y: 0.15), .init(x: 0.5, y: 0), .init(x: 0, y: 1), .init(x: 0.5, y: 1))
+        let b = quad(.init(x: 0.5, y: 0), .init(x: 1, y: 0), .init(x: 0.5, y: 1), .init(x: 0.9, y: 0.8))
+        await setWarp(rig, regionA, a)
+        await setWarp(rig, regionB, b)
+        await editorSettled(sc, editor) { self.warp(editor, 1) == b }
+        let perspective = await displayColours("V1", warpProbes)
+        choose(loc("stageEditor.warp.kind.linear"), in: tab.kindPopup)
+        await editorSettled(sc, editor) { tab.kind == .linear }
+        XCTAssertEqual(rig.store.document?.undoName, "route_warp")
+        XCTAssertEqual(tab.canvas.kind, .linear, "both regions on the route")
+        await assertEventually("redrawn linear") { await self.displayColours("V1", self.warpProbes) != perspective }
+        choose(loc("stageEditor.warp.kind.bezier"), in: tab.kindPopup)
+        await editorSettled(sc, editor) { tab.kind == .bezier }
+        XCTAssertEqual(tab.canvas.shownPoints.count, 16)
+        choose(loc("stageEditor.warp.kind.perspective"), in: tab.kindPopup)
+        await editorSettled(sc, editor) { tab.kind == .perspective }
+        await assertEventually("the first picture back") {
+            await self.displayColours("V1", self.warpProbes) == perspective
+        }
+        _ = await rig.store.undo()
+        await editorSettled(sc, editor) { tab.kind == .bezier }
+        _ = await rig.store.redo()
+        await editorSettled(sc, editor) { tab.kind == .perspective }
+        // Linked: A's right edge meets B's left; linked, A's top right drags B's top left with it.
+        tab.linkChosen()
+        await editorSettled(sc, editor) { !self.warp(editor, 0).linked.isEmpty }
+        XCTAssertEqual(warp(editor, 0).linked, [3, 15])
+        XCTAssertEqual(warp(editor, 1).linked, [0, 12])
+        dragWarp(editor, from: (960, 0), to: (1056, 108))
+        await editorSettled(sc, editor) { abs(self.warp(editor, 1).points[0].x - 0.55) < 1e-6 }
+        XCTAssertEqual(warp(editor, 0).points[3], warp(editor, 1).points[0])
+        _ = await rig.store.undo()
+        await editorSettled(sc, editor) { self.warp(editor, 1).points[0] == CGPoint(x: 0.5, y: 0) }
+        XCTAssertEqual(warp(editor, 0).points[3], CGPoint(x: 0.5, y: 0), "one step for both")
+        tab.unlinkChosen()
+        await editorSettled(sc, editor) { self.warp(editor, 0).linked.isEmpty && self.warp(editor, 1).linked.isEmpty }
+    }
+
+    /// Resets: A warped on a 4 x 4 mesh → either reset gives one cell filling the route and V1 as
+    /// unwarped; one undo brings the warp and mesh back; a Layout resize keeps the warp.
+    func testWarpingResets() async throws {
+        let (rig, editor, sc) = try await openWarping()
+        let tab = editor.warping
+        let before = await displayColours("V1", warpProbes)
+        guard
+            case .success = await rig.store.send(
+                command: .setRegionMeshSplits(stage: ModelID(stageA), ModelID(regionA), columns: 4, rows: 4))
+        else { return XCTFail("mesh") }
+        await editorSettled(sc, editor) { self.warp(editor, 0).columns == 4 }
+        dragWarp(editor, from: (1920, 0), to: (1600, 200))
+        await editorSettled(sc, editor) { self.warp(editor, 0).points[12].x < 0.9 }
+        let warped = warp(editor, 0)
+        for button in [tab.stageSizeButton, tab.routeSizeButton] {
+            button.performClick(nil)
+            await editorSettled(sc, editor) { editor.regions[0].warp == nil }
+            XCTAssertEqual(tab.columnsLabel.stringValue, "1")
+            await assertEventually("unwarped") { await self.displayColours("V1", self.warpProbes) == before }
+            _ = await rig.store.undo()
+            await editorSettled(sc, editor) { self.warp(editor, 0) == warped }
+            XCTAssertEqual(tab.columnsLabel.stringValue, "4")
+        }
+        // A Layout resize of A keeps its warp.
+        guard
+            case .success = await rig.store.send(
+                command: .setRegionBounds(
+                    stage: ModelID(stageA), ModelID(regionA), RegionBounds(x: 0, y: 0, width: 1000, height: 1080)))
+        else { return XCTFail("bounds") }
+        await editorSettled(sc, editor) { editor.regions[0].bounds.width == 1000 }
+        XCTAssertEqual(warp(editor, 0), warped)
+    }
+
+    /// Warp while playing, save and reopen: with the stage's picture up a drag warps it live; the
+    /// stage monitor shows the stage unwarped; Show Mode edits as the editor does; saved and
+    /// reopened, the warp, mesh and type are as they were on V1; a damaged warp in the file opens
+    /// unwarped; a narrow window keeps the canvas and both pop-ups.
+    func testWarpingWarpWhilePlayingSaveAndReopen() async throws {
+        let (rig, editor, sc) = try await openWarping()
+        let tab = editor.warping
+        _ = await rig.store.setStageMonitor(ModelID(stageA), open: true)
+        let monitorBefore = await monitorShows(rig, stageA, 800, 225, [[0.2, 0.3], [0.45, 0.2], [0.2, 0.8]])
+        _ = await rig.store.setShowMode(true).value
+        await editorSettled(sc, editor) { rig.store.showMode }
+        dragWarp(editor, from: (1920, 0), to: (1500, 300))
+        await editorSettled(sc, editor) { !self.warp(editor, 0).isIdentity }
+        choose(loc("stageEditor.warp.kind.linear"), in: tab.kindPopup)
+        await editorSettled(sc, editor) { tab.kind == .linear }
+        let shown = await displayColours("V1", warpProbes)
+        XCTAssertEqual(Array(shown[1].prefix(3)), [0, 0, 0], "warped live")
+        let monitor = await monitorShows(rig, stageA, 800, 225, [[0.2, 0.3], [0.45, 0.2], [0.2, 0.8]])
+        XCTAssertEqual(monitor?.1, monitorBefore?.1, "the monitor shows the stage unwarped")
+        _ = await rig.store.setShowMode(false).value
+        let saved = warp(editor, 0)
+        let path = try XCTUnwrap(rig.store.document?.path)
+        guard case .success = await rig.store.save() else { return XCTFail("save") }
+        sc.close()
+        guard case .success = await rig.testEngine.app.send({ .close(id: $0, doc: rig.doc, discardChanges: false) })
+        else { return XCTFail("close") }
+        let doc = try await engine.open(path: path)
+        let again = Rig(engine: engine, workspace: doc)
+        guard await again.connect() else { return XCTFail("connect") }
+        _ = await again.client.send({ .request(id: $0, .stageTestCard(stage: ModelID(self.stageA), frame: 5)) })
+        let reopened = WorkspaceSettingsWindowController(store: again.store)
+        addTeardownBlock { @MainActor in reopened.close() }
+        await reopened.present().value
+        let editor2 = reopened.openStageEditor(ModelID(stageA))
+        await editorSettled(reopened, editor2) { editor2.regionRows.count == 2 }
+        editor2.tabControl.selectedSegment = 1
+        editor2.tabChosen()
+        await editorSettled(reopened, editor2) { editor2.warping.kind == .linear }
+        XCTAssertEqual(warp(editor2, 0), saved)
+        await assertEventually("the same picture on V1") { await self.displayColours("V1", self.warpProbes) == shown }
+        // The narrow window: the canvas and both pop-ups stay inside.
+        let window = try XCTUnwrap(editor2.window)
+        window.setContentSize(StageEditorWindowController.minSize)
+        window.contentView?.layoutSubtreeIfNeeded()
+        editor2.layoutCanvas()
+        let content = try XCTUnwrap(window.contentView).bounds
+        for v in [editor2.warping.scroll, editor2.warping.kindPopup, editor2.warping.guidesPopup, editor2.scalePopup]
+            as [NSView]
+        {
+            XCTAssertTrue(content.contains(frame(v, in: window)), "\(v.accessibilityIdentifier()) inside")
+        }
+        XCTAssertGreaterThan(editor2.warping.canvas.routeFrame.width, 100)
+    }
+
+    /// A damaged warp in a show file opens with the region unwarped (the engine's load repair).
+    func testWarpingADamagedWarpInAFileOpensUnwarped() async throws {
+        let rig = try await Rig.open("Demo", on: engine) { folder in
+            let file = folder.appendingPathComponent("Demo.openlab")
+            var root = try XCTUnwrap(
+                JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
+            var ws = try XCTUnwrap(root["workspace"] as? [String: Any])
+            ws["routes"] = [["id": self.route1, "name": "Output 1", "width": 1920, "height": 1080, "warp": "spiral"]]
+            ws["stages"] = [
+                [
+                    "id": self.stageA, "name": "Stage 1", "width": 1920, "height": 1080, "keep_black": false,
+                    "layer": 1,
+                    "regions": [
+                        [
+                            "id": self.regionA, "route": self.route1, "x": 0, "y": 0, "width": 1920, "height": 1080,
+                            "warp": ["columns": 3, "rows": 1, "points": [[0, 0]]],
+                        ] as [String: Any]
+                    ],
+                ] as [String: Any]
+            ]
+            root["workspace"] = ws
+            try JSONSerialization.data(withJSONObject: root).write(to: file)
+        }
+        let stage = try XCTUnwrap(rig.store.model?.stages.first)
+        let row = try XCTUnwrap(RegionRow.of(stage).first)
+        XCTAssertNil(row.warp, "dropped on load")
+        XCTAssertEqual(WarpKind(json: rig.store.model?.routes.first?.raw["warp"]), .perspective)
+    }
+
+    /// The app's warp math: identity, a corner pin's perspective middle where the diagonals
+    /// cross, the linear middle the corners' mean, clamping, Bézier handles following their
+    /// node, links, W A S D at the sides, and the JSON the engine takes (null when unwarped).
+    func testRegionWarpRules() throws {
+        let id = RegionWarp.identity()
+        XCTAssertTrue(id.isIdentity)
+        XCTAssertEqual(id.json, .null)
+        XCTAssertEqual(RegionWarp(json: .null), id)
+        XCTAssertNil(RegionWarp(json: .object(["columns": .int(3), "rows": .int(1), "points": .array([])])))
+        XCTAssertEqual(id.map(.perspective, 0.3, 0.7).x, 0.3, accuracy: 1e-9)
+        let q = quad(.init(x: 0, y: 0), .init(x: 0.6, y: 0.2), .init(x: 0, y: 1), .init(x: 1, y: 1))
+        // The diagonals (0,0)-(1,1) and (0.6,0.2)-(0,1) cross at x = y = 3/7.
+        let m = q.map(.perspective, 0.5, 0.5)
+        XCTAssertEqual(m.x, 3.0 / 7, accuracy: 1e-4)
+        XCTAssertEqual(m.y, 3.0 / 7, accuracy: 1e-4)
+        let l = q.map(.linear, 0.5, 0.5)
+        XCTAssertEqual(l.x, 0.4, accuracy: 1e-6)
+        XCTAssertEqual(l.y, 0.55, accuracy: 1e-6)
+        XCTAssertEqual(RegionWarp(json: q.json), q, "the engine's JSON round trip")
+        let held = WarpGesture.move(id, .perspective, point: 3, to: CGPoint(x: 2, y: -1))
+        XCTAssertEqual(held.points[3], CGPoint(x: 1, y: 0), "kept on the raster")
+        let bez = WarpGesture.move(id, .bezier, point: 15, to: CGPoint(x: 0.9, y: 0.9))
+        XCTAssertEqual(bez.points[14].x, 2.0 / 3 - 0.1, accuracy: 1e-6, "its handle came along")
+        XCTAssertEqual(bez.points[0], id.points[0])
+        XCTAssertNil(WarpGesture.neighbour(id, .perspective, of: 0, key: "w"))
+        XCTAssertEqual(WarpGesture.neighbour(id, .perspective, of: 0, key: "d"), 3)
+        XCTAssertEqual(WarpGesture.neighbour(id, .bezier, of: 0, key: "d"), 1)
+        let linked = WarpGesture.linkIdentical([id, id], .perspective)
+        XCTAssertEqual(linked.map(\.linked), [[0, 3, 12, 15], [0, 3, 12, 15]])
+        let snapped = WarpGesture.snap(
+            CGPoint(x: 0.252, y: 0.6), guides: (4, 4), within: CGSize(width: 0.01, height: 0.01))
+        XCTAssertEqual(snapped, CGPoint(x: 0.25, y: 0.6))
+        // The commands match the protocol's fixtures.
+        let mesh = Command.setRegionMeshSplits(
+            stage: ModelID("00000000-0000-0000-0000-000000000080"), ModelID("00000000-0000-0000-0000-0000000000a0"),
+            columns: 4, rows: 2)
+        XCTAssertEqual(mesh.json, try Fixtures.json("client", "command_set_region_property_mesh_splits")["command"])
+        let kind = Command.setRouteWarpKind(ModelID("00000000-0000-0000-0000-000000000090"), .bezier)
+        XCTAssertEqual(kind.json, try Fixtures.json("client", "command_set_route_property_warp_kind")["command"])
+        // A 32 x 32 Bézier mesh is drawn from a bounded number of places.
+        let fine = try XCTUnwrap(RegionWarp(json: nil))
+        var big = RegionWarp.identity(columns: 32, rows: 32)
+        big = WarpGesture.move(big, .bezier, point: big.index(48, 48), to: CGPoint(x: 0.6, y: 0.6))
+        XCTAssertEqual(big.points.count, 97 * 97)
+        XCTAssertLessThan(big.meshLines(.bezier).reduce(0) { $0 + $1.count } + big.outline(.bezier).count, 15_000)
+        XCTAssertTrue(fine.isIdentity)
+    }
 }

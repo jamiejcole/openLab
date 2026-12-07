@@ -10377,6 +10377,7 @@ fn regioned_stage(width: u32, regions: &[(u32, u32, Option<u128>)]) -> Stage {
             width: w,
             height: 1080,
             blend: Default::default(),
+            warp: None,
         })
         .collect();
     stage
@@ -12934,5 +12935,229 @@ fn region_grid_requests_are_checked_and_a_removed_region_takes_its_grid_with_it(
         display_shows(&mut s, "V1", &GRID_POINTS).1,
         [BLACK; 4],
         "the undo brings the region back without its grid"
+    );
+}
+
+// ---------------------------------------------------------------------------------------------
+// Warping (VID-08, #889 part 2; QLab 5 manual pp. 230-232): a region's warp moves its picture's
+// corners and inner points on its route; the stage host draws it so on the display.
+
+/// Stage 1 (1920 x 1080) with one region, A, filling Output 1 on the virtual display V1.
+fn warp_show(cues: Vec<Cue>) -> OfflineShow {
+    let mut ws = workspace(cues);
+    ws.routes = vec![output_route(1, 1920, 1080)];
+    ws.stages = vec![regioned_stage(1920, &[(0, 1920, Some(1))])];
+    routed_show(ws, "V1:1920x1080", &[(1, "V1")])
+}
+
+/// A's warp with its top-right corner pulled in to 60 % across, 30 % down.
+fn pinned_warp() -> openlab_core::Warp {
+    pulled(0, [600_000, 300_000])
+}
+
+/// A 1 x 1 warp of A with the point `at` (row by row, 0 to 15) moved to `to`.
+fn pulled(at: usize, to: [u32; 2]) -> openlab_core::Warp {
+    let mut w = openlab_core::Warp::identity(1, 1);
+    let at = if at == 0 { 3 } else { at };
+    if let Some(p) = w.points.get_mut(at) {
+        *p = to;
+    }
+    w
+}
+
+/// A's warp as the workspace holds it.
+fn a_warp(s: &OfflineShow) -> Option<openlab_core::Warp> {
+    let ws = s.control().workspace();
+    let stage = ws.stages.first()?;
+    stage.regions.first()?.warp.clone()
+}
+
+fn set_warp(warp: Option<openlab_core::Warp>) -> openlab_core::Command {
+    openlab_core::Command::SetRegionProperty {
+        stage: stage_id(),
+        id: region_n(1),
+        property: openlab_core::RegionProperty::Warp { value: warp },
+    }
+}
+
+fn set_kind(kind: openlab_core::WarpKind) -> openlab_core::Command {
+    openlab_core::Command::SetRouteProperty {
+        id: route_n(1),
+        property: openlab_core::RouteProperty::WarpKind { value: kind },
+    }
+}
+
+/// The middle of each of the test card's four quadrants, as fractions of the picture.
+const QUADRANTS: [[f64; 2]; 4] = [[0.25, 0.33], [0.75, 0.33], [0.25, 0.78], [0.75, 0.78]];
+const QUADRANT_COLOURS: [[u8; 4]; 4] = [RED, GREEN, BLUE, YELLOW];
+
+/// Where a warp of `kind` draws each quadrant's middle on the display (the route fills V1).
+fn warped_quadrants(warp: &openlab_core::Warp, kind: openlab_core::WarpKind) -> Vec<[f32; 2]> {
+    QUADRANTS
+        .iter()
+        .map(|&[u, v]| {
+            let [x, y] = warp.map(kind, u, v);
+            [x as f32, y as f32]
+        })
+        .collect()
+}
+
+/// Near each corner of the display: top left, top right, bottom left, bottom right.
+const CORNERS: [[f32; 2]; 4] = [[0.03, 0.2], [0.97, 0.2], [0.03, 0.97], [0.97, 0.97]];
+
+/// #889 Corner pin: region A fills its route with the test card up → A's top-right corner pulled
+/// in → the picture on the display is pinched to match: each quadrant is drawn where the warp
+/// puts it, the display's top-right corner is black, the other three corners keep the picture;
+/// one undo restores the unwarped picture exactly and redo the warp.
+#[test]
+fn corner_pin() {
+    let dir = tempfile::tempdir().unwrap();
+    let png = make(dir.path(), "card.png", "png", None);
+    let mut s = warp_show(vec![still_cue(1, &png, None)]);
+    go(&mut s);
+    s.run(samples(0.2));
+    let unwarped = display_shows(&mut s, "V1", &CORNERS).1;
+    assert_eq!(unwarped, [RED, GREEN, BLUE, YELLOW], "the card fills V1");
+    edited(&mut s, set_warp(Some(pinned_warp())));
+    let warp = pinned_warp();
+    let points = warped_quadrants(&warp, openlab_core::WarpKind::Perspective);
+    assert_eq!(
+        display_shows(&mut s, "V1", &points).1,
+        QUADRANT_COLOURS,
+        "each quadrant where the perspective warp puts it"
+    );
+    assert_eq!(
+        display_shows(&mut s, "V1", &CORNERS).1,
+        [RED, BLACK, BLUE, YELLOW],
+        "pinched at the top right only"
+    );
+    assert_eq!(
+        stage_shows(&mut s, stage_id(), &[[0.97, 0.2]]).1,
+        [GREEN],
+        "the stage itself (its monitor) is unwarped"
+    );
+    stepped(&mut s, true);
+    assert_eq!(
+        display_shows(&mut s, "V1", &CORNERS).1,
+        unwarped,
+        "undone exactly"
+    );
+    stepped(&mut s, false);
+    assert_eq!(
+        display_shows(&mut s, "V1", &CORNERS).1,
+        [RED, BLACK, BLUE, YELLOW]
+    );
+}
+
+/// #889 Mesh splits and Warp type: stepping A's mesh up (2, 4, ... 32) leaves the display as it
+/// was; Linear redraws A with straight interpolation (the quadrants where a bilinear warp puts
+/// them) and Bézier with curves; back to Perspective the first picture returns exactly.
+#[test]
+fn mesh_splits_and_warp_type() {
+    let dir = tempfile::tempdir().unwrap();
+    let png = make(dir.path(), "card.png", "png", None);
+    let mut s = warp_show(vec![still_cue(1, &png, None)]);
+    go(&mut s);
+    s.run(samples(0.2));
+    edited(&mut s, set_warp(Some(pinned_warp())));
+    let perspective = warped_quadrants(&pinned_warp(), openlab_core::WarpKind::Perspective);
+    let probe: Vec<[f32; 2]> = perspective.iter().chain(&CORNERS).copied().collect();
+    let first = display_shows(&mut s, "V1", &probe).1;
+    for n in [2u8, 4, 8, 16, 32] {
+        edited(
+            &mut s,
+            openlab_core::Command::SetRegionProperty {
+                stage: stage_id(),
+                id: region_n(1),
+                property: openlab_core::RegionProperty::MeshSplits {
+                    columns: n,
+                    rows: n,
+                },
+            },
+        );
+        assert_eq!(display_shows(&mut s, "V1", &probe).1, first, "{n} x {n}");
+    }
+    let warp = a_warp(&s).unwrap();
+    assert_eq!((warp.columns, warp.rows), (32, 32));
+    edited(&mut s, set_kind(openlab_core::WarpKind::Linear));
+    let linear = warped_quadrants(&warp, openlab_core::WarpKind::Linear);
+    assert_eq!(display_shows(&mut s, "V1", &linear).1, QUADRANT_COLOURS);
+    // A Bézier handle pulled out bends the picture along a curve.
+    edited(&mut s, set_kind(openlab_core::WarpKind::Bezier));
+    let mut curved = pulled(1, [333_333, 200_000]);
+    if let Some(p) = curved.points.get_mut(2) {
+        *p = [666_667, 200_000];
+    }
+    edited(&mut s, set_warp(Some(curved.clone())));
+    let bent = warped_quadrants(&curved, openlab_core::WarpKind::Bezier);
+    assert_eq!(display_shows(&mut s, "V1", &bent).1, QUADRANT_COLOURS);
+    assert_eq!(
+        display_shows(&mut s, "V1", &[[0.5, 0.05]]).1,
+        [BLACK],
+        "the top edge bent down off the top of V1"
+    );
+    // Undo the curve and the kinds: Perspective's first picture exactly.
+    stepped(&mut s, true);
+    stepped(&mut s, true);
+    stepped(&mut s, true);
+    assert_eq!(
+        s.control().workspace().routes.first().map(|r| r.warp),
+        Some(openlab_core::WarpKind::Perspective)
+    );
+    assert_eq!(display_shows(&mut s, "V1", &probe).1, first);
+}
+
+/// #889 Warp while playing: a Video cue playing on the stage → A warped by a drag (steps with one
+/// key) → the display shows the picture warped at once and the picture keeps running (its frame
+/// moves on, the cue plays); a second cue's GO draws warped too; one undo puts back the
+/// unwarped picture.
+#[test]
+fn warp_while_playing() {
+    let dir = tempfile::tempdir().unwrap();
+    let movie = movie!(dir.path(), "clip.mov", (75, 25));
+    let png = make(dir.path(), "card.png", "png", None);
+    let mut s = warp_show(vec![
+        over_stage(video_cue(1, Some(&movie))),
+        still_cue(2, &png, None),
+    ]);
+    let at = go(&mut s);
+    run_to(&mut s, at + samples(0.3));
+    let before = stage_shows(&mut s, stage_id(), &[[0.5, 0.5]]).0;
+    for step in 1..=5u32 {
+        let w = pulled(3, [1_000_000 - step * 80_000, step * 60_000]);
+        let id = s.request_id();
+        s.send(ClientMessage::Command {
+            id,
+            command: Box::new(set_warp(Some(w))),
+            coalesce: Some("warp-drag".into()),
+        });
+        s.run(BLOCK);
+    }
+    s.settle_stages();
+    run_to(&mut s, at + samples(0.9));
+    let warp = a_warp(&s).unwrap();
+    let points = warped_quadrants(&warp, openlab_core::WarpKind::Perspective);
+    let shown = display_shows(&mut s, "V1", &points).1;
+    assert!(near_colours(&shown, &QUADRANT_COLOURS), "{shown:?}");
+    assert!(
+        near_colours(&display_shows(&mut s, "V1", &[[0.97, 0.2]]).1, &[BLACK]),
+        "pinched"
+    );
+    let after = stage_shows(&mut s, stage_id(), &[[0.5, 0.5]]).0;
+    assert!(
+        matches!((before, after), (Some(a), Some(b)) if b > a),
+        "the picture runs on: {before:?} then {after:?}"
+    );
+    expect_state(&s, 1, CueState::Running, "still playing");
+    // The second cue's still, on top, is drawn warped too.
+    go(&mut s);
+    s.run(samples(0.3));
+    assert_eq!(display_shows(&mut s, "V1", &points).1, QUADRANT_COLOURS);
+    // One undo for the whole drag: unwarped.
+    stepped(&mut s, true);
+    assert_eq!(a_warp(&s), None, "the drag was one step");
+    assert_eq!(
+        display_shows(&mut s, "V1", &CORNERS).1,
+        [RED, GREEN, BLUE, YELLOW]
     );
 }

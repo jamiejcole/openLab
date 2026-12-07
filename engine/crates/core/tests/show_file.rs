@@ -154,6 +154,13 @@ fn golden_fixture_loads_cleanly_and_covers_every_cue_kind_and_group_mode() {
     modes.dedup();
     assert_eq!(modes.len(), 5);
     assert_eq!(loaded.workspace.stages.len(), 1, "the example has a stage");
+    let warp = loaded.workspace.stages[0].regions[0].warp.as_ref();
+    assert_eq!(
+        warp.map(|w| w.points[3]),
+        Some([800_000, 150_000]),
+        "a warped region"
+    );
+    assert_eq!(loaded.workspace.routes[0].warp, WarpKind::Linear);
     let soloed: Vec<_> = loaded
         .workspace
         .patches

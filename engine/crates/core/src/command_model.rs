@@ -38,6 +38,7 @@ use crate::video::{
     RouteProperty, Stage, StageProperty, next_guide_colour, next_guide_colour_except,
     region_routes_problem, regions_problem, route_problem, route_shape_problem, stage_problem,
 };
+use crate::video_warp::{MAX_WARP_POINTS, Warp, WarpKind, splits_ok, warp_points};
 
 /// The inverse of a change that changed nothing. `History` ignores it.
 pub(crate) fn no_change() -> Inverse {
@@ -1249,6 +1250,7 @@ fn add_stage(
     {
         return Err(CommandError::DuplicateRegionId(region.id));
     }
+    warp_budget(ws, 0, warp_points(&stage.regions))?;
     ws.stages.insert(index, stage.clone());
     Ok(Command::RemoveStage { id: stage.id })
 }
@@ -1266,10 +1268,7 @@ fn set_stage_property(
     restoring: bool,
 ) -> Result<Inverse, CommandError> {
     let at = stage_index(ws, id)?;
-    let stage = ws
-        .stages
-        .get_mut(at)
-        .ok_or(CommandError::StageNotFound(id))?;
+    let stage = ws.stages.get(at).ok_or(CommandError::StageNotFound(id))?;
     let old = property.current(stage);
     let mut changed = stage.clone();
     property.write(&mut changed);
@@ -1297,6 +1296,7 @@ fn set_stage_property(
                 "a resize names the stage's own regions",
             ));
         }
+        warp_budget(ws, warp_points(&stage.regions), warp_points(regions))?;
     }
     let Some(stage) = ws.stages.get_mut(at) else {
         return Err(CommandError::StageNotFound(id));
@@ -1428,6 +1428,11 @@ fn set_route_property(
     if let Some(why) = problem {
         return Err(CommandError::InvalidValue(why));
     }
+    if changed.warp == WarpKind::Unknown {
+        return Err(CommandError::InvalidValue(
+            "a warp is perspective, linear or bezier",
+        ));
+    }
     if changed == *route {
         return Ok(no_change());
     }
@@ -1461,6 +1466,13 @@ fn add_region(
             "a region lies wholly inside its stage",
         ));
     }
+    if let Some(why) = region.warp.as_ref().and_then(Warp::problem) {
+        return Err(CommandError::InvalidValue(why));
+    }
+    warp_budget(ws, 0, warp_points([region]))?;
+    let Some(s) = ws.stages.get_mut(at) else {
+        return Err(CommandError::StageNotFound(stage));
+    };
     s.regions.insert(index, region.clone());
     Ok(Command::RemoveRegion {
         stage,
@@ -1517,12 +1529,55 @@ fn set_region_property(
                 width: 1,
                 height: 1,
                 blend: crate::EdgeBlend::default(),
+                warp: None,
             }],
             &ws.routes,
         )
     {
         return Err(CommandError::InvalidValue(why));
     }
+    let region = ws
+        .stages
+        .get(s)
+        .and_then(|st| st.regions.get(r))
+        .ok_or(CommandError::RegionNotFound(id))?;
+    let kind = region
+        .route
+        .and_then(|route| ws.routes.iter().find(|x| x.id == route))
+        .map_or(WarpKind::Perspective, |route| route.warp);
+    // Mesh splits are the warp re-meshed as the route draws it.
+    let resolved;
+    let property = match property {
+        RegionProperty::MeshSplits { columns, rows } => {
+            if !splits_ok(*columns) || !splits_ok(*rows) {
+                return Err(CommandError::InvalidValue(
+                    "mesh splits are 1, 2, 4, 8, 16 or 32",
+                ));
+            }
+            let from = region.warp.clone().unwrap_or_else(|| Warp::identity(1, 1));
+            resolved = RegionProperty::Warp {
+                value: from.split(kind, *columns, *rows),
+            };
+            &resolved
+        }
+        other => other,
+    };
+    let mut changed = region.clone();
+    property.write(&mut changed);
+    if let Some(warp) = &mut changed.warp {
+        if let Some(why) = warp.problem() {
+            return Err(CommandError::InvalidValue(why));
+        }
+        // A route that draws only the nodes keeps the handles on straight lines between them, so a
+        // later Bézier starts from the shape the operator saw.
+        if matches!(property, RegionProperty::Warp { .. }) && kind != WarpKind::Bezier {
+            warp.straighten();
+        }
+    }
+    if changed.warp.as_ref().is_some_and(Warp::is_identity) {
+        changed.warp = None;
+    }
+    warp_budget(ws, warp_points([region]), warp_points([&changed]))?;
     let st = ws
         .stages
         .get_mut(s)
@@ -1533,8 +1588,6 @@ fn set_region_property(
         .get_mut(r)
         .ok_or(CommandError::RegionNotFound(id))?;
     let old = property.current(region);
-    let mut changed = region.clone();
-    property.write(&mut changed);
     if !changed.inside(size) {
         return Err(CommandError::InvalidValue(
             "a region lies wholly inside its stage",
@@ -1555,6 +1608,24 @@ fn set_region_property(
         id,
         property: old,
     })
+}
+
+/// Refuses an edit that takes the workspace past [`MAX_WARP_POINTS`]: `before` the warp points of
+/// what it replaces, `after` those of what it puts in. An edit that adds none is never refused (a
+/// workspace a file loaded with more keeps working).
+fn warp_budget(ws: &Workspace, before: usize, after: usize) -> Result<(), CommandError> {
+    if after <= before {
+        return Ok(());
+    }
+    let total = warp_points(ws.stages.iter().flat_map(|s| &s.regions))
+        .saturating_sub(before)
+        .saturating_add(after);
+    if total > MAX_WARP_POINTS {
+        return Err(CommandError::InvalidValue(
+            "a workspace holds at most 40000 warp points: use fewer mesh splits",
+        ));
+    }
+    Ok(())
 }
 
 fn stage_index(ws: &Workspace, id: StageId) -> Result<usize, CommandError> {

@@ -708,6 +708,7 @@ fn presented_on_main(mtm: MainThreadMarker) -> Option<Presentation> {
         picture: crate::host::Picture::Black,
         cues: Vec::new(),
         grid: None,
+        warp: None,
     };
     NEVER_ORDER_FRONT.with(|n| n.set(true));
     let state = |mac: &Mac| {

@@ -32,6 +32,8 @@ pub enum StepName {
     RotateRoute,
     RouteScaling,
     RouteRearProjection,
+    /// The route's warp kind.
+    RouteWarp,
     /// Several properties of one route changed together (its editor's OK).
     EditRoute,
     AddRegion,
@@ -40,6 +42,8 @@ pub enum StepName {
     MoveRegion,
     RegionRoute,
     RegionBlend,
+    /// A region's warp or mesh splits.
+    WarpRegion,
     AddCue,
     RemoveCue,
     MoveCue,
@@ -102,6 +106,7 @@ pub fn step_name(command: &Command, workspace: &Workspace) -> Option<StepName> {
             RouteProperty::Rotation { .. } => StepName::RotateRoute,
             RouteProperty::Scaling { .. } => StepName::RouteScaling,
             RouteProperty::RearProjection { .. } => StepName::RouteRearProjection,
+            RouteProperty::WarpKind { .. } => StepName::RouteWarp,
             // No step of its own (`Command::is_view_aid`).
             RouteProperty::GuideColour { .. } => return None,
         },
@@ -114,6 +119,7 @@ pub fn step_name(command: &Command, workspace: &Workspace) -> Option<StepName> {
         } => match property {
             RegionProperty::Route { .. } => StepName::RegionRoute,
             RegionProperty::Blend { .. } => StepName::RegionBlend,
+            RegionProperty::Warp { .. } | RegionProperty::MeshSplits { .. } => StepName::WarpRegion,
             RegionProperty::Bounds { width, height, .. } => {
                 let old = workspace
                     .stages

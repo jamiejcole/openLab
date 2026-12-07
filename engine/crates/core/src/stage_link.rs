@@ -24,14 +24,15 @@ use crate::video_text::{
     MIN_LINE_SPACING, TextAlign, TextStyle, font_name_problem, parse_text_colour,
 };
 use crate::video_timing::{PictureFades, PlanPass, picture_run_ok};
+use crate::video_warp::{MAX_WARP_POINTS, WARP_UNIT, Warp, WarpKind, mesh_side, splits_ok};
 
 /// The link version both ends speak; a stage host answering another version is not used.
-pub const LINK_VERSION: u32 = 17;
+pub const LINK_VERSION: u32 = 18;
 /// Longest line either end accepts, newline excluded: enough for a `stages` set of
 /// [`MAX_LINK_STAGES`] stages of [`MAX_REGIONS`] regions each whose monitor titles are all
 /// [`MAX_TEXT_BYTES`] long, and [`MAX_LINK_ROUTES`] routes whose display ids and guide names are
-/// too.
-pub const MAX_LINE_BYTES: usize = 4 * 1024 * 1024;
+/// too, and [`MAX_LINK_WARP_POINTS`] warp points.
+pub const MAX_LINE_BYTES: usize = 12 * 1024 * 1024;
 /// Most displays one `displays` message lists.
 pub const MAX_DISPLAYS: usize = 32;
 /// The most frames a second a display may report.
@@ -42,6 +43,8 @@ pub const MAX_TEXT_BYTES: usize = 512;
 pub const MAX_LINK_STAGES: usize = MAX_STAGES * 8;
 /// Most output routes one `stages` message carries: every route of every open workspace.
 pub const MAX_LINK_ROUTES: usize = MAX_ROUTES * 8;
+/// Most warp points one `stages` message carries: every warp of every open workspace.
+pub const MAX_LINK_WARP_POINTS: usize = MAX_WARP_POINTS * 8;
 /// Most points one probe reads.
 pub const MAX_PROBE_POINTS: usize = 64;
 /// Longest media file path a `load` carries, in bytes.
@@ -319,6 +322,82 @@ pub struct RegionOutput {
     /// regions where they overlap (`crate::blend_factor`). Absent: no blend.
     #[serde(default, skip_serializing_if = "no_blend")]
     pub blend: [u32; 4],
+    /// How its picture (and grid) is warped on its route; `None`: unwarped.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warp: Option<RegionWarp>,
+}
+
+/// A region's warp as the stage host draws it: its route's kind, its mesh splits and the points
+/// that kind uses (Perspective and Linear: the nodes, `(columns + 1) * (rows + 1)`, row by row;
+/// Bézier: every point of the warp), in millionths of the route from its top left.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RegionWarp {
+    pub kind: WarpKind,
+    pub columns: u8,
+    pub rows: u8,
+    pub points: Vec<[u32; 2]>,
+}
+
+impl RegionWarp {
+    /// `warp` as a route of `kind` draws it.
+    pub fn of(warp: &Warp, kind: WarpKind) -> Self {
+        let points = if kind == WarpKind::Bezier {
+            warp.points.clone()
+        } else {
+            let w = mesh_side(warp.columns);
+            (0..=usize::from(warp.rows))
+                .flat_map(|y| (0..=usize::from(warp.columns)).map(move |x| (x, y)))
+                .filter_map(|(x, y)| warp.points.get(y * 3 * w + x * 3).copied())
+                .collect()
+        };
+        Self {
+            kind,
+            columns: warp.columns,
+            rows: warp.rows,
+            points,
+        }
+    }
+
+    /// The warp to draw, or why it cannot be drawn (the region is then drawn unwarped).
+    pub fn warp(&self) -> Result<Warp, &'static str> {
+        if self.kind == WarpKind::Unknown {
+            return Err("an unknown warp type");
+        }
+        if self.kind == WarpKind::Bezier {
+            let warp = Warp {
+                columns: self.columns,
+                rows: self.rows,
+                points: self.points.clone(),
+                linked: Vec::new(),
+            };
+            return warp.problem().map_or(Ok(warp), Err);
+        }
+        if !splits_ok(self.columns) || !splits_ok(self.rows) {
+            return Err("mesh splits are 1, 2, 4, 8, 16 or 32");
+        }
+        let across = usize::from(self.columns) + 1;
+        if self.points.len() != across * (usize::from(self.rows) + 1) {
+            return Err("a warp has a node per mesh corner");
+        }
+        if self.points.iter().flatten().any(|v| *v > WARP_UNIT) {
+            return Err("a warp point lies on its output route");
+        }
+        let w = mesh_side(self.columns);
+        let mut warp = Warp {
+            columns: self.columns,
+            rows: self.rows,
+            points: vec![[0, 0]; w * mesh_side(self.rows)],
+            linked: Vec::new(),
+        };
+        for (i, p) in self.points.iter().enumerate() {
+            let (x, y) = (i % across, i / across);
+            if let Some(slot) = warp.points.get_mut(y * 3 * w + x * 3) {
+                *slot = *p;
+            }
+        }
+        warp.straighten();
+        warp.problem().map_or(Ok(warp), Err)
+    }
 }
 
 /// The shade of a region's grid lines: `Dark` draws them white (for a dark room), `Light` black.
@@ -746,6 +825,9 @@ fn check_stages(stages: &[StageOutput], routes: &[RouteOutput]) -> Result<(), Li
             return Err(LinkError::Invalid("bad part of a display"));
         }
     }
+    // A warp of the wrong shape is drawn unwarped by the stage host with a warning; only the
+    // whole set's size is held here.
+    let mut warp_points = 0usize;
     for stage in stages {
         if !side_ok(stage.width) || !side_ok(stage.height) {
             return Err(LinkError::Invalid("stage size out of range"));
@@ -766,6 +848,10 @@ fn check_stages(stages: &[StageOutput], routes: &[RouteOutput]) -> Result<(), Li
             return Err(LinkError::Invalid("bad mask path"));
         }
         for r in &stage.regions {
+            warp_points = warp_points.saturating_add(r.warp.as_ref().map_or(0, |w| w.points.len()));
+            if warp_points > MAX_LINK_WARP_POINTS {
+                return Err(LinkError::Invalid("too many warp points"));
+            }
             let inside = r.width >= 1
                 && r.height >= 1
                 && r.x.checked_add(r.width).is_some_and(|e| e <= stage.width)
@@ -1045,6 +1131,7 @@ mod tests {
             width,
             height: 1080,
             grid: None,
+            warp: None,
         }
     }
 
@@ -1274,6 +1361,7 @@ mod tests {
                         width: 1,
                         height: 1,
                         grid: Some(GridShade::Light),
+                        warp: None,
                     })
                     .collect(),
                 keep_black: true,
@@ -1281,10 +1369,86 @@ mod tests {
                 monitor: Some("m".repeat(MAX_TEXT_BYTES)),
             })
             .collect();
+        // And as many warp points as the link carries, every coordinate at its longest.
+        let mut stages = stages;
+        let finest = RegionWarp {
+            kind: WarpKind::Bezier,
+            columns: 32,
+            rows: 32,
+            points: vec![[WARP_UNIT, WARP_UNIT]; mesh_side(32) * mesh_side(32)],
+        };
+        let mut left = MAX_LINK_WARP_POINTS;
+        for region in stages.iter_mut().flat_map(|s| s.regions.iter_mut()) {
+            if left < finest.points.len() {
+                break;
+            }
+            left -= finest.points.len();
+            region.warp = Some(finest.clone());
+        }
         let message = ToStage::Stages { stages, routes };
         let line = encode(&message).unwrap();
         assert!(line.len() <= MAX_LINE_BYTES + 1, "{} bytes", line.len());
         assert_eq!(decode_to_stage(line.as_bytes()).unwrap(), message);
+    }
+
+    /// VID-08: a region's warp crosses the link as its route draws it (the nodes for Perspective
+    /// and Linear, every point for Bézier) and reads back as the same warp; one of the wrong
+    /// shape still reads (the stage host draws that region unwarped), but more warp points
+    /// than the link carries refuse the line.
+    #[test]
+    fn a_regions_warp_crosses_the_link_and_too_many_points_are_refused() {
+        let mut warp = Warp::identity(2, 4);
+        warp.points[3] = [500_000, 100_000];
+        warp.straighten();
+        for kind in [WarpKind::Perspective, WarpKind::Linear, WarpKind::Bezier] {
+            let link = RegionWarp::of(&warp, kind);
+            assert_eq!(link.warp(), Ok(warp.clone()), "{kind:?}");
+        }
+        assert_eq!(RegionWarp::of(&warp, WarpKind::Linear).points.len(), 3 * 5);
+        let set = |warp: RegionWarp, regions: usize| ToStage::Stages {
+            stages: vec![StageOutput {
+                blend_gamma: openlab_core::stage_link::gamma_millis(
+                    openlab_core::BlendGamma::default(),
+                ),
+                mask: None,
+                id: stage(1),
+                width: 1920,
+                height: 1080,
+                regions: (0..regions)
+                    .map(|_| RegionOutput {
+                        blend: [0; 4],
+                        route: route(1),
+                        x: 0,
+                        y: 0,
+                        width: 1920,
+                        height: 1080,
+                        grid: None,
+                        warp: Some(warp.clone()),
+                    })
+                    .collect(),
+                keep_black: true,
+                stack: 0,
+                monitor: None,
+            }],
+            routes: vec![route_out(1, None)],
+        };
+        let damaged = RegionWarp {
+            columns: 3,
+            ..RegionWarp::of(&warp, WarpKind::Linear)
+        };
+        let line = encode(&set(damaged, 1)).unwrap();
+        assert!(decode_to_stage(line.as_bytes()).is_ok());
+        let huge = RegionWarp {
+            kind: WarpKind::Bezier,
+            columns: 1,
+            rows: 1,
+            points: vec![[0, 0]; MAX_LINK_WARP_POINTS / 2 + 1],
+        };
+        let line = encode(&set(huge, 2)).unwrap();
+        assert!(matches!(
+            decode_to_stage(line.as_bytes()),
+            Err(LinkError::Invalid("too many warp points"))
+        ));
     }
 
     /// A picture value's ramp (VID-05) reads back; one with an end outside the value's range,

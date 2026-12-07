@@ -44,6 +44,8 @@ extension Command {
             var region = r.bounds.json
             region["id"] = .string(r.id.raw)
             if let route = r.route { region["route"] = .string(route.raw) }
+            // The warp goes with the region: a crop or pad keeps it.
+            if let warp = r.warp { region["warp"] = warp }
             return .object(region)
         }
         return setStage(
@@ -121,6 +123,26 @@ extension Command {
     static func setRegionRoute(stage: ModelID, _ id: ModelID, route: ModelID?) -> Command {
         setRegion(
             stage: stage, id, .object(["type": .string("route"), "value": route.map { .string($0.raw) } ?? .null]))
+    }
+
+    /// `SetRegionProperty` `warp`: the region's whole warp (`RegionWarp.json`; null: unwarped).
+    static func setRegionWarp(stage: ModelID, _ id: ModelID, _ warp: JSONValue) -> Command {
+        setRegion(stage: stage, id, .object(["type": .string("warp"), "value": warp]))
+    }
+
+    /// `SetRegionProperty` `mesh_splits`: the warp re-meshed by the engine as its route's kind
+    /// draws it (1, 2, 4, 8, 16 or 32 each way).
+    static func setRegionMeshSplits(stage: ModelID, _ id: ModelID, columns: Int, rows: Int) -> Command {
+        setRegion(
+            stage: stage, id,
+            .object([
+                "type": .string("mesh_splits"), "columns": .int(Int64(columns)), "rows": .int(Int64(rows)),
+            ]))
+    }
+
+    /// `SetRouteProperty` `warp_kind`: how every region on the route is warped.
+    static func setRouteWarpKind(_ id: ModelID, _ kind: WarpKind) -> Command {
+        setRoute(id, .object(["type": .string("warp_kind"), "value": .string(kind.rawValue)]))
     }
 
     private static func setRegion(stage: ModelID, _ id: ModelID, _ property: JSONValue) -> Command {

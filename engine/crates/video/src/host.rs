@@ -12,9 +12,11 @@ use openlab_core::stage_link::{
     Display, FromStage, GridShade, LINK_VERSION, Line, LinkLevel, RouteOutput, RouteState,
     StageOutput, TextPicture, ToStage, decode_to_stage, encode, read_line,
 };
+use std::sync::Arc;
+
 use openlab_core::{
     BlendRect, HOLD_BEFORE_END, PictureFades, PictureParam, PictureRamp, PlanPass, RouteId,
-    RouteScaling, StageId, VideoGeometry, fade_factor, plan_point,
+    RouteScaling, StageId, VideoGeometry, WarpVertex, fade_factor, plan_point,
 };
 
 /// What a stage shows.
@@ -105,6 +107,10 @@ pub struct Layer {
     pub blend: Option<LayerBlend>,
     /// The stage's mask, over the whole layer after its blend; `None`: none.
     pub mask: Option<crate::mask::Mask>,
+    /// The region's warp on its route as the triangles it is drawn in (`Warp::triangles`):
+    /// what the layer shows (black, pictures, grid) is drawn as the region unwarped, then
+    /// through these onto its route; `None`: unwarped.
+    pub warp: Option<Arc<[WarpVertex]>>,
 }
 
 /// A region's blend as its layer draws it: every routed region of its stage (stage pixels),
@@ -269,7 +275,12 @@ impl Placement {
     pub fn map(&self, size: (u32, u32), [x, y]: [f64; 2]) -> [f64; 2] {
         let [rx, ry, rw, rh] = self.region.map(f64::from);
         // Where in the route, 0 to 1 from its top left.
-        let (u, v) = ((x - rx) / rw.max(1.0), (y - ry) / rh.max(1.0));
+        self.map_route(size, [(x - rx) / rw.max(1.0), (y - ry) / rh.max(1.0)])
+    }
+
+    /// Where the point `[u, v]` of the route (fractions of it from its top left) lands on a
+    /// target of `size` pixels, as fractions of the target from its top left.
+    pub fn map_route(&self, size: (u32, u32), [u, v]: [f64; 2]) -> [f64; 2] {
         // A quarter turn clockwise takes the route's top edge down the right side.
         let (u, v) = match self.rotation {
             90 => (1.0 - v, u),
@@ -871,6 +882,8 @@ pub struct Host<P: Platform> {
     monitors: BTreeMap<StageId, Monitor>,
     /// Stage masks, read on a thread of their own.
     masks: crate::mask::Masks,
+    /// Each warped region's triangles, by stage and region index, from the last `stages`.
+    meshes: HashMap<(StageId, usize), Arc<[WarpVertex]>>,
 }
 
 impl<P: Platform> Host<P> {
@@ -898,6 +911,7 @@ impl<P: Platform> Host<P> {
             deferring: false,
             masks: crate::mask::Masks::new(platform_decoder),
             monitors: BTreeMap::new(),
+            meshes: HashMap::new(),
         }
     }
 
@@ -1335,7 +1349,8 @@ impl<P: Platform> Host<P> {
                 }
                 self.displays_changed(out);
             }
-            ToStage::Stages { stages, routes } => {
+            ToStage::Stages { mut stages, routes } => {
+                self.meshes = warp_meshes(&mut stages, out);
                 self.pictures
                     .retain(|id, _| stages.iter().any(|s| s.id == *id));
                 let gone: Vec<u64> = self
@@ -1585,7 +1600,9 @@ impl<P: Platform> Host<P> {
             for (index, stage, picture, on) in parts.remove(&route.id).unwrap_or_default() {
                 if let Some(region) = stage.regions.get(index) {
                     let mask = self.masks.get(stage.id);
-                    let layer = layer_of(stage, picture, on, Some((region, route, screen)), mask);
+                    let mut layer =
+                        layer_of(stage, picture, on, Some((region, route, screen)), mask);
+                    layer.warp = self.meshes.get(&(stage.id, index)).cloned();
                     layers.push(((stage.stack, index), route.id, layer));
                 }
             }
@@ -2036,6 +2053,7 @@ fn layer_of(
         grid: part.and_then(|(region, ..)| region.grid),
         blend: part.and_then(|(region, ..)| layer_blend(stage, region)),
         mask: mask.cloned(),
+        warp: None,
     }
 }
 
@@ -2062,6 +2080,41 @@ fn layer_blend(
         own,
         gamma: f64::from(stage.blend_gamma) / 1000.0,
     })
+}
+
+/// The triangles of every warped region of `stages`, by stage and region index. A warp that
+/// cannot be drawn (`RegionWarp::warp`) is taken off its region, which is drawn unwarped, with a
+/// warning in the show log.
+fn warp_meshes(
+    stages: &mut [StageOutput],
+    out: &mut Vec<FromStage>,
+) -> HashMap<(StageId, usize), Arc<[WarpVertex]>> {
+    let mut meshes = HashMap::new();
+    for stage in stages {
+        for (index, region) in stage.regions.iter_mut().enumerate() {
+            let Some(link) = &region.warp else { continue };
+            match link.warp() {
+                Ok(warp) => {
+                    let triangles = warp.triangles(link.kind);
+                    if !triangles.is_empty() {
+                        meshes.insert((stage.id, index), triangles.into());
+                    }
+                }
+                Err(why) => {
+                    out.push(FromStage::Log {
+                        level: LinkLevel::Warn,
+                        message: short(format!(
+                            "stage {} region {}: drawn unwarped: {why}",
+                            stage.id.0,
+                            index + 1
+                        )),
+                    });
+                    region.warp = None;
+                }
+            }
+        }
+    }
+    meshes
 }
 
 /// A reason as the link takes it: one line, at most its text limit.
@@ -2247,6 +2300,8 @@ pub(crate) mod tests {
         shown: HashMap<String, Vec<StageId>>,
         /// Where each of those layers was placed.
         places: HashMap<String, Vec<Placement>>,
+        /// How many triangles each of those layers was warped by (0: unwarped).
+        warps: HashMap<String, Vec<usize>>,
         /// Each display's guides as last presented.
         guides: HashMap<String, Vec<Guide>>,
         /// Each display's pictures as last presented, over all its layers.
@@ -2303,6 +2358,10 @@ pub(crate) mod tests {
                 .insert(d.id.clone(), layers.iter().map(|l| l.stage).collect());
             self.places
                 .insert(d.id.clone(), layers.iter().map(|l| l.place).collect());
+            let warps = layers
+                .iter()
+                .map(|l| l.warp.as_ref().map_or(0, |w| w.len()));
+            self.warps.insert(d.id.clone(), warps.collect());
             self.guides.insert(d.id.clone(), guides.to_vec());
             let pictures = layers.iter().flat_map(|l| l.cues.iter().map(|c| c.picture));
             self.pictures_drawn.insert(d.id.clone(), pictures.collect());
@@ -3562,6 +3621,7 @@ pub(crate) mod tests {
                     width: 1920,
                     height: 1080,
                     grid: None,
+                    warp: None,
                 }],
                 keep_black,
                 stack: u32::from(n),
@@ -3604,6 +3664,7 @@ pub(crate) mod tests {
             displays: displays.iter().map(|d| display(d)).collect(),
             shown: HashMap::new(),
             places: HashMap::new(),
+            warps: HashMap::new(),
             guides: HashMap::new(),
             pictures_drawn: HashMap::new(),
             menu_bar: None,
@@ -4085,6 +4146,7 @@ pub(crate) mod tests {
             width,
             height: 1080,
             grid: None,
+            warp: None,
         }
     }
 
@@ -4300,6 +4362,54 @@ pub(crate) mod tests {
                 .count(),
             2
         );
+    }
+
+    /// VID-08: a region's warp from the link is drawn through its triangles; one that cannot be
+    /// drawn (mesh splits not a power of two, the wrong number of points, a point off its route,
+    /// an unknown kind) is drawn unwarped with one warning naming the region, and the other
+    /// region keeps its warp. Never a panic.
+    #[test]
+    fn a_bad_warp_from_the_link_is_drawn_unwarped_with_a_warning() {
+        use openlab_core::stage_link::RegionWarp;
+        use openlab_core::{Warp, WarpKind};
+        let mut good = Warp::identity(2, 1);
+        good.points[3] = [400_000, 100_000];
+        let good = RegionWarp::of(&good, WarpKind::Perspective);
+        assert_eq!(good.points.len(), 6, "the nodes only");
+        let bad = [
+            RegionWarp {
+                columns: 3,
+                ..good.clone()
+            },
+            RegionWarp {
+                points: good.points[..5].to_vec(),
+                ..good.clone()
+            },
+            RegionWarp {
+                points: vec![[2_000_000, 0]; 6],
+                ..good.clone()
+            },
+            RegionWarp {
+                kind: WarpKind::Unknown,
+                ..good.clone()
+            },
+        ];
+        for bad in bad {
+            let mut h = greeted(&["D1", "D2"]);
+            let (mut stages, routes) = split_parts(true);
+            stages[0].regions[0].warp = Some(good.clone());
+            stages[0].regions[1].warp = Some(bad.clone());
+            let out = send(&mut h, ToStage::Stages { stages, routes });
+            let warned = logs(&out);
+            assert_eq!(warned.len(), 1, "{bad:?}: {warned:?}");
+            assert!(
+                warned[0].0 == LinkLevel::Warn && warned[0].1.contains("region 2"),
+                "{warned:?}"
+            );
+            assert_eq!(h.platform.warps["D1"], [2 * 6], "A warped: two cells");
+            assert_eq!(h.platform.warps["D2"], [0], "B unwarped");
+            assert_eq!(h.platform.shown["D2"], [id(1)], "B still drawn");
+        }
     }
 
     /// G5, G7, R9: a region whose route is taken away (none, removed, or the route itself

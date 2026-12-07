@@ -4488,6 +4488,7 @@ fn sample_region() -> Region {
         width: 960,
         height: 1080,
         blend: Default::default(),
+        warp: None,
     }
 }
 
@@ -4850,6 +4851,9 @@ fn property_commands() -> Vec<(String, Command)> {
         RouteProperty::GuideColour {
             value: Some(openlab_core::GuideColour([0xff, 0x82, 0x00])),
         },
+        RouteProperty::WarpKind {
+            value: WarpKind::Bezier,
+        },
     ] {
         out.push((
             format!("set_route_property_{}", tag(&property)),
@@ -4883,6 +4887,18 @@ fn property_commands() -> Vec<(String, Command)> {
             blend: None,
         },
         RegionProperty::Route { value: None },
+        RegionProperty::Warp {
+            value: Some({
+                let mut w = Warp::identity(1, 1);
+                w.points[3] = [800_000, 150_000];
+                w.straighten();
+                w
+            }),
+        },
+        RegionProperty::MeshSplits {
+            columns: 4,
+            rows: 2,
+        },
     ] {
         out.push((
             format!("set_region_property_{}", tag(&property)),
