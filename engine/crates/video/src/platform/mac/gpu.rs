@@ -194,12 +194,16 @@ enum Item {
 
 /// The largest side of the texture a warped region is drawn into before it is warped.
 const MAX_WARP_TARGET_SIDE: u32 = 8192;
-/// Warp textures kept between frames (each the size of a region on its display).
-const MAX_WARP_TARGETS: usize = 32;
+/// Most pixels the textures of one draw's warped regions hold together (128 MiB): past it every
+/// one of them is drawn smaller, so many warped regions on one display never take more.
+const MAX_WARP_DRAW_PIXELS: u64 = 1 << 25;
+/// Most pixels of warp textures kept between draws, every display's together (256 MiB): past
+/// it the oldest not used by the draw going on are dropped.
+const MAX_WARP_KEPT_PIXELS: u64 = 1 << 26;
 
-/// The pixel size a warped region is drawn at before it is warped: its route's raster as large
-/// as it lands on a target of `size` (turned back to the route's own way up), at most twice the
-/// target's larger side and [`MAX_WARP_TARGET_SIDE`] a side.
+/// The pixel size a warped region is drawn at before it is warped: the region's own pixels, or
+/// fewer where its route lands smaller on a target of `size` (turned back to the route's own
+/// way up), at most [`MAX_WARP_TARGET_SIDE`] a side.
 fn warp_target_size(place: &Placement, (w, h): (u32, u32)) -> (u32, u32) {
     let [l, t, r, b] = place.dest((w, h));
     let (across, down) = ((r - l) * f64::from(w), (b - t) * f64::from(h));
@@ -208,9 +212,40 @@ fn warp_target_size(place: &Placement, (w, h): (u32, u32)) -> (u32, u32) {
     } else {
         (across, down)
     };
-    let most = f64::from(MAX_WARP_TARGET_SIDE.min(w.max(h).saturating_mul(2)).max(1));
-    let side = |v: f64| v.round().clamp(1.0, most) as u32;
-    (side(across), side(down))
+    let side = |lands: f64, own: u32| {
+        lands
+            .round()
+            .clamp(1.0, f64::from(own.clamp(1, MAX_WARP_TARGET_SIDE))) as u32
+    };
+    (side(across, place.region[2]), side(down, place.region[3]))
+}
+
+/// `sizes` (one draw's warp textures) each made smaller in the same proportion when together
+/// they hold more than [`MAX_WARP_DRAW_PIXELS`].
+fn fit_warp_targets(sizes: &mut [(u32, u32)]) {
+    let total: u64 = sizes.iter().map(|&(w, h)| pixels(w, h)).sum();
+    if total <= MAX_WARP_DRAW_PIXELS {
+        return;
+    }
+    let scale = (MAX_WARP_DRAW_PIXELS as f64 / total as f64).sqrt();
+    for (w, h) in sizes.iter_mut() {
+        *w = ((f64::from(*w) * scale).floor() as u32).max(1);
+        *h = ((f64::from(*h) * scale).floor() as u32).max(1);
+    }
+}
+
+fn pixels(w: u32, h: u32) -> u64 {
+    u64::from(w) * u64::from(h)
+}
+
+/// Which kept warp texture to drop (the oldest not `used` by the draw going on) while those
+/// `kept` hold more than [`MAX_WARP_KEPT_PIXELS`]; `None` when they fit.
+fn spare_warp_target(kept: &[(u32, u32)], used: &[usize]) -> Option<usize> {
+    let total: u64 = kept.iter().map(|&(w, h)| pixels(w, h)).sum();
+    if total <= MAX_WARP_KEPT_PIXELS {
+        return None;
+    }
+    (0..kept.len()).find(|i| !used.contains(i))
 }
 
 /// A warped region's triangles placed on a target of `size` by `place`, in normalised device
@@ -288,7 +323,8 @@ pub struct Gpu {
     pipeline: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
     /// Draws a warped region's triangles from the texture it was drawn into.
     mesh_pipeline: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
-    /// Textures warped regions were drawn into lately, with their sizes, oldest first.
+    /// Textures warped regions were drawn into lately, with their sizes, oldest first (at most
+    /// [`MAX_WARP_KEPT_PIXELS`] together, past those one draw uses).
     warp_targets: Vec<((u32, u32), Texture)>,
     /// One black pixel: a stage keeping black is a black quad over what is below it.
     black: Retained<ProtocolObject<dyn MTLTexture>>,
@@ -383,6 +419,12 @@ impl Gpu {
         // Warped regions: each drawn unwarped into its own texture first (one pass each).
         let mut passes: Vec<(Texture, Vec<Item>)> = Vec::new();
         let mut used: Vec<usize> = Vec::new();
+        let warped = |l: &&Layer| l.warp.as_deref().is_some_and(|m| !m.is_empty());
+        let mut sizes: Vec<(u32, u32)> = (layers.iter().filter(warped))
+            .map(|l| warp_target_size(&l.place, size))
+            .collect();
+        fit_warp_targets(&mut sizes);
+        let mut sizes = sizes.into_iter();
         for layer in layers {
             let place = &layer.place;
             let clip = scissor(lands_ndc(place, size), size);
@@ -390,7 +432,9 @@ impl Gpu {
                 self.layer_items(layer, place, size, clip, pictures, &mut items)?;
                 continue;
             };
-            let inner_size = warp_target_size(place, size);
+            let inner_size = sizes
+                .next()
+                .ok_or("a warped layer without its texture size")?;
             // The region filling the texture, not turned or mirrored: the turn, the mirror and
             // the scaling are the triangles' (placed by `place` below).
             let inner = Placement {
@@ -547,8 +591,8 @@ impl Gpu {
     }
 
     /// A texture of `size` to draw a warped region into, one not yet `used` by this draw: kept
-    /// from an earlier frame if one of that size is, else made (the oldest kept dropped past
-    /// [`MAX_WARP_TARGETS`]).
+    /// from an earlier frame if one of that size is, else made (the oldest not used dropped while
+    /// those kept hold more than [`MAX_WARP_KEPT_PIXELS`]).
     fn warp_target(&mut self, size: (u32, u32), used: &mut Vec<usize>) -> Result<Texture, String> {
         if let Some(at) = (self.warp_targets.iter().enumerate())
             .position(|(i, (s, _))| *s == size && !used.contains(&i))
@@ -573,16 +617,19 @@ impl Gpu {
             .device
             .newTextureWithDescriptor(&desc)
             .ok_or("could not create a warp texture")?;
-        if self.warp_targets.len() >= MAX_WARP_TARGETS {
-            // The oldest goes; the indices this draw used shift with it.
-            self.warp_targets.remove(0);
-            used.retain(|i| *i > 0);
-            for i in used.iter_mut() {
-                *i -= 1;
-            }
-        }
         self.warp_targets.push((size, t.clone()));
         used.push(self.warp_targets.len() - 1);
+        let mut kept: Vec<(u32, u32)> = self.warp_targets.iter().map(|(s, _)| *s).collect();
+        while let Some(at) = spare_warp_target(&kept, used) {
+            // A texture a command buffer in flight still draws stays alive in it.
+            self.warp_targets.remove(at);
+            kept.remove(at);
+            for i in used.iter_mut() {
+                if *i > at {
+                    *i -= 1;
+                }
+            }
+        }
         Ok(t)
     }
 
@@ -1003,6 +1050,129 @@ mod tests {
         assert_eq!(read(&mut gpu, &[a.clone(), b.clone()]), Some(2));
         assert_eq!(read(&mut gpu, &[b, a.clone()]), Some(1));
         assert_eq!(read(&mut gpu, &[a, layer(3, Picture::Black)]), None);
+    }
+
+    /// VID-08: a warped region is drawn into a texture of its own pixels, or of where its route
+    /// lands when that is smaller (turned back to the route's way up), never more than the
+    /// largest side.
+    #[test]
+    fn a_warp_texture_is_the_regions_own_size_or_where_it_lands() {
+        let place = |region: [u32; 4], route, rotation| Placement {
+            region,
+            route,
+            rotation,
+            scaling: openlab_core::RouteScaling::Stretch,
+            mirror: false,
+            screen: None,
+            part: WHOLE_DISPLAY,
+        };
+        let target = (1920, 1080);
+        assert_eq!(
+            warp_target_size(&place([0, 0, 100, 50], (1920, 1080), 0), target),
+            (100, 50)
+        );
+        assert_eq!(
+            warp_target_size(&place([0, 0, 16_384, 8192], (1920, 1080), 0), target),
+            (1920, 1080)
+        );
+        assert_eq!(
+            warp_target_size(&place([0, 0, 1080, 1920], (1080, 1920), 90), target),
+            (1080, 1920)
+        );
+        assert_eq!(
+            warp_target_size(
+                &place([0, 0, 16_384, 16_384], (16_384, 16_384), 0),
+                (30_000, 30_000)
+            ),
+            (MAX_WARP_TARGET_SIDE, MAX_WARP_TARGET_SIDE)
+        );
+    }
+
+    /// VID-08: however many warped regions one display shows, their textures together hold at
+    /// most `MAX_WARP_DRAW_PIXELS`; and however displays and frames vary the regions drawn, the
+    /// textures kept between draws hold at most `MAX_WARP_KEPT_PIXELS`, never dropping one the
+    /// draw going on uses.
+    #[test]
+    fn warp_textures_are_bounded_per_draw_and_kept() {
+        let most = openlab_core::stage_link::MAX_LINK_WARPED_REGIONS;
+        let mut sizes = vec![(MAX_WARP_TARGET_SIDE, MAX_WARP_TARGET_SIDE); most];
+        fit_warp_targets(&mut sizes);
+        let total: u64 = sizes.iter().map(|&(w, h)| pixels(w, h)).sum();
+        assert!(total <= MAX_WARP_DRAW_PIXELS, "{total} pixels");
+        assert!(sizes.iter().all(|&(w, h)| w >= 1 && h >= 1 && w == h));
+        let mut few = vec![(1920, 1080), (100, 50)];
+        fit_warp_targets(&mut few);
+        assert_eq!(
+            few,
+            [(1920, 1080), (100, 50)],
+            "within the bound: as they are"
+        );
+        // Draws of many sizes, as `Gpu::warp_target` keeps them.
+        let mut kept: Vec<(u32, u32)> = Vec::new();
+        for draw in 0..64u32 {
+            let mut sizes: Vec<(u32, u32)> = (0..1 + draw % 40)
+                .map(|i| (4000 + draw * 7 + i, 2000 + i))
+                .collect();
+            fit_warp_targets(&mut sizes);
+            let mut used = Vec::new();
+            for size in sizes {
+                if let Some(at) = (0..kept.len()).find(|&i| kept[i] == size && !used.contains(&i)) {
+                    used.push(at);
+                    continue;
+                }
+                kept.push(size);
+                used.push(kept.len() - 1);
+                while let Some(at) = spare_warp_target(&kept, &used) {
+                    assert!(!used.contains(&at));
+                    kept.remove(at);
+                    for i in &mut used {
+                        if *i > at {
+                            *i -= 1;
+                        }
+                    }
+                }
+            }
+            let total: u64 = kept.iter().map(|&(w, h)| pixels(w, h)).sum();
+            assert!(
+                total <= MAX_WARP_KEPT_PIXELS,
+                "draw {draw}: {total} pixels kept"
+            );
+        }
+    }
+
+    /// On this machine's GPU: more warped regions than were once kept (forty) each draw through
+    /// a texture of where they land, and an unmoved mesh shows the picture as it was.
+    #[cfg(feature = "test-support")]
+    #[test]
+    fn many_warped_regions_draw_each_through_a_texture_of_where_it_lands() {
+        use crate::card;
+        let mut gpu = Gpu::new().unwrap();
+        let mesh: std::sync::Arc<[WarpVertex]> = openlab_core::Warp::identity(2, 2)
+            .triangles(openlab_core::WarpKind::Linear)
+            .into();
+        let layer = |warp: Option<std::sync::Arc<[WarpVertex]>>| Layer {
+            stage: openlab_core::StageId(uuid::Uuid::nil()),
+            width: 1920,
+            height: 1080,
+            place: Placement::whole(1920, 1080),
+            picture: Picture::TestCard(5),
+            cues: Vec::new(),
+            grid: None,
+            warp,
+        };
+        let points = card::barcode_points();
+        let target = (960, 540);
+        let plain = gpu
+            .probe(target, &[layer(None)], &[], &points, &mut |_| None)
+            .unwrap();
+        let layers = vec![layer(Some(mesh)); 40];
+        let warped = gpu
+            .probe(target, &layers, &[], &points, &mut |_| None)
+            .unwrap();
+        assert_eq!(card::read_frame(&plain), Some(5));
+        assert_eq!(card::read_frame(&warped), Some(5));
+        assert_eq!(gpu.warp_targets.len(), 40);
+        assert!(gpu.warp_targets.iter().all(|(s, _)| *s == target));
     }
 
     #[cfg(feature = "test-support")]
