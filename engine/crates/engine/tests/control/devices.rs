@@ -7284,3 +7284,71 @@ fn a_cue_re_mapped_when_no_stream_is_left_for_its_move_plays_on_where_it_was() {
     assert_eq!(s.control().engine().state(id(1)), CueState::Idle);
     assert_eq!(move_notices(&msgs), 1, "{:?}", notices(&msgs));
 }
+
+/// Checklist: fading a patch whose device is lost fails that cue only. A patch Fade under way
+/// when its patch's device goes stops with it (as a cue-target Fade does) and leaves nothing
+/// scheduled, and a cue on no device still runs; once the device is back the same Fade runs
+/// again to its end.
+#[test]
+fn a_patch_fade_under_way_when_its_device_goes_fails_alone_and_runs_again_once_back() {
+    let a = wav(&dc(40_000, 0.25));
+    let fade = cue(
+        2,
+        CueKind::Fade {
+            target: None,
+            duration: secs(20_000),
+            curve: openlab_core::FadeCueCurve::like(openlab_core::FadeCurve::Linear),
+            levels: openlab_core::FadeLevels {
+                master_db: None,
+                output_db: vec![],
+                crosspoints: vec![],
+            },
+            stop_target_when_done: false,
+            mode: Default::default(),
+            geometry: Default::default(),
+            path: Default::default(),
+            patch_levels: Box::new(openlab_core::PatchFadeLevels {
+                master_db: Some(-20.0),
+                ..Default::default()
+            }),
+            target_patch: Some(patch_id()),
+            target_type: openlab_core::TargetType::Patch,
+        },
+    );
+    let mut s = device_show(workspace(vec![
+        audio(1, &a, 0),
+        fade,
+        cue(3, CueKind::Memo),
+    ]));
+    s.run(BLOCK * 2);
+    start(&mut s, 1);
+    start(&mut s, 2);
+    s.run(BLOCK * 8);
+    assert_eq!(s.control().engine().state(id(2)), CueState::Running);
+    s.take_outbound();
+    let cut = s.rendered() as usize;
+    lose(&mut s);
+    let msgs = s.take_outbound();
+    assert!(paused_device_lost(&msgs, 1), "{:?}", states(&msgs, id(1)));
+    assert_ne!(s.control().engine().state(id(2)), CueState::Running);
+    assert_eq!(s.control().engine().next_deadline(), None);
+    // A cue on no device still runs while the device is away.
+    start(&mut s, 3);
+    let msgs = s.take_outbound();
+    assert!(
+        !states(&msgs, id(3))
+            .iter()
+            .any(|(st, _)| *st == WireCueState::Broken),
+        "{:?}",
+        states(&msgs, id(3))
+    );
+    replug(&mut s);
+    s.run(BLOCK * 4);
+    assert!(s.channel(0)[cut..].iter().all(|&v| v == 0.0));
+    // Back: the Fade runs again to its end.
+    start(&mut s, 2);
+    s.run(BLOCK * 4);
+    assert_eq!(s.control().engine().state(id(2)), CueState::Running);
+    s.run(30_000);
+    assert_eq!(s.control().engine().state(id(2)), CueState::Idle);
+}
