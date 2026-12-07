@@ -1,0 +1,16 @@
+{
+  "about": "#689: both start-cue rows set, in light mode at the least settings window size: tick, label and number field on screen without clipping or overlap.",
+  "show": "Demo",
+  "appearance": "light",
+  "steps": [
+    {"focus": "settings"},
+    {"tab": "general"},
+    {"click": "settings-open-cue"},
+    {"type": "settings-open-cue-field", "text": "1"},
+    {"click": "settings-close-cue"},
+    {"type": "settings-close-cue-field", "text": "2"},
+    {"advance": 0.2},
+    {"resize": [808, 552]},
+    {"shot": "general-light-least"}
+  ]
+}

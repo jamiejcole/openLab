@@ -27,9 +27,8 @@ extension AppController {
         guard let store = session.stores[doc], await modelArrived(store) else { return }
         let state = store.startCue(.open)
         guard state != .off else { return }
-        let notify = { [weak self, weak store] (text: String, error: Bool) in
-            guard let store else { return }
-            self?.controllers[ObjectIdentifier(store)]?.quietNotice(text, error: error)
+        func notify(_ text: String, _ error: Bool) {
+            controllers[ObjectIdentifier(store)]?.quietNotice(text, error: error)
         }
         guard case .cue(let cue, let number) = state else { return notify(loc("openCue.gone"), true) }
         if skipped { return notify(String(format: loc("openCue.skipped"), number), false) }
@@ -80,10 +79,10 @@ extension AppController {
     /// broken is not offered, and the footer and the log say so.
     func closeCueOffer(of doc: ModelID, announce: Bool = true) -> CloseCueOffer? {
         guard let store = session.stores[doc] else { return nil }
-        let say = { [weak self, weak store] (key: String, number: String?) in
-            guard announce, let store else { return }
+        func say(_ key: String, _ number: String?) {
+            guard announce else { return }
             let text = number.map { String(format: loc(key), $0) } ?? loc(key)
-            self?.controllers[ObjectIdentifier(store)]?.quietNotice(text, error: true)
+            controllers[ObjectIdentifier(store)]?.quietNotice(text, error: true)
         }
         switch store.startCue(.close) {
         case .off: return nil

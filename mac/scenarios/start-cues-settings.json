@@ -1,0 +1,27 @@
+{
+  "about": "#689: the General settings page's two start-cue rows: empty, ticked and waiting for a number, an open cue set, an unknown number refused with its line, both set, then the open cue deleted (red field and line).",
+  "show": "Demo",
+  "steps": [
+    {"focus": "settings"},
+    {"tab": "general"},
+    {"shot": "rows-empty"},
+    {"click": "settings-open-cue"},
+    {"shot": "ticked-waiting"},
+    {"type": "settings-open-cue-field", "text": "1"},
+    {"advance": 0.2},
+    {"shot": "open-cue-set"},
+    {"click": "settings-close-cue"},
+    {"type": "settings-close-cue-field", "text": "77"},
+    {"advance": 0.2},
+    {"shot": "unknown-number-refused"},
+    {"type": "settings-close-cue-field", "text": "2"},
+    {"advance": 0.2},
+    {"shot": "both-set"},
+    {"focus": "workspace"},
+    {"select": "1"},
+    {"menu_command": "delete"},
+    {"advance": 0.3},
+    {"focus": "settings"},
+    {"shot": "open-cue-deleted"}
+  ]
+}

@@ -87,7 +87,9 @@ extension WorkspaceSettingsWindowController {
         }
         grid.addRow(with: [label("settings.general.rowSize"), sizes])
         // A rule and the note run the whole width: their cells are merged once every column exists.
-        for row in rules + [noteRow, openNote, openLine, closeLine] { row.mergeCells(in: NSRange(location: 0, length: grid.numberOfColumns)) }
+        for row in rules + [noteRow, openNote, openLine, closeLine] {
+            row.mergeCells(in: NSRange(location: 0, length: grid.numberOfColumns))
+        }
         return grid
     }
 
