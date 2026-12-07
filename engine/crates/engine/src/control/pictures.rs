@@ -49,17 +49,17 @@ use openlab_core::video_probe::ProbeReport;
 use super::media::Probe;
 use openlab_audio::{MediaInfo, Plays as Passes, Slice, total_frames};
 use openlab_core::{
-    Action, BrokenReason, CueId, CueKind, CueState, FadeFall, FadeRestart, Input, LevelParam,
+    Action, BrokenReason, CueId, CueKind, CueState, FileFades, Input, LevelParam,
     MAX_PLAN_PASSES, PREVIEW_RUN_BASE, PictureFades, PictureParam, PictureRamp, PlanPass,
-    RampCurve, RunId, SampleTime, StageId, VideoGeometry, VideoTiming, fades_ending, plan_point,
-    seconds_to_samples, taken_over_fall,
+    RampCurve, RunId, SampleTime, StageId, VideoGeometry, VideoTiming, plan_point,
+    seconds_to_samples,
 };
 
 use super::plan::{PlanSpec, cue_slices, picture_info};
 
 use super::voices::{
-    Effects, HandOver, MOVE_LEAD, Planned, SEEK_CROSSFADE, SEEK_PRIME_WAIT, SeekTo, SoundRestart,
-    new_end, replanned, rest_of_table,
+    Effects, HandOver, MOVE_LEAD, Planned, SEEK_CROSSFADE, SEEK_PRIME_WAIT, SeekTo, new_end,
+    replanned, rest_of_table,
 };
 use super::{DocCx, DocId, Engine};
 
@@ -1007,6 +1007,25 @@ fn plus_late(x: SampleTime, late: i64) -> SampleTime {
     }
 }
 
+/// A movie's `fades` once it plays `table` (file frames at `rate`): its action ends with the
+/// table, and its fade out falls to the end of the table's last entry in the file (the end
+/// time, or where a moved end put it). Where its fades lie never depends on how often a slice
+/// plays, so a loop or a slice played again replays them, as its sound does.
+fn fades_for(fades: &PictureFades, table: &[Slice], rate: u32) -> PictureFades {
+    let end = total_frames(table).map(|t| seconds(t, rate).min(openlab_core::MAX_TIME));
+    let to = table
+        .last()
+        .map(|s| seconds(s.start.saturating_add(s.frames), rate).min(openlab_core::MAX_TIME));
+    PictureFades {
+        end,
+        file: fades.file.map(|f| FileFades {
+            to: to.unwrap_or(f.to),
+            ..f
+        }),
+        ..*fades
+    }
+}
+
 fn seconds(samples: SampleTime, rate: u32) -> f64 {
     samples as f64 / f64::from(rate.max(1))
 }
@@ -1085,7 +1104,7 @@ impl DocCx<'_> {
                     fade_in: timing.fade_in,
                     fade_out: timing.fade_out,
                     end: duration.map(|d| d.min(openlab_core::MAX_TIME)),
-                    restart: None,
+                    file: None,
                 },
                 movie: None,
                 text: None,
@@ -2170,9 +2189,8 @@ impl DocCx<'_> {
                         .get(&id)
                         .and_then(|l| l.plan.as_ref())
                 };
-                // A resume keeps a devamp already carried out (and the fade out restarted
-                // with it); one still pending is dropped, for the cue engine to ask again.
-                let restart = kept.and_then(|p| p.fades.restart);
+                // A resume keeps a devamp already carried out; one still pending is dropped,
+                // for the cue engine to ask again.
                 let (top, late, followed, planned) = match kept {
                     Some(p) => (
                         p.settled(less_late(offset, p.late)).to_vec(),
@@ -2201,20 +2219,22 @@ impl DocCx<'_> {
                 let sent = passes(&top, rate);
                 let position = position_in(&sent, seconds(into, rate));
                 let end = total.map(|t| seconds(t, rate));
-                let fades = PictureFades {
-                    fade_in: timing.fade_in,
-                    fade_out: timing.fade_out,
-                    end: end.map(|e| e.min(openlab_core::MAX_TIME)),
-                    // A restart dated past the resume went with a devamp still pending, which is
-                    // dropped: the fade out before it goes on.
-                    restart: restart.map(|r| match r.since <= seconds(into, rate) {
-                        true => r,
-                        false => FadeRestart {
-                            after: r.before,
-                            ..r
-                        },
-                    }),
+                // The fades lie in the file, as its sound's: from the start time to the end of
+                // what the plan plays.
+                let file = FileFades {
+                    from: timing.start_time.clamp(0.0, openlab_core::MAX_TIME),
+                    to: 0.0,
                 };
+                let fades = fades_for(
+                    &PictureFades {
+                        fade_in: timing.fade_in,
+                        fade_out: timing.fade_out,
+                        end: None,
+                        file: Some(file),
+                    },
+                    &top,
+                    rate,
+                );
                 let plan = RunPlan {
                     table: top.clone(),
                     top,
@@ -2351,13 +2371,8 @@ impl DocCx<'_> {
         else {
             return fx.picture_says(ignored);
         };
-        // The fade out changes where the loop is left, as the sound's does there.
-        let fades = fades_ending(
-            &fades,
-            seconds(leaves, rate),
-            end.map(|t| seconds(t, rate)),
-            None,
-        );
+        // The fades stay where they are in the file; the action ends with the new table.
+        let fades = fades_for(&fades, &plan.table, rate);
         plan.fades = fades;
         let message = ToStage::Play {
             picture: id,
@@ -2453,14 +2468,8 @@ impl DocCx<'_> {
             let playing = matches!(l.motion, Some((Some(_), _)));
             // Where the picture is in its own time now, and in the action's.
             let elapsed = plan.into.saturating_add(now.saturating_sub(plan.at));
-            // Its fade out changes from here (a paused one's from where it holds), as the
-            // sound's does when its end moves.
-            let here = match l.motion {
-                Some((None, held)) => held,
-                _ => seconds(elapsed, rate.get()),
-            };
-            let end = total.map(|t| seconds(t, rate.get()));
-            plan.fades = fades_ending(&plan.fades, here, end, None);
+            // Its fade out falls to the new end in the file, as its sound's does.
+            plan.fades = fades_for(&plan.fades, &plan.table, rate.get());
             let length = total.map(|t| plus_late(t, plan.late));
             let reached = plus_late(elapsed, plan.late);
             l.length = length.map(|t| seconds(t, rate.get())).filter(|_| !hold);
@@ -2705,12 +2714,8 @@ impl DocCx<'_> {
         plan.top = top;
         plan.table = table;
         plan.planned = Some(edited.clone());
-        // Its fade out goes on from where it is, as a sound's taking over does (a paused
-        // picture's sound takes the same plan on its resume).
-        let since = seconds(played, rate.get());
-        let end = total.map(|t| seconds(t, rate.get()));
-        let after = taken_over_fall(&plan.fades, since, end);
-        plan.fades = fades_ending(&plan.fades, since, end, Some(after));
+        // Its fades stay where they are in the file, as its sound's do.
+        plan.fades = fades_for(&plan.fades, &plan.table, rate.get());
         if sound {
             // The moved sound's drift is counted afresh from its start.
             plan.followed = 0;
@@ -2822,7 +2827,7 @@ impl DocCx<'_> {
             return;
         };
         let swap = match news {
-            HandOver::Swapped(at, _) | HandOver::Late(at) | HandOver::Dropped(at) => at,
+            HandOver::Swapped(at) | HandOver::Late(at) | HandOver::Dropped(at) => at,
         };
         let Some(h) = l.hand_over.as_mut().filter(|h| h.swap == swap) else {
             return;
@@ -2830,9 +2835,9 @@ impl DocCx<'_> {
         match news {
             HandOver::Late(_) => h.late = true,
             HandOver::Dropped(_) => l.hand_over = None,
-            HandOver::Swapped(at, restart) => {
+            HandOver::Swapped(at) => {
                 if let Some(h) = l.hand_over.take() {
-                    self.take_hand_over(id, (at, restart), *h, feedback);
+                    self.take_hand_over(id, at, *h, feedback);
                 }
             }
         }
@@ -2842,13 +2847,12 @@ impl DocCx<'_> {
     /// swapped in `h.played` samples into the new table: from there it plays the new table, in
     /// step with that voice (the sound is the clock: by as much as the old voice's sound was
     /// late or early on the swap, which the picture followed, the plan is put on or back).
-    /// Nothing before the swap changes: the play is dated on it, and its fade out goes on from
-    /// there as the voice's does (`restart`; `None`, the new table's plain fade out), so
-    /// picture and sound never fall apart.
+    /// Nothing before the swap changes: the play is dated on it, and its fades stay where they
+    /// are in the file, as the voice's do, so picture and sound never fall apart.
     fn take_hand_over(
         &mut self,
         id: u64,
-        (at, restart): (SampleTime, Option<SoundRestart>),
+        at: SampleTime,
         h: HandOverPlan,
         feedback: &mut Vec<Input>,
     ) {
@@ -2875,23 +2879,7 @@ impl DocCx<'_> {
         // The moved sound's drift is counted afresh from its start.
         plan.followed = 0;
         let own = seconds(h.played, rate).min(openlab_core::MAX_TIME);
-        let end = total.map(|t| seconds(t, rate).min(openlab_core::MAX_TIME));
-        let after = match restart {
-            Some(r) => FadeFall {
-                from: match f64::from(r.from) {
-                    f if f.is_finite() => f.clamp(0.0, 1.0),
-                    _ => 1.0,
-                },
-                len: r.seconds.clamp(0.0, openlab_core::MAX_TIME),
-                end,
-            },
-            None => FadeFall {
-                from: 1.0,
-                len: plan.fades.fade_out.duration,
-                end,
-            },
-        };
-        plan.fades = fades_ending(&plan.fades, own, end, Some(after));
+        plan.fades = fades_for(&plan.fades, &plan.table, rate);
         let message = ToStage::Play {
             picture: id,
             at,

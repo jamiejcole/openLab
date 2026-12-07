@@ -193,7 +193,6 @@ pub(super) fn replan_to(
         planned: Some(Box::new(edited)),
         edited: true,
         seam,
-        fade_from: o.fade_out_at(swap),
     })
 }
 
@@ -258,7 +257,6 @@ fn replan_rest(r: &VoiceRec, env: &Env<'_>) -> Option<MovePlan> {
         planned: Some(Box::new(edited)),
         edited: true,
         seam,
-        fade_from: None,
     })
 }
 
