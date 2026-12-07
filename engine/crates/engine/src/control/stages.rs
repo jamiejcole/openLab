@@ -627,6 +627,7 @@ impl Control {
                                     .contains(&r.id)
                                     .then(|| doc.grids.shade(stage.id)),
                                 blend: if hard { [0; 4] } else { *blend },
+                                blend_auto: r.blend.auto,
                                 warp: r.warp.as_ref().map(|w| RegionWarp::of(w, kind)),
                             })
                         })

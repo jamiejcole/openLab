@@ -127,13 +127,39 @@ fragment float4 mesh_fragment(V in [[stage_in]], texture2d<float> tex [[texture(
 // texture, then through its triangles, two for an unwarped one), each texel scaled by the
 // region's blend share at its stage point and the mask's grey there. The blend is
 // `openlab_core::blend_factor`'s maths. `region` is the region in stage pixels (x, y, w, h).
-struct Blend { float4 edges[16]; float4 widths[16]; float4 region; float2 stage;
+struct Blend { float4 edges[16]; float4 widths[16]; float4 autos[4]; float4 region; float2 stage;
                float count; float own; float gamma; float blended; float2 pad; };
 static float side(float d, float w) { return w > 0.0 ? clamp(d / w, 0.0, 1.0) : 1.0; }
 static bool covers(float4 e, float2 p) { return p.x >= e.x && p.x <= e.z && p.y >= e.y && p.y <= e.w; }
+static bool is_auto(constant Blend& b, int i) { return b.autos[i / 4][i % 4] > 0.5; }
+static bool blends(constant Blend& b, int i) { return any(b.widths[i] > 0.0); }
 static float ramp(float4 e, float4 w, float2 p) {
     if (!covers(e, p)) { return 0.0; }
     return side(p.y - e.y, w.x) * side(p.x - e.x, w.y) * side(e.z - p.x, w.z) * side(e.w - p.y, w.w);
+}
+// How far `p` is, across `depth`, from the part of `e`'s side `s` that `o` reaches past
+// (`crossed` in the blend maths); 1 where `o` does not cross that side.
+static float crossed(float4 e, float4 o, int s, float2 p) {
+    float lx = max(e.x, o.x), hx = min(e.z, o.z), ly = max(e.y, o.y), hy = min(e.w, o.w);
+    float2 a, z; float depth;
+    if (s == 0 && o.y < e.y && e.y < o.w) { a = float2(lx, e.y); z = float2(hx, e.y); depth = min(e.w, o.w) - e.y; }
+    else if (s == 1 && o.x < e.x && e.x < o.z) { a = float2(e.x, ly); z = float2(e.x, hy); depth = min(e.z, o.z) - e.x; }
+    else if (s == 2 && o.x < e.z && e.z < o.z) { a = float2(e.z, ly); z = float2(e.z, hy); depth = e.z - max(e.x, o.x); }
+    else if (s == 3 && o.y < e.w && e.w < o.w) { a = float2(lx, e.w); z = float2(hx, e.w); depth = e.w - max(e.y, o.y); }
+    else { return 1.0; }
+    if ((z.x - a.x) + (z.y - a.y) <= 0.0 || depth <= 0.0) { return 1.0; }
+    float2 d = max(max(a - p, p - z), float2(0.0));
+    return clamp(length(d) / depth, 0.0, 1.0);
+}
+static float weight(constant Blend& b, int i, float2 p) {
+    if (!is_auto(b, i)) { return ramp(b.edges[i], b.widths[i], p); }
+    if (!covers(b.edges[i], p)) { return 0.0; }
+    float w = 1.0;
+    for (int j = 0; j < int(b.count) && j < 16; j++) {
+        if (j == i || !blends(b, j)) { continue; }
+        for (int s = 0; s < 4; s++) { w = min(w, crossed(b.edges[i], b.edges[j], s, p)); }
+    }
+    return w;
 }
 fragment float4 effect_fragment(V in [[stage_in]], texture2d<float> tex [[texture(0)]],
                                 texture2d<float> mask [[texture(1)]],
@@ -144,16 +170,22 @@ fragment float4 effect_fragment(V in [[stage_in]], texture2d<float> tex [[textur
     float f = 1.0;
     int own = int(b.own);
     if (b.blended > 0.5) {
-        float mine = ramp(b.edges[own], b.widths[own], p);
-        float sum = 0.0;
-        bool others = false;
-        for (int i = 0; i < int(b.count) && i < 16; i++) {
-            if (i != own && any(b.widths[i] > 0.0) && covers(b.edges[i], p)) {
-                others = true;
-                sum += ramp(b.edges[i], b.widths[i], p);
+        float share;
+        if (!covers(b.edges[own], p)) {
+            share = 0.0;
+        } else {
+            float mine = weight(b, own, p);
+            float sum = 0.0;
+            bool others = false;
+            for (int i = 0; i < int(b.count) && i < 16; i++) {
+                if (i != own && blends(b, i) && covers(b.edges[i], p)) {
+                    others = true;
+                    sum += weight(b, i, p);
+                }
             }
+            share = others ? (mine + sum > 0.0 ? mine / (mine + sum) : 0.0)
+                           : (is_auto(b, own) ? 1.0 : mine);
         }
-        float share = mine <= 0.0 ? 0.0 : (others ? mine / (mine + sum) : mine);
         f = pow(share, b.gamma);
     }
     float m = mask.sample(linear, p / b.stage).r;
@@ -221,6 +253,8 @@ struct MeshBytes {
 struct BlendBytes {
     edges: [[f32; 4]; 16],
     widths: [[f32; 4]; 16],
+    /// 1 where that region's blend is automatic, four regions to a vector.
+    autos: [[f32; 4]; 4],
     region: [f32; 4],
     stage: [f32; 2],
     count: f32,
@@ -235,6 +269,7 @@ impl BlendBytes {
         let mut out = Self {
             edges: [[0.0; 4]; 16],
             widths: [[0.0; 4]; 16],
+            autos: [[0.0; 4]; 4],
             region: layer.place.region.map(|v| v as f32),
             stage: [layer.width.max(1) as f32, layer.height.max(1) as f32],
             count: 0.0,
@@ -249,6 +284,9 @@ impl BlendBytes {
                 if let (Some(e), Some(w)) = (out.edges.get_mut(i), out.widths.get_mut(i)) {
                     *e = r.edges.map(|v| v as f32);
                     *w = r.widths.map(|v| v as f32);
+                }
+                if let Some(a) = out.autos.get_mut(i / 4).and_then(|v| v.get_mut(i % 4)) {
+                    *a = if r.auto { 1.0 } else { 0.0 };
                 }
             }
             out.count = n as f32;
@@ -2132,10 +2170,12 @@ mod tests {
             openlab_core::BlendRect {
                 edges: [0.0, 0.0, 1920.0, 1080.0],
                 widths: [0.0, 0.0, 440.0, 0.0],
+                auto: true,
             },
             openlab_core::BlendRect {
                 edges: [1480.0, 0.0, 3400.0, 1080.0],
                 widths: [0.0, 440.0, 0.0, 0.0],
+                auto: true,
             },
         ];
         // A probe of 3400 x 1080 is drawn at 1024 x 325: points in stage pixels.
@@ -2166,6 +2206,69 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// VID-09 "More than two overlaps" on the GPU, where regions overlap only partly: region A
+    /// (0-1100 x 0-700) with B (800-1920 x 0-700) and C (500-1400 x 500-1080, a typed top
+    /// blend) on a 1920 x 1080 stage. A is whole where it alone lights the stage, and fades
+    /// where the others cover it as `openlab_core::blend_factor` says.
+    #[cfg(feature = "test-support")]
+    #[test]
+    fn a_partly_overlapped_region_is_whole_where_it_alone_lights_the_stage() {
+        let rect = |edges: [f64; 4], widths: [f64; 4], auto| openlab_core::BlendRect {
+            edges,
+            widths,
+            auto,
+        };
+        let rects = vec![
+            rect([0.0, 0.0, 1100.0, 700.0], [0.0, 0.0, 600.0, 200.0], true),
+            rect([800.0, 0.0, 1920.0, 700.0], [0.0, 300.0, 0.0, 200.0], true),
+            rect(
+                [500.0, 500.0, 1400.0, 1080.0],
+                [120.0, 0.0, 0.0, 0.0],
+                false,
+            ),
+        ];
+        // Stage points: A alone (row 100 left of B, and row 400 left of C), A with B, A with
+        // B and C, A with C.
+        let at: [[f64; 2]; 6] = [
+            [524.0, 100.0],
+            [780.0, 100.0],
+            [300.0, 650.0],
+            [950.0, 100.0],
+            [950.0, 650.0],
+            [600.0, 650.0],
+        ];
+        let points: Vec<[f32; 2]> = (at.iter())
+            .map(|[x, y]| [(x / 1920.0) as f32, (y / 1080.0) as f32])
+            .collect();
+        let blend = crate::host::LayerBlend {
+            rects: rects.clone(),
+            own: 0,
+            gamma: 1.0,
+        };
+        let read = draw_blended(
+            (1920, 1080),
+            (1920, 1080),
+            Some(blend),
+            None,
+            false,
+            &points,
+        );
+        for ([x, y], got) in at.iter().zip(&read) {
+            // The probe's pixel centre in stage pixels (1920 x 1080 is probed at 1024 x 576).
+            let px = (((x / 1920.0) * 1024.0).floor() + 0.5) * 1920.0 / 1024.0;
+            let py = (((y / 1080.0) * 576.0).floor() + 0.5) * 1080.0 / 576.0;
+            let want = openlab_core::blend_factor(&rects, 0, px, py, 1.0) * 255.0;
+            assert!(
+                (f64::from(got[0]) - want).abs() <= 3.0,
+                "({x}, {y}): {got:?} want {want}"
+            );
+        }
+        assert!(
+            read[0][0] >= 252 && read[1][0] >= 252 && read[2][0] >= 252,
+            "{read:?}"
+        );
     }
 
     /// Stage masks on the GPU: white shows the stage, black lets what is below show through

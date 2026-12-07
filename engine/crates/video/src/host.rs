@@ -2072,6 +2072,7 @@ fn layer_blend(
             BlendRect {
                 edges: [l, t, l + f64::from(r.width), t + f64::from(r.height)],
                 widths: r.blend.map(f64::from),
+                auto: r.blend_auto,
             }
         })
         .collect();
@@ -3615,6 +3616,7 @@ pub(crate) mod tests {
                 height: 1080,
                 regions: vec![openlab_core::stage_link::RegionOutput {
                     blend: [0; 4],
+                    blend_auto: false,
                     route: route_id(n),
                     x: 0,
                     y: 0,
@@ -4140,6 +4142,7 @@ pub(crate) mod tests {
     fn region(route: u8, x: u32, width: u32) -> openlab_core::stage_link::RegionOutput {
         openlab_core::stage_link::RegionOutput {
             blend: [0; 4],
+            blend_auto: false,
             route: route_id(route),
             x,
             y: 0,

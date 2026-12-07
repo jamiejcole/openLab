@@ -183,21 +183,22 @@ fn to_u32(v: u64) -> u32 {
     u32::try_from(v).unwrap_or(MAX_STAGE_PIXELS)
 }
 
-/// One region as the blend maths sees it: left, top, right, bottom in stage pixels and its
-/// widths in force (top, left, right, bottom).
+/// One region as the blend maths sees it: left, top, right, bottom in stage pixels, its widths
+/// in force (top, left, right, bottom) and whether they are automatic (from overlaps) or typed.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct BlendRect {
     pub edges: [f64; 4],
     pub widths: [f64; 4],
+    pub auto: bool,
 }
 
 /// The ramp of `rect` at stage point `(x, y)`: 0 outside it, else the product over its blended
 /// sides of how far in the point is across that side's width (1 past it).
 pub fn ramp(rect: &BlendRect, x: f64, y: f64) -> f64 {
-    let [l, t, r, b] = rect.edges;
-    if x < l || x > r || y < t || y > b {
+    if !rect.covers(x, y) {
         return 0.0;
     }
+    let [l, t, r, b] = rect.edges;
     let [wt, wl, wr, wb] = rect.widths;
     let side = |d: f64, w: f64| {
         if w > 0.0 {
@@ -209,11 +210,65 @@ pub fn ramp(rect: &BlendRect, x: f64, y: f64) -> f64 {
     side(y - t, wt) * side(x - l, wl) * side(r - x, wr) * side(b - y, wb)
 }
 
+/// The part of `rect`'s side `side` (0 top, 1 left, 2 right, 3 bottom) that `other` reaches past
+/// (it covers both sides of that edge there), as the segment's ends, with how deep the two
+/// overlap across that side; `None` where `other` does not cross that side.
+fn crossed(rect: &BlendRect, other: &BlendRect, side: usize) -> Option<([f64; 2], [f64; 2], f64)> {
+    let [l, t, r, b] = rect.edges;
+    let [ol, ot, or, ob] = other.edges;
+    let (lo_x, hi_x, lo_y, hi_y) = (l.max(ol), r.min(or), t.max(ot), b.min(ob));
+    let (from, to, depth) = match side {
+        0 if ot < t && t < ob => ([lo_x, t], [hi_x, t], b.min(ob) - t),
+        1 if ol < l && l < or => ([l, lo_y], [l, hi_y], r.min(or) - l),
+        2 if ol < r && r < or => ([r, lo_y], [r, hi_y], r - l.max(ol)),
+        3 if ot < b && b < ob => ([lo_x, b], [hi_x, b], b - t.max(ot)),
+        _ => return None,
+    };
+    let length = (to[0] - from[0]) + (to[1] - from[1]);
+    (length > 0.0 && depth > 0.0).then_some((from, to, depth))
+}
+
+/// How far `(x, y)` is from the segment `from`-`to` (one along an axis).
+fn distance(from: [f64; 2], to: [f64; 2], x: f64, y: f64) -> f64 {
+    let dx = (from[0] - x).max(x - to[0]).max(0.0);
+    let dy = (from[1] - y).max(y - to[1]).max(0.0);
+    dx.hypot(dy)
+}
+
+/// How much of region `own` of `rects` shows at `(x, y)` before it is shared out: 0 outside it.
+/// A typed blend: its ramp. An automatic one: 1, less only near the parts of its edges another
+/// blended region reaches past, falling to 0 at them across how deep the two overlap there (so
+/// it fades only where another region lights the stage too).
+fn weight(rects: &[BlendRect], own: usize, x: f64, y: f64) -> f64 {
+    let Some(rect) = rects.get(own) else {
+        return 0.0;
+    };
+    if !rect.auto {
+        return ramp(rect, x, y);
+    }
+    if !rect.covers(x, y) {
+        return 0.0;
+    }
+    let mut w: f64 = 1.0;
+    for (i, other) in rects.iter().take(MAX_REGIONS).enumerate() {
+        if i == own || !other.blended() {
+            continue;
+        }
+        for side in 0..4 {
+            if let Some((from, to, depth)) = crossed(rect, other, side) {
+                w = w.min((distance(from, to, x, y) / depth).clamp(0.0, 1.0));
+            }
+        }
+    }
+    w
+}
+
 /// The share of the picture region `own` of `rects` shows at stage point `(x, y)`, raised to
 /// `gamma`. A region with no blend shows the whole picture and takes no part. Otherwise, where
-/// other blended regions cover the point too, its ramp over the sum of all their ramps there (so
-/// overlapping regions, however many, add up to the whole picture); where it alone covers it,
-/// its ramp (a lone region's blend is a feathered rim).
+/// other blended regions cover the point too, its weight over the sum of all their weights
+/// there (so overlapping regions, however many and however they overlap, add up to the whole
+/// picture); where it alone covers it, the whole picture for an automatic blend and its ramp for
+/// a typed one (a lone region's typed blend is a feathered rim).
 pub fn blend_factor(rects: &[BlendRect], own: usize, x: f64, y: f64, gamma: f64) -> f64 {
     let Some(rect) = rects.get(own) else {
         return 1.0;
@@ -221,14 +276,19 @@ pub fn blend_factor(rects: &[BlendRect], own: usize, x: f64, y: f64, gamma: f64)
     if !rect.blended() {
         return 1.0;
     }
-    let mine = ramp(rect, x, y);
-    if mine <= 0.0 {
+    if !rect.covers(x, y) {
         return 0.0;
     }
+    let mine = weight(rects, own, x, y);
     let others = (rects.iter().take(MAX_REGIONS).enumerate())
         .filter(|(i, r)| *i != own && r.blended() && r.covers(x, y));
-    let share = match others.map(|(_, r)| ramp(r, x, y)).reduce(|a, b| a + b) {
-        Some(sum) => mine / (mine + sum),
+    let share = match others
+        .map(|(i, _)| weight(rects, i, x, y))
+        .reduce(|a, b| a + b)
+    {
+        Some(sum) if mine + sum > 0.0 => mine / (mine + sum),
+        Some(_) => 0.0,
+        None if rect.auto => 1.0,
         None => mine,
     };
     share.powf(gamma)
@@ -272,6 +332,7 @@ mod tests {
             .map(|(r, w)| BlendRect {
                 edges: edges(r).map(|v| v as f64),
                 widths: w.map(f64::from),
+                auto: r.blend.auto,
             })
             .collect()
     }
@@ -358,6 +419,72 @@ mod tests {
             .map(|i| blend_factor(&two, i, 1000.5, 800.5, 1.0))
             .sum();
         assert!((sum - 1.0).abs() < 1e-9);
+    }
+
+    /// "More than two overlaps" where regions overlap only partly (A 0-1100 x 0-700, B 800-1920
+    /// x 0-700, C 500-1400 x 500-1080 with a typed 120 top blend), and with A moved so another
+    /// covers it top and bottom: at every point some region lights, the shares (brought back
+    /// through the gamma) add to the whole, and a region alone at a point shows the whole
+    /// picture there, however wide its widths in force are along that edge.
+    #[test]
+    fn partly_overlapping_regions_keep_the_brightness_constant_and_lone_areas_whole() {
+        let mut c = region(3, 500, 500, 900, 580);
+        c.blend = EdgeBlend {
+            auto: false,
+            top: 120,
+            left: 0,
+            right: 0,
+            bottom: 0,
+        };
+        let layouts = [
+            vec![
+                region(1, 0, 0, 1100, 700),
+                region(2, 800, 0, 1120, 700),
+                c.clone(),
+            ],
+            vec![
+                region(1, 300, 190, 1100, 700),
+                region(2, 800, 0, 1120, 700),
+                c,
+            ],
+        ];
+        for regions in &layouts {
+            let all = rects(regions);
+            // Widths in force run along whole edges, wider than the overlap along part of them.
+            assert!(all[0].widths.iter().any(|w| *w > 0.0));
+            for gamma in [1.0, 0.8, 2.2] {
+                for row in (0..1080).step_by(10) {
+                    for col in (0..1920).step_by(10) {
+                        let (x, y) = (f64::from(col) + 0.5, f64::from(row) + 0.5);
+                        let covering: Vec<usize> =
+                            (0..3).filter(|&i| all[i].covers(x, y)).collect();
+                        if covering.is_empty() {
+                            continue;
+                        }
+                        let shares: Vec<f64> = (covering.iter())
+                            .map(|&i| blend_factor(&all, i, x, y, gamma))
+                            .collect();
+                        let sum: f64 = shares.iter().map(|f| f.powf(1.0 / gamma)).sum();
+                        // C's own top band, where only C lights, feathers as typed.
+                        let in_c_band = covering == [2] && y < 620.0;
+                        if !in_c_band {
+                            assert!((sum - 1.0).abs() < 1e-9, "({x}, {y}) g {gamma}: {shares:?}");
+                        }
+                        if covering.len() == 1 && !in_c_band {
+                            assert_eq!(shares[0], 1.0, "lone at ({x}, {y})");
+                        }
+                    }
+                }
+            }
+        }
+        // The QA case: A's row 100 between x 524 and 800 is A's alone, so whole.
+        let first = rects(&layouts[0]);
+        for col in 524..800 {
+            assert_eq!(
+                blend_factor(&first, 0, f64::from(col) + 0.5, 100.5, 0.8),
+                1.0
+            );
+        }
     }
 
     /// A lone region's blend feathers its rim.

@@ -326,6 +326,10 @@ pub struct RegionOutput {
     /// regions where they overlap (`crate::blend_factor`). Absent: no blend.
     #[serde(default, skip_serializing_if = "no_blend")]
     pub blend: [u32; 4],
+    /// Its blend widths come from its overlaps (Auto): it fades only where another blended
+    /// region covers it too. Absent: typed widths.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub blend_auto: bool,
     /// How its picture (and grid) is warped on its route; `None`: unwarped.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub warp: Option<RegionWarp>,
@@ -1134,6 +1138,7 @@ mod tests {
     fn region_out(n: u128, x: u32, width: u32) -> RegionOutput {
         RegionOutput {
             blend: [0; 4],
+            blend_auto: false,
             route: route(n),
             x,
             y: 0,
@@ -1364,6 +1369,7 @@ mod tests {
                 regions: (0..MAX_REGIONS as u128)
                     .map(|r| RegionOutput {
                         blend: [1; 4],
+                        blend_auto: false,
                         route: route(u128::MAX - r),
                         x: crate::MAX_STAGE_PIXELS - 1,
                         y: crate::MAX_STAGE_PIXELS - 1,
@@ -1426,6 +1432,7 @@ mod tests {
                 regions: (0..regions)
                     .map(|_| RegionOutput {
                         blend: [0; 4],
+                        blend_auto: false,
                         route: route(1),
                         x: 0,
                         y: 0,
@@ -1483,6 +1490,7 @@ mod tests {
                             grid: None,
                             warp: Some(RegionWarp::of(&pin, WarpKind::Perspective)),
                             blend: [0; 4],
+                            blend_auto: false,
                         })
                         .collect(),
                     keep_black: true,
