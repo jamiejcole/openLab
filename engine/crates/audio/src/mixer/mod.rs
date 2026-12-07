@@ -26,7 +26,6 @@ use commands::{Outbox, Pending};
 use faults::{DisabledFlags, FaultLog, FaultWindow, Health, Stage, StageTracker};
 pub use faults::{DisabledUnits, FAULT_LIMIT, FAULT_WINDOW, FaultStage};
 use voice::Voice;
-pub use voice::{fade_out_level, fade_out_restart};
 
 /// Absolute time in frames at the device rate since the mixer started.
 pub type SampleTime = u64;
@@ -141,28 +140,22 @@ pub enum GainTarget {
 }
 
 /// How a voice's integrated fades go beyond their lengths and curves: a shape of the cue's own
-/// to follow instead of the curves, and fades kept to the file rather than the voice's ends.
-/// The default follows the curves from the voice's first frame to its last.
+/// to follow instead of the curves, and where they lie in the file. The fades are a function of
+/// the file frame played (in the frames of the voice's table), on every pass: the fade-in rises
+/// from the table's first file frame, the fade-out falls to silence on the frame before its
+/// end (the end of the table's last entry, or `play_frames` without a table). A slice played
+/// again, or a loop, replays the fades of the frames it plays. The default follows the curves
+/// from those ends.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct FadeEnvelope {
-    /// Followed instead of the fades' curves: the fade-in its rising side, the fade-out (and a
-    /// fade-out restarted after a devamp or a moved end) its falling one.
+    /// Followed instead of the fades' curves: the fade-in its rising side, the fade-out its
+    /// falling one.
     pub shape: Option<FadeShape>,
-    /// Frames of the fade-in before the voice's first frame: it begins this far along.
+    /// File frames of the fade-in before the table's first: it is this far along there (a
+    /// voice taking over part way through, or a fade kept to the file rather than the trims).
     pub in_before: u64,
-    /// Frames of the fade-out after the voice's last frame: it ends this far short of silence.
+    /// File frames of the fade-out after the table's end: it ends this far short of silence.
     pub out_after: u64,
-}
-
-/// A built-in fade-out restarted part way (a devamp's jump or a moved end that changed its frames
-/// left, or a voice taking over from another on a plan of its own; [`fade_out_restart`]): from
-/// gain `from` it falls, on the fade-out's curve or the envelope's shape, to silence on the
-/// voice's last frame, over the last `len` frames (the voice's own, at its device's rate), so
-/// the gain never jumps. Before those frames, and while no end is known, it holds `from`.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Refade {
-    pub from: f32,
-    pub len: u64,
 }
 
 /// Everything needed to start a voice, including its complete initial routing, so a voice is
@@ -198,11 +191,6 @@ pub struct VoiceStart {
     /// the one it takes over from stops over as long. Never on the fades' own shape: the two
     /// sum to one.
     pub crossfade: Fade,
-    /// A voice taking over from another: its fade-out goes on from that voice's level without
-    /// a step, as the control thread works it out ([`fade_out_restart`], on the frame before the
-    /// swap read with [`fade_out_level`]), in this voice's own frames. `None`: the plain
-    /// fade-out.
-    pub refade: Option<Refade>,
     /// Slice table (AUD-12) for the frames after the skip; replaces `play_frames`, which must
     /// then be `None`. Empty = play `play_frames` once.
     pub slices: Vec<Slice>,
@@ -228,7 +216,6 @@ impl VoiceStart {
             fade_out: Fade::NONE,
             envelope: FadeEnvelope::default(),
             crossfade: Fade::NONE,
-            refade: None,
             slices: Vec::new(),
             link: None,
         }
@@ -470,15 +457,6 @@ pub enum Event {
         stage: FaultStage,
         at: SampleTime,
         disabled: bool,
-    },
-    /// The voice's built-in fade-out from `at` on: restarted (`Some`, its frames the voice's
-    /// own) or plain. Sent for every [`CommandKind::EndAt`] a playing voice takes, changed or
-    /// not, and on every devamp jump into a later slice, so a voice taking over from it
-    /// ([`VoiceStart::refade`]) can go on with it.
-    Refaded {
-        voice: VoiceId,
-        at: SampleTime,
-        refade: Option<Refade>,
     },
 }
 

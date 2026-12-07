@@ -14,7 +14,7 @@ use common::media::marker;
 use common::*;
 use openlab_audio::{
     CommandKind, Curve, Event, Fade, FinishReason, MAX_SLICES, MixerController, OfflineRenderer,
-    Plays, Refade, RejectReason, Slice, VoiceId, plan, total_frames,
+    Plays, RejectReason, Slice, VoiceId, plan, total_frames,
 };
 
 const ID: VoiceId = VoiceId(1);
@@ -111,20 +111,31 @@ fn finite_loops_play_in_order_with_events_on_exact_samples() {
     );
 }
 
+/// The fade-out is a function of the file frame played (QLab 5): longer than the last slice, it
+/// reaches into the looped slice before it, whose every pass replays the same stretch of the
+/// fall, and it ends exactly silent on the last played frame.
 #[test]
-fn integrated_fade_out_ends_on_the_last_frame_of_a_looped_plan() {
+fn integrated_fade_out_follows_the_file_frame_through_a_looped_plan() {
     let (mut ctl, mut r) = setup(config(1));
     let slices = plan(0..300, &[100], &[Plays::Times(4), Plays::Times(1)], 0).unwrap();
-    // Constant source, so the output is the envelope. The fade crosses the last slice boundary.
+    // Constant source, so the output is the envelope. File frame f is at step f + 1 + 250 - 300.
     let ring = vec![0.5; 600];
     start_sliced(&mut ctl, 0, &ring, slices, Fade::new(250, Curve::Linear));
     let out = render(&mut r, 650);
-    // Frame L − 1 − N is the last at full level; the last played frame is exactly silent.
-    assert_eq!(out[600 - 1 - 250], 0.5);
-    assert!(out[..349].iter().all(|&s| s == 0.5));
+    let level = |f: usize| 0.5 * (1.0 - (f + 1).saturating_sub(50) as f32 / 250.0);
+    for pass in 0..4 {
+        let p = pass * 100;
+        assert_eq!(&out[p..p + 100], &out[..100], "pass {pass} replays the fall");
+    }
+    for f in 0..100 {
+        assert!((out[f] - level(f)).abs() < 1e-6, "loop frame {f}");
+    }
+    for f in 100..300 {
+        assert!((out[f + 300] - level(f)).abs() < 1e-6, "last slice frame {f}");
+    }
+    assert_eq!(out[49], 0.5);
     assert_eq!(out[599], 0.0);
-    assert!((out[600 - 1 - 125] - 0.25).abs() < 1e-6);
-    assert!(out[349..600].windows(2).all(|w| w[1] <= w[0]));
+    assert!(out[400..600].windows(2).all(|w| w[1] <= w[0]));
     assert!(out[600..].iter().all(|&s| s == 0.0));
 }
 
@@ -410,19 +421,15 @@ fn an_end_moved_while_paused_holds_on_the_resume() {
     }
 }
 
-/// An end moved into or during the integrated fade-out: the fade goes on from the gain the
-/// voice has, reaching silence exactly on the new last frame, so the gain never jumps.
+/// An end moved into or during the integrated fade-out: the fade-out follows the file frame
+/// against the new end, reaching silence exactly on the new last frame; the voice glides to
+/// that level over the de-zipper length (240 frames at 48 kHz), so the gain never steps.
 #[test]
-fn an_end_moved_into_the_fade_out_fades_on_from_where_it_is() {
+fn an_end_moved_into_the_fade_out_glides_to_the_fade_by_the_new_end() {
     // (sample of the move, new end): before the fade-out starts, and inside it.
     for (at, end) in [(3_000u64, 3_500u64), (4_500, 4_700)] {
         let (mut ctl, mut r) = setup(config(1));
-        let slices = vec![Slice {
-            index: 0,
-            start: 0,
-            frames: 5_000,
-            plays: Plays::Times(1),
-        }];
+        let slices = vec![once(0, 0, 5_000)];
         start_sliced(
             &mut ctl,
             0,
@@ -435,9 +442,14 @@ fn an_end_moved_into_the_fade_out_fades_on_from_where_it_is() {
         let last = end as usize - 1;
         assert_eq!(out[last], 0.0, "move at {at}: last frame");
         assert!(out[last..].iter().all(|&s| s == 0.0));
-        assert!(out[last - 1] > 0.0);
-        // Never a step bigger than a linear fade from full level over what is left.
-        let max_step = 0.5 / (end - at) as f32 * 1.01;
+        // After the glide each frame is at the fade-out's level by its file frame.
+        let by_file = |f: usize| 0.5 * (1.0 - (f + 1 + 1_000 - end as usize) as f32 / 1_000.0);
+        for f in at as usize + 240..last {
+            let want = by_file(f).min(0.5);
+            assert!((out[f] - want).abs() < 1e-5, "move at {at}: frame {f}");
+        }
+        // Never a step bigger than the glide's share of the jump plus the fade's own slope.
+        let max_step = 0.5 / 240.0 + 0.5 / 1_000.0 + 1e-6;
         for i in 0..last {
             let step = (out[i + 1] - out[i]).abs();
             assert!(step <= max_step, "move at {at}: step {step} at frame {i}");
@@ -445,106 +457,91 @@ fn an_end_moved_into_the_fade_out_fades_on_from_where_it_is() {
     }
 }
 
-/// What a voice's fade-out restart was reported as, from its `Event::Refaded`s in order.
-fn refades(ev: &[Event]) -> Vec<(u64, Option<Refade>)> {
-    ev.iter()
-        .filter_map(|e| match *e {
-            Event::Refaded { voice, at, refade } if voice == ID => Some((at, refade)),
-            _ => None,
-        })
-        .collect()
-}
-
-/// A voice whose end was moved into its fade-out (4 500 of 5 000 frames in, to 4 700), taken
-/// over 4 550 in by a voice playing the rest (its frames left the same) with a 40-frame
-/// crossfade: the old voice reports its restart, every EndAt it takes is answered, and the new
-/// voice started with that restart plays it on, so the two add up to the old voice alone on
-/// every frame. A restart that could not be a gain or a length plays the plain fade-out.
+/// A voice taking over from another part way (a seek or move, the fade-in `in_before` along at
+/// its first file frame) plays the fades of the file frames it plays, so with the hand-over
+/// crossfade the two voices add up to the one alone on every frame, through the fade-in and the
+/// fade-out.
 #[test]
-fn a_voice_taking_over_goes_on_with_the_restarted_fade_out_it_is_given() {
-    let table = || vec![once(0, 0, 5_000)];
-    let fade = Fade::new(1_000, Curve::Linear);
-    let (mut ctl, mut r) = setup(config(1));
-    start_sliced(&mut ctl, 0, &[0.5; 5_000], table(), fade);
-    end_at(&mut ctl, 4_500, 0, 4_700);
-    // An end that changes nothing is answered too.
-    end_at(&mut ctl, 4_520, 0, 4_700);
-    let want = render(&mut r, 6_000);
-    let got = refades(&events(&mut ctl));
-    let (Some(refade), Some(again)) = (got[0].1, got[1].1) else {
-        panic!("{got:?}")
-    };
-    assert_eq!((got.len(), got[0].0, got[1].0), (2, 4_500, 4_520));
-    assert_eq!(refade.len, 200);
-    assert!((refade.from - 0.5).abs() < 1e-6, "{refade:?}");
-    assert_eq!(again, refade, "unchanged by an end that does not move");
-
-    let moved = |carried: Option<Refade>| {
+fn a_voice_taking_over_part_way_plays_the_fades_of_its_file_frames() {
+    let (fin, fout) = (Fade::new(300, Curve::Linear), Fade::new(1_000, Curve::Linear));
+    let alone = {
         let (mut ctl, mut r) = setup(config(1));
-        start_sliced(&mut ctl, 0, &[0.5; 5_000], table(), fade);
-        end_at(&mut ctl, 4_500, 0, 4_700);
-        let swap = 4_550;
-        let crossfade = Fade::new(40, Curve::Linear);
-        ctl.send(
-            swap,
-            CommandKind::StopVoice {
-                voice: ID,
-                fade: crossfade,
-            },
-        );
-        let mut v = voice(&ctl, 2, source(&[0.5; 150]), 1);
-        v.slices = vec![once(0, 4_550, 150)];
-        v.fade_out = fade;
-        v.crossfade = crossfade;
-        v.refade = carried;
-        send_start(&mut ctl, swap, v);
+        let mut v = voice(&ctl, ID.0, source(&[0.5; 5_000]), 1);
+        v.slices = vec![once(0, 0, 5_000)];
+        (v.fade_in, v.fade_out) = (fin, fout);
+        send_start(&mut ctl, 0, v);
         render(&mut r, 6_000)
     };
-    let out = moved(Some(refade));
-    for (p, (&a, &w)) in out.iter().zip(&want).enumerate() {
-        assert!((a - w).abs() <= 1.1e-6, "frame {p}: {a}, want {w}");
-    }
-    // Plain fade-out for a restart of no length or no gain: a quarter of the way down the
-    // 1 000-frame fade with 100 frames left, not the restart's half.
-    for bad in [
-        Refade { from: 0.5, len: 0 },
-        Refade {
-            from: f32::NAN,
-            len: 200,
+    let (mut ctl, mut r) = setup(config(1));
+    let mut v = voice(&ctl, ID.0, source(&[0.5; 5_000]), 1);
+    v.slices = vec![once(0, 0, 5_000)];
+    (v.fade_in, v.fade_out) = (fin, fout);
+    send_start(&mut ctl, 0, v);
+    let (swap, crossfade) = (200, Fade::new(40, Curve::Linear));
+    ctl.send(
+        swap,
+        CommandKind::StopVoice {
+            voice: ID,
+            fade: crossfade,
         },
-    ] {
-        let out = moved(Some(bad));
-        let plain = 0.5 * 100.0 / 1_000.0;
-        assert!((out[4_599] - plain).abs() < 1e-3, "{bad:?}: {}", out[4_599]);
+    );
+    let mut v = voice(&ctl, 2, source(&[0.5; 4_800]), 1);
+    v.slices = vec![once(0, swap, 4_800)];
+    (v.fade_in, v.fade_out, v.crossfade) = (fin, fout, crossfade);
+    v.envelope.in_before = swap;
+    send_start(&mut ctl, swap, v);
+    let out = render(&mut r, 6_000);
+    for (p, (&a, &w)) in out.iter().zip(&alone).enumerate() {
+        assert!((a - w).abs() <= 1.1e-6, "frame {p}: {a}, want {w}");
     }
 }
 
-/// A devamp jump reports the voice's fade-out restart on the jump's sample: one leaving less
-/// than the fade-out restarts it over what is left; one leaving more has none.
+/// A devamp inside the fade-out: after the jump the voice plays the fall of the file frames it
+/// jumps to, and the loop it left replayed the same stretch of the fall on each pass.
 #[test]
-fn a_devamp_jump_reports_the_restarted_fade_out() {
-    for (fade, restarted) in [(1_000u64, true), (100, false)] {
+fn a_devamp_inside_the_fade_out_plays_the_fall_of_the_frames_it_jumps_to() {
+    let (mut ctl, mut r) = setup(config(1));
+    let slices = plan(0..600, &[100], &[Plays::Times(2), Plays::Times(1)], 0).unwrap();
+    let ring = vec![0.5; 700];
+    // The fade-out (1 000 frames) covers the whole file: file frame f is at step f + 401.
+    start_sliced(&mut ctl, 0, &ring, slices, Fade::new(1_000, Curve::Linear));
+    // In the last play of the loop: no stream needed, the ring goes on with the rest.
+    ctl.send(
+        150,
+        CommandKind::Devamp {
+            voice: ID,
+            stop: false,
+        },
+    );
+    let out = render(&mut r, 800);
+    let level = |f: usize| 0.5 * (1.0 - (f + 401) as f32 / 1_000.0);
+    assert_eq!(&out[100..200], &out[..100], "the loop replays its stretch of the fall");
+    for (p, f) in (0..100).chain(100..600).enumerate() {
+        let p = if p < 100 { p } else { p + 100 };
+        assert!((out[p] - level(f)).abs() < 1e-6, "frame {p}");
+    }
+    assert_eq!(out[699], 0.0);
+    assert!(out[700..].iter().all(|&s| s == 0.0));
+}
+
+/// Flow 1 of the file-position fade (QLab 5): the last slice played twice with the built-in
+/// fade-out on: the second pass replays the fall from the slice start's level, stepping back up
+/// at the seam; with the seam exactly where the fade-out starts, each pass falls from full level.
+#[test]
+fn the_last_slice_played_twice_replays_the_fall_from_the_slice_starts_level() {
+    // (fade length, the slice start's level): starting inside the slice, and on its seam.
+    for (fade, at_start) in [(150u64, 0.5f32), (200, 0.5 * (1.0 - 1.0 / 200.0))] {
         let (mut ctl, mut r) = setup(config(1));
-        let slices = plan(0..600, &[100], &[Plays::Times(2), Plays::Times(1)], 0).unwrap();
-        let ring = unrolled(&slices);
-        start_sliced(&mut ctl, 0, &ring, slices, Fade::new(fade, Curve::Linear));
-        // In the last play of the loop: no stream needed, the ring goes on with the rest.
-        ctl.send(
-            150,
-            CommandKind::Devamp {
-                voice: ID,
-                stop: false,
-            },
-        );
-        let _ = render(&mut r, 1_000);
-        let got = refades(&events(&mut ctl));
-        assert_eq!(got.len(), 1, "fade {fade}: {got:?}");
-        assert_eq!(got[0].0, 200, "fade {fade}");
-        assert_eq!(
-            got[0].1.map(|f| f.len),
-            restarted.then_some(500),
-            "fade {fade}"
-        );
+        let slices = plan(0..300, &[100], &[Plays::Times(1), Plays::Times(2)], 0).unwrap();
+        start_sliced(&mut ctl, 0, &[0.5; 500], slices, Fade::new(fade, Curve::Linear));
+        let out = render(&mut r, 600);
+        assert_eq!(&out[300..500], &out[100..300], "fade {fade}: both passes alike");
+        assert!((out[100] - at_start).abs() < 1e-6, "fade {fade}: {}", out[100]);
+        assert!((out[300] - at_start).abs() < 1e-6, "fade {fade}: {}", out[300]);
+        assert_eq!(out[299], 0.0, "fade {fade}: the first pass falls to silence");
+        assert_eq!(out[499], 0.0, "fade {fade}: last frame");
+        assert!(out[99] == 0.5 && out[..100].iter().all(|&s| s == 0.5));
+        assert!(out[500..].iter().all(|&s| s == 0.0));
     }
 }
 
@@ -594,7 +591,7 @@ fn a_voice_replaced_in_step_by_one_with_a_new_table_is_heard_with_no_seam() {
         );
         let mut v = voice(&ctl, 2, source(&unrolled(&new)), 1);
         v.slices = new.clone();
-        v.fade_in = crossfade;
+        v.crossfade = crossfade;
         send_start(&mut ctl, swap, v);
         let out = render(&mut r, 2_000);
         let mut want: Vec<f32> = (0..200).map(marker).collect();

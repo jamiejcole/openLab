@@ -10,8 +10,7 @@ use crate::plan::{Plays, Slice, StreamLink};
 
 use super::render::deinterleave;
 use super::{
-    Event, FadeEnvelope, FaultLog, FinishReason, GainTarget, Outbox, Refade, SampleTime, VoiceId,
-    VoiceStart,
+    Event, FadeEnvelope, FaultLog, FinishReason, GainTarget, Outbox, SampleTime, VoiceId, VoiceStart,
 };
 
 pub(super) enum ReadOutcome {
@@ -46,23 +45,40 @@ struct Deferred {
 
 /// What happened at the end of a play.
 enum Step {
-    /// Next play or slice; the frames-remaining count keeps decreasing by one per frame.
+    /// Next play or slice (a devamp's jump included): the file position may jump.
     Next,
-    /// Devamped into a later slice: the frames-remaining count jumps.
-    Jumped,
     End,
 }
 
-/// Frames left after each played frame of one read, for the integrated fade-out: `first` for the
-/// first frame, decreasing by one per frame, until frame `split`, which has `after`. `None` = no
-/// known end (an infinite loop ahead).
-pub(super) struct Remaining {
-    pub(super) first: Option<u64>,
-    pub(super) split: usize,
-    pub(super) after: Option<u64>,
-    /// The voice's re-started fade-out (see `Voice::refade`) before and after the split.
-    pub(super) refade_first: Option<Refade>,
-    pub(super) refade_after: Option<Refade>,
+/// A stretch of one read whose frames follow each other in the file: frame `j` of the read on
+/// plays file frame `file` on (in the voice's table's frames).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct Span {
+    pub(super) j: usize,
+    pub(super) file: u64,
+}
+
+/// An end that moved while the voice was heard ([`Voice::end_at`]): over `len` frames (the
+/// de-zipper length, or the frames left if fewer, so the last frame is on the new end's fade)
+/// the fade-out goes linearly from its level by the old end (`from`) to its level by the new
+/// one, so the moved end never steps the gain. `done` of those frames have played.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Glide {
+    pub(super) from: Option<u64>,
+    pub(super) done: u64,
+    pub(super) len: u64,
+}
+
+/// Where the frames of one read lie for the integrated fades (AUD-10): the fades are a function
+/// of the file frame played, every pass. `first` is the table's first file frame (where the
+/// fade-in stands at `in_before`), `end` one past its last (the fade-out ends on the frame
+/// before, `out_after` short of silence; `None`: no fade-out). `glide` as it stood on the read's
+/// first frame.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct Lay {
+    pub(super) first: u64,
+    pub(super) end: Option<u64>,
+    pub(super) glide: Option<Glide>,
 }
 
 /// A voice moving to another patch ([`CommandKind::MoveVoice`]): it plays into `from` and into
@@ -118,129 +134,106 @@ pub(super) enum Target {
     Count,
 }
 
-/// Integrated fade-out gain for a frame with `r` frames after it, evaluated by `ramp`, or on the
-/// envelope's own shape. A fade-out kept to the file has `env.out_after` more frames after it.
-/// With no known end (`r` `None`, a loop ahead that plays until devamped) a restart holds its
-/// level, and the plain fade-out has not begun.
-fn fade_out_gain(
-    ramp: &mut CurveRamp,
-    fout: Fade,
-    env: &FadeEnvelope,
-    r: Option<u64>,
-    refade: Option<Refade>,
-) -> f32 {
-    let (from, len, pos) = match (r, refade) {
-        (Some(r), Some(f)) => (f.from, f.len, f.len.saturating_sub(r)),
-        (Some(r), None) => match r.checked_add(env.out_after) {
-            Some(r) if fout.frames > 0 && r <= fout.frames => (1.0, fout.frames, fout.frames - r),
-            _ => return 1.0,
-        },
-        (None, Some(f)) => return f.from,
-        (None, None) => return 1.0,
-    };
-    match &env.shape {
-        Some(shape) => shape.value(from, 0.0, pos, len),
-        None => ramp.value_of(from, 0.0, len, fout.curve, pos),
+/// Position on the fade-in's ramp of file frame `f` (`None`: past it, full level). A frame
+/// before where the fade-in begins plays at full level: only a start whose `in_before` does
+/// not reach back to the fade's start could play one, and such a mistake must not silence it.
+#[cfg(test)]
+fn in_pos(fin: Fade, env: &FadeEnvelope, f: u64, first: u64) -> Option<u64> {
+    if fin.frames == 0 {
+        return None;
     }
+    let pos = u64::try_from(i128::from(f) + i128::from(env.in_before) - i128::from(first)).ok()?;
+    (pos < fin.frames).then_some(pos)
 }
 
-/// The gain a voice's built-in fade-out (`fout`, laid out by `envelope`, restarted as `refade`
-/// says or plain) gives its frame with `after` frames after it (`None`: no known end): what the
-/// voice plays there, bit for bit. Read on the control thread, where a voice taking over from
-/// another goes on from it ([`fade_out_restart`]).
-pub fn fade_out_level(
-    fout: Fade,
-    envelope: &FadeEnvelope,
-    after: Option<u64>,
-    refade: Option<Refade>,
-) -> f32 {
-    let len = refade.map_or(fout.frames, |f| f.len);
-    let mut ramp = CurveRamp::new(refade.map_or(1.0, |f| f.from), 0.0, len, fout.curve);
-    fade_out_gain(&mut ramp, fout, envelope, after, refade)
-}
-
-/// The one rule for a built-in fade-out whose frames left change under it while its level is
-/// `from` on the frame before: a devamp's jump, a moved end, or a voice taking over from
-/// another on a plan of its own (`left`: its frames from there to its end, the first counted;
-/// `None`, it loops until devamped). It never steps: a level below full falls from where it
-/// is to silence on the new last frame (and holds while no end is known); at full level, the
-/// fade-out restarts only where its plain one would already be under way (fewer frames left
-/// than its length, `out_after` counted), else it is the plain fade-out (`None`).
-pub fn fade_out_restart(
-    fout: Fade,
-    out_after: u64,
-    from: f32,
-    left: Option<u64>,
-) -> Option<Refade> {
+/// Position on the fade-out's ramp of file frame `f` with the play ending at `end`: the frame
+/// `end - 1 - out_after` is at its last position, exactly silent (`None`: before the fade-out,
+/// full level, or no fade-out or end).
+fn out_pos(fout: Fade, env: &FadeEnvelope, f: u64, end: Option<u64>) -> Option<u64> {
+    let end = end?;
     if fout.frames == 0 {
         return None;
     }
-    let len = match left {
-        Some(n) if from < 1.0 || n.saturating_sub(1).saturating_add(out_after) < fout.frames => n,
-        None if from < 1.0 => 1,
-        _ => return None,
-    };
-    Some(Refade {
-        from,
-        len: len.max(1),
-    })
+    let pos = i128::from(f) + 1 + i128::from(fout.frames)
+        - i128::from(end)
+        - i128::from(env.out_after);
+    u64::try_from(pos).ok()
 }
 
-/// Multiplies [`fade_out_gain`] into `gain`, whose frame `j` has `r0 − j` frames after it
-/// (`None`: no known end, gain 1).
+/// The integrated fade-out's gain on file frame `f` of a play ending at `end`, on the fade-out's
+/// curve or the envelope's own shape.
+fn fade_out_at(
+    ramp: &mut CurveRamp,
+    fout: Fade,
+    env: &FadeEnvelope,
+    f: u64,
+    end: Option<u64>,
+) -> f32 {
+    match (out_pos(fout, env, f, end), &env.shape) {
+        (None, _) => 1.0,
+        (Some(pos), Some(shape)) => shape.value(1.0, 0.0, pos, fout.frames),
+        (Some(pos), None) => ramp.value_of(1.0, 0.0, fout.frames, fout.curve, pos),
+    }
+}
+
+/// Multiplies the fade-in into `gain`, whose first frame is file frame `f0`.
+fn apply_fade_in(
+    ramp: &mut CurveRamp,
+    fin: Fade,
+    env: &FadeEnvelope,
+    gain: &mut [f32],
+    f0: u64,
+    first: u64,
+) {
+    if fin.frames == 0 {
+        return;
+    }
+    let p0 = i128::from(f0) + i128::from(env.in_before) - i128::from(first);
+    // Frames before the fade-in's start are left at full level (see `in_pos`).
+    let lead = usize::try_from((-p0).max(0))
+        .unwrap_or(usize::MAX)
+        .min(gain.len());
+    let rest = gain.get_mut(lead..).unwrap_or_default();
+    let pos = u64::try_from(p0.max(0)).unwrap_or(u64::MAX);
+    let k = usize::try_from(fin.frames.saturating_sub(pos))
+        .unwrap_or(usize::MAX)
+        .min(rest.len());
+    let Some(head) = rest.get_mut(..k).filter(|h| !h.is_empty()) else {
+        return;
+    };
+    match &env.shape {
+        Some(shape) => shape.apply(0.0, 1.0, pos, fin.frames, head, |g, v| *g *= v),
+        None => ramp.apply_of((0.0, 1.0, fin.frames, fin.curve), pos, head, |g, v| *g *= v),
+    }
+}
+
+/// Multiplies the fade-out into `gain`, whose first frame is file frame `f0`, the play ending
+/// at `end`.
 fn apply_fade_out(
     ramp: &mut CurveRamp,
     fout: Fade,
     env: &FadeEnvelope,
     gain: &mut [f32],
-    r0: Option<u64>,
-    refade: Option<Refade>,
+    f0: u64,
+    end: Option<u64>,
 ) {
-    let Some(r0) = r0 else {
-        // No known end: a restart holds its level, the plain fade-out has not begun.
-        if let Some(f) = refade {
-            gain.iter_mut().for_each(|g| *g *= f.from);
-        }
+    let Some(end) = end else { return };
+    if fout.frames == 0 {
         return;
-    };
-    // Frames past the end have no `r` and gain 1.
-    let n = usize::try_from(r0.saturating_add(1))
+    }
+    let p0 =
+        i128::from(f0) + 1 + i128::from(fout.frames) - i128::from(end) - i128::from(env.out_after);
+    // Frames before the fade-out are at full level.
+    let lead = usize::try_from((-p0).max(0))
         .unwrap_or(usize::MAX)
         .min(gain.len());
-    let Some(gain) = gain.get_mut(..n) else {
+    let Some(ramped) = gain.get_mut(lead..).filter(|r| !r.is_empty()) else {
         return;
     };
-    // The ramp's length, and the frames after the first frame on it (a fade-out kept to the
-    // file ends `out_after` frames past the voice's last); frames with more than the length
-    // after them sit before its position 0.
-    let (from, len, r0) = match refade {
-        Some(f) => (f.from, f.len, r0),
-        None => (1.0, fout.frames, r0.saturating_add(env.out_after)),
-    };
-    let lead = usize::try_from(r0.saturating_sub(len))
-        .unwrap_or(usize::MAX)
-        .min(n);
-    let (early, ramped) = gain.split_at_mut(lead);
-    let pos = len.saturating_sub(r0 - lead as u64);
-    // Before the ramp: its start, `f.from` (`f.len - r` saturates to position 0), or gain 1 (not
-    // yet in the fade-out).
-    if refade.is_some() {
-        early.iter_mut().for_each(|g| *g *= from);
-    }
+    let pos = u64::try_from(p0.max(0)).unwrap_or(u64::MAX);
     match &env.shape {
-        Some(shape) => shape.apply(from, 0.0, pos, len, ramped, |g, v| *g *= v),
-        None => ramp.apply_of((from, 0.0, len, fout.curve), pos, ramped, |g, v| *g *= v),
-    }
-}
-
-impl Remaining {
-    fn at(&self, j: usize) -> Option<u64> {
-        if j < self.split {
-            self.first.and_then(|r| r.checked_sub(j as u64))
-        } else {
-            self.after
-                .and_then(|r| r.checked_sub((j - self.split) as u64))
-        }
+        Some(shape) => shape.apply(1.0, 0.0, pos, fout.frames, ramped, |g, v| *g *= v),
+        None => ramp.apply_of((1.0, 0.0, fout.frames, fout.curve), pos, ramped, |g, v| *g *= v),
     }
 }
 
@@ -273,8 +266,13 @@ pub(super) struct Voice {
     awaiting: Option<u64>,
     /// See [`Deferred`].
     deferred: Option<Deferred>,
-    /// Set when a devamp left less audio than the fade-out's length.
-    pub(super) refade: Option<Refade>,
+    /// The last read's stretches in the file, `spans[..nspans]`; preallocated for a block.
+    pub(super) spans: Vec<Span>,
+    pub(super) nspans: usize,
+    /// See [`Glide`].
+    pub(super) glide: Option<Glide>,
+    /// The de-zipper length: a moved end's glide.
+    dezip: u64,
     /// Playing the start of a loop exit's continuation from its exit buffer (see
     /// [`StreamLink`]): entry it was made for, and frames of it played.
     exit: Option<(usize, usize)>,
@@ -283,8 +281,8 @@ pub(super) struct Voice {
     envelope: FadeEnvelope,
     /// See [`VoiceStart::crossfade`].
     crossfade: Fade,
-    /// Evaluators of the integrated fade-in and fade-out (or refade) curves, and of the
-    /// hand-over crossfade.
+    /// Evaluators of the integrated fade-in and fade-out curves, and of the hand-over
+    /// crossfade.
     env_in: CurveRamp,
     env_out: CurveRamp,
     env_cross: CurveRamp,
@@ -374,7 +372,10 @@ impl Voice {
             devamp: None,
             awaiting: None,
             deferred: None,
-            refade: None,
+            spans: vec![Span::default(); block.saturating_add(2)],
+            nspans: 0,
+            glide: None,
+            dezip: dezip as u64,
             exit: None,
             fade_in: Fade::NONE,
             fade_out: Fade::NONE,
@@ -501,7 +502,7 @@ impl Voice {
         if (resized && cur.plays != Plays::Times(1)) || (frames > cur.frames && k + 1 != len) {
             return;
         }
-        let before = self.remaining();
+        let before = self.out_end();
         let played_in = cur.frames.saturating_sub(self.left);
         let past = frames == 0 || self.entry > k || (self.entry == k && played_in >= frames);
         let keep = if past { self.entry } else { k };
@@ -521,17 +522,71 @@ impl Voice {
             self.left = frames - played_in;
         }
         self.retail();
-        let after = self.remaining();
-        if after != before {
-            let from = fade_out_gain(
-                &mut self.env_out,
-                self.fade_out,
-                &self.envelope,
-                before.map(|r| r.saturating_add(1)),
-                self.refade,
-            );
-            let left = after.map(|a| a.saturating_add(1));
-            self.refade = fade_out_restart(self.fade_out, self.envelope.out_after, from, left);
+        // The fade-out follows the new end from here; once heard, it glides there.
+        if self.out_end() != before && !self.fresh && self.fade_out.frames > 0 {
+            let left = self.remaining().map_or(u64::MAX, |r| r.saturating_add(1));
+            self.glide = Some(Glide {
+                from: before,
+                done: 0,
+                len: self.dezip.min(left).max(1),
+            });
+        }
+    }
+
+    /// One past the table's last file frame: where the fade-out ends (`None`: no end).
+    fn out_end(&self) -> Option<u64> {
+        let s = self.start.as_ref()?;
+        match s.slices.last() {
+            Some(l) => Some(l.start.saturating_add(l.frames)),
+            None => s.play_frames,
+        }
+    }
+
+    /// Where this voice's frames lie for its fades now.
+    fn lay(&self) -> Lay {
+        Lay {
+            first: self.slice(0).map_or(0, |s| s.start),
+            end: self.out_end(),
+            glide: self.glide,
+        }
+    }
+
+    /// The file frame the next frame played is.
+    fn file_pos(&self) -> u64 {
+        match self.slice(self.entry) {
+            Some(s) => s.start.saturating_add(s.frames.saturating_sub(self.left)),
+            None => self.pos,
+        }
+    }
+
+    /// The file frame the play after the current one starts on (`None`: none follows).
+    fn next_play_file(&self) -> Option<u64> {
+        let cur = self.slice(self.entry)?;
+        if self.plays_left != Some(0) {
+            return Some(cur.start);
+        }
+        self.slice(self.entry + 1).map(|s| s.start)
+    }
+
+    /// Starts the stretches of a read: its frame 0 is file frame `file`.
+    fn spans_from(&mut self, file: u64) {
+        self.nspans = 0;
+        self.span_at(0, file);
+    }
+
+    /// Frame `j` of the read on is file frame `file` on. A stretch that has no frame yet is
+    /// replaced, so there are never more stretches than frames read, plus one.
+    fn span_at(&mut self, j: usize, file: u64) {
+        let span = Span { j, file };
+        let last = self.nspans.checked_sub(1);
+        match last.and_then(|k| self.spans.get_mut(k)) {
+            Some(s) if s.j == j => *s = span,
+            _ => {
+                if let Some(s) = self.spans.get_mut(self.nspans) {
+                    *s = span;
+                    self.nspans += 1;
+                }
+            }
         }
     }
 
@@ -570,15 +625,8 @@ impl Voice {
         self.devamp = None;
         self.awaiting = None;
         self.deferred = None;
-        // A restart carried on from the voice this one takes over from; anything that could not
-        // be a fade's gain or length plays the plain fade-out.
-        self.refade = s
-            .refade
-            .filter(|f| f.len > 0 && f.from.is_finite())
-            .map(|f| Refade {
-                from: sanitize_gain(f.from),
-                len: f.len,
-            });
+        self.glide = None;
+        self.nspans = 0;
         self.exit = None;
         self.fade_in = s.fade_in;
         self.fade_out = s.fade_out;
@@ -852,14 +900,27 @@ impl Voice {
         for (j, x) in gain.iter_mut().enumerate() {
             *x = scale * p.gain(j0.saturating_add(j as u64));
         }
-        let rem = Remaining {
-            first: self.remaining().map(|r| r.saturating_sub(j0)),
-            split: usize::MAX,
-            after: None,
-            refade_first: self.refade,
-            refade_after: None,
+        // The tail plays on from the pause point, into the next play once this one is over
+        // (a slice is far longer than a tail, so at most one seam falls in it).
+        let left = self.left;
+        match (j0.checked_sub(left), self.next_play_file()) {
+            (None, next) => {
+                self.spans_from(self.file_pos().saturating_add(j0));
+                if let (Some(n), Ok(j)) = (next, usize::try_from(left - j0)) {
+                    self.span_at(j, n);
+                }
+            }
+            (Some(past), Some(n)) => self.spans_from(n.saturating_add(past)),
+            (Some(_), None) => self.spans_from(self.file_pos()),
+        }
+        let lay = Lay {
+            glide: self.glide.map(|g| Glide {
+                done: g.done.saturating_add(j0),
+                ..g
+            }),
+            ..self.lay()
         };
-        self.apply_envelope(gain, self.pos.saturating_add(j0), got, &rem);
+        self.apply_envelope(gain, self.pos.saturating_add(j0), got, &lay);
     }
 
     /// Keeps the rest of the tail `p`, which a resume cuts short, in `xbuf`, on top of what is
@@ -1116,7 +1177,7 @@ impl Voice {
                 }
                 self.count = 0;
                 self.enter(target);
-                return Step::Jumped;
+                return Step::Next;
             }
             None => {}
         }
@@ -1158,16 +1219,11 @@ impl Voice {
         block: usize,
         t0: SampleTime,
         outbox: &mut Outbox,
-    ) -> (usize, ReadOutcome, Remaining) {
+    ) -> (usize, ReadOutcome, Lay) {
         let ch = self.channels;
         let mut got = 0;
-        let mut rem = Remaining {
-            first: self.remaining(),
-            split: usize::MAX,
-            after: None,
-            refade_first: self.refade,
-            refade_after: None,
-        };
+        let lay = self.lay();
+        self.spans_from(self.file_pos());
         let outcome = loop {
             if let Some(c) = self.awaiting
                 && let Some(r) = self.link().and_then(|l| l.resumed(c))
@@ -1224,8 +1280,7 @@ impl Voice {
                 }
                 if self.left == 0 {
                     match self.boundary(t0 + got as u64, outbox) {
-                        Step::Next => {}
-                        Step::Jumped => self.jumped(got, &mut rem, t0 + got as u64, outbox),
+                        Step::Next => self.span_at(got, self.file_pos()),
                         Step::End => break ReadOutcome::Ended(FinishReason::OutPoint),
                     }
                 }
@@ -1247,8 +1302,7 @@ impl Voice {
             }
             if self.left == 0 {
                 match self.boundary(t0 + got as u64, outbox) {
-                    Step::Next => {}
-                    Step::Jumped => self.jumped(got, &mut rem, t0 + got as u64, outbox),
+                    Step::Next => self.span_at(got, self.file_pos()),
                     Step::End => break ReadOutcome::Ended(FinishReason::OutPoint),
                 }
                 continue;
@@ -1272,35 +1326,11 @@ impl Voice {
                 rest.fill(0.0);
             }
         }
-        (got, outcome, rem)
-    }
-
-    /// After a devamp jump at frame `got` of a read: the frames-remaining count changes there,
-    /// and a fade-out the jump shortened restarts from the gain the last frame before it had.
-    fn jumped(&mut self, got: usize, rem: &mut Remaining, at: SampleTime, outbox: &mut Outbox) {
-        // The gain the last frame before the jump had (the frame before this read's first, if
-        // the jump comes first).
-        let last = match got.checked_sub(1) {
-            Some(j) => rem.at(j),
-            None => rem.first.map(|r| r.saturating_add(1)),
-        };
-        let from = fade_out_gain(
-            &mut self.env_out,
-            self.fade_out,
-            &self.envelope,
-            last,
-            self.refade,
-        );
-        rem.split = got;
-        rem.after = self.remaining();
-        let left = rem.after.map(|r| r.saturating_add(1));
-        self.refade = fade_out_restart(self.fade_out, self.envelope.out_after, from, left);
-        rem.refade_after = self.refade;
-        outbox.emit(Event::Refaded {
-            voice: self.id,
-            at,
-            refade: self.refade,
+        self.glide = self.glide.and_then(|g| {
+            let done = g.done.saturating_add(got as u64);
+            (done < g.len).then_some(Glide { done, ..g })
         });
+        (got, outcome, lay)
     }
 
     /// Copies up to `live - got` frames (and at most the current play's `left`) of the exit
@@ -1332,51 +1362,29 @@ impl Voice {
         n
     }
 
-    /// Multiplies the integrated fade envelope into `gain` for the `got` frames read from `pos0`.
-    pub(super) fn apply_envelope(
-        &mut self,
-        gain: &mut [f32],
-        pos0: u64,
-        got: usize,
-        rem: &Remaining,
-    ) {
+    /// Multiplies the integrated fade envelope into `gain` for the `got` frames read from `pos0`
+    /// (frames since the voice's start), which lie in the file as `spans[..nspans]` say.
+    pub(super) fn apply_envelope(&mut self, gain: &mut [f32], pos0: u64, got: usize, lay: &Lay) {
         let (fin, fout, cross) = (self.fade_in, self.fade_out, self.crossfade);
-        // A fade-in kept to the file, or carried on by a voice taking over, is `in_before`
-        // frames along at the voice's first frame.
-        let pin = pos0.saturating_add(self.envelope.in_before);
-        let in_active = fin.frames > 0 && pin < fin.frames;
         let cross_active = cross.frames > 0 && pos0 < cross.frames;
-        // The fade-out covers a frame with at most `fout.frames` frames after it (counting the
-        // `out_after` of one kept to the file).
-        let past = self.envelope.out_after;
-        let out_active = fout.frames > 0
-            && (rem.refade_first.is_some()
-                || rem.refade_after.is_some()
-                || [rem.first, rem.after]
-                    .iter()
-                    .flatten()
-                    .any(|&r| r.saturating_add(past) <= fout.frames.saturating_add(got as u64)));
-        if !in_active && !cross_active && !out_active {
+        let fades = (fin.frames > 0) || (fout.frames > 0 && lay.end.is_some());
+        if !fades && !cross_active {
             return;
         }
         let n = got.min(gain.len());
         let Some(gain) = gain.get_mut(..n) else {
             return;
         };
-        // Frame by frame this is `g *= env_in(p)`, `g *= crossfade(p)`, then
-        // `g *= fade_out_gain(…)`; each envelope is applied over the stretch it covers, in that
+        let env = self.envelope;
+        let spans = self.spans.get(..self.nspans).unwrap_or_default();
+        // Frame by frame this is `g *= env_in(f)`, `g *= crossfade(p)`, then `g *= env_out(f)`
+        // (glided where an end moved); each is applied over the stretches it covers, in that
         // order, so the bits are the same.
-        if in_active {
-            let k = usize::try_from(fin.frames - pin)
-                .unwrap_or(usize::MAX)
-                .min(n);
-            if let Some(head) = gain.get_mut(..k) {
-                match &self.envelope.shape {
-                    Some(shape) => shape.apply(0.0, 1.0, pin, fin.frames, head, |g, v| *g *= v),
-                    None => {
-                        let ramp = (0.0, 1.0, fin.frames, fin.curve);
-                        self.env_in.apply_of(ramp, pin, head, |g, v| *g *= v);
-                    }
+        if fin.frames > 0 {
+            for (k, s) in spans.iter().enumerate() {
+                let j1 = spans.get(k + 1).map_or(n, |t| t.j).min(n);
+                if let Some(part) = gain.get_mut(s.j.min(j1)..j1) {
+                    apply_fade_in(&mut self.env_in, fin, &env, part, s.file, lay.first);
                 }
             }
         }
@@ -1391,12 +1399,39 @@ impl Voice {
                 self.env_cross.apply_of(ramp, pos0, head, |g, v| *g *= v);
             }
         }
-        if out_active {
-            let (before, after) = gain.split_at_mut(rem.split.min(n));
-            let env = &self.envelope;
-            let (first, then) = (rem.refade_first, rem.refade_after);
-            apply_fade_out(&mut self.env_out, fout, env, before, rem.first, first);
-            apply_fade_out(&mut self.env_out, fout, env, after, rem.after, then);
+        if fout.frames == 0 {
+            return;
+        }
+        // Frames a moved end still glides on, one by one; the rest by stretches.
+        let glided = lay.glide.map_or(0, |g| {
+            usize::try_from(g.len.saturating_sub(g.done))
+                .unwrap_or(usize::MAX)
+                .min(n)
+        });
+        if let Some(g) = lay.glide {
+            let mut k = 0;
+            for (j, x) in gain.iter_mut().take(glided).enumerate() {
+                while spans.get(k + 1).is_some_and(|t| t.j <= j) {
+                    k += 1;
+                }
+                let s = spans.get(k).copied().unwrap_or_default();
+                let f = s.file.saturating_add(j.saturating_sub(s.j) as u64);
+                let old = fade_out_at(&mut self.env_out, fout, &env, f, g.from);
+                let new = fade_out_at(&mut self.env_out, fout, &env, f, lay.end);
+                let w = (g.done.saturating_add(j as u64 + 1)) as f32 / g.len.max(1) as f32;
+                *x *= old + (new - old) * w.min(1.0);
+            }
+        }
+        for (k, s) in spans.iter().enumerate() {
+            let j0 = s.j.max(glided);
+            let j1 = spans.get(k + 1).map_or(n, |t| t.j).min(n);
+            if j0 >= j1 {
+                continue;
+            }
+            let f0 = s.file.saturating_add((j0 - s.j) as u64);
+            if let Some(part) = gain.get_mut(j0..j1) {
+                apply_fade_out(&mut self.env_out, fout, &env, part, f0, lay.end);
+            }
         }
     }
 
@@ -1421,49 +1456,40 @@ impl Voice {
 mod tests {
     use super::*;
 
-    /// The per-frame envelope as it was before it was applied by stretches: the
-    /// reference the mixer's must match bit for bit.
-    fn envelope_per_frame(v: &mut Voice, gain: &mut [f32], pos0: u64, got: usize, rem: &Remaining) {
+    /// The envelope frame by frame: the reference the stretch-wise one must match bit for bit.
+    fn envelope_per_frame(v: &mut Voice, gain: &mut [f32], pos0: u64, got: usize, lay: &Lay) {
         let (fin, fout, env, cross) = (v.fade_in, v.fade_out, v.envelope, v.crossfade);
-        let pin = pos0 + env.in_before;
-        let in_active = fin.frames > 0 && pin < fin.frames;
-        let cross_active = cross.frames > 0 && pos0 < cross.frames;
-        let out_active = fout.frames > 0
-            && (rem.refade_first.is_some()
-                || rem.refade_after.is_some()
-                || [rem.first, rem.after]
-                    .iter()
-                    .flatten()
-                    .any(|&r| r + env.out_after <= fout.frames.saturating_add(got as u64)));
-        if !in_active && !cross_active && !out_active {
-            return;
-        }
+        let spans: Vec<Span> = v.spans[..v.nspans].to_vec();
         for (j, g) in gain.iter_mut().take(got).enumerate() {
-            let p = pin + j as u64;
-            if in_active && p < fin.frames {
+            let s = spans
+                .iter()
+                .rev()
+                .find(|s| s.j <= j)
+                .copied()
+                .unwrap_or_default();
+            let f = s.file + (j - s.j) as u64;
+            if let Some(p) = in_pos(fin, &env, f, lay.first) {
                 *g *= match &env.shape {
                     Some(shape) => shape.value(0.0, 1.0, p, fin.frames),
                     None => v.env_in.value_of(0.0, 1.0, fin.frames, fin.curve, p),
                 };
             }
             let q = pos0 + j as u64;
-            if cross_active && q < cross.frames {
+            if cross.frames > 0 && q < cross.frames {
                 *g *= v.env_cross.value_of(0.0, 1.0, cross.frames, cross.curve, q);
             }
-            if out_active {
-                let refade = if j < rem.split {
-                    rem.refade_first
-                } else {
-                    rem.refade_after
-                };
-                // Past a known end (frames read beyond the last) the gain is 1; with no end
-                // known a restart holds.
-                let end = if j < rem.split { rem.first } else { rem.after };
-                *g *= match (rem.at(j), end) {
-                    (None, Some(_)) => 1.0,
-                    (r, _) => fade_out_gain(&mut v.env_out, fout, &env, r, refade),
-                };
+            if fout.frames == 0 {
+                continue;
             }
+            let new = fade_out_at(&mut v.env_out, fout, &env, f, lay.end);
+            *g *= match lay.glide {
+                Some(gl) if gl.done + (j as u64) < gl.len => {
+                    let old = fade_out_at(&mut v.env_out, fout, &env, f, gl.from);
+                    let w = (gl.done + j as u64 + 1) as f32 / gl.len as f32;
+                    old + (new - old) * w.min(1.0)
+                }
+                _ => new,
+            };
         }
     }
 
@@ -1486,47 +1512,42 @@ mod tests {
         }
     }
 
-    /// The one rule: below full level a fade-out falls from where it is over the frames left
-    /// (and holds with no end known); at full level it restarts only where its plain one would
-    /// be under way already (`out_after` counted), else it stays the plain one; no fade-out,
-    /// nothing.
+    /// The fades are a function of the file frame: the fade-in rises from the table's first
+    /// frame (`in_before` along there), the fade-out falls to exactly 0 on the frame before the
+    /// end (`out_after` short of that), and a frame before the fade-in's start is at full level.
     #[test]
-    fn a_fade_out_restarts_from_its_level_and_never_steps() {
-        let fout = Fade::new(1_000, Curve::Linear);
-        let restart = |from, len| Some(Refade { from, len });
-        assert_eq!(
-            fade_out_restart(fout, 0, 0.6, Some(5_000)),
-            restart(0.6, 5_000)
-        );
-        assert_eq!(fade_out_restart(fout, 0, 0.6, Some(300)), restart(0.6, 300));
-        assert_eq!(fade_out_restart(fout, 0, 0.6, None), restart(0.6, 1));
-        assert_eq!(
-            fade_out_restart(fout, 0, 1.0, Some(1_000)),
-            restart(1.0, 1_000)
-        );
-        assert_eq!(fade_out_restart(fout, 0, 1.0, Some(1_001)), None);
-        assert_eq!(fade_out_restart(fout, 200, 1.0, Some(801)), None);
-        assert_eq!(
-            fade_out_restart(fout, 200, 1.0, Some(800)),
-            restart(1.0, 800)
-        );
-        assert_eq!(fade_out_restart(fout, 0, 1.0, None), None);
-        assert_eq!(fade_out_restart(fout, 0, 0.6, Some(0)), restart(0.6, 1));
-        assert_eq!(fade_out_restart(Fade::NONE, 0, 0.6, Some(300)), None);
-        // A restart with no end known holds its level, as a level read says.
+    fn the_fades_follow_the_file_frame() {
+        let fin = Fade::new(100, Curve::Linear);
+        let fout = Fade::new(100, Curve::Linear);
         let env = FadeEnvelope::default();
-        assert_eq!(fade_out_level(fout, &env, None, restart(0.6, 1)), 0.6);
-        assert_eq!(fade_out_level(fout, &env, None, None), 1.0);
-        assert_eq!(
-            fade_out_level(fout, &env, Some(5_000), restart(0.6, 300)),
-            0.6
-        );
+        assert_eq!(in_pos(fin, &env, 1_000, 1_000), Some(0));
+        assert_eq!(in_pos(fin, &env, 1_050, 1_000), Some(50));
+        assert_eq!(in_pos(fin, &env, 1_100, 1_000), None);
+        assert_eq!(in_pos(fin, &env, 900, 1_000), None);
+        let along = FadeEnvelope {
+            in_before: 30,
+            out_after: 40,
+            ..env
+        };
+        assert_eq!(in_pos(fin, &along, 1_000, 1_000), Some(30));
+        assert_eq!(out_pos(fout, &env, 1_898, Some(2_000)), None);
+        assert_eq!(out_pos(fout, &env, 1_899, Some(2_000)), Some(0));
+        assert_eq!(out_pos(fout, &env, 1_900, Some(2_000)), Some(1));
+        assert_eq!(out_pos(fout, &env, 1_999, Some(2_000)), Some(100));
+        assert_eq!(out_pos(fout, &along, 1_999, Some(2_000)), Some(60));
+        assert_eq!(out_pos(fout, &env, 1_999, None), None);
+        assert_eq!(out_pos(Fade::NONE, &env, 1_999, Some(2_000)), None);
+        let mut ramp = CurveRamp::new(1.0, 0.0, 0, Curve::Linear);
+        assert_eq!(fade_out_at(&mut ramp, fout, &env, 1_999, Some(2_000)), 0.0);
+        assert_eq!(fade_out_at(&mut ramp, fout, &env, 1_949, Some(2_000)), 0.5);
+        assert_eq!(fade_out_at(&mut ramp, fout, &env, 10, Some(2_000)), 1.0);
     }
 
     proptest::proptest! {
-        /// Fade-in, fade-out and refades (either side of a devamp jump), from any position, on
-        /// a curve or the cue's own shape, kept to the voice's ends or to the file, under a
-        /// hand-over crossfade: the stretch-wise envelope gives the per-frame one's bits.
+        /// Fade-in, fade-out and a moved end's glide, over stretches anywhere in the file (a
+        /// slice seam, a loop's next pass, a devamp's jump), on a curve or the cue's own shape,
+        /// kept to the voice's ends or to the file, under a hand-over crossfade: the stretch-wise
+        /// envelope gives the per-frame one's bits.
         #[test]
         fn envelope_by_stretches_matches_the_per_frame_reference(
             shaped in proptest::bool::ANY,
@@ -1536,22 +1557,17 @@ mod tests {
             curves in (0usize..5, 0usize..5),
             pos0 in 0u64..400,
             got in 0usize..=256,
-            first in proptest::option::of(0u64..700),
-            split in proptest::option::of(0usize..300),
-            after in proptest::option::of(0u64..700),
-            refades in (
-                proptest::option::of((0.0f32..2.0, 1u64..300)),
-                proptest::option::of((0.0f32..2.0, 1u64..300)),
-            ),
+            first in 0u64..300,
+            end in proptest::option::of(0u64..900),
+            spans in proptest::collection::vec((1usize..120, 0u64..900), 0..4),
+            start in 0u64..900,
+            glide in proptest::option::of((proptest::option::of(0u64..900), 0u64..16, 1u64..16)),
             reps in 1usize..4,
         ) {
-            let refade = |r: Option<(f32, u64)>| r.map(|(from, len)| Refade { from, len });
-            let rem = Remaining {
+            let lay = Lay {
                 first,
-                split: split.unwrap_or(usize::MAX),
-                after,
-                refade_first: refade(refades.0),
-                refade_after: refade(refades.1),
+                end,
+                glide: glide.map(|(from, done, len)| Glide { from, done, len }),
             };
             let (mut a, mut b) = (Voice::new(0, 2, 2, 256, 16), Voice::new(0, 2, 2, 256, 16));
             for v in [&mut a, &mut b] {
@@ -1563,58 +1579,22 @@ mod tests {
                     out_after,
                 };
                 v.crossfade = Fade::new(cross, Curve::Linear);
+                v.spans_from(start);
+                let mut j = 0;
+                for &(len, file) in &spans {
+                    j += len;
+                    v.span_at(j, file);
+                }
             }
             // Repeated calls reuse (or replace) the evaluators' state.
             for k in 0..reps {
                 let mut ga: Vec<f32> = (0..256).map(|j| 0.5 + j as f32 * 1e-3).collect();
                 let mut gb = ga.clone();
                 let p = pos0 + (k * got) as u64;
-                a.apply_envelope(&mut ga, p, got, &rem);
-                envelope_per_frame(&mut b, &mut gb, p, got, &rem);
+                a.apply_envelope(&mut ga, p, got, &lay);
+                envelope_per_frame(&mut b, &mut gb, p, got, &lay);
                 let bits = |g: &[f32]| g.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
                 proptest::prop_assert_eq!(bits(&ga), bits(&gb));
-            }
-        }
-
-        /// A fade-out's level read on the control thread (`fade_out_level`) is, bit for bit,
-        /// what the voice plays on the frame with as many frames after it, or with no known
-        /// end, plain or restarted, on any curve or the cue's own shape, before or on its ramp,
-        /// wherever the read starts.
-        #[test]
-        fn a_fade_outs_level_read_on_the_control_thread_is_what_the_voice_plays_there(
-            shaped in proptest::bool::ANY,
-            curve in 0usize..5,
-            restarted in proptest::option::of((0.0f32..2.0, 1u64..2_000)),
-            fout in 1u64..2_000,
-            first in proptest::option::of(0u64..2_400),
-            got in 1usize..=256,
-            out_after in 0u64..400,
-        ) {
-            let f = restarted.map(|(from, len)| Refade { from, len });
-            let rem = Remaining {
-                first,
-                split: usize::MAX,
-                after: None,
-                refade_first: f,
-                refade_after: None,
-            };
-            let mut v = Voice::new(0, 2, 2, 256, 16);
-            v.fade_out = Fade::new(fout, CURVES[curve]);
-            v.envelope = FadeEnvelope {
-                shape: shaped.then(own_shape),
-                in_before: 0,
-                out_after,
-            };
-            let mut g = vec![1.0f32; 256];
-            v.apply_envelope(&mut g, 10_000, got, &rem);
-            for (j, &played) in g.iter().take(got).enumerate() {
-                let after = match first.map(|r| r.checked_sub(j as u64)) {
-                    Some(None) => break,
-                    Some(after) => after,
-                    None => None,
-                };
-                let read = fade_out_level(v.fade_out, &v.envelope, after, f);
-                proptest::prop_assert_eq!(read.to_bits(), played.to_bits(), "frame {}", j);
             }
         }
     }
