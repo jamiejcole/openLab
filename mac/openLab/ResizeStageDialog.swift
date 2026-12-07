@@ -295,8 +295,9 @@ final class ResizeStageDialog: NSWindowController, NSTextFieldDelegate {
     }
 
     /// The regions of a stage resized from `old` to `new` keeping their pixel size and their place
-    /// relative to the stage's centre (the stage grows or shrinks evenly on each side), then cut at
-    /// the new stage's edges. A region left with nothing inside is moved in to the nearest edge with
+    /// relative to the stage's `anchor`: the centre (the stage grows or shrinks evenly on each
+    /// side), or a side or corner that stays where it is while the opposite one adds or cuts the
+    /// whole change. Each region is then cut at the new stage's edges. A region left with nothing inside is moved in to the nearest edge with
     /// its size (no larger than the stage), so none is lost.
     static func cropOrPad(
         _ regions: [RegionRow], from old: (width: Int, height: Int), to new: (Int, Int), anchor: Anchor = .centre

@@ -80,7 +80,7 @@ final class StageEditorWindowController: NSWindowController, NSTextFieldDelegate
     let gridShadeControl = NSSegmentedControl(
         labels: [loc("stageEditor.grid.dark"), loc("stageEditor.grid.light")], trackingMode: .selectOne, target: nil,
         action: nil)
-    /// Blends of overlapping regions are not built: the switch is drawn off and disabled.
+    /// Blends of overlapping regions are not built (#889 leaves them out): the switch is drawn off and disabled.
     let edgeBlendsSwitch = NSSwitch()
     let showAllGridsButton = NSButton(title: loc("stageEditor.grid.showAll"), target: nil, action: nil)
     let hideAllGridsButton = NSButton(title: loc("stageEditor.grid.hideAll"), target: nil, action: nil)
@@ -121,6 +121,8 @@ final class StageEditorWindowController: NSWindowController, NSTextFieldDelegate
     private(set) var selected: ModelID?
     /// A region just added: selected once the model has it.
     private var selectWhenAdded: ModelID?
+    private var vanishedSelection: ModelID?
+    private var scrolledTo: ModelID?
     /// The region the four region fields were drawn for: what is typed in them goes to it, or to
     /// nothing once it is gone, never to whichever region is selected by then.
     private var fieldsRegion: ModelID?
@@ -350,10 +352,16 @@ final class StageEditorWindowController: NSWindowController, NSTextFieldDelegate
         // The box keeps its own width; the table takes the rest of the row, as QLab 5's does.
         regionBox.widthAnchor.constraint(equalToConstant: Self.regionBoxWidth).isActive = true
         regionBox.setContentCompressionResistancePriority(.required, for: .horizontal)
-        let middle = NSStackView(views: [listScroll, regionBox, warping.box])
+        let tableBox = NSStackView(views: [regionHeader(), listScroll])
+        tableBox.orientation = .vertical
+        tableBox.alignment = .leading
+        tableBox.spacing = 2
+        let middle = NSStackView(views: [tableBox, regionBox, warping.box])
         middle.alignment = .top
         middle.spacing = 12
-        listScroll.heightAnchor.constraint(equalTo: regionBox.heightAnchor).isActive = true
+        tableBox.heightAnchor.constraint(equalTo: regionBox.heightAnchor).isActive = true
+        listScroll.widthAnchor.constraint(equalTo: tableBox.widthAnchor).isActive = true
+        tableBox.arrangedSubviews[0].widthAnchor.constraint(equalTo: tableBox.widthAnchor).isActive = true
         warping.box.heightAnchor.constraint(equalTo: regionBox.heightAnchor).isActive = true
         tabControl.setAX("\(Self.id)-tabs", label: loc("stageEditor.tabs"))
         tabControl.selectedSegment = 0
@@ -530,6 +538,13 @@ final class StageEditorWindowController: NSWindowController, NSTextFieldDelegate
             selected = id
             selectWhenAdded = nil
         }
+        // A selected region that goes (an undo of a drawn one) is selected again when it comes back
+        // (its redo), as a cue is.
+        if let id = selected, !regions.contains(where: { $0.id == id }) { vanishedSelection = id }
+        if let id = vanishedSelection, regions.contains(where: { $0.id == id }) {
+            selected = id
+            vanishedSelection = nil
+        }
         if selected == nil || !regions.contains(where: { $0.id == selected }) { selected = regions.first?.id }
         let (width, height) = stageSize
         let state = Drawn(
@@ -561,6 +576,15 @@ final class StageEditorWindowController: NSWindowController, NSTextFieldDelegate
             regionRows[i].isSelected = r.id == selected
             regionThumbnails[i].stageSize = NSSize(width: width, height: height)
             regionThumbnails[i].regionBounds = r.bounds
+        }
+        if let id = selected, id != scrolledTo || regionsChanged,
+            let row = regionRows.first(where: { $0.tag == regions.firstIndex { $0.id == id } })
+        {
+            scrolledTo = id
+            // The new selection's row is scrolled into the table (a region drawn past the visible rows).
+            regionList.layoutSubtreeIfNeeded()
+            row.enclosingScrollView?.documentView?.layoutSubtreeIfNeeded()
+            row.scrollToVisible(row.bounds)
         }
         fillNewRegionPopup()
         let index = regions.firstIndex { $0.id == selected }
@@ -639,6 +663,35 @@ final class StageEditorWindowController: NSWindowController, NSTextFieldDelegate
         field.stringValue = text
         field.currentEditor()?.string = text
         drawnText[key] = text
+    }
+
+    /// The region table's column titles, laid out as a row is: the letter and colour dot, the
+    /// thumbnail, the route, the Grid box, the remove button.
+    private func regionHeader() -> NSView {
+        func title(_ key: String, width: CGFloat? = nil) -> NSTextField {
+            let l = NSTextField(labelWithString: loc(key))
+            l.font = .systemFont(ofSize: NSFont.smallSystemFontSize, weight: .semibold)
+            l.textColor = .secondaryLabelColor
+            l.lineBreakMode = .byTruncatingTail
+            l.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(250), for: .horizontal)
+            if let width { l.widthAnchor.constraint(equalToConstant: width).isActive = true }
+            return l
+        }
+        let route = title("stageEditor.column.route")
+        route.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .horizontal)
+        let blank = NSView()
+        blank.widthAnchor.constraint(equalToConstant: 6).isActive = true
+        let row = NSStackView(views: [
+            title("stageEditor.column.region", width: 42),
+            title("stageEditor.column.preview", width: RegionThumbnail.size.width),
+            route, title("stageEditor.column.grid", width: 24), blank,
+        ])
+        row.orientation = .horizontal
+        row.alignment = .centerY
+        row.spacing = 8
+        row.edgeInsets = NSEdgeInsets(top: 0, left: 6, bottom: 0, right: 6)
+        row.setAX("\(Self.id)-region-header")
+        return row
     }
 
     /// The region table's rows: letter, colour dot, thumbnail, route pop-up, remove.
@@ -1128,6 +1181,7 @@ final class StageEditorWindowController: NSWindowController, NSTextFieldDelegate
 
     @objc private func modeChanged() {
         modeDecided = true
+        messageLabel.stringValue = ""
         setMode(drawing: modeControl.selectedSegment == 1)
     }
 
@@ -1151,8 +1205,8 @@ final class StageEditorWindowController: NSWindowController, NSTextFieldDelegate
         edit { [weak self, store] in
             self?.dragScheduled = false
             guard let self, let next = self.dragPending else {
-                // Folded into an earlier step: nothing left to send (an empty grid ask is a no-op).
-                return await store.setRegionGrids(stage, regions: [], show: false)
+                // Folded into an earlier step: nothing left to send.
+                return .success(OkBody(revision: nil, data: nil))
             }
             self.dragPending = nil
             return await store.send(
