@@ -46,6 +46,8 @@ extension Command {
             if let route = r.route { region["route"] = .string(route.raw) }
             // The warp goes with the region: a crop or pad keeps it.
             if let warp = r.warp { region["warp"] = warp }
+            // So do its blends, cut to the region's new size.
+            if let blend = r.blend.cut(to: r.bounds).json { region["blend"] = blend }
             return .object(region)
         }
         return setStage(
@@ -128,6 +130,11 @@ extension Command {
     /// `SetRegionProperty` `warp`: the region's whole warp (`RegionWarp.json`; null: unwarped).
     static func setRegionWarp(stage: ModelID, _ id: ModelID, _ warp: JSONValue) -> Command {
         setRegion(stage: stage, id, .object(["type": .string("warp"), "value": warp]))
+    }
+
+    /// `SetRegionProperty` `blend`: the region's edge blends.
+    static func setRegionBlend(stage: ModelID, _ id: ModelID, _ blend: EdgeBlend) -> Command {
+        setRegion(stage: stage, id, .object(["type": .string("blend"), "value": blend.json ?? .object(["auto": .bool(true)])]))
     }
 
     /// `SetRegionProperty` `mesh_splits`: the warp re-meshed by the engine as its route's kind
@@ -231,5 +238,10 @@ extension WorkspaceStore {
     /// Sets the shade of `stage`'s grids ("dark" or "light").
     func setGridShade(_ stage: ModelID, shade: String) async -> Result<OkBody, EngineError> {
         await client.send { .request(id: $0, .setGridShade(stage: stage, shade: shade)) }
+    }
+
+    /// Turns `stage`'s edge blends on or off while one of its grids shows (never saved, no undo step).
+    func setGridBlends(_ stage: ModelID, blends: Bool) async -> Result<OkBody, EngineError> {
+        await client.send { .request(id: $0, .setGridBlends(stage: stage, blends: blends)) }
     }
 }

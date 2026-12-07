@@ -1,0 +1,109 @@
+{
+  "about": "#889 part 3: edge blends and masks in the stage editor. Stage 1 (3400 x 1080) with A and B overlapping 440 px on two routes, Auto blends, a mask loaded; B selected; Auto unticked on B and its right typed; gamma typed; Grid settings with the edge-blends switch; a stage whose mask file is missing; three overlapping regions with one typed blend; the least window.",
+  "show": "video-blends.openlab",
+  "displays": "V1:1920x1080,V2:1280x720",
+  "settings": {
+    "settings_version": 1,
+    "workspaces": {
+      "00000000-0000-0000-0000-0000000000e1": {
+        "patches": {},
+        "routes": {
+          "00000000-0000-0000-0000-0000000000e3": {
+            "display": "V1",
+            "name": "Virtual V1",
+            "width": 1920,
+            "height": 1080
+          },
+          "00000000-0000-0000-0000-0000000000e4": {
+            "display": "V2",
+            "name": "Virtual V2",
+            "width": 1280,
+            "height": 720
+          }
+        }
+      }
+    }
+  },
+  "steps": [
+    {
+      "focus": "settings"
+    },
+    {
+      "tab": "video"
+    },
+    {
+      "click": "settings-video-edit-1"
+    },
+    {
+      "focus": "stage-editor"
+    },
+    {
+      "shot": "two-regions-auto"
+    },
+    {
+      "click": "stage-editor-region-2"
+    },
+    {
+      "shot": "region-b-auto"
+    },
+    {
+      "click": "stage-editor-blend-auto"
+    },
+    {
+      "shot": "region-b-manual"
+    },
+    {
+      "type": "stage-editor-blend-right",
+      "text": "200",
+      "enter": true
+    },
+    {
+      "shot": "region-b-right-200"
+    },
+    {
+      "type": "stage-editor-blend-right",
+      "text": "5000",
+      "enter": true
+    },
+    {
+      "shot": "region-b-too-wide-refused"
+    },
+    {
+      "type": "stage-editor-blend-gamma",
+      "text": "0",
+      "enter": true
+    },
+    {
+      "shot": "gamma-refused"
+    },
+    {
+      "type": "stage-editor-blend-gamma",
+      "text": "1.5",
+      "enter": true
+    },
+    {
+      "shot": "gamma-1-5"
+    },
+    {
+      "click": "stage-editor-grid-options"
+    },
+    {
+      "shot": "grid-options"
+    },
+    {
+      "click": "stage-editor-clear-mask"
+    },
+    {
+      "shot": "mask-cleared"
+    },
+    {
+      "resize": [
+        700,
+        500
+      ]
+    },
+    {
+      "shot": "least-window"
+    }
+  ]
+}

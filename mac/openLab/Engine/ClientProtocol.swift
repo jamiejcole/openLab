@@ -277,6 +277,9 @@ enum Request: Hashable, Sendable, Codable {
     case setRegionGrids(stage: ModelID, regions: [ModelID], show: Bool)
     /// Sets the shade of the stage's grids: "dark" (white lines) or "light" (black lines).
     case setGridShade(stage: ModelID, shade: String)
+    /// Turns the stage's edge blends on (`blends`) or off while one of its grids shows: a view aid
+    /// like the guides.
+    case setGridBlends(stage: ModelID, blends: Bool)
     /// How long the sequence that starts at `cue` lasts (its auto-continue and auto-follow chain),
     /// for the Load to Time slider.
     case sequenceSpan(cue: ModelID)
@@ -383,6 +386,8 @@ enum Request: Hashable, Sendable, Codable {
         case .setRegionGrids(let stage, let regions, let show):
             return ("set_region_grids", [("stage", stage), ("regions", regions), ("show", show)])
         case .setGridShade(let stage, let shade): return ("set_grid_shade", [("stage", stage), ("shade", shade)])
+        case .setGridBlends(let stage, let blends):
+            return ("set_grid_blends", [("stage", stage), ("blends", blends)])
         case .sequenceSpan(let cue): return ("sequence_span", [("cue", cue)])
         #if DEBUG
             case .advance(let frames): return ("advance", [("frames", frames)])
@@ -493,6 +498,9 @@ enum Request: Hashable, Sendable, Codable {
         case "set_grid_shade":
             self = .setGridShade(
                 stage: try c.decode(ModelID.self, forKey: "stage"), shade: try c.decode(String.self, forKey: "shade"))
+        case "set_grid_blends":
+            self = .setGridBlends(
+                stage: try c.decode(ModelID.self, forKey: "stage"), blends: try c.decode(Bool.self, forKey: "blends"))
         case "sequence_span": self = .sequenceSpan(cue: try c.decode(ModelID.self, forKey: "cue"))
         #if DEBUG
             case "advance": self = .advance(frames: try c.decode(UInt64.self, forKey: "frames"))

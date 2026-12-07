@@ -13,6 +13,8 @@ struct CanvasRegion: Equatable {
     var bounds: RegionBounds
     /// Its test grid shows (the Grid box ticked).
     var grid = false
+    /// Its blend widths in force (top, left, right, bottom, stage pixels): the bands drawn fading.
+    var blend = [0, 0, 0, 0]
 }
 
 /// What a drag on the canvas does.
@@ -40,6 +42,8 @@ final class StageCanvasView: NSView {
     var mode = StageCanvasMode.move { didSet { if mode != oldValue { cancelGesture() } } }
     /// The grids are drawn black on white (light) rather than white on black (dark).
     var gridLight = false { didSet { needsDisplay = true } }
+    /// Overlaps are hatched (off while the stage's blends are switched off for its grids).
+    var hatchesOverlaps = true { didSet { needsDisplay = true } }
     /// A region was dragged to `bounds` (`final`: the mouse went up).
     var onRegionChanged: ((Int, RegionBounds, Bool) -> Void)?
     /// A rectangle was drawn (stage pixels, inside the stage).
@@ -136,6 +140,25 @@ final class StageCanvasView: NSView {
         return out
     }
 
+    /// A region's blend bands in view coordinates, each with the angle its fade darkens towards
+    /// (the region's edge; the view is flipped, so the stage's top is the frame's least y).
+    func blendBands(_ r: CanvasRegion, _ frame: NSRect) -> [(rect: NSRect, angle: CGFloat)] {
+        guard stageSize.width > 0, stageSize.height > 0, r.blend.count == 4 else { return [] }
+        let sx = stageFrame.width / stageSize.width
+        let sy = stageFrame.height / stageSize.height
+        let (top, left, right, bottom) = (
+            CGFloat(r.blend[0]) * sy, CGFloat(r.blend[1]) * sx, CGFloat(r.blend[2]) * sx, CGFloat(r.blend[3]) * sy
+        )
+        var out: [(NSRect, CGFloat)] = []
+        if top > 0 { out.append((NSRect(x: frame.minX, y: frame.minY, width: frame.width, height: top), 270)) }
+        if left > 0 { out.append((NSRect(x: frame.minX, y: frame.minY, width: left, height: frame.height), 180)) }
+        if right > 0 { out.append((NSRect(x: frame.maxX - right, y: frame.minY, width: right, height: frame.height), 0)) }
+        if bottom > 0 {
+            out.append((NSRect(x: frame.minX, y: frame.maxY - bottom, width: frame.width, height: bottom), 90))
+        }
+        return out
+    }
+
     /// The region under `point` (view coordinates): the last drawn, so the one on top.
     func region(at point: NSPoint) -> Int? {
         regionFrames.indices.last { regionFrames[$0].contains(point) }
@@ -177,8 +200,18 @@ final class StageCanvasView: NSView {
             r.colour.setStroke()
             outline.stroke()
         }
+        // Each blend band shaded darker towards the region's edge, as the fade runs.
+        for (r, frame) in zip(regions, frames) {
+            for band in blendBands(r, frame) {
+                NSGraphicsContext.saveGraphicsState()
+                NSBezierPath.clip(band.rect)
+                NSGradient(starting: NSColor(white: 0, alpha: 0), ending: NSColor(white: 0, alpha: 0.35))?
+                    .draw(in: band.rect, angle: band.angle)
+                NSGraphicsContext.restoreGraphicsState()
+            }
+        }
         // Overlaps hatched, over the regions' fills.
-        for o in overlaps {
+        for o in hatchesOverlaps ? overlaps : [] {
             NSGraphicsContext.saveGraphicsState()
             NSBezierPath.clip(o)
             NSColor(white: 0.15, alpha: 0.45).setStroke()

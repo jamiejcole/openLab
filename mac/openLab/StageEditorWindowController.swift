@@ -2,6 +2,7 @@
 
 import AppKit
 import Combine
+import UniformTypeIdentifiers
 
 /// One region of a stage as the stage editor shows it.
 struct RegionRow: Equatable {
@@ -10,6 +11,8 @@ struct RegionRow: Equatable {
     var bounds: RegionBounds
     /// Its warp as the model holds it (docs/file-format.md §4.8); nil when unwarped.
     var warp: JSONValue? = nil
+    /// Its edge blends as the model holds them.
+    var blend = EdgeBlend()
 
     /// Where it is and where it goes, without its warp: what the region table is drawn from.
     var placing: [String] { [id.raw, route?.raw ?? "", "\(bounds)"] }
@@ -22,7 +25,7 @@ struct RegionRow: Equatable {
             return RegionRow(
                 id: ModelID(id), route: r["route"]?.stringValue.map { ModelID($0) },
                 bounds: RegionBounds(x: n("x"), y: n("y"), width: n("width"), height: n("height")),
-                warp: r["warp"].flatMap { $0 == .null ? nil : $0 })
+                warp: r["warp"].flatMap { $0 == .null ? nil : $0 }, blend: EdgeBlend(r["blend"]))
         }
     }
 }
@@ -52,6 +55,14 @@ final class StageEditorWindowController: NSWindowController, NSTextFieldDelegate
     let blackCheck = NSButton(checkboxWithTitle: loc("settings.video.black"), target: nil, action: nil)
     /// The stage's size, read only: the resize dialog changes it.
     let sizeLabel = NSTextField(labelWithString: "")
+    let loadMaskButton = NSButton(title: loc("stageEditor.mask.load"), target: nil, action: nil)
+    /// The mask's file name, or the hint while the stage has none.
+    let maskText = NSTextField(labelWithString: "")
+    let clearMaskButton = NSButton(title: "", target: nil, action: nil)
+    /// The selected region's blend widths: top, left, right, bottom.
+    let blendFields = (0..<4).map { _ in NSTextField() }
+    let autoBlendCheck = NSButton(checkboxWithTitle: loc("stageEditor.blend.auto"), target: nil, action: nil)
+    let gammaField = NSTextField()
     let resizeButton = NSButton(title: loc("stageEditor.resize"), target: nil, action: nil)
     /// Shows the alignment guides on every route the stage's regions use (QLab 5 manual p. 230):
     /// the same state as those routes' boxes on Output Routing, mixed when only some show them.
@@ -160,11 +171,16 @@ final class StageEditorWindowController: NSWindowController, NSTextFieldDelegate
         var shade: String
         var warping: Bool
         var kinds: [String]
+        var gamma: Double
+        var mask: String?
+        var maskProblem: String?
+        var blendsOff: Bool
     }
 
-    static let minSize = NSSize(width: 620, height: 480)
-    /// The selected region's box: its labels, two number fields and the lock between them.
-    static let regionBoxWidth: CGFloat = 300
+    static let minSize = NSSize(width: 700, height: 480)
+    /// The selected region's box: its labels, two number fields and the lock between them, then
+    /// its four blend widths in a cross with the Auto box under them.
+    static let regionBoxWidth: CGFloat = 420
     static let id = "stage-editor"
     /// The scale pop-up's choices after Fit, in percent of a stage pixel per point.
     static let scales: [Int] = [10, 25, 50, 75, 100, 150, 200, 300, 400]
@@ -275,9 +291,38 @@ final class StageEditorWindowController: NSWindowController, NSTextFieldDelegate
         resizeButton.target = self
         resizeButton.action = #selector(resizeClicked)
         resizeButton.toolTip = loc("stageEditor.resize.tip")
-        let sizeRow = NSStackView(views: [label("stageEditor.size"), sizeLabel, resizeButton])
+        loadMaskButton.setAX("\(Self.id)-load-mask", label: loc("stageEditor.mask.load"))
+        small(loadMaskButton)
+        loadMaskButton.bezelStyle = .rounded
+        loadMaskButton.target = self
+        loadMaskButton.action = #selector(loadMaskClicked)
+        loadMaskButton.toolTip = loc("stageEditor.mask.tip")
+        maskText.setAX("\(Self.id)-mask")
+        maskText.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        maskText.lineBreakMode = .byTruncatingMiddle
+        maskText.isSelectable = false
+        maskText.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .horizontal)
+        maskText.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(1), for: .horizontal)
+        clearMaskButton.setAX("\(Self.id)-clear-mask", label: loc("stageEditor.mask.clear"))
+        clearMaskButton.isBordered = false
+        clearMaskButton.imagePosition = .imageOnly
+        clearMaskButton.image = NSImage(
+            systemSymbolName: "xmark.circle", accessibilityDescription: loc("stageEditor.mask.clear"))
+        clearMaskButton.toolTip = loc("stageEditor.mask.clear")
+        clearMaskButton.target = self
+        clearMaskButton.action = #selector(clearMaskClicked)
+        let maskBox = NSStackView(views: [loadMaskButton, maskText, clearMaskButton])
+        maskBox.spacing = 8
+        maskBox.edgeInsets = NSEdgeInsets(top: 3, left: 4, bottom: 3, right: 6)
+        maskBox.wantsLayer = true
+        maskBox.layer?.cornerRadius = 4
+        maskBox.layer?.borderWidth = 1
+        maskBox.layer?.borderColor = NSColor.separatorColor.cgColor
+        maskBox.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .horizontal)
+        let sizeRow = NSStackView(views: [label("stageEditor.size"), sizeLabel, resizeButton, label("stageEditor.mask"), maskBox])
         sizeRow.spacing = 8
         sizeRow.setCustomSpacing(12, after: sizeLabel)
+        sizeRow.setCustomSpacing(16, after: resizeButton)
 
         // The region table.
         regionList.orientation = .vertical
@@ -336,10 +381,43 @@ final class StageEditorWindowController: NSWindowController, NSTextFieldDelegate
         params.column(at: 2).xPlacement = .center
         params.cell(atColumnIndex: 2, rowIndex: 0).yPlacement = .center
         params.cell(atColumnIndex: 2, rowIndex: 0).rowAlignment = .none
-        let boxStack = NSStackView(views: [regionHeading, params])
+        let blendIDs = ["top", "left", "right", "bottom"]
+        for (i, f) in blendFields.enumerated() {
+            number(f, "blend-\(blendIDs[i])", loc("stageEditor.blend.\(blendIDs[i])"), width: 46)
+            f.alignment = .center
+        }
+        autoBlendCheck.setAX("\(Self.id)-blend-auto", label: loc("stageEditor.blend.auto"))
+        small(autoBlendCheck)
+        autoBlendCheck.target = self
+        autoBlendCheck.action = #selector(autoBlendClicked)
+        autoBlendCheck.toolTip = loc("stageEditor.blend.auto.tip")
+        let blendTitle = label("stageEditor.blend")
+        blendTitle.alignment = .center
+        let cross = NSGridView(views: [
+            [NSGridCell.emptyContentView, blendFields[0], NSGridCell.emptyContentView],
+            [blendFields[1], NSGridCell.emptyContentView, blendFields[2]],
+            [NSGridCell.emptyContentView, blendFields[3], NSGridCell.emptyContentView],
+        ])
+        cross.rowSpacing = 4
+        cross.columnSpacing = 4
+        let blendStack = NSStackView(views: [blendTitle, cross, autoBlendCheck])
+        blendStack.orientation = .vertical
+        blendStack.alignment = .centerX
+        blendStack.spacing = 6
+        let boxRow = NSStackView(views: [params, blendStack])
+        boxRow.alignment = .top
+        boxRow.spacing = 14
+        // The rows keep their own spacing; the room left over goes below them.
+        for v in [params, cross, blendStack, boxRow] as [NSView] {
+            v.setContentHuggingPriority(.required, for: .vertical)
+            v.setContentHuggingPriority(.required, for: .horizontal)
+        }
+        let boxFill = NSView()
+        boxFill.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .vertical)
+        let boxStack = NSStackView(views: [regionHeading, boxRow, boxFill])
         boxStack.orientation = .vertical
         boxStack.alignment = .leading
-        boxStack.spacing = 10
+        boxStack.spacing = 6
         boxStack.edgeInsets = NSEdgeInsets(top: 8, left: 10, bottom: 10, right: 10)
         regionBox.boxType = .custom
         regionBox.cornerRadius = 6
@@ -441,7 +519,10 @@ final class StageEditorWindowController: NSWindowController, NSTextFieldDelegate
         divider.boxType = .separator
         let footDivider = NSBox()
         footDivider.boxType = .separator
+        number(gammaField, "blend-gamma", loc("stageEditor.gamma"), width: 46)
+        gammaField.toolTip = loc("stageEditor.gamma.tip")
         regionTools.setViews([newRegionPopup, modeControl], in: .leading)
+        regionTools.setViews([label("stageEditor.gamma"), gammaField], in: .trailing)
         regionTools.spacing = 10
         let stack = NSStackView(views: [
             nameRow, sizeRow, tabControl, divider, middle, regionTools, warping.tools, canvasScroll, warping.scroll,
@@ -455,7 +536,7 @@ final class StageEditorWindowController: NSWindowController, NSTextFieldDelegate
         stack.setCustomSpacing(0, after: warping.scroll)
         stack.setCustomSpacing(0, after: tabControl)
         stack.setCustomSpacing(4, after: messageLabel)
-        for v in [nameRow, divider, middle, warping.tools, footDivider, foot] {
+        for v in [nameRow, sizeRow, divider, middle, regionTools, warping.tools, footDivider, foot] {
             v.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -32).isActive = true
         }
         // The canvas runs to the window's sides, as a stage editor's does.
@@ -554,7 +635,10 @@ final class StageEditorWindowController: NSWindowController, NSTextFieldDelegate
             selected: selected, guides: guidesState, guided: !guidedRoutes.isEmpty, locked: aspectLock.state == .on,
             grids: gridEntry?.grids ?? [], shade: gridEntry?.gridShade ?? "dark",
             warping: tabControl.selectedSegment == 1,
-            kinds: routes.map { $0.raw["warp"]?.stringValue ?? "" })
+            kinds: routes.map { $0.raw["warp"]?.stringValue ?? "" },
+            gamma: raw["blend_gamma"]?.doubleValue ?? BlendGamma.standard,
+            mask: raw["mask"]?.stringValue, maskProblem: gridEntry?.maskProblem,
+            blendsOff: gridEntry?.gridBlendsOff ?? false)
         guard state != drawn else { return }
         let regionsChanged =
             drawn?.regions.map(\.placing) != state.regions.map(\.placing) || drawn?.routes != state.routes
@@ -568,6 +652,22 @@ final class StageEditorWindowController: NSWindowController, NSTextFieldDelegate
         layerStepper.integerValue = state.layer
         sizeLabel.stringValue = String(format: loc("settings.video.resolution"), String(width), String(height))
         blackCheck.state = state.keepBlack ? .on : .off
+        show(gammaField, BlendGamma.text(state.gamma))
+        if let mask = state.mask {
+            let name = (mask as NSString).lastPathComponent
+            maskText.stringValue =
+                state.maskProblem.map { String(format: loc("stageEditor.mask.problem"), name, $0) } ?? name
+            maskText.textColor = state.maskProblem == nil ? .labelColor : .systemRed
+            maskText.toolTip = mask
+            maskText.lineBreakMode = .byTruncatingMiddle
+        } else {
+            maskText.stringValue = loc("stageEditor.mask.hint")
+            maskText.textColor = .secondaryLabelColor
+            maskText.toolTip = nil
+            maskText.lineBreakMode = .byTruncatingTail
+        }
+        clearMaskButton.isHidden = state.mask == nil
+        edgeBlendsSwitch.state = state.blendsOff ? .off : .on
         aspectLock.image = (state.locked ? Icon.aspectLocked : Icon.aspectUnlocked).image(
             loc("stageEditor.aspectLock"), compact: true)
         if regionsChanged || regionRows.count != regions.count { buildRegionList(regions) }
@@ -592,9 +692,15 @@ final class StageEditorWindowController: NSWindowController, NSTextFieldDelegate
         let regionFields = [regionWidthField, regionHeightField, lowerLeftXField, lowerLeftYField]
         for f in regionFields { f.isEnabled = region != nil }
         aspectLock.isEnabled = region != nil
+        autoBlendCheck.isEnabled = region != nil
+        let inForce = blendsInForce(regions)
+        for f in blendFields {
+            // Auto widths are worked out, not typed: shown, read only.
+            f.isEnabled = region.map { !$0.blend.auto } ?? false
+        }
         if fieldsRegion != region?.id {
             // Another region (or none): what was typed for the old one is dropped, not committed.
-            for f in regionFields {
+            for f in regionFields + blendFields {
                 f.abortEditing()
                 drawnText[ObjectIdentifier(f)] = nil
             }
@@ -609,19 +715,26 @@ final class StageEditorWindowController: NSWindowController, NSTextFieldDelegate
             show(lowerLeftYField, Self.format(corners.lowerLeft.y))
             upperRightXLabel.stringValue = Self.format(corners.upperRight.x)
             upperRightYLabel.stringValue = Self.format(corners.upperRight.y)
+            autoBlendCheck.state = region.blend.auto ? .on : .off
+            let widths = region.blend.auto ? inForce[index] : region.blend.sides
+            for (f, w) in zip(blendFields, widths) { show(f, String(w)) }
         } else {
             // No region selected: every field shows a dash and takes nothing.
             regionHeading.stringValue = loc("stageEditor.noRegion")
-            for f in regionFields { show(f, Self.dash) }
+            for f in regionFields + blendFields { show(f, Self.dash) }
+            autoBlendCheck.state = .off
             upperRightXLabel.stringValue = Self.dash
             upperRightYLabel.stringValue = Self.dash
         }
         canvas.stageName = state.name
         canvas.stageSize = NSSize(width: width, height: height)
+        // The switch in Grid Settings turns the blends off while one of the stage's grids shows.
+        let hard = state.blendsOff && !state.grids.isEmpty
+        canvas.hatchesOverlaps = !hard
         var shown = regions.enumerated().map { i, r in
             CanvasRegion(
                 letter: RegionColour.letter(i), colour: RegionColour.of(i), route: routeName(r.route), bounds: r.bounds,
-                grid: state.grids.contains(r.id))
+                grid: state.grids.contains(r.id), blend: hard ? [0, 0, 0, 0] : inForce[i])
         }
         // A region under the pointer keeps the place the drag shows until the engine has it.
         if let d = canvas.draggedIndex, shown.indices.contains(d), canvas.regions.indices.contains(d) {
@@ -650,6 +763,13 @@ final class StageEditorWindowController: NSWindowController, NSTextFieldDelegate
         } else if sizeChanged {
             layoutCanvas()
         }
+    }
+
+    /// Each region's blend widths in force, as the engine works them out: a region on no route of
+    /// the workspace is not blended against.
+    func blendsInForce(_ regions: [RegionRow]) -> [[Int]] {
+        let known = Set(routes.map(\.id))
+        return EdgeBlend.inForce(regions) { $0.route.map(known.contains) ?? false }
     }
 
     /// What an empty region field shows.
@@ -968,6 +1088,52 @@ final class StageEditorWindowController: NSWindowController, NSTextFieldDelegate
         edit(after: typed) { [store] in await store.send(command: .setStage(id, .object(property))) }
     }
 
+    /// Auto ticked takes the widths from the overlaps again (the typed ones are dropped);
+    /// unticked starts the typed widths from those shown, so nothing changes on the output.
+    @objc func autoBlendClicked() {
+        let typed = endTyping()
+        guard let region = regions.first(where: { $0.id == fieldsRegion }),
+            let index = regions.firstIndex(where: { $0.id == region.id })
+        else { return }
+        let auto = autoBlendCheck.state == .on
+        var blend = EdgeBlend(auto: auto)
+        if !auto { blend.sides = blendsInForce(regions)[index] }
+        guard blend != region.blend else { return }
+        let stage = stageID
+        edit(after: typed) { [store] in await store.send(command: .setRegionBlend(stage: stage, region.id, blend)) }
+    }
+
+    /// Chooses a still image for the stage's mask.
+    @objc private func loadMaskClicked() {
+        let typed = endTyping()
+        guard presentsDialogs, let window else { return }
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.allowedContentTypes = [.image]
+        panel.message = loc("stageEditor.mask.tip")
+        panel.beginSheetModal(for: window) { [weak self] response in
+            guard response == .OK, let url = panel.url else { return }
+            MainActor.assumeIsolated { self?.loadMask(url, after: typed) }
+        }
+    }
+
+    /// Sets the stage's mask to the image at `url`: one undo step.
+    func loadMask(_ url: URL, after typed: Bool = false) {
+        setStage(after: typed, ["type": .string("mask"), "value": .string(url.path)])
+    }
+
+    @objc func clearMaskClicked() {
+        let typed = endTyping()
+        setStage(after: typed, ["type": .string("mask"), "value": .null])
+    }
+
+    @objc func edgeBlendsSwitched() {
+        let on = edgeBlendsSwitch.state == .on
+        let stage = stageID
+        edit { [store] in await store.setGridBlends(stage, blends: on) }
+    }
+
     @objc private func blackClicked() {
         let on = blackCheck.state == .on
         let typed = endTyping()
@@ -1103,7 +1269,9 @@ final class StageEditorWindowController: NSWindowController, NSTextFieldDelegate
         gridShadeControl.target = self
         gridShadeControl.action = #selector(gridShadeChanged)
         edgeBlendsSwitch.setAX("\(Self.id)-grid-edge-blends", label: loc("stageEditor.grid.edgeBlends"))
-        edgeBlendsSwitch.isEnabled = false
+        edgeBlendsSwitch.state = .on
+        edgeBlendsSwitch.target = self
+        edgeBlendsSwitch.action = #selector(edgeBlendsSwitched)
         edgeBlendsSwitch.toolTip = loc("stageEditor.grid.edgeBlends.tip")
         for (button, id, action) in [
             (showAllGridsButton, "grid-show-all", #selector(showAllGridsClicked)),
@@ -1275,6 +1443,15 @@ final class StageEditorWindowController: NSWindowController, NSTextFieldDelegate
             setStage(["type": .string("layer"), "value": .int(Int64(layer))])
         case regionWidthField, regionHeightField, lowerLeftXField, lowerLeftYField:
             regionField(field, text: text, stageWidth: width, stageHeight: height)
+        case gammaField:
+            guard let gamma = BlendGamma.typed(text) else {
+                return refuse(
+                    String(format: loc("stageEditor.gamma.bad"), BlendGamma.text(BlendGamma.least),
+                        BlendGamma.text(BlendGamma.most)))
+            }
+            setStage(["type": .string("blend_gamma"), "value": .double(gamma)])
+        case _ where blendFields.contains(field):
+            blendField(field, text: text)
         default:
             break
         }
@@ -1326,6 +1503,23 @@ final class StageEditorWindowController: NSWindowController, NSTextFieldDelegate
         guard b != region.bounds else { return }
         let stage = stageID
         edit { [store] in await store.send(command: .setRegionBounds(stage: stage, region.id, b)) }
+    }
+
+    /// A blend width typed (Auto unticked): a whole number of pixels from 0 to the side it runs
+    /// across, else refused with the old value shown again.
+    private func blendField(_ field: NSTextField, text: String) {
+        guard let region = regions.first(where: { $0.id == fieldsRegion }), !region.blend.auto,
+            let side = blendFields.firstIndex(of: field)
+        else { return }
+        let most = EdgeBlend.most(side, region.bounds)
+        guard let w = Int(text), w >= 0, w <= most else {
+            return refuse(String(format: loc("stageEditor.blend.bad"), most))
+        }
+        var blend = region.blend
+        blend.sides[side] = w
+        guard blend != region.blend else { return }
+        let stage = stageID
+        edit { [store] in await store.send(command: .setRegionBlend(stage: stage, region.id, blend)) }
     }
 
     /// Return commits the field and keeps the window open; Esc drops what was typed.

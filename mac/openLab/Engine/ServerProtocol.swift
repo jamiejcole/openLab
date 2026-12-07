@@ -450,21 +450,29 @@ struct StageEntry: Hashable, Sendable, Decodable {
     var grids: [ModelID] = []
     /// The shade of the stage's grids: "dark" (white lines) or "light" (absent: dark).
     var gridShade: String = "dark"
+    /// Its edge blends are off while one of its grids shows (absent: false).
+    var gridBlendsOff = false
+    /// Why its mask cannot be used (absent: none set, or in use).
+    var maskProblem: String?
 
     init(
         stage: ModelID, panicked: Bool = false, monitor: Bool = false, grids: [ModelID] = [],
-        gridShade: String = "dark"
+        gridShade: String = "dark", gridBlendsOff: Bool = false, maskProblem: String? = nil
     ) {
         self.stage = stage
         self.panicked = panicked
         self.monitor = monitor
         self.grids = grids
         self.gridShade = gridShade
+        self.gridBlendsOff = gridBlendsOff
+        self.maskProblem = maskProblem
     }
 
     private enum CodingKeys: String, CodingKey {
         case stage, panicked, monitor, grids
         case gridShade = "grid_shade"
+        case gridBlendsOff = "grid_blends_off"
+        case maskProblem = "mask_problem"
     }
 
     init(from decoder: Decoder) throws {
@@ -474,6 +482,8 @@ struct StageEntry: Hashable, Sendable, Decodable {
         monitor = try c.decodeIfPresent(Bool.self, forKey: .monitor) ?? false
         grids = try c.decodeIfPresent([ModelID].self, forKey: .grids) ?? []
         gridShade = try c.decodeIfPresent(String.self, forKey: .gridShade) ?? "dark"
+        gridBlendsOff = try c.decodeIfPresent(Bool.self, forKey: .gridBlendsOff) ?? false
+        maskProblem = try c.decodeIfPresent(String.self, forKey: .maskProblem)
     }
 }
 
