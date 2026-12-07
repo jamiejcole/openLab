@@ -1699,3 +1699,27 @@
 "paste.preset.audioPatch" = "audio output";
 "paste.preset.toggle" = "Flip %@";
 "paste.preset.allRow" = "Tick all, or clear all";
+
+"stageEditor.mode" = "What a drag on the canvas does";
+"stageEditor.mode.move" = "Move";
+"stageEditor.mode.draw" = "Draw";
+"stageEditor.tooManyRegions" = "A stage has at most %d regions, so no more can be drawn.";
+"stageEditor.grid.ax" = "Show the grid of region %@";
+"stageEditor.grid.tip" = "Draws a test grid over this region on the canvas and on its output";
+"stageEditor.gridOptions" = "Grid Settings…";
+"stageEditor.gridOptions.title" = "Grid settings for %@";
+"stageEditor.grid.appearance" = "Shade:";
+"stageEditor.grid.dark" = "Dark";
+"stageEditor.grid.light" = "Light";
+"stageEditor.grid.edgeBlends" = "Blend edges:";
+"stageEditor.grid.edgeBlends.tip" = "Blending of overlapping regions is not built yet";
+"stageEditor.grid.showAll" = "Show Every Grid";
+"stageEditor.grid.hideAll" = "Hide Every Grid";
+"stageEditor.grid.export" = "Save Grid Image…";
+"stageEditor.grid.exportName" = "%@ grid.png";
+"stageEditor.grid.exportTooBig" = "This stage is too large to save its grid as one image.";
+"stageEditor.grid.exportFailed" = "The grid image could not be saved: %@";
+"stageEditor.grid.exportAlert" = "The grid image was not saved";
+"resize.anchor" = "Keep them at:";
+"resize.anchor.ax" = "Which part of the stage the regions stay at";
+"resize.anchor.cell.ax" = "Anchor %@";

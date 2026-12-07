@@ -227,11 +227,16 @@ extension AppController {
         for e in failures { log(e, on: store) }
     }
 
-    /// Takes the guides off every route of `store` that shows them; nil when none does.
+    /// Takes the guides off every route of `store` that shows them, and the test grids off every
+    /// region (both cover a display); nil when none shows.
     static func hideGuides(on store: WorkspaceStore) -> Task<Void, Never>? {
         let routes = store.videoOutputs.routes.filter(\.guides).map(\.route)
-        guard !routes.isEmpty else { return nil }
-        return Task { _ = await store.setRouteGuides(routes, show: false) }
+        let grids = store.videoOutputs.stages.filter { !$0.grids.isEmpty }
+        guard !routes.isEmpty || !grids.isEmpty else { return nil }
+        return Task {
+            if !routes.isEmpty { _ = await store.setRouteGuides(routes, show: false) }
+            for s in grids { _ = await store.setRegionGrids(s.stage, regions: s.grids, show: false) }
+        }
     }
 
     /// Esc: every workspace, by the engine's app-scope panic. The app's own black over the stages'

@@ -1,0 +1,43 @@
+{
+  "about": "The stage editor's region grids, Move and Draw modes and the resize dialog's anchor picker (#889 part 1): the editor as it opens; region A's Grid box ticked (the grid over A on the canvas); a drag moving A; Draw mode with a rectangle dragged (a new region on no route, dashed); the resize dialog with regions kept at their size (the 3 x 3 anchor picker, top left chosen); the least window.",
+  "show": "video-routes.openlab",
+  "displays": "V1:1920x1080,V2:1280x720",
+  "settings": {
+    "settings_version": 1,
+    "workspaces": {
+      "00000000-0000-0000-0000-0000000000e1": {
+        "patches": {},
+        "routes": {
+          "00000000-0000-0000-0000-0000000000e3": {"display": "V1", "name": "Virtual V1", "width": 1920, "height": 1080},
+          "00000000-0000-0000-0000-0000000000e4": {"display": "V2", "name": "Virtual V2", "width": 1280, "height": 720}
+        }
+      }
+    }
+  },
+  "steps": [
+    { "focus": "settings" },
+    { "tab": "video" },
+    { "click": "settings-video-edit-1" },
+    { "focus": "stage-editor" },
+    { "shot": "editor-opens" },
+    { "click": "stage-editor-region-grid-1" },
+    { "shot": "grid-on-region-a" },
+    { "click": "stage-editor-region-grid-2" },
+    { "shot": "grid-on-both" },
+    { "click": "stage-editor-region-grid-1" },
+    { "click": "stage-editor-region-grid-2" },
+    { "drag": "stage-editor-canvas", "from": [0.3, 0.5], "to": [0.45, 0.35] },
+    { "shot": "region-moved" },
+    { "click": "stage-editor-mode", "segment": "Draw" },
+    { "drag": "stage-editor-canvas", "from": [0.1, 0.1], "to": [0.3, 0.4] },
+    { "shot": "region-drawn-no-route" },
+    { "click": "stage-editor-resize" },
+    { "focus": "resize-stage" },
+    { "choose": "resize-stage-mode", "item": "Keep their size (crop or pad)" },
+    { "click": "resize-stage-anchor-0" },
+    { "shot": "resize-anchor-top-left" },
+    { "focus": "stage-editor" },
+    { "resize": [600, 500] },
+    { "shot": "stage-editor-least" }
+  ]
+}

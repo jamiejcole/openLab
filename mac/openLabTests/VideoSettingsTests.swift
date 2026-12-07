@@ -3591,4 +3591,379 @@ extension VideoSettingsTests {
         try userClick(label)
         XCTAssertNotNil(routing.selectedRow, "the warning line is part of the row")
     }
+
+    // MARK: C. Region grids, canvas modes, resize anchor (#889 part 1)
+
+    /// Stage 1 at 3840 x 1080: A (960 wide at the left) on Output 1 on V1, B (the right half) on
+    /// Output 2 on V2, the stage showing its test card; the editor's canvas laid out.
+    private func openModes() async throws -> (Rig, StageEditorWindowController, WorkspaceSettingsWindowController) {
+        let (rig, sc) = try await openRouted(
+            routes: [(route1, "Output 1", 1920, 1080), (route2, "Output 2", 1280, 720)], width: 3840,
+            regions: [(regionA, route1, 0, 960), (regionB, route2, 1920, 1920)],
+            displays: [(route1, "V1"), (route2, "V2")])
+        _ = await rig.client.send({ .request(id: $0, .stageTestCard(stage: ModelID(self.stageA), frame: 5)) })
+        let editor = sc.openStageEditor(ModelID(stageA))
+        editor.presentsDialogs = false
+        await editorSettled(sc, editor) { editor.regionRows.count == 2 }
+        editor.window?.contentView?.layoutSubtreeIfNeeded()
+        editor.layoutCanvas()
+        return (rig, editor, sc)
+    }
+
+    /// One drag on the canvas from stage pixel `from` to `to` in `steps` moves, with Command held
+    /// (no snapping) when `snapping` is false.
+    private func dragCanvas(
+        _ editor: StageEditorWindowController, from: (Double, Double), to: (Double, Double), steps: Int = 3,
+        snapping: Bool = true
+    ) {
+        let c = editor.canvas
+        c.pointerDown(at: c.viewPoint(x: from.0, y: from.1))
+        for i in 1...steps {
+            let f = Double(i) / Double(steps)
+            c.pointerDragged(
+                to: c.viewPoint(x: from.0 + (to.0 - from.0) * f, y: from.1 + (to.1 - from.1) * f), snapping: snapping)
+        }
+        c.pointerUp(at: c.viewPoint(x: to.0, y: to.1), snapping: snapping)
+    }
+
+    private func arrow(_ code: UInt16, _ flags: NSEvent.ModifierFlags = []) throws -> NSEvent {
+        try XCTUnwrap(
+            NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: 0, context: nil,
+                characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: code))
+    }
+
+    /// Grid box: A's box ticked → the canvas draws the grid over A only and V1 shows it over A's
+    /// place while V2 (B's) stays as it was; unticked → both as before; neither click is an undo
+    /// step. A region on no route has a box whose grid is on the canvas only.
+    func testStageEditorGridBox() async throws {
+        let (rig, editor, sc) = try await openModes()
+        let undo = rig.store.document?.undoName
+        let probe: [[Double]] = [[0.0005, 0.3], [0.3, 0.3]]
+        let before = await displayColours("V1", probe)
+        let otherBefore = await displayColours("V2", probe)
+        XCTAssertEqual(editor.gridChecks.map(\.state), [.off, .off])
+        editor.gridChecks[0].performClick(nil)
+        await editorSettled(sc, editor) { editor.canvas.regions[0].grid }
+        XCTAssertEqual(editor.canvas.regions.map(\.grid), [true, false])
+        let grid = await displayColours("V1", probe)
+        XCTAssertEqual(Array(grid[0].prefix(3)), [255, 255, 255], "the grid's outline on V1")
+        XCTAssertNotEqual(grid[1], grid[0])
+        let otherShown = await displayColours("V2", probe)
+        XCTAssertEqual(otherShown, otherBefore, "B's place has none")
+        XCTAssertEqual(rig.store.document?.undoName, undo, "no undo step")
+        editor.gridChecks[0].performClick(nil)
+        await editorSettled(sc, editor) { !editor.canvas.regions[0].grid }
+        let after = await displayColours("V1", probe)
+        XCTAssertEqual(after, before, "the output is as before")
+        // A region on no route: the box works, nothing on any display.
+        let id = ModelID(UUID().uuidString.lowercased())
+        _ = await rig.store.send(
+            command: .addRegion(
+                stage: ModelID(stageA), index: 2, id: id, route: nil, bounds: RegionBounds(x: 0, y: 0, width: 500, height: 500)
+            ))
+        await editorSettled(sc, editor) { editor.gridChecks.count == 3 }
+        editor.gridChecks[2].performClick(nil)
+        await editorSettled(sc, editor) { editor.canvas.regions.count == 3 && editor.canvas.regions[2].grid }
+        let still = await displayColours("V1", probe)
+        XCTAssertEqual(still, before)
+    }
+
+    /// Grid options: show every grid ticks every box and draws them all, hide every grid clears
+    /// them; with some ticked both still work; the light shade draws black lines on the canvas and
+    /// the displays; the edge-blends switch is off and disabled (blends are not built).
+    func testStageEditorGridOptionsShowHideAllAndShade() async throws {
+        let (_, editor, sc) = try await openModes()
+        XCTAssertFalse(editor.edgeBlendsSwitch.isEnabled)
+        XCTAssertEqual(
+            editor.gridTitle.stringValue, String(format: loc("stageEditor.gridOptions.title"), "Stage 1"))
+        editor.gridChecks[1].performClick(nil)
+        await editorSettled(sc, editor) { editor.canvas.regions[1].grid }
+        editor.showAllGridsButton.performClick(nil)
+        await editorSettled(sc, editor) { editor.gridChecks.allSatisfy { $0.state == .on } }
+        XCTAssertEqual(editor.canvas.regions.map(\.grid), [true, true])
+        let on = await displayColours("V1", [[0.0005, 0.3]]) + displayColours("V2", [[0.0005, 0.3]])
+        XCTAssertEqual(on.map { Array($0.prefix(3)) }, [[255, 255, 255], [255, 255, 255]])
+        editor.gridShadeControl.selectedSegment = 1
+        editor.gridShadeChanged()
+        await editorSettled(sc, editor) { editor.canvas.gridLight }
+        let light = await displayColours("V1", [[0.0005, 0.3]])
+        XCTAssertEqual(Array(light[0].prefix(3)), [0, 0, 0], "black lines")
+        editor.hideAllGridsButton.performClick(nil)
+        await editorSettled(sc, editor) { editor.gridChecks.allSatisfy { $0.state == .off } }
+        XCTAssertEqual(editor.canvas.regions.map(\.grid), [false, false])
+        editor.gridChecks[0].performClick(nil)
+        await editorSettled(sc, editor) { editor.canvas.regions[0].grid }
+        editor.hideAllGridsButton.performClick(nil)
+        await editorSettled(sc, editor) { !editor.canvas.regions[0].grid }
+    }
+
+    /// Export grid image: Save writes a PNG of the stage's size in the chosen shade; a folder that
+    /// will not take it says so in the editor, which stays open; a stage too large for one image
+    /// says so and writes nothing.
+    func testStageEditorExportGridImage() async throws {
+        let (_, editor, _) = try await openModes()
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("grid-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("Stage 1 grid.png")
+        editor.gridShadeControl.selectedSegment = 1
+        editor.exportGrid(to: url)
+        let image = try XCTUnwrap(NSBitmapImageRep(data: Data(contentsOf: url)))
+        XCTAssertEqual([image.pixelsWide, image.pixelsHigh], [3840, 1080])
+        XCTAssertEqual(image.colorAt(x: 100, y: 100)?.whiteComponent, 1, "light: white between")
+        XCTAssertEqual(image.colorAt(x: 0, y: 500)?.whiteComponent, 0, "black outline")
+        XCTAssertEqual(editor.messageLabel.stringValue, "")
+        editor.exportGrid(to: dir.appendingPathComponent("missing/inside.png"))
+        XCTAssertTrue(editor.messageLabel.stringValue.hasPrefix(String(format: loc("stageEditor.grid.exportFailed"), "").prefix(10)))
+        XCTAssertEqual(editor.window?.isVisible, true)
+        XCTAssertNil(StageGrid.png(stageWidth: 16384, stageHeight: 16384, light: false), "too large")
+    }
+
+    /// Move regions: A dragged by its middle → it moves, its fields follow, its edge snaps to B's
+    /// left edge (no gap) unless Command is held, it cannot leave the stage, V1 follows with the
+    /// card's other part, one undo restores it exactly and redo repeats; A's right edge dragged
+    /// resizes it. Selection stays on A.
+    func testStageEditorMoveRegionsMode() async throws {
+        let (rig, editor, sc) = try await openModes()
+        XCTAssertFalse(editor.drawing)
+        let original = editor.regions[0].bounds
+        // 950 pixels right with Command held: exactly there.
+        dragCanvas(editor, from: (480, 540), to: (1430, 540), snapping: false)
+        await editorSettled(sc, editor) { editor.regions[0].bounds.x == 950 }
+        XCTAssertEqual(editor.regions[0].bounds, RegionBounds(x: 950, y: 0, width: 960, height: 1080))
+        XCTAssertEqual(editor.lowerLeftXField.stringValue, "-970", "the fields follow")
+        XCTAssertEqual(rig.store.document?.undoName, "move_region")
+        _ = await rig.store.undo()
+        await editorSettled(sc, editor) { editor.regions[0].bounds == original }
+        _ = await rig.store.redo()
+        await editorSettled(sc, editor) { editor.regions[0].bounds.x == 950 }
+        _ = await rig.store.undo()
+        await editorSettled(sc, editor) { editor.regions[0].bounds == original }
+        // The same drag with snapping: A's right edge (1910) joins B's left (1920), no gap.
+        dragCanvas(editor, from: (480, 540), to: (1430, 540))
+        await editorSettled(sc, editor) { editor.regions[0].bounds.x == 960 }
+        XCTAssertEqual(editor.regions[0].bounds.x + editor.regions[0].bounds.width, 1920)
+        XCTAssertEqual(editor.canvas.selected, 0, "selection stays on A")
+        _ = await rig.store.undo()
+        await editorSettled(sc, editor) { editor.regions[0].bounds == original }
+        // Far past the stage's side: held inside it.
+        dragCanvas(editor, from: (480, 540), to: (-3000, -3000), snapping: false)
+        await editorSettled(sc, editor) { editor.regions[0].bounds == RegionBounds(x: 0, y: 0, width: 960, height: 1080) }
+        _ = await rig.store.undo()
+        // Its right edge dragged: the region is resized, not moved.
+        dragCanvas(editor, from: (960, 540), to: (1260, 540), snapping: false)
+        await editorSettled(sc, editor) { editor.regions[0].bounds.width == 1260 }
+        XCTAssertEqual(editor.regions[0].bounds.x, 0)
+        // The output (the card's left half's red top) followed: V1 now reaches further right.
+        let v1 = await displayColours("V1", [[0.9, 0.3]])
+        XCTAssertEqual(v1.first?.prefix(3).map { Int($0) }, [255, 0, 0])
+    }
+
+    /// Region keys: arrows move the selected region one pixel, Shift ten, Option resizes, Option-Shift
+    /// ten; at the stage's edge nothing happens (no edit, no message); each press is one undo step.
+    func testStageEditorRegionKeys() async throws {
+        let (rig, editor, sc) = try await openModes()
+        let c = editor.canvas
+        c.keyDown(with: try arrow(124))
+        await editorSettled(sc, editor) { editor.regions[0].bounds.x == 1 }
+        c.keyDown(with: try arrow(124, .shift))
+        await editorSettled(sc, editor) { editor.regions[0].bounds.x == 11 }
+        c.keyDown(with: try arrow(124, .option))
+        await editorSettled(sc, editor) { editor.regions[0].bounds.width == 961 }
+        c.keyDown(with: try arrow(124, [.option, .shift]))
+        await editorSettled(sc, editor) { editor.regions[0].bounds.width == 971 }
+        XCTAssertEqual(editor.regions[0].bounds, RegionBounds(x: 11, y: 0, width: 971, height: 1080))
+        XCTAssertEqual(editor.lowerLeftXField.stringValue, "-1909")
+        _ = await rig.store.undo()
+        await editorSettled(sc, editor) { editor.regions[0].bounds.width == 961 }
+        // At the stage's edge: the press does nothing.
+        c.keyDown(with: try arrow(123, .shift))
+        c.keyDown(with: try arrow(123, .shift))
+        await editorSettled(sc, editor) { editor.regions[0].bounds.x == 0 }
+        let stopped = editor.regions[0].bounds
+        c.keyDown(with: try arrow(123))
+        await editorSettled(sc, editor) { true }
+        XCTAssertEqual(editor.regions[0].bounds, stopped)
+        XCTAssertEqual(editor.messageLabel.stringValue, "")
+    }
+
+    /// Draw regions: a rectangle dragged over empty stage → a new region (next letter) on no route,
+    /// selected, dashed and labelled by its letter alone; a drag from or past the stage's side is
+    /// cut to the stage; a click or a drag under a pixel adds nothing; at 16 regions another says
+    /// why; one undo removes it and redo brings it back; the new region moves in Move mode.
+    func testStageEditorDrawRegionsMode() async throws {
+        let (rig, editor, sc) = try await openModes()
+        editor.modeControl.selectedSegment = 1
+        editor.modeControl.performClick(nil)
+        XCTAssertTrue(editor.drawing)
+        dragCanvas(editor, from: (1000, 100), to: (1500, 400))
+        await editorSettled(sc, editor) { editor.regionRows.count == 3 }
+        XCTAssertEqual(editor.regions[2].bounds, RegionBounds(x: 1000, y: 100, width: 500, height: 300))
+        XCTAssertNil(editor.regions[2].route)
+        XCTAssertEqual(editor.regionLetters.map(\.stringValue), ["A", "B", "C"])
+        XCTAssertEqual(editor.canvas.selected, 2)
+        XCTAssertEqual(StageCanvasView.label(editor.canvas.regions[2]), "C")
+        XCTAssertEqual(rig.store.document?.undoName, "add_region")
+        // Out of the stage: cut to it.
+        dragCanvas(editor, from: (3700, 900), to: (9000, 5000))
+        await editorSettled(sc, editor) { editor.regionRows.count == 4 }
+        XCTAssertEqual(editor.regions[3].bounds, RegionBounds(x: 3700, y: 900, width: 140, height: 180))
+        // A click and a drag too small add nothing.
+        let c = editor.canvas
+        let p = c.viewPoint(x: 200, y: 200)
+        c.pointerDown(at: p)
+        c.pointerUp(at: p, snapping: true)
+        let tiny = NSPoint(x: p.x + 0.1, y: p.y + 0.1)
+        c.pointerDown(at: p)
+        c.pointerUp(at: tiny, snapping: true)
+        await editorSettled(sc, editor) { true }
+        XCTAssertEqual(editor.regionRows.count, 4)
+        _ = await rig.store.undo()
+        await editorSettled(sc, editor) { editor.regionRows.count == 3 }
+        _ = await rig.store.redo()
+        await editorSettled(sc, editor) { editor.regionRows.count == 4 }
+        // Up to 16, then a further drag says why.
+        while editor.regions.count < 16 {
+            let n = editor.regions.count
+            dragCanvas(editor, from: (Double(n * 50), 700), to: (Double(n * 50 + 40), 760))
+            await editorSettled(sc, editor) { editor.regionRows.count == n + 1 }
+        }
+        dragCanvas(editor, from: (10, 10), to: (90, 90))
+        await editorSettled(sc, editor) { true }
+        XCTAssertEqual(editor.regionRows.count, 16)
+        XCTAssertEqual(editor.messageLabel.stringValue, String(format: loc("stageEditor.tooManyRegions"), 16))
+        // Back to Move: the new region moves.
+        editor.modeControl.selectedSegment = 0
+        editor.modeControl.performClick(nil)
+        XCTAssertFalse(editor.drawing)
+        c.pointerDown(at: c.viewPoint(x: 1250, y: 250))
+        c.pointerDragged(to: c.viewPoint(x: 1350, y: 250), snapping: false)
+        c.pointerUp(at: c.viewPoint(x: 1350, y: 250), snapping: false)
+        await editorSettled(sc, editor) { editor.regions[2].bounds.x == 1100 }
+    }
+
+    /// A stage with no region opens in Draw mode.
+    func testStageEditorEmptyStageOpensInDrawMode() async throws {
+        let (_, sc) = try await open(stages: [(stageA, "Cyc", 1920, 1080)])
+        let editor = sc.openStageEditor(ModelID(stageA))
+        await editorSettled(sc, editor) { editor.window?.isVisible == true }
+        let rows = editor.regionRows.count
+        XCTAssertEqual(editor.drawing, rows == 0)
+    }
+
+    /// Resize with an anchor: regions kept at their size show the 3 x 3 picker (not for Scale),
+    /// the centre chosen; top left keeps the stage's left and top edges and the regions' places
+    /// there, the new space added right and below; bottom right keeps the other corner; a shrink
+    /// cuts at the new edges; Cancel changes nothing; one undo restores size and regions.
+    func testStageEditorResizeAnchor() async throws {
+        let (rig, sc) = try await openRouted(
+            routes: [(route1, "Output 1", 1920, 1080)], width: 1920,
+            regions: [(regionA, route1, 0, 960), (regionB, nil, 960, 960)])
+        let editor = sc.openStageEditor(ModelID(stageA))
+        await editorSettled(sc, editor) { editor.regionRows.count == 2 }
+        let before = editor.regions
+        editor.resizeClicked()
+        let dialog = try XCTUnwrap(editor.resizeDialog)
+        XCTAssertTrue(dialog.anchorRow.isHidden, "not shown for Scale")
+        dialog.modePopup.selectItem(at: 1)
+        dialog.modePopup.sendAction(dialog.modePopup.action, to: dialog.modePopup.target)
+        XCTAssertFalse(dialog.anchorRow.isHidden)
+        XCTAssertEqual(dialog.anchorButtons.map { $0.state == .on }, [false, false, false, false, true, false, false, false, false])
+        dialog.anchorChosen(dialog.anchorButtons[0])
+        XCTAssertEqual(dialog.anchorButtons.filter { $0.state == .on }.count, 1)
+        dialog.widthField.stringValue = "2560"
+        dialog.heightField.stringValue = "1440"
+        dialog.keepShapeCheck.state = .off
+        dialog.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: dialog.widthField))
+        dialog.okClicked()
+        await editorSettled(sc, editor) { editor.sizeLabel.stringValue == "2560 × 1440" }
+        XCTAssertEqual(editor.regions.map(\.bounds), before.map(\.bounds), "kept in the top left")
+        _ = await rig.store.undo()
+        await editorSettled(sc, editor) { editor.sizeLabel.stringValue == "1920 × 1080" }
+        XCTAssertEqual(editor.regions, before)
+        // Bottom right grows the other way: regions move down and right by the growth.
+        editor.resizeClicked()
+        let second = try XCTUnwrap(editor.resizeDialog)
+        second.modePopup.selectItem(at: 1)
+        second.modePopup.sendAction(second.modePopup.action, to: second.modePopup.target)
+        second.anchorChosen(second.anchorButtons[8])
+        second.keepShapeCheck.state = .off
+        second.widthField.stringValue = "2560"
+        second.heightField.stringValue = "1440"
+        second.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: second.widthField))
+        second.okClicked()
+        await editorSettled(sc, editor) { editor.sizeLabel.stringValue == "2560 × 1440" }
+        XCTAssertEqual(editor.regions[0].bounds, RegionBounds(x: 640, y: 360, width: 960, height: 1080))
+        // Cancel changes nothing.
+        editor.resizeClicked()
+        editor.resizeDialog?.cancel()
+        await editorSettled(sc, editor) { editor.resizeDialog == nil }
+        XCTAssertEqual(editor.sizeLabel.stringValue, "2560 × 1440")
+    }
+
+    /// The anchor rule on its own: the centre is the even rule; a corner keeps its edges; a shrink
+    /// cuts at the new edges and moves a wholly outside region in at its size.
+    func testCropOrPadAnchorRules() {
+        let a = RegionRow(id: "a", route: nil, bounds: RegionBounds(x: 100, y: 200, width: 300, height: 400))
+        let grow = (2560, 1440)
+        XCTAssertEqual(
+            ResizeStageDialog.cropOrPad([a], from: (1920, 1080), to: grow).map(\.bounds),
+            ResizeStageDialog.cropOrPad([a], from: (1920, 1080), to: grow, anchor: .centre).map(\.bounds))
+        XCTAssertEqual(
+            ResizeStageDialog.cropOrPad([a], from: (1920, 1080), to: grow, anchor: .init(column: 0, row: 0)).map(\.bounds),
+            [a.bounds])
+        XCTAssertEqual(
+            ResizeStageDialog.cropOrPad([a], from: (1920, 1080), to: grow, anchor: .init(column: 2, row: 2)).map(\.bounds),
+            [RegionBounds(x: 740, y: 560, width: 300, height: 400)])
+        let far = RegionRow(id: "f", route: nil, bounds: RegionBounds(x: 1700, y: 900, width: 200, height: 100))
+        XCTAssertEqual(
+            ResizeStageDialog.cropOrPad([far], from: (1920, 1080), to: (1000, 600), anchor: .init(column: 0, row: 0))
+                .map(\.bounds), [RegionBounds(x: 800, y: 500, width: 200, height: 100)])
+    }
+
+    /// The gesture rules: snapping to the stage's sides, centre and a neighbour, held inside the
+    /// stage, a draw cut to the stage and refused under a pixel, the arrows' steps held inside.
+    func testRegionGestureRules() {
+        let b = RegionBounds(x: 100, y: 100, width: 200, height: 200)
+        let other = RegionBounds(x: 500, y: 0, width: 300, height: 1080)
+        let moved = RegionGesture.move(
+            b, dx: 195, dy: -97, stageWidth: 1920, stageHeight: 1080, others: [other], within: 10, snapping: true)
+        XCTAssertEqual(moved, RegionBounds(x: 300, y: 0, width: 200, height: 200), "right edge on 500, top on 0")
+        let free = RegionGesture.move(
+            b, dx: 195, dy: -97, stageWidth: 1920, stageHeight: 1080, others: [other], within: 10, snapping: false)
+        XCTAssertEqual(free, RegionBounds(x: 295, y: 3, width: 200, height: 200))
+        XCTAssertEqual(
+            RegionGesture.move(b, dx: 9999, dy: 9999, stageWidth: 1920, stageHeight: 1080, others: [], within: 0, snapping: false),
+            RegionBounds(x: 1720, y: 880, width: 200, height: 200))
+        XCTAssertEqual(
+            RegionGesture.resize(
+                b, edges: .right, dx: 195, dy: 0, stageWidth: 1920, stageHeight: 1080, others: [other], within: 10,
+                snapping: true), RegionBounds(x: 100, y: 100, width: 400, height: 200))
+        XCTAssertEqual(
+            RegionGesture.resize(
+                b, edges: .left, dx: 900, dy: 0, stageWidth: 1920, stageHeight: 1080, others: [], within: 0,
+                snapping: false).width, 1, "an edge cannot pass the other")
+        XCTAssertNil(RegionGesture.drawn(from: (5, 5), to: (5.4, 90), stageWidth: 100, stageHeight: 100))
+        XCTAssertEqual(
+            RegionGesture.drawn(from: (-50, 20), to: (500, 70), stageWidth: 100, stageHeight: 100),
+            RegionBounds(x: 0, y: 20, width: 100, height: 50))
+        XCTAssertEqual(
+            RegionGesture.nudge(b, dx: -200, dy: 0, resize: false, stageWidth: 1920, stageHeight: 1080).x, 0)
+        XCTAssertEqual(
+            RegionGesture.nudge(b, dx: 5000, dy: 0, resize: true, stageWidth: 1920, stageHeight: 1080).width, 1820)
+    }
+
+    /// Esc takes every grid off with the guides: a grid covers a display and must never lock the
+    /// operator out.
+    func testEscTurnsRegionGridsOff() async throws {
+        let (rig, editor, sc) = try await openModes()
+        editor.showAllGridsButton.performClick(nil)
+        await editorSettled(sc, editor) { editor.gridChecks.allSatisfy { $0.state == .on } }
+        await AppController.hideGuides(on: rig.store)?.value
+        await editorSettled(sc, editor) { editor.gridChecks.allSatisfy { $0.state == .off } }
+        XCTAssertEqual(rig.store.videoOutputs.stage(ModelID(stageA))?.grids, [])
+        let v1 = await displayColours("V1", [[0.0005, 0.3]])
+        XCTAssertNotEqual(Array(v1[0].prefix(3)), [255, 255, 255])
+    }
 }

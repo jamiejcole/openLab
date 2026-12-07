@@ -273,6 +273,10 @@ enum Request: Hashable, Sendable, Codable {
     /// Shows or hides the alignment guides of the workspace's output routes (at most 64): a view
     /// aid the engine keeps while the workspace is open, never saved and no undo step.
     case setRouteGuides(routes: [ModelID], show: Bool)
+    /// Shows or hides the test grid of `regions` of `stage`: a view aid like the guides.
+    case setRegionGrids(stage: ModelID, regions: [ModelID], show: Bool)
+    /// Sets the shade of the stage's grids: "dark" (white lines) or "light" (black lines).
+    case setGridShade(stage: ModelID, shade: String)
     /// How long the sequence that starts at `cue` lasts (its auto-continue and auto-follow chain),
     /// for the Load to Time slider.
     case sequenceSpan(cue: ModelID)
@@ -376,6 +380,9 @@ enum Request: Hashable, Sendable, Codable {
             return ("set_route_display", f)
         case .setStageMonitor(let stage, let open): return ("set_stage_monitor", [("stage", stage), ("open", open)])
         case .setRouteGuides(let routes, let show): return ("set_route_guides", [("routes", routes), ("show", show)])
+        case .setRegionGrids(let stage, let regions, let show):
+            return ("set_region_grids", [("stage", stage), ("regions", regions), ("show", show)])
+        case .setGridShade(let stage, let shade): return ("set_grid_shade", [("stage", stage), ("shade", shade)])
         case .sequenceSpan(let cue): return ("sequence_span", [("cue", cue)])
         #if DEBUG
             case .advance(let frames): return ("advance", [("frames", frames)])
@@ -479,6 +486,13 @@ enum Request: Hashable, Sendable, Codable {
         case "set_route_guides":
             self = .setRouteGuides(
                 routes: try c.decode([ModelID].self, forKey: "routes"), show: try c.decode(Bool.self, forKey: "show"))
+        case "set_region_grids":
+            self = .setRegionGrids(
+                stage: try c.decode(ModelID.self, forKey: "stage"), regions: try c.decode([ModelID].self, forKey: "regions"),
+                show: try c.decode(Bool.self, forKey: "show"))
+        case "set_grid_shade":
+            self = .setGridShade(
+                stage: try c.decode(ModelID.self, forKey: "stage"), shade: try c.decode(String.self, forKey: "shade"))
         case "sequence_span": self = .sequenceSpan(cue: try c.decode(ModelID.self, forKey: "cue"))
         #if DEBUG
             case "advance": self = .advance(frames: try c.decode(UInt64.self, forKey: "frames"))

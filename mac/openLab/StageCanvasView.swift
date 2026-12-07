@@ -11,6 +11,16 @@ struct CanvasRegion: Equatable {
     var route: String?
     /// Where it is on the stage, in stage pixels from the top left.
     var bounds: RegionBounds
+    /// Its test grid shows (the Grid box ticked).
+    var grid = false
+}
+
+/// What a drag on the canvas does.
+enum StageCanvasMode {
+    /// Drag a region to move it, or one of its edges to resize it.
+    case move
+    /// Drag over the stage to draw a new region.
+    case draw
 }
 
 /// The stage editor's canvas (QLab 5 manual p. 229): the stage as a light rectangle with grid lines
@@ -27,6 +37,36 @@ final class StageCanvasView: NSView {
     var selected: Int? { didSet { needsDisplay = true } }
     /// A region was clicked.
     var onSelect: ((Int) -> Void)?
+    var mode = StageCanvasMode.move { didSet { if mode != oldValue { cancelGesture() } } }
+    /// The grids are drawn black on white (light) rather than white on black (dark).
+    var gridLight = false { didSet { needsDisplay = true } }
+    /// A region was dragged to `bounds` (`final`: the mouse went up).
+    var onRegionChanged: ((Int, RegionBounds, Bool) -> Void)?
+    /// A rectangle was drawn (stage pixels, inside the stage).
+    var onDrawn: ((RegionBounds) -> Void)?
+    /// An arrow key: (dx, dy) pixels, and whether it resizes (Option) rather than moves.
+    var onNudge: ((Int, Int, Bool) -> Void)?
+    /// How close a pointer must be to a region's edge to take it, in points.
+    static let edgeGrab: CGFloat = 5
+    private enum Gesture {
+        case move(index: Int, start: RegionBounds, from: NSPoint)
+        case resize(index: Int, start: RegionBounds, edges: RegionGesture.Edges, from: NSPoint)
+        case draw(from: NSPoint, to: NSPoint)
+    }
+    private var gesture: Gesture?
+    /// The region being dragged, if one is.
+    var draggedIndex: Int? {
+        switch gesture {
+        case .move(let i, _, _), .resize(let i, _, _, _): return i
+        default: return nil
+        }
+    }
+    /// The rectangle being drawn, in stage pixels.
+    var draft: RegionBounds? {
+        guard case .draw(let a, let b) = gesture else { return nil }
+        return RegionGesture.drawn(
+            from: stagePoint(a), to: stagePoint(b), stageWidth: Int(stageSize.width), stageHeight: Int(stageSize.height))
+    }
 
     static let margin: CGFloat = 12
 
@@ -152,6 +192,33 @@ final class StageCanvasView: NSView {
             hatch.stroke()
             NSGraphicsContext.restoreGraphicsState()
         }
+        for (r, frame) in zip(regions, frames) where r.grid {
+            NSGraphicsContext.saveGraphicsState()
+            NSBezierPath.clip(frame)
+            (gridLight ? NSColor.black : NSColor.white).setFill()
+            let sx = stage.width / stageSize.width, sy = stage.height / stageSize.height
+            for bar in StageGrid.bars(
+                stageWidth: Int(stageSize.width), stageHeight: Int(stageSize.height), region: r.bounds)
+            {
+                NSRect(
+                    x: stage.minX + bar.minX * sx, y: stage.minY + bar.minY * sy, width: max(1, bar.width * sx),
+                    height: max(1, bar.height * sy)
+                ).fill()
+            }
+            NSGraphicsContext.restoreGraphicsState()
+        }
+        if let d = draft {
+            let sx = stage.width / stageSize.width, sy = stage.height / stageSize.height
+            let f = NSRect(
+                x: stage.minX + CGFloat(d.x) * sx, y: stage.minY + CGFloat(d.y) * sy, width: CGFloat(d.width) * sx,
+                height: CGFloat(d.height) * sy)
+            NSColor.controlAccentColor.withAlphaComponent(0.15).setFill()
+            f.fill()
+            let outline = NSBezierPath(rect: f.insetBy(dx: 0.5, dy: 0.5))
+            outline.setLineDash([6, 4], count: 2, phase: 0)
+            NSColor.controlAccentColor.setStroke()
+            outline.stroke()
+        }
         drawTag(stageLabel(fitting: stage.width), at: NSPoint(x: stage.midX, y: stage.midY), within: stage, bold: false)
         for (i, (r, frame)) in zip(regions, frames).enumerated() {
             let selected = i == self.selected
@@ -187,9 +254,153 @@ final class StageCanvasView: NSView {
         string.draw(with: tag.insetBy(dx: 5, dy: 2), options: [.usesLineFragmentOrigin], attributes: centred)
     }
 
+    override var acceptsFirstResponder: Bool { true }
+
+    /// A view point as a stage point (pixels, not rounded; outside the stage when the pointer is).
+    func stagePoint(_ p: NSPoint) -> (x: Double, y: Double) {
+        let f = stageFrame
+        guard f.width > 0, f.height > 0 else { return (0, 0) }
+        return (
+            Double((p.x - f.minX) / f.width * stageSize.width), Double((p.y - f.minY) / f.height * stageSize.height)
+        )
+    }
+
+    /// A stage pixel position as a view point.
+    func viewPoint(x: Double, y: Double) -> NSPoint {
+        let f = stageFrame
+        return NSPoint(
+            x: f.minX + CGFloat(x) / stageSize.width * f.width, y: f.minY + CGFloat(y) / stageSize.height * f.height)
+    }
+
+    /// The stage pixels one view point spans.
+    private var pixelsPerPoint: Double {
+        let f = stageFrame
+        return f.width > 0 ? Double(stageSize.width / f.width) : 1
+    }
+
+    /// The edges of region `i` a pointer at `p` is on (none: its inside, or off it).
+    private func edges(of i: Int, at p: NSPoint) -> RegionGesture.Edges {
+        let f = regionFrames[i]
+        guard f.insetBy(dx: -Self.edgeGrab, dy: -Self.edgeGrab).contains(p) else { return [] }
+        // A region too small to have an inside is moved, not resized, by its middle.
+        let g = min(Self.edgeGrab, f.width / 3, f.height / 3)
+        var e: RegionGesture.Edges = []
+        if abs(p.x - f.minX) <= g { e.insert(.left) }
+        if abs(p.x - f.maxX) <= g { e.insert(.right) }
+        if abs(p.y - f.minY) <= g { e.insert(.top) }
+        if abs(p.y - f.maxY) <= g { e.insert(.bottom) }
+        return e
+    }
+
+    /// The mouse went down at view point `p`: in Draw mode a rectangle starts; in Move mode the
+    /// region under the pointer is selected and an edge or the inside is taken to drag.
+    func pointerDown(at p: NSPoint) {
+        window?.makeFirstResponder(self)
+        switch mode {
+        case .draw:
+            gesture = .draw(from: p, to: p)
+        case .move:
+            // The selected region's edges first: they can lie under a region drawn above it.
+            var hit: Int?
+            if let s = selected, s < regions.count, !edges(of: s, at: p).isEmpty { hit = s }
+            hit = hit ?? region(at: p)
+            guard let i = hit else { return }
+            onSelect?(i)
+            let start = regions[i].bounds
+            let e = edges(of: i, at: p)
+            gesture =
+                e.isEmpty ? .move(index: i, start: start, from: p) : .resize(index: i, start: start, edges: e, from: p)
+        }
+        needsDisplay = true
+    }
+
+    /// The pointer moved to `p` with the mouse down; `snapping` is off while Command is held.
+    func pointerDragged(to p: NSPoint, snapping: Bool) {
+        guard let g = gesture else { return }
+        let w = Int(stageSize.width), h = Int(stageSize.height)
+        let within = Double(Self.edgeGrab) * pixelsPerPoint
+        switch g {
+        case .draw(let from, _):
+            gesture = .draw(from: from, to: p)
+        case .move(let i, let start, let from):
+            let others = regions.indices.filter { $0 != i }.map { regions[$0].bounds }
+            let b = RegionGesture.move(
+                start, dx: Double(p.x - from.x) * pixelsPerPoint, dy: Double(p.y - from.y) * pixelsPerPoint,
+                stageWidth: w, stageHeight: h, others: others, within: within, snapping: snapping)
+            changed(i, b)
+        case .resize(let i, let start, let edges, let from):
+            let others = regions.indices.filter { $0 != i }.map { regions[$0].bounds }
+            let b = RegionGesture.resize(
+                start, edges: edges, dx: Double(p.x - from.x) * pixelsPerPoint,
+                dy: Double(p.y - from.y) * pixelsPerPoint, stageWidth: w, stageHeight: h, others: others,
+                within: within, snapping: snapping)
+            changed(i, b)
+        }
+        needsDisplay = true
+    }
+
+    /// The mouse went up: a drag ends with its last place, a drawn rectangle is handed on (nothing
+    /// when it was a click or under a pixel).
+    func pointerUp(at p: NSPoint, snapping: Bool) {
+        pointerDragged(to: p, snapping: snapping)
+        let ended = gesture
+        gesture = nil
+        needsDisplay = true
+        switch ended {
+        case .move(let i, _, _), .resize(let i, _, _, _):
+            if regions.indices.contains(i) { onRegionChanged?(i, regions[i].bounds, true) }
+        case .draw(let a, let b):
+            if let r = RegionGesture.drawn(
+                from: stagePoint(a), to: stagePoint(b), stageWidth: Int(stageSize.width),
+                stageHeight: Int(stageSize.height))
+            {
+                onDrawn?(r)
+            }
+        case nil:
+            break
+        }
+    }
+
+    private func cancelGesture() {
+        gesture = nil
+        needsDisplay = true
+    }
+
+    /// Shows a dragged region at `b` at once and tells the editor, which sends it to the engine.
+    private func changed(_ i: Int, _ b: RegionBounds) {
+        guard regions.indices.contains(i), regions[i].bounds != b else { return }
+        regions[i].bounds = b
+        onRegionChanged?(i, b, false)
+    }
+
     override func mouseDown(with event: NSEvent) {
-        let point = convert(event.locationInWindow, from: nil)
-        if let i = region(at: point) { onSelect?(i) }
+        pointerDown(at: convert(event.locationInWindow, from: nil))
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        pointerDragged(
+            to: convert(event.locationInWindow, from: nil), snapping: !event.modifierFlags.contains(.command))
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        pointerUp(at: convert(event.locationInWindow, from: nil), snapping: !event.modifierFlags.contains(.command))
+    }
+
+    /// Arrow keys step the selected region (Shift: ten pixels; Option: resize, not move). The
+    /// stage's edge stops it silently.
+    override func keyDown(with event: NSEvent) {
+        let step = event.modifierFlags.contains(.shift) ? 10 : 1
+        let delta: (Int, Int)
+        switch event.keyCode {
+        case 123: delta = (-step, 0)
+        case 124: delta = (step, 0)
+        case 125: delta = (0, step)
+        case 126: delta = (0, -step)
+        default:
+            super.keyDown(with: event)
+            return
+        }
+        onNudge?(delta.0, delta.1, event.modifierFlags.contains(.option))
     }
 
     override func isAccessibilityElement() -> Bool { true }

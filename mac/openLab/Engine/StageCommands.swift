@@ -199,4 +199,15 @@ extension WorkspaceStore {
     func setRouteGuides(_ routes: [ModelID], show: Bool) async -> Result<OkBody, EngineError> {
         await client.send { .request(id: $0, .setRouteGuides(routes: routes, show: show)) }
     }
+
+    /// Shows or hides the test grid of `regions` of `stage`: a view aid like the guides, never
+    /// saved and no undo step.
+    func setRegionGrids(_ stage: ModelID, regions: [ModelID], show: Bool) async -> Result<OkBody, EngineError> {
+        await client.send { .request(id: $0, .setRegionGrids(stage: stage, regions: regions, show: show)) }
+    }
+
+    /// Sets the shade of `stage`'s grids ("dark" or "light").
+    func setGridShade(_ stage: ModelID, shade: String) async -> Result<OkBody, EngineError> {
+        await client.send { .request(id: $0, .setGridShade(stage: stage, shade: shade)) }
+    }
 }

@@ -59,7 +59,33 @@ final class StageEditorWindowController: NSWindowController, NSTextFieldDelegate
     private(set) var regionThumbnails: [RegionThumbnail] = []
     private(set) var regionRoutePopups: [NSPopUpButton] = []
     private(set) var regionRemoveButtons: [NSButton] = []
+    /// Each row's Grid box: shows that region's test grid on the canvas and on its route's display.
+    private(set) var gridChecks: [NSButton] = []
     let newRegionPopup = NSPopUpButton(frame: .zero, pullsDown: true)
+    /// Move Regions or Draw Regions: what a drag on the canvas does.
+    let modeControl = NSSegmentedControl(
+        labels: [loc("stageEditor.mode.move"), loc("stageEditor.mode.draw")], trackingMode: .selectOne, target: nil,
+        action: nil)
+    /// The grid options at the foot: a popover with the grids' appearance, show and hide all, and
+    /// the export of the grid as an image.
+    let gridOptionsButton = NSButton(title: loc("stageEditor.gridOptions"), target: nil, action: nil)
+    let gridPopover = NSPopover()
+    let gridTitle = NSTextField(labelWithString: "")
+    let gridShadeControl = NSSegmentedControl(
+        labels: [loc("stageEditor.grid.dark"), loc("stageEditor.grid.light")], trackingMode: .selectOne, target: nil,
+        action: nil)
+    /// Blends of overlapping regions are not built: the switch is drawn off and disabled.
+    let edgeBlendsSwitch = NSSwitch()
+    let showAllGridsButton = NSButton(title: loc("stageEditor.grid.showAll"), target: nil, action: nil)
+    let hideAllGridsButton = NSButton(title: loc("stageEditor.grid.hideAll"), target: nil, action: nil)
+    let exportGridButton = NSButton(title: loc("stageEditor.grid.export"), target: nil, action: nil)
+    private var modeDecided = false
+    private var dragCounter = 0
+    private var dragKey: String?
+    private var dragPending: (region: ModelID, bounds: RegionBounds, key: String)?
+    private var dragScheduled = false
+    private var nudgeBase: (region: ModelID, bounds: RegionBounds)?
+    private var nudgesSent = 0
     private var shownNewRegionItems: [String]?
     /// The selected region's box: its heading names it, or says none is selected.
     let regionHeading = NSTextField(labelWithString: "")
@@ -114,6 +140,8 @@ final class StageEditorWindowController: NSWindowController, NSTextFieldDelegate
         var guides: NSControl.StateValue
         var guided: Bool
         var locked: Bool
+        var grids: [ModelID]
+        var shade: String
     }
 
     static let minSize = NSSize(width: 620, height: 480)
@@ -319,6 +347,20 @@ final class StageEditorWindowController: NSWindowController, NSTextFieldDelegate
         // The canvas: fitted to the scroll view, or at a scale (then scrolled when larger).
         canvas.setAX("\(Self.id)-canvas", label: loc("stageEditor.canvas"))
         canvas.onSelect = { [weak self] i in self?.select(index: i) }
+        canvas.onRegionChanged = { [weak self] i, b, final in self?.regionDragged(i, b, final: final) }
+        canvas.onDrawn = { [weak self] b in self?.regionDrawn(b) }
+        canvas.onNudge = { [weak self] dx, dy, resize in self?.regionNudged(dx, dy, resize: resize) }
+        modeControl.setAX("\(Self.id)-mode", label: loc("stageEditor.mode"))
+        small(modeControl)
+        modeControl.selectedSegment = 0
+        modeControl.target = self
+        modeControl.action = #selector(modeChanged)
+        gridOptionsButton.setAX("\(Self.id)-grid-options", label: loc("stageEditor.gridOptions"))
+        small(gridOptionsButton)
+        gridOptionsButton.bezelStyle = .rounded
+        gridOptionsButton.target = self
+        gridOptionsButton.action = #selector(gridOptionsClicked)
+        buildGridPopover()
         canvas.translatesAutoresizingMaskIntoConstraints = true
         canvasScroll.documentView = canvas
         canvasScroll.hasVerticalScroller = true
@@ -353,7 +395,7 @@ final class StageEditorWindowController: NSWindowController, NSTextFieldDelegate
         scalePopup.action = #selector(scaleChosen)
         scalePopup.setContentHuggingPriority(.required, for: .horizontal)
         scalePopup.setContentCompressionResistancePriority(.required, for: .horizontal)
-        let foot = NSStackView(views: [guidesCheck])
+        let foot = NSStackView(views: [gridOptionsButton, guidesCheck])
         foot.addView(scalePopup, in: .trailing)
         foot.spacing = 12
 
@@ -364,8 +406,10 @@ final class StageEditorWindowController: NSWindowController, NSTextFieldDelegate
         divider.boxType = .separator
         let footDivider = NSBox()
         footDivider.boxType = .separator
+        let regionTools = NSStackView(views: [newRegionPopup, modeControl])
+        regionTools.spacing = 10
         let stack = NSStackView(views: [
-            nameRow, sizeRow, divider, middle, newRegionPopup, canvasScroll, messageLabel, footDivider, foot,
+            nameRow, sizeRow, divider, middle, regionTools, canvasScroll, messageLabel, footDivider, foot,
         ])
         stack.orientation = .vertical
         stack.alignment = .leading
@@ -404,6 +448,9 @@ final class StageEditorWindowController: NSWindowController, NSTextFieldDelegate
         if shown.isEmpty || !shown.contains(true) { return .off }
         return shown.contains(false) ? .mixed : .on
     }
+
+    /// This stage's entry in the engine's `video_outputs`: its grids and their shade.
+    private var gridEntry: StageEntry? { store.videoOutputs.stage(stageID) }
 
     private func renderSoon() {
         DispatchQueue.main.async { [weak self] in MainActor.assumeIsolated { self?.render() } }
@@ -457,7 +504,8 @@ final class StageEditorWindowController: NSWindowController, NSTextFieldDelegate
             name: raw["name"]?.stringValue ?? "", layer: Int(raw["layer"]?.doubleValue ?? 1),
             keepBlack: raw["keep_black"] == .bool(true), width: width, height: height, regions: regions,
             routes: routes.map { "\($0.id.raw)\u{0}\(VideoSettingsPane.routeTitle($0, outputs: store.videoOutputs))" },
-            selected: selected, guides: guidesState, guided: !guidedRoutes.isEmpty, locked: aspectLock.state == .on)
+            selected: selected, guides: guidesState, guided: !guidedRoutes.isEmpty, locked: aspectLock.state == .on,
+            grids: gridEntry?.grids ?? [], shade: gridEntry?.gridShade ?? "dark")
         guard state != drawn else { return }
         let regionsChanged = drawn?.regions != state.regions || drawn?.routes != state.routes
         let sizeChanged = drawn?.width != width || drawn?.height != height
@@ -511,9 +559,29 @@ final class StageEditorWindowController: NSWindowController, NSTextFieldDelegate
         }
         canvas.stageName = state.name
         canvas.stageSize = NSSize(width: width, height: height)
-        canvas.regions = regions.enumerated().map { i, r in
+        var shown = regions.enumerated().map { i, r in
             CanvasRegion(
-                letter: RegionColour.letter(i), colour: RegionColour.of(i), route: routeName(r.route), bounds: r.bounds)
+                letter: RegionColour.letter(i), colour: RegionColour.of(i), route: routeName(r.route), bounds: r.bounds,
+                grid: state.grids.contains(r.id))
+        }
+        // A region under the pointer keeps the place the drag shows until the engine has it.
+        if let d = canvas.draggedIndex, shown.indices.contains(d), canvas.regions.indices.contains(d) {
+            shown[d].bounds = canvas.regions[d].bounds
+        }
+        canvas.regions = shown
+        canvas.gridLight = state.shade == "light"
+        gridShadeControl.selectedSegment = state.shade == "light" ? 1 : 0
+        gridTitle.stringValue = String(format: loc("stageEditor.gridOptions.title"), state.name)
+        for (i, r) in regions.enumerated() where gridChecks.indices.contains(i) {
+            gridChecks[i].state = state.grids.contains(r.id) ? .on : .off
+        }
+        showAllGridsButton.isEnabled = !regions.isEmpty
+        hideAllGridsButton.isEnabled = !regions.isEmpty
+        exportGridButton.isEnabled = width > 0 && height > 0
+        if !modeDecided {
+            // A stage with no region opens ready to draw one.
+            modeDecided = true
+            setMode(drawing: regions.isEmpty)
         }
         canvas.selected = index
         if sizeChanged { layoutCanvas() }
@@ -541,6 +609,7 @@ final class StageEditorWindowController: NSWindowController, NSTextFieldDelegate
         regionThumbnails = []
         regionRoutePopups = []
         regionRemoveButtons = []
+        gridChecks = []
         let (width, height) = stageSize
         for (i, r) in regions.enumerated() {
             let n = i + 1
@@ -589,6 +658,11 @@ final class StageEditorWindowController: NSWindowController, NSTextFieldDelegate
             popup.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .horizontal)
             popup.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(250), for: .horizontal)
             popup.widthAnchor.constraint(greaterThanOrEqualToConstant: 80).isActive = true
+            let gridCheck = NSButton(checkboxWithTitle: "", target: self, action: #selector(gridClicked(_:)))
+            gridCheck.identifier = NSUserInterfaceItemIdentifier(r.id.raw)
+            gridCheck.setAX(
+                "\(Self.id)-region-grid-\(n)", label: String(format: loc("stageEditor.grid.ax"), letter))
+            gridCheck.toolTip = loc("stageEditor.grid.tip")
             let remove = NSButton(title: "", target: self, action: #selector(removeRegionClicked(_:)))
             remove.image = Icon.fieldClear.image(loc("settings.video.remove"), compact: true)
             remove.isBordered = false
@@ -597,7 +671,7 @@ final class StageEditorWindowController: NSWindowController, NSTextFieldDelegate
             remove.identifier = NSUserInterfaceItemIdentifier(r.id.raw)
             remove.setAX(
                 "\(Self.id)-region-remove-\(n)", label: String(format: loc("stageEditor.removeRegion.ax"), letter))
-            let row = RegionRowView(views: [letterLabel, chip, thumbnail, popup, remove])
+            let row = RegionRowView(views: [letterLabel, chip, thumbnail, popup, gridCheck, remove])
             row.tag = i
             row.onClick = { [weak self] in self?.select(index: i) }
             regionList.addArrangedSubview(row)
@@ -607,6 +681,7 @@ final class StageEditorWindowController: NSWindowController, NSTextFieldDelegate
             regionChips.append(chip)
             regionThumbnails.append(thumbnail)
             regionRoutePopups.append(popup)
+            gridChecks.append(gridCheck)
             regionRemoveButtons.append(remove)
         }
     }
@@ -847,6 +922,198 @@ final class StageEditorWindowController: NSWindowController, NSTextFieldDelegate
         }
     }
 
+    // MARK: Grids
+
+    /// A region's Grid box: shows or hides its grid (a view aid: no undo step, not saved).
+    @objc private func gridClicked(_ sender: NSButton) {
+        guard let region = regions.first(where: { $0.id.raw == sender.identifier?.rawValue }) else { return }
+        let show = sender.state == .on
+        let typed = endTyping()
+        let stage = stageID
+        edit(after: typed) { [store] in await store.setRegionGrids(stage, regions: [region.id], show: show) }
+    }
+
+    @objc func showAllGridsClicked() { setAllGrids(true) }
+    @objc func hideAllGridsClicked() { setAllGrids(false) }
+
+    private func setAllGrids(_ show: Bool) {
+        let ids = regions.map(\.id)
+        guard !ids.isEmpty else { return }
+        let stage = stageID
+        edit { [store] in await store.setRegionGrids(stage, regions: ids, show: show) }
+    }
+
+    @objc func gridShadeChanged() {
+        let shade = gridShadeControl.selectedSegment == 1 ? "light" : "dark"
+        let stage = stageID
+        edit { [store] in await store.setGridShade(stage, shade: shade) }
+    }
+
+    @objc private func gridOptionsClicked() {
+        if gridPopover.isShown {
+            gridPopover.close()
+        } else {
+            gridPopover.show(relativeTo: gridOptionsButton.bounds, of: gridOptionsButton, preferredEdge: .maxY)
+        }
+    }
+
+    private func buildGridPopover() {
+        gridTitle.font = .systemFont(ofSize: NSFont.systemFontSize, weight: .semibold)
+        gridTitle.setAX("\(Self.id)-grid-title")
+        gridShadeControl.setAX("\(Self.id)-grid-shade", label: loc("stageEditor.grid.appearance"))
+        gridShadeControl.selectedSegment = 0
+        gridShadeControl.target = self
+        gridShadeControl.action = #selector(gridShadeChanged)
+        edgeBlendsSwitch.setAX("\(Self.id)-grid-edge-blends", label: loc("stageEditor.grid.edgeBlends"))
+        edgeBlendsSwitch.isEnabled = false
+        edgeBlendsSwitch.toolTip = loc("stageEditor.grid.edgeBlends.tip")
+        for (button, id, action) in [
+            (showAllGridsButton, "grid-show-all", #selector(showAllGridsClicked)),
+            (hideAllGridsButton, "grid-hide-all", #selector(hideAllGridsClicked)),
+            (exportGridButton, "grid-export", #selector(exportGridClicked)),
+        ] {
+            button.setAX("\(Self.id)-\(id)", label: button.title)
+            button.bezelStyle = .rounded
+            button.target = self
+            button.action = action
+        }
+        let appearance = NSStackView(views: [label("stageEditor.grid.appearance"), gridShadeControl])
+        let blends = NSStackView(views: [label("stageEditor.grid.edgeBlends"), edgeBlendsSwitch])
+        let both = NSStackView(views: [showAllGridsButton, hideAllGridsButton])
+        both.distribution = .fillEqually
+        let stack = NSStackView(views: [gridTitle, appearance, blends, both, exportGridButton])
+        stack.orientation = .vertical
+        stack.alignment = .centerX
+        stack.spacing = 10
+        stack.edgeInsets = NSEdgeInsets(top: 14, left: 16, bottom: 14, right: 16)
+        exportGridButton.widthAnchor.constraint(equalTo: both.widthAnchor).isActive = true
+        let holder = NSViewController()
+        holder.view = stack
+        gridPopover.contentViewController = holder
+        gridPopover.behavior = .transient
+    }
+
+    /// Save Grid Image…: a panel for the PNG's name, then the file.
+    @objc private func exportGridClicked() {
+        let (width, height) = stageSize
+        guard presentsDialogs, let window else { return }
+        let panel = NSSavePanel()
+        panel.allowedFileTypes = ["png"]
+        panel.nameFieldStringValue = String(
+            format: loc("stageEditor.grid.exportName"), stage?.raw["name"]?.stringValue ?? "Stage")
+        panel.canCreateDirectories = true
+        gridPopover.close()
+        _ = (width, height)
+        panel.beginSheetModal(for: window) { [weak self] response in
+            guard response == .OK, let url = panel.url else { return }
+            MainActor.assumeIsolated { self?.exportGrid(to: url) }
+        }
+    }
+
+    /// Writes the stage's grid, in the chosen appearance, as a PNG of the stage's size to `url`. A
+    /// failure (too large, or the folder will not take it) is said in the editor, which stays open.
+    func exportGrid(to url: URL) {
+        let (width, height) = stageSize
+        guard let data = StageGrid.png(stageWidth: width, stageHeight: height, light: gridShadeControl.selectedSegment == 1)
+        else {
+            return fail(export: loc("stageEditor.grid.exportTooBig"))
+        }
+        do {
+            try data.write(to: url, options: .atomic)
+            messageLabel.stringValue = ""
+        } catch {
+            fail(export: String(format: loc("stageEditor.grid.exportFailed"), error.localizedDescription))
+        }
+    }
+
+    private func fail(export reason: String) {
+        messageLabel.stringValue = reason
+        guard presentsDialogs, let window else { return }
+        let alert = NSAlert()
+        alert.messageText = loc("stageEditor.grid.exportAlert")
+        alert.informativeText = reason
+        alert.beginSheetModal(for: window)
+    }
+
+    // MARK: Modes and gestures
+
+    var drawing: Bool { canvas.mode == .draw }
+
+    private func setMode(drawing: Bool) {
+        canvas.mode = drawing ? .draw : .move
+        modeControl.selectedSegment = drawing ? 1 : 0
+    }
+
+    @objc private func modeChanged() {
+        modeDecided = true
+        setMode(drawing: modeControl.selectedSegment == 1)
+    }
+
+    /// A region dragged on the canvas: each step goes to the engine as one edit of its bounds, all
+    /// the steps of a drag with one key so they are one undo step; the output follows. Steps that
+    /// arrive while one is on its way are folded into the latest.
+    private func regionDragged(_ index: Int, _ bounds: RegionBounds, final: Bool) {
+        let regions = self.regions
+        guard regions.indices.contains(index) else { return }
+        if dragKey == nil {
+            dragCounter += 1
+            dragKey = "region-drag-\(dragCounter)"
+        }
+        let key = dragKey ?? ""
+        if final { dragKey = nil }
+        guard dragPending != nil || regions[index].bounds != bounds else { return }
+        dragPending = (regions[index].id, bounds, key)
+        guard !dragScheduled else { return }
+        dragScheduled = true
+        let stage = stageID
+        edit { [weak self, store] in
+            self?.dragScheduled = false
+            guard let self, let next = self.dragPending else {
+                // Folded into an earlier step: nothing left to send (an empty grid ask is a no-op).
+                return await store.setRegionGrids(stage, regions: [], show: false)
+            }
+            self.dragPending = nil
+            return await store.send(
+                command: .setRegionBounds(stage: stage, next.region, next.bounds), coalesce: next.key)
+        }
+    }
+
+    /// A rectangle drawn on the canvas becomes a region on no route, selected; a stage with all
+    /// the regions it may have says so instead.
+    private func regionDrawn(_ bounds: RegionBounds) {
+        guard regions.count < MaxStageRegions.count else {
+            messageLabel.stringValue = String(format: loc("stageEditor.tooManyRegions"), MaxStageRegions.count)
+            return
+        }
+        let id = ModelID(UUID().uuidString.lowercased())
+        let index = regions.count
+        selectWhenAdded = id
+        let stage = stageID
+        edit { [store] in
+            await store.send(command: .addRegion(stage: stage, index: index, id: id, route: nil, bounds: bounds))
+        }
+    }
+
+    /// An arrow key on the canvas: the selected region steps (or, with Option, is resized); at the
+    /// stage's edge nothing happens.
+    private func regionNudged(_ dx: Int, _ dy: Int, resize: Bool) {
+        guard let region = regions.first(where: { $0.id == selected }) else { return }
+        let (width, height) = stageSize
+        // A held key repeats faster than the engine answers: each step builds on the last one sent.
+        let base = nudgeBase.flatMap { $0.region == region.id ? $0.bounds : nil } ?? region.bounds
+        let b = RegionGesture.nudge(base, dx: dx, dy: dy, resize: resize, stageWidth: width, stageHeight: height)
+        guard b != base else { return }
+        nudgeBase = (region.id, b)
+        nudgesSent += 1
+        let stage = stageID
+        edit { [weak self, store] in
+            let result = await store.send(command: .setRegionBounds(stage: stage, region.id, b))
+            self?.nudgesSent -= 1
+            if self?.nudgesSent == 0 { self?.nudgeBase = nil }
+            return result
+        }
+    }
+
     @objc private func removeRegionClicked(_ sender: NSButton) {
         guard let region = regions.first(where: { $0.id.raw == sender.identifier?.rawValue }) else { return }
         let typed = endTyping()
@@ -938,6 +1205,11 @@ final class StageEditorWindowController: NSWindowController, NSTextFieldDelegate
         window?.makeFirstResponder(nil)
         return true
     }
+}
+
+/// The most regions a stage has (docs/file-format.md §4.8).
+enum MaxStageRegions {
+    static let count = 16
 }
 
 /// The largest stage side (docs/file-format.md §4.7).

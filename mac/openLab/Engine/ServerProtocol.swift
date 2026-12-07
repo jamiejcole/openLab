@@ -446,20 +446,31 @@ struct StageEntry: Hashable, Sendable, Decodable {
     var panicked: Bool = false
     /// Its monitor window is open (absent: false).
     var monitor: Bool = false
+    /// The regions whose test grid shows (absent: none).
+    var grids: [ModelID] = []
+    /// The shade of the stage's grids: "dark" (white lines) or "light" (absent: dark).
+    var gridShade: String = "dark"
 
-    init(stage: ModelID, panicked: Bool = false, monitor: Bool = false) {
+    init(
+        stage: ModelID, panicked: Bool = false, monitor: Bool = false, grids: [ModelID] = [],
+        gridShade: String = "dark"
+    ) {
         self.stage = stage
         self.panicked = panicked
         self.monitor = monitor
+        self.grids = grids
+        self.gridShade = gridShade
     }
 
-    private enum CodingKeys: String, CodingKey { case stage, panicked, monitor }
+    private enum CodingKeys: String, CodingKey { case stage, panicked, monitor, grids, gridShade = "grid_shade" }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         stage = try c.decode(ModelID.self, forKey: .stage)
         panicked = try c.decodeIfPresent(Bool.self, forKey: .panicked) ?? false
         monitor = try c.decodeIfPresent(Bool.self, forKey: .monitor) ?? false
+        grids = try c.decodeIfPresent([ModelID].self, forKey: .grids) ?? []
+        gridShade = try c.decodeIfPresent(String.self, forKey: .gridShade) ?? "dark"
     }
 }
 

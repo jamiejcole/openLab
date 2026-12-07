@@ -19,6 +19,16 @@ final class ResizeStageDialog: NSWindowController, NSTextFieldDelegate {
         case cropOrPad
     }
 
+    /// Which part of the stage the regions stay at when they keep their size: a column and a row,
+    /// each 0 (left, top), 1 (centre) or 2 (right, bottom). The centre is the even growth or
+    /// shrink of both sides; a corner or side keeps that edge where it is and adds or cuts at the
+    /// opposite one.
+    struct Anchor: Equatable {
+        var column = 1
+        var row = 1
+        static let centre = Anchor()
+    }
+
     struct Result: Equatable {
         var width: Int
         var height: Int
@@ -32,6 +42,12 @@ final class ResizeStageDialog: NSWindowController, NSTextFieldDelegate {
     let keepShapeCheck = NSButton(checkboxWithTitle: loc("resize.keepShape"), target: nil, action: nil)
     let modePopup = NSPopUpButton(frame: .zero, pullsDown: false)
     let preview = ResizePreview()
+    /// The 3 x 3 anchor picker, shown only when regions keep their size: a button per cell, left
+    /// to right and top to bottom.
+    private(set) var anchorButtons: [NSButton] = []
+    private(set) var anchor = Anchor.centre
+    let anchorRow = NSStackView()
+    private let anchorLabel = NSTextField(labelWithString: "")
     let messageLabel = NSTextField(wrappingLabelWithString: "")
     let cancelButton = NSButton(title: loc("routeEditor.cancel"), target: nil, action: nil)
     let okButton = NSButton(title: loc("routeEditor.ok"), target: nil, action: nil)
@@ -112,6 +128,33 @@ final class ResizeStageDialog: NSWindowController, NSTextFieldDelegate {
         by.textColor = .secondaryLabelColor
         let size = NSStackView(views: [widthField, by, heightField])
         size.spacing = 6
+        let picker = NSGridView()
+        for r in 0..<3 {
+            var cells: [NSButton] = []
+            for c in 0..<3 {
+                let b = NSButton(title: "", target: self, action: #selector(anchorChosen(_:)))
+                b.setButtonType(.pushOnPushOff)
+                b.bezelStyle = .smallSquare
+                b.tag = r * 3 + c
+                b.setAX(
+                    "\(Self.id)-anchor-\(r * 3 + c)",
+                    label: String(format: loc("resize.anchor.cell.ax"), "\(r + 1),\(c + 1)"))
+                b.widthAnchor.constraint(equalToConstant: 22).isActive = true
+                b.heightAnchor.constraint(equalToConstant: 18).isActive = true
+                cells.append(b)
+                anchorButtons.append(b)
+            }
+            picker.addRow(with: cells)
+        }
+        picker.rowSpacing = 2
+        picker.columnSpacing = 2
+        picker.setAX("\(Self.id)-anchor", label: loc("resize.anchor.ax"))
+        anchorLabel.stringValue = loc("resize.anchor")
+        anchorLabel.alignment = .right
+        anchorRow.setViews([anchorLabel, picker], in: .leading)
+        anchorRow.spacing = 8
+        anchorRow.isHidden = true
+        updateAnchorButtons()
         let grid = NSGridView(views: [
             [label("resize.size"), size],
             [NSGridCell.emptyContentView, keepShapeCheck],
@@ -123,7 +166,7 @@ final class ResizeStageDialog: NSWindowController, NSTextFieldDelegate {
         grid.columnSpacing = 8
         let buttons = NSStackView(views: [cancelButton, okButton])
         buttons.spacing = 10
-        let stack = NSStackView(views: [grid, preview, messageLabel, buttons])
+        let stack = NSStackView(views: [grid, anchorRow, preview, messageLabel, buttons])
         stack.orientation = .vertical
         stack.alignment = .centerX
         stack.spacing = 14
@@ -163,7 +206,25 @@ final class ResizeStageDialog: NSWindowController, NSTextFieldDelegate {
         if keepShapeCheck.state == .on { follow(from: widthField) }
     }
 
-    @objc private func modeChosen() { updatePreview() }
+    @objc private func modeChosen() {
+        anchorRow.isHidden = mode != .cropOrPad
+        if let content = window?.contentView {
+            content.layoutSubtreeIfNeeded()
+            window?.setContentSize(content.fittingSize)
+        }
+        updatePreview()
+    }
+
+    /// An anchor cell chosen: exactly one stays chosen.
+    @objc func anchorChosen(_ sender: NSButton) {
+        anchor = Anchor(column: sender.tag % 3, row: sender.tag / 3)
+        updateAnchorButtons()
+        updatePreview()
+    }
+
+    private func updateAnchorButtons() {
+        for b in anchorButtons { b.state = b.tag == anchor.row * 3 + anchor.column ? .on : .off }
+    }
 
     var mode: Mode { modePopup.indexOfSelectedItem == 1 ? .cropOrPad : .scale }
 
@@ -200,7 +261,7 @@ final class ResizeStageDialog: NSWindowController, NSTextFieldDelegate {
         preview.newSize = NSSize(width: w, height: h)
         preview.regions =
             mode == .cropOrPad
-            ? Self.cropOrPad(regions, from: original, to: (w, h)).map(\.bounds)
+            ? Self.cropOrPad(regions, from: original, to: (w, h), anchor: anchor).map(\.bounds)
             : regions.map { Self.scaled($0.bounds, from: original, to: (w, h)) }
     }
 
@@ -224,7 +285,7 @@ final class ResizeStageDialog: NSWindowController, NSTextFieldDelegate {
         }
         guard (w, h) != original else { return finish(nil) }
         let mode = self.mode
-        let shaped = mode == .cropOrPad ? Self.cropOrPad(regions, from: original, to: (w, h)) : regions
+        let shaped = mode == .cropOrPad ? Self.cropOrPad(regions, from: original, to: (w, h), anchor: anchor) : regions
         finish(Result(width: w, height: h, mode: mode, regions: shaped))
     }
 
@@ -232,11 +293,14 @@ final class ResizeStageDialog: NSWindowController, NSTextFieldDelegate {
     /// relative to the stage's centre (the stage grows or shrinks evenly on each side), then cut at
     /// the new stage's edges. A region left with nothing inside is moved in to the nearest edge with
     /// its size (no larger than the stage), so none is lost.
-    static func cropOrPad(_ regions: [RegionRow], from old: (width: Int, height: Int), to new: (Int, Int))
-        -> [RegionRow]
-    {
-        let dx = Int((Double(new.0 - old.width) / 2).rounded(.down))
-        let dy = Int((Double(new.1 - old.height) / 2).rounded(.down))
+    static func cropOrPad(
+        _ regions: [RegionRow], from old: (width: Int, height: Int), to new: (Int, Int), anchor: Anchor = .centre
+    ) -> [RegionRow] {
+        func shift(_ delta: Int, _ part: Int) -> Int {
+            part == 0 ? 0 : part == 2 ? delta : Int((Double(delta) / 2).rounded(.down))
+        }
+        let dx = shift(new.0 - old.width, anchor.column)
+        let dy = shift(new.1 - old.height, anchor.row)
         return regions.map { r in
             var out = r
             let (x, w) = fit(start: r.bounds.x + dx, length: r.bounds.width, within: new.0)
