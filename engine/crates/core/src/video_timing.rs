@@ -202,9 +202,7 @@ impl PictureFades {
         time_ok(self.fade_in.duration)
             && time_ok(self.fade_out.duration)
             && self.end.is_none_or(time_ok)
-            && self
-                .file
-                .is_none_or(|f| time_ok(f.from) && time_ok(f.to))
+            && self.file.is_none_or(|f| time_ok(f.from) && time_ok(f.to))
     }
 }
 
@@ -219,7 +217,10 @@ pub fn fade_factor(fades: &PictureFades, action: f64, position: f64) -> f64 {
     let (since, before_end) = match fades.file {
         Some(f) => {
             let left = f.to - position;
-            (position - f.from, Some(if left <= HOLD_BEFORE_END { 0.0 } else { left }))
+            (
+                position - f.from,
+                Some(if left <= HOLD_BEFORE_END { 0.0 } else { left }),
+            )
         }
         None => (action, fades.end.map(|e| e - action)),
     };
@@ -334,7 +335,11 @@ mod tests {
         assert_eq!(fade_factor(&fades, 5.0, 0.0), 1.0);
         assert_eq!(fade_factor(&fades, 9.0, 0.0), 0.5);
         assert_eq!(fade_factor(&fades, 10.0, 0.0), 0.0);
-        assert_eq!(fade_factor(&fades, 12.0, 0.0), 0.0, "held at the end, faded out");
+        assert_eq!(
+            fade_factor(&fades, 12.0, 0.0),
+            0.0,
+            "held at the end, faded out"
+        );
         // No end: no fade out.
         let open = PictureFades { end: None, ..fades };
         assert_eq!(fade_factor(&open, 1e6, 0.0), 1.0);
@@ -352,11 +357,18 @@ mod tests {
             fade_in: linear(1.0),
             fade_out: linear(2.0),
             end: None,
-            file: Some(FileFades { from: 1.0, to: 11.0 }),
+            file: Some(FileFades {
+                from: 1.0,
+                to: 11.0,
+            }),
         };
         assert_eq!(fade_factor(&fades, 0.0, 1.0), 0.0);
         assert_eq!(fade_factor(&fades, 0.5, 1.5), 0.5);
-        assert_eq!(fade_factor(&fades, 0.0, 0.5), 1.0, "before the fade in's start");
+        assert_eq!(
+            fade_factor(&fades, 0.0, 0.5),
+            1.0,
+            "before the fade in's start"
+        );
         assert_eq!(fade_factor(&fades, 5.0, 6.0), 1.0);
         for action in [9.0, 19.0, 1e4] {
             assert_eq!(fade_factor(&fades, action, 10.0), 0.5, "{action}");

@@ -10,7 +10,8 @@ use crate::plan::{Plays, Slice, StreamLink};
 
 use super::render::deinterleave;
 use super::{
-    Event, FadeEnvelope, FaultLog, FinishReason, GainTarget, Outbox, SampleTime, VoiceId, VoiceStart,
+    Event, FadeEnvelope, FaultLog, FinishReason, GainTarget, Outbox, SampleTime, VoiceId,
+    VoiceStart,
 };
 
 pub(super) enum ReadOutcome {
@@ -154,9 +155,8 @@ fn out_pos(fout: Fade, env: &FadeEnvelope, f: u64, end: Option<u64>) -> Option<u
     if fout.frames == 0 {
         return None;
     }
-    let pos = i128::from(f) + 1 + i128::from(fout.frames)
-        - i128::from(end)
-        - i128::from(env.out_after);
+    let pos =
+        i128::from(f) + 1 + i128::from(fout.frames) - i128::from(end) - i128::from(env.out_after);
     u64::try_from(pos).ok()
 }
 
@@ -233,7 +233,9 @@ fn apply_fade_out(
     let pos = u64::try_from(p0.max(0)).unwrap_or(u64::MAX);
     match &env.shape {
         Some(shape) => shape.apply(1.0, 0.0, pos, fout.frames, ramped, |g, v| *g *= v),
-        None => ramp.apply_of((1.0, 0.0, fout.frames, fout.curve), pos, ramped, |g, v| *g *= v),
+        None => ramp.apply_of((1.0, 0.0, fout.frames, fout.curve), pos, ramped, |g, v| {
+            *g *= v
+        }),
     }
 }
 

@@ -25,8 +25,8 @@ use std::sync::Arc;
 
 use openlab_audio::{
     CommandKind, Curve, DiskStreamer, Event, Fade, FadeEnvelope, FadeShape, FinishReason,
-    GainTarget, MAX_SLICES, Media, Plays, PreparedStream, ShapeDomain, ShapeKind,
-    ShapeSide, ShapedRamp, Slice, StreamHandle, StreamRequest, VoiceId, VoiceStart, total_frames,
+    GainTarget, MAX_SLICES, Media, Plays, PreparedStream, ShapeDomain, ShapeKind, ShapeSide,
+    ShapedRamp, Slice, StreamHandle, StreamRequest, VoiceId, VoiceStart, total_frames,
 };
 use openlab_core::{
     Action, AudioDomain, BrokenReason, Cue, CueEngine, CueId, CueKind, CueLevels, CurveType,
@@ -1486,7 +1486,6 @@ impl Fades {
             in_from: start.saturating_sub(envelope.in_before),
         })
     }
-
 }
 
 /// The mixer start of `cue`'s voice `id` on `prepared`, routed and levelled as the model says
