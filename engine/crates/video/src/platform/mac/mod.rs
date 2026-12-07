@@ -22,6 +22,7 @@
 mod displays;
 mod gpu;
 mod label;
+mod mask;
 mod media;
 mod monitor;
 mod probe;
@@ -246,6 +247,10 @@ impl Platform for Mac {
         cb.presentDrawable(d);
         cb.commit();
         Ok(Presented::Drawn)
+    }
+
+    fn mask_decoder(&self) -> Option<crate::mask::Decoder> {
+        Some(mask::decode)
     }
 
     fn close(&mut self, display: &str) {
@@ -694,6 +699,8 @@ fn presented_on_main(mtm: MainThreadMarker) -> Option<Presentation> {
         place: crate::host::Placement::whole(1920, 1080),
     };
     let layer = Layer {
+        blend: Default::default(),
+        mask: None,
         stage: openlab_core::StageId(Default::default()),
         width: 1920,
         height: 1080,

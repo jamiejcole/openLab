@@ -210,29 +210,40 @@ pub fn ramp(rect: &BlendRect, x: f64, y: f64) -> f64 {
 }
 
 /// The share of the picture region `own` of `rects` shows at stage point `(x, y)`, raised to
-/// `gamma`: where other regions cover the point too, its ramp over the sum of all their ramps
-/// there (so overlapping regions, however many, add up to the whole picture); where it alone
-/// covers it, its ramp (a lone region's blend is a feathered rim).
+/// `gamma`. A region with no blend shows the whole picture and takes no part. Otherwise, where
+/// other blended regions cover the point too, its ramp over the sum of all their ramps there (so
+/// overlapping regions, however many, add up to the whole picture); where it alone covers it,
+/// its ramp (a lone region's blend is a feathered rim).
 pub fn blend_factor(rects: &[BlendRect], own: usize, x: f64, y: f64, gamma: f64) -> f64 {
     let Some(rect) = rects.get(own) else {
         return 1.0;
     };
+    if !rect.blended() {
+        return 1.0;
+    }
     let mine = ramp(rect, x, y);
     if mine <= 0.0 {
         return 0.0;
     }
-    let covers = |r: &BlendRect| {
-        let [l, t, rt, b] = r.edges;
-        x >= l && x <= rt && y >= t && y <= b
-    };
-    let shared = (rects.iter().take(MAX_REGIONS).enumerate()).any(|(i, r)| i != own && covers(r));
-    let share = if shared {
-        let sum: f64 = rects.iter().take(MAX_REGIONS).map(|r| ramp(r, x, y)).sum();
-        mine / sum
-    } else {
-        mine
+    let others = (rects.iter().take(MAX_REGIONS).enumerate())
+        .filter(|(i, r)| *i != own && r.blended() && r.covers(x, y));
+    let share = match others.map(|(_, r)| ramp(r, x, y)).reduce(|a, b| a + b) {
+        Some(sum) => mine / (mine + sum),
+        None => mine,
     };
     share.powf(gamma)
+}
+
+impl BlendRect {
+    /// Whether any of its sides blends.
+    pub fn blended(&self) -> bool {
+        self.widths.iter().any(|w| *w > 0.0)
+    }
+
+    fn covers(&self, x: f64, y: f64) -> bool {
+        let [l, t, r, b] = self.edges;
+        x >= l && x <= r && y >= t && y <= b
+    }
 }
 
 #[cfg(test)]
@@ -360,10 +371,19 @@ mod tests {
             right: 100,
             bottom: 100,
         };
-        let rects = rects(&[r]);
-        assert_eq!(blend_factor(&rects, 0, 500.0, 500.0, 1.0), 1.0);
-        assert!((blend_factor(&rects, 0, 50.0, 500.0, 1.0) - 0.5).abs() < 1e-9);
-        assert_eq!(blend_factor(&rects, 0, 0.0, 500.0, 1.0), 0.0);
+        let lone = rects(&[r]);
+        assert_eq!(blend_factor(&lone, 0, 500.0, 500.0, 1.0), 1.0);
+        assert!((blend_factor(&lone, 0, 50.0, 500.0, 1.0) - 0.5).abs() < 1e-9);
+        assert_eq!(blend_factor(&lone, 0, 0.0, 500.0, 1.0), 0.0);
+        // Overlapping regions without blends both show the whole picture (hard edges).
+        let mut a = region(1, 0, 0, 1000, 100);
+        let mut b = region(2, 500, 0, 1000, 100);
+        for r in [&mut a, &mut b] {
+            r.blend.auto = false;
+        }
+        let hard = rects(&[a, b]);
+        assert_eq!(blend_factor(&hard, 0, 700.0, 50.0, 0.8), 1.0);
+        assert_eq!(blend_factor(&hard, 1, 700.0, 50.0, 0.8), 1.0);
     }
 
     #[test]

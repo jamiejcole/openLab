@@ -13,8 +13,8 @@ use openlab_core::stage_link::{
     StageOutput, TextPicture, ToStage, decode_to_stage, encode, read_line,
 };
 use openlab_core::{
-    HOLD_BEFORE_END, PictureFades, PictureParam, PictureRamp, PlanPass, RouteId, RouteScaling,
-    StageId, VideoGeometry, fade_factor, plan_point,
+    BlendRect, HOLD_BEFORE_END, PictureFades, PictureParam, PictureRamp, PlanPass, RouteId,
+    RouteScaling, StageId, VideoGeometry, fade_factor, plan_point,
 };
 
 /// What a stage shows.
@@ -101,6 +101,19 @@ pub struct Layer {
     pub place: Placement,
     /// The region's test grid, drawn over its cues' pictures; `None`: none.
     pub grid: Option<GridShade>,
+    /// How the region's edges fade, with its stage's other regions; `None`: no blend.
+    pub blend: Option<LayerBlend>,
+    /// The stage's mask, over the whole layer after its blend; `None`: none.
+    pub mask: Option<crate::mask::Mask>,
+}
+
+/// A region's blend as its layer draws it: every routed region of its stage (stage pixels),
+/// which one it is and the stage's gamma (`openlab_core::blend_factor`, which the shader does).
+#[derive(Clone, Debug, PartialEq)]
+pub struct LayerBlend {
+    pub rects: Vec<BlendRect>,
+    pub own: usize,
+    pub gamma: f64,
 }
 
 /// The bars of a region's test grid in stage pixels, each as quad corners (top left, top right,
@@ -668,6 +681,10 @@ pub trait Platform {
     ) -> Result<Presented, String>;
     /// Takes the window of display `display` down, if it has one.
     fn close(&mut self, display: &str);
+    /// How this platform reads a mask image into grey pixels; `None`: masks are not drawn.
+    fn mask_decoder(&self) -> Option<crate::mask::Decoder> {
+        None
+    }
     /// Draws `layers` (bottom first) and over them `guides` on a target of `size` pixels and
     /// reads the colour (RGBA) at each point (fractions of the target, from the top left) back
     /// from the GPU.
@@ -852,10 +869,13 @@ pub struct Host<P: Platform> {
     deferring: bool,
     /// Monitor windows the engine asked for, by stage.
     monitors: BTreeMap<StageId, Monitor>,
+    /// Stage masks, read on a thread of their own.
+    masks: crate::mask::Masks,
 }
 
 impl<P: Platform> Host<P> {
     pub fn new(platform: P) -> Self {
+        let platform_decoder = platform.mask_decoder();
         Self {
             platform,
             stages: Vec::new(),
@@ -876,6 +896,7 @@ impl<P: Platform> Host<P> {
             app_connected: true,
             redraw_due: false,
             deferring: false,
+            masks: crate::mask::Masks::new(platform_decoder),
             monitors: BTreeMap::new(),
         }
     }
@@ -1128,6 +1149,7 @@ impl<P: Platform> Host<P> {
         self.platform.keep_keys_with_operator();
         self.check_silence(now, out);
         self.report_failures(out);
+        self.take_masks(out);
         // A picture that failed leaves its display now, whether or not others still play:
         // nothing else would draw a stage left with none. A display starved of drawables is
         // tried again when due, likewise.
@@ -1141,6 +1163,21 @@ impl<P: Platform> Host<P> {
             self.monitor_closed(stage, out);
         }
         draw
+    }
+
+    /// Takes the mask thread's reads: a changed mask draws its stage again, and each change of
+    /// a mask's state is told to the engine.
+    fn take_masks(&mut self, out: &mut Vec<FromStage>) {
+        let mut told = Vec::new();
+        if self.masks.take(&mut told) {
+            self.redraw_due = true;
+        }
+        for (stage, problem) in told {
+            out.push(FromStage::MaskStatus {
+                stage,
+                problem: problem.map(short),
+            });
+        }
     }
 
     /// Draws what lines read in a burst changed (`step`), once.
@@ -1316,6 +1353,11 @@ impl<P: Platform> Host<P> {
                     });
                 }
                 self.follow_monitors(&stages);
+                self.masks.set(
+                    stages
+                        .iter()
+                        .filter_map(|s| Some((s.id, s.mask.clone()?, (s.width, s.height)))),
+                );
                 self.stages = stages;
                 self.routes = routes;
                 // Every route's state is reported after a new set, changed or not, so the
@@ -1504,7 +1546,7 @@ impl<P: Platform> Host<P> {
                 && self.platform.video()
                 && self.app_connected
             {
-                let layer = layer_of(stage, picture, on.clone(), None);
+                let layer = layer_of(stage, picture, on.clone(), None, self.masks.get(stage.id));
                 plan.watched.push((m.title.clone(), layer));
             }
             // Off, a stage with nothing to show draws nothing: the desktop shows there.
@@ -1542,7 +1584,8 @@ impl<P: Platform> Host<P> {
             let mut layers: Vec<Drawn> = Vec::new();
             for (index, stage, picture, on) in parts.remove(&route.id).unwrap_or_default() {
                 if let Some(region) = stage.regions.get(index) {
-                    let layer = layer_of(stage, picture, on, Some((region, route, screen)));
+                    let mask = self.masks.get(stage.id);
+                    let layer = layer_of(stage, picture, on, Some((region, route, screen)), mask);
                     layers.push(((stage.stack, index), route.id, layer));
                 }
             }
@@ -1762,11 +1805,15 @@ impl<P: Platform> Host<P> {
         out: &mut Vec<FromStage>,
     ) -> FromStage {
         let now = self.now();
-        let layer = self
-            .stages
-            .iter()
-            .find(|s| s.id == id)
-            .map(|s| layer_of(s, self.picture(id), self.cues_on(id, now), None));
+        let layer = self.stages.iter().find(|s| s.id == id).map(|s| {
+            layer_of(
+                s,
+                self.picture(id),
+                self.cues_on(id, now),
+                None,
+                self.masks.get(id),
+            )
+        });
         let cues = (
             layer.as_ref().map_or(0, |l| l.cues.len()),
             self.pics.values().filter(|p| p.stage == id).count(),
@@ -1800,7 +1847,15 @@ impl<P: Platform> Host<P> {
             .iter()
             .find(|s| s.id == id)
             .filter(|_| open)
-            .map(|s| layer_of(s, self.picture(id), self.cues_on(id, now), None));
+            .map(|s| {
+                layer_of(
+                    s,
+                    self.picture(id),
+                    self.cues_on(id, now),
+                    None,
+                    self.masks.get(id),
+                )
+            });
         let Some(layer) = layer else {
             return FromStage::MonitorProbed {
                 stage: id,
@@ -1957,6 +2012,7 @@ fn layer_of(
     picture: Picture,
     cues: Vec<CuePicture>,
     part: Option<Part<'_>>,
+    mask: Option<&crate::mask::Mask>,
 ) -> Layer {
     let place = match part {
         Some((region, route, screen)) => Placement {
@@ -1978,7 +2034,34 @@ fn layer_of(
         cues,
         place,
         grid: part.and_then(|(region, ..)| region.grid),
+        blend: part.and_then(|(region, ..)| layer_blend(stage, region)),
+        mask: mask.cloned(),
     }
+}
+
+/// `region`'s blend with the other regions of `stage`; `None` when it has none.
+fn layer_blend(
+    stage: &StageOutput,
+    region: &openlab_core::stage_link::RegionOutput,
+) -> Option<LayerBlend> {
+    if region.blend == [0; 4] {
+        return None;
+    }
+    let own = stage.regions.iter().position(|r| std::ptr::eq(r, region))?;
+    let rects = (stage.regions.iter())
+        .map(|r| {
+            let [l, t] = [f64::from(r.x), f64::from(r.y)];
+            BlendRect {
+                edges: [l, t, l + f64::from(r.width), t + f64::from(r.height)],
+                widths: r.blend.map(f64::from),
+            }
+        })
+        .collect();
+    Some(LayerBlend {
+        rects,
+        own,
+        gamma: f64::from(stage.blend_gamma) / 1000.0,
+    })
 }
 
 /// A reason as the link takes it: one line, at most its text limit.
