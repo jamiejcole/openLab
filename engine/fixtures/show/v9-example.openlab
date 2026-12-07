@@ -353,9 +353,18 @@
             "x": 960,
             "y": 0,
             "width": 960,
-            "height": 540
+            "height": 540,
+            "blend": {
+              "auto": false,
+              "top": 0,
+              "left": 120,
+              "right": 0,
+              "bottom": 60
+            }
           }
-        ]
+        ],
+        "blend_gamma": 1.2,
+        "mask": "media/stage-mask.png"
       }
     ],
     "cue_lists": [

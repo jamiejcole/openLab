@@ -203,6 +203,12 @@ fn an_autosave_names_its_show_file_and_loads_as_the_same_workspace() {
 fn golden_fixture_is_in_canonical_form() {
     let loaded = load_show(EXAMPLE).unwrap();
     assert_eq!(save_show(&loaded.workspace).unwrap(), EXAMPLE);
+    // VID-09's keys are in it: a typed region blend, a stage gamma and a mask.
+    let stage = &loaded.workspace.stages[0];
+    assert_eq!(stage.blend_gamma, BlendGamma(1.2));
+    assert_eq!(stage.mask, Some(MediaRef::new("media/stage-mask.png")));
+    assert_eq!((stage.regions[1].blend.left, stage.regions[1].blend.bottom), (120, 60));
+    assert!(loaded.warnings.is_empty());
 }
 
 /// v3 had one passcode: it becomes the one row of the table with all rights, and No Passcode
