@@ -598,7 +598,7 @@ final class SidebarTests: XCTestCase {
     }
 
     /// Flow: Intro loops until devamped; on its third pass the cue list's Duration cell and the real Active
-    /// Cues row show the same time into the pass, and the row the time left in it.
+    /// Cues row show the same time gone, and the row the time left in the pass.
     func testALoopingAudioCueOnItsThirdPassShowsTheSameTimeInTheCellAndInActiveCues() async throws {
         let wired = try await Rig.open("Demo")
         let wc = WorkspaceWindowController(store: wired.store)
@@ -624,14 +624,16 @@ final class SidebarTests: XCTestCase {
         let cell = try XCTUnwrap(
             outline.view(atColumn: column, row: outline.row(forItem: node), makeIfNecessary: true) as? CueCell)
         let shown = try XCTUnwrap(CueTime.parse(cell.label.stringValue), "the Duration cell: \(cell.label.stringValue)")
-        XCTAssertLessThan(shown, pass + 0.01, "the cell counts inside the third pass, not the whole time")
+        XCTAssertEqual(shown, 2 * pass + 1.5, accuracy: 0.3, "the cell counts the whole time gone through the passes")
         let row = try XCTUnwrap(
             wc.sidebar.activeTable.view(atColumn: 0, row: 0, makeIfNecessary: true) as? ActiveCueCell)
         XCTAssertTrue(
             row.times.stringValue.hasPrefix(CueTime.running(shown)),
             "Active Cues \(row.times.stringValue) vs the cell \(cell.label.stringValue)")
         XCTAssertTrue(row.times.stringValue.contains("  -"), "with the time left in the pass: \(row.times.stringValue)")
-        XCTAssertEqual(row.bar.doubleValue, shown / pass, accuracy: 0.001, "the bar is how far through the pass it is")
+        XCTAssertEqual(
+            row.bar.doubleValue, shown.truncatingRemainder(dividingBy: pass) / pass, accuracy: 0.01,
+            "the bar is how far through the pass it is")
     }
 
     // MARK: How the two tabs are drawn

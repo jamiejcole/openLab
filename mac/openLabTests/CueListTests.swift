@@ -6603,9 +6603,9 @@ final class CueListDrawingTests: XCTestCase {
         XCTAssertEqual(try pixels(h, "duration", ten).count(Self.greenish), 0, "and no progress outline")
     }
 
-    /// A cue that loops with no end: one pass before GO and after a stop; while it runs the cell counts
-    /// inside the pass and starts again each time round, and the bar follows it.
-    func testALoopingCueCountsInsideEachPassInTheDurationCell() async throws {
+    /// A cue that loops with no end: one pass before GO and after a stop; while it runs the cell counts the
+    /// time gone through the passes, and the bar follows the pass under way, starting again each time round.
+    func testALoopingCueCountsTheTimeGoneThroughItsPassesInTheDurationCell() async throws {
         let rig = try await timingRig(loopsForever: true)
         let h = try await harness(rig)
         await assertEventually { rig.store.mediaDurations[self.five]?.duration == 5 }
@@ -6623,7 +6623,7 @@ final class CueListDrawingTests: XCTestCase {
         await assertEventually { (rig.store.progress[self.ten]?.elapsed ?? 0) >= 11.9 }
         XCTAssertEqual(rig.store.cueStates[ten]?.state, .running)
         let second = try XCTUnwrap(CueTime.parse(h.cell("duration", ten)?.label.stringValue ?? ""))
-        XCTAssertEqual(second, 2, accuracy: 0.1, "it started again: two seconds into the second pass")
+        XCTAssertEqual(second, 12, accuracy: 0.1, "the clock runs on through the passes")
         XCTAssertEqual(
             try XCTUnwrap(try pixels(h, "duration", ten).fillExtent(Self.greenish)).upperBound, 0.2, accuracy: 0.06)
         guard case .success = await rig.store.transport(.stop(cue: ten, fadeOut: nil)) else { return XCTFail("stop") }

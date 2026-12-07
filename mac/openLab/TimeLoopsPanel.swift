@@ -232,7 +232,7 @@ final class TimeLoopsPanel: NSObject, NSTextFieldDelegate {
     private var loopRow = NSStackView()
     /// The count each cue last played a fixed number of times, which its greyed field keeps while
     /// the infinite choice is on (the show stores one number: 0 is infinite).
-    private var keptCounts: [ModelID: Int] = [:]
+    var keptCounts: [ModelID: Int] = [:]
     let slicesNote = NSTextField(wrappingLabelWithString: loc("timeLoops.slicesNote"))
     let waveform = WaveformView()
     let zoomOutButton = NSButton()
@@ -732,7 +732,6 @@ final class TimeLoopsPanel: NSObject, NSTextFieldDelegate {
         let off = isLocked || still
         for f in [fadeInField, fadeOutField] { f.isEnabled = !isLocked }
         for c in [startField, endField] as [NSControl] { c.isEnabled = !off }
-        // With slices each slice has its own count (QLab: edited on the slice markers).
         // With slices the choices and the count give way to the note: each slice has its own count.
         playRow.isHidden = sliced
         loopRow.isHidden = sliced

@@ -1068,7 +1068,7 @@ extension VideoCueTests {
         await soon { self.store.mediaDurations[Self.long]?.hasSound == true }
         let inspector = wc.inspector
         wc.cueList.selectAsUser([Self.movie, Self.long])
-        await soon("both shown") { self.tabs() == ["basics", "triggers", "io", "levels"] }
+        await soon("both shown") { self.tabs() == ["basics", "triggers", "io", "timeLoopsBatch", "levels"] }
         let v = inspector.videoIO
         XCTAssertEqual(v.patchRow?.isHidden, false)
         XCTAssertEqual(v.soundRow?.isHidden, false)
@@ -1110,7 +1110,7 @@ extension VideoCueTests {
         }
         // A silent cue among them: no Levels tab, no patch or sound row.
         wc.cueList.selectAsUser([Self.movie, Self.still])
-        await soon("no Levels tab") { self.tabs() == ["basics", "triggers", "io"] }
+        await soon("no Levels tab") { self.tabs() == ["basics", "triggers", "io", "timeLoopsBatch"] }
         XCTAssertEqual(v.patchRow?.isHidden, true)
         XCTAssertEqual(v.soundRow?.isHidden, true)
 

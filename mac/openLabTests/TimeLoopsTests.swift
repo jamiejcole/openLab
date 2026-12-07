@@ -3484,7 +3484,7 @@ extension PlayheadFlowTests {
         let b = wc.inspector.batchLoops
         XCTAssertEqual(b.countField.stringValue, "", "mixed")
         XCTAssertEqual(b.countField.placeholderString, loc("inspector.mixed"))
-        XCTAssertEqual(b.playRadio.state, .off)
+        XCTAssertEqual(b.playRadio.state, .on, "all play a fixed number of times, the counts differ")
         XCTAssertEqual(b.loopRadio.state, .off)
         b.countField.stringValue = "4"
         b.controlTextDidEndEditing(Notification(name: NSControl.textDidEndEditingNotification, object: b.countField))
@@ -3521,5 +3521,117 @@ extension PlayheadFlowTests {
         XCTAssertEqual(store.cueStates[ids[0]]?.state, .running, "second pass of two")
         try await play(25)
         await assertEventually("ended after its two passes") { self.store.cueStates[ids[0]]?.state == .idle }
+    }
+
+    private func batchEdit(_ b: BatchPlayControls, _ text: String) {
+        b.countField.stringValue = text
+        b.controlTextDidEndEditing(Notification(name: NSControl.textDidEndEditingNotification, object: b.countField))
+    }
+
+    private func batchChoose(_ b: BatchPlayControls, infinite: Bool) {
+        let radio = infinite ? b.loopRadio : b.playRadio
+        radio.state = .on
+        _ = radio.target?.perform(radio.action, with: radio)
+    }
+
+    private func selectSeveral(_ ids: [ModelID]) async {
+        wc.cueList.selectAsUser(ids)
+        await assertEventually { self.wc.inspector.selection == ids }
+    }
+
+    /// Flow: on Time & Loops with one cue, adding a second to the selection keeps the tab (the one several
+    /// cues share), and going back to one cue keeps it too.
+    func testTimeAndLoopsStaysShownGoingFromOneCueToSeveralAndBack() async throws {
+        let ids = try await waveTones(2)
+        await showWaveform(ids[0])
+        await selectSeveral(ids)
+        XCTAssertEqual(wc.inspector.tabView.selectedTabViewItem?.identifier as? String, "timeLoopsBatch")
+        wc.cueList.selectAsUser([ids[1]])
+        await assertEventually { self.wc.inspector.selection == [ids[1]] }
+        XCTAssertEqual(wc.inspector.tabView.selectedTabViewItem?.identifier as? String, "timeLoops")
+    }
+
+    /// Flow: X and Y given a count of 7 together, then C and D set infinite: Play on C and D gives each its own
+    /// last count (1), not the 7.
+    func testPlayOnSeveralInfiniteCuesGivesEachItsOwnLastCount() async throws {
+        let ids = try await waveTones(4)
+        await showWaveform(ids[0])
+        await selectSeveral([ids[0], ids[1]])
+        let b = wc.inspector.batchLoops
+        batchEdit(b, "7")
+        await assertEventually("seven") { self.countStored(ids[0]) == 7 && self.countStored(ids[1]) == 7 }
+        await selectSeveral([ids[2], ids[3]])
+        batchChoose(b, infinite: true)
+        await assertEventually("infinite") { self.countStored(ids[2]) == 0 && self.countStored(ids[3]) == 0 }
+        batchChoose(b, infinite: false)
+        await assertEventually("each its own") { self.countStored(ids[2]) == 1 && self.countStored(ids[3]) == 1 }
+        XCTAssertEqual(b.playRadio.state, .on)
+        XCTAssertEqual(countStored(ids[0]), 7)
+    }
+
+    /// Flow: A plays 3 times and B loops forever; Play on both leaves A at 3 and gives B its own count; the
+    /// two then differ, and the choice shown is Play with a mixed count.
+    func testPlayOnSeveralCuesLeavesACueThatAlreadyHasACountAlone() async throws {
+        let ids = try await waveTones(2)
+        await showWaveform(ids[0])
+        await typeCount("3")
+        await showWaveform(ids[1])
+        await chooseLoop(true)
+        await selectSeveral(ids)
+        let b = wc.inspector.batchLoops
+        XCTAssertEqual(b.playRadio.state, .off, "some play, some loop forever: neither choice")
+        XCTAssertEqual(b.loopRadio.state, .off)
+        XCTAssertEqual(b.countField.placeholderString, loc("inspector.mixed"))
+        batchChoose(b, infinite: false)
+        await assertEventually("B has a count") { self.countStored(ids[1]) == 1 }
+        XCTAssertEqual(countStored(ids[0]), 3, "A kept its count")
+        XCTAssertEqual(b.playRadio.state, .on, "all play now, with different counts")
+        XCTAssertEqual(b.countField.stringValue, "")
+        XCTAssertEqual(b.countField.placeholderString, loc("inspector.mixed"))
+    }
+
+    /// Flow: Return in the count field of several cues gives the field up, and an Undo right after goes to
+    /// the cues and restores all of them in one step.
+    func testReturnInTheSeveralCueCountFieldGivesItUpAndUndoRestoresAllCues() async throws {
+        let ids = try await waveTones(2)
+        await showWaveform(ids[0])
+        await selectSeveral(ids)
+        let b = wc.inspector.batchLoops
+        let window = try XCTUnwrap(wc.window)
+        window.makeFirstResponder(b.countField)
+        b.countField.stringValue = "5"
+        let editor = try XCTUnwrap(b.countField.currentEditor() as? NSTextView)
+        XCTAssertTrue(
+            b.control(b.countField, textView: editor, doCommandBy: #selector(NSResponder.insertNewline(_:))))
+        XCTAssertNil(b.countField.currentEditor(), "the field is given up")
+        await assertEventually("both at five") { ids.allSatisfy { self.countStored($0) == 5 } }
+        await wc.editor.undo()
+        await assertEventually("one Undo restores both") { ids.allSatisfy { self.countStored($0) == 1 } }
+    }
+
+    /// A click into the empty mixed field and away types nothing: no refusal line, no change.
+    func testLeavingTheMixedCountFieldUntouchedShowsNoRefusal() async throws {
+        let ids = try await waveTones(2)
+        await showWaveform(ids[0])
+        await typeCount("3")
+        await selectSeveral(ids)
+        let b = wc.inspector.batchLoops
+        XCTAssertEqual(b.countField.stringValue, "")
+        batchEdit(b, "")
+        XCTAssertEqual(wc.inspector.messageLabel.stringValue, "")
+        XCTAssertEqual(countStored(ids[0]), 3)
+    }
+
+    /// Flow: an infinite loop's Duration cell counts the time gone through the passes, not the pass under way.
+    func testTheDurationCellOfAnInfiniteLoopKeepsCountingThroughPasses() async throws {
+        let id = try await waveTones(1, seconds: 10)[0]
+        await showWaveform(id)
+        await chooseLoop(true)
+        try await goFromWaveform(id)
+        try await play(25)
+        XCTAssertEqual(store.cueStates[id]?.state, .running)
+        let text = cell(id, "duration") ?? ""
+        let shown = try XCTUnwrap(CueTime.parse(text), "the cell: \(text)")
+        XCTAssertEqual(shown, 25, accuracy: 1.5, "gone through two and a half passes, not 5 s into the third")
     }
 }
