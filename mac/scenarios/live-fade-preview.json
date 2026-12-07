@@ -1,0 +1,15 @@
+{
+  "about": "A Fade's Levels tab with the live fade preview off (its Preview button outlined in red with a cross), after a click on Preview turns it on (plain button).",
+  "show": "Targets",
+  "media": {"media/a.wav": 30},
+  "window": {"width": 1400, "height": 900},
+  "steps": [
+    {"select": "3"},
+    {"tab": "fadeLevels"},
+    {"shot": "preview-off"},
+    {"click": "fade-preview"},
+    {"shot": "preview-on"},
+    {"click": "fade-preview"},
+    {"shot": "preview-off-again"}
+  ]
+}

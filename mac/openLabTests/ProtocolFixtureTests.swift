@@ -431,6 +431,23 @@ final class ProtocolFixtureTests: XCTestCase {
         XCTAssertTrue(p.capped)
     }
 
+    /// The workspace's live fade preview reaches the app from its own fixture; absent reads as false, and
+    /// the request decodes from the engine's fixture.
+    func testLiveFadePreviewDecodesFromTheEngineFixtureAndTheRequestMatchesIt() throws {
+        guard case .document(let on) = try ServerMessage.decode(try Fixtures.text("server", "document_live_fade_preview"))
+        else { return XCTFail("document_live_fade_preview") }
+        XCTAssertTrue(on.liveFadePreview)
+        XCTAssertFalse(on.showMode)
+        guard case .document(let plain) = try ServerMessage.decode(try Fixtures.text("server", "document_show_mode"))
+        else { return XCTFail("document_show_mode") }
+        XCTAssertFalse(plain.liveFadePreview)
+        guard
+            case .request(_, .setLiveFadePreview(let asked)) = try JSONDecoder().decode(
+                ClientMessage.self, from: Data(try Fixtures.text("client", "request_set_live_fade_preview").utf8))
+        else { return XCTFail("set_live_fade_preview") }
+        XCTAssertTrue(asked)
+    }
+
     /// SM-07: the engine's Show Mode reaches the app from its own fixture; absent reads as false.
     func testDocumentShowModeDecodesFromTheEngineFixture() throws {
         guard case .document(let on) = try ServerMessage.decode(try Fixtures.text("server", "document_show_mode"))

@@ -12,10 +12,10 @@
 
 use std::collections::BTreeMap;
 
-use crate::cue::{CueKind, FadeLevels, FadeMode};
+use crate::cue::{Cue, CueKind, FadeLevels, FadeMode};
 use crate::fade_curve::RampCurve;
 use crate::fade_path::FadePath;
-use crate::model::CueId;
+use crate::model::{CueId, Workspace};
 use crate::video_geometry::FadeGeometry;
 
 use super::level::{self, Level, LevelParam};
@@ -32,15 +32,38 @@ pub(super) struct Seen {
     picture: FadeGeometry,
 }
 
+/// A Fade cue as the preview follows it.
+fn seen_of(cue: &Cue) -> Option<(CueId, Seen)> {
+    let CueKind::Fade {
+        target,
+        levels,
+        mode,
+        geometry,
+        ..
+    } = &cue.kind
+    else {
+        return None;
+    };
+    Some((
+        cue.id,
+        Seen {
+            target: *target,
+            mode: *mode,
+            levels: levels.clone(),
+            picture: **geometry,
+        },
+    ))
+}
+
 impl CueEngine {
-    /// Turns the workspace's live fade preview on or off. The next call to `handle` takes note
-    /// of the Fade cues as they are, so only edits after this are previewed.
-    pub fn set_live_fade_preview(&mut self, on: bool) {
+    /// Turns the workspace's live fade preview on or off. Turning it on takes note of the Fade
+    /// cues of `ws` as they are now, so only edits after this are previewed, whenever the next
+    /// call to `handle` comes.
+    pub fn set_live_fade_preview(&mut self, ws: &Workspace, on: bool) {
         if on == self.preview_seen.is_some() {
             return;
         }
-        self.preview_seen = on.then(BTreeMap::new);
-        self.model_dirty = true;
+        self.preview_seen = on.then(|| ws.cues().filter_map(seen_of).collect());
     }
 
     /// Whether the live fade preview is on.
@@ -57,21 +80,8 @@ impl CueEngine {
         };
         let mut now_seen = BTreeMap::new();
         for cue in cx.ws.cues() {
-            let CueKind::Fade {
-                target,
-                levels,
-                mode,
-                geometry,
-                ..
-            } = &cue.kind
-            else {
+            let Some((_, key)) = seen_of(cue) else {
                 continue;
-            };
-            let key = Seen {
-                target: *target,
-                mode: *mode,
-                levels: levels.clone(),
-                picture: **geometry,
             };
             let previous = seen.remove(&cue.id);
             // A Fade that is running keeps what it started with.

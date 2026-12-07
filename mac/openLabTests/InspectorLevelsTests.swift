@@ -1195,6 +1195,92 @@ final class InspectorLevelsTests: XCTestCase {
         XCTAssertEqual(Double(restored.device / before.device), 1, accuracy: 0.05, "heard as before")
     }
 
+    /// A show whose Intro tone plays out of device output 1 only, with the demo Fade aimed at it.
+    private func reopenForLivePreview() async throws {
+        try await reopenWithLevels(ofCue: 0, patchOutputs: 128, patchCrosspoints: [Self.output100ToDevice1], tone: 6) {
+            $0.set("outputs", Self.outputs128())
+            $0.set("crosspoints", .array([Self.cross(0, 99, 0)]))
+        }
+    }
+
+    /// The demo Fade aimed at the Intro cue, as an operator sets its Target.
+    private func aimFadeAtIntro() async {
+        guard case .success = await store.send(command: .setProperty(Self.fade, .target(Self.intro))) else {
+            return XCTFail("target")
+        }
+        // Half a second long and it leaves its target playing, so the level it ends on is heard.
+        guard case .success = await store.send(command: .setProperty(Self.fade, .duration(0.5))),
+            case .success = await store.send(
+                command: .setProperty(Self.fade, .kindFields(["stop_target_when_done": .bool(false)])))
+        else { return XCTFail("fade settings") }
+        await assertEventually { self.modelKind(Self.fade) != nil && self.store.problems[Self.fade]?.isEmpty != false }
+    }
+
+    /// Live fade preview on, an Audio cue playing, a Fade cue targeting it selected → a level in the
+    /// Fade's Levels tab is changed → the playing cue's level follows at once (the device output) and
+    /// the target's meter shows it.
+    func testLiveFadePreviewOnAFadeLevelEditedInItsLevelsTabIsHeardOnThePlayingTargetAndItsMeter() async throws {
+        try await reopenForLivePreview()
+        await aimFadeAtIntro()
+        showCue(Self.intro)
+        showMeters(vc.audioLevels)
+        guard case .success = await store.transport(.start(cue: Self.intro)) else { return XCTFail("start") }
+        let before = try await heard(Self.intro, channel: 99)
+        XCTAssertGreaterThan(before.device, 0.01, "the tone is heard")
+        showCue(Self.fade)
+        vc.fadePreviewButton.performClick(nil)
+        await assertEventually { self.store.document?.liveFadePreview == true }
+        let p = vc.fadeLevels
+        p.select(.master)
+        type(p, "-20")
+        await assertEventually { self.modelKind(Self.fade)?["levels"]?["master_db"] == .double(-20) }
+        showCue(Self.intro)
+        let quieter = try await heard(Self.intro, channel: 99)
+        XCTAssertEqual(Double(quieter.device / before.device), 0.1, accuracy: 0.02, "20 dB down where it is heard")
+        XCTAssertEqual(Double(quieter.meter / before.meter), 0.1, accuracy: 0.02, "and on the target's meter")
+        XCTAssertNotEqual(store.cueStates[Self.fade]?.state, .running, "the Fade did not run")
+    }
+
+    /// Preview off → the same edit → the playing cue is unchanged; running the Fade then applies it.
+    func testLiveFadePreviewOffTheSameEditLeavesThePlayingTargetAndRunningTheFadeAppliesIt() async throws {
+        try await reopenForLivePreview()
+        await aimFadeAtIntro()
+        showCue(Self.intro)
+        showMeters(vc.audioLevels)
+        guard case .success = await store.transport(.start(cue: Self.intro)) else { return XCTFail("start") }
+        let before = try await heard(Self.intro, channel: 99)
+        showCue(Self.fade)
+        let p = vc.fadeLevels
+        p.select(.master)
+        type(p, "-20")
+        await assertEventually { self.modelKind(Self.fade)?["levels"]?["master_db"] == .double(-20) }
+        showCue(Self.intro)
+        let same = try await heard(Self.intro, channel: 99)
+        XCTAssertEqual(Double(same.device / before.device), 1, accuracy: 0.05, "unchanged")
+        guard case .success = await store.transport(.start(cue: Self.fade)) else { return XCTFail("run the fade") }
+        try await play(1.0)
+        let after = try await heard(Self.intro, channel: 99)
+        XCTAssertEqual(Double(after.device / before.device), 0.1, accuracy: 0.02, "running the Fade applies it")
+    }
+
+    /// Preview on, the target is not playing → the edit is stored, nothing starts and nothing is heard.
+    func testLiveFadePreviewOnAnEditWhileTheTargetIsNotPlayingIsStoredAndStartsNothing() async throws {
+        try await reopenForLivePreview()
+        await aimFadeAtIntro()
+        showCue(Self.fade)
+        vc.fadePreviewButton.performClick(nil)
+        await assertEventually { self.store.document?.liveFadePreview == true }
+        let p = vc.fadeLevels
+        p.select(.master)
+        type(p, "-20")
+        await assertEventually { self.modelKind(Self.fade)?["levels"]?["master_db"] == .double(-20) }
+        try await play(0.5)
+        XCTAssertNotEqual(store.cueStates[Self.intro]?.state, .running, "nothing started")
+        rig.wire.resetDevicePeaks()
+        try await play(0.3)
+        XCTAssertEqual(rig.wire.devicePeaks[Self.patch]?.first ?? 0, 0, "nothing is heard")
+    }
+
     /// Checklist: a Fade cue targeting that cue → its Levels tab shows and edits all 128 outputs the
     /// same way.
     func testAFadeTargetingACueOnA128OutputPatchShowsAndEditsAll128Outputs() async throws {

@@ -63,7 +63,7 @@ impl DocModel {
 
     /// [`CueEngine::set_live_fade_preview`].
     pub(super) fn set_live_fade_preview(&mut self, on: bool) {
-        self.engine.set_live_fade_preview(on);
+        self.engine.set_live_fade_preview(&self.ws, on);
     }
 
     /// [`CueEngine::set_lookahead`].

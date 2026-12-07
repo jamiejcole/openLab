@@ -265,7 +265,16 @@ enum MainMenu {
                 item("menu.tools.revealTarget", #selector(AppDelegate.revealTargetFile(_:))),
                 item("menu.tools.findMissingFiles", #selector(AppDelegate.findMissingFiles(_:))),
                 item("menu.tools.pasteLevels", #selector(AppDelegate.pasteLevels(_:))),
+                .separator(),
+                liveFadePreviewItem(),
             ])
+    }
+
+    /// Live Fade Preview (Shift-Cmd-P): a check mark says whether this workspace has it on.
+    private static func liveFadePreviewItem() -> NSMenuItem {
+        let live = item("menu.tools.liveFadePreview", #selector(AppDelegate.toggleLiveFadePreview(_:)), "p")
+        live.keyEquivalentModifierMask = [.command, .shift]
+        return live
     }
 
     /// The layout area a View menu toggle stands for (its tag; the footer buttons do the same).

@@ -129,6 +129,8 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
     /// This workspace's Show Mode (SM-01), as its window shows it. The engine is told so it can
     /// hold off sleep (SM-07); its `document.show_mode` is read back and wins when it changes.
     @Published private(set) var showMode = false
+    /// The workspace's live fade preview (QLab 5 Tools menu): the engine keeps it, so a reconnect or relaunch takes its word.
+    @Published private(set) var liveFadePreview = false
     /// `showMode` is not known to have reached the engine (a send failed or is under way): the
     /// next snapshot is told it rather than taken from it.
     private var showModeUnsent = false
@@ -391,6 +393,20 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
         return Task { await sendShowMode() }
     }
 
+    /// Turns the live fade preview on or off; the engine answers with its `document`, whose word stands.
+    @discardableResult
+    func setLiveFadePreview(_ on: Bool) -> Task<Result<OkBody, EngineError>, Never> {
+        liveFadePreview = on
+        return Task { [client] in
+            let result = await client.send { .request(id: $0, .setLiveFadePreview(on: on)) }
+            if case .failure(let e) = result {
+                engineLog.error("Live fade preview was not told to the engine: \(String(describing: e), privacy: .public)")
+                if self.liveFadePreview == on { self.liveFadePreview = self.document?.liveFadePreview ?? false }
+            }
+            return result
+        }
+    }
+
     private func sendShowMode() async -> Result<OkBody, EngineError> {
         let on = showMode
         showModeUnsent = true
@@ -495,6 +511,7 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
         case .document(let d):
             let engineChanged = d.showMode != (document?.showMode ?? false)
             document = d
+            if d.liveFadePreview != liveFadePreview { liveFadePreview = d.liveFadePreview }
             // Another client (or the engine) changed it: the engine's word is the mode now.
             if engineChanged, d.showMode != showMode, !showModeUnsent { showMode = d.showMode }
         case .progress(let items, let w):
@@ -593,6 +610,7 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
         // A new connection's health is unknown until its first `status`.
         status = nil
         reconcileShowMode(engine: s.document.showMode)
+        liveFadePreview = s.document.liveFadePreview
         changes.send(.reset)
     }
 

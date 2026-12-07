@@ -589,7 +589,7 @@ impl Rig {
 
 fn preview_rig() -> Rig {
     let mut rig = Rig::new(vec![sound(1), fade_master(2, 1, 1.0, -20.0)]);
-    rig.engine.set_live_fade_preview(true);
+    rig.engine.set_live_fade_preview(&rig.ws, true);
     rig.tick(1);
     rig
 }
@@ -609,6 +609,17 @@ fn preview_on_a_fade_level_edit_moves_the_playing_target_at_once() {
     // Nothing starts or stops.
     assert_eq!(rig.engine.state(id(1)), CueState::Running);
     assert_eq!(rig.engine.state(id(2)), CueState::Idle);
+}
+
+/// The edit comes before the engine's next call after the switch (the control loop has not ticked
+/// since the request): it is still an edit made with the preview on.
+#[test]
+fn preview_edit_made_before_the_next_call_after_switching_on_is_previewed() {
+    let mut rig = Rig::new(vec![sound(1), fade_master(2, 1, 1.0, -20.0)]);
+    rig.start(10, 1);
+    rig.engine.set_live_fade_preview(&rig.ws, true);
+    let out = rig.edit_fade(100, 2, |l| l.master_db = Some(-12.0));
+    assert_eq!(ramps(&out), vec![edit(100, M, -12.0)]);
 }
 
 #[test]
@@ -638,10 +649,10 @@ fn preview_on_an_edit_for_a_target_that_is_not_playing_is_only_stored() {
 fn preview_switched_on_changes_nothing_until_a_fade_is_edited() {
     let mut rig = Rig::new(vec![sound(1), fade_master(2, 1, 1.0, -20.0)]);
     rig.start(10, 1);
-    rig.engine.set_live_fade_preview(true);
+    rig.engine.set_live_fade_preview(&rig.ws, true);
     assert!(rig.engine.live_fade_preview());
     assert!(ramps(&rig.tick(50)).is_empty());
-    rig.engine.set_live_fade_preview(false);
+    rig.engine.set_live_fade_preview(&rig.ws, false);
     assert!(!rig.engine.live_fade_preview());
     let out = rig.edit_fade(100, 2, |l| l.master_db = Some(-12.0));
     assert!(ramps(&out).is_empty());
@@ -685,7 +696,7 @@ fn preview_on_a_video_fade_edit_moves_the_playing_picture_at_once() {
     let mut ws = workspace(vec![cue(1, video()), fade]);
     ws.stages = vec![Stage::new(stage_id(1), "Stage 1", 1920, 1080)];
     let mut rig = Rig::on(ws, EngineConfig::new(RATE, 0, 1).unwrap());
-    rig.engine.set_live_fade_preview(true);
+    rig.engine.set_live_fade_preview(&rig.ws, true);
     rig.tick(1);
     rig.start(10, 1);
     let cue = find_mut(&mut rig.ws.cue_lists[0].cues, id(2)).unwrap();

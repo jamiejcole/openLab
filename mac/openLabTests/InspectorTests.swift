@@ -2108,7 +2108,7 @@ final class UserTestFlowTests: XCTestCase {
         XCTAssertEqual(rig.store.runtimeWarnings.map(\.type), [], "neither is a warning the operator sees")
     }
 
-    func testAFadesPreviewRunsItOnItsTargetAndLeavesThePlayhead() async throws {
+    func testAFadesPreviewButtonIsTheLiveFadePreviewSwitchAndRunsNothing() async throws {
         await aimFadeAtIntro()
         try await start(Self.intro)
         await select(Self.fade)
@@ -2118,10 +2118,10 @@ final class UserTestFlowTests: XCTestCase {
         XCTAssertFalse(inspector.fadePreviewButton.isHiddenOrHasHiddenAncestor)
         XCTAssertTrue(inspector.fadePreviewButton.isEnabled)
         inspector.fadePreviewButton.performClick(nil)
+        await assertEventually("the switch is on") { self.rig.store.document?.liveFadePreview == true }
         try await rig.advance(0.3)
-        await assertEventually("the Fade runs") {
-            [.running, .fading].contains(self.rig.store.cueStates[Self.fade]?.state)
-        }
+        XCTAssertFalse(
+            [.running, .fading].contains(self.rig.store.cueStates[Self.fade]?.state), "the Fade did not run")
         XCTAssertEqual(rig.store.playheads[list], Self.fade, "the playhead did not move on")
     }
 

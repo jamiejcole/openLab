@@ -495,7 +495,7 @@ extension ClientMessage {
                 .setBufferSize,
                 .listPatchMappings, .preshowCheck, .logTail,
                 .setOutputOverrides,
-                .setShowMode, .setPatchMapping, .listDisplays, .listRouteDisplays, .setRouteDisplay,
+                .setShowMode, .setLiveFadePreview, .setPatchMapping, .listDisplays, .listRouteDisplays, .setRouteDisplay,
                 .setStageMonitor, .setRouteGuides, .sequenceSpan, .snapshot, .copyMedia:
                 return true
             #if DEBUG
