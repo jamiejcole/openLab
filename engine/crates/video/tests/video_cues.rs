@@ -12810,6 +12810,44 @@ fn a_regions_grid_box_draws_its_grid_over_its_place_and_nothing_else() {
     assert_eq!(*s.control().workspace(), before);
 }
 
+/// #889 Grid on an unplugged display: A's grid is on while V1 goes away: its route says the
+/// display is missing, nothing fails, B's place on V2 is untouched; V1 plugged back draws the
+/// grid again at once, with nothing asked (the grid stays on, as route guides do).
+#[test]
+fn a_region_grid_on_an_unplugged_display_comes_back_with_the_display() {
+    let mut s = routed_show(
+        split_workspace(vec![]),
+        "V1:1920x1080,V2:1920x1080",
+        &[(1, "V1"), (2, "V2")],
+    );
+    assert!(matches!(set_grids(&mut s, &[1], true), Outcome::Ok(_)));
+    assert_eq!(
+        display_shows(&mut s, "V1", &GRID_POINTS).1,
+        [WHITE, WHITE, WHITE, BLACK]
+    );
+    let v1 = s.control().displays()[0].clone();
+    let v2 = s.control().displays()[1].clone();
+    s.control_mut().set_virtual_displays(vec![v2.clone()]);
+    let missing = RouteState::DisplayMissing {
+        display: "V1".into(),
+    };
+    assert!(s.wait_for(|c| c.route_state(route_n(1)) == Some(&missing)));
+    assert!(problems_none_failed(&s));
+    assert_eq!(
+        display_shows(&mut s, "V2", &GRID_POINTS).1,
+        [BLACK; 4],
+        "the other display is unaffected"
+    );
+    s.control_mut().set_virtual_displays(vec![v1, v2]);
+    assert!(s.wait_for(|c| c.route_state(route_n(1)) == Some(&shown_on("V1").unwrap())));
+    assert_eq!(
+        display_shows(&mut s, "V1", &GRID_POINTS).1,
+        [WHITE, WHITE, WHITE, BLACK],
+        "the grid is back with the display"
+    );
+    assert_eq!(display_shows(&mut s, "V2", &GRID_POINTS).1, [BLACK; 4]);
+}
+
 /// #889 Grid over a playing cue, shade: the grid is drawn over the picture, which keeps playing;
 /// the light shade draws black lines; unticked, the picture alone, no black frame. A region on no
 /// route has a box too (its grid shows on the canvas only: nothing on any display).
