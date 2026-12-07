@@ -179,7 +179,9 @@
       "log_osc_out": false,
       "cue_list_row_size": "medium",
       "open_cue": null,
-      "close_cue": null
+      "open_cue_on": false,
+      "close_cue": null,
+      "close_cue_on": false
     },
     "patches": [
       {

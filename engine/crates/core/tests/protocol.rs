@@ -4616,9 +4616,13 @@ fn property_commands() -> Vec<(String, Command)> {
             value: RowSize::Large,
         },
         WorkspaceSetting::OpenCue {
-            value: Some(cue_id(5)),
+            on: true,
+            cue: Some(cue_id(5)),
         },
-        WorkspaceSetting::CloseCue { value: None },
+        WorkspaceSetting::CloseCue {
+            on: false,
+            cue: None,
+        },
     ];
     let properties = [
         PatchProperty::Name {

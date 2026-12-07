@@ -5,7 +5,8 @@
     "type": "set_workspace_setting",
     "setting": {
       "type": "close_cue",
-      "value": null
+      "on": false,
+      "cue": null
     }
   }
 }

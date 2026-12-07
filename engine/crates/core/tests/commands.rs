@@ -1051,42 +1051,58 @@ fn the_general_switches_are_workspace_settings_with_undo() {
 }
 
 /// The open and close cues are stored by cue id (Workspace Settings, General; manual p. 100):
-/// only a cue the workspace has can be set, a new number keeps the link, one undo step undoes the
-/// setting, and a cue deleted later stays named until an undo brings it back.
+/// only a cue the workspace has can be set, a tick needs a cue, unticking keeps the cue (QLab keeps
+/// the number beside an empty box), a new number keeps the link, one undo step undoes the row, and
+/// a cue deleted later stays named, can be unticked, and comes back with an undo of the delete.
 #[test]
 fn the_open_and_close_cues_are_stored_by_id_and_survive_renumbering_and_delete_undo() {
     let mut ws = workspace(vec![memo(1), memo(2)]);
     let before = ws.clone();
     let mut history = History::new();
-    let set = |setting| Command::SetWorkspaceSetting { setting };
+    let open = |on, cue: Option<u128>| Command::SetWorkspaceSetting {
+        setting: WorkspaceSetting::OpenCue {
+            on,
+            cue: cue.map(cue_id),
+        },
+    };
     assert!(matches!(
-        history.execute(
-            &mut ws,
-            set(WorkspaceSetting::OpenCue {
-                value: Some(cue_id(9))
-            })
-        ),
+        history.execute(&mut ws, open(true, Some(9))),
         Err(CommandError::CueNotFound(_))
     ));
-    assert_eq!(ws, before, "a cue the workspace lacks is refused");
+    assert!(matches!(
+        history.execute(&mut ws, open(false, Some(9))),
+        Err(CommandError::CueNotFound(_))
+    ));
+    assert!(matches!(
+        history.execute(&mut ws, open(true, None)),
+        Err(CommandError::InvalidValue(_))
+    ));
+    assert_eq!(
+        ws, before,
+        "a cue the workspace lacks, or a tick without a cue, is refused"
+    );
+    history.execute(&mut ws, open(true, Some(1))).unwrap();
     history
         .execute(
             &mut ws,
-            set(WorkspaceSetting::OpenCue {
-                value: Some(cue_id(1)),
-            }),
+            Command::SetWorkspaceSetting {
+                setting: WorkspaceSetting::CloseCue {
+                    on: true,
+                    cue: Some(cue_id(2)),
+                },
+            },
         )
         .unwrap();
-    history
-        .execute(
-            &mut ws,
-            set(WorkspaceSetting::CloseCue {
-                value: Some(cue_id(2)),
-            }),
-        )
-        .unwrap();
-    assert_eq!(ws.settings.open_cue, Some(cue_id(1)));
-    assert_eq!(ws.settings.close_cue, Some(cue_id(2)));
+    let s = &ws.settings;
+    assert_eq!((s.open_cue_on, s.open_cue), (true, Some(cue_id(1))));
+    assert_eq!((s.close_cue_on, s.close_cue), (true, Some(cue_id(2))));
+    // Unticking keeps the cue; ticking again brings it back as it was.
+    history.execute(&mut ws, open(false, Some(1))).unwrap();
+    assert_eq!(
+        (ws.settings.open_cue_on, ws.settings.open_cue),
+        (false, Some(cue_id(1)))
+    );
+    history.execute(&mut ws, open(true, Some(1))).unwrap();
     // A new number does not move the link.
     history
         .execute(
@@ -1100,21 +1116,30 @@ fn the_open_and_close_cues_are_stored_by_id_and_survive_renumbering_and_delete_u
         )
         .unwrap();
     assert_eq!(ws.settings.open_cue, Some(cue_id(1)));
-    // Deleting the cue leaves the id named; undoing the delete brings the cue back under it.
+    // Deleting the cue leaves the id named; ticking it again is refused, unticking is not, and
+    // undoing those brings the cue back under it, ticked.
     history
         .execute(&mut ws, Command::RemoveCue { id: cue_id(1) })
         .unwrap();
     assert_eq!(ws.settings.open_cue, Some(cue_id(1)));
     assert!(ws.find_cue(cue_id(1)).is_none());
+    history.execute(&mut ws, open(false, Some(1))).unwrap();
+    assert!(matches!(
+        history.execute(&mut ws, open(true, Some(1))),
+        Err(CommandError::CueNotFound(_))
+    ));
+    assert!(history.undo(&mut ws).unwrap());
     assert!(history.undo(&mut ws).unwrap());
     assert!(ws.find_cue(cue_id(1)).is_some());
-    // Clearing is allowed, and each setting is one undo step.
-    history
-        .execute(&mut ws, set(WorkspaceSetting::OpenCue { value: None }))
-        .unwrap();
+    assert!(ws.settings.open_cue_on);
+    // Clearing is allowed, and each row change is one undo step.
+    history.execute(&mut ws, open(false, None)).unwrap();
     assert_eq!(ws.settings.open_cue, None);
     assert!(history.undo(&mut ws).unwrap());
-    assert_eq!(ws.settings.open_cue, Some(cue_id(1)));
+    assert_eq!(
+        (ws.settings.open_cue_on, ws.settings.open_cue),
+        (true, Some(cue_id(1)))
+    );
     while history.undo(&mut ws).unwrap() {}
     assert_eq!(ws, before);
 }

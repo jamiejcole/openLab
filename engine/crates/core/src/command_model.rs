@@ -151,13 +151,16 @@ pub enum WorkspaceSetting {
     CueListRowSize {
         value: RowSize,
     },
-    /// The cue the app starts when the workspace opens; `null`: none. The cue must exist.
+    /// The open-cue row: whether it is ticked and the cue it names (kept while unticked). A
+    /// ticked row needs a cue; a cue set or ticked here must exist.
     OpenCue {
-        value: Option<CueId>,
+        on: bool,
+        cue: Option<CueId>,
     },
-    /// The cue the app offers to run before the workspace closes; `null`: none.
+    /// The close-cue row; as `OpenCue`.
     CloseCue {
-        value: Option<CueId>,
+        on: bool,
+        cue: Option<CueId>,
     },
 }
 
@@ -300,8 +303,14 @@ impl WorkspaceSetting {
             Self::CueListRowSize { .. } => Self::CueListRowSize {
                 value: s.cue_list_row_size,
             },
-            Self::OpenCue { .. } => Self::OpenCue { value: s.open_cue },
-            Self::CloseCue { .. } => Self::CloseCue { value: s.close_cue },
+            Self::OpenCue { .. } => Self::OpenCue {
+                on: s.open_cue_on,
+                cue: s.open_cue,
+            },
+            Self::CloseCue { .. } => Self::CloseCue {
+                on: s.close_cue_on,
+                cue: s.close_cue,
+            },
         }
     }
 
@@ -324,8 +333,8 @@ impl WorkspaceSetting {
             Self::LogOscIn { value } => s.log_osc_in = *value,
             Self::LogOscOut { value } => s.log_osc_out = *value,
             Self::CueListRowSize { value } => s.cue_list_row_size = *value,
-            Self::OpenCue { value } => s.open_cue = *value,
-            Self::CloseCue { value } => s.close_cue = *value,
+            Self::OpenCue { on, cue } => (s.open_cue_on, s.open_cue) = (*on, *cue),
+            Self::CloseCue { on, cue } => (s.close_cue_on, s.close_cue) = (*on, *cue),
         }
     }
 
@@ -526,13 +535,26 @@ fn set_setting(
     }
     if !restoring {
         check_key_map(ws, &ws.settings.hotkeys, &candidate.hotkeys)?;
-        // A cue set here must exist now; one deleted later stays named (an undo of the delete
-        // brings it back), which an undo or redo of this setting must not judge.
-        if let WorkspaceSetting::OpenCue { value: Some(id) }
-        | WorkspaceSetting::CloseCue { value: Some(id) } = setting
-            && ws.find_cue(*id).is_none()
+        // A ticked row needs a cue, and a cue named anew or ticked must exist now. One deleted
+        // later stays named (an undo of the delete brings it back), so unticking it is allowed;
+        // an undo or redo of this setting is not judged.
+        if let (
+            WorkspaceSetting::OpenCue { on, cue } | WorkspaceSetting::CloseCue { on, cue },
+            WorkspaceSetting::OpenCue { cue: was, .. }
+            | WorkspaceSetting::CloseCue { cue: was, .. },
+        ) = (setting, &old)
         {
-            return Err(CommandError::CueNotFound(*id));
+            match cue {
+                None if *on => {
+                    return Err(CommandError::InvalidValue(
+                        "a ticked open or close cue needs a cue",
+                    ));
+                }
+                Some(id) if (*on || cue != was) && ws.find_cue(*id).is_none() => {
+                    return Err(CommandError::CueNotFound(*id));
+                }
+                _ => {}
+            }
         }
     }
     if old == *setting {

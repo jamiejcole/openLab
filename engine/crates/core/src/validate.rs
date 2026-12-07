@@ -202,6 +202,9 @@ pub enum IssueKind {
     InvalidLevel { field: &'static str },
     /// Some other number was out of range or not finite; it was clamped or reset.
     InvalidValue { field: &'static str },
+    /// The open cue (`open`) or the close cue of the settings was turned off: it named a cue the
+    /// workspace does not have (`missing`; the id was cleared too) or was ticked without a cue.
+    StartCueOff { open: bool, missing: bool },
     /// An Audio cue's end time was not after its start time; it was cleared (play to end).
     InvalidEndTime,
     /// An Audio cue's end time was less than [`MIN_SLICE_SECONDS`] after its start time; it was
@@ -327,8 +330,6 @@ fn field_words(field: &str) -> (String, bool) {
         "settings.output_max_db" => ("maximum volume limit", false),
         "settings.output_min_db" => ("minimum volume limit", false),
         "settings.panic_duration" => ("panic fade time", false),
-        "settings.open_cue" => ("cue to start when the workspace opens", false),
-        "settings.close_cue" => ("cue to offer when the workspace closes", false),
         other => {
             if let Some(action) = other.strip_prefix("settings.hotkeys.") {
                 return (format!("{} key", action_words(action)), false);
@@ -598,6 +599,20 @@ impl ValidationIssue {
                         be(plural, true),
                         it(plural),
                         be(plural, true)
+                    )
+                }
+            }
+            IssueKind::StartCueOff { open, missing } => {
+                let which = if *open { "open cue" } else { "close cue" };
+                if *missing {
+                    write!(
+                        f,
+                        "the {which} named a cue that is not in the workspace, so the {which} was turned off and cleared; choose another in Workspace Settings"
+                    )
+                } else {
+                    write!(
+                        f,
+                        "the {which} was ticked without a cue, so it was turned off"
                     )
                 }
             }
@@ -1873,7 +1888,8 @@ impl Checker {
     }
 
     /// The open and close cue of the settings must be cues of the workspace: one that is not is
-    /// cleared (a missing cue cannot be run, and the app has nothing to show for it).
+    /// cleared and turned off (a missing cue cannot be run, and the app has nothing to show for
+    /// it), and a row ticked without a cue is turned off.
     fn open_close_cues(&mut self, workspace: &mut Workspace) {
         let mut ids: HashSet<CueId> = HashSet::new();
         for list in &workspace.cue_lists {
@@ -1882,13 +1898,28 @@ impl Checker {
             });
         }
         let s = &mut workspace.settings;
-        for (slot, field) in [
-            (&mut s.open_cue, "settings.open_cue"),
-            (&mut s.close_cue, "settings.close_cue"),
+        for (cue, on, open) in [
+            (&mut s.open_cue, &mut s.open_cue_on, true),
+            (&mut s.close_cue, &mut s.close_cue_on, false),
         ] {
-            if slot.is_some_and(|id| !ids.contains(&id)) {
-                *slot = None;
-                self.warn(None, IssueKind::InvalidValue { field });
+            if cue.is_some_and(|id| !ids.contains(&id)) {
+                (*cue, *on) = (None, false);
+                self.warn(
+                    None,
+                    IssueKind::StartCueOff {
+                        open,
+                        missing: true,
+                    },
+                );
+            } else if *on && cue.is_none() {
+                *on = false;
+                self.warn(
+                    None,
+                    IssueKind::StartCueOff {
+                        open,
+                        missing: false,
+                    },
+                );
             }
         }
     }
