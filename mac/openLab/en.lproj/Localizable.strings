@@ -1705,6 +1705,10 @@
 "stageEditor.mode.draw" = "Draw";
 "stageEditor.tooManyRegions" = "A stage has at most %d regions, so no more can be drawn.";
 "stageEditor.grid.ax" = "Show the grid of region %@";
+"stageEditor.column.region" = "Region";
+"stageEditor.column.preview" = "Preview";
+"stageEditor.column.route" = "Route";
+"stageEditor.column.grid" = "Grid";
 "stageEditor.grid.tip" = "Draws a test grid over this region on the canvas and on its output";
 "stageEditor.gridOptions" = "Grid Settings…";
 "stageEditor.gridOptions.title" = "Grid settings for %@";

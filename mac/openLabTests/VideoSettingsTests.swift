@@ -3824,10 +3824,13 @@ extension VideoSettingsTests {
         c.pointerUp(at: tiny, snapping: true)
         await editorSettled(sc, editor) { true }
         XCTAssertEqual(editor.regionRows.count, 4)
+        let drawnID = editor.regions[3].id
         _ = await rig.store.undo()
         await editorSettled(sc, editor) { editor.regionRows.count == 3 }
+        XCTAssertEqual(editor.selected, editor.regions[0].id, "the undo leaves the first region selected")
         _ = await rig.store.redo()
         await editorSettled(sc, editor) { editor.regionRows.count == 4 }
+        XCTAssertEqual(editor.selected, drawnID, "the redo selects the restored region")
         // Up to 16, then a further drag says why.
         while editor.regions.count < 16 {
             let n = editor.regions.count
@@ -3838,9 +3841,14 @@ extension VideoSettingsTests {
         await editorSettled(sc, editor) { true }
         XCTAssertEqual(editor.regionRows.count, 16)
         XCTAssertEqual(editor.messageLabel.stringValue, String(format: loc("stageEditor.tooManyRegions"), 16))
-        // Back to Move: the new region moves.
+        // The last region drawn is the selected row, scrolled into the table.
+        XCTAssertEqual(editor.selected, editor.regions[15].id)
+        let lastRow = editor.regionRows[15]
+        XCTAssertGreaterThan(lastRow.visibleRect.height, lastRow.bounds.height - 1, "the row is in view")
+        // Back to Move: the message goes and the new region moves.
         editor.modeControl.selectedSegment = 0
         editor.modeControl.performClick(nil)
+        XCTAssertEqual(editor.messageLabel.stringValue, "")
         XCTAssertFalse(editor.drawing)
         c.pointerDown(at: c.viewPoint(x: 1250, y: 250))
         c.pointerDragged(to: c.viewPoint(x: 1350, y: 250), snapping: false)
