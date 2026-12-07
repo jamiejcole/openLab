@@ -3858,6 +3858,67 @@ extension VideoSettingsTests {
         await editorSettled(sc, editor) { editor.regions[2].bounds.x == 1100 }
     }
 
+    /// Flow "Narrow window, save and reopen": at the editor's least size the Draw/Move switch, the
+    /// Grid options button, the region grid boxes and the canvas stay inside the window and apart; a
+    /// region moved and one drawn, with a grid box ticked, are saved; opened afresh the regions are
+    /// as left and the grid box is off (a grid is never saved).
+    func testStageEditorNarrowWindowSaveAndReopen() async throws {
+        let (rig, editor, sc) = try await openModes()
+        let window = try XCTUnwrap(editor.window)
+        window.setContentSize(StageEditorWindowController.minSize)
+        window.contentView?.layoutSubtreeIfNeeded()
+        editor.layoutCanvas()
+        let content = try XCTUnwrap(window.contentView).bounds
+        let reach: [NSView] = [editor.modeControl, editor.gridOptionsButton, editor.canvasScroll] + editor.gridChecks
+        for v in reach {
+            let f = frame(v, in: window)
+            XCTAssertTrue(content.contains(f), "\(v.accessibilityIdentifier()) \(f) inside \(content)")
+            if let c = v as? NSControl {
+                XCTAssertGreaterThanOrEqual(f.width + 0.5, c.fittingSize.width, "\(v.accessibilityIdentifier()) not cut")
+            }
+        }
+        let modeFrame = frame(editor.modeControl, in: window)
+        XCTAssertFalse(modeFrame.intersects(frame(editor.gridOptionsButton, in: window)), "switch and button apart")
+        XCTAssertFalse(modeFrame.intersects(frame(editor.canvasScroll, in: window)), "the switch is off the canvas")
+        editor.gridOptionsButton.performClick(nil)
+        XCTAssertTrue(editor.gridPopover.isShown, "Grid options opens at the least size")
+        editor.gridPopover.close()
+        // Move A, draw C, tick A's grid.
+        dragCanvas(editor, from: (480, 540), to: (1430, 540), snapping: false)
+        await editorSettled(sc, editor) { editor.regions[0].bounds.x == 950 }
+        editor.modeControl.selectedSegment = 1
+        editor.modeControl.performClick(nil)
+        dragCanvas(editor, from: (1000, 100), to: (1500, 400))
+        await editorSettled(sc, editor) { editor.regionRows.count == 3 }
+        editor.gridChecks[0].performClick(nil)
+        await editorSettled(sc, editor) { editor.canvas.regions[0].grid }
+        let left = editor.regions
+        XCTAssertEqual(left[2].bounds, RegionBounds(x: 1000, y: 100, width: 500, height: 300))
+        // Save, open a copy, look at it in an editor of its own.
+        let saved = FileManager.default.temporaryDirectory.appendingPathComponent("narrow-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: saved, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: saved) }
+        let first = saved.appendingPathComponent("A.openlab")
+        guard case .success = await rig.store.saveAs(path: first.path) else { return XCTFail("save") }
+        let copy = saved.appendingPathComponent("B.openlab")
+        try FileManager.default.copyItem(at: first, to: copy)
+        let reopened = Rig(engine: engine, workspace: try await engine.open(path: copy.path))
+        let connected = await reopened.connect()
+        XCTAssertTrue(connected)
+        let sc2 = WorkspaceSettingsWindowController(store: reopened.store)
+        addTeardownBlock { @MainActor in
+            sc2.close()
+            reopened.client.stop()
+        }
+        await sc2.present().value
+        let again = sc2.openStageEditor(ModelID(stageA))
+        again.presentsDialogs = false
+        await editorSettled(sc2, again) { again.regionRows.count == 3 }
+        XCTAssertEqual(again.regions.map(\.bounds), left.map(\.bounds), "moved and drawn regions as left")
+        XCTAssertEqual(again.regions.map(\.route), left.map(\.route))
+        XCTAssertEqual(again.gridChecks.map(\.state), [.off, .off, .off], "a grid is not saved")
+    }
+
     /// A stage with no region opens in Draw mode.
     func testStageEditorEmptyStageOpensInDrawMode() async throws {
         let (_, sc) = try await open(stages: [(stageA, "Cyc", 1920, 1080)])
