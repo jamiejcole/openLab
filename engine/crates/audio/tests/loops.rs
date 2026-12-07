@@ -448,11 +448,12 @@ fn devamps_while_a_loop_exit_plays_are_carried_out() {
     }
 }
 
-/// L-R5 with an integrated fade-out: a devamp out of vamp C while A's exit buffer still plays
-/// shortens the end below the fade's length, so the fade restarts from the gain the voice had
-/// (1.0: no end was known before) and still reaches silence on the last frame, never jumping.
+/// L-R5 with an integrated fade-out over the vamps: a devamp out of vamp C while A's exit buffer
+/// still plays. The fade-out follows the file frame played (QLab 5), so with each slice played
+/// once here every frame is at the fade's level by its file frame, through the exit buffer and
+/// both jumps, and it reaches silence on the last frame, never jumping.
 #[test]
-fn fade_out_stays_continuous_when_a_devamp_inside_a_loop_exit_shortens_the_end() {
+fn fade_out_follows_the_file_frame_when_a_devamp_inside_a_loop_exit_jumps() {
     let path = temp_file("level-exit.wav", &wav(&[0.5; 8_000], 1, SR, Pcm::F32));
     let info = probe(&path).unwrap().info;
     let (once, inf) = (Plays::Times(1), Plays::Infinite);
@@ -495,11 +496,16 @@ fn fade_out_stays_continuous_when_a_devamp_inside_a_loop_exit_shortens_the_end()
     assert!(h.wait_cuts(2, FAILSAFE).unwrap());
     assert!(h.wait_written(u64::MAX, FAILSAFE).unwrap());
     out.extend(render(&mut r, 9_000 - out.len()));
-    // Intro, one play of A, the bridge, one play of C, then the 4000-frame outro.
-    assert!(out[..4_000].iter().all(|&s| s == 0.5));
+    // Intro, one play of A, the bridge, one play of C, then the 4000-frame outro: output frame
+    // i plays file frame i. The fade-out's first frame (at full level) is file frame 1 999.
+    assert!(out[..2_000].iter().all(|&s| s == 0.5));
+    for (i, &s) in out.iter().enumerate().take(8_000).skip(2_000) {
+        let want = 0.5 * (1.0 - (i - 1_999) as f32 / 6_000.0);
+        assert!((s - want).abs() < 1e-6, "frame {i}: {s}, want {want}");
+    }
     assert_eq!(out[7_999], 0.0);
     assert!(out[8_000..].iter().all(|&s| s == 0.0));
-    let max_step = 0.5 / 4_000.0 * 1.01;
+    let max_step = 0.5 / 6_000.0 * 1.01;
     for i in 0..7_999 {
         let step = (out[i + 1] - out[i]).abs();
         assert!(step <= max_step, "step {step} at frame {i}");

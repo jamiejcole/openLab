@@ -88,6 +88,7 @@ fn snapshot() -> Snapshot {
             undo_name: None,
             redo_name: None,
             show_mode: false,
+            live_fade_preview: false,
         },
         workspace: workspace(vec![sample_cue(), cue(11, fade(10))]),
         cue_states: vec![CueStateEntry {
@@ -371,6 +372,31 @@ fn all_requests() -> Vec<(&'static str, Request)> {
         ),
         ("copy_media", Request::CopyMedia),
         (
+            "set_region_grids",
+            Request::SetRegionGrids {
+                stage: StageId(uuid::Uuid::from_u128(0x80)),
+                regions: vec![
+                    openlab_core::RegionId(uuid::Uuid::from_u128(0xa0)),
+                    openlab_core::RegionId(uuid::Uuid::from_u128(0xa1)),
+                ],
+                show: true,
+            },
+        ),
+        (
+            "set_grid_shade",
+            Request::SetGridShade {
+                stage: StageId(uuid::Uuid::from_u128(0x80)),
+                shade: openlab_core::stage_link::GridShade::Light,
+            },
+        ),
+        (
+            "set_grid_blends",
+            Request::SetGridBlends {
+                stage: StageId(uuid::Uuid::from_u128(0x80)),
+                blends: false,
+            },
+        ),
+        (
             "set_route_guides",
             Request::SetRouteGuides {
                 routes: vec![
@@ -420,6 +446,10 @@ fn all_requests() -> Vec<(&'static str, Request)> {
                     display: Some("37D8832A-2D66-02CA-B9F7-8F30A301B230".into()),
                 }],
             },
+        ),
+        (
+            "set_live_fade_preview",
+            Request::SetLiveFadePreview { on: true },
         ),
     ]
 }
@@ -1235,11 +1265,24 @@ fn fixtures() -> Vec<(String, Sample)> {
                     stage: StageId(uuid::Uuid::from_u128(0x80)),
                     panicked: false,
                     monitor: true,
+                    grids: vec![
+                        openlab_core::RegionId(uuid::Uuid::from_u128(0xa0)),
+                        openlab_core::RegionId(uuid::Uuid::from_u128(0xa1)),
+                    ],
+                    grid_shade: openlab_core::stage_link::GridShade::Light,
+                    grid_blends_off: true,
+                    mask_problem: Some("the file is missing".into()),
+                    mask_missing: true,
                 },
                 StageEntry {
                     stage: StageId(uuid::Uuid::from_u128(0x81)),
                     panicked: true,
                     monitor: false,
+                    grids: vec![],
+                    grid_shade: openlab_core::stage_link::GridShade::Dark,
+                    grid_blends_off: false,
+                    mask_problem: None,
+                    mask_missing: false,
                 },
             ],
         }),
@@ -1323,6 +1366,22 @@ fn fixtures() -> Vec<(String, Sample)> {
                 undo_name: None,
                 redo_name: None,
                 show_mode: false,
+                live_fade_preview: false,
+            },
+        }),
+    );
+    add(
+        "document_live_fade_preview",
+        server(ServerMessage::Document {
+            document: DocumentState {
+                path: None,
+                dirty: false,
+                can_undo: false,
+                can_redo: false,
+                undo_name: None,
+                redo_name: None,
+                show_mode: false,
+                live_fade_preview: true,
             },
         }),
     );
@@ -1337,6 +1396,7 @@ fn fixtures() -> Vec<(String, Sample)> {
                 undo_name: Some(StepName::RenameRoute),
                 redo_name: Some(StepName::AddRegion),
                 show_mode: true,
+                live_fade_preview: false,
             },
         }),
     );
@@ -1537,6 +1597,7 @@ fn fixtures() -> Vec<(String, Sample)> {
                 },
             ],
             waits: vec![],
+            patches: vec![],
         }),
     );
     // Loaded to a time: a Wait cue 4 s into its action, an Audio cue 2.5 s in at its file point.
@@ -1558,6 +1619,7 @@ fn fixtures() -> Vec<(String, Sample)> {
                 },
             ],
             waits: vec![],
+            patches: vec![],
         }),
     );
     // Pre-wait and post-wait countdowns; cue 12's Wait action runs beside its post-wait.
@@ -1584,6 +1646,39 @@ fn fixtures() -> Vec<(String, Sample)> {
                     remaining: 1.5,
                 },
             ],
+            patches: vec![],
+        }),
+    );
+    // A Fade cue aimed at patch 1 moves its master, an output, a crosspoint and a device output.
+    add(
+        "progress_patches",
+        server(ServerMessage::Progress {
+            items: vec![ProgressItem {
+                cue: cue_id(15),
+                elapsed: 1.0,
+                remaining: Some(2.0),
+                position: None,
+            }],
+            waits: vec![],
+            patches: vec![PatchLiveLevels {
+                patch: patch_id(1),
+                levels: vec![
+                    PatchLiveLevel::Master { db: -6.0 },
+                    PatchLiveLevel::Output {
+                        output: 1,
+                        db: -3.0,
+                    },
+                    PatchLiveLevel::Crosspoint {
+                        output: 0,
+                        device_output: 1,
+                        db: -120.0,
+                    },
+                    PatchLiveLevel::DeviceOutput {
+                        device_output: 0,
+                        db: 0.0,
+                    },
+                ],
+            }],
         }),
     );
     add(
@@ -2004,9 +2099,14 @@ fn fixtures() -> Vec<(String, Sample)> {
                         },
                     ],
                     stages: vec![StageEntry {
+                        grid_blends_off: false,
+                        mask_problem: None,
+                        mask_missing: false,
                         stage: StageId(uuid::Uuid::from_u128(0x80)),
                         panicked: false,
                         monitor: false,
+                        grids: vec![],
+                        grid_shade: openlab_core::stage_link::GridShade::Dark,
                     }],
                 }),
             }),
@@ -2132,6 +2232,7 @@ fn fixtures() -> Vec<(String, Sample)> {
                     skipped: 2,
                     matches: Vec::new(),
                     capped: false,
+                    masks: Vec::new(),
                 }))),
             }),
         }),
@@ -2153,6 +2254,10 @@ fn fixtures() -> Vec<(String, Sample)> {
                         file: "media/rain.wav".into(),
                     }],
                     capped: true,
+                    masks: vec![MaskMatch {
+                        stage: StageId(uuid::Uuid::from_u128(0x80)),
+                        files: vec!["masks/oval.png".into()],
+                    }],
                 }))),
             }),
         }),
@@ -2574,7 +2679,7 @@ fn every_message_type_and_variant_has_a_fixture() {
         }
     }
     assert_eq!(all_actions().len(), 25);
-    assert_eq!(all_requests().len(), 36);
+    assert_eq!(all_requests().len(), 40);
 }
 
 #[test]
@@ -3182,6 +3287,7 @@ fn progress_and_meters_are_sanitised_not_refused() {
             elapsed,
             remaining: remaining.unwrap_or(0.0),
         }],
+        patches: vec![],
     };
     let reread = |m: &ServerMessage| decode_server(&encode_server(m).unwrap()).unwrap();
     for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -0.001] {
@@ -3255,6 +3361,7 @@ fn progress_waits_are_optional_and_strict() {
         ServerMessage::Progress {
             items: vec![],
             waits: vec![],
+            patches: vec![],
         }
     );
     assert_eq!(encode_server(&decode_server(bare).unwrap()).unwrap(), bare);
@@ -4447,6 +4554,8 @@ fn sample_region() -> Region {
         y: 0,
         width: 960,
         height: 1080,
+        blend: Default::default(),
+        warp: None,
     }
 }
 
@@ -4614,6 +4723,14 @@ fn property_commands() -> Vec<(String, Command)> {
         WorkspaceSetting::NewCuesAutoLoad { value: true },
         WorkspaceSetting::CueListRowSize {
             value: RowSize::Large,
+        },
+        WorkspaceSetting::OpenCue {
+            on: true,
+            cue: Some(cue_id(5)),
+        },
+        WorkspaceSetting::CloseCue {
+            on: false,
+            cue: None,
         },
     ];
     let properties = [
@@ -4809,6 +4926,9 @@ fn property_commands() -> Vec<(String, Command)> {
         RouteProperty::GuideColour {
             value: Some(openlab_core::GuideColour([0xff, 0x82, 0x00])),
         },
+        RouteProperty::WarpKind {
+            value: WarpKind::Bezier,
+        },
     ] {
         out.push((
             format!("set_route_property_{}", tag(&property)),
@@ -4839,8 +4959,21 @@ fn property_commands() -> Vec<(String, Command)> {
             y: 0,
             width: 960,
             height: 540,
+            blend: None,
         },
         RegionProperty::Route { value: None },
+        RegionProperty::Warp {
+            value: Some({
+                let mut w = Warp::identity(1, 1);
+                w.points[3] = [800_000, 150_000];
+                w.straighten();
+                w
+            }),
+        },
+        RegionProperty::MeshSplits {
+            columns: 4,
+            rows: 2,
+        },
     ] {
         out.push((
             format!("set_region_property_{}", tag(&property)),
@@ -5355,6 +5488,7 @@ fn arb_request() -> impl Strategy<Value = Request> {
         ("[ -~]{1,20}", any::<u32>())
             .prop_map(|(device, frames)| Request::SetBufferSize { device, frames }),
         any::<bool>().prop_map(|on| Request::SetShowMode { on }),
+        any::<bool>().prop_map(|on| Request::SetLiveFadePreview { on }),
         (
             any::<u128>(),
             proptest::option::of(("[ -~]{1,20}", proptest::collection::vec(0u32..64, 0..8))),
@@ -5589,6 +5723,7 @@ fn a_partial_or_misspelt_key_map_is_bad_request() {
         "edit_post_wait",
         "cycle_continue",
         "toggle_flag",
+        "cycle_target_type",
     ];
     let all = |extra: &str| {
         let body: Vec<String> = keys.iter().map(|k| format!(r#""{k}":null"#)).collect();

@@ -984,6 +984,9 @@ fn routing_beyond_128_outputs_or_64_channels_is_dropped() {
         mode: Default::default(),
         geometry: Default::default(),
         path: Default::default(),
+        patch_levels: Default::default(),
+        target_patch: None,
+        target_type: Default::default(),
     };
     let mut ws = workspace(vec![cue(1, a), cue(2, f)]);
     ws.patches = vec![patch(1, 128)];
@@ -1057,6 +1060,9 @@ fn repeated_crosspoints_and_gang_members_are_removed() {
         mode: Default::default(),
         geometry: Default::default(),
         path: Default::default(),
+        patch_levels: Default::default(),
+        target_patch: None,
+        target_type: Default::default(),
     };
     let mut ws = workspace(vec![cue(1, a), cue(2, f)]);
     let repeated = |n, field, count| warning(n, IssueKind::DuplicateEntries { field, count });
@@ -1955,6 +1961,8 @@ fn region(n: u128, route: Option<u128>, bounds: (u32, u32, u32, u32)) -> Region 
         y: bounds.1,
         width: bounds.2,
         height: bounds.3,
+        blend: Default::default(),
+        warp: None,
     }
 }
 
@@ -2296,4 +2304,264 @@ fn a_text_cue_on_a_missing_stage_loads_with_a_warning() {
         loaded.warnings,
         vec![warning(1, IssueKind::StageMissing { stage: stage_id(1) })]
     );
+}
+
+/// A Fade and a Reset aimed at a patch (CT-10, CT-15): saved and reopened they keep their patch,
+/// also after the patch is renamed; a patch the file lacks warns and the cue keeps its id; a
+/// target type the file cannot read warns and loads aimed at a cue; patch levels past their
+/// limits are cut back with a warning.
+#[test]
+fn a_patch_aimed_fade_and_reset_load_and_save_and_bad_values_warn() {
+    let mut f = fade(1);
+    if let CueKind::Fade {
+        target_type,
+        target_patch,
+        patch_levels,
+        ..
+    } = &mut f
+    {
+        *target_type = TargetType::Patch;
+        *target_patch = Some(patch_id(1));
+        patch_levels.master_db = Some(-6.0);
+    }
+    let r = CueKind::Reset {
+        target: None,
+        target_type: TargetType::Patch,
+        target_patch: Some(patch_id(1)),
+    };
+    let mut ws = workspace(vec![sound(1), cue(2, f), cue(3, r)]);
+    ws.patches[0].name = "Renamed".into();
+    let loaded = load_show(&show_text(&ws)).unwrap();
+    assert_eq!(loaded.warnings, vec![]);
+    assert_eq!(
+        loaded.workspace, ws,
+        "renamed or not, the patch is found by its id"
+    );
+    let kind = |w: &Workspace, n| w.find_cue(cue_id(n)).unwrap().kind.clone();
+    assert_eq!(kind(&loaded.workspace, 2).target_patch(), Some(patch_id(1)));
+    assert_eq!(kind(&loaded.workspace, 3).target_patch(), Some(patch_id(1)));
+
+    // The patch gone: each cue on it warns, keeps its id (shown broken) and loads.
+    let mut gone = ws.clone();
+    gone.patches[0].id = patch_id(5);
+    let loaded = load_show(&show_text(&gone)).unwrap();
+    assert_eq!(
+        loaded.warnings,
+        vec![
+            warning(1, IssueKind::PatchMissing { patch: patch_id(1) }),
+            warning(2, IssueKind::PatchMissing { patch: patch_id(1) }),
+            warning(3, IssueKind::PatchMissing { patch: patch_id(1) }),
+        ]
+    );
+    assert_eq!(kind(&loaded.workspace, 2).target_patch(), Some(patch_id(1)));
+
+    // A target type name the file format does not have: aimed at its cue, with a warning.
+    let mut doc: serde_json::Value = serde_json::from_str(&show_text(&ws)).unwrap();
+    doc["workspace"]["cue_lists"][0]["cues"][1]["kind"]["target_type"] = "map".into();
+    let loaded = load_show(&doc.to_string()).unwrap();
+    assert_eq!(
+        loaded.warnings,
+        vec![warning(
+            2,
+            IssueKind::InvalidValue {
+                field: "target_type"
+            }
+        )]
+    );
+    assert_eq!(kind(&loaded.workspace, 2).target(), Some(cue_id(1)));
+    assert_eq!(kind(&loaded.workspace, 2).target_patch(), None);
+    // Saved again, it reloads with no warning.
+    let again = load_show(&show_text(&loaded.workspace)).unwrap();
+    assert_eq!(again.warnings, vec![]);
+
+    // Levels past their limits: cut back, with a warning.
+    let mut doc: serde_json::Value = serde_json::from_str(&show_text(&ws)).unwrap();
+    let levels = &mut doc["workspace"]["cue_lists"][0]["cues"][1]["kind"]["patch_levels"];
+    levels["master_db"] = serde_json::json!(90.0);
+    levels["output_db"] = serde_json::Value::Array(vec![serde_json::json!(-3.0); 200]);
+    let loaded = load_show(&doc.to_string()).unwrap();
+    assert!(!loaded.warnings.is_empty());
+    assert!(loaded.warnings.iter().all(|w| w.cue_id == Some(cue_id(2))));
+    let CueKind::Fade { patch_levels, .. } = kind(&loaded.workspace, 2) else {
+        panic!("not a fade");
+    };
+    assert!(patch_levels.master_db.unwrap() <= 12.0);
+    assert!(patch_levels.output_db.len() <= 128);
+    let again = load_show(&show_text(&loaded.workspace)).unwrap();
+    assert_eq!(again.warnings, vec![]);
+}
+
+/// VID-09 "Manual blend widths" (the show file path): a blend wider than its region, a blend
+/// gamma out of range and a mask path that cannot be one load with one warning each, the width
+/// cut to the region, the gamma within range and the mask dropped; good values load as saved.
+#[test]
+fn bad_blends_gamma_and_mask_in_a_file_load_repaired_with_a_warning_each() {
+    let mut ws = workspace(vec![]);
+    ws.routes = vec![route(1, 1920, 1080)];
+    let mut good = stage(1, 3400, 1080);
+    let mut a = region(1, Some(1), (0, 0, 1920, 1080));
+    a.blend = EdgeBlend {
+        auto: false,
+        top: 0,
+        left: 0,
+        right: 200,
+        bottom: 0,
+    };
+    good.regions = vec![a];
+    good.blend_gamma = BlendGamma(1.6);
+    good.mask = Some(MediaRef::new("masks/oval.png"));
+    let mut bad = stage(2, 1920, 1080);
+    let mut b = region(2, Some(1), (0, 0, 1000, 500));
+    b.blend = EdgeBlend {
+        auto: false,
+        top: 501,
+        left: 4000,
+        right: 0,
+        bottom: 0,
+    };
+    bad.regions = vec![b];
+    bad.blend_gamma = BlendGamma(0.0);
+    bad.mask = Some(MediaRef::new(""));
+    ws.stages = vec![good.clone(), bad];
+    let loaded = load_show(&show_text(&ws)).unwrap();
+    let w = &loaded.workspace;
+    assert_eq!(w.stages[0], good, "good values load as saved");
+    let repaired = &w.stages[1];
+    assert_eq!(repaired.regions[0].blend.sides(), [500, 1000, 0, 0]);
+    assert_eq!(repaired.blend_gamma, BlendGamma(MIN_BLEND_GAMMA));
+    assert_eq!(repaired.mask, None);
+    let sid = StageId(uuid::Uuid::from_u128(2));
+    let got: Vec<IssueKind> = loaded.warnings.iter().map(|w| w.kind.clone()).collect();
+    assert_eq!(
+        got,
+        [
+            IssueKind::StageBlendGamma { stage: sid },
+            IssueKind::StageMask { stage: sid },
+            IssueKind::RegionBlend {
+                region: RegionId(uuid::Uuid::from_u128(2)),
+            },
+        ]
+    );
+    // A gamma that is not a number at all refuses nothing else: JSON has no NaN, so a string
+    // there is a wrong type, as for every other number of a stage.
+    let text = show_text(&ws);
+    assert!(text.contains("\"blend_gamma\":0.0"), "{text}");
+    let text = text.replace("\"blend_gamma\":0.0", "\"blend_gamma\":\"x\"");
+    assert!(load_show(&text).is_err());
+}
+
+/// VID-08: a show file warping more regions than a workspace may opens with the first
+/// `MAX_WARPED_REGIONS` warped and each one past them unwarped with a warning.
+#[test]
+fn warped_regions_past_the_workspace_limit_are_unwarped_with_a_warning() {
+    let mut ws = workspace(vec![]);
+    ws.routes = vec![route(1, 1920, 1080)];
+    let mut pin = Warp::identity(1, 1);
+    pin.points[3] = [800_000, 150_000];
+    pin.straighten();
+    let per = MAX_REGIONS as u128;
+    let stages = (MAX_WARPED_REGIONS as u128).div_ceil(per) + 1;
+    ws.stages = (0..stages)
+        .map(|s| {
+            let mut stage = stage(1000 + s, 1920, 1080);
+            stage.regions = (0..per)
+                .map(|n| {
+                    let mut r = region(s * per + n + 1, Some(1), (0, 0, 1920, 1080));
+                    r.warp = Some(pin.clone());
+                    r
+                })
+                .collect();
+            stage
+        })
+        .collect();
+    let total = ws.stages.len() * MAX_REGIONS;
+    let loaded = load_show(&show_text(&ws)).unwrap();
+    let regions: Vec<&Region> = loaded
+        .workspace
+        .stages
+        .iter()
+        .flat_map(|s| &s.regions)
+        .collect();
+    assert_eq!(regions.len(), total);
+    assert!(
+        regions[..MAX_WARPED_REGIONS]
+            .iter()
+            .all(|r| r.warp == Some(pin.clone()))
+    );
+    assert!(
+        regions[MAX_WARPED_REGIONS..]
+            .iter()
+            .all(|r| r.warp.is_none())
+    );
+    let unwarped = (loaded.warnings.iter())
+        .filter(|w| matches!(w.kind, IssueKind::RegionWarp { .. }))
+        .count();
+    assert_eq!(unwarped, total - MAX_WARPED_REGIONS);
+}
+
+/// VID-08: a show file whose warps are damaged opens: a warp of the wrong shape or type, one
+/// whose numbers are out of range, an unknown warp type, and warps past the workspace's limit
+/// are each dropped (the region unwarped) or repaired with a warning; a good warp and the route's
+/// kind are kept through save and reopen.
+#[test]
+fn a_damaged_warp_in_a_file_is_dropped_with_a_warning_and_the_show_opens() {
+    let mut ws = workspace(vec![]);
+    let mut linear = route(1, 1920, 1080);
+    linear.warp = WarpKind::Linear;
+    ws.routes = vec![linear, route(2, 1920, 1080)];
+    let mut s = stage(1, 1920, 1080);
+    let mut good = Warp::identity(2, 1);
+    good.points[3] = [600_000, 100_000];
+    good.straighten();
+    s.regions = (0..10u128)
+        .map(|n| region(n + 1, Some(1), (0, 0, 1920, 1080)))
+        .collect();
+    s.regions[0].warp = Some(good.clone());
+    // Regions 6 to 10 each at the finest mesh: the fifth of them is past the limit.
+    for r in &mut s.regions[5..] {
+        r.warp = Some(Warp::identity(32, 32));
+    }
+    ws.stages = vec![s];
+    let mut file: serde_json::Value = serde_json::from_str(&show_text(&ws)).unwrap();
+    let regions = file["workspace"]["stages"][0]["regions"]
+        .as_array_mut()
+        .unwrap();
+    regions[1]["warp"] = serde_json::json!({"columns": 3, "rows": 1, "points": []});
+    regions[2]["warp"] = serde_json::json!("bent");
+    regions[3]["warp"] = serde_json::json!({"columns": 1, "rows": 1, "points": [[-5, 0]]});
+    regions[4]["warp"] =
+        serde_json::json!({"columns": 1, "rows": 1, "points": vec![[2_000_000u32, 0]; 16]});
+    file["workspace"]["routes"][1]["warp"] = serde_json::json!("spherical");
+    let loaded = load_show(&file.to_string()).unwrap();
+    let w = &loaded.workspace;
+    let regions = &w.stages[0].regions;
+    assert_eq!(regions[0].warp, Some(good), "the good warp is kept");
+    for r in &regions[1..5] {
+        assert_eq!(r.warp, None);
+    }
+    assert!(regions[5..9].iter().all(|r| r.warp.is_some()));
+    assert_eq!(regions[9].warp, None, "past the limit");
+    assert_eq!(w.routes[0].warp, WarpKind::Linear);
+    assert_eq!(w.routes[1].warp, WarpKind::Perspective);
+    let sid = StageId(uuid::Uuid::from_u128(1));
+    let gid = |n| RegionId(uuid::Uuid::from_u128(n));
+    let got: Vec<IssueKind> = loaded.warnings.iter().map(|w| w.kind.clone()).collect();
+    let mut expected: Vec<IssueKind> = [2, 3, 4, 5, 10]
+        .into_iter()
+        .map(|n| IssueKind::RegionWarp {
+            stage: sid,
+            region: gid(n),
+        })
+        .collect();
+    expected.push(IssueKind::RouteWarp {
+        route: RouteId(uuid::Uuid::from_u128(2)),
+    });
+    assert_eq!(got.len(), expected.len(), "{got:?}");
+    for kind in expected {
+        assert!(got.contains(&kind), "{kind:?} in {got:?}");
+    }
+    // Saved and reopened: the same warps and kinds, nothing to repair.
+    let again = load_show(&save_show(w).unwrap()).unwrap();
+    assert!(again.warnings.is_empty(), "{:?}", again.warnings);
+    assert_eq!(&again.workspace, w);
 }

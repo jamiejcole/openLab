@@ -32,6 +32,10 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
     let preWaitField = NSTextField()
     let postWaitField = NSTextField()
     let targetField = TargetField()
+    /// A Fade or Reset cue's target type: its cue, or an output patch (CT-10, CT-15).
+    let targetTypePopup = NSPopUpButton()
+    /// The output patch a Fade or Reset cue aimed at a patch acts on, shown in place of the cue number.
+    let targetPatchPopup = NSPopUpButton()
     /// A file cue's Target, drawn as a path (shown in place of `targetField` while the cue has a file).
     let targetPath = TargetPathControl()
     /// The tab the user last chose on a cue of each type, for the session (QLab 5 keeps one per cue
@@ -123,6 +127,9 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
     /// one is selected.
     let timeLoops = TimeLoopsPanel()
     var timeLoopsItem: NSTabViewItem?
+    /// The same tab while several Audio or Video cues are selected: the play count alone.
+    let batchLoops = BatchPlayControls()
+    var batchLoopsItem: NSTabViewItem?
     /// A levels or fade edit sends only its changed `kind_fields`, but is built from the kind as the
     /// previous unanswered edit left it, so those fields start from what was sent (as `pendingTriggers`).
     var pendingKinds: [ModelID: JSONValue] = [:]
@@ -209,6 +216,7 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
     /// Sends a transport action (set by the window controller).
     var onTransport: ((TransportAction) -> Void)?
     private var connectionSub: AnyCancellable?
+    private var liveFadeSub: AnyCancellable?
 
     /// Show Mode (SM-01): every control is read-only and every edit path refuses, so a stray key
     /// or click during a performance cannot change the show.
@@ -468,14 +476,33 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         jumpTargetButton.isHidden = true
         targetNote.isHidden = true
         targetField.onDoubleClick = { [weak self] in self?.chooseClicked() }
+        // Cue or Patch before the target, then the patch in the place of the number (QLab 5's Basics).
+        targetTypePopup.setAX(AX.inspectorTargetType, label: loc("inspector.targetType"))
+        targetPatchPopup.setAX(AX.inspectorTargetPatch, label: loc("inspector.targetPatch"))
+        for p in [targetTypePopup, targetPatchPopup] {
+            p.controlSize = .small
+            p.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+            p.target = self
+            p.action = #selector(popupChanged(_:))
+            p.isHidden = true
+            p.setContentHuggingPriority(.required, for: .horizontal)
+        }
+        for key in ["inspector.targetType.cue", "inspector.targetType.patch"] {
+            targetTypePopup.menu?.addItem(NSMenuItem(title: loc(key), action: nil, keyEquivalent: ""))
+        }
+        targetTypePopup.setContentCompressionResistancePriority(.required, for: .horizontal)
+        // A long patch name truncates before it widens the inspector.
+        targetPatchPopup.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        targetPatchPopup.widthAnchor.constraint(greaterThanOrEqualToConstant: 90).isActive = true
+        targetPatchPopup.widthAnchor.constraint(lessThanOrEqualToConstant: 220).isActive = true
         targetPath.configure(id: "inspector-target-path", label: loc("cuelist.col.target")) { [weak self] in
             self?.chooseClicked()
         }
         configureRevealButton(revealTargetButton, id: "inspector-target-reveal")
         let targetRow = NSStackView(
             views: [
-                targetField, targetPath.box, targetNote, clearTargetButton, jumpTargetButton, revealTargetButton,
-                chooseButton,
+                targetTypePopup, targetPatchPopup, targetField, targetPath.box, targetNote, clearTargetButton,
+                jumpTargetButton, revealTargetButton, chooseButton,
             ])
         targetRow.spacing = 6
         // The borderless 16 pt glyph buttons sit closer to what follows them, so the row (and the
@@ -564,6 +591,7 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
             timecodeItem,
         ]
             + [modeItem, loadTimeItem, levelsItem, curveItem, fadeLevelsItem, timeLoopsItem].compactMap({ $0 })
+            + [batchLoopsItem].compactMap({ $0 })
         {
             if let id = i.identifier as? String { tabItems[id] = i }
         }
@@ -642,6 +670,9 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         }
         connectionSub = store.$connectionState.sink { [weak self] state in  // willSet: use the emitted value
             MainActor.assumeIsolated { self?.updatePreviewButton(connected: state == .connected) }
+        }
+        liveFadeSub = store.$liveFadePreview.sink { [weak self] on in
+            MainActor.assumeIsolated { self?.showLiveFadePreview(on) }
         }
         // The output-format line follows the devices the engine has open (willSet: use the emitted
         // value); a device coming or going also moves the patches' devices.
@@ -1204,17 +1235,36 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         onChooseFile?(cue.id)
     }
 
+    /// A Fade's Preview buttons stand for the workspace's live fade preview (QLab 5 manual pp. 199,
+    /// 246): off they show a red outline and a cross, on they are plain.
+    func showLiveFadePreview(_ on: Bool) {
+        for button in [fadePreviewButton, fadeGeometry.previewButton] {
+            button.image = on ? nil : NSImage(systemSymbolName: "xmark", accessibilityDescription: nil)
+            button.imagePosition = on ? .noImage : .imageLeading
+            button.wantsLayer = true
+            button.layer?.borderColor = NSColor.systemRed.cgColor
+            button.layer?.borderWidth = on ? 0 : 1.5
+            button.layer?.cornerRadius = 5
+            button.toolTip = loc(on ? "inspector.preview.tip.on" : "inspector.preview.tip.off")
+            button.setAccessibilityValue(on ? "1" : "0")
+        }
+    }
+
     @objc func previewClicked() {
         guard let id = cue?.id else { return }
-        // A Fade's preview runs it on its target now; the playhead stays where it is.
-        if cue?.kindType == "fade" { return onTransport?(.start(cue: id)) ?? () }
+        // A Fade's Preview button is the live fade preview switch; it runs nothing.
+        if cue?.kindType == "fade" {
+            store.setLiveFadePreview(!store.liveFadePreview)
+            return
+        }
         onTransport?(store.previewing.contains(id) ? .stopPreview(cue: id) : .preview(cue: id))
     }
 
     private var lockedControls: [NSControl] {
         groupModeRadios + [
             numberField, nameField, preWaitField, postWaitField, durationField, loadTimeField, newTargetField,
-            targetField, hotkeyField, hotkeyClear, chooseButton, clearTargetButton, devampStartNextCheck,
+            targetField, targetTypePopup, targetPatchPopup, hotkeyField, hotkeyClear, chooseButton,
+            clearTargetButton, devampStartNextCheck,
             devampStopCheck,
             devampModePopup, networkPatchPopup, outputPatchPopup, editPatchButton, networkMessageField,
             networkSendButton, videoIO.stagePopup, videoIO.clearButton, videoIO.trackPopup,
@@ -1241,6 +1291,7 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         fadeSettings.isLocked = isLocked
         fadeGeometry.isLocked = isLocked
         timeLoops.isLocked = isLocked
+        batchLoops.isLocked = isLocked
         geometry.isLocked = isLocked
         textPanel.isLocked = isLocked
         timecodePanel.isLocked = isLocked
@@ -1508,6 +1559,31 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
             sendEach(key: "second") { .setProperty($0.id, .secondTrigger(Self.secondTriggers[i])) }
         } else if sender === continuePopup, Self.continueModes.indices.contains(i) {
             sendEach(key: "continue") { .setProperty($0.id, .continueMode(Self.continueModes[i])) }
+        } else if sender === targetTypePopup {
+            aimTargets(atPatch: i == 1)
+        } else if sender === targetPatchPopup, let id = sender.selectedItem?.representedObject as? String {
+            let fields = PatchTarget.aim(at: ModelID(id))
+            sendEach(key: "targetPatch") { PatchTarget.takesPatch($0) ? .setProperty($0.id, .kindFields(fields)) : nil }
+        }
+    }
+
+    /// The target-type pop-up: every Fade or Reset cue shown aimed at a patch (its own when the
+    /// workspace still has it, else the first) or back at its cue, which it kept. With no patch in the
+    /// workspace nothing changes and the message line says why.
+    private func aimTargets(atPatch: Bool) {
+        guard let model = store.model else { return }
+        var noPatch = false
+        sendEach(key: "targetType") { cue in
+            guard PatchTarget.takesPatch(cue), PatchTarget.isPatch(cue) != atPatch else { return nil }
+            guard let fields = atPatch ? PatchTarget.toPatch(cue, model: model) : PatchTarget.aimAtCue else {
+                noPatch = true
+                return nil
+            }
+            return .setProperty(cue.id, .kindFields(fields))
+        }
+        if noPatch {
+            messageLabel.stringValue = loc("cuelist.target.noPatch")
+            render()
         }
     }
 

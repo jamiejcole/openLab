@@ -304,24 +304,37 @@ extension VideoCueTests {
 
     // MARK: Flow 9
 
-    /// The Fade can be previewed, as an audio Fade can: Preview on its Geometry tab runs it on its
-    /// playing target now, and the playhead stays where it is.
-    func testTheFadeCanBePreviewedAsAnAudioFadeCan() async throws {
+    /// Live fade preview on (its Preview button on the Geometry tab), a Video cue playing: opacity
+    /// edited in the Fade's Geometry tab is seen on the stage at once, with the Fade not run; with
+    /// it off the same edit waits for the Fade.
+    func testWithLiveFadePreviewOnAnOpacityEditedInTheFadeIsSeenOnThePlayingPictureAtOnce() async throws {
         try await openVideoShow()
         let id = try await fade(on: Self.still, seconds: 0.5)
         tick(fg.opacityCheck)
-        try typeInto(fg.opacityField, "0")
         await soon { self.fadeGeometry(id).fadeOpacity }
         try await perform(.startSelected, on: Self.still)
         try await play(0.2)
         try await show(id, tab: "fadeGeometry")
         let playhead = store.playheads
+        let before = try await red()
+        XCTAssertGreaterThan(before, 0)
+        // Off: an edit changes nothing on the stage.
+        try typeInto(fg.opacityField, "0")
+        await soon { self.fadeGeometry(id).opacity == 0 }
+        try await play(0.3)
+        let off = try await red()
+        XCTAssertEqual(off, before, "off: the picture is as it was")
+        // On: the next edit is seen at once.
         XCTAssertTrue(fg.previewButton.isEnabled)
         press(fg.previewButton)
-        await sync()
-        try await play(0.7)
-        let red14699 = try await red()
-        XCTAssertEqual(red14699, 0, "the Fade ran on its target")
+        await soon { self.store.liveFadePreview }
+        try typeInto(fg.opacityField, "1")
+        try await play(0.3)
+        try typeInto(fg.opacityField, "0")
+        await soon { self.fadeGeometry(id).opacity == 0 }
+        try await play(0.3)
+        let seen = try await red()
+        XCTAssertEqual(seen, 0, "on: the picture followed the edit")
         XCTAssertEqual(store.playheads, playhead, "the playhead did not move")
     }
 

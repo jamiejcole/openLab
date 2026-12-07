@@ -45,6 +45,9 @@ fn fade_on_idle(n: u128, target: u128, seconds: f64) -> openlab_core::Cue {
             mode: Default::default(),
             geometry: Default::default(),
             path: Default::default(),
+            patch_levels: Default::default(),
+            target_patch: None,
+            target_type: Default::default(),
         },
     )
 }
@@ -54,7 +57,7 @@ type Report = (Vec<ProgressItem>, Vec<WaitProgress>);
 fn reports(msgs: &[ServerMessage]) -> Vec<Report> {
     msgs.iter()
         .filter_map(|m| match m {
-            ServerMessage::Progress { items, waits } => Some((items.clone(), waits.clone())),
+            ServerMessage::Progress { items, waits, .. } => Some((items.clone(), waits.clone())),
             _ => None,
         })
         .collect()

@@ -257,6 +257,13 @@ pub enum StageEvent {
     MonitorClosed {
         stage: StageId,
     },
+    /// The stage's mask is in use (`None`) or why it could not be (`FromStage::MaskStatus`).
+    MaskStatus {
+        stage: StageId,
+        problem: Option<String>,
+        /// The problem is that the file is not there.
+        missing: bool,
+    },
     /// Test support: a probe's answer.
     #[cfg(feature = "test-support")]
     Probed {
@@ -828,6 +835,23 @@ impl Supervisor {
                 return;
             }
             FromStage::MonitorClosed { stage } => StageEvent::MonitorClosed { stage },
+            FromStage::MaskStatus { stage, .. }
+                if !self
+                    .stages
+                    .as_ref()
+                    .is_some_and(|s| s.stages.iter().any(|o| o.id == stage)) =>
+            {
+                return;
+            }
+            FromStage::MaskStatus {
+                stage,
+                problem,
+                missing,
+            } => StageEvent::MaskStatus {
+                stage,
+                problem,
+                missing,
+            },
             FromStage::PictureOpened { picture } => StageEvent::PictureOpened { picture },
             FromStage::PictureFailed { picture, reason } => {
                 StageEvent::PictureFailed { picture, reason }

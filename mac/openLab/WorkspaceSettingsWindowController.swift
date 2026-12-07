@@ -40,6 +40,19 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
                 NSButton(radioButtonWithTitle: loc("settings.general.rowSize.\($0.rawValue)"), target: nil, action: nil)
             )
         })
+    /// The two start-cue rows (QLab 5, General): a tick and the cue's number each, and a line under the
+    /// row that says what is wrong with the cue it names.
+    let openCueCheck = NSButton(checkboxWithTitle: loc("settings.general.openCue"), target: nil, action: nil)
+    let openCueField = SettingsField(key: "openCue")
+    let closeCueCheck = NSButton(checkboxWithTitle: loc("settings.general.closeCue"), target: nil, action: nil)
+    let closeCueField = SettingsField(key: "closeCue")
+    let openCueLine = NSTextField(wrappingLabelWithString: "")
+    let closeCueLine = NSTextField(wrappingLabelWithString: "")
+    /// Rows ticked whose number has not been given yet: the tick is only the operator's, nothing is
+    /// stored until a cue is named.
+    var startCuesAwaitingNumber: Set<StartCue> = []
+    /// The rows of the lines under the two start-cue rows, hidden while they are empty.
+    var startCueLineRows: [NSGridRow] = []
     // Audio: the patch table (`+Audio`) and the volume limits beside it.
     let maxLimitField = SettingsField(key: "limitMax")
     let minLimitField = SettingsField(key: "limitMin")
@@ -456,6 +469,7 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
         }
         show(autoNumberField)
         renderSwitches()
+        renderStartCues()
     }
 
     /// Draws a field with what was sent from it and not answered yet, else with the engine's value.
@@ -519,6 +533,13 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
         guard edits.refusedSince(mark) || !paneRefusal.isEmpty else { return true }
         if window?.isVisible == true || returnsOnRefusal { bringBack(model.message ?? paneRefusal) }
         return false
+    }
+
+    /// Commits a start-cue number still being typed. What a close or quit asks depends on it, so it is
+    /// taken before they look; other typed settings wait until nothing has cancelled the close or quit.
+    func commitStartCueEdits() async -> Bool {
+        guard let field = fieldWithCaret, field === openCueField || field === closeCueField else { return true }
+        return await commitPendingEdits()
     }
 
     /// The text field that holds the caret.
@@ -599,6 +620,7 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
             }
         } else if !edits.isWaiting(field.key) {
             edits.forgetRefusal(of: field.key)
+            startCueFieldLeftEmpty(field)
         }
         // The caret has left: rows that waited for it are drawn, once the editing has ended.
         DispatchQueue.main.async { [weak self] in MainActor.assumeIsolated { self?.redraw() } }

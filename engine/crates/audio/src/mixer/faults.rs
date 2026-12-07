@@ -140,6 +140,7 @@ impl Stage {
             CommandKind::SetPatchRouting { patch, .. } | CommandKind::SnapPatch { patch } => {
                 Stage::Patch(usize::from(*patch))
             }
+            CommandKind::RampPatch(r) => Stage::Patch(usize::from(r.patch)),
             CommandKind::SetMaster { .. } => Stage::Master,
         }
     }

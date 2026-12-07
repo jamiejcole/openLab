@@ -52,7 +52,7 @@ The mixer renders voices into the device buffer on the audio thread. The control
 |---|---|---|
 | a voice's render (pool index) | nothing more; the window resets when the slot plays another voice | finished with `FinishReason::Faulted` (start goes back, meters flush, `faulted_voices` counts it) |
 | applying a command to a voice | the command is gone; the voice, in whatever state, is finished `Faulted` at once | none |
-| a patch matrix (mixing its bus, `SetPatchRouting`, `SnapPatch`) | every gain 0, bus cleared; `StageFaulted { Patch(k) }` | disabled: not mixed (its voices play on unheard), routing commands ignored |
+| a patch matrix (mixing its bus, `SetPatchRouting`, `RampPatch`, `SnapPatch`) | every gain 0, bus cleared; `StageFaulted { Patch(k) }` | disabled: not mixed (its voices play on unheard), routing commands ignored |
 | a device output (master applied, meter peak) | nothing to reset; `StageFaulted { Output(o) }` | disabled: silent |
 | the master (or `SetMaster`) | gain to unity, so one fault costs one block; `StageFaulted { Master }` | disabled: bypassed at unity, `SetMaster` ignored |
 | the meter flush | the block's peaks dropped; `StageFaulted { Meters }` | disabled: meters no longer published |
@@ -112,8 +112,7 @@ The mixer renders voices into the device buffer on the audio thread. The control
 - `OutPoint`: `play_frames` played, the slice table's last play ended, or a devamp stop.
   - **`EndAt { voice, entry, frames }`** (its cue's end time moved while it plays): entry `entry` becomes the table's last, `frames` long. A voice already past that point (or `frames` 0) ends on its next frame, so a paused one ends on the sample it resumes on.
     - Only an entry played once changes length and only the last one grows; anything else is ignored. A grown entry needs its disk stream told the same (`StreamHandle::set_end`, skill `audio-streaming`), or the voice underruns at the old end.
-    - Truncating the table keeps its memory (nothing freed on the audio thread). A change of its frames left restarts the fade-out by the one rule (`fade_out_restart`, reference `signal-and-curves`), as a devamp's jump does: from the gain the voice has, never a step.
-    - Every `EndAt` a playing voice takes is answered with `Event::Refaded` (its restart, changed or not); every devamp jump into a later slice sends one too.
+    - Truncating the table keeps its memory (nothing freed on the audio thread). The built-in fade-out follows the new end by file position, gliding there over the de-zipper length so the gain never steps (reference `signal-and-curves`, integrated fades).
 - `Stopped`: `StopVoice` with `fade.frames == 0` cuts on sample `at`. With a fade the stop gain ramps to 0, finishing at `at + fade.frames`, the first sample where it is exactly 0. Nothing after that is read or counted as underrun.
 
 **Underrun** (source short and not ended): missing frames are silence, counted in `underrun_frames`; one `Event::Underrun { at }` per episode, at the first missing frame. Missing frames are not skipped: the voice resumes where it left off, so fades stay aligned with the audio. The first block read in full after an episode sends `Event::UnderrunEnded { at, frames }`: from `at` the voice plays on `frames` later than planned (a Video cue's picture follows it).
@@ -147,5 +146,5 @@ If the event queue is full, `UnderrunEnded` is sent again each block until taken
 - **Dating.** A `ResumeVoice` dated earlier than its `PauseVoice` applies first, to a voice not paused yet, and is ignored; the voice then stays paused, silent, under its old id until another resume.
 
 ## Reference files
-- `references/signal-and-curves.md`: read when touching `gain.rs`, the signal-path formula, routing commands (`Ramp`, `SetPatchRouting`, `SnapPatch`, `MoveVoice`, `SetMaster`), de-zipper, ganging, fade curves, integrated fades, or when a core/Swift copy of the curve maths must stay in sync.
+- `references/signal-and-curves.md`: read when touching `gain.rs`, the signal-path formula, routing commands (`Ramp`, `SetPatchRouting`, `RampPatch`, `SnapPatch`, `MoveVoice`, `SetMaster`), de-zipper, ganging, fade curves, integrated fades, or when a core/Swift copy of the curve maths must stay in sync.
 - `references/meters-and-budget.md`: read when touching `meter.rs`, `read_*_meters_into`, xrun counting, `offline.rs`, or `tests/cpu_budget.rs` and the CPU gate.

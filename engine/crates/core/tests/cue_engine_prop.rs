@@ -343,7 +343,11 @@ fn build(specs: &[Spec]) -> Vec<Cue> {
                 target,
                 load_to_time: f64::from(s.post) * 0.4,
             },
-            9 => CueKind::Reset { target },
+            9 => CueKind::Reset {
+                target,
+                target_patch: None,
+                target_type: Default::default(),
+            },
             10 | 23 | 24 => CueKind::Devamp {
                 target,
                 start_next_cue: s.flag,
@@ -387,6 +391,9 @@ fn build(specs: &[Spec]) -> Vec<Cue> {
                     ..FadeGeometry::default()
                 }),
                 path: Default::default(),
+                patch_levels: Default::default(),
+                target_patch: None,
+                target_type: Default::default(),
             },
             _ => CueKind::Group {
                 mode: group_mode(s.group_mode),
@@ -419,6 +426,9 @@ fn build(specs: &[Spec]) -> Vec<Cue> {
                     mode: Default::default(),
                     geometry: Default::default(),
                     path: Default::default(),
+                    patch_levels: Default::default(),
+                    target_patch: None,
+                    target_type: Default::default(),
                 },
                 29 | 40 => CueKind::Stop {
                     target: Some(cue_id(sound)),
@@ -3734,7 +3744,7 @@ proptest! {
             0 => CueKind::Wait { duration: action },
             1 => CueKind::Memo,
             2 => CueKind::Reset {
-                target: Some(cue_id(2)),
+                target: Some(cue_id(2)), target_patch: None, target_type: Default::default(),
             },
             _ => CueKind::Fade {
                 target: Some(cue_id(2)),
@@ -3749,7 +3759,7 @@ proptest! {
                 stop_target_when_done: false,
                 mode: Default::default(),
                 geometry: Default::default(),
-                path: Default::default(),
+                path: Default::default(), patch_levels: Default::default(), target_patch: None, target_type: Default::default(),
             },
         };
         let timed = matches!(kind, CueKind::Wait { .. } | CueKind::Fade { .. });

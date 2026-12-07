@@ -1050,6 +1050,100 @@ fn the_general_switches_are_workspace_settings_with_undo() {
     assert_eq!(ws, before);
 }
 
+/// The open and close cues are stored by cue id (Workspace Settings, General; manual p. 100):
+/// only a cue the workspace has can be set, a tick needs a cue, unticking keeps the cue (QLab keeps
+/// the number beside an empty box), a new number keeps the link, one undo step undoes the row, and
+/// a cue deleted later stays named, can be unticked, and comes back with an undo of the delete.
+#[test]
+fn the_open_and_close_cues_are_stored_by_id_and_survive_renumbering_and_delete_undo() {
+    let mut ws = workspace(vec![memo(1), memo(2)]);
+    let before = ws.clone();
+    let mut history = History::new();
+    let open = |on, cue: Option<u128>| Command::SetWorkspaceSetting {
+        setting: WorkspaceSetting::OpenCue {
+            on,
+            cue: cue.map(cue_id),
+        },
+    };
+    assert!(matches!(
+        history.execute(&mut ws, open(true, Some(9))),
+        Err(CommandError::CueNotFound(_))
+    ));
+    assert!(matches!(
+        history.execute(&mut ws, open(false, Some(9))),
+        Err(CommandError::CueNotFound(_))
+    ));
+    assert!(matches!(
+        history.execute(&mut ws, open(true, None)),
+        Err(CommandError::InvalidValue(_))
+    ));
+    assert_eq!(
+        ws, before,
+        "a cue the workspace lacks, or a tick without a cue, is refused"
+    );
+    history.execute(&mut ws, open(true, Some(1))).unwrap();
+    history
+        .execute(
+            &mut ws,
+            Command::SetWorkspaceSetting {
+                setting: WorkspaceSetting::CloseCue {
+                    on: true,
+                    cue: Some(cue_id(2)),
+                },
+            },
+        )
+        .unwrap();
+    let s = &ws.settings;
+    assert_eq!((s.open_cue_on, s.open_cue), (true, Some(cue_id(1))));
+    assert_eq!((s.close_cue_on, s.close_cue), (true, Some(cue_id(2))));
+    // Unticking keeps the cue; ticking again brings it back as it was.
+    history.execute(&mut ws, open(false, Some(1))).unwrap();
+    assert_eq!(
+        (ws.settings.open_cue_on, ws.settings.open_cue),
+        (false, Some(cue_id(1)))
+    );
+    history.execute(&mut ws, open(true, Some(1))).unwrap();
+    // A new number does not move the link.
+    history
+        .execute(
+            &mut ws,
+            Command::SetCueNumbers {
+                numbers: vec![NumberAssignment {
+                    id: cue_id(1),
+                    number: Some("77".into()),
+                }],
+            },
+        )
+        .unwrap();
+    assert_eq!(ws.settings.open_cue, Some(cue_id(1)));
+    // Deleting the cue leaves the id named; ticking it again is refused, unticking is not, and
+    // undoing those brings the cue back under it, ticked.
+    history
+        .execute(&mut ws, Command::RemoveCue { id: cue_id(1) })
+        .unwrap();
+    assert_eq!(ws.settings.open_cue, Some(cue_id(1)));
+    assert!(ws.find_cue(cue_id(1)).is_none());
+    history.execute(&mut ws, open(false, Some(1))).unwrap();
+    assert!(matches!(
+        history.execute(&mut ws, open(true, Some(1))),
+        Err(CommandError::CueNotFound(_))
+    ));
+    assert!(history.undo(&mut ws).unwrap());
+    assert!(history.undo(&mut ws).unwrap());
+    assert!(ws.find_cue(cue_id(1)).is_some());
+    assert!(ws.settings.open_cue_on);
+    // Clearing is allowed, and each row change is one undo step.
+    history.execute(&mut ws, open(false, None)).unwrap();
+    assert_eq!(ws.settings.open_cue, None);
+    assert!(history.undo(&mut ws).unwrap());
+    assert_eq!(
+        (ws.settings.open_cue_on, ws.settings.open_cue),
+        (true, Some(cue_id(1)))
+    );
+    while history.undo(&mut ws).unwrap() {}
+    assert_eq!(ws, before);
+}
+
 /// Workspace Settings, General, "new cues auto-load" (QLab 5, manual p. 128): a cue made
 /// afterwards has auto-load set (a group's children with it); cues already there, a pasted copy
 /// and an undo keep what they had.
@@ -3356,4 +3450,72 @@ fn a_built_in_fade_shape_it_may_not_hold_is_refused_by_an_edit_an_add_and_a_past
             },
         );
     }
+}
+
+/// What the inspector's target-type pop-up, Option-T and the patch menu send (CT-10, CT-15):
+/// a Fade and a Reset are aimed at a patch and back by their kind fields, in one transaction
+/// undone in one step; the cue target is kept meanwhile. A type the format does not have, or
+/// patch levels past their limits, are refused.
+#[test]
+fn a_fade_and_a_reset_are_aimed_at_a_patch_by_their_kind_fields_and_undone_in_one_step() {
+    let reset = CueKind::Reset {
+        target: Some(cue_id(1)),
+        target_type: TargetType::Cue,
+        target_patch: None,
+    };
+    let mut ws = workspace(vec![cue(1, audio()), cue(2, fade(1)), cue(3, reset)]);
+    let before = ws.clone();
+    let to_patch = |n| {
+        set(
+            n,
+            fields(serde_json::json!({ "target_type": "patch", "target_patch": patch_id(1) })),
+        )
+    };
+    let inverse = ws
+        .apply(Command::Transaction {
+            commands: vec![to_patch(2), to_patch(3)],
+        })
+        .unwrap();
+    for n in [2, 3] {
+        let kind = kind_of(&ws, n);
+        assert_eq!(kind.target_type(), TargetType::Patch);
+        assert_eq!(kind.target_patch(), Some(patch_id(1)));
+        assert_eq!(kind.target(), None);
+        assert_eq!(kind.cue_target(), Some(cue_id(1)), "the cue target is kept");
+    }
+    assert_clean(&ws);
+    // Back to its cue: the cue target is what it was.
+    ws.apply(set(2, fields(serde_json::json!({ "target_type": "cue" }))))
+        .unwrap();
+    assert_eq!(kind_of(&ws, 2).target(), Some(cue_id(1)));
+    ws.apply(set(
+        2,
+        fields(serde_json::json!({ "target_type": "patch" })),
+    ))
+    .unwrap();
+    ws.apply(inverse).unwrap();
+    assert_eq!(ws, before, "one undo puts both back");
+
+    for bad in [
+        serde_json::json!({ "target_type": "map" }),
+        serde_json::json!({ "patch_levels": { "master_db": 90.0 } }),
+        serde_json::json!({ "patch_levels": { "output_db": vec![0.0; 129] } }),
+    ] {
+        assert!(
+            matches!(
+                refused(&mut ws, set(2, fields(bad.clone()))),
+                CommandError::InvalidCue(_) | CommandError::InvalidValue(_)
+            ),
+            "{bad}"
+        );
+    }
+    assert_eq!(ws, before);
+    // Not fields of an Audio cue.
+    assert_eq!(
+        refused(
+            &mut ws,
+            set(1, fields(serde_json::json!({ "target_type": "patch" })))
+        ),
+        CommandError::PropertyNotApplicable(cue_id(1))
+    );
 }

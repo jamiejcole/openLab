@@ -18,8 +18,8 @@ use crate::cue::{
     ContinueMode, Crosspoint, Cue, CueColor, CueKind, CueLevels, CueOutput, DevampMode, DuckOthers,
     FadeAndStopOthers, FadeCrosspoint, FadeCurve, FadeLevels, FadeMode, FadeSpec, GroupMode,
     Hotkey, MAX_CHANNELS, MAX_CUE_OUTPUTS, MAX_DB, MAX_DEVICE_OUTPUTS, MAX_SLICE_MARKERS, MAX_TIME,
-    MediaRef, Modifiers, OscArg, OthersScope, PlayCount, SILENCE_DB, SecondTrigger, SliceMarker,
-    Triggers, WallClockTrigger, Weekday, Weekdays,
+    MediaRef, Modifiers, OscArg, OthersScope, PatchFadeLevels, PlayCount, SILENCE_DB,
+    SecondTrigger, SliceMarker, TargetType, Triggers, WallClockTrigger, Weekday, Weekdays,
 };
 use crate::fade_curve::{
     AudioDomain, CurvePoint, CurveShape, CurveType, DEFAULT_CURVE_PARAMETER, FadeCueCurve,
@@ -369,6 +369,7 @@ impl Converter<'_, '_> {
             edit_post_wait: None,
             cycle_continue: None,
             toggle_flag: None,
+            cycle_target_type: None,
         };
         for (name, value) in entries {
             let slot = match name.as_str() {
@@ -392,8 +393,9 @@ impl Converter<'_, '_> {
                 "editPostWait" => &mut keys.edit_post_wait,
                 "cycleContinue" => &mut keys.cycle_continue,
                 "flag" => &mut keys.toggle_flag,
-                // QLab actions openLab lacks (audition, cycling the target type): nothing to
-                // keep and nothing the operator needs told (owner, 2026-11-26).
+                "cycleTargetType" => &mut keys.cycle_target_type,
+                // QLab actions openLab lacks (audition): nothing to keep and nothing the
+                // operator needs told (owner, 2026-11-26).
                 _ => continue,
             };
             let entry: HashMap<String, Value<'_>> = top.dict(Some(value))?.into_iter().collect();
@@ -1111,7 +1113,9 @@ impl Converter<'_, '_> {
     ) -> Result<Kind, QlabError> {
         let ar = self.ar;
         let target_mode = num(ar, f, "targetMode")?.unwrap_or(0);
-        if matches!(class, "FadeCue" | "ResetCue") && target_mode != 0 {
+        // 0 a cue, 1 an output patch, 2 an audio map (OSC targetMode, manual p. 570).
+        let patch_target = matches!(class, "FadeCue" | "ResetCue") && target_mode == 1;
+        if matches!(class, "FadeCue" | "ResetCue") && target_mode > 1 {
             return Ok(Kind::Unsupported(QlabUnsupportedReason::PatchTarget));
         }
         if !matches!(
@@ -1128,7 +1132,7 @@ impl Converter<'_, '_> {
         let kind = match class {
             "AudioCue" => self.audio(f, common)?,
             "VideoCue" => self.video_cue(f, common)?,
-            "FadeCue" => self.fade(f, common)?,
+            "FadeCue" => self.fade(f, common, patch_target)?,
             "GroupCue" => {
                 let mode = match num(ar, f, "groupMode")? {
                     Some(1) => GroupMode::StartFirstAndEnter,
@@ -1165,7 +1169,11 @@ impl Converter<'_, '_> {
                     .number(f.get("loadTime"))?
                     .map_or(0.0, |t| round_time(t).clamp(-MAX_TIME, MAX_TIME)),
             },
-            "ResetCue" => CueKind::Reset { target: None },
+            "ResetCue" => CueKind::Reset {
+                target: None,
+                target_type: TargetType::Cue,
+                target_patch: None,
+            },
             "DevampCue" => CueKind::Devamp {
                 target: None,
                 start_next_cue: ar
@@ -1207,7 +1215,47 @@ impl Converter<'_, '_> {
             },
             _ => return Ok(Kind::Unsupported(QlabUnsupportedReason::CueType)),
         };
+        let mut kind = kind;
+        if patch_target {
+            self.aim_at_patch(&mut kind, f, common)?;
+        }
         Ok(Kind::Converted(Box::new(kind)))
+    }
+
+    /// A Fade or Reset cue aimed at an output patch: the patch the file names by its unique id
+    /// (`uniqueIDForSettingsTargetMode`). One not among the converted patches leaves the cue
+    /// with none (it shows broken), noted.
+    fn aim_at_patch(
+        &mut self,
+        kind: &mut CueKind,
+        f: &Fields<'_>,
+        common: &Common,
+    ) -> Result<(), QlabError> {
+        let qlab = self.ar.string(f.get("uniqueIDForSettingsTargetMode"))?;
+        let found = qlab.and_then(|q| self.patches.iter().find(|(id, _, _)| *id == q));
+        let patch = found.map(|&(_, id, _)| id);
+        if patch.is_none() {
+            self.note(
+                Some(common),
+                QlabNoteKind::Target,
+                "The output patch it was aimed at was not found; it has none.",
+            );
+        }
+        if let CueKind::Fade {
+            target_type,
+            target_patch,
+            ..
+        }
+        | CueKind::Reset {
+            target_type,
+            target_patch,
+            ..
+        } = kind
+        {
+            *target_type = TargetType::Patch;
+            *target_patch = patch;
+        }
+        Ok(())
     }
 
     fn patch_for(&self, qlab: Option<String>) -> (PatchId, u32) {
@@ -1451,8 +1499,14 @@ impl Converter<'_, '_> {
         Ok(levels)
     }
 
-    fn fade(&mut self, f: &Fields<'_>, common: &Common) -> Result<CueKind, QlabError> {
+    fn fade(
+        &mut self,
+        f: &Fields<'_>,
+        common: &Common,
+        patch_target: bool,
+    ) -> Result<CueKind, QlabError> {
         let ar = self.ar;
+        let mut patch_levels = PatchFadeLevels::default();
         let fade = ar.fields(f.get("fade").unwrap_or(Value::Null))?;
         let relative = num(ar, f, "mode")? == Some(1);
         let mut levels = FadeLevels {
@@ -1488,6 +1542,12 @@ impl Converter<'_, '_> {
                 let row = cell_index(ar.number(e.get("row"))?);
                 let col = cell_index(ar.number(e.get("column"))?);
                 let db = gain_db(ar.number(e.get("endValue"))?.unwrap_or(0.0));
+                if patch_target {
+                    // Aimed at a patch: the cells of its routing matrix, laid out as the
+                    // patch's own `levels` are (rows its cue outputs, columns device outputs).
+                    patch_fade_cell(&mut patch_levels, row, col, db);
+                    continue;
+                }
                 match (row, col) {
                     (Some(0), Some(0)) => levels.master_db = Some(db),
                     (Some(0), Some(c)) if (1..=MAX_CUE_OUTPUTS).contains(&c) => {
@@ -1526,6 +1586,14 @@ impl Converter<'_, '_> {
         levels.crosspoints.reverse();
         levels.crosspoints.sort_by_key(|c| (c.input, c.output));
         levels.crosspoints.dedup_by_key(|c| (c.input, c.output));
+        patch_levels.crosspoints.reverse();
+        patch_levels.crosspoints.sort_by_key(PatchCrosspoint::key);
+        patch_levels.crosspoints.dedup_by_key(|c| c.key());
+        ar.keep(
+            (patch_levels.output_db.len() + patch_levels.device_output_db.len())
+                * std::mem::size_of::<Option<f64>>()
+                + patch_levels.crosspoints.len() * std::mem::size_of::<PatchCrosspoint>(),
+        )?;
         ar.keep(
             levels.output_db.len() * std::mem::size_of::<Option<f64>>()
                 + levels.crosspoints.len() * std::mem::size_of::<FadeCrosspoint>(),
@@ -1590,6 +1658,9 @@ impl Converter<'_, '_> {
             },
             geometry: Box::new(geometry),
             path: Box::default(),
+            target_type: TargetType::Cue,
+            target_patch: None,
+            patch_levels: Box::new(patch_levels),
         })
     }
 
@@ -1907,6 +1978,40 @@ impl Matrix {
     }
 }
 
+/// One cell of a patch-aimed Fade's matrix (row 0 column 0 the master; row i column 0 cue output
+/// i's level; row 0 column j device output j's; row i column j the crosspoint from cue output i
+/// to device output j), as a patch's own `levels` are laid out (manual pp. 429-430).
+fn patch_fade_cell(levels: &mut PatchFadeLevels, row: Option<u32>, col: Option<u32>, db: f64) {
+    let set = |list: &mut Vec<Option<f64>>, at: u32| {
+        let at = at as usize;
+        if list.len() <= at {
+            list.resize(at + 1, None);
+        }
+        if let Some(slot) = list.get_mut(at) {
+            *slot = Some(db);
+        }
+    };
+    match (row, col) {
+        (Some(0), Some(0)) => levels.master_db = Some(db),
+        (Some(r), Some(0)) if (1..=MAX_CUE_OUTPUTS).contains(&r) => {
+            set(&mut levels.output_db, r - 1)
+        }
+        (Some(0), Some(c)) if (1..=MAX_DEVICE_OUTPUTS).contains(&c) => {
+            set(&mut levels.device_output_db, c - 1);
+        }
+        (Some(r), Some(c))
+            if (1..=MAX_CUE_OUTPUTS).contains(&r) && (1..=MAX_DEVICE_OUTPUTS).contains(&c) =>
+        {
+            levels.crosspoints.push(PatchCrosspoint {
+                output: r - 1,
+                device_output: c - 1,
+                db,
+            });
+        }
+        _ => {}
+    }
+}
+
 fn cell_index(n: Option<f64>) -> Option<u32> {
     n.filter(|n| (0.0..=1_000_000.0).contains(n) && n.fract() == 0.0)
         .map(|n| n as u32)
@@ -1974,6 +2079,7 @@ fn key_action(name: &str) -> String {
         "editPostWait" => "editing the post-wait",
         "cycleContinue" => "cycling the continue mode",
         "flag" => "flagging the cue",
+        "cycleTargetType" => "cycling the target type",
         other => {
             let mut out = String::with_capacity(other.len() + 8);
             for c in other.chars() {

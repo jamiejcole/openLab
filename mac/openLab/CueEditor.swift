@@ -390,6 +390,14 @@ final class CueEditor {
         _ = report(await store.send(command: command))
     }
 
+    /// Each cue's own kind fields, as one undo step (the cue-editing key that steps the target type).
+    func setKindFields(_ edits: [(ModelID, [String: JSONValue])]) async {
+        guard await begin(), let model = store.model else { return }
+        let commands = edits.filter { model.cue($0.0) != nil }.map { Command.setProperty($0.0, .kindFields($0.1)) }
+        guard let command = Command.transaction(commands) else { return }
+        _ = report(await store.send(command: command))
+    }
+
     /// Sets a cue's notes from the masthead, through the inspector's notes command. Refused in
     /// Show Mode like every edit. Notes the engine refuses or cannot receive, or whose cue is gone,
     /// raise the notice with Copy Text (`notesNotSaved`) and are `.notSaved`; `.blocked`: another

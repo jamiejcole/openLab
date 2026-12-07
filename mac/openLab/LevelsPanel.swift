@@ -120,6 +120,8 @@ final class LevelsPanel: NSObject, NSTextFieldDelegate {
     /// A gesture ended: the model may be shown again.
     var onGestureEnd: (() -> Void)?
     var onSetFromTarget: (() -> Void)?
+    /// Where a level not yet ticked to fade starts when it is ticked; nil: the level it shows.
+    var startLevel: ((LevelSet.Slot) -> Double)?
     /// A drag starts or ends, or the mouse goes down or up on the matrix: the edit must stay on this
     /// cue until it is over.
     var onHold: ((Bool) -> Void)?
@@ -572,9 +574,11 @@ final class LevelsPanel: NSObject, NSTextFieldDelegate {
     @objc private func activeToggled() {
         let slot = selection
         if activeCheck.state == .on {
-            // Activating takes the level it shows; a silent default is -inf, as in QLab.
+            // Activating takes the level it shows; a silent default is -inf, as in QLab. A Fade aimed
+            // at a patch starts from where the patch has that level now.
             let limits = limits
-            edit(as: nil) { $0.set(slot, db: $0.db(slot) ?? LevelText.silence, limits: limits) }
+            let start = startLevel
+            edit(as: nil) { $0.set(slot, db: $0.db(slot) ?? start?(slot) ?? LevelText.silence, limits: limits) }
         } else {
             edit(as: nil) { $0.deactivate(slot) }
         }

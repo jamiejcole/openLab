@@ -334,6 +334,8 @@ pub struct RelinkFound {
     /// applied only to a cue that still has that reference (the workspace may have been edited
     /// while the folder was walked).
     before: Vec<(CueId, MediaRef)>,
+    /// Missing stage masks and the files found for each.
+    masks: Vec<crate::persist::MaskFound>,
     truncated: bool,
     skipped: usize,
 }
@@ -1202,6 +1204,7 @@ fn relink_scan(
         ticket,
         found: Box::new(RelinkFound {
             plan: found.plan,
+            masks: found.masks,
             before: media_of_cues(workspace),
             truncated: found.truncated,
             skipped: found.skipped,
@@ -1212,6 +1215,8 @@ fn relink_scan(
 /// What a `relink` result lists: the matches and the ambiguous cues' candidates, in cue order,
 /// until their paths reach [`MAX_RELINK_LIST_BYTES`] (a cue is listed whole or not at all).
 struct Listed {
+    /// Bytes of paths listed.
+    bytes: usize,
     matches: Vec<RelinkMatch>,
     ambiguous: Vec<AmbiguousMatch>,
     capped: bool,
@@ -1219,6 +1224,7 @@ struct Listed {
 
 fn list_relinks(matches: &[Relink], ambiguous: &[AmbiguousRelink]) -> Listed {
     let mut listed = Listed {
+        bytes: 0,
         matches: Vec::new(),
         ambiguous: Vec::new(),
         capped: false,
@@ -1251,6 +1257,7 @@ fn list_relinks(matches: &[Relink], ambiguous: &[AmbiguousRelink]) -> Listed {
             candidates: a.candidates.iter().map(|c| c.as_str().to_owned()).collect(),
         });
     }
+    listed.bytes = MAX_RELINK_LIST_BYTES - budget;
     listed
 }
 
@@ -1382,26 +1389,47 @@ pub(crate) fn new_workspace(
 /// paths, `docs/file-format.md` section 4.3). An absolute path outside `new_dir` is never touched.
 /// The flag is true when a relative reference was re-spelled: only those make older history
 /// entries wrong (an absolute reference still names its file when an undo puts it back).
-fn rebase(ws: &Workspace, old_dir: Option<&Path>, new_dir: &Path) -> (Vec<Relink>, bool) {
+/// Stage masks are media references too and are re-spelled the same way. The command is `None`
+/// when nothing changes.
+fn rebase(ws: &Workspace, old_dir: Option<&Path>, new_dir: &Path) -> (Option<Command>, bool) {
     let Some(new_dir) = new_dir.to_str() else {
-        return (Vec::new(), false);
+        return (None, false);
     };
     let mut respelled = false;
-    let relinks = media_of_cues(ws)
+    let mut moved = |media: &MediaRef| -> Option<MediaRef> {
+        if is_absolute(media.as_str()) {
+            let new = portable_ref(media.as_str(), Some(new_dir), PathStyle::host());
+            return (!is_absolute(new.as_str()) && new != *media).then_some(new);
+        }
+        let file = media_path(media, old_dir)?;
+        let new: MediaRef = portable_ref(file.to_str()?, Some(new_dir), PathStyle::host());
+        let changed = new != *media;
+        respelled |= changed;
+        changed.then_some(new)
+    };
+    let relinks: Vec<Relink> = media_of_cues(ws)
         .into_iter()
-        .filter_map(|(cue, media)| {
-            if is_absolute(media.as_str()) {
-                let new = portable_ref(media.as_str(), Some(new_dir), PathStyle::host());
-                return (!is_absolute(new.as_str()) && new != media).then_some(Relink { cue, new });
-            }
-            let file = media_path(&media, old_dir)?;
-            let new: MediaRef = portable_ref(file.to_str()?, Some(new_dir), PathStyle::host());
-            let changed = new != media;
-            respelled |= changed;
-            changed.then_some(Relink { cue, new })
+        .filter_map(|(cue, media)| moved(&media).map(|new| Relink { cue, new }))
+        .collect();
+    let masks: Vec<Command> = ws
+        .stages
+        .iter()
+        .filter_map(|stage| {
+            let new = moved(stage.mask.as_ref()?)?;
+            Some(Command::SetStageProperty {
+                id: stage.id,
+                property: openlab_core::StageProperty::Mask { value: Some(new) },
+            })
         })
         .collect();
-    (relinks, respelled)
+    if relinks.is_empty() && masks.is_empty() {
+        return (None, respelled);
+    }
+    let mut command = relink_command(ws, &relinks);
+    if let Command::Transaction { commands } = &mut command {
+        commands.extend(masks);
+    }
+    (Some(command), respelled)
 }
 
 /// The writer thread's part of a Save As from `old_dir` into `new_dir`, done to `copy` before
@@ -1410,12 +1438,11 @@ fn rebase(ws: &Workspace, old_dir: Option<&Path>, new_dir: &Path) -> (Vec<Relink
 /// the new folder built from it. The control thread then only swaps them in, if the doc has not
 /// changed meanwhile.
 fn prepare_move(copy: &mut Workspace, old_dir: Option<&Path>, new_dir: &Path) -> Moved {
-    let (relinks, respelled) = rebase(copy, old_dir, new_dir);
+    let (command, respelled) = rebase(copy, old_dir, new_dir);
     let mut rebased = false;
     let mut failure = None;
-    if !relinks.is_empty() {
+    if let Some(command) = command {
         let original = copy.clone();
-        let command = relink_command(copy, &relinks);
         let result = copy.apply(command);
         rebased = result.is_ok();
         if let Err(e @ openlab_core::CommandError::RollbackFailed { .. }) = &result {
@@ -1541,9 +1568,25 @@ impl DocCx<'_> {
         let RelinkFound {
             plan,
             before,
+            masks,
             truncated,
             skipped,
         } = found;
+        // A mask changed while the folder was walked keeps what it was changed to.
+        let masks: Vec<_> = masks
+            .into_iter()
+            .filter(|m| {
+                self.doc
+                    .model
+                    .ws()
+                    .stages
+                    .iter()
+                    .any(|s| s.id == m.stage && s.mask.as_ref() == Some(&m.was))
+            })
+            .collect();
+        let (mask_moves, mask_left): (Vec<_>, Vec<_>) = masks
+            .into_iter()
+            .partition(|m| !preview && m.files.len() == 1);
         let current = media_of_cues(self.doc.model.ws());
         let unchanged = |cue: CueId| {
             fn media_of(list: &[(CueId, MediaRef)], cue: CueId) -> Option<&MediaRef> {
@@ -1560,9 +1603,19 @@ impl DocCx<'_> {
         let (relinked, revision) = if preview {
             (0, None)
         } else {
-            let relinked = relinks.len() as u64;
+            let relinked = (relinks.len() + mask_moves.len()) as u64;
             let now = self.now();
-            let command = relink_command(self.doc.model.ws(), &relinks);
+            let mut command = relink_command(self.doc.model.ws(), &relinks);
+            if let Command::Transaction { commands } = &mut command {
+                commands.extend(mask_moves.iter().filter_map(|m| {
+                    Some(Command::SetStageProperty {
+                        id: m.stage,
+                        property: openlab_core::StageProperty::Mask {
+                            value: Some(m.files.first()?.clone()),
+                        },
+                    })
+                }));
+            }
             let footprint = command.footprint();
             let mut edit = self.doc.model.edit();
             let result = self.doc.history.execute(&mut edit, command);
@@ -1587,6 +1640,28 @@ impl DocCx<'_> {
                 }
             }
         };
+        // The masks' files share the reply's bound on listed paths with the cues'.
+        let mut budget = MAX_RELINK_LIST_BYTES.saturating_sub(listed.bytes);
+        let mut masks_capped = false;
+        let listed_masks: Vec<openlab_core::protocol::MaskMatch> = mask_left
+            .into_iter()
+            .map(|m| {
+                let mut files = Vec::new();
+                for f in &m.files {
+                    match budget.checked_sub(f.as_str().len()) {
+                        Some(left) => {
+                            budget = left;
+                            files.push(f.as_str().to_owned());
+                        }
+                        None => masks_capped = true,
+                    }
+                }
+                openlab_core::protocol::MaskMatch {
+                    stage: m.stage,
+                    files,
+                }
+            })
+            .collect();
         reply(
             to,
             ServerMessage::Result {
@@ -1600,7 +1675,8 @@ impl DocCx<'_> {
                         truncated,
                         skipped: skipped as u64,
                         matches: listed.matches,
-                        capped: listed.capped,
+                        capped: listed.capped || masks_capped,
+                        masks: listed_masks,
                     }))),
                 }),
             },
@@ -1667,6 +1743,7 @@ impl DocCx<'_> {
     /// if the model has not been edited since `at` (its edit count when the copy was made).
     fn resend_snapshot_with(&mut self, prebuilt: Option<(u64, Workspace)>) {
         self.doc.last_loaded.clear();
+        self.doc.last_patch_levels.clear();
         let (workspace, spare) = match prebuilt {
             Some((at, ws)) if at == self.doc.model.edits() => (Some(ws), None),
             other => (None, other.map(|(_, ws)| ws)),
@@ -1939,10 +2016,9 @@ impl DocCx<'_> {
         let mut changed = false;
         let mut respelled = respelled;
         if let Some(new_dir) = self.show_dir() {
-            let (relinks, now_respelled) = rebase(self.doc.model.ws(), old_dir, &new_dir);
+            let (command, now_respelled) = rebase(self.doc.model.ws(), old_dir, &new_dir);
             respelled |= now_respelled;
-            if !relinks.is_empty() {
-                let command = relink_command(self.doc.model.ws(), &relinks);
+            if let Some(command) = command {
                 // The engine is told of the whole workspace (the guard's drop): this clears
                 // history and resends every client the model anyway.
                 let result = self.doc.model.edit().apply(command);
@@ -2965,8 +3041,11 @@ impl Control {
         // Dated after the stops the panic sent (at `now` too): the slots go silent as the
         // voices on them end.
         let now = self.eng.now();
-        let commands = self.eng.patches.release_doc(doc);
+        let commands = self.eng.patches.release_doc(doc, now);
         self.eng.send_on(now, commands);
+        for (when, later) in self.eng.patches.take_later() {
+            self.eng.send_on(when, later);
+        }
         // Its slots may be a waiting patch's in another doc.
         self.mark_warnings_dirty();
         self.eng.voice_ids.retain(|_, owner| owner != doc);

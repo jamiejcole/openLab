@@ -340,6 +340,9 @@ fn a_fade_on_the_cue_carries_on_on_the_moved_voice() {
             mode: Default::default(),
             geometry: Default::default(),
             path: Default::default(),
+            patch_levels: Default::default(),
+            target_patch: None,
+            target_type: Default::default(),
         },
     );
     let mut s = show(workspace(vec![audio(1, &tone, 0), fader]));
@@ -595,6 +598,9 @@ fn fade_and_stop(secs: f64) -> openlab_core::Cue {
             mode: Default::default(),
             geometry: Default::default(),
             path: Default::default(),
+            patch_levels: Default::default(),
+            target_patch: None,
+            target_type: Default::default(),
         },
     )
 }

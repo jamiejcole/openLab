@@ -42,3 +42,4 @@ engine/crates/engine/tests/persist/writer.rs@recv_timeout | permanent: `recv_tim
 engine/crates/engine/tests/show/device.rs@recv_timeout | permanent: `recv_timeout` is only a hang guard bounding a wait for another thread; the test passes the moment the message arrives and asserts nothing about elapsed time
 engine/crates/engine/tests/soak_rt.rs@recv_timeout | permanent: `recv_timeout` is only a hang guard bounding a wait for another thread; the test passes the moment the message arrives and asserts nothing about elapsed time
 engine/crates/engine/src/control/media/catalog/tests/volume.rs@recv_timeout | permanent: `recv_timeout` is only a hang guard bounding a wait for another thread; the test passes the moment the message arrives and asserts nothing about elapsed time
+engine/crates/video/src/mask.rs | permanent: `let end = Instant::now() + Duration::from_secs(20);` only bounds the wait for the real mask reader threads (a hang guard); no result depends on time

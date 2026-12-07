@@ -181,6 +181,7 @@ fn snapshot(ws: &Workspace, revision: u64) -> Snapshot {
             undo_name: None,
             redo_name: None,
             show_mode: false,
+            live_fade_preview: false,
         },
         workspace: ws.clone(),
         cue_states: vec![],
@@ -1917,6 +1918,9 @@ async fn an_osc_client_sets_and_reads_a_duration_by_number() {
         mode: Default::default(),
         geometry: Default::default(),
         path: Default::default(),
+        patch_levels: Default::default(),
+        target_patch: None,
+        target_type: Default::default(),
     };
     let ws = workspace(vec![
         cue(1, CueKind::Wait { duration: 2.0 }),
@@ -2032,6 +2036,7 @@ async fn a_document_with_another_path_asks_for_a_new_snapshot() {
             undo_name: None,
             redo_name: None,
             show_mode: false,
+            live_fade_preview: false,
         },
     };
     // Same path: nothing to do. Another path: the workspace may be another one.
@@ -2969,6 +2974,7 @@ async fn the_active_list_survives_a_resync_and_a_snapshot_so_go_fires_the_same_l
                 undo_name: None,
                 redo_name: None,
                 show_mode: false,
+                live_fade_preview: false,
             },
         })
         .await
@@ -3739,6 +3745,9 @@ async fn an_osc_client_sets_and_reads_a_fades_path_smoothing() {
         mode: Default::default(),
         geometry: Default::default(),
         path: Default::default(),
+        patch_levels: Default::default(),
+        target_patch: None,
+        target_type: Default::default(),
     };
     let ws = workspace(vec![cue(1, fade), cue(2, CueKind::Memo)]);
     let real = RealLoop::start(ws.clone()).await;
@@ -3811,5 +3820,51 @@ async fn crop_edges_sent_back_to_back_or_in_one_bundle_both_hold() {
     ] {
         assert_eq!(real.read("1", edge).await["data"], json!(value), "{edge}");
     }
+    real.stop();
+}
+
+/// Checklist (OSC part): a Fade or Reset cue's target type reads and writes as 0 for its cue and
+/// 1 for a patch (`targetMode`, QLab 5 manual p. 570), its patch by unique id
+/// (`patchTargetID`); another value, or a cue that is neither, gets an error and nothing changes.
+#[tokio::test]
+async fn an_osc_client_reads_and_writes_a_fade_or_resets_target_type_and_patch() {
+    let reset = CueKind::Reset {
+        target: Some(id(1)),
+        target_type: Default::default(),
+        target_patch: None,
+    };
+    let ws = workspace(vec![cue(1, CueKind::Memo), cue(2, reset)]);
+    let patch = ws.patches[0].id.0.to_string().to_uppercase();
+    let real = RealLoop::start(ws.clone()).await;
+    real.send(msg("/updates", vec![OscType::Int(1)])).await;
+    let updated = format!("/update/workspace/{}/cue_id/{}", ws_id(), id(2));
+    assert_eq!(real.read("2", "targetMode").await["data"], json!(0));
+    assert_eq!(real.read("2", "patchTargetID").await["data"], json!(""));
+    real.send(msg(
+        "/cue/2/patchTargetID",
+        vec![OscType::String(patch.clone())],
+    ))
+    .await;
+    real.recv_at(&updated).await;
+    real.send(msg("/cue/2/targetMode", vec![OscType::Int(1)]))
+        .await;
+    real.recv_at(&updated).await;
+    assert_eq!(real.read("2", "targetMode").await["data"], json!(1));
+    assert_eq!(real.read("2", "patchTargetID").await["data"], json!(patch));
+    for (number, field, arg) in [
+        ("2", "targetMode", OscType::Int(2)),
+        ("2", "patchTargetID", OscType::String("not an id".into())),
+        ("1", "targetMode", OscType::Int(1)),
+    ] {
+        real.send(msg(&format!("/cue/{number}/{field}"), vec![arg.clone()]))
+            .await;
+        let reply = body(&real.recv_at(&format!("/reply/cue/{number}/{field}")).await);
+        assert_eq!(reply["status"], json!("error"), "{number} {field} {arg:?}");
+    }
+    assert_eq!(real.read("2", "targetMode").await["data"], json!(1));
+    real.send(msg("/cue/2/targetMode", vec![OscType::Int(0)]))
+        .await;
+    real.recv_at(&updated).await;
+    assert_eq!(real.read("2", "targetMode").await["data"], json!(0));
     real.stop();
 }

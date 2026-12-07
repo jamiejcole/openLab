@@ -287,7 +287,6 @@ impl Voices {
                         frames: cut.frames,
                     },
                 ));
-                r.refade_due_on(at);
                 if let Some(h) = &r.stream {
                     h.set_end(cut.entry, cut.frames);
                 }

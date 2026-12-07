@@ -13,7 +13,7 @@ A control cue is a cue like any other. At its action start `A` (after its own pr
 | Stop | Stop with the cue's `fade_out` (duration 0 = hard) |
 | Pause | Pause (a paused or idle target is left) |
 | Load | Load to `load_to_time` (active target: `LoadIgnored`; broken: `CueBroken`). Negative: that long before the target's end, its nominal span (pre-wait + action, as a playlist times it, audio from `CueLengths`); an Audio or Video cue that loops forever ends after one pass (`CuePassLengths`); further back than the start or no known end (unprobed audio, an endless group): the start (QLab 5 pp. 680-681, measured 5.6.5, Q351-Q352) |
-| Reset | Reset (clears broken) of the target and its descendants, which also become unplayed (first colour again, `panic-transport.md` "Played"). Does not undo Arm/Disarm |
+| Reset | Reset (clears broken) of the target and its descendants, which also become unplayed (first colour again, `panic-transport.md` "Played"). Does not undo Arm/Disarm. Aimed at a patch (`target_type` patch): that patch's saved levels again (`fade-levels.md` "Aimed at a patch") |
 | Devamp, GoTo, Target, Arm, Disarm | below |
 | Wait | nothing; action lasts its `duration`. Its post-wait is its duration whatever `post_wait` stores (`Cue::effective_post_wait`; a `PostWait` command on it sets the duration; QLab 5 p. 688, measured 5.6.5, Q350) |
 | Memo | nothing; action completes at once |

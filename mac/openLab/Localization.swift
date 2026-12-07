@@ -83,6 +83,8 @@ enum AX {
     static let cueNameEditor = "cue-name-editor"
     static let cueTargetEditor = "cue-target-editor"
     static let inspectorTarget = "inspector-target"
+    static let inspectorTargetType = "inspector-target-type"
+    static let inspectorTargetPatch = "inspector-target-patch"
     static let inspectorColour = "inspector-colour"
     static let inspectorContinue = "inspector-continue"
     static let inspectorFlagged = "inspector-flagged"
@@ -167,6 +169,7 @@ enum AX {
     static let settingsPanicField = "settings-panic-field"
     static let settingsGoIntervalField = "settings-go-interval-field"
     static let settingsCopyMedia = "settings-copy-media"
+    static let preferencesAskOpenCue = "preferences-ask-open-cue"
     static let saveChoice = "save-choice"
     /// The Audio tab's patch table: `-name-N`, `-device-N`, `-edit-N`, `-remove-N`, `-problem-N` (rows from 1).
     static let settingsPatch = "settings-patch"

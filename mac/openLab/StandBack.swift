@@ -68,6 +68,21 @@ final class StandBack {
         }
     }
 
+    /// An open or save panel as a sheet on `window`, the stage standing back until it is answered
+    /// or `window` closes.
+    static func beginSheet(
+        _ panel: NSSavePanel, for window: NSWindow,
+        completion: @escaping @MainActor (NSApplication.ModalResponse) -> Void
+    ) {
+        let question = shared.sheetQuestion(on: window)
+        panel.beginSheetModal(for: window) { response in
+            MainActor.assumeIsolated {
+                question.end()
+                completion(response)
+            }
+        }
+    }
+
     /// `sheet` on `window`, the stage standing back until the sheet ends or `window` closes.
     static func beginSheet(_ sheet: NSWindow, on window: NSWindow) {
         let question = shared.sheetQuestion(on: window)
@@ -126,6 +141,12 @@ struct StandingBackAlerts: WorkspaceAlerts {
     func confirmQuitInShowMode() -> Bool { asking { base.confirmQuitInShowMode() } }
     func confirmQuitDisconnected() -> Bool { asking { base.confirmQuitDisconnected() } }
     func unsavedChanges(workspace: String) -> SaveChoice { asking { base.unsavedChanges(workspace: workspace) } }
+    func closeCueQuestion(workspace: String, cue: String, context: CloseCueContext) -> CloseCueChoice {
+        asking { base.closeCueQuestion(workspace: workspace, cue: cue, context: context) }
+    }
+    func confirmRunOpenCue(workspace: String, cue: String) -> Bool {
+        asking { base.confirmRunOpenCue(workspace: workspace, cue: cue) }
+    }
     func showError(_ message: String) { asking { base.showError(message) } }
     func showInfo(_ message: String) { asking { base.showInfo(message) } }
     func recoveryOffer(workspace: String, modifiedMs: Int64) -> RecoveryChoice? {

@@ -188,7 +188,7 @@ final class ProtocolFixtureTests: XCTestCase {
 
     /// A cue loaded to a time: how far into its action it stands, and a voice's file point beside it.
     func testLoadedProgressCarriesTheTimeIntoTheAction() throws {
-        guard case .progress(let items, _) = try ServerMessage.decode(try Fixtures.text("server", "progress_loaded"))
+        guard case .progress(let items, _, _) = try ServerMessage.decode(try Fixtures.text("server", "progress_loaded"))
         else { return XCTFail("progress_loaded") }
         XCTAssertEqual(items.map(\.elapsed), [2.5, 4.0])
         XCTAssertEqual(items.map(\.position), [32.5, nil])
@@ -431,6 +431,24 @@ final class ProtocolFixtureTests: XCTestCase {
         XCTAssertTrue(p.capped)
     }
 
+    /// The workspace's live fade preview reaches the app from its own fixture; absent reads as false, and
+    /// the request decodes from the engine's fixture.
+    func testLiveFadePreviewDecodesFromTheEngineFixtureAndTheRequestMatchesIt() throws {
+        guard
+            case .document(let on) = try ServerMessage.decode(try Fixtures.text("server", "document_live_fade_preview"))
+        else { return XCTFail("document_live_fade_preview") }
+        XCTAssertTrue(on.liveFadePreview)
+        XCTAssertFalse(on.showMode)
+        guard case .document(let plain) = try ServerMessage.decode(try Fixtures.text("server", "document_show_mode"))
+        else { return XCTFail("document_show_mode") }
+        XCTAssertFalse(plain.liveFadePreview)
+        guard
+            case .request(_, .setLiveFadePreview(let asked)) = try JSONDecoder().decode(
+                ClientMessage.self, from: Data(try Fixtures.text("client", "request_set_live_fade_preview").utf8))
+        else { return XCTFail("set_live_fade_preview") }
+        XCTAssertTrue(asked)
+    }
+
     /// SM-07: the engine's Show Mode reaches the app from its own fixture; absent reads as false.
     func testDocumentShowModeDecodesFromTheEngineFixture() throws {
         guard case .document(let on) = try ServerMessage.decode(try Fixtures.text("server", "document_show_mode"))
@@ -448,7 +466,7 @@ final class ProtocolFixtureTests: XCTestCase {
 
     func testProgressWaitsDecodeAndDefaultToNone() throws {
         let text = try Fixtures.text("server", "progress_waits")
-        guard case .progress(let items, let waits) = try ServerMessage.decode(text) else {
+        guard case .progress(let items, let waits, _) = try ServerMessage.decode(text) else {
             return XCTFail("progress_waits")
         }
         XCTAssertEqual(items.first?.remaining, 4.0)
@@ -457,10 +475,26 @@ final class ProtocolFixtureTests: XCTestCase {
         XCTAssertEqual(waits.last?.elapsed, 0.5)
         XCTAssertEqual(waits.last?.remaining, 1.5)
         // An older engine sends no `waits`.
-        guard case .progress(_, let none) = try ServerMessage.decode(try Fixtures.text("server", "progress")) else {
+        guard
+            case .progress(_, let none, let patches) = try ServerMessage.decode(try Fixtures.text("server", "progress"))
+        else {
             return XCTFail("progress")
         }
         XCTAssertEqual(none, [])
+        XCTAssertEqual(patches, [])
+    }
+
+    /// CT-10: the patch levels a Fade has moved, each kind of level with its outputs.
+    func testProgressCarriesThePatchLevelsAFadeMoved() throws {
+        let text = try Fixtures.text("server", "progress_patches")
+        guard case .progress(_, _, let patches) = try ServerMessage.decode(text) else {
+            return XCTFail("progress_patches")
+        }
+        let levels = try XCTUnwrap(patches.first?.levels)
+        XCTAssertEqual(levels.map(\.level), [.master, .output, .crosspoint, .deviceOutput])
+        XCTAssertEqual(levels.map(\.db), [-6, -3, -120, 0])
+        XCTAssertEqual(levels.map(\.output), [nil, 1, 0, nil])
+        XCTAssertEqual(levels.map(\.deviceOutput), [nil, nil, 1, 0])
     }
 
     func testUnknownFieldsAreIgnored() throws {

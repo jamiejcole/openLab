@@ -7,8 +7,8 @@ use std::collections::BTreeMap;
 
 use openlab_audio::VoiceId;
 use openlab_core::protocol::{
-    CueMeter, OutputMeter, ProgressItem, RuntimeChange, ServerMessage, WaitProgress, WireWait,
-    WorkspaceInfo,
+    CueMeter, OutputMeter, PatchLiveLevel, PatchLiveLevels, ProgressItem, RuntimeChange,
+    ServerMessage, WaitProgress, WireWait, WorkspaceInfo,
 };
 use openlab_core::{Input, SampleTime, Timer, db_to_gain};
 
@@ -236,7 +236,27 @@ impl DocCx<'_> {
             let mut standing = loaded.clone();
             standing.extend(previews.iter().map(|p| (p.cue, p.elapsed, p.position)));
             let loaded_changed = standing != self.doc.last_loaded;
-            if !items.is_empty() || !waits.is_empty() || loaded_changed || !previews.is_empty() {
+            // Patches a Fade cue moved: with every message while there are any, and in one of
+            // their own when they change (a Fade moving them, a Reset putting them back).
+            let engine = self.doc.model.engine();
+            let patches: Vec<PatchLiveLevels> = engine
+                .live_patches()
+                .map(|patch| PatchLiveLevels {
+                    patch,
+                    levels: engine
+                        .patch_levels(patch, rendered)
+                        .into_iter()
+                        .map(|(param, now, _)| PatchLiveLevel::of(param, now))
+                        .collect(),
+                })
+                .collect();
+            let patches_changed = patches != self.doc.last_patch_levels;
+            if !items.is_empty()
+                || !waits.is_empty()
+                || loaded_changed
+                || patches_changed
+                || !previews.is_empty()
+            {
                 items.extend(previews);
                 items.extend(loaded.iter().map(|&(cue, elapsed, position)| ProgressItem {
                     cue,
@@ -246,12 +266,17 @@ impl DocCx<'_> {
                 }));
                 items.sort_by_key(|i| i.cue);
                 self.doc.last_progress = Some(rendered);
-                let mut m = ServerMessage::Progress { items, waits };
+                let mut m = ServerMessage::Progress {
+                    items,
+                    waits,
+                    patches: patches.clone(),
+                };
                 m.sanitise();
                 // A message dropped for a slow client is made again next pass while the loaded
                 // set it carried is still unsent (a playing cue's progress comes again anyway).
                 if self.eng.out.send_lossy(Some(self.doc.id), m) {
                     self.doc.last_loaded = standing;
+                    self.doc.last_patch_levels = patches;
                 }
             }
         }

@@ -13,10 +13,13 @@
 //! what is heard.
 
 use crate::show::*;
-use openlab_core::protocol::{ClientMessage, Outcome, ServerMessage, TransportAction};
+use openlab_core::protocol::{
+    ClientMessage, Outcome, PatchLiveLevel, PatchLiveLevels, Request, ServerMessage,
+    TransportAction,
+};
 use openlab_core::{
     Command, Crosspoint, CueKind, CueLevels, CueProperty, CueState, FadeCurve, FadeLevels,
-    GroupMode, OutputPatch, PatchId, PatchMapping, PatchOutput, db_to_gain,
+    GroupMode, OutputPatch, PatchId, PatchMapping, PatchOutput, TargetType, db_to_gain,
 };
 use openlab_engine::control::ControlConfig;
 use openlab_engine::control::offline::OfflineShow;
@@ -192,6 +195,9 @@ fn master_fade(n: u128, target: u128, frames: u64, db: f64) -> openlab_core::Cue
             mode: Default::default(),
             geometry: Default::default(),
             path: Default::default(),
+            patch_levels: Default::default(),
+            target_patch: None,
+            target_type: Default::default(),
         },
     )
 }
@@ -226,6 +232,156 @@ fn a_master_edit_during_a_fade_ends_the_fade_and_is_heard() {
     let x = s.channel(0);
     assert!(x[at + EDIT..].iter().all(|&v| v == 0.0));
     assert!(max_jump(&x[at - 100..]) <= ramp_step(LEVEL, 0.0));
+}
+
+/// Sets the live fade preview of the show's workspace.
+fn preview(s: &mut OfflineShow, on: bool) {
+    let id = s.request_id();
+    let replies = s.send(ClientMessage::Request {
+        id,
+        request: Request::SetLiveFadePreview { on },
+    });
+    assert!(replies.iter().all(|m| !matches!(
+        m,
+        ServerMessage::Result {
+            outcome: Outcome::Error(_),
+            ..
+        }
+    )));
+}
+
+/// Edits Fade cue `n`'s master level as its Levels tab does; returns the sample it is dated on.
+fn set_fade_master(s: &mut OfflineShow, n: u128, db: f64) -> usize {
+    let mut kind = s
+        .control()
+        .workspace()
+        .find_cue(id(n))
+        .unwrap()
+        .kind
+        .clone();
+    let CueKind::Fade { levels, .. } = &mut kind else {
+        panic!("not a fade");
+    };
+    levels.master_db = Some(db);
+    send_edit(
+        s,
+        Command::SetCueProperty {
+            id: id(n),
+            property: CueProperty::Kind { value: kind },
+        },
+    )
+}
+
+/// Live fade preview on, an Audio cue playing: a level changed in its Fade is heard on the
+/// playing cue within the edit ramp, with no click, and the Fade does not run.
+#[test]
+fn preview_on_a_fade_edit_is_heard_on_the_playing_target() {
+    let mut s = long_show(vec![master_fade(2, 1, 8000, -20.0)]);
+    preview(&mut s, true);
+    go(&mut s);
+    s.run(800);
+    s.take_outbound();
+    let at = set_fade_master(&mut s, 2, -12.0);
+    s.run(400);
+    heard_edit(&s, 0, at, LEVEL, LEVEL * db_to_gain(-12.0), at + 300);
+    assert_eq!(s.control().engine().state(id(2)), CueState::Idle);
+    assert_eq!(s.control().engine().state(id(1)), CueState::Running);
+    // Another edit moves it on from where it is.
+    let at = set_fade_master(&mut s, 2, -3.0);
+    s.run(400);
+    heard_edit(
+        &s,
+        0,
+        at,
+        LEVEL * db_to_gain(-12.0),
+        LEVEL * db_to_gain(-3.0),
+        at + 300,
+    );
+}
+
+/// Lowering the workspace maximum clamps an idle Fade's level, and its undo puts it back: the
+/// playing target is not moved by either. An undo of an edit of the Fade is heard as an edit.
+#[test]
+fn preview_on_a_limit_change_and_its_undo_leave_the_target_and_an_undo_of_a_fade_edit_is_heard() {
+    let mut s = long_show(vec![master_fade(2, 1, 8000, 6.0)]);
+    preview(&mut s, true);
+    go(&mut s);
+    s.run(800);
+    let before = s.channel(0)[600];
+    let rid = s.request_id();
+    s.send(ClientMessage::Command {
+        id: rid,
+        command: Box::new(Command::SetWorkspaceSetting {
+            setting: openlab_core::WorkspaceSetting::OutputMaxDb { value: 0.0 },
+        }),
+        coalesce: None,
+    });
+    s.run(800);
+    let id = s.request_id();
+    s.send(ClientMessage::Undo { id });
+    s.run(800);
+    let x = s.channel(0);
+    assert!(
+        x[1000..].iter().all(|&v| near(v, before)),
+        "the target never moved"
+    );
+    // A Fade edit and its undo are both heard.
+    let at = set_fade_master(&mut s, 2, -12.0);
+    s.run(400);
+    heard_edit(&s, 0, at, LEVEL, LEVEL * db_to_gain(-12.0), at + 300);
+    let id = s.request_id();
+    let at = s.now() as usize;
+    s.send(ClientMessage::Undo { id });
+    s.run(400);
+    assert!(near(s.channel(0)[at + EDIT + 100], LEVEL * db_to_gain(6.0)));
+}
+
+/// Preview off: the same edit leaves the playing cue alone; running the Fade applies it.
+#[test]
+fn preview_off_a_fade_edit_is_not_heard_until_the_fade_runs() {
+    let mut s = long_show(vec![master_fade(2, 1, 800, -20.0)]);
+    go(&mut s);
+    s.run(800);
+    set_fade_master(&mut s, 2, -12.0);
+    s.run(800);
+    assert!(s.channel(0)[200..1500].iter().all(|&v| near(v, LEVEL)));
+    start(&mut s, 2);
+    s.run(1200);
+    let x = s.channel(0);
+    let end = x[x.len() - 1];
+    assert!(near(end, LEVEL * db_to_gain(-12.0)), "{end}");
+}
+
+/// Preview on, the target not playing: the edit is stored and nothing is heard or started.
+#[test]
+fn preview_on_an_edit_with_the_target_stopped_is_stored_and_silent() {
+    let mut s = long_show(vec![master_fade(2, 1, 800, -20.0)]);
+    preview(&mut s, true);
+    set_fade_master(&mut s, 2, -12.0);
+    s.run(800);
+    assert_eq!(s.control().engine().state(id(1)), CueState::Idle);
+    assert!(s.channel(0).iter().all(|&v| v == 0.0));
+    let CueKind::Fade { levels, .. } = &s.control().workspace().find_cue(id(2)).unwrap().kind
+    else {
+        panic!()
+    };
+    assert_eq!(levels.master_db, Some(-12.0));
+}
+
+/// Preview on, the Fade itself running: an edit of it does not step the sound.
+#[test]
+fn preview_on_editing_the_running_fade_makes_no_jump() {
+    let mut s = long_show(vec![master_fade(2, 1, 8000, -20.0)]);
+    preview(&mut s, true);
+    start(&mut s, 1);
+    s.run(800);
+    start(&mut s, 2);
+    s.run(2000);
+    let at = set_fade_master(&mut s, 2, -40.0);
+    s.run(800);
+    let x = s.channel(0);
+    // The fade went on along its own ramp: the largest step is its slope, not an edit's.
+    assert!(max_jump(&x[at - 100..at + 600]) < 0.001);
 }
 
 #[test]
@@ -747,6 +903,9 @@ fn a_faded_output_keeps_the_fade_level_when_its_patch_adds_it() {
             mode: Default::default(),
             geometry: Default::default(),
             path: Default::default(),
+            patch_levels: Default::default(),
+            target_patch: None,
+            target_type: Default::default(),
         },
     );
     let mut s = two_patch_show(side(), 1, vec![fade]);
@@ -785,6 +944,9 @@ fn a_fade_brings_up_an_output_of_the_patch_the_cues_levels_do_not_list() {
             mode: Default::default(),
             geometry: Default::default(),
             path: Default::default(),
+            patch_levels: Default::default(),
+            target_patch: None,
+            target_type: Default::default(),
         },
     );
     let a = wav(&dc(RATE as usize * 10, LEVEL));
@@ -1070,6 +1232,9 @@ fn a_boost_never_takes_a_rendered_sample_past_the_workspace_maximum_nor_steps() 
             mode: openlab_core::FadeMode::Absolute,
             geometry: Default::default(),
             path: Default::default(),
+            patch_levels: Default::default(),
+            target_patch: None,
+            target_type: Default::default(),
         };
         let mut ws = workspace(vec![a, booster, fade]);
         ws.settings.output_max_db = max;
@@ -1373,4 +1538,318 @@ fn stopping_the_deepest_ducking_cue_hands_back_to_the_next_and_panic_lets_all_go
     s.run(u64::from(RATE) / 2);
     let out = s.channel(0);
     at_db(&out, again + 10, 0.0, "the next run");
+}
+
+/// A Fade of the main patch's master to `db` over `frames`, and a Reset of the main patch.
+fn patch_fade_and_reset(frames: u64, db: f64) -> Vec<openlab_core::Cue> {
+    let mut fade = master_fade(2, 1, frames, db);
+    if let CueKind::Fade {
+        target,
+        target_type,
+        target_patch,
+        levels,
+        patch_levels,
+        ..
+    } = &mut fade.kind
+    {
+        *target = None;
+        *target_type = TargetType::Patch;
+        *target_patch = Some(patch_id());
+        patch_levels.master_db = levels.master_db.take();
+    }
+    let reset = cue(
+        4,
+        CueKind::Reset {
+            target: None,
+            target_type: TargetType::Patch,
+            target_patch: Some(patch_id()),
+        },
+    );
+    vec![fade, reset]
+}
+
+/// Checklist: Fade aimed at a patch, one level set to fade to; an Audio cue on that patch is
+/// playing → GO the Fade → the sound on that patch moves to the new level over the Fade's
+/// duration, a cue on another patch is unchanged, and the patch stays at the new level when the
+/// Fade ends. The saved patch is not changed and the workspace is not unsaved.
+#[test]
+fn a_patch_fade_moves_the_sound_on_that_patch_and_no_other() {
+    let side_audio = {
+        let a = wav(&dc(RATE as usize * 10, LEVEL));
+        let mut c = audio(3, &a, 0);
+        if let CueKind::Audio { patch, .. } = &mut c.kind {
+            *patch = side();
+        }
+        c
+    };
+    let mut extra = patch_fade_and_reset(8000, -6.0);
+    extra.push(side_audio);
+    let mut s = two_patch_show(patch_id(), 0, extra);
+    start(&mut s, 1);
+    start(&mut s, 3);
+    s.run(800);
+    let revision = s.control().revision();
+    let at = start(&mut s, 2) as usize;
+    s.run(10_000);
+    assert_eq!(s.control().engine().state(id(2)), CueState::Idle);
+    assert_eq!(s.control().engine().state(id(1)), CueState::Running);
+    let (main, other) = (s.channel(0), s.channel(1));
+    let g = LEVEL * db_to_gain(-6.0);
+    assert!(main[at - 100..at].iter().all(|&v| near(v, LEVEL)), "before");
+    // Linear over the Fade's 8000 frames: half way, half way; never a step.
+    let mid = main[at + 4000];
+    assert!((mid - (LEVEL + g) / 2.0).abs() < 0.01, "half way {mid}");
+    assert!(max_jump(&main[at - 100..]) <= (LEVEL - g) / 8000.0 * 2.0 + 1e-6);
+    assert!(
+        main[at + 8100..].iter().all(|&v| near(v, g)),
+        "held at the end"
+    );
+    assert!(
+        other.iter().skip(at - 100).all(|&v| near(v, LEVEL)),
+        "other patch"
+    );
+    assert_eq!(s.control().workspace().patches[0].master_db, 0.0);
+    assert_eq!(s.control().revision(), revision, "nothing is edited");
+    assert!(!s.control().snapshot().document.dirty);
+    // The patch editor is told the level the patch is at (with progress, as it moves).
+    let live = last_patch_levels(&s.take_outbound());
+    assert_eq!(live.len(), 1);
+    assert_eq!(live[0].patch, patch_id());
+    match live[0].levels.as_slice() {
+        [PatchLiveLevel::Master { db }] => assert!((db + 6.0).abs() < 1e-4, "{db}"),
+        other => panic!("{other:?}"),
+    }
+
+    // Checklist: a Reset aimed at the patch puts its saved level back at once; the cue plays on.
+    let at = start(&mut s, 4) as usize;
+    s.run(800);
+    let main = s.channel(0);
+    assert!(
+        main[at + MOVE + 10..].iter().all(|&v| near(v, LEVEL)),
+        "saved again"
+    );
+    assert!(max_jump(&main[at - 100..]) <= (LEVEL - g) / MOVE as f32 * 1.5 + 1e-6);
+    assert_eq!(s.control().engine().state(id(1)), CueState::Running);
+    assert!(!s.control().snapshot().document.dirty);
+    assert!(
+        last_patch_levels(&s.take_outbound()).is_empty(),
+        "saved levels again"
+    );
+}
+
+/// The live patch levels of the last progress message in `msgs`.
+fn last_patch_levels(msgs: &[ServerMessage]) -> Vec<PatchLiveLevels> {
+    msgs.iter()
+        .rev()
+        .find_map(|m| match m {
+            ServerMessage::Progress { patches, .. } => Some(patches.clone()),
+            _ => None,
+        })
+        .expect("a progress message")
+}
+
+/// A patch Fade stopped half way holds the patch where it is (as any Fade); Reset All puts its
+/// saved levels back.
+#[test]
+fn a_stopped_patch_fade_holds_its_level_and_reset_all_puts_it_back() {
+    let mut s = two_patch_show(patch_id(), 0, patch_fade_and_reset(8000, -6.0));
+    start(&mut s, 1);
+    s.run(800);
+    let at = start(&mut s, 2) as usize;
+    s.run(4000);
+    s.transport(TransportAction::HardStop { cue: id(2) });
+    let stopped = s.now() as usize;
+    s.run(2000);
+    let main = s.channel(0);
+    let held = main[stopped + MOVE];
+    assert!(
+        held < LEVEL && held > LEVEL * db_to_gain(-6.0),
+        "{held} at {at}"
+    );
+    assert!(
+        main[stopped + MOVE..].iter().all(|&v| near(v, held)),
+        "held"
+    );
+    // Reset All stops every cue too: started again, the cue is heard at the saved level.
+    s.transport(TransportAction::ResetAll);
+    s.run(800);
+    let again = start(&mut s, 1) as usize;
+    s.run(800);
+    let main = s.channel(0);
+    assert!(main[again + 200..].iter().all(|&v| near(v, LEVEL)));
+}
+
+/// A Fade of `patch`'s cue output 0 to `db` over `frames`, as cue `n`.
+fn patch_output_fade(n: u128, frames: u64, db: f64) -> openlab_core::Cue {
+    let mut fade = master_fade(n, 1, frames, db);
+    if let CueKind::Fade {
+        target,
+        target_type,
+        target_patch,
+        levels,
+        patch_levels,
+        ..
+    } = &mut fade.kind
+    {
+        *target = None;
+        *target_type = TargetType::Patch;
+        *target_patch = Some(patch_id());
+        levels.master_db = None;
+        patch_levels.output_db = vec![Some(db)];
+    }
+    fade
+}
+
+fn mute_output_0(s: &mut OfflineShow, value: bool) -> usize {
+    send_edit(
+        s,
+        Command::SetPatchProperty {
+            id: patch_id(),
+            property: openlab_core::PatchProperty::OutputMute { output: 0, value },
+        },
+    )
+}
+
+/// A mute of a patch output while a Fade of the patch's master runs is heard at once (over the
+/// de-zipper), not over the rest of the Fade; unmuted, the output is back where the Fade has
+/// got to at once, and the Fade still ends where it should.
+#[test]
+fn a_mute_during_a_patch_fade_is_heard_at_once_and_the_fade_carries_on() {
+    let mut s = two_patch_show(patch_id(), 0, patch_fade_and_reset(40_000, -6.0));
+    start(&mut s, 1);
+    s.run(800);
+    let at = start(&mut s, 2) as usize;
+    s.run(2000);
+    let muted = mute_output_0(&mut s, true);
+    s.run(20_000);
+    let main = s.channel(0);
+    assert!(
+        main[muted + MOVE..].iter().all(|&v| v == 0.0),
+        "{:?}",
+        &main[muted + MOVE..muted + MOVE + 5]
+    );
+    let unmuted = mute_output_0(&mut s, false);
+    s.run(30_000);
+    let main = s.channel(0);
+    // Where the Fade is: three fifths of the way from 0 dB to -6 dB, linear in gain.
+    let g = db_to_gain(-6.0);
+    let there = LEVEL + (LEVEL * g - LEVEL) * ((unmuted - at) as f32 / 40_000.0);
+    let heard = main[unmuted + MOVE];
+    assert!((heard - there).abs() < 0.01, "{heard} vs {there}");
+    assert!(max_jump(&main[unmuted + MOVE..]) <= LEVEL / 40_000.0 * 2.0 + 1e-6);
+    assert!(
+        main[at + 40_100..].iter().all(|&v| near(v, LEVEL * g)),
+        "{}",
+        main[at + 40_100]
+    );
+}
+
+/// An edit of another level of a patch a Fade is moving (an output level during a master fade)
+/// is heard at once, over the de-zipper; the Fade carries on and the patch ends at both.
+#[test]
+fn an_edit_of_another_level_during_a_patch_fade_is_heard_at_once() {
+    let mut s = two_patch_show(patch_id(), 0, patch_fade_and_reset(8000, -6.0));
+    start(&mut s, 1);
+    s.run(800);
+    let at = start(&mut s, 2) as usize;
+    s.run(2000);
+    let edit = send_edit(
+        &mut s,
+        Command::SetPatchProperty {
+            id: patch_id(),
+            property: openlab_core::PatchProperty::OutputLevel {
+                output: 0,
+                value: -6.0,
+            },
+        },
+    );
+    s.run(8000);
+    let main = s.channel(0);
+    let g = db_to_gain(-6.0);
+    // Where the Fade had got to, halved by the edit, a de-zipper after it.
+    let fade_at = |t: usize| LEVEL + (LEVEL * g - LEVEL) * ((t - at) as f32 / 8000.0);
+    let heard = main[edit + MOVE];
+    let want = fade_at(edit + MOVE) * g;
+    assert!((heard - want).abs() < 0.01, "{heard} vs {want}");
+    assert!(max_jump(&main[edit + MOVE..]) <= LEVEL / 8000.0 * 2.0 + 1e-6);
+    assert!(
+        main[at + 8100..].iter().all(|&v| near(v, LEVEL * g * g)),
+        "{}",
+        main[at + 8100]
+    );
+}
+
+/// A Reset of a patch on the sample an edit during a Fade of it was heard on: the saved levels
+/// (with the edit) are heard, and the Fade does not carry on after the edit's de-zipper.
+#[test]
+fn a_reset_on_the_sample_of_an_edit_during_a_patch_fade_is_not_undone() {
+    let mut s = two_patch_show(patch_id(), 0, patch_fade_and_reset(40_000, -6.0));
+    start(&mut s, 1);
+    s.run(800);
+    start(&mut s, 2);
+    s.run(2000);
+    let edit = send_edit(
+        &mut s,
+        Command::SetPatchProperty {
+            id: patch_id(),
+            property: openlab_core::PatchProperty::OutputLevel {
+                output: 0,
+                value: -6.0,
+            },
+        },
+    );
+    start(&mut s, 4);
+    s.run(20_000);
+    let main = s.channel(0);
+    let saved = LEVEL * db_to_gain(-6.0);
+    assert!(
+        main[edit + 3 * MOVE..].iter().all(|&v| near(v, saved)),
+        "{} vs {saved}",
+        main[main.len() - 1]
+    );
+}
+
+/// A patch Fade stopped part way lets go of the patch: a mute after it is heard at once.
+#[test]
+fn a_mute_after_a_patch_fade_is_stopped_is_heard_at_once() {
+    let mut s = two_patch_show(patch_id(), 0, patch_fade_and_reset(40_000, -6.0));
+    start(&mut s, 1);
+    s.run(800);
+    start(&mut s, 2);
+    s.run(2000);
+    s.transport(TransportAction::HardStop { cue: id(2) });
+    s.run(800);
+    let held = *s.channel(0).last().unwrap();
+    assert!(held < LEVEL && held > LEVEL * 0.9, "{held}");
+    let muted = mute_output_0(&mut s, true);
+    s.run(20_000);
+    let main = s.channel(0);
+    assert!(main[muted + MOVE..].iter().all(|&v| v == 0.0));
+}
+
+/// Two Fades of one patch at once, of different levels (the master over 10 000 frames, cue
+/// output 0 over 1000 frames from 5000): the output 0 row does not reach the end of the longer
+/// Fade when the shorter ends, and ends at both by the end of the longer, with no step.
+#[test]
+fn two_fades_of_one_patchs_levels_each_end_on_time() {
+    let mut extra = patch_fade_and_reset(10_000, -12.0);
+    extra.push(patch_output_fade(3, 1000, -6.0));
+    let mut s = two_patch_show(patch_id(), 0, extra);
+    start(&mut s, 1);
+    s.run(800);
+    let at = start(&mut s, 2) as usize;
+    s.run(5000);
+    let b = start(&mut s, 3) as usize;
+    s.run(8000);
+    let main = s.channel(0);
+    let (a_end, b_end) = (db_to_gain(-12.0), db_to_gain(-6.0));
+    let both = LEVEL * a_end * b_end;
+    let at_b_end = main[b + 1000];
+    assert!(at_b_end > both * 1.5, "{at_b_end} vs {both}");
+    assert!(
+        main[at + 10_100..].iter().all(|&v| near(v, both)),
+        "{}",
+        main[at + 10_100]
+    );
+    assert!(max_jump(&main[at..]) <= LEVEL / 1000.0 * 2.0 + 1e-6);
 }

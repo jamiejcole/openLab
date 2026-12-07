@@ -24,12 +24,15 @@ extension AppController {
 
     /// `onFailure`: told of a failed open instead of the error alert (the launch restore).
     func openWorkspace(url: URL, onFailure: ((EngineError) -> Void)? = nil) async {
+        // The keys are read as the open is asked for: the engine may not be up yet.
+        let skip = skipKeysHeld
         await afterLaunch()
-        await openNow(url: url, onFailure: onFailure)
+        await openNow(url: url, skipOpenCue: skip, onFailure: onFailure)
     }
 
     /// `openWorkspace(url:)` without the wait for the engine: what the launch choice itself uses.
-    func openNow(url: URL, onFailure: ((EngineError) -> Void)? = nil) async {
+    func openNow(url: URL, skipOpenCue: Bool? = nil, onFailure: ((EngineError) -> Void)? = nil) async {
+        let skip = skipKeysHeld || skipOpenCue == true || skipOpenCuePaths.remove(url.path) != nil
         let result = await opened(name: Self.fileName(url), onFailure: onFailure) {
             let first = await self.session.open(path: url.path)
             // An autosave newer than the file (NFR-05): the engine opened nothing; ask, then open.
@@ -45,8 +48,9 @@ extension AppController {
             guard let choice = self.alerts.recoveryOffer(workspace: name, modifiedMs: modified) else { return first }
             return await self.session.open(path: url.path, recovery: choice)
         }
-        if case .success = result {
+        if case .success(let doc) = result {
             noteRecent(url)
+            startOpenCue(of: doc, skipped: skip)
         } else if case .failure(.engine(.alreadyOpen, _)) = result,
             let doc = session.workspaces.first(where: { $0.path == url.path })?.doc
         {
@@ -93,13 +97,24 @@ extension AppController {
     func closeWorkspace(_ doc: ModelID) async -> Bool {
         guard let store = session.stores[doc], !quitting, closing.insert(doc).inserted else { return false }
         defer { closing.remove(doc) }
-        // One prompt: playing outranks Show Mode (QLab asks before closing a workspace in Show Mode).
-        if isPlaying(store) {
+        // One prompt: a workspace with a close cue asks about it, and that question carries the warning
+        // that cues play or that it is in Show Mode. Without one, playing outranks Show Mode (QLab
+        // asks before closing a workspace in Show Mode). A close-cue number still being typed is taken
+        // first, so the question asked is the one for the cue the settings show.
+        guard await commitStartCues(doc) else { return false }
+        var runCloseCue: CloseCueOffer?
+        if let offer = closeCueOffer(of: doc) {
+            guard let run = askCloseCue(offer) else { return false }
+            if run { runCloseCue = offer }
+        } else if isPlaying(store) {
             if !alerts.confirmCloseWhilePlaying(workspace: name(of: doc)) { return false }
         } else if windows[doc]?.isShowMode == true, !alerts.confirmCloseInShowMode(workspace: name(of: doc)) {
             return false
         }
         guard let discard = await resolveUnsaved(doc) else { return false }
+        // Only now that nothing can cancel the close: a cue run for a window that then stayed open
+        // would have gone off for nothing.
+        if let runCloseCue { await self.runCloseCue(runCloseCue) }
         switch await bounded({ await self.session.close(doc: doc, discardChanges: discard) }) {
         case .success?:
             dropWindow(ObjectIdentifier(store))
@@ -154,14 +169,33 @@ extension AppController {
         for doc in session.order {
             if await windows[doc]?.commitPendingEdits() == false { return false }
         }
-        if session.stores.values.contains(where: isPlaying) {
+        // The close cues are looked at once, after a close-cue number still being typed is taken: the
+        // same list decides which workspaces the quit's own confirmation is for and which are asked
+        // about their cue, so none quits unwarned and none is warned twice.
+        for doc in session.order {
+            if await !commitStartCues(doc) { return false }
+        }
+        let offers = session.order.compactMap { closeCueOffer(of: $0) }
+        let asking = Set(offers.map(\.doc))
+        // A workspace that has a close cue to offer asks about it, with the same warning in it, so the
+        // quit's own confirmation is for the workspaces that ask nothing else.
+        let unasked = session.orderedStores.filter { !asking.contains($0.doc) }
+        if unasked.contains(where: { isPlaying($0.store) }) {
             if !alerts.confirmQuitWhilePlaying() { return false }
-        } else if controllers.values.contains(where: \.isShowMode), !alerts.confirmQuitInShowMode() {
+        } else if unasked.contains(where: { controllers[ObjectIdentifier($0.store)]?.isShowMode == true }),
+            !alerts.confirmQuitInShowMode()
+        {
             return false
         }
         // What is typed in the settings takes effect at once, so only once the quit goes on.
         for doc in session.order {
             if await !commitSettings(doc) { return false }
+        }
+        // Each workspace with a close cue asks in turn, its window in front; Cancel on any stops the quit.
+        var closeCues: [CloseCueOffer] = []
+        for offer in offers where session.stores[offer.doc] != nil {
+            guard let run = askCloseCue(offer) else { return false }
+            if run { closeCues.append(offer) }
         }
         var discarded: [ModelID] = []
         for info in session.workspaces where session.stores[info.doc]?.document?.dirty == true {
@@ -169,6 +203,7 @@ extension AppController {
             guard let discard = await resolveUnsaved(info.doc) else { return false }
             if discard { discarded.append(info.doc) }
         }
+        for offer in closeCues { await runCloseCue(offer) }
         // The quit is going ahead (no prompt was cancelled): what is open now, saved or not, is what
         // the next launch reopens. Not while launching, or with an engine not reached: the list
         // would be an incomplete one.
@@ -209,41 +244,66 @@ extension AppController {
     /// `op`'s result, or nil if it has not finished within `timeout`. The timer holds only the gate,
     /// never this controller, and is cancelled once `op` answers: a timer outliving the close kept
     /// the controller, and with it every workspace window it had made, until it ran out.
-    private func bounded<T: Sendable>(_ op: @escaping @MainActor () async -> T) async -> T? {
+    /// `cancelOnTimeout`: `op` is cancelled when the bound passes, or when the caller is cancelled, for
+    /// a wait that would otherwise go on holding what it watches (a closed workspace's store).
+    func bounded<T: Sendable>(cancelOnTimeout: Bool = false, _ op: @escaping @MainActor () async -> T) async -> T? {
+        await Self.bounded(scheduler: scheduler, timeout: timeout, cancelOnTimeout: cancelOnTimeout, op)
+    }
+
+    /// `bounded` without this controller, for a wait that must not hold it. A cancelled caller gets nil
+    /// at once.
+    static func bounded<T: Sendable>(
+        scheduler: Scheduler, timeout: Double, cancelOnTimeout: Bool = false,
+        _ op: @escaping @MainActor () async -> T
+    ) async -> T? {
         let gate = Gate<T>()
-        let (scheduler, timeout) = (scheduler, timeout)
-        return await withCheckedContinuation { (cont: CheckedContinuation<T?, Never>) in
-            gate.cont = cont
-            let timer = Task { @MainActor in
-                try? await scheduler.sleep(seconds: timeout)
-                gate.finish(nil)
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { (cont: CheckedContinuation<T?, Never>) in
+                gate.cont = cont
+                if Task.isCancelled { return gate.stop(cancelOp: cancelOnTimeout) }
+                let timer = Task { @MainActor in
+                    try? await scheduler.sleep(seconds: timeout)
+                    guard !Task.isCancelled else { return }
+                    gate.stop(cancelOp: cancelOnTimeout)
+                }
+                gate.timer = timer
+                gate.op = Task { @MainActor in
+                    gate.finish(await op())
+                    timer.cancel()
+                }
             }
-            Task { @MainActor in
-                gate.finish(await op())
-                timer.cancel()
-            }
+        } onCancel: {
+            Task { @MainActor in gate.stop(cancelOp: cancelOnTimeout) }
         }
     }
 
-    @MainActor private final class Gate<T: Sendable> {
+    @MainActor private final class Gate<T: Sendable>: Sendable {
         var cont: CheckedContinuation<T?, Never>?
+        var op: Task<Void, Never>?
+        var timer: Task<Void, Never>?
         func finish(_ value: T?) {
             cont?.resume(returning: value)
             cont = nil
+        }
+        /// Ends the wait with nil: the bound passed or the caller was cancelled.
+        func stop(cancelOp: Bool) {
+            finish(nil)
+            timer?.cancel()
+            if cancelOp { op?.cancel() }
         }
     }
 
     func describe(_ e: EngineError) -> String { FailureText.detail(e) }
 
     /// Any live cue: paused and waiting ones would lose their place on a close or quit too.
-    private func isPlaying(_ store: WorkspaceStore) -> Bool {
+    func isPlaying(_ store: WorkspaceStore) -> Bool {
         store.cueStates.values.contains { $0.state.isActive }
     }
 
     /// A file as the operator names it: without its extension.
     static func fileName(_ url: URL) -> String { url.deletingPathExtension().lastPathComponent }
 
-    private func name(of doc: ModelID) -> String {
+    func name(of doc: ModelID) -> String {
         let named = session.workspaces.first { $0.doc == doc }?.name ?? session.stores[doc]?.model?.name ?? ""
         return named.isEmpty ? loc("engine.alarm.untitled") : named
     }
@@ -263,6 +323,11 @@ extension AppController {
     /// Typed-in inspector edits go to the engine before a save, close or quit looks at the workspace.
     private func commitEdits(_ doc: ModelID) async -> Bool {
         await windows[doc]?.commitPendingEdits() ?? true
+    }
+
+    /// A start-cue number still being typed in the workspace settings, before a close or quit asks.
+    private func commitStartCues(_ doc: ModelID) async -> Bool {
+        await windows[doc]?.existingSettingsWindow?.commitStartCueEdits() ?? true
     }
 
     /// What is typed in the workspace settings, before a close or quit looks at the workspace.

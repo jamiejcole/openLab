@@ -76,6 +76,7 @@ extension AppController {
     }
 
     func dropWindow(_ id: ObjectIdentifier) {
+        openCueWaits.removeValue(forKey: id)?.cancel()
         guard let wc = controllers.removeValue(forKey: id) else { return }
         keyCache[id] = nil
         keySubs[id] = nil
@@ -138,6 +139,8 @@ extension AppController {
     }
 
     func closeAllWindows() {
+        for wait in openCueWaits.values { wait.cancel() }
+        openCueWaits = [:]
         for wc in controllers.values { wc.window?.close() }
         launcher.window?.close()
         overrides.panel?.close()

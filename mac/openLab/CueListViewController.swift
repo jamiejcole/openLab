@@ -625,6 +625,7 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
     /// laid out (a window that opens narrow included) or another column is resized.
     override func viewDidLayout() {
         super.viewDidLayout()
+        fitTargetColumn()
         fitNameColumn()
         solidHeader()
         keepSelectionInViewWhenShorter()
@@ -682,6 +683,35 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
         // vertical scroller is left as it is (its room is always kept above).
         let overflows = left < name.minWidth
         if scroll.hasHorizontalScroller != overflows { scroll.hasHorizontalScroller = overflows }
+    }
+
+    /// The names of the patches cues of the list are aimed at, which the Target column fits.
+    private var patchTargetNames: Set<String> = []
+    /// The widest the Target column grows to fit a patch's name; a longer one is cut short.
+    static let targetMaxWidth: CGFloat = 160
+
+    /// The Target column is wide enough for the name of each patch a cue is aimed at (up to
+    /// `targetMaxWidth`), as it is for a cue target's number; with none it is as the spec gives it.
+    private func fitTargetColumn() {
+        guard let target = outlineView.tableColumns.first(where: { $0.identifier.rawValue == "target" }) else { return }
+        let base = Self.columns.first { $0.id == "target" }?.width ?? 42
+        let font = rowSize.font
+        let widest = patchTargetNames.map { ($0 as NSString).size(withAttributes: [.font: font]).width }.max() ?? 0
+        let width = max(base, min(Self.targetMaxWidth, (widest + 12).rounded(.up)))
+        if abs(target.width - width) >= 1 { target.width = width }
+    }
+
+    /// Reads the names of the patches the list's cues are aimed at again; a change lays the columns out.
+    private func updatePatchTargetNames() {
+        guard let model = store.model else { return }
+        let names = Set(
+            nodes.values.compactMap { node in
+                PatchTarget.isPatch(node.cue)
+                    ? PatchTarget.patch(of: node.cue, model: model).map(PatchTarget.name) : nil
+            })
+        guard names != patchTargetNames else { return }
+        patchTargetNames = names
+        view.needsLayout = true
     }
 
     /// The widths the operator (or the spec) gave the time columns, kept apart from what fits shows.
@@ -1370,6 +1400,7 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
         let known = Set(nodes.keys)
         defer {
             updateHoursShown()
+            updatePatchTargetNames()
             updateEmptyState()
         }
         let expanded = Set(nodes.values.filter { $0.isGroup && outlineView.isItemExpanded($0) }.map(\.id))
@@ -1479,9 +1510,18 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
             for t in targeters[id] ?? [] where pointing.insert(t).inserted { pending.append(t) }
         }
         if !pointing.isEmpty { refresh(pointing, columns: ["target", "name"]) }
+        // A patch renamed, added or removed: the Target cells of the cues aimed at a patch name it.
+        let patchChanged =
+            upserts.contains { if case .patch = $0 { return true } else { return false } }
+            || deletes.contains { if case .patch = $0 { return true } else { return false } }
+        if patchChanged {
+            let aimed = Set(nodes.values.filter { PatchTarget.isPatch($0.cue) }.map(\.id))
+            if !aimed.isEmpty { refresh(aimed, columns: ["target"]) }
+        }
         let flagRows = flagGroups.filter { nodes[$0] != nil }
         if !flagRows.isEmpty { refresh(flagRows, columns: ["status"]) }
         updateHoursShown(touched: deletes.isEmpty ? batchTouched : nil)
+        updatePatchTargetNames()
         refreshBoxes()
         placeCellEditor()
     }
@@ -1972,9 +2012,24 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
             let now = modes.firstIndex(of: first.raw["continue_mode"]?.stringValue ?? "") ?? 0
             property = .continueMode(modes[(now + 1) % modes.count])
         case .toggleFlag: property = .flagged(first.raw["flagged"] != .bool(true))
+        case .cycleTargetType:
+            cycleTargetType(of: selected)
+            return true
         }
         Task { await editor?.setProperty(property, of: selected) }
         return true
+    }
+
+    /// Steps each selected Fade or Reset cue between its cue target and a patch target (QLab 5 manual
+    /// p. 121), as one undo step; other cues are left alone. With no patch in the workspace a cue
+    /// stays on its cue and the notice says why.
+    private func cycleTargetType(of selected: [ModelID]) {
+        guard let model = store.model else { return }
+        let cues = selected.compactMap { model.cue($0) }.filter(PatchTarget.takesPatch)
+        let edits = cues.compactMap { cue in PatchTarget.cycled(cue, model: model).map { (cue.id, $0) } }
+        if edits.count < cues.count { editor?.notify(loc("cuelist.target.noPatch")) }
+        guard !edits.isEmpty else { return }
+        Task { await editor?.setKindFields(edits) }
     }
 
     /// Opens `column` ("number", "name", "target" or "duration") of `id` for typing, its text selected. False
@@ -1982,6 +2037,9 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
     /// elsewhere is committed first.
     @discardableResult
     func beginCellEdit(_ id: ModelID, column: String = "duration") -> Bool {
+        if column == "target", let cue = nodes[id]?.cue, PatchTarget.isPatch(cue) {
+            return showPatchMenu(for: id)
+        }
         guard !isEditLocked, let field = Self.editableColumns[column], let node = nodes[id],
             outlineView.row(forItem: node) >= 0,
             field != .duration || InspectorEdit.editsDuration(node.cue, media: store.mediaDurations[id]),
@@ -2009,6 +2067,47 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
         outlineView.addSubview(cellEditor)
         view.window?.makeFirstResponder(cellEditor)
         return true
+    }
+
+    /// Shows the menu that opens over a patch-aimed Fade or Reset cue's Target cell (the Edit Target
+    /// key, a double-click): set by tests, which cannot track a menu.
+    var presentPatchMenu: (NSMenu, NSView, NSPoint) -> Void = { menu, view, at in
+        menu.popUp(positioning: menu.items.first { $0.state == .on }, at: at, in: view)
+    }
+
+    /// A Fade or Reset cue aimed at a patch: its Target cell offers the workspace's patches in a
+    /// menu instead of a number field (QLab 5 manual p. 121); choosing one aims the cue at it. False
+    /// in Show Mode or with no patch.
+    private func showPatchMenu(for id: ModelID) -> Bool {
+        guard !isEditLocked, let model = store.model, let cue = model.cue(id), let node = nodes[id],
+            !model.patches.isEmpty
+        else { return false }
+        let row = outlineView.row(forItem: node)
+        let column = outlineView.column(withIdentifier: NSUserInterfaceItemIdentifier("target"))
+        guard row >= 0, column >= 0 else { return false }
+        let menu = NSMenu()
+        menu.autoenablesItems = false
+        let now = PatchTarget.patchID(of: cue)
+        for patch in model.patches {
+            let item = NSMenuItem(title: PatchTarget.name(patch), action: #selector(patchChosen(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = [id.raw, patch.id.raw]
+            item.state = patch.id == now ? .on : .off
+            menu.addItem(item)
+        }
+        outlineView.scrollRowToVisible(row)
+        let cell = outlineView.frameOfCell(atColumn: column, row: row)
+        // After the key or click is handled: the menu's tracking loop must not run inside the key monitor.
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            self.presentPatchMenu(menu, self.outlineView, NSPoint(x: cell.minX, y: cell.maxY))
+        }
+        return true
+    }
+
+    @objc private func patchChosen(_ item: NSMenuItem) {
+        guard !isEditLocked, let ids = item.representedObject as? [String], ids.count == 2 else { return }
+        Task { await editor?.setKindFields([(ModelID(ids[0]), PatchTarget.aim(at: ModelID(ids[1])))]) }
     }
 
     /// Ends the in-place edit and returns what was typed, to be sent (nil when none was open).
@@ -2271,6 +2370,11 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
         case "target":
             if cue.takesFile {
                 fillFileTargetButton(cell, cue)
+            } else if PatchTarget.isPatch(cue) {
+                // The patch's name; one the workspace no longer has reads as a missing target.
+                let patch = store.model.flatMap { PatchTarget.patch(of: cue, model: $0) }
+                text(patch.map(PatchTarget.name) ?? loc("cue.target.missing"))
+                if patch == nil { cell.label.textColor = .systemYellow }
             } else if InspectorEdit.targetKinds.contains(cue.kindType) {
                 let shown = targetText(cue)
                 text(shown ?? loc("cue.target.missing"))
@@ -2368,11 +2472,12 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
     }
 
     /// The time the Duration cell reads for a running cue: the time gone, or the time left when the column
-    /// shows that; inside the pass for a cue looping with no end.
+    /// shows that. A cue looping with no end counts its time gone through the passes, as one counting plays does;
+    /// the time left is the pass's.
     private func shownRunningTime(_ node: CueNode, _ p: ProgressItem) -> Double {
         let remaining = timeShown["duration"] == .remaining
         if let left = p.remaining { return remaining ? left : p.elapsed }
-        if let pass = loopPass(node, p) { return remaining ? pass.length - pass.gone : pass.gone }
+        if remaining, let pass = loopPass(node, p) { return pass.length - pass.gone }
         return p.elapsed
     }
 

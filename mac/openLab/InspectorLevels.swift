@@ -101,7 +101,8 @@ extension InspectorViewController {
                 outputs: Self.shownOutputs(of: cue, set, model: model))
         }
         if fade {
-            fadeLevels.matrix.outputNames = Self.outputNames(of: cue, model: model)
+            // Aimed at a patch, the top row's boxes are device outputs, drawn with their numbers.
+            fadeLevels.matrix.outputNames = PatchTarget.isPatch(cue) ? [] : Self.outputNames(of: cue, model: model)
             fadeSettings.show(kind: kind)
             showFadeLevels(kind: kind, model: model)
         }
@@ -146,6 +147,10 @@ extension InspectorViewController {
     }
 
     private func showFadeLevels(kind: JSONValue, model: WorkspaceModel, onlyIfRowsChange: Bool = false) {
+        if kind["target_type"]?.stringValue == "patch" {
+            return showPatchFadeLevels(kind: kind, model: model, onlyIfRowsChange: onlyIfRowsChange)
+        }
+        fadeLevels.startLevel = nil
         let set = LevelSet(kind: kind)
         let target = kind["target"]?.stringValue.flatMap { model.cue(ModelID($0)) }
         let extent =
@@ -159,6 +164,28 @@ extension InspectorViewController {
         } else {
             fadeLevels.show(nil, inputs: 0, outputs: 0)
         }
+    }
+
+    /// A Fade aimed at a patch: a row per cue output of its patch and a column per device output the
+    /// patch reaches (cue output n plays on device output n until routed otherwise) or its routing or
+    /// the Fade names. Nothing to take from a target.
+    private func showPatchFadeLevels(kind: JSONValue, model: WorkspaceModel, onlyIfRowsChange: Bool) {
+        guard let set = LevelSet(patchFade: kind) else { return fadeLevels.show(nil, inputs: 0, outputs: 0) }
+        let id = kind["target_patch"]?.stringValue
+        let patch = model.patches.first { $0.id.raw == id }?.raw
+        fadeLevels.startLevel = { [weak self] slot in
+            guard let self, let patch = self.store.model?.patches.first(where: { $0.id.raw == id }) else {
+                return LevelText.silence
+            }
+            return PatchLive.level(of: PatchLive.overlay(patch.raw, self.store.livePatchLevels[patch.id] ?? []), slot)
+        }
+        let routing = patch.map { PatchRouting(patch: $0, mapping: nil) }
+        let cueOutputs = patch?["outputs"]?.arrayValue?.count ?? 0
+        let rows = max(set.inputExtent, cueOutputs)
+        if onlyIfRowsChange && rows == fadeLevels.matrix.inputs { return }
+        fadeLevels.canSetFromTarget = false
+        let columns = max(set.outputExtent, cueOutputs, routing?.namedDeviceOutputs ?? 0)
+        fadeLevels.show(set, inputs: rows, outputs: min(columns, PatchRouting.maxDeviceOutputs))
     }
 
     /// A probe answered (or the file changed) while the cue is shown: the matrix rows follow the
@@ -217,8 +244,9 @@ extension InspectorViewController {
 
     func sendLevels(_ set: LevelSet, gesture: Int?) {
         if isBatch { return sendBatchLevels(set, gesture: gesture) }
+        let onPatch = cueForKindEdit.map(PatchTarget.isPatch) ?? false
         sendKind(
-            { set.json(into: $0) }, key: "levels",
+            { onPatch ? set.patchJSON(into: $0) : set.json(into: $0) }, key: "levels",
             coalesce: gesture.map { g in { "levels:\($0):\(Self.launchToken):\(g)" } })
     }
 

@@ -55,6 +55,9 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
     /// the last move came before the `runtime` messages up to its `seq` (they travel separately).
     private var settleAt: [ModelID: UInt64] = [:]
     @Published private(set) var previewing: Set<ModelID> = []
+    /// The levels of each output patch a Fade cue has moved, as the engine last reported them (none:
+    /// every level at the patch's saved value). Runtime only: the patch in the model is unchanged.
+    @Published private(set) var livePatchLevels: [ModelID: [PatchLiveLevel]] = [:]
     /// Cues started since they were last reset: their rows show the second colour, if they have one.
     @Published private(set) var played: Set<ModelID> = []
     /// Each Playlist group's next child, by group: the list marks it on the group's box.
@@ -129,6 +132,8 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
     /// This workspace's Show Mode (SM-01), as its window shows it. The engine is told so it can
     /// hold off sleep (SM-07); its `document.show_mode` is read back and wins when it changes.
     @Published private(set) var showMode = false
+    /// The workspace's live fade preview (QLab 5 Tools menu): the engine keeps it, so a reconnect or relaunch takes its word.
+    @Published private(set) var liveFadePreview = false
     /// `showMode` is not known to have reached the engine (a send failed or is under way): the
     /// next snapshot is told it rather than taken from it.
     private var showModeUnsent = false
@@ -391,6 +396,21 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
         return Task { await sendShowMode() }
     }
 
+    /// Turns the live fade preview on or off; the engine answers with its `document`, whose word stands.
+    @discardableResult
+    func setLiveFadePreview(_ on: Bool) -> Task<Result<OkBody, EngineError>, Never> {
+        liveFadePreview = on
+        return Task { [client] in
+            let result = await client.send { .request(id: $0, .setLiveFadePreview(on: on)) }
+            if case .failure(let e) = result {
+                engineLog.error(
+                    "Live fade preview was not told to the engine: \(String(describing: e), privacy: .public)")
+                if self.liveFadePreview == on { self.liveFadePreview = self.document?.liveFadePreview ?? false }
+            }
+            return result
+        }
+    }
+
     private func sendShowMode() async -> Result<OkBody, EngineError> {
         let on = showMode
         showModeUnsent = true
@@ -495,9 +515,12 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
         case .document(let d):
             let engineChanged = d.showMode != (document?.showMode ?? false)
             document = d
+            if d.liveFadePreview != liveFadePreview { liveFadePreview = d.liveFadePreview }
             // Another client (or the engine) changed it: the engine's word is the mode now.
             if engineChanged, d.showMode != showMode, !showModeUnsent { showMode = d.showMode }
-        case .progress(let items, let w):
+        case .progress(let items, let w, let moved):
+            let patchLevels = Dictionary(moved.map { ($0.patch, $0.levels) }, uniquingKeysWith: { $1 })
+            if patchLevels != livePatchLevels { livePatchLevels = patchLevels }
             let old = progress
             let oldPreviews = previews
             let oldWaits = waits
@@ -575,6 +598,8 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
             s.cueStates.map { ($0.cue, CueRunState(state: $0.state, reason: $0.reason)) }, uniquingKeysWith: { $1 })
         problems = Dictionary(s.problems.map { ($0.cue, $0.problems) }, uniquingKeysWith: { $1 })
         groupWarnings = Set(s.groupWarnings)
+        // The engine reports them again after a snapshot.
+        livePatchLevels = [:]
         playheads = Dictionary(s.playheads.compactMap { e in e.cue.map { (e.list, $0) } }, uniquingKeysWith: { $1 })
         engineHeads = playheads
         movesInFlight = [:]
@@ -593,6 +618,7 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
         // A new connection's health is unknown until its first `status`.
         status = nil
         reconcileShowMode(engine: s.document.showMode)
+        liveFadePreview = s.document.liveFadePreview
         changes.send(.reset)
     }
 

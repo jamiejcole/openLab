@@ -31,7 +31,7 @@ openlab-audio = { version = "0.1.0", path = "../audio" }
 openlab-core = { version = "0.1.0", path = "../core" }
 # Default features off: `time` is only for printing OSC time tags, which nothing here does.
 rosc = { version = "0.11.4", default-features = false }
-serde_json = "1.0.154"
+serde_json = "1.0.157"
 # Sets the OSC UDP socket's buffer sizes before it is bound (std cannot), and binds network output sockets to an interface; already in the tree through tokio.
 socket2 = { version = "0.6.5", features = ["all"] }
 thiserror = "2.0.21"

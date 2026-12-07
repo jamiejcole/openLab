@@ -559,6 +559,8 @@ fn a_reset_cue_or_reset_of_a_group_brings_the_first_colour_back() {
             2,
             CueKind::Reset {
                 target: Some(id(1)),
+                target_patch: None,
+                target_type: Default::default(),
             },
         ),
         memo(3),
@@ -1012,6 +1014,24 @@ fn a_boost_and_a_duck_active_together_the_lower_applies() {
     assert_eq!(ducks(&out), vec![(id(1), 2200, gain(6.0), 1000)]);
     let out = rig.tick(4000);
     assert_eq!(ducks(&out), vec![(id(1), 4000, 1.0, 500)]);
+}
+
+/// The boost ends first, while the duck is still on: nothing changes then, and the duck's own end
+/// brings the level up to full over the duck's time (the boost has nothing left to return to).
+#[test]
+fn a_boost_ending_under_a_duck_leaves_the_duck_to_return_to_full() {
+    let mut rig = Rig::new(vec![
+        sound(1),
+        ducking_others(wait(2, 1.0), 6.0, 0.5),
+        ducking_others(wait(3, 4.0), -12.0, 1.0),
+    ]);
+    rig.start(0, 1);
+    rig.start(0, 2);
+    let out = rig.start(200, 3);
+    assert_eq!(ducks(&out), vec![(id(1), 200, gain(-12.0), 1000)]);
+    assert!(ducks(&rig.tick(1000)).is_empty(), "the boost ended");
+    let out = rig.tick(4200);
+    assert_eq!(ducks(&out), vec![(id(1), 4200, 1.0, 1000)]);
 }
 
 /// Fifty ducking cues at once: the level is the deepest of them, not their sum; the others

@@ -166,6 +166,15 @@
             "alt": false,
             "command": false
           }
+        },
+        "cycle_target_type": {
+          "key": "t",
+          "modifiers": {
+            "shift": false,
+            "control": false,
+            "alt": true,
+            "command": false
+          }
         }
       },
       "auto_number_increment": 0.5,
@@ -177,7 +186,11 @@
       "copy_media_on_add": true,
       "log_osc_in": false,
       "log_osc_out": false,
-      "cue_list_row_size": "medium"
+      "cue_list_row_size": "medium",
+      "open_cue": null,
+      "open_cue_on": false,
+      "close_cue": null,
+      "close_cue_on": false
     },
     "patches": [
       {
@@ -247,7 +260,8 @@
         "height": 1080,
         "rotation": 0,
         "scaling": "fill",
-        "guide_colour": "#00c8ff"
+        "guide_colour": "#00c8ff",
+        "warp": "linear"
       },
       {
         "id": "00000000-0000-0000-0000-000000000002",
@@ -275,16 +289,95 @@
             "x": 0,
             "y": 0,
             "width": 1920,
-            "height": 1080
+            "height": 1080,
+            "warp": {
+              "columns": 1,
+              "rows": 1,
+              "points": [
+                [
+                  0,
+                  0
+                ],
+                [
+                  266667,
+                  50000
+                ],
+                [
+                  533333,
+                  100000
+                ],
+                [
+                  800000,
+                  150000
+                ],
+                [
+                  0,
+                  333333
+                ],
+                [
+                  288889,
+                  366667
+                ],
+                [
+                  577778,
+                  400000
+                ],
+                [
+                  866667,
+                  433333
+                ],
+                [
+                  0,
+                  666667
+                ],
+                [
+                  311111,
+                  683333
+                ],
+                [
+                  622222,
+                  700000
+                ],
+                [
+                  933333,
+                  716667
+                ],
+                [
+                  0,
+                  1000000
+                ],
+                [
+                  333333,
+                  1000000
+                ],
+                [
+                  666667,
+                  1000000
+                ],
+                [
+                  1000000,
+                  1000000
+                ]
+              ]
+            }
           },
           {
             "id": "00000000-0000-0000-0000-000000000002",
             "x": 960,
             "y": 0,
             "width": 960,
-            "height": 540
+            "height": 540,
+            "blend": {
+              "auto": false,
+              "top": 0,
+              "left": 120,
+              "right": 0,
+              "bottom": 60
+            }
           }
-        ]
+        ],
+        "blend_gamma": 1.2,
+        "mask": "media/stage-mask.png"
       }
     ],
     "cue_lists": [
@@ -561,6 +654,23 @@
                 "merge": 0.5,
                 "smooth": true,
                 "loop": true
+              },
+              "patch_levels": {
+                "master_db": -6.0,
+                "output_db": [
+                  null,
+                  -3.0
+                ],
+                "crosspoints": [
+                  {
+                    "output": 0,
+                    "device_output": 1,
+                    "db": -10.0
+                  }
+                ],
+                "device_output_db": [
+                  -2.0
+                ]
               }
             }
           },
@@ -960,7 +1070,9 @@
             },
             "kind": {
               "type": "reset",
-              "target": "00000000-0000-0000-0000-000000000002"
+              "target": "00000000-0000-0000-0000-000000000002",
+              "target_type": "patch",
+              "target_patch": "00000000-0000-0000-0000-000000000001"
             }
           },
           {

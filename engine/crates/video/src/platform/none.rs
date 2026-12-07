@@ -61,6 +61,8 @@ mod tests {
         out.clear();
         let id = StageId(uuid::Uuid::from_u128(1));
         let stage = StageOutput {
+            blend_gamma: openlab_core::stage_link::gamma_millis(openlab_core::BlendGamma::default()),
+            mask: None,
             id,
             width: 8,
             height: 8,

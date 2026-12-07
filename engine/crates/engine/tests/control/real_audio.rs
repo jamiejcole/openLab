@@ -99,6 +99,9 @@ fn fade(n: u128, target: u128, secs: f64, curve: FadeCurve, master_db: f64, stop
             mode: Default::default(),
             geometry: Default::default(),
             path: Default::default(),
+            patch_levels: Default::default(),
+            target_patch: None,
+            target_type: Default::default(),
         },
     )
 }
@@ -1078,8 +1081,10 @@ fn set_timing_like_app(s: &mut OfflineShow, own: CueKind) {
 
 /// AUD-10, AUD-12: the tab's slices and integrated fades, played from a real file. Every
 /// output sample is the file frame the slice plan says (each slice played its count, back to
-/// back, sample-exact) times the fade-in and fade-out envelopes on their documented curve; the
-/// fade-out ends on the last frame of the last play, and the cue then ends.
+/// back, sample-exact) times the fade-in and fade-out envelopes of that file frame on their
+/// documented curve (QLab 5: by file position, so each pass of the first slice fades in and
+/// each pass of the last fades out); the fade-out ends on the last frame of the last play, and
+/// the cue then ends.
 #[test]
 fn slices_play_their_counts_sample_exact_under_the_integrated_fades() {
     let path = index_wav(2 * R48 as usize);
@@ -1102,12 +1107,11 @@ fn slices_play_their_counts_sample_exact_under_the_integrated_fades() {
     assert_eq!(len, 132_000);
     let (fin, fout) = (4_800usize, 9_600usize);
     for (p, &frame) in plan.iter().enumerate() {
-        let env_in = if p < fin {
-            ramp(0.0, 1.0, p as f64 / fin as f64, FadeCurve::SCurve)
-        } else {
-            1.0
+        let env_in = match frame - 12_000 {
+            k if k < fin => ramp(0.0, 1.0, k as f64 / fin as f64, FadeCurve::SCurve),
+            _ => 1.0,
         };
-        let env_out = match (p + fout + 1).checked_sub(len) {
+        let env_out = match (frame + fout + 1).checked_sub(84_000) {
             Some(k) => ramp(1.0, 0.0, k as f64 / fout as f64, FadeCurve::SCurve),
             None => 1.0,
         };
@@ -2302,7 +2306,8 @@ fn a_devamp_after_an_end_moved_during_a_loop_plays_on_to_the_new_end() {
 }
 
 /// Flow: the first and the last slice can be skipped. GO starts at the second slice's first
-/// frame; the cue ends at the last slice's start, and its integrated fade-out ends there.
+/// frame; the cue ends at the last slice's start, and its integrated fade-out ends there: by
+/// file position, so each of the two passes of the slice before it falls into it.
 #[test]
 fn the_first_and_the_last_slice_can_be_skipped() {
     let mut c = three_slices(10, [SKIP, PlayCount::from_stored(2), SKIP], false);
@@ -2322,7 +2327,7 @@ fn the_first_and_the_last_slice_can_be_skipped() {
     let plan: Vec<usize> = (24_000..48_000).chain(24_000..48_000).collect();
     let len = plan.len();
     for (p, &frame) in plan.iter().enumerate() {
-        let env = match (p + fout + 1).checked_sub(len) {
+        let env = match (frame + fout + 1).checked_sub(48_000) {
             Some(k) => ramp(1.0, 0.0, k as f64 / fout as f64, FadeCurve::Linear),
             None => 1.0,
         };
@@ -2698,282 +2703,8 @@ fn a_devamp_before_a_count_edit_takes_over_leaves_into_the_edited_plan() {
     assert_eq!(s.stalls(), 0);
 }
 
-/// #919: two seconds of [`dc_wav`] with a 2 s linear built-in fade-out, the first second
-/// looping until devamped and the second once; a Devamp cue 1.5 s in leaves the loop 2 s in,
-/// with less left than the fade-out, which restarts there from full level to silence over the
-/// last second. Returns the show just after the devamp and the cue's start.
-fn restarted_show() -> (OfflineShow, usize) {
-    let path = dc_wav(2 * R48 as usize);
-    let mut c = with_counts(
-        faded(10, &path, (0.0, None), (0.0, 2.0)),
-        &[(1.0, ENDLESS)],
-        ONCE,
-    );
-    if let CueKind::Audio { fade_out, .. } = &mut c.kind {
-        fade_out.curve = FadeCurve::Linear;
-    }
-    let devamp = cue(
-        12,
-        CueKind::Devamp {
-            target: Some(id(10)),
-            start_next_cue: false,
-            stop_target_when_slice_ends: false,
-            devamp_mode: openlab_core::DevampMode::CurrentSlice,
-        },
-    );
-    let mut s = app_show(&[c, devamp], R48);
-    let at = start(&mut s, 10);
-    s.run((at + 3 * R48 as usize / 2) as u64 - s.now());
-    start(&mut s, 12);
-    (s, at)
-}
-
-/// The cue of [`restarted_show`], `edit` seconds in its slices set to `marks` and `last`.
-/// Returns channel 0 from the cue's start and the edit's frame in it.
-fn restarted_then_edited(
-    edit: f64,
-    marks: &[(f64, PlayCount)],
-    last: PlayCount,
-) -> (Vec<f32>, usize) {
-    let (mut s, at) = restarted_show();
-    let edit = (edit * f64::from(R48)).round() as usize;
-    s.run((at + edit) as u64 - s.now());
-    set_slices(&mut s, 10, marks, last);
-    s.run(4 * u64::from(R48));
-    assert_eq!(state(&s, 10), CueState::Idle);
-    assert_eq!(s.stalls(), 0);
-    (s.channel(0)[at..].to_vec(), edit)
-}
-
-/// The cue of [`restarted_then_edited`] not edited, `k` frames from its start: full level to
-/// the devamp's jump 2 s in, then the restarted fade, 0 on the last frame.
-fn restarted_level(k: usize) -> f64 {
-    let (jump, len) = (2 * R48 as usize, R48 as usize);
-    match k.checked_sub(jump) {
-        None => 0.5,
-        Some(p) if p < len => 0.5 * (1.0 - (p + 1) as f64 / len as f64),
-        Some(_) => 0.0,
-    }
-}
-
-/// A voice that took over on frame `swap`, from `from` (the old voice's level on the frame
-/// before) to 0 on frame `end − 1`, at level `unit`: its level on frame `k`.
-fn falls_on(unit: f64, from: f64, swap: usize, end: usize, k: usize) -> f64 {
-    unit * from * (1.0 - (k - swap + 1) as f64 / (end - swap) as f64)
-}
-
-/// #920: `out` (from the cue's start) of a cue whose voice another took over on a swap within a
-/// quarter second after frame `edit` (`rate` frames a second): `old(k)` before the swap; from
-/// the end of the swap's 10 ms crossfade to `end`, `new(swap, k)`; within the crossfade, never
-/// outside the two; silence from `end`. Sample by sample, to the mixer's ramp bound at level
-/// `unit`, so a step at the swap fails. Returns the swap.
-fn assert_taken_over(
-    out: &[f32],
-    (edit, end, rate): (usize, usize, u32),
-    unit: f64,
-    old: impl Fn(usize) -> f64,
-    new: impl Fn(usize, usize) -> f64,
-) -> usize {
-    let tol = 1.1e-6 * unit;
-    let level = |k: usize| f64::from(*out.get(k).expect("rendered that far"));
-    let xfade = rate as usize / 100;
-    let fits = |swap: usize, step: usize| {
-        (swap + xfade..end)
-            .step_by(step)
-            .all(|k| (level(k) - new(swap, k)).abs() <= tol)
-    };
-    let swap = (edit + 1..edit + rate as usize / 4)
-        .find(|&s| fits(s, (end.saturating_sub(s + xfade) / 16).max(1)) && fits(s, 1))
-        .unwrap_or_else(|| {
-            let lead = edit + rate as usize / 10 + xfade;
-            panic!(
-                "no swap after frame {edit} fits the new plan (level {} on {lead}, want about {})",
-                level(lead),
-                new(lead - xfade, lead)
-            )
-        });
-    for k in 0..swap {
-        let want = old(k);
-        assert!(
-            (level(k) - want).abs() <= tol,
-            "frame {k} before the swap: {}, want {want}",
-            level(k)
-        );
-    }
-    for k in swap..swap + xfade {
-        let (old, new, v) = (old(k), new(swap, k), level(k));
-        assert!(
-            v >= old.min(new) - tol && v <= old.max(new) + tol,
-            "frame {k} in the crossfade: {v}, between {old} and {new}"
-        );
-    }
-    assert!(out.iter().skip(end).all(|&v| v == 0.0), "silent after");
-    swap
-}
-
-/// #919 flow (Audio cue): a restarted fade-out, then a live slice edit that leaves the same
-/// frames to play (a marker added in the tail) → the level goes on across the swap on the
-/// restarted fade, sample by sample, to 0 on the same last frame (it did step from 0.70 to
-/// 0.34, the new plan's plain fade-out).
-#[test]
-fn a_restarted_fade_out_then_a_marker_added_in_the_tail_goes_on_across_the_swap() {
-    let (out, _) = restarted_then_edited(2.2, &[(1.0, ENDLESS), (1.5, ONCE)], ONCE);
-    for (k, &v) in out.iter().enumerate() {
-        let want = restarted_level(k);
-        assert!(
-            (f64::from(v) - want).abs() <= 1.1e-6,
-            "frame {k}: {v}, want {want}"
-        );
-    }
-}
-
-/// #919 flow (Audio cue): a restarted fade-out, then the last slice set to play twice live (a
-/// second more to play) → up to the swap the restarted fade; past the swap's crossfade, from
-/// the level the old voice had at the swap to 0 on the new plan's last frame, sample by sample
-/// (it did step from 0.70 to 0.84, the new plan's plain fade-out); between, never outside the
-/// two.
-#[test]
-fn a_restarted_fade_out_then_the_last_slice_played_twice_fades_on_over_the_new_plan() {
-    let (out, edit) = restarted_then_edited(2.2, &[(1.0, ENDLESS)], PlayCount::from(2));
-    assert_fades_on_over_the_new_plan(&out, edit, 2);
-}
-
-/// #919: a slice edit whose swap would fall on the very sample the devamp leaves its loop (a
-/// lead after the edit, moved onto the end of the pass), before the mixer has said how the
-/// fade-out restarts there: the move waits for that and goes on with the restart. The last
-/// slice set to play three times, so the new plan's plain fade-out is not the restart.
-#[test]
-fn a_slice_edit_due_on_the_devamps_jump_waits_for_the_restarted_fade_out() {
-    let edit = 2.0 - 0.1 - 0.004;
-    let (out, edit) = restarted_then_edited(edit, &[(1.0, ENDLESS)], PlayCount::from(3));
-    assert_fades_on_over_the_new_plan(&out, edit, 3);
-}
-
-/// Checks channel 0 of [`restarted_then_edited`] with the last slice set to play `plays` times
-/// on frame `edit`: up to the swap the restarted fade; past the swap's crossfade, from the level
-/// the old voice had at the swap to 0 on the new plan's last frame, `plays − 1` seconds later
-/// than the old plan's, sample by sample; between, never outside the two; then silence.
-fn assert_fades_on_over_the_new_plan(out: &[f32], edit: usize, plays: usize) {
-    let (jump, len) = (2 * R48 as usize, R48 as usize);
-    let end = jump + len * plays;
-    let from = |swap: usize| (jump + len - swap) as f64 / len as f64;
-    let new = |swap: usize, k: usize| falls_on(0.5, from(swap), swap, end, k);
-    let swap = assert_taken_over(out, (edit, end, R48), 0.5, restarted_level, new);
-    assert!(swap >= jump, "swapped on frame {swap}, before the restart");
-}
-
-/// #920 case A (Audio cue): two seconds of [`dc_wav`] under a 2 s linear built-in fade-out,
-/// falling from its first frame and never restarted; 0.6 s in its only slice is set to play
-/// twice → up to the swap the plain fade-out; past the swap's crossfade, from the level the old
-/// voice had there to 0 on the new plan's last frame, 4 s in, sample by sample (it did step up
-/// from 0.65 to full level, the new plan's plain fade-out).
-#[test]
-fn a_plain_fade_out_under_way_then_the_last_slice_played_twice_falls_on_from_its_level() {
-    let path = dc_wav(2 * R48 as usize);
-    let mut c = faded(10, &path, (0.0, None), (0.0, 2.0));
-    if let CueKind::Audio { fade_out, .. } = &mut c.kind {
-        fade_out.curve = FadeCurve::Linear;
-    }
-    let mut s = app_show(&[c], R48);
-    let at = start(&mut s, 10);
-    let edit = 3 * R48 as usize / 5;
-    s.run((at + edit) as u64 - s.now());
-    set_slices(&mut s, 10, &[], PlayCount::from(2));
-    s.run(5 * u64::from(R48));
-    assert_eq!(state(&s, 10), CueState::Idle);
-    assert_eq!(s.stalls(), 0);
-    let out = s.channel(0)[at..].to_vec();
-    let len = 2 * R48 as usize;
-    let old = |k: usize| 0.5 * (1.0 - (k + 1).min(len) as f64 / len as f64);
-    let new =
-        |swap: usize, k: usize| falls_on(0.5, 1.0 - swap as f64 / len as f64, swap, 2 * len, k);
-    assert_taken_over(&out, (edit, 2 * len, R48), 0.5, old, new);
-}
-
-/// #920 case B (Audio cue): the cue of [`restarted_show`] with its devamp accepted but its loop
-/// not left yet (the jump 2 s in) when a marker is added in its tail 1.6 s in → full level
-/// across the swap to the jump, then the restart the devamp makes there, to 0 on the same last
-/// frame, sample by sample (it did fall from full level to 0.65 at the swap, the new plan's
-/// plain fade-out over the frames left).
-#[test]
-fn a_devamp_not_reached_yet_then_a_marker_added_in_the_tail_holds_full_level_to_the_jump() {
-    let (out, _) = restarted_then_edited(1.6, &[(1.0, ENDLESS), (1.5, ONCE)], ONCE);
-    for (k, &v) in out.iter().enumerate() {
-        let want = restarted_level(k);
-        assert!(
-            (f64::from(v) - want).abs() <= 1.1e-6,
-            "frame {k}: {v}, want {want}"
-        );
-    }
-}
-
-/// #920 case C (Audio cue): the cue of [`restarted_show`] paused 2.2 s in, during the fade-out
-/// the devamp restarted; its last slice set to play twice while paused (or just before the pause,
-/// within the lead of the swap); then resumed → the restart up to the pause; past the resume's
-/// crossfade, from the level it paused at to 0 on the new plan's last frame, sample by sample
-/// (it did resume on the new plan's plain fade-out, a step up).
-#[test]
-fn a_slice_edit_while_paused_in_a_restarted_fade_out_resumes_from_its_level() {
-    for edit_first in [false, true] {
-        paused_with_a_slice_edit_in_a_restarted_fade_out(edit_first);
-    }
-}
-
-/// [`a_slice_edit_while_paused_in_a_restarted_fade_out_resumes_from_its_level`], the edit made
-/// while paused, or (`edit_first`) a block before the pause.
-fn paused_with_a_slice_edit_in_a_restarted_fade_out(edit_first: bool) {
-    let (mut s, at) = restarted_show();
-    s.run((at + 22 * R48 as usize / 10) as u64 - s.now());
-    let twice = |s: &mut OfflineShow| set_slices(s, 10, &[(1.0, ENDLESS)], PlayCount::from(2));
-    if edit_first {
-        twice(&mut s);
-        s.run(B);
-    }
-    s.transport(TransportAction::Pause { cue: id(10) });
-    s.run(Q as u64);
-    if !edit_first {
-        twice(&mut s);
-    }
-    s.run(Q as u64);
-    let resumed = s.now() as usize - at;
-    s.transport(TransportAction::Resume { cue: id(10) });
-    s.run(4 * u64::from(R48));
-    assert_eq!(state(&s, 10), CueState::Idle);
-    assert_eq!(s.stalls(), 0);
-    let out = s.channel(0)[at..].to_vec();
-    let (jump, len) = (2 * R48 as usize, R48 as usize);
-    // Paused on the first frame its declick tail takes off the restart; a move waiting to
-    // swap is let go there by a stop fade instead, whose first frame is still at full gain.
-    let paused = (jump..)
-        .find(|&k| (f64::from(out[k]) - restarted_level(k)).abs() > 1.1e-6)
-        .unwrap()
-        - usize::from(edit_first);
-    let left = jump + 2 * len - paused;
-    let from = (jump + len - paused) as f64 / len as f64;
-    // The restart, the pause's declick tail or stop fade (not what is checked here), then
-    // silence until the moved voice rises from it over its crossfade on the resume.
-    let tail = R48 as usize / 100;
-    let before = |k: usize| match k {
-        k if k < paused => restarted_level(k),
-        k if k < paused + tail => f64::from(out[k]),
-        _ => 0.0,
-    };
-    let new = |swap: usize, k: usize| match k < swap + left {
-        true => falls_on(0.5, from, swap, swap + left, k),
-        false => 0.0,
-    };
-    let swap = assert_taken_over(
-        &out,
-        (resumed - 1, resumed + left + len, R48),
-        0.5,
-        before,
-        new,
-    );
-    assert!(swap < resumed + B as usize, "resumed on frame {swap}");
-}
-
-/// Two seconds of [`dc_wav`] under a 2 s linear built-in fade-out, its slices `marks` and
-/// `last`, started; returns the show and the cue's start.
+/// Two seconds of [`dc_wav`] (0.5) under a 2 s linear built-in fade-out, its slices `marks`
+/// and `last`, with a Devamp cue (12) at it, started; returns the show and the cue's start.
 fn linear_faded(marks: &[(f64, PlayCount)], last: PlayCount) -> (OfflineShow, usize) {
     let path = dc_wav(2 * R48 as usize);
     let mut c = with_counts(faded(10, &path, (0.0, None), (0.0, 2.0)), marks, last);
@@ -2994,33 +2725,55 @@ fn linear_faded(marks: &[(f64, PlayCount)], last: PlayCount) -> (OfflineShow, us
     (s, at)
 }
 
-/// #920 (Audio cue): its first second played three times, so 4 s to play and its 2 s fade-out
-/// not begun; 0.5 s in the count set to once, leaving less than the fade-out → full level up to
-/// the swap, then from full level to 0 on the new last frame, 2 s in, sample by sample (the new
-/// plan's plain fade-out would step down at the swap).
+/// The level [`linear_faded`]'s cue plays file frame `f` at: its 2 s linear fade-out covers
+/// the whole file, so frame `f` is at step `f + 1` of it (QLab 5: by file position).
+fn by_file(f: usize) -> f64 {
+    let len = 2 * R48 as usize;
+    0.5 * (1.0 - (f + 1).min(len) as f64 / len as f64)
+}
+
+/// Checks `out` (from the cue's start) against [`by_file`] of the file frame `file(k)` each
+/// output frame `k` plays, sample by sample (a voice taking over plays the same file frames at
+/// the same level, so its crossfade is no step either), then silence from `end`.
+fn assert_by_file(out: &[f32], end: usize, file: impl Fn(usize) -> usize) {
+    for (k, &v) in out.iter().enumerate().take(end) {
+        let want = by_file(file(k));
+        assert!(
+            (f64::from(v) - want).abs() <= 2e-6,
+            "frame {k} (file frame {}): {v}, want {want}",
+            file(k)
+        );
+    }
+    assert!(out.iter().skip(end).all(|&v| v == 0.0), "silent after");
+}
+
+/// #922 flow 1 (QLab 5, qlab-behaviour Q980): the built-in fade-out on, the last slice set to
+/// play twice while the fade-out falls (0.6 s in) → nothing changes at the edit; the second
+/// pass replays the fall from the slice start's level, stepping back up at the seam, sample
+/// by sample, and the cue ends with it.
 #[test]
-fn a_count_cut_so_that_less_than_the_fade_out_is_left_falls_from_full_level() {
-    let thrice = [(1.0, PlayCount::from(3))];
-    let (mut s, at) = linear_faded(&thrice, ONCE);
-    let edit = R48 as usize / 2;
+fn the_last_slice_played_twice_replays_the_fall_from_the_slice_starts_level() {
+    let (mut s, at) = linear_faded(&[], ONCE);
+    let edit = 3 * R48 as usize / 5;
     s.run((at + edit) as u64 - s.now());
-    set_slices(&mut s, 10, &[(1.0, ONCE)], ONCE);
-    s.run(3 * u64::from(R48));
+    set_slices(&mut s, 10, &[], PlayCount::from(2));
+    s.run(5 * u64::from(R48));
     assert_eq!(state(&s, 10), CueState::Idle);
     assert_eq!(s.stalls(), 0);
     let out = s.channel(0)[at..].to_vec();
-    let end = 2 * R48 as usize;
-    let new = |swap: usize, k: usize| falls_on(0.5, 1.0, swap, end, k);
-    assert_taken_over(&out, (edit, end, R48), 0.5, |_| 0.5, new);
+    let len = 2 * R48 as usize;
+    assert_by_file(&out, 2 * len, |k| k % len);
+    assert!(
+        out[len] > 0.49 && out[len - 1] == 0.0,
+        "back up at the seam"
+    );
 }
 
-/// #920 (Audio cue): its first second set to loop until devamped and its last to play three
-/// times 0.6 s in, while the plain fade-out falls → from the swap the level holds where the old
-/// voice had it (no end is known); a devamp 3.2 s in leaves the loop 4 s in, and the level falls
-/// from there over the three seconds left, longer than the fade-out, sample by sample (the new
-/// plan did step up to full level at the swap, and at the jump the plain fade-out would).
+/// #922 flow 2: a loop set during the fade-out (0.6 s in: the first second until devamped,
+/// the last three times) → the fall repeats on every pass of the loop; a devamp 3.2 s in, inside
+/// the fade, leaves the loop 4 s in and each pass of the last slice falls by its file frames.
 #[test]
-fn a_loop_set_during_the_fade_out_holds_its_level_then_a_devamp_falls_from_it() {
+fn a_loop_set_during_the_fade_out_repeats_the_fall_on_every_pass() {
     let (mut s, at) = linear_faded(&[(1.0, ONCE)], ONCE);
     let edit = 3 * R48 as usize / 5;
     s.run((at + edit) as u64 - s.now());
@@ -3031,16 +2784,93 @@ fn a_loop_set_during_the_fade_out_holds_its_level_then_a_devamp_falls_from_it() 
     assert_eq!(state(&s, 10), CueState::Idle);
     assert_eq!(s.stalls(), 0);
     let out = s.channel(0)[at..].to_vec();
-    let (len, jump) = (2 * R48 as usize, 4 * R48 as usize);
-    let old = |k: usize| 0.5 * (1.0 - (k + 1) as f64 / len as f64);
-    let new = |swap: usize, k: usize| {
-        let from = 1.0 - swap as f64 / len as f64;
-        match k < jump {
-            true => 0.5 * from,
-            false => falls_on(0.5, from, jump, jump + 3 * R48 as usize, k),
-        }
-    };
-    assert_taken_over(&out, (edit, jump + 3 * R48 as usize, R48), 0.5, old, new);
+    let (sec, jump) = (R48 as usize, 4 * R48 as usize);
+    assert_by_file(&out, jump + 3 * sec, |k| match k < jump {
+        true => k % sec,
+        false => sec + (k - jump) % sec,
+    });
+}
+
+/// #922 flow 3: a play-count edit during the fade (0.5 s in, the first second set to play three
+/// times) → no change at the edit: the pass under way falls on; at the next seam the level
+/// follows the envelope at the new file position, back up at the first slice's start.
+#[test]
+fn a_play_count_edit_during_the_fade_is_heard_at_the_next_seam() {
+    let (mut s, at) = linear_faded(&[(1.0, ONCE)], ONCE);
+    let edit = R48 as usize / 2;
+    s.run((at + edit) as u64 - s.now());
+    set_slices(&mut s, 10, &[(1.0, PlayCount::from(3))], ONCE);
+    s.run(5 * u64::from(R48));
+    assert_eq!(state(&s, 10), CueState::Idle);
+    assert_eq!(s.stalls(), 0);
+    let out = s.channel(0)[at..].to_vec();
+    let sec = R48 as usize;
+    assert_by_file(&out, 4 * sec, |k| match k < 3 * sec {
+        true => k % sec,
+        false => k - 2 * sec,
+    });
+    assert!(out[sec] > out[sec - 1] + 0.2, "steps back up at the seam");
+}
+
+/// #922: a panic during the fade-out of a slice's second pass fades the cue from the level the
+/// envelope has there to silence over the panic's fade, never above the envelope, and the cue
+/// ends.
+#[test]
+fn a_panic_during_the_fade_out_fades_from_its_level_to_silence() {
+    let (mut s, at) = linear_faded(&[], PlayCount::from(2));
+    let len = 2 * R48 as usize;
+    s.run((at + len + len / 4) as u64 - s.now());
+    let tp = s.now() as usize - at;
+    s.transport(TransportAction::Panic);
+    s.run(u64::from(R48));
+    let out = s.channel(0)[at..].to_vec();
+    for (k, &v) in out.iter().enumerate().take(tp) {
+        let want = by_file(k % len);
+        assert!((f64::from(v) - want).abs() <= 2e-6, "frame {k}: {v}");
+    }
+    for (k, &v) in out.iter().enumerate().skip(tp) {
+        assert!(
+            f64::from(v) <= by_file(k % len) + 2e-6,
+            "frame {k} above the envelope"
+        );
+    }
+    assert!(out[tp] > 0.0, "the panic fades, it does not cut");
+    assert!(out[tp + R48 as usize / 2..].iter().all(|&v| v == 0.0));
+    assert_eq!(state(&s, 10), CueState::Idle);
+}
+
+/// #922: a pause and resume inside the fade-out (the second pass of the slice) goes on by file
+/// position: after the resume's declick the cue plays what it would have, as late as it paused,
+/// each frame at the envelope's level for its file frame.
+#[test]
+fn a_pause_and_resume_inside_the_fade_out_goes_on_by_file_position() {
+    let (mut s, at) = linear_faded(&[], PlayCount::from(2));
+    let len = 2 * R48 as usize;
+    s.run((at + len + len / 4) as u64 - s.now());
+    s.transport(TransportAction::Pause { cue: id(10) });
+    s.run(u64::from(R48) / 2);
+    s.transport(TransportAction::Resume { cue: id(10) });
+    s.run(3 * u64::from(R48));
+    assert_eq!(state(&s, 10), CueState::Idle);
+    let out = s.channel(0)[at..].to_vec();
+    let tol = 2e-6;
+    let paused = (0..)
+        .find(|&k| (f64::from(out[k]) - by_file(k % len)).abs() > tol)
+        .unwrap();
+    assert!(paused > len, "paused in the second pass");
+    let dezip = R48 as usize / 200;
+    // The resume's fade-in is exactly 0 on its first sample.
+    let resumed = (paused + dezip..).find(|&k| out[k] != 0.0).unwrap() - 1;
+    let late = resumed - paused;
+    let end = 2 * len + late;
+    for (k, &v) in out.iter().enumerate().take(end).skip(resumed + dezip) {
+        let want = by_file((k - late) % len);
+        assert!(
+            (f64::from(v) - want).abs() <= tol,
+            "frame {k}: {v}, want {want}"
+        );
+    }
+    assert!(out.iter().skip(end).all(|&v| v == 0.0));
 }
 
 /// A playing cue pointed at another file (a relink) plays its own file on to its end; a count

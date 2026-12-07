@@ -1,0 +1,9 @@
+{
+  "type": "request",
+  "id": 75,
+  "request": {
+    "type": "set_grid_blends",
+    "stage": "00000000-0000-0000-0000-000000000080",
+    "blends": false
+  }
+}

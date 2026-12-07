@@ -13,7 +13,7 @@ use super::{
 use crate::command::Command;
 use crate::cue::{FadeSpec, Modifiers};
 use crate::media_path::{PathStyle, is_absolute, to_portable};
-use crate::model::{CueId, CueListId, PatchId, RouteId, StageId, WorkspaceId};
+use crate::model::{CueId, CueListId, PatchId, RegionId, RouteId, StageId, WorkspaceId};
 use crate::settings::PatchMapping;
 
 /// Longest `coalesce` key of a `command`, bytes.
@@ -452,6 +452,14 @@ pub enum Request {
     SetShowMode {
         on: bool,
     },
+    /// Turns the connection's workspace's live fade preview on or off: while it is on, an edit
+    /// of a Fade cue is at once heard (levels) and seen (picture values) on its target when the
+    /// target is playing (QLab 5 manual p. 151). The engine keeps it per open workspace, off at
+    /// open, not saved in the show file and no undo step; it reports it in `document`.
+    /// Answers `ok` with no data. Workspace-bound.
+    SetLiveFadePreview {
+        on: bool,
+    },
     /// Sets (`mapping`) or clears (`mapping` null or absent) where the connection's workspace's
     /// `patch` plays on this machine (WS-07). Stored in the machine settings under this
     /// workspace's id, not in the show file. The device must be one `list_devices` names, there
@@ -507,6 +515,29 @@ pub enum Request {
     SetRouteGuides {
         routes: Vec<RouteId>,
         show: bool,
+    },
+    /// Shows (`show`) or hides the test grid of `regions` of `stage` (at most `MAX_REGIONS`): a
+    /// view aid like the alignment guides, never saved and not an undo step; each region's grid
+    /// is drawn over its place on its route's display and on the stage editor's canvas, and goes
+    /// when the region or the workspace goes. Answers `ok`, `not_found` (the stage, or a region
+    /// not of it: none changes) or `bad_request` (too many). Workspace-bound.
+    SetRegionGrids {
+        stage: StageId,
+        regions: Vec<RegionId>,
+        show: bool,
+    },
+    /// Sets the shade of `stage`'s grids, on its canvas and displays: `dark` (white lines) or
+    /// `light` (black lines). A view aid, not saved. Answers `ok` or `not_found`. Workspace-bound.
+    SetGridShade {
+        stage: StageId,
+        shade: crate::stage_link::GridShade,
+    },
+    /// Whether `stage`'s edge blends are drawn while any of its grids shows (`blends`, the
+    /// default) or turned off then, so the grids line up with hard edges. A view aid like the
+    /// grids, not saved. Answers `ok` or `not_found`. Workspace-bound.
+    SetGridBlends {
+        stage: StageId,
+        blends: bool,
     },
     /// How long the sequence that starts at `cue` lasts: its pre-waits and actions through its
     /// auto-continue and auto-follow chain, as a run would time them (what the `load` transport

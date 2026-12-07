@@ -51,6 +51,21 @@ final class ScriptedAlerts: WorkspaceAlerts {
         return saveChoices.isEmpty ? .cancel : saveChoices.removeFirst()
     }
 
+    /// What the close-cue question is answered with, and the questions asked as `closeCue:<workspace>:<cue>`.
+    var closeCueChoice: CloseCueChoice = .run
+    private(set) var closeCueContexts: [CloseCueContext] = []
+    func closeCueQuestion(workspace: String, cue: String, context: CloseCueContext) -> CloseCueChoice {
+        log.append("closeCue:\(workspace):\(cue)")
+        closeCueContexts.append(context)
+        return closeCueChoice
+    }
+
+    var runOpenCue = true
+    func confirmRunOpenCue(workspace: String, cue: String) -> Bool {
+        log.append("openCue:\(workspace):\(cue)")
+        return runOpenCue
+    }
+
     func showError(_ message: String) { errors.append(message) }
     func showInfo(_ message: String) { log.append("info:\(message)") }
 
@@ -127,6 +142,7 @@ final class AppControllerTests: XCTestCase {
     private var saveURL: URL?
     private var openURL: URL?
 
+    private var defaultsSuite: String?
     private let sessionScheduler = ManualScheduler()
     private let quitScheduler = ManualScheduler()
     /// What `engine.json` is read as saying of the engine's shutdown.
@@ -206,7 +222,9 @@ final class AppControllerTests: XCTestCase {
                     return info
                 }
             }, scheduler: sessionScheduler)
-        app = AppController(session: session, scheduler: quitScheduler)
+        let suite = "openlab-tests-\(UUID().uuidString)"
+        defaultsSuite = suite
+        app = AppController(session: session, scheduler: quitScheduler, launchDefaults: UserDefaults(suiteName: suite))
         alerts = ScriptedAlerts()
         app.alerts = alerts
         app.noteRecent = { [unowned self] in recents.append($0) }
@@ -236,6 +254,7 @@ final class AppControllerTests: XCTestCase {
         NotesNoticePanel.closeAll()
         app?.closeAllWindows()
         app = nil
+        if let defaultsSuite { UserDefaults().removePersistentDomain(forName: defaultsSuite) }
         engine?.releaseResults()
         real?.stopInBackground()
         // Leaves nothing showing.
@@ -4359,23 +4378,23 @@ final class AppControllerTests: XCTestCase {
         XCTAssertTrue(demo.store.logEntries.contains { $0.message == summary })
     }
 
-    /// The Find Missing Files summaries count in words, one or many, never "cue(s)".
+    /// The Find Missing Files summaries count files (a cue's or a stage mask's), one or many, never "file(s)".
     func testFindMissingFilesSummariesUseSingularAndPlural() {
         XCTAssertEqual(
             MissingFilesWindowController.relinkSummary(relinked: 2, left: 1),
-            "Relinked 2 cues. 1 cue is still missing a file.")
+            "Relinked 2 files. 1 file is still missing.")
         XCTAssertEqual(
             MissingFilesWindowController.relinkSummary(relinked: 1, left: 3),
-            "Relinked 1 cue. 3 cues are still missing a file.")
+            "Relinked 1 file. 3 files are still missing.")
         XCTAssertEqual(
             MissingFilesWindowController.relinkSummary(relinked: 3, left: 0),
-            "Relinked 3 cues. No cue is missing a file now.")
+            "Relinked 3 files. No file is missing now.")
         XCTAssertEqual(
             MissingFilesWindowController.searchSummary(found: 1, missing: 1, truncated: false, capped: false),
-            "Found a file for 1 of 1 cue with a missing file.")
+            "Found 1 of 1 missing file.")
         XCTAssertEqual(
             MissingFilesWindowController.searchSummary(found: 2, missing: 3, truncated: false, capped: false),
-            "Found files for 2 of 3 cues with a missing file. 1 not found.")
+            "Found 2 of 3 missing files. 1 not found.")
     }
 
     /// Flow: two files of the same name found for one cue: a sheet asks which one; the one picked is
@@ -5442,5 +5461,492 @@ final class AppControllerTests: XCTestCase {
         try await real.advance(seconds: 1.2)
         let store = try XCTUnwrap(app.windows["1"]).store
         await assertEventually { store.cueStates[self.intro] == nil || store.cueStates[self.intro]?.state == .idle }
+    }
+
+    // MARK: Open cue and close cue
+
+    private var waitCue: ModelID { "00000000-0000-0000-0000-0000000000c0" }
+
+    /// A copy of the demo show, a new workspace, with a 3 s Wait cue (number 9) after the Fade, `settings`
+    /// set on it and `edit` given its cues (the file as the operator saved it).
+    private func demoCopy(
+        _ settings: [String: JSONValue] = [:], name: String = "Demo", edit: ((inout [JSONValue]) -> Void)? = nil
+    ) throws -> URL {
+        let source = try XCTUnwrap(
+            Bundle(for: AppControllerTests.self).url(forResource: "TestShows", withExtension: nil))
+        let dir = real.folder.appendingPathComponent("start-cues-\(UUID().uuidString)")
+        try FileManager.default.copyItem(at: source.appendingPathComponent("Demo"), to: dir)
+        let url = dir.appendingPathComponent("\(name).openlab")
+        try FileManager.default.moveItem(at: dir.appendingPathComponent("Demo.openlab"), to: url)
+        var show = try XCTUnwrap(JSONValue.parse(try String(contentsOf: url, encoding: .utf8)))
+        var ws = try XCTUnwrap(show["workspace"])
+        ws.set("id", .string(UUID().uuidString.lowercased()))
+        ws.set("name", .string(name))
+        var lists = try XCTUnwrap(ws["cue_lists"]?.arrayValue)
+        var cues = try XCTUnwrap(lists[0]["cues"]?.arrayValue)
+        var wait = cues[1]
+        wait.set("id", .string(waitCue.raw))
+        wait.set("number", .string("9"))
+        wait.set("kind", .object(["type": .string("wait"), "duration": .double(3)]))
+        cues.insert(wait, at: 2)
+        edit?(&cues)
+        lists[0].set("cues", .array(cues))
+        ws.set("cue_lists", .array(lists))
+        var all = try XCTUnwrap(ws["settings"])
+        for (key, value) in settings { all.set(key, value) }
+        ws.set("settings", all)
+        show.set("workspace", ws)
+        try show.text().write(to: url, atomically: true, encoding: .utf8)
+        return url
+    }
+
+    /// Opens `url` as the operator's Open does and returns its doc, its window up and its model in.
+    private func openCopy(_ url: URL) async throws -> ModelID {
+        let before = Set(app.windows.keys)
+        await app.openWorkspace(url: url)
+        await assertEventually("the window opened") { app.windows.count == before.count + 1 }
+        let doc = try XCTUnwrap(Set(app.windows.keys).subtracting(before).first)
+        await assertEventually { app.session.stores[doc]?.model != nil }
+        await app.openCueChain?.value
+        return doc
+    }
+
+    /// How many times the app asked the engine to start `cue`.
+    private func starts(of cue: ModelID) -> Int {
+        engine.sent.filter {
+            if case .transport(_, .start(let c)) = $0 { return c == cue } else { return false }
+        }.count
+    }
+
+    private func footerText(_ doc: ModelID) -> String { app.windows[doc]?.footer.noticeLabel.stringValue ?? "" }
+
+    /// Open cue 1 ticked, a saved workspace closed and opened → the cue starts by itself as soon as the
+    /// workspace is up, the playhead stays on the first cue and the selection is as a plain open leaves it;
+    /// opening and closing another workspace does not start it again, and the next open of the first does.
+    func testOpenCueStartsWhenTheWorkspaceOpensAndThePlayheadStaysPut() async throws {
+        let url = try demoCopy(["open_cue": .string(intro.raw), "open_cue_on": .bool(true)])
+        let plain = try await openCopy(try demoCopy())
+        let selected = app.windows[plain]?.keyList.selectedIDs()
+        engine.forgetSent()
+        let doc = try await openCopy(url)
+        let store = try XCTUnwrap(app.session.stores[doc])
+        XCTAssertEqual(starts(of: intro), 1, "one start, for the open cue")
+        try await real.advance(seconds: 0.05)
+        await assertEventually("the cue runs") { store.cueStates[intro]?.state == .running }
+        XCTAssertEqual(store.playheads[list], intro, "the playhead stays on the first cue")
+        XCTAssertEqual(app.windows[doc]?.keyList.selectedIDs(), selected, "the selection is as a plain open's")
+        XCTAssertNil(app.session.stores[plain]?.cueStates[intro]?.state, "the other workspace did not start")
+        // Close it, open a workspace without an open cue: nothing starts. The first one opens again: it starts.
+        alerts.saveChoices = [.dontSave]
+        let closed = await app.closeWorkspace(doc)
+        XCTAssertTrue(closed)
+        _ = try await openCopy(try demoCopy(name: "Other"))
+        XCTAssertEqual(starts(of: intro), 1, "no other open starts the first one's cue")
+        _ = try await openCopy(url)
+        XCTAssertEqual(starts(of: intro), 2, "the next open starts it again")
+    }
+
+    /// The app's own open paths each start the open cue once: the launch's reopen of the files open at the
+    /// last quit, and Open Recent from the launcher. A new engine run under the app, which reopens each file
+    /// to give its window back its workspace, does not start it again.
+    func testTheOpenCueStartsFromTheLaunchReopenAndOpenRecentButNotFromAnEngineRestart() async throws {
+        let url = try demoCopy(["open_cue": .string(intro.raw), "open_cue_on": .bool(true)])
+        try await quiet("1")
+        alerts.saveChoices = [.dontSave]
+        let closedDemo = await app.closeWorkspace("1")
+        XCTAssertTrue(closedDemo)
+        await assertEventually { app.session.stores.isEmpty && app.session.workspaces.isEmpty }
+        engine.forgetSent()
+        // The launch, set to reopen what was open: nothing else is open yet.
+        app.launchPreferences.behavior = .restore
+        app.launchPreferences.openFiles = [url.path]
+        await app.applyLaunchBehavior()
+        await assertEventually("reopened") { app.windows.count == 1 }
+        await app.openCueChain?.value
+        XCTAssertEqual(starts(of: intro), 1, "the launch reopen started it")
+        let reopened = try XCTUnwrap(app.windows.keys.first)
+        // Open Recent from the launcher, the workspace closed first.
+        alerts.saveChoices = [.dontSave]
+        let closed = await app.closeWorkspace(reopened)
+        XCTAssertTrue(closed)
+        await assertEventually { app.windows.isEmpty }
+        app.launcher.onOpenRecent?(url)
+        await assertEventually("opened from the recent list") { app.windows.count == 1 }
+        await assertEventually { app.session.stores.values.first?.model != nil }
+        await app.openCueChain?.value
+        XCTAssertEqual(starts(of: intro), 2, "Open Recent started it")
+        // The engine restarts under the app: the window is rebound to its file, and nothing starts.
+        try await moveToANewEngineRun()
+        await assertEventually { app.session.stores.values.allSatisfy { $0.model != nil } }
+        await app.openCueChain?.value
+        await settle()
+        XCTAssertEqual(starts(of: intro), 2, "rebinding to a new engine run is not an open")
+    }
+
+    /// Control and Option held while opening: the workspace opens, the cue does not start and the footer
+    /// says why; Control alone does not skip; a file asked for with the keys held (a double-click while the
+    /// app starts) is skipped when it opens later.
+    func testHoldingControlAndOptionWhileOpeningKeepsTheOpenCueFromStarting() async throws {
+        let url = try demoCopy(["open_cue": .string(intro.raw), "open_cue_on": .bool(true)])
+        engine.forgetSent()
+        app.heldModifiers = { [.control, .option] }
+        let held = try await openCopy(url)
+        XCTAssertEqual(starts(of: intro), 0)
+        XCTAssertNotNil(app.windows[held], "the workspace opened")
+        XCTAssertTrue(footerText(held).contains("Control and Option"), footerText(held))
+        app.heldModifiers = { [.control] }
+        _ = try await openCopy(try demoCopy(["open_cue": .string(intro.raw), "open_cue_on": .bool(true)]))
+        XCTAssertEqual(starts(of: intro), 1, "Control alone does not skip")
+        // Asked for with the keys held, opened after the launch is done and the keys are up.
+        app.heldModifiers = { [.control, .option] }
+        let late = try demoCopy(["open_cue": .string(intro.raw), "open_cue_on": .bool(true)])
+        app.openFiles([late])
+        app.heldModifiers = { [] }
+        XCTAssertTrue(app.skipOpenCuePaths.contains(late.path))
+        await app.applyLaunchBehavior()
+        await assertEventually("it opened") { app.windows.count == 4 }
+        await app.openCueChain?.value
+        XCTAssertEqual(starts(of: intro), 1, "the file asked for with the keys held did not start its cue")
+        XCTAssertTrue(app.skipOpenCuePaths.isEmpty)
+    }
+
+    /// The reopened-at-launch workspaces take the keys held as the app started.
+    func testControlAndOptionHeldAsTheAppStartsSkipTheOpenCuesOfTheWorkspacesItReopens() async throws {
+        app.heldModifiers = { [.control, .option] }
+        app.beginLaunch()
+        XCTAssertTrue(app.skipOpenCuesAtLaunch)
+        app.heldModifiers = { [] }
+        let url = try demoCopy(["open_cue": .string(intro.raw), "open_cue_on": .bool(true)])
+        engine.forgetSent()
+        await app.openNow(url: url, skipOpenCue: app.skipOpenCuesAtLaunch)
+        await assertEventually { app.windows.count == 2 }
+        await app.openCueChain?.value
+        XCTAssertEqual(starts(of: intro), 0)
+    }
+
+    /// "Ask before running a workspace's open cue" on: a question names the cue and the workspace; Don't Run
+    /// leaves it silent, Run starts it; several workspaces opened one after another ask in order; off, the
+    /// cue runs without asking.
+    func testTheAskBeforeRunningPreferenceAsksFirstAndOffRunsWithoutAsking() async throws {
+        XCTAssertFalse(app.launchPreferences.askBeforeOpenCue, "off until chosen")
+        _ = try await openCopy(try demoCopy(["open_cue": .string(intro.raw), "open_cue_on": .bool(true)]))
+        XCTAssertFalse(alerts.log.contains { $0.hasPrefix("openCue:") }, "off: nothing is asked")
+        XCTAssertEqual(starts(of: intro), 1)
+        app.launchPreferences.askBeforeOpenCue = true
+        engine.forgetSent()
+        alerts.runOpenCue = false
+        _ = try await openCopy(
+            try demoCopy(["open_cue": .string(intro.raw), "open_cue_on": .bool(true)], name: "First"))
+        XCTAssertEqual(alerts.log.last, "openCue:First:1")
+        XCTAssertEqual(starts(of: intro), 0, "Don't Run leaves it silent")
+        alerts.runOpenCue = true
+        let a = try demoCopy(["open_cue": .string(intro.raw), "open_cue_on": .bool(true)], name: "Second")
+        let b = try demoCopy(["open_cue": .string(waitCue.raw), "open_cue_on": .bool(true)], name: "Third")
+        await app.openWorkspace(url: a)
+        await app.openWorkspace(url: b)
+        await app.openCueChain?.value
+        XCTAssertEqual(
+            alerts.log.filter { $0.hasPrefix("openCue:") }.suffix(2), ["openCue:Second:1", "openCue:Third:9"])
+        XCTAssertEqual(starts(of: intro), 1)
+        XCTAssertEqual(starts(of: waitCue), 1)
+        XCTAssertEqual(app.windows.count, 5, "no question held up an open")
+    }
+
+    /// The preference is app-wide: ticked in the Preferences window it is kept.
+    func testTheAskBeforeRunningPreferenceIsTickedInThePreferencesWindowAndKept() throws {
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "openlab-tests-\(UUID().uuidString)"))
+        let prefs = LaunchPreferences(defaults: defaults)
+        let window = PreferencesWindowController(preferences: prefs)
+        window.reload()
+        XCTAssertEqual(window.askOpenCueCheck.state, .off)
+        window.askOpenCueCheck.performClick(nil)
+        XCTAssertTrue(prefs.askBeforeOpenCue)
+        window.reload()
+        XCTAssertEqual(window.askOpenCueCheck.state, .on)
+    }
+
+    /// An open cue that is disarmed is not started and the footer says so; a stored reference to a cue the
+    /// file lacks loads cleared with a warning; the workspace opens either way.
+    func testAnOpenCueThatIsDisarmedOrNotInTheFileNeverStopsTheOpen() async throws {
+        engine.forgetSent()
+        let disarmed = try await openCopy(
+            try demoCopy(["open_cue": .string(intro.raw), "open_cue_on": .bool(true)]) { cues in
+                cues[0].set("armed", .bool(false))
+            })
+        XCTAssertEqual(starts(of: intro), 0)
+        XCTAssertTrue(footerText(disarmed).contains("disarmed"), footerText(disarmed))
+        let missing = try await openCopy(
+            try demoCopy(["open_cue": .string("00000000-0000-0000-0000-00000000dead"), "open_cue_on": .bool(true)]))
+        let store = try XCTUnwrap(app.session.stores[missing])
+        XCTAssertEqual(store.startCue(.open), .off, "the reference was cleared")
+        XCTAssertTrue(
+            store.warnings.contains {
+                $0.json["code"]?.stringValue == "load_repair"
+                    && ($0.json["message"]?.stringValue ?? "").contains("the open cue was turned off and cleared")
+            }, "the load said so: \(store.warnings)")
+        XCTAssertEqual(starts(of: intro), 0)
+    }
+
+    /// A cue whose media file is gone is broken: opening the workspace still works and the cue plays nothing.
+    func testAnOpenCueThatIsBrokenLeavesTheWorkspaceOpenAndRunsNothing() async throws {
+        let url = try demoCopy(["open_cue": .string(intro.raw), "open_cue_on": .bool(true)])
+        try FileManager.default.removeItem(at: url.deletingLastPathComponent().appendingPathComponent("media"))
+        engine.forgetSent()
+        let doc = try await openCopy(url)
+        let store = try XCTUnwrap(app.session.stores[doc])
+        try await real.advance(seconds: 0.05)
+        await settle()
+        XCTAssertNotNil(app.windows[doc])
+        XCTAssertNotEqual(store.cueStates[intro]?.state, .running, "a broken cue plays nothing")
+    }
+
+    /// A workspace saved without the settings has neither cue, and nothing is asked or started at open or close.
+    func testAWorkspaceWithoutStartCuesAsksNothingAtOpenOrClose() async throws {
+        engine.forgetSent()
+        let doc = try await openCopy(try demoCopy())
+        XCTAssertEqual(starts(of: intro), 0)
+        XCTAssertEqual(app.session.stores[doc]?.startCue(.close), .off)
+        let closed = await app.closeWorkspace(doc)
+        XCTAssertTrue(closed)
+        XCTAssertFalse(alerts.log.contains { $0.hasPrefix("closeCue") || $0.hasPrefix("openCue") })
+    }
+
+    /// Close cue 9 ticked, File > Close: a question offers run, don't run and cancel. Cancel keeps the window
+    /// with nothing started; Don't Run goes on to the usual save question; Run starts the cue, then asks to save,
+    /// and the window closes once the cue has ended.
+    func testCloseCueQuestionOffersRunDontRunAndCancel() async throws {
+        let doc = try await openCopy(try demoCopy(["close_cue": .string(waitCue.raw), "close_cue_on": .bool(true)]))
+        await makeDirty(doc)
+        engine.forgetSent()
+        alerts.closeCueChoice = .cancel
+        let kept = await app.closeWorkspace(doc)
+        XCTAssertFalse(kept)
+        XCTAssertEqual(alerts.log.suffix(1), ["closeCue:Demo:9"])
+        XCTAssertNotNil(app.windows[doc])
+        XCTAssertEqual(starts(of: waitCue), 0, "Cancel starts nothing")
+        XCTAssertFalse(alerts.log.contains { $0.hasPrefix("unsaved") })
+        alerts.closeCueChoice = .closeWithout
+        alerts.saveChoices = [.cancel]
+        let stillOpen = await app.closeWorkspace(doc)
+        XCTAssertFalse(stillOpen)
+        XCTAssertEqual(
+            alerts.log.suffix(2), ["closeCue:Demo:9", "unsaved:Demo"], "Don't Run goes on to the save question")
+        XCTAssertEqual(starts(of: waitCue), 0)
+        // Run: the cue starts after the save question is answered, and the window waits for it to end.
+        alerts.closeCueChoice = .run
+        alerts.saveChoices = [.cancel]
+        let cancelled = await app.closeWorkspace(doc)
+        XCTAssertFalse(cancelled)
+        XCTAssertEqual(starts(of: waitCue), 0, "a close cancelled at the save question ran nothing")
+        alerts.saveChoices = [.dontSave]
+        let closing = Task { await app.closeWorkspace(doc) }
+        await assertEventually("the cue was started") { starts(of: waitCue) == 1 }
+        XCTAssertNotNil(app.windows[doc], "the window waits for the cue")
+        try await real.advance(seconds: 4)
+        let closed = await closing.value
+        XCTAssertTrue(closed)
+        XCTAssertNil(app.windows[doc])
+    }
+
+    /// A close cue that outlasts the app's wait does not hold the window: it closes when the bound passes,
+    /// and the wait on the cue ends with it, so the closed workspace's store is not held afterwards.
+    func testCloseWhileTheCloseCueRunsStillClosesWhenTheBoundPasses() throws {
+        weak var heldStore: WorkspaceStore?
+        drained { [self] in
+            let doc = try await openCopy(
+                try demoCopy(["close_cue": .string(waitCue.raw), "close_cue_on": .bool(true)]))
+            heldStore = app.session.stores[doc]
+            alerts.closeCueChoice = .run
+            // The engine's word that the cue runs never comes: nothing the store is told ends the wait.
+            engine.holdRuntime = true
+            // Other waits sleep on the same scheduler (the engine watch); the close's own bound is the one
+            // asked for after the close began.
+            let asked = await quitScheduler.requested.count
+            let closing = Task { await self.app.closeWorkspace(doc) }
+            await assertEventually("the cue was started") { self.starts(of: self.waitCue) == 1 }
+            await assertEventually("the app is waiting on its bound") {
+                await self.quitScheduler.requested.count > asked
+            }
+            await quitScheduler.fire()
+            let closed = await closing.value
+            XCTAssertTrue(closed, "a cue that runs on cannot hold the close for ever")
+            XCTAssertNil(app.windows[doc])
+            engine.holdRuntime = false
+            engine.releaseResults()
+        }
+        for _ in 0..<500 where heldStore != nil {
+            autoreleasepool { _ = RunLoop.current.run(mode: .default, before: Date(timeIntervalSinceNow: 0.01)) }
+        }
+        XCTAssertNil(heldStore, "the wait on the cue let go of the closed workspace")
+    }
+
+    /// A workspace with an open cue is closed before its show arrives: the wait for the show ends with the
+    /// close, without its bound passing, and lets go of the workspace's store and of the app's windows
+    /// at once; nothing is started.
+    func testAWorkspaceClosedBeforeItsShowArrivesIsReleasedAtOnce() throws {
+        weak var heldStore: WorkspaceStore?
+        weak var heldWindow: NSWindow?
+        drained { [self] in
+            let url = try demoCopy(["open_cue": .string(intro.raw), "open_cue_on": .bool(true)])
+            engine.forgetSent()
+            engine.holdSnapshots = true
+            let before = Set(app.windows.keys)
+            await app.openWorkspace(url: url)
+            await assertEventually("the window opened") { self.app.windows.count == before.count + 1 }
+            let doc = try XCTUnwrap(Set(app.windows.keys).subtracting(before).first)
+            heldStore = app.session.stores[doc]
+            heldWindow = app.windows[doc]?.window
+            XCTAssertNil(heldStore?.model, "the show has not arrived")
+            XCTAssertEqual(app.openCueWaits.count, 1, "the open cue waits for the show")
+            let closed = await app.closeWorkspace(doc)
+            XCTAssertTrue(closed)
+            XCTAssertTrue(app.openCueWaits.isEmpty, "the close ended the wait")
+            let chain = app.openCueChain
+            let done = Counter()
+            Task {
+                await chain?.value
+                done.count = 1
+            }
+            // No bound is fired: the close alone ends the wait.
+            await assertEventually("the wait ended without its bound") { done.count == 1 }
+            engine.holdSnapshots = false
+            engine.releaseResults()
+            await settle()
+            XCTAssertEqual(starts(of: intro), 0, "nothing was started")
+        }
+        for _ in 0..<500 where heldStore != nil || heldWindow != nil {
+            autoreleasepool { _ = RunLoop.current.run(mode: .default, before: Date(timeIntervalSinceNow: 0.01)) }
+        }
+        XCTAssertNil(heldStore, "the closed workspace's store is let go")
+        XCTAssertNil(heldWindow, "and its window")
+    }
+
+    /// The engine never sends the show of a workspace just opened: the wait for its open cue gives up at
+    /// the bound, and the footer and the log say no open cue was started.
+    func testAnOpenCueWhoseShowNeverArrivesIsGivenUpWithANotice() async throws {
+        let url = try demoCopy(["open_cue": .string(intro.raw), "open_cue_on": .bool(true)])
+        engine.forgetSent()
+        engine.holdSnapshots = true
+        let before = Set(app.windows.keys)
+        await app.openWorkspace(url: url)
+        await assertEventually("the window opened") { app.windows.count == before.count + 1 }
+        let doc = try XCTUnwrap(Set(app.windows.keys).subtracting(before).first)
+        let store = try XCTUnwrap(app.session.stores[doc])
+        XCTAssertNil(store.model)
+        let done = Counter()
+        let chain = app.openCueChain
+        Task {
+            await chain?.value
+            done.count = 1
+        }
+        await assertEventually("the wait gives up at its bound") {
+            await self.quitScheduler.fire()
+            return done.count == 1
+        }
+        XCTAssertEqual(footerText(doc), loc("openCue.noModel"))
+        XCTAssertEqual(store.logEntries.last { $0.level == .error }?.message, loc("openCue.noModel"))
+        engine.holdSnapshots = false
+        engine.releaseResults()
+        await assertEventually("the show arrives late") { store.model != nil }
+        await settle()
+        XCTAssertEqual(starts(of: intro), 0, "a show that came after the bound starts nothing")
+    }
+
+    /// The close cue's number is still being typed in the settings when Quit is chosen while a cue plays:
+    /// the number is taken first, and the quit asks the one close-cue question for it, carrying the
+    /// warning that cues play, instead of the quit's own playing question as well.
+    func testQuitWithACloseCueNumberStillBeingTypedAsksOnceForThatCue() async throws {
+        try await quiet("1")
+        let doc = try await openCopy(try demoCopy(name: "Alpha"))
+        let wc = try XCTUnwrap(app.windows[doc])
+        await wc.showSettings().value
+        let sc = try XCTUnwrap(wc.existingSettingsWindow)
+        sc.closeCueCheck.performClick(nil)
+        let editor = try XCTUnwrap(sc.closeCueField.currentEditor(), "the tick put the caret in the field")
+        editor.string = "9"
+        sc.closeCueField.markTyped()
+        guard case .success = await wc.store.transport(.start(cue: intro)) else { return XCTFail("start") }
+        try await real.advance(seconds: 0.05)
+        await assertEventually { wc.store.cueStates[self.intro]?.state == .running }
+        alerts.closeCueChoice = .cancel
+        let quit = await quitApp()
+        XCTAssertFalse(quit)
+        XCTAssertEqual(alerts.log, ["closeCue:Alpha:9"], "one question, for the typed cue")
+        XCTAssertEqual(alerts.closeCueContexts.last, CloseCueContext(playing: true, showMode: false))
+        XCTAssertEqual(wc.store.startCue(.close), .cue(id: waitCue, number: "9"))
+    }
+
+    /// In Show Mode, or with cues playing, the close-cue question is the only one: it says so, and the
+    /// separate confirmations are not asked.
+    func testCloseCueQuestionInShowModeAndWhilePlayingIsOneQuestion() async throws {
+        let doc = try await openCopy(try demoCopy(["close_cue": .string(waitCue.raw), "close_cue_on": .bool(true)]))
+        app.windows[doc]?.setShowMode(true)
+        alerts.closeCueChoice = .cancel
+        let kept = await app.closeWorkspace(doc)
+        XCTAssertFalse(kept)
+        XCTAssertEqual(alerts.log, ["closeCue:Demo:9"], "one question")
+        XCTAssertEqual(alerts.closeCueContexts.last, CloseCueContext(playing: false, showMode: true))
+        // Playing in Show Mode: still one question, and it says both.
+        let playing = try XCTUnwrap(app.session.stores[doc])
+        guard case .success = await playing.transport(.start(cue: intro)) else { return XCTFail("start") }
+        try await real.advance(seconds: 0.05)
+        await assertEventually { playing.cueStates[intro]?.state == .running }
+        let again = await app.closeWorkspace(doc)
+        XCTAssertFalse(again)
+        XCTAssertEqual(alerts.log, ["closeCue:Demo:9", "closeCue:Demo:9"])
+        XCTAssertEqual(alerts.closeCueContexts.last, CloseCueContext(playing: true, showMode: true))
+    }
+
+    /// Quit with two workspaces holding close cues: each asks in turn (its window in front), Cancel on any
+    /// stops the quit with nothing started, and a workspace with no close cue asks nothing.
+    func testQuitWithTwoWorkspacesHoldingCloseCuesAsksEachInTurnAndCancelStopsTheQuit() async throws {
+        try await quiet("1")
+        let a = try await openCopy(
+            try demoCopy(["close_cue": .string(waitCue.raw), "close_cue_on": .bool(true)], name: "Alpha"))
+        let b = try await openCopy(
+            try demoCopy(["close_cue": .string(intro.raw), "close_cue_on": .bool(true)], name: "Beta"))
+        _ = try await openCopy(try demoCopy(name: "Gamma"))
+        engine.forgetSent()
+        alerts.closeCueChoice = .run
+        alerts.onAsk = { [alerts] in
+            guard let alerts, alerts.log.last == "closeCue:Beta:1" else { return }
+            alerts.closeCueChoice = .cancel
+        }
+        let quit = await quitApp()
+        XCTAssertFalse(quit)
+        XCTAssertEqual(alerts.log.filter { $0.hasPrefix("closeCue") }, ["closeCue:Alpha:9", "closeCue:Beta:1"])
+        XCTAssertEqual(starts(of: waitCue), 0, "nothing started: the Cancel came before any run")
+        XCTAssertEqual(starts(of: intro), 0)
+        XCTAssertFalse(engine.sent.contains { if case .goodbye = $0 { return true } else { return false } })
+        XCTAssertNotNil(app.windows[a])
+        XCTAssertNotNil(app.windows[b])
+    }
+
+    /// Quit with Run chosen: the cue is started after the questions and save prompts, then the app quits.
+    func testQuitRunsTheChosenCloseCuesThenSaysGoodbye() async throws {
+        try await quiet("1")
+        _ = try await openCopy(
+            try demoCopy(["close_cue": .string(waitCue.raw), "close_cue_on": .bool(true)], name: "Alpha"))
+        engine.forgetSent()
+        alerts.closeCueChoice = .run
+        alerts.saveChoices = [.dontSave, .dontSave]
+        let app = app!
+        let quitting = Task { await app.prepareToQuit() }
+        await assertEventually("the cue was started: \(alerts.log)") { starts(of: waitCue) == 1 }
+        XCTAssertFalse(engine.sent.contains { if case .goodbye = $0 { return true } else { return false } })
+        await assertEventually("the app is waiting on its bound") { await quitScheduler.waitingCount >= 1 }
+        let finished = Counter()
+        let waiter = Task {
+            let result = await quitting.value
+            finished.count = 1
+            return result
+        }
+        await assertEventually("the quit ends once its bounds fire") {
+            await quitScheduler.fire()
+            return finished.count == 1
+        }
+        let quit = await waiter.value
+        XCTAssertTrue(quit)
+        XCTAssertTrue(engine.sent.contains { if case .goodbye(true) = $0 { return true } else { return false } })
     }
 }

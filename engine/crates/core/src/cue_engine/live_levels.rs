@@ -217,6 +217,9 @@ impl CueEngine {
             let Slot::Active(run) = slot else { continue };
             // A paused Fade's resume, and a re-timed one's end, go no further than the limits.
             if let Some(fade) = run.fade.as_mut() {
+                if let Some(patch) = fade.patch.as_mut() {
+                    patch.limit(limits);
+                }
                 for ramp in &mut fade.ramps {
                     // A picture's value is not a level: no limit applies.
                     if ramp.param.picture().is_none() {

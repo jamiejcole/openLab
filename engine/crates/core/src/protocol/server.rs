@@ -84,6 +84,12 @@ pub enum ServerMessage {
         items: Vec<ProgressItem>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         waits: Vec<WaitProgress>,
+        /// Every output patch a Fade cue aimed at it has moved, with each level it moved as it
+        /// is now (CT-10; the patch in the workspace is not changed). In every progress message
+        /// while there are any, and in one of its own when they change. Absent: none, every
+        /// patch is at its saved levels.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        patches: Vec<PatchLiveLevels>,
     },
     /// Peak levels, at most 30 Hz, only while something plays.
     Meters {
@@ -342,6 +348,29 @@ pub struct StageEntry {
     /// The stage's monitor window is open (`set_stage_monitor`). Absent: `false`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub monitor: bool,
+    /// The regions whose test grid shows (`set_region_grids`). Absent: none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub grids: Vec<crate::RegionId>,
+    /// The shade of the stage's grids (`set_grid_shade`). Absent: `dark`.
+    #[serde(default, skip_serializing_if = "is_dark")]
+    pub grid_shade: crate::stage_link::GridShade,
+    /// The stage's edge blends are off while any of its grids shows (`set_grid_blends`).
+    /// Absent: `false`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub grid_blends_off: bool,
+    /// Why the stage's mask is not in use (its file missing, unreadable, not an image or too
+    /// large): the stage draws unmasked, or with its last mask while its file is gone. Absent:
+    /// no mask, or the mask is in use.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mask_problem: Option<String>,
+    /// The mask's problem is that its file is not there (Find Missing Files can point the stage
+    /// at another). Absent: `false`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mask_missing: bool,
+}
+
+fn is_dark(shade: &crate::stage_link::GridShade) -> bool {
+    *shade == crate::stage_link::GridShade::Dark
 }
 
 /// One patch's mapping on this machine; `mapping` is absent for a patch that has none (never
@@ -773,6 +802,18 @@ pub struct RelinkReport {
     /// out are in neither list (nor in `unmatched`) and are found again by the next search.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub capped: bool,
+    /// Stages whose mask file is missing, each with the files of its name the folder holds: a
+    /// preview lists every one; a relink lists those it left (none found, or more than one).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub masks: Vec<MaskMatch>,
+}
+
+/// A stage whose mask file is missing, and the files of that name a `relink` found, in the form
+/// the show file would store them (none: not found; more than one: the operator picks).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MaskMatch {
+    pub stage: crate::StageId,
+    pub files: Vec<String>,
 }
 
 /// A missing file that matched exactly one file in a `relink` preview's folder. `file` is in the
@@ -880,6 +921,10 @@ pub struct DocumentState {
     /// Absent: `false`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub show_mode: bool,
+    /// The workspace's live fade preview is on (`set_live_fade_preview`): kept by the engine
+    /// while it runs, not saved. Absent: `false`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub live_fade_preview: bool,
 }
 
 /// An entity that was added, changed or moved. A group's upsert carries its whole subtree and
@@ -1011,6 +1056,61 @@ pub struct ProgressItem {
     pub position: Option<f64>,
 }
 
+/// The levels of one output patch a Fade cue has moved ([`ServerMessage::Progress`]).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct PatchLiveLevels {
+    pub patch: PatchId,
+    pub levels: Vec<PatchLiveLevel>,
+}
+
+/// One moved level of a patch, in dB (`-120`: silent); outputs 0-based.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "level", rename_all = "snake_case")]
+pub enum PatchLiveLevel {
+    Master {
+        db: f64,
+    },
+    Output {
+        output: u32,
+        db: f64,
+    },
+    Crosspoint {
+        output: u32,
+        device_output: u32,
+        db: f64,
+    },
+    DeviceOutput {
+        device_output: u32,
+        db: f64,
+    },
+}
+
+impl PatchLiveLevel {
+    /// Level `param` of a patch at linear gain `gain`.
+    pub fn of(param: crate::PatchParam, gain: f32) -> Self {
+        let db = if gain.is_finite() && gain > 0.0 {
+            (20.0 * f64::from(gain).log10()).clamp(crate::SILENCE_DB, crate::MAX_DB)
+        } else {
+            crate::SILENCE_DB
+        };
+        match param {
+            crate::PatchParam::Master => Self::Master { db },
+            crate::PatchParam::Output(output) => Self::Output { output, db },
+            crate::PatchParam::Crosspoint {
+                output,
+                device_output,
+            } => Self::Crosspoint {
+                output,
+                device_output,
+                db,
+            },
+            crate::PatchParam::DeviceOutput(device_output) => {
+                Self::DeviceOutput { device_output, db }
+            }
+        }
+    }
+}
+
 /// A pre-wait or post-wait counting down, in seconds. A cue can have both an action item and a
 /// post-wait at once.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -1065,7 +1165,7 @@ impl ServerMessage {
     pub fn sanitise(&mut self) {
         let clean = |v: f64| if v.is_finite() && v > 0.0 { v } else { 0.0 };
         match self {
-            Self::Progress { items, waits } => {
+            Self::Progress { items, waits, .. } => {
                 for item in items {
                     item.elapsed = clean(item.elapsed);
                     item.remaining = item.remaining.map(clean);

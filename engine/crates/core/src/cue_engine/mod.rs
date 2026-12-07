@@ -18,9 +18,11 @@ mod level;
 mod live_levels;
 mod operations;
 mod others;
+mod patch_fade;
 mod playhead;
 mod playlist_mark;
 mod preview;
+mod preview_fade;
 mod rng;
 mod run;
 mod second;
@@ -39,6 +41,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 pub use level::{
     EDIT_RAMP_SECONDS, LevelParam, LevelRamp, curve_shape, db_to_gain, ramp_gain, ramp_value,
 };
+pub use patch_fade::{PatchParam, saved_patch_gain};
 pub use preview::{PREVIEW_RUN_BASE, PREVIEW_STOP_FADE_SECONDS};
 pub use time::*;
 pub use timers::{Timer, TimerProgress};
@@ -88,6 +91,8 @@ pub struct CueEngine {
     played: BTreeSet<CueId>,
     /// Each Playlist group's next child, as last reported (`playlist_mark.rs`).
     playlist_marks: BTreeMap<CueId, CueId>,
+    /// Output patches' live levels, set by Fade cues aimed at them (`patch_fade.rs`).
+    patch_live: BTreeMap<crate::model::PatchId, patch_fade::PatchLive>,
     /// Ducks and boosts in force, by the cue doing them (`others.rs`).
     ducks: BTreeMap<CueId, others::Duck>,
     /// Some voice may play at a duck gain other than 1.0: `sync_ducks` has work while this is
@@ -119,6 +124,10 @@ pub struct CueEngine {
     /// follows the edits (stops deleted cues, moves playheads) and recounts the chain limit.
     /// Without it those passes are skipped unless the outline changed: see `model_changed`.
     model_dirty: bool,
+    /// Live fade preview: `Some` while it is on, with each Fade cue as last seen (`preview_fade.rs`).
+    preview_seen: Option<BTreeMap<CueId, preview_fade::Seen>>,
+    /// The workspace limits as the preview last saw them.
+    preview_limits: Option<LevelLimits>,
     /// Cues being previewed (see `preview.rs`); apart from the show's runs.
     previews: BTreeMap<CueId, Preview>,
     /// Groups being previewed and the audio cues inside them that their preview plays still.
@@ -196,6 +205,7 @@ impl CueEngine {
             random_cycles: BTreeMap::new(),
             played: BTreeSet::new(),
             playlist_marks: BTreeMap::new(),
+            patch_live: BTreeMap::new(),
             ducks: BTreeMap::new(),
             duck_live: false,
             duck_held: 0,
@@ -207,6 +217,8 @@ impl CueEngine {
             problems: broken::Problems::default(),
             panic: None,
             model_dirty: true,
+            preview_seen: None,
+            preview_limits: None,
             previews: BTreeMap::new(),
             group_previews: BTreeMap::new(),
             panicked_previews: Vec::new(),
@@ -376,6 +388,8 @@ impl CueEngine {
         if follow_edits {
             let tightened = self.follow_limits(&mut cx);
             self.follow_level_edits(tightened, &mut cx);
+            self.follow_patch_edits(&mut cx);
+            self.follow_fade_preview(&mut cx);
         }
         self.apply(input, &mut cx);
         self.drain(&mut cx);
@@ -409,6 +423,7 @@ impl CueEngine {
                 level.start = level.start.min(now);
             }
         }
+        self.patch_clock_went_back(now);
     }
 
     /// Safety net: ends groups left running with no busy child (see `sweep_groups`) and carries

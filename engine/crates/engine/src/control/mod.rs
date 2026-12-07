@@ -627,6 +627,8 @@ struct Doc {
     last_progress: Option<SampleTime>,
     /// The loaded cues' places the last progress message carried.
     last_loaded: Vec<LoadedPoint>,
+    /// The live patch levels the last progress message carried.
+    last_patch_levels: Vec<openlab_core::protocol::PatchLiveLevels>,
     /// Where the voices of cues a lost device left paused stood when it went (`progress`'s
     /// values): their time is shown as a paused voice's, the loop pass and file position
     /// included. Kept while the cue shows the mark.
@@ -642,6 +644,10 @@ struct Doc {
     /// and no undo step, so a reopened workspace shows none. A route that goes takes its
     /// guides with it (`DocCx::edited`), and the doc's closing takes them all.
     guides: std::collections::BTreeSet<openlab_core::RouteId>,
+    /// The regions whose test grid shows and the stages whose grids are the light shade
+    /// (`set_region_grids`, `set_grid_shade`): view aids too, never saved, no undo step; a
+    /// region or stage that goes takes its entry with it (`DocCx::edited`).
+    grids: stages::Grids,
     /// Underruns per cue in the last ten seconds: each cue's `underrun` notice goes out at
     /// most once per ten seconds with how many since its previous one.
     underruns: std::collections::HashMap<CueId, Throttle>,
@@ -789,7 +795,8 @@ impl Control {
             pool.set_volume_of(volume);
         }
         let (cue_outputs, device_outputs) = (mixer.cue_outputs(), mixer.device_outputs());
-        let patches = Patches::new(config.mixer_patches, cue_outputs, device_outputs);
+        let dezip = openlab_audio::dezip_frames(mixer.sample_rate());
+        let patches = Patches::new(config.mixer_patches, cue_outputs, device_outputs, dezip);
         let name = match backend.device() {
             Some(d) => d.info().name.clone(),
             None => config
@@ -1352,11 +1359,13 @@ impl Doc {
             resend_warnings: false,
             last_progress: None,
             last_loaded: Vec::new(),
+            last_patch_levels: Vec::new(),
             lost_progress: Vec::new(),
             meters_live: false,
             waveforms: waveforms::Waveforms::default(),
             show_mode: false,
             guides: std::collections::BTreeSet::new(),
+            grids: stages::Grids::default(),
             underruns: std::collections::HashMap::new(),
             wall_clock: openlab_core::WallClockWatch::new(),
             wall_clock_unknown: None,
@@ -1382,6 +1391,7 @@ impl Doc {
             undo_name: self.history.undo_name(),
             redo_name: self.history.redo_name(),
             show_mode: self.show_mode,
+            live_fade_preview: self.model.engine().live_fade_preview(),
         }
     }
 
@@ -1608,6 +1618,7 @@ fn request_name(r: &Request) -> &'static str {
         Request::ListPatchMappings => "list_patch_mappings",
         Request::SequenceSpan { .. } => "sequence_span",
         Request::SetShowMode { .. } => "set_show_mode",
+        Request::SetLiveFadePreview { .. } => "set_live_fade_preview",
         Request::SetPatchMapping { .. } => "set_patch_mapping",
         Request::LogTail { .. } => "log_tail",
         Request::SetOutputOverrides { .. } => "set_output_overrides",
@@ -1618,6 +1629,9 @@ fn request_name(r: &Request) -> &'static str {
         Request::SetRouteDisplay { .. } => "set_route_display",
         Request::SetStageMonitor { .. } => "set_stage_monitor",
         Request::SetRouteGuides { .. } => "set_route_guides",
+        Request::SetRegionGrids { .. } => "set_region_grids",
+        Request::SetGridShade { .. } => "set_grid_shade",
+        Request::SetGridBlends { .. } => "set_grid_blends",
         #[cfg(feature = "test-support")]
         Request::StageTestCard { .. } => "stage_test_card",
         #[cfg(feature = "test-support")]
@@ -1830,6 +1844,10 @@ mod tests {
                 log_osc_in: false,
                 log_osc_out: false,
                 cue_list_row_size: Default::default(),
+                open_cue: None,
+                open_cue_on: false,
+                close_cue: None,
+                close_cue_on: false,
             },
             patches: vec![],
             network_patches: vec![],

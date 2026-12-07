@@ -179,6 +179,19 @@ final class AppController {
     let timeout: Double
     var closing: Set<ModelID> = []
     var quitting = false
+    /// The modifier keys held now (a seam: tests hold keys without a keyboard); Control and Option held
+    /// while a workspace opens keep its open cue from starting (`AppController+StartCues`).
+    var heldModifiers: @MainActor () -> NSEvent.ModifierFlags = { NSEvent.modifierFlags }
+    /// The open cues waiting their turn: one question at a time, in the order the workspaces opened,
+    /// without holding up the opening of the next.
+    var openCueChain: Task<Void, Never>?
+    /// Each open workspace's open-cue task, by its store, cancelled when its window goes: a workspace
+    /// closed before its show arrived must not stay held by the wait for it.
+    var openCueWaits: [ObjectIdentifier: Task<Void, Never>] = [:]
+    /// Files asked for with Control and Option held (a double-click at launch waits for the engine).
+    var skipOpenCuePaths: Set<String> = []
+    /// Control and Option were held as the app started: the workspaces it reopens do not start their cues.
+    var skipOpenCuesAtLaunch = false
 
     /// Ends, at quit, an engine it started that was never reached (nil in tests of the windows).
     let supervisor: EngineSupervisor?
@@ -374,7 +387,7 @@ final class AppController {
         switch key {
         case .cell(let column): return list.beginEditFromKey(column)
         case .notes: return list.beginNotesFromKey()
-        case .cycleContinue, .toggleFlag: return list.performEditKey(key)
+        case .cycleContinue, .toggleFlag, .cycleTargetType: return list.performEditKey(key)
         }
     }
 

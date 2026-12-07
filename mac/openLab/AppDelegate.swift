@@ -308,6 +308,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     @MainActor @objc func showOverrideControls(_ sender: Any?) { appController.showOverrideControls() }
     @MainActor @objc func showWorkspaceStatus(_ sender: Any?) { appController.frontController?.showWorkspaceStatus() }
 
+    @MainActor @objc func toggleLiveFadePreview(_ sender: Any?) {
+        guard let store = appController.frontController?.store else { return }
+        store.setLiveFadePreview(!store.liveFadePreview)
+    }
+
     @MainActor @objc func findMissingFiles(_ sender: Any?) {
         guard let store = appController.frontController?.store else { return }
         Task { await appController.findMissingFiles(on: store) }
@@ -395,6 +400,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             return (appController.frontController?.canJumpToTargets ?? false) && !appController.isTextEditing()
         case #selector(revealTargetFile(_:))?:
             return appController.frontController?.keyList.canRevealSelectedTarget ?? false
+        case #selector(toggleLiveFadePreview(_:))?:
+            guard let store = appController.frontController?.store else { return false }
+            item.state = store.liveFadePreview ? .on : .off
+            return store.connectionState == .connected
         case #selector(findMissingFiles(_:))?: return appController.frontController?.canFindMissingFiles ?? false
         case #selector(closeAllWorkspaces(_:))?: return !appController.allWindows.isEmpty
         case #selector(showFind(_:))?, #selector(findNextCue(_:))?, #selector(findPreviousCue(_:))?:

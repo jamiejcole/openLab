@@ -1,0 +1,8 @@
+{
+  "type": "request",
+  "id": 79,
+  "request": {
+    "type": "set_live_fade_preview",
+    "on": true
+  }
+}

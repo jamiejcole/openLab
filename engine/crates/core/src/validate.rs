@@ -12,7 +12,7 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::hash::Hash;
 
-use crate::cue::{Cue, FadeLevels, FadeSpec, GroupMode, Hotkey};
+use crate::cue::{Cue, FadeLevels, FadeSpec, GroupMode, Hotkey, PatchFadeLevels, TargetType};
 use crate::cue::{
     CueKind, CueLevels, LevelLimits, MAX_CHANNELS, MAX_CUE_OUTPUTS, MAX_DB, MAX_DEVICE_OUTPUTS,
     MAX_SLICE_MARKERS, MAX_TIME, OUTPUT_MAX_DB_RANGE, OUTPUT_MIN_DB_RANGE, OscArg, PlayCount,
@@ -32,6 +32,8 @@ use crate::video::{
     MAX_REGIONS, MAX_ROUTE_PIXELS, MAX_ROUTES, MAX_STAGE_LAYER, MAX_STAGE_PIXELS, MAX_STAGES,
     OutputRoute, Stage,
 };
+use crate::video_blend::{MAX_BLEND_GAMMA, MIN_BLEND_GAMMA};
+use crate::video_warp::{MAX_WARP_POINTS, MAX_WARPED_REGIONS, Warp, WarpKind};
 
 /// Longest name of a workspace, cue list, patch or network patch, in Unicode scalar values (not
 /// bytes: a name in any script gets the same room, and a UI text field counts characters).
@@ -175,6 +177,17 @@ pub enum IssueKind {
     RegionBounds { stage: StageId, region: RegionId },
     /// The region named a route the workspace does not have; it now has none.
     RegionRouteMissing { region: RegionId, route: RouteId },
+    /// An edge blend of the region was wider than its side; it was cut to the side.
+    RegionBlend { region: RegionId },
+    /// The stage's blend gamma was not a number from 0.1 to 5; it was set within that.
+    StageBlendGamma { stage: StageId },
+    /// The stage's mask path was empty, too long or had control characters; it was removed.
+    StageMask { stage: StageId },
+    /// The region's warp was not one a region may have (`Warp::problem`), or took the workspace
+    /// past [`MAX_WARP_POINTS`] or [`MAX_WARPED_REGIONS`]; the region is unwarped.
+    RegionWarp { stage: StageId, region: RegionId },
+    /// The route's warp kind was not one this version knows; it is Perspective.
+    RouteWarp { route: RouteId },
     /// Error: the cue is nested deeper than [`MAX_GROUP_DEPTH`].
     NestingTooDeep,
     /// `number` was already used by `first`; this cue's number was cleared.
@@ -202,6 +215,9 @@ pub enum IssueKind {
     InvalidLevel { field: &'static str },
     /// Some other number was out of range or not finite; it was clamped or reset.
     InvalidValue { field: &'static str },
+    /// The open cue (`open`) or the close cue of the settings was turned off: it named a cue the
+    /// workspace does not have (`missing`; the id was cleared too) or was ticked without a cue.
+    StartCueOff { open: bool, missing: bool },
     /// An Audio cue's end time was not after its start time; it was cleared (play to end).
     InvalidEndTime,
     /// An Audio cue's end time was less than [`MIN_SLICE_SECONDS`] after its start time; it was
@@ -507,6 +523,31 @@ impl ValidationIssue {
                 "region {}: its output route {} was not found, so it now has none",
                 region.0, route.0
             ),
+            IssueKind::RegionBlend { region } => write!(
+                f,
+                "region {}: an edge blend was wider than the region, so it was cut to the region",
+                region.0
+            ),
+            IssueKind::StageBlendGamma { stage } => write!(
+                f,
+                "stage {}: its blend gamma was not from {MIN_BLEND_GAMMA} to {MAX_BLEND_GAMMA}, so it was set to the nearest allowed value",
+                stage.0
+            ),
+            IssueKind::StageMask { stage } => write!(
+                f,
+                "stage {}: its mask path could not be used, so the stage has no mask",
+                stage.0
+            ),
+            IssueKind::RegionWarp { stage, region } => write!(
+                f,
+                "stage {}, region {}: its warp was damaged or too large, so the region is unwarped",
+                stage.0, region.0
+            ),
+            IssueKind::RouteWarp { route } => write!(
+                f,
+                "output route {}: its warp type was not known, so it is perspective",
+                route.0
+            ),
             IssueKind::DuplicateNetworkPatchId { id } => {
                 write!(f, "duplicate network patch id {}", id.0)
             }
@@ -596,6 +637,20 @@ impl ValidationIssue {
                         be(plural, true),
                         it(plural),
                         be(plural, true)
+                    )
+                }
+            }
+            IssueKind::StartCueOff { open, missing } => {
+                let which = if *open { "open cue" } else { "close cue" };
+                if *missing {
+                    write!(
+                        f,
+                        "the {which} named a cue that is not in the workspace, so the {which} was turned off and cleared; choose another in Workspace Settings"
+                    )
+                } else {
+                    write!(
+                        f,
+                        "the {which} was ticked without a cue, so it was turned off"
                     )
                 }
             }
@@ -841,6 +896,7 @@ pub fn repair(workspace: &mut Workspace) -> Vec<ValidationIssue> {
     checker.list_numbers(&mut workspace.cue_lists);
     checker.routes(&mut workspace.routes);
     checker.stages(&mut workspace.stages, &workspace.routes);
+    checker.warp_budget(&mut workspace.stages);
     checker.names(workspace);
     checker.settings(&mut workspace.settings);
     for patch in &mut workspace.patches {
@@ -851,6 +907,7 @@ pub fn repair(workspace: &mut Workspace) -> Vec<ValidationIssue> {
     }
     checker.fades_within_limits(&mut workspace.cue_lists);
     checker.references(workspace);
+    checker.open_close_cues(workspace);
     if checker.below_minimum {
         checker.warn(None, IssueKind::LevelsBelowMinimum);
     }
@@ -1040,14 +1097,13 @@ impl Checker {
                 let CueKind::Fade { target, .. } = &cue.kind else {
                     return;
                 };
-                if !fade_holds_levels(*target, &groups) {
-                    return;
-                }
+                // Its levels for a patch always are levels.
+                let fades = fade_holds_levels(*target, &groups);
                 let id = cue.id;
-                if cue.kind.clamp_levels(no_floor, true) {
+                if cue.kind.clamp_levels(no_floor, fades) {
                     self.warn(Some(id), IssueKind::InvalidLevel { field: "levels" });
                 }
-                if cue.kind.clamp_levels(limits, true) {
+                if cue.kind.clamp_levels(limits, fades) {
                     self.below_minimum = true;
                 }
             });
@@ -1220,6 +1276,10 @@ impl Checker {
             if rotation {
                 self.warn(None, IssueKind::RouteRotation { route: route.id });
             }
+            if route.warp == WarpKind::Unknown {
+                route.warp = WarpKind::Perspective;
+                self.warn(None, IssueKind::RouteWarp { route: route.id });
+            }
         }
         // A route saved without a guide colour gets one, in list order, so it never follows
         // its place later. A repair, not a warning.
@@ -1245,6 +1305,17 @@ impl Checker {
             if stage.clamp_layer() {
                 self.warn(None, IssueKind::StageLayer { stage: stage.id });
             }
+            if stage.blend_gamma.repair() {
+                self.warn(None, IssueKind::StageBlendGamma { stage: stage.id });
+            }
+            if stage
+                .mask
+                .as_ref()
+                .is_some_and(|m| crate::video_blend::mask_problem(m).is_some())
+            {
+                stage.mask = None;
+                self.warn(None, IssueKind::StageMask { stage: stage.id });
+            }
             if stage.regions.len() > MAX_REGIONS {
                 stage.regions.truncate(MAX_REGIONS);
                 self.warn(None, IssueKind::TooManyRegions { stage: stage.id });
@@ -1255,6 +1326,24 @@ impl Checker {
                     self.warn(
                         None,
                         IssueKind::RegionBounds {
+                            stage: stage.id,
+                            region: region.id,
+                        },
+                    );
+                }
+                let (w, h) = (region.width, region.height);
+                if region.blend.clamp_to(w, h) {
+                    self.warn(None, IssueKind::RegionBlend { region: region.id });
+                }
+                let damaged = region.warp.as_ref().is_some_and(|w| w.problem().is_some());
+                let identity = region.warp.as_ref().is_some_and(Warp::is_identity);
+                if damaged || identity {
+                    region.warp = None;
+                }
+                if damaged {
+                    self.warn(
+                        None,
+                        IssueKind::RegionWarp {
                             stage: stage.id,
                             region: region.id,
                         },
@@ -1272,6 +1361,33 @@ impl Checker {
                         },
                     );
                 }
+            }
+        }
+    }
+
+    /// After [`Self::stages`]: warps past the workspace's [`MAX_WARP_POINTS`] or
+    /// [`MAX_WARPED_REGIONS`] are dropped, the last regions' first, each with a warning.
+    fn warp_budget(&mut self, stages: &mut [Stage]) {
+        let mut left = MAX_WARP_POINTS;
+        let mut warped = 0usize;
+        for stage in stages {
+            for region in &mut stage.regions {
+                let Some(n) = region.warp.as_ref().map(Warp::point_count) else {
+                    continue;
+                };
+                if n <= left && warped < MAX_WARPED_REGIONS {
+                    left -= n;
+                    warped += 1;
+                    continue;
+                }
+                region.warp = None;
+                self.warn(
+                    None,
+                    IssueKind::RegionWarp {
+                        stage: stage.id,
+                        region: region.id,
+                    },
+                );
             }
         }
     }
@@ -1477,8 +1593,12 @@ impl Checker {
                 levels,
                 geometry,
                 path,
+                target_type,
+                patch_levels,
                 ..
             } => {
+                self.target_type(id, target_type);
+                self.patch_fade_levels(id, patch_levels);
                 self.time(id, "duration", duration);
                 // Too many points: cut; values and settings within range (too few is a problem
                 // of the cue, `path_too_short`, not a repair).
@@ -1580,10 +1700,10 @@ impl Checker {
                     }
                 }
             }
+            CueKind::Reset { target_type, .. } => self.target_type(id, target_type),
             CueKind::Group { .. }
             | CueKind::Start { .. }
             | CueKind::Pause { .. }
-            | CueKind::Reset { .. }
             | CueKind::Devamp { .. }
             | CueKind::GoTo { .. }
             | CueKind::Arm { .. }
@@ -1777,6 +1897,61 @@ impl Checker {
         self.duplicates(id, "levels.gangs", duplicates);
     }
 
+    /// A target type the file names that openLab has not (an audio map's, or garbage): a cue.
+    fn target_type(&mut self, id: Option<CueId>, target_type: &mut TargetType) {
+        if *target_type == TargetType::Invalid {
+            *target_type = TargetType::Cue;
+            self.warn(
+                id,
+                IssueKind::InvalidValue {
+                    field: "target_type",
+                },
+            );
+        }
+    }
+
+    /// A patch-aimed Fade's levels: each a level, the outputs and crosspoints within what a patch
+    /// can have, each pair at most once and sorted as a patch's own crosspoints are.
+    fn patch_fade_levels(&mut self, id: Option<CueId>, levels: &mut PatchFadeLevels) {
+        let limits = std::mem::replace(
+            &mut self.limits,
+            LevelLimits {
+                max_db: MAX_DB,
+                min_db: SILENCE_DB,
+            },
+        );
+        if let Some(db) = &mut levels.master_db {
+            self.level(id, "patch_levels.master_db", db);
+        }
+        let outputs = MAX_CUE_OUTPUTS as usize;
+        let extra = levels.output_db.len().saturating_sub(outputs);
+        levels.output_db.truncate(outputs);
+        self.count(id, "patch_levels.output_db", extra);
+        for db in levels.output_db.iter_mut().flatten() {
+            self.level(id, "patch_levels.output_db", db);
+        }
+        let devices = MAX_DEVICE_OUTPUTS as usize;
+        let extra = levels.device_output_db.len().saturating_sub(devices);
+        levels.device_output_db.truncate(devices);
+        self.count(id, "patch_levels.device_output_db", extra);
+        for db in levels.device_output_db.iter_mut().flatten() {
+            self.level(id, "patch_levels.device_output_db", db);
+        }
+        let dropped = retain_counted(&mut levels.crosspoints, |c| {
+            c.output < MAX_CUE_OUTPUTS && c.device_output < MAX_DEVICE_OUTPUTS
+        });
+        self.count(id, "patch_levels.crosspoints", dropped);
+        let duplicates = dedupe(&mut levels.crosspoints, PatchCrosspoint::key);
+        self.duplicates(id, "patch_levels.crosspoints", duplicates);
+        if !levels.crosspoints.is_sorted_by_key(PatchCrosspoint::key) {
+            levels.crosspoints.sort_by_key(PatchCrosspoint::key);
+        }
+        for crosspoint in &mut levels.crosspoints {
+            self.level(id, "patch_levels.crosspoints.db", &mut crosspoint.db);
+        }
+        self.limits = limits;
+    }
+
     fn fade_levels(&mut self, id: Option<CueId>, levels: &mut FadeLevels) {
         // A Fade aimed at a Group holds changes in dB, not levels, and which it is is known once
         // every cue is in shape: `fades_within_limits` applies the limits to the others.
@@ -1869,6 +2044,43 @@ impl Checker {
         }
     }
 
+    /// The open and close cue of the settings must be cues of the workspace: one that is not is
+    /// cleared and turned off (a missing cue cannot be run, and the app has nothing to show for
+    /// it), and a row ticked without a cue is turned off.
+    fn open_close_cues(&mut self, workspace: &mut Workspace) {
+        let mut ids: HashSet<CueId> = HashSet::new();
+        for list in &workspace.cue_lists {
+            visit(&list.cues, &mut |cue| {
+                ids.insert(cue.id);
+            });
+        }
+        let s = &mut workspace.settings;
+        for (cue, on, open) in [
+            (&mut s.open_cue, &mut s.open_cue_on, true),
+            (&mut s.close_cue, &mut s.close_cue_on, false),
+        ] {
+            if cue.is_some_and(|id| !ids.contains(&id)) {
+                (*cue, *on) = (None, false);
+                self.warn(
+                    None,
+                    IssueKind::StartCueOff {
+                        open,
+                        missing: true,
+                    },
+                );
+            } else if *on && cue.is_none() {
+                *on = false;
+                self.warn(
+                    None,
+                    IssueKind::StartCueOff {
+                        open,
+                        missing: false,
+                    },
+                );
+            }
+        }
+    }
+
     fn references(&mut self, workspace: &Workspace) {
         let mut by_id: HashMap<CueId, &Cue> = HashMap::new();
         for list in &workspace.cue_lists {
@@ -1885,6 +2097,11 @@ impl Checker {
         for list in &workspace.cue_lists {
             visit(&list.cues, &mut |cue| {
                 let id = Some(cue.id);
+                if let Some(patch) = cue.kind.target_patch()
+                    && !patches.contains(&patch)
+                {
+                    self.warn(id, IssueKind::PatchMissing { patch });
+                }
                 if let Some(target) = cue.kind.target() {
                     match by_id.get(&target) {
                         _ if target == cue.id => self.warn(id, IssueKind::TargetSelf),
@@ -2099,7 +2316,12 @@ pub(crate) fn can_target(source: &CueKind, target: &CueKind) -> bool {
         ),
         // A Target cue retargets a cue that acts on a cue; a Fade's link to its target cannot
         // be swapped while it runs (QLab 5 manual p. 686).
-        CueKind::Target { .. } => target.has_target() && !matches!(target, CueKind::Fade { .. }),
+        // A Reset aimed at a patch acts on no cue.
+        CueKind::Target { .. } => {
+            target.has_target()
+                && !matches!(target, CueKind::Fade { .. })
+                && target.target_type() != TargetType::Patch
+        }
         _ => true,
     }
 }

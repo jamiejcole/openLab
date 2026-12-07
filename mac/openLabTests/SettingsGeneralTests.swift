@@ -246,4 +246,238 @@ final class SettingsGeneralTests: XCTestCase {
         await assertEventually("a GO after the time is accepted") { head() == H.group }
         XCTAssertEqual(masthead.goFlashes, 1)
     }
+
+    // MARK: Start cues (open cue and close cue)
+
+    /// Types `text` in a start-cue field and commits it, as the operator does.
+    private func type(_ text: String, in field: SettingsField, _ sc: WorkspaceSettingsWindowController) {
+        field.stringValue = text
+        field.markTyped()
+        commit(sc, field)
+    }
+
+    /// Checklist: Settings, General → two rows, each a tick with a cue-number field; both start unticked
+    /// and empty, the field disabled until ticked; a tick with an empty field is refused with a line and
+    /// stores nothing.
+    func testTheStartCueRowsStartUntickedAndEmptyAndATickNeedsANumber() async throws {
+        let (rig, sc) = try await open()
+        for (check, field) in [(sc.openCueCheck, sc.openCueField), (sc.closeCueCheck, sc.closeCueField)] {
+            XCTAssertEqual(check.state, .off)
+            XCTAssertEqual(field.stringValue, "")
+            XCTAssertFalse(field.isEnabled, "the field waits for the tick")
+        }
+        sc.openCueCheck.performClick(nil)
+        XCTAssertEqual(sc.openCueCheck.state, .on)
+        XCTAssertTrue(sc.openCueField.isEnabled, "ticking opens the field")
+        XCTAssertTrue(sc.window?.firstResponder === sc.openCueField.currentEditor(), "and puts the caret in it")
+        // Nothing typed and the caret leaves (Return): nothing is stored, the box is drawn empty again and
+        // the line says a number is needed. A tick left empty is not a setting.
+        sc.window?.makeFirstResponder(nil)
+        await assertEventually("the tick is refused with a line") {
+            sc.model.message == loc("settings.general.startCue.empty") && sc.openCueCheck.state == .off
+        }
+        XCTAssertEqual(sc.messageLabel.stringValue, loc("settings.general.startCue.empty"))
+        XCTAssertFalse(sc.openCueField.isEnabled)
+        XCTAssertEqual(rig.store.startCue(.open), .off)
+        // Typed and emptied again: refused the same way.
+        sc.openCueCheck.performClick(nil)
+        sc.openCueField.markTyped()
+        sc.window?.makeFirstResponder(nil)
+        await assertEventually("the refusal is said") {
+            sc.model.message == loc("settings.general.startCue.empty")
+        }
+        XCTAssertEqual(rig.store.startCue(.open), .off)
+        await assertEventually("the box is empty again") { sc.openCueCheck.state == .off }
+        let sent = rig.wire.commands.filter { "\($0)".contains("open_cue") }
+        XCTAssertTrue(sent.isEmpty, "nothing reached the engine")
+    }
+
+    /// Unticking a row keeps its number in the field (greyed), as QLab keeps it beside an empty box; the
+    /// cue no longer runs or is offered. Ticking it again brings the same cue back without typing.
+    func testUntickingKeepsTheNumberAndTickingAgainBringsTheCueBack() async throws {
+        let (rig, sc) = try await open()
+        sc.openCueCheck.performClick(nil)
+        type("1", in: sc.openCueField, sc)
+        await assertEventually("stored") { rig.store.startCue(.open) == .cue(id: self.intro, number: "1") }
+        sc.openCueCheck.performClick(nil)
+        await assertEventually("unticked") { rig.store.startCue(.open) == .off }
+        await assertEventually("the box is empty") { sc.openCueCheck.state == .off }
+        XCTAssertEqual(sc.openCueField.stringValue, "1", "the number stays")
+        XCTAssertFalse(sc.openCueField.isEnabled)
+        XCTAssertEqual(rig.store.model?.settings["open_cue"], .string(intro.raw))
+        XCTAssertEqual(rig.store.model?.settings["open_cue_on"], .bool(false))
+        sc.openCueCheck.performClick(nil)
+        await assertEventually("ticked again, the same cue") {
+            rig.store.startCue(.open) == .cue(id: self.intro, number: "1") && sc.openCueCheck.state == .on
+                && sc.openCueField.isEnabled
+        }
+        XCTAssertEqual(sc.openCueField.stringValue, "1")
+        // One Undo takes the tick off again, the number still there.
+        guard case .success = await rig.store.undo() else { return XCTFail("undo") }
+        await assertEventually { rig.store.startCue(.open) == .off && sc.openCueCheck.state == .off }
+        XCTAssertEqual(sc.openCueField.stringValue, "1")
+    }
+
+    /// A cue number longer than the field shows is in the field's tooltip.
+    func testALongCueNumberIsInTheFieldsTooltip() async throws {
+        let (rig, sc) = try await open()
+        sc.closeCueCheck.performClick(nil)
+        type("1", in: sc.closeCueField, sc)
+        await assertEventually { rig.store.startCue(.close) != .off }
+        let long = "1.0.2.33-overture-reprise"
+        guard case .success = await rig.store.setNumber(intro, long) else { return XCTFail("number") }
+        await assertEventually("the field follows") { sc.closeCueField.stringValue == long }
+        XCTAssertEqual(sc.closeCueField.toolTip, long)
+        XCTAssertGreaterThan(
+            sc.closeCueField.attributedStringValue.size().width, sc.closeCueField.bounds.width,
+            "the number is wider than the field, so the tooltip is what shows it whole")
+    }
+
+    /// Every control of the General page is on screen at the window's least and default sizes, clear of the
+    /// refusal line under the page (a long refusal included), so the page needs no scrolling; also with both
+    /// start-cue rows naming a cue deleted since, each with its red line.
+    func testEveryGeneralControlFitsAtTheLeastAndDefaultSizeClearOfTheRefusalLine() async throws {
+        let (rig, sc) = try await open()
+        sc.openCueCheck.performClick(nil)
+        type("1", in: sc.openCueField, sc)
+        sc.closeCueCheck.performClick(nil)
+        type("2", in: sc.closeCueField, sc)
+        await assertEventually { rig.store.startCue(.open) != .off && rig.store.startCue(.close) != .off }
+        for cue in [intro, group] {
+            guard case .success = await rig.store.send(command: .removeCue(cue)) else { return XCTFail("delete") }
+        }
+        await assertEventually("both rows are flagged") { !sc.openCueLine.isHidden && !sc.closeCueLine.isHidden }
+        let window = try XCTUnwrap(sc.window)
+        let content = try XCTUnwrap(window.contentView)
+        let page = try XCTUnwrap(sc.openCueCheck.superview, "the General page's grid")
+        sc.model.message = String(repeating: "A refusal that runs on and on. ", count: 12)
+        sc.redraw()
+        for size in [NSSize(width: 900, height: 552), window.contentMinSize] {
+            window.setContentSize(size)
+            content.layoutSubtreeIfNeeded()
+            let line = content.convert(sc.messageLabel.bounds, from: sc.messageLabel)
+            var seen = 0
+            for view in page.subviews where !view.isHiddenOrHasHiddenAncestor && view.frame.height > 0 {
+                let r = content.convert(view.bounds, from: view)
+                XCTAssertTrue(content.bounds.contains(r), "\(view) at \(size): \(r) in \(content.bounds)")
+                XCTAssertFalse(r.intersects(line), "\(view) at \(size) runs into the refusal line \(line)")
+                seen += 1
+            }
+            XCTAssertGreaterThan(seen, 20, "the page's controls were looked at")
+            for button in RowSize.allCases.compactMap({ sc.rowSizeButtons[$0] }) {
+                let r = content.convert(button.bounds, from: button)
+                XCTAssertTrue(content.bounds.contains(r) && !r.intersects(line), "row size at \(size): \(r)")
+            }
+        }
+    }
+
+    /// Checklist: a number no cue has is refused with a line saying so and the field goes back; a number a
+    /// cue has is stored (by the cue, not by the text).
+    func testTypingANumberNoCueHasIsRefusedAndTheFieldGoesBack() async throws {
+        let (rig, sc) = try await open()
+        sc.openCueCheck.performClick(nil)
+        type("77", in: sc.openCueField, sc)
+        await assertEventually("the refusal names the number") {
+            sc.model.message == String(format: loc("settings.general.startCue.noCue"), "77")
+        }
+        await assertEventually("the field goes back") { sc.openCueField.stringValue == "" }
+        XCTAssertEqual(rig.store.startCue(.open), .off)
+        type("1", in: sc.openCueField, sc)
+        await assertEventually("the cue is stored") { rig.store.startCue(.open) == .cue(id: self.intro, number: "1") }
+        XCTAssertEqual(sc.openCueField.stringValue, "1")
+        XCTAssertEqual(rig.store.model?.settings["open_cue"], .string(intro.raw))
+        await assertEventually("the refusal's line is gone") { sc.model.message == nil }
+    }
+
+    /// Checklist: the change is one Undo step and marks the workspace unsaved; the Close row is independent.
+    func testTheStartCueIsOneUndoStepAndMarksTheWorkspaceUnsaved() async throws {
+        let (rig, sc) = try await open()
+        XCTAssertEqual(rig.store.document?.dirty, false)
+        sc.closeCueCheck.performClick(nil)
+        type("2", in: sc.closeCueField, sc)
+        await assertEventually("stored") { rig.store.startCue(.close) != .off }
+        await assertEventually("unsaved") { rig.store.document?.dirty == true }
+        XCTAssertEqual(rig.store.startCue(.open), .off, "the other row is untouched")
+        guard case .success = await rig.store.undo() else { return XCTFail("undo") }
+        sc.window?.makeFirstResponder(nil)  // the caret leaves, as the operator's Return or click does
+        await assertEventually("one Undo takes it off") { rig.store.startCue(.close) == .off }
+        await assertEventually("the row shows it") {
+            sc.closeCueCheck.state == .off && sc.closeCueField.stringValue == "" && !sc.closeCueField.isEnabled
+        }
+        guard case .success = await rig.store.redo() else { return XCTFail("redo") }
+        await assertEventually("Redo puts it back") { sc.closeCueField.stringValue == "2" }
+    }
+
+    /// Checklist: renumbering the cue keeps the setting pointing at it; deleting it turns the field red
+    /// with a line; Undo of the delete restores both.
+    func testRenumberingTheStartCueKeepsTheLinkAndDeletingItFlagsTheRowUntilUndo() async throws {
+        let (rig, sc) = try await open()
+        sc.openCueCheck.performClick(nil)
+        type("1", in: sc.openCueField, sc)
+        await assertEventually { rig.store.startCue(.open) != .off }
+        guard case .success = await rig.store.setNumber(intro, "40") else { return XCTFail("number") }
+        await assertEventually("the field follows the new number") { sc.openCueField.stringValue == "40" }
+        XCTAssertEqual(rig.store.startCue(.open), .cue(id: intro, number: "40"), "the same cue")
+        guard case .success = await rig.store.send(command: .removeCue(intro)) else { return XCTFail("delete") }
+        await assertEventually("the row is flagged") { !sc.openCueLine.isHidden }
+        XCTAssertEqual(sc.openCueLine.stringValue, loc("settings.general.startCue.gone"))
+        XCTAssertEqual(sc.openCueField.textColor, .systemRed)
+        XCTAssertEqual(sc.openCueCheck.state, .on, "the tick stays")
+        XCTAssertEqual(rig.store.startCue(.open), .missing)
+        guard case .success = await rig.store.undo() else { return XCTFail("undo") }
+        await assertEventually("the cue and the row are back") {
+            sc.openCueLine.isHidden && sc.openCueField.stringValue == "40"
+        }
+        XCTAssertEqual(rig.store.startCue(.open), .cue(id: intro, number: "40"))
+    }
+
+    /// Checklist: the rows keep tick, label and number field on screen, apart, at the window's least size.
+    func testTheStartCueRowsStayOnScreenAndApartInANarrowWindow() async throws {
+        let (_, sc) = try await open()
+        let window = try XCTUnwrap(sc.window)
+        window.setContentSize(window.contentMinSize)
+        window.contentView?.layoutSubtreeIfNeeded()
+        let content = try XCTUnwrap(window.contentView)
+        for (check, field) in [(sc.openCueCheck, sc.openCueField), (sc.closeCueCheck, sc.closeCueField)] {
+            let c = content.convert(check.bounds, from: check)
+            let f = content.convert(field.bounds, from: field)
+            XCTAssertTrue(content.bounds.contains(c), "the tick and label fit: \(c) in \(content.bounds)")
+            XCTAssertTrue(content.bounds.contains(f), "the field fits: \(f) in \(content.bounds)")
+            XCTAssertFalse(c.intersects(f), "the label does not run into the field")
+            XCTAssertGreaterThan(f.width, 40)
+        }
+    }
+
+    /// Checklist: saved and reopened, both ticks and numbers come back as set; a workspace saved without
+    /// them loads with both off.
+    func testTheStartCuesAreSavedWithTheWorkspaceAndComeBackAsSet() async throws {
+        let (rig, sc) = try await open()
+        sc.openCueCheck.performClick(nil)
+        type("1", in: sc.openCueField, sc)
+        sc.closeCueCheck.performClick(nil)
+        type("2", in: sc.closeCueField, sc)
+        await assertEventually { rig.store.startCue(.open) != .off && rig.store.startCue(.close) != .off }
+        guard case .success = await rig.store.save() else { return XCTFail("save") }
+        // The saved file, as another workspace (the engine holds one open workspace per file and id).
+        let saved = try XCTUnwrap(rig.store.document?.path)
+        var file = try XCTUnwrap(JSONValue.parse(try String(contentsOfFile: saved, encoding: .utf8)))
+        XCTAssertEqual(file["workspace"]?["settings"]?["open_cue"], .string(intro.raw), "the file holds the cue")
+        XCTAssertEqual(file["workspace"]?["settings"]?["open_cue_on"], .bool(true), "and the tick")
+        file["workspace"]?.set("id", .string(UUID().uuidString.lowercased()))
+        let copy = URL(fileURLWithPath: saved).deletingLastPathComponent().appendingPathComponent("Reopened.openlab")
+        try file.text().write(to: copy, atomically: true, encoding: .utf8)
+        let doc = try await engine.open(path: copy.path)
+        let reopened = Rig(engine: engine, workspace: doc)
+        let connected = await reopened.connect()
+        XCTAssertTrue(connected)
+        await assertEventually { reopened.store.model != nil }
+        XCTAssertEqual(reopened.store.startCue(.open), .cue(id: intro, number: "1"))
+        XCTAssertEqual(reopened.store.startCue(.close), .cue(id: group, number: "2"))
+        let fresh = try await Rig.open("Demo", on: engine)
+        await assertEventually { fresh.store.model != nil }
+        XCTAssertEqual(fresh.store.startCue(.open), .off, "a workspace saved without them has both off")
+        XCTAssertEqual(fresh.store.startCue(.close), .off)
+    }
+
+    private var group: ModelID { H.group }
 }

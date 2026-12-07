@@ -94,7 +94,7 @@ impl Mixer {
                             .for_each(|(y, x)| *y += x * g);
                         continue;
                     }
-                    g.fill(tmp, &mut scratch.shapes);
+                    g.fill_own(tmp, &mut scratch.shapes, &p.fade_shapes);
                     p.dirty |= g.is_ramping();
                     for ((y, x), g) in dv.iter_mut().zip(bo).zip(tmp.iter()) {
                         *y += x * g;

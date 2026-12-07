@@ -1,0 +1,8 @@
+{
+  "about": "#689: the Preferences window's General tab with the ask-before-running-the-open-cue box and its note.",
+  "show": "Demo",
+  "steps": [
+    {"focus": "preferences"},
+    {"shot": "prefs-general"}
+  ]
+}

@@ -29,6 +29,9 @@ fn fade_to(
             mode: Default::default(),
             geometry: Default::default(),
             path: Default::default(),
+            patch_levels: Default::default(),
+            target_patch: None,
+            target_type: Default::default(),
         },
     )
 }
@@ -183,6 +186,9 @@ fn curved_fade(n: u128, db: f64, curve: FadeCueCurve) -> Cue {
             mode: Default::default(),
             geometry: Default::default(),
             path: Default::default(),
+            patch_levels: Default::default(),
+            target_patch: None,
+            target_type: Default::default(),
         },
     )
 }
@@ -669,6 +675,9 @@ fn fade_with_missing_or_wrong_targets_is_broken() {
                 mode: Default::default(),
                 geometry: Default::default(),
                 path: Default::default(),
+                patch_levels: Default::default(),
+                target_patch: None,
+                target_type: Default::default(),
             },
         ),
         fade_to(4, 99, 1.0, FadeCurve::Linear, master(0.0), true),
@@ -1079,4 +1088,346 @@ fn a_fade_moves_an_output_of_the_targets_patch_its_levels_do_not_list() {
     let mut rig = Rig::new(vec![sound(1), fade()]);
     rig.start(0, 1);
     assert!(ramps(&rig.start(100, 2)).is_empty());
+}
+
+// Fade and Reset cues aimed at an output patch (CT-10, CT-15, AUD-07; QLab 5 manual pp.
+// 119-121, 198-200, 681).
+
+/// A Fade of patch 1 over `seconds` to `levels`.
+fn patch_fade(n: u128, seconds: f64, levels: PatchFadeLevels) -> Cue {
+    cue(
+        n,
+        CueKind::Fade {
+            target: None,
+            duration: seconds,
+            curve: FadeCueCurve::like(FadeCurve::Linear),
+            levels: FadeLevels {
+                master_db: None,
+                output_db: vec![],
+                crosspoints: vec![],
+            },
+            stop_target_when_done: true,
+            mode: Default::default(),
+            geometry: Default::default(),
+            path: Default::default(),
+            target_type: TargetType::Patch,
+            target_patch: Some(patch_id(1)),
+            patch_levels: Box::new(levels),
+        },
+    )
+}
+
+fn patch_reset(n: u128) -> Cue {
+    cue(
+        n,
+        CueKind::Reset {
+            target: None,
+            target_type: TargetType::Patch,
+            target_patch: Some(patch_id(1)),
+        },
+    )
+}
+
+fn patch_master(db: f64) -> PatchFadeLevels {
+    PatchFadeLevels {
+        master_db: Some(db),
+        ..Default::default()
+    }
+}
+
+#[derive(Debug, PartialEq)]
+struct P {
+    at: SampleTime,
+    param: PatchParam,
+    gain: Option<f32>,
+    frames: SampleTime,
+}
+
+fn patch_ramps(actions: &[Action]) -> Vec<P> {
+    actions
+        .iter()
+        .filter_map(|a| match a {
+            Action::PatchRamp {
+                patch,
+                at,
+                param,
+                gain,
+                frames,
+                ..
+            } => {
+                assert_eq!(*patch, patch_id(1));
+                Some(P {
+                    at: *at,
+                    param: *param,
+                    gain: *gain,
+                    frames: *frames,
+                })
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+fn p(at: SampleTime, param: PatchParam, gain: Option<f32>, frames: SampleTime) -> P {
+    P {
+        at,
+        param,
+        gain,
+        frames,
+    }
+}
+
+const PM: PatchParam = PatchParam::Master;
+
+#[test]
+fn a_fade_aimed_at_a_patch_moves_the_patchs_levels_and_no_cues() {
+    let levels = PatchFadeLevels {
+        master_db: Some(-6.0),
+        // Output 2 is beyond the patch's two: ignored.
+        output_db: vec![None, Some(-10.0), Some(-3.0)],
+        crosspoints: vec![PatchCrosspoint {
+            output: 0,
+            device_output: 1,
+            db: -3.0,
+        }],
+        device_output_db: vec![Some(-2.0)],
+    };
+    let mut rig = Rig::new(vec![sound(1), patch_fade(2, 3.0, levels)]);
+    rig.start(0, 1);
+    let go = rig.start(1000, 2);
+    assert_eq!(ramps(&go), vec![], "no cue's levels move");
+    assert_eq!(
+        patch_ramps(&go),
+        vec![
+            p(1000, PM, Some(db_to_gain(-6.0)), 3000),
+            p(1000, PatchParam::Output(1), Some(db_to_gain(-10.0)), 3000),
+            p(
+                1000,
+                PatchParam::Crosspoint {
+                    output: 0,
+                    device_output: 1
+                },
+                Some(db_to_gain(-3.0)),
+                3000
+            ),
+            p(
+                1000,
+                PatchParam::DeviceOutput(0),
+                Some(db_to_gain(-2.0)),
+                3000
+            ),
+        ]
+    );
+    assert_eq!(rig.state(2), CueState::Running);
+    assert_eq!(
+        rig.state(1),
+        CueState::Running,
+        "the cue on the patch plays on"
+    );
+    // Half way the master is half way, linear in gain.
+    let half = rig.engine.patch_levels(patch_id(1), 2500);
+    let (_, now, to) = half.iter().find(|(q, ..)| *q == PM).copied().unwrap();
+    assert!((now - (1.0 + db_to_gain(-6.0)) / 2.0).abs() < 1e-4);
+    assert_eq!(to, db_to_gain(-6.0));
+    // It ends with its duration and the patch stays at its levels; stop-target-when-done has
+    // no cue to stop.
+    let end = rig.tick(4000);
+    assert_eq!(changes(&end, 2), vec![(CueState::Idle, 4000)]);
+    assert_eq!(rig.state(1), CueState::Running);
+    let after = rig.engine.patch_levels(patch_id(1), 9000);
+    assert_eq!(after.len(), 4);
+    assert!(after.iter().all(|(_, now, to)| now == to));
+    // The model's patch never changes: nothing is unsaved.
+    assert_eq!(rig.ws.patches[0].master_db, 0.0);
+}
+
+#[test]
+fn pause_stop_and_panic_of_a_patch_fade_hold_its_levels() {
+    let mut rig = Rig::panicking(vec![sound(1), patch_fade(2, 4.0, patch_master(SILENCE_DB))]);
+    rig.start(0, 1);
+    rig.start(1000, 2);
+    let paused = rig.pause(2000, 2);
+    assert_eq!(patch_ramps(&paused), vec![p(2000, PM, Some(0.75), 0)]);
+    assert_eq!(rig.state(2), CueState::Paused);
+    let resumed = rig.resume(3000, 2);
+    assert_eq!(patch_ramps(&resumed), vec![p(3000, PM, Some(0.0), 3000)]);
+    let stopped = rig.stop(4500, 2);
+    assert_eq!(patch_ramps(&stopped), vec![p(4500, PM, Some(0.375), 0)]);
+    assert_eq!(
+        rig.state(1),
+        CueState::Running,
+        "stopping the Fade stops no cue"
+    );
+
+    // A panic stops the Fade like any other: its level held where it is.
+    let mut rig = Rig::panicking(vec![sound(1), patch_fade(2, 4.0, patch_master(SILENCE_DB))]);
+    rig.start(0, 1);
+    rig.start(1000, 2);
+    let panic = rig.at(3000, Input::Panic);
+    assert!(patch_ramps(&panic).contains(&p(3000, PM, Some(0.5), 0)));
+}
+
+#[test]
+fn a_reset_aimed_at_a_patch_puts_its_saved_levels_back_and_stops_nothing() {
+    let mut rig = Rig::new(vec![
+        sound(1),
+        patch_fade(2, 1.0, patch_master(-12.0)),
+        patch_reset(3),
+    ]);
+    rig.start(0, 1);
+    rig.start(100, 2);
+    rig.tick(2000);
+    let reset = rig.start(3000, 3);
+    assert_eq!(patch_ramps(&reset), vec![p(3000, PM, None, 0)]);
+    assert!(rig.engine.patch_levels(patch_id(1), 3000).is_empty());
+    assert_eq!(rig.state(1), CueState::Running);
+    // A Reset of a patch nothing faded does nothing.
+    rig.tick(4000);
+    assert_eq!(patch_ramps(&rig.start(5000, 3)), vec![]);
+}
+
+#[test]
+fn a_reset_of_a_patch_mid_fade_takes_its_levels_from_the_fade() {
+    let mut rig = Rig::new(vec![
+        sound(1),
+        patch_fade(2, 4.0, patch_master(-12.0)),
+        patch_reset(3),
+    ]);
+    rig.start(0, 1);
+    rig.start(1000, 2);
+    assert_eq!(patch_ramps(&rig.start(2000, 3)), vec![p(2000, PM, None, 0)]);
+    // The Fade runs on and moves nothing: pausing it sends nothing for the patch.
+    assert_eq!(rig.state(2), CueState::Running);
+    assert_eq!(patch_ramps(&rig.pause(2500, 2)), vec![]);
+}
+
+#[test]
+fn reset_all_puts_every_faded_patch_back() {
+    let mut rig = Rig::new(vec![sound(1), patch_fade(2, 1.0, patch_master(-12.0))]);
+    rig.start(0, 1);
+    rig.start(100, 2);
+    rig.tick(2000);
+    let all = rig.at(3000, Input::ResetAll);
+    assert_eq!(patch_ramps(&all), vec![p(3000, PM, None, 0)]);
+    assert!(rig.engine.patch_levels(patch_id(1), 3000).is_empty());
+}
+
+#[test]
+fn an_edit_of_a_faded_patch_level_takes_it_back_and_others_stay() {
+    let levels = PatchFadeLevels {
+        master_db: Some(-12.0),
+        output_db: vec![Some(-6.0)],
+        ..Default::default()
+    };
+    let mut rig = Rig::new(vec![sound(1), patch_fade(2, 1.0, levels)]);
+    rig.start(0, 1);
+    rig.start(100, 2);
+    rig.tick(2000);
+    rig.ws.patches[0].master_db = -3.0;
+    let edit = rig.tick(3000);
+    assert_eq!(patch_ramps(&edit), vec![p(3000, PM, None, 0)]);
+    let left = rig.engine.patch_levels(patch_id(1), 3000);
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].0, PatchParam::Output(0));
+}
+
+#[test]
+fn a_removed_patch_loses_its_live_levels() {
+    let mut rig = Rig::new(vec![patch_fade(2, 1.0, patch_master(-12.0))]);
+    rig.start(100, 2);
+    rig.tick(2000);
+    rig.ws.patches.clear();
+    let gone = rig.tick(3000);
+    assert_eq!(patch_ramps(&gone), vec![p(3000, PM, None, 0)]);
+    assert_eq!(rig.engine.live_patches().count(), 0);
+}
+
+#[test]
+fn a_relative_patch_fade_moves_each_level_by_its_db() {
+    let mut fade = patch_fade(2, 1.0, patch_master(-6.0));
+    if let CueKind::Fade { mode, .. } = &mut fade.kind {
+        *mode = FadeMode::Relative;
+    }
+    let mut rig = Rig::new(vec![fade]);
+    rig.ws.patches[0].master_db = -6.0;
+    rig.tick(10);
+    let go = rig.start(100, 2);
+    let gain = patch_ramps(&go)[0].gain.unwrap();
+    assert!((gain - db_to_gain(-12.0)).abs() < 1e-6);
+}
+
+#[test]
+fn a_patch_aimed_cue_shows_the_problems_of_its_patch_only() {
+    let mut empty = patch_fade(2, 1.0, PatchFadeLevels::default());
+    let mut none = patch_fade(3, 1.0, patch_master(-6.0));
+    if let CueKind::Fade { target_patch, .. } = &mut none.kind {
+        *target_patch = None;
+    }
+    let mut missing = patch_reset(4);
+    if let CueKind::Reset { target_patch, .. } = &mut missing.kind {
+        *target_patch = Some(patch_id(9));
+    }
+    // The cue it keeps for switching back is not looked at.
+    if let CueKind::Fade { target, .. } = &mut empty.kind {
+        *target = Some(id(77));
+    }
+    let mut rig = Rig::new(vec![
+        sound(1),
+        empty,
+        none,
+        missing,
+        patch_fade(5, 1.0, patch_master(-6.0)),
+        patch_reset(6),
+    ]);
+    rig.tick(1);
+    assert_eq!(rig.problems(2), vec![CueProblem::NothingToFade]);
+    assert_eq!(rig.problems(3), vec![CueProblem::NoTarget]);
+    assert_eq!(
+        rig.problems(4),
+        vec![CueProblem::PatchMissing { patch: patch_id(9) }]
+    );
+    assert_eq!(rig.problems(5), vec![]);
+    // Its device lost: the Fade on it is broken (as the cues playing through it), the Reset
+    // is not (it only puts saved levels back).
+    let lost = PatchResolution::DeviceMissing {
+        device: "Gone".into(),
+    };
+    rig.at(
+        10,
+        Input::PatchStatus {
+            patch: patch_id(1),
+            resolution: lost.clone(),
+        },
+    );
+    assert_eq!(
+        rig.problems(5),
+        vec![CueProblem::DeviceUnavailable {
+            patch: patch_id(1),
+            resolution: lost
+        }]
+    );
+    assert_eq!(rig.problems(6), vec![]);
+    assert!(rig.engine.cues_on_patch(patch_id(1)).any(|c| c == id(5)));
+}
+
+#[test]
+fn switching_a_fade_to_a_patch_and_back_keeps_its_cue_target() {
+    let mut kind = fade(1);
+    if let CueKind::Fade {
+        target_type,
+        target_patch,
+        ..
+    } = &mut kind
+    {
+        *target_type = TargetType::Patch;
+        *target_patch = Some(patch_id(1));
+    }
+    assert_eq!(kind.target(), None);
+    assert_eq!(kind.target_patch(), Some(patch_id(1)));
+    assert_eq!(kind.cue_target(), Some(cue_id(1)));
+    if let CueKind::Fade { target_type, .. } = &mut kind {
+        *target_type = TargetType::Cue;
+    }
+    assert_eq!(kind.target(), Some(cue_id(1)));
+    assert_eq!(kind.target_patch(), None);
 }

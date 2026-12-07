@@ -236,6 +236,9 @@ fn clipboard() -> Vec<openlab_core::Cue> {
             mode: Default::default(),
             geometry: Default::default(),
             path: Default::default(),
+            patch_levels: Default::default(),
+            target_patch: None,
+            target_type: Default::default(),
         },
     );
     fade_cue.number = Some("9".into());

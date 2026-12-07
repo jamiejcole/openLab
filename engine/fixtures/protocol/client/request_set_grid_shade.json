@@ -1,0 +1,9 @@
+{
+  "type": "request",
+  "id": 74,
+  "request": {
+    "type": "set_grid_shade",
+    "stage": "00000000-0000-0000-0000-000000000080",
+    "shade": "light"
+  }
+}

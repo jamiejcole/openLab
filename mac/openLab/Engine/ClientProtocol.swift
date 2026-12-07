@@ -253,6 +253,8 @@ enum Request: Hashable, Sendable, Codable {
     case setOutputOverrides(networkDisabled: Bool)
     /// SM-01/SM-07: the engine keeps Show Mode per workspace and holds off sleep while one is in it.
     case setShowMode(on: Bool)
+    /// Live fade preview (QLab 5 Tools menu): per workspace, runtime only; an edit of a Fade is heard on its target.
+    case setLiveFadePreview(on: Bool)
     /// WS-07: sets, or with nil clears, where the workspace's patch plays on this machine. Kept in
     /// the engine's machine settings, not the show file. A clear travels as an explicit `null`.
     case setPatchMapping(patch: ModelID, mapping: PatchMapping?)
@@ -273,6 +275,13 @@ enum Request: Hashable, Sendable, Codable {
     /// Shows or hides the alignment guides of the workspace's output routes (at most 64): a view
     /// aid the engine keeps while the workspace is open, never saved and no undo step.
     case setRouteGuides(routes: [ModelID], show: Bool)
+    /// Shows or hides the test grid of `regions` of `stage`: a view aid like the guides.
+    case setRegionGrids(stage: ModelID, regions: [ModelID], show: Bool)
+    /// Sets the shade of the stage's grids: "dark" (white lines) or "light" (black lines).
+    case setGridShade(stage: ModelID, shade: String)
+    /// Turns the stage's edge blends on (`blends`) or off while one of its grids shows: a view aid
+    /// like the guides.
+    case setGridBlends(stage: ModelID, blends: Bool)
     /// How long the sequence that starts at `cue` lasts (its auto-continue and auto-follow chain),
     /// for the Load to Time slider.
     case sequenceSpan(cue: ModelID)
@@ -362,6 +371,7 @@ enum Request: Hashable, Sendable, Codable {
             return ("set_buffer_size", [("device", device), ("frames", frames)])
         case .setOutputOverrides(let disabled): return ("set_output_overrides", [("network_disabled", disabled)])
         case .setShowMode(let on): return ("set_show_mode", [("on", on)])
+        case .setLiveFadePreview(let on): return ("set_live_fade_preview", [("on", on)])
         case .setPatchMapping(let patch, let mapping):
             return ("set_patch_mapping", [("patch", patch), ("mapping", mapping as PatchMapping?)])
         case .snapshot: return ("snapshot", [])
@@ -376,6 +386,11 @@ enum Request: Hashable, Sendable, Codable {
             return ("set_route_display", f)
         case .setStageMonitor(let stage, let open): return ("set_stage_monitor", [("stage", stage), ("open", open)])
         case .setRouteGuides(let routes, let show): return ("set_route_guides", [("routes", routes), ("show", show)])
+        case .setRegionGrids(let stage, let regions, let show):
+            return ("set_region_grids", [("stage", stage), ("regions", regions), ("show", show)])
+        case .setGridShade(let stage, let shade): return ("set_grid_shade", [("stage", stage), ("shade", shade)])
+        case .setGridBlends(let stage, let blends):
+            return ("set_grid_blends", [("stage", stage), ("blends", blends)])
         case .sequenceSpan(let cue): return ("sequence_span", [("cue", cue)])
         #if DEBUG
             case .advance(let frames): return ("advance", [("frames", frames)])
@@ -457,6 +472,7 @@ enum Request: Hashable, Sendable, Codable {
         case "set_output_overrides":
             self = .setOutputOverrides(networkDisabled: try c.decode(Bool.self, forKey: "network_disabled"))
         case "set_show_mode": self = .setShowMode(on: try c.decode(Bool.self, forKey: "on"))
+        case "set_live_fade_preview": self = .setLiveFadePreview(on: try c.decode(Bool.self, forKey: "on"))
         case "set_patch_mapping":
             self = .setPatchMapping(
                 patch: try c.decode(ModelID.self, forKey: "patch"),
@@ -479,6 +495,16 @@ enum Request: Hashable, Sendable, Codable {
         case "set_route_guides":
             self = .setRouteGuides(
                 routes: try c.decode([ModelID].self, forKey: "routes"), show: try c.decode(Bool.self, forKey: "show"))
+        case "set_region_grids":
+            self = .setRegionGrids(
+                stage: try c.decode(ModelID.self, forKey: "stage"),
+                regions: try c.decode([ModelID].self, forKey: "regions"), show: try c.decode(Bool.self, forKey: "show"))
+        case "set_grid_shade":
+            self = .setGridShade(
+                stage: try c.decode(ModelID.self, forKey: "stage"), shade: try c.decode(String.self, forKey: "shade"))
+        case "set_grid_blends":
+            self = .setGridBlends(
+                stage: try c.decode(ModelID.self, forKey: "stage"), blends: try c.decode(Bool.self, forKey: "blends"))
         case "sequence_span": self = .sequenceSpan(cue: try c.decode(ModelID.self, forKey: "cue"))
         #if DEBUG
             case "advance": self = .advance(frames: try c.decode(UInt64.self, forKey: "frames"))

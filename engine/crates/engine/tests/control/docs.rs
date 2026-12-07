@@ -360,6 +360,9 @@ fn every_repair_on_opening_is_logged_and_a_cue_problem_is_not_listed_twice() {
             mode: Default::default(),
             geometry: Default::default(),
             path: Default::default(),
+            patch_levels: Default::default(),
+            target_patch: None,
+            target_type: Default::default(),
         },
     ));
     let path = r.env.show_dir().join("many.openlab");
@@ -1384,6 +1387,70 @@ fn an_edit_made_while_a_file_is_read_stays_in_its_doc() {
     assert_eq!(cue_name(&r.s, 1), "edited");
     assert!(r.s.control().is_unsaved());
     assert_eq!(r.s.control().doc_ids().len(), 2);
+}
+
+/// A stage's mask is a media path like a cue's: a Save As elsewhere keeps a relative one naming
+/// the same file, and makes an absolute one inside the new folder relative to it.
+#[test]
+fn save_as_in_another_folder_keeps_stage_masks_pointing_at_the_same_files() {
+    let a = tempfile::tempdir().unwrap();
+    let b = tempfile::tempdir().unwrap();
+    fs::create_dir_all(a.path().join("masks")).unwrap();
+    let oval = a.path().join("masks").join("oval.png");
+    fs::write(&oval, b"not read here").unwrap();
+    let inside = b.path().join("edge.png");
+    fs::write(&inside, b"not read here").unwrap();
+    let mut ws = workspace(vec![]);
+    let mut one = openlab_core::Stage::new(
+        openlab_core::StageId(uuid::Uuid::from_u128(0x5a01)),
+        "One",
+        1920,
+        1080,
+    );
+    one.mask = Some(MediaRef::new("masks/oval.png"));
+    let mut two = openlab_core::Stage::new(
+        openlab_core::StageId(uuid::Uuid::from_u128(0x5a02)),
+        "Two",
+        1920,
+        1080,
+    );
+    two.mask = Some(MediaRef::new(inside.to_string_lossy().replace('\\', "/")));
+    ws.stages = vec![one, two];
+    let a_show = a.path().join("show.openlab");
+    write_show(&a_show, &ws);
+    let mut r = rig_with(ws, Some(a_show), None);
+    r.s.settle_media();
+    let b_show = b.path().join("copy.openlab");
+    ok_result(&request(
+        &mut r.s,
+        Request::SaveAs {
+            path: b_show.to_string_lossy().into_owned(),
+        },
+    ));
+    let masks = |ws: &Workspace| -> Vec<String> {
+        ws.stages
+            .iter()
+            .map(|s| {
+                s.mask
+                    .as_ref()
+                    .map(|m| m.as_str().to_owned())
+                    .unwrap_or_default()
+            })
+            .collect()
+    };
+    let expected = vec![
+        oval.to_string_lossy().replace('\\', "/"),
+        "edge.png".to_owned(),
+    ];
+    let saved = load_show(&fs::read_to_string(&b_show).unwrap())
+        .unwrap()
+        .workspace;
+    assert_eq!(masks(&saved), expected, "the saved copy");
+    assert_eq!(
+        masks(r.s.control().workspace()),
+        expected,
+        "the live workspace"
+    );
 }
 
 #[test]
@@ -2869,6 +2936,37 @@ fn show_mode_is_saved_with_the_workspace_and_restored_on_open() {
     assert!(!fs::read_to_string(&a).unwrap().contains("show_mode"));
     assert!(!opens_in_show_mode(&mut r, &b));
     assert!(!opens_in_show_mode(&mut r, &a), "saved in Edit Mode");
+}
+
+/// The live fade preview belongs to one workspace: it is reported in `document`, is no edit,
+/// is never written to the file, and a workspace opened or created next starts with it off.
+#[test]
+fn live_fade_preview_is_per_workspace_unsaved_and_off_at_open() {
+    let mut r = saved_rig(memo_ws("one", &[1]));
+    let path = r.env.show_path();
+    let replies = request(&mut r.s, Request::SetLiveFadePreview { on: true });
+    ok_result(&replies);
+    let mut seen = replies;
+    r.s.run(100);
+    seen.extend(r.s.take_outbound());
+    let reported = seen
+        .iter()
+        .any(|m| matches!(m, ServerMessage::Document { document } if document.live_fade_preview));
+    assert!(reported, "{seen:?}");
+    assert!(!r.s.control().is_unsaved(), "a toggle is not an edit");
+    assert!(r.s.control().engine().live_fade_preview());
+    save_as(&mut r.s, &path);
+    assert!(
+        !fs::read_to_string(&path)
+            .unwrap()
+            .contains("live_fade_preview")
+    );
+    // Another workspace starts with it off; so does this one reopened.
+    let replies = request(&mut r.s, Request::New {});
+    assert!(!snapshot(&replies).document.live_fade_preview);
+    assert!(!r.s.control().engine().live_fade_preview());
+    let replies = request(&mut r.s, open(&path));
+    assert!(!snapshot(&replies).document.live_fade_preview);
 }
 
 /// A Save As copy takes the mode the workspace is in at that moment; the file it was opened from

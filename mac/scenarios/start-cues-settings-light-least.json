@@ -1,0 +1,30 @@
+{
+  "about": "#689: both start-cue rows set (then both cues deleted, two red lines), in light mode at the default and the least settings window size: every General control on screen without clipping or overlap, and a refusal line clear of the page.",
+  "show": "Demo",
+  "appearance": "light",
+  "steps": [
+    {"focus": "settings"},
+    {"tab": "general"},
+    {"click": "settings-open-cue"},
+    {"type": "settings-open-cue-field", "text": "1"},
+    {"click": "settings-close-cue"},
+    {"type": "settings-close-cue-field", "text": "2"},
+    {"advance": 0.2},
+    {"shot": "general-light-default"},
+    {"click": "settings-close-cue"},
+    {"advance": 0.2},
+    {"click": "settings-close-cue"},
+    {"type": "settings-close-cue-field", "text": "77"},
+    {"advance": 0.2},
+    {"resize": [808, 552]},
+    {"shot": "general-light-least-refused"},
+    {"focus": "workspace"},
+    {"select": "1"},
+    {"menu_command": "delete"},
+    {"select": "2"},
+    {"menu_command": "delete"},
+    {"advance": 0.3},
+    {"focus": "settings"},
+    {"shot": "general-light-least-both-gone"}
+  ]
+}

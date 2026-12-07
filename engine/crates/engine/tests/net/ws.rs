@@ -115,6 +115,7 @@ fn snapshot(revision: u64) -> Snapshot {
             undo_name: None,
             redo_name: None,
             show_mode: false,
+            live_fade_preview: false,
         },
         workspace: workspace(vec![]),
         cue_states: vec![],
@@ -814,6 +815,7 @@ async fn meters_and_progress_are_relayed() {
         .try_send(ServerMessage::Progress {
             items: vec![],
             waits: vec![],
+            patches: vec![],
         })
         .unwrap();
     assert!(matches!(

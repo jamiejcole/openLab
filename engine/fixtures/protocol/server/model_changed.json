@@ -312,6 +312,15 @@
               "alt": false,
               "command": false
             }
+          },
+          "cycle_target_type": {
+            "key": "t",
+            "modifiers": {
+              "shift": false,
+              "control": false,
+              "alt": true,
+              "command": false
+            }
           }
         },
         "auto_number_increment": 1.0,
@@ -323,7 +332,11 @@
         "copy_media_on_add": true,
         "log_osc_in": false,
         "log_osc_out": false,
-        "cue_list_row_size": "medium"
+        "cue_list_row_size": "medium",
+        "open_cue": null,
+        "open_cue_on": false,
+        "close_cue": null,
+        "close_cue_on": false
       }
     }
   ],

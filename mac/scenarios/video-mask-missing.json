@@ -1,0 +1,24 @@
+{
+  "about": "#889 part 3: a stage whose mask file is missing (Floor) is listed on the Warnings page with Relink; Find Missing Files lists the stage's mask beside any cues and finds it in a folder.",
+  "show": "video-blends.openlab",
+  "displays": "V1:1920x1080,V2:1280x720",
+  "steps": [
+    {
+      "advance": 1
+    },
+    {
+      "focus": "status"
+    },
+    {
+      "shot": "warnings-mask-missing"
+    },
+    {
+      "find_missing_files": [
+        "mask.png"
+      ]
+    },
+    {
+      "shot": "find-missing-files-mask"
+    }
+  ]
+}

@@ -24,7 +24,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use crate::changes::Footprint;
-use crate::cue::{Cue, CueKind, MediaRef, PlayCount};
+use crate::cue::{Cue, CueKind, MediaRef, PlayCount, TargetType};
 use crate::cue_index::{CueContainer, CueIndex, IndexChange, IndexDelta};
 use crate::model::{CueId, NetworkPatch, NetworkPatchId, PatchId, StageId, Workspace};
 use crate::network::{HostKind, check_endpoint, check_message};
@@ -56,10 +56,20 @@ struct Facts {
     text: Option<TextFacts>,
     /// Timecode cues: the patch, whether it exists, and what is wrong with the channel.
     timecode: Option<TimecodeFacts>,
+    /// Fade and Reset cues aimed at an output patch: the patch, whether it exists, and whether
+    /// the cue needs it to play (a Fade does; a Reset only puts back saved levels).
+    patch_target: Option<PatchTargetFacts>,
     /// Fade cues: the fade sets no level, so there is nothing to fade (QLab F4).
     nothing_to_fade: bool,
     /// Fade cues in Path mode whose path has fewer than two points.
     path_too_short: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct PatchTargetFacts {
+    patch: PatchId,
+    exists: bool,
+    plays: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -400,6 +410,15 @@ impl CueEngine {
         patch.is_some_and(|patch| {
             matches!(p.patches.get(&patch), Some(PatchResolution::Mapped { .. }))
         })
+    }
+
+    /// The device outputs `patch`'s cue outputs are mapped to, as last reported (`None`: not
+    /// mapped, or not reported).
+    pub(super) fn mapped_channels(&self, patch: PatchId) -> Option<&[u32]> {
+        match self.problems.patches.get(&patch)? {
+            PatchResolution::Mapped { channels, .. } => Some(channels.as_slice()),
+            _ => None,
+        }
     }
 
     /// Whether `cue` is a Video cue whose file the binary reported to have sound.
@@ -1058,6 +1077,19 @@ fn combine(cue: CueId, f: &Facts, p: &Problems) -> Vec<CueProblem> {
             });
         }
     }
+    if let Some(t) = &f.patch_target {
+        if !t.exists {
+            found.push(CueProblem::PatchMissing { patch: t.patch });
+        } else if t.plays
+            && let Some(resolution) = patches.get(&t.patch)
+            && !matches!(resolution, PatchResolution::Mapped { .. })
+        {
+            found.push(CueProblem::DeviceUnavailable {
+                patch: t.patch,
+                resolution: resolution.clone(),
+            });
+        }
+    }
     if let Some(n) = &f.network {
         found.extend(n.fixed.iter().cloned());
     }
@@ -1210,6 +1242,9 @@ impl ModelFacts {
         if let Some(t) = facts.as_ref().and_then(|f| f.timecode.as_ref()) {
             self.by_patch.entry(t.patch).or_default().insert(id);
         }
+        if let Some(t) = facts.as_ref().and_then(|f| f.patch_target.as_ref()) {
+            self.by_patch.entry(t.patch).or_default().insert(id);
+        }
         if let Some(facts) = facts {
             self.facts.insert(id, facts);
         }
@@ -1232,7 +1267,14 @@ impl ModelFacts {
         let timecode_patch = (removed.as_ref())
             .and_then(|f| f.timecode.as_ref())
             .map(|t| t.patch);
-        for patch in video_patch.into_iter().chain(timecode_patch) {
+        let target_patch = (removed.as_ref())
+            .and_then(|f| f.patch_target.as_ref())
+            .map(|t| t.patch);
+        for patch in video_patch
+            .into_iter()
+            .chain(timecode_patch)
+            .chain(target_patch)
+        {
             if let Some(on) = self.by_patch.get_mut(&patch) {
                 on.remove(&id);
                 if on.is_empty() {
@@ -1302,7 +1344,23 @@ fn facts_of<'w>(
     stage_exists: impl Fn(StageId) -> bool,
 ) -> Option<Facts> {
     let patch_exists = |p: PatchId| patch_outputs(p).is_some();
-    let target = if cue.kind.has_target() {
+    let aimed_at_patch = cue.kind.target_type() == TargetType::Patch;
+    // Aimed at a patch: the patch is its target (its own problems below), and the cue it keeps
+    // for switching back counts for nothing.
+    let patch_target = match cue.kind.target_patch() {
+        Some(patch) if aimed_at_patch => Some(PatchTargetFacts {
+            patch,
+            exists: patch_exists(patch),
+            plays: matches!(cue.kind, CueKind::Fade { .. }),
+        }),
+        _ => None,
+    };
+    let target = if aimed_at_patch {
+        cue.kind
+            .target_patch()
+            .is_none()
+            .then_some(CueProblem::NoTarget)
+    } else if cue.kind.has_target() {
         match cue.kind.target() {
             None => Some(CueProblem::NoTarget),
             Some(target) if target == cue.id => Some(CueProblem::TargetSelf),
@@ -1428,12 +1486,16 @@ fn facts_of<'w>(
     };
     // A path to follow is something to fade too; in Path mode one with fewer than two points
     // cannot be followed (QLab 5 shows such a Fade broken).
-    let nothing_to_fade = matches!(&cue.kind, CueKind::Fade { levels, geometry, target, path, .. }
+    let nothing_to_fade = match &cue.kind {
+        CueKind::Fade { patch_levels, .. } if aimed_at_patch => patch_levels.is_empty(),
+        _ => matches!(&cue.kind, CueKind::Fade { levels, geometry, target, path, .. }
         if levels.master_db.is_none()
             && levels.output_db.iter().all(Option::is_none)
             && levels.crosspoints.is_empty()
-            && !((geometry.any() || path.on) && pictured(target)));
-    let path_too_short = matches!(&cue.kind, CueKind::Fade { path, target, .. }
+            && !((geometry.any() || path.on) && pictured(target))),
+    };
+    let path_too_short = !aimed_at_patch
+        && matches!(&cue.kind, CueKind::Fade { path, target, .. }
         if path.on && !path.followable() && pictured(target));
     (target.is_some()
         || new_target.is_some()
@@ -1442,6 +1504,7 @@ fn facts_of<'w>(
         || video.is_some()
         || text.is_some()
         || timecode.is_some()
+        || patch_target.is_some()
         || nothing_to_fade
         || path_too_short)
         .then_some(Facts {
@@ -1452,6 +1515,7 @@ fn facts_of<'w>(
             video,
             text,
             timecode,
+            patch_target,
             nothing_to_fade,
             path_too_short,
         })

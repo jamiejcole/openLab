@@ -10,8 +10,8 @@ mod common;
 use common::*;
 use openlab_audio::{
     CommandKind, Curve, Event, Fade, FadeShape, FinishReason, GainTarget, MAX_GAIN, MixerConfig,
-    MixerController, OfflineRenderer, RAMP_TOLERANCE, RejectReason, SILENCE_DB, ShapeDomain,
-    ShapeKind, ShapeSide, ShapedRamp, VoiceId, VoiceStart, db_to_linear, ramp_value,
+    MixerController, OfflineRenderer, PatchRamp, RAMP_TOLERANCE, RejectReason, SILENCE_DB,
+    ShapeDomain, ShapeKind, ShapeSide, ShapedRamp, VoiceId, VoiceStart, db_to_linear, ramp_value,
 };
 use proptest::prelude::*;
 
@@ -1423,4 +1423,63 @@ fn snap_patch_ends_the_routing_ramps_on_their_targets() {
     assert_eq!(b[2120], 1.0);
     assert_eq!(b[2999], 1.0);
     assert!(events(&mut ctl).is_empty(), "an unknown patch is ignored");
+}
+
+/// A Fade cue aimed at a patch: `RampPatch` moves the named matrix gains together from where
+/// they are over its frames, on its curve or on its own Fade cue curve, without allocating;
+/// other patches and gains are left alone, entries past the matrix and an unknown patch are
+/// ignored, and a routing change during it starts from where the ramp has got to.
+#[test]
+fn a_patch_ramp_moves_its_matrix_gains_over_its_frames() {
+    let (mut ctl, mut r) = setup(config(2));
+    start(&mut ctl, 0, 1, mono_dc(8000), 1);
+    let ramp = |gains: Vec<(u16, u16, f32)>, frames, shape| {
+        CommandKind::RampPatch(Box::new(PatchRamp {
+            patch: 0,
+            gains: gains.into(),
+            frames,
+            curve: Curve::Linear,
+            shape,
+        }))
+    };
+    // Identity: cue output 0 on device output 0 at 1. Down to 0.5 over 1000 frames, with an
+    // entry past the matrix and one of a patch the mixer lacks.
+    ctl.send(
+        1000,
+        ramp(vec![(0, 0, 0.5), (9, 0, 1.0), (0, 9, 1.0)], 1000, None),
+    );
+    ctl.send(
+        1000,
+        CommandKind::RampPatch(Box::new(PatchRamp {
+            patch: 99,
+            gains: vec![(0, 0, 0.0)].into(),
+            frames: 10,
+            curve: Curve::Linear,
+            shape: None,
+        })),
+    );
+    // On a shape of its own: up to 1 over 1000 frames from 3000.
+    let side =
+        |a: f64, b: f64| ShapeSide::new(ShapeKind::Linear, 1.0, &[0.0, 1.0], &[a, b]).unwrap();
+    let shape = FadeShape::new(ShapeDomain::Linear, -60.0, side(0.0, 1.0), side(1.0, 0.0));
+    ctl.send(3000, ramp(vec![(0, 0, 1.0)], 1000, Some(shape)));
+    // Half way, a routing change: it moves on from where the ramp is.
+    ctl.send(3500, patch(0, 0, 0, 0.25));
+    let mut out = vec![0.0; 2 * 5000];
+    no_alloc(|| r.render_into(&mut out, &[256]));
+    let a = channel(&out, 2, 0);
+    let b = channel(&out, 2, 1);
+    assert_eq!(a[999], 1.0);
+    assert!((a[1500] - 0.75).abs() < 1e-3, "{}", a[1500]);
+    assert_eq!(a[2000], 0.5);
+    assert_eq!(a[2999], 0.5);
+    assert!((a[3250] - 0.625).abs() < 1e-3, "{}", a[3250]);
+    // No step where the routing change takes over (the de-zipper runs from there).
+    assert!((a[3500] - a[3499]).abs() < 0.01, "{} {}", a[3499], a[3500]);
+    assert_eq!(a[4999], 0.25);
+    assert!(
+        b.iter().all(|s| *s == 0.0),
+        "the other device output is untouched"
+    );
+    assert_eq!(ctl.shapeless_ramps(), 0);
 }

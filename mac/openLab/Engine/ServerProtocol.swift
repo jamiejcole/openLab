@@ -163,6 +163,33 @@ struct ProgressItem: Hashable, Sendable, Decodable {
     let position: Double?
 }
 
+/// The levels of an output patch a Fade cue aimed at it has moved, as they are now (CT-10). A level
+/// not listed is at the patch's saved value, which such a Fade never changes.
+struct PatchLiveLevels: Hashable, Sendable, Decodable {
+    let patch: ModelID
+    let levels: [PatchLiveLevel]
+}
+
+/// One moved level of a patch: its main level, a cue output's, a crosspoint's or a device output's
+/// (0-based), in dB (-120 silent).
+struct PatchLiveLevel: Hashable, Sendable, Decodable {
+    enum Level: String, Hashable, Sendable, Decodable {
+        case master
+        case output
+        case crosspoint
+        case deviceOutput = "device_output"
+    }
+    let level: Level
+    let output: Int?
+    let deviceOutput: Int?
+    let db: Double
+
+    enum CodingKeys: String, CodingKey {
+        case level, output, db
+        case deviceOutput = "device_output"
+    }
+}
+
 /// A pre-wait or post-wait counting down, in seconds; it always has an end.
 struct WaitProgress: Hashable, Sendable, Decodable {
     enum Kind: String, Hashable, Sendable, Decodable {
@@ -446,20 +473,49 @@ struct StageEntry: Hashable, Sendable, Decodable {
     var panicked: Bool = false
     /// Its monitor window is open (absent: false).
     var monitor: Bool = false
+    /// The regions whose test grid shows (absent: none).
+    var grids: [ModelID] = []
+    /// The shade of the stage's grids: "dark" (white lines) or "light" (absent: dark).
+    var gridShade: String = "dark"
+    /// Its edge blends are off while one of its grids shows (absent: false).
+    var gridBlendsOff = false
+    /// Why its mask cannot be used (absent: none set, or in use).
+    var maskProblem: String?
+    /// The mask's problem is that its file is not there (absent: false).
+    var maskMissing = false
 
-    init(stage: ModelID, panicked: Bool = false, monitor: Bool = false) {
+    init(
+        stage: ModelID, panicked: Bool = false, monitor: Bool = false, grids: [ModelID] = [],
+        gridShade: String = "dark", gridBlendsOff: Bool = false, maskProblem: String? = nil, maskMissing: Bool = false
+    ) {
         self.stage = stage
         self.panicked = panicked
         self.monitor = monitor
+        self.grids = grids
+        self.gridShade = gridShade
+        self.gridBlendsOff = gridBlendsOff
+        self.maskProblem = maskProblem
+        self.maskMissing = maskMissing
     }
 
-    private enum CodingKeys: String, CodingKey { case stage, panicked, monitor }
+    private enum CodingKeys: String, CodingKey {
+        case stage, panicked, monitor, grids
+        case gridShade = "grid_shade"
+        case gridBlendsOff = "grid_blends_off"
+        case maskProblem = "mask_problem"
+        case maskMissing = "mask_missing"
+    }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         stage = try c.decode(ModelID.self, forKey: .stage)
         panicked = try c.decodeIfPresent(Bool.self, forKey: .panicked) ?? false
         monitor = try c.decodeIfPresent(Bool.self, forKey: .monitor) ?? false
+        grids = try c.decodeIfPresent([ModelID].self, forKey: .grids) ?? []
+        gridShade = try c.decodeIfPresent(String.self, forKey: .gridShade) ?? "dark"
+        gridBlendsOff = try c.decodeIfPresent(Bool.self, forKey: .gridBlendsOff) ?? false
+        maskProblem = try c.decodeIfPresent(String.self, forKey: .maskProblem)
+        maskMissing = try c.decodeIfPresent(Bool.self, forKey: .maskMissing) ?? false
     }
 }
 
@@ -655,6 +711,13 @@ struct RelinkMatch: Hashable, Sendable, Decodable {
     let file: String
 }
 
+/// A stage whose mask file is missing and the files of its name a `relink` found (show-file form;
+/// none: not found).
+struct MaskMatch: Hashable, Sendable, Decodable {
+    let stage: ModelID
+    let files: [String]
+}
+
 /// The answer to `relink`: what was applied (none for a preview), what was found, and how the
 /// walk ended.
 struct RelinkResult: Hashable, Sendable {
@@ -667,6 +730,8 @@ struct RelinkResult: Hashable, Sendable {
     let matches: [RelinkMatch]
     /// The lists stopped at the engine's byte cap; the cues left out are found by the next search.
     let capped: Bool
+    /// Missing stage masks: every one for a preview, those left for a relink.
+    var masks: [MaskMatch] = []
 }
 
 struct RecoveryEntryInfo: Hashable, Sendable, Decodable {
@@ -970,7 +1035,8 @@ enum ResultData: Sendable, Equatable, Decodable {
                     truncated: try c.decode(Bool.self, forKey: "truncated"),
                     skipped: try c.decode(Int.self, forKey: "skipped"),
                     matches: try c.decodeIfPresent([RelinkMatch].self, forKey: "matches") ?? [],
-                    capped: try c.decodeIfPresent(Bool.self, forKey: "capped") ?? false))
+                    capped: try c.decodeIfPresent(Bool.self, forKey: "capped") ?? false,
+                    masks: try c.decodeIfPresent([MaskMatch].self, forKey: "masks") ?? []))
         case "recovery_offer":
             self = .recoveryOffer(
                 path: try c.decode(String.self, forKey: "path"),
@@ -1123,8 +1189,9 @@ enum ServerMessage: Sendable, Decodable {
     case modelChanged(revision: UInt64, upserts: [Upsert], deletes: [Delete])
     case document(DocumentState)
     case runtime(seq: UInt64, changes: [RuntimeChange])
-    /// Actions in progress, and pre-wait / post-wait countdowns (`waits`, absent: none).
-    case progress([ProgressItem], waits: [WaitProgress])
+    /// Actions in progress, pre-wait / post-wait countdowns (`waits`, absent: none) and the patch
+    /// levels Fade cues have moved (`patches`, absent: none).
+    case progress([ProgressItem], waits: [WaitProgress], patches: [PatchLiveLevels])
     case meters(outputs: [OutputMeter], cues: [CueMeter])
     case log(LogLevel, String)
     /// One new show-log record. Lossy and rate-limited: a gap in `seq` means records to
@@ -1168,7 +1235,9 @@ enum ServerMessage: Sendable, Decodable {
         case "document": self = .document(try d("document"))
         case "runtime": self = .runtime(seq: try d("seq"), changes: try d("changes"))
         case "progress":
-            self = .progress(try d("items"), waits: try c.decodeIfPresent([WaitProgress].self, forKey: "waits") ?? [])
+            self = .progress(
+                try d("items"), waits: try c.decodeIfPresent([WaitProgress].self, forKey: "waits") ?? [],
+                patches: try c.decodeIfPresent([PatchLiveLevels].self, forKey: "patches") ?? [])
         case "meters": self = .meters(outputs: try d("outputs"), cues: try d("cues"))
         case "log": self = .log(try d("level"), try d("message"))
         case "log_entry": self = .logEntry(seq: try d("seq"), try d("entry"))

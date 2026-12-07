@@ -8,7 +8,7 @@
 
 use std::collections::BTreeSet;
 
-use crate::cue::{Cue, CueKind};
+use crate::cue::{Cue, CueKind, TargetType};
 use crate::fade_curve::{AudioDomain, RampCurve};
 use crate::fade_path::{FadePath, PathAxis, PathRamp};
 use crate::model::{CueId, Workspace};
@@ -77,6 +77,28 @@ impl CueEngine {
                 end: Some(end),
             };
         }
+        // Aimed at an output patch: its levels move, no cue's.
+        if ws
+            .find_cue(cue)
+            .is_some_and(|c| c.kind.target_type() == TargetType::Patch)
+        {
+            let level_curve =
+                RampCurve::of_fade(curve, curve.audio_domain, ws.settings.limits().min_db);
+            let patch = self.patch_fade_begin(cue, (seq, at, end, offset), cx);
+            if let Some(Slot::Active(run)) = self.slots.get_mut(&cue) {
+                run.fade = Some(FadeRun {
+                    ramps: Vec::new(),
+                    patch,
+                    targets: Vec::new(),
+                    stop_target: None,
+                    picture_curve: level_curve.clone(),
+                    curve: level_curve,
+                    retimed: false,
+                    taken_over: false,
+                });
+            }
+            return;
+        }
         // A cue with target problems never reaches its action (see `broken.rs`), so these only
         // act when the static problems are out of date: a model change the binary did not
         // signal (`model_changed`) inside a cue or group. They are also how the types say "no
@@ -109,6 +131,7 @@ impl CueEngine {
         };
         let mut fade = FadeRun {
             ramps: Vec::new(),
+            patch: None,
             targets: Vec::new(),
             stop_target: stop_target_when_done.then_some(target),
             curve: level_curve.clone(),
@@ -332,6 +355,9 @@ impl CueEngine {
                 level.owner = None;
             }
         }
+        if let Some(patch) = &fade.patch {
+            self.patch_fade_release(cue, seq, patch);
+        }
         self.unfade(cue, &fade, at, cx);
     }
 
@@ -346,6 +372,9 @@ impl CueEngine {
         keep: bool,
         cx: &mut Ctx,
     ) {
+        if let Some(patch) = &fade.patch {
+            self.patch_fade_hold((cue, seq), patch, at, keep, cx);
+        }
         for r in &fade.ramps {
             let Some(Slot::Active(run)) = self.slots.get_mut(&r.cue) else {
                 continue;
@@ -417,6 +446,15 @@ impl CueEngine {
         let length = end.saturating_sub(action_start).saturating_add(offset);
         let rate = self.config.sample_rate().get();
         let limits = cx.ws.settings.limits();
+        if let Some(patch) = &fade.patch {
+            self.patch_fade_resume(
+                (cue, seq),
+                patch,
+                (at, action_start, end, offset),
+                (fade.retimed, &fade.curve),
+                cx,
+            );
+        }
         let mut moving = BTreeSet::new();
         for r in &fade.ramps {
             let Some(Slot::Active(target)) = self.slots.get_mut(&r.cue) else {
@@ -566,19 +604,19 @@ pub(super) fn loops_forever(ws: &Workspace, kind: &CueKind) -> bool {
 
 /// One value of a picture a Fade moves: from `from` to `to`, about `turn` (a `Rotation`) or
 /// along `path`.
-struct Move {
-    param: PictureParam,
-    from: f64,
-    to: f64,
-    turn: Option<Turn>,
-    path: Option<PathRamp>,
+pub(super) struct Move {
+    pub(super) param: PictureParam,
+    pub(super) from: f64,
+    pub(super) to: f64,
+    pub(super) turn: Option<Turn>,
+    pub(super) path: Option<PathRamp>,
 }
 
 /// What a Fade does to a Video target `run` whose own geometry is `own`, starting on
 /// `start` (VID-05): each ticked value (absolute, to it; relative, by it) from where the
 /// picture is then, its turn, and in Path mode the path's two values along the path (a pass
 /// of `pass` samples), which those two values then follow instead of their curve.
-fn picture_moves(
+pub(super) fn picture_moves(
     run: &super::run::Run,
     own: &VideoGeometry,
     picture: &FadeGeometry,

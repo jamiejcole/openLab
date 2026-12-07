@@ -231,6 +231,32 @@ impl Control {
                     self.set_route_guides(doc, id, &routes, show, to);
                     Flow::Continue
                 }
+                ClientMessage::Request {
+                    id,
+                    request:
+                        Request::SetRegionGrids {
+                            stage,
+                            regions,
+                            show,
+                        },
+                } => {
+                    self.set_region_grids(doc, id, stage, &regions, show, to);
+                    Flow::Continue
+                }
+                ClientMessage::Request {
+                    id,
+                    request: Request::SetGridShade { stage, shade },
+                } => {
+                    self.set_grid_shade(doc, id, stage, shade, to);
+                    Flow::Continue
+                }
+                ClientMessage::Request {
+                    id,
+                    request: Request::SetGridBlends { stage, blends },
+                } => {
+                    self.set_grid_blends(doc, id, stage, blends, to);
+                    Flow::Continue
+                }
                 #[cfg(feature = "test-support")]
                 ClientMessage::Request {
                     id,
@@ -689,6 +715,7 @@ impl DocCx<'_> {
                     // The loaded cues' places are not in a snapshot: they go out again with the
                     // next progress pass, for this client and any other.
                     self.doc.last_loaded.clear();
+                    self.doc.last_patch_levels.clear();
                     reply(
                         to,
                         ServerMessage::Snapshot {
@@ -704,6 +731,13 @@ impl DocCx<'_> {
                         if on {
                             self.eng.copies.stop_doc(self.doc.id);
                         }
+                        self.document();
+                    }
+                    reply(to, ok(id, None));
+                }
+                Request::SetLiveFadePreview { on } => {
+                    if self.doc.model.engine().live_fade_preview() != on {
+                        self.doc.model.set_live_fade_preview(on);
                         self.document();
                     }
                     reply(to, ok(id, None));

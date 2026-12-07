@@ -15,7 +15,15 @@
           "file": "media/rain.wav"
         }
       ],
-      "capped": true
+      "capped": true,
+      "masks": [
+        {
+          "stage": "00000000-0000-0000-0000-000000000080",
+          "files": [
+            "masks/oval.png"
+          ]
+        }
+      ]
     }
   }
 }

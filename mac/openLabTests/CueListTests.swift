@@ -6603,9 +6603,9 @@ final class CueListDrawingTests: XCTestCase {
         XCTAssertEqual(try pixels(h, "duration", ten).count(Self.greenish), 0, "and no progress outline")
     }
 
-    /// A cue that loops with no end: one pass before GO and after a stop; while it runs the cell counts
-    /// inside the pass and starts again each time round, and the bar follows it.
-    func testALoopingCueCountsInsideEachPassInTheDurationCell() async throws {
+    /// A cue that loops with no end: one pass before GO and after a stop; while it runs the cell counts the
+    /// time gone through the passes, and the bar follows the pass under way, starting again each time round.
+    func testALoopingCueCountsTheTimeGoneThroughItsPassesInTheDurationCell() async throws {
         let rig = try await timingRig(loopsForever: true)
         let h = try await harness(rig)
         await assertEventually { rig.store.mediaDurations[self.five]?.duration == 5 }
@@ -6623,7 +6623,7 @@ final class CueListDrawingTests: XCTestCase {
         await assertEventually { (rig.store.progress[self.ten]?.elapsed ?? 0) >= 11.9 }
         XCTAssertEqual(rig.store.cueStates[ten]?.state, .running)
         let second = try XCTUnwrap(CueTime.parse(h.cell("duration", ten)?.label.stringValue ?? ""))
-        XCTAssertEqual(second, 2, accuracy: 0.1, "it started again: two seconds into the second pass")
+        XCTAssertEqual(second, 12, accuracy: 0.1, "the clock runs on through the passes")
         XCTAssertEqual(
             try XCTUnwrap(try pixels(h, "duration", ten).fillExtent(Self.greenish)).upperBound, 0.2, accuracy: 0.06)
         guard case .success = await rig.store.transport(.stop(cue: ten, fadeOut: nil)) else { return XCTFail("stop") }
@@ -6931,8 +6931,8 @@ final class DeviceLossRowTests: XCTestCase {
         XCTAssertNil(h.store.progress[H.intro])
     }
 
-    /// A looping cue the loss left paused reads as an operator-paused one: its place in the pass it
-    /// was on, with the yellow fill standing still.
+    /// A looping cue the loss left paused reads as an operator-paused one: the time gone through its
+    /// passes, with the yellow fill at its place in the pass it was on, both standing still.
     func testALoopingCueLeftPausedByTheLossShowsItsPlaceInTheLoopWithItsFill() async throws {
         let h = try await H(collapsed: false, rig: try await Rig.open("Demo", on: engine))
         guard case .success = await h.store.transport(.start(cue: H.rain)) else { return XCTFail("start") }
@@ -6946,7 +6946,9 @@ final class DeviceLossRowTests: XCTestCase {
         let position = try XCTUnwrap(p.position, "its place in the file")
         XCTAssertLessThan(position, 2, "inside the 2 s file")
         let shown = try XCTUnwrap(time(h, H.rain))
-        XCTAssertLessThan(try XCTUnwrap(CueTime.parse(shown)), 2, shown)
+        XCTAssertEqual(
+            try XCTUnwrap(CueTime.parse(shown)), p.elapsed, accuracy: 0.02, "the clock ran on through the passes")
+        XCTAssertGreaterThan(try XCTUnwrap(CueTime.parse(shown)), 2, shown)
         let fill = try XCTUnwrap(h.cell("duration", H.rain)?.progress.progress, "the bar stays")
         XCTAssertGreaterThan(fill.fraction, 0)
         XCTAssertEqual(fill.colour, MarkColour.caution)

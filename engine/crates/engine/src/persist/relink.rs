@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use openlab_core::{
-    MediaRef, MissingMedia, PathStyle, RelinkPlan, Workspace, file_name, file_name_key,
+    MediaRef, MissingMedia, PathStyle, RelinkPlan, StageId, Workspace, file_name, file_name_key,
     media_of_cues, plan_relinks, portable_ref, resolve,
 };
 
@@ -137,9 +137,29 @@ pub fn missing_media(workspace: &Workspace, show_dir: Option<&Path>) -> Vec<Miss
         .collect()
 }
 
+/// The stages whose mask file is not where their media path says, with that path.
+pub fn missing_masks(workspace: &Workspace, show_dir: Option<&Path>) -> Vec<(StageId, MediaRef)> {
+    workspace
+        .stages
+        .iter()
+        .filter_map(|s| Some((s.id, s.mask.clone()?)))
+        .filter(|(_, mask)| !media_path(mask, show_dir).is_some_and(|p| p.exists()))
+        .collect()
+}
+
+/// A stage whose mask file is missing, the path it had, and the files of its name found.
+#[derive(Debug)]
+pub struct MaskFound {
+    pub stage: StageId,
+    pub was: MediaRef,
+    pub files: Vec<MediaRef>,
+}
+
 #[derive(Debug)]
 pub struct FoundRelinks {
     pub plan: RelinkPlan,
+    /// Missing stage masks, matched by file name like cue media.
+    pub masks: Vec<MaskFound>,
     /// The folder scan hit a limit; files beyond it were not considered.
     pub truncated: bool,
     /// Folders or files the scan could not read, plus candidates whose names are not UTF-8.
@@ -157,9 +177,11 @@ pub fn find_in_folder(
     limits: ScanLimits,
 ) -> FoundRelinks {
     let missing = missing_media(workspace, show_dir);
-    if missing.is_empty() {
+    let masks = missing_masks(workspace, show_dir);
+    if missing.is_empty() && masks.is_empty() {
         return FoundRelinks {
             plan: plan_relinks(&missing, &[]),
+            masks: Vec::new(),
             truncated: false,
             skipped: 0,
         };
@@ -167,6 +189,7 @@ pub fn find_in_folder(
     let wanted: BTreeSet<String> = missing
         .iter()
         .map(|m| file_name_key(m.media.as_str()))
+        .chain(masks.iter().map(|(_, m)| file_name_key(m.as_str())))
         .collect();
     let scan = scan_folder(folder, limits);
     let style = PathStyle::host();
@@ -183,8 +206,21 @@ pub fn find_in_folder(
             candidates.push(portable_ref(text, show_dir_text, style));
         }
     }
+    let masks = masks
+        .into_iter()
+        .map(|(stage, was)| {
+            let key = file_name_key(was.as_str());
+            let files = candidates
+                .iter()
+                .filter(|c| file_name_key(c.as_str()) == key)
+                .cloned()
+                .collect();
+            MaskFound { stage, was, files }
+        })
+        .collect();
     FoundRelinks {
         plan: plan_relinks(&missing, &candidates),
+        masks,
         truncated: scan.truncated,
         skipped,
     }

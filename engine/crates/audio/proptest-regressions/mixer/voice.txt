@@ -5,3 +5,4 @@
 # It is recommended to check this file in to source control so that
 # everyone who runs the test benefits from these saved cases.
 cc 5ec52f9f62a644d53a642e5ceebe93e0eb8dd3690bca5de927a23d5a203be334 # shrinks to shaped = false, (in_before, out_after, cross) = (0, 0, 0), fin = 0, fout = 1, curves = (0, 0), pos0 = 0, got = 115, first = Some(0), split = None, after = None, refades = (Some((0.0, 1)), None), reps = 1
+cc 040315307cde98115ffbf374ebaa562e18a18d9bb8a3ca039055d530807f40bc # shrinks to shaped = false, (in_before, out_after, cross) = (0, 0, 0), fin = 0, fout = 1, curves = (0, 0), pos0 = 0, got = 1, first = 0, end = None, spans = [], start = 20, glide = Some((Some(0), None, 0, 2)), reps = 1

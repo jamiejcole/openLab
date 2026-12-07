@@ -91,6 +91,10 @@ fn ws_with(outputs: Vec<PatchOutput>) -> Workspace {
             log_osc_in: false,
             log_osc_out: false,
             cue_list_row_size: Default::default(),
+            open_cue: None,
+            open_cue_on: false,
+            close_cue: None,
+            close_cue_on: false,
         },
         patches: vec![OutputPatch {
             crosspoints: Vec::new(),
@@ -168,7 +172,7 @@ fn a_mapped_patch_routes_its_outputs_with_level_mute_and_polarity() {
         out(-6.0, false, true),
         out(0.0, true, false),
     ]);
-    let mut p = Patches::new(2, 4, 4);
+    let mut p = Patches::new(2, 4, 4, 240);
     let (cmds, changed) = p.sync(
         D0,
         &ws,
@@ -176,6 +180,7 @@ fn a_mapped_patch_routes_its_outputs_with_level_mute_and_polarity() {
         &device(4),
         None,
         &idle(),
+        0,
     );
     assert_eq!(changed.len(), 1);
     assert!(matches!(changed[0].1, PatchResolution::Mapped { .. }));
@@ -203,6 +208,7 @@ fn a_mapped_patch_routes_its_outputs_with_level_mute_and_polarity() {
         &device(4),
         None,
         &idle(),
+        0,
     );
     assert!(again.is_empty());
     assert!(changed.is_empty());
@@ -211,7 +217,7 @@ fn a_mapped_patch_routes_its_outputs_with_level_mute_and_polarity() {
 #[test]
 fn unmapped_and_short_devices_are_reported_and_silent() {
     let ws = ws_with(vec![out(0.0, false, false); 2]);
-    let mut p = Patches::new(1, 2, 2);
+    let mut p = Patches::new(1, 2, 2, 240);
     let (cmds, changed) = p.sync(
         D0,
         &ws,
@@ -219,6 +225,7 @@ fn unmapped_and_short_devices_are_reported_and_silent() {
         &device(2),
         None,
         &idle(),
+        0,
     );
     assert_eq!(changed, vec![(pid(), PatchResolution::Unmapped)]);
     assert!(routes(&cmds).iter().all(|r| r.3 == 0.0));
@@ -230,6 +237,7 @@ fn unmapped_and_short_devices_are_reported_and_silent() {
         &device(8),
         None,
         &idle(),
+        0,
     );
     assert!(matches!(
         changed[0].1,
@@ -247,8 +255,16 @@ fn patches_beyond_the_mixer_are_unmapped() {
     let mut second = ws.patches[0].clone();
     second.id = PatchId(Uuid::from_u128(8));
     ws.patches.push(second);
-    let mut p = Patches::new(1, 1, 1);
-    let (_, changed) = p.sync(D0, &ws, &settings(&ws, vec![0]), &device(1), None, &idle());
+    let mut p = Patches::new(1, 1, 1, 240);
+    let (_, changed) = p.sync(
+        D0,
+        &ws,
+        &settings(&ws, vec![0]),
+        &device(1),
+        None,
+        &idle(),
+        0,
+    );
     assert_eq!(p.mixer_patch(D0, PatchId(Uuid::from_u128(8))), None);
     assert!(changed.contains(&(PatchId(Uuid::from_u128(8)), PatchResolution::Unmapped)));
 }
@@ -256,7 +272,7 @@ fn patches_beyond_the_mixer_are_unmapped() {
 #[test]
 fn a_faulted_slot_gets_its_gains_again_and_a_disabled_one_is_never_reused_until_a_rebuild() {
     let ws = ws_with(vec![out(0.0, false, false); 2]);
-    let mut p = Patches::new(2, 4, 4);
+    let mut p = Patches::new(2, 4, 4, 240);
     let (cmds, _) = p.sync(
         D0,
         &ws,
@@ -264,6 +280,7 @@ fn a_faulted_slot_gets_its_gains_again_and_a_disabled_one_is_never_reused_until_
         &device(4),
         None,
         &idle(),
+        0,
     );
     assert_eq!(p.owner(0), Some((D0, pid())));
     assert_eq!(p.owner(1), None);
@@ -289,11 +306,12 @@ fn a_faulted_slot_gets_its_gains_again_and_a_disabled_one_is_never_reused_until_
         &device(4),
         None,
         &idle(),
+        0,
     );
     assert_eq!(p.mixer_patch(D0, pid()), Some(1));
     assert!(touched(&cmds).contains(&1));
     assert!(!touched(&cmds).contains(&0));
-    p.release_doc(D0);
+    p.release_doc(D0, 0);
     assert_eq!(p.free_slots(), 1);
 
     // A rebuild frees it and sends every slot and the master again.
@@ -308,10 +326,10 @@ fn a_faulted_slot_gets_its_gains_again_and_a_disabled_one_is_never_reused_until_
 
 #[test]
 fn slots_follow_patch_ids_not_list_positions() {
-    let mut p = Patches::new(4, 4, 4);
+    let mut p = Patches::new(4, 4, 4, 240);
     let ws = ws_of(&[10, 11, 12]);
     let chan = |n: u128| (n - 10) as u32;
-    p.sync(D0, &ws, &mapped(&ws, chan), &device(4), None, &idle());
+    p.sync(D0, &ws, &mapped(&ws, chan), &device(4), None, &idle(), 0);
     assert_eq!(
         [slot(&p, 10), slot(&p, 11), slot(&p, 12)],
         [Some(0), Some(1), Some(2)]
@@ -319,7 +337,7 @@ fn slots_follow_patch_ids_not_list_positions() {
     let before = p.sent.clone();
     // Move the last to the front, remove the first, insert a new one before the others.
     let ws = ws_of(&[13, 12, 11]);
-    let (cmds, _) = p.sync(D0, &ws, &mapped(&ws, chan), &device(4), None, &idle());
+    let (cmds, _) = p.sync(D0, &ws, &mapped(&ws, chan), &device(4), None, &idle(), 0);
     assert_eq!(slot(&p, 11), Some(1));
     assert_eq!(slot(&p, 12), Some(2));
     assert_eq!(slot(&p, 10), None);
@@ -335,15 +353,15 @@ fn slots_follow_patch_ids_not_list_positions() {
 
 #[test]
 fn a_removed_patch_keeps_its_routing_while_a_voice_uses_its_slot() {
-    let mut p = Patches::new(2, 2, 2);
+    let mut p = Patches::new(2, 2, 2, 240);
     let ws = ws_of(&[10, 11]);
     let s = mapped(&ws, |n| (n - 10) as u32);
-    p.sync(D0, &ws, &s, &device(2), None, &idle());
+    p.sync(D0, &ws, &s, &device(2), None, &idle(), 0);
     let routed = p.sent[&(0, 0)].clone();
     // Patch 10 goes while a voice plays through its slot 0; patch 12 arrives.
     let ws2 = ws_of(&[11, 12]);
     let s2 = mapped(&ws2, |_| 1);
-    let (cmds, changed) = p.sync(D0, &ws2, &s2, &device(2), None, &busy(&[0]));
+    let (cmds, changed) = p.sync(D0, &ws2, &s2, &device(2), None, &busy(&[0]), 0);
     assert!(
         !touched(&cmds).contains(&0),
         "the retired slot is left as it was"
@@ -357,7 +375,7 @@ fn a_removed_patch_keeps_its_routing_while_a_voice_uses_its_slot() {
     assert!(changed.contains(&(id(12), PatchResolution::Unmapped)));
     // The voice ends: the slot is zeroed, freed and given to the waiting patch.
     assert!(p.reclaimable(D0, &idle()));
-    let (cmds, changed) = p.sync(D0, &ws2, &s2, &device(2), None, &idle());
+    let (cmds, changed) = p.sync(D0, &ws2, &s2, &device(2), None, &idle(), 0);
     assert!(!p.has_retired(D0));
     assert_eq!(slot(&p, 12), Some(0));
     assert!(p.exhausted(D0).is_empty());
@@ -372,15 +390,15 @@ fn a_removed_patch_keeps_its_routing_while_a_voice_uses_its_slot() {
 
 #[test]
 fn a_removed_patch_that_comes_back_takes_its_retired_slot_again() {
-    let mut p = Patches::new(3, 2, 2);
+    let mut p = Patches::new(3, 2, 2, 240);
     let ws = ws_of(&[10, 11]);
     let s = mapped(&ws, |n| (n - 10) as u32);
-    p.sync(D0, &ws, &s, &device(2), None, &idle());
+    p.sync(D0, &ws, &s, &device(2), None, &idle(), 0);
     let ws_without = ws_of(&[11]);
-    p.sync(D0, &ws_without, &s, &device(2), None, &busy(&[0]));
+    p.sync(D0, &ws_without, &s, &device(2), None, &busy(&[0]), 0);
     assert_eq!(slot(&p, 10), None);
     // Undo while the voice still plays: the same slot, nothing re-sent.
-    let (cmds, _) = p.sync(D0, &ws, &s, &device(2), None, &busy(&[0]));
+    let (cmds, _) = p.sync(D0, &ws, &s, &device(2), None, &busy(&[0]), 0);
     assert_eq!(slot(&p, 10), Some(0));
     assert!(!p.has_retired(D0));
     assert!(!touched(&cmds).contains(&0));
@@ -388,16 +406,16 @@ fn a_removed_patch_that_comes_back_takes_its_retired_slot_again() {
 
 #[test]
 fn a_resize_under_a_playing_voice_moves_the_patch_and_freezes_the_old_slot() {
-    let mut p = Patches::new(3, 4, 4);
+    let mut p = Patches::new(3, 4, 4, 240);
     let mut ws = ws_of(&[10]);
     let s = mapped(&ws, |_| 1);
-    p.sync(D0, &ws, &s, &device(4), None, &idle());
+    p.sync(D0, &ws, &s, &device(4), None, &idle(), 0);
     assert_eq!(slot(&p, 10), Some(0));
     let routed = p.sent[&(0, 0)].clone();
     // Two outputs now, while a voice plays through slot 0.
     ws.patches[0].outputs.push(out(0.0, false, false));
     let s2 = mapped(&ws, |_| 1);
-    let (cmds, changed) = p.sync(D0, &ws, &s2, &device(4), None, &busy(&[0]));
+    let (cmds, changed) = p.sync(D0, &ws, &s2, &device(4), None, &busy(&[0]), 0);
     assert_eq!(slot(&p, 10), Some(1), "later starts get the new layout");
     assert_eq!(p.outputs(D0, id(10)), 2);
     assert_eq!(
@@ -411,14 +429,14 @@ fn a_resize_under_a_playing_voice_moves_the_patch_and_freezes_the_old_slot() {
         [(_, PatchResolution::Mapped { channels, .. })] if channels == &[1, 1]
     ));
     // The voice ends: slot 0 is silenced and freed.
-    let (cmds, _) = p.sync(D0, &ws, &s2, &device(4), None, &idle());
+    let (cmds, _) = p.sync(D0, &ws, &s2, &device(4), None, &idle(), 0);
     assert!(touched(&cmds).contains(&0));
     assert!(p.sent[&(0, 0)].iter().all(|&g| g == 0.0));
     assert_eq!(slot(&p, 10), Some(1));
     // A resize with no voice on the slot is made in place.
     ws.patches[0].outputs.pop();
     let s3 = mapped(&ws, |_| 1);
-    p.sync(D0, &ws, &s3, &device(4), None, &idle());
+    p.sync(D0, &ws, &s3, &device(4), None, &idle(), 0);
     assert_eq!(slot(&p, 10), Some(1));
     assert!(!p.has_retired(D0));
 }
@@ -439,15 +457,23 @@ fn a_resize_retired_slot_follows_the_mapping_and_keeps_outputs_the_patch_lost() 
         .unwrap();
         s
     };
-    let mut p = Patches::new(3, 4, 4);
+    let mut p = Patches::new(3, 4, 4, 240);
     let mut ws = ws_of(&[10]);
     ws.patches[0].outputs.push(out(-6.0, false, false));
-    p.sync(D0, &ws, &map(&ws, vec![1, 2]), &device(4), None, &idle());
+    p.sync(D0, &ws, &map(&ws, vec![1, 2]), &device(4), None, &idle(), 0);
     let lost_row = p.sent[&(0, 0)][4..8].to_vec();
     assert_eq!(lost_row, vec![0.0, 0.0, db_to_gain(-6.0), 0.0]);
     // One output now, remapped to device output 3, while a voice plays on slot 0.
     ws.patches[0].outputs.pop();
-    p.sync(D0, &ws, &map(&ws, vec![3]), &device(4), None, &busy(&[0]));
+    p.sync(
+        D0,
+        &ws,
+        &map(&ws, vec![3]),
+        &device(4),
+        None,
+        &busy(&[0]),
+        0,
+    );
     assert_eq!(slot(&p, 10), Some(1));
     // Output 1 follows the new mapping; output 2, gone from the patch, keeps its gain.
     assert_eq!(&p.sent[&(0, 0)][0..4], &[0.0, 0.0, 0.0, 1.0]);
@@ -460,6 +486,7 @@ fn a_resize_retired_slot_follows_the_mapping_and_keeps_outputs_the_patch_lost() 
         &device(4),
         None,
         &busy(&[0]),
+        0,
     );
     assert_eq!(&p.sent[&(0, 0)][0..4], &[0.0, 1.0, 0.0, 0.0]);
     assert_eq!(&p.sent[&(0, 0)][4..8], lost_row.as_slice());
@@ -467,21 +494,21 @@ fn a_resize_retired_slot_follows_the_mapping_and_keeps_outputs_the_patch_lost() 
 
 #[test]
 fn more_patches_than_slots_are_unmapped_with_no_panic_until_one_frees() {
-    let mut p = Patches::new(1, 1, 1);
+    let mut p = Patches::new(1, 1, 1, 240);
     let ws = ws_of(&[10, 11, 12]);
     let s = mapped(&ws, |_| 0);
-    let (_, changed) = p.sync(D0, &ws, &s, &device(1), None, &idle());
+    let (_, changed) = p.sync(D0, &ws, &s, &device(1), None, &idle(), 0);
     assert_eq!(p.capacity(), 1);
     assert_eq!(p.exhausted(D0), &[id(11), id(12)]);
     assert!(changed.contains(&(id(11), PatchResolution::Unmapped)));
     assert!(changed.contains(&(id(12), PatchResolution::Unmapped)));
     let ws = ws_of(&[11, 12]);
-    p.sync(D0, &ws, &s, &device(1), None, &idle());
+    p.sync(D0, &ws, &s, &device(1), None, &idle(), 0);
     assert_eq!(slot(&p, 11), Some(0));
     assert_eq!(p.exhausted(D0), &[id(12)]);
     // A mixer with no slots at all is no panic either.
-    let mut none = Patches::new(0, 1, 1);
-    let (cmds, changed) = none.sync(D0, &ws, &s, &device(1), None, &idle());
+    let mut none = Patches::new(0, 1, 1, 240);
+    let (cmds, changed) = none.sync(D0, &ws, &s, &device(1), None, &idle(), 0);
     assert!(
         cmds.iter()
             .all(|(_, c)| !matches!(c, CommandKind::SetPatchRouting { .. }))
@@ -493,8 +520,8 @@ fn more_patches_than_slots_are_unmapped_with_no_panic_until_one_frees() {
 fn the_matrix_gains_are_patch_master_times_output_level() {
     let ws = ws_with(vec![out(-3.0, false, false), out(-1.5, false, true)]);
     let s = settings(&ws, vec![0, 1]);
-    let mut p = Patches::new(1, 2, 2);
-    p.sync(D0, &ws, &s, &device(2), None, &idle());
+    let mut p = Patches::new(1, 2, 2, 240);
+    p.sync(D0, &ws, &s, &device(2), None, &idle(), 0);
     // Bit for bit patch master × level, with polarity.
     let pm = db_to_gain(-6.0);
     assert_eq!(
@@ -543,8 +570,8 @@ fn crosspoints_and_device_outputs_multiply_into_the_matrix() {
         },
     ];
     let s = settings(&ws, vec![0, 1]);
-    let mut p = Patches::new(1, 2, 4);
-    p.sync(D0, &ws, &s, &device(4), None, &idle());
+    let mut p = Patches::new(1, 2, 4, 240);
+    p.sync(D0, &ws, &s, &device(4), None, &idle(), 0);
     let pm = db_to_gain(-6.0);
     let (o0, o1) = (pm * db_to_gain(-3.0), -(pm * db_to_gain(-1.5)));
     let m = &p.sent[&(0, 0)];
@@ -578,8 +605,8 @@ fn a_soloed_device_output_silences_the_others_of_its_patch() {
         solo,
     };
     let s = settings(&ws, vec![0, 1]);
-    let mut p = Patches::new(1, 2, 2);
-    p.sync(D0, &ws, &s, &device(2), None, &idle());
+    let mut p = Patches::new(1, 2, 2, 240);
+    p.sync(D0, &ws, &s, &device(2), None, &idle(), 0);
     let bits = |v: &[f32]| v.iter().map(|g| g.to_bits()).collect::<Vec<_>>();
     // Cue output 0 goes to device output 0 (the mapping) and to 1 at -6 dB (a crosspoint); cue
     // output 1 goes to device output 1 (the mapping).
@@ -588,28 +615,28 @@ fn a_soloed_device_output_silences_the_others_of_its_patch() {
     let open = bits(&p.sent[&(0, 0)]);
     assert_eq!(open, bits(&[o, x, 0.0, o]));
     ws.patches[0].device_outputs = vec![level(0, false, true)];
-    p.sync(D0, &ws, &s, &device(2), None, &idle());
+    p.sync(D0, &ws, &s, &device(2), None, &idle(), 0);
     assert_eq!(
         bits(&p.sent[&(0, 0)]),
         bits(&[o, 0.0, 0.0, 0.0]),
         "only device output 0 is heard"
     );
     ws.patches[0].device_outputs = vec![level(1, false, true)];
-    p.sync(D0, &ws, &s, &device(2), None, &idle());
+    p.sync(D0, &ws, &s, &device(2), None, &idle(), 0);
     assert_eq!(
         bits(&p.sent[&(0, 0)]),
         bits(&[0.0, x, 0.0, o]),
         "only device output 1 is heard, with what it carried"
     );
     ws.patches[0].device_outputs = vec![level(1, true, true)];
-    p.sync(D0, &ws, &s, &device(2), None, &idle());
+    p.sync(D0, &ws, &s, &device(2), None, &idle(), 0);
     assert_eq!(
         bits(&p.sent[&(0, 0)]),
         bits(&[0.0; 4]),
         "mute wins over solo"
     );
     ws.patches[0].device_outputs = vec![];
-    p.sync(D0, &ws, &s, &device(2), None, &idle());
+    p.sync(D0, &ws, &s, &device(2), None, &idle(), 0);
     assert_eq!(bits(&p.sent[&(0, 0)]), open, "no solo: all are heard");
 }
 
@@ -618,7 +645,7 @@ fn a_soloed_device_output_silences_the_others_of_its_patch() {
 #[test]
 fn a_retired_slot_follows_crosspoint_and_device_output_edits() {
     let mut ws = ws_with(vec![out(0.0, false, false), out(0.0, false, false)]);
-    let mut p = Patches::new(2, 2, 2);
+    let mut p = Patches::new(2, 2, 2, 240);
     p.sync(
         D0,
         &ws,
@@ -626,6 +653,7 @@ fn a_retired_slot_follows_crosspoint_and_device_output_edits() {
         &device(2),
         None,
         &idle(),
+        0,
     );
     ws.patches[0].outputs.pop();
     ws.patches[0].crosspoints = vec![xp(0, 1, -6.0)];
@@ -642,6 +670,7 @@ fn a_retired_slot_follows_crosspoint_and_device_output_edits() {
         &device(2),
         None,
         &busy(&[0]),
+        0,
     );
     assert_eq!(slot(&p, 7), Some(1));
     // The patch master is -6 dB.
@@ -656,34 +685,37 @@ const D2: DocId = DocId(2);
 
 #[test]
 fn slots_are_keyed_by_doc_and_patch_and_a_closed_docs_go_back() {
-    let mut p = Patches::new(2, 2, 2);
+    let mut p = Patches::new(2, 2, 2, 240);
     // Two docs with the same patch id (a copy of a show) get a slot each.
     let ws = ws_of(&[10]);
     let s = mapped(&ws, |_| 0);
-    p.sync(D0, &ws, &s, &device(2), None, &idle());
-    p.sync(D1, &ws, &s, &device(2), None, &idle());
+    p.sync(D0, &ws, &s, &device(2), None, &idle(), 0);
+    p.sync(D1, &ws, &s, &device(2), None, &idle(), 0);
     assert_eq!(p.mixer_patch(D0, id(10)), Some(0));
     assert_eq!(p.mixer_patch(D1, id(10)), Some(1));
     assert_eq!(p.free_slots(), 0);
     // A third finds none: unmapped, said so in its own list only.
-    let (_, changed) = p.sync(D2, &ws, &s, &device(2), None, &idle());
+    let (_, changed) = p.sync(D2, &ws, &s, &device(2), None, &idle(), 0);
     assert_eq!(changed, vec![(id(10), PatchResolution::Unmapped)]);
     assert_eq!(p.exhausted(D2), &[id(10)]);
     assert!(p.exhausted(D0).is_empty());
     assert!(!p.take_freed());
     // The first closes: its slot is silenced and freed at once; the waiting doc takes it.
     let routed = p.sent[&(0, 1)].clone();
-    let cmds = p.release_doc(D0);
+    let cmds = p.release_doc(D0, 0);
     assert_eq!(touched(&cmds), busy(&[0]));
     assert!(p.sent[&(0, 0)].iter().all(|&g| g == 0.0));
     assert!(p.take_freed());
     assert_eq!(p.mixer_patch(D0, id(10)), None);
-    p.sync(D2, &ws, &s, &device(2), None, &idle());
+    p.sync(D2, &ws, &s, &device(2), None, &idle(), 0);
     assert_eq!(p.mixer_patch(D2, id(10)), Some(0));
     assert!(p.exhausted(D2).is_empty());
     // The other doc's slot was never touched.
     assert_eq!(p.sent[&(0, 1)], routed);
-    assert!(p.release_doc(D0).is_empty(), "closing twice does nothing");
+    assert!(
+        p.release_doc(D0, 0).is_empty(),
+        "closing twice does nothing"
+    );
 }
 
 fn routes_on(cmds: &[(OutputKey, CommandKind)], out: OutputKey) -> Vec<(u16, u16, u16, f32)> {
@@ -732,7 +764,7 @@ fn on_device(ws: &Workspace, device: &str, channels: Vec<u32>) -> MachineSetting
 #[test]
 fn a_slot_follows_its_patch_to_another_device_unless_a_voice_plays_through_it() {
     let ws = ws_with(vec![out(0.0, false, false), out(0.0, false, false)]);
-    let mut p = Patches::new(2, 2, 2);
+    let mut p = Patches::new(2, 2, 2, 240);
     let (cmds, _) = p.sync(
         D0,
         &ws,
@@ -740,6 +772,7 @@ fn a_slot_follows_its_patch_to_another_device_unless_a_voice_plays_through_it() 
         &two_devices(2),
         None,
         &idle(),
+        0,
     );
     let slot = p.mixer_patch(D0, pid()).unwrap();
     assert_eq!(p.slot_output(slot), Some(0));
@@ -752,6 +785,7 @@ fn a_slot_follows_its_patch_to_another_device_unless_a_voice_plays_through_it() 
         &two_devices(2),
         None,
         &idle(),
+        0,
     );
     assert_eq!(changed.len(), 1);
     assert_eq!(p.mixer_patch(D0, pid()), Some(slot));
@@ -774,6 +808,7 @@ fn a_slot_follows_its_patch_to_another_device_unless_a_voice_plays_through_it() 
         &two_devices(2),
         None,
         &busy(&[slot]),
+        0,
     );
     let fresh = p.mixer_patch(D0, pid()).unwrap();
     assert_ne!(fresh, slot);
@@ -788,6 +823,7 @@ fn a_slot_follows_its_patch_to_another_device_unless_a_voice_plays_through_it() 
         &two_devices(2),
         None,
         &idle(),
+        0,
     );
     assert!(!p.has_retired(D0));
 }
@@ -799,7 +835,7 @@ fn a_slot_follows_its_patch_to_another_device_unless_a_voice_plays_through_it() 
 #[test]
 fn each_output_has_its_own_width() {
     let ws = ws_with(vec![out(0.0, false, false), out(0.0, false, false)]);
-    let mut p = Patches::new(2, 2, 2);
+    let mut p = Patches::new(2, 2, 2, 240);
     let devices = || {
         let mut d = two_devices(2);
         d[1].0.output_channels = 8;
@@ -812,6 +848,7 @@ fn each_output_has_its_own_width() {
         &devices(),
         None,
         &idle(),
+        0,
     );
     let on_dev = p.sent.clone();
     p.set_width(1, 8);
@@ -832,6 +869,7 @@ fn each_output_has_its_own_width() {
         &devices(),
         None,
         &idle(),
+        0,
     );
     assert!(matches!(changed[0].1, PatchResolution::Mapped { .. }));
     let gains: Vec<_> = routes_on(&cmds, 1)
@@ -856,6 +894,7 @@ fn each_output_has_its_own_width() {
         &two_devices(8),
         None,
         &idle(),
+        0,
     );
     assert_eq!(
         changed[0].1,

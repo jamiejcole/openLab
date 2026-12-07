@@ -1,0 +1,74 @@
+{
+  "about": "#889 part 3: a stage whose mask file is missing (stage 2); three overlapping regions with one typed top blend and gamma 1 (stage 3), then A's grid shown (blends stay on; the switch lives in a popover the scenarios cannot reach).",
+  "show": "video-blends.openlab",
+  "displays": "V1:1920x1080,V2:1280x720",
+  "settings": {
+    "settings_version": 1,
+    "workspaces": {
+      "00000000-0000-0000-0000-0000000000e1": {
+        "patches": {},
+        "routes": {
+          "00000000-0000-0000-0000-0000000000e3": {
+            "display": "V1",
+            "name": "Virtual V1",
+            "width": 1920,
+            "height": 1080
+          },
+          "00000000-0000-0000-0000-0000000000e4": {
+            "display": "V2",
+            "name": "Virtual V2",
+            "width": 1280,
+            "height": 720
+          }
+        }
+      }
+    }
+  },
+  "steps": [
+    {
+      "focus": "settings"
+    },
+    {
+      "tab": "video"
+    },
+    {
+      "click": "settings-video-edit-2"
+    },
+    {
+      "focus": "stage-editor"
+    },
+    {
+      "shot": "mask-missing"
+    },
+    {
+      "key": "w",
+      "modifiers": [
+        "command"
+      ]
+    },
+    {
+      "focus": "settings"
+    },
+    {
+      "click": "settings-video-edit-3"
+    },
+    {
+      "focus": "stage-editor"
+    },
+    {
+      "shot": "three-overlaps"
+    },
+    {
+      "click": "stage-editor-region-3"
+    },
+    {
+      "shot": "typed-top-blend"
+    },
+    {
+      "click": "stage-editor-region-grid-1"
+    },
+    {
+      "shot": "grid-a-shown-blends-on"
+    }
+  ]
+}

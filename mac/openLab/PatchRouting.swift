@@ -262,3 +262,69 @@ extension Command {
         return setPatchProperty(patch, ["type": .string("device_outputs"), "value": .array(list)])
     }
 }
+
+/// A patch as it plays now: the levels Fade cues have moved (CT-10) over the saved ones. The patch
+/// editor draws this, so it follows a fade; an edit there sets the saved level, which the engine then
+/// plays (the moved one is dropped).
+enum PatchLive {
+    static func overlay(_ patch: JSONValue, _ levels: [PatchLiveLevel]) -> JSONValue {
+        guard !levels.isEmpty else { return patch }
+        var patch = patch
+        var outputs = patch["outputs"]?.arrayValue ?? []
+        var crosspoints = patch["crosspoints"]?.arrayValue ?? []
+        var devices = patch["device_outputs"]?.arrayValue ?? []
+        func index(_ n: Double?) -> Int? { n.map { Int($0) } }
+        for level in levels {
+            let db = JSONValue.double(level.db)
+            switch level.level {
+            case .master:
+                patch.set("master_db", db)
+            case .output:
+                guard let o = level.output, outputs.indices.contains(o) else { continue }
+                outputs[o].set("level_db", db)
+            case .crosspoint:
+                guard let o = level.output, let d = level.deviceOutput else { continue }
+                let entry = JSONValue.object(["output": .int(Int64(o)), "device_output": .int(Int64(d)), "db": db])
+                if let i = crosspoints.firstIndex(where: {
+                    index($0["output"]?.doubleValue) == o && index($0["device_output"]?.doubleValue) == d
+                }) {
+                    crosspoints[i] = entry
+                } else {
+                    crosspoints.append(entry)
+                }
+            case .deviceOutput:
+                guard let d = level.deviceOutput else { continue }
+                if let i = devices.firstIndex(where: { index($0["device_output"]?.doubleValue) == d }) {
+                    devices[i].set("level_db", db)
+                } else {
+                    devices.append(.object(["device_output": .int(Int64(d)), "level_db": db]))
+                }
+            }
+        }
+        patch.set("outputs", .array(outputs))
+        patch.set("crosspoints", .array(crosspoints))
+        patch.set("device_outputs", .array(devices))
+        return patch
+    }
+
+    /// The level `slot` of a patch Fade's Levels tab is at in `patch` (as [`overlay`] gives it, so a
+    /// level a Fade moved is where it is now): the main level, a device output's level (the top
+    /// row's boxes), or a crosspoint (cue output n reaches device output n at 0 dB until routed
+    /// otherwise). A level ticked to fade starts there, so ticking one changes nothing until it is
+    /// moved.
+    static func level(of patch: JSONValue, _ slot: LevelSet.Slot) -> Double {
+        func index(_ n: Double?) -> Int? { n.map { Int($0) } }
+        switch slot {
+        case .master:
+            return patch["master_db"]?.doubleValue ?? 0
+        case .output(let d):
+            let entry = patch["device_outputs"]?.arrayValue?.first { index($0["device_output"]?.doubleValue) == d }
+            return entry?["level_db"]?.doubleValue ?? 0
+        case .cross(let o, let d):
+            let entry = patch["crosspoints"]?.arrayValue?.first {
+                index($0["output"]?.doubleValue) == o && index($0["device_output"]?.doubleValue) == d
+            }
+            return entry?["db"]?.doubleValue ?? (o == d ? 0 : LevelText.silence)
+        }
+    }
+}

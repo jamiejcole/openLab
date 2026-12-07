@@ -30,9 +30,10 @@ const V1_EXAMPLE: &str = include_str!("../../../fixtures/show/v1-example.openlab
 const V0_EXAMPLE: &str = include_str!("../../../fixtures/show/v0-example.openlab");
 
 /// The current example as an older fixture migrates to: the same show without its stages,
-/// Video cues and Target cue, with every cue output unnamed and no patch crosspoints or device-output levels,
-/// which only the current version's example has (optional keys and a new cue kind; no migration
-/// adds them), and its Fade on the curve its older curve name (logarithmic) becomes.
+/// Video cues and Target cue, with every cue output unnamed, no patch crosspoints or device-output levels
+/// and no Fade or Reset aimed at a patch, which only the current version's example has (optional
+/// keys and a new cue kind; no migration adds them), and its Fade on the curve its older curve
+/// name (logarithmic) becomes.
 fn example_older() -> Workspace {
     let mut ws = load_show(EXAMPLE).unwrap().workspace;
     for cue in ws.cue_lists.iter_mut().flat_map(|l| l.cues.iter_mut()) {
@@ -46,6 +47,18 @@ fn example_older() -> Workspace {
             *curve = FadeCueCurve::like(FadeCurve::Logarithmic);
             **geometry = FadeGeometry::default();
             **path = FadePath::default();
+        }
+        match &mut cue.kind {
+            CueKind::Fade { patch_levels, .. } => **patch_levels = PatchFadeLevels::default(),
+            CueKind::Reset {
+                target_type,
+                target_patch,
+                ..
+            } => {
+                *target_type = TargetType::Cue;
+                *target_patch = None;
+            }
+            _ => {}
         }
     }
     ws.stages.clear();
@@ -154,6 +167,13 @@ fn golden_fixture_loads_cleanly_and_covers_every_cue_kind_and_group_mode() {
     modes.dedup();
     assert_eq!(modes.len(), 5);
     assert_eq!(loaded.workspace.stages.len(), 1, "the example has a stage");
+    let warp = loaded.workspace.stages[0].regions[0].warp.as_ref();
+    assert_eq!(
+        warp.map(|w| w.points[3]),
+        Some([800_000, 150_000]),
+        "a warped region"
+    );
+    assert_eq!(loaded.workspace.routes[0].warp, WarpKind::Linear);
     let soloed: Vec<_> = loaded
         .workspace
         .patches
@@ -196,6 +216,31 @@ fn an_autosave_names_its_show_file_and_loads_as_the_same_workspace() {
 fn golden_fixture_is_in_canonical_form() {
     let loaded = load_show(EXAMPLE).unwrap();
     assert_eq!(save_show(&loaded.workspace).unwrap(), EXAMPLE);
+    // VID-09's keys are in it: a typed region blend, a stage gamma and a mask.
+    let stage = &loaded.workspace.stages[0];
+    assert_eq!(stage.blend_gamma, BlendGamma(1.2));
+    assert_eq!(stage.mask, Some(MediaRef::new("media/stage-mask.png")));
+    assert_eq!(
+        (stage.regions[1].blend.left, stage.regions[1].blend.bottom),
+        (120, 60)
+    );
+    assert!(loaded.warnings.is_empty());
+}
+
+/// A current-version show saved before the target-type key existed gets Option-T for it; a
+/// cleared key stays cleared.
+#[test]
+fn a_show_without_the_target_type_key_gets_option_t() {
+    let mut doc: serde_json::Value = serde_json::from_str(EXAMPLE).unwrap();
+    let keys = &mut doc["workspace"]["settings"]["hotkeys"];
+    keys.as_object_mut().unwrap().remove("cycle_target_type");
+    let loaded = load_show(&doc.to_string()).unwrap();
+    let key = loaded.workspace.settings.hotkeys.cycle_target_type.unwrap();
+    assert_eq!((key.key.as_str(), key.modifiers.alt), ("t", true));
+    assert!(!key.modifiers.command && !key.modifiers.shift && !key.modifiers.control);
+    doc["workspace"]["settings"]["hotkeys"]["cycle_target_type"] = serde_json::Value::Null;
+    let loaded = load_show(&doc.to_string()).unwrap();
+    assert_eq!(loaded.workspace.settings.hotkeys.cycle_target_type, None);
 }
 
 /// v3 had one passcode: it becomes the one row of the table with all rights, and No Passcode
@@ -1260,6 +1305,9 @@ fn fade_kind() -> impl Strategy<Value = CueKind> {
                     },
                     geometry: Box::new(geometry),
                     path: Default::default(),
+                    patch_levels: Default::default(),
+                    target_patch: None,
+                    target_type: Default::default(),
                 }
             },
         )
@@ -1318,7 +1366,11 @@ fn leaf_kind() -> impl Strategy<Value = CueKind> {
             target,
             load_to_time
         }),
-        target().prop_map(|target| CueKind::Reset { target }),
+        target().prop_map(|target| CueKind::Reset {
+            target,
+            target_patch: None,
+            target_type: Default::default()
+        }),
         (target(), any::<bool>(), any::<bool>(), any::<bool>()).prop_map(
             |(target, a, b, looping)| CueKind::Devamp {
                 target,
@@ -1553,7 +1605,7 @@ fn any_access() -> impl Strategy<Value = OscAccess> {
 }
 
 fn any_settings() -> impl Strategy<Value = WorkspaceSettings> {
-    let hotkeys = vec(option::of(hotkey()), 20).prop_map(|keys| {
+    let hotkeys = vec(option::of(hotkey()), 21).prop_map(|keys| {
         let [
             go,
             stop_all,
@@ -1575,7 +1627,8 @@ fn any_settings() -> impl Strategy<Value = WorkspaceSettings> {
             edit_post_wait,
             cycle_continue,
             toggle_flag,
-        ] = <[Option<Hotkey>; 20]>::try_from(keys).unwrap();
+            cycle_target_type,
+        ] = <[Option<Hotkey>; 21]>::try_from(keys).unwrap();
         TransportHotkeys {
             go,
             stop_all,
@@ -1597,6 +1650,7 @@ fn any_settings() -> impl Strategy<Value = WorkspaceSettings> {
             edit_post_wait,
             cycle_continue,
             toggle_flag,
+            cycle_target_type,
         }
     });
     (
@@ -1655,6 +1709,10 @@ fn any_settings() -> impl Strategy<Value = WorkspaceSettings> {
                     log_osc_in,
                     log_osc_out,
                     cue_list_row_size: Default::default(),
+                    open_cue: None,
+                    open_cue_on: false,
+                    close_cue: None,
+                    close_cue_on: false,
                 }
             },
         )
@@ -1890,6 +1948,14 @@ fn migrate_keys_to_v5(ws: &mut Workspace) {
     keys.edit_post_wait = Some(plain("w")).filter(|k| !taken.contains(k));
     keys.cycle_continue = Some(plain("c")).filter(|k| !taken.contains(k));
     keys.toggle_flag = Some(plain("f")).filter(|k| !taken.contains(k));
+    let option_t = Hotkey {
+        key: "t".into(),
+        modifiers: Modifiers {
+            alt: true,
+            ..Modifiers::default()
+        },
+    };
+    keys.cycle_target_type = Some(option_t).filter(|k| !taken.contains(k));
 }
 
 /// What a v3 file's `osc_passcode` becomes: none or empty is No Passcode with all rights
@@ -2368,6 +2434,10 @@ fn a_file_without_the_basics_and_triggers_keys_loads_with_their_defaults() {
         "log_osc_in",
         "log_osc_out",
         "cue_list_row_size",
+        "open_cue",
+        "open_cue_on",
+        "close_cue",
+        "close_cue_on",
     ] {
         doc["workspace"]["settings"]
             .as_object_mut()
@@ -2392,6 +2462,49 @@ fn a_file_without_the_basics_and_triggers_keys_loads_with_their_defaults() {
     // The show log records no OSC in or out until the operator asks (QLab starts with them off).
     assert!(!settings.log_osc_in && !settings.log_osc_out);
     assert_eq!(settings.cue_list_row_size, RowSize::Medium);
+    assert_eq!((settings.open_cue, settings.close_cue), (None, None));
+    assert!(!settings.open_cue_on && !settings.close_cue_on);
+}
+
+/// The open and close cues are saved with the show and come back as set, an unticked row keeping
+/// its cue. One naming a cue the file does not have loads cleared and off, and one ticked without
+/// a cue loads off, each with a warning in plain words, so the app never holds a cue it cannot find.
+#[test]
+fn the_open_and_close_cues_are_saved_and_a_missing_one_loads_cleared_with_a_warning() {
+    let mut loaded = load_show(EXAMPLE).unwrap();
+    let first = loaded.workspace.cue_lists[0].cues[0].id;
+    let s = &mut loaded.workspace.settings;
+    (s.open_cue, s.open_cue_on) = (Some(first), true);
+    (s.close_cue, s.close_cue_on) = (Some(first), false);
+    let text = save_show(&loaded.workspace).unwrap();
+    let again = load_show(&text).unwrap();
+    assert_eq!(again.warnings, vec![]);
+    let s = &again.workspace.settings;
+    assert_eq!((s.open_cue, s.open_cue_on), (Some(first), true));
+    assert_eq!((s.close_cue, s.close_cue_on), (Some(first), false));
+
+    let mut doc: serde_json::Value = serde_json::from_str(&text).unwrap();
+    doc["workspace"]["settings"]["open_cue"] = "00000000-0000-0000-0000-00000000dead".into();
+    doc["workspace"]["settings"]["close_cue"] = serde_json::Value::Null;
+    doc["workspace"]["settings"]["close_cue_on"] = true.into();
+    let bad = load_show(&doc.to_string()).unwrap();
+    let s = &bad.workspace.settings;
+    assert_eq!((s.open_cue, s.open_cue_on), (None, false));
+    assert_eq!((s.close_cue, s.close_cue_on), (None, false));
+    let words: Vec<String> = bad.warnings.iter().map(|w| w.to_string()).collect();
+    assert_eq!(
+        words,
+        vec![
+            "the open cue named a cue that is not in the workspace, so the open cue was turned \
+             off and cleared; choose another in Workspace Settings",
+            "the close cue was ticked without a cue, so it was turned off",
+        ]
+    );
+    doc["workspace"]["settings"]["open_cue"] = 7.into();
+    assert!(
+        load_show(&doc.to_string()).is_err(),
+        "a wrongly typed id refuses the file"
+    );
 }
 
 /// The cue list's row size is saved with the show: each size comes back as saved, and a value
@@ -2529,4 +2642,20 @@ fn a_fade_curve_and_its_audio_domain_survive_save_and_load() {
     let loaded = load_show(&save_show(&ws).unwrap()).unwrap();
     assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
     assert_eq!(loaded.workspace, ws);
+}
+
+/// A `show_mode` nested far deeper than any show (a damaged or crafted file) is refused or read
+/// as damage, never a crash: its raw text is checked apart from the model (RUSTSEC-2026-0650).
+#[test]
+fn a_show_mode_nested_too_deep_is_refused_without_a_crash() {
+    let nested = format!("{}{}", "[".repeat(100_000), "]".repeat(100_000));
+    let text = EXAMPLE.replacen(
+        "\"workspace\": {",
+        &format!("\"workspace\": {{\"show_mode\": {nested},"),
+        1,
+    );
+    assert_ne!(text, EXAMPLE, "the fixture's workspace key moved");
+    if let Ok(loaded) = load_show(&text) {
+        assert!(!loaded.workspace.show_mode);
+    }
 }

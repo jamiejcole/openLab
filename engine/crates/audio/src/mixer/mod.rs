@@ -18,7 +18,7 @@ use rtrb::{Consumer, RingBuffer};
 
 use crate::controller::MixerController;
 use crate::fade_shape::FadeShape;
-use crate::gain::{Fade, Param, Shapes};
+use crate::gain::{Curve, Fade, Param, Shapes};
 use crate::meter::{Meters, XrunNotifier};
 use crate::plan::{Slice, StreamLink};
 
@@ -26,7 +26,6 @@ use commands::{Outbox, Pending};
 use faults::{DisabledFlags, FaultLog, FaultWindow, Health, Stage, StageTracker};
 pub use faults::{DisabledUnits, FAULT_LIMIT, FAULT_WINDOW, FaultStage};
 use voice::Voice;
-pub use voice::{fade_out_level, fade_out_restart};
 
 /// Absolute time in frames at the device rate since the mixer started.
 pub type SampleTime = u64;
@@ -52,6 +51,11 @@ pub const PENDING_CAPACITY: usize = 4096;
 const EVENT_CAPACITY: usize = 1024;
 /// De-zipper length for gain changes without an explicit ramp.
 const DEZIP_SECONDS: f64 = 0.005;
+
+/// The frames a mixer at `sample_rate` takes to move a gain set at once (its de-zipper).
+pub fn dezip_frames(sample_rate: u32) -> u64 {
+    ((f64::from(sample_rate) * DEZIP_SECONDS).round() as u64).max(1)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MixerConfig {
@@ -141,28 +145,22 @@ pub enum GainTarget {
 }
 
 /// How a voice's integrated fades go beyond their lengths and curves: a shape of the cue's own
-/// to follow instead of the curves, and fades kept to the file rather than the voice's ends.
-/// The default follows the curves from the voice's first frame to its last.
+/// to follow instead of the curves, and where they lie in the file. The fades are a function of
+/// the file frame played (in the frames of the voice's table), on every pass: the fade-in rises
+/// from the table's first file frame, the fade-out falls to silence on the frame before its
+/// end (the end of the table's last entry, or `play_frames` without a table). A slice played
+/// again, or a loop, replays the fades of the frames it plays. The default follows the curves
+/// from those ends.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct FadeEnvelope {
-    /// Followed instead of the fades' curves: the fade-in its rising side, the fade-out (and a
-    /// fade-out restarted after a devamp or a moved end) its falling one.
+    /// Followed instead of the fades' curves: the fade-in its rising side, the fade-out its
+    /// falling one.
     pub shape: Option<FadeShape>,
-    /// Frames of the fade-in before the voice's first frame: it begins this far along.
+    /// File frames of the fade-in before the table's first: it is this far along there (a
+    /// voice taking over part way through, or a fade kept to the file rather than the trims).
     pub in_before: u64,
-    /// Frames of the fade-out after the voice's last frame: it ends this far short of silence.
+    /// File frames of the fade-out after the table's end: it ends this far short of silence.
     pub out_after: u64,
-}
-
-/// A built-in fade-out restarted part way (a devamp's jump or a moved end that changed its frames
-/// left, or a voice taking over from another on a plan of its own; [`fade_out_restart`]): from
-/// gain `from` it falls, on the fade-out's curve or the envelope's shape, to silence on the
-/// voice's last frame, over the last `len` frames (the voice's own, at its device's rate), so
-/// the gain never jumps. Before those frames, and while no end is known, it holds `from`.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Refade {
-    pub from: f32,
-    pub len: u64,
 }
 
 /// Everything needed to start a voice, including its complete initial routing, so a voice is
@@ -198,11 +196,6 @@ pub struct VoiceStart {
     /// the one it takes over from stops over as long. Never on the fades' own shape: the two
     /// sum to one.
     pub crossfade: Fade,
-    /// A voice taking over from another: its fade-out goes on from that voice's level without
-    /// a step, as the control thread works it out ([`fade_out_restart`], on the frame before the
-    /// swap read with [`fade_out_level`]), in this voice's own frames. `None`: the plain
-    /// fade-out.
-    pub refade: Option<Refade>,
     /// Slice table (AUD-12) for the frames after the skip; replaces `play_frames`, which must
     /// then be `None`. Empty = play `play_frames` once.
     pub slices: Vec<Slice>,
@@ -228,7 +221,6 @@ impl VoiceStart {
             fade_out: Fade::NONE,
             envelope: FadeEnvelope::default(),
             crossfade: Fade::NONE,
-            refade: None,
             slices: Vec::new(),
             link: None,
         }
@@ -288,6 +280,12 @@ pub enum CommandKind {
         device_output: u16,
         gain: f32,
     },
+    /// Many gains of one patch matrix ramp together over `frames` (> 0) on `curve`, or on a Fade
+    /// cue's `shape`, which the patch keeps in one of its own slots while a gain follows it (with
+    /// every slot followed the gains ramp on `curve`, and `Shared::shapeless_ramps` counts it):
+    /// a Fade cue aimed at the patch. Each gain starts from where it is. The box goes back on
+    /// the return queue.
+    RampPatch(Box<PatchRamp>),
     /// The patch matrix takes the gains its routing ramps towards at once: for a matrix just
     /// given to a doc, which nothing plays through yet, so a cue started on the same sample is
     /// heard at its level rather than faded in over the de-zipper.
@@ -356,6 +354,7 @@ pub(crate) enum Returned {
     Start(Box<VoiceStart>),
     Gains(Box<[(GainTarget, f32)]>),
     Shaped(Box<ShapedRamp>),
+    Patch(Box<PatchRamp>),
 }
 
 /// See [`CommandKind::ShapedRamp`].
@@ -365,6 +364,16 @@ pub struct ShapedRamp {
     pub gains: Box<[(GainTarget, f32)]>,
     pub frames: u64,
     pub shape: FadeShape,
+}
+
+/// See [`CommandKind::RampPatch`]: `(cue output, device output, gain)` entries of matrix `patch`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PatchRamp {
+    pub patch: u16,
+    pub gains: Box<[(u16, u16, f32)]>,
+    pub frames: u64,
+    pub curve: Curve,
+    pub shape: Option<FadeShape>,
 }
 
 /// A command on its way to the mixer: applied at sample `at` (or at the start of the next block
@@ -471,15 +480,6 @@ pub enum Event {
         at: SampleTime,
         disabled: bool,
     },
-    /// The voice's built-in fade-out from `at` on: restarted (`Some`, its frames the voice's
-    /// own) or plain. Sent for every [`CommandKind::EndAt`] a playing voice takes, changed or
-    /// not, and on every devamp jump into a later slice, so a voice taking over from it
-    /// ([`VoiceStart::refade`]) can go on with it.
-    Refaded {
-        voice: VoiceId,
-        at: SampleTime,
-        refade: Option<Refade>,
-    },
 }
 
 #[derive(Debug, Default)]
@@ -535,7 +535,12 @@ struct Patch {
     /// the matrix), and how many rows may hold one.
     peak: Vec<f32>,
     peak_rows: usize,
+    /// Fade cue curves gains of the matrix follow ([`CommandKind::RampPatch`]).
+    fade_shapes: Box<[Option<FadeShape>]>,
 }
+
+/// Fade cue curves one patch matrix keeps at once.
+const PATCH_SHAPES: usize = 2;
 
 impl Patch {
     /// Silence: every gain 0, the bus cleared.
@@ -548,6 +553,28 @@ impl Patch {
         self.dirty_rows = 0;
         self.peak.fill(0.0);
         self.peak_rows = 0;
+        self.fade_shapes.fill(None);
+    }
+
+    /// The slot of `fade_shapes` holding `shape`, put in a free one (no gain follows it) if
+    /// none does; `None` with every slot followed.
+    fn own_shape(&mut self, shape: &FadeShape) -> Option<u8> {
+        if let Some(i) = self
+            .fade_shapes
+            .iter()
+            .position(|s| s.as_ref() == Some(shape))
+        {
+            return u8::try_from(i).ok();
+        }
+        let gains = &self.gains;
+        let followed = |i: usize| {
+            gains
+                .iter()
+                .any(|g| g.shape().is_some_and(|s| usize::from(s) == i))
+        };
+        let free = (0..self.fade_shapes.len()).find(|&i| !followed(i))?;
+        *self.fade_shapes.get_mut(free)? = Some(*shape);
+        u8::try_from(free).ok()
     }
 
     /// Makes the patch live for this segment with at least `rows` bus rows cleared (the first
@@ -657,7 +684,7 @@ impl Mixer {
         if !(10..=60_000).contains(&lookahead_ms) {
             return Err(ConfigError::Lookahead);
         }
-        let dezip = ((f64::from(sample_rate) * DEZIP_SECONDS).round() as u64).max(1);
+        let dezip = dezip_frames(sample_rate);
         let lookahead = u64::from(sample_rate) * u64::from(lookahead_ms) / 1000;
 
         let (cmd_tx, cmd_rx) = RingBuffer::new(COMMAND_CAPACITY);
@@ -704,6 +731,7 @@ impl Mixer {
                     health: Health::OK,
                     peak: vec![0.0; cue_outputs],
                     peak_rows: 0,
+                    fade_shapes: vec![None; PATCH_SHAPES].into_boxed_slice(),
                 })
                 .collect(),
             out_health: vec![Health::OK; outs],

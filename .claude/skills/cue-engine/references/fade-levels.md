@@ -22,6 +22,15 @@ Audio levels, and a Video cue's picture values (below, "Picture values"). A Vide
 - A Fade that sets no level has static problem `nothing_to_fade`: broken like any cue with problems (GO/Start skip it, stop-target-when-done does not fire; timing and continue run). The target need not be set for it to show (`no_target` is listed first). Setting any one level fixes it.
 - Feedback never breaks a Fade cue (no voice). Control and Fade cues read target and settings when their action starts.
 
+### Aimed at a patch (CT-10, CT-15)
+QLab 5 manual pp. 119-121, 198-200, 681; source `patch_fade.rs`. A Fade or Reset whose `target_type` is `Patch` acts on its `target_patch` (`CueKind::target_patch`; `target()` is then `None`, and the cue target it keeps is `cue_target()`, used again when switched back).
+- A patch-aimed Fade moves the patch's **live levels**: master, cue-output levels, crosspoints and device-output levels (`PatchParam`) set in its `patch_levels`, absolute or (`relative`) by their dB, within the workspace limits.
+  - Each ramps from where the patch has it now (saved, or a live level) to the Fade's on the Fade's curve over its duration, as `Action::PatchRamp { patch, at, param, gain, frames, curve }` (`gain` linear; `None` = the saved level again). A crosspoint the patch does not list starts at 0 dB on the pair this machine maps (`mapped_channels`), else silent. Levels past the patch's outputs or 64 device outputs are left out.
+- The model's patch never changes: nothing is unsaved, and a reopened show plays at the saved levels. `patch_levels(patch, at)` gives each live level's gain now and its end, for the patch editor and tests; `live_patches()` lists the patches with any.
+- Timing, pause and resume, stop, panic, a re-timed duration, completion and the volume limits are a cue-level Fade's (`FadeRun::patch`), with the patch's last committed command in place of a voice's. Stop-target-when-done stops nothing. The Fade's own cue state is `running`; no cue becomes `fading`.
+- A live level stays where its Fade left it until: a **Reset aimed at the patch** (`reset_patch`: every live level back to saved at once, frames 0; a Fade still running on it lets go; nothing stops; the Reset is instant, like a cue-target Reset), **Reset All** (`reset_patches`), an **edit of that level's saved value** (`follow_patch_edits`: the edit takes it over, as a cue-level edit does; other live levels stay), or the **patch removed** (its live levels go).
+- Problems: no patch `no_target`; the patch missing `patch_missing { patch }`; a Fade with nothing in `patch_levels` `nothing_to_fade`; a Fade on a patch whose device is unavailable `device_unavailable` (the Reset is never broken by its device). The cue target's problems are not looked at while aimed at a patch. A Target cue cannot retarget a patch-aimed cue.
+
 ### Picture values (VID-05)
 - A Fade whose own target is a Video cue also moves the picture values its `geometry` ticks (opacity, position x and y, scale x and y; `FadeGeometry::targets`; and its turn, `FadeGeometry::turn_target`), as levels of the run: `LevelParam::Picture(PictureParam)`, one `Level` each in `Run::levels`, one `Ramp` action each (`gain` is the value).
   - The turn is the `Picture(Rotation)` level, its angle from 0 to the turn's degrees, with its `Turn` (base and axis) in `Level::turn`, sent as `Action::Picture { turn }` (skill `video`, Fade cues on pictures); a takeover begins a new turn from the orientation the old one has on `S`.
@@ -67,6 +76,11 @@ An edit of an Audio cue's levels (master, output levels and mutes, crosspoints a
 - One above the new maximum goes to the maximum over 10 ms and, if on its way lower, carries on from there to arrive where and when it was going.
 - A paused Fade's resume and a re-timed Fade's end are limited too.
 - None of this is the operator taking a level over: the Fade keeps its level, stop-target-when-done and auto-follow, and the sweep does not jump the voice to the cue's new level. Raising a limit (undo included) puts back the cue's own levels as an edit and leaves what a Fade holds.
+
+## Live fade preview (`preview_fade.rs`, Q1230-Q1234)
+- `CueEngine::set_live_fade_preview(on)` (per workspace, runtime only; `preview_seen` holds each Fade as last seen). After a call's level edits are followed, a Fade cue not running whose target, mode, levels or ticked picture values changed moves its playing target (a started, unbroken Audio, Video or Text cue, in a group too) to the Fade's absolute values: a linear `Ramp` of `EDIT_RAMP_SECONDS` per level, kept in `Run::levels` with no owner. Picture values go through `picture_moves`, no path.
+- A change of the workspace limits (and its undo) moves the baseline silently (`preview_limits`): its clamps of Fade levels are not edits. An undo of a Fade edit is previewed (Q1234).
+- Not previewed: relative Fades, Fades of a group, paths, a running Fade, a target that is not playing, switching the preview on, a new Fade cue. Work: one comparison per Fade cue, only on a model change with the preview on.
 
 ## Duck or boost others
 - A cue with `duck_others.enabled` ducks from its action start (after its pre-wait) while it is in its action and not broken (paused or fading out to a stop it still ducks): `others.rs`, `ducks` by ducking cue.
