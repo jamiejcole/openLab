@@ -2142,12 +2142,14 @@ fn shape(
     Ok(shape.is_valid().then_some(shape))
 }
 
-/// A slice's plays: `infiniteLoop` loops until devamped, else `playCount` (0 skips it).
+/// A slice's plays: `infiniteLoop` loops until devamped, else `playCount` (0 skips it, -1 is
+/// QLab's own number for looping without end).
 fn plays(ar: &Archive<'_>, f: &Fields<'_>) -> Result<PlayCount, QlabError> {
     if ar.boolean(f.get("infiniteLoop"))?.unwrap_or(false) {
         return Ok(PlayCount::Endless);
     }
     Ok(match num(ar, f, "playCount")? {
+        Some(-1) => PlayCount::Endless,
         Some(0) => PlayCount::Skip,
         Some(n) if n > 0 => PlayCount::from_stored(u32::try_from(n).unwrap_or(u32::MAX)),
         _ => PlayCount::ONCE,
