@@ -941,10 +941,15 @@ final class TimeLoopsTests: XCTestCase {
         let least = max(vc.view.fittingSize.width, 10)
         window.setContentSize(NSSize(width: least, height: 300))
         vc.view.layoutSubtreeIfNeeded()
-        func check(_ what: String, play: NSButton, loop: NSButton, count: NSTextField, mark: NSTextField) {
+        func check(
+            _ what: String, play: NSButton, loop: NSButton, count: NSTextField, mark: NSTextField,
+            in host: NSView? = nil
+        ) {
+            let host = host ?? vc.view
+            func frame(_ v: NSView) -> NSRect { host.convert(v.bounds, from: v) }
             let (p, l, c, m) = (frame(play), frame(loop), frame(count), frame(mark))
             for (name, f) in [("play", p), ("loop", l), ("count", c), ("mark", m)] {
-                XCTAssertTrue(vc.view.bounds.contains(f), "\(what) \(name) \(f) inside \(vc.view.bounds)")
+                XCTAssertTrue(host.bounds.contains(f), "\(what) \(name) \(f) inside \(host.bounds)")
             }
             XCTAssertGreaterThanOrEqual(c.minX, p.maxX - 1, "\(what): the count is right of Play, no overlap")
             XCTAssertGreaterThanOrEqual(m.minX, l.maxX - 1, "\(what): the mark is right of the loop choice")
@@ -961,12 +966,20 @@ final class TimeLoopsTests: XCTestCase {
         panel.show(cue: cue, kind: kind, duration: 10, media: .movie(track: nil))
         vc.view.layoutSubtreeIfNeeded()
         check("Video", play: panel.playRadio, loop: panel.loopRadio, count: panel.countField, mark: panel.loopMark)
-        vc.batchLoops.show(counts: [.times(2), .times(3)])
-        vc.tabView.selectTabViewItem(withIdentifier: "timeLoopsBatch")
-        vc.view.layoutSubtreeIfNeeded()
-        let b = vc.batchLoops
+        // The several-cue tab, hosted at the same width (its tab exists only for a several-cue selection).
+        let b = BatchPlayControls()
+        b.show(counts: [.times(2), .times(3)])
+        let host = NSView(frame: NSRect(x: 0, y: 0, width: least, height: 300))
+        b.view.translatesAutoresizingMaskIntoConstraints = false
+        host.addSubview(b.view)
+        NSLayoutConstraint.activate([
+            b.view.leadingAnchor.constraint(equalTo: host.leadingAnchor, constant: 12),
+            b.view.topAnchor.constraint(equalTo: host.topAnchor, constant: 12),
+        ])
+        host.layoutSubtreeIfNeeded()
         XCTAssertEqual(b.countField.stringValue, "", "mixed")
-        check("Several", play: b.playRadio, loop: b.loopRadio, count: b.countField, mark: b.loopMark)
+        check(
+            "Several", play: b.playRadio, loop: b.loopRadio, count: b.countField, mark: b.loopMark, in: host)
     }
 
     /// Flow: an Audio cue's tab has two choices in a column under Start and End, the count field beside the
