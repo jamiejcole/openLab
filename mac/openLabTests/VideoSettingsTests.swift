@@ -4134,8 +4134,10 @@ extension VideoSettingsTests {
         editor.selectRegion(index: 2)
         await editorSettled(sc, editor) { tab.canvas.message != nil }
         XCTAssertEqual(tab.canvas.message, String(format: loc("stageEditor.warp.noRoute"), "C"))
-        for c in [tab.centreXField, tab.columnsStepper, tab.stageSizeButton, tab.kindPopup, tab.linkMenu] as [NSControl]
-        {
+        for c in [
+            tab.centreXField, tab.columnsStepper, tab.rowsStepper, tab.stageSizeButton, tab.kindPopup, tab.linkMenu,
+            tab.guidesPopup,
+        ] as [NSControl] {
             XCTAssertFalse(c.isEnabled, "\(c.accessibilityIdentifier())")
         }
         let undo = rig.store.document?.undoName
@@ -4500,6 +4502,20 @@ extension VideoSettingsTests {
         let snapped = WarpGesture.snap(
             CGPoint(x: 0.252, y: 0.6), guides: (4, 4), within: CGSize(width: 0.01, height: 0.01))
         XCTAssertEqual(snapped, CGPoint(x: 0.25, y: 0.6))
+        // A 32 x 32 Perspective node dragged well past its neighbours: every mesh line stays on
+        // the raster (no line shoots off across the canvas).
+        var folded = RegionWarp.identity(columns: 32, rows: 32)
+        folded = WarpGesture.move(
+            folded, .perspective, point: folded.index(48, 48), to: CGPoint(x: 0.56, y: 0.56))
+        for p in folded.meshLines(.perspective).joined() {
+            XCTAssertTrue((-1e-9...1 + 1e-9).contains(p.x) && (-1e-9...1 + 1e-9).contains(p.y), "\(p)")
+        }
+        // Points on a fine mesh are drawn smaller so neighbours never touch; full size with room.
+        XCTAssertEqual(WarpCanvasView.pointSize(node: true, spacing: 100).radius, 4.5)
+        for spacing in [3.0, 5.0, 8.0, 12.0] as [CGFloat] {
+            let (radius, line) = WarpCanvasView.pointSize(node: true, spacing: spacing)
+            XCTAssertLessThan(2 * radius + line, spacing, "\(spacing)")
+        }
         // The commands match the protocol's fixtures.
         let mesh = Command.setRegionMeshSplits(
             stage: ModelID("00000000-0000-0000-0000-000000000080"), ModelID("00000000-0000-0000-0000-0000000000a0"),

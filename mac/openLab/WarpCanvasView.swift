@@ -119,6 +119,25 @@ final class WarpCanvasView: NSView {
         return regions[s].warp.editable(kind)
     }
 
+    /// The radius a point is drawn at and its outline's width, for points `spacing` apart on the
+    /// canvas: full size where there is room, smaller on a fine mesh so neighbours never run into
+    /// a solid band.
+    static func pointSize(node: Bool, spacing: CGFloat) -> (radius: CGFloat, line: CGFloat) {
+        let full: CGFloat = node ? 4.5 : 3
+        let radius = min(full, max(1, spacing * 0.3))
+        return (radius, min(1.5, radius * 0.4))
+    }
+
+    /// How far apart the selected region's shown points lie on the canvas, unwarped.
+    var pointSpacing: CGFloat {
+        guard let s = selected, regions.indices.contains(s) else { return 0 }
+        let warp = regions[s].warp
+        let per: CGFloat = kind == .bezier ? 3 : 1
+        let route = routeFrame
+        return min(
+            route.width / (CGFloat(warp.columns) * per), route.height / (CGFloat(warp.rows) * per))
+    }
+
     override func draw(_ dirtyRect: NSRect) {
         NSBezierPath.clip(bounds)
         if let message {
@@ -135,7 +154,9 @@ final class WarpCanvasView: NSView {
         guard route.width > 0 else { return }
         NSColor(white: 0.5, alpha: 1).setFill()
         route.fill()
-        // The regions, the selected one last (on top).
+        // The regions, the selected one last (on top), never past the route's raster.
+        NSGraphicsContext.saveGraphicsState()
+        NSBezierPath.clip(route)
         let order = regions.indices.filter { $0 != selected } + (selected.map { [$0] } ?? [])
         for i in order where regions.indices.contains(i) {
             let r = regions[i]
@@ -152,6 +173,7 @@ final class WarpCanvasView: NSView {
             shape.lineWidth = 1
             shape.stroke()
         }
+        NSGraphicsContext.restoreGraphicsState()
         // The guidelines and the route's border, over the regions.
         let dashes = NSBezierPath()
         for c in 1..<max(guides.columns, 1) {
@@ -188,6 +210,7 @@ final class WarpCanvasView: NSView {
         mark.lineWidth = 1
         mark.stroke()
         let linked = Set(warp.linked)
+        let spacing = pointSpacing
         if kind == .bezier {
             // Each handle joined to the node of its cell corner nearest it.
             let joins = NSBezierPath()
@@ -205,7 +228,7 @@ final class WarpCanvasView: NSView {
         }
         for i in shownPoints {
             let p = viewPoint(warp.points[i])
-            let radius: CGFloat = warp.isNode(i) ? 4.5 : 3
+            let (radius, line) = Self.pointSize(node: warp.isNode(i), spacing: spacing)
             let shape: NSBezierPath
             if linked.contains(i) {
                 shape = NSBezierPath()
@@ -221,7 +244,7 @@ final class WarpCanvasView: NSView {
             (i == selectedPoint ? NSColor.systemYellow : NSColor(white: 0.2, alpha: 0.6)).setFill()
             shape.fill()
             NSColor.systemYellow.setStroke()
-            shape.lineWidth = 1.5
+            shape.lineWidth = line
             shape.stroke()
         }
     }

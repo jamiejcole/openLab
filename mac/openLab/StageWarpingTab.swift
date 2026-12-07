@@ -283,7 +283,8 @@ final class StageWarpingTab: NSObject, NSTextFieldDelegate {
         }
         route = region?.route.flatMap { id in editor.routes.first { $0.id == id } }
         let all = [centreXField, centreYField, pointXField, pointYField] as [NSControl]
-        let controls = all + [columnsStepper, rowsStepper, stageSizeButton, routeSizeButton, kindPopup, linkMenu]
+        let controls =
+            all + [columnsStepper, rowsStepper, stageSizeButton, routeSizeButton, kindPopup, linkMenu, guidesPopup]
         guard let region, let index, let route, let (w, h) = routeSize else {
             shown = []
             heading.stringValue =
