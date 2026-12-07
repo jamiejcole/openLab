@@ -1125,6 +1125,9 @@
 "loadTime.nothing" = "No cue is standing by. Select a cue to stand it by.";
 "menu.tools.revealTarget" = "Show Cue’s File in Finder";
 "menu.tools.findMissingFiles" = "Find Missing Files…";
+"menu.tools.liveFadePreview" = "Live Fade Preview";
+"inspector.preview.tip.on" = "Live fade preview is on: edits to this Fade are heard and seen on its playing target. Click to turn it off.";
+"inspector.preview.tip.off" = "Live fade preview is off: edits to this Fade wait until it runs. Click to turn it on.";
 
 /* Find Missing Files (WS-03) */
 "missingFiles.title" = "Find Missing Files — %@";

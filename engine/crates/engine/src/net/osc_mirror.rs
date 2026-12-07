@@ -884,6 +884,7 @@ mod tests {
                 undo_name: None,
                 redo_name: None,
                 show_mode: false,
+                live_fade_preview: false,
             },
             workspace,
             cue_states: vec![],
@@ -1165,6 +1166,7 @@ mod tests {
             undo_name: None,
             redo_name: None,
             show_mode: false,
+            live_fade_preview: false,
         };
         assert_eq!(m.document(&doc(None, true)), Applied::Updates(vec![]));
         assert_eq!(m.document(&doc(Some("/a"), false)), Applied::Resync);

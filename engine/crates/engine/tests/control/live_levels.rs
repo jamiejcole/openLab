@@ -14,7 +14,8 @@
 
 use crate::show::*;
 use openlab_core::protocol::{
-    ClientMessage, Outcome, PatchLiveLevel, PatchLiveLevels, ServerMessage, TransportAction,
+    ClientMessage, Outcome, PatchLiveLevel, PatchLiveLevels, Request, ServerMessage,
+    TransportAction,
 };
 use openlab_core::{
     Command, Crosspoint, CueKind, CueLevels, CueProperty, CueState, FadeCurve, FadeLevels,
@@ -231,6 +232,156 @@ fn a_master_edit_during_a_fade_ends_the_fade_and_is_heard() {
     let x = s.channel(0);
     assert!(x[at + EDIT..].iter().all(|&v| v == 0.0));
     assert!(max_jump(&x[at - 100..]) <= ramp_step(LEVEL, 0.0));
+}
+
+/// Sets the live fade preview of the show's workspace.
+fn preview(s: &mut OfflineShow, on: bool) {
+    let id = s.request_id();
+    let replies = s.send(ClientMessage::Request {
+        id,
+        request: Request::SetLiveFadePreview { on },
+    });
+    assert!(replies.iter().all(|m| !matches!(
+        m,
+        ServerMessage::Result {
+            outcome: Outcome::Error(_),
+            ..
+        }
+    )));
+}
+
+/// Edits Fade cue `n`'s master level as its Levels tab does; returns the sample it is dated on.
+fn set_fade_master(s: &mut OfflineShow, n: u128, db: f64) -> usize {
+    let mut kind = s
+        .control()
+        .workspace()
+        .find_cue(id(n))
+        .unwrap()
+        .kind
+        .clone();
+    let CueKind::Fade { levels, .. } = &mut kind else {
+        panic!("not a fade");
+    };
+    levels.master_db = Some(db);
+    send_edit(
+        s,
+        Command::SetCueProperty {
+            id: id(n),
+            property: CueProperty::Kind { value: kind },
+        },
+    )
+}
+
+/// Live fade preview on, an Audio cue playing: a level changed in its Fade is heard on the
+/// playing cue within the edit ramp, with no click, and the Fade does not run.
+#[test]
+fn preview_on_a_fade_edit_is_heard_on_the_playing_target() {
+    let mut s = long_show(vec![master_fade(2, 1, 8000, -20.0)]);
+    preview(&mut s, true);
+    go(&mut s);
+    s.run(800);
+    s.take_outbound();
+    let at = set_fade_master(&mut s, 2, -12.0);
+    s.run(400);
+    heard_edit(&s, 0, at, LEVEL, LEVEL * db_to_gain(-12.0), at + 300);
+    assert_eq!(s.control().engine().state(id(2)), CueState::Idle);
+    assert_eq!(s.control().engine().state(id(1)), CueState::Running);
+    // Another edit moves it on from where it is.
+    let at = set_fade_master(&mut s, 2, -3.0);
+    s.run(400);
+    heard_edit(
+        &s,
+        0,
+        at,
+        LEVEL * db_to_gain(-12.0),
+        LEVEL * db_to_gain(-3.0),
+        at + 300,
+    );
+}
+
+/// Lowering the workspace maximum clamps an idle Fade's level, and its undo puts it back: the
+/// playing target is not moved by either. An undo of an edit of the Fade is heard as an edit.
+#[test]
+fn preview_on_a_limit_change_and_its_undo_leave_the_target_and_an_undo_of_a_fade_edit_is_heard() {
+    let mut s = long_show(vec![master_fade(2, 1, 8000, 6.0)]);
+    preview(&mut s, true);
+    go(&mut s);
+    s.run(800);
+    let before = s.channel(0)[600];
+    let rid = s.request_id();
+    s.send(ClientMessage::Command {
+        id: rid,
+        command: Box::new(Command::SetWorkspaceSetting {
+            setting: openlab_core::WorkspaceSetting::OutputMaxDb { value: 0.0 },
+        }),
+        coalesce: None,
+    });
+    s.run(800);
+    let id = s.request_id();
+    s.send(ClientMessage::Undo { id });
+    s.run(800);
+    let x = s.channel(0);
+    assert!(
+        x[1000..].iter().all(|&v| near(v, before)),
+        "the target never moved"
+    );
+    // A Fade edit and its undo are both heard.
+    let at = set_fade_master(&mut s, 2, -12.0);
+    s.run(400);
+    heard_edit(&s, 0, at, LEVEL, LEVEL * db_to_gain(-12.0), at + 300);
+    let id = s.request_id();
+    let at = s.now() as usize;
+    s.send(ClientMessage::Undo { id });
+    s.run(400);
+    assert!(near(s.channel(0)[at + EDIT + 100], LEVEL * db_to_gain(6.0)));
+}
+
+/// Preview off: the same edit leaves the playing cue alone; running the Fade applies it.
+#[test]
+fn preview_off_a_fade_edit_is_not_heard_until_the_fade_runs() {
+    let mut s = long_show(vec![master_fade(2, 1, 800, -20.0)]);
+    go(&mut s);
+    s.run(800);
+    set_fade_master(&mut s, 2, -12.0);
+    s.run(800);
+    assert!(s.channel(0)[200..1500].iter().all(|&v| near(v, LEVEL)));
+    start(&mut s, 2);
+    s.run(1200);
+    let x = s.channel(0);
+    let end = x[x.len() - 1];
+    assert!(near(end, LEVEL * db_to_gain(-12.0)), "{end}");
+}
+
+/// Preview on, the target not playing: the edit is stored and nothing is heard or started.
+#[test]
+fn preview_on_an_edit_with_the_target_stopped_is_stored_and_silent() {
+    let mut s = long_show(vec![master_fade(2, 1, 800, -20.0)]);
+    preview(&mut s, true);
+    set_fade_master(&mut s, 2, -12.0);
+    s.run(800);
+    assert_eq!(s.control().engine().state(id(1)), CueState::Idle);
+    assert!(s.channel(0).iter().all(|&v| v == 0.0));
+    let CueKind::Fade { levels, .. } = &s.control().workspace().find_cue(id(2)).unwrap().kind
+    else {
+        panic!()
+    };
+    assert_eq!(levels.master_db, Some(-12.0));
+}
+
+/// Preview on, the Fade itself running: an edit of it does not step the sound.
+#[test]
+fn preview_on_editing_the_running_fade_makes_no_jump() {
+    let mut s = long_show(vec![master_fade(2, 1, 8000, -20.0)]);
+    preview(&mut s, true);
+    start(&mut s, 1);
+    s.run(800);
+    start(&mut s, 2);
+    s.run(2000);
+    let at = set_fade_master(&mut s, 2, -40.0);
+    s.run(800);
+    let x = s.channel(0);
+    // The fade went on along its own ramp: the largest step is its slope, not an edit's.
+    assert!(max_jump(&x[at - 100..at + 600]) < 0.001);
 }
 
 #[test]

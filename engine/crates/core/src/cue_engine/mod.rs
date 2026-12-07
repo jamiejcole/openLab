@@ -22,6 +22,7 @@ mod patch_fade;
 mod playhead;
 mod playlist_mark;
 mod preview;
+mod preview_fade;
 mod rng;
 mod run;
 mod second;
@@ -123,6 +124,10 @@ pub struct CueEngine {
     /// follows the edits (stops deleted cues, moves playheads) and recounts the chain limit.
     /// Without it those passes are skipped unless the outline changed: see `model_changed`.
     model_dirty: bool,
+    /// Live fade preview: `Some` while it is on, with each Fade cue as last seen (`preview_fade.rs`).
+    preview_seen: Option<BTreeMap<CueId, preview_fade::Seen>>,
+    /// The workspace limits as the preview last saw them.
+    preview_limits: Option<LevelLimits>,
     /// Cues being previewed (see `preview.rs`); apart from the show's runs.
     previews: BTreeMap<CueId, Preview>,
     /// Groups being previewed and the audio cues inside them that their preview plays still.
@@ -212,6 +217,8 @@ impl CueEngine {
             problems: broken::Problems::default(),
             panic: None,
             model_dirty: true,
+            preview_seen: None,
+            preview_limits: None,
             previews: BTreeMap::new(),
             group_previews: BTreeMap::new(),
             panicked_previews: Vec::new(),
@@ -382,6 +389,7 @@ impl CueEngine {
             let tightened = self.follow_limits(&mut cx);
             self.follow_level_edits(tightened, &mut cx);
             self.follow_patch_edits(&mut cx);
+            self.follow_fade_preview(&mut cx);
         }
         self.apply(input, &mut cx);
         self.drain(&mut cx);

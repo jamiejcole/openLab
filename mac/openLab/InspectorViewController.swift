@@ -216,6 +216,7 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
     /// Sends a transport action (set by the window controller).
     var onTransport: ((TransportAction) -> Void)?
     private var connectionSub: AnyCancellable?
+    private var liveFadeSub: AnyCancellable?
 
     /// Show Mode (SM-01): every control is read-only and every edit path refuses, so a stray key
     /// or click during a performance cannot change the show.
@@ -669,6 +670,9 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         }
         connectionSub = store.$connectionState.sink { [weak self] state in  // willSet: use the emitted value
             MainActor.assumeIsolated { self?.updatePreviewButton(connected: state == .connected) }
+        }
+        liveFadeSub = store.$liveFadePreview.sink { [weak self] on in
+            MainActor.assumeIsolated { self?.showLiveFadePreview(on) }
         }
         // The output-format line follows the devices the engine has open (willSet: use the emitted
         // value); a device coming or going also moves the patches' devices.
@@ -1231,10 +1235,28 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         onChooseFile?(cue.id)
     }
 
+    /// A Fade's Preview buttons stand for the workspace's live fade preview (QLab 5 manual pp. 199,
+    /// 246): off they show a red outline and a cross, on they are plain.
+    func showLiveFadePreview(_ on: Bool) {
+        for button in [fadePreviewButton, fadeGeometry.previewButton] {
+            button.image = on ? nil : NSImage(systemSymbolName: "xmark", accessibilityDescription: nil)
+            button.imagePosition = on ? .noImage : .imageLeading
+            button.wantsLayer = true
+            button.layer?.borderColor = NSColor.systemRed.cgColor
+            button.layer?.borderWidth = on ? 0 : 1.5
+            button.layer?.cornerRadius = 5
+            button.toolTip = loc(on ? "inspector.preview.tip.on" : "inspector.preview.tip.off")
+            button.setAccessibilityValue(on ? "1" : "0")
+        }
+    }
+
     @objc func previewClicked() {
         guard let id = cue?.id else { return }
-        // A Fade's preview runs it on its target now; the playhead stays where it is.
-        if cue?.kindType == "fade" { return onTransport?(.start(cue: id)) ?? () }
+        // A Fade's Preview button is the live fade preview switch; it runs nothing.
+        if cue?.kindType == "fade" {
+            store.setLiveFadePreview(!store.liveFadePreview)
+            return
+        }
         onTransport?(store.previewing.contains(id) ? .stopPreview(cue: id) : .preview(cue: id))
     }
 

@@ -452,6 +452,14 @@ pub enum Request {
     SetShowMode {
         on: bool,
     },
+    /// Turns the connection's workspace's live fade preview on or off: while it is on, an edit
+    /// of a Fade cue is at once heard (levels) and seen (picture values) on its target when the
+    /// target is playing (QLab 5 manual p. 151). The engine keeps it per open workspace, off at
+    /// open, not saved in the show file and no undo step; it reports it in `document`.
+    /// Answers `ok` with no data. Workspace-bound.
+    SetLiveFadePreview {
+        on: bool,
+    },
     /// Sets (`mapping`) or clears (`mapping` null or absent) where the connection's workspace's
     /// `patch` plays on this machine (WS-07). Stored in the machine settings under this
     /// workspace's id, not in the show file. The device must be one `list_devices` names, there

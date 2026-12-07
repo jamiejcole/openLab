@@ -315,6 +315,7 @@ impl Ws {
                 undo_name: None,
                 redo_name: None,
                 show_mode: false,
+                live_fade_preview: false,
             },
             states: HashMap::new(),
             playhead: None,

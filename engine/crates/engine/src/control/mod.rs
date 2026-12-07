@@ -1386,6 +1386,7 @@ impl Doc {
             undo_name: self.history.undo_name(),
             redo_name: self.history.redo_name(),
             show_mode: self.show_mode,
+            live_fade_preview: self.model.engine().live_fade_preview(),
         }
     }
 
@@ -1612,6 +1613,7 @@ fn request_name(r: &Request) -> &'static str {
         Request::ListPatchMappings => "list_patch_mappings",
         Request::SequenceSpan { .. } => "sequence_span",
         Request::SetShowMode { .. } => "set_show_mode",
+        Request::SetLiveFadePreview { .. } => "set_live_fade_preview",
         Request::SetPatchMapping { .. } => "set_patch_mapping",
         Request::LogTail { .. } => "log_tail",
         Request::SetOutputOverrides { .. } => "set_output_overrides",

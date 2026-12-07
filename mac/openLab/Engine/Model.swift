@@ -343,6 +343,8 @@ struct DocumentState: Hashable, Sendable, Decodable {
     var redoName: String?
     /// The engine holds this workspace in Show Mode (SM-07 sleep hold); absent means false.
     var showMode: Bool
+    /// The engine holds the workspace's live fade preview on (docs/protocol.md `document`); absent means false.
+    var liveFadePreview: Bool
     enum CodingKeys: String, CodingKey {
         case path, dirty
         case canUndo = "can_undo"
@@ -350,6 +352,7 @@ struct DocumentState: Hashable, Sendable, Decodable {
         case undoName = "undo_name"
         case redoName = "redo_name"
         case showMode = "show_mode"
+        case liveFadePreview = "live_fade_preview"
     }
 
     init(from decoder: Decoder) throws {
@@ -361,6 +364,7 @@ struct DocumentState: Hashable, Sendable, Decodable {
         undoName = try c.decodeIfPresent(String.self, forKey: .undoName)
         redoName = try c.decodeIfPresent(String.self, forKey: .redoName)
         showMode = try c.decodeIfPresent(Bool.self, forKey: .showMode) ?? false
+        liveFadePreview = try c.decodeIfPresent(Bool.self, forKey: .liveFadePreview) ?? false
     }
 }
 
