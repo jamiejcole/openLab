@@ -14,25 +14,35 @@ extension AppController {
     // MARK: Open cue
 
     /// Queues the open cue of the workspace `doc`, just opened. The queue holds one at a time, in the
-    /// order the workspaces opened; the open itself has returned and nothing waits for it.
+    /// order the workspaces opened; the open itself has returned and nothing waits for it. The wait for
+    /// the show holds neither this controller (and with it every window it made) nor, once the workspace
+    /// closes, its store: closing it cancels the task (`dropWindow`).
     func startOpenCue(of doc: ModelID, skipped: Bool) {
+        guard let store = session.stores[doc] else { return }
+        let id = ObjectIdentifier(store)
         let before = openCueChain
-        openCueChain = Task { [weak self] in
+        let (scheduler, timeout) = (scheduler, timeout)
+        let task = Task { [weak self, weak store] in
             await before?.value
-            await self?.runOpenCue(of: doc, skipped: skipped)
+            guard !Task.isCancelled, let store else { return }
+            let arrived = await Self.modelArrived(store, scheduler: scheduler, timeout: timeout)
+            guard !Task.isCancelled, let self else { return }
+            await self.runOpenCue(of: doc, store: store, arrived: arrived, skipped: skipped)
+            self.openCueWaits[id] = nil
         }
+        openCueWaits[id] = task
+        openCueChain = task
     }
 
-    private func runOpenCue(of doc: ModelID, skipped: Bool) async {
-        guard let store = session.stores[doc] else { return }
+    private func runOpenCue(of doc: ModelID, store: WorkspaceStore, arrived: Bool, skipped: Bool) async {
+        guard session.stores[doc] === store else { return }
         func notify(_ text: String, _ error: Bool) {
             controllers[ObjectIdentifier(store)]?.quietNotice(text, error: error)
         }
-        guard await modelArrived(store) else {
+        guard arrived else {
             // Still open but its show never came: whether it has an open cue cannot be known, so say
             // that nothing was started rather than leave the operator expecting a cue.
-            if session.stores[doc] === store { notify(loc("openCue.noModel"), true) }
-            return
+            return notify(loc("openCue.noModel"), true)
         }
         let state = store.startCue(.open)
         guard state != .off else { return }
@@ -47,18 +57,18 @@ extension AppController {
             return
         }
         // The workspace may have been closed while the question was up.
-        guard session.stores[doc] === store else { return }
+        guard session.stores[doc] === store, !Task.isCancelled else { return }
         if case .failure(let e) = await store.transport(.start(cue: cue)) {
             notify(String(format: loc("openCue.failed"), number, describe(e)), true)
         }
     }
 
     /// The model arrives with the snapshot, a moment after the open returns. Bounded: an engine that
-    /// does not answer must not leave the open cue waiting for ever.
-    private func modelArrived(_ store: WorkspaceStore) async -> Bool {
+    /// does not answer must not leave the open cue waiting for ever. Cancelled when the bound passes or
+    /// the caller is cancelled, so the wait does not hold the store after it closes.
+    private static func modelArrived(_ store: WorkspaceStore, scheduler: Scheduler, timeout: Double) async -> Bool {
         if store.model != nil { return true }
-        // Cancelled when the bound passes, so the wait does not hold the store after it closes.
-        let arrived: Bool? = await bounded(cancelOnTimeout: true) {
+        let arrived: Bool? = await bounded(scheduler: scheduler, timeout: timeout, cancelOnTimeout: true) {
             for await model in store.$model.values where model != nil { return true }
             return false
         }

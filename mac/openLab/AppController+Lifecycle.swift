@@ -244,32 +244,52 @@ extension AppController {
     /// `op`'s result, or nil if it has not finished within `timeout`. The timer holds only the gate,
     /// never this controller, and is cancelled once `op` answers: a timer outliving the close kept
     /// the controller, and with it every workspace window it had made, until it ran out.
-    /// `cancelOnTimeout`: `op` is cancelled when the bound passes, for a wait that would otherwise
-    /// go on holding what it watches (a closed workspace's store) for as long as the app runs.
+    /// `cancelOnTimeout`: `op` is cancelled when the bound passes, or when the caller is cancelled, for
+    /// a wait that would otherwise go on holding what it watches (a closed workspace's store).
     func bounded<T: Sendable>(cancelOnTimeout: Bool = false, _ op: @escaping @MainActor () async -> T) async -> T? {
+        await Self.bounded(scheduler: scheduler, timeout: timeout, cancelOnTimeout: cancelOnTimeout, op)
+    }
+
+    /// `bounded` without this controller, for a wait that must not hold it. A cancelled caller gets nil
+    /// at once.
+    static func bounded<T: Sendable>(
+        scheduler: Scheduler, timeout: Double, cancelOnTimeout: Bool = false,
+        _ op: @escaping @MainActor () async -> T
+    ) async -> T? {
         let gate = Gate<T>()
-        let (scheduler, timeout) = (scheduler, timeout)
-        return await withCheckedContinuation { (cont: CheckedContinuation<T?, Never>) in
-            gate.cont = cont
-            let timer = Task { @MainActor in
-                try? await scheduler.sleep(seconds: timeout)
-                guard !Task.isCancelled else { return }
-                gate.finish(nil)
-                if cancelOnTimeout { gate.op?.cancel() }
+        return await withTaskCancellationHandler {
+            await withCheckedContinuation { (cont: CheckedContinuation<T?, Never>) in
+                gate.cont = cont
+                if Task.isCancelled { return gate.stop(cancelOp: cancelOnTimeout) }
+                let timer = Task { @MainActor in
+                    try? await scheduler.sleep(seconds: timeout)
+                    guard !Task.isCancelled else { return }
+                    gate.stop(cancelOp: cancelOnTimeout)
+                }
+                gate.timer = timer
+                gate.op = Task { @MainActor in
+                    gate.finish(await op())
+                    timer.cancel()
+                }
             }
-            gate.op = Task { @MainActor in
-                gate.finish(await op())
-                timer.cancel()
-            }
+        } onCancel: {
+            Task { @MainActor in gate.stop(cancelOp: cancelOnTimeout) }
         }
     }
 
-    @MainActor private final class Gate<T: Sendable> {
+    @MainActor private final class Gate<T: Sendable>: Sendable {
         var cont: CheckedContinuation<T?, Never>?
         var op: Task<Void, Never>?
+        var timer: Task<Void, Never>?
         func finish(_ value: T?) {
             cont?.resume(returning: value)
             cont = nil
+        }
+        /// Ends the wait with nil: the bound passed or the caller was cancelled.
+        func stop(cancelOp: Bool) {
+            finish(nil)
+            timer?.cancel()
+            if cancelOp { op?.cancel() }
         }
     }
 

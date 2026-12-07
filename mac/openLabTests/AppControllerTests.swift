@@ -5780,6 +5780,47 @@ final class AppControllerTests: XCTestCase {
         XCTAssertNil(heldStore, "the wait on the cue let go of the closed workspace")
     }
 
+    /// A workspace with an open cue is closed before its show arrives: the wait for the show ends with the
+    /// close, without its bound passing, and lets go of the workspace's store and of the app's windows
+    /// at once; nothing is started.
+    func testAWorkspaceClosedBeforeItsShowArrivesIsReleasedAtOnce() throws {
+        weak var heldStore: WorkspaceStore?
+        weak var heldWindow: NSWindow?
+        drained { [self] in
+            let url = try demoCopy(["open_cue": .string(intro.raw), "open_cue_on": .bool(true)])
+            engine.forgetSent()
+            engine.holdSnapshots = true
+            let before = Set(app.windows.keys)
+            await app.openWorkspace(url: url)
+            await assertEventually("the window opened") { self.app.windows.count == before.count + 1 }
+            let doc = try XCTUnwrap(Set(app.windows.keys).subtracting(before).first)
+            heldStore = app.session.stores[doc]
+            heldWindow = app.windows[doc]?.window
+            XCTAssertNil(heldStore?.model, "the show has not arrived")
+            XCTAssertEqual(app.openCueWaits.count, 1, "the open cue waits for the show")
+            let closed = await app.closeWorkspace(doc)
+            XCTAssertTrue(closed)
+            XCTAssertTrue(app.openCueWaits.isEmpty, "the close ended the wait")
+            let chain = app.openCueChain
+            let done = Counter()
+            Task {
+                await chain?.value
+                done.count = 1
+            }
+            // No bound is fired: the close alone ends the wait.
+            await assertEventually("the wait ended without its bound") { done.count == 1 }
+            engine.holdSnapshots = false
+            engine.releaseResults()
+            await settle()
+            XCTAssertEqual(starts(of: intro), 0, "nothing was started")
+        }
+        for _ in 0..<500 where heldStore != nil || heldWindow != nil {
+            autoreleasepool { _ = RunLoop.current.run(mode: .default, before: Date(timeIntervalSinceNow: 0.01)) }
+        }
+        XCTAssertNil(heldStore, "the closed workspace's store is let go")
+        XCTAssertNil(heldWindow, "and its window")
+    }
+
     /// The engine never sends the show of a workspace just opened: the wait for its open cue gives up at
     /// the bound, and the footer and the log say no open cue was started.
     func testAnOpenCueWhoseShowNeverArrivesIsGivenUpWithANotice() async throws {
