@@ -7754,6 +7754,9 @@ fn a_fade_cue_fades_a_video_cues_sound() {
                 mode: Default::default(),
                 geometry: Default::default(),
                 path: Default::default(),
+                patch_levels: Default::default(),
+                target_patch: None,
+                target_type: Default::default(),
             },
         )
     };
@@ -9445,6 +9448,9 @@ fn picture_fade(
             mode,
             geometry: Box::new(geometry),
             path: Default::default(),
+            patch_levels: Default::default(),
+            target_patch: None,
+            target_type: Default::default(),
         },
     )
 }

@@ -30,9 +30,10 @@ const V1_EXAMPLE: &str = include_str!("../../../fixtures/show/v1-example.openlab
 const V0_EXAMPLE: &str = include_str!("../../../fixtures/show/v0-example.openlab");
 
 /// The current example as an older fixture migrates to: the same show without its stages,
-/// Video cues and Target cue, with every cue output unnamed and no patch crosspoints or device-output levels,
-/// which only the current version's example has (optional keys and a new cue kind; no migration
-/// adds them), and its Fade on the curve its older curve name (logarithmic) becomes.
+/// Video cues and Target cue, with every cue output unnamed, no patch crosspoints or device-output levels
+/// and no Fade or Reset aimed at a patch, which only the current version's example has (optional
+/// keys and a new cue kind; no migration adds them), and its Fade on the curve its older curve
+/// name (logarithmic) becomes.
 fn example_older() -> Workspace {
     let mut ws = load_show(EXAMPLE).unwrap().workspace;
     for cue in ws.cue_lists.iter_mut().flat_map(|l| l.cues.iter_mut()) {
@@ -46,6 +47,18 @@ fn example_older() -> Workspace {
             *curve = FadeCueCurve::like(FadeCurve::Logarithmic);
             **geometry = FadeGeometry::default();
             **path = FadePath::default();
+        }
+        match &mut cue.kind {
+            CueKind::Fade { patch_levels, .. } => **patch_levels = PatchFadeLevels::default(),
+            CueKind::Reset {
+                target_type,
+                target_patch,
+                ..
+            } => {
+                *target_type = TargetType::Cue;
+                *target_patch = None;
+            }
+            _ => {}
         }
     }
     ws.stages.clear();
@@ -1260,6 +1273,9 @@ fn fade_kind() -> impl Strategy<Value = CueKind> {
                     },
                     geometry: Box::new(geometry),
                     path: Default::default(),
+                    patch_levels: Default::default(),
+                    target_patch: None,
+                    target_type: Default::default(),
                 }
             },
         )
@@ -1318,7 +1334,11 @@ fn leaf_kind() -> impl Strategy<Value = CueKind> {
             target,
             load_to_time
         }),
-        target().prop_map(|target| CueKind::Reset { target }),
+        target().prop_map(|target| CueKind::Reset {
+            target,
+            target_patch: None,
+            target_type: Default::default()
+        }),
         (target(), any::<bool>(), any::<bool>(), any::<bool>()).prop_map(
             |(target, a, b, looping)| CueKind::Devamp {
                 target,

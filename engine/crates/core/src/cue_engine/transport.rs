@@ -110,6 +110,8 @@ impl CueEngine {
                 }
             }
         }
+        // Every output patch's saved levels again (QLab 5 manual pp. 97-98).
+        self.reset_patches(cx);
         self.continued.clear();
         self.random_cycles.clear();
         // Every Target cue's change is undone (QLab 5 manual pp. 97-98, 686).

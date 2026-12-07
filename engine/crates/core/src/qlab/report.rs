@@ -62,7 +62,7 @@ pub enum QlabUnsupportedReason {
     Cart,
     /// A Network cue sending something other than an OSC message.
     NetworkMessage,
-    /// A Fade or Reset cue aimed at a patch or audio map instead of a cue.
+    /// A Fade or Reset cue aimed at an audio map instead of a cue or a patch.
     PatchTarget,
     /// The cue's data could not be read.
     Damaged,

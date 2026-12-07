@@ -984,6 +984,9 @@ fn routing_beyond_128_outputs_or_64_channels_is_dropped() {
         mode: Default::default(),
         geometry: Default::default(),
         path: Default::default(),
+        patch_levels: Default::default(),
+        target_patch: None,
+        target_type: Default::default(),
     };
     let mut ws = workspace(vec![cue(1, a), cue(2, f)]);
     ws.patches = vec![patch(1, 128)];
@@ -1057,6 +1060,9 @@ fn repeated_crosspoints_and_gang_members_are_removed() {
         mode: Default::default(),
         geometry: Default::default(),
         path: Default::default(),
+        patch_levels: Default::default(),
+        target_patch: None,
+        target_type: Default::default(),
     };
     let mut ws = workspace(vec![cue(1, a), cue(2, f)]);
     let repeated = |n, field, count| warning(n, IssueKind::DuplicateEntries { field, count });
@@ -2296,4 +2302,89 @@ fn a_text_cue_on_a_missing_stage_loads_with_a_warning() {
         loaded.warnings,
         vec![warning(1, IssueKind::StageMissing { stage: stage_id(1) })]
     );
+}
+
+/// A Fade and a Reset aimed at a patch (CT-10, CT-15): saved and reopened they keep their patch,
+/// also after the patch is renamed; a patch the file lacks warns and the cue keeps its id; a
+/// target type the file cannot read warns and loads aimed at a cue; patch levels past their
+/// limits are cut back with a warning.
+#[test]
+fn a_patch_aimed_fade_and_reset_load_and_save_and_bad_values_warn() {
+    let mut f = fade(1);
+    if let CueKind::Fade {
+        target_type,
+        target_patch,
+        patch_levels,
+        ..
+    } = &mut f
+    {
+        *target_type = TargetType::Patch;
+        *target_patch = Some(patch_id(1));
+        patch_levels.master_db = Some(-6.0);
+    }
+    let r = CueKind::Reset {
+        target: None,
+        target_type: TargetType::Patch,
+        target_patch: Some(patch_id(1)),
+    };
+    let mut ws = workspace(vec![sound(1), cue(2, f), cue(3, r)]);
+    ws.patches[0].name = "Renamed".into();
+    let loaded = load_show(&show_text(&ws)).unwrap();
+    assert_eq!(loaded.warnings, vec![]);
+    assert_eq!(
+        loaded.workspace, ws,
+        "renamed or not, the patch is found by its id"
+    );
+    let kind = |w: &Workspace, n| w.find_cue(cue_id(n)).unwrap().kind.clone();
+    assert_eq!(kind(&loaded.workspace, 2).target_patch(), Some(patch_id(1)));
+    assert_eq!(kind(&loaded.workspace, 3).target_patch(), Some(patch_id(1)));
+
+    // The patch gone: each cue on it warns, keeps its id (shown broken) and loads.
+    let mut gone = ws.clone();
+    gone.patches[0].id = patch_id(5);
+    let loaded = load_show(&show_text(&gone)).unwrap();
+    assert_eq!(
+        loaded.warnings,
+        vec![
+            warning(1, IssueKind::PatchMissing { patch: patch_id(1) }),
+            warning(2, IssueKind::PatchMissing { patch: patch_id(1) }),
+            warning(3, IssueKind::PatchMissing { patch: patch_id(1) }),
+        ]
+    );
+    assert_eq!(kind(&loaded.workspace, 2).target_patch(), Some(patch_id(1)));
+
+    // A target type name the file format does not have: aimed at its cue, with a warning.
+    let mut doc: serde_json::Value = serde_json::from_str(&show_text(&ws)).unwrap();
+    doc["workspace"]["cue_lists"][0]["cues"][1]["kind"]["target_type"] = "map".into();
+    let loaded = load_show(&doc.to_string()).unwrap();
+    assert_eq!(
+        loaded.warnings,
+        vec![warning(
+            2,
+            IssueKind::InvalidValue {
+                field: "target_type"
+            }
+        )]
+    );
+    assert_eq!(kind(&loaded.workspace, 2).target(), Some(cue_id(1)));
+    assert_eq!(kind(&loaded.workspace, 2).target_patch(), None);
+    // Saved again, it reloads with no warning.
+    let again = load_show(&show_text(&loaded.workspace)).unwrap();
+    assert_eq!(again.warnings, vec![]);
+
+    // Levels past their limits: cut back, with a warning.
+    let mut doc: serde_json::Value = serde_json::from_str(&show_text(&ws)).unwrap();
+    let levels = &mut doc["workspace"]["cue_lists"][0]["cues"][1]["kind"]["patch_levels"];
+    levels["master_db"] = serde_json::json!(90.0);
+    levels["output_db"] = serde_json::Value::Array(vec![serde_json::json!(-3.0); 200]);
+    let loaded = load_show(&doc.to_string()).unwrap();
+    assert!(!loaded.warnings.is_empty());
+    assert!(loaded.warnings.iter().all(|w| w.cue_id == Some(cue_id(2))));
+    let CueKind::Fade { patch_levels, .. } = kind(&loaded.workspace, 2) else {
+        panic!("not a fade");
+    };
+    assert!(patch_levels.master_db.unwrap() <= 12.0);
+    assert!(patch_levels.output_db.len() <= 128);
+    let again = load_show(&show_text(&loaded.workspace)).unwrap();
+    assert_eq!(again.warnings, vec![]);
 }

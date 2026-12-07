@@ -561,6 +561,23 @@
                 "merge": 0.5,
                 "smooth": true,
                 "loop": true
+              },
+              "patch_levels": {
+                "master_db": -6.0,
+                "output_db": [
+                  null,
+                  -3.0
+                ],
+                "crosspoints": [
+                  {
+                    "output": 0,
+                    "device_output": 1,
+                    "db": -10.0
+                  }
+                ],
+                "device_output_db": [
+                  -2.0
+                ]
               }
             }
           },
@@ -960,7 +977,9 @@
             },
             "kind": {
               "type": "reset",
-              "target": "00000000-0000-0000-0000-000000000002"
+              "target": "00000000-0000-0000-0000-000000000002",
+              "target_type": "patch",
+              "target_patch": "00000000-0000-0000-0000-000000000001"
             }
           },
           {

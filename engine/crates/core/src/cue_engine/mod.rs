@@ -18,6 +18,7 @@ mod level;
 mod live_levels;
 mod operations;
 mod others;
+mod patch_fade;
 mod playhead;
 mod playlist_mark;
 mod preview;
@@ -39,6 +40,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 pub use level::{
     EDIT_RAMP_SECONDS, LevelParam, LevelRamp, curve_shape, db_to_gain, ramp_gain, ramp_value,
 };
+pub use patch_fade::PatchParam;
 pub use preview::{PREVIEW_RUN_BASE, PREVIEW_STOP_FADE_SECONDS};
 pub use time::*;
 pub use timers::{Timer, TimerProgress};
@@ -88,6 +90,8 @@ pub struct CueEngine {
     played: BTreeSet<CueId>,
     /// Each Playlist group's next child, as last reported (`playlist_mark.rs`).
     playlist_marks: BTreeMap<CueId, CueId>,
+    /// Output patches' live levels, set by Fade cues aimed at them (`patch_fade.rs`).
+    patch_live: BTreeMap<crate::model::PatchId, patch_fade::PatchLive>,
     /// Ducks and boosts in force, by the cue doing them (`others.rs`).
     ducks: BTreeMap<CueId, others::Duck>,
     /// Some voice may play at a duck gain other than 1.0: `sync_ducks` has work while this is
@@ -196,6 +200,7 @@ impl CueEngine {
             random_cycles: BTreeMap::new(),
             played: BTreeSet::new(),
             playlist_marks: BTreeMap::new(),
+            patch_live: BTreeMap::new(),
             ducks: BTreeMap::new(),
             duck_live: false,
             duck_held: 0,
@@ -376,6 +381,7 @@ impl CueEngine {
         if follow_edits {
             let tightened = self.follow_limits(&mut cx);
             self.follow_level_edits(tightened, &mut cx);
+            self.follow_patch_edits(&mut cx);
         }
         self.apply(input, &mut cx);
         self.drain(&mut cx);
@@ -409,6 +415,7 @@ impl CueEngine {
                 level.start = level.start.min(now);
             }
         }
+        self.patch_clock_went_back(now);
     }
 
     /// Safety net: ends groups left running with no busy child (see `sweep_groups`) and carries

@@ -745,7 +745,7 @@ pub struct CueLevels {
 
 impl CueKind {
     /// Puts every level this cue holds within `limits`. Whether anything changed. A Fade's
-    /// levels are left alone unless `fades` (they are changes in dB when the Fade targets a
+    /// levels for a cue target are left alone unless `fades` (they are changes in dB when the Fade targets a
     /// Group, which a limit on levels does not apply to; the cue engine limits the result).
     pub fn clamp_levels(&mut self, limits: LevelLimits, fades: bool) -> bool {
         let mut changed = false;
@@ -764,10 +764,18 @@ impl CueKind {
                     levels.crosspoints.iter_mut().for_each(|c| set(&mut c.db));
                 }
             }
-            Self::Fade { levels, .. } if fades => {
-                levels.master_db.iter_mut().for_each(&mut set);
-                levels.output_db.iter_mut().flatten().for_each(&mut set);
-                levels.crosspoints.iter_mut().for_each(|c| set(&mut c.db));
+            Self::Fade {
+                levels,
+                patch_levels,
+                ..
+            } => {
+                if fades {
+                    levels.master_db.iter_mut().for_each(&mut set);
+                    levels.output_db.iter_mut().flatten().for_each(&mut set);
+                    levels.crosspoints.iter_mut().for_each(|c| set(&mut c.db));
+                }
+                // A patch's levels, whatever the cue target is.
+                patch_levels.each_mut(&mut set);
             }
             _ => {}
         }
@@ -803,6 +811,64 @@ pub enum FadeMode {
     Absolute,
     /// Each level moves by the Fade's dB from where it is when the Fade starts.
     Relative,
+}
+
+/// What a Fade or Reset cue acts on (QLab 5 manual pp. 119-121): a cue, or an output patch of
+/// the workspace. Absent in a file: a cue.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TargetType {
+    #[default]
+    Cue,
+    Patch,
+    /// What a file or a command holds that is neither; validation makes it `cue` with a
+    /// warning. Never written.
+    #[serde(other, skip_serializing)]
+    Invalid,
+}
+
+impl TargetType {
+    /// The value written when absent.
+    pub fn is_cue(&self) -> bool {
+        *self == Self::Cue
+    }
+}
+
+/// The levels a Fade cue aimed at an output patch moves the patch to, as the patch editor's
+/// routing matrix holds them: its master, each cue output's level, each crosspoint (cue output
+/// to device output, 0-based) and each device output's level. Only what is set is faded; mutes
+/// are never changed by a fade.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct PatchFadeLevels {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub master_db: Option<f64>,
+    /// Indexed by the patch's cue output; `None` leaves that output alone.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub output_db: Vec<Option<f64>>,
+    /// Listed crosspoints fade to their `db`; unlisted ones are left alone.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub crosspoints: Vec<crate::model::PatchCrosspoint>,
+    /// Indexed by device output; `None` leaves that output alone.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub device_output_db: Vec<Option<f64>>,
+}
+
+impl PatchFadeLevels {
+    /// Whether no level is set (`skip_serializing_if`).
+    pub fn is_empty(&self) -> bool {
+        self.master_db.is_none()
+            && self.output_db.iter().all(Option::is_none)
+            && self.crosspoints.is_empty()
+            && self.device_output_db.iter().all(Option::is_none)
+    }
+
+    /// Every level set, as dB to change (`clamp_levels`).
+    fn each_mut(&mut self, mut f: impl FnMut(&mut f64)) {
+        self.master_db.iter_mut().for_each(&mut f);
+        self.output_db.iter_mut().flatten().for_each(&mut f);
+        self.crosspoints.iter_mut().for_each(|c| f(&mut c.db));
+        self.device_output_db.iter_mut().flatten().for_each(&mut f);
+    }
 }
 
 /// How a Group starts its children (CT-22).
@@ -878,6 +944,16 @@ pub enum CueKind {
         /// file: the default line, off.
         #[serde(default)]
         path: Box<crate::fade_path::FadePath>,
+        /// A cue (`target`) or an output patch (`target_patch`). The other one is kept, so
+        /// switching back finds it again.
+        #[serde(default, skip_serializing_if = "TargetType::is_cue")]
+        target_type: TargetType,
+        /// The patch it fades while `target_type` is `patch`; `None` = not set.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target_patch: Option<PatchId>,
+        /// The levels it moves a patch target to.
+        #[serde(default, skip_serializing_if = "PatchFadeLevels::is_empty")]
+        patch_levels: Box<PatchFadeLevels>,
     },
     Group {
         mode: GroupMode,
@@ -903,6 +979,11 @@ pub enum CueKind {
     },
     Reset {
         target: Option<CueId>,
+        /// As a Fade's: a cue, or an output patch whose levels a Fade changed.
+        #[serde(default, skip_serializing_if = "TargetType::is_cue")]
+        target_type: TargetType,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        target_patch: Option<PatchId>,
     },
     Devamp {
         target: Option<CueId>,
@@ -1042,7 +1123,7 @@ impl CueKind {
             | Self::Stop { target, .. }
             | Self::Pause { target }
             | Self::Load { target, .. }
-            | Self::Reset { target }
+            | Self::Reset { target, .. }
             | Self::Devamp { target, .. }
             | Self::GoTo { target, .. }
             | Self::Arm { target }
@@ -1077,15 +1158,49 @@ impl CueKind {
         )
     }
 
-    /// The target of a targeting kind, if one is set.
+    /// The cue target of a targeting kind, if one is set. `None` for a Fade or Reset aimed at a
+    /// patch: the cue it keeps for switching back acts on nothing.
     pub fn target(&self) -> Option<CueId> {
+        if self.target_type() == TargetType::Patch {
+            return None;
+        }
+        self.cue_target()
+    }
+
+    /// What a Fade or Reset cue is aimed at; `cue` for every other kind.
+    pub fn target_type(&self) -> TargetType {
+        match self {
+            Self::Fade { target_type, .. } | Self::Reset { target_type, .. } => *target_type,
+            _ => TargetType::Cue,
+        }
+    }
+
+    /// The patch a Fade or Reset cue aimed at a patch acts on, if one is set.
+    pub fn target_patch(&self) -> Option<PatchId> {
+        match self {
+            Self::Fade {
+                target_type: TargetType::Patch,
+                target_patch,
+                ..
+            }
+            | Self::Reset {
+                target_type: TargetType::Patch,
+                target_patch,
+                ..
+            } => *target_patch,
+            _ => None,
+        }
+    }
+
+    /// The cue a targeting kind holds, whatever its target type.
+    pub fn cue_target(&self) -> Option<CueId> {
         match self {
             Self::Fade { target, .. }
             | Self::Start { target }
             | Self::Stop { target, .. }
             | Self::Pause { target }
             | Self::Load { target, .. }
-            | Self::Reset { target }
+            | Self::Reset { target, .. }
             | Self::Devamp { target, .. }
             | Self::GoTo { target, .. }
             | Self::Arm { target }

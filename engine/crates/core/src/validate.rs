@@ -12,7 +12,7 @@ use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::hash::Hash;
 
-use crate::cue::{Cue, FadeLevels, FadeSpec, GroupMode, Hotkey};
+use crate::cue::{Cue, FadeLevels, FadeSpec, GroupMode, Hotkey, PatchFadeLevels, TargetType};
 use crate::cue::{
     CueKind, CueLevels, LevelLimits, MAX_CHANNELS, MAX_CUE_OUTPUTS, MAX_DB, MAX_DEVICE_OUTPUTS,
     MAX_SLICE_MARKERS, MAX_TIME, OUTPUT_MAX_DB_RANGE, OUTPUT_MIN_DB_RANGE, OscArg, PlayCount,
@@ -1040,14 +1040,13 @@ impl Checker {
                 let CueKind::Fade { target, .. } = &cue.kind else {
                     return;
                 };
-                if !fade_holds_levels(*target, &groups) {
-                    return;
-                }
+                // Its levels for a patch always are levels.
+                let fades = fade_holds_levels(*target, &groups);
                 let id = cue.id;
-                if cue.kind.clamp_levels(no_floor, true) {
+                if cue.kind.clamp_levels(no_floor, fades) {
                     self.warn(Some(id), IssueKind::InvalidLevel { field: "levels" });
                 }
-                if cue.kind.clamp_levels(limits, true) {
+                if cue.kind.clamp_levels(limits, fades) {
                     self.below_minimum = true;
                 }
             });
@@ -1477,8 +1476,12 @@ impl Checker {
                 levels,
                 geometry,
                 path,
+                target_type,
+                patch_levels,
                 ..
             } => {
+                self.target_type(id, target_type);
+                self.patch_fade_levels(id, patch_levels);
                 self.time(id, "duration", duration);
                 // Too many points: cut; values and settings within range (too few is a problem
                 // of the cue, `path_too_short`, not a repair).
@@ -1580,10 +1583,10 @@ impl Checker {
                     }
                 }
             }
+            CueKind::Reset { target_type, .. } => self.target_type(id, target_type),
             CueKind::Group { .. }
             | CueKind::Start { .. }
             | CueKind::Pause { .. }
-            | CueKind::Reset { .. }
             | CueKind::Devamp { .. }
             | CueKind::GoTo { .. }
             | CueKind::Arm { .. }
@@ -1777,6 +1780,61 @@ impl Checker {
         self.duplicates(id, "levels.gangs", duplicates);
     }
 
+    /// A target type the file names that openLab has not (an audio map's, or garbage): a cue.
+    fn target_type(&mut self, id: Option<CueId>, target_type: &mut TargetType) {
+        if *target_type == TargetType::Invalid {
+            *target_type = TargetType::Cue;
+            self.warn(
+                id,
+                IssueKind::InvalidValue {
+                    field: "target_type",
+                },
+            );
+        }
+    }
+
+    /// A patch-aimed Fade's levels: each a level, the outputs and crosspoints within what a patch
+    /// can have, each pair at most once and sorted as a patch's own crosspoints are.
+    fn patch_fade_levels(&mut self, id: Option<CueId>, levels: &mut PatchFadeLevels) {
+        let limits = std::mem::replace(
+            &mut self.limits,
+            LevelLimits {
+                max_db: MAX_DB,
+                min_db: SILENCE_DB,
+            },
+        );
+        if let Some(db) = &mut levels.master_db {
+            self.level(id, "patch_levels.master_db", db);
+        }
+        let outputs = MAX_CUE_OUTPUTS as usize;
+        let extra = levels.output_db.len().saturating_sub(outputs);
+        levels.output_db.truncate(outputs);
+        self.count(id, "patch_levels.output_db", extra);
+        for db in levels.output_db.iter_mut().flatten() {
+            self.level(id, "patch_levels.output_db", db);
+        }
+        let devices = MAX_DEVICE_OUTPUTS as usize;
+        let extra = levels.device_output_db.len().saturating_sub(devices);
+        levels.device_output_db.truncate(devices);
+        self.count(id, "patch_levels.device_output_db", extra);
+        for db in levels.device_output_db.iter_mut().flatten() {
+            self.level(id, "patch_levels.device_output_db", db);
+        }
+        let dropped = retain_counted(&mut levels.crosspoints, |c| {
+            c.output < MAX_CUE_OUTPUTS && c.device_output < MAX_DEVICE_OUTPUTS
+        });
+        self.count(id, "patch_levels.crosspoints", dropped);
+        let duplicates = dedupe(&mut levels.crosspoints, PatchCrosspoint::key);
+        self.duplicates(id, "patch_levels.crosspoints", duplicates);
+        if !levels.crosspoints.is_sorted_by_key(PatchCrosspoint::key) {
+            levels.crosspoints.sort_by_key(PatchCrosspoint::key);
+        }
+        for crosspoint in &mut levels.crosspoints {
+            self.level(id, "patch_levels.crosspoints.db", &mut crosspoint.db);
+        }
+        self.limits = limits;
+    }
+
     fn fade_levels(&mut self, id: Option<CueId>, levels: &mut FadeLevels) {
         // A Fade aimed at a Group holds changes in dB, not levels, and which it is is known once
         // every cue is in shape: `fades_within_limits` applies the limits to the others.
@@ -1885,6 +1943,11 @@ impl Checker {
         for list in &workspace.cue_lists {
             visit(&list.cues, &mut |cue| {
                 let id = Some(cue.id);
+                if let Some(patch) = cue.kind.target_patch()
+                    && !patches.contains(&patch)
+                {
+                    self.warn(id, IssueKind::PatchMissing { patch });
+                }
                 if let Some(target) = cue.kind.target() {
                     match by_id.get(&target) {
                         _ if target == cue.id => self.warn(id, IssueKind::TargetSelf),
@@ -2099,7 +2162,12 @@ pub(crate) fn can_target(source: &CueKind, target: &CueKind) -> bool {
         ),
         // A Target cue retargets a cue that acts on a cue; a Fade's link to its target cannot
         // be swapped while it runs (QLab 5 manual p. 686).
-        CueKind::Target { .. } => target.has_target() && !matches!(target, CueKind::Fade { .. }),
+        // A Reset aimed at a patch acts on no cue.
+        CueKind::Target { .. } => {
+            target.has_target()
+                && !matches!(target, CueKind::Fade { .. })
+                && target.target_type() != TargetType::Patch
+        }
         _ => true,
     }
 }

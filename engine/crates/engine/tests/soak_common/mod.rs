@@ -296,6 +296,9 @@ pub fn build() -> Built {
                 mode: Default::default(),
                 geometry: Default::default(),
                 path: Default::default(),
+                patch_levels: Default::default(),
+                target_patch: None,
+                target_type: Default::default(),
             },
         ),
         cue(
@@ -317,7 +320,15 @@ pub fn build() -> Built {
                 load_to_time: 0.5,
             },
         ),
-        target(21, |t| CueKind::Reset { target: t }, 6),
+        target(
+            21,
+            |t| CueKind::Reset {
+                target: t,
+                target_patch: None,
+                target_type: Default::default(),
+            },
+            6,
+        ),
         target(22, |t| CueKind::Arm { target: t }, 5),
         target(23, |t| CueKind::Disarm { target: t }, 5),
         follow(

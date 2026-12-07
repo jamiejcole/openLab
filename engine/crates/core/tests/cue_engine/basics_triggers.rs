@@ -559,6 +559,8 @@ fn a_reset_cue_or_reset_of_a_group_brings_the_first_colour_back() {
             2,
             CueKind::Reset {
                 target: Some(id(1)),
+                target_patch: None,
+                target_type: Default::default(),
             },
         ),
         memo(3),

@@ -149,6 +149,9 @@ fn a_fade_cue_whose_target_changed_unsignalled_only_warns() {
         mode: Default::default(),
         geometry: Default::default(),
         path: Default::default(),
+        patch_levels: Default::default(),
+        target_patch: None,
+        target_type: Default::default(),
     };
     let ws = workspace(vec![
         cue(1, fade, 1.0),

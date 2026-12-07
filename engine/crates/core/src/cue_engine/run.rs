@@ -301,6 +301,8 @@ impl FadeRamp {
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct FadeRun {
     pub ramps: Vec<FadeRamp>,
+    /// Aimed at an output patch: the patch and the levels it ramps there.
+    pub patch: Option<super::patch_fade::PatchFadeRun>,
     /// The audio cues (and runs) it fades.
     pub targets: Vec<(CueId, u64)>,
     /// Stop this cue (the Fade's target) when the fade completes.

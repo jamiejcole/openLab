@@ -60,7 +60,14 @@ fn load_cue(n: u128, target: u128, time: f64) -> Cue {
 }
 
 fn reset_cue(n: u128, target: u128) -> Cue {
-    cue(n, CueKind::Reset { target: t(target) })
+    cue(
+        n,
+        CueKind::Reset {
+            target: t(target),
+            target_patch: None,
+            target_type: Default::default(),
+        },
+    )
 }
 
 fn goto_cue(n: u128, target: u128, then_go: bool) -> Cue {

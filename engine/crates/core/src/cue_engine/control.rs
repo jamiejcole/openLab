@@ -4,7 +4,7 @@
 //! act on their target as the operator would, at their action start; a Target cue gives its
 //! target a temporary target.
 
-use crate::cue::{Cue, CueKind, DevampMode, GroupMode};
+use crate::cue::{Cue, CueKind, DevampMode, GroupMode, TargetType};
 use crate::model::{CueId, CueListId};
 use crate::tree;
 
@@ -33,6 +33,17 @@ impl CueEngine {
         let Some(model) = ws.find_cue(cue) else {
             return;
         };
+        // A Reset aimed at an output patch puts its saved levels back.
+        if let CueKind::Reset {
+            target_type: TargetType::Patch,
+            ..
+        } = model.kind
+        {
+            return match model.kind.target_patch() {
+                Some(patch) => self.reset_patch(patch, at, cx),
+                None => cx.warn(EngineWarning::NoTarget { cue }),
+            };
+        }
         // A cue with target problems never reaches its action (see `broken.rs`), so these only
         // act when the static problems are out of date: a model change the binary did not
         // signal (`model_changed`) inside a cue or group. They are also how the types say "no

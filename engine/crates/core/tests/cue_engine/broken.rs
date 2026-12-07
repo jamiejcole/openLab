@@ -1212,6 +1212,9 @@ fn fade_with(n: u128, levels: FadeLevels, stop: bool) -> Cue {
             mode: Default::default(),
             geometry: Default::default(),
             path: Default::default(),
+            patch_levels: Default::default(),
+            target_patch: None,
+            target_type: Default::default(),
         },
     )
 }
