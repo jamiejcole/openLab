@@ -627,6 +627,8 @@ struct Doc {
     last_progress: Option<SampleTime>,
     /// The loaded cues' places the last progress message carried.
     last_loaded: Vec<LoadedPoint>,
+    /// The live patch levels the last progress message carried.
+    last_patch_levels: Vec<openlab_core::protocol::PatchLiveLevels>,
     /// Where the voices of cues a lost device left paused stood when it went (`progress`'s
     /// values): their time is shown as a paused voice's, the loop pass and file position
     /// included. Kept while the cue shows the mark.
@@ -1352,6 +1354,7 @@ impl Doc {
             resend_warnings: false,
             last_progress: None,
             last_loaded: Vec::new(),
+            last_patch_levels: Vec::new(),
             lost_progress: Vec::new(),
             meters_live: false,
             waveforms: waveforms::Waveforms::default(),

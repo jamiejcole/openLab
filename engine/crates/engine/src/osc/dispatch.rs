@@ -10,7 +10,7 @@ use std::ops::ControlFlow;
 use openlab_core::protocol::{ClientMessage, DocId, RequestId, TransportAction};
 use openlab_core::{
     Command, CueId, CueListId, CueProperty, FillStyle, MAX_CROP, MAX_CUE_LAYER, MAX_TIME,
-    NumberAssignment, OscAccess, OscRight, WorkspaceId,
+    NumberAssignment, OscAccess, OscRight, PatchId, TargetType, WorkspaceId,
 };
 use rosc::{OscMessage, OscType};
 use serde_json::{Map, Value, json};
@@ -158,6 +158,11 @@ pub enum CueField {
     CropRight,
     /// A Fade cue's path: smooth (true) or straight lines (QLab 5 manual p. 559).
     PathSmooth,
+    /// What a Fade or Reset cue acts on: 0 its cue target, 1 an output patch (QLab 5 manual
+    /// p. 570).
+    TargetMode,
+    /// The output patch a Fade or Reset cue aimed at a patch acts on, by unique id.
+    PatchTargetId,
 }
 
 /// What an accepted message asks the engine to do: the same inputs the UI sends.
@@ -263,6 +268,8 @@ impl CueField {
             Self::CropLeft => "cropLeft",
             Self::CropRight => "cropRight",
             Self::PathSmooth => "pathSmooth",
+            Self::TargetMode => "targetMode",
+            Self::PatchTargetId => "patchTargetID",
         }
     }
 }
@@ -495,6 +502,8 @@ pub const CUE_VERBS: &[Verb] = &[
     Verb::Field(CueField::CropLeft),
     Verb::Field(CueField::CropRight),
     Verb::Field(CueField::PathSmooth),
+    Verb::Field(CueField::TargetMode),
+    Verb::Field(CueField::PatchTargetId),
 ];
 
 /// Application-level addresses: answered by the engine, not a workspace, so never under
@@ -1075,6 +1084,18 @@ fn set_field(cue: CueId, field: CueField, args: &[OscType]) -> Option<Command> {
         CueField::CropLeft => crop("left")?,
         CueField::CropRight => crop("right")?,
         CueField::PathSmooth => kind_field("path", json!({ "smooth": flag_arg(arg)? })),
+        CueField::TargetMode => kind_field(
+            "target_type",
+            json!(match number_arg(arg)? {
+                0.0 => TargetType::Cue,
+                1.0 => TargetType::Patch,
+                _ => return None,
+            }),
+        ),
+        CueField::PatchTargetId => kind_field(
+            "target_patch",
+            json!(PatchId(Uuid::parse_str(&string_arg(arg)?).ok()?)),
+        ),
         // Read-only.
         CueField::UniqueId
         | CueField::IsLoaded

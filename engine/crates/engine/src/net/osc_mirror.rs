@@ -16,8 +16,8 @@ use openlab_core::protocol::{
     Delete, DocumentState, RuntimeChange, Snapshot, Upsert, WireCueState,
 };
 use openlab_core::{
-    Cue, CueId, CueKind, CueList, CueListId, FillStyle, OscAccess, OscRights, Workspace,
-    WorkspaceId,
+    Cue, CueId, CueKind, CueList, CueListId, FillStyle, OscAccess, OscRights, TargetType,
+    Workspace, WorkspaceId,
 };
 use serde_json::{Value, json};
 
@@ -640,6 +640,19 @@ impl OscShow for MirrorShow<'_> {
                 };
                 json!(path.smooth)
             }
+            CueField::TargetMode => match cue.kind.target_type() {
+                _ if !matches!(cue.kind, CueKind::Fade { .. } | CueKind::Reset { .. }) => {
+                    return None;
+                }
+                TargetType::Patch => json!(1),
+                TargetType::Cue | TargetType::Invalid => json!(0),
+            },
+            CueField::PatchTargetId => match &cue.kind {
+                CueKind::Fade { target_patch, .. } | CueKind::Reset { target_patch, .. } => {
+                    json!(target_patch.map(|p| upper(p.0)).unwrap_or_default())
+                }
+                _ => return None,
+            },
             geometry => {
                 let CueKind::Video { geometry: g, .. } = &cue.kind else {
                     return None;
@@ -682,6 +695,9 @@ impl OscShow for MirrorShow<'_> {
             | CueField::CropLeft
             | CueField::CropRight => matches!(cue.kind, CueKind::Video { .. }),
             CueField::PathSmooth => matches!(cue.kind, CueKind::Fade { .. }),
+            CueField::TargetMode | CueField::PatchTargetId => {
+                matches!(cue.kind, CueKind::Fade { .. } | CueKind::Reset { .. })
+            }
             _ => true,
         }
     }

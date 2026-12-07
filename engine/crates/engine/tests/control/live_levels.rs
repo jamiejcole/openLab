@@ -13,7 +13,9 @@
 //! what is heard.
 
 use crate::show::*;
-use openlab_core::protocol::{ClientMessage, Outcome, ServerMessage, TransportAction};
+use openlab_core::protocol::{
+    ClientMessage, Outcome, PatchLiveLevel, PatchLiveLevels, ServerMessage, TransportAction,
+};
 use openlab_core::{
     Command, Crosspoint, CueKind, CueLevels, CueProperty, CueState, FadeCurve, FadeLevels,
     GroupMode, OutputPatch, PatchId, PatchMapping, PatchOutput, TargetType, db_to_gain,
@@ -1458,6 +1460,14 @@ fn a_patch_fade_moves_the_sound_on_that_patch_and_no_other() {
     assert_eq!(s.control().workspace().patches[0].master_db, 0.0);
     assert_eq!(s.control().revision(), revision, "nothing is edited");
     assert!(!s.control().snapshot().document.dirty);
+    // The patch editor is told the level the patch is at (with progress, as it moves).
+    let live = last_patch_levels(&s.take_outbound());
+    assert_eq!(live.len(), 1);
+    assert_eq!(live[0].patch, patch_id());
+    match live[0].levels.as_slice() {
+        [PatchLiveLevel::Master { db }] => assert!((db + 6.0).abs() < 1e-4, "{db}"),
+        other => panic!("{other:?}"),
+    }
 
     // Checklist: a Reset aimed at the patch puts its saved level back at once; the cue plays on.
     let at = start(&mut s, 4) as usize;
@@ -1470,6 +1480,21 @@ fn a_patch_fade_moves_the_sound_on_that_patch_and_no_other() {
     assert!(max_jump(&main[at - 100..]) <= (LEVEL - g) / MOVE as f32 * 1.5 + 1e-6);
     assert_eq!(s.control().engine().state(id(1)), CueState::Running);
     assert!(!s.control().snapshot().document.dirty);
+    assert!(
+        last_patch_levels(&s.take_outbound()).is_empty(),
+        "saved levels again"
+    );
+}
+
+/// The live patch levels of the last progress message in `msgs`.
+fn last_patch_levels(msgs: &[ServerMessage]) -> Vec<PatchLiveLevels> {
+    msgs.iter()
+        .rev()
+        .find_map(|m| match m {
+            ServerMessage::Progress { patches, .. } => Some(patches.clone()),
+            _ => None,
+        })
+        .expect("a progress message")
 }
 
 /// A patch Fade stopped half way holds the patch where it is (as any Fade); Reset All puts its

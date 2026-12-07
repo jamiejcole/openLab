@@ -3819,3 +3819,49 @@ async fn crop_edges_sent_back_to_back_or_in_one_bundle_both_hold() {
     }
     real.stop();
 }
+
+/// Checklist (OSC part): a Fade or Reset cue's target type reads and writes as 0 for its cue and
+/// 1 for a patch (`targetMode`, QLab 5 manual p. 570), its patch by unique id
+/// (`patchTargetID`); another value, or a cue that is neither, gets an error and nothing changes.
+#[tokio::test]
+async fn an_osc_client_reads_and_writes_a_fade_or_resets_target_type_and_patch() {
+    let reset = CueKind::Reset {
+        target: Some(id(1)),
+        target_type: Default::default(),
+        target_patch: None,
+    };
+    let ws = workspace(vec![cue(1, CueKind::Memo), cue(2, reset)]);
+    let patch = ws.patches[0].id.0.to_string().to_uppercase();
+    let real = RealLoop::start(ws.clone()).await;
+    real.send(msg("/updates", vec![OscType::Int(1)])).await;
+    let updated = format!("/update/workspace/{}/cue_id/{}", ws_id(), id(2));
+    assert_eq!(real.read("2", "targetMode").await["data"], json!(0));
+    assert_eq!(real.read("2", "patchTargetID").await["data"], json!(""));
+    real.send(msg(
+        "/cue/2/patchTargetID",
+        vec![OscType::String(patch.clone())],
+    ))
+    .await;
+    real.recv_at(&updated).await;
+    real.send(msg("/cue/2/targetMode", vec![OscType::Int(1)]))
+        .await;
+    real.recv_at(&updated).await;
+    assert_eq!(real.read("2", "targetMode").await["data"], json!(1));
+    assert_eq!(real.read("2", "patchTargetID").await["data"], json!(patch));
+    for (number, field, arg) in [
+        ("2", "targetMode", OscType::Int(2)),
+        ("2", "patchTargetID", OscType::String("not an id".into())),
+        ("1", "targetMode", OscType::Int(1)),
+    ] {
+        real.send(msg(&format!("/cue/{number}/{field}"), vec![arg.clone()]))
+            .await;
+        let reply = body(&real.recv_at(&format!("/reply/cue/{number}/{field}")).await);
+        assert_eq!(reply["status"], json!("error"), "{number} {field} {arg:?}");
+    }
+    assert_eq!(real.read("2", "targetMode").await["data"], json!(1));
+    real.send(msg("/cue/2/targetMode", vec![OscType::Int(0)]))
+        .await;
+    real.recv_at(&updated).await;
+    assert_eq!(real.read("2", "targetMode").await["data"], json!(0));
+    real.stop();
+}

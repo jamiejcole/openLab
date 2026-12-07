@@ -1537,6 +1537,7 @@ fn fixtures() -> Vec<(String, Sample)> {
                 },
             ],
             waits: vec![],
+            patches: vec![],
         }),
     );
     // Loaded to a time: a Wait cue 4 s into its action, an Audio cue 2.5 s in at its file point.
@@ -1558,6 +1559,7 @@ fn fixtures() -> Vec<(String, Sample)> {
                 },
             ],
             waits: vec![],
+            patches: vec![],
         }),
     );
     // Pre-wait and post-wait countdowns; cue 12's Wait action runs beside its post-wait.
@@ -1584,6 +1586,39 @@ fn fixtures() -> Vec<(String, Sample)> {
                     remaining: 1.5,
                 },
             ],
+            patches: vec![],
+        }),
+    );
+    // A Fade cue aimed at patch 1 moves its master, an output, a crosspoint and a device output.
+    add(
+        "progress_patches",
+        server(ServerMessage::Progress {
+            items: vec![ProgressItem {
+                cue: cue_id(15),
+                elapsed: 1.0,
+                remaining: Some(2.0),
+                position: None,
+            }],
+            waits: vec![],
+            patches: vec![PatchLiveLevels {
+                patch: patch_id(1),
+                levels: vec![
+                    PatchLiveLevel::Master { db: -6.0 },
+                    PatchLiveLevel::Output {
+                        output: 1,
+                        db: -3.0,
+                    },
+                    PatchLiveLevel::Crosspoint {
+                        output: 0,
+                        device_output: 1,
+                        db: -120.0,
+                    },
+                    PatchLiveLevel::DeviceOutput {
+                        device_output: 0,
+                        db: 0.0,
+                    },
+                ],
+            }],
         }),
     );
     add(
@@ -3182,6 +3217,7 @@ fn progress_and_meters_are_sanitised_not_refused() {
             elapsed,
             remaining: remaining.unwrap_or(0.0),
         }],
+        patches: vec![],
     };
     let reread = |m: &ServerMessage| decode_server(&encode_server(m).unwrap()).unwrap();
     for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY, -0.001] {
@@ -3255,6 +3291,7 @@ fn progress_waits_are_optional_and_strict() {
         ServerMessage::Progress {
             items: vec![],
             waits: vec![],
+            patches: vec![],
         }
     );
     assert_eq!(encode_server(&decode_server(bare).unwrap()).unwrap(), bare);
@@ -5589,6 +5626,7 @@ fn a_partial_or_misspelt_key_map_is_bad_request() {
         "edit_post_wait",
         "cycle_continue",
         "toggle_flag",
+        "cycle_target_type",
     ];
     let all = |extra: &str| {
         let body: Vec<String> = keys.iter().map(|k| format!(r#""{k}":null"#)).collect();

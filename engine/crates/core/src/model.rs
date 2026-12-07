@@ -485,11 +485,26 @@ pub struct TransportHotkeys {
     pub cycle_continue: Option<Hotkey>,
     /// Flag or unflag it (`F`).
     pub toggle_flag: Option<Hotkey>,
+    /// Step a Fade or Reset cue between a cue and a patch target (Option-T). A file without it
+    /// (one saved before it existed) gets Option-T.
+    #[serde(default = "cycle_target_type_key")]
+    pub cycle_target_type: Option<Hotkey>,
+}
+
+/// Option-T, the default key that steps a Fade or Reset cue's target type.
+fn cycle_target_type_key() -> Option<Hotkey> {
+    Some(Hotkey {
+        key: "t".into(),
+        modifiers: Modifiers {
+            alt: true,
+            ..Modifiers::default()
+        },
+    })
 }
 
 impl TransportHotkeys {
     /// Every key with its field name (`"go"`, `"stop_all"`, ...), in declaration order.
-    pub fn slots(&self) -> [(&'static str, &Option<Hotkey>); 20] {
+    pub fn slots(&self) -> [(&'static str, &Option<Hotkey>); 21] {
         [
             ("go", &self.go),
             ("stop_all", &self.stop_all),
@@ -511,6 +526,7 @@ impl TransportHotkeys {
             ("edit_post_wait", &self.edit_post_wait),
             ("cycle_continue", &self.cycle_continue),
             ("toggle_flag", &self.toggle_flag),
+            ("cycle_target_type", &self.cycle_target_type),
         ]
     }
 
@@ -547,6 +563,7 @@ pub(crate) fn hotkey_field(name: &str) -> &'static str {
         "edit_post_wait" => "settings.hotkeys.edit_post_wait",
         "cycle_continue" => "settings.hotkeys.cycle_continue",
         "toggle_flag" => "settings.hotkeys.toggle_flag",
+        "cycle_target_type" => "settings.hotkeys.cycle_target_type",
         _ => "settings.hotkeys",
     }
 }
@@ -587,6 +604,7 @@ impl Default for TransportHotkeys {
             edit_post_wait: key("w"),
             cycle_continue: key("c"),
             toggle_flag: key("f"),
+            cycle_target_type: cycle_target_type_key(),
         }
     }
 }

@@ -57,7 +57,7 @@ type Report = (Vec<ProgressItem>, Vec<WaitProgress>);
 fn reports(msgs: &[ServerMessage]) -> Vec<Report> {
     msgs.iter()
         .filter_map(|m| match m {
-            ServerMessage::Progress { items, waits } => Some((items.clone(), waits.clone())),
+            ServerMessage::Progress { items, waits, .. } => Some((items.clone(), waits.clone())),
             _ => None,
         })
         .collect()

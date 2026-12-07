@@ -1667,6 +1667,7 @@ impl DocCx<'_> {
     /// if the model has not been edited since `at` (its edit count when the copy was made).
     fn resend_snapshot_with(&mut self, prebuilt: Option<(u64, Workspace)>) {
         self.doc.last_loaded.clear();
+        self.doc.last_patch_levels.clear();
         let (workspace, spare) = match prebuilt {
             Some((at, ws)) if at == self.doc.model.edits() => (Some(ws), None),
             other => (None, other.map(|(_, ws)| ws)),

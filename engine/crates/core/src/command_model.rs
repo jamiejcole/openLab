@@ -74,6 +74,7 @@ pub enum TransportKey {
     EditPostWait,
     CycleContinue,
     ToggleFlag,
+    CycleTargetType,
 }
 
 /// One workspace setting. Each variant is the whole new value.
@@ -200,6 +201,8 @@ struct StrictHotkeys {
     cycle_continue: Option<Hotkey>,
     #[serde(deserialize_with = "required")]
     toggle_flag: Option<Hotkey>,
+    #[serde(deserialize_with = "required")]
+    cycle_target_type: Option<Hotkey>,
 }
 
 /// A key that must be in the map, as a value or `null`. (Serde treats a missing `Option` field
@@ -233,6 +236,7 @@ fn strict_hotkeys<'de, D: serde::Deserializer<'de>>(
         edit_post_wait: w.edit_post_wait,
         cycle_continue: w.cycle_continue,
         toggle_flag: w.toggle_flag,
+        cycle_target_type: w.cycle_target_type,
     }))
 }
 
@@ -349,6 +353,7 @@ fn key_name(key: TransportKey) -> &'static str {
         TransportKey::EditPostWait => "edit_post_wait",
         TransportKey::CycleContinue => "cycle_continue",
         TransportKey::ToggleFlag => "toggle_flag",
+        TransportKey::CycleTargetType => "cycle_target_type",
     }
 }
 
@@ -375,6 +380,7 @@ fn hotkey_slot(s: &WorkspaceSettings, key: TransportKey) -> &Option<Hotkey> {
         TransportKey::EditPostWait => &keys.edit_post_wait,
         TransportKey::CycleContinue => &keys.cycle_continue,
         TransportKey::ToggleFlag => &keys.toggle_flag,
+        TransportKey::CycleTargetType => &keys.cycle_target_type,
     }
 }
 
@@ -401,6 +407,7 @@ fn hotkey_slot_mut(s: &mut WorkspaceSettings, key: TransportKey) -> &mut Option<
         TransportKey::EditPostWait => &mut keys.edit_post_wait,
         TransportKey::CycleContinue => &mut keys.cycle_continue,
         TransportKey::ToggleFlag => &mut keys.toggle_flag,
+        TransportKey::CycleTargetType => &mut keys.cycle_target_type,
     }
 }
 

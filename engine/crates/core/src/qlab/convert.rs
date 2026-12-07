@@ -369,6 +369,7 @@ impl Converter<'_, '_> {
             edit_post_wait: None,
             cycle_continue: None,
             toggle_flag: None,
+            cycle_target_type: None,
         };
         for (name, value) in entries {
             let slot = match name.as_str() {
@@ -392,8 +393,9 @@ impl Converter<'_, '_> {
                 "editPostWait" => &mut keys.edit_post_wait,
                 "cycleContinue" => &mut keys.cycle_continue,
                 "flag" => &mut keys.toggle_flag,
-                // QLab actions openLab lacks (audition, cycling the target type): nothing to
-                // keep and nothing the operator needs told (owner, 2026-11-26).
+                "cycleTargetType" => &mut keys.cycle_target_type,
+                // QLab actions openLab lacks (audition): nothing to keep and nothing the
+                // operator needs told (owner, 2026-11-26).
                 _ => continue,
             };
             let entry: HashMap<String, Value<'_>> = top.dict(Some(value))?.into_iter().collect();
@@ -2077,6 +2079,7 @@ fn key_action(name: &str) -> String {
         "editPostWait" => "editing the post-wait",
         "cycleContinue" => "cycling the continue mode",
         "flag" => "flagging the cue",
+        "cycleTargetType" => "cycling the target type",
         other => {
             let mut out = String::with_capacity(other.len() + 8);
             for c in other.chars() {

@@ -211,6 +211,22 @@ fn golden_fixture_is_in_canonical_form() {
     assert_eq!(save_show(&loaded.workspace).unwrap(), EXAMPLE);
 }
 
+/// A current-version show saved before the target-type key existed gets Option-T for it; a
+/// cleared key stays cleared.
+#[test]
+fn a_show_without_the_target_type_key_gets_option_t() {
+    let mut doc: serde_json::Value = serde_json::from_str(EXAMPLE).unwrap();
+    let keys = &mut doc["workspace"]["settings"]["hotkeys"];
+    keys.as_object_mut().unwrap().remove("cycle_target_type");
+    let loaded = load_show(&doc.to_string()).unwrap();
+    let key = loaded.workspace.settings.hotkeys.cycle_target_type.unwrap();
+    assert_eq!((key.key.as_str(), key.modifiers.alt), ("t", true));
+    assert!(!key.modifiers.command && !key.modifiers.shift && !key.modifiers.control);
+    doc["workspace"]["settings"]["hotkeys"]["cycle_target_type"] = serde_json::Value::Null;
+    let loaded = load_show(&doc.to_string()).unwrap();
+    assert_eq!(loaded.workspace.settings.hotkeys.cycle_target_type, None);
+}
+
 /// v3 had one passcode: it becomes the one row of the table with all rights, and No Passcode
 /// has none, so a show that needed `/connect` still does and what it grants is what it did.
 /// Apart from the table the show is the current example.
@@ -1573,7 +1589,7 @@ fn any_access() -> impl Strategy<Value = OscAccess> {
 }
 
 fn any_settings() -> impl Strategy<Value = WorkspaceSettings> {
-    let hotkeys = vec(option::of(hotkey()), 20).prop_map(|keys| {
+    let hotkeys = vec(option::of(hotkey()), 21).prop_map(|keys| {
         let [
             go,
             stop_all,
@@ -1595,7 +1611,8 @@ fn any_settings() -> impl Strategy<Value = WorkspaceSettings> {
             edit_post_wait,
             cycle_continue,
             toggle_flag,
-        ] = <[Option<Hotkey>; 20]>::try_from(keys).unwrap();
+            cycle_target_type,
+        ] = <[Option<Hotkey>; 21]>::try_from(keys).unwrap();
         TransportHotkeys {
             go,
             stop_all,
@@ -1617,6 +1634,7 @@ fn any_settings() -> impl Strategy<Value = WorkspaceSettings> {
             edit_post_wait,
             cycle_continue,
             toggle_flag,
+            cycle_target_type,
         }
     });
     (
@@ -1910,6 +1928,14 @@ fn migrate_keys_to_v5(ws: &mut Workspace) {
     keys.edit_post_wait = Some(plain("w")).filter(|k| !taken.contains(k));
     keys.cycle_continue = Some(plain("c")).filter(|k| !taken.contains(k));
     keys.toggle_flag = Some(plain("f")).filter(|k| !taken.contains(k));
+    let option_t = Hotkey {
+        key: "t".into(),
+        modifiers: Modifiers {
+            alt: true,
+            ..Modifiers::default()
+        },
+    };
+    keys.cycle_target_type = Some(option_t).filter(|k| !taken.contains(k));
 }
 
 /// What a v3 file's `osc_passcode` becomes: none or empty is No Passcode with all rights

@@ -689,6 +689,7 @@ impl DocCx<'_> {
                     // The loaded cues' places are not in a snapshot: they go out again with the
                     // next progress pass, for this client and any other.
                     self.doc.last_loaded.clear();
+                    self.doc.last_patch_levels.clear();
                     reply(
                         to,
                         ServerMessage::Snapshot {
