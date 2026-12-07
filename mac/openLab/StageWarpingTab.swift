@@ -291,6 +291,7 @@ final class StageWarpingTab: NSObject, NSTextFieldDelegate {
                 index.map { String(format: loc("stageEditor.regionHeading"), RegionColour.letter($0)) }
                 ?? loc("stageEditor.noRegion")
             for c in controls { c.isEnabled = false }
+            for l in [columnsLabel, rowsLabel] { l.textColor = .disabledControlTextColor }
             for f in [centreXField, centreYField, pointXField, pointYField] {
                 editor.show(f, StageEditorWindowController.dash)
             }
@@ -304,6 +305,7 @@ final class StageWarpingTab: NSObject, NSTextFieldDelegate {
             return
         }
         for c in controls { c.isEnabled = true }
+        for l in [columnsLabel, rowsLabel] { l.textColor = .labelColor }
         heading.stringValue = String(format: loc("stageEditor.regionHeading"), RegionColour.letter(index))
         routeLabel.stringValue = VideoSettingsPane.routeTitle(route, outputs: editor.store.videoOutputs)
         let kind = self.kind

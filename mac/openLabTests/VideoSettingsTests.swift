@@ -4140,6 +4140,7 @@ extension VideoSettingsTests {
         ] as [NSControl] {
             XCTAssertFalse(c.isEnabled, "\(c.accessibilityIdentifier())")
         }
+        XCTAssertEqual(tab.columnsLabel.textColor, .disabledControlTextColor, "the mesh counts greyed too")
         let undo = rig.store.document?.undoName
         dragWarp(editor, from: (10, 10), to: (500, 500))
         await editorSettled(sc, editor) { true }
