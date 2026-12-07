@@ -565,6 +565,8 @@
 "keymap.action.edit_post_wait" = "Edit post-wait";
 "keymap.action.cycle_continue" = "Continue mode";
 "keymap.action.toggle_flag" = "Flag or unflag";
+"keymap.action.cycle_target_type" = "Switch target type";
+"cuelist.target.noPatch" = "No output patch to aim at: add one in Workspace Settings > Audio.";
 "settings.tab.audio" = "Audio";
 "settings.tab.osc" = "OSC";
 "settings.tab.network" = "Network";
@@ -950,6 +952,7 @@
 "problem.media_unsupported" = "openLab cannot play “{media}”. Choose a different file, or convert it first.";
 "problem.patch_missing" = "Its audio patch was deleted. Choose a patch on the I/O tab.";
 "problem.patch_missing.timecode" = "Its audio patch was deleted. Choose a patch on the Settings tab.";
+"problem.patch_missing.target" = "The patch it is aimed at was deleted. Choose a patch on the Basics tab.";
 "problem.no_channel" = "No output channel is chosen. Choose one on the Settings tab.";
 "problem.channel_missing" = "Patch {patch} has no output channel {channel}. Choose another channel on the Settings tab.";
 "problem.device_unavailable" = "The audio device for patch {patch} is not available. Choose a device in Workspace Settings > Audio.";
@@ -1364,6 +1367,12 @@
 "inspector.target.reveal" = "Show in Finder";
 "inspector.target.jump" = "Select the target cue";
 "inspector.target.none" = "(no target)";
+"inspector.targetType" = "Target type";
+"inspector.targetType.cue" = "Cue";
+"inspector.targetType.patch" = "Patch";
+"inspector.targetPatch" = "Target patch";
+"inspector.target.noPatch" = "(no patch)";
+"inspector.target.patchMissing" = "Its patch no longer exists. Choose another.";
 "fade.curve.rising" = "Curve of a level fading up";
 "fade.curve.falling" = "Curve of a level fading down";
 "fade.mode" = "Fade mode";

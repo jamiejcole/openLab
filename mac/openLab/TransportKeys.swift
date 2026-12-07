@@ -112,13 +112,15 @@ extension WorkspaceKey {
         case .editPostWait: return .cell("postWait")
         case .cycleContinue: return .cycleContinue
         case .toggleFlag: return .toggleFlag
+        case .cycleTargetType: return .cycleTargetType
         default: return nil
         }
     }
 
     /// A new workspace's key, QLab 5's defaults (manual pp. 69-70): Stop All, Start, Stop and Reset
-    /// Selected have none.
+    /// Selected have none; the target type steps on Option-T (p. 121).
     var defaultChord: KeyChord? {
+        if self == .cycleTargetType { return KeyChord("t", [.option]) }
         let keys: [WorkspaceKey: String] = [
             .go: " ", .pauseAll: "[", .resumeAll: "]", .loadSelected: "l", .pauseResumeSelected: "p",
             .previewSelected: "v", .panicSelected: "s", .editNumber: "n", .editName: "q", .editNotes: "o",
@@ -140,8 +142,9 @@ extension WorkspaceKey {
 /// - `go`, `pause_all`, `resume_all` and the selected-cue keys `load_selected`, `pause_resume_selected`,
 ///   `start_selected`, `stop_selected`, `reset_selected`, `preview_selected`, `panic_selected`: bound as
 ///   given, the engine's own map. Absent: the default (`WorkspaceKey.defaultChord`); `null`: no key.
-/// - The cue-editing keys `edit_number` ... `toggle_flag` (TRG-07) the same way: each edits the cues
-///   selected in the front window's list (`editKey(for:)`), N, Q, O, T, E, D, W, C and F by default.
+/// - The cue-editing keys `edit_number` ... `toggle_flag` (TRG-07) and `cycle_target_type` the same way:
+///   each edits the cues selected in the front window's list (`editKey(for:)`), N, Q, O, T, E, D, W, C,
+///   F and Option-T by default.
 /// - `stop_all`: Esc is the fixed app-wide panic, so it binds nothing; any other key binds Stop All.
 /// - There are no Next / Previous Cue keys (format v6): QLab's key map has none and takes no Up or
 ///   Down arrow; the arrows and the fixed Select Next / Select Previous items move the selection.
@@ -168,6 +171,8 @@ struct TransportKeys: Equatable {
         /// Steps the continue mode: none, auto-continue, auto-follow, none.
         case cycleContinue
         case toggleFlag
+        /// Steps a Fade or Reset cue between its cue target and a patch target.
+        case cycleTargetType
     }
 
     /// `settings` is the workspace's `settings` object (nil or without `hotkeys`: all defaults).

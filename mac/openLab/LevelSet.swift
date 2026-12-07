@@ -123,6 +123,50 @@ struct LevelSet: Equatable {
         }
     }
 
+    /// The levels a Fade aimed at a patch moves (`kind.patch_levels`), laid out as the patch's own
+    /// routing page is (QLab 5 manual p. 199): the main level and a device output per box of the top
+    /// row, a cue output of the patch per crosspoint row. The cue outputs' own levels (`output_db`)
+    /// are not in this set and are written back untouched. Nil for any cue but a Fade.
+    init?(patchFade kind: JSONValue) {
+        guard kind["type"]?.stringValue == "fade" else { return nil }
+        let levels = kind["patch_levels"] ?? .object([:])
+        isFade = true
+        master = levels["master_db"]?.doubleValue
+        outputs = (levels["device_output_db"]?.arrayValue ?? []).map { Output(db: $0.doubleValue) }
+        crosspoints = [:]
+        gangs = []
+        for x in levels["crosspoints"]?.arrayValue ?? [] {
+            guard let o = x["output"]?.doubleValue, let d = x["device_output"]?.doubleValue,
+                let db = x["db"]?.doubleValue, o >= 0, d >= 0, o < Double(Self.maxInputs),
+                d < Double(Self.maxCueOutputs)
+            else {
+                unread.append(x)
+                continue
+            }
+            crosspoints[Point(input: Int(o), output: Int(d))] = Cross(db: db)
+        }
+    }
+
+    /// `kind` with the `patch_levels` this set holds (see `init(patchFade:)`); the rest of
+    /// `patch_levels` and of the kind stays.
+    func patchJSON(into kind: JSONValue) -> JSONValue {
+        var kind = kind
+        var levels = kind["patch_levels"] ?? .object([:])
+        levels.set("master_db", master.map { .double($0) } ?? .null)
+        var out = outputs
+        while out.last?.db == nil, !out.isEmpty { out.removeLast() }
+        levels.set("device_output_db", .array(out.map { $0.db.map { .double($0) } ?? .null }))
+        let points = crosspoints.keys.sorted().map { p -> JSONValue in
+            .object([
+                "output": .int(Int64(p.input)), "device_output": .int(Int64(p.output)),
+                "db": .double(crosspoints[p]?.db ?? LevelText.silence),
+            ])
+        }
+        levels.set("crosspoints", .array(points + unread))
+        kind.set("patch_levels", levels)
+        return kind
+    }
+
     /// `kind` with its `levels` replaced by this set. Other fields of `levels` and of the kind stay.
     func json(into kind: JSONValue) -> JSONValue {
         var kind = kind

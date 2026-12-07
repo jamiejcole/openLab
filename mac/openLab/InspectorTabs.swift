@@ -32,6 +32,8 @@ enum InspectorTabs {
         case "video":
             if cue.sounds(media[cue.id]) { ids.append("levels") }
         case "fade":
+            // Aimed at a patch: its Curve and its patch's levels only (p. 199).
+            if PatchTarget.isPatch(cue) { break }
             let target = cue.raw["kind"]?["target"]?.stringValue.flatMap({ model.cue(ModelID($0)) })
             if let target, target.hasPicture, !target.sounds(media[target.id]) {
                 ids.removeAll { $0 == "fadeLevels" }
@@ -203,7 +205,9 @@ extension InspectorViewController {
     func renderTarget(_ cue: Cue, model: WorkspaceModel) {
         let kind = cue.kindType
         let isFile = cue.takesFile
-        let isCueTarget = InspectorEdit.targetKinds.contains(kind)
+        let onPatch = PatchTarget.isPatch(cue)
+        renderTargetType(cue, model: model)
+        let isCueTarget = InspectorEdit.targetKinds.contains(kind) && !onPatch
         let media = cue.raw["kind"]?["media"]?.stringValue ?? ""
         let targetID = isCueTarget ? cue.raw["kind"]?["target"]?.stringValue.map { ModelID($0) } : nil
         let target = targetID.flatMap { model.cue($0) }
@@ -226,7 +230,8 @@ extension InspectorViewController {
         // (QLab 5's Target row); the plain field stays for a cue with no file, and for cue targets.
         let fileURL = isFile && !media.isEmpty ? CueRowMenu.mediaURL(media, showPath: store.document?.path) : nil
         targetPath.show(url: fileURL)
-        // A cue that takes no target shows only the note, not an empty box.
+        // A cue that takes no target shows only the note, not an empty box; one aimed at a patch
+        // shows the patch pop-up in its place.
         targetField.isHidden = fileURL != nil || (!isFile && !isCueTarget)
         revealTargetButton.isHidden = !isFile
         revealTargetButton.isEnabled = fileURL != nil
@@ -252,6 +257,11 @@ extension InspectorViewController {
                 fileProblem.type == "media_missing"
                     ? "inspector.target.fileMissing" : "inspector.target.fileUnsupported")
             targetNote.toolTip = ProblemText.problem(fileProblem, label: WarningRows.labeler(model))
+        } else if onPatch {
+            // A patch the workspace no longer has is named by the pop-up; the note says what to do.
+            let gone = PatchTarget.patchID(of: cue) != nil && PatchTarget.patch(of: cue, model: model) == nil
+            targetNote.stringValue = gone ? loc("inspector.target.patchMissing") : ""
+            targetNote.textColor = gone ? .systemOrange : .secondaryLabelColor
         } else if isCueTarget {
             let lookup: (ModelID) -> Cue? = { model.cue($0) }
             // A target that is gone leaves the field empty and the note says so.
@@ -261,6 +271,38 @@ extension InspectorViewController {
         } else {
             targetNote.stringValue = loc("inspector.target.notApplicable")
         }
+    }
+
+    /// The target-type pop-up (Fade and Reset cues only: QLab 5 has it on no other cue) and, while
+    /// the cue is aimed at a patch, the patch pop-up: every patch of the workspace, and a patch the
+    /// cue names that is gone as a last item, chosen, which sends nothing.
+    func renderTargetType(_ cue: Cue, model: WorkspaceModel) {
+        let takes = PatchTarget.takesPatch(cue)
+        let onPatch = PatchTarget.isPatch(cue)
+        targetTypePopup.isHidden = !takes
+        targetPatchPopup.isHidden = !onPatch
+        guard takes else { return }
+        targetTypePopup.selectItem(at: onPatch ? 1 : 0)
+        targetTypePopup.isEnabled = !isLocked
+        guard onPatch else { return }
+        let menu = targetPatchPopup.menu ?? NSMenu()
+        menu.removeAllItems()
+        for patch in model.patches {
+            let item = NSMenuItem(title: PatchTarget.name(patch), action: nil, keyEquivalent: "")
+            item.representedObject = patch.id.raw
+            menu.addItem(item)
+        }
+        let named = PatchTarget.patchID(of: cue)
+        if let shown = PatchTarget.patch(of: cue, model: model) {
+            targetPatchPopup.selectItem(at: model.patches.firstIndex { $0.id == shown.id } ?? 0)
+        } else {
+            let item = NSMenuItem(
+                title: loc(named == nil ? "inspector.target.noPatch" : "inspector.io.patchGone"), action: nil,
+                keyEquivalent: "")
+            menu.addItem(item)
+            targetPatchPopup.select(item)
+        }
+        targetPatchPopup.isEnabled = !isLocked && !model.patches.isEmpty
     }
 
     /// Clears the Target: an Audio or Video cue loses its file, a control cue its target cue.

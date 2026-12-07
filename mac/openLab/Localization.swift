@@ -83,6 +83,8 @@ enum AX {
     static let cueNameEditor = "cue-name-editor"
     static let cueTargetEditor = "cue-target-editor"
     static let inspectorTarget = "inspector-target"
+    static let inspectorTargetType = "inspector-target-type"
+    static let inspectorTargetPatch = "inspector-target-patch"
     static let inspectorColour = "inspector-colour"
     static let inspectorContinue = "inspector-continue"
     static let inspectorFlagged = "inspector-flagged"
