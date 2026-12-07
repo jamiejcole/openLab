@@ -1705,8 +1705,8 @@
 "settings.general.openCue.note" = "To skip the cue this time, hold down Control and Option while opening the workspace.";
 "settings.general.startCue.empty" = "Enter the number of a cue.";
 "settings.general.startCue.noCue" = "No cue has the number “%@”.";
-"settings.general.startCue.gone" = "The cue chosen here is no longer in the workspace. Choose another, or Undo.";
-"settings.general.startCue.unnumbered" = "The cue chosen here has no number now. Give it one, or choose another.";
+"settings.general.startCue.gone" = "That cue is no longer in the workspace: choose another, or Undo.";
+"settings.general.startCue.unnumbered" = "That cue has no number now: give it one, or choose another.";
 "alert.closeCue.title" = "Do you want to run cue %1$@ before closing “%2$@”?";
 "alert.closeCue.message" = "Don’t Run closes the workspace without it. Cancel keeps the workspace open.";
 "alert.closeCue.playing" = "Cues are still playing in it, and closing stops them.";
@@ -1718,6 +1718,7 @@
 "alert.openCue.run" = "Run Cue";
 "alert.openCue.skip" = "Don’t Run";
 "openCue.skipped" = "Open cue %@ was not started because Control and Option were held.";
+"openCue.noModel" = "The workspace’s settings did not arrive from the engine in time, so no open cue was started.";
 "openCue.gone" = "The open cue is no longer in the workspace, so nothing was started. Choose another in the settings.";
 "openCue.disarmed" = "Open cue %@ is disarmed, so it was not started.";
 "openCue.broken" = "Open cue %@ is broken, so it was not started.";
