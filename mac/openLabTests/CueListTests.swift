@@ -6931,8 +6931,8 @@ final class DeviceLossRowTests: XCTestCase {
         XCTAssertNil(h.store.progress[H.intro])
     }
 
-    /// A looping cue the loss left paused reads as an operator-paused one: its place in the pass it
-    /// was on, with the yellow fill standing still.
+    /// A looping cue the loss left paused reads as an operator-paused one: the time gone through its
+    /// passes, with the yellow fill at its place in the pass it was on, both standing still.
     func testALoopingCueLeftPausedByTheLossShowsItsPlaceInTheLoopWithItsFill() async throws {
         let h = try await H(collapsed: false, rig: try await Rig.open("Demo", on: engine))
         guard case .success = await h.store.transport(.start(cue: H.rain)) else { return XCTFail("start") }
@@ -6946,7 +6946,9 @@ final class DeviceLossRowTests: XCTestCase {
         let position = try XCTUnwrap(p.position, "its place in the file")
         XCTAssertLessThan(position, 2, "inside the 2 s file")
         let shown = try XCTUnwrap(time(h, H.rain))
-        XCTAssertLessThan(try XCTUnwrap(CueTime.parse(shown)), 2, shown)
+        XCTAssertEqual(
+            try XCTUnwrap(CueTime.parse(shown)), p.elapsed, accuracy: 0.02, "the clock ran on through the passes")
+        XCTAssertGreaterThan(try XCTUnwrap(CueTime.parse(shown)), 2, shown)
         let fill = try XCTUnwrap(h.cell("duration", H.rain)?.progress.progress, "the bar stays")
         XCTAssertGreaterThan(fill.fraction, 0)
         XCTAssertEqual(fill.colour, MarkColour.caution)

@@ -2690,9 +2690,10 @@ final class WorkspaceSettingsTests: XCTestCase {
         XCTAssertEqual(sc.shownPage, .osc)
     }
 
-    /// The General page carries no descriptive notes but the one under the copy-media box: the
-    /// notes for the red border, auto-numbering and the playhead lock are gone.
-    func testTheGeneralPageKeepsOnlyTheCopyMediaNote() async throws {
+    /// The General page carries no descriptive notes but the one under the open-cue row and the one
+    /// under the copy-media box: the notes for the red border, auto-numbering and the playhead lock
+    /// are gone.
+    func testTheGeneralPageKeepsOnlyTheOpenCueAndCopyMediaNotes() async throws {
         let (_, sc) = try await open()
         sc.show(page: .general)
         sc.window?.contentView?.layoutSubtreeIfNeeded()
@@ -2705,7 +2706,7 @@ final class WorkspaceSettingsTests: XCTestCase {
             for s in v.subviews { out += notes(s) }
             return out
         }
-        XCTAssertEqual(notes(page), [loc("settings.general.copyMedia.note")])
+        XCTAssertEqual(notes(page), [loc("settings.general.openCue.note"), loc("settings.general.copyMedia.note")])
     }
 
     static func find(_ text: String, in view: NSView) -> NSTextField? {
