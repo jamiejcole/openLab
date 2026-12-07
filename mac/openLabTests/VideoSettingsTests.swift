@@ -3874,7 +3874,8 @@ extension VideoSettingsTests {
             let f = frame(v, in: window)
             XCTAssertTrue(content.contains(f), "\(v.accessibilityIdentifier()) \(f) inside \(content)")
             if let c = v as? NSControl {
-                XCTAssertGreaterThanOrEqual(f.width + 0.5, c.fittingSize.width, "\(v.accessibilityIdentifier()) not cut")
+                XCTAssertGreaterThanOrEqual(
+                    f.width + 0.5, c.fittingSize.width, "\(v.accessibilityIdentifier()) not cut")
             }
         }
         let modeFrame = frame(editor.modeControl, in: window)

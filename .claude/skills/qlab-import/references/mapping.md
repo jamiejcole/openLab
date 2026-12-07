@@ -121,7 +121,7 @@ Modifiers: `shift`, `control`, `option` (alt), `command`; `function`, `numericPa
 | `fileTarget` (`F53Alias`: `relativePath` from the `.qlab5` folder, `lastKnownPath`; `bookmark` ignored) | `media`, found by the engine | cue-types 1, audio-levels 6 (none) |
 | `audioOutputPatchID` | `patch` (unknown: the first patch) | cue-types 1 (Patch 2) |
 | `startTime`, `endTime` (the file's length when untrimmed; `lastSeenFileDuration`) | `start_time`, `end_time` (none when at or past the file's end) | audio-levels 2 (0.1, 0.9) |
-| `slices` (`AudioSlice`: `time`, `playCount`, `infiniteLoop`) | slice markers: `infiniteLoop` endless, `playCount` 0 skip, else that many | audio-levels 2 |
+| `slices` (`AudioSlice`: `time`, `playCount`, `infiniteLoop`) | slice markers: `infiniteLoop` or `playCount` -1 endless, 0 skip, else that many | audio-levels 2 |
 | `lastSlice` | `last_slice_play_count` | audio-levels 2 (3), 5 (endless) |
 | `playCount`, `infiniteLoop` (the whole cue) | without slices: the last slice's count (the cue's wins if both are set, noted); with slices: dropped | audio-levels 3 (loop), 4 (2) |
 | `levels` (`AudioLevelMatrix` `entries`, keyed by number: `AudioLevelKnobs` `row`, `column`, `initialLevel`, `trimLevel`, `gang`) | row 0 column 0 `master_db`; row 0 column n `outputs[n-1]` (as many as the patch has outputs); row i column n a crosspoint from input i-1 to output n-1; row i column 0 input i's level, folded into its crosspoints (noted); `trimLevel` multiplies `initialLevel` (noted) | audio-levels 1 (−6 master, −3 out 1, −∞ out 2, trim 0.5 on out 4, input 1 at −1.5) |
