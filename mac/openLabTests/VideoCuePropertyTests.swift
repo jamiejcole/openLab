@@ -278,12 +278,14 @@ final class VideoCuePropertyTests: XCTestCase {
         XCTAssertEqual(
             InspectorTabs.ids(for: fade, model: model, media: heard),
             ["basics", "triggers", "curve", "fadeLevels", "fadeGeometry"])
-        XCTAssertEqual(InspectorViewController.batchTabs(forKinds: ["video"]), ["basics", "triggers", "io"])
+        XCTAssertEqual(
+            InspectorViewController.batchTabs(forKinds: ["video"]), ["basics", "triggers", "io", "timeLoopsBatch"])
         XCTAssertEqual(
             InspectorViewController.batchTabs(forKinds: ["video"], allSound: true),
-            ["basics", "triggers", "io", "levels"])
+            ["basics", "triggers", "io", "timeLoopsBatch", "levels"])
         XCTAssertEqual(
-            InspectorViewController.batchTabs(forKinds: ["video", "audio"], allSound: true), ["basics", "triggers"])
+            InspectorViewController.batchTabs(forKinds: ["video", "audio"], allSound: true),
+            ["basics", "triggers", "timeLoopsBatch"])
     }
 
     /// Paste Properties: levels and the output patch go between Audio cues and Video cues with

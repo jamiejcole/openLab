@@ -1412,9 +1412,8 @@
 "timeLoops.start" = "Start";
 "timeLoops.end" = "End";
 "timeLoops.play" = "Play";
-"timeLoops.times" = "times";
-"timeLoops.loop" = "Loop until devamped";
-"timeLoops.slicesNote" = "This cue has slices: each slice keeps its own play count.";
+"timeLoops.loop" = "Infinite loop";
+"timeLoops.slicesNote" = "This media is sliced. Each slice has its own play count: type it below the slice (a number, a letter for endless, 0 to skip).";
 "timeLoops.zoomIn" = "Zoom in";
 "timeLoops.zoomOut" = "Zoom out";
 "timeLoops.reset" = "Stop preview and go back to the start";
@@ -1424,6 +1423,7 @@
 "timeLoops.missing" = "The file cannot be found or cannot be read";
 "timeLoops.unavailable" = "The waveform could not be read";
 "timeLoops.invalid.trim" = "The start must be at least 0.05 s before the end.";
+"timeLoops.batchSliced" = "Cues with slices keep their own counts.";
 "timeLoops.invalid.count" = "Enter a whole number of times from 1 to 1000000.";
 "timeLoops.invalid.unknownLength" = "The file has not been read yet: set the start once its length is known.";
 "timeLoops.addSlice" = "New Slice";

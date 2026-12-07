@@ -926,7 +926,142 @@ final class TimeLoopsTests: XCTestCase {
         panel.playRadio.state = .on
         fire(panel.playRadio)
         await assertEventually { self.kinds.count == 3 }
-        XCTAssertEqual(kinds.last?["last_slice_play_count"], .double(1))
+        XCTAssertEqual(kinds.last?["last_slice_play_count"], .double(3), "Play restores the count it had")
+    }
+
+    private func frame(_ v: NSView) -> NSRect { vc.view.convert(v.bounds, from: v) }
+
+    /// Flow: an Audio cue's tab has two choices in a column under Start and End, the count field beside the
+    /// first (1, chosen) and the infinity mark, with no field, beside the second (not chosen); a Video cue's
+    /// tab has the same pair.
+    func testTheTabShowsAPlayChoiceWithItsCountAndAnInfiniteLoopChoiceWithItsMarkInAColumn() async {
+        await showIntro()
+        let (play, loop) = (frame(panel.playRadio), frame(panel.loopRadio))
+        XCTAssertEqual(play.minX, loop.minX, accuracy: 0.5, "one column")
+        XCTAssertLessThan(loop.midY, play.midY, "the infinite choice is under the play choice")
+        XCTAssertGreaterThan(frame(panel.countField).minX, play.maxX - 1, "the count is right of its choice")
+        XCTAssertEqual(frame(panel.countField).midY, play.midY, accuracy: 3)
+        XCTAssertEqual(frame(panel.loopMark).midY, loop.midY, accuracy: 3)
+        XCTAssertEqual(frame(panel.loopMark).midX, frame(panel.countField).midX, accuracy: 1, "in the count's column")
+        XCTAssertEqual(panel.loopMark.stringValue, "\u{221E}")
+        XCTAssertFalse(panel.loopMark.isEditable, "the mark is no field")
+        XCTAssertLessThan(frame(panel.endField).midY, frame(panel.startField).midY)
+        XCTAssertLessThan(play.midY, frame(panel.endField).midY, "under Start and End")
+        XCTAssertEqual(panel.playRadio.state, .on)
+        XCTAssertEqual(panel.loopRadio.state, .off)
+        XCTAssertEqual(panel.countField.stringValue, "1")
+        XCTAssertTrue(panel.countField.isEnabled)
+        // A movie's tab is the same pair.
+        let cue = Self.intro
+        let kind = rig.store.model?.cue(cue)?.raw["kind"] ?? .null
+        panel.show(cue: cue, kind: kind, duration: 10, media: .movie(track: nil))
+        vc.view.layoutSubtreeIfNeeded()
+        XCTAssertFalse(panel.playRadio.isHidden || panel.loopRadio.isHidden || panel.countField.isHidden)
+        XCTAssertEqual(panel.playRadio.state, .on)
+        XCTAssertEqual(panel.loopRadio.state, .off)
+    }
+
+    /// Flow: a count of 3 typed into the field is sent and shown, one Undo gives back 1; a 0, a negative number,
+    /// a fraction, a letter, an empty field, or a number past the most is refused with a line and the count stays.
+    func testTypingACountSendsItAndRefusalsKeepTheCountWithALine() async {
+        await showIntro()
+        type(panel.countField, "3")
+        await assertEventually { self.kinds.count == 1 }
+        await answered()
+        XCTAssertEqual(kinds.last?["last_slice_play_count"], .double(3))
+        XCTAssertEqual(panel.countField.stringValue, "3")
+        for bad in ["0", "-2", "1.5", "x", "", "1000001", "99999999999999999999"] {
+            vc.messageLabel.stringValue = ""
+            type(panel.countField, bad)
+            XCTAssertEqual(vc.messageLabel.stringValue, loc("timeLoops.invalid.count"), "refused: '\(bad)'")
+            XCTAssertEqual(panel.countField.stringValue, "3", "the count stays after '\(bad)'")
+        }
+        XCTAssertEqual(kinds.count, 1, "nothing was sent for them")
+        type(panel.countField, "1000000")
+        await assertEventually { self.kinds.count == 2 }
+        await answered()
+        XCTAssertEqual(panel.countField.stringValue, "1000000")
+        _ = await rig.store.undo()
+        await assertEventually("one Undo gives back 3") { self.panel.countField.stringValue == "3" }
+        _ = await rig.store.undo()
+        await assertEventually("and 1") { self.panel.countField.stringValue == "1" }
+    }
+
+    /// Flow: the infinite choice greys the field but keeps its number; the first choice restores the count;
+    /// undo and redo of the choice and of the count move the choices and the field together.
+    func testTheInfiniteChoiceGreysTheFieldKeepingItsNumberAndUndoRedoMoveChoiceAndFieldTogether() async {
+        await showIntro()
+        type(panel.countField, "3")
+        await assertEventually { self.kinds.count == 1 }
+        await answered()
+        panel.loopRadio.state = .on
+        fire(panel.loopRadio)
+        await assertEventually { self.panel.loopRadio.state == .on && !self.panel.countField.isEnabled }
+        await answered()
+        XCTAssertEqual(panel.playRadio.state, .off, "exactly one is chosen")
+        XCTAssertEqual(panel.countField.stringValue, "3", "the number is kept, greyed")
+        panel.playRadio.state = .on
+        fire(panel.playRadio)
+        await assertEventually { self.panel.playRadio.state == .on && self.panel.countField.isEnabled }
+        await answered()
+        XCTAssertEqual(panel.countField.stringValue, "3", "the count is restored")
+        XCTAssertEqual(kinds.last?["last_slice_play_count"], .double(3))
+        _ = await rig.store.undo()
+        await assertEventually("undo of the choice") {
+            self.panel.loopRadio.state == .on && !self.panel.countField.isEnabled
+        }
+        XCTAssertEqual(panel.playRadio.state, .off)
+        _ = await rig.store.redo()
+        await assertEventually("redo of the choice") {
+            self.panel.playRadio.state == .on && self.panel.countField.isEnabled
+        }
+        XCTAssertEqual(panel.countField.stringValue, "3")
+        for _ in 0..<3 {
+            _ = await rig.store.undo()
+            await answered()
+        }
+        await assertEventually("undo of the count") {
+            self.panel.playRadio.state == .on && self.panel.countField.stringValue == "1"
+        }
+    }
+
+    /// Flow: saved, closed and reopened, the count 3 and the infinite choice come back as set.
+    func testTheCountAndTheInfiniteChoiceComeBackAfterSaveAndReopen() async throws {
+        await showIntro()
+        type(panel.countField, "3")
+        await assertEventually { self.kinds.count == 1 }
+        await answered()
+        guard case .success = await rig.store.save(), let path = rig.store.document?.path,
+            let doc = rig.client.workspace
+        else { return XCTFail("saved") }
+        _ = await rig.testEngine.app.send({ .close(id: $0, doc: doc, discardChanges: true) })
+        let reopened = Rig(engine: rig.testEngine, workspace: try await rig.testEngine.open(path: path))
+        guard await reopened.connect() else { return XCTFail("connect") }
+        defer { reopened.client.stop() }
+        let kind = reopened.store.model?.cue(Self.intro)?.raw["kind"]
+        XCTAssertEqual(kind?["last_slice_play_count"]?.doubleValue, 3)
+        let other = InspectorViewController(store: reopened.store)
+        other.setSelection([Self.intro])
+        other.tabView.selectTabViewItem(withIdentifier: "timeLoops")
+        XCTAssertEqual(other.timeLoops.countField.stringValue, "3")
+        XCTAssertEqual(other.timeLoops.playRadio.state, .on)
+        // Endless is stored as 0 and shows as the infinite choice.
+        other.timeLoops.loopRadio.state = .on
+        _ = other.timeLoops.loopRadio.target?.perform(other.timeLoops.loopRadio.action, with: other.timeLoops.loopRadio)
+        await assertEventually("endless sent") {
+            reopened.store.model?.cue(Self.intro)?.raw["kind"]?["last_slice_play_count"]?.doubleValue == 0
+        }
+        guard case .success = await reopened.store.save() else { return XCTFail("saved") }
+        _ = await rig.testEngine.app.send({ .close(id: $0, doc: reopened.client.workspace, discardChanges: true) })
+        let again = Rig(engine: rig.testEngine, workspace: try await rig.testEngine.open(path: path))
+        guard await again.connect() else { return XCTFail("connect") }
+        defer { again.client.stop() }
+        let third = InspectorViewController(store: again.store)
+        third.setSelection([Self.intro])
+        third.tabView.selectTabViewItem(withIdentifier: "timeLoops")
+        XCTAssertEqual(third.timeLoops.loopRadio.state, .on)
+        XCTAssertFalse(third.timeLoops.countField.isEnabled)
+        XCTAssertEqual(again.store.model?.cue(Self.intro)?.raw["kind"]?["last_slice_play_count"]?.doubleValue, 0)
     }
 
     // MARK: When peaks are asked for
@@ -3168,5 +3303,223 @@ extension PlayheadFlowTests {
         try await play(1)
         await playsAt(id, 21, tolerance: 0.4)
         XCTAssertEqual(rowMark(id), runningMark)
+    }
+}
+
+/// The play count and infinite loop of the tab (AUD-12, AUD-14, VID-07), on the real engine in a workspace
+/// window: what the cue list and the tab show as the cue plays.
+extension PlayheadFlowTests {
+    /// What the operator does in the count field: types `text` and ends the edit.
+    private func typeCount(_ text: String) async {
+        loops.countField.stringValue = text
+        loops.controlTextDidEndEditing(
+            Notification(name: NSControl.textDidEndEditingNotification, object: loops.countField))
+        await assertEventually("the count is taken") { self.wc.inspector.pendingKinds.isEmpty }
+    }
+
+    private func chooseLoop(_ infinite: Bool) async {
+        let radio = infinite ? loops.loopRadio : loops.playRadio
+        radio.state = .on
+        _ = radio.target?.perform(radio.action, with: radio)
+        await assertEventually("the choice is taken") { self.wc.inspector.pendingKinds.isEmpty }
+    }
+
+    private func countStored(_ id: ModelID) -> Double? {
+        store.model?.cue(id)?.raw["kind"]?["last_slice_play_count"]?.doubleValue
+    }
+
+    private func devampCue(_ target: ModelID, mode: String, id: ModelID) async throws {
+        var devamp = try XCTUnwrap(NewCueKind.devamp.cueJSON(id: id, patch: nil))
+        var kind = try XCTUnwrap(devamp["kind"])
+        kind.set("target", .string(target.raw))
+        kind.set("devamp_mode", .string(mode))
+        devamp.set("kind", kind)
+        let added = await store.send(command: .addCue(devamp, list: list, parent: nil, index: wc.cueList.roots.count))
+        guard case .success = added else { return XCTFail("\(added)") }
+    }
+
+    /// Flow: 3 in the count field makes the duration three times the length (a trim: of the trimmed length),
+    /// one Undo gives back 1 and the old duration, and GO plays the file three times and ends by itself.
+    func testACountOfThreePlaysThreeTimesAndEndsByItself() async throws {
+        let id = try await waveTones(1)[0]
+        await showWaveform(id)
+        XCTAssertEqual(cell(id, "duration"), CueTime.running(30))
+        await typeCount("3")
+        XCTAssertEqual(loops.countField.stringValue, "3")
+        await assertEventually("90 s in the list") { self.cell(id, "duration") == CueTime.running(90) }
+        try await goFromWaveform(id)
+        try await play(29)
+        await playsAt(id, 29, tolerance: 0.5)
+        try await play(2)
+        await playsAt(id, 1, tolerance: 0.5)  // the second pass
+        try await play(58)
+        XCTAssertEqual(rowMark(id), runningMark, "still in the third pass")
+        try await play(2.5)
+        await assertEventually("it ended by itself") { self.store.cueStates[id]?.state == .idle }
+        await wc.editor.undo()
+        await assertEventually("one Undo gives back 1") { self.loops.countField.stringValue == "1" }
+        await assertEventually("and 30 s") { self.cell(id, "duration") == CueTime.running(30) }
+        // A trim: three times the trimmed length.
+        loops.onChange?(.end(20))
+        await assertEventually("20 s trimmed") { self.cell(id, "duration") == CueTime.running(20) }
+        await typeCount("3")
+        await assertEventually("60 s") { self.cell(id, "duration") == CueTime.running(60) }
+    }
+
+    /// Flow: the infinite choice greys the count, keeps its number, GO loops it until stopped; the first choice
+    /// brings the count and the duration back.
+    func testTheInfiniteChoiceLoopsUntilStoppedAndTheFirstChoiceRestoresTheCount() async throws {
+        let id = try await waveTones(1)[0]
+        await showWaveform(id)
+        await typeCount("3")
+        await chooseLoop(true)
+        XCTAssertEqual(loops.loopRadio.state, .on)
+        XCTAssertEqual(loops.playRadio.state, .off)
+        XCTAssertFalse(loops.countField.isEnabled)
+        XCTAssertEqual(loops.countField.stringValue, "3", "kept, greyed")
+        XCTAssertEqual(countStored(id), 0)
+        try await goFromWaveform(id)
+        try await play(100)
+        XCTAssertEqual(rowMark(id), runningMark, "still looping after more than three passes")
+        XCTAssertEqual(store.cueStates[id]?.state, .running)
+        XCTAssertGreaterThan(store.progress[id]?.elapsed ?? 0, 99, "the elapsed time keeps counting")
+        _ = await store.transport(.stop(cue: id, fadeOut: nil))
+        try await play(2)
+        await assertEventually("stopped") { self.store.cueStates[id]?.state == .idle }
+        await chooseLoop(false)
+        XCTAssertEqual(loops.countField.stringValue, "3")
+        XCTAssertTrue(loops.countField.isEnabled)
+        await assertEventually("90 s again") { self.cell(id, "duration") == CueTime.running(90) }
+    }
+
+    /// Flow: edited while it plays, a count of 5 is heard from the pass under way, the infinite choice goes on
+    /// looping, and a count lower than the passes played ends the cue at the end of the pass under way.
+    func testEditingTheCountWhileItPlaysIsHeardFromThePassUnderWay() async throws {
+        let id = try await waveTones(1)[0]
+        await showWaveform(id)
+        await typeCount("3")
+        try await goFromWaveform(id)
+        try await play(40)  // second pass
+        await typeCount("5")
+        XCTAssertEqual(loops.countField.stringValue, "5")
+        try await play(105)  // 145 s in: fifth pass
+        XCTAssertEqual(store.cueStates[id]?.state, .running, "five passes in all, no early end")
+        try await play(10)
+        await assertEventually("ended after five") { self.store.cueStates[id]?.state == .idle }
+        // Infinite: the pass under way flows into endless looping.
+        _ = await store.transport(.start(cue: id))
+        try await play(70)
+        await chooseLoop(true)
+        try await play(100)
+        XCTAssertEqual(store.cueStates[id]?.state, .running)
+        // Back to a count lower than the passes already played: the cue ends at the end of this pass.
+        await typeCount("2")
+        try await play(1)
+        XCTAssertEqual(store.cueStates[id]?.state, .running, "the pass under way is played out")
+        try await play(30)
+        await assertEventually("ended at the end of the pass") { self.store.cueStates[id]?.state == .idle }
+    }
+
+    /// Flow: a Devamp of an infinite loop leaves it at the end of the pass; with a finite count it ends the
+    /// cue at the end of the pass under way.
+    func testADevampLeavesAnInfiniteLoopAndEndsAFiniteCountAtTheEndOfThePass() async throws {
+        let id = try await waveTones(1)[0]
+        let devamp: ModelID = "00000000-0000-0000-0000-0000000000d2"
+        try await devampCue(id, mode: "looping_cue", id: devamp)
+        await showWaveform(id)
+        await chooseLoop(true)
+        _ = await store.transport(.start(cue: id))
+        try await play(40)
+        _ = await store.transport(.start(cue: devamp))
+        try await play(15)
+        XCTAssertEqual(store.cueStates[id]?.state, .running, "plays the pass out")
+        try await play(10)
+        await assertEventually("finished at the end of the pass") { self.store.cueStates[id]?.state == .idle }
+        await showWaveform(id)
+        await typeCount("4")
+        _ = await store.transport(.start(cue: id))
+        try await play(40)
+        _ = await store.transport(.start(cue: devamp))
+        try await play(15)
+        XCTAssertEqual(store.cueStates[id]?.state, .running, "the pass under way is played out")
+        try await play(10)
+        await assertEventually("a finite count ends at the pass") { self.store.cueStates[id]?.state == .idle }
+    }
+
+    /// Flow: with slice markers the choices and the count are replaced by the note; deleting the last marker
+    /// brings back the choices with the cue's state.
+    func testSlicesReplaceTheChoicesAndDeletingTheLastMarkerBringsThemBack() async throws {
+        let id = try await waveTones(1)[0]
+        await showWaveform(id)
+        await typeCount("3")
+        loops.onChange?(.addSlice(10))
+        await assertEventually("a marker") { self.waveView.sliceMarks == [10] }
+        await assertEventually("the note replaces the choices") { !self.loops.slicesNote.isHidden }
+        XCTAssertTrue(loops.playRadio.superview?.isHidden == true)
+        XCTAssertTrue(loops.loopRadio.superview?.isHidden == true)
+        XCTAssertEqual(waveView.sliceCounts.last, 3, "the last slice has the cue's count")
+        loops.onChange?(.removeSlice(10))
+        await assertEventually("choices back") { self.loops.slicesNote.isHidden }
+        XCTAssertFalse(loops.playRadio.superview?.isHidden ?? true)
+        XCTAssertEqual(loops.countField.stringValue, "3")
+        XCTAssertEqual(loops.playRadio.state, .on)
+    }
+
+    /// Flow: Show Mode turns the tab off, the cue plays its stored count; several cues of both kinds show a
+    /// mixed count, and a count typed sets it on all of them as one Undo step.
+    func testShowModeLocksTheCountAndSeveralCuesShowMixedAndSetThemAllInOneUndo() async throws {
+        let ids = try await waveTones(2)
+        let video: ModelID = "00000000-0000-0000-0000-0000000000e1"
+        var cue = try XCTUnwrap(NewCueKind.video.cueJSON(id: video, patch: nil))
+        var kind = try XCTUnwrap(cue["kind"])
+        kind.set("last_slice_play_count", .int(2))
+        cue.set("kind", kind)
+        _ = await store.send(command: .addCue(cue, list: list, parent: nil, index: wc.cueList.roots.count))
+        await showWaveform(ids[0])
+        await typeCount("3")
+        let batch = ids + [video]
+        wc.cueList.selectAsUser(batch)
+        await assertEventually { self.wc.inspector.selection == batch }
+        wc.inspector.tabView.selectTabViewItem(withIdentifier: "timeLoopsBatch")
+        let b = wc.inspector.batchLoops
+        XCTAssertEqual(b.countField.stringValue, "", "mixed")
+        XCTAssertEqual(b.countField.placeholderString, loc("inspector.mixed"))
+        XCTAssertEqual(b.playRadio.state, .off)
+        XCTAssertEqual(b.loopRadio.state, .off)
+        b.countField.stringValue = "4"
+        b.controlTextDidEndEditing(Notification(name: NSControl.textDidEndEditingNotification, object: b.countField))
+        await assertEventually("all three") { batch.allSatisfy { self.countStored($0) == 4 } }
+        XCTAssertEqual(b.playRadio.state, .on)
+        // A refusal changes none.
+        b.countField.stringValue = "0"
+        b.controlTextDidEndEditing(Notification(name: NSControl.textDidEndEditingNotification, object: b.countField))
+        XCTAssertEqual(wc.inspector.messageLabel.stringValue, loc("timeLoops.invalid.count"))
+        XCTAssertEqual(b.countField.stringValue, "4")
+        await wc.editor.undo()
+        await assertEventually("one Undo steps all back") {
+            self.countStored(ids[0]) == 3 && self.countStored(video) == 2
+        }
+        XCTAssertEqual(countStored(ids[1]), 1)
+        // Infinite for all.
+        b.loopRadio.state = .on
+        _ = b.loopRadio.target?.perform(b.loopRadio.action, with: b.loopRadio)
+        await assertEventually("infinite on all") { batch.allSatisfy { self.countStored($0) == 0 } }
+        XCTAssertEqual(b.loopRadio.state, .on)
+        XCTAssertFalse(b.countField.isEnabled)
+        // Show Mode: the tab cannot be edited, the cue plays its stored count.
+        await showWaveform(ids[0])
+        await chooseLoop(false)
+        await typeCount("2")
+        wc.setShowMode(true)
+        await assertEventually { self.wc.inspector.isLocked }
+        XCTAssertFalse(loops.countField.isEnabled)
+        XCTAssertFalse(loops.playRadio.isEnabled)
+        XCTAssertFalse(loops.loopRadio.isEnabled)
+        XCTAssertFalse(b.playRadio.isEnabled)
+        _ = await store.transport(.start(cue: ids[0]))
+        try await play(40)
+        XCTAssertEqual(store.cueStates[ids[0]]?.state, .running, "second pass of two")
+        try await play(25)
+        await assertEventually("ended after its two passes") { self.store.cueStates[ids[0]]?.state == .idle }
     }
 }

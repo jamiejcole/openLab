@@ -35,6 +35,43 @@ extension InspectorViewController {
         ])
         item.view = box
         timeLoopsItem = item
+        buildBatchLoopsTab()
+    }
+
+    /// The tab several Audio or Video cues share (see `BatchPlayControls`).
+    private func buildBatchLoopsTab() {
+        batchLoops.onInvalid = { [weak self] key in self?.showRefusal(loc(key)) }
+        batchLoops.onSet = { [weak self] play in
+            // A cue with slices keeps its own counts: the one count is for cues with none.
+            self?.sendKindEach(
+                { _, kind in
+                    TimeLoopsPanel.marks(of: kind).isEmpty ? TimeLoopsPanel.apply(.playCount(play), to: kind) : kind
+                }, key: "timeLoops")
+        }
+        let item = NSTabViewItem(identifier: "timeLoopsBatch")
+        item.label = loc("inspector.tab.timeLoops")
+        let box = NSView()
+        let content = batchLoops.view
+        content.translatesAutoresizingMaskIntoConstraints = false
+        box.addSubview(content)
+        NSLayoutConstraint.activate([
+            content.topAnchor.constraint(equalTo: box.topAnchor, constant: 8),
+            content.leadingAnchor.constraint(equalTo: box.leadingAnchor, constant: 12),
+            content.trailingAnchor.constraint(lessThanOrEqualTo: box.trailingAnchor, constant: -12),
+        ])
+        item.view = box
+        batchLoopsItem = item
+    }
+
+    /// Several Audio or Video cues: the count they share, or mixed.
+    func renderBatchLoops(_ cues: [Cue]) {
+        guard cues.allSatisfy({ Self.timeLoopsKinds.contains($0.kindType) }) else { return }
+        batchLoops.show(
+            counts: cues.map { cue in
+                let kind = cue.raw["kind"] ?? .null
+                guard TimeLoopsPanel.marks(of: kind).isEmpty else { return nil }
+                return SlicePlay(json: kind["last_slice_play_count"]) ?? 1
+            })
     }
 
     /// Fills the tab (see `InspectorTabs`) for an Audio or Video cue. A movie's has the hold-at-end
