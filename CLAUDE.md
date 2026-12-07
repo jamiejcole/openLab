@@ -87,7 +87,7 @@ Owner rule (2026-11-25): Miri is fine to use; running the Mac hard enough for a 
 
 ## Work and git
 - The feature freeze ended with 0.1.0 beta 2 (user decision 2026-12-07): features are built in the order of the open release milestones, one milestone at a time. Faults the owner finds and Highs still come first.
-- Work only on assigned issues. Tick an issue's Checklist box when that part is implemented **and tested**; say what is missing for any left open. Report extra work found; don't expand scope. Niche QLab parity not needed for v0.0.2 → `v0.0.3` milestone; what QLab users do every rehearsal (GO, panic, playhead, editing in the list, targeting) is never niche.
+- Work only on assigned issues. Tick an issue's Checklist box when that part is implemented **and tested**; say what is missing for any left open. Report extra work found; don't expand scope. Niche QLab parity not needed for 0.1.0 → the `v0.1.1-beta.1` milestone; what QLab users do every rehearsal (GO, panic, playhead, editing in the list, targeting) is never niche.
 - Fewer, flow-complete batches: an issue closes only when every flow on it passes and, for a change to what the app draws, `ui-qa` reports no open High.
 - Milestone and task IDs (`M5.4`) may appear in issues, PR titles and orchestrator state, never in code, comments, skills or test names (requirement IDs are fine there).
 - Only the orchestrator ticks `REQUIREMENTS.md`, after merge. Notes and decisions go in the issue, the PR or the skill.
