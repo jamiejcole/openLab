@@ -464,6 +464,45 @@ fn an_end_moved_into_the_fade_out_glides_to_the_fade_by_the_new_end() {
     }
 }
 
+/// An end moved twice inside one glide (both on one sample, or the second part way through the
+/// first's glide): the second glides on from the level the first had reached, never from the
+/// fade by the first move's end, so the gain never steps, and the cue still ends on silence on
+/// the last frame of the second end.
+#[test]
+fn an_end_moved_again_during_its_glide_glides_on_from_the_level_reached() {
+    // (sample of the first move, its end), (sample of the second move, its end).
+    for ((at1, end1), (at2, end2)) in [
+        ((4_500u64, 4_600u64), (4_500u64, 4_900u64)),
+        ((4_500, 4_600), (4_550, 4_900)),
+    ] {
+        let (mut ctl, mut r) = setup(config(1));
+        let slices = vec![once(0, 0, 5_000)];
+        start_sliced(
+            &mut ctl,
+            0,
+            &[0.5; 5_000],
+            slices,
+            Fade::new(1_000, Curve::Linear),
+        );
+        end_at(&mut ctl, at1, 0, end1);
+        end_at(&mut ctl, at2, 0, end2);
+        let out = render(&mut r, 6_000);
+        let last = end2 as usize - 1;
+        let what = format!("moves at {at1} and {at2}");
+        assert_eq!(out[last], 0.0, "{what}: last frame");
+        assert!(out[last..].iter().all(|&s| s == 0.0));
+        let by_file = |f: usize| 0.5 * (1.0 - (f + 1 + 1_000 - end2 as usize) as f32 / 1_000.0);
+        for (f, &v) in out.iter().enumerate().take(last).skip(at2 as usize + 240) {
+            assert!((v - by_file(f).min(0.5)).abs() < 1e-5, "{what}: frame {f}");
+        }
+        let max_step = 0.5 / 240.0 + 0.5 / 1_000.0 + 1e-6;
+        for i in 0..last {
+            let step = (out[i + 1] - out[i]).abs();
+            assert!(step <= max_step, "{what}: step {step} at frame {i}");
+        }
+    }
+}
+
 /// A voice taking over from another part way (a seek or move, the fade-in `in_before` along at
 /// its first file frame) plays the fades of the file frames it plays, so with the hand-over
 /// crossfade the two voices add up to the one alone on every frame, through the fade-in and the

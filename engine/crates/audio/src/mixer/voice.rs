@@ -61,13 +61,44 @@ pub(super) struct Span {
 
 /// An end that moved while the voice was heard ([`Voice::end_at`]): over `len` frames (the
 /// de-zipper length, or the frames left if fewer, so the last frame is on the new end's fade)
-/// the fade-out goes linearly from its level by the old end (`from`) to its level by the new
-/// one, so the moved end never steps the gain. `done` of those frames have played.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// the fade-out goes linearly from `from` to its level by the new end, so the moved end never
+/// steps the gain. `done` of those frames have played.
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Glide {
-    pub(super) from: Option<u64>,
+    pub(super) from: GlideFrom,
     pub(super) done: u64,
     pub(super) len: u64,
+}
+
+/// Where a [`Glide`] starts from.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum GlideFrom {
+    /// The fade-out by the old end (one past its last file frame; `None`: none).
+    End(Option<u64>),
+    /// A level held: an end moved again while the glide of an earlier move was under way, so
+    /// it glides on from the level that glide had reached.
+    Level(f32),
+}
+
+impl Glide {
+    /// The fade-out's level on file frame `f` once `k` of the glide's frames have played,
+    /// that one included (0: none, its level before it starts), the new end being `end`.
+    fn level(
+        &self,
+        ramp: &mut CurveRamp,
+        (fout, env): (Fade, &FadeEnvelope),
+        f: u64,
+        k: u64,
+        end: Option<u64>,
+    ) -> f32 {
+        let old = match self.from {
+            GlideFrom::End(e) => fade_out_at(ramp, fout, env, f, e),
+            GlideFrom::Level(l) => l,
+        };
+        let new = fade_out_at(ramp, fout, env, f, end);
+        let w = k as f32 / self.len.max(1) as f32;
+        old + (new - old) * w.min(1.0)
+    }
 }
 
 /// Where the frames of one read lie for the integrated fades (AUD-10): the fades are a function
@@ -75,7 +106,7 @@ pub(super) struct Glide {
 /// fade-in stands at `in_before`), `end` one past its last (the fade-out ends on the frame
 /// before, `out_after` short of silence; `None`: no fade-out). `glide` as it stood on the read's
 /// first frame.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(super) struct Lay {
     pub(super) first: u64,
     pub(super) end: Option<u64>,
@@ -505,6 +536,17 @@ impl Voice {
             return;
         }
         let before = self.out_end();
+        // A glide still under way is where the gain is: the next one starts from the level it
+        // gave the last frame played (`done` of its frames), not from the fade by `before`,
+        // which it had not reached.
+        let from = match self.glide {
+            Some(g) if g.done < g.len => {
+                let f = self.file_pos();
+                let fades = (self.fade_out, &self.envelope);
+                GlideFrom::Level(g.level(&mut self.env_out, fades, f, g.done, before))
+            }
+            _ => GlideFrom::End(before),
+        };
         let played_in = cur.frames.saturating_sub(self.left);
         let past = frames == 0 || self.entry > k || (self.entry == k && played_in >= frames);
         let keep = if past { self.entry } else { k };
@@ -528,7 +570,7 @@ impl Voice {
         if self.out_end() != before && !self.fresh && self.fade_out.frames > 0 {
             let left = self.remaining().map_or(u64::MAX, |r| r.saturating_add(1));
             self.glide = Some(Glide {
-                from: before,
+                from,
                 done: 0,
                 len: self.dezip.min(left).max(1),
             });
@@ -1418,10 +1460,8 @@ impl Voice {
                 }
                 let s = spans.get(k).copied().unwrap_or_default();
                 let f = s.file.saturating_add(j.saturating_sub(s.j) as u64);
-                let old = fade_out_at(&mut self.env_out, fout, &env, f, g.from);
-                let new = fade_out_at(&mut self.env_out, fout, &env, f, lay.end);
-                let w = (g.done.saturating_add(j as u64 + 1)) as f32 / g.len.max(1) as f32;
-                *x *= old + (new - old) * w.min(1.0);
+                let k = g.done.saturating_add(j as u64).saturating_add(1);
+                *x *= g.level(&mut self.env_out, (fout, &env), f, k, lay.end);
             }
         }
         for (k, s) in spans.iter().enumerate() {
@@ -1486,7 +1526,10 @@ mod tests {
             let new = fade_out_at(&mut v.env_out, fout, &env, f, lay.end);
             *g *= match lay.glide {
                 Some(gl) if gl.done + (j as u64) < gl.len => {
-                    let old = fade_out_at(&mut v.env_out, fout, &env, f, gl.from);
+                    let old = match gl.from {
+                        GlideFrom::End(e) => fade_out_at(&mut v.env_out, fout, &env, f, e),
+                        GlideFrom::Level(l) => l,
+                    };
                     let w = (gl.done + j as u64 + 1) as f32 / gl.len as f32;
                     old + (new - old) * w.min(1.0)
                 }
@@ -1563,13 +1606,22 @@ mod tests {
             end in proptest::option::of(0u64..900),
             spans in proptest::collection::vec((1usize..120, 0u64..900), 0..4),
             start in 0u64..900,
-            glide in proptest::option::of((proptest::option::of(0u64..900), 0u64..16, 1u64..16)),
+            glide in proptest::option::of((
+                proptest::option::of(0u64..900),
+                proptest::option::of(0.0f32..=1.0),
+                0u64..16,
+                1u64..16,
+            )),
             reps in 1usize..4,
         ) {
             let lay = Lay {
                 first,
                 end,
-                glide: glide.map(|(from, done, len)| Glide { from, done, len }),
+                glide: glide.map(|(end, level, done, len)| Glide {
+                    from: level.map_or(GlideFrom::End(end), GlideFrom::Level),
+                    done,
+                    len,
+                }),
             };
             let (mut a, mut b) = (Voice::new(0, 2, 2, 256, 16), Voice::new(0, 2, 2, 256, 16));
             for v in [&mut a, &mut b] {
