@@ -539,7 +539,9 @@ impl Gpu {
         let mut passes: Vec<(Texture, Vec<Item>)> = Vec::new();
         let mut used: Vec<usize> = Vec::new();
         let own_pass = |l: &&Layer| {
-            l.warp.as_deref().is_some_and(|m| !m.is_empty()) || l.blend.is_some() || l.mask.is_some()
+            l.warp.as_deref().is_some_and(|m| !m.is_empty())
+                || l.blend.is_some()
+                || l.mask.is_some()
         };
         let mut sizes: Vec<(u32, u32)> = (layers.iter().filter(own_pass))
             .map(|l| warp_target_size(&l.place, size))
