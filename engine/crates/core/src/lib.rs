@@ -40,6 +40,7 @@ pub mod video_probe;
 mod video_sound;
 mod video_text;
 mod video_timing;
+mod video_warp;
 mod wall_clock;
 
 pub use backup::*;
@@ -75,6 +76,7 @@ pub use video_geometry::*;
 pub use video_sound::*;
 pub use video_text::*;
 pub use video_timing::*;
+pub use video_warp::*;
 pub use wall_clock::*;
 
 /// Crate version, as set in the workspace manifest.

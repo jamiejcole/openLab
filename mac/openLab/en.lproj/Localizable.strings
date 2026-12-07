@@ -55,12 +55,14 @@
 "undo.step.rotate_route" = "Route Rotation";
 "undo.step.route_scaling" = "Route Scaling";
 "undo.step.route_rear_projection" = "Route Rear Projection";
+"undo.step.route_warp" = "Warp Type";
 "undo.step.edit_route" = "Output Route Settings";
 "undo.step.add_region" = "New Region";
 "undo.step.remove_region" = "Delete Region";
 "undo.step.resize_region" = "Region Size";
 "undo.step.move_region" = "Region Position";
 "undo.step.region_route" = "Region Output Route";
+"undo.step.warp_region" = "Region Warp";
 "undo.step.add_cue" = "New Cue";
 "undo.step.remove_cue" = "Delete Cue";
 "undo.step.move_cue" = "Move Cue";

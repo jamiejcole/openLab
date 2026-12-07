@@ -2097,6 +2097,7 @@ fn region_n(n: u128, route: Option<u128>, x: u32, width: u32) -> Region {
         y: 0,
         width,
         height: 1080,
+        warp: None,
     }
 }
 
@@ -4546,4 +4547,353 @@ fn a_level_set_beyond_the_limits_is_put_at_them_on_every_path() {
             .iter()
             .all(|i| i.severity != Severity::Error)
     );
+}
+
+// ---- Warps (VID-08) ----
+
+/// Region A's top-right corner pulled in on a 1 x 1 mesh.
+fn pinned() -> Warp {
+    let mut w = Warp::identity(1, 1);
+    w.points[3] = [800_000, 150_000];
+    w.straighten();
+    w
+}
+
+fn warp_of(ws: &Workspace, region: usize) -> Option<Warp> {
+    ws.stages[0].regions[region].warp.clone()
+}
+
+/// Corner pin: a region's warp is set whole, one exact undo step; on a Perspective route its
+/// handles are kept on straight lines; the unwarped mesh is stored as none; mesh splits step up
+/// and down as one step each, undone exactly; a reset (none) is one step.
+#[test]
+fn corner_pin_and_mesh_splits_are_one_exact_step_each() {
+    let ws = two_route_workspace();
+    let set = |w: Option<Warp>| region_prop(1, 1, RegionProperty::Warp { value: w });
+    let pinned_ws = round_trip(&ws, set(Some(pinned())));
+    assert_eq!(warp_of(&pinned_ws, 0), Some(pinned()));
+    // A handle sent out of line on a Perspective route is put back on it.
+    let mut crooked = pinned();
+    crooked.points[1] = [10, 900_000];
+    let straightened = round_trip(&ws, set(Some(crooked)));
+    assert_eq!(warp_of(&straightened, 0), Some(pinned()));
+    // The unwarped mesh is no warp: no edit on an unwarped region.
+    let mut work = ws.clone();
+    assert!(
+        !History::new()
+            .execute(&mut work, set(Some(Warp::identity(1, 1))))
+            .unwrap()
+    );
+    // Mesh splits: 1 x 1 to 4 x 2, the corners kept; back down; a reset.
+    let split = round_trip(
+        &pinned_ws,
+        region_prop(
+            1,
+            1,
+            RegionProperty::MeshSplits {
+                columns: 4,
+                rows: 2,
+            },
+        ),
+    );
+    let w = warp_of(&split, 0).unwrap();
+    assert_eq!((w.columns, w.rows), (4, 2));
+    assert_eq!(w.points[12], [800_000, 150_000], "the top-right node stays");
+    let back = round_trip(
+        &split,
+        region_prop(
+            1,
+            1,
+            RegionProperty::MeshSplits {
+                columns: 1,
+                rows: 1,
+            },
+        ),
+    );
+    assert_eq!(warp_of(&back, 0).unwrap().points[3], [800_000, 150_000]);
+    let reset = round_trip(&split, set(None));
+    assert_eq!(warp_of(&reset, 0), None);
+    // Splits on an unwarped region start from the unwarped mesh.
+    let fresh = round_trip(
+        &ws,
+        region_prop(
+            1,
+            1,
+            RegionProperty::MeshSplits {
+                columns: 2,
+                rows: 2,
+            },
+        ),
+    );
+    assert_eq!(warp_of(&fresh, 0), Some(Warp::identity(2, 2)));
+}
+
+/// Every path that sets a warp refuses one no region may have and one that takes the workspace
+/// past its warp-point limit; the workspace and history are left as they were.
+#[test]
+fn every_path_refuses_a_bad_warp_and_the_mesh_size_limit() {
+    let ws = two_route_workspace();
+    let mut bad = pinned();
+    bad.columns = 3;
+    let mut off = pinned();
+    off.points[0] = [WARP_UNIT + 1, 0];
+    let finest = Warp::identity(32, 32);
+    for warp in [bad, off] {
+        let with = |mut r: Region| {
+            r.warp = Some(warp.clone());
+            r
+        };
+        for command in [
+            region_prop(
+                1,
+                1,
+                RegionProperty::Warp {
+                    value: Some(warp.clone()),
+                },
+            ),
+            Command::AddRegion {
+                stage: stage_n(1).id,
+                index: 2,
+                region: with(region_n(3, Some(1), 0, 10)),
+            },
+            Command::AddStage {
+                index: 1,
+                stage: {
+                    let mut s = stage_n(2);
+                    s.regions = vec![with(region_n(5, Some(1), 0, 1920))];
+                    s
+                },
+            },
+            Command::SetStageProperty {
+                id: stage_n(1).id,
+                property: StageProperty::Size {
+                    width: 3840,
+                    height: 1080,
+                    regions: Some(vec![
+                        with(region_n(1, Some(1), 0, 1920)),
+                        region_n(2, Some(2), 1920, 1920),
+                    ]),
+                },
+            },
+        ] {
+            assert!(matches!(
+                refused(&ws, command),
+                CommandError::InvalidValue(_)
+            ));
+        }
+    }
+    for (columns, rows) in [(64, 1), (3, 2), (0, 1), (1, 0)] {
+        let error = refused(
+            &ws,
+            region_prop(1, 1, RegionProperty::MeshSplits { columns, rows }),
+        );
+        assert!(
+            matches!(error, CommandError::InvalidValue(_)),
+            "{columns}x{rows}"
+        );
+    }
+    // The limit: four regions at the finest mesh fit (4 x 9409 points), one more at 16 x 16
+    // (2401) does not, by any path.
+    let mut full = round_trip(
+        &ws,
+        region_prop(
+            1,
+            1,
+            RegionProperty::Warp {
+                value: Some(finest.clone()),
+            },
+        ),
+    );
+    let mut history = History::new();
+    assert!(
+        history
+            .execute(
+                &mut full,
+                region_prop(
+                    1,
+                    2,
+                    RegionProperty::MeshSplits {
+                        columns: 32,
+                        rows: 32
+                    }
+                )
+            )
+            .unwrap()
+    );
+    let warped = |n: u128, w: Warp| {
+        let mut r = region_n(n, Some(1), 0, 10);
+        r.warp = Some(w);
+        r
+    };
+    assert!(
+        history
+            .execute(
+                &mut full,
+                Command::AddStage {
+                    index: 1,
+                    stage: {
+                        let mut s = stage_n(2);
+                        s.regions = vec![warped(5, finest.clone()), warped(6, finest.clone())];
+                        s
+                    },
+                },
+            )
+            .unwrap()
+    );
+    assert_eq!(
+        warp_points(full.stages.iter().flat_map(|s| &s.regions)),
+        4 * 9409
+    );
+    for command in [
+        Command::AddRegion {
+            stage: stage_n(1).id,
+            index: 2,
+            region: warped(3, Warp::identity(16, 16)),
+        },
+        Command::AddStage {
+            index: 2,
+            stage: {
+                let mut s = stage_n(3);
+                s.regions = vec![warped(7, Warp::identity(16, 16))];
+                s
+            },
+        },
+        Command::SetStageProperty {
+            id: stage_n(1).id,
+            property: StageProperty::Size {
+                width: 3840,
+                height: 1080,
+                regions: Some(vec![
+                    {
+                        let mut r = region_n(1, Some(1), 0, 1920);
+                        r.warp = Some(finest.clone());
+                        r
+                    },
+                    {
+                        let mut r = region_n(2, Some(2), 1920, 1920);
+                        r.warp = Some(Warp::identity(32, 32));
+                        r
+                    },
+                    warped(3, Warp::identity(16, 16)),
+                ]),
+            },
+        },
+    ] {
+        assert!(matches!(
+            refused(&full, command),
+            CommandError::InvalidValue(_)
+        ));
+    }
+    let mut small = full.clone();
+    assert!(matches!(
+        History::new().execute(
+            &mut small,
+            region_prop(1, 1, RegionProperty::Warp { value: None })
+        ),
+        Ok(true)
+    ));
+    assert!(matches!(
+        refused(
+            &full,
+            Command::AddRegion {
+                stage: stage_n(1).id,
+                index: 2,
+                region: warped(3, Warp::identity(16, 16)),
+            }
+        ),
+        CommandError::InvalidValue(_)
+    ));
+    // Shrinking a warp is never refused, whatever the total.
+    round_trip(
+        &full,
+        region_prop(
+            1,
+            1,
+            RegionProperty::MeshSplits {
+                columns: 1,
+                rows: 1,
+            },
+        ),
+    );
+}
+
+/// Warp type: the route's kind is one exact step and applies to every region on it; an unknown
+/// kind is refused; a Bézier route keeps handles where they are sent.
+#[test]
+fn the_warp_type_belongs_to_the_route() {
+    let ws = two_route_workspace();
+    let linear = round_trip(
+        &ws,
+        route_prop(
+            1,
+            RouteProperty::WarpKind {
+                value: WarpKind::Linear,
+            },
+        ),
+    );
+    assert_eq!(linear.routes[0].warp, WarpKind::Linear);
+    assert_eq!(linear.routes[1].warp, WarpKind::Perspective);
+    assert!(matches!(
+        refused(
+            &ws,
+            route_prop(
+                1,
+                RouteProperty::WarpKind {
+                    value: WarpKind::Unknown
+                }
+            )
+        ),
+        CommandError::InvalidValue(_)
+    ));
+    let bezier = round_trip(
+        &ws,
+        route_prop(
+            1,
+            RouteProperty::WarpKind {
+                value: WarpKind::Bezier,
+            },
+        ),
+    );
+    let mut curved = pinned();
+    curved.points[1] = [300_000, 120_000];
+    let after = round_trip(
+        &bezier,
+        region_prop(
+            1,
+            1,
+            RegionProperty::Warp {
+                value: Some(curved.clone()),
+            },
+        ),
+    );
+    assert_eq!(warp_of(&after, 0), Some(curved));
+}
+
+/// A warp drag sent as many steps with one key is one undo step that restores the unwarped
+/// region exactly; redo puts back the last step.
+#[test]
+fn a_warp_drag_is_one_undo_step() {
+    let ws = two_route_workspace();
+    let mut work = ws.clone();
+    let mut history = History::new();
+    let mut last = None;
+    for step in 1..=20u32 {
+        let mut w = Warp::identity(1, 1);
+        w.points[3] = [1_000_000 - step * 10_000, step * 5_000];
+        w.straighten();
+        last = Some(w.clone());
+        history
+            .execute_coalescing(
+                &mut work,
+                region_prop(1, 1, RegionProperty::Warp { value: Some(w) }),
+                Some("warp-drag-1"),
+            )
+            .unwrap();
+    }
+    assert_eq!(warp_of(&work, 0), last);
+    assert!(history.undo(&mut work).unwrap());
+    assert_eq!(work, ws, "one undo: unwarped exactly");
+    assert!(!history.can_undo());
+    assert!(history.redo(&mut work).unwrap());
+    assert_eq!(warp_of(&work, 0), last);
 }
