@@ -222,6 +222,8 @@ A stage is a named raster Video cues are drawn on (VID-01; QLab 5 manual pp. 207
 | `keep_black` | boolean, optional | `true` (the default when absent): once a picture has played on the stage, its display shows black while no cue plays on it, until a panic (QLab's "keep rendering between cues", p. 227); before the first picture after the workspace opens, and after a panic, nothing covers the display. `false`: its window is hidden while nothing plays and the desktop shows. |
 | `layer` | integer 0–1000, optional | Stacking order among stages on the same display (QLab 5 manual p. 227): a higher layer is drawn on top; on the same layer the stage whose name sorts first is on top. Default 1. A value from 1001 to 65535 is clamped to 1000 with a warning (`StageLayer`); a negative, fractional or larger number, or null, is a wrong type and refuses the file (§3). |
 | `regions` | array of regions, optional | At most 16. Absent when the stage has none. A region's letter (A, B, ...) and colour come from its place in the list. |
+| `blend_gamma` | number 0.1–5, optional | The curve of every edge blend of its regions (QLab 5 manual p. 229): a region shows `share^gamma` of the picture across a blend, `share` its part of the overlap (straight ramps at 1). Default 0.8. Out of range is clamped with a warning (`StageBlendGamma`); a string or null is a wrong type and refuses the file (§3). |
+| `mask` | media path, optional | A still image whose grey level is how much of the stage shows (white all, black none, colour read as grey, scaled to the stage; QLab 5 manual pp. 227-228), stored as a cue's media path is (§4.3). Absent: none. An empty path, one over 4096 bytes or with control characters is dropped with a warning (`StageMask`). A file that is missing or cannot be read is not a load problem: the stage draws unmasked and the show log says why. |
 
 A region:
 
@@ -231,6 +233,7 @@ A region:
 | `route` | output route id, optional | The route (§4.8) the region is drawn on, filling it. Absent: none (drawn nowhere). A route the file lacks becomes none with a warning (`RegionRouteMissing`). |
 | `x`, `y` | integer 0–4294967295 | Its top-left corner in stage pixels from the stage's top left. |
 | `width`, `height` | integer 1–4294967295 | Its size in stage pixels. The region lies wholly inside its stage; one that does not is shrunk to the stage if larger, then moved inside, with a warning (`RegionBounds`). |
+| `blend` | object, optional | Its edge blends (VID-09, QLab 5 manual pp. 229-232): `auto` (boolean, default true) takes each side's width from where other regions on a route overlap it; otherwise `top`, `left`, `right`, `bottom` (integers, stage pixels, default 0), each at most the side it runs across, fade that edge to black. Absent: auto with no widths. A width wider than its side is cut to it with a warning (`RegionBlend`); a resize cuts them likewise. |
 
 A stage's resize scales its regions with it. At most 64 stages; a file with more keeps the first 64 with a warning (`TooManyStages`).
 
