@@ -12732,3 +12732,168 @@ fn a_text_cue_standing_by_starts_at_its_go_with_no_wait_and_shows_its_text_as_la
     let column = along_y(&mut s, 0.22, 0.78, 0.65, 60);
     assert_eq!(runs_of(&column, GREEN), 2, "the edited text\n{column:?}");
 }
+
+// ---------------------------------------------------------------------------------------------
+// Region grids (#889 part 1; QLab 5 manual p. 228): a region's Grid box draws a test grid over
+// its place on its route's display, a view aid that is never saved and never an undo step.
+
+/// Shows or hides the test grid of regions `n` of Stage 1, as the editor's Grid boxes do.
+fn set_grids(s: &mut OfflineShow, regions: &[u128], show: bool) -> Outcome {
+    let regions = regions.iter().map(|&n| region_n(n)).collect();
+    let outcome = ask(
+        s,
+        Request::SetRegionGrids {
+            stage: stage_id(),
+            regions,
+            show,
+        },
+    );
+    s.run(BLOCK);
+    s.settle_stages();
+    outcome
+}
+
+fn set_shade(s: &mut OfflineShow, shade: openlab_core::stage_link::GridShade) -> Outcome {
+    let outcome = ask(
+        s,
+        Request::SetGridShade {
+            stage: stage_id(),
+            shade,
+        },
+    );
+    s.run(BLOCK);
+    s.settle_stages();
+    outcome
+}
+
+/// Region A (the left half of Stage 1, 1920 x 1080 of 3840 x 1080) as its route's display shows
+/// it: the outline at its left edge, the stage's centre line across it, a line 128 pixels from the
+/// stage's centre line (down its right side), and a cell between lines.
+const GRID_EDGE: [f32; 2] = [0.0005, 0.3];
+const GRID_ACROSS: [f32; 2] = [0.25, 0.5];
+const GRID_DOWN: [f32; 2] = [0.9333, 0.25];
+const GRID_CELL: [f32; 2] = [0.25, 0.3];
+const GRID_POINTS: [[f32; 2]; 4] = [GRID_EDGE, GRID_ACROSS, GRID_DOWN, GRID_CELL];
+const WHITE: [u8; 4] = [255, 255, 255, 255];
+
+/// #889 Grid box: Stage 1 across two routes with nothing playing, A's box ticked → V1 shows the
+/// grid (outline, lines, black between) and V2, B's place, stays black; unticked → V1 as before.
+/// A view aid: the workspace is not changed and there is no undo step for it.
+#[test]
+fn a_regions_grid_box_draws_its_grid_over_its_place_and_nothing_else() {
+    let mut s = routed_show(
+        split_workspace(vec![]),
+        "V1:1920x1080,V2:1920x1080",
+        &[(1, "V1"), (2, "V2")],
+    );
+    let before = s.control().workspace().clone();
+    assert_eq!(display_shows(&mut s, "V1", &GRID_POINTS).1, [BLACK; 4]);
+    assert!(matches!(set_grids(&mut s, &[1], true), Outcome::Ok(_)));
+    assert_eq!(
+        display_shows(&mut s, "V1", &GRID_POINTS).1,
+        [WHITE, WHITE, WHITE, BLACK],
+        "the grid over A's place"
+    );
+    assert_eq!(
+        display_shows(&mut s, "V2", &GRID_POINTS).1,
+        [BLACK; 4],
+        "B's place has none"
+    );
+    assert_eq!(*s.control().workspace(), before, "not saved, not edited");
+    assert!(
+        matches!(set_grids(&mut s, &[1], false), Outcome::Ok(_)),
+        "unticked"
+    );
+    assert_eq!(display_shows(&mut s, "V1", &GRID_POINTS).1, [BLACK; 4]);
+    // No undo step was made by either click: an undo has nothing of theirs to undo.
+    step(&mut s, true);
+    assert_eq!(*s.control().workspace(), before);
+}
+
+/// #889 Grid over a playing cue, shade: the grid is drawn over the picture, which keeps playing;
+/// the light shade draws black lines; unticked, the picture alone, no black frame. A region on no
+/// route has a box too (its grid shows on the canvas only: nothing on any display).
+#[test]
+fn a_regions_grid_draws_over_a_playing_picture_and_leaves_it_running() {
+    let dir = tempfile::tempdir().unwrap();
+    let movie = movie!(dir.path(), "clip.mov", (75, 25));
+    let mut ws = split_workspace(vec![over_stage(video_cue(1, Some(&movie)))]);
+    ws.stages = vec![regioned_stage(
+        3840,
+        &[(0, 1920, Some(1)), (1920, 1920, Some(2)), (0, 960, None)],
+    )];
+    let mut s = routed_show(ws, "V1:1920x1080,V2:1920x1080", &[(1, "V1"), (2, "V2")]);
+    let at = go(&mut s);
+    run_to(&mut s, at + samples(0.3));
+    let picture = display_shows(&mut s, "V1", &GRID_POINTS).1;
+    assert!(near_colours(&picture, &[RED; 4]), "{picture:?}");
+    assert!(matches!(set_grids(&mut s, &[1], true), Outcome::Ok(_)));
+    run_to(&mut s, at + samples(0.6));
+    let shown = display_shows(&mut s, "V1", &GRID_POINTS).1;
+    assert_eq!(&shown[..3], [WHITE; 3], "the grid over the picture");
+    assert!(near_colours(&shown[3..], &[RED]), "the picture between");
+    assert!(split_frame(&mut s).is_some(), "the picture still runs");
+    set_shade(&mut s, openlab_core::stage_link::GridShade::Light);
+    assert_eq!(
+        display_shows(&mut s, "V1", &[GRID_ACROSS]).1,
+        [BLACK],
+        "light: black lines"
+    );
+    assert!(matches!(set_grids(&mut s, &[1], false), Outcome::Ok(_)));
+    let after = display_shows(&mut s, "V1", &GRID_POINTS).1;
+    assert!(near_colours(&after, &[RED; 4]), "{after:?}");
+    expect_state(&s, 1, CueState::Running, "still playing");
+    // A region on no route: accepted, nothing drawn anywhere.
+    assert!(matches!(set_grids(&mut s, &[3], true), Outcome::Ok(_)));
+    let still = display_shows(&mut s, "V1", &GRID_POINTS).1;
+    assert!(near_colours(&still, &[RED; 4]), "{still:?}");
+}
+
+/// #889 Grid box, every path: an unknown stage or region, or more regions than a stage has, is
+/// refused and changes nothing; a region removed takes its grid with it and its undo brings it
+/// back without one.
+#[test]
+fn region_grid_requests_are_checked_and_a_removed_region_takes_its_grid_with_it() {
+    let mut s = routed_show(
+        split_workspace(vec![]),
+        "V1:1920x1080,V2:1920x1080",
+        &[(1, "V1"), (2, "V2")],
+    );
+    let code = |o: Outcome| match o {
+        Outcome::Error(e) => e.code,
+        Outcome::Ok(_) => panic!("not refused"),
+    };
+    assert_eq!(
+        code(set_grids(&mut s, &[1, 77], true)),
+        openlab_core::protocol::ErrorCode::NotFound
+    );
+    assert_eq!(display_shows(&mut s, "V1", &GRID_POINTS).1, [BLACK; 4]);
+    let many: Vec<u128> = (0..=openlab_core::MAX_REGIONS as u128).collect();
+    assert_eq!(
+        code(set_grids(&mut s, &many, true)),
+        openlab_core::protocol::ErrorCode::BadRequest
+    );
+    let unknown = ask(
+        &mut s,
+        Request::SetGridShade {
+            stage: StageId(Uuid::from_u128(0xdead)),
+            shade: openlab_core::stage_link::GridShade::Light,
+        },
+    );
+    assert_eq!(code(unknown), openlab_core::protocol::ErrorCode::NotFound);
+    assert!(matches!(set_grids(&mut s, &[1], true), Outcome::Ok(_)));
+    edited(
+        &mut s,
+        openlab_core::Command::RemoveRegion {
+            stage: stage_id(),
+            id: region_n(1),
+        },
+    );
+    stepped(&mut s, true);
+    assert_eq!(s.control().workspace().stages[0].regions.len(), 2);
+    assert_eq!(
+        display_shows(&mut s, "V1", &GRID_POINTS).1,
+        [BLACK; 4],
+        "the undo brings the region back without its grid"
+    );
+}

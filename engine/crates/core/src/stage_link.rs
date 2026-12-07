@@ -26,7 +26,7 @@ use crate::video_text::{
 use crate::video_timing::{PictureFades, PlanPass, picture_run_ok};
 
 /// The link version both ends speak; a stage host answering another version is not used.
-pub const LINK_VERSION: u32 = 15;
+pub const LINK_VERSION: u32 = 16;
 /// Longest line either end accepts, newline excluded: enough for a `stages` set of
 /// [`MAX_LINK_STAGES`] stages of [`MAX_REGIONS`] regions each whose monitor titles are all
 /// [`MAX_TEXT_BYTES`] long, and [`MAX_LINK_ROUTES`] routes whose display ids and guide names are
@@ -291,6 +291,18 @@ pub struct RegionOutput {
     pub y: u32,
     pub width: u32,
     pub height: u32,
+    /// Its test grid is shown over the region's place, in this shade; `None`: no grid.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grid: Option<GridShade>,
+}
+
+/// The shade of a region's grid lines: `Dark` draws them white (for a dark room), `Light` black.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GridShade {
+    #[default]
+    Dark,
+    Light,
 }
 
 /// One output route as the stage host draws it: a raster of `width` x `height` its regions fill,
@@ -982,6 +994,7 @@ mod tests {
             y: 0,
             width,
             height: 1080,
+            grid: None,
         }
     }
 
@@ -1159,6 +1172,7 @@ mod tests {
                         y: crate::MAX_STAGE_PIXELS - 1,
                         width: 1,
                         height: 1,
+                        grid: Some(GridShade::Light),
                     })
                     .collect(),
                 keep_black: true,

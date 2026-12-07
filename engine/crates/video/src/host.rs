@@ -9,8 +9,8 @@ use std::io::{BufRead, Write};
 use std::time::Instant;
 
 use openlab_core::stage_link::{
-    Display, FromStage, LINK_VERSION, Line, LinkLevel, RouteOutput, RouteState, StageOutput,
-    TextPicture, ToStage, decode_to_stage, encode, read_line,
+    Display, FromStage, GridShade, LINK_VERSION, Line, LinkLevel, RouteOutput, RouteState,
+    StageOutput, TextPicture, ToStage, decode_to_stage, encode, read_line,
 };
 use openlab_core::{
     HOLD_BEFORE_END, PictureFades, PictureParam, PictureRamp, PlanPass, RouteId, RouteScaling,
@@ -99,7 +99,60 @@ pub struct Layer {
     pub picture: Picture,
     pub cues: Vec<CuePicture>,
     pub place: Placement,
+    /// The region's test grid, drawn over its cues' pictures; `None`: none.
+    pub grid: Option<GridShade>,
 }
+
+/// The bars of a region's test grid in stage pixels, each as quad corners (top left, top right,
+/// bottom left, bottom right) cut to the region `region` (left, top, width, height) of a stage of
+/// `stage` pixels: the region's outline, the stage's centre lines and a line every 128 pixels
+/// from the centre (every 128 times as many as the stage's longer side takes to keep to 32 a
+/// side). The bars are a few pixels thick, thicker on a larger stage.
+pub fn grid_bars(stage: (u32, u32), region: [u32; 4]) -> Vec<[[f64; 2]; 4]> {
+    let (w, h) = (f64::from(stage.0), f64::from(stage.1));
+    let [rx, ry, rw, rh] = region.map(f64::from);
+    let (left, top, right, bottom) = (rx, ry, rx + rw, ry + rh);
+    let thick = (w.min(h) / GRID_LINE_PER).round().clamp(2.0, 8.0);
+    let step = 128.0 * (w.max(h) / 4096.0).ceil().max(1.0);
+    let mut bars = Vec::new();
+    let mut rect = |l: f64, t: f64, r: f64, b: f64| {
+        let (l, t, r, b) = (l.max(left), t.max(top), r.min(right), b.min(bottom));
+        if r > l && b > t {
+            bars.push([[l, t], [r, t], [l, b], [r, b]]);
+        }
+    };
+    rect(left, top, right, top + thick);
+    rect(left, bottom - thick, right, bottom);
+    rect(left, top, left + thick, bottom);
+    rect(right - thick, top, right, bottom);
+    for x in grid_lines((w / 2.0).floor(), w, step) {
+        rect(x - thick / 2.0, top, x + thick / 2.0, bottom);
+    }
+    for y in grid_lines((h / 2.0).floor(), h, step) {
+        rect(left, y - thick / 2.0, right, y + thick / 2.0);
+    }
+    bars
+}
+
+/// The positions of a grid's lines along one axis of `extent` pixels: the centre `c` and every
+/// `step` from it that lies inside.
+fn grid_lines(c: f64, extent: f64, step: f64) -> Vec<f64> {
+    let mut at = vec![c];
+    let mut d = step;
+    while c - d >= 0.0 || c + d <= extent {
+        at.extend(
+            [c - d, c + d]
+                .into_iter()
+                .filter(|x| (0.0..=extent).contains(x)),
+        );
+        d += step;
+    }
+    at
+}
+
+/// A grid bar's thickness: stage pixels per 360 pixels of its shorter side (3 on 1080 lines),
+/// at least 2 and at most 8.
+const GRID_LINE_PER: f64 = 360.0;
 
 /// Where a rectangle of a stage lands on a target (QLab 5 manual pp. 229-234): `region` (left,
 /// top, width, height in stage pixels) fills a route of `route` pixels, which is turned clockwise
@@ -1455,10 +1508,12 @@ impl<P: Platform> Host<P> {
                 plan.watched.push((m.title.clone(), layer));
             }
             // Off, a stage with nothing to show draws nothing: the desktop shows there.
-            if !stage.keep_black && picture == Picture::Black && on.is_empty() {
-                continue;
-            }
+            let idle = !stage.keep_black && picture == Picture::Black && on.is_empty();
             for (index, region) in stage.regions.iter().enumerate() {
+                // An idle stage draws only the regions showing a grid.
+                if idle && region.grid.is_none() {
+                    continue;
+                }
                 parts
                     .entry(region.route)
                     .or_default()
@@ -1922,6 +1977,7 @@ fn layer_of(
         picture,
         cues,
         place,
+        grid: part.and_then(|(region, ..)| region.grid),
     }
 }
 
@@ -2078,6 +2134,26 @@ pub fn write_all(output: &mut impl Write, answers: &mut Vec<FromStage>) -> std::
 /// Also used by the platforms' tests, to drive a host down to their decoders.
 #[cfg(test)]
 pub(crate) mod tests {
+    /// #889: a region's grid is cut to the region, outlines it and draws the stage's centre
+    /// lines and a line every 128 pixels from them; a stage over 4096 pixels spaces them wider
+    /// so no side takes more than 32; a region the lines miss still has its outline.
+    #[test]
+    fn a_grid_is_cut_to_its_region_and_keeps_to_a_bounded_number_of_bars() {
+        let bars = grid_bars((3840, 1080), [0, 0, 1920, 1080]);
+        let inside = bars.iter().all(|b| {
+            b.iter()
+                .all(|p| (0.0..=1920.0).contains(&p[0]) && (0.0..=1080.0).contains(&p[1]))
+        });
+        assert!(inside, "{bars:?}");
+        let vertical = bars.iter().filter(|b| b[2][1] - b[0][1] == 1080.0).count();
+        assert!(vertical >= 15, "{vertical}");
+        let huge = grid_bars((16384, 16384), [0, 0, 16384, 16384]);
+        assert!(huge.len() <= 4 + 2 * 34, "{}", huge.len());
+        let tiny = grid_bars((1920, 1080), [10, 10, 1, 1]);
+        assert!(!tiny.is_empty() && tiny.len() <= 6, "{tiny:?}");
+        assert!(grid_bars((1920, 1080), [0, 0, 0, 0]).is_empty());
+    }
+
     use super::*;
     use openlab_core::stage_link::MAX_LINE_BYTES;
 
@@ -3397,6 +3473,7 @@ pub(crate) mod tests {
                     y: 0,
                     width: 1920,
                     height: 1080,
+                    grid: None,
                 }],
                 keep_black,
                 stack: u32::from(n),
@@ -3918,6 +3995,7 @@ pub(crate) mod tests {
             y: 0,
             width,
             height: 1080,
+            grid: None,
         }
     }
 

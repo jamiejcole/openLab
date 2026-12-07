@@ -342,6 +342,16 @@ pub struct StageEntry {
     /// The stage's monitor window is open (`set_stage_monitor`). Absent: `false`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub monitor: bool,
+    /// The regions whose test grid shows (`set_region_grids`). Absent: none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub grids: Vec<crate::RegionId>,
+    /// The shade of the stage's grids (`set_grid_shade`). Absent: `dark`.
+    #[serde(default, skip_serializing_if = "is_dark")]
+    pub grid_shade: crate::stage_link::GridShade,
+}
+
+fn is_dark(shade: &crate::stage_link::GridShade) -> bool {
+    *shade == crate::stage_link::GridShade::Dark
 }
 
 /// One patch's mapping on this machine; `mapping` is absent for a patch that has none (never

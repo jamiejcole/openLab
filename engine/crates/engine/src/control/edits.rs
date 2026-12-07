@@ -19,6 +19,16 @@ impl DocCx<'_> {
         self.doc
             .guides
             .retain(|id| routes.iter().any(|r| r.id == *id));
+        // The same for a region or stage that went, and its grid.
+        let stages = &self.doc.model.ws().stages;
+        self.doc
+            .grids
+            .shown
+            .retain(|id| stages.iter().any(|s| s.regions.iter().any(|r| r.id == *id)));
+        self.doc
+            .grids
+            .light
+            .retain(|id| stages.iter().any(|s| s.id == *id));
         let inputs = self.model_changed(footprint);
         self.document();
         for input in inputs {

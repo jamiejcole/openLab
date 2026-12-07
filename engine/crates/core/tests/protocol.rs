@@ -371,6 +371,24 @@ fn all_requests() -> Vec<(&'static str, Request)> {
         ),
         ("copy_media", Request::CopyMedia),
         (
+            "set_region_grids",
+            Request::SetRegionGrids {
+                stage: StageId(uuid::Uuid::from_u128(0x80)),
+                regions: vec![
+                    openlab_core::RegionId(uuid::Uuid::from_u128(0xa0)),
+                    openlab_core::RegionId(uuid::Uuid::from_u128(0xa1)),
+                ],
+                show: true,
+            },
+        ),
+        (
+            "set_grid_shade",
+            Request::SetGridShade {
+                stage: StageId(uuid::Uuid::from_u128(0x80)),
+                shade: openlab_core::stage_link::GridShade::Light,
+            },
+        ),
+        (
             "set_route_guides",
             Request::SetRouteGuides {
                 routes: vec![
@@ -1235,11 +1253,18 @@ fn fixtures() -> Vec<(String, Sample)> {
                     stage: StageId(uuid::Uuid::from_u128(0x80)),
                     panicked: false,
                     monitor: true,
+                    grids: vec![
+                        openlab_core::RegionId(uuid::Uuid::from_u128(0xa0)),
+                        openlab_core::RegionId(uuid::Uuid::from_u128(0xa1)),
+                    ],
+                    grid_shade: openlab_core::stage_link::GridShade::Light,
                 },
                 StageEntry {
                     stage: StageId(uuid::Uuid::from_u128(0x81)),
                     panicked: true,
                     monitor: false,
+                    grids: vec![],
+                    grid_shade: openlab_core::stage_link::GridShade::Dark,
                 },
             ],
         }),
@@ -2007,6 +2032,8 @@ fn fixtures() -> Vec<(String, Sample)> {
                         stage: StageId(uuid::Uuid::from_u128(0x80)),
                         panicked: false,
                         monitor: false,
+                        grids: vec![],
+                        grid_shade: openlab_core::stage_link::GridShade::Dark,
                     }],
                 }),
             }),
@@ -2574,7 +2601,7 @@ fn every_message_type_and_variant_has_a_fixture() {
         }
     }
     assert_eq!(all_actions().len(), 25);
-    assert_eq!(all_requests().len(), 36);
+    assert_eq!(all_requests().len(), 38);
 }
 
 #[test]

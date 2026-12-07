@@ -12,7 +12,7 @@ use openlab_core::protocol::{
     ServerMessage, StageEntry,
 };
 use openlab_core::stage_link::{
-    Display, LinkLevel, RegionOutput, RouteGuide, RouteOutput, RouteState, StageOutput,
+    Display, GridShade, LinkLevel, RegionOutput, RouteGuide, RouteOutput, RouteState, StageOutput,
 };
 use openlab_core::{Command, CommandError, CueKind, CueState, RouteId, StageId};
 
@@ -58,7 +58,27 @@ type DocStages = (
     Vec<openlab_core::Stage>,
     Vec<openlab_core::OutputRoute>,
     std::collections::BTreeSet<RouteId>,
+    Grids,
 );
+
+/// A doc's test grids (`set_region_grids`, `set_grid_shade`): the regions showing one and the
+/// stages whose grids are drawn in the light shade.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(super) struct Grids {
+    pub(super) shown: std::collections::BTreeSet<openlab_core::RegionId>,
+    pub(super) light: std::collections::BTreeSet<openlab_core::StageId>,
+}
+
+impl Grids {
+    /// The shade of `stage`'s grids.
+    fn shade(&self, stage: openlab_core::StageId) -> GridShade {
+        if self.light.contains(&stage) {
+            GridShade::Light
+        } else {
+            GridShade::Dark
+        }
+    }
+}
 
 /// The stage host as the control thread knows it.
 #[derive(Default)]
@@ -453,15 +473,15 @@ impl Control {
                         && *arms == self.eng.stages.arms
                         && *monitors == self.eng.stages.monitor_changes
                         && docs.len() == self.docs.len()
-                        && docs
-                            .iter()
-                            .zip(&self.docs)
-                            .all(|((id, stages, routes, guides), d)| {
+                        && docs.iter().zip(&self.docs).all(
+                            |((id, stages, routes, guides, grids), d)| {
                                 *id == d.id
                                     && *stages == d.model.ws().stages
                                     && *routes == d.model.ws().routes
                                     && *guides == d.guides
-                            })
+                                    && *grids == d.grids
+                            },
+                        )
                 });
         if unchanged {
             return;
@@ -471,12 +491,13 @@ impl Control {
         // or closed alone does not: an opened doc's connections get theirs when they bind, and
         // the other docs' pushes would carry nothing new.
         let edited = self.eng.stages.synced.as_ref().is_some_and(|(docs, ..)| {
-            docs.iter().any(|(id, stages, routes, guides)| {
+            docs.iter().any(|(id, stages, routes, guides, grids)| {
                 self.docs.iter().any(|d| {
                     d.id == *id
                         && (*stages != d.model.ws().stages
                             || *routes != d.model.ws().routes
-                            || *guides != d.guides)
+                            || *guides != d.guides
+                            || *grids != d.grids)
                 })
             })
         });
@@ -486,7 +507,13 @@ impl Control {
                 .iter()
                 .map(|d| {
                     let ws = d.model.ws();
-                    (d.id, ws.stages.clone(), ws.routes.clone(), d.guides.clone())
+                    (
+                        d.id,
+                        ws.stages.clone(),
+                        ws.routes.clone(),
+                        d.guides.clone(),
+                        d.grids.clone(),
+                    )
                 })
                 .collect(),
             self.eng.stages.mappings,
@@ -562,6 +589,11 @@ impl Control {
                                 y: r.y,
                                 width: r.width,
                                 height: r.height,
+                                grid: doc
+                                    .grids
+                                    .shown
+                                    .contains(&r.id)
+                                    .then(|| doc.grids.shade(stage.id)),
                             })
                         })
                         .collect(),
@@ -709,6 +741,13 @@ impl Control {
                 // app must not put its own black up meanwhile.
                 panicked: !self.eng.stages.armed.contains(&s.id),
                 monitor: self.eng.stages.monitors.contains(&s.id),
+                grids: s
+                    .regions
+                    .iter()
+                    .map(|r| r.id)
+                    .filter(|id| doc.grids.shown.contains(id))
+                    .collect(),
+                grid_shade: doc.grids.shade(s.id),
             })
             .collect()
     }
@@ -1067,6 +1106,90 @@ impl Control {
                 ),
             );
             // The stage host gets the new set at once, not at the next tick.
+            self.sync_stages();
+        }
+        reply(to, ok(id, None));
+    }
+
+    /// `set_region_grids`, for doc `doc`: shows or hides the test grid of `regions` of `stage`
+    /// (a stage or region the doc lacks refuses the whole ask). Not saved and no undo step; Show
+    /// Mode allows it.
+    pub(super) fn set_region_grids(
+        &mut self,
+        doc: DocId,
+        id: RequestId,
+        stage: openlab_core::StageId,
+        regions: &[openlab_core::RegionId],
+        show: bool,
+        to: &ReplyTx,
+    ) {
+        let refuse = |code, text: &str| failed(id, ErrorBody::new(code, text));
+        let Some(d) = self.docs.iter_mut().find(|d| d.id == doc) else {
+            return reply(to, refuse(ErrorCode::NoWorkspace, "no such workspace"));
+        };
+        if regions.len() > openlab_core::MAX_REGIONS {
+            return reply(
+                to,
+                refuse(ErrorCode::BadRequest, "more regions than a stage has"),
+            );
+        }
+        let Some(of) = d.model.ws().stages.iter().find(|s| s.id == stage) else {
+            return reply(to, refuse(ErrorCode::NotFound, "no such stage"));
+        };
+        if !regions
+            .iter()
+            .all(|r| of.regions.iter().any(|x| x.id == *r))
+        {
+            return reply(to, refuse(ErrorCode::NotFound, "no such region"));
+        }
+        let mut changed = false;
+        for region in regions {
+            changed |= if show {
+                d.grids.shown.insert(*region)
+            } else {
+                d.grids.shown.remove(region)
+            };
+        }
+        if changed {
+            let word = if show { "shown" } else { "hidden" };
+            self.eng.log(
+                LogLevel::Info,
+                format!("test grid {word} on {} region(s)", regions.len()),
+            );
+            self.sync_stages();
+        }
+        reply(to, ok(id, None));
+    }
+
+    /// `set_grid_shade`, for doc `doc`: the shade of `stage`'s grids.
+    pub(super) fn set_grid_shade(
+        &mut self,
+        doc: DocId,
+        id: RequestId,
+        stage: openlab_core::StageId,
+        shade: GridShade,
+        to: &ReplyTx,
+    ) {
+        let Some(d) = self.docs.iter_mut().find(|d| d.id == doc) else {
+            return reply(
+                to,
+                failed(
+                    id,
+                    ErrorBody::new(ErrorCode::NoWorkspace, "no such workspace"),
+                ),
+            );
+        };
+        if !d.model.ws().stages.iter().any(|s| s.id == stage) {
+            return reply(
+                to,
+                failed(id, ErrorBody::new(ErrorCode::NotFound, "no such stage")),
+            );
+        }
+        let changed = match shade {
+            GridShade::Light => d.grids.light.insert(stage),
+            GridShade::Dark => d.grids.light.remove(&stage),
+        };
+        if changed {
             self.sync_stages();
         }
         reply(to, ok(id, None));

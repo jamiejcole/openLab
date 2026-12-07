@@ -24,7 +24,8 @@ use openlab_core::VideoGeometry;
 use openlab_core::{Quad, quad};
 
 use crate::hap::Variant;
-use crate::host::{CuePicture, Guide, Layer, Picture, Placement};
+use crate::host::{CuePicture, Guide, Layer, Picture, Placement, grid_bars};
+use openlab_core::stage_link::GridShade;
 
 /// A texture the stage drawing samples.
 pub type Texture = Retained<ProtocolObject<dyn MTLTexture>>;
@@ -316,6 +317,23 @@ impl Gpu {
                 quads.push((
                     QuadBytes::placed(&quad, place, size, opacity, g.smooth, colour),
                     texture,
+                    clip,
+                ));
+            }
+        }
+        for layer in layers {
+            let Some(shade) = layer.grid else { continue };
+            let place = &layer.place;
+            let clip = scissor(lands_ndc(place, size), size);
+            let solid = self.solid(match shade {
+                GridShade::Dark => [255, 255, 255],
+                GridShade::Light => [0, 0, 0],
+            })?;
+            for corners in grid_bars((layer.width, layer.height), place.region) {
+                let bar = Quad::flat(corners, [0.0, 0.0, 1.0, 1.0]);
+                quads.push((
+                    QuadBytes::placed(&bar, place, size, 1.0, false, Colour::Premultiplied),
+                    solid.clone(),
                     clip,
                 ));
             }
@@ -702,6 +720,7 @@ mod tests {
             place: Placement::whole(1920, 1080),
             picture,
             cues: Vec::new(),
+            grid: None,
         };
         let points = card::barcode_points();
         let read = |gpu: &mut Gpu, layers: &[Layer]| {
@@ -742,6 +761,7 @@ mod tests {
                 place,
                 picture: Picture::TestCard(1),
                 cues: Vec::new(),
+                grid: None,
             };
             gpu.probe(target, &[layer], &[], &corners, &mut |_| None)
                 .unwrap()
@@ -791,6 +811,7 @@ mod tests {
                 ),
                 picture: Picture::TestCard(1),
                 cues: Vec::new(),
+                grid: None,
             };
             gpu.probe((1080, 1920), &[layer], &[], points, &mut |_| None)
                 .unwrap()
@@ -830,6 +851,7 @@ mod tests {
                 ),
                 picture: Picture::TestCard(1),
                 cues: Vec::new(),
+                grid: None,
             };
             gpu.probe(
                 (1000, 1000),
@@ -858,6 +880,7 @@ mod tests {
             place: Placement::whole(1280, 720),
             picture,
             cues: Vec::new(),
+            grid: None,
         };
         let black = gpu
             .probe(
@@ -916,6 +939,7 @@ mod tests {
             place: place(rotation, scaling),
             picture: Picture::TestCard(1),
             cues: Vec::new(),
+            grid: None,
         };
         let guide = |rotation, scaling| Guide {
             route: openlab_core::RouteId(uuid::Uuid::nil()),
@@ -1054,6 +1078,7 @@ mod tests {
                     geometry: *geometry,
                 })
                 .collect(),
+            grid: None,
         };
         gpu.probe(target, &[layer], &[], points, &mut |c| {
             let i = c.picture as usize;
@@ -1230,6 +1255,7 @@ mod tests {
                     ..VideoGeometry::default()
                 },
             }],
+            grid: None,
         };
         gpu.probe((64, 64), &[layer], &[], points, &mut |_| {
             Some((texture.clone(), size, colour))
@@ -1346,6 +1372,7 @@ mod tests {
             place: Placement::whole(64, 64),
             picture: Picture::Black,
             cues: vec![cue(0), cue(1)],
+            grid: None,
         };
         let read = gpu
             .probe((64, 64), &[layer], &[], &[[0.5, 0.5]], &mut |c| {
