@@ -267,6 +267,16 @@ fn blank_cue(id: CueId) -> Cue {
 /// Kind fields whose value is an object a `KindFields` edit may give only some parts of.
 const PARTIAL_FIELDS: [&str; 6] = ["translation", "scale", "anchor", "crop", "geometry", "path"];
 
+/// Kind fields, by kind, a file leaves out at their default (so they are missing from the kind
+/// as it is now) that a `KindFields` edit may still name.
+const OMITTED_FIELDS: [(&str, &str); 5] = [
+    ("fade", "target_type"),
+    ("fade", "target_patch"),
+    ("fade", "patch_levels"),
+    ("reset", "target_type"),
+    ("reset", "target_patch"),
+];
+
 /// The cue's kind with `fields` set, every other field as it is now.
 fn merge_kind_fields(
     id: CueId,
@@ -281,6 +291,13 @@ fn merge_kind_fields(
             return Err(CommandError::InvalidValue(
                 "that kind field cannot be set on its own",
             ));
+        }
+        let kind_type = merged
+            .get("type")
+            .and_then(|t| t.as_str())
+            .unwrap_or_default();
+        if !merged.contains_key(key) && OMITTED_FIELDS.contains(&(kind_type, key.as_str())) {
+            merged.insert(key.clone(), serde_json::Value::Null);
         }
         let Some(slot) = merged.get_mut(key) else {
             return Err(CommandError::PropertyNotApplicable(id));

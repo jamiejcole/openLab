@@ -202,6 +202,7 @@ impl DocCx<'_> {
         // A slot belongs to one doc's patch at a time, so only this doc's voices can be on its
         // slots: its own slots in use are all that hold a retired one back.
         let busy = self.doc.voices.slots_in_use();
+        let now = self.now();
         let (cmds, changed) = self.eng.patches.sync(
             self.doc.id,
             self.doc.model.ws(),
@@ -209,8 +210,8 @@ impl DocCx<'_> {
             &self.eng.playable,
             self.eng.system_output().as_deref(),
             &busy,
+            now,
         );
-        let now = self.now();
         // One batch per device (split only past the queue's size), so a limit change moves
         // every patch on the same sample.
         self.eng.send_on(now, cmds);

@@ -27,13 +27,22 @@
 //! Each device's mixer has as many device outputs as the device has (at most 64): a slot's
 //! matrix is kept at the widest output's stride, and only the columns its output's mixer has
 //! are sent or count.
+//!
+//! A Fade cue aimed at a patch moves the patch's live levels, never the patch in the workspace:
+//! the cue engine says which level goes where (`Action::PatchRamp`), and the matrix is worked
+//! out with those levels in place of the saved ones ([`Patches::ramp_live`]). The gains that
+//! change ramp together in the mixer on the Fade's curve; a matrix gain is a product of the
+//! levels, so with one level moving it follows the curve exactly, and with several it goes
+//! along the curve from its start to its end product. A change of the patch while a Fade of it
+//! runs (an edit, a device change) brings the gains it changes to their new values by the end
+//! of the Fade.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 
-use openlab_audio::{CommandKind, MAX_PATCHES};
+use openlab_audio::{CommandKind, Curve, FadeShape, MAX_PATCHES, PatchRamp};
 use openlab_core::{
-    DeviceInfo, MachineSettings, OutputPatch, PatchId, PatchOutput, PatchResolution, SILENCE_DB,
-    Workspace, db_to_gain, resolve_patch,
+    DeviceInfo, MachineSettings, OutputPatch, PatchId, PatchOutput, PatchParam, PatchResolution,
+    SILENCE_DB, SampleTime, Workspace, db_to_gain, resolve_patch,
 };
 
 use super::DocId;
@@ -49,6 +58,31 @@ struct Holder {
     patch: PatchId,
     outputs: usize,
     channels: Vec<u32>,
+}
+
+/// How the gains a change of a patch's live levels moves get there: over `frames` (0: the
+/// de-zipper) on `curve`, or on a Fade cue's own `shape`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LiveRamp {
+    pub frames: u64,
+    pub curve: Curve,
+    pub shape: Option<FadeShape>,
+}
+
+impl LiveRamp {
+    pub const NOW: LiveRamp = LiveRamp {
+        frames: 0,
+        curve: Curve::Linear,
+        shape: None,
+    };
+}
+
+/// A patch's live levels (as linear gains) a Fade cue gave it, and the sample its last Fade
+/// ends on.
+#[derive(Default)]
+struct Live {
+    levels: BTreeMap<PatchParam, f32>,
+    until: SampleTime,
 }
 
 /// One doc's part of the slots.
@@ -69,6 +103,8 @@ struct DocSlots {
     /// Mapped patches whose crosspoints or device-output levels name a device output their
     /// device's mixer lacks: the most device outputs they name, and how many it has.
     beyond: HashMap<PatchId, (u32, u32)>,
+    /// Patches a Fade cue moved, with their live levels.
+    live: HashMap<PatchId, Live>,
 }
 
 pub struct Patches {
@@ -184,9 +220,11 @@ impl Patches {
 
     /// Follows doc `doc`'s patches and the devices that play (`playable`: each with its
     /// output); a patch on the system output plays on `system`, the default output device now. `busy`: the slots a voice of that doc in a mixer may still play through
-    /// (`Voices::slots_in_use`; no other doc's voice can be on its slots). Returns the mixer
+    /// (`Voices::slots_in_use`; no other doc's voice can be on its slots); `now`: the sample the
+    /// commands are for. Returns the mixer
     /// commands, each for its output, that bring the matrices up to date, and the patches whose
     /// resolution changed (for `Input::PatchStatus`).
+    #[allow(clippy::too_many_arguments)]
     pub fn sync(
         &mut self,
         doc: DocId,
@@ -195,9 +233,11 @@ impl Patches {
         playable: &[(DeviceInfo, OutputKey)],
         system: Option<&str>,
         busy: &BTreeSet<u16>,
+        now: SampleTime,
     ) -> (PatchCommands, Vec<(PatchId, PatchResolution)>) {
         let devices: Vec<DeviceInfo> = playable.iter().map(|(d, _)| d.clone()).collect();
         let mut d = self.docs.remove(&doc).unwrap_or_default();
+        d.live.retain(|p, _| ws.patches.iter().any(|q| q.id == *p));
         // Resolved first: a slot follows its patch's device.
         let mut resolved: HashMap<PatchId, (PatchResolution, Option<OutputKey>)> = HashMap::new();
         for patch in &ws.patches {
@@ -229,8 +269,10 @@ impl Patches {
             let resolution = match (d.slots.get(&patch.id), resolved.remove(&patch.id)) {
                 (Some(&(slot, _)), Some((r, _))) => {
                     let width = self.width(self.slot_output(slot).unwrap_or(0));
-                    let base = self.matrix(patch, &r, width);
-                    self.apply(slot, base, &mut commands);
+                    let live = d.live.get(&patch.id);
+                    let base = self.matrix(patch, live, &r, width);
+                    let ramp = rest_of_fade(live, now);
+                    self.apply(slot, base, &ramp, &mut commands);
                     if matches!(r, PatchResolution::Mapped { .. })
                         && let Some(needed) = routing_beyond(patch, width)
                     {
@@ -251,6 +293,7 @@ impl Patches {
         d.resolutions = seen;
         let retired: Vec<(u16, Holder)> = d.retired.iter().map(|(&s, h)| (s, h.clone())).collect();
         for (slot, holder) in retired {
+            let ramp = rest_of_fade(d.live.get(&holder.patch), now);
             let base = match ws.patches.iter().find(|p| p.id == holder.patch) {
                 Some(patch) => {
                     // The patch's channels are for this slot's device only while the patch
@@ -265,7 +308,7 @@ impl Patches {
                 None => self.bases.get(usize::from(slot)).cloned(),
             };
             if let Some(base) = base {
-                self.apply(slot, base, &mut commands);
+                self.apply(slot, base, &ramp, &mut commands);
             }
         }
         // Slots just handed out (every slot of a doc's first sync, or one freed by another
@@ -297,7 +340,7 @@ impl Patches {
             .collect();
         slots.sort_unstable();
         for slot in slots {
-            self.diff(slot, &zero, &mut commands);
+            self.diff(slot, &zero, &LiveRamp::NOW, &mut commands);
             if let Some(b) = self.bases.get_mut(usize::from(slot)) {
                 b.fill(0.0);
             }
@@ -330,13 +373,28 @@ impl Patches {
             .outputs
             .min(patch.outputs.len())
             .min(self.cue_outputs);
-        fill_routing(&mut m, self.device_outputs, patch, channels, rows, width);
+        let live = d.live.get(&patch.id).map(|l| &l.levels);
+        fill_routing(
+            &mut m,
+            self.device_outputs,
+            patch,
+            live,
+            channels,
+            rows,
+            width,
+        );
         Some(m)
     }
 
-    /// Sends slot `slot` the gains `base`.
-    fn apply(&mut self, slot: u16, base: Vec<f32>, commands: &mut Vec<(OutputKey, CommandKind)>) {
-        self.diff(slot, &base, commands);
+    /// Sends slot `slot` the gains `base`, the ones that change moving as `ramp` says.
+    fn apply(
+        &mut self,
+        slot: u16,
+        base: Vec<f32>,
+        ramp: &LiveRamp,
+        commands: &mut Vec<(OutputKey, CommandKind)>,
+    ) {
+        self.diff(slot, &base, ramp, commands);
         if let Some(b) = self.bases.get_mut(usize::from(slot)) {
             *b = base;
         }
@@ -409,7 +467,7 @@ impl Patches {
         let zero = vec![0.0; self.cells()];
         let mut given = Vec::new();
         for (slot, to) in moving {
-            self.diff(slot, &zero, commands);
+            self.diff(slot, &zero, &LiveRamp::NOW, commands);
             if let Some(o) = self.slot_out.get_mut(usize::from(slot)) {
                 *o = to;
             }
@@ -463,7 +521,7 @@ impl Patches {
         // Free slots are silent (the mixer starts them as identity; a freed one is zeroed).
         let free: Vec<u16> = self.free.iter().copied().collect();
         for slot in free {
-            self.diff(slot, &zero, commands);
+            self.diff(slot, &zero, &LiveRamp::NOW, commands);
         }
         given
     }
@@ -527,14 +585,87 @@ impl Patches {
 
     /// The matrix a patch should have on a mixer with `width` device outputs ([`fill_routing`]);
     /// silent when unmapped.
-    fn matrix(&self, patch: &OutputPatch, r: &PatchResolution, width: usize) -> Vec<f32> {
+    fn matrix(
+        &self,
+        patch: &OutputPatch,
+        live: Option<&Live>,
+        r: &PatchResolution,
+        width: usize,
+    ) -> Vec<f32> {
         let mut m = vec![0.0; self.cells()];
         let PatchResolution::Mapped { channels, .. } = r else {
             return m;
         };
         let rows = patch.outputs.len().min(self.cue_outputs);
-        fill_routing(&mut m, self.device_outputs, patch, channels, rows, width);
+        let live = live.map(|l| &l.levels);
+        fill_routing(
+            &mut m,
+            self.device_outputs,
+            patch,
+            live,
+            channels,
+            rows,
+            width,
+        );
         m
+    }
+
+    /// A Fade or Reset cue of `doc` moved levels of `patch` (`changes`: each level's new gain,
+    /// `None` = its saved level again) from sample `at`: the patch's live levels follow, and
+    /// its matrices (its slot and the retired ones its voices still play through) move to
+    /// what they make as `ramp` says. Returns the mixer commands, to send for `at`.
+    pub fn ramp_live(
+        &mut self,
+        doc: DocId,
+        ws: &Workspace,
+        patch: PatchId,
+        changes: &[(PatchParam, Option<f32>)],
+        at: SampleTime,
+        ramp: &LiveRamp,
+    ) -> PatchCommands {
+        let mut commands = Vec::new();
+        let Some(mut d) = self.docs.remove(&doc) else {
+            return commands;
+        };
+        let live = d.live.entry(patch).or_default();
+        for &(param, gain) in changes {
+            match gain {
+                Some(g) => {
+                    live.levels.insert(param, g);
+                }
+                None => {
+                    live.levels.remove(&param);
+                }
+            }
+        }
+        if ramp.frames > 0 {
+            live.until = live.until.max(at.saturating_add(ramp.frames));
+        }
+        if live.levels.is_empty() {
+            d.live.remove(&patch);
+        }
+        if let Some(p) = ws.patches.iter().find(|p| p.id == patch) {
+            if let (Some(&(slot, _)), Some(r)) = (d.slots.get(&patch), d.resolutions.get(&patch)) {
+                let width = self.width(self.slot_output(slot).unwrap_or(0));
+                let base = self.matrix(p, d.live.get(&patch), r, width);
+                self.apply(slot, base, ramp, &mut commands);
+            }
+            let retired: Vec<(u16, Holder)> = d
+                .retired
+                .iter()
+                .filter(|(_, h)| h.patch == patch)
+                .map(|(&s, h)| (s, h.clone()))
+                .collect();
+            for (slot, holder) in retired {
+                let here = d.slots.get(&patch).and_then(|&(s, _)| self.slot_output(s))
+                    == self.slot_output(slot);
+                if let Some(base) = self.retired_base(&d, slot, &holder, p, here) {
+                    self.apply(slot, base, ramp, &mut commands);
+                }
+            }
+        }
+        self.docs.insert(doc, d);
+        commands
     }
 
     /// A mapped patch whose crosspoints or device-output levels name device outputs its
@@ -544,8 +675,15 @@ impl Patches {
         self.docs.get(&doc)?.beyond.get(&patch).copied()
     }
 
-    /// Sends slot `p`, on its output, the entries of `want` that differ from what it has.
-    fn diff(&mut self, p: u16, want: &[f32], commands: &mut Vec<(OutputKey, CommandKind)>) {
+    /// Sends slot `p`, on its output, the entries of `want` that differ from what it has: each
+    /// over the de-zipper, or (`ramp` with frames) together as one ramp.
+    fn diff(
+        &mut self,
+        p: u16,
+        want: &[f32],
+        ramp: &LiveRamp,
+        commands: &mut Vec<(OutputKey, CommandKind)>,
+    ) {
         let n = self.device_outputs;
         let Some(out) = self.slot_output(p) else {
             return;
@@ -553,6 +691,7 @@ impl Patches {
         let width = self.width(out);
         let identity = self.identity(out);
         let sent = self.sent.entry((out, p)).or_insert(identity);
+        let mut ramped = Vec::new();
         for (i, (s, &w)) in sent.iter_mut().zip(want).enumerate() {
             // A column the output's mixer does not have: nothing to send.
             if s.to_bits() == w.to_bits() || i % n >= width {
@@ -563,6 +702,10 @@ impl Patches {
                 continue;
             };
             *s = w;
+            if ramp.frames > 0 {
+                ramped.push((cue_output, device_output, w));
+                continue;
+            }
             commands.push((
                 out,
                 CommandKind::SetPatchRouting {
@@ -571,6 +714,18 @@ impl Patches {
                     device_output,
                     gain: w,
                 },
+            ));
+        }
+        if !ramped.is_empty() {
+            commands.push((
+                out,
+                CommandKind::RampPatch(Box::new(PatchRamp {
+                    patch: p,
+                    gains: ramped.into_boxed_slice(),
+                    frames: ramp.frames,
+                    curve: ramp.curve,
+                    shape: ramp.shape,
+                })),
             ));
         }
     }
@@ -740,11 +895,18 @@ fn fill_routing(
     m: &mut [f32],
     n: usize,
     patch: &OutputPatch,
+    live: Option<&BTreeMap<PatchParam, f32>>,
     channels: &[u32],
     rows: usize,
     width: usize,
 ) {
-    let master = db_to_gain(patch.master_db);
+    // A level a Fade cue moved is at its live gain; the rest are at their saved levels.
+    let level = |param: PatchParam, saved: f64| {
+        live.and_then(|l| l.get(&param))
+            .copied()
+            .unwrap_or_else(|| db_to_gain(saved))
+    };
+    let master = level(PatchParam::Master, patch.master_db);
     let width = width.min(n);
     // A soloed device output silences the patch's others; a muted one stays silent soloed or not.
     let any_solo = patch.device_outputs.iter().any(|d| d.solo);
@@ -753,8 +915,11 @@ fn fill_routing(
         if setting.mute || (any_solo && !setting.solo) {
             0.0
         } else {
-            db_to_gain(setting.level_db)
+            level(PatchParam::DeviceOutput(d), setting.level_db)
         }
+    };
+    let output_gain = |o: u32, out: &PatchOutput| {
+        output_gain(master, out, level(PatchParam::Output(o), out.level_db))
     };
     for o in 0..rows {
         let Some(row) = m.get_mut(o * n..(o + 1) * n) else {
@@ -771,11 +936,23 @@ fn fill_routing(
             && patch.crosspoint(index, ch).is_none()
             && let Some(g) = row.get_mut(d)
         {
-            *g = output_gain(master, out) * device_gain(ch);
+            *g = output_gain(index, out) * device_gain(ch);
         }
     }
-    for c in &patch.crosspoints {
-        let (Ok(o), Ok(d)) = (usize::try_from(c.output), usize::try_from(c.device_output)) else {
+    let listed = patch
+        .crosspoints
+        .iter()
+        .map(|c| (c.output, c.device_output, db_to_gain(c.db)));
+    // A crosspoint a Fade cue moved, listed or not, is at its live gain (set after the saved).
+    let moved = live.into_iter().flatten().filter_map(|(p, &g)| match *p {
+        PatchParam::Crosspoint {
+            output,
+            device_output,
+        } => Some((output, device_output, g)),
+        _ => None,
+    });
+    for (output, device_output, xp) in listed.chain(moved) {
+        let (Ok(o), Ok(d)) = (usize::try_from(output), usize::try_from(device_output)) else {
             continue;
         };
         if o >= rows || d >= width {
@@ -784,7 +961,20 @@ fn fill_routing(
         let (Some(out), Some(g)) = (patch.outputs.get(o), m.get_mut(o * n + d)) else {
             continue;
         };
-        *g = output_gain(master, out) * db_to_gain(c.db) * device_gain(c.device_output);
+        *g = output_gain(output, out) * xp * device_gain(device_output);
+    }
+}
+
+/// How what a sync changes in a patch reaches its new gains: by the end of the Fade of the
+/// patch still running at `now`, else over the de-zipper.
+fn rest_of_fade(live: Option<&Live>, now: SampleTime) -> LiveRamp {
+    match live {
+        Some(l) if l.until > now => LiveRamp {
+            frames: l.until - now,
+            curve: Curve::Linear,
+            shape: None,
+        },
+        _ => LiveRamp::NOW,
     }
 }
 
@@ -803,13 +993,9 @@ fn routing_beyond(patch: &OutputPatch, width: usize) -> Option<u32> {
         .map(|d| d.saturating_add(1))
 }
 
-/// One patch output's gain: patch master × level (muted: 0; polarity: negative).
-fn output_gain(master: f32, out: &PatchOutput) -> f32 {
-    let g = if out.mute {
-        0.0
-    } else {
-        master * db_to_gain(out.level_db)
-    };
+/// One patch output's gain: patch master × its level `level` (muted: 0; polarity: negative).
+fn output_gain(master: f32, out: &PatchOutput, level: f32) -> f32 {
+    let g = if out.mute { 0.0 } else { master * level };
     if out.polarity_inverted { -g } else { g }
 }
 

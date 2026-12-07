@@ -3357,3 +3357,71 @@ fn a_built_in_fade_shape_it_may_not_hold_is_refused_by_an_edit_an_add_and_a_past
         );
     }
 }
+
+/// What the inspector's target-type pop-up, Option-T and the patch menu send (CT-10, CT-15):
+/// a Fade and a Reset are aimed at a patch and back by their kind fields, in one transaction
+/// undone in one step; the cue target is kept meanwhile. A type the format does not have, or
+/// patch levels past their limits, are refused.
+#[test]
+fn a_fade_and_a_reset_are_aimed_at_a_patch_by_their_kind_fields_and_undone_in_one_step() {
+    let reset = CueKind::Reset {
+        target: Some(cue_id(1)),
+        target_type: TargetType::Cue,
+        target_patch: None,
+    };
+    let mut ws = workspace(vec![cue(1, audio()), cue(2, fade(1)), cue(3, reset)]);
+    let before = ws.clone();
+    let to_patch = |n| {
+        set(
+            n,
+            fields(serde_json::json!({ "target_type": "patch", "target_patch": patch_id(1) })),
+        )
+    };
+    let inverse = ws
+        .apply(Command::Transaction {
+            commands: vec![to_patch(2), to_patch(3)],
+        })
+        .unwrap();
+    for n in [2, 3] {
+        let kind = kind_of(&ws, n);
+        assert_eq!(kind.target_type(), TargetType::Patch);
+        assert_eq!(kind.target_patch(), Some(patch_id(1)));
+        assert_eq!(kind.target(), None);
+        assert_eq!(kind.cue_target(), Some(cue_id(1)), "the cue target is kept");
+    }
+    assert_clean(&ws);
+    // Back to its cue: the cue target is what it was.
+    ws.apply(set(2, fields(serde_json::json!({ "target_type": "cue" }))))
+        .unwrap();
+    assert_eq!(kind_of(&ws, 2).target(), Some(cue_id(1)));
+    ws.apply(set(
+        2,
+        fields(serde_json::json!({ "target_type": "patch" })),
+    ))
+    .unwrap();
+    ws.apply(inverse).unwrap();
+    assert_eq!(ws, before, "one undo puts both back");
+
+    for bad in [
+        serde_json::json!({ "target_type": "map" }),
+        serde_json::json!({ "patch_levels": { "master_db": 90.0 } }),
+        serde_json::json!({ "patch_levels": { "output_db": vec![0.0; 129] } }),
+    ] {
+        assert!(
+            matches!(
+                refused(&mut ws, set(2, fields(bad.clone()))),
+                CommandError::InvalidCue(_) | CommandError::InvalidValue(_)
+            ),
+            "{bad}"
+        );
+    }
+    assert_eq!(ws, before);
+    // Not fields of an Audio cue.
+    assert_eq!(
+        refused(
+            &mut ws,
+            set(1, fields(serde_json::json!({ "target_type": "patch" })))
+        ),
+        CommandError::PropertyNotApplicable(cue_id(1))
+    );
+}

@@ -18,7 +18,7 @@ use rtrb::{Consumer, RingBuffer};
 
 use crate::controller::MixerController;
 use crate::fade_shape::FadeShape;
-use crate::gain::{Fade, Param, Shapes};
+use crate::gain::{Curve, Fade, Param, Shapes};
 use crate::meter::{Meters, XrunNotifier};
 use crate::plan::{Slice, StreamLink};
 
@@ -288,6 +288,12 @@ pub enum CommandKind {
         device_output: u16,
         gain: f32,
     },
+    /// Many gains of one patch matrix ramp together over `frames` (> 0) on `curve`, or on a Fade
+    /// cue's `shape`, which the patch keeps in one of its own slots while a gain follows it (with
+    /// every slot followed the gains ramp on `curve`, and `Shared::shapeless_ramps` counts it):
+    /// a Fade cue aimed at the patch. Each gain starts from where it is. The box goes back on
+    /// the return queue.
+    RampPatch(Box<PatchRamp>),
     /// The patch matrix takes the gains its routing ramps towards at once: for a matrix just
     /// given to a doc, which nothing plays through yet, so a cue started on the same sample is
     /// heard at its level rather than faded in over the de-zipper.
@@ -356,6 +362,7 @@ pub(crate) enum Returned {
     Start(Box<VoiceStart>),
     Gains(Box<[(GainTarget, f32)]>),
     Shaped(Box<ShapedRamp>),
+    Patch(Box<PatchRamp>),
 }
 
 /// See [`CommandKind::ShapedRamp`].
@@ -365,6 +372,16 @@ pub struct ShapedRamp {
     pub gains: Box<[(GainTarget, f32)]>,
     pub frames: u64,
     pub shape: FadeShape,
+}
+
+/// See [`CommandKind::RampPatch`]: `(cue output, device output, gain)` entries of matrix `patch`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PatchRamp {
+    pub patch: u16,
+    pub gains: Box<[(u16, u16, f32)]>,
+    pub frames: u64,
+    pub curve: Curve,
+    pub shape: Option<FadeShape>,
 }
 
 /// A command on its way to the mixer: applied at sample `at` (or at the start of the next block
@@ -535,7 +552,12 @@ struct Patch {
     /// the matrix), and how many rows may hold one.
     peak: Vec<f32>,
     peak_rows: usize,
+    /// Fade cue curves gains of the matrix follow ([`CommandKind::RampPatch`]).
+    fade_shapes: Box<[Option<FadeShape>]>,
 }
+
+/// Fade cue curves one patch matrix keeps at once.
+const PATCH_SHAPES: usize = 2;
 
 impl Patch {
     /// Silence: every gain 0, the bus cleared.
@@ -548,6 +570,28 @@ impl Patch {
         self.dirty_rows = 0;
         self.peak.fill(0.0);
         self.peak_rows = 0;
+        self.fade_shapes.fill(None);
+    }
+
+    /// The slot of `fade_shapes` holding `shape`, put in a free one (no gain follows it) if
+    /// none does; `None` with every slot followed.
+    fn own_shape(&mut self, shape: &FadeShape) -> Option<u8> {
+        if let Some(i) = self
+            .fade_shapes
+            .iter()
+            .position(|s| s.as_ref() == Some(shape))
+        {
+            return u8::try_from(i).ok();
+        }
+        let gains = &self.gains;
+        let followed = |i: usize| {
+            gains
+                .iter()
+                .any(|g| g.shape().is_some_and(|s| usize::from(s) == i))
+        };
+        let free = (0..self.fade_shapes.len()).find(|&i| !followed(i))?;
+        *self.fade_shapes.get_mut(free)? = Some(*shape);
+        u8::try_from(free).ok()
     }
 
     /// Makes the patch live for this segment with at least `rows` bus rows cleared (the first
@@ -704,6 +748,7 @@ impl Mixer {
                     health: Health::OK,
                     peak: vec![0.0; cue_outputs],
                     peak_rows: 0,
+                    fade_shapes: vec![None; PATCH_SHAPES].into_boxed_slice(),
                 })
                 .collect(),
             out_health: vec![Health::OK; outs],

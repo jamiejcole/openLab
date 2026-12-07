@@ -509,6 +509,7 @@ impl Outputs {
                 CommandKind::SetPatchRouting { patch, .. } | CommandKind::SnapPatch { patch } => {
                     slot_output(*patch).unwrap_or(0)
                 }
+                CommandKind::RampPatch(r) => slot_output(r.patch).unwrap_or(0),
                 CommandKind::SetMaster { .. } => 0,
             };
             let local = self.local_date(key, at, master, command_voice(&kind));
@@ -674,6 +675,11 @@ fn at_rate(kind: &mut CommandKind, from: u32, to: u32) {
                 r.frames = frames(r.frames).max(1);
             }
         }
+        CommandKind::RampPatch(r) => {
+            if r.frames > 0 {
+                r.frames = frames(r.frames).max(1);
+            }
+        }
         CommandKind::SetPatchRouting { .. }
         | CommandKind::SnapPatch { .. }
         | CommandKind::MoveVoice { .. }
@@ -699,6 +705,7 @@ fn command_voice(kind: &CommandKind) -> Option<VoiceId> {
         CommandKind::ShapedRamp(r) => Some(r.voice),
         CommandKind::ResumeVoice { new_id, .. } => Some(*new_id),
         CommandKind::SetPatchRouting { .. }
+        | CommandKind::RampPatch(_)
         | CommandKind::SnapPatch { .. }
         | CommandKind::SetMaster { .. } => None,
     }

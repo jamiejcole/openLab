@@ -5,10 +5,14 @@
 
 use std::collections::VecDeque;
 
+use openlab_audio::Curve;
 use openlab_core::protocol::{LogLevel, RuntimeChange, WireWarning};
-use openlab_core::{Action, CueId, Footprint, Input, SampleTime, Workspace};
+use openlab_core::{
+    Action, CueId, Footprint, Input, PatchId, PatchParam, RampCurve, SampleTime, Workspace,
+};
 
-use super::voices::{Effects, Env, UNDERRUN, UNDERRUN_TEXT};
+use super::patches::LiveRamp;
+use super::voices::{Effects, Env, UNDERRUN, UNDERRUN_TEXT, mixer_shape, to_curve};
 use super::{DocCx, FEEDBACK_LIMIT, ProbeAnswer};
 
 /// A runtime notice from the binary.
@@ -214,6 +218,7 @@ impl DocCx<'_> {
                 }
             }
         }
+        self.ramp_patches(actions);
         for action in actions {
             if let Action::RelocateVoice { run, from, .. } = *action {
                 self.relocate_picture(run, from, &mut fx);
@@ -259,6 +264,57 @@ impl DocCx<'_> {
             self.document();
         }
         feedback
+    }
+
+    /// Carries out the `PatchRamp`s of one `handle` call: each run of them for one patch, sample,
+    /// length and curve (one Fade's levels) moves its matrices together.
+    fn ramp_patches(&mut self, actions: &[Action]) {
+        let mut ramps = actions.iter().filter_map(|a| match a {
+            Action::PatchRamp {
+                patch,
+                at,
+                param,
+                gain,
+                frames,
+                curve,
+            } => Some((*patch, *at, *frames, curve, (*param, *gain))),
+            _ => None,
+        });
+        let Some(first) = ramps.next() else {
+            return;
+        };
+        let (mut key, mut changes) = ((first.0, first.1, first.2, first.3), vec![first.4]);
+        for (patch, at, frames, curve, change) in ramps {
+            if (patch, at, frames, curve) == key {
+                changes.push(change);
+                continue;
+            }
+            self.ramp_patch(key, &changes);
+            key = (patch, at, frames, curve);
+            changes = vec![change];
+        }
+        self.ramp_patch(key, &changes);
+    }
+
+    fn ramp_patch(
+        &mut self,
+        (patch, at, frames, curve): (PatchId, SampleTime, SampleTime, &RampCurve),
+        changes: &[(PatchParam, Option<f32>)],
+    ) {
+        let (curve, shape) = match curve {
+            RampCurve::Standard(c) => (to_curve(*c), None),
+            RampCurve::Shaped(s) => (Curve::Linear, mixer_shape(s)),
+        };
+        let ramp = LiveRamp {
+            frames,
+            curve,
+            shape,
+        };
+        let commands =
+            self.eng
+                .patches
+                .ramp_live(self.doc.id, self.doc.model.ws(), patch, changes, at, &ramp);
+        self.eng.send_on(at, commands);
     }
 
     /// Sends the mixer commands and notices of `fx`; queues its deferred feedback; returns its

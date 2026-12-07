@@ -52,7 +52,7 @@ The mixer renders voices into the device buffer on the audio thread. The control
 |---|---|---|
 | a voice's render (pool index) | nothing more; the window resets when the slot plays another voice | finished with `FinishReason::Faulted` (start goes back, meters flush, `faulted_voices` counts it) |
 | applying a command to a voice | the command is gone; the voice, in whatever state, is finished `Faulted` at once | none |
-| a patch matrix (mixing its bus, `SetPatchRouting`, `SnapPatch`) | every gain 0, bus cleared; `StageFaulted { Patch(k) }` | disabled: not mixed (its voices play on unheard), routing commands ignored |
+| a patch matrix (mixing its bus, `SetPatchRouting`, `RampPatch`, `SnapPatch`) | every gain 0, bus cleared; `StageFaulted { Patch(k) }` | disabled: not mixed (its voices play on unheard), routing commands ignored |
 | a device output (master applied, meter peak) | nothing to reset; `StageFaulted { Output(o) }` | disabled: silent |
 | the master (or `SetMaster`) | gain to unity, so one fault costs one block; `StageFaulted { Master }` | disabled: bypassed at unity, `SetMaster` ignored |
 | the meter flush | the block's peaks dropped; `StageFaulted { Meters }` | disabled: meters no longer published |
@@ -147,5 +147,5 @@ If the event queue is full, `UnderrunEnded` is sent again each block until taken
 - **Dating.** A `ResumeVoice` dated earlier than its `PauseVoice` applies first, to a voice not paused yet, and is ignored; the voice then stays paused, silent, under its old id until another resume.
 
 ## Reference files
-- `references/signal-and-curves.md`: read when touching `gain.rs`, the signal-path formula, routing commands (`Ramp`, `SetPatchRouting`, `SnapPatch`, `MoveVoice`, `SetMaster`), de-zipper, ganging, fade curves, integrated fades, or when a core/Swift copy of the curve maths must stay in sync.
+- `references/signal-and-curves.md`: read when touching `gain.rs`, the signal-path formula, routing commands (`Ramp`, `SetPatchRouting`, `RampPatch`, `SnapPatch`, `MoveVoice`, `SetMaster`), de-zipper, ganging, fade curves, integrated fades, or when a core/Swift copy of the curve maths must stay in sync.
 - `references/meters-and-budget.md`: read when touching `meter.rs`, `read_*_meters_into`, xrun counting, `offline.rs`, or `tests/cpu_budget.rs` and the CPU gate.
