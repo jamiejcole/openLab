@@ -61,6 +61,29 @@ final class StandBackTests: XCTestCase {
         XCTAssertEqual(told, [true, false])
     }
 
+    /// An open panel as a sheet (the stage editor's mask file): standing back until it is answered,
+    /// Cancel included.
+    func testAnOpenPanelSheetStandsTheStageBackUntilItIsAnswered() {
+        let window = NSWindow(
+            contentRect: NSRect(x: -30000, y: -30000, width: 400, height: 300), styleMask: [.titled],
+            backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        let panel = NSOpenPanel()
+        let answered = expectation(description: "answered")
+        var response: NSApplication.ModalResponse?
+        StandBack.beginSheet(panel, for: window) {
+            response = $0
+            answered.fulfill()
+        }
+        XCTAssertTrue(StandBack.shared.isAsking)
+        window.endSheet(panel, returnCode: .cancel)
+        wait(for: [answered], timeout: 20)
+        XCTAssertEqual(response, .cancel)
+        XCTAssertFalse(StandBack.shared.isAsking)
+        XCTAssertEqual(told, [true, false])
+    }
+
     /// A window closed while its sheet is up (its workspace dropped): the question ends with it, once,
     /// so the stage never stays standing back.
     func testASheetsWindowClosedWhileItIsUpEndsTheQuestion() {

@@ -68,6 +68,21 @@ final class StandBack {
         }
     }
 
+    /// An open or save panel as a sheet on `window`, the stage standing back until it is answered
+    /// or `window` closes.
+    static func beginSheet(
+        _ panel: NSSavePanel, for window: NSWindow,
+        completion: @escaping @MainActor (NSApplication.ModalResponse) -> Void
+    ) {
+        let question = shared.sheetQuestion(on: window)
+        panel.beginSheetModal(for: window) { response in
+            MainActor.assumeIsolated {
+                question.end()
+                completion(response)
+            }
+        }
+    }
+
     /// `sheet` on `window`, the stage standing back until the sheet ends or `window` closes.
     static func beginSheet(_ sheet: NSWindow, on window: NSWindow) {
         let question = shared.sheetQuestion(on: window)

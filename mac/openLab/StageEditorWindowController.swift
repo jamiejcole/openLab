@@ -1112,9 +1112,9 @@ final class StageEditorWindowController: NSWindowController, NSTextFieldDelegate
         panel.allowsMultipleSelection = false
         panel.allowedContentTypes = [.image]
         panel.message = loc("stageEditor.mask.tip")
-        panel.beginSheetModal(for: window) { [weak self] response in
+        StandBack.beginSheet(panel, for: window) { [weak self] response in
             guard response == .OK, let url = panel.url else { return }
-            MainActor.assumeIsolated { self?.loadMask(url, after: typed) }
+            self?.loadMask(url, after: typed)
         }
     }
 
