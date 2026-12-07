@@ -18,8 +18,8 @@ use serde::{Deserialize, Serialize};
 pub const WARP_UNIT: u32 = 1_000_000;
 /// Most mesh splits across or down (QLab 5 manual p. 231).
 pub const MAX_MESH_SPLITS: u8 = 32;
-/// Most warp control points in one workspace, all regions together: two regions at the finest
-/// mesh, or every region of a stage at 16 x 16. Bounds a show file's and the stage link's size
+/// Most warp control points in one workspace, all regions together: four regions at the finest
+/// mesh (32 x 32, 9409 points each). Bounds a show file's and the stage link's size
 /// and the stage host's drawing.
 pub const MAX_WARP_POINTS: usize = 40_000;
 /// The finest a cell of a Linear or Bézier warp is cut into when drawn, across and down, for a
