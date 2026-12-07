@@ -625,6 +625,7 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
     /// laid out (a window that opens narrow included) or another column is resized.
     override func viewDidLayout() {
         super.viewDidLayout()
+        fitTargetColumn()
         fitNameColumn()
         solidHeader()
         keepSelectionInViewWhenShorter()
@@ -682,6 +683,35 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
         // vertical scroller is left as it is (its room is always kept above).
         let overflows = left < name.minWidth
         if scroll.hasHorizontalScroller != overflows { scroll.hasHorizontalScroller = overflows }
+    }
+
+    /// The names of the patches cues of the list are aimed at, which the Target column fits.
+    private var patchTargetNames: Set<String> = []
+    /// The widest the Target column grows to fit a patch's name; a longer one is cut short.
+    static let targetMaxWidth: CGFloat = 160
+
+    /// The Target column is wide enough for the name of each patch a cue is aimed at (up to
+    /// `targetMaxWidth`), as it is for a cue target's number; with none it is as the spec gives it.
+    private func fitTargetColumn() {
+        guard let target = outlineView.tableColumns.first(where: { $0.identifier.rawValue == "target" }) else { return }
+        let base = Self.columns.first { $0.id == "target" }?.width ?? 42
+        let font = rowSize.font
+        let widest = patchTargetNames.map { ($0 as NSString).size(withAttributes: [.font: font]).width }.max() ?? 0
+        let width = max(base, min(Self.targetMaxWidth, (widest + 12).rounded(.up)))
+        if abs(target.width - width) >= 1 { target.width = width }
+    }
+
+    /// Reads the names of the patches the list's cues are aimed at again; a change lays the columns out.
+    private func updatePatchTargetNames() {
+        guard let model = store.model else { return }
+        let names = Set(
+            nodes.values.compactMap { node in
+                PatchTarget.isPatch(node.cue)
+                    ? PatchTarget.patch(of: node.cue, model: model).map(PatchTarget.name) : nil
+            })
+        guard names != patchTargetNames else { return }
+        patchTargetNames = names
+        view.needsLayout = true
     }
 
     /// The widths the operator (or the spec) gave the time columns, kept apart from what fits shows.
@@ -1370,6 +1400,7 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
         let known = Set(nodes.keys)
         defer {
             updateHoursShown()
+            updatePatchTargetNames()
             updateEmptyState()
         }
         let expanded = Set(nodes.values.filter { $0.isGroup && outlineView.isItemExpanded($0) }.map(\.id))
@@ -1490,6 +1521,7 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
         let flagRows = flagGroups.filter { nodes[$0] != nil }
         if !flagRows.isEmpty { refresh(flagRows, columns: ["status"]) }
         updateHoursShown(touched: deletes.isEmpty ? batchTouched : nil)
+        updatePatchTargetNames()
         refreshBoxes()
         placeCellEditor()
     }

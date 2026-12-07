@@ -150,6 +150,7 @@ extension InspectorViewController {
         if kind["target_type"]?.stringValue == "patch" {
             return showPatchFadeLevels(kind: kind, model: model, onlyIfRowsChange: onlyIfRowsChange)
         }
+        fadeLevels.startLevel = nil
         let set = LevelSet(kind: kind)
         let target = kind["target"]?.stringValue.flatMap { model.cue(ModelID($0)) }
         let extent =
@@ -172,6 +173,12 @@ extension InspectorViewController {
         guard let set = LevelSet(patchFade: kind) else { return fadeLevels.show(nil, inputs: 0, outputs: 0) }
         let id = kind["target_patch"]?.stringValue
         let patch = model.patches.first { $0.id.raw == id }?.raw
+        fadeLevels.startLevel = { [weak self] slot in
+            guard let self, let patch = self.store.model?.patches.first(where: { $0.id.raw == id }) else {
+                return LevelText.silence
+            }
+            return PatchLive.level(of: PatchLive.overlay(patch.raw, self.store.livePatchLevels[patch.id] ?? []), slot)
+        }
         let routing = patch.map { PatchRouting(patch: $0, mapping: nil) }
         let cueOutputs = patch?["outputs"]?.arrayValue?.count ?? 0
         let rows = max(set.inputExtent, cueOutputs)

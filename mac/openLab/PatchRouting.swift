@@ -306,4 +306,25 @@ enum PatchLive {
         patch.set("device_outputs", .array(devices))
         return patch
     }
+
+    /// The level `slot` of a patch Fade's Levels tab is at in `patch` (as [`overlay`] gives it, so a
+    /// level a Fade moved is where it is now): the main level, a device output's level (the top
+    /// row's boxes), or a crosspoint (cue output n reaches device output n at 0 dB until routed
+    /// otherwise). A level ticked to fade starts there, so ticking one changes nothing until it is
+    /// moved.
+    static func level(of patch: JSONValue, _ slot: LevelSet.Slot) -> Double {
+        func index(_ n: Double?) -> Int? { n.map { Int($0) } }
+        switch slot {
+        case .master:
+            return patch["master_db"]?.doubleValue ?? 0
+        case .output(let d):
+            let entry = patch["device_outputs"]?.arrayValue?.first { index($0["device_output"]?.doubleValue) == d }
+            return entry?["level_db"]?.doubleValue ?? 0
+        case .cross(let o, let d):
+            let entry = patch["crosspoints"]?.arrayValue?.first {
+                index($0["output"]?.doubleValue) == o && index($0["device_output"]?.doubleValue) == d
+            }
+            return entry?["db"]?.doubleValue ?? (o == d ? 0 : LevelText.silence)
+        }
+    }
 }

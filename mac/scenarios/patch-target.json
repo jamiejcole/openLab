@@ -1,5 +1,5 @@
 {
-  "about": "Fade and Reset cues aimed at a patch (#688), dark: the Cue/Patch pop-up on a Fade with a cue target and on a Reset, Patch chosen with the patch pop-up beside it and its menu, the Target cells naming patches, a patch Fade's Levels tab, a Fade at a deleted patch, Option-T on a Reset, a patch Fade running, then the least window.",
+  "about": "Fade and Reset cues aimed at a patch (#688), dark: the Cue/Patch pop-up on a Fade with a cue target and on a Reset, Patch chosen with the patch pop-up beside it and its menu, the main level the Fade faded its cue to carried to the patch, the Target cells naming patches, a patch Fade's Levels tab, a Fade at a deleted patch, Option-T on a Reset, a patch Fade running, then the least window with a patch Fade's and a cue-target Fade's Levels tab.",
   "show": "PatchTarget",
   "steps": [
     {"select": "3"},
@@ -8,6 +8,9 @@
     {"shot": "target-type-menu"},
     {"choose": "inspector-target-type", "item": "Patch"},
     {"shot": "fade-on-patch-basics"},
+    {"tab": "fadeLevels"},
+    {"shot": "fade-on-patch-carried-main"},
+    {"tab": "basics"},
     {"open_menu": "inspector-target-patch"},
     {"shot": "patch-menu"},
     {"choose": "inspector-target-patch", "item": "Side"},
@@ -28,6 +31,13 @@
     {"select": "5"},
     {"shot": "patch-fade-running"},
     {"resize": [800, 500]},
-    {"shot": "patch-fade-least"}
+    {"shot": "patch-fade-least"},
+    {"tab": "fadeLevels"},
+    {"shot": "patch-fade-least-levels"},
+    {"select": "3"},
+    {"tab": "basics"},
+    {"choose": "inspector-target-type", "item": "Cue"},
+    {"tab": "fadeLevels"},
+    {"shot": "cue-fade-least-levels"}
   ]
 }

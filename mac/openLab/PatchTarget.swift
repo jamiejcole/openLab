@@ -43,11 +43,29 @@ enum PatchTarget {
     static let aimAtCue: [String: JSONValue] = ["target_type": .string("cue")]
 
     /// What choosing Patch does to `cue`: its own patch when the workspace still has it, else the
-    /// workspace's first. Nil when the workspace has no patch to aim at.
+    /// workspace's first. Nil when the workspace has no patch to aim at. A Fade that fades none of a
+    /// patch's levels yet fades the patch's main level, to the main level it fades its cue to (else to
+    /// where the patch has it), so it is not broken for having nothing to fade.
     static func toPatch(_ cue: Cue, model: WorkspaceModel) -> [String: JSONValue]? {
         let own = patchID(of: cue).flatMap { id in model.patches.first { $0.id == id } }
         guard let patch = own ?? model.patches.first else { return nil }
-        return aim(at: patch.id)
+        var fields = aim(at: patch.id)
+        if cue.kindType == "fade", let kind = cue.raw["kind"], !fadesAnyPatchLevel(kind) {
+            let main = kind["levels"]?["master_db"]?.doubleValue ?? PatchLive.level(of: patch.raw, .master)
+            var levels = kind["patch_levels"] ?? .object([:])
+            levels.set("master_db", .double(main))
+            fields["patch_levels"] = levels
+        }
+        return fields
+    }
+
+    /// Whether a Fade's `patch_levels` fade any level.
+    private static func fadesAnyPatchLevel(_ kind: JSONValue) -> Bool {
+        let levels = kind["patch_levels"]
+        if levels?["master_db"]?.doubleValue != nil { return true }
+        let lists = ["output_db", "device_output_db"].map { levels?[$0]?.arrayValue ?? [] }
+        if lists.contains(where: { $0.contains { $0.doubleValue != nil } }) { return true }
+        return !(levels?["crosspoints"]?.arrayValue ?? []).isEmpty
     }
 
     /// The cue-editing key's step (Option-T by default): a cue target becomes a patch target and a

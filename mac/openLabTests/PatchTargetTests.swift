@@ -82,11 +82,13 @@ final class PatchTargetTests: XCTestCase {
         try await show(try await engine.open(path: path))
     }
 
-    /// Selects `id` (the playhead follows) and presses GO.
+    /// Selects `id` (the playhead follows) and presses GO; time moves on once the engine has taken
+    /// the GO (the playhead has left the cue), so what the cue does is reported.
     private func go(_ id: ModelID) async throws {
         await select(id)
         await assertEventually { self.store.engineHeads[self.list] == id }
         wc.masthead.goButton.performClick(nil)
+        await assertEventually("GO taken") { self.store.engineHeads[self.list] != id }
         try await rig.advance(0.05)
     }
 
@@ -196,24 +198,20 @@ final class PatchTargetTests: XCTestCase {
         XCTAssertLessThan(inspector.targetTypePopup.frame.maxX, inspector.targetPatchPopup.frame.minX)
         await assertEventually { self.targetCell(Self.fade) == "Main" }
         XCTAssertEqual(tabs, ["basics", "triggers", "curve", "fadeLevels"], "a patch's levels, no picture")
-        // Nothing set to fade yet: only that.
-        await assertEventually { self.problems(Self.fade) == ["nothing_to_fade"] }
+        // The main level it faded its cue to now fades the patch's: it is not broken.
+        XCTAssertEqual(kind(Self.fade)?["patch_levels"]?["master_db"]?.doubleValue, -10)
+        await assertEventually("not broken") { self.problems(Self.fade).isEmpty }
+        await assertEventually { self.shownState(Self.fade) != loc("cue.state.broken") }
+        XCTAssertEqual(kind(Self.fade)?["levels"]?["master_db"]?.doubleValue, -10, "its cue levels are kept")
 
-        // The Levels tab: a row per cue output of the patch, a box per device output; the main level
-        // clicked and made active.
+        // The Levels tab: a row per cue output of the patch, a box per device output, the main level
+        // active at -10.
         inspector.tabView.selectTabViewItem(withIdentifier: "fadeLevels")
         let levels = inspector.fadeLevels
         XCTAssertEqual(levels.matrix.inputs, 2, "Main's two cue outputs")
         XCTAssertGreaterThanOrEqual(levels.matrix.outputCount, 2)
         levels.select(.master)
-        levels.activeCheck.state = .on
-        levels.activeCheck.sendAction(levels.activeCheck.action, to: levels.activeCheck.target)
-        await assertEventually("the main level is set") {
-            self.kind(Self.fade)?["patch_levels"]?["master_db"]?.doubleValue != nil
-        }
-        await assertEventually("not broken") { self.problems(Self.fade).isEmpty }
-        await assertEventually { self.shownState(Self.fade) != loc("cue.state.broken") }
-        XCTAssertEqual(kind(Self.fade)?["levels"]?["master_db"]?.doubleValue, -10, "its cue levels are kept")
+        XCTAssertEqual(levels.activeCheck.state, .on)
 
         // The other patch.
         inspector.tabView.selectTabViewItem(withIdentifier: "basics")
@@ -228,6 +226,64 @@ final class PatchTargetTests: XCTestCase {
         await assertEventually { self.targetCell(Self.fade) == "1" }
         await assertEventually { !self.inspector.targetField.isHidden && self.inspector.targetPatchPopup.isHidden }
         XCTAssertEqual(inspector.targetField.stringValue, "1")
+    }
+
+    /// A level of a patch Fade ticked to fade starts where the patch has it now (its live level after
+    /// a Fade moved it, else its saved one), not silent: ticked and run unchanged, it changes nothing.
+    func testALevelTickedOnAPatchFadeStartsWhereThePatchHasItNow() async throws {
+        await select(Self.fade)
+        try choose(inspector.targetTypePopup, 1)
+        await assertEventually { self.onPatch(Self.fade) }
+        inspector.tabView.selectTabViewItem(withIdentifier: "fadeLevels")
+        let levels = inspector.fadeLevels
+        func tick(_ slot: LevelSet.Slot, _ on: Bool) {
+            levels.select(slot)
+            levels.activeCheck.state = on ? .on : .off
+            levels.activeCheck.sendAction(levels.activeCheck.action, to: levels.activeCheck.target)
+        }
+        // Saved: Main's main level is 0 dB; cue output 1 reaches device output 1 at 0 dB, not 2.
+        tick(.master, false)
+        await assertEventually { self.kind(Self.fade)?["patch_levels"]?["master_db"]?.doubleValue == nil }
+        tick(.master, true)
+        await assertEventually { self.kind(Self.fade)?["patch_levels"]?["master_db"]?.doubleValue == 0 }
+        tick(.cross(input: 0, output: 0), true)
+        await assertEventually {
+            (self.kind(Self.fade)?["patch_levels"]?["crosspoints"]?.arrayValue ?? []).count == 1
+        }
+        tick(.cross(input: 0, output: 1), true)
+        await assertEventually {
+            let points = self.kind(Self.fade)?["patch_levels"]?["crosspoints"]?.arrayValue ?? []
+            return points.map { $0["db"]?.doubleValue } == [0, LevelText.silence]
+        }
+        // Moved by a Fade: from where it is now.
+        try await go(Self.patchFade)
+        try await rig.advance(3.5)
+        await assertEventually { self.liveMain(Self.main).map { abs($0 + 12) < 0.01 } ?? false }
+        await select(Self.fade)
+        inspector.tabView.selectTabViewItem(withIdentifier: "fadeLevels")
+        tick(.master, false)
+        await assertEventually { self.kind(Self.fade)?["patch_levels"]?["master_db"]?.doubleValue == nil }
+        tick(.master, true)
+        await assertEventually {
+            self.kind(Self.fade)?["patch_levels"]?["master_db"]?.doubleValue.map { abs($0 + 12) < 0.05 } ?? false
+        }
+    }
+
+    /// A cue aimed at a patch with a long name: the Target column widens to show it whole, as it shows
+    /// a cue target's number.
+    func testTheTargetColumnShowsAPatchsWholeName() async throws {
+        let long = "Surround rear pair"
+        _ = await store.send(
+            command: .setPatchProperty(Self.main, ["type": .string("name"), "value": .string(long)]))
+        try await rig.advance()
+        await assertEventually { self.targetCell(Self.patchFade) == long }
+        await assertEventually {
+            self.wc.cueList.view.layoutSubtreeIfNeeded()
+            guard let label = self.cell("target", Self.patchFade)?.label else { return false }
+            return label.frame.width >= label.intrinsicContentSize.width - 0.5
+        }
+        let column = try XCTUnwrap(wc.cueList.outlineView.tableColumns.first { $0.identifier.rawValue == "target" })
+        XCTAssertGreaterThan(column.width, 42)
     }
 
     /// Fade aimed at Main, an Audio cue playing on each patch → GO → Main moves to -12 dB over 3 s and
