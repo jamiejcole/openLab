@@ -4359,23 +4359,23 @@ final class AppControllerTests: XCTestCase {
         XCTAssertTrue(demo.store.logEntries.contains { $0.message == summary })
     }
 
-    /// The Find Missing Files summaries count in words, one or many, never "cue(s)".
+    /// The Find Missing Files summaries count files (a cue's or a stage mask's), one or many, never "file(s)".
     func testFindMissingFilesSummariesUseSingularAndPlural() {
         XCTAssertEqual(
             MissingFilesWindowController.relinkSummary(relinked: 2, left: 1),
-            "Relinked 2 cues. 1 cue is still missing a file.")
+            "Relinked 2 files. 1 file is still missing.")
         XCTAssertEqual(
             MissingFilesWindowController.relinkSummary(relinked: 1, left: 3),
-            "Relinked 1 cue. 3 cues are still missing a file.")
+            "Relinked 1 file. 3 files are still missing.")
         XCTAssertEqual(
             MissingFilesWindowController.relinkSummary(relinked: 3, left: 0),
-            "Relinked 3 cues. No cue is missing a file now.")
+            "Relinked 3 files. No file is missing now.")
         XCTAssertEqual(
             MissingFilesWindowController.searchSummary(found: 1, missing: 1, truncated: false, capped: false),
-            "Found a file for 1 of 1 cue with a missing file.")
+            "Found 1 of 1 missing file.")
         XCTAssertEqual(
             MissingFilesWindowController.searchSummary(found: 2, missing: 3, truncated: false, capped: false),
-            "Found files for 2 of 3 cues with a missing file. 1 not found.")
+            "Found 2 of 3 missing files. 1 not found.")
     }
 
     /// Flow: two files of the same name found for one cue: a sheet asks which one; the one picked is
