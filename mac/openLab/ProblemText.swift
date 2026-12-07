@@ -413,6 +413,21 @@ enum WarningRows {
                     id: "v:\(entry.route.raw)", cue: nil, title: String(format: loc("warnings.stage"), String(name)),
                     detail: why, canRelink: false))
         }
+        // A stage whose mask the stage host cannot read (missing, damaged, too large): the last
+        // mask read stays in use. Find Missing Files can point it at another file when its file
+        // is not there; it cannot mend one that is there but unreadable.
+        for entry in store.videoOutputs.stages {
+            guard let why = entry.maskProblem,
+                let stage = model?.stages.first(where: { $0.id == entry.stage }),
+                stage.raw["mask"]?.stringValue != nil
+            else { continue }
+            let full = stage.raw["name"]?.stringValue ?? ""
+            let name = full.count > Self.stageNameLength ? full.prefix(Self.stageNameLength - 1) + "…" : full
+            rows.append(
+                WarningRow(
+                    id: "mask:\(entry.stage.raw)", cue: nil, title: String(format: loc("warnings.mask"), String(name)),
+                    detail: why.prefix(1).uppercased() + why.dropFirst(), canRelink: entry.maskMissing))
+        }
         return rows
     }
 

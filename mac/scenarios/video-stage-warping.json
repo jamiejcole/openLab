@@ -1,0 +1,188 @@
+{
+  "about": "The stage editor's Warping tab (#889 part 2, VID-08): the tab as it opens on region A; A's top-right point dragged in (a corner pin); a 4 x 2 mesh with an inner point moved; the Bézier type; the guide-line pop-up at 2 x 2; region B on the other route; a region on no route; the least window.",
+  "show": "video-routes.openlab",
+  "displays": "V1:1920x1080,V2:1280x720",
+  "settings": {
+    "settings_version": 1,
+    "workspaces": {
+      "00000000-0000-0000-0000-0000000000e1": {
+        "patches": {},
+        "routes": {
+          "00000000-0000-0000-0000-0000000000e3": {
+            "display": "V1",
+            "name": "Virtual V1",
+            "width": 1920,
+            "height": 1080
+          },
+          "00000000-0000-0000-0000-0000000000e4": {
+            "display": "V2",
+            "name": "Virtual V2",
+            "width": 1280,
+            "height": 720
+          }
+        }
+      }
+    }
+  },
+  "steps": [
+    {
+      "focus": "settings"
+    },
+    {
+      "tab": "video"
+    },
+    {
+      "click": "settings-video-edit-1"
+    },
+    {
+      "focus": "stage-editor"
+    },
+    {
+      "click": "stage-editor-tabs",
+      "at": [
+        0.75,
+        0.5
+      ]
+    },
+    {
+      "shot": "warping-opens"
+    },
+    {
+      "drag": "stage-editor-warp-canvas",
+      "from": [
+        0.81,
+        0.045
+      ],
+      "to": [
+        0.72,
+        0.25
+      ]
+    },
+    {
+      "shot": "corner-pinned"
+    },
+    {
+      "click": "stage-editor-warp-columns-stepper",
+      "at": [
+        0.5,
+        0.25
+      ]
+    },
+    {
+      "click": "stage-editor-warp-columns-stepper",
+      "at": [
+        0.5,
+        0.25
+      ]
+    },
+    {
+      "click": "stage-editor-warp-rows-stepper",
+      "at": [
+        0.5,
+        0.25
+      ]
+    },
+    {
+      "click": "stage-editor-warp-canvas",
+      "at": [
+        0.5,
+        0.5
+      ]
+    },
+    {
+      "key": "w"
+    },
+    {
+      "key": "s"
+    },
+    {
+      "key": "d"
+    },
+    {
+      "key": "down",
+      "modifiers": [
+        "shift"
+      ]
+    },
+    {
+      "key": "down",
+      "modifiers": [
+        "shift"
+      ]
+    },
+    {
+      "key": "down",
+      "modifiers": [
+        "shift"
+      ]
+    },
+    {
+      "key": "right",
+      "modifiers": [
+        "shift"
+      ]
+    },
+    {
+      "key": "right",
+      "modifiers": [
+        "shift"
+      ]
+    },
+    {
+      "shot": "mesh-4x2-inner-point-moved"
+    },
+    {
+      "choose": "stage-editor-warp-kind",
+      "item": "Bézier"
+    },
+    {
+      "shot": "bezier"
+    },
+    {
+      "choose": "stage-editor-warp-guides",
+      "item": "2×2"
+    },
+    {
+      "shot": "guides-2x2"
+    },
+    {
+      "click": "stage-editor-region-2"
+    },
+    {
+      "shot": "region-b-on-output-2"
+    },
+    {
+      "click": "stage-editor-tabs",
+      "at": [
+        0.25,
+        0.5
+      ]
+    },
+    {
+      "choose": "stage-editor-new-region",
+      "item": "With no output route"
+    },
+    {
+      "click": "stage-editor-tabs",
+      "at": [
+        0.75,
+        0.5
+      ]
+    },
+    {
+      "shot": "region-no-route"
+    },
+    {
+      "click": "stage-editor-region-1"
+    },
+    {
+      "resize": [
+        620,
+        480
+      ]
+    },
+    {
+      "shot": "warping-least"
+    }
+  ]
+}

@@ -24,14 +24,17 @@ use crate::video_text::{
     MIN_LINE_SPACING, TextAlign, TextStyle, font_name_problem, parse_text_colour,
 };
 use crate::video_timing::{PictureFades, PlanPass, picture_run_ok};
+use crate::video_warp::{
+    MAX_WARP_POINTS, MAX_WARPED_REGIONS, WARP_UNIT, Warp, WarpKind, mesh_side, splits_ok,
+};
 
 /// The link version both ends speak; a stage host answering another version is not used.
-pub const LINK_VERSION: u32 = 16;
+pub const LINK_VERSION: u32 = 19;
 /// Longest line either end accepts, newline excluded: enough for a `stages` set of
 /// [`MAX_LINK_STAGES`] stages of [`MAX_REGIONS`] regions each whose monitor titles are all
 /// [`MAX_TEXT_BYTES`] long, and [`MAX_LINK_ROUTES`] routes whose display ids and guide names are
-/// too.
-pub const MAX_LINE_BYTES: usize = 4 * 1024 * 1024;
+/// too, and [`MAX_LINK_WARP_POINTS`] warp points in at most [`MAX_LINK_WARPED_REGIONS`] regions.
+pub const MAX_LINE_BYTES: usize = 12 * 1024 * 1024;
 /// Most displays one `displays` message lists.
 pub const MAX_DISPLAYS: usize = 32;
 /// The most frames a second a display may report.
@@ -42,6 +45,10 @@ pub const MAX_TEXT_BYTES: usize = 512;
 pub const MAX_LINK_STAGES: usize = MAX_STAGES * 8;
 /// Most output routes one `stages` message carries: every route of every open workspace.
 pub const MAX_LINK_ROUTES: usize = MAX_ROUTES * 8;
+/// Most warp points one `stages` message carries: every warp of every open workspace.
+pub const MAX_LINK_WARP_POINTS: usize = MAX_WARP_POINTS * 8;
+/// Most warped regions one `stages` message carries: every warped region of every open workspace.
+pub const MAX_LINK_WARPED_REGIONS: usize = MAX_WARPED_REGIONS * 8;
 /// Most points one probe reads.
 pub const MAX_PROBE_POINTS: usize = 64;
 /// Longest media file path a `load` carries, in bytes.
@@ -280,6 +287,26 @@ pub struct StageOutput {
     /// the stage is shown on a display) while the operator has it open; `None`: no monitor.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub monitor: Option<String>,
+    /// The curve of its regions' blends, in thousandths ([`crate::MIN_BLEND_GAMMA`] to
+    /// [`crate::MAX_BLEND_GAMMA`]). Absent: the default.
+    #[serde(default = "default_gamma_millis")]
+    pub blend_gamma: u32,
+    /// The absolute path of its mask image; `None`: no mask.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mask: Option<String>,
+}
+
+/// A blend gamma as the link carries it, in thousandths.
+pub fn gamma_millis(gamma: crate::BlendGamma) -> u32 {
+    (gamma.0 * 1000.0).round().clamp(0.0, f64::from(u32::MAX)) as u32
+}
+
+fn default_gamma_millis() -> u32 {
+    gamma_millis(crate::BlendGamma::default())
+}
+
+fn no_blend(widths: &[u32; 4]) -> bool {
+    *widths == [0; 4]
 }
 
 /// One region of a stage as the stage host draws it: a rectangle of the stage, in stage pixels
@@ -291,6 +318,103 @@ pub struct RegionOutput {
     pub y: u32,
     pub width: u32,
     pub height: u32,
+    /// Its test grid is shown over the region's place, in this shade; `None`: no grid.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grid: Option<GridShade>,
+    /// Its blend widths in force (top, left, right, bottom, stage pixels; each at most the side
+    /// it runs across): its edges fade to black across them, shared with the stage's other
+    /// regions where they overlap (`crate::blend_factor`). Absent: no blend.
+    #[serde(default, skip_serializing_if = "no_blend")]
+    pub blend: [u32; 4],
+    /// Its blend widths come from its overlaps (Auto): it fades only where another blended
+    /// region covers it too. Absent: typed widths.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub blend_auto: bool,
+    /// How its picture (and grid) is warped on its route; `None`: unwarped.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub warp: Option<RegionWarp>,
+}
+
+/// A region's warp as the stage host draws it: its route's kind, its mesh splits and the points
+/// that kind uses (Perspective and Linear: the nodes, `(columns + 1) * (rows + 1)`, row by row;
+/// Bézier: every point of the warp), in millionths of the route from its top left.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RegionWarp {
+    pub kind: WarpKind,
+    pub columns: u8,
+    pub rows: u8,
+    pub points: Vec<[u32; 2]>,
+}
+
+impl RegionWarp {
+    /// `warp` as a route of `kind` draws it.
+    pub fn of(warp: &Warp, kind: WarpKind) -> Self {
+        let points = if kind == WarpKind::Bezier {
+            warp.points.clone()
+        } else {
+            let w = mesh_side(warp.columns);
+            (0..=usize::from(warp.rows))
+                .flat_map(|y| (0..=usize::from(warp.columns)).map(move |x| (x, y)))
+                .filter_map(|(x, y)| warp.points.get(y * 3 * w + x * 3).copied())
+                .collect()
+        };
+        Self {
+            kind,
+            columns: warp.columns,
+            rows: warp.rows,
+            points,
+        }
+    }
+
+    /// The warp to draw, or why it cannot be drawn (the region is then drawn unwarped).
+    pub fn warp(&self) -> Result<Warp, &'static str> {
+        if self.kind == WarpKind::Unknown {
+            return Err("an unknown warp type");
+        }
+        if self.kind == WarpKind::Bezier {
+            let warp = Warp {
+                columns: self.columns,
+                rows: self.rows,
+                points: self.points.clone(),
+                linked: Vec::new(),
+            };
+            return warp.problem().map_or(Ok(warp), Err);
+        }
+        if !splits_ok(self.columns) || !splits_ok(self.rows) {
+            return Err("mesh splits are 1, 2, 4, 8, 16 or 32");
+        }
+        let across = usize::from(self.columns) + 1;
+        if self.points.len() != across * (usize::from(self.rows) + 1) {
+            return Err("a warp has a node per mesh corner");
+        }
+        if self.points.iter().flatten().any(|v| *v > WARP_UNIT) {
+            return Err("a warp point lies on its output route");
+        }
+        let w = mesh_side(self.columns);
+        let mut warp = Warp {
+            columns: self.columns,
+            rows: self.rows,
+            points: vec![[0, 0]; w * mesh_side(self.rows)],
+            linked: Vec::new(),
+        };
+        for (i, p) in self.points.iter().enumerate() {
+            let (x, y) = (i % across, i / across);
+            if let Some(slot) = warp.points.get_mut(y * 3 * w + x * 3) {
+                *slot = *p;
+            }
+        }
+        warp.straighten();
+        warp.problem().map_or(Ok(warp), Err)
+    }
+}
+
+/// The shade of a region's grid lines: `Dark` draws them white (for a dark room), `Light` black.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GridShade {
+    #[default]
+    Dark,
+    Light,
 }
 
 /// One output route as the stage host draws it: a raster of `width` x `height` its regions fill,
@@ -380,6 +504,17 @@ pub enum FromStage {
     /// for it again.
     MonitorClosed {
         stage: StageId,
+    },
+    /// The stage's mask as the stage host now has it: `problem` says why the file named could
+    /// not be used (the stage then draws unmasked, or with the last mask read while its file is
+    /// gone); `None`: it is in use. `missing`: the problem is that the file is not there.
+    /// Sent when that changes.
+    MaskStatus {
+        stage: StageId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        problem: Option<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        missing: bool,
     },
     /// Test support: the answer to `probe`: the frame number read from the barcode, if the
     /// stage shows one, and the colour (RGBA, 0-255) at each point asked for.
@@ -701,6 +836,10 @@ fn check_stages(stages: &[StageOutput], routes: &[RouteOutput]) -> Result<(), Li
             return Err(LinkError::Invalid("bad part of a display"));
         }
     }
+    // A warp of the wrong shape is drawn unwarped by the stage host with a warning; only the
+    // whole set's size is held here.
+    let mut warp_points = 0usize;
+    let mut warped = 0usize;
     for stage in stages {
         if !side_ok(stage.width) || !side_ok(stage.height) {
             return Err(LinkError::Invalid("stage size out of range"));
@@ -711,13 +850,34 @@ fn check_stages(stages: &[StageOutput], routes: &[RouteOutput]) -> Result<(), Li
         if stage.regions.len() > MAX_REGIONS {
             return Err(LinkError::Invalid("too many regions"));
         }
+        let gamma = f64::from(stage.blend_gamma) / 1000.0;
+        if !crate::BlendGamma(gamma).ok() {
+            return Err(LinkError::Invalid("blend gamma out of range"));
+        }
+        if stage.mask.as_deref().is_some_and(|m| {
+            m.is_empty() || m.len() > MAX_PATH_BYTES || m.chars().any(char::is_control)
+        }) {
+            return Err(LinkError::Invalid("bad mask path"));
+        }
         for r in &stage.regions {
+            warp_points = warp_points.saturating_add(r.warp.as_ref().map_or(0, |w| w.points.len()));
+            if warp_points > MAX_LINK_WARP_POINTS {
+                return Err(LinkError::Invalid("too many warp points"));
+            }
+            warped += usize::from(r.warp.is_some());
+            if warped > MAX_LINK_WARPED_REGIONS {
+                return Err(LinkError::Invalid("too many warped regions"));
+            }
             let inside = r.width >= 1
                 && r.height >= 1
                 && r.x.checked_add(r.width).is_some_and(|e| e <= stage.width)
                 && r.y.checked_add(r.height).is_some_and(|e| e <= stage.height);
             if !inside {
                 return Err(LinkError::Invalid("region outside its stage"));
+            }
+            let [top, left, right, bottom] = r.blend;
+            if left > r.width || right > r.width || top > r.height || bottom > r.height {
+                return Err(LinkError::Invalid("edge blend wider than its region"));
             }
             if ids.binary_search(&r.route).is_err() {
                 return Err(LinkError::Invalid("region on an output route not sent"));
@@ -746,6 +906,9 @@ fn check_from_stage(message: &FromStage) -> Result<(), LinkError> {
         FromStage::Log { message, .. } if !message_ok(message) => {
             Err(LinkError::Invalid("bad log message"))
         }
+        FromStage::MaskStatus {
+            problem: Some(why), ..
+        } if !message_ok(why) => Err(LinkError::Invalid("bad mask problem")),
         FromStage::Fonts { checked, missing }
             if checked.len() > MAX_CHECK_FONTS
                 || missing.len() > MAX_CHECK_FONTS
@@ -977,12 +1140,63 @@ mod tests {
 
     fn region_out(n: u128, x: u32, width: u32) -> RegionOutput {
         RegionOutput {
+            blend: [0; 4],
+            blend_auto: false,
             route: route(n),
             x,
             y: 0,
             width,
             height: 1080,
+            grid: None,
+            warp: None,
         }
+    }
+
+    /// VID-09 over the link: a blend wider than its region, a gamma out of range and a mask path
+    /// the link cannot carry are refused whole; good ones (and a mask status) round-trip.
+    #[test]
+    fn blends_gamma_and_masks_out_of_range_are_refused() {
+        let set = |blend: [u32; 4], gamma: u32, mask: Option<String>| ToStage::Stages {
+            stages: vec![StageOutput {
+                blend_gamma: gamma,
+                mask,
+                id: stage(1),
+                width: 3400,
+                height: 1080,
+                regions: vec![RegionOutput {
+                    blend,
+                    ..region_out(1, 0, 1920)
+                }],
+                keep_black: true,
+                stack: 0,
+                monitor: None,
+            }],
+            routes: vec![route_out(1, None)],
+        };
+        let good = set([0, 0, 440, 0], 800, Some("/m/oval.png".into()));
+        let line = encode(&good).unwrap();
+        assert_eq!(decode_to_stage(line.as_bytes()).unwrap(), good);
+        for bad in [
+            set([0, 1921, 0, 0], 800, None),
+            set([1081, 0, 0, 0], 800, None),
+            set([0; 4], 99, None),
+            set([0; 4], 5001, None),
+            set([0; 4], 800, Some(String::new())),
+            set([0; 4], 800, Some("a\nb".into())),
+            set([0; 4], 800, Some("/".repeat(MAX_PATH_BYTES + 1))),
+        ] {
+            let line = encode(&bad).unwrap();
+            assert!(decode_to_stage(line.as_bytes()).is_err(), "{line}");
+        }
+        let status = FromStage::MaskStatus {
+            stage: stage(1),
+            problem: Some("the file is missing".into()),
+            missing: true,
+        };
+        let line = encode(&status).unwrap();
+        assert_eq!(decode_from_stage(line.as_bytes()).unwrap(), status);
+        let line = line.replace("missing", "missing\\u0007");
+        assert!(decode_from_stage(line.as_bytes()).is_err());
     }
 
     #[test]
@@ -993,6 +1207,8 @@ mod tests {
             },
             ToStage::Stages {
                 stages: vec![StageOutput {
+                    blend_gamma: default_gamma_millis(),
+                    mask: None,
                     id: stage(1),
                     width: 3840,
                     height: 1080,
@@ -1149,16 +1365,22 @@ mod tests {
             .collect();
         let stages: Vec<StageOutput> = (0..MAX_LINK_STAGES as u128)
             .map(|n| StageOutput {
+                blend_gamma: 5000,
+                mask: Some("/".repeat(MAX_PATH_BYTES)),
                 id: stage(n),
                 width: crate::MAX_STAGE_PIXELS,
                 height: crate::MAX_STAGE_PIXELS,
                 regions: (0..MAX_REGIONS as u128)
                     .map(|r| RegionOutput {
+                        blend: [1; 4],
+                        blend_auto: false,
                         route: route(u128::MAX - r),
                         x: crate::MAX_STAGE_PIXELS - 1,
                         y: crate::MAX_STAGE_PIXELS - 1,
                         width: 1,
                         height: 1,
+                        grid: Some(GridShade::Light),
+                        warp: None,
                     })
                     .collect(),
                 keep_black: true,
@@ -1166,10 +1388,131 @@ mod tests {
                 monitor: Some("m".repeat(MAX_TEXT_BYTES)),
             })
             .collect();
+        // And as many warp points as the link carries, every coordinate at its longest.
+        let mut stages = stages;
+        let finest = RegionWarp {
+            kind: WarpKind::Bezier,
+            columns: 32,
+            rows: 32,
+            points: vec![[WARP_UNIT, WARP_UNIT]; mesh_side(32) * mesh_side(32)],
+        };
+        let mut left = MAX_LINK_WARP_POINTS;
+        for region in stages.iter_mut().flat_map(|s| s.regions.iter_mut()) {
+            if left < finest.points.len() {
+                break;
+            }
+            left -= finest.points.len();
+            region.warp = Some(finest.clone());
+        }
         let message = ToStage::Stages { stages, routes };
         let line = encode(&message).unwrap();
         assert!(line.len() <= MAX_LINE_BYTES + 1, "{} bytes", line.len());
         assert_eq!(decode_to_stage(line.as_bytes()).unwrap(), message);
+    }
+
+    /// VID-08: a region's warp crosses the link as its route draws it (the nodes for Perspective
+    /// and Linear, every point for Bézier) and reads back as the same warp; one of the wrong
+    /// shape still reads (the stage host draws that region unwarped), but more warp points
+    /// than the link carries refuse the line.
+    #[test]
+    fn a_regions_warp_crosses_the_link_and_too_many_points_are_refused() {
+        let mut warp = Warp::identity(2, 4);
+        warp.points[3] = [500_000, 100_000];
+        warp.straighten();
+        for kind in [WarpKind::Perspective, WarpKind::Linear, WarpKind::Bezier] {
+            let link = RegionWarp::of(&warp, kind);
+            assert_eq!(link.warp(), Ok(warp.clone()), "{kind:?}");
+        }
+        assert_eq!(RegionWarp::of(&warp, WarpKind::Linear).points.len(), 3 * 5);
+        let set = |warp: RegionWarp, regions: usize| ToStage::Stages {
+            stages: vec![StageOutput {
+                blend_gamma: openlab_core::stage_link::gamma_millis(
+                    openlab_core::BlendGamma::default(),
+                ),
+                mask: None,
+                id: stage(1),
+                width: 1920,
+                height: 1080,
+                regions: (0..regions)
+                    .map(|_| RegionOutput {
+                        blend: [0; 4],
+                        blend_auto: false,
+                        route: route(1),
+                        x: 0,
+                        y: 0,
+                        width: 1920,
+                        height: 1080,
+                        grid: None,
+                        warp: Some(warp.clone()),
+                    })
+                    .collect(),
+                keep_black: true,
+                stack: 0,
+                monitor: None,
+            }],
+            routes: vec![route_out(1, None)],
+        };
+        let damaged = RegionWarp {
+            columns: 3,
+            ..RegionWarp::of(&warp, WarpKind::Linear)
+        };
+        let line = encode(&set(damaged, 1)).unwrap();
+        assert!(decode_to_stage(line.as_bytes()).is_ok());
+        let huge = RegionWarp {
+            kind: WarpKind::Bezier,
+            columns: 1,
+            rows: 1,
+            points: vec![[0, 0]; MAX_LINK_WARP_POINTS / 2 + 1],
+        };
+        let line = encode(&set(huge, 2)).unwrap();
+        assert!(matches!(
+            decode_to_stage(line.as_bytes()),
+            Err(LinkError::Invalid("too many warp points"))
+        ));
+    }
+
+    /// VID-08: a `stages` set carries at most `MAX_LINK_WARPED_REGIONS` warped regions, however
+    /// few points each has; one more refuses the line.
+    #[test]
+    fn more_warped_regions_than_the_link_carries_are_refused() {
+        let mut pin = Warp::identity(1, 1);
+        pin.points[3] = [800_000, 150_000];
+        pin.straighten();
+        let set = |warped: usize| ToStage::Stages {
+            stages: (0..warped.div_ceil(MAX_REGIONS))
+                .map(|s| StageOutput {
+                    id: stage(s as u128 + 1),
+                    width: 1920,
+                    height: 1080,
+                    regions: (0..MAX_REGIONS.min(warped - s * MAX_REGIONS))
+                        .map(|_| RegionOutput {
+                            route: route(1),
+                            x: 0,
+                            y: 0,
+                            width: 1920,
+                            height: 1080,
+                            grid: None,
+                            warp: Some(RegionWarp::of(&pin, WarpKind::Perspective)),
+                            blend: [0; 4],
+                            blend_auto: false,
+                        })
+                        .collect(),
+                    keep_black: true,
+                    stack: 0,
+                    monitor: None,
+                    blend_gamma: default_gamma_millis(),
+                    mask: None,
+                })
+                .collect(),
+            routes: vec![route_out(1, None)],
+        };
+        let line = encode(&set(MAX_LINK_WARPED_REGIONS)).unwrap();
+        assert!(decode_to_stage(line.as_bytes()).is_ok());
+        let line = encode(&set(MAX_LINK_WARPED_REGIONS + 1)).unwrap();
+        assert!(matches!(
+            decode_to_stage(line.as_bytes()),
+            Err(LinkError::Invalid("too many warped regions"))
+        ));
     }
 
     /// A picture value's ramp (VID-05) reads back; one with an end outside the value's range,
@@ -1471,6 +1814,8 @@ mod tests {
         );
         let big = ToStage::Stages {
             stages: vec![StageOutput {
+                blend_gamma: default_gamma_millis(),
+                mask: None,
                 id: stage(1),
                 width: 0,
                 height: 1080,
@@ -1489,6 +1834,8 @@ mod tests {
         for title in ["", "a\u{7}b", &"t".repeat(MAX_TEXT_BYTES + 1)] {
             let titled = ToStage::Stages {
                 stages: vec![StageOutput {
+                    blend_gamma: default_gamma_millis(),
+                    mask: None,
                     id: stage(1),
                     width: 1920,
                     height: 1080,
@@ -1516,6 +1863,8 @@ mod tests {
     fn routes_and_regions_out_of_range_are_refused() {
         let set = |regions: Vec<RegionOutput>, routes: Vec<RouteOutput>| ToStage::Stages {
             stages: vec![StageOutput {
+                blend_gamma: default_gamma_millis(),
+                mask: None,
                 id: stage(1),
                 width: 1920,
                 height: 1080,

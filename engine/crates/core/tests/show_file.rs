@@ -167,6 +167,13 @@ fn golden_fixture_loads_cleanly_and_covers_every_cue_kind_and_group_mode() {
     modes.dedup();
     assert_eq!(modes.len(), 5);
     assert_eq!(loaded.workspace.stages.len(), 1, "the example has a stage");
+    let warp = loaded.workspace.stages[0].regions[0].warp.as_ref();
+    assert_eq!(
+        warp.map(|w| w.points[3]),
+        Some([800_000, 150_000]),
+        "a warped region"
+    );
+    assert_eq!(loaded.workspace.routes[0].warp, WarpKind::Linear);
     let soloed: Vec<_> = loaded
         .workspace
         .patches
@@ -209,6 +216,15 @@ fn an_autosave_names_its_show_file_and_loads_as_the_same_workspace() {
 fn golden_fixture_is_in_canonical_form() {
     let loaded = load_show(EXAMPLE).unwrap();
     assert_eq!(save_show(&loaded.workspace).unwrap(), EXAMPLE);
+    // VID-09's keys are in it: a typed region blend, a stage gamma and a mask.
+    let stage = &loaded.workspace.stages[0];
+    assert_eq!(stage.blend_gamma, BlendGamma(1.2));
+    assert_eq!(stage.mask, Some(MediaRef::new("media/stage-mask.png")));
+    assert_eq!(
+        (stage.regions[1].blend.left, stage.regions[1].blend.bottom),
+        (120, 60)
+    );
+    assert!(loaded.warnings.is_empty());
 }
 
 /// A current-version show saved before the target-type key existed gets Option-T for it; a

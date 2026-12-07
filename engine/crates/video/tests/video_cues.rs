@@ -10131,6 +10131,8 @@ fn regioned_stage(width: u32, regions: &[(u32, u32, Option<u128>)]) -> Stage {
             y: 0,
             width: w,
             height: 1080,
+            blend: Default::default(),
+            warp: None,
         })
         .collect();
     stage
@@ -12486,4 +12488,431 @@ fn a_text_cue_standing_by_starts_at_its_go_with_no_wait_and_shows_its_text_as_la
     // Two lines of an `H` right-aligned in its 800 px picture: two runs of green down a stem.
     let column = along_y(&mut s, 0.22, 0.78, 0.65, 60);
     assert_eq!(runs_of(&column, GREEN), 2, "the edited text\n{column:?}");
+}
+
+// ---------------------------------------------------------------------------------------------
+// Region grids (#889 part 1; QLab 5 manual p. 228): a region's Grid box draws a test grid over
+// its place on its route's display, a view aid that is never saved and never an undo step.
+
+/// Shows or hides the test grid of regions `n` of Stage 1, as the editor's Grid boxes do.
+fn set_grids(s: &mut OfflineShow, regions: &[u128], show: bool) -> Outcome {
+    let regions = regions.iter().map(|&n| region_n(n)).collect();
+    let outcome = ask(
+        s,
+        Request::SetRegionGrids {
+            stage: stage_id(),
+            regions,
+            show,
+        },
+    );
+    s.run(BLOCK);
+    s.settle_stages();
+    outcome
+}
+
+fn set_shade(s: &mut OfflineShow, shade: openlab_core::stage_link::GridShade) -> Outcome {
+    let outcome = ask(
+        s,
+        Request::SetGridShade {
+            stage: stage_id(),
+            shade,
+        },
+    );
+    s.run(BLOCK);
+    s.settle_stages();
+    outcome
+}
+
+/// Region A (the left half of Stage 1, 1920 x 1080 of 3840 x 1080) as its route's display shows
+/// it: the outline at its left edge, the stage's centre line across it, a line 128 pixels from the
+/// stage's centre line (down its right side), and a cell between lines.
+const GRID_EDGE: [f32; 2] = [0.0005, 0.3];
+const GRID_ACROSS: [f32; 2] = [0.25, 0.5];
+const GRID_DOWN: [f32; 2] = [0.9333, 0.25];
+const GRID_CELL: [f32; 2] = [0.25, 0.3];
+const GRID_POINTS: [[f32; 2]; 4] = [GRID_EDGE, GRID_ACROSS, GRID_DOWN, GRID_CELL];
+const WHITE: [u8; 4] = [255, 255, 255, 255];
+
+/// #889 Grid box: Stage 1 across two routes with nothing playing, A's box ticked → V1 shows the
+/// grid (outline, lines, black between) and V2, B's place, stays black; unticked → V1 as before.
+/// A view aid: the workspace is not changed and there is no undo step for it.
+#[test]
+fn a_regions_grid_box_draws_its_grid_over_its_place_and_nothing_else() {
+    let mut s = routed_show(
+        split_workspace(vec![]),
+        "V1:1920x1080,V2:1920x1080",
+        &[(1, "V1"), (2, "V2")],
+    );
+    let before = s.control().workspace().clone();
+    assert_eq!(display_shows(&mut s, "V1", &GRID_POINTS).1, [BLACK; 4]);
+    assert!(matches!(set_grids(&mut s, &[1], true), Outcome::Ok(_)));
+    assert_eq!(
+        display_shows(&mut s, "V1", &GRID_POINTS).1,
+        [WHITE, WHITE, WHITE, BLACK],
+        "the grid over A's place"
+    );
+    assert_eq!(
+        display_shows(&mut s, "V2", &GRID_POINTS).1,
+        [BLACK; 4],
+        "B's place has none"
+    );
+    assert_eq!(*s.control().workspace(), before, "not saved, not edited");
+    assert!(
+        matches!(set_grids(&mut s, &[1], false), Outcome::Ok(_)),
+        "unticked"
+    );
+    assert_eq!(display_shows(&mut s, "V1", &GRID_POINTS).1, [BLACK; 4]);
+    // No undo step was made by either click: an undo has nothing of theirs to undo.
+    step(&mut s, true);
+    assert_eq!(*s.control().workspace(), before);
+}
+
+/// #889 Grid on an unplugged display: A's grid is on while V1 goes away: its route says the
+/// display is missing, nothing fails, B's place on V2 is untouched; V1 plugged back draws the
+/// grid again at once, with nothing asked (the grid stays on, as route guides do).
+#[test]
+fn a_region_grid_on_an_unplugged_display_comes_back_with_the_display() {
+    let mut s = routed_show(
+        split_workspace(vec![]),
+        "V1:1920x1080,V2:1920x1080",
+        &[(1, "V1"), (2, "V2")],
+    );
+    assert!(matches!(set_grids(&mut s, &[1], true), Outcome::Ok(_)));
+    assert_eq!(
+        display_shows(&mut s, "V1", &GRID_POINTS).1,
+        [WHITE, WHITE, WHITE, BLACK]
+    );
+    let v1 = s.control().displays()[0].clone();
+    let v2 = s.control().displays()[1].clone();
+    s.control_mut().set_virtual_displays(vec![v2.clone()]);
+    let missing = RouteState::DisplayMissing {
+        display: "V1".into(),
+    };
+    assert!(s.wait_for(|c| c.route_state(route_n(1)) == Some(&missing)));
+    assert!(problems_none_failed(&s));
+    assert_eq!(
+        display_shows(&mut s, "V2", &GRID_POINTS).1,
+        [BLACK; 4],
+        "the other display is unaffected"
+    );
+    s.control_mut().set_virtual_displays(vec![v1, v2]);
+    assert!(s.wait_for(|c| c.route_state(route_n(1)) == Some(&shown_on("V1").unwrap())));
+    assert_eq!(
+        display_shows(&mut s, "V1", &GRID_POINTS).1,
+        [WHITE, WHITE, WHITE, BLACK],
+        "the grid is back with the display"
+    );
+    assert_eq!(display_shows(&mut s, "V2", &GRID_POINTS).1, [BLACK; 4]);
+}
+
+/// #889 Grid over a playing cue, shade: the grid is drawn over the picture, which keeps playing;
+/// the light shade draws black lines; unticked, the picture alone, no black frame. A region on no
+/// route has a box too (its grid shows on the canvas only: nothing on any display).
+#[test]
+fn a_regions_grid_draws_over_a_playing_picture_and_leaves_it_running() {
+    let dir = tempfile::tempdir().unwrap();
+    let movie = movie!(dir.path(), "clip.mov", (75, 25));
+    let mut ws = split_workspace(vec![over_stage(video_cue(1, Some(&movie)))]);
+    ws.stages = vec![regioned_stage(
+        3840,
+        &[(0, 1920, Some(1)), (1920, 1920, Some(2)), (0, 960, None)],
+    )];
+    let mut s = routed_show(ws, "V1:1920x1080,V2:1920x1080", &[(1, "V1"), (2, "V2")]);
+    let at = go(&mut s);
+    run_to(&mut s, at + samples(0.3));
+    let picture = display_shows(&mut s, "V1", &GRID_POINTS).1;
+    assert!(near_colours(&picture, &[RED; 4]), "{picture:?}");
+    assert!(matches!(set_grids(&mut s, &[1], true), Outcome::Ok(_)));
+    run_to(&mut s, at + samples(0.6));
+    let shown = display_shows(&mut s, "V1", &GRID_POINTS).1;
+    assert_eq!(&shown[..3], [WHITE; 3], "the grid over the picture");
+    assert!(near_colours(&shown[3..], &[RED]), "the picture between");
+    assert!(split_frame(&mut s).is_some(), "the picture still runs");
+    set_shade(&mut s, openlab_core::stage_link::GridShade::Light);
+    assert_eq!(
+        display_shows(&mut s, "V1", &[GRID_ACROSS]).1,
+        [BLACK],
+        "light: black lines"
+    );
+    assert!(matches!(set_grids(&mut s, &[1], false), Outcome::Ok(_)));
+    let after = display_shows(&mut s, "V1", &GRID_POINTS).1;
+    assert!(near_colours(&after, &[RED; 4]), "{after:?}");
+    expect_state(&s, 1, CueState::Running, "still playing");
+    // A region on no route: accepted, nothing drawn anywhere.
+    assert!(matches!(set_grids(&mut s, &[3], true), Outcome::Ok(_)));
+    let still = display_shows(&mut s, "V1", &GRID_POINTS).1;
+    assert!(near_colours(&still, &[RED; 4]), "{still:?}");
+}
+
+/// #889 Grid box, every path: an unknown stage or region, or more regions than a stage has, is
+/// refused and changes nothing; a region removed takes its grid with it and its undo brings it
+/// back without one.
+#[test]
+fn region_grid_requests_are_checked_and_a_removed_region_takes_its_grid_with_it() {
+    let mut s = routed_show(
+        split_workspace(vec![]),
+        "V1:1920x1080,V2:1920x1080",
+        &[(1, "V1"), (2, "V2")],
+    );
+    let code = |o: Outcome| match o {
+        Outcome::Error(e) => e.code,
+        Outcome::Ok(_) => panic!("not refused"),
+    };
+    assert_eq!(
+        code(set_grids(&mut s, &[1, 77], true)),
+        openlab_core::protocol::ErrorCode::NotFound
+    );
+    assert_eq!(display_shows(&mut s, "V1", &GRID_POINTS).1, [BLACK; 4]);
+    let many: Vec<u128> = (0..=openlab_core::MAX_REGIONS as u128).collect();
+    assert_eq!(
+        code(set_grids(&mut s, &many, true)),
+        openlab_core::protocol::ErrorCode::BadRequest
+    );
+    let unknown = ask(
+        &mut s,
+        Request::SetGridShade {
+            stage: StageId(Uuid::from_u128(0xdead)),
+            shade: openlab_core::stage_link::GridShade::Light,
+        },
+    );
+    assert_eq!(code(unknown), openlab_core::protocol::ErrorCode::NotFound);
+    assert!(matches!(set_grids(&mut s, &[1], true), Outcome::Ok(_)));
+    edited(
+        &mut s,
+        openlab_core::Command::RemoveRegion {
+            stage: stage_id(),
+            id: region_n(1),
+        },
+    );
+    stepped(&mut s, true);
+    assert_eq!(s.control().workspace().stages[0].regions.len(), 2);
+    assert_eq!(
+        display_shows(&mut s, "V1", &GRID_POINTS).1,
+        [BLACK; 4],
+        "the undo brings the region back without its grid"
+    );
+}
+
+// ---------------------------------------------------------------------------------------------
+// Warping (VID-08, #889 part 2; QLab 5 manual pp. 230-232): a region's warp moves its picture's
+// corners and inner points on its route; the stage host draws it so on the display.
+
+/// Stage 1 (1920 x 1080) with one region, A, filling Output 1 on the virtual display V1.
+fn warp_show(cues: Vec<Cue>) -> OfflineShow {
+    let mut ws = workspace(cues);
+    ws.routes = vec![output_route(1, 1920, 1080)];
+    ws.stages = vec![regioned_stage(1920, &[(0, 1920, Some(1))])];
+    routed_show(ws, "V1:1920x1080", &[(1, "V1")])
+}
+
+/// A's warp with its top-right corner pulled in to 60 % across, 30 % down.
+fn pinned_warp() -> openlab_core::Warp {
+    pulled(0, [600_000, 300_000])
+}
+
+/// A 1 x 1 warp of A with the point `at` (row by row, 0 to 15) moved to `to`.
+fn pulled(at: usize, to: [u32; 2]) -> openlab_core::Warp {
+    let mut w = openlab_core::Warp::identity(1, 1);
+    let at = if at == 0 { 3 } else { at };
+    if let Some(p) = w.points.get_mut(at) {
+        *p = to;
+    }
+    w
+}
+
+/// A's warp as the workspace holds it.
+fn a_warp(s: &OfflineShow) -> Option<openlab_core::Warp> {
+    let ws = s.control().workspace();
+    let stage = ws.stages.first()?;
+    stage.regions.first()?.warp.clone()
+}
+
+fn set_warp(warp: Option<openlab_core::Warp>) -> openlab_core::Command {
+    openlab_core::Command::SetRegionProperty {
+        stage: stage_id(),
+        id: region_n(1),
+        property: openlab_core::RegionProperty::Warp { value: warp },
+    }
+}
+
+fn set_kind(kind: openlab_core::WarpKind) -> openlab_core::Command {
+    openlab_core::Command::SetRouteProperty {
+        id: route_n(1),
+        property: openlab_core::RouteProperty::WarpKind { value: kind },
+    }
+}
+
+/// The middle of each of the test card's four quadrants, as fractions of the picture.
+const QUADRANTS: [[f64; 2]; 4] = [[0.25, 0.33], [0.75, 0.33], [0.25, 0.78], [0.75, 0.78]];
+const QUADRANT_COLOURS: [[u8; 4]; 4] = [RED, GREEN, BLUE, YELLOW];
+
+/// Where a warp of `kind` draws each quadrant's middle on the display (the route fills V1).
+fn warped_quadrants(warp: &openlab_core::Warp, kind: openlab_core::WarpKind) -> Vec<[f32; 2]> {
+    QUADRANTS
+        .iter()
+        .map(|&[u, v]| {
+            let [x, y] = warp.map(kind, u, v);
+            [x as f32, y as f32]
+        })
+        .collect()
+}
+
+/// Near each corner of the display: top left, top right, bottom left, bottom right.
+const CORNERS: [[f32; 2]; 4] = [[0.03, 0.2], [0.97, 0.2], [0.03, 0.97], [0.97, 0.97]];
+
+/// #889 Corner pin: region A fills its route with the test card up → A's top-right corner pulled
+/// in → the picture on the display is pinched to match: each quadrant is drawn where the warp
+/// puts it, the display's top-right corner is black, the other three corners keep the picture;
+/// one undo restores the unwarped picture exactly and redo the warp.
+#[test]
+fn corner_pin() {
+    let dir = tempfile::tempdir().unwrap();
+    let png = make(dir.path(), "card.png", "png", None);
+    let mut s = warp_show(vec![still_cue(1, &png, None)]);
+    go(&mut s);
+    s.run(samples(0.2));
+    let unwarped = display_shows(&mut s, "V1", &CORNERS).1;
+    assert_eq!(unwarped, [RED, GREEN, BLUE, YELLOW], "the card fills V1");
+    edited(&mut s, set_warp(Some(pinned_warp())));
+    let warp = pinned_warp();
+    let points = warped_quadrants(&warp, openlab_core::WarpKind::Perspective);
+    assert_eq!(
+        display_shows(&mut s, "V1", &points).1,
+        QUADRANT_COLOURS,
+        "each quadrant where the perspective warp puts it"
+    );
+    assert_eq!(
+        display_shows(&mut s, "V1", &CORNERS).1,
+        [RED, BLACK, BLUE, YELLOW],
+        "pinched at the top right only"
+    );
+    assert_eq!(
+        stage_shows(&mut s, stage_id(), &[[0.97, 0.2]]).1,
+        [GREEN],
+        "the stage itself (its monitor) is unwarped"
+    );
+    stepped(&mut s, true);
+    assert_eq!(
+        display_shows(&mut s, "V1", &CORNERS).1,
+        unwarped,
+        "undone exactly"
+    );
+    stepped(&mut s, false);
+    assert_eq!(
+        display_shows(&mut s, "V1", &CORNERS).1,
+        [RED, BLACK, BLUE, YELLOW]
+    );
+}
+
+/// #889 Mesh splits and Warp type: stepping A's mesh up (2, 4, ... 32) leaves the display as it
+/// was; Linear redraws A with straight interpolation (the quadrants where a bilinear warp puts
+/// them) and Bézier with curves; back to Perspective the first picture returns exactly.
+#[test]
+fn mesh_splits_and_warp_type() {
+    let dir = tempfile::tempdir().unwrap();
+    let png = make(dir.path(), "card.png", "png", None);
+    let mut s = warp_show(vec![still_cue(1, &png, None)]);
+    go(&mut s);
+    s.run(samples(0.2));
+    edited(&mut s, set_warp(Some(pinned_warp())));
+    let perspective = warped_quadrants(&pinned_warp(), openlab_core::WarpKind::Perspective);
+    let probe: Vec<[f32; 2]> = perspective.iter().chain(&CORNERS).copied().collect();
+    let first = display_shows(&mut s, "V1", &probe).1;
+    for n in [2u8, 4, 8, 16, 32] {
+        edited(
+            &mut s,
+            openlab_core::Command::SetRegionProperty {
+                stage: stage_id(),
+                id: region_n(1),
+                property: openlab_core::RegionProperty::MeshSplits {
+                    columns: n,
+                    rows: n,
+                },
+            },
+        );
+        assert_eq!(display_shows(&mut s, "V1", &probe).1, first, "{n} x {n}");
+    }
+    let warp = a_warp(&s).unwrap();
+    assert_eq!((warp.columns, warp.rows), (32, 32));
+    edited(&mut s, set_kind(openlab_core::WarpKind::Linear));
+    let linear = warped_quadrants(&warp, openlab_core::WarpKind::Linear);
+    assert_eq!(display_shows(&mut s, "V1", &linear).1, QUADRANT_COLOURS);
+    // A Bézier handle pulled out bends the picture along a curve.
+    edited(&mut s, set_kind(openlab_core::WarpKind::Bezier));
+    let mut curved = pulled(1, [333_333, 200_000]);
+    if let Some(p) = curved.points.get_mut(2) {
+        *p = [666_667, 200_000];
+    }
+    edited(&mut s, set_warp(Some(curved.clone())));
+    let bent = warped_quadrants(&curved, openlab_core::WarpKind::Bezier);
+    assert_eq!(display_shows(&mut s, "V1", &bent).1, QUADRANT_COLOURS);
+    assert_eq!(
+        display_shows(&mut s, "V1", &[[0.5, 0.05]]).1,
+        [BLACK],
+        "the top edge bent down off the top of V1"
+    );
+    // Undo the curve and the kinds: Perspective's first picture exactly.
+    stepped(&mut s, true);
+    stepped(&mut s, true);
+    stepped(&mut s, true);
+    assert_eq!(
+        s.control().workspace().routes.first().map(|r| r.warp),
+        Some(openlab_core::WarpKind::Perspective)
+    );
+    assert_eq!(display_shows(&mut s, "V1", &probe).1, first);
+}
+
+/// #889 Warp while playing: a Video cue playing on the stage → A warped by a drag (steps with one
+/// key) → the display shows the picture warped at once and the picture keeps running (its frame
+/// moves on, the cue plays); a second cue's GO draws warped too; one undo puts back the
+/// unwarped picture.
+#[test]
+fn warp_while_playing() {
+    let dir = tempfile::tempdir().unwrap();
+    let movie = movie!(dir.path(), "clip.mov", (75, 25));
+    let png = make(dir.path(), "card.png", "png", None);
+    let mut s = warp_show(vec![
+        over_stage(video_cue(1, Some(&movie))),
+        still_cue(2, &png, None),
+    ]);
+    let at = go(&mut s);
+    run_to(&mut s, at + samples(0.3));
+    let before = stage_shows(&mut s, stage_id(), &[[0.5, 0.5]]).0;
+    for step in 1..=5u32 {
+        let w = pulled(3, [1_000_000 - step * 80_000, step * 60_000]);
+        let id = s.request_id();
+        s.send(ClientMessage::Command {
+            id,
+            command: Box::new(set_warp(Some(w))),
+            coalesce: Some("warp-drag".into()),
+        });
+        s.run(BLOCK);
+    }
+    s.settle_stages();
+    run_to(&mut s, at + samples(0.9));
+    let warp = a_warp(&s).unwrap();
+    let points = warped_quadrants(&warp, openlab_core::WarpKind::Perspective);
+    let shown = display_shows(&mut s, "V1", &points).1;
+    assert!(near_colours(&shown, &QUADRANT_COLOURS), "{shown:?}");
+    assert!(
+        near_colours(&display_shows(&mut s, "V1", &[[0.97, 0.2]]).1, &[BLACK]),
+        "pinched"
+    );
+    let after = stage_shows(&mut s, stage_id(), &[[0.5, 0.5]]).0;
+    assert!(
+        matches!((before, after), (Some(a), Some(b)) if b > a),
+        "the picture runs on: {before:?} then {after:?}"
+    );
+    expect_state(&s, 1, CueState::Running, "still playing");
+    // The second cue's still, on top, is drawn warped too.
+    go(&mut s);
+    s.run(samples(0.3));
+    assert_eq!(display_shows(&mut s, "V1", &points).1, QUADRANT_COLOURS);
+    // One undo for the whole drag: unwarped.
+    stepped(&mut s, true);
+    assert_eq!(a_warp(&s), None, "the drag was one step");
+    assert_eq!(
+        display_shows(&mut s, "V1", &CORNERS).1,
+        [RED, GREEN, BLUE, YELLOW]
+    );
 }

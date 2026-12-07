@@ -9,6 +9,8 @@ use std::ptr::NonNull;
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2_foundation::NSString;
+#[cfg(feature = "test-support")]
+use objc2_metal::MTLBlitCommandEncoder;
 use objc2_metal::{
     MTLBlendFactor, MTLClearColor, MTLCommandBuffer, MTLCommandEncoder, MTLCommandQueue,
     MTLCreateSystemDefaultDevice, MTLDevice, MTLLibrary, MTLLoadAction, MTLOrigin, MTLPixelFormat,
@@ -16,15 +18,15 @@ use objc2_metal::{
     MTLRenderPipelineDescriptor, MTLRenderPipelineState, MTLScissorRect, MTLSize, MTLStoreAction,
     MTLTexture, MTLTextureDescriptor, MTLTextureUsage,
 };
-#[cfg(feature = "test-support")]
-use objc2_metal::{MTLBlitCommandEncoder, MTLBuffer, MTLResourceOptions, MTLStorageMode};
+use objc2_metal::{MTLBuffer, MTLResourceOptions, MTLStorageMode};
 
 #[cfg(all(test, feature = "test-support"))]
 use openlab_core::VideoGeometry;
-use openlab_core::{Quad, quad};
+use openlab_core::{Quad, RouteScaling, StageId, WarpVertex, quad};
 
 use crate::hap::Variant;
-use crate::host::{CuePicture, Guide, Layer, Picture, Placement};
+use crate::host::{CuePicture, Guide, Layer, Picture, Placement, WHOLE_DISPLAY, grid_bars};
+use openlab_core::stage_link::GridShade;
 
 /// A texture the stage drawing samples.
 pub type Texture = Retained<ProtocolObject<dyn MTLTexture>>;
@@ -109,6 +111,86 @@ fragment float4 quad_fragment(V in [[stage_in]], texture2d<float> tex [[texture(
     }
     return c * q.opacity;
 }
+struct MeshV { float4 pos; float2 uv; float2 pad; };
+vertex V mesh_vertex(uint vid [[vertex_id]], const device MeshV* v [[buffer(0)]]) {
+    V o;
+    o.pos = v[vid].pos;
+    o.uv = v[vid].uv;
+    return o;
+}
+fragment float4 mesh_fragment(V in [[stage_in]], texture2d<float> tex [[texture(0)]]) {
+    constexpr sampler linear(filter::linear, address::clamp_to_edge);
+    return tex.sample(linear, in.uv);
+}
+
+// A region with edge blends or its stage's mask: drawn as a warped region is (unwarped into a
+// texture, then through its triangles, two for an unwarped one), each texel scaled by the
+// region's blend share at its stage point and the mask's grey there. The blend is
+// `openlab_core::blend_factor`'s maths. `region` is the region in stage pixels (x, y, w, h).
+struct Blend { float4 edges[16]; float4 widths[16]; float4 autos[4]; float4 region; float2 stage;
+               float count; float own; float gamma; float blended; float2 pad; };
+static float side(float d, float w) { return w > 0.0 ? clamp(d / w, 0.0, 1.0) : 1.0; }
+static bool covers(float4 e, float2 p) { return p.x >= e.x && p.x <= e.z && p.y >= e.y && p.y <= e.w; }
+static bool is_auto(constant Blend& b, int i) { return b.autos[i / 4][i % 4] > 0.5; }
+static bool blends(constant Blend& b, int i) { return any(b.widths[i] > 0.0); }
+static float ramp(float4 e, float4 w, float2 p) {
+    if (!covers(e, p)) { return 0.0; }
+    return side(p.y - e.y, w.x) * side(p.x - e.x, w.y) * side(e.z - p.x, w.z) * side(e.w - p.y, w.w);
+}
+// How far `p` is, across `depth`, from the part of `e`'s side `s` that `o` reaches past
+// (`crossed` in the blend maths); 1 where `o` does not cross that side.
+static float crossed(float4 e, float4 o, int s, float2 p) {
+    float lx = max(e.x, o.x), hx = min(e.z, o.z), ly = max(e.y, o.y), hy = min(e.w, o.w);
+    float2 a, z; float depth;
+    if (s == 0 && o.y < e.y && e.y < o.w) { a = float2(lx, e.y); z = float2(hx, e.y); depth = min(e.w, o.w) - e.y; }
+    else if (s == 1 && o.x < e.x && e.x < o.z) { a = float2(e.x, ly); z = float2(e.x, hy); depth = min(e.z, o.z) - e.x; }
+    else if (s == 2 && o.x < e.z && e.z < o.z) { a = float2(e.z, ly); z = float2(e.z, hy); depth = e.z - max(e.x, o.x); }
+    else if (s == 3 && o.y < e.w && e.w < o.w) { a = float2(lx, e.w); z = float2(hx, e.w); depth = e.w - max(e.y, o.y); }
+    else { return 1.0; }
+    if ((z.x - a.x) + (z.y - a.y) <= 0.0 || depth <= 0.0) { return 1.0; }
+    float2 d = max(max(a - p, p - z), float2(0.0));
+    return clamp(length(d) / depth, 0.0, 1.0);
+}
+static float weight(constant Blend& b, int i, float2 p) {
+    if (!is_auto(b, i)) { return ramp(b.edges[i], b.widths[i], p); }
+    if (!covers(b.edges[i], p)) { return 0.0; }
+    float w = 1.0;
+    for (int j = 0; j < int(b.count) && j < 16; j++) {
+        if (j == i || !blends(b, j)) { continue; }
+        for (int s = 0; s < 4; s++) { w = min(w, crossed(b.edges[i], b.edges[j], s, p)); }
+    }
+    return w;
+}
+fragment float4 effect_fragment(V in [[stage_in]], texture2d<float> tex [[texture(0)]],
+                                texture2d<float> mask [[texture(1)]],
+                                constant Blend& b [[buffer(1)]]) {
+    constexpr sampler linear(filter::linear, address::clamp_to_edge);
+    float4 c = tex.sample(linear, in.uv);
+    float2 p = b.region.xy + in.uv * b.region.zw;
+    float f = 1.0;
+    int own = int(b.own);
+    if (b.blended > 0.5) {
+        float share;
+        if (!covers(b.edges[own], p)) {
+            share = 0.0;
+        } else {
+            float mine = weight(b, own, p);
+            float sum = 0.0;
+            bool others = false;
+            for (int i = 0; i < int(b.count) && i < 16; i++) {
+                if (i != own && blends(b, i) && covers(b.edges[i], p)) {
+                    others = true;
+                    sum += weight(b, i, p);
+                }
+            }
+            share = others ? (mine + sum > 0.0 ? mine / (mine + sum) : 0.0)
+                           : (is_auto(b, own) ? 1.0 : mine);
+        }
+        f = pow(share, b.gamma);
+    }
+    float m = mask.sample(linear, p / b.stage).r;
+    return c * (f * m);
+}
 "#;
 
 /// The bytes of the shader's `Quad`.
@@ -154,6 +236,183 @@ impl QuadBytes {
             pad: 0.0,
         }
     }
+}
+
+/// The bytes of the shader's `MeshV`: one corner of a warped region's triangle.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct MeshBytes {
+    pos: [f32; 4],
+    uv: [f32; 2],
+    pad: [f32; 2],
+}
+
+/// The bytes of the shader's `Blend`.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct BlendBytes {
+    edges: [[f32; 4]; 16],
+    widths: [[f32; 4]; 16],
+    /// 1 where that region's blend is automatic, four regions to a vector.
+    autos: [[f32; 4]; 4],
+    region: [f32; 4],
+    stage: [f32; 2],
+    count: f32,
+    own: f32,
+    gamma: f32,
+    blended: f32,
+    pad: [f32; 2],
+}
+
+impl BlendBytes {
+    fn of(layer: &Layer) -> Self {
+        let mut out = Self {
+            edges: [[0.0; 4]; 16],
+            widths: [[0.0; 4]; 16],
+            autos: [[0.0; 4]; 4],
+            region: layer.place.region.map(|v| v as f32),
+            stage: [layer.width.max(1) as f32, layer.height.max(1) as f32],
+            count: 0.0,
+            own: 0.0,
+            gamma: 1.0,
+            blended: 0.0,
+            pad: [0.0; 2],
+        };
+        if let Some(b) = &layer.blend {
+            let n = b.rects.len().min(16);
+            for (i, r) in b.rects.iter().take(n).enumerate() {
+                if let (Some(e), Some(w)) = (out.edges.get_mut(i), out.widths.get_mut(i)) {
+                    *e = r.edges.map(|v| v as f32);
+                    *w = r.widths.map(|v| v as f32);
+                }
+                if let Some(a) = out.autos.get_mut(i / 4).and_then(|v| v.get_mut(i % 4)) {
+                    *a = if r.auto { 1.0 } else { 0.0 };
+                }
+            }
+            out.count = n as f32;
+            out.own = b.own.min(15) as f32;
+            out.gamma = b.gamma as f32;
+            out.blended = 1.0;
+        }
+        out
+    }
+}
+
+/// Masks kept as textures, by generation.
+const MAX_MASK_TEXTURES: usize = 16;
+
+/// The two triangles of an unwarped region (route fractions), drawn as a mesh when the region
+/// is blended or masked.
+const WHOLE_REGION: [WarpVertex; 6] = {
+    const fn v(u: f64, v: f64) -> WarpVertex {
+        WarpVertex {
+            uv: [u, v],
+            at: [u, v],
+            q: 1.0,
+        }
+    }
+    [
+        v(0.0, 0.0),
+        v(1.0, 0.0),
+        v(0.0, 1.0),
+        v(1.0, 0.0),
+        v(1.0, 1.0),
+        v(0.0, 1.0),
+    ]
+};
+
+/// One thing a render pass draws, in order.
+enum Item {
+    /// A quad of a texture, cut to a scissor.
+    Quad(QuadBytes, Texture, MTLScissorRect),
+    /// A warped region: what it shows drawn unwarped into `texture`, then drawn through the
+    /// `count` corners (triangles) in `buffer`, cut to a scissor.
+    Mesh {
+        buffer: Retained<ProtocolObject<dyn MTLBuffer>>,
+        count: usize,
+        texture: Texture,
+        clip: MTLScissorRect,
+        /// Its blend and its stage's mask (`effect_fragment`); `None`: drawn as it is.
+        effect: Option<(Box<BlendBytes>, Texture)>,
+    },
+}
+
+/// The largest side of the texture a warped region is drawn into before it is warped.
+const MAX_WARP_TARGET_SIDE: u32 = 8192;
+/// Most pixels the textures of one draw's warped regions hold together (128 MiB): past it every
+/// one of them is drawn smaller, so many warped regions on one display never take more.
+const MAX_WARP_DRAW_PIXELS: u64 = 1 << 25;
+/// Most pixels of warp textures kept between draws, every display's together (256 MiB): past
+/// it the oldest not used by the draw going on are dropped.
+const MAX_WARP_KEPT_PIXELS: u64 = 1 << 26;
+
+/// The pixel size a warped region is drawn at before it is warped: the region's own pixels, or
+/// fewer where its route lands smaller on a target of `size` (turned back to the route's own
+/// way up), at most [`MAX_WARP_TARGET_SIDE`] a side.
+fn warp_target_size(place: &Placement, (w, h): (u32, u32)) -> (u32, u32) {
+    let [l, t, r, b] = place.dest((w, h));
+    let (across, down) = ((r - l) * f64::from(w), (b - t) * f64::from(h));
+    let (across, down) = if matches!(place.rotation, 90 | 270) {
+        (down, across)
+    } else {
+        (across, down)
+    };
+    let side = |lands: f64, own: u32| {
+        lands
+            .round()
+            .clamp(1.0, f64::from(own.clamp(1, MAX_WARP_TARGET_SIDE))) as u32
+    };
+    (side(across, place.region[2]), side(down, place.region[3]))
+}
+
+/// `sizes` (one draw's warp textures) each made smaller in the same proportion when together
+/// they hold more than [`MAX_WARP_DRAW_PIXELS`].
+fn fit_warp_targets(sizes: &mut [(u32, u32)]) {
+    let total: u64 = sizes.iter().map(|&(w, h)| pixels(w, h)).sum();
+    if total <= MAX_WARP_DRAW_PIXELS {
+        return;
+    }
+    let scale = (MAX_WARP_DRAW_PIXELS as f64 / total as f64).sqrt();
+    for (w, h) in sizes.iter_mut() {
+        *w = ((f64::from(*w) * scale).floor() as u32).max(1);
+        *h = ((f64::from(*h) * scale).floor() as u32).max(1);
+    }
+}
+
+fn pixels(w: u32, h: u32) -> u64 {
+    u64::from(w) * u64::from(h)
+}
+
+/// Which kept warp texture to drop (the oldest not `used` by the draw going on) while those
+/// `kept` hold more than [`MAX_WARP_KEPT_PIXELS`]; `None` when they fit.
+fn spare_warp_target(kept: &[(u32, u32)], used: &[usize]) -> Option<usize> {
+    let total: u64 = kept.iter().map(|&(w, h)| pixels(w, h)).sum();
+    if total <= MAX_WARP_KEPT_PIXELS {
+        return None;
+    }
+    (0..kept.len()).find(|i| !used.contains(i))
+}
+
+/// A warped region's triangles placed on a target of `size` by `place`, in normalised device
+/// coordinates; a Perspective cell's weight `q` goes in as `w = 1 / q`, so the texture is read
+/// in the cell's true perspective.
+fn mesh_bytes(mesh: &[WarpVertex], place: &Placement, size: (u32, u32)) -> Vec<MeshBytes> {
+    mesh.iter()
+        .map(|v| {
+            let [x, y] = place.map_route(size, v.at);
+            let (x, y) = ((x * 2.0 - 1.0) as f32, (1.0 - y * 2.0) as f32);
+            let w = if v.q.is_finite() && v.q > 1e-6 {
+                (1.0 / v.q) as f32
+            } else {
+                1.0
+            };
+            MeshBytes {
+                pos: [x * w, y * w, 0.0, w],
+                uv: [v.uv[0] as f32, v.uv[1] as f32],
+                pad: [0.0; 2],
+            }
+        })
+        .collect()
 }
 
 /// Where `place`'s region lands on its part of the display, in normalised device coordinates:
@@ -207,6 +466,17 @@ pub struct Gpu {
     device: Retained<ProtocolObject<dyn MTLDevice>>,
     queue: Retained<ProtocolObject<dyn MTLCommandQueue>>,
     pipeline: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
+    /// Draws a warped region's triangles from the texture it was drawn into.
+    mesh_pipeline: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
+    /// Draws a blended or masked region's triangles (`effect_fragment`).
+    effect_pipeline: Retained<ProtocolObject<dyn MTLRenderPipelineState>>,
+    /// One white grey pixel: the mask of a stage without one.
+    unmasked: Texture,
+    /// Each stage's mask drawn lately, by its generation, oldest first.
+    masks: Vec<(StageId, u64, Texture)>,
+    /// Textures warped regions were drawn into lately, with their sizes, oldest first (at most
+    /// [`MAX_WARP_KEPT_PIXELS`] together, past those one draw uses).
+    warp_targets: Vec<((u32, u32), Texture)>,
     /// One black pixel: a stage keeping black is a black quad over what is below it.
     black: Retained<ProtocolObject<dyn MTLTexture>>,
     /// Test cards drawn lately, by frame number.
@@ -233,28 +503,39 @@ impl Gpu {
                 .newFunctionWithName(&NSString::from_str(name))
                 .ok_or_else(|| format!("stage shader has no {name}"))
         };
-        let desc = MTLRenderPipelineDescriptor::new();
-        let vertex = function("quad_vertex")?;
-        let fragment = function("quad_fragment")?;
-        desc.setVertexFunction(Some(&vertex));
-        desc.setFragmentFunction(Some(&fragment));
-        // SAFETY: colour attachment 0 always exists on a pipeline descriptor.
-        let attachment = unsafe { desc.colorAttachments().objectAtIndexedSubscript(0) };
-        attachment.setPixelFormat(MTLPixelFormat::BGRA8Unorm);
-        // Premultiplied "over": the shader has scaled the whole colour by the opacity.
-        attachment.setBlendingEnabled(true);
-        attachment.setSourceRGBBlendFactor(MTLBlendFactor::One);
-        attachment.setDestinationRGBBlendFactor(MTLBlendFactor::OneMinusSourceAlpha);
-        attachment.setSourceAlphaBlendFactor(MTLBlendFactor::One);
-        attachment.setDestinationAlphaBlendFactor(MTLBlendFactor::OneMinusSourceAlpha);
-        let pipeline = device
-            .newRenderPipelineStateWithDescriptor_error(&desc)
-            .map_err(|e| format!("could not build the stage pipeline: {e}"))?;
+        let pipeline = |vertex: &str, fragment: &str| {
+            let desc = MTLRenderPipelineDescriptor::new();
+            let vertex = function(vertex)?;
+            let fragment = function(fragment)?;
+            desc.setVertexFunction(Some(&vertex));
+            desc.setFragmentFunction(Some(&fragment));
+            // SAFETY: colour attachment 0 always exists on a pipeline descriptor.
+            let attachment = unsafe { desc.colorAttachments().objectAtIndexedSubscript(0) };
+            attachment.setPixelFormat(MTLPixelFormat::BGRA8Unorm);
+            // Premultiplied "over": the shader has scaled the whole colour by the opacity.
+            attachment.setBlendingEnabled(true);
+            attachment.setSourceRGBBlendFactor(MTLBlendFactor::One);
+            attachment.setDestinationRGBBlendFactor(MTLBlendFactor::OneMinusSourceAlpha);
+            attachment.setSourceAlphaBlendFactor(MTLBlendFactor::One);
+            attachment.setDestinationAlphaBlendFactor(MTLBlendFactor::OneMinusSourceAlpha);
+            device
+                .newRenderPipelineStateWithDescriptor_error(&desc)
+                .map_err(|e| format!("could not build the stage pipeline: {e}"))
+        };
+        let quads = pipeline("quad_vertex", "quad_fragment")?;
+        let mesh_pipeline = pipeline("mesh_vertex", "mesh_fragment")?;
+        let effect_pipeline = pipeline("mesh_vertex", "effect_fragment")?;
+        let unmasked = grey_texture(&device, 1, 1, &[255])?;
         let black = texture(&device, 1, 1, &mut [0, 0, 0, 255])?;
         Ok(Self {
             device,
             queue,
-            pipeline,
+            pipeline: quads,
+            mesh_pipeline,
+            effect_pipeline,
+            unmasked,
+            masks: Vec::new(),
+            warp_targets: Vec::new(),
             black,
             #[cfg(feature = "test-support")]
             cards: Vec::new(),
@@ -290,43 +571,126 @@ impl Gpu {
             u32::try_from(target.width()).unwrap_or(u32::MAX),
             u32::try_from(target.height()).unwrap_or(u32::MAX),
         );
-        let mut quads = Vec::with_capacity(layers.len());
+        let mut items = Vec::with_capacity(layers.len());
+        // Warped, blended or masked regions: each drawn unwarped into its own texture first (one
+        // pass each), every one of them counted in the draw's texture bound.
+        let mut passes: Vec<(Texture, Vec<Item>)> = Vec::new();
+        let mut used: Vec<usize> = Vec::new();
+        let own_pass = |l: &&Layer| {
+            l.warp.as_deref().is_some_and(|m| !m.is_empty())
+                || l.blend.is_some()
+                || l.mask.is_some()
+        };
+        let mut sizes: Vec<(u32, u32)> = (layers.iter().filter(own_pass))
+            .map(|l| warp_target_size(&l.place, size))
+            .collect();
+        fit_warp_targets(&mut sizes);
+        let mut sizes = sizes.into_iter();
         for layer in layers {
             let place = &layer.place;
             let clip = scissor(lands_ndc(place, size), size);
-            let (w, h) = (f64::from(layer.width), f64::from(layer.height));
-            let whole = Quad::flat(
-                [[0.0, 0.0], [w, 0.0], [0.0, h], [w, h]],
-                [0.0, 0.0, 1.0, 1.0],
-            );
-            quads.push((
-                QuadBytes::placed(&whole, place, size, 1.0, false, Colour::Premultiplied),
-                self.texture_for(layer.picture)?,
-                clip,
-            ));
-            for cue in &layer.cues {
-                let Some((texture, picture, colour)) = pictures(cue) else {
+            let effect = layer.blend.is_some() || layer.mask.is_some();
+            let mesh = match layer.warp.as_deref().filter(|m| !m.is_empty()) {
+                Some(mesh) => mesh,
+                None if effect => &WHOLE_REGION[..],
+                None => {
+                    self.layer_items(layer, place, size, clip, pictures, &mut items)?;
                     continue;
-                };
-                let g = &cue.geometry;
-                let Some(quad) = quad(g, picture, (layer.width, layer.height)) else {
-                    continue;
-                };
-                let opacity = (cue.opacity * g.opacity as f32).clamp(0.0, 1.0);
-                quads.push((
-                    QuadBytes::placed(&quad, place, size, opacity, g.smooth, colour),
-                    texture,
-                    clip,
-                ));
+                }
+            };
+            let inner_size = sizes
+                .next()
+                .ok_or("a warped, blended or masked layer without its texture size")?;
+            // The region filling the texture, not turned or mirrored: the turn, the mirror and
+            // the scaling are the triangles' (placed by `place` below).
+            let inner = Placement {
+                region: place.region,
+                route: inner_size,
+                rotation: 0,
+                scaling: RouteScaling::Stretch,
+                mirror: false,
+                screen: None,
+                part: WHOLE_DISPLAY,
+            };
+            let whole = MTLScissorRect {
+                x: 0,
+                y: 0,
+                width: inner_size.0 as usize,
+                height: inner_size.1 as usize,
+            };
+            let mut inside = Vec::new();
+            self.layer_items(layer, &inner, inner_size, whole, pictures, &mut inside)?;
+            if let Some(shade) = layer.grid {
+                self.grid_items(layer, shade, &inner, inner_size, whole, &mut inside)?;
             }
+            let texture = self.warp_target(inner_size, &mut used)?;
+            let corners = mesh_bytes(mesh, place, size);
+            let bytes = NonNull::new(corners.as_ptr().cast_mut().cast::<c_void>())
+                .ok_or("no warp corners")?;
+            // SAFETY: `corners` is `MeshBytes`, plain `repr(C)` floats laid out as the shader's
+            // `MeshV` (32 bytes: a float4 and two float2), alive for the call; Metal copies the
+            // bytes into the new buffer before returning.
+            let buffer = unsafe {
+                self.device.newBufferWithBytes_length_options(
+                    bytes,
+                    size_of_val(corners.as_slice()),
+                    MTLResourceOptions::StorageModeShared,
+                )
+            }
+            .ok_or("could not create a warp buffer")?;
+            let effect = if effect {
+                let mask = match &layer.mask {
+                    Some(m) => self.mask_texture(layer.stage, m)?,
+                    None => self.unmasked.clone(),
+                };
+                Some((Box::new(BlendBytes::of(layer)), mask))
+            } else {
+                None
+            };
+            items.push(Item::Mesh {
+                buffer,
+                count: corners.len(),
+                texture: texture.clone(),
+                clip,
+                effect,
+            });
+            passes.push((texture, inside));
+        }
+        for layer in layers {
+            let Some(shade) = layer.grid else { continue };
+            // Drawn inside its own texture with the region (warped, blended or masked).
+            if layer.warp.as_deref().is_some_and(|m| !m.is_empty())
+                || layer.blend.is_some()
+                || layer.mask.is_some()
+            {
+                continue;
+            }
+            let place = &layer.place;
+            let clip = scissor(lands_ndc(place, size), size);
+            self.grid_items(layer, shade, place, size, clip, &mut items)?;
         }
         for guide in guides {
-            self.guide_quads(guide, size, &mut quads)?;
+            self.guide_quads(guide, size, &mut items)?;
         }
         let cb = self
             .queue
             .commandBuffer()
             .ok_or("could not create a Metal command buffer")?;
+        for (texture, inside) in &passes {
+            self.encode(&cb, texture, true, inside)?;
+        }
+        self.encode(&cb, target, see_through, &items)?;
+        Ok(cb)
+    }
+
+    /// Encodes a pass into `target`: a clear to black (transparent when `clear`), then `items`.
+    fn encode(
+        &self,
+        cb: &ProtocolObject<dyn MTLCommandBuffer>,
+        target: &ProtocolObject<dyn MTLTexture>,
+        clear: bool,
+        items: &[Item],
+    ) -> Result<(), String> {
         let pass = MTLRenderPassDescriptor::new();
         // SAFETY: colour attachment 0 always exists on a render pass descriptor.
         let a = unsafe { pass.colorAttachments().objectAtIndexedSubscript(0) };
@@ -336,32 +700,225 @@ impl Gpu {
             red: 0.0,
             green: 0.0,
             blue: 0.0,
-            alpha: if see_through { 0.0 } else { 1.0 },
+            alpha: if clear { 0.0 } else { 1.0 },
         });
         a.setStoreAction(MTLStoreAction::Store);
         let enc = cb
             .renderCommandEncoderWithDescriptor(&pass)
             .ok_or("could not create a Metal render encoder")?;
+        // Which pipeline is set: 0 quads, 1 meshes, 2 meshes with an effect.
+        let mut set = 0;
         enc.setRenderPipelineState(&self.pipeline);
-        for (quad, texture, clip) in &quads {
-            if clip.width == 0 || clip.height == 0 {
-                continue;
-            }
-            let bytes = NonNull::from(quad).cast::<c_void>();
-            // SAFETY: `quad` is `QuadBytes`, plain `repr(C)` floats laid out as the shader's
-            // `Quad` (112 bytes: four float4, four float2, four floats), alive for the call (Metal copies inline bytes); texture index 0
-            // is the shader's `tex`; a strip of 4 vertices is the shader's quad; the scissor
-            // rect lies within the target (`scissor` clamps it).
-            unsafe {
-                enc.setScissorRect(*clip);
-                enc.setVertexBytes_length_atIndex(bytes, size_of::<QuadBytes>(), 0);
-                enc.setFragmentBytes_length_atIndex(bytes, size_of::<QuadBytes>(), 0);
-                enc.setFragmentTexture_atIndex(Some(texture), 0);
-                enc.drawPrimitives_vertexStart_vertexCount(MTLPrimitiveType::TriangleStrip, 0, 4);
+        for item in items {
+            match item {
+                Item::Quad(quad, texture, clip) => {
+                    if clip.width == 0 || clip.height == 0 {
+                        continue;
+                    }
+                    if set != 0 {
+                        enc.setRenderPipelineState(&self.pipeline);
+                        set = 0;
+                    }
+                    let bytes = NonNull::from(quad).cast::<c_void>();
+                    // SAFETY: `quad` is `QuadBytes`, plain `repr(C)` floats laid out as the
+                    // shader's `Quad` (112 bytes: four float4, four float2, four floats), alive
+                    // for the call (Metal copies inline bytes); texture index 0 is the shader's
+                    // `tex`; a strip of 4 vertices is the shader's quad; the scissor rect lies
+                    // within the target (`scissor` clamps it).
+                    unsafe {
+                        enc.setScissorRect(*clip);
+                        enc.setVertexBytes_length_atIndex(bytes, size_of::<QuadBytes>(), 0);
+                        enc.setFragmentBytes_length_atIndex(bytes, size_of::<QuadBytes>(), 0);
+                        enc.setFragmentTexture_atIndex(Some(texture), 0);
+                        enc.drawPrimitives_vertexStart_vertexCount(
+                            MTLPrimitiveType::TriangleStrip,
+                            0,
+                            4,
+                        );
+                    }
+                }
+                Item::Mesh {
+                    buffer,
+                    count,
+                    texture,
+                    clip,
+                    effect,
+                } => {
+                    if clip.width == 0 || clip.height == 0 || *count == 0 {
+                        continue;
+                    }
+                    let want = if effect.is_some() { 2 } else { 1 };
+                    if set != want {
+                        enc.setRenderPipelineState(if want == 2 {
+                            &self.effect_pipeline
+                        } else {
+                            &self.mesh_pipeline
+                        });
+                        set = want;
+                    }
+                    if let Some((blend, mask)) = effect {
+                        let bytes = NonNull::from(&**blend).cast::<c_void>();
+                        // SAFETY: `blend` is `BlendBytes`, plain `repr(C)` floats laid out as
+                        // the shader's `Blend` (560 bytes: 33 float4, two float2, four floats),
+                        // alive for the call (Metal copies inline bytes); buffer 1 is the
+                        // shader's `Blend`, texture 1 its `mask`.
+                        unsafe {
+                            enc.setFragmentBytes_length_atIndex(bytes, size_of::<BlendBytes>(), 1);
+                            enc.setFragmentTexture_atIndex(Some(mask), 1);
+                        }
+                    }
+                    // SAFETY: `buffer` holds `count` `MeshBytes` (the shader's `MeshV`), made
+                    // from them just before; texture index 0 is the shader's `tex`; the
+                    // scissor lies within the target (`scissor` clamps it); a triangle list of
+                    // `count` vertices (a multiple of three) reads only those.
+                    unsafe {
+                        enc.setScissorRect(*clip);
+                        enc.setVertexBuffer_offset_atIndex(Some(buffer), 0, 0);
+                        enc.setFragmentTexture_atIndex(Some(texture), 0);
+                        enc.drawPrimitives_vertexStart_vertexCount(
+                            MTLPrimitiveType::Triangle,
+                            0,
+                            *count,
+                        );
+                    }
+                }
             }
         }
         enc.endEncoding();
-        Ok(cb)
+        Ok(())
+    }
+
+    /// `mask` as a texture, made once per generation.
+    fn mask_texture(
+        &mut self,
+        stage: StageId,
+        mask: &crate::mask::Mask,
+    ) -> Result<Texture, String> {
+        if let Some((_, _, t)) =
+            (self.masks.iter()).find(|(s, g, _)| *s == stage && *g == mask.generation)
+        {
+            return Ok(t.clone());
+        }
+        let t = grey_texture(
+            &self.device,
+            mask.width as usize,
+            mask.height as usize,
+            &mask.pixels,
+        )?;
+        // A stage's older mask is used no more.
+        self.masks.retain(|(s, _, _)| *s != stage);
+        if self.masks.len() >= MAX_MASK_TEXTURES {
+            self.masks.remove(0);
+        }
+        self.masks.push((stage, mask.generation, t.clone()));
+        Ok(t)
+    }
+
+    /// A texture of `size` to draw a warped region into, one not yet `used` by this draw: kept
+    /// from an earlier frame if one of that size is, else made (the oldest not used dropped while
+    /// those kept hold more than [`MAX_WARP_KEPT_PIXELS`]).
+    fn warp_target(&mut self, size: (u32, u32), used: &mut Vec<usize>) -> Result<Texture, String> {
+        if let Some(at) = (self.warp_targets.iter().enumerate())
+            .position(|(i, (s, _))| *s == size && !used.contains(&i))
+            && let Some((_, t)) = self.warp_targets.get(at)
+        {
+            used.push(at);
+            return Ok(t.clone());
+        }
+        // SAFETY: a plain 2D descriptor; `warp_target_size` keeps the size within Metal's
+        // limits.
+        let desc = unsafe {
+            MTLTextureDescriptor::texture2DDescriptorWithPixelFormat_width_height_mipmapped(
+                MTLPixelFormat::BGRA8Unorm,
+                size.0 as usize,
+                size.1 as usize,
+                false,
+            )
+        };
+        desc.setUsage(MTLTextureUsage::RenderTarget | MTLTextureUsage::ShaderRead);
+        desc.setStorageMode(MTLStorageMode::Private);
+        let t = self
+            .device
+            .newTextureWithDescriptor(&desc)
+            .ok_or("could not create a warp texture")?;
+        self.warp_targets.push((size, t.clone()));
+        used.push(self.warp_targets.len() - 1);
+        let mut kept: Vec<(u32, u32)> = self.warp_targets.iter().map(|(s, _)| *s).collect();
+        while let Some(at) = spare_warp_target(&kept, used) {
+            // A texture a command buffer in flight still draws stays alive in it.
+            self.warp_targets.remove(at);
+            kept.remove(at);
+            for i in used.iter_mut() {
+                if *i > at {
+                    *i -= 1;
+                }
+            }
+        }
+        Ok(t)
+    }
+
+    /// What `layer` shows behind and in its cues' pictures, placed by `place` on a target of
+    /// `size`, cut to `clip`: its picture (black, or the test card), then each cue's picture.
+    fn layer_items(
+        &mut self,
+        layer: &Layer,
+        place: &Placement,
+        size: (u32, u32),
+        clip: MTLScissorRect,
+        pictures: &mut Pictures<'_>,
+        items: &mut Vec<Item>,
+    ) -> Result<(), String> {
+        let (w, h) = (f64::from(layer.width), f64::from(layer.height));
+        let whole = Quad::flat(
+            [[0.0, 0.0], [w, 0.0], [0.0, h], [w, h]],
+            [0.0, 0.0, 1.0, 1.0],
+        );
+        items.push(Item::Quad(
+            QuadBytes::placed(&whole, place, size, 1.0, false, Colour::Premultiplied),
+            self.texture_for(layer.picture)?,
+            clip,
+        ));
+        for cue in &layer.cues {
+            let Some((texture, picture, colour)) = pictures(cue) else {
+                continue;
+            };
+            let g = &cue.geometry;
+            let Some(quad) = quad(g, picture, (layer.width, layer.height)) else {
+                continue;
+            };
+            let opacity = (cue.opacity * g.opacity as f32).clamp(0.0, 1.0);
+            items.push(Item::Quad(
+                QuadBytes::placed(&quad, place, size, opacity, g.smooth, colour),
+                texture,
+                clip,
+            ));
+        }
+        Ok(())
+    }
+
+    /// `layer`'s grid in `shade`, placed by `place` on a target of `size`, cut to `clip`.
+    fn grid_items(
+        &mut self,
+        layer: &Layer,
+        shade: GridShade,
+        place: &Placement,
+        size: (u32, u32),
+        clip: MTLScissorRect,
+        items: &mut Vec<Item>,
+    ) -> Result<(), String> {
+        let solid = self.solid(match shade {
+            GridShade::Dark => [255, 255, 255],
+            GridShade::Light => [0, 0, 0],
+        })?;
+        for corners in grid_bars((layer.width, layer.height), place.region) {
+            let bar = Quad::flat(corners, [0.0, 0.0, 1.0, 1.0]);
+            items.push(Item::Quad(
+                QuadBytes::placed(&bar, place, size, 1.0, false, Colour::Premultiplied),
+                solid.clone(),
+                clip,
+            ));
+        }
+        Ok(())
     }
 
     /// `guide`'s lines and name on a target of `size` pixels, added to `quads`. A name that
@@ -371,14 +928,14 @@ impl Gpu {
         &mut self,
         guide: &Guide,
         size: (u32, u32),
-        quads: &mut Vec<(QuadBytes, Texture, MTLScissorRect)>,
+        quads: &mut Vec<Item>,
     ) -> Result<(), String> {
         let place = &guide.place;
         let clip = scissor(lands_ndc(place, size), size);
         let solid = self.solid(guide.colour)?;
         for corners in guide.quads(size) {
             let bar = Quad::flat(corners, [0.0, 0.0, 1.0, 1.0]);
-            quads.push((
+            quads.push(Item::Quad(
                 QuadBytes::placed(&bar, place, size, 1.0, false, Colour::Premultiplied),
                 solid.clone(),
                 clip,
@@ -386,7 +943,7 @@ impl Gpu {
         }
         if let Some((texture, drawn)) = self.label(guide, size) {
             let name = Quad::flat(guide.label_quad(size, drawn), [0.0, 0.0, 1.0, 1.0]);
-            quads.push((
+            quads.push(Item::Quad(
                 QuadBytes::placed(&name, place, size, 1.0, true, Colour::Premultiplied),
                 texture,
                 clip,
@@ -634,6 +1191,45 @@ pub fn empty_texture(
         .ok_or_else(|| "could not create a texture".into())
 }
 
+/// A one-byte grey texture of `width` x `height` from `px` (rows of `width` bytes).
+fn grey_texture(
+    device: &ProtocolObject<dyn MTLDevice>,
+    width: usize,
+    height: usize,
+    px: &[u8],
+) -> Result<Texture, String> {
+    if px.len() != width * height || width == 0 || height == 0 {
+        return Err("mask pixels of the wrong size".into());
+    }
+    // SAFETY: a plain 2D descriptor; a mask is at most `MAX_MASK_SIDE` a side.
+    let desc = unsafe {
+        MTLTextureDescriptor::texture2DDescriptorWithPixelFormat_width_height_mipmapped(
+            MTLPixelFormat::R8Unorm,
+            width,
+            height,
+            false,
+        )
+    };
+    desc.setUsage(MTLTextureUsage::ShaderRead);
+    let texture = device
+        .newTextureWithDescriptor(&desc)
+        .ok_or("could not create a mask texture")?;
+    let region = MTLRegion {
+        origin: MTLOrigin { x: 0, y: 0, z: 0 },
+        size: MTLSize {
+            width,
+            height,
+            depth: 1,
+        },
+    };
+    let bytes = NonNull::from(px).cast::<c_void>();
+    // SAFETY: `px` holds exactly width x height one-byte pixels in rows of `width` bytes
+    // (checked above), the texture's size and format; Metal only reads them, copying them
+    // before returning.
+    unsafe { texture.replaceRegion_mipmapLevel_withBytes_bytesPerRow(region, 0, bytes, width) };
+    Ok(texture)
+}
+
 fn texture(
     device: &ProtocolObject<dyn MTLDevice>,
     width: usize,
@@ -696,12 +1292,16 @@ mod tests {
         use crate::card;
         let mut gpu = Gpu::new().unwrap();
         let layer = |n: u128, picture| Layer {
+            blend: Default::default(),
+            mask: None,
             stage: openlab_core::StageId(uuid::Uuid::from_u128(n)),
             width: 1920,
             height: 1080,
             place: Placement::whole(1920, 1080),
             picture,
             cues: Vec::new(),
+            grid: None,
+            warp: None,
         };
         let points = card::barcode_points();
         let read = |gpu: &mut Gpu, layers: &[Layer]| {
@@ -715,6 +1315,131 @@ mod tests {
         assert_eq!(read(&mut gpu, &[a.clone(), b.clone()]), Some(2));
         assert_eq!(read(&mut gpu, &[b, a.clone()]), Some(1));
         assert_eq!(read(&mut gpu, &[a, layer(3, Picture::Black)]), None);
+    }
+
+    /// VID-08: a warped region is drawn into a texture of its own pixels, or of where its route
+    /// lands when that is smaller (turned back to the route's way up), never more than the
+    /// largest side.
+    #[test]
+    fn a_warp_texture_is_the_regions_own_size_or_where_it_lands() {
+        let place = |region: [u32; 4], route, rotation| Placement {
+            region,
+            route,
+            rotation,
+            scaling: openlab_core::RouteScaling::Stretch,
+            mirror: false,
+            screen: None,
+            part: WHOLE_DISPLAY,
+        };
+        let target = (1920, 1080);
+        assert_eq!(
+            warp_target_size(&place([0, 0, 100, 50], (1920, 1080), 0), target),
+            (100, 50)
+        );
+        assert_eq!(
+            warp_target_size(&place([0, 0, 16_384, 8192], (1920, 1080), 0), target),
+            (1920, 1080)
+        );
+        assert_eq!(
+            warp_target_size(&place([0, 0, 1080, 1920], (1080, 1920), 90), target),
+            (1080, 1920)
+        );
+        assert_eq!(
+            warp_target_size(
+                &place([0, 0, 16_384, 16_384], (16_384, 16_384), 0),
+                (30_000, 30_000)
+            ),
+            (MAX_WARP_TARGET_SIDE, MAX_WARP_TARGET_SIDE)
+        );
+    }
+
+    /// VID-08: however many warped regions one display shows, their textures together hold at
+    /// most `MAX_WARP_DRAW_PIXELS`; and however displays and frames vary the regions drawn, the
+    /// textures kept between draws hold at most `MAX_WARP_KEPT_PIXELS`, never dropping one the
+    /// draw going on uses.
+    #[test]
+    fn warp_textures_are_bounded_per_draw_and_kept() {
+        let most = openlab_core::stage_link::MAX_LINK_WARPED_REGIONS;
+        let mut sizes = vec![(MAX_WARP_TARGET_SIDE, MAX_WARP_TARGET_SIDE); most];
+        fit_warp_targets(&mut sizes);
+        let total: u64 = sizes.iter().map(|&(w, h)| pixels(w, h)).sum();
+        assert!(total <= MAX_WARP_DRAW_PIXELS, "{total} pixels");
+        assert!(sizes.iter().all(|&(w, h)| w >= 1 && h >= 1 && w == h));
+        let mut few = vec![(1920, 1080), (100, 50)];
+        fit_warp_targets(&mut few);
+        assert_eq!(
+            few,
+            [(1920, 1080), (100, 50)],
+            "within the bound: as they are"
+        );
+        // Draws of many sizes, as `Gpu::warp_target` keeps them.
+        let mut kept: Vec<(u32, u32)> = Vec::new();
+        for draw in 0..64u32 {
+            let mut sizes: Vec<(u32, u32)> = (0..1 + draw % 40)
+                .map(|i| (4000 + draw * 7 + i, 2000 + i))
+                .collect();
+            fit_warp_targets(&mut sizes);
+            let mut used = Vec::new();
+            for size in sizes {
+                if let Some(at) = (0..kept.len()).find(|&i| kept[i] == size && !used.contains(&i)) {
+                    used.push(at);
+                    continue;
+                }
+                kept.push(size);
+                used.push(kept.len() - 1);
+                while let Some(at) = spare_warp_target(&kept, &used) {
+                    assert!(!used.contains(&at));
+                    kept.remove(at);
+                    for i in &mut used {
+                        if *i > at {
+                            *i -= 1;
+                        }
+                    }
+                }
+            }
+            let total: u64 = kept.iter().map(|&(w, h)| pixels(w, h)).sum();
+            assert!(
+                total <= MAX_WARP_KEPT_PIXELS,
+                "draw {draw}: {total} pixels kept"
+            );
+        }
+    }
+
+    /// On this machine's GPU: more warped regions than were once kept (forty) each draw through
+    /// a texture of where they land, and an unmoved mesh shows the picture as it was.
+    #[cfg(feature = "test-support")]
+    #[test]
+    fn many_warped_regions_draw_each_through_a_texture_of_where_it_lands() {
+        use crate::card;
+        let mut gpu = Gpu::new().unwrap();
+        let mesh: std::sync::Arc<[WarpVertex]> = openlab_core::Warp::identity(2, 2)
+            .triangles(openlab_core::WarpKind::Linear)
+            .into();
+        let layer = |warp: Option<std::sync::Arc<[WarpVertex]>>| Layer {
+            blend: None,
+            mask: None,
+            stage: openlab_core::StageId(uuid::Uuid::nil()),
+            width: 1920,
+            height: 1080,
+            place: Placement::whole(1920, 1080),
+            picture: Picture::TestCard(5),
+            cues: Vec::new(),
+            grid: None,
+            warp,
+        };
+        let points = card::barcode_points();
+        let target = (960, 540);
+        let plain = gpu
+            .probe(target, &[layer(None)], &[], &points, &mut |_| None)
+            .unwrap();
+        let layers = vec![layer(Some(mesh)); 40];
+        let warped = gpu
+            .probe(target, &layers, &[], &points, &mut |_| None)
+            .unwrap();
+        assert_eq!(card::read_frame(&plain), Some(5));
+        assert_eq!(card::read_frame(&warped), Some(5));
+        assert_eq!(gpu.warp_targets.len(), 40);
+        assert!(gpu.warp_targets.iter().all(|(s, _)| *s == target));
     }
 
     #[cfg(feature = "test-support")]
@@ -736,12 +1461,16 @@ mod tests {
         let corners = [[0.1, 0.4], [0.9, 0.4], [0.1, 0.9], [0.9, 0.9]];
         let draw = |gpu: &mut Gpu, place: Placement, target: (u32, u32)| {
             let layer = Layer {
+                blend: Default::default(),
+                mask: None,
                 stage: openlab_core::StageId(uuid::Uuid::nil()),
                 width: 1920,
                 height: 1080,
                 place,
                 picture: Picture::TestCard(1),
                 cues: Vec::new(),
+                grid: None,
+                warp: None,
             };
             gpu.probe(target, &[layer], &[], &corners, &mut |_| None)
                 .unwrap()
@@ -780,6 +1509,8 @@ mod tests {
         );
         let probe = |gpu: &mut Gpu, points: &[[f32; 2]]| {
             let layer = Layer {
+                blend: Default::default(),
+                mask: None,
                 stage: openlab_core::StageId(uuid::Uuid::nil()),
                 width: 1920,
                 height: 1080,
@@ -791,6 +1522,8 @@ mod tests {
                 ),
                 picture: Picture::TestCard(1),
                 cues: Vec::new(),
+                grid: None,
+                warp: None,
             };
             gpu.probe((1080, 1920), &[layer], &[], points, &mut |_| None)
                 .unwrap()
@@ -819,6 +1552,8 @@ mod tests {
         assert_eq!(fit[0], RED);
         let edges = {
             let layer = Layer {
+                blend: Default::default(),
+                mask: None,
                 stage: openlab_core::StageId(uuid::Uuid::nil()),
                 width: 1920,
                 height: 1080,
@@ -830,6 +1565,8 @@ mod tests {
                 ),
                 picture: Picture::TestCard(1),
                 cues: Vec::new(),
+                grid: None,
+                warp: None,
             };
             gpu.probe(
                 (1000, 1000),
@@ -852,12 +1589,16 @@ mod tests {
         let mut gpu = Gpu::new().unwrap();
         let quads = card::quadrant_points();
         let layer = |picture| Layer {
+            blend: Default::default(),
+            mask: None,
             stage: openlab_core::StageId(uuid::Uuid::nil()),
             width: 1280,
             height: 720,
             place: Placement::whole(1280, 720),
             picture,
             cues: Vec::new(),
+            grid: None,
+            warp: None,
         };
         let black = gpu
             .probe(
@@ -910,12 +1651,16 @@ mod tests {
             part: WHOLE_DISPLAY,
         };
         let layer = |rotation, scaling| Layer {
+            blend: Default::default(),
+            mask: None,
             stage: openlab_core::StageId(uuid::Uuid::nil()),
             width: 1920,
             height: 1080,
             place: place(rotation, scaling),
             picture: Picture::TestCard(1),
             cues: Vec::new(),
+            grid: None,
+            warp: None,
         };
         let guide = |rotation, scaling| Guide {
             route: openlab_core::RouteId(uuid::Uuid::nil()),
@@ -1034,6 +1779,8 @@ mod tests {
             })
             .collect();
         let layer = Layer {
+            blend: Default::default(),
+            mask: None,
             stage: openlab_core::StageId(uuid::Uuid::nil()),
             width: stage.0,
             height: stage.1,
@@ -1054,6 +1801,8 @@ mod tests {
                     geometry: *geometry,
                 })
                 .collect(),
+            grid: None,
+            warp: None,
         };
         gpu.probe(target, &[layer], &[], points, &mut |c| {
             let i = c.picture as usize;
@@ -1210,6 +1959,8 @@ mod tests {
         points: &[[f32; 2]],
     ) -> Vec<[u8; 4]> {
         let layer = Layer {
+            blend: Default::default(),
+            mask: None,
             stage: openlab_core::StageId(uuid::Uuid::nil()),
             width: 64,
             height: 64,
@@ -1230,6 +1981,8 @@ mod tests {
                     ..VideoGeometry::default()
                 },
             }],
+            grid: None,
+            warp: None,
         };
         gpu.probe((64, 64), &[layer], &[], points, &mut |_| {
             Some((texture.clone(), size, colour))
@@ -1340,12 +2093,16 @@ mod tests {
             },
         };
         let layer = Layer {
+            blend: Default::default(),
+            mask: None,
             stage: openlab_core::StageId(uuid::Uuid::nil()),
             width: 64,
             height: 64,
             place: Placement::whole(64, 64),
             picture: Picture::Black,
             cues: vec![cue(0), cue(1)],
+            grid: None,
+            warp: None,
         };
         let read = gpu
             .probe((64, 64), &[layer], &[], &[[0.5, 0.5]], &mut |c| {
@@ -1357,5 +2114,240 @@ mod tests {
             })
             .unwrap();
         assert_eq!(read, vec![[0, 0, 0, 255]]);
+    }
+
+    /// A white picture stretched over a stage of `stage`, drawn as one layer with `blend` and
+    /// `mask`, over a green layer when `over_green`; read at `points`.
+    #[cfg(feature = "test-support")]
+    fn draw_blended(
+        stage: (u32, u32),
+        target: (u32, u32),
+        blend: Option<crate::host::LayerBlend>,
+        mask: Option<crate::mask::Mask>,
+        over_green: bool,
+        points: &[[f32; 2]],
+    ) -> Vec<[u8; 4]> {
+        let mut gpu = Gpu::new().unwrap();
+        let white = texture(gpu.device(), 1, 1, &mut [255, 255, 255, 255]).unwrap();
+        let green = texture(gpu.device(), 1, 1, &mut [0, 255, 0, 255]).unwrap();
+        let stretch = VideoGeometry {
+            fill_style: openlab_core::FillStyle::Stretch,
+            ..VideoGeometry::default()
+        };
+        let layer = |picture: u64, blend, mask| Layer {
+            blend,
+            mask,
+            stage: openlab_core::StageId(uuid::Uuid::from_u128(u128::from(picture))),
+            width: stage.0,
+            height: stage.1,
+            place: Placement::whole(stage.0, stage.1),
+            picture: Picture::Black,
+            cues: vec![CuePicture {
+                picture,
+                position: 0.0,
+                left: f64::INFINITY,
+                next: None,
+                held: false,
+                last: false,
+                pass: 0,
+                opacity: 1.0,
+                geometry: stretch,
+            }],
+            grid: None,
+            warp: None,
+        };
+        let mut layers = Vec::new();
+        if over_green {
+            layers.push(layer(1, None, None));
+        }
+        layers.push(layer(0, blend, mask));
+        gpu.probe(target, &layers, &[], points, &mut |c| {
+            let t = if c.picture == 0 { &white } else { &green };
+            Some((t.clone(), (1, 1), Colour::Premultiplied))
+        })
+        .unwrap()
+    }
+
+    /// VID-09 "Blend curve" on the GPU: region A (0-1920 of a 3400 stage, B overlapping from
+    /// 1480) fades across the overlap as `openlab_core::blend_factor` says, at gamma 1 and 0.8,
+    /// whole outside it and black past its edge.
+    #[cfg(feature = "test-support")]
+    #[test]
+    fn a_blended_region_fades_across_its_overlap_as_the_blend_maths_says() {
+        let rects = vec![
+            openlab_core::BlendRect {
+                edges: [0.0, 0.0, 1920.0, 1080.0],
+                widths: [0.0, 0.0, 440.0, 0.0],
+                auto: true,
+            },
+            openlab_core::BlendRect {
+                edges: [1480.0, 0.0, 3400.0, 1080.0],
+                widths: [0.0, 440.0, 0.0, 0.0],
+                auto: true,
+            },
+        ];
+        // A probe of 3400 x 1080 is drawn at 1024 x 325: points in stage pixels.
+        let xs: [f64; 7] = [100.0, 1500.0, 1590.0, 1700.0, 1810.0, 1900.0, 2500.0];
+        let points: Vec<[f32; 2]> = xs.iter().map(|x| [(x / 3400.0) as f32, 0.5]).collect();
+        for gamma in [1.0, 0.8] {
+            let blend = crate::host::LayerBlend {
+                rects: rects.clone(),
+                own: 0,
+                gamma,
+            };
+            let read = draw_blended(
+                (3400, 1080),
+                (3400, 1080),
+                Some(blend),
+                None,
+                false,
+                &points,
+            );
+            for (x, got) in xs.iter().zip(&read) {
+                // The probe's pixel centre in stage pixels.
+                let col = ((x / 3400.0) * 1024.0).floor();
+                let px = (col + 0.5) * 3400.0 / 1024.0;
+                let want = openlab_core::blend_factor(&rects, 0, px, 540.0, gamma) * 255.0;
+                assert!(
+                    (f64::from(got[0]) - want).abs() <= 3.0,
+                    "gamma {gamma} x {x}: {got:?} want {want}"
+                );
+            }
+        }
+    }
+
+    /// VID-09 "More than two overlaps" on the GPU, where regions overlap only partly: region A
+    /// (0-1100 x 0-700) with B (800-1920 x 0-700) and C (500-1400 x 500-1080, a typed top
+    /// blend) on a 1920 x 1080 stage. A is whole where it alone lights the stage, and fades
+    /// where the others cover it as `openlab_core::blend_factor` says.
+    #[cfg(feature = "test-support")]
+    #[test]
+    fn a_partly_overlapped_region_is_whole_where_it_alone_lights_the_stage() {
+        let rect = |edges: [f64; 4], widths: [f64; 4], auto| openlab_core::BlendRect {
+            edges,
+            widths,
+            auto,
+        };
+        let rects = vec![
+            rect([0.0, 0.0, 1100.0, 700.0], [0.0, 0.0, 600.0, 200.0], true),
+            rect([800.0, 0.0, 1920.0, 700.0], [0.0, 300.0, 0.0, 200.0], true),
+            rect(
+                [500.0, 500.0, 1400.0, 1080.0],
+                [120.0, 0.0, 0.0, 0.0],
+                false,
+            ),
+        ];
+        // Stage points: A alone (row 100 left of B, and row 400 left of C), A with B, A with
+        // B and C, A with C.
+        let at: [[f64; 2]; 6] = [
+            [524.0, 100.0],
+            [780.0, 100.0],
+            [300.0, 650.0],
+            [950.0, 100.0],
+            [950.0, 650.0],
+            [600.0, 650.0],
+        ];
+        let points: Vec<[f32; 2]> = (at.iter())
+            .map(|[x, y]| [(x / 1920.0) as f32, (y / 1080.0) as f32])
+            .collect();
+        let blend = crate::host::LayerBlend {
+            rects: rects.clone(),
+            own: 0,
+            gamma: 1.0,
+        };
+        let read = draw_blended(
+            (1920, 1080),
+            (1920, 1080),
+            Some(blend),
+            None,
+            false,
+            &points,
+        );
+        for ([x, y], got) in at.iter().zip(&read) {
+            // The probe's pixel centre in stage pixels (1920 x 1080 is probed at 1024 x 576).
+            let px = (((x / 1920.0) * 1024.0).floor() + 0.5) * 1920.0 / 1024.0;
+            let py = (((y / 1080.0) * 576.0).floor() + 0.5) * 1080.0 / 576.0;
+            let want = openlab_core::blend_factor(&rects, 0, px, py, 1.0) * 255.0;
+            assert!(
+                (f64::from(got[0]) - want).abs() <= 3.0,
+                "({x}, {y}): {got:?} want {want}"
+            );
+        }
+        assert!(
+            read[0][0] >= 252 && read[1][0] >= 252 && read[2][0] >= 252,
+            "{read:?}"
+        );
+    }
+
+    /// A stage's mask uploaded again for a new generation replaces its old texture, so the GPU
+    /// keeps one mask a stage however often its file changes.
+    #[cfg(feature = "test-support")]
+    #[test]
+    fn a_stages_new_mask_replaces_its_old_texture() {
+        let mut gpu = Gpu::new().unwrap();
+        let mask = |generation| crate::mask::Mask {
+            generation,
+            width: 2,
+            height: 1,
+            pixels: std::sync::Arc::new(vec![0, 255]),
+        };
+        let (a, b) = (
+            StageId(uuid::Uuid::from_u128(1)),
+            StageId(uuid::Uuid::from_u128(2)),
+        );
+        for generation in 1..40 {
+            gpu.mask_texture(a, &mask(generation)).unwrap();
+        }
+        gpu.mask_texture(b, &mask(40)).unwrap();
+        let kept: Vec<(StageId, u64)> = gpu.masks.iter().map(|(s, g, _)| (*s, *g)).collect();
+        assert_eq!(kept, [(a, 39), (b, 40)]);
+        // The same generation again is the texture already made.
+        gpu.mask_texture(a, &mask(39)).unwrap();
+        assert_eq!(gpu.masks.len(), 2);
+    }
+
+    /// Stage masks on the GPU: white shows the stage, black lets what is below show through
+    /// (a lower stage, or black), grey half of each.
+    #[cfg(feature = "test-support")]
+    #[test]
+    fn a_mask_shows_the_stage_where_white_and_what_is_below_where_black() {
+        let mask = crate::mask::Mask {
+            generation: 1,
+            width: 3,
+            height: 1,
+            pixels: std::sync::Arc::new(vec![255, 128, 0]),
+        };
+        // Nearest the pixel centres of the three mask columns.
+        let points = [[1.0 / 6.0, 0.5], [0.5, 0.5], [5.0 / 6.0, 0.5]];
+        // The mask is sampled smoothly: a point near a column's centre reads within a step.
+        let near = |got: [u8; 4], want: [u8; 4]| {
+            got.iter()
+                .zip(want)
+                .all(|(g, w)| (i16::from(*g) - i16::from(w)).abs() <= 3)
+        };
+        let read = draw_blended(
+            (300, 100),
+            (300, 100),
+            None,
+            Some(mask.clone()),
+            false,
+            &points,
+        );
+        assert!(near(read[0], [255, 255, 255, 255]), "{read:?}");
+        assert!((124..=131).contains(&read[1][0]), "{read:?}");
+        assert!(near(read[2], [0, 0, 0, 255]), "{read:?}");
+        let read = draw_blended((300, 100), (300, 100), None, Some(mask), true, &points);
+        assert!(
+            near(read[0], [255, 255, 255, 255]),
+            "white over green: {read:?}"
+        );
+        assert!(
+            (124..=131).contains(&read[1][0]) && read[1][1] >= 252,
+            "{read:?}"
+        );
+        assert!(
+            near(read[2], [0, 255, 0, 255]),
+            "the lower stage shows through: {read:?}"
+        );
     }
 }

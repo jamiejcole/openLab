@@ -44,6 +44,10 @@ extension Command {
             var region = r.bounds.json
             region["id"] = .string(r.id.raw)
             if let route = r.route { region["route"] = .string(route.raw) }
+            // The warp goes with the region: a crop or pad keeps it.
+            if let warp = r.warp { region["warp"] = warp }
+            // So do its blends, cut to the region's new size.
+            if let blend = r.blend.cut(to: r.bounds).json { region["blend"] = blend }
             return .object(region)
         }
         return setStage(
@@ -123,6 +127,31 @@ extension Command {
             stage: stage, id, .object(["type": .string("route"), "value": route.map { .string($0.raw) } ?? .null]))
     }
 
+    /// `SetRegionProperty` `warp`: the region's whole warp (`RegionWarp.json`; null: unwarped).
+    static func setRegionWarp(stage: ModelID, _ id: ModelID, _ warp: JSONValue) -> Command {
+        setRegion(stage: stage, id, .object(["type": .string("warp"), "value": warp]))
+    }
+
+    /// `SetRegionProperty` `blend`: the region's edge blends.
+    static func setRegionBlend(stage: ModelID, _ id: ModelID, _ blend: EdgeBlend) -> Command {
+        setRegion(stage: stage, id, .object(["type": .string("blend"), "value": blend.json ?? .object(["auto": .bool(true)])]))
+    }
+
+    /// `SetRegionProperty` `mesh_splits`: the warp re-meshed by the engine as its route's kind
+    /// draws it (1, 2, 4, 8, 16 or 32 each way).
+    static func setRegionMeshSplits(stage: ModelID, _ id: ModelID, columns: Int, rows: Int) -> Command {
+        setRegion(
+            stage: stage, id,
+            .object([
+                "type": .string("mesh_splits"), "columns": .int(Int64(columns)), "rows": .int(Int64(rows)),
+            ]))
+    }
+
+    /// `SetRouteProperty` `warp_kind`: how every region on the route is warped.
+    static func setRouteWarpKind(_ id: ModelID, _ kind: WarpKind) -> Command {
+        setRoute(id, .object(["type": .string("warp_kind"), "value": .string(kind.rawValue)]))
+    }
+
     private static func setRegion(stage: ModelID, _ id: ModelID, _ property: JSONValue) -> Command {
         Command(
             .object([
@@ -198,5 +227,21 @@ extension WorkspaceStore {
     /// keeps while the workspace is open, never saved and no undo step.
     func setRouteGuides(_ routes: [ModelID], show: Bool) async -> Result<OkBody, EngineError> {
         await client.send { .request(id: $0, .setRouteGuides(routes: routes, show: show)) }
+    }
+
+    /// Shows or hides the test grid of `regions` of `stage`: a view aid like the guides, never
+    /// saved and no undo step.
+    func setRegionGrids(_ stage: ModelID, regions: [ModelID], show: Bool) async -> Result<OkBody, EngineError> {
+        await client.send { .request(id: $0, .setRegionGrids(stage: stage, regions: regions, show: show)) }
+    }
+
+    /// Sets the shade of `stage`'s grids ("dark" or "light").
+    func setGridShade(_ stage: ModelID, shade: String) async -> Result<OkBody, EngineError> {
+        await client.send { .request(id: $0, .setGridShade(stage: stage, shade: shade)) }
+    }
+
+    /// Turns `stage`'s edge blends on or off while one of its grids shows (never saved, no undo step).
+    func setGridBlends(_ stage: ModelID, blends: Bool) async -> Result<OkBody, EngineError> {
+        await client.send { .request(id: $0, .setGridBlends(stage: stage, blends: blends)) }
     }
 }

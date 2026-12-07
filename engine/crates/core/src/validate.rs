@@ -32,6 +32,8 @@ use crate::video::{
     MAX_REGIONS, MAX_ROUTE_PIXELS, MAX_ROUTES, MAX_STAGE_LAYER, MAX_STAGE_PIXELS, MAX_STAGES,
     OutputRoute, Stage,
 };
+use crate::video_blend::{MAX_BLEND_GAMMA, MIN_BLEND_GAMMA};
+use crate::video_warp::{MAX_WARP_POINTS, MAX_WARPED_REGIONS, Warp, WarpKind};
 
 /// Longest name of a workspace, cue list, patch or network patch, in Unicode scalar values (not
 /// bytes: a name in any script gets the same room, and a UI text field counts characters).
@@ -175,6 +177,17 @@ pub enum IssueKind {
     RegionBounds { stage: StageId, region: RegionId },
     /// The region named a route the workspace does not have; it now has none.
     RegionRouteMissing { region: RegionId, route: RouteId },
+    /// An edge blend of the region was wider than its side; it was cut to the side.
+    RegionBlend { region: RegionId },
+    /// The stage's blend gamma was not a number from 0.1 to 5; it was set within that.
+    StageBlendGamma { stage: StageId },
+    /// The stage's mask path was empty, too long or had control characters; it was removed.
+    StageMask { stage: StageId },
+    /// The region's warp was not one a region may have (`Warp::problem`), or took the workspace
+    /// past [`MAX_WARP_POINTS`] or [`MAX_WARPED_REGIONS`]; the region is unwarped.
+    RegionWarp { stage: StageId, region: RegionId },
+    /// The route's warp kind was not one this version knows; it is Perspective.
+    RouteWarp { route: RouteId },
     /// Error: the cue is nested deeper than [`MAX_GROUP_DEPTH`].
     NestingTooDeep,
     /// `number` was already used by `first`; this cue's number was cleared.
@@ -509,6 +522,31 @@ impl ValidationIssue {
                 f,
                 "region {}: its output route {} was not found, so it now has none",
                 region.0, route.0
+            ),
+            IssueKind::RegionBlend { region } => write!(
+                f,
+                "region {}: an edge blend was wider than the region, so it was cut to the region",
+                region.0
+            ),
+            IssueKind::StageBlendGamma { stage } => write!(
+                f,
+                "stage {}: its blend gamma was not from {MIN_BLEND_GAMMA} to {MAX_BLEND_GAMMA}, so it was set to the nearest allowed value",
+                stage.0
+            ),
+            IssueKind::StageMask { stage } => write!(
+                f,
+                "stage {}: its mask path could not be used, so the stage has no mask",
+                stage.0
+            ),
+            IssueKind::RegionWarp { stage, region } => write!(
+                f,
+                "stage {}, region {}: its warp was damaged or too large, so the region is unwarped",
+                stage.0, region.0
+            ),
+            IssueKind::RouteWarp { route } => write!(
+                f,
+                "output route {}: its warp type was not known, so it is perspective",
+                route.0
             ),
             IssueKind::DuplicateNetworkPatchId { id } => {
                 write!(f, "duplicate network patch id {}", id.0)
@@ -858,6 +896,7 @@ pub fn repair(workspace: &mut Workspace) -> Vec<ValidationIssue> {
     checker.list_numbers(&mut workspace.cue_lists);
     checker.routes(&mut workspace.routes);
     checker.stages(&mut workspace.stages, &workspace.routes);
+    checker.warp_budget(&mut workspace.stages);
     checker.names(workspace);
     checker.settings(&mut workspace.settings);
     for patch in &mut workspace.patches {
@@ -1237,6 +1276,10 @@ impl Checker {
             if rotation {
                 self.warn(None, IssueKind::RouteRotation { route: route.id });
             }
+            if route.warp == WarpKind::Unknown {
+                route.warp = WarpKind::Perspective;
+                self.warn(None, IssueKind::RouteWarp { route: route.id });
+            }
         }
         // A route saved without a guide colour gets one, in list order, so it never follows
         // its place later. A repair, not a warning.
@@ -1262,6 +1305,17 @@ impl Checker {
             if stage.clamp_layer() {
                 self.warn(None, IssueKind::StageLayer { stage: stage.id });
             }
+            if stage.blend_gamma.repair() {
+                self.warn(None, IssueKind::StageBlendGamma { stage: stage.id });
+            }
+            if stage
+                .mask
+                .as_ref()
+                .is_some_and(|m| crate::video_blend::mask_problem(m).is_some())
+            {
+                stage.mask = None;
+                self.warn(None, IssueKind::StageMask { stage: stage.id });
+            }
             if stage.regions.len() > MAX_REGIONS {
                 stage.regions.truncate(MAX_REGIONS);
                 self.warn(None, IssueKind::TooManyRegions { stage: stage.id });
@@ -1272,6 +1326,24 @@ impl Checker {
                     self.warn(
                         None,
                         IssueKind::RegionBounds {
+                            stage: stage.id,
+                            region: region.id,
+                        },
+                    );
+                }
+                let (w, h) = (region.width, region.height);
+                if region.blend.clamp_to(w, h) {
+                    self.warn(None, IssueKind::RegionBlend { region: region.id });
+                }
+                let damaged = region.warp.as_ref().is_some_and(|w| w.problem().is_some());
+                let identity = region.warp.as_ref().is_some_and(Warp::is_identity);
+                if damaged || identity {
+                    region.warp = None;
+                }
+                if damaged {
+                    self.warn(
+                        None,
+                        IssueKind::RegionWarp {
                             stage: stage.id,
                             region: region.id,
                         },
@@ -1289,6 +1361,33 @@ impl Checker {
                         },
                     );
                 }
+            }
+        }
+    }
+
+    /// After [`Self::stages`]: warps past the workspace's [`MAX_WARP_POINTS`] or
+    /// [`MAX_WARPED_REGIONS`] are dropped, the last regions' first, each with a warning.
+    fn warp_budget(&mut self, stages: &mut [Stage]) {
+        let mut left = MAX_WARP_POINTS;
+        let mut warped = 0usize;
+        for stage in stages {
+            for region in &mut stage.regions {
+                let Some(n) = region.warp.as_ref().map(Warp::point_count) else {
+                    continue;
+                };
+                if n <= left && warped < MAX_WARPED_REGIONS {
+                    left -= n;
+                    warped += 1;
+                    continue;
+                }
+                region.warp = None;
+                self.warn(
+                    None,
+                    IssueKind::RegionWarp {
+                        stage: stage.id,
+                        region: region.id,
+                    },
+                );
             }
         }
     }

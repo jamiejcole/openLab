@@ -9,6 +9,7 @@
 pub mod card;
 pub mod hap;
 pub mod host;
+pub mod mask;
 mod platform;
 
 pub use platform::run;

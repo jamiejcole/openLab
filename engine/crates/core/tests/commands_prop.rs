@@ -823,6 +823,8 @@ fn build_model(ws: &Workspace, op: u8, p: &Pick) -> Option<Command> {
                 } else {
                     Vec::new()
                 },
+                blend_gamma: BlendGamma((p.a % 60) as f64 / 10.0),
+                mask: p.d.is_multiple_of(4).then(|| MediaRef::new("mask.png")),
             },
         },
         30 => Command::RemoveStage { id: some_stage() },
@@ -832,9 +834,16 @@ fn build_model(ws: &Workspace, op: u8, p: &Pick) -> Option<Command> {
         },
         32 => Command::SetStageProperty {
             id: some_stage(),
-            property: match p.c % 4 {
+            property: match p.c % 6 {
                 0 => StageProperty::Name {
                     value: name_pool(p.d),
+                },
+                4 => StageProperty::BlendGamma {
+                    value: BlendGamma((p.d % 60) as f64 / 10.0),
+                },
+                5 => StageProperty::Mask {
+                    value: vec![None, Some(MediaRef::new("")), Some(MediaRef::new("m.png"))]
+                        .swap_remove(p.d as usize % 3),
                 },
                 1 => StageProperty::Size {
                     width: stage_side(p.d),
@@ -874,6 +883,7 @@ fn build_model(ws: &Workspace, op: u8, p: &Pick) -> Option<Command> {
                     .c
                     .is_multiple_of(3)
                     .then_some(openlab_core::GuideColour([p.a as u8, p.b as u8, p.d as u8])),
+                warp: [WarpKind::Perspective, WarpKind::Bezier][p.c as usize % 2],
             },
             regions: if p.a.is_multiple_of(4) {
                 vec![region_id(1 + u128::from(p.b % 6))]
@@ -889,7 +899,15 @@ fn build_model(ws: &Workspace, op: u8, p: &Pick) -> Option<Command> {
         // A guide colour is no undo step (`Command::is_view_aid`): commands_model.rs.
         36 => Command::SetRouteProperty {
             id: some_route(),
-            property: match p.c % 5 {
+            property: match p.c % 6 {
+                5 => RouteProperty::WarpKind {
+                    value: [
+                        WarpKind::Perspective,
+                        WarpKind::Linear,
+                        WarpKind::Bezier,
+                        WarpKind::Unknown,
+                    ][p.d as usize % 4],
+                },
                 0 => RouteProperty::Name {
                     value: if p.d.is_multiple_of(5) {
                         String::new()
@@ -924,9 +942,26 @@ fn build_model(ws: &Workspace, op: u8, p: &Pick) -> Option<Command> {
         39 => Command::SetRegionProperty {
             stage: some_stage(),
             id: region_id(1 + u128::from(p.c % 6)),
-            property: if p.d.is_multiple_of(2) {
+            property: if p.d % 4 == 1 {
+                RegionProperty::MeshSplits {
+                    columns: [1, 2, 4, 32, 3, 64][p.b as usize % 6],
+                    rows: [1, 8, 16, 0][p.c as usize % 4],
+                }
+            } else if p.d % 4 == 3 {
+                RegionProperty::Warp { value: warp(p) }
+            } else if p.d.is_multiple_of(2) {
                 RegionProperty::Route {
                     value: (!p.b.is_multiple_of(4)).then(some_route),
+                }
+            } else if p.d % 3 == 1 {
+                RegionProperty::Blend {
+                    value: EdgeBlend {
+                        auto: p.a.is_multiple_of(2),
+                        top: p.b,
+                        left: p.c.wrapping_mul(300),
+                        right: p.a % 5000,
+                        bottom: p.d,
+                    },
                 }
             } else {
                 let r = region(0, None, p);
@@ -935,6 +970,7 @@ fn build_model(ws: &Workspace, op: u8, p: &Pick) -> Option<Command> {
                     y: r.y,
                     width: r.width,
                     height: r.height,
+                    blend: None,
                 }
             },
         },
@@ -981,7 +1017,34 @@ fn region(n: u32, route: Option<RouteId>, p: &Pick) -> Region {
         y,
         width,
         height,
+        blend: Default::default(),
+        warp: if p.d.is_multiple_of(3) { warp(p) } else { None },
     }
+}
+
+/// A warp: none, a good one of a few sizes (32 x 32 now and then, which a few regions at once
+/// take past the workspace's limit), or one no region may have.
+fn warp(p: &Pick) -> Option<Warp> {
+    let n = [1, 2, 32, 4][p.c as usize % 4];
+    let mut w = Warp::identity(n, n);
+    match p.b % 5 {
+        0 => return None,
+        1 => w.columns = 3,
+        2 => {
+            w.points.pop();
+        }
+        3 => {
+            if let Some(point) = w.points.first_mut() {
+                *point = [WARP_UNIT + 1, 0];
+            }
+        }
+        _ => {
+            if let Some(point) = w.points.get_mut(3) {
+                *point = [700_000, 100_000];
+            }
+        }
+    }
+    Some(w)
 }
 
 fn stage_id(n: u128) -> StageId {

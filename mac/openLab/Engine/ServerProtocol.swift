@@ -473,20 +473,49 @@ struct StageEntry: Hashable, Sendable, Decodable {
     var panicked: Bool = false
     /// Its monitor window is open (absent: false).
     var monitor: Bool = false
+    /// The regions whose test grid shows (absent: none).
+    var grids: [ModelID] = []
+    /// The shade of the stage's grids: "dark" (white lines) or "light" (absent: dark).
+    var gridShade: String = "dark"
+    /// Its edge blends are off while one of its grids shows (absent: false).
+    var gridBlendsOff = false
+    /// Why its mask cannot be used (absent: none set, or in use).
+    var maskProblem: String?
+    /// The mask's problem is that its file is not there (absent: false).
+    var maskMissing = false
 
-    init(stage: ModelID, panicked: Bool = false, monitor: Bool = false) {
+    init(
+        stage: ModelID, panicked: Bool = false, monitor: Bool = false, grids: [ModelID] = [],
+        gridShade: String = "dark", gridBlendsOff: Bool = false, maskProblem: String? = nil, maskMissing: Bool = false
+    ) {
         self.stage = stage
         self.panicked = panicked
         self.monitor = monitor
+        self.grids = grids
+        self.gridShade = gridShade
+        self.gridBlendsOff = gridBlendsOff
+        self.maskProblem = maskProblem
+        self.maskMissing = maskMissing
     }
 
-    private enum CodingKeys: String, CodingKey { case stage, panicked, monitor }
+    private enum CodingKeys: String, CodingKey {
+        case stage, panicked, monitor, grids
+        case gridShade = "grid_shade"
+        case gridBlendsOff = "grid_blends_off"
+        case maskProblem = "mask_problem"
+        case maskMissing = "mask_missing"
+    }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         stage = try c.decode(ModelID.self, forKey: .stage)
         panicked = try c.decodeIfPresent(Bool.self, forKey: .panicked) ?? false
         monitor = try c.decodeIfPresent(Bool.self, forKey: .monitor) ?? false
+        grids = try c.decodeIfPresent([ModelID].self, forKey: .grids) ?? []
+        gridShade = try c.decodeIfPresent(String.self, forKey: .gridShade) ?? "dark"
+        gridBlendsOff = try c.decodeIfPresent(Bool.self, forKey: .gridBlendsOff) ?? false
+        maskProblem = try c.decodeIfPresent(String.self, forKey: .maskProblem)
+        maskMissing = try c.decodeIfPresent(Bool.self, forKey: .maskMissing) ?? false
     }
 }
 
@@ -682,6 +711,13 @@ struct RelinkMatch: Hashable, Sendable, Decodable {
     let file: String
 }
 
+/// A stage whose mask file is missing and the files of its name a `relink` found (show-file form;
+/// none: not found).
+struct MaskMatch: Hashable, Sendable, Decodable {
+    let stage: ModelID
+    let files: [String]
+}
+
 /// The answer to `relink`: what was applied (none for a preview), what was found, and how the
 /// walk ended.
 struct RelinkResult: Hashable, Sendable {
@@ -694,6 +730,8 @@ struct RelinkResult: Hashable, Sendable {
     let matches: [RelinkMatch]
     /// The lists stopped at the engine's byte cap; the cues left out are found by the next search.
     let capped: Bool
+    /// Missing stage masks: every one for a preview, those left for a relink.
+    var masks: [MaskMatch] = []
 }
 
 struct RecoveryEntryInfo: Hashable, Sendable, Decodable {
@@ -997,7 +1035,8 @@ enum ResultData: Sendable, Equatable, Decodable {
                     truncated: try c.decode(Bool.self, forKey: "truncated"),
                     skipped: try c.decode(Int.self, forKey: "skipped"),
                     matches: try c.decodeIfPresent([RelinkMatch].self, forKey: "matches") ?? [],
-                    capped: try c.decodeIfPresent(Bool.self, forKey: "capped") ?? false))
+                    capped: try c.decodeIfPresent(Bool.self, forKey: "capped") ?? false,
+                    masks: try c.decodeIfPresent([MaskMatch].self, forKey: "masks") ?? []))
         case "recovery_offer":
             self = .recoveryOffer(
                 path: try c.decode(String.self, forKey: "path"),

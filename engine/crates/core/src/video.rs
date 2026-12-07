@@ -8,7 +8,10 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::cue::MediaRef;
 use crate::model::{RegionId, RouteId, StageId};
+use crate::video_blend::{BlendGamma, EdgeBlend, mask_problem};
+use crate::video_warp::{Warp, WarpKind};
 
 /// Largest stage side in pixels (QLab 5 manual p. 208).
 pub const MAX_STAGE_PIXELS: u32 = 16_384;
@@ -43,6 +46,13 @@ pub struct Stage {
     /// letter and colour come from its place in this list.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub regions: Vec<Region>,
+    /// The curve of every edge blend of its regions (`video_blend`); absent: the default.
+    #[serde(default, skip_serializing_if = "BlendGamma::is_default")]
+    pub blend_gamma: BlendGamma,
+    /// A still image whose grey level is how much of the stage shows (white all, black none),
+    /// stored as a media path is; `None`: no mask.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mask: Option<MediaRef>,
 }
 
 /// Largest output route side in pixels (QLab 5 manual p. 233). No buffer of a route's size is
@@ -93,6 +103,10 @@ pub struct OutputRoute {
     /// the workspace is open.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub guide_colour: Option<GuideColour>,
+    /// How the regions on it are warped (QLab 5 manual p. 232): one kind for every region on the
+    /// route. Not saved when Perspective, the default.
+    #[serde(default, skip_serializing_if = "WarpKind::is_default")]
+    pub warp: WarpKind,
 }
 
 /// An alignment guide's colour (red, green, blue); `"#rrggbb"` in show files and on the wire.
@@ -190,6 +204,7 @@ impl OutputRoute {
             scaling: RouteScaling::Fill,
             rear_projection: false,
             guide_colour: None,
+            warp: WarpKind::Perspective,
         }
     }
 
@@ -271,6 +286,18 @@ pub struct Region {
     /// At least 1; the region lies wholly inside its stage.
     pub width: u32,
     pub height: u32,
+    /// How its edges blend; absent: auto with nothing set.
+    #[serde(default, skip_serializing_if = "EdgeBlend::is_default")]
+    pub blend: EdgeBlend,
+    /// How its picture is warped on its route (VID-08); `None`: unwarped, filling the route. Read
+    /// leniently: a warp a file holds in a shape no warp has loads as one load drops with a
+    /// warning, so the show still opens.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "crate::video_warp::lenient_warp"
+    )]
+    pub warp: Option<Warp>,
 }
 
 impl Region {
@@ -283,6 +310,8 @@ impl Region {
             y: 0,
             width,
             height,
+            blend: EdgeBlend::default(),
+            warp: None,
         }
     }
 
@@ -329,8 +358,12 @@ impl Region {
             y: top,
             width: right.saturating_sub(left),
             height: bottom.saturating_sub(top),
+            blend: self.blend,
+            warp: self.warp.clone(),
         };
         out.move_inside(to);
+        let (w, h) = (out.width, out.height);
+        out.blend.clamp_to(w, h);
         out
     }
 }
@@ -354,6 +387,8 @@ impl Stage {
             keep_black: true,
             layer: DEFAULT_STAGE_LAYER,
             regions: Vec::new(),
+            blend_gamma: BlendGamma::default(),
+            mask: None,
         }
     }
 
@@ -464,6 +499,15 @@ pub enum StageProperty {
     Layer {
         value: u16,
     },
+    /// [`crate::MIN_BLEND_GAMMA`] to [`crate::MAX_BLEND_GAMMA`].
+    BlendGamma {
+        value: BlendGamma,
+    },
+    /// The mask image; `None`: none.
+    Mask {
+        #[serde(default)]
+        value: Option<MediaRef>,
+    },
 }
 
 impl StageProperty {
@@ -481,6 +525,12 @@ impl StageProperty {
                 value: stage.keep_black,
             },
             Self::Layer { .. } => Self::Layer { value: stage.layer },
+            Self::BlendGamma { .. } => Self::BlendGamma {
+                value: stage.blend_gamma,
+            },
+            Self::Mask { .. } => Self::Mask {
+                value: stage.mask.clone(),
+            },
         }
     }
 
@@ -506,6 +556,8 @@ impl StageProperty {
             }
             Self::KeepBlack { value } => stage.keep_black = *value,
             Self::Layer { value } => stage.layer = *value,
+            Self::BlendGamma { value } => stage.blend_gamma = *value,
+            Self::Mask { value } => stage.mask.clone_from(value),
         }
     }
 }
@@ -521,11 +573,17 @@ pub(crate) fn stage_problem(stage: &Stage) -> Option<&'static str> {
     if let Some(why) = regions_problem(stage) {
         return Some(why);
     }
+    if !stage.blend_gamma.ok() {
+        return Some("a blend gamma is 0.1 to 5");
+    }
+    if let Some(why) = stage.mask.as_ref().and_then(mask_problem) {
+        return Some(why);
+    }
     crate::validate::name_problem(&stage.name)
 }
 
-/// Why `stage`'s regions cannot be what they are: too many, one outside the stage, or one id
-/// twice. Which routes they name is the workspace's question ([`region_routes_problem`]).
+/// Why `stage`'s regions cannot be what they are: too many, one outside the stage, one id
+/// twice, or a warp no region may have. Which routes they name is the workspace's question ([`region_routes_problem`]).
 pub(crate) fn regions_problem(stage: &Stage) -> Option<&'static str> {
     if stage.regions.len() > MAX_REGIONS {
         return Some("a stage has at most 16 regions");
@@ -537,12 +595,18 @@ pub(crate) fn regions_problem(stage: &Stage) -> Option<&'static str> {
     {
         return Some("a region lies wholly inside its stage");
     }
+    if let Some(why) = (stage.regions.iter()).find_map(|r| r.blend.problem(r.width, r.height)) {
+        return Some(why);
+    }
     let mut ids: Vec<RegionId> = stage.regions.iter().map(|r| r.id).collect();
     ids.sort();
     if ids.windows(2).any(|w| w.first() == w.get(1)) {
         return Some("a region id is used twice");
     }
-    None
+    stage
+        .regions
+        .iter()
+        .find_map(|r| r.warp.as_ref().and_then(Warp::problem))
 }
 
 /// Why `regions` cannot be in a workspace whose routes are `routes`: one names a route it lacks.
@@ -586,6 +650,10 @@ pub enum RouteProperty {
         #[serde(default)]
         value: Option<GuideColour>,
     },
+    /// How every region on the route is warped.
+    WarpKind {
+        value: WarpKind,
+    },
 }
 
 impl RouteProperty {
@@ -610,6 +678,7 @@ impl RouteProperty {
             Self::GuideColour { .. } => Self::GuideColour {
                 value: route.guide_colour,
             },
+            Self::WarpKind { .. } => Self::WarpKind { value: route.warp },
         }
     }
 
@@ -624,6 +693,7 @@ impl RouteProperty {
             Self::Scaling { value } => route.scaling = *value,
             Self::RearProjection { value } => route.rear_projection = *value,
             Self::GuideColour { value } => route.guide_colour = *value,
+            Self::WarpKind { value } => route.warp = *value,
         }
     }
 }
@@ -638,9 +708,24 @@ pub enum RegionProperty {
         y: u32,
         width: u32,
         height: u32,
+        /// Its edge blends put back with the bounds (an undo of a resize that cut them); either
+        /// way the widths are then cut to the new size.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        blend: Option<EdgeBlend>,
     },
     /// The route it is sent to; `None`: none.
     Route { value: Option<RouteId> },
+    /// How its edges blend; each width at most the side it runs across.
+    Blend { value: EdgeBlend },
+    /// How its picture is warped on its route, whole (a drag's step, a typed point, a reset);
+    /// `None`: unwarped.
+    Warp {
+        #[serde(default)]
+        value: Option<Warp>,
+    },
+    /// Its mesh splits across and down (each 1, 2, 4, 8, 16 or 32): the warp re-meshed as its
+    /// route's kind draws it (`Warp::split`). Its undo is `Warp`.
+    MeshSplits { columns: u8, rows: u8 },
 }
 
 impl RegionProperty {
@@ -651,9 +736,16 @@ impl RegionProperty {
                 y: region.y,
                 width: region.width,
                 height: region.height,
+                blend: Some(region.blend),
             },
             Self::Route { .. } => Self::Route {
                 value: region.route,
+            },
+            Self::Blend { .. } => Self::Blend {
+                value: region.blend,
+            },
+            Self::Warp { .. } | Self::MeshSplits { .. } => Self::Warp {
+                value: region.warp.clone(),
             },
         }
     }
@@ -665,13 +757,22 @@ impl RegionProperty {
                 y,
                 width,
                 height,
+                blend,
             } => {
                 region.x = *x;
                 region.y = *y;
                 region.width = *width;
                 region.height = *height;
+                if let Some(blend) = blend {
+                    region.blend = *blend;
+                }
+                region.blend.clamp_to(*width, *height);
             }
             Self::Route { value } => region.route = *value,
+            Self::Blend { value } => region.blend = *value,
+            Self::Warp { value } => region.warp.clone_from(value),
+            // Worked out against the route's kind where the command is applied.
+            Self::MeshSplits { .. } => {}
         }
     }
 }

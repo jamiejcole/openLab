@@ -9,12 +9,14 @@ use std::io::{BufRead, Write};
 use std::time::Instant;
 
 use openlab_core::stage_link::{
-    Display, FromStage, LINK_VERSION, Line, LinkLevel, RouteOutput, RouteState, StageOutput,
-    TextPicture, ToStage, decode_to_stage, encode, read_line,
+    Display, FromStage, GridShade, LINK_VERSION, Line, LinkLevel, RouteOutput, RouteState,
+    StageOutput, TextPicture, ToStage, decode_to_stage, encode, read_line,
 };
+use std::sync::Arc;
+
 use openlab_core::{
-    HOLD_BEFORE_END, PictureFades, PictureParam, PictureRamp, PlanPass, RouteId, RouteScaling,
-    StageId, VideoGeometry, fade_factor, plan_point,
+    BlendRect, HOLD_BEFORE_END, PictureFades, PictureParam, PictureRamp, PlanPass, RouteId,
+    RouteScaling, StageId, VideoGeometry, WarpVertex, fade_factor, plan_point,
 };
 
 /// What a stage shows.
@@ -99,7 +101,77 @@ pub struct Layer {
     pub picture: Picture,
     pub cues: Vec<CuePicture>,
     pub place: Placement,
+    /// The region's test grid, drawn over its cues' pictures; `None`: none.
+    pub grid: Option<GridShade>,
+    /// How the region's edges fade, with its stage's other regions; `None`: no blend.
+    pub blend: Option<LayerBlend>,
+    /// The stage's mask, over the whole layer after its blend; `None`: none.
+    pub mask: Option<crate::mask::Mask>,
+    /// The region's warp on its route as the triangles it is drawn in (`Warp::triangles`):
+    /// what the layer shows (black, pictures, grid) is drawn as the region unwarped, then
+    /// through these onto its route; `None`: unwarped.
+    pub warp: Option<Arc<[WarpVertex]>>,
 }
+
+/// A region's blend as its layer draws it: every routed region of its stage (stage pixels),
+/// which one it is and the stage's gamma (`openlab_core::blend_factor`, which the shader does).
+#[derive(Clone, Debug, PartialEq)]
+pub struct LayerBlend {
+    pub rects: Vec<BlendRect>,
+    pub own: usize,
+    pub gamma: f64,
+}
+
+/// The bars of a region's test grid in stage pixels, each as quad corners (top left, top right,
+/// bottom left, bottom right) cut to the region `region` (left, top, width, height) of a stage of
+/// `stage` pixels: the region's outline, the stage's centre lines and a line every 128 pixels
+/// from the centre (every 128 times as many as the stage's longer side takes to keep to 32 a
+/// side). The bars are a few pixels thick, thicker on a larger stage.
+pub fn grid_bars(stage: (u32, u32), region: [u32; 4]) -> Vec<[[f64; 2]; 4]> {
+    let (w, h) = (f64::from(stage.0), f64::from(stage.1));
+    let [rx, ry, rw, rh] = region.map(f64::from);
+    let (left, top, right, bottom) = (rx, ry, rx + rw, ry + rh);
+    let thick = (w.min(h) / GRID_LINE_PER).round().clamp(2.0, 8.0);
+    let step = 128.0 * (w.max(h) / 4096.0).ceil().max(1.0);
+    let mut bars = Vec::new();
+    let mut rect = |l: f64, t: f64, r: f64, b: f64| {
+        let (l, t, r, b) = (l.max(left), t.max(top), r.min(right), b.min(bottom));
+        if r > l && b > t {
+            bars.push([[l, t], [r, t], [l, b], [r, b]]);
+        }
+    };
+    rect(left, top, right, top + thick);
+    rect(left, bottom - thick, right, bottom);
+    rect(left, top, left + thick, bottom);
+    rect(right - thick, top, right, bottom);
+    for x in grid_lines((w / 2.0).floor(), w, step) {
+        rect(x - thick / 2.0, top, x + thick / 2.0, bottom);
+    }
+    for y in grid_lines((h / 2.0).floor(), h, step) {
+        rect(left, y - thick / 2.0, right, y + thick / 2.0);
+    }
+    bars
+}
+
+/// The positions of a grid's lines along one axis of `extent` pixels: the centre `c` and every
+/// `step` from it that lies inside.
+fn grid_lines(c: f64, extent: f64, step: f64) -> Vec<f64> {
+    let mut at = vec![c];
+    let mut d = step;
+    while c - d >= 0.0 || c + d <= extent {
+        at.extend(
+            [c - d, c + d]
+                .into_iter()
+                .filter(|x| (0.0..=extent).contains(x)),
+        );
+        d += step;
+    }
+    at
+}
+
+/// A grid bar's thickness: stage pixels per 360 pixels of its shorter side (3 on 1080 lines),
+/// at least 2 and at most 8.
+const GRID_LINE_PER: f64 = 360.0;
 
 /// Where a rectangle of a stage lands on a target (QLab 5 manual pp. 229-234): `region` (left,
 /// top, width, height in stage pixels) fills a route of `route` pixels, which is turned clockwise
@@ -203,7 +275,12 @@ impl Placement {
     pub fn map(&self, size: (u32, u32), [x, y]: [f64; 2]) -> [f64; 2] {
         let [rx, ry, rw, rh] = self.region.map(f64::from);
         // Where in the route, 0 to 1 from its top left.
-        let (u, v) = ((x - rx) / rw.max(1.0), (y - ry) / rh.max(1.0));
+        self.map_route(size, [(x - rx) / rw.max(1.0), (y - ry) / rh.max(1.0)])
+    }
+
+    /// Where the point `[u, v]` of the route (fractions of it from its top left) lands on a
+    /// target of `size` pixels, as fractions of the target from its top left.
+    pub fn map_route(&self, size: (u32, u32), [u, v]: [f64; 2]) -> [f64; 2] {
         // A quarter turn clockwise takes the route's top edge down the right side.
         let (u, v) = match self.rotation {
             90 => (1.0 - v, u),
@@ -615,6 +692,10 @@ pub trait Platform {
     ) -> Result<Presented, String>;
     /// Takes the window of display `display` down, if it has one.
     fn close(&mut self, display: &str);
+    /// How this platform reads a mask image into grey pixels; `None`: masks are not drawn.
+    fn mask_decoder(&self) -> Option<crate::mask::Decoder> {
+        None
+    }
     /// Draws `layers` (bottom first) and over them `guides` on a target of `size` pixels and
     /// reads the colour (RGBA) at each point (fractions of the target, from the top left) back
     /// from the GPU.
@@ -799,10 +880,15 @@ pub struct Host<P: Platform> {
     deferring: bool,
     /// Monitor windows the engine asked for, by stage.
     monitors: BTreeMap<StageId, Monitor>,
+    /// Stage masks, read on a thread of their own.
+    masks: crate::mask::Masks,
+    /// Each warped region's triangles, by stage and region index, from the last `stages`.
+    meshes: HashMap<(StageId, usize), Arc<[WarpVertex]>>,
 }
 
 impl<P: Platform> Host<P> {
     pub fn new(platform: P) -> Self {
+        let platform_decoder = platform.mask_decoder();
         Self {
             platform,
             stages: Vec::new(),
@@ -823,7 +909,9 @@ impl<P: Platform> Host<P> {
             app_connected: true,
             redraw_due: false,
             deferring: false,
+            masks: crate::mask::Masks::new(platform_decoder),
             monitors: BTreeMap::new(),
+            meshes: HashMap::new(),
         }
     }
 
@@ -1075,6 +1163,7 @@ impl<P: Platform> Host<P> {
         self.platform.keep_keys_with_operator();
         self.check_silence(now, out);
         self.report_failures(out);
+        self.take_masks(out);
         // A picture that failed leaves its display now, whether or not others still play:
         // nothing else would draw a stage left with none. A display starved of drawables is
         // tried again when due, likewise.
@@ -1088,6 +1177,22 @@ impl<P: Platform> Host<P> {
             self.monitor_closed(stage, out);
         }
         draw
+    }
+
+    /// Takes the mask thread's reads: a changed mask draws its stage again, and each change of
+    /// a mask's state is told to the engine.
+    fn take_masks(&mut self, out: &mut Vec<FromStage>) {
+        let mut told = Vec::new();
+        if self.masks.take(&mut told) {
+            self.redraw_due = true;
+        }
+        for (stage, problem) in told {
+            out.push(FromStage::MaskStatus {
+                stage,
+                missing: problem.as_ref().is_some_and(|p| p.missing),
+                problem: problem.map(|p| short(p.why)),
+            });
+        }
     }
 
     /// Draws what lines read in a burst changed (`step`), once.
@@ -1245,7 +1350,8 @@ impl<P: Platform> Host<P> {
                 }
                 self.displays_changed(out);
             }
-            ToStage::Stages { stages, routes } => {
+            ToStage::Stages { mut stages, routes } => {
+                self.meshes = warp_meshes(&mut stages, out);
                 self.pictures
                     .retain(|id, _| stages.iter().any(|s| s.id == *id));
                 let gone: Vec<u64> = self
@@ -1263,6 +1369,11 @@ impl<P: Platform> Host<P> {
                     });
                 }
                 self.follow_monitors(&stages);
+                self.masks.set(
+                    stages
+                        .iter()
+                        .filter_map(|s| Some((s.id, s.mask.clone()?, (s.width, s.height)))),
+                );
                 self.stages = stages;
                 self.routes = routes;
                 // Every route's state is reported after a new set, changed or not, so the
@@ -1451,14 +1562,16 @@ impl<P: Platform> Host<P> {
                 && self.platform.video()
                 && self.app_connected
             {
-                let layer = layer_of(stage, picture, on.clone(), None);
+                let layer = layer_of(stage, picture, on.clone(), None, self.masks.get(stage.id));
                 plan.watched.push((m.title.clone(), layer));
             }
             // Off, a stage with nothing to show draws nothing: the desktop shows there.
-            if !stage.keep_black && picture == Picture::Black && on.is_empty() {
-                continue;
-            }
+            let idle = !stage.keep_black && picture == Picture::Black && on.is_empty();
             for (index, region) in stage.regions.iter().enumerate() {
+                // An idle stage draws only the regions showing a grid.
+                if idle && region.grid.is_none() {
+                    continue;
+                }
                 parts
                     .entry(region.route)
                     .or_default()
@@ -1487,7 +1600,10 @@ impl<P: Platform> Host<P> {
             let mut layers: Vec<Drawn> = Vec::new();
             for (index, stage, picture, on) in parts.remove(&route.id).unwrap_or_default() {
                 if let Some(region) = stage.regions.get(index) {
-                    let layer = layer_of(stage, picture, on, Some((region, route, screen)));
+                    let mask = self.masks.get(stage.id);
+                    let mut layer =
+                        layer_of(stage, picture, on, Some((region, route, screen)), mask);
+                    layer.warp = self.meshes.get(&(stage.id, index)).cloned();
                     layers.push(((stage.stack, index), route.id, layer));
                 }
             }
@@ -1707,11 +1823,15 @@ impl<P: Platform> Host<P> {
         out: &mut Vec<FromStage>,
     ) -> FromStage {
         let now = self.now();
-        let layer = self
-            .stages
-            .iter()
-            .find(|s| s.id == id)
-            .map(|s| layer_of(s, self.picture(id), self.cues_on(id, now), None));
+        let layer = self.stages.iter().find(|s| s.id == id).map(|s| {
+            layer_of(
+                s,
+                self.picture(id),
+                self.cues_on(id, now),
+                None,
+                self.masks.get(id),
+            )
+        });
         let cues = (
             layer.as_ref().map_or(0, |l| l.cues.len()),
             self.pics.values().filter(|p| p.stage == id).count(),
@@ -1745,7 +1865,15 @@ impl<P: Platform> Host<P> {
             .iter()
             .find(|s| s.id == id)
             .filter(|_| open)
-            .map(|s| layer_of(s, self.picture(id), self.cues_on(id, now), None));
+            .map(|s| {
+                layer_of(
+                    s,
+                    self.picture(id),
+                    self.cues_on(id, now),
+                    None,
+                    self.masks.get(id),
+                )
+            });
         let Some(layer) = layer else {
             return FromStage::MonitorProbed {
                 stage: id,
@@ -1902,6 +2030,7 @@ fn layer_of(
     picture: Picture,
     cues: Vec<CuePicture>,
     part: Option<Part<'_>>,
+    mask: Option<&crate::mask::Mask>,
 ) -> Layer {
     let place = match part {
         Some((region, route, screen)) => Placement {
@@ -1922,7 +2051,72 @@ fn layer_of(
         picture,
         cues,
         place,
+        grid: part.and_then(|(region, ..)| region.grid),
+        blend: part.and_then(|(region, ..)| layer_blend(stage, region)),
+        mask: mask.cloned(),
+        warp: None,
     }
+}
+
+/// `region`'s blend with the other regions of `stage`; `None` when it has none.
+fn layer_blend(
+    stage: &StageOutput,
+    region: &openlab_core::stage_link::RegionOutput,
+) -> Option<LayerBlend> {
+    if region.blend == [0; 4] {
+        return None;
+    }
+    let own = stage.regions.iter().position(|r| std::ptr::eq(r, region))?;
+    let rects = (stage.regions.iter())
+        .map(|r| {
+            let [l, t] = [f64::from(r.x), f64::from(r.y)];
+            BlendRect {
+                edges: [l, t, l + f64::from(r.width), t + f64::from(r.height)],
+                widths: r.blend.map(f64::from),
+                auto: r.blend_auto,
+            }
+        })
+        .collect();
+    Some(LayerBlend {
+        rects,
+        own,
+        gamma: f64::from(stage.blend_gamma) / 1000.0,
+    })
+}
+
+/// The triangles of every warped region of `stages`, by stage and region index. A warp that
+/// cannot be drawn (`RegionWarp::warp`) is taken off its region, which is drawn unwarped, with a
+/// warning in the show log.
+fn warp_meshes(
+    stages: &mut [StageOutput],
+    out: &mut Vec<FromStage>,
+) -> HashMap<(StageId, usize), Arc<[WarpVertex]>> {
+    let mut meshes = HashMap::new();
+    for stage in stages {
+        for (index, region) in stage.regions.iter_mut().enumerate() {
+            let Some(link) = &region.warp else { continue };
+            match link.warp() {
+                Ok(warp) => {
+                    let triangles = warp.triangles(link.kind);
+                    if !triangles.is_empty() {
+                        meshes.insert((stage.id, index), triangles.into());
+                    }
+                }
+                Err(why) => {
+                    out.push(FromStage::Log {
+                        level: LinkLevel::Warn,
+                        message: short(format!(
+                            "stage {} region {}: drawn unwarped: {why}",
+                            stage.id.0,
+                            index + 1
+                        )),
+                    });
+                    region.warp = None;
+                }
+            }
+        }
+    }
+    meshes
 }
 
 /// A reason as the link takes it: one line, at most its text limit.
@@ -2078,6 +2272,26 @@ pub fn write_all(output: &mut impl Write, answers: &mut Vec<FromStage>) -> std::
 /// Also used by the platforms' tests, to drive a host down to their decoders.
 #[cfg(test)]
 pub(crate) mod tests {
+    /// #889: a region's grid is cut to the region, outlines it and draws the stage's centre
+    /// lines and a line every 128 pixels from them; a stage over 4096 pixels spaces them wider
+    /// so no side takes more than 32; a region the lines miss still has its outline.
+    #[test]
+    fn a_grid_is_cut_to_its_region_and_keeps_to_a_bounded_number_of_bars() {
+        let bars = grid_bars((3840, 1080), [0, 0, 1920, 1080]);
+        let inside = bars.iter().all(|b| {
+            b.iter()
+                .all(|p| (0.0..=1920.0).contains(&p[0]) && (0.0..=1080.0).contains(&p[1]))
+        });
+        assert!(inside, "{bars:?}");
+        let vertical = bars.iter().filter(|b| b[2][1] - b[0][1] == 1080.0).count();
+        assert!(vertical >= 15, "{vertical}");
+        let huge = grid_bars((16384, 16384), [0, 0, 16384, 16384]);
+        assert!(huge.len() <= 4 + 2 * 34, "{}", huge.len());
+        let tiny = grid_bars((1920, 1080), [10, 10, 1, 1]);
+        assert!(!tiny.is_empty() && tiny.len() <= 6, "{tiny:?}");
+        assert!(grid_bars((1920, 1080), [0, 0, 0, 0]).is_empty());
+    }
+
     use super::*;
     use openlab_core::stage_link::MAX_LINE_BYTES;
 
@@ -2088,6 +2302,8 @@ pub(crate) mod tests {
         shown: HashMap<String, Vec<StageId>>,
         /// Where each of those layers was placed.
         places: HashMap<String, Vec<Placement>>,
+        /// How many triangles each of those layers was warped by (0: unwarped).
+        warps: HashMap<String, Vec<usize>>,
         /// Each display's guides as last presented.
         guides: HashMap<String, Vec<Guide>>,
         /// Each display's pictures as last presented, over all its layers.
@@ -2144,6 +2360,10 @@ pub(crate) mod tests {
                 .insert(d.id.clone(), layers.iter().map(|l| l.stage).collect());
             self.places
                 .insert(d.id.clone(), layers.iter().map(|l| l.place).collect());
+            let warps = layers
+                .iter()
+                .map(|l| l.warp.as_ref().map_or(0, |w| w.len()));
+            self.warps.insert(d.id.clone(), warps.collect());
             self.guides.insert(d.id.clone(), guides.to_vec());
             let pictures = layers.iter().flat_map(|l| l.cues.iter().map(|c| c.picture));
             self.pictures_drawn.insert(d.id.clone(), pictures.collect());
@@ -3388,15 +3608,23 @@ pub(crate) mod tests {
     pub(crate) fn stage(n: u8, display: Option<&str>, keep_black: bool) -> TestStage {
         TestStage {
             out: StageOutput {
+                blend_gamma: openlab_core::stage_link::gamma_millis(
+                    openlab_core::BlendGamma::default(),
+                ),
+                mask: None,
                 id: id(n),
                 width: 1920,
                 height: 1080,
                 regions: vec![openlab_core::stage_link::RegionOutput {
+                    blend: [0; 4],
+                    blend_auto: false,
                     route: route_id(n),
                     x: 0,
                     y: 0,
                     width: 1920,
                     height: 1080,
+                    grid: None,
+                    warp: None,
                 }],
                 keep_black,
                 stack: u32::from(n),
@@ -3439,6 +3667,7 @@ pub(crate) mod tests {
             displays: displays.iter().map(|d| display(d)).collect(),
             shown: HashMap::new(),
             places: HashMap::new(),
+            warps: HashMap::new(),
             guides: HashMap::new(),
             pictures_drawn: HashMap::new(),
             menu_bar: None,
@@ -3913,11 +4142,15 @@ pub(crate) mod tests {
 
     fn region(route: u8, x: u32, width: u32) -> openlab_core::stage_link::RegionOutput {
         openlab_core::stage_link::RegionOutput {
+            blend: [0; 4],
+            blend_auto: false,
             route: route_id(route),
             x,
             y: 0,
             width,
             height: 1080,
+            grid: None,
+            warp: None,
         }
     }
 
@@ -3931,6 +4164,10 @@ pub(crate) mod tests {
     fn split_parts(keep_black: bool) -> (Vec<StageOutput>, Vec<RouteOutput>) {
         (
             vec![StageOutput {
+                blend_gamma: openlab_core::stage_link::gamma_millis(
+                    openlab_core::BlendGamma::default(),
+                ),
+                mask: None,
                 id: id(1),
                 width: 3840,
                 height: 1080,
@@ -4129,6 +4366,56 @@ pub(crate) mod tests {
                 .count(),
             2
         );
+    }
+
+    /// VID-08: a region's warp from the link is drawn through its triangles; one that cannot be
+    /// drawn (mesh splits not a power of two, the wrong number of points, a point off its route,
+    /// an unknown kind) is drawn unwarped with one warning naming the region, and the other
+    /// region keeps its warp. Never a panic.
+    #[test]
+    fn a_bad_warp_from_the_link_is_drawn_unwarped_with_a_warning() {
+        use openlab_core::stage_link::RegionWarp;
+        use openlab_core::{Warp, WarpKind};
+        let mut good = Warp::identity(2, 1);
+        good.points[3] = [400_000, 100_000];
+        let drawn = good.triangles(WarpKind::Perspective).len();
+        assert!(drawn > 2 * 6, "a mesh finer than 1 x 1 is cut into pieces");
+        let good = RegionWarp::of(&good, WarpKind::Perspective);
+        assert_eq!(good.points.len(), 6, "the nodes only");
+        let bad = [
+            RegionWarp {
+                columns: 3,
+                ..good.clone()
+            },
+            RegionWarp {
+                points: good.points[..5].to_vec(),
+                ..good.clone()
+            },
+            RegionWarp {
+                points: vec![[2_000_000, 0]; 6],
+                ..good.clone()
+            },
+            RegionWarp {
+                kind: WarpKind::Unknown,
+                ..good.clone()
+            },
+        ];
+        for bad in bad {
+            let mut h = greeted(&["D1", "D2"]);
+            let (mut stages, routes) = split_parts(true);
+            stages[0].regions[0].warp = Some(good.clone());
+            stages[0].regions[1].warp = Some(bad.clone());
+            let out = send(&mut h, ToStage::Stages { stages, routes });
+            let warned = logs(&out);
+            assert_eq!(warned.len(), 1, "{bad:?}: {warned:?}");
+            assert!(
+                warned[0].0 == LinkLevel::Warn && warned[0].1.contains("region 2"),
+                "{warned:?}"
+            );
+            assert_eq!(h.platform.warps["D1"], [drawn], "A warped");
+            assert_eq!(h.platform.warps["D2"], [0], "B unwarped");
+            assert_eq!(h.platform.shown["D2"], [id(1)], "B still drawn");
+        }
     }
 
     /// G5, G7, R9: a region whose route is taken away (none, removed, or the route itself

@@ -231,6 +231,32 @@ impl Control {
                     self.set_route_guides(doc, id, &routes, show, to);
                     Flow::Continue
                 }
+                ClientMessage::Request {
+                    id,
+                    request:
+                        Request::SetRegionGrids {
+                            stage,
+                            regions,
+                            show,
+                        },
+                } => {
+                    self.set_region_grids(doc, id, stage, &regions, show, to);
+                    Flow::Continue
+                }
+                ClientMessage::Request {
+                    id,
+                    request: Request::SetGridShade { stage, shade },
+                } => {
+                    self.set_grid_shade(doc, id, stage, shade, to);
+                    Flow::Continue
+                }
+                ClientMessage::Request {
+                    id,
+                    request: Request::SetGridBlends { stage, blends },
+                } => {
+                    self.set_grid_blends(doc, id, stage, blends, to);
+                    Flow::Continue
+                }
                 #[cfg(feature = "test-support")]
                 ClientMessage::Request {
                     id,

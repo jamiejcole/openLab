@@ -785,7 +785,7 @@ fn pixel_buffer(bgra: &[u8]) -> Result<CFRetained<CVPixelBuffer>, String> {
     }
 }
 
-fn still(kind: &str, path: &Path) -> Result<(), String> {
+pub(super) fn still(kind: &str, path: &Path) -> Result<(), String> {
     if kind == "huge-png" {
         return huge_png(path);
     }
@@ -859,7 +859,7 @@ fn bands(width: usize, height: usize, down: bool) -> (usize, usize, Vec<u8>) {
 }
 
 /// A black one-bit grey PNG of 16384 x 8192 pixels.
-fn huge_png(path: &Path) -> Result<(), String> {
+pub(super) fn huge_png(path: &Path) -> Result<(), String> {
     const W: usize = 16384;
     const H: usize = 8192;
     let text = path.to_str().ok_or("path is not Unicode")?;

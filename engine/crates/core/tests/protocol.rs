@@ -372,6 +372,31 @@ fn all_requests() -> Vec<(&'static str, Request)> {
         ),
         ("copy_media", Request::CopyMedia),
         (
+            "set_region_grids",
+            Request::SetRegionGrids {
+                stage: StageId(uuid::Uuid::from_u128(0x80)),
+                regions: vec![
+                    openlab_core::RegionId(uuid::Uuid::from_u128(0xa0)),
+                    openlab_core::RegionId(uuid::Uuid::from_u128(0xa1)),
+                ],
+                show: true,
+            },
+        ),
+        (
+            "set_grid_shade",
+            Request::SetGridShade {
+                stage: StageId(uuid::Uuid::from_u128(0x80)),
+                shade: openlab_core::stage_link::GridShade::Light,
+            },
+        ),
+        (
+            "set_grid_blends",
+            Request::SetGridBlends {
+                stage: StageId(uuid::Uuid::from_u128(0x80)),
+                blends: false,
+            },
+        ),
+        (
             "set_route_guides",
             Request::SetRouteGuides {
                 routes: vec![
@@ -1240,11 +1265,24 @@ fn fixtures() -> Vec<(String, Sample)> {
                     stage: StageId(uuid::Uuid::from_u128(0x80)),
                     panicked: false,
                     monitor: true,
+                    grids: vec![
+                        openlab_core::RegionId(uuid::Uuid::from_u128(0xa0)),
+                        openlab_core::RegionId(uuid::Uuid::from_u128(0xa1)),
+                    ],
+                    grid_shade: openlab_core::stage_link::GridShade::Light,
+                    grid_blends_off: true,
+                    mask_problem: Some("the file is missing".into()),
+                    mask_missing: true,
                 },
                 StageEntry {
                     stage: StageId(uuid::Uuid::from_u128(0x81)),
                     panicked: true,
                     monitor: false,
+                    grids: vec![],
+                    grid_shade: openlab_core::stage_link::GridShade::Dark,
+                    grid_blends_off: false,
+                    mask_problem: None,
+                    mask_missing: false,
                 },
             ],
         }),
@@ -2061,9 +2099,14 @@ fn fixtures() -> Vec<(String, Sample)> {
                         },
                     ],
                     stages: vec![StageEntry {
+                        grid_blends_off: false,
+                        mask_problem: None,
+                        mask_missing: false,
                         stage: StageId(uuid::Uuid::from_u128(0x80)),
                         panicked: false,
                         monitor: false,
+                        grids: vec![],
+                        grid_shade: openlab_core::stage_link::GridShade::Dark,
                     }],
                 }),
             }),
@@ -2189,6 +2232,7 @@ fn fixtures() -> Vec<(String, Sample)> {
                     skipped: 2,
                     matches: Vec::new(),
                     capped: false,
+                    masks: Vec::new(),
                 }))),
             }),
         }),
@@ -2210,6 +2254,10 @@ fn fixtures() -> Vec<(String, Sample)> {
                         file: "media/rain.wav".into(),
                     }],
                     capped: true,
+                    masks: vec![MaskMatch {
+                        stage: StageId(uuid::Uuid::from_u128(0x80)),
+                        files: vec!["masks/oval.png".into()],
+                    }],
                 }))),
             }),
         }),
@@ -2631,7 +2679,7 @@ fn every_message_type_and_variant_has_a_fixture() {
         }
     }
     assert_eq!(all_actions().len(), 25);
-    assert_eq!(all_requests().len(), 37);
+    assert_eq!(all_requests().len(), 40);
 }
 
 #[test]
@@ -4506,6 +4554,8 @@ fn sample_region() -> Region {
         y: 0,
         width: 960,
         height: 1080,
+        blend: Default::default(),
+        warp: None,
     }
 }
 
@@ -4876,6 +4926,9 @@ fn property_commands() -> Vec<(String, Command)> {
         RouteProperty::GuideColour {
             value: Some(openlab_core::GuideColour([0xff, 0x82, 0x00])),
         },
+        RouteProperty::WarpKind {
+            value: WarpKind::Bezier,
+        },
     ] {
         out.push((
             format!("set_route_property_{}", tag(&property)),
@@ -4906,8 +4959,21 @@ fn property_commands() -> Vec<(String, Command)> {
             y: 0,
             width: 960,
             height: 540,
+            blend: None,
         },
         RegionProperty::Route { value: None },
+        RegionProperty::Warp {
+            value: Some({
+                let mut w = Warp::identity(1, 1);
+                w.points[3] = [800_000, 150_000];
+                w.straighten();
+                w
+            }),
+        },
+        RegionProperty::MeshSplits {
+            columns: 4,
+            rows: 2,
+        },
     ] {
         out.push((
             format!("set_region_property_{}", tag(&property)),

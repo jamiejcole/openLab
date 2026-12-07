@@ -348,6 +348,29 @@ pub struct StageEntry {
     /// The stage's monitor window is open (`set_stage_monitor`). Absent: `false`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub monitor: bool,
+    /// The regions whose test grid shows (`set_region_grids`). Absent: none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub grids: Vec<crate::RegionId>,
+    /// The shade of the stage's grids (`set_grid_shade`). Absent: `dark`.
+    #[serde(default, skip_serializing_if = "is_dark")]
+    pub grid_shade: crate::stage_link::GridShade,
+    /// The stage's edge blends are off while any of its grids shows (`set_grid_blends`).
+    /// Absent: `false`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub grid_blends_off: bool,
+    /// Why the stage's mask is not in use (its file missing, unreadable, not an image or too
+    /// large): the stage draws unmasked, or with its last mask while its file is gone. Absent:
+    /// no mask, or the mask is in use.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mask_problem: Option<String>,
+    /// The mask's problem is that its file is not there (Find Missing Files can point the stage
+    /// at another). Absent: `false`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mask_missing: bool,
+}
+
+fn is_dark(shade: &crate::stage_link::GridShade) -> bool {
+    *shade == crate::stage_link::GridShade::Dark
 }
 
 /// One patch's mapping on this machine; `mapping` is absent for a patch that has none (never
@@ -779,6 +802,18 @@ pub struct RelinkReport {
     /// out are in neither list (nor in `unmatched`) and are found again by the next search.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub capped: bool,
+    /// Stages whose mask file is missing, each with the files of its name the folder holds: a
+    /// preview lists every one; a relink lists those it left (none found, or more than one).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub masks: Vec<MaskMatch>,
+}
+
+/// A stage whose mask file is missing, and the files of that name a `relink` found, in the form
+/// the show file would store them (none: not found; more than one: the operator picks).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MaskMatch {
+    pub stage: crate::StageId,
+    pub files: Vec<String>,
 }
 
 /// A missing file that matched exactly one file in a `relink` preview's folder. `file` is in the

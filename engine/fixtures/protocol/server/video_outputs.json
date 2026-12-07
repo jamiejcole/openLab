@@ -34,7 +34,15 @@
   "stages": [
     {
       "stage": "00000000-0000-0000-0000-000000000080",
-      "monitor": true
+      "monitor": true,
+      "grids": [
+        "00000000-0000-0000-0000-0000000000a0",
+        "00000000-0000-0000-0000-0000000000a1"
+      ],
+      "grid_shade": "light",
+      "grid_blends_off": true,
+      "mask_problem": "the file is missing",
+      "mask_missing": true
     },
     {
       "stage": "00000000-0000-0000-0000-000000000081",
