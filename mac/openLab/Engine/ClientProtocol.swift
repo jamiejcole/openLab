@@ -488,8 +488,8 @@ enum Request: Hashable, Sendable, Codable {
                 routes: try c.decode([ModelID].self, forKey: "routes"), show: try c.decode(Bool.self, forKey: "show"))
         case "set_region_grids":
             self = .setRegionGrids(
-                stage: try c.decode(ModelID.self, forKey: "stage"), regions: try c.decode([ModelID].self, forKey: "regions"),
-                show: try c.decode(Bool.self, forKey: "show"))
+                stage: try c.decode(ModelID.self, forKey: "stage"),
+                regions: try c.decode([ModelID].self, forKey: "regions"), show: try c.decode(Bool.self, forKey: "show"))
         case "set_grid_shade":
             self = .setGridShade(
                 stage: try c.decode(ModelID.self, forKey: "stage"), shade: try c.decode(String.self, forKey: "shade"))

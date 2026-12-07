@@ -462,7 +462,10 @@ struct StageEntry: Hashable, Sendable, Decodable {
         self.gridShade = gridShade
     }
 
-    private enum CodingKeys: String, CodingKey { case stage, panicked, monitor, grids, gridShade = "grid_shade" }
+    private enum CodingKeys: String, CodingKey {
+        case stage, panicked, monitor, grids
+        case gridShade = "grid_shade"
+    }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)

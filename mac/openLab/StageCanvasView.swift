@@ -65,7 +65,8 @@ final class StageCanvasView: NSView {
     var draft: RegionBounds? {
         guard case .draw(let a, let b) = gesture else { return nil }
         return RegionGesture.drawn(
-            from: stagePoint(a), to: stagePoint(b), stageWidth: Int(stageSize.width), stageHeight: Int(stageSize.height))
+            from: stagePoint(a), to: stagePoint(b), stageWidth: Int(stageSize.width), stageHeight: Int(stageSize.height)
+        )
     }
 
     static let margin: CGFloat = 12
@@ -196,7 +197,8 @@ final class StageCanvasView: NSView {
             NSGraphicsContext.saveGraphicsState()
             NSBezierPath.clip(frame)
             (gridLight ? NSColor.black : NSColor.white).setFill()
-            let sx = stage.width / stageSize.width, sy = stage.height / stageSize.height
+            let sx = stage.width / stageSize.width
+            let sy = stage.height / stageSize.height
             for bar in StageGrid.bars(
                 stageWidth: Int(stageSize.width), stageHeight: Int(stageSize.height), region: r.bounds)
             {
@@ -208,7 +210,8 @@ final class StageCanvasView: NSView {
             NSGraphicsContext.restoreGraphicsState()
         }
         if let d = draft {
-            let sx = stage.width / stageSize.width, sy = stage.height / stageSize.height
+            let sx = stage.width / stageSize.width
+            let sy = stage.height / stageSize.height
             let f = NSRect(
                 x: stage.minX + CGFloat(d.x) * sx, y: stage.minY + CGFloat(d.y) * sy, width: CGFloat(d.width) * sx,
                 height: CGFloat(d.height) * sy)
@@ -317,7 +320,8 @@ final class StageCanvasView: NSView {
     /// The pointer moved to `p` with the mouse down; `snapping` is off while Command is held.
     func pointerDragged(to p: NSPoint, snapping: Bool) {
         guard let g = gesture else { return }
-        let w = Int(stageSize.width), h = Int(stageSize.height)
+        let w = Int(stageSize.width)
+        let h = Int(stageSize.height)
         let within = Double(Self.edgeGrab) * pixelsPerPoint
         switch g {
         case .draw(let from, _):

@@ -3660,7 +3660,8 @@ extension VideoSettingsTests {
         let id = ModelID(UUID().uuidString.lowercased())
         _ = await rig.store.send(
             command: .addRegion(
-                stage: ModelID(stageA), index: 2, id: id, route: nil, bounds: RegionBounds(x: 0, y: 0, width: 500, height: 500)
+                stage: ModelID(stageA), index: 2, id: id, route: nil,
+                bounds: RegionBounds(x: 0, y: 0, width: 500, height: 500)
             ))
         await editorSettled(sc, editor) { editor.gridChecks.count == 3 }
         editor.gridChecks[2].performClick(nil)
@@ -3715,7 +3716,9 @@ extension VideoSettingsTests {
         XCTAssertEqual(image.colorAt(x: 0, y: 500)?.whiteComponent, 0, "black outline")
         XCTAssertEqual(editor.messageLabel.stringValue, "")
         editor.exportGrid(to: dir.appendingPathComponent("missing/inside.png"))
-        XCTAssertTrue(editor.messageLabel.stringValue.hasPrefix(String(format: loc("stageEditor.grid.exportFailed"), "").prefix(10)))
+        XCTAssertTrue(
+            editor.messageLabel.stringValue.hasPrefix(
+                String(format: loc("stageEditor.grid.exportFailed"), "").prefix(10)))
         XCTAssertEqual(editor.window?.isVisible, true)
         XCTAssertNil(StageGrid.png(stageWidth: 16384, stageHeight: 16384, light: false), "too large")
     }
@@ -3749,7 +3752,9 @@ extension VideoSettingsTests {
         await editorSettled(sc, editor) { editor.regions[0].bounds == original }
         // Far past the stage's side: held inside it.
         dragCanvas(editor, from: (480, 540), to: (-3000, -3000), snapping: false)
-        await editorSettled(sc, editor) { editor.regions[0].bounds == RegionBounds(x: 0, y: 0, width: 960, height: 1080) }
+        await editorSettled(sc, editor) {
+            editor.regions[0].bounds == RegionBounds(x: 0, y: 0, width: 960, height: 1080)
+        }
         _ = await rig.store.undo()
         // Its right edge dragged: the region is resized, not moved.
         dragCanvas(editor, from: (960, 540), to: (1260, 540), snapping: false)
@@ -3869,7 +3874,9 @@ extension VideoSettingsTests {
         dialog.modePopup.selectItem(at: 1)
         dialog.modePopup.sendAction(dialog.modePopup.action, to: dialog.modePopup.target)
         XCTAssertFalse(dialog.anchorRow.isHidden)
-        XCTAssertEqual(dialog.anchorButtons.map { $0.state == .on }, [false, false, false, false, true, false, false, false, false])
+        XCTAssertEqual(
+            dialog.anchorButtons.map { $0.state == .on },
+            [false, false, false, false, true, false, false, false, false])
         dialog.anchorChosen(dialog.anchorButtons[0])
         XCTAssertEqual(dialog.anchorButtons.filter { $0.state == .on }.count, 1)
         dialog.widthField.stringValue = "2560"
@@ -3911,10 +3918,12 @@ extension VideoSettingsTests {
             ResizeStageDialog.cropOrPad([a], from: (1920, 1080), to: grow).map(\.bounds),
             ResizeStageDialog.cropOrPad([a], from: (1920, 1080), to: grow, anchor: .centre).map(\.bounds))
         XCTAssertEqual(
-            ResizeStageDialog.cropOrPad([a], from: (1920, 1080), to: grow, anchor: .init(column: 0, row: 0)).map(\.bounds),
+            ResizeStageDialog.cropOrPad([a], from: (1920, 1080), to: grow, anchor: .init(column: 0, row: 0)).map(
+                \.bounds),
             [a.bounds])
         XCTAssertEqual(
-            ResizeStageDialog.cropOrPad([a], from: (1920, 1080), to: grow, anchor: .init(column: 2, row: 2)).map(\.bounds),
+            ResizeStageDialog.cropOrPad([a], from: (1920, 1080), to: grow, anchor: .init(column: 2, row: 2)).map(
+                \.bounds),
             [RegionBounds(x: 740, y: 560, width: 300, height: 400)])
         let far = RegionRow(id: "f", route: nil, bounds: RegionBounds(x: 1700, y: 900, width: 200, height: 100))
         XCTAssertEqual(
@@ -3934,7 +3943,8 @@ extension VideoSettingsTests {
             b, dx: 195, dy: -97, stageWidth: 1920, stageHeight: 1080, others: [other], within: 10, snapping: false)
         XCTAssertEqual(free, RegionBounds(x: 295, y: 3, width: 200, height: 200))
         XCTAssertEqual(
-            RegionGesture.move(b, dx: 9999, dy: 9999, stageWidth: 1920, stageHeight: 1080, others: [], within: 0, snapping: false),
+            RegionGesture.move(
+                b, dx: 9999, dy: 9999, stageWidth: 1920, stageHeight: 1080, others: [], within: 0, snapping: false),
             RegionBounds(x: 1720, y: 880, width: 200, height: 200))
         XCTAssertEqual(
             RegionGesture.resize(
@@ -3943,7 +3953,8 @@ extension VideoSettingsTests {
         XCTAssertEqual(
             RegionGesture.resize(
                 b, edges: .left, dx: 900, dy: 0, stageWidth: 1920, stageHeight: 1080, others: [], within: 0,
-                snapping: false).width, 1, "an edge cannot pass the other")
+                snapping: false
+            ).width, 1, "an edge cannot pass the other")
         XCTAssertNil(RegionGesture.drawn(from: (5, 5), to: (5.4, 90), stageWidth: 100, stageHeight: 100))
         XCTAssertEqual(
             RegionGesture.drawn(from: (-50, 20), to: (500, 70), stageWidth: 100, stageHeight: 100),

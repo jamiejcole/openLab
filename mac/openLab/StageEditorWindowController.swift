@@ -995,26 +995,23 @@ final class StageEditorWindowController: NSWindowController, NSTextFieldDelegate
 
     /// Save Grid Image…: a panel for the PNG's name, then the file.
     @objc private func exportGridClicked() {
-        let (width, height) = stageSize
-        guard presentsDialogs, let window else { return }
+        guard presentsDialogs else { return }
         let panel = NSSavePanel()
         panel.allowedFileTypes = ["png"]
         panel.nameFieldStringValue = String(
             format: loc("stageEditor.grid.exportName"), stage?.raw["name"]?.stringValue ?? "Stage")
         panel.canCreateDirectories = true
         gridPopover.close()
-        _ = (width, height)
-        panel.beginSheetModal(for: window) { [weak self] response in
-            guard response == .OK, let url = panel.url else { return }
-            MainActor.assumeIsolated { self?.exportGrid(to: url) }
-        }
+        if StandBack.runModal(panel) == .OK, let url = panel.url { exportGrid(to: url) }
     }
 
     /// Writes the stage's grid, in the chosen appearance, as a PNG of the stage's size to `url`. A
     /// failure (too large, or the folder will not take it) is said in the editor, which stays open.
     func exportGrid(to url: URL) {
         let (width, height) = stageSize
-        guard let data = StageGrid.png(stageWidth: width, stageHeight: height, light: gridShadeControl.selectedSegment == 1)
+        guard
+            let data = StageGrid.png(
+                stageWidth: width, stageHeight: height, light: gridShadeControl.selectedSegment == 1)
         else {
             return fail(export: loc("stageEditor.grid.exportTooBig"))
         }
@@ -1032,7 +1029,7 @@ final class StageEditorWindowController: NSWindowController, NSTextFieldDelegate
         let alert = NSAlert()
         alert.messageText = loc("stageEditor.grid.exportAlert")
         alert.informativeText = reason
-        alert.beginSheetModal(for: window)
+        StandBack.beginSheet(alert, for: window)
     }
 
     // MARK: Modes and gestures

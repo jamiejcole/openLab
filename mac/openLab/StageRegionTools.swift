@@ -64,8 +64,10 @@ enum StageGrid {
         let ink: UInt8 = light ? 0 : 255
         let whole = RegionBounds(x: 0, y: 0, width: stageWidth, height: stageHeight)
         for bar in bars(stageWidth: stageWidth, stageHeight: stageHeight, region: whole) {
-            let x0 = max(0, Int(bar.minX.rounded())), x1 = min(stageWidth, Int(bar.maxX.rounded()))
-            let y0 = max(0, Int(bar.minY.rounded())), y1 = min(stageHeight, Int(bar.maxY.rounded()))
+            let x0 = max(0, Int(bar.minX.rounded()))
+            let x1 = min(stageWidth, Int(bar.maxX.rounded()))
+            let y0 = max(0, Int(bar.minY.rounded()))
+            let y1 = min(stageHeight, Int(bar.maxY.rounded()))
             guard x1 > x0, y1 > y0 else { continue }
             for y in y0..<y1 { (pixels + y * stageWidth + x0).initialize(repeating: ink, count: x1 - x0) }
         }
@@ -125,7 +127,8 @@ enum RegionGesture {
         var y = Double(start.y) + dy
         if snapping {
             let t = targets(stageWidth: stageWidth, stageHeight: stageHeight, others: others)
-            let w = Double(start.width), h = Double(start.height)
+            let w = Double(start.width)
+            let h = Double(start.height)
             x += shift([x, x + w / 2, x + w], t.xs, within: within)
             y += shift([y, y + h / 2, y + h], t.ys, within: within)
         }
@@ -142,8 +145,10 @@ enum RegionGesture {
         others: [RegionBounds], within: Double, snapping: Bool
     ) -> RegionBounds {
         let t = targets(stageWidth: stageWidth, stageHeight: stageHeight, others: others)
-        var l = Double(start.x), r = Double(start.x + start.width)
-        var u = Double(start.y), d = Double(start.y + start.height)
+        var l = Double(start.x)
+        var r = Double(start.x + start.width)
+        var u = Double(start.y)
+        var d = Double(start.y + start.height)
         func moved(_ v: Double, _ targets: [Int]) -> Double {
             snapping ? v + shift([v], targets, within: within) : v
         }
@@ -171,8 +176,10 @@ enum RegionGesture {
         -> RegionBounds?
     {
         func cut(_ v: Double, _ limit: Int) -> Int { min(max(0, Int(v.rounded())), limit) }
-        let x0 = cut(min(a.x, b.x), stageWidth), x1 = cut(max(a.x, b.x), stageWidth)
-        let y0 = cut(min(a.y, b.y), stageHeight), y1 = cut(max(a.y, b.y), stageHeight)
+        let x0 = cut(min(a.x, b.x), stageWidth)
+        let x1 = cut(max(a.x, b.x), stageWidth)
+        let y0 = cut(min(a.y, b.y), stageHeight)
+        let y1 = cut(max(a.y, b.y), stageHeight)
         guard x1 - x0 >= 1, y1 - y0 >= 1 else { return nil }
         return RegionBounds(x: x0, y: y0, width: x1 - x0, height: y1 - y0)
     }

@@ -28,7 +28,7 @@
     { "click": "stage-editor-region-grid-2" },
     { "drag": "stage-editor-canvas", "from": [0.3, 0.5], "to": [0.45, 0.35] },
     { "shot": "region-moved" },
-    { "click": "stage-editor-mode", "segment": "Draw" },
+    { "click": "stage-editor-mode", "at": [0.75, 0.5] },
     { "drag": "stage-editor-canvas", "from": [0.1, 0.1], "to": [0.3, 0.4] },
     { "shot": "region-drawn-no-route" },
     { "click": "stage-editor-resize" },

@@ -148,10 +148,15 @@ final class ResizeStageDialog: NSWindowController, NSTextFieldDelegate {
         }
         picker.rowSpacing = 2
         picker.columnSpacing = 2
+        for c in 0..<3 { picker.column(at: c).width = 22 }
+        picker.setContentHuggingPriority(.required, for: .horizontal)
+        picker.setContentCompressionResistancePriority(.required, for: .horizontal)
         picker.setAX("\(Self.id)-anchor", label: loc("resize.anchor.ax"))
         anchorLabel.stringValue = loc("resize.anchor")
         anchorLabel.alignment = .right
         anchorRow.setViews([anchorLabel, picker], in: .leading)
+        anchorRow.alignment = .top
+        anchorRow.distribution = .gravityAreas
         anchorRow.spacing = 8
         anchorRow.isHidden = true
         updateAnchorButtons()
