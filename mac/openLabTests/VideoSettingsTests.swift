@@ -4476,6 +4476,16 @@ extension VideoSettingsTests {
         XCTAssertEqual(l.x, 0.4, accuracy: 1e-6)
         XCTAssertEqual(l.y, 0.55, accuracy: 1e-6)
         XCTAssertEqual(RegionWarp(json: q.json), q, "the engine's JSON round trip")
+        // A finer Perspective mesh has no seam: two cells agree along the edge they share.
+        var mesh = WarpGesture.move(
+            RegionWarp.identity(columns: 2, rows: 2), .perspective, point: 3, to: CGPoint(x: 0.6, y: 0.1))
+        mesh = WarpGesture.move(mesh, .perspective, point: mesh.index(3, 3), to: CGPoint(x: 0.4, y: 0.6))
+        for t in [0.0, 0.3, 0.8, 1.0] {
+            let left = mesh.cell(.perspective, 0, 0, 1, t)
+            let right = mesh.cell(.perspective, 1, 0, 0, t)
+            XCTAssertEqual(left.x, right.x, accuracy: 1e-9)
+            XCTAssertEqual(left.y, right.y, accuracy: 1e-9)
+        }
         let held = WarpGesture.move(id, .perspective, point: 3, to: CGPoint(x: 2, y: -1))
         XCTAssertEqual(held.points[3], CGPoint(x: 1, y: 0), "kept on the raster")
         let bez = WarpGesture.move(id, .bezier, point: 15, to: CGPoint(x: 0.9, y: 0.9))
