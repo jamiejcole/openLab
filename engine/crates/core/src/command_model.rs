@@ -38,7 +38,9 @@ use crate::video::{
     RouteProperty, Stage, StageProperty, next_guide_colour, next_guide_colour_except,
     region_routes_problem, regions_problem, route_problem, route_shape_problem, stage_problem,
 };
-use crate::video_warp::{MAX_WARP_POINTS, Warp, WarpKind, splits_ok, warp_points};
+use crate::video_warp::{
+    MAX_WARP_POINTS, MAX_WARPED_REGIONS, Warp, WarpKind, splits_ok, warp_points, warped_regions,
+};
 
 /// The inverse of a change that changed nothing. `History` ignores it.
 pub(crate) fn no_change() -> Inverse {
@@ -1250,7 +1252,7 @@ fn add_stage(
     {
         return Err(CommandError::DuplicateRegionId(region.id));
     }
-    warp_budget(ws, 0, warp_points(&stage.regions))?;
+    warp_budget(ws, &[], &stage.regions)?;
     ws.stages.insert(index, stage.clone());
     Ok(Command::RemoveStage { id: stage.id })
 }
@@ -1296,7 +1298,7 @@ fn set_stage_property(
                 "a resize names the stage's own regions",
             ));
         }
-        warp_budget(ws, warp_points(&stage.regions), warp_points(regions))?;
+        warp_budget(ws, &stage.regions, regions)?;
     }
     let Some(stage) = ws.stages.get_mut(at) else {
         return Err(CommandError::StageNotFound(id));
@@ -1469,7 +1471,7 @@ fn add_region(
     if let Some(why) = region.warp.as_ref().and_then(Warp::problem) {
         return Err(CommandError::InvalidValue(why));
     }
-    warp_budget(ws, 0, warp_points([region]))?;
+    warp_budget(ws, &[], std::slice::from_ref(region))?;
     let Some(s) = ws.stages.get_mut(at) else {
         return Err(CommandError::StageNotFound(stage));
     };
@@ -1517,6 +1519,7 @@ fn set_region_property(
     stage: StageId,
     id: RegionId,
     property: &RegionProperty,
+    restoring: bool,
 ) -> Result<Inverse, CommandError> {
     let (s, r) = region_on(ws, stage, id)?;
     if let RegionProperty::Route { value } = property
@@ -1569,15 +1572,21 @@ fn set_region_property(
             return Err(CommandError::InvalidValue(why));
         }
         // A route that draws only the nodes keeps the handles on straight lines between them, so a
-        // later Bézier starts from the shape the operator saw.
-        if matches!(property, RegionProperty::Warp { .. }) && kind != WarpKind::Bezier {
+        // later Bézier starts from the shape the operator saw. An undo or redo puts back exactly
+        // what was there (a Bézier curve kept while the route drew Perspective).
+        if matches!(property, RegionProperty::Warp { .. }) && kind != WarpKind::Bezier && !restoring
+        {
             warp.straighten();
         }
     }
     if changed.warp.as_ref().is_some_and(Warp::is_identity) {
         changed.warp = None;
     }
-    warp_budget(ws, warp_points([region]), warp_points([&changed]))?;
+    warp_budget(
+        ws,
+        std::slice::from_ref(region),
+        std::slice::from_ref(&changed),
+    )?;
     let st = ws
         .stages
         .get_mut(s)
@@ -1610,19 +1619,27 @@ fn set_region_property(
     })
 }
 
-/// Refuses an edit that takes the workspace past [`MAX_WARP_POINTS`]: `before` the warp points of
-/// what it replaces, `after` those of what it puts in. An edit that adds none is never refused (a
-/// workspace a file loaded with more keeps working).
-fn warp_budget(ws: &Workspace, before: usize, after: usize) -> Result<(), CommandError> {
-    if after <= before {
-        return Ok(());
-    }
-    let total = warp_points(ws.stages.iter().flat_map(|s| &s.regions))
-        .saturating_sub(before)
-        .saturating_add(after);
-    if total > MAX_WARP_POINTS {
+/// Refuses an edit that takes the workspace past [`MAX_WARP_POINTS`] or [`MAX_WARPED_REGIONS`]:
+/// `before` the regions it replaces, `after` those it puts in. An edit that adds no warp points
+/// and no warped region is never refused on that count (a workspace a file loaded with more keeps
+/// working).
+fn warp_budget(ws: &Workspace, before: &[Region], after: &[Region]) -> Result<(), CommandError> {
+    let all = || ws.stages.iter().flat_map(|s| &s.regions);
+    let (was, will) = (warp_points(before), warp_points(after));
+    if will > was && warp_points(all()).saturating_sub(was).saturating_add(will) > MAX_WARP_POINTS {
         return Err(CommandError::InvalidValue(
             "a workspace holds at most 40000 warp points: use fewer mesh splits",
+        ));
+    }
+    let (was, will) = (warped_regions(before), warped_regions(after));
+    if will > was
+        && warped_regions(all())
+            .saturating_sub(was)
+            .saturating_add(will)
+            > MAX_WARPED_REGIONS
+    {
+        return Err(CommandError::InvalidValue(
+            "a workspace warps at most 32 regions",
         ));
     }
     Ok(())
@@ -1920,7 +1937,7 @@ pub(crate) fn apply_model(
             stage,
             id,
             property,
-        } => set_region_property(ws, *stage, *id, property),
+        } => set_region_property(ws, *stage, *id, property, restoring),
         Command::AddCueList { index, id, name } => add_cue_list(ws, *index, *id, name, restoring),
         Command::RemoveCueList { id } => remove_cue_list(ws, *id),
         Command::MoveCueList { id, index } => list_index(ws, *id).and_then(|from| {

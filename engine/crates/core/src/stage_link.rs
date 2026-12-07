@@ -24,14 +24,16 @@ use crate::video_text::{
     MIN_LINE_SPACING, TextAlign, TextStyle, font_name_problem, parse_text_colour,
 };
 use crate::video_timing::{PictureFades, PlanPass, picture_run_ok};
-use crate::video_warp::{MAX_WARP_POINTS, WARP_UNIT, Warp, WarpKind, mesh_side, splits_ok};
+use crate::video_warp::{
+    MAX_WARP_POINTS, MAX_WARPED_REGIONS, WARP_UNIT, Warp, WarpKind, mesh_side, splits_ok,
+};
 
 /// The link version both ends speak; a stage host answering another version is not used.
 pub const LINK_VERSION: u32 = 18;
 /// Longest line either end accepts, newline excluded: enough for a `stages` set of
 /// [`MAX_LINK_STAGES`] stages of [`MAX_REGIONS`] regions each whose monitor titles are all
 /// [`MAX_TEXT_BYTES`] long, and [`MAX_LINK_ROUTES`] routes whose display ids and guide names are
-/// too, and [`MAX_LINK_WARP_POINTS`] warp points.
+/// too, and [`MAX_LINK_WARP_POINTS`] warp points in at most [`MAX_LINK_WARPED_REGIONS`] regions.
 pub const MAX_LINE_BYTES: usize = 12 * 1024 * 1024;
 /// Most displays one `displays` message lists.
 pub const MAX_DISPLAYS: usize = 32;
@@ -45,6 +47,8 @@ pub const MAX_LINK_STAGES: usize = MAX_STAGES * 8;
 pub const MAX_LINK_ROUTES: usize = MAX_ROUTES * 8;
 /// Most warp points one `stages` message carries: every warp of every open workspace.
 pub const MAX_LINK_WARP_POINTS: usize = MAX_WARP_POINTS * 8;
+/// Most warped regions one `stages` message carries: every warped region of every open workspace.
+pub const MAX_LINK_WARPED_REGIONS: usize = MAX_WARPED_REGIONS * 8;
 /// Most points one probe reads.
 pub const MAX_PROBE_POINTS: usize = 64;
 /// Longest media file path a `load` carries, in bytes.
@@ -828,6 +832,7 @@ fn check_stages(stages: &[StageOutput], routes: &[RouteOutput]) -> Result<(), Li
     // A warp of the wrong shape is drawn unwarped by the stage host with a warning; only the
     // whole set's size is held here.
     let mut warp_points = 0usize;
+    let mut warped = 0usize;
     for stage in stages {
         if !side_ok(stage.width) || !side_ok(stage.height) {
             return Err(LinkError::Invalid("stage size out of range"));
@@ -851,6 +856,10 @@ fn check_stages(stages: &[StageOutput], routes: &[RouteOutput]) -> Result<(), Li
             warp_points = warp_points.saturating_add(r.warp.as_ref().map_or(0, |w| w.points.len()));
             if warp_points > MAX_LINK_WARP_POINTS {
                 return Err(LinkError::Invalid("too many warp points"));
+            }
+            warped += usize::from(r.warp.is_some());
+            if warped > MAX_LINK_WARPED_REGIONS {
+                return Err(LinkError::Invalid("too many warped regions"));
             }
             let inside = r.width >= 1
                 && r.height >= 1
@@ -1448,6 +1457,49 @@ mod tests {
         assert!(matches!(
             decode_to_stage(line.as_bytes()),
             Err(LinkError::Invalid("too many warp points"))
+        ));
+    }
+
+    /// VID-08: a `stages` set carries at most `MAX_LINK_WARPED_REGIONS` warped regions, however
+    /// few points each has; one more refuses the line.
+    #[test]
+    fn more_warped_regions_than_the_link_carries_are_refused() {
+        let mut pin = Warp::identity(1, 1);
+        pin.points[3] = [800_000, 150_000];
+        pin.straighten();
+        let set = |warped: usize| ToStage::Stages {
+            stages: (0..warped.div_ceil(MAX_REGIONS))
+                .map(|s| StageOutput {
+                    id: stage(s as u128 + 1),
+                    width: 1920,
+                    height: 1080,
+                    regions: (0..MAX_REGIONS.min(warped - s * MAX_REGIONS))
+                        .map(|_| RegionOutput {
+                            route: route(1),
+                            x: 0,
+                            y: 0,
+                            width: 1920,
+                            height: 1080,
+                            grid: None,
+                            warp: Some(RegionWarp::of(&pin, WarpKind::Perspective)),
+                            blend: [0; 4],
+                        })
+                        .collect(),
+                    keep_black: true,
+                    stack: 0,
+                    monitor: None,
+                    blend_gamma: default_gamma_millis(),
+                    mask: None,
+                })
+                .collect(),
+            routes: vec![route_out(1, None)],
+        };
+        let line = encode(&set(MAX_LINK_WARPED_REGIONS)).unwrap();
+        assert!(decode_to_stage(line.as_bytes()).is_ok());
+        let line = encode(&set(MAX_LINK_WARPED_REGIONS + 1)).unwrap();
+        assert!(matches!(
+            decode_to_stage(line.as_bytes()),
+            Err(LinkError::Invalid("too many warped regions"))
         ));
     }
 

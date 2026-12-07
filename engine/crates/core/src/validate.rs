@@ -33,7 +33,7 @@ use crate::video::{
     OutputRoute, Stage,
 };
 use crate::video_blend::{MAX_BLEND_GAMMA, MIN_BLEND_GAMMA};
-use crate::video_warp::{MAX_WARP_POINTS, Warp, WarpKind};
+use crate::video_warp::{MAX_WARP_POINTS, MAX_WARPED_REGIONS, Warp, WarpKind};
 
 /// Longest name of a workspace, cue list, patch or network patch, in Unicode scalar values (not
 /// bytes: a name in any script gets the same room, and a UI text field counts characters).
@@ -184,7 +184,7 @@ pub enum IssueKind {
     /// The stage's mask path was empty, too long or had control characters; it was removed.
     StageMask { stage: StageId },
     /// The region's warp was not one a region may have (`Warp::problem`), or took the workspace
-    /// past [`MAX_WARP_POINTS`]; the region is unwarped.
+    /// past [`MAX_WARP_POINTS`] or [`MAX_WARPED_REGIONS`]; the region is unwarped.
     RegionWarp { stage: StageId, region: RegionId },
     /// The route's warp kind was not one this version knows; it is Perspective.
     RouteWarp { route: RouteId },
@@ -1348,15 +1348,19 @@ impl Checker {
         }
     }
 
-    /// After [`Self::stages`]: warps past the workspace's [`MAX_WARP_POINTS`] are dropped, the
-    /// last regions' first, each with a warning.
+    /// After [`Self::stages`]: warps past the workspace's [`MAX_WARP_POINTS`] or
+    /// [`MAX_WARPED_REGIONS`] are dropped, the last regions' first, each with a warning.
     fn warp_budget(&mut self, stages: &mut [Stage]) {
         let mut left = MAX_WARP_POINTS;
+        let mut warped = 0usize;
         for stage in stages {
             for region in &mut stage.regions {
-                let n = region.warp.as_ref().map_or(0, Warp::point_count);
-                if n <= left {
+                let Some(n) = region.warp.as_ref().map(Warp::point_count) else {
+                    continue;
+                };
+                if n <= left && warped < MAX_WARPED_REGIONS {
                     left -= n;
+                    warped += 1;
                     continue;
                 }
                 region.warp = None;

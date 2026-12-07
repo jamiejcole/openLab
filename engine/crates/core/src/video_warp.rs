@@ -18,14 +18,21 @@ use serde::{Deserialize, Serialize};
 pub const WARP_UNIT: u32 = 1_000_000;
 /// Most mesh splits across or down (QLab 5 manual p. 231).
 pub const MAX_MESH_SPLITS: u8 = 32;
-/// Most warp control points in one workspace, all regions together: two regions at the finest
-/// mesh, or every region of a stage at 16 x 16. Bounds a show file's and the stage link's size
+/// Most warp control points in one workspace, all regions together: four regions at the finest
+/// mesh (32 x 32, 9409 points each). Bounds a show file's and the stage link's size
 /// and the stage host's drawing.
 pub const MAX_WARP_POINTS: usize = 40_000;
+/// Most warped regions in one workspace, all stages together. Each is drawn into a texture of its
+/// own and then warped, every frame its route is up, in up to [`MAX_WARP_VERTICES`]: this bounds
+/// the stage host's work and memory however coarse the meshes are.
+pub const MAX_WARPED_REGIONS: usize = 32;
 /// The finest a cell of a Linear or Bézier warp is cut into when drawn, across and down, for a
 /// 1 x 1 mesh; finer meshes cut each cell less, so a region is never more than about 32 x 32
 /// pieces whatever its mesh.
 const MOST_PIECES: usize = 32;
+/// Most vertices [`Warp::triangles`] gives for one region, whatever its mesh and kind: about
+/// [`MOST_PIECES`] pieces each way, two triangles each.
+pub const MAX_WARP_VERTICES: usize = MOST_PIECES * MOST_PIECES * 6;
 
 /// How the cells of the regions on one route are warped (QLab 5 manual p. 232). A property of
 /// the route: every region on it is drawn the same way.
@@ -236,14 +243,41 @@ fn cell_point(grid: &Grid, kind: WarpKind, cx: usize, cy: usize, s: f64, t: f64)
                 t,
             )
         }
-        WarpKind::Perspective => {
-            let (tl, tr) = (grid.at(x0, y0), grid.at(x0 + 3, y0));
-            let (bl, br) = (grid.at(x0, y0 + 3), grid.at(x0 + 3, y0 + 3));
-            square_to_quad(tl, tr, bl, br)
-                .and_then(|m| project(&m, s, t))
-                .unwrap_or_else(|| lerp(lerp(tl, tr, s), lerp(bl, br, s), t))
+        WarpKind::Perspective | WarpKind::Unknown => {
+            // Continuous perspective: the whole mesh's outer corners give one projective map;
+            // each node's distance from where that map puts it is spread bilinearly over its
+            // cells. Two cells agree along the edge they share (it depends only on that edge's
+            // nodes), a 1 x 1 mesh is a true corner pin, and a finer mesh split from one draws
+            // the same picture.
+            let (cols, rows) = ((grid.w - 1) / 3, (grid.h - 1) / 3);
+            let (cols_f, rows_f) = (cols.max(1) as f64, rows.max(1) as f64);
+            let corners = square_to_quad(
+                grid.at(0, 0),
+                grid.at(grid.w - 1, 0),
+                grid.at(0, grid.h - 1),
+                grid.at(grid.w - 1, grid.h - 1),
+            );
+            let base = |u: f64, v: f64| -> P {
+                corners.and_then(|m| project(&m, u, v)).unwrap_or_else(|| {
+                    let (tl, tr) = (grid.at(0, 0), grid.at(grid.w - 1, 0));
+                    let (bl, br) = (grid.at(0, grid.h - 1), grid.at(grid.w - 1, grid.h - 1));
+                    lerp(lerp(tl, tr, u), lerp(bl, br, u), v)
+                })
+            };
+            let offset = |nx: usize, ny: usize| -> P {
+                let at = grid.at(nx * 3, ny * 3);
+                let b = base(nx as f64 / cols_f, ny as f64 / rows_f);
+                [at[0] - b[0], at[1] - b[1]]
+            };
+            let d = lerp(
+                lerp(offset(cx, cy), offset(cx + 1, cy), s),
+                lerp(offset(cx, cy + 1), offset(cx + 1, cy + 1), s),
+                t,
+            );
+            let b = base((cx as f64 + s) / cols_f, (cy as f64 + t) / rows_f);
+            [b[0] + d[0], b[1] + d[1]]
         }
-        WarpKind::Linear | WarpKind::Unknown => {
+        WarpKind::Linear => {
             let (tl, tr) = (grid.at(x0, y0), grid.at(x0 + 3, y0));
             let (bl, br) = (grid.at(x0, y0 + 3), grid.at(x0 + 3, y0 + 3));
             lerp(lerp(tl, tr, s), lerp(bl, br, s), t)
@@ -412,9 +446,9 @@ impl Warp {
         self.grid().at(x * 3, y * 3)
     }
 
-    /// The pieces the stage host draws the region in, as triangles (three vertices each): a
-    /// Perspective cell as two triangles in its true perspective, a Linear or Bézier cell cut
-    /// into small pieces along its curves (at most about 32 x 32 for the region).
+    /// The pieces the stage host draws the region in, as triangles (three vertices each): a 1 x 1
+    /// Perspective warp as two triangles in its true perspective, any other cut into small pieces
+    /// along its map (at most about 32 x 32 for the region).
     pub fn triangles(&self, kind: WarpKind) -> Vec<WarpVertex> {
         if self.problem().is_some() {
             return Vec::new();
@@ -425,7 +459,7 @@ impl Warp {
         let uv = |cx: usize, cy: usize, s: f64, t: f64| {
             [(cx as f64 + s) / cols as f64, (cy as f64 + t) / rows as f64]
         };
-        if kind == WarpKind::Perspective || kind == WarpKind::Unknown {
+        if matches!(kind, WarpKind::Perspective | WarpKind::Unknown) && cols * rows == 1 {
             out.reserve(cols * rows * 6);
             for cy in 0..rows {
                 for cx in 0..cols {
@@ -624,6 +658,11 @@ pub fn warp_points<'a>(regions: impl IntoIterator<Item = &'a crate::video::Regio
         .sum()
 }
 
+/// How many of a workspace's regions are warped (what [`MAX_WARPED_REGIONS`] counts).
+pub fn warped_regions<'a>(regions: impl IntoIterator<Item = &'a crate::video::Region>) -> usize {
+    regions.into_iter().filter(|r| r.warp.is_some()).count()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -654,6 +693,23 @@ mod tests {
             }
         }
         out
+    }
+
+    #[test]
+    fn no_region_is_drawn_in_more_than_the_most_vertices_whatever_its_mesh() {
+        for kind in [WarpKind::Perspective, WarpKind::Linear, WarpKind::Bezier] {
+            for c in (0..6).map(|n| 1u8 << n) {
+                for r in (0..6).map(|n| 1u8 << n) {
+                    let w = pinned().split(kind, c, r).unwrap();
+                    let n = w.triangles(kind).len();
+                    assert!(n <= MAX_WARP_VERTICES, "{kind:?} {c} x {r}: {n} vertices");
+                    assert!(
+                        n > 0 && n.is_multiple_of(3),
+                        "{kind:?} {c} x {r}: {n} vertices"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
@@ -721,6 +777,36 @@ mod tests {
             assert!(close(w.map(kind, 1.0, 0.5), [1.0, 0.5]));
             assert!(close(w.map(kind, 0.5, 0.5), [0.6, 0.5]));
         }
+    }
+
+    /// Regression: a finer Perspective mesh is continuous. Each cell once had its own projective
+    /// map, so two cells put a point of their shared edge in different places (a seam).
+    #[test]
+    fn a_perspective_mesh_has_no_seam_between_its_cells() {
+        let mut w = pinned().split(WarpKind::Perspective, 2, 2).expect("splits");
+        let side = mesh_side(2);
+        for (i, at) in [(3 * side + 3, [450_000, 600_000]), (3, [520_000, 120_000])] {
+            if let Some(p) = w.points.get_mut(i) {
+                *p = at;
+            }
+        }
+        w.straighten();
+        let grid = w.grid();
+        for k in 0..=10 {
+            let t = f64::from(k) / 10.0;
+            for cy in 0..2 {
+                let left = cell_point(&grid, WarpKind::Perspective, 0, cy, 1.0, t);
+                let right = cell_point(&grid, WarpKind::Perspective, 1, cy, 0.0, t);
+                assert!(close(left, right), "across at {t}: {left:?} vs {right:?}");
+            }
+            for cx in 0..2 {
+                let up = cell_point(&grid, WarpKind::Perspective, cx, 0, t, 1.0);
+                let down = cell_point(&grid, WarpKind::Perspective, cx, 1, t, 0.0);
+                assert!(close(up, down), "down at {t}: {up:?} vs {down:?}");
+            }
+        }
+        // Cut into pieces, not one perspective pair a cell.
+        assert_eq!(w.triangles(WarpKind::Perspective).len(), 4 * 16 * 16 * 6);
     }
 
     #[test]

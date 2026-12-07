@@ -283,13 +283,15 @@ final class StageWarpingTab: NSObject, NSTextFieldDelegate {
         }
         route = region?.route.flatMap { id in editor.routes.first { $0.id == id } }
         let all = [centreXField, centreYField, pointXField, pointYField] as [NSControl]
-        let controls = all + [columnsStepper, rowsStepper, stageSizeButton, routeSizeButton, kindPopup, linkMenu]
+        let controls =
+            all + [columnsStepper, rowsStepper, stageSizeButton, routeSizeButton, kindPopup, linkMenu, guidesPopup]
         guard let region, let index, let route, let (w, h) = routeSize else {
             shown = []
             heading.stringValue =
                 index.map { String(format: loc("stageEditor.regionHeading"), RegionColour.letter($0)) }
                 ?? loc("stageEditor.noRegion")
             for c in controls { c.isEnabled = false }
+            for l in [columnsLabel, rowsLabel] { l.textColor = .disabledControlTextColor }
             for f in [centreXField, centreYField, pointXField, pointYField] {
                 editor.show(f, StageEditorWindowController.dash)
             }
@@ -303,6 +305,7 @@ final class StageWarpingTab: NSObject, NSTextFieldDelegate {
             return
         }
         for c in controls { c.isEnabled = true }
+        for l in [columnsLabel, rowsLabel] { l.textColor = .labelColor }
         heading.stringValue = String(format: loc("stageEditor.regionHeading"), RegionColour.letter(index))
         routeLabel.stringValue = VideoSettingsPane.routeTitle(route, outputs: editor.store.videoOutputs)
         let kind = self.kind
@@ -417,12 +420,10 @@ final class StageWarpingTab: NSObject, NSTextFieldDelegate {
         guard !dragScheduled else { return }
         dragScheduled = true
         let store = editor.store
-        let stage = editor.stageID
         editor.edit { [weak self] in
             self?.dragScheduled = false
-            guard let self, let next = self.dragPending else {
-                return await store.setRegionGrids(stage, regions: [], show: false)
-            }
+            // Only this task clears the pending step: it is there unless the tab went.
+            guard let self, let next = self.dragPending else { return .success(OkBody()) }
             self.dragPending = nil
             return await store.send(command: next.command, coalesce: next.key)
         }

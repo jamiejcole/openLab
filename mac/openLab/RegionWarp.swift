@@ -159,8 +159,26 @@ struct RegionWarp: Equatable, Sendable {
             let rows = (0..<4).map { b in cubic((0..<4).map { a in at(x0 + a, y0 + b) }, s) }
             return cubic(rows, t)
         case .perspective:
-            if let m = squareToQuad(tl, tr, bl, br), let p = project(m, s, t) { return p }
-            return lerp(lerp(tl, tr, s), lerp(bl, br, s), t)
+            // Continuous perspective, as the engine draws it: one projective map from the mesh's
+            // outer corners, each node's distance from it spread bilinearly over its cells.
+            let c0 = at(0, 0)
+            let c1 = at(width - 1, 0)
+            let c2 = at(0, height - 1)
+            let c3 = at(width - 1, height - 1)
+            let m = squareToQuad(c0, c1, c2, c3)
+            func base(_ u: Double, _ v: Double) -> CGPoint {
+                if let m, let p = project(m, u, v) { return p }
+                return lerp(lerp(c0, c1, u), lerp(c2, c3, u), v)
+            }
+            func offset(_ nx: Int, _ ny: Int) -> CGPoint {
+                let p = at(nx * 3, ny * 3)
+                let b = base(Double(nx) / Double(columns), Double(ny) / Double(rows))
+                return CGPoint(x: p.x - b.x, y: p.y - b.y)
+            }
+            let d = lerp(
+                lerp(offset(cx, cy), offset(cx + 1, cy), s), lerp(offset(cx, cy + 1), offset(cx + 1, cy + 1), s), t)
+            let b = base((Double(cx) + s) / Double(columns), (Double(cy) + t) / Double(rows))
+            return CGPoint(x: b.x + d.x, y: b.y + d.y)
         case .linear:
             return lerp(lerp(tl, tr, s), lerp(bl, br, s), t)
         }
