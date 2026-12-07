@@ -2299,6 +2299,55 @@ fn a_text_cue_on_a_missing_stage_loads_with_a_warning() {
     );
 }
 
+/// VID-08: a show file warping more regions than a workspace may opens with the first
+/// `MAX_WARPED_REGIONS` warped and each one past them unwarped with a warning.
+#[test]
+fn warped_regions_past_the_workspace_limit_are_unwarped_with_a_warning() {
+    let mut ws = workspace(vec![]);
+    ws.routes = vec![route(1, 1920, 1080)];
+    let mut pin = Warp::identity(1, 1);
+    pin.points[3] = [800_000, 150_000];
+    pin.straighten();
+    let per = MAX_REGIONS as u128;
+    let stages = (MAX_WARPED_REGIONS as u128).div_ceil(per) + 1;
+    ws.stages = (0..stages)
+        .map(|s| {
+            let mut stage = stage(1000 + s, 1920, 1080);
+            stage.regions = (0..per)
+                .map(|n| {
+                    let mut r = region(s * per + n + 1, Some(1), (0, 0, 1920, 1080));
+                    r.warp = Some(pin.clone());
+                    r
+                })
+                .collect();
+            stage
+        })
+        .collect();
+    let total = ws.stages.len() * MAX_REGIONS;
+    let loaded = load_show(&show_text(&ws)).unwrap();
+    let regions: Vec<&Region> = loaded
+        .workspace
+        .stages
+        .iter()
+        .flat_map(|s| &s.regions)
+        .collect();
+    assert_eq!(regions.len(), total);
+    assert!(
+        regions[..MAX_WARPED_REGIONS]
+            .iter()
+            .all(|r| r.warp == Some(pin.clone()))
+    );
+    assert!(
+        regions[MAX_WARPED_REGIONS..]
+            .iter()
+            .all(|r| r.warp.is_none())
+    );
+    let unwarped = (loaded.warnings.iter())
+        .filter(|w| matches!(w.kind, IssueKind::RegionWarp { .. }))
+        .count();
+    assert_eq!(unwarped, total - MAX_WARPED_REGIONS);
+}
+
 /// VID-08: a show file whose warps are damaged opens: a warp of the wrong shape or type, one
 /// whose numbers are out of range, an unknown warp type, and warps past the workspace's limit
 /// are each dropped (the region unwarped) or repaired with a warning; a good warp and the route's

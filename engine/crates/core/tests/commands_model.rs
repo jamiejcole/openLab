@@ -4817,6 +4817,100 @@ fn every_path_refuses_a_bad_warp_and_the_mesh_size_limit() {
     );
 }
 
+/// VID-08: a workspace warps at most `MAX_WARPED_REGIONS` regions, however few points each
+/// has: every path that would warp one more is refused and leaves the workspace as it was, while
+/// changing or removing a warp already there is not.
+#[test]
+fn every_path_refuses_a_warped_region_past_the_workspace_limit() {
+    let mut ws = two_route_workspace();
+    let warped = |n: u128| {
+        let mut r = region_n(n, Some(1), 0, 10);
+        r.warp = Some(pinned());
+        r
+    };
+    ws.stages[0].regions[0].warp = Some(pinned());
+    let mut n = 100;
+    for s in 2..=3u128 {
+        let mut stage = stage_n(s);
+        while stage.regions.len() < MAX_REGIONS
+            && warped_regions(ws.stages.iter().flat_map(|s| &s.regions)) + stage.regions.len()
+                < MAX_WARPED_REGIONS
+        {
+            stage.regions.push(warped(n));
+            n += 1;
+        }
+        ws.stages.push(stage);
+    }
+    assert_eq!(
+        warped_regions(ws.stages.iter().flat_map(|s| &s.regions)),
+        MAX_WARPED_REGIONS
+    );
+    for command in [
+        region_prop(
+            1,
+            2,
+            RegionProperty::Warp {
+                value: Some(pinned()),
+            },
+        ),
+        region_prop(
+            1,
+            2,
+            RegionProperty::MeshSplits {
+                columns: 2,
+                rows: 1,
+            },
+        ),
+        Command::AddRegion {
+            stage: stage_n(1).id,
+            index: 2,
+            region: warped(n),
+        },
+        Command::AddStage {
+            index: 3,
+            stage: {
+                let mut s = stage_n(9);
+                s.regions = vec![warped(n)];
+                s
+            },
+        },
+        Command::SetStageProperty {
+            id: stage_n(1).id,
+            property: StageProperty::Size {
+                width: 3840,
+                height: 1080,
+                regions: Some(vec![ws.stages[0].regions[0].clone(), {
+                    let mut r = region_n(2, Some(2), 1920, 1920);
+                    r.warp = Some(pinned());
+                    r
+                }]),
+            },
+        },
+    ] {
+        assert!(matches!(
+            refused(&ws, command),
+            CommandError::InvalidValue(_)
+        ));
+    }
+    let mut other = pinned();
+    other.points[0] = [100_000, 0];
+    other.straighten();
+    round_trip(
+        &ws,
+        region_prop(1, 1, RegionProperty::Warp { value: Some(other) }),
+    );
+    round_trip(&ws, region_prop(1, 1, RegionProperty::Warp { value: None }));
+    // An unwarped region is still added.
+    round_trip(
+        &ws,
+        Command::AddRegion {
+            stage: stage_n(1).id,
+            index: 2,
+            region: region_n(n, Some(1), 0, 10),
+        },
+    );
+}
+
 /// Warp type: the route's kind is one exact step and applies to every region on it; an unknown
 /// kind is refused; a Bézier route keeps handles where they are sent.
 #[test]

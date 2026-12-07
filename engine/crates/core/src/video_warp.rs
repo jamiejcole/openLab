@@ -22,10 +22,17 @@ pub const MAX_MESH_SPLITS: u8 = 32;
 /// mesh (32 x 32, 9409 points each). Bounds a show file's and the stage link's size
 /// and the stage host's drawing.
 pub const MAX_WARP_POINTS: usize = 40_000;
+/// Most warped regions in one workspace, all stages together. Each is drawn into a texture of its
+/// own and then warped, every frame its route is up, in up to [`MAX_WARP_VERTICES`]: this bounds
+/// the stage host's work and memory however coarse the meshes are.
+pub const MAX_WARPED_REGIONS: usize = 32;
 /// The finest a cell of a Linear or Bézier warp is cut into when drawn, across and down, for a
 /// 1 x 1 mesh; finer meshes cut each cell less, so a region is never more than about 32 x 32
 /// pieces whatever its mesh.
 const MOST_PIECES: usize = 32;
+/// Most vertices [`Warp::triangles`] gives for one region, whatever its mesh and kind: about
+/// [`MOST_PIECES`] pieces each way, two triangles each.
+pub const MAX_WARP_VERTICES: usize = MOST_PIECES * MOST_PIECES * 6;
 
 /// How the cells of the regions on one route are warped (QLab 5 manual p. 232). A property of
 /// the route: every region on it is drawn the same way.
@@ -651,6 +658,11 @@ pub fn warp_points<'a>(regions: impl IntoIterator<Item = &'a crate::video::Regio
         .sum()
 }
 
+/// How many of a workspace's regions are warped (what [`MAX_WARPED_REGIONS`] counts).
+pub fn warped_regions<'a>(regions: impl IntoIterator<Item = &'a crate::video::Region>) -> usize {
+    regions.into_iter().filter(|r| r.warp.is_some()).count()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -681,6 +693,23 @@ mod tests {
             }
         }
         out
+    }
+
+    #[test]
+    fn no_region_is_drawn_in_more_than_the_most_vertices_whatever_its_mesh() {
+        for kind in [WarpKind::Perspective, WarpKind::Linear, WarpKind::Bezier] {
+            for c in (0..6).map(|n| 1u8 << n) {
+                for r in (0..6).map(|n| 1u8 << n) {
+                    let w = pinned().split(kind, c, r).unwrap();
+                    let n = w.triangles(kind).len();
+                    assert!(n <= MAX_WARP_VERTICES, "{kind:?} {c} x {r}: {n} vertices");
+                    assert!(
+                        n > 0 && n.is_multiple_of(3),
+                        "{kind:?} {c} x {r}: {n} vertices"
+                    );
+                }
+            }
+        }
     }
 
     #[test]
