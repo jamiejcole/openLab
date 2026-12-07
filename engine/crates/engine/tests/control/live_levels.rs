@@ -293,6 +293,43 @@ fn preview_on_a_fade_edit_is_heard_on_the_playing_target() {
     );
 }
 
+/// Lowering the workspace maximum clamps an idle Fade's level, and its undo puts it back: the
+/// playing target is not moved by either. An undo of an edit of the Fade is heard as an edit.
+#[test]
+fn preview_on_a_limit_change_and_its_undo_leave_the_target_and_an_undo_of_a_fade_edit_is_heard() {
+    let mut s = long_show(vec![master_fade(2, 1, 8000, 6.0)]);
+    preview(&mut s, true);
+    go(&mut s);
+    s.run(800);
+    let before = s.channel(0)[600];
+    let rid = s.request_id();
+    s.send(ClientMessage::Command {
+        id: rid,
+        command: Box::new(Command::SetWorkspaceSetting {
+            setting: openlab_core::WorkspaceSetting::OutputMaxDb { value: 0.0 },
+        }),
+        coalesce: None,
+    });
+    s.run(800);
+    let id = s.request_id();
+    s.send(ClientMessage::Undo { id });
+    s.run(800);
+    let x = s.channel(0);
+    assert!(
+        x[1000..].iter().all(|&v| near(v, before)),
+        "the target never moved"
+    );
+    // A Fade edit and its undo are both heard.
+    let at = set_fade_master(&mut s, 2, -12.0);
+    s.run(400);
+    heard_edit(&s, 0, at, LEVEL, LEVEL * db_to_gain(-12.0), at + 300);
+    let id = s.request_id();
+    let at = s.now() as usize;
+    s.send(ClientMessage::Undo { id });
+    s.run(400);
+    assert!(near(s.channel(0)[at + EDIT + 100], LEVEL * db_to_gain(6.0)));
+}
+
 /// Preview off: the same edit leaves the playing cue alone; running the Fade applies it.
 #[test]
 fn preview_off_a_fade_edit_is_not_heard_until_the_fade_runs() {

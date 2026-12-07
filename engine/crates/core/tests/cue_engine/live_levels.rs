@@ -622,6 +622,47 @@ fn preview_edit_made_before_the_next_call_after_switching_on_is_previewed() {
     assert_eq!(ramps(&out), vec![edit(100, M, -12.0)]);
 }
 
+/// A level-limit change clamps a Fade's levels, and its undo puts them back: neither is an edit
+/// of the Fade, so the playing target does not move.
+#[test]
+fn preview_ignores_the_clamps_of_a_level_limit_change_and_its_undo() {
+    let mut rig = Rig::new(vec![sound(1), fade_master(2, 1, 1.0, 6.0)]);
+    rig.edit(1, 1, |l| l.master_db = -10.0);
+    rig.engine.set_live_fade_preview(&rig.ws, true);
+    rig.start(10, 1);
+    // The limit change: the maximum drops to 0 and the Fade's +6 is clamped with it.
+    rig.ws.settings.output_max_db = 0.0;
+    let cue = find_mut(&mut rig.ws.cue_lists[0].cues, id(2)).unwrap();
+    let CueKind::Fade { levels, .. } = &mut cue.kind else {
+        panic!()
+    };
+    levels.master_db = Some(0.0);
+    let out = rig.tick(100);
+    assert!(ramps(&out).iter().all(|r| r.param != M), "{out:?}");
+    // Its undo.
+    rig.ws.settings.output_max_db = 12.0;
+    let cue = find_mut(&mut rig.ws.cue_lists[0].cues, id(2)).unwrap();
+    let CueKind::Fade { levels, .. } = &mut cue.kind else {
+        panic!()
+    };
+    levels.master_db = Some(6.0);
+    let out = rig.tick(200);
+    assert!(ramps(&out).iter().all(|r| r.param != M), "{out:?}");
+    // A real edit of the Fade afterwards is still previewed.
+    let out = rig.edit_fade(300, 2, |l| l.master_db = Some(-3.0));
+    assert_eq!(ramps(&out), vec![edit(300, M, -3.0)]);
+}
+
+/// An undo of a Fade edit is itself an edit of the Fade (Q1234): it is previewed.
+#[test]
+fn preview_follows_an_undo_of_a_fade_edit_like_any_edit() {
+    let mut rig = preview_rig();
+    rig.start(10, 1);
+    rig.edit_fade(100, 2, |l| l.master_db = Some(-40.0));
+    let out = rig.edit_fade(200, 2, |l| l.master_db = Some(-20.0));
+    assert_eq!(ramps(&out), vec![edit(200, M, -20.0)]);
+}
+
 #[test]
 fn preview_off_a_fade_level_edit_leaves_the_target_and_running_applies_it() {
     let mut rig = Rig::new(vec![sound(1), fade_master(2, 1, 1.0, -20.0)]);

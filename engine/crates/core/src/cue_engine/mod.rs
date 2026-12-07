@@ -122,6 +122,8 @@ pub struct CueEngine {
     model_dirty: bool,
     /// Live fade preview: `Some` while it is on, with each Fade cue as last seen (`preview_fade.rs`).
     preview_seen: Option<BTreeMap<CueId, preview_fade::Seen>>,
+    /// The workspace limits as the preview last saw them.
+    preview_limits: Option<LevelLimits>,
     /// Cues being previewed (see `preview.rs`); apart from the show's runs.
     previews: BTreeMap<CueId, Preview>,
     /// Groups being previewed and the audio cues inside them that their preview plays still.
@@ -211,6 +213,7 @@ impl CueEngine {
             panic: None,
             model_dirty: true,
             preview_seen: None,
+            preview_limits: None,
             previews: BTreeMap::new(),
             group_previews: BTreeMap::new(),
             panicked_previews: Vec::new(),

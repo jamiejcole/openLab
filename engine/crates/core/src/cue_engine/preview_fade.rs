@@ -64,6 +64,7 @@ impl CueEngine {
             return;
         }
         self.preview_seen = on.then(|| ws.cues().filter_map(seen_of).collect());
+        self.preview_limits = on.then(|| ws.settings.limits());
     }
 
     /// Whether the live fade preview is on.
@@ -78,6 +79,11 @@ impl CueEngine {
         let Some(mut seen) = self.preview_seen.take() else {
             return;
         };
+        // A change of the workspace's level limits clamps the levels of Fade cues (and its undo
+        // puts them back): not an edit of the Fade, so the baseline moves silently.
+        let limits = cx.ws.settings.limits();
+        let limits_moved = self.preview_limits.is_some_and(|was| was != limits);
+        self.preview_limits = Some(limits);
         let mut now_seen = BTreeMap::new();
         for cue in cx.ws.cues() {
             let Some((_, key)) = seen_of(cue) else {
@@ -86,7 +92,7 @@ impl CueEngine {
             let previous = seen.remove(&cue.id);
             // A Fade that is running keeps what it started with.
             let running = matches!(self.slots.get(&cue.id), Some(Slot::Active(_)));
-            if previous.as_ref().is_some_and(|p| *p != key) && !running {
+            if !limits_moved && previous.as_ref().is_some_and(|p| *p != key) && !running {
                 self.preview_edit(&key, cx);
             }
             now_seen.insert(cue.id, key);
@@ -124,7 +130,7 @@ impl CueEngine {
         else {
             return;
         };
-        if run.broken.is_some() || run.group.is_some() {
+        if run.broken.is_some() {
             return;
         }
         let at = run.commit(cx.now.max(started));
@@ -172,6 +178,8 @@ impl CueEngine {
                 false,
                 (at, 0),
             );
+            // Nothing has been seen yet on the voice's own first sample: at once, as a level's.
+            let ramp = if at <= first { 0 } else { frames };
             for m in moves {
                 let param = LevelParam::Picture(m.param);
                 let (from, to) = (m.from as f32, m.to as f32);
@@ -180,7 +188,7 @@ impl CueEngine {
                     from,
                     to,
                     start: at,
-                    frames,
+                    frames: ramp,
                     curve: RampCurve::LINEAR,
                     turn: m.turn,
                     path: None,
@@ -191,7 +199,7 @@ impl CueEngine {
                     at,
                     param,
                     gain: to,
-                    frames,
+                    frames: ramp,
                     curve: RampCurve::LINEAR,
                 };
                 cx.out.push(level::with_shape(ramp, &level, from));
