@@ -1382,26 +1382,47 @@ pub(crate) fn new_workspace(
 /// paths, `docs/file-format.md` section 4.3). An absolute path outside `new_dir` is never touched.
 /// The flag is true when a relative reference was re-spelled: only those make older history
 /// entries wrong (an absolute reference still names its file when an undo puts it back).
-fn rebase(ws: &Workspace, old_dir: Option<&Path>, new_dir: &Path) -> (Vec<Relink>, bool) {
+/// Stage masks are media references too and are re-spelled the same way. The command is `None`
+/// when nothing changes.
+fn rebase(ws: &Workspace, old_dir: Option<&Path>, new_dir: &Path) -> (Option<Command>, bool) {
     let Some(new_dir) = new_dir.to_str() else {
-        return (Vec::new(), false);
+        return (None, false);
     };
     let mut respelled = false;
-    let relinks = media_of_cues(ws)
+    let mut moved = |media: &MediaRef| -> Option<MediaRef> {
+        if is_absolute(media.as_str()) {
+            let new = portable_ref(media.as_str(), Some(new_dir), PathStyle::host());
+            return (!is_absolute(new.as_str()) && new != *media).then_some(new);
+        }
+        let file = media_path(media, old_dir)?;
+        let new: MediaRef = portable_ref(file.to_str()?, Some(new_dir), PathStyle::host());
+        let changed = new != *media;
+        respelled |= changed;
+        changed.then_some(new)
+    };
+    let relinks: Vec<Relink> = media_of_cues(ws)
         .into_iter()
-        .filter_map(|(cue, media)| {
-            if is_absolute(media.as_str()) {
-                let new = portable_ref(media.as_str(), Some(new_dir), PathStyle::host());
-                return (!is_absolute(new.as_str()) && new != media).then_some(Relink { cue, new });
-            }
-            let file = media_path(&media, old_dir)?;
-            let new: MediaRef = portable_ref(file.to_str()?, Some(new_dir), PathStyle::host());
-            let changed = new != media;
-            respelled |= changed;
-            changed.then_some(Relink { cue, new })
+        .filter_map(|(cue, media)| moved(&media).map(|new| Relink { cue, new }))
+        .collect();
+    let masks: Vec<Command> = ws
+        .stages
+        .iter()
+        .filter_map(|stage| {
+            let new = moved(stage.mask.as_ref()?)?;
+            Some(Command::SetStageProperty {
+                id: stage.id,
+                property: openlab_core::StageProperty::Mask { value: Some(new) },
+            })
         })
         .collect();
-    (relinks, respelled)
+    if relinks.is_empty() && masks.is_empty() {
+        return (None, respelled);
+    }
+    let mut command = relink_command(ws, &relinks);
+    if let Command::Transaction { commands } = &mut command {
+        commands.extend(masks);
+    }
+    (Some(command), respelled)
 }
 
 /// The writer thread's part of a Save As from `old_dir` into `new_dir`, done to `copy` before
@@ -1410,12 +1431,11 @@ fn rebase(ws: &Workspace, old_dir: Option<&Path>, new_dir: &Path) -> (Vec<Relink
 /// the new folder built from it. The control thread then only swaps them in, if the doc has not
 /// changed meanwhile.
 fn prepare_move(copy: &mut Workspace, old_dir: Option<&Path>, new_dir: &Path) -> Moved {
-    let (relinks, respelled) = rebase(copy, old_dir, new_dir);
+    let (command, respelled) = rebase(copy, old_dir, new_dir);
     let mut rebased = false;
     let mut failure = None;
-    if !relinks.is_empty() {
+    if let Some(command) = command {
         let original = copy.clone();
-        let command = relink_command(copy, &relinks);
         let result = copy.apply(command);
         rebased = result.is_ok();
         if let Err(e @ openlab_core::CommandError::RollbackFailed { .. }) = &result {
@@ -1939,10 +1959,9 @@ impl DocCx<'_> {
         let mut changed = false;
         let mut respelled = respelled;
         if let Some(new_dir) = self.show_dir() {
-            let (relinks, now_respelled) = rebase(self.doc.model.ws(), old_dir, &new_dir);
+            let (command, now_respelled) = rebase(self.doc.model.ws(), old_dir, &new_dir);
             respelled |= now_respelled;
-            if !relinks.is_empty() {
-                let command = relink_command(self.doc.model.ws(), &relinks);
+            if let Some(command) = command {
                 // The engine is told of the whole workspace (the guard's drop): this clears
                 // history and resends every client the model anyway.
                 let result = self.doc.model.edit().apply(command);

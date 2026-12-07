@@ -1386,6 +1386,70 @@ fn an_edit_made_while_a_file_is_read_stays_in_its_doc() {
     assert_eq!(r.s.control().doc_ids().len(), 2);
 }
 
+/// A stage's mask is a media path like a cue's: a Save As elsewhere keeps a relative one naming
+/// the same file, and makes an absolute one inside the new folder relative to it.
+#[test]
+fn save_as_in_another_folder_keeps_stage_masks_pointing_at_the_same_files() {
+    let a = tempfile::tempdir().unwrap();
+    let b = tempfile::tempdir().unwrap();
+    fs::create_dir_all(a.path().join("masks")).unwrap();
+    let oval = a.path().join("masks").join("oval.png");
+    fs::write(&oval, b"not read here").unwrap();
+    let inside = b.path().join("edge.png");
+    fs::write(&inside, b"not read here").unwrap();
+    let mut ws = workspace(vec![]);
+    let mut one = openlab_core::Stage::new(
+        openlab_core::StageId(uuid::Uuid::from_u128(0x5a01)),
+        "One",
+        1920,
+        1080,
+    );
+    one.mask = Some(MediaRef::new("masks/oval.png"));
+    let mut two = openlab_core::Stage::new(
+        openlab_core::StageId(uuid::Uuid::from_u128(0x5a02)),
+        "Two",
+        1920,
+        1080,
+    );
+    two.mask = Some(MediaRef::new(inside.to_string_lossy().replace('\\', "/")));
+    ws.stages = vec![one, two];
+    let a_show = a.path().join("show.openlab");
+    write_show(&a_show, &ws);
+    let mut r = rig_with(ws, Some(a_show), None);
+    r.s.settle_media();
+    let b_show = b.path().join("copy.openlab");
+    ok_result(&request(
+        &mut r.s,
+        Request::SaveAs {
+            path: b_show.to_string_lossy().into_owned(),
+        },
+    ));
+    let masks = |ws: &Workspace| -> Vec<String> {
+        ws.stages
+            .iter()
+            .map(|s| {
+                s.mask
+                    .as_ref()
+                    .map(|m| m.as_str().to_owned())
+                    .unwrap_or_default()
+            })
+            .collect()
+    };
+    let expected = vec![
+        oval.to_string_lossy().replace('\\', "/"),
+        "edge.png".to_owned(),
+    ];
+    let saved = load_show(&fs::read_to_string(&b_show).unwrap())
+        .unwrap()
+        .workspace;
+    assert_eq!(masks(&saved), expected, "the saved copy");
+    assert_eq!(
+        masks(r.s.control().workspace()),
+        expected,
+        "the live workspace"
+    );
+}
+
 #[test]
 fn save_as_in_another_folder_keeps_relative_media_pointing_at_the_same_files() {
     let a = tempfile::tempdir().unwrap();
