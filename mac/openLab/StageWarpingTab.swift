@@ -417,12 +417,10 @@ final class StageWarpingTab: NSObject, NSTextFieldDelegate {
         guard !dragScheduled else { return }
         dragScheduled = true
         let store = editor.store
-        let stage = editor.stageID
         editor.edit { [weak self] in
             self?.dragScheduled = false
-            guard let self, let next = self.dragPending else {
-                return await store.setRegionGrids(stage, regions: [], show: false)
-            }
+            // Only this task clears the pending step: it is there unless the tab went.
+            guard let self, let next = self.dragPending else { return .success(OkBody()) }
             self.dragPending = nil
             return await store.send(command: next.command, coalesce: next.key)
         }
