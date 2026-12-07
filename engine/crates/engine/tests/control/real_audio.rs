@@ -2760,7 +2760,10 @@ fn the_last_slice_played_twice_replays_the_fall_from_the_slice_starts_level() {
     let out = s.channel(0)[at..].to_vec();
     let len = 2 * R48 as usize;
     assert_by_file(&out, 2 * len, |k| k % len);
-    assert!(out[len] > 0.49 && out[len - 1] == 0.0, "back up at the seam");
+    assert!(
+        out[len] > 0.49 && out[len - 1] == 0.0,
+        "back up at the seam"
+    );
 }
 
 /// #922 flow 2: a loop set during the fade-out (0.6 s in: the first second until devamped,
@@ -2823,7 +2826,10 @@ fn a_panic_during_the_fade_out_fades_from_its_level_to_silence() {
         assert!((f64::from(v) - want).abs() <= 2e-6, "frame {k}: {v}");
     }
     for (k, &v) in out.iter().enumerate().skip(tp) {
-        assert!(f64::from(v) <= by_file(k % len) + 2e-6, "frame {k} above the envelope");
+        assert!(
+            f64::from(v) <= by_file(k % len) + 2e-6,
+            "frame {k} above the envelope"
+        );
     }
     assert!(out[tp] > 0.0, "the panic fades, it does not cut");
     assert!(out[tp + R48 as usize / 2..].iter().all(|&v| v == 0.0));
@@ -2856,7 +2862,10 @@ fn a_pause_and_resume_inside_the_fade_out_goes_on_by_file_position() {
     let end = 2 * len + late;
     for (k, &v) in out.iter().enumerate().take(end).skip(resumed + dezip) {
         let want = by_file((k - late) % len);
-        assert!((f64::from(v) - want).abs() <= tol, "frame {k}: {v}, want {want}");
+        assert!(
+            (f64::from(v) - want).abs() <= tol,
+            "frame {k}: {v}, want {want}"
+        );
     }
     assert!(out.iter().skip(end).all(|&v| v == 0.0));
 }

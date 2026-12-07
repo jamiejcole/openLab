@@ -125,13 +125,20 @@ fn integrated_fade_out_follows_the_file_frame_through_a_looped_plan() {
     let level = |f: usize| 0.5 * (1.0 - (f + 1).saturating_sub(50) as f32 / 250.0);
     for pass in 0..4 {
         let p = pass * 100;
-        assert_eq!(&out[p..p + 100], &out[..100], "pass {pass} replays the fall");
+        assert_eq!(
+            &out[p..p + 100],
+            &out[..100],
+            "pass {pass} replays the fall"
+        );
     }
-    for f in 0..100 {
-        assert!((out[f] - level(f)).abs() < 1e-6, "loop frame {f}");
+    for (f, &v) in out.iter().enumerate().take(100) {
+        assert!((v - level(f)).abs() < 1e-6, "loop frame {f}");
     }
     for f in 100..300 {
-        assert!((out[f + 300] - level(f)).abs() < 1e-6, "last slice frame {f}");
+        assert!(
+            (out[f + 300] - level(f)).abs() < 1e-6,
+            "last slice frame {f}"
+        );
     }
     assert_eq!(out[49], 0.5);
     assert_eq!(out[599], 0.0);
@@ -444,9 +451,9 @@ fn an_end_moved_into_the_fade_out_glides_to_the_fade_by_the_new_end() {
         assert!(out[last..].iter().all(|&s| s == 0.0));
         // After the glide each frame is at the fade-out's level by its file frame.
         let by_file = |f: usize| 0.5 * (1.0 - (f + 1 + 1_000 - end as usize) as f32 / 1_000.0);
-        for f in at as usize + 240..last {
+        for (f, &v) in out.iter().enumerate().take(last).skip(at as usize + 240) {
             let want = by_file(f).min(0.5);
-            assert!((out[f] - want).abs() < 1e-5, "move at {at}: frame {f}");
+            assert!((v - want).abs() < 1e-5, "move at {at}: frame {f}");
         }
         // Never a step bigger than the glide's share of the jump plus the fade's own slope.
         let max_step = 0.5 / 240.0 + 0.5 / 1_000.0 + 1e-6;
@@ -463,7 +470,10 @@ fn an_end_moved_into_the_fade_out_glides_to_the_fade_by_the_new_end() {
 /// fade-out.
 #[test]
 fn a_voice_taking_over_part_way_plays_the_fades_of_its_file_frames() {
-    let (fin, fout) = (Fade::new(300, Curve::Linear), Fade::new(1_000, Curve::Linear));
+    let (fin, fout) = (
+        Fade::new(300, Curve::Linear),
+        Fade::new(1_000, Curve::Linear),
+    );
     let alone = {
         let (mut ctl, mut r) = setup(config(1));
         let mut v = voice(&ctl, ID.0, source(&[0.5; 5_000]), 1);
@@ -515,7 +525,11 @@ fn a_devamp_inside_the_fade_out_plays_the_fall_of_the_frames_it_jumps_to() {
     );
     let out = render(&mut r, 800);
     let level = |f: usize| 0.5 * (1.0 - (f + 401) as f32 / 1_000.0);
-    assert_eq!(&out[100..200], &out[..100], "the loop replays its stretch of the fall");
+    assert_eq!(
+        &out[100..200],
+        &out[..100],
+        "the loop replays its stretch of the fall"
+    );
     for (p, f) in (0..100).chain(100..600).enumerate() {
         let p = if p < 100 { p } else { p + 100 };
         assert!((out[p] - level(f)).abs() < 1e-6, "frame {p}");
@@ -533,12 +547,33 @@ fn the_last_slice_played_twice_replays_the_fall_from_the_slice_starts_level() {
     for (fade, at_start) in [(150u64, 0.5f32), (200, 0.5 * (1.0 - 1.0 / 200.0))] {
         let (mut ctl, mut r) = setup(config(1));
         let slices = plan(0..300, &[100], &[Plays::Times(1), Plays::Times(2)], 0).unwrap();
-        start_sliced(&mut ctl, 0, &[0.5; 500], slices, Fade::new(fade, Curve::Linear));
+        start_sliced(
+            &mut ctl,
+            0,
+            &[0.5; 500],
+            slices,
+            Fade::new(fade, Curve::Linear),
+        );
         let out = render(&mut r, 600);
-        assert_eq!(&out[300..500], &out[100..300], "fade {fade}: both passes alike");
-        assert!((out[100] - at_start).abs() < 1e-6, "fade {fade}: {}", out[100]);
-        assert!((out[300] - at_start).abs() < 1e-6, "fade {fade}: {}", out[300]);
-        assert_eq!(out[299], 0.0, "fade {fade}: the first pass falls to silence");
+        assert_eq!(
+            &out[300..500],
+            &out[100..300],
+            "fade {fade}: both passes alike"
+        );
+        assert!(
+            (out[100] - at_start).abs() < 1e-6,
+            "fade {fade}: {}",
+            out[100]
+        );
+        assert!(
+            (out[300] - at_start).abs() < 1e-6,
+            "fade {fade}: {}",
+            out[300]
+        );
+        assert_eq!(
+            out[299], 0.0,
+            "fade {fade}: the first pass falls to silence"
+        );
         assert_eq!(out[499], 0.0, "fade {fade}: last frame");
         assert!(out[99] == 0.5 && out[..100].iter().all(|&s| s == 0.5));
         assert!(out[500..].iter().all(|&s| s == 0.0));

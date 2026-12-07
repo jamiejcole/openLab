@@ -8,8 +8,8 @@ mod common;
 use common::*;
 use openlab_audio::{
     CommandKind, Curve, Event, Fade, FadeEnvelope, FadeShape, FinishReason, GainTarget,
-    MAX_RAMP_SET, MixerConfig, PENDING_CAPACITY, Plays, RejectReason, ShapeDomain,
-    ShapeKind, ShapeSide, ShapedRamp, Slice, VoiceId, VoiceStart,
+    MAX_RAMP_SET, MixerConfig, PENDING_CAPACITY, Plays, RejectReason, ShapeDomain, ShapeKind,
+    ShapeSide, ShapedRamp, Slice, VoiceId, VoiceStart,
 };
 
 #[test]
