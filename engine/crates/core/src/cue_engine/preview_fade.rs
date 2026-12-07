@@ -35,7 +35,6 @@ pub(super) struct Seen {
 /// A Fade cue as the preview follows it.
 fn seen_of(cue: &Cue) -> Option<(CueId, Seen)> {
     let CueKind::Fade {
-        target,
         levels,
         mode,
         geometry,
@@ -47,7 +46,8 @@ fn seen_of(cue: &Cue) -> Option<(CueId, Seen)> {
     Some((
         cue.id,
         Seen {
-            target: *target,
+            // A Fade aimed at a patch keeps its cue for switching back, but acts on no cue.
+            target: cue.kind.target(),
             mode: *mode,
             levels: levels.clone(),
             picture: **geometry,

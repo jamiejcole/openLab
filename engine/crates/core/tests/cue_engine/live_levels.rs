@@ -665,6 +665,23 @@ fn preview_ignores_the_clamps_of_a_level_limit_change_and_its_undo() {
     assert_eq!(ramps(&out), vec![edit(300, M, -3.0)]);
 }
 
+/// A Fade switched to aim at a patch keeps its cue only for switching back: with preview on, an
+/// edit of it moves nothing on that cue while it plays.
+#[test]
+fn preview_on_a_fade_aimed_at_a_patch_moves_nothing_on_the_cue_it_kept() {
+    let mut rig = preview_rig();
+    rig.start(10, 1);
+    let cue = find_mut(&mut rig.ws.cue_lists[0].cues, id(2)).unwrap();
+    let CueKind::Fade { target_type, .. } = &mut cue.kind else {
+        panic!()
+    };
+    *target_type = TargetType::Patch;
+    let out = rig.tick(100);
+    assert!(ramps(&out).is_empty(), "{out:?}");
+    let out = rig.edit_fade(200, 2, |l| l.master_db = Some(-30.0));
+    assert!(ramps(&out).is_empty(), "{out:?}");
+}
+
 /// An undo of a Fade edit is itself an edit of the Fade (Q1234): it is previewed.
 #[test]
 fn preview_follows_an_undo_of_a_fade_edit_like_any_edit() {
