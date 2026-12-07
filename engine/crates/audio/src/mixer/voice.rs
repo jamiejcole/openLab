@@ -1411,7 +1411,10 @@ impl Voice {
     pub(super) fn apply_envelope(&mut self, gain: &mut [f32], pos0: u64, got: usize, lay: &Lay) {
         let (fin, fout, cross) = (self.fade_in, self.fade_out, self.crossfade);
         let cross_active = cross.frames > 0 && pos0 < cross.frames;
-        let fades = (fin.frames > 0) || (fout.frames > 0 && lay.end.is_some());
+        // A glide still under way is applied even with no end now: it is what keeps the gain
+        // from stepping where the end moved.
+        let gliding = lay.glide.is_some_and(|g| g.done < g.len);
+        let fades = (fin.frames > 0) || (fout.frames > 0 && (lay.end.is_some() || gliding));
         if !fades && !cross_active {
             return;
         }
@@ -1555,6 +1558,28 @@ mod tests {
             (Some(up), Some(down)) => FadeShape::new(ShapeDomain::Linear, -60.0, up, down),
             _ => panic!("bad sides"),
         }
+    }
+
+    /// A glide still under way where the voice now has no end glides on from the old end's
+    /// fade to full level, frame by frame (it was skipped, so the gain stepped to full at once).
+    #[test]
+    fn a_glide_to_no_end_goes_on_from_the_old_ends_level() {
+        let mut v = Voice::new(0, 2, 2, 256, 16);
+        v.fade_out = Fade::new(1, Curve::Linear);
+        v.spans_from(20);
+        let lay = Lay {
+            first: 0,
+            end: None,
+            glide: Some(Glide {
+                from: GlideFrom::End(Some(0)),
+                done: 0,
+                len: 2,
+            }),
+        };
+        let mut gain = [0.5f32; 2];
+        v.apply_envelope(&mut gain, 0, 2, &lay);
+        // By the old end the fade is over (0); half way to full level, then full.
+        assert_eq!(gain, [0.25, 0.5]);
     }
 
     /// The fades are a function of the file frame: the fade-in rises from the table's first
