@@ -4584,6 +4584,25 @@ fn blends_gamma_and_masks_are_undo_steps_and_bad_values_are_refused() {
         },
     ] {
         refused(&ws, region_prop(1, 1, RegionProperty::Blend { value: bad }));
+        // A region added with it is refused too, so no stage holds a blend its later edits fail.
+        let mut wide = ws.stages[0].regions[0].clone();
+        wide.id = RegionId(uuid::Uuid::from_u128(0xb1e));
+        wide.blend = bad;
+        let add = Command::AddRegion {
+            stage: ws.stages[0].id,
+            index: 0,
+            region: wide.clone(),
+        };
+        assert!(matches!(refused(&ws, add), CommandError::InvalidValue(_)));
+        wide.blend = manual;
+        round_trip(
+            &ws,
+            Command::AddRegion {
+                stage: ws.stages[0].id,
+                index: 0,
+                region: wide,
+            },
+        );
     }
     let gamma = round_trip(
         &ws,

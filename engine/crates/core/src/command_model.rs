@@ -1471,6 +1471,9 @@ fn add_region(
     if let Some(why) = region.warp.as_ref().and_then(Warp::problem) {
         return Err(CommandError::InvalidValue(why));
     }
+    if let Some(why) = region.blend.problem(region.width, region.height) {
+        return Err(CommandError::InvalidValue(why));
+    }
     warp_budget(ws, &[], std::slice::from_ref(region))?;
     let Some(s) = ws.stages.get_mut(at) else {
         return Err(CommandError::StageNotFound(stage));
