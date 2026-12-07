@@ -2966,8 +2966,11 @@ impl Control {
         // Dated after the stops the panic sent (at `now` too): the slots go silent as the
         // voices on them end.
         let now = self.eng.now();
-        let commands = self.eng.patches.release_doc(doc);
+        let commands = self.eng.patches.release_doc(doc, now);
         self.eng.send_on(now, commands);
+        for (when, later) in self.eng.patches.take_later() {
+            self.eng.send_on(when, later);
+        }
         // Its slots may be a waiting patch's in another doc.
         self.mark_warnings_dirty();
         self.eng.voice_ids.retain(|_, owner| owner != doc);

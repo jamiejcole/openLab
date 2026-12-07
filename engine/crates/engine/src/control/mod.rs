@@ -791,7 +791,8 @@ impl Control {
             pool.set_volume_of(volume);
         }
         let (cue_outputs, device_outputs) = (mixer.cue_outputs(), mixer.device_outputs());
-        let patches = Patches::new(config.mixer_patches, cue_outputs, device_outputs);
+        let dezip = openlab_audio::dezip_frames(mixer.sample_rate());
+        let patches = Patches::new(config.mixer_patches, cue_outputs, device_outputs, dezip);
         let name = match backend.device() {
             Some(d) => d.info().name.clone(),
             None => config

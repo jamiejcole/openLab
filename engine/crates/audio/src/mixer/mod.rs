@@ -53,6 +53,11 @@ const EVENT_CAPACITY: usize = 1024;
 /// De-zipper length for gain changes without an explicit ramp.
 const DEZIP_SECONDS: f64 = 0.005;
 
+/// The frames a mixer at `sample_rate` takes to move a gain set at once (its de-zipper).
+pub fn dezip_frames(sample_rate: u32) -> u64 {
+    ((f64::from(sample_rate) * DEZIP_SECONDS).round() as u64).max(1)
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MixerConfig {
     pub sample_rate: u32,
@@ -701,7 +706,7 @@ impl Mixer {
         if !(10..=60_000).contains(&lookahead_ms) {
             return Err(ConfigError::Lookahead);
         }
-        let dezip = ((f64::from(sample_rate) * DEZIP_SECONDS).round() as u64).max(1);
+        let dezip = dezip_frames(sample_rate);
         let lookahead = u64::from(sample_rate) * u64::from(lookahead_ms) / 1000;
 
         let (cmd_tx, cmd_rx) = RingBuffer::new(COMMAND_CAPACITY);

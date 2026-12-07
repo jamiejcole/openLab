@@ -76,7 +76,7 @@ impl PatchFadeRun {
 /// The gain the saved `patch` gives `param`, linear; `channels` are the device outputs this
 /// machine maps its cue outputs to (`None`: not known), for a crosspoint the patch does not list
 /// (0 dB on the mapped pair, else silent). `None` for a level the patch does not have.
-pub(super) fn saved_gain(
+pub fn saved_patch_gain(
     patch: &OutputPatch,
     channels: Option<&[u32]>,
     param: PatchParam,
@@ -199,7 +199,7 @@ impl CueEngine {
             ramps: Vec::new(),
         };
         for (param, gain) in wanted(patch_levels, patch, (!relative).then_some(limits)) {
-            let saved = saved_gain(patch, channels.as_deref(), param).unwrap_or(0.0);
+            let saved = saved_patch_gain(patch, channels.as_deref(), param).unwrap_or(0.0);
             let from = live
                 .levels
                 .get(&param)
@@ -410,7 +410,7 @@ impl CueEngine {
             };
             let at = now.max(live.committed);
             live.levels.retain(|param, (_, saved)| {
-                let still = saved_gain(patch, channels.as_deref(), *param);
+                let still = saved_patch_gain(patch, channels.as_deref(), *param);
                 if still.is_some_and(|g| g.to_bits() == saved.to_bits()) {
                     return true;
                 }

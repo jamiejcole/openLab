@@ -215,6 +215,9 @@ impl DocCx<'_> {
         // One batch per device (split only past the queue's size), so a limit change moves
         // every patch on the same sample.
         self.eng.send_on(now, cmds);
+        for (when, later) in self.eng.patches.take_later() {
+            self.eng.send_on(when, later);
+        }
         // A mapping may name a device that is not open yet.
         self.eng.outputs_dirty = true;
         // After the routing: a voice whose cue now names another patch follows it (#293).

@@ -1528,11 +1528,75 @@ fn a_stopped_patch_fade_holds_its_level_and_reset_all_puts_it_back() {
     assert!(main[again + 200..].iter().all(|&v| near(v, LEVEL)));
 }
 
-/// An edit of another level of a patch a Fade is moving (an output level during a master fade)
-/// is not a step: what it changes reaches its new value by the end of the Fade, and the patch
-/// ends at both.
+/// A Fade of `patch`'s cue output 0 to `db` over `frames`, as cue `n`.
+fn patch_output_fade(n: u128, frames: u64, db: f64) -> openlab_core::Cue {
+    let mut fade = master_fade(n, 1, frames, db);
+    if let CueKind::Fade {
+        target,
+        target_type,
+        target_patch,
+        levels,
+        patch_levels,
+        ..
+    } = &mut fade.kind
+    {
+        *target = None;
+        *target_type = TargetType::Patch;
+        *target_patch = Some(patch_id());
+        levels.master_db = None;
+        patch_levels.output_db = vec![Some(db)];
+    }
+    fade
+}
+
+fn mute_output_0(s: &mut OfflineShow, value: bool) -> usize {
+    send_edit(
+        s,
+        Command::SetPatchProperty {
+            id: patch_id(),
+            property: openlab_core::PatchProperty::OutputMute { output: 0, value },
+        },
+    )
+}
+
+/// A mute of a patch output while a Fade of the patch's master runs is heard at once (over the
+/// de-zipper), not over the rest of the Fade; unmuted, the output is back where the Fade has
+/// got to at once, and the Fade still ends where it should.
 #[test]
-fn an_edit_of_a_patch_during_a_fade_of_it_moves_without_a_step() {
+fn a_mute_during_a_patch_fade_is_heard_at_once_and_the_fade_carries_on() {
+    let mut s = two_patch_show(patch_id(), 0, patch_fade_and_reset(40_000, -6.0));
+    start(&mut s, 1);
+    s.run(800);
+    let at = start(&mut s, 2) as usize;
+    s.run(2000);
+    let muted = mute_output_0(&mut s, true);
+    s.run(20_000);
+    let main = s.channel(0);
+    assert!(
+        main[muted + MOVE..].iter().all(|&v| v == 0.0),
+        "{:?}",
+        &main[muted + MOVE..muted + MOVE + 5]
+    );
+    let unmuted = mute_output_0(&mut s, false);
+    s.run(30_000);
+    let main = s.channel(0);
+    // Where the Fade is: three fifths of the way from 0 dB to -6 dB, linear in gain.
+    let g = db_to_gain(-6.0);
+    let there = LEVEL + (LEVEL * g - LEVEL) * ((unmuted - at) as f32 / 40_000.0);
+    let heard = main[unmuted + MOVE];
+    assert!((heard - there).abs() < 0.01, "{heard} vs {there}");
+    assert!(max_jump(&main[unmuted + MOVE..]) <= LEVEL / 40_000.0 * 2.0 + 1e-6);
+    assert!(
+        main[at + 40_100..].iter().all(|&v| near(v, LEVEL * g)),
+        "{}",
+        main[at + 40_100]
+    );
+}
+
+/// An edit of another level of a patch a Fade is moving (an output level during a master fade)
+/// is heard at once, over the de-zipper; the Fade carries on and the patch ends at both.
+#[test]
+fn an_edit_of_another_level_during_a_patch_fade_is_heard_at_once() {
     let mut s = two_patch_show(patch_id(), 0, patch_fade_and_reset(8000, -6.0));
     start(&mut s, 1);
     s.run(800);
@@ -1551,10 +1615,90 @@ fn an_edit_of_a_patch_during_a_fade_of_it_moves_without_a_step() {
     s.run(8000);
     let main = s.channel(0);
     let g = db_to_gain(-6.0);
-    assert!(max_jump(&main[edit - 100..]) <= LEVEL / 4000.0 + 1e-6);
+    // Where the Fade had got to, halved by the edit, a de-zipper after it.
+    let fade_at = |t: usize| LEVEL + (LEVEL * g - LEVEL) * ((t - at) as f32 / 8000.0);
+    let heard = main[edit + MOVE];
+    let want = fade_at(edit + MOVE) * g;
+    assert!((heard - want).abs() < 0.01, "{heard} vs {want}");
+    assert!(max_jump(&main[edit + MOVE..]) <= LEVEL / 8000.0 * 2.0 + 1e-6);
     assert!(
         main[at + 8100..].iter().all(|&v| near(v, LEVEL * g * g)),
         "{}",
         main[at + 8100]
     );
+}
+
+/// A Reset of a patch on the sample an edit during a Fade of it was heard on: the saved levels
+/// (with the edit) are heard, and the Fade does not carry on after the edit's de-zipper.
+#[test]
+fn a_reset_on_the_sample_of_an_edit_during_a_patch_fade_is_not_undone() {
+    let mut s = two_patch_show(patch_id(), 0, patch_fade_and_reset(40_000, -6.0));
+    start(&mut s, 1);
+    s.run(800);
+    start(&mut s, 2);
+    s.run(2000);
+    let edit = send_edit(
+        &mut s,
+        Command::SetPatchProperty {
+            id: patch_id(),
+            property: openlab_core::PatchProperty::OutputLevel {
+                output: 0,
+                value: -6.0,
+            },
+        },
+    );
+    start(&mut s, 4);
+    s.run(20_000);
+    let main = s.channel(0);
+    let saved = LEVEL * db_to_gain(-6.0);
+    assert!(
+        main[edit + 3 * MOVE..].iter().all(|&v| near(v, saved)),
+        "{} vs {saved}",
+        main[main.len() - 1]
+    );
+}
+
+/// A patch Fade stopped part way lets go of the patch: a mute after it is heard at once.
+#[test]
+fn a_mute_after_a_patch_fade_is_stopped_is_heard_at_once() {
+    let mut s = two_patch_show(patch_id(), 0, patch_fade_and_reset(40_000, -6.0));
+    start(&mut s, 1);
+    s.run(800);
+    start(&mut s, 2);
+    s.run(2000);
+    s.transport(TransportAction::HardStop { cue: id(2) });
+    s.run(800);
+    let held = *s.channel(0).last().unwrap();
+    assert!(held < LEVEL && held > LEVEL * 0.9, "{held}");
+    let muted = mute_output_0(&mut s, true);
+    s.run(20_000);
+    let main = s.channel(0);
+    assert!(main[muted + MOVE..].iter().all(|&v| v == 0.0));
+}
+
+/// Two Fades of one patch at once, of different levels (the master over 10 000 frames, cue
+/// output 0 over 1000 frames from 5000): the output 0 row does not reach the end of the longer
+/// Fade when the shorter ends, and ends at both by the end of the longer, with no step.
+#[test]
+fn two_fades_of_one_patchs_levels_each_end_on_time() {
+    let mut extra = patch_fade_and_reset(10_000, -12.0);
+    extra.push(patch_output_fade(3, 1000, -6.0));
+    let mut s = two_patch_show(patch_id(), 0, extra);
+    start(&mut s, 1);
+    s.run(800);
+    let at = start(&mut s, 2) as usize;
+    s.run(5000);
+    let b = start(&mut s, 3) as usize;
+    s.run(8000);
+    let main = s.channel(0);
+    let (a_end, b_end) = (db_to_gain(-12.0), db_to_gain(-6.0));
+    let both = LEVEL * a_end * b_end;
+    let at_b_end = main[b + 1000];
+    assert!(at_b_end > both * 1.5, "{at_b_end} vs {both}");
+    assert!(
+        main[at + 10_100..].iter().all(|&v| near(v, both)),
+        "{}",
+        main[at + 10_100]
+    );
+    assert!(max_jump(&main[at..]) <= LEVEL / 1000.0 * 2.0 + 1e-6);
 }

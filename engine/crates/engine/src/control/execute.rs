@@ -315,6 +315,9 @@ impl DocCx<'_> {
                 .patches
                 .ramp_live(self.doc.id, self.doc.model.ws(), patch, changes, at, &ramp);
         self.eng.send_on(at, commands);
+        for (when, later) in self.eng.patches.take_later() {
+            self.eng.send_on(when, later);
+        }
     }
 
     /// Sends the mixer commands and notices of `fx`; queues its deferred feedback; returns its
