@@ -278,7 +278,6 @@ fn edits(ws: &openlab_core::Workspace) -> Vec<(&'static str, Command)> {
                 property: CueProperty::Armed { value: false },
             },
         ),
-        ("drop 200 files", drop_files(ws)),
         (
             "move a cue to the end",
             Command::MoveCue {
@@ -287,6 +286,9 @@ fn edits(ws: &openlab_core::Workspace) -> Vec<(&'static str, Command)> {
             },
         ),
         ("remove a group", Command::RemoveCue { id: group }),
+        // Last: the dropped files are probed over the next ticks, and each probe checks its
+        // cue's plan, which a later edit's count would otherwise take for its own.
+        ("drop 200 files", drop_files(ws)),
     ]
 }
 
