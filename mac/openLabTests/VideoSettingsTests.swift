@@ -4102,7 +4102,7 @@ extension VideoSettingsTests {
                     with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil,
                     characters: "w", charactersIgnoringModifiers: "w", isARepeat: false, keyCode: 13)))
         XCTAssertEqual(tab.selectedPoint, 0)
-        let middle = try canvasColour(editor, 960, 700)
+        let middle = try canvasColour(editor, 700, 700)
         XCTAssertGreaterThan(middle.blueComponent, middle.redComponent + 0.2, "A's blue")
         let corner = try canvasColour(editor, 2, 2)
         XCTAssertGreaterThan(corner.redComponent, 0.8)
