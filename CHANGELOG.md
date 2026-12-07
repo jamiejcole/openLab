@@ -4,6 +4,19 @@
 Each release lists what an operator would notice. Versions follow `MAJOR.MINOR.PATCH`; until 1.0.0 the show-file
 format may change between releases, and openLab is not yet meant for production shows.
 
+## 0.1.0 (beta 3, 2026-12-08)
+
+- Fade and Reset cues can act on an output patch: fade a patch's levels while cues play through it, and reset
+  it to its saved levels. A Cue/Patch pop-up in the inspector, and a key to switch between them.
+- Live fade preview (Tools menu, or a Fade's Preview button): edits to a Fade cue are heard and seen at once on
+  its playing target.
+- A cue's built-in fades follow the place in the file being played, so every pass of a loop or slice fades.
+- The stage editor: a grid with modes and an anchor, a Warping tab (corner pin, mesh warps in Perspective,
+  Linear and Bézier), edge blends between overlapping regions, and stage masks.
+- A workspace can start a cue when it opens and another when it closes.
+- Time & Loops: a play count or an endless loop for a cue with no slices; its time counts through every pass.
+- Several ducks of one cue no longer add up: the deepest one wins.
+
 ## 0.1.0 (beta 2, 2026-12-07)
 
 - Timecode cues: send LTC on an audio output channel at any of the usual frame rates, from a start time to an end
