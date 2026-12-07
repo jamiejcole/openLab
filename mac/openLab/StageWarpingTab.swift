@@ -290,7 +290,9 @@ final class StageWarpingTab: NSObject, NSTextFieldDelegate {
                 index.map { String(format: loc("stageEditor.regionHeading"), RegionColour.letter($0)) }
                 ?? loc("stageEditor.noRegion")
             for c in controls { c.isEnabled = false }
-            for f in [centreXField, centreYField, pointXField, pointYField] { editor.show(f, StageEditorWindowController.dash) }
+            for f in [centreXField, centreYField, pointXField, pointYField] {
+                editor.show(f, StageEditorWindowController.dash)
+            }
             columnsLabel.stringValue = "1"
             rowsLabel.stringValue = "1"
             routeLabel.stringValue = StageEditorWindowController.dash
@@ -520,7 +522,8 @@ final class StageWarpingTab: NSObject, NSTextFieldDelegate {
 
     @objc private func kindChosen() {
         let typed = editor.endTyping()
-        guard let route, let raw = kindPopup.selectedItem?.representedObject as? String, let kind = WarpKind(rawValue: raw),
+        guard let route, let raw = kindPopup.selectedItem?.representedObject as? String,
+            let kind = WarpKind(rawValue: raw),
             kind != self.kind
         else { return }
         let store = editor.store

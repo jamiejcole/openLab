@@ -344,7 +344,9 @@ enum WarpGesture {
     /// Every region's points that sit exactly where a point of another region on the route does,
     /// linked; the regions' other links kept.
     static func linkIdentical(_ warps: [RegionWarp], _ kind: WarpKind) -> [RegionWarp] {
-        func key(_ p: CGPoint) -> [Int] { [Int((p.x * RegionWarp.unit).rounded()), Int((p.y * RegionWarp.unit).rounded())] }
+        func key(_ p: CGPoint) -> [Int] {
+            [Int((p.x * RegionWarp.unit).rounded()), Int((p.y * RegionWarp.unit).rounded())]
+        }
         var owners: [[Int]: Set<Int>] = [:]
         for (n, w) in warps.enumerated() {
             for i in w.editable(kind) { owners[key(w.points[i]), default: []].insert(n) }

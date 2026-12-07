@@ -537,10 +537,12 @@ final class StageEditorWindowController: NSWindowController, NSTextFieldDelegate
             keepBlack: raw["keep_black"] == .bool(true), width: width, height: height, regions: regions,
             routes: routes.map { "\($0.id.raw)\u{0}\(VideoSettingsPane.routeTitle($0, outputs: store.videoOutputs))" },
             selected: selected, guides: guidesState, guided: !guidedRoutes.isEmpty, locked: aspectLock.state == .on,
-            grids: gridEntry?.grids ?? [], shade: gridEntry?.gridShade ?? "dark", warping: tabControl.selectedSegment == 1,
+            grids: gridEntry?.grids ?? [], shade: gridEntry?.gridShade ?? "dark",
+            warping: tabControl.selectedSegment == 1,
             kinds: routes.map { $0.raw["warp"]?.stringValue ?? "" })
         guard state != drawn else { return }
-        let regionsChanged = drawn?.regions.map(\.placing) != state.regions.map(\.placing) || drawn?.routes != state.routes
+        let regionsChanged =
+            drawn?.regions.map(\.placing) != state.regions.map(\.placing) || drawn?.routes != state.routes
         let sizeChanged = drawn?.width != width || drawn?.height != height
         drawn = state
         window?.title = String(format: loc("stageEditor.title"), state.name)
