@@ -348,6 +348,15 @@ pub struct StageEntry {
     /// The shade of the stage's grids (`set_grid_shade`). Absent: `dark`.
     #[serde(default, skip_serializing_if = "is_dark")]
     pub grid_shade: crate::stage_link::GridShade,
+    /// The stage's edge blends are off while any of its grids shows (`set_grid_blends`).
+    /// Absent: `false`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub grid_blends_off: bool,
+    /// Why the stage's mask is not in use (its file missing, unreadable, not an image or too
+    /// large): the stage draws unmasked, or with its last mask while its file is gone. Absent:
+    /// no mask, or the mask is in use.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mask_problem: Option<String>,
 }
 
 fn is_dark(shade: &crate::stage_link::GridShade) -> bool {

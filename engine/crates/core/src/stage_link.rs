@@ -26,7 +26,7 @@ use crate::video_text::{
 use crate::video_timing::{PictureFades, PlanPass, picture_run_ok};
 
 /// The link version both ends speak; a stage host answering another version is not used.
-pub const LINK_VERSION: u32 = 16;
+pub const LINK_VERSION: u32 = 17;
 /// Longest line either end accepts, newline excluded: enough for a `stages` set of
 /// [`MAX_LINK_STAGES`] stages of [`MAX_REGIONS`] regions each whose monitor titles are all
 /// [`MAX_TEXT_BYTES`] long, and [`MAX_LINK_ROUTES`] routes whose display ids and guide names are
@@ -280,6 +280,26 @@ pub struct StageOutput {
     /// the stage is shown on a display) while the operator has it open; `None`: no monitor.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub monitor: Option<String>,
+    /// The curve of its regions' blends, in thousandths ([`crate::MIN_BLEND_GAMMA`] to
+    /// [`crate::MAX_BLEND_GAMMA`]). Absent: the default.
+    #[serde(default = "default_gamma_millis")]
+    pub blend_gamma: u32,
+    /// The absolute path of its mask image; `None`: no mask.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mask: Option<String>,
+}
+
+/// A blend gamma as the link carries it, in thousandths.
+pub fn gamma_millis(gamma: crate::BlendGamma) -> u32 {
+    (gamma.0 * 1000.0).round().clamp(0.0, f64::from(u32::MAX)) as u32
+}
+
+fn default_gamma_millis() -> u32 {
+    gamma_millis(crate::BlendGamma::default())
+}
+
+fn no_blend(widths: &[u32; 4]) -> bool {
+    *widths == [0; 4]
 }
 
 /// One region of a stage as the stage host draws it: a rectangle of the stage, in stage pixels
@@ -294,6 +314,11 @@ pub struct RegionOutput {
     /// Its test grid is shown over the region's place, in this shade; `None`: no grid.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub grid: Option<GridShade>,
+    /// Its blend widths in force (top, left, right, bottom, stage pixels; each at most the side
+    /// it runs across): its edges fade to black across them, shared with the stage's other
+    /// regions where they overlap (`crate::blend_factor`). Absent: no blend.
+    #[serde(default, skip_serializing_if = "no_blend")]
+    pub blend: [u32; 4],
 }
 
 /// The shade of a region's grid lines: `Dark` draws them white (for a dark room), `Light` black.
@@ -392,6 +417,14 @@ pub enum FromStage {
     /// for it again.
     MonitorClosed {
         stage: StageId,
+    },
+    /// The stage's mask as the stage host now has it: `problem` says why the file named could
+    /// not be used (the stage then draws unmasked, or with the last mask read while its file is
+    /// gone); `None`: it is in use. Sent when that changes.
+    MaskStatus {
+        stage: StageId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        problem: Option<String>,
     },
     /// Test support: the answer to `probe`: the frame number read from the barcode, if the
     /// stage shows one, and the colour (RGBA, 0-255) at each point asked for.
@@ -723,6 +756,15 @@ fn check_stages(stages: &[StageOutput], routes: &[RouteOutput]) -> Result<(), Li
         if stage.regions.len() > MAX_REGIONS {
             return Err(LinkError::Invalid("too many regions"));
         }
+        let gamma = f64::from(stage.blend_gamma) / 1000.0;
+        if !crate::BlendGamma(gamma).ok() {
+            return Err(LinkError::Invalid("blend gamma out of range"));
+        }
+        if stage.mask.as_deref().is_some_and(|m| {
+            m.is_empty() || m.len() > MAX_PATH_BYTES || m.chars().any(char::is_control)
+        }) {
+            return Err(LinkError::Invalid("bad mask path"));
+        }
         for r in &stage.regions {
             let inside = r.width >= 1
                 && r.height >= 1
@@ -730,6 +772,10 @@ fn check_stages(stages: &[StageOutput], routes: &[RouteOutput]) -> Result<(), Li
                 && r.y.checked_add(r.height).is_some_and(|e| e <= stage.height);
             if !inside {
                 return Err(LinkError::Invalid("region outside its stage"));
+            }
+            let [top, left, right, bottom] = r.blend;
+            if left > r.width || right > r.width || top > r.height || bottom > r.height {
+                return Err(LinkError::Invalid("edge blend wider than its region"));
             }
             if ids.binary_search(&r.route).is_err() {
                 return Err(LinkError::Invalid("region on an output route not sent"));
@@ -758,6 +804,9 @@ fn check_from_stage(message: &FromStage) -> Result<(), LinkError> {
         FromStage::Log { message, .. } if !message_ok(message) => {
             Err(LinkError::Invalid("bad log message"))
         }
+        FromStage::MaskStatus {
+            problem: Some(why), ..
+        } if !message_ok(why) => Err(LinkError::Invalid("bad mask problem")),
         FromStage::Fonts { checked, missing }
             if checked.len() > MAX_CHECK_FONTS
                 || missing.len() > MAX_CHECK_FONTS
@@ -989,6 +1038,7 @@ mod tests {
 
     fn region_out(n: u128, x: u32, width: u32) -> RegionOutput {
         RegionOutput {
+            blend: [0; 4],
             route: route(n),
             x,
             y: 0,
@@ -996,6 +1046,52 @@ mod tests {
             height: 1080,
             grid: None,
         }
+    }
+
+    /// VID-09 over the link: a blend wider than its region, a gamma out of range and a mask path
+    /// the link cannot carry are refused whole; good ones (and a mask status) round-trip.
+    #[test]
+    fn blends_gamma_and_masks_out_of_range_are_refused() {
+        let set = |blend: [u32; 4], gamma: u32, mask: Option<String>| ToStage::Stages {
+            stages: vec![StageOutput {
+                blend_gamma: gamma,
+                mask,
+                id: stage(1),
+                width: 3400,
+                height: 1080,
+                regions: vec![RegionOutput {
+                    blend,
+                    ..region_out(1, 0, 1920)
+                }],
+                keep_black: true,
+                stack: 0,
+                monitor: None,
+            }],
+            routes: vec![route_out(1, None)],
+        };
+        let good = set([0, 0, 440, 0], 800, Some("/m/oval.png".into()));
+        let line = encode(&good).unwrap();
+        assert_eq!(decode_to_stage(line.as_bytes()).unwrap(), good);
+        for bad in [
+            set([0, 1921, 0, 0], 800, None),
+            set([1081, 0, 0, 0], 800, None),
+            set([0; 4], 99, None),
+            set([0; 4], 5001, None),
+            set([0; 4], 800, Some(String::new())),
+            set([0; 4], 800, Some("a\nb".into())),
+            set([0; 4], 800, Some("/".repeat(MAX_PATH_BYTES + 1))),
+        ] {
+            let line = encode(&bad).unwrap();
+            assert!(decode_to_stage(line.as_bytes()).is_err(), "{line}");
+        }
+        let status = FromStage::MaskStatus {
+            stage: stage(1),
+            problem: Some("the file is missing".into()),
+        };
+        let line = encode(&status).unwrap();
+        assert_eq!(decode_from_stage(line.as_bytes()).unwrap(), status);
+        let line = line.replace("missing", "missing\\u0007");
+        assert!(decode_from_stage(line.as_bytes()).is_err());
     }
 
     #[test]
@@ -1006,6 +1102,8 @@ mod tests {
             },
             ToStage::Stages {
                 stages: vec![StageOutput {
+                    blend_gamma: default_gamma_millis(),
+                    mask: None,
                     id: stage(1),
                     width: 3840,
                     height: 1080,
@@ -1162,11 +1260,14 @@ mod tests {
             .collect();
         let stages: Vec<StageOutput> = (0..MAX_LINK_STAGES as u128)
             .map(|n| StageOutput {
+                blend_gamma: 5000,
+                mask: Some("/".repeat(MAX_PATH_BYTES)),
                 id: stage(n),
                 width: crate::MAX_STAGE_PIXELS,
                 height: crate::MAX_STAGE_PIXELS,
                 regions: (0..MAX_REGIONS as u128)
                     .map(|r| RegionOutput {
+                        blend: [1; 4],
                         route: route(u128::MAX - r),
                         x: crate::MAX_STAGE_PIXELS - 1,
                         y: crate::MAX_STAGE_PIXELS - 1,
@@ -1490,6 +1591,8 @@ mod tests {
         );
         let big = ToStage::Stages {
             stages: vec![StageOutput {
+                blend_gamma: default_gamma_millis(),
+                mask: None,
                 id: stage(1),
                 width: 0,
                 height: 1080,
@@ -1508,6 +1611,8 @@ mod tests {
         for title in ["", "a\u{7}b", &"t".repeat(MAX_TEXT_BYTES + 1)] {
             let titled = ToStage::Stages {
                 stages: vec![StageOutput {
+                    blend_gamma: default_gamma_millis(),
+                    mask: None,
                     id: stage(1),
                     width: 1920,
                     height: 1080,
@@ -1535,6 +1640,8 @@ mod tests {
     fn routes_and_regions_out_of_range_are_refused() {
         let set = |regions: Vec<RegionOutput>, routes: Vec<RouteOutput>| ToStage::Stages {
             stages: vec![StageOutput {
+                blend_gamma: default_gamma_millis(),
+                mask: None,
                 id: stage(1),
                 width: 1920,
                 height: 1080,

@@ -250,6 +250,13 @@ impl Control {
                     self.set_grid_shade(doc, id, stage, shade, to);
                     Flow::Continue
                 }
+                ClientMessage::Request {
+                    id,
+                    request: Request::SetGridBlends { stage, blends },
+                } => {
+                    self.set_grid_blends(doc, id, stage, blends, to);
+                    Flow::Continue
+                }
                 #[cfg(feature = "test-support")]
                 ClientMessage::Request {
                     id,

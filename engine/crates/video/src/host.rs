@@ -3464,10 +3464,15 @@ pub(crate) mod tests {
     pub(crate) fn stage(n: u8, display: Option<&str>, keep_black: bool) -> TestStage {
         TestStage {
             out: StageOutput {
+                blend_gamma: openlab_core::stage_link::gamma_millis(
+                    openlab_core::BlendGamma::default(),
+                ),
+                mask: None,
                 id: id(n),
                 width: 1920,
                 height: 1080,
                 regions: vec![openlab_core::stage_link::RegionOutput {
+                    blend: [0; 4],
                     route: route_id(n),
                     x: 0,
                     y: 0,
@@ -3990,6 +3995,7 @@ pub(crate) mod tests {
 
     fn region(route: u8, x: u32, width: u32) -> openlab_core::stage_link::RegionOutput {
         openlab_core::stage_link::RegionOutput {
+            blend: [0; 4],
             route: route_id(route),
             x,
             y: 0,
@@ -4009,6 +4015,10 @@ pub(crate) mod tests {
     fn split_parts(keep_black: bool) -> (Vec<StageOutput>, Vec<RouteOutput>) {
         (
             vec![StageOutput {
+                blend_gamma: openlab_core::stage_link::gamma_millis(
+                    openlab_core::BlendGamma::default(),
+                ),
+                mask: None,
                 id: id(1),
                 width: 3840,
                 height: 1080,

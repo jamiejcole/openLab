@@ -6,6 +6,7 @@
 //! a new workspace is made; the control thread never waits on it.
 
 use std::collections::{HashMap, HashSet};
+use std::path::Path;
 
 use openlab_core::protocol::{
     ErrorBody, ErrorCode, LogLevel, OkBody, Outcome, RequestId, ResultData, RouteEntry,
@@ -67,6 +68,20 @@ type DocStages = (
 pub(super) struct Grids {
     pub(super) shown: std::collections::BTreeSet<openlab_core::RegionId>,
     pub(super) light: std::collections::BTreeSet<openlab_core::StageId>,
+    /// Stages whose edge blends are off while any of their grids shows (`set_grid_blends`).
+    pub(super) hard: std::collections::BTreeSet<openlab_core::StageId>,
+}
+
+/// The file a stage's mask names, as the link carries it: absolute, at most its path limit, no
+/// control characters. One the link would refuse (it would cost the whole stage set) is not sent:
+/// the stage draws unmasked.
+fn mask_file(mask: Option<&openlab_core::MediaRef>, show_dir: Option<&Path>) -> Option<String> {
+    let path = crate::persist::media_path(mask?, show_dir)?;
+    let text = path.to_str()?;
+    (!text.is_empty()
+        && text.len() <= openlab_core::stage_link::MAX_PATH_BYTES
+        && !text.chars().any(char::is_control))
+    .then(|| text.to_owned())
 }
 
 impl Grids {
@@ -114,6 +129,8 @@ pub(super) struct Stages {
     monitors: HashSet<StageId>,
     /// Counts changes to [`Stages::monitors`].
     monitor_changes: u64,
+    /// Why each stage's mask is not in use, as the stage host last said.
+    mask_problems: HashMap<StageId, String>,
     /// When the control thread last told the supervisor it runs (control clock, ms).
     alive_ms: Option<i64>,
     /// The app asked the stage on the display with the menu bar to stand back
@@ -571,7 +588,19 @@ impl Control {
                     }),
                 });
             }
+            let show_dir = doc.show_path.as_deref().and_then(Path::parent);
             for stage in &ws.stages {
+                let routed = |r: &openlab_core::Region| {
+                    r.route
+                        .is_some_and(|id| ws.routes.iter().any(|x| x.id == id))
+                };
+                // Grids drawn with hard edges (the editor's switch) while any of them shows.
+                let hard = doc.grids.hard.contains(&stage.id)
+                    && stage
+                        .regions
+                        .iter()
+                        .any(|r| doc.grids.shown.contains(&r.id));
+                let blends = openlab_core::blend_widths(&stage.regions, routed);
                 set.stages.push(StageOutput {
                     id: stage.id,
                     width: stage.width,
@@ -580,7 +609,8 @@ impl Control {
                     regions: stage
                         .regions
                         .iter()
-                        .filter_map(|r| {
+                        .zip(&blends)
+                        .filter_map(|(r, blend)| {
                             let route =
                                 r.route.filter(|id| ws.routes.iter().any(|x| x.id == *id))?;
                             Some(RegionOutput {
@@ -594,6 +624,7 @@ impl Control {
                                     .shown
                                     .contains(&r.id)
                                     .then(|| doc.grids.shade(stage.id)),
+                                blend: if hard { [0; 4] } else { *blend },
                             })
                         })
                         .collect(),
@@ -605,6 +636,8 @@ impl Control {
                         .monitors
                         .contains(&stage.id)
                         .then(|| openlab_core::stage_link::link_text(&stage.name, "Stage")),
+                    blend_gamma: openlab_core::stage_link::gamma_millis(stage.blend_gamma),
+                    mask: mask_file(stage.mask.as_ref(), show_dir),
                 });
             }
         }
@@ -748,6 +781,11 @@ impl Control {
                     .filter(|id| doc.grids.shown.contains(id))
                     .collect(),
                 grid_shade: doc.grids.shade(s.id),
+                grid_blends_off: doc.grids.hard.contains(&s.id),
+                mask_problem: s
+                    .mask
+                    .as_ref()
+                    .and_then(|_| self.eng.stages.mask_problems.get(&s.id).cloned()),
             })
             .collect()
     }
@@ -867,6 +905,7 @@ impl Control {
                     self.sync_stages();
                 }
             }
+            StageEvent::MaskStatus { stage, problem } => self.mask_status(stage, problem),
             StageEvent::StoodBack { seq } => self.eng.stood_back(Some(seq)),
             StageEvent::PictureOpened { picture } => {
                 if self.eng.picture_opened(picture) {
@@ -1188,6 +1227,69 @@ impl Control {
         let changed = match shade {
             GridShade::Light => d.grids.light.insert(stage),
             GridShade::Dark => d.grids.light.remove(&stage),
+        };
+        if changed {
+            self.sync_stages();
+        }
+        reply(to, ok(id, None));
+    }
+
+    /// The stage host's word on `stage`'s mask: a problem is a warning in the show log naming
+    /// the stage (the stage draws unmasked, or with its last mask while the file is gone), its
+    /// end an info line; both reach clients in `video_outputs`.
+    fn mask_status(&mut self, stage: StageId, problem: Option<String>) {
+        let name = self.stage_name(stage);
+        match problem {
+            Some(why) => {
+                if self.eng.stages.mask_problems.get(&stage) != Some(&why) {
+                    self.eng.log(
+                        LogLevel::Warn,
+                        format!("the mask of stage '{name}' cannot be used: {why}"),
+                    );
+                    self.eng.stages.mask_problems.insert(stage, why);
+                    self.eng.stages.push_due = true;
+                }
+            }
+            None => {
+                if self.eng.stages.mask_problems.remove(&stage).is_some() {
+                    self.eng.log(
+                        LogLevel::Info,
+                        format!("the mask of stage '{name}' is in use"),
+                    );
+                    self.eng.stages.push_due = true;
+                }
+            }
+        }
+    }
+
+    /// `set_grid_blends`, for doc `doc`: whether `stage`'s blends stay on while a grid shows.
+    pub(super) fn set_grid_blends(
+        &mut self,
+        doc: DocId,
+        id: RequestId,
+        stage: openlab_core::StageId,
+        blends: bool,
+        to: &ReplyTx,
+    ) {
+        let Some(d) = self.docs.iter_mut().find(|d| d.id == doc) else {
+            return reply(
+                to,
+                failed(
+                    id,
+                    ErrorBody::new(ErrorCode::NoWorkspace, "no such workspace"),
+                ),
+            );
+        };
+        if !d.model.ws().stages.iter().any(|s| s.id == stage) {
+            return reply(
+                to,
+                failed(id, ErrorBody::new(ErrorCode::NotFound, "no such stage")),
+            );
+        }
+        let changed = if blends {
+            d.grids.hard.remove(&stage)
+        } else {
+            d.grids.hard.insert(stage)
         };
         if changed {
             self.sync_stages();

@@ -389,6 +389,13 @@ fn all_requests() -> Vec<(&'static str, Request)> {
             },
         ),
         (
+            "set_grid_blends",
+            Request::SetGridBlends {
+                stage: StageId(uuid::Uuid::from_u128(0x80)),
+                blends: false,
+            },
+        ),
+        (
             "set_route_guides",
             Request::SetRouteGuides {
                 routes: vec![
@@ -1258,6 +1265,8 @@ fn fixtures() -> Vec<(String, Sample)> {
                         openlab_core::RegionId(uuid::Uuid::from_u128(0xa1)),
                     ],
                     grid_shade: openlab_core::stage_link::GridShade::Light,
+                    grid_blends_off: true,
+                    mask_problem: Some("the file is missing".into()),
                 },
                 StageEntry {
                     stage: StageId(uuid::Uuid::from_u128(0x81)),
@@ -1265,6 +1274,8 @@ fn fixtures() -> Vec<(String, Sample)> {
                     monitor: false,
                     grids: vec![],
                     grid_shade: openlab_core::stage_link::GridShade::Dark,
+                    grid_blends_off: false,
+                    mask_problem: None,
                 },
             ],
         }),
@@ -2029,6 +2040,8 @@ fn fixtures() -> Vec<(String, Sample)> {
                         },
                     ],
                     stages: vec![StageEntry {
+                        grid_blends_off: false,
+                        mask_problem: None,
                         stage: StageId(uuid::Uuid::from_u128(0x80)),
                         panicked: false,
                         monitor: false,
@@ -2601,7 +2614,7 @@ fn every_message_type_and_variant_has_a_fixture() {
         }
     }
     assert_eq!(all_actions().len(), 25);
-    assert_eq!(all_requests().len(), 38);
+    assert_eq!(all_requests().len(), 39);
 }
 
 #[test]

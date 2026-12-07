@@ -524,6 +524,13 @@ pub enum Request {
         stage: StageId,
         shade: crate::stage_link::GridShade,
     },
+    /// Whether `stage`'s edge blends are drawn while any of its grids shows (`blends`, the
+    /// default) or turned off then, so the grids line up with hard edges. A view aid like the
+    /// grids, not saved. Answers `ok` or `not_found`. Workspace-bound.
+    SetGridBlends {
+        stage: StageId,
+        blends: bool,
+    },
     /// How long the sequence that starts at `cue` lasts: its pre-waits and actions through its
     /// auto-continue and auto-follow chain, as a run would time them (what the `load` transport
     /// action's negative time counts back from), for the Load to Time bar's slider. Answers

@@ -15,6 +15,7 @@ use crate::media_path::{
 };
 use crate::model::{CueId, Workspace};
 use crate::tree::walk_mut;
+use crate::video::StageProperty;
 
 /// How media paths are stored in this workspace.
 #[derive(Clone, Copy, Debug)]
@@ -144,6 +145,16 @@ impl Command {
                 paths.store_property(&mut property);
                 Self::BatchSet { ids, property }
             }
+            // A stage's mask is a media path too: stored as a cue's file is.
+            Self::SetStageProperty {
+                id,
+                property: StageProperty::Mask { value: Some(mask) },
+            } if !mask.as_str().is_empty() => Self::SetStageProperty {
+                id,
+                property: StageProperty::Mask {
+                    value: Some(paths.store(&mask)),
+                },
+            },
             Self::SetWorkspaceSetting { setting } => limit_change(workspace, setting),
             Self::Transaction { commands } => {
                 let mut prepared = Vec::with_capacity(commands.len());

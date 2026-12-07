@@ -10376,6 +10376,7 @@ fn regioned_stage(width: u32, regions: &[(u32, u32, Option<u128>)]) -> Stage {
             y: 0,
             width: w,
             height: 1080,
+            blend: Default::default(),
         })
         .collect();
     stage

@@ -1625,6 +1625,7 @@ fn request_name(r: &Request) -> &'static str {
         Request::SetRouteGuides { .. } => "set_route_guides",
         Request::SetRegionGrids { .. } => "set_region_grids",
         Request::SetGridShade { .. } => "set_grid_shade",
+        Request::SetGridBlends { .. } => "set_grid_blends",
         #[cfg(feature = "test-support")]
         Request::StageTestCard { .. } => "stage_test_card",
         #[cfg(feature = "test-support")]
