@@ -8,6 +8,11 @@ struct RegionRow: Equatable {
     var id: ModelID
     var route: ModelID?
     var bounds: RegionBounds
+    /// Its warp as the model holds it (docs/file-format.md §4.8); nil when unwarped.
+    var warp: JSONValue? = nil
+
+    /// Where it is and where it goes, without its warp: what the region table is drawn from.
+    var placing: [String] { [id.raw, route?.raw ?? "", "\(bounds)"] }
 
     /// A stage's regions as the model holds them (docs/file-format.md §4.8).
     static func of(_ stage: ModelObject) -> [RegionRow] {
@@ -16,7 +21,8 @@ struct RegionRow: Equatable {
             let n = { (key: String) in Int(r[key]?.doubleValue ?? 0) }
             return RegionRow(
                 id: ModelID(id), route: r["route"]?.stringValue.map { ModelID($0) },
-                bounds: RegionBounds(x: n("x"), y: n("y"), width: n("width"), height: n("height")))
+                bounds: RegionBounds(x: n("x"), y: n("y"), width: n("width"), height: n("height")),
+                warp: r["warp"].flatMap { $0 == .null ? nil : $0 })
         }
     }
 }
@@ -98,6 +104,14 @@ final class StageEditorWindowController: NSWindowController, NSTextFieldDelegate
     let lowerLeftYField = NSTextField()
     let upperRightXLabel = NSTextField(labelWithString: "")
     let upperRightYLabel = NSTextField(labelWithString: "")
+    /// Layout or Warping: what the box beside the table, the row under it and the canvas show.
+    let tabControl = NSSegmentedControl(
+        labels: [loc("stageEditor.tab.layout"), loc("stageEditor.tab.warping")], trackingMode: .selectOne,
+        target: nil, action: nil)
+    /// The Warping tab's controls and canvas.
+    private(set) lazy var warping = StageWarpingTab(editor: self)
+    private var regionBox = NSBox()
+    private var regionTools = NSStackView()
     let canvas = StageCanvasView()
     let canvasScroll = NSScrollView()
     /// Fit, or a scale of the stage's pixels in points.
@@ -142,6 +156,8 @@ final class StageEditorWindowController: NSWindowController, NSTextFieldDelegate
         var locked: Bool
         var grids: [ModelID]
         var shade: String
+        var warping: Bool
+        var kinds: [String]
     }
 
     static let minSize = NSSize(width: 620, height: 480)
@@ -166,10 +182,12 @@ final class StageEditorWindowController: NSWindowController, NSTextFieldDelegate
         window.center()
         subs.append(store.$model.sink { [weak self] _ in self?.renderSoon() })
         subs.append(store.$videoOutputs.sink { [weak self] _ in self?.renderSoon() })
-        canvasScroll.contentView.postsFrameChangedNotifications = true
-        NotificationCenter.default.publisher(for: NSView.frameDidChangeNotification, object: canvasScroll.contentView)
-            .sink { [weak self] _ in MainActor.assumeIsolated { self?.layoutCanvas() } }
-            .store(in: &subs)
+        for scroll in [canvasScroll, warping.scroll] {
+            scroll.contentView.postsFrameChangedNotifications = true
+            NotificationCenter.default.publisher(for: NSView.frameDidChangeNotification, object: scroll.contentView)
+                .sink { [weak self] _ in MainActor.assumeIsolated { self?.layoutCanvas() } }
+                .store(in: &subs)
+        }
         render()
     }
 
@@ -321,7 +339,6 @@ final class StageEditorWindowController: NSWindowController, NSTextFieldDelegate
         boxStack.alignment = .leading
         boxStack.spacing = 10
         boxStack.edgeInsets = NSEdgeInsets(top: 8, left: 10, bottom: 10, right: 10)
-        let regionBox = NSBox()
         regionBox.boxType = .custom
         regionBox.cornerRadius = 6
         regionBox.borderWidth = 1
@@ -333,10 +350,17 @@ final class StageEditorWindowController: NSWindowController, NSTextFieldDelegate
         // The box keeps its own width; the table takes the rest of the row, as QLab 5's does.
         regionBox.widthAnchor.constraint(equalToConstant: Self.regionBoxWidth).isActive = true
         regionBox.setContentCompressionResistancePriority(.required, for: .horizontal)
-        let middle = NSStackView(views: [listScroll, regionBox])
+        let middle = NSStackView(views: [listScroll, regionBox, warping.box])
         middle.alignment = .top
         middle.spacing = 12
         listScroll.heightAnchor.constraint(equalTo: regionBox.heightAnchor).isActive = true
+        warping.box.heightAnchor.constraint(equalTo: regionBox.heightAnchor).isActive = true
+        tabControl.setAX("\(Self.id)-tabs", label: loc("stageEditor.tabs"))
+        tabControl.selectedSegment = 0
+        tabControl.setWidth(130, forSegment: 0)
+        tabControl.setWidth(130, forSegment: 1)
+        tabControl.target = self
+        tabControl.action = #selector(tabChosen)
 
         newRegionPopup.setAX("\(Self.id)-new-region", label: loc("stageEditor.newRegion"))
         small(newRegionPopup)
@@ -396,7 +420,10 @@ final class StageEditorWindowController: NSWindowController, NSTextFieldDelegate
         scalePopup.setContentHuggingPriority(.required, for: .horizontal)
         scalePopup.setContentCompressionResistancePriority(.required, for: .horizontal)
         let foot = NSStackView(views: [gridOptionsButton, guidesCheck])
+        foot.addView(warping.guidesLabel, in: .trailing)
+        foot.addView(warping.guidesPopup, in: .trailing)
         foot.addView(scalePopup, in: .trailing)
+        foot.setCustomSpacing(4, after: warping.guidesLabel)
         foot.spacing = 12
 
         messageLabel.setAX("\(Self.id)-message")
@@ -406,30 +433,35 @@ final class StageEditorWindowController: NSWindowController, NSTextFieldDelegate
         divider.boxType = .separator
         let footDivider = NSBox()
         footDivider.boxType = .separator
-        let regionTools = NSStackView(views: [newRegionPopup, modeControl])
+        regionTools.setViews([newRegionPopup, modeControl], in: .leading)
         regionTools.spacing = 10
         let stack = NSStackView(views: [
-            nameRow, sizeRow, divider, middle, regionTools, canvasScroll, messageLabel, footDivider, foot,
+            nameRow, sizeRow, tabControl, divider, middle, regionTools, warping.tools, canvasScroll, warping.scroll,
+            messageLabel, footDivider, foot,
         ])
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 10
         stack.edgeInsets = NSEdgeInsets(top: 14, left: 16, bottom: 10, right: 16)
         stack.setCustomSpacing(0, after: canvasScroll)
+        stack.setCustomSpacing(0, after: warping.scroll)
+        stack.setCustomSpacing(0, after: tabControl)
         stack.setCustomSpacing(4, after: messageLabel)
-        for v in [nameRow, divider, middle, footDivider, foot] {
+        for v in [nameRow, divider, middle, warping.tools, footDivider, foot] {
             v.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -32).isActive = true
         }
         // The canvas runs to the window's sides, as a stage editor's does.
         canvasScroll.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+        warping.scroll.widthAnchor.constraint(equalTo: stack.widthAnchor).isActive = true
+        showTab(warping: false)
         messageLabel.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -32).isActive = true
         return stack
     }
 
     // MARK: Drawing
 
-    private var stage: ModelObject? { store.model?.stages.first { $0.id == stageID } }
-    private var routes: [ModelObject] { store.model?.routes ?? [] }
+    var stage: ModelObject? { store.model?.stages.first { $0.id == stageID } }
+    var routes: [ModelObject] { store.model?.routes ?? [] }
 
     /// The regions as the model holds them now.
     var regions: [RegionRow] { stage.map(RegionRow.of) ?? [] }
@@ -505,9 +537,10 @@ final class StageEditorWindowController: NSWindowController, NSTextFieldDelegate
             keepBlack: raw["keep_black"] == .bool(true), width: width, height: height, regions: regions,
             routes: routes.map { "\($0.id.raw)\u{0}\(VideoSettingsPane.routeTitle($0, outputs: store.videoOutputs))" },
             selected: selected, guides: guidesState, guided: !guidedRoutes.isEmpty, locked: aspectLock.state == .on,
-            grids: gridEntry?.grids ?? [], shade: gridEntry?.gridShade ?? "dark")
+            grids: gridEntry?.grids ?? [], shade: gridEntry?.gridShade ?? "dark", warping: tabControl.selectedSegment == 1,
+            kinds: routes.map { $0.raw["warp"]?.stringValue ?? "" })
         guard state != drawn else { return }
-        let regionsChanged = drawn?.regions != state.regions || drawn?.routes != state.routes
+        let regionsChanged = drawn?.regions.map(\.placing) != state.regions.map(\.placing) || drawn?.routes != state.routes
         let sizeChanged = drawn?.width != width || drawn?.height != height
         drawn = state
         window?.title = String(format: loc("stageEditor.title"), state.name)
@@ -584,7 +617,13 @@ final class StageEditorWindowController: NSWindowController, NSTextFieldDelegate
             setMode(drawing: regions.isEmpty)
         }
         canvas.selected = index
-        if sizeChanged { layoutCanvas() }
+        if state.warping {
+            warping.render(regions: regions, selected: index)
+            // The route shown, or its size, may have changed: the canvas is sized for it.
+            layoutCanvas()
+        } else if sizeChanged {
+            layoutCanvas()
+        }
     }
 
     /// What an empty region field shows.
@@ -592,7 +631,7 @@ final class StageEditorWindowController: NSWindowController, NSTextFieldDelegate
 
     /// Shows `text` in `field` unless the operator has typed something else there and not
     /// committed it.
-    private func show(_ field: NSTextField, _ text: String) {
+    func show(_ field: NSTextField, _ text: String) {
         let key = ObjectIdentifier(field)
         if let editor = field.currentEditor(), editor.string != drawnText[key] { return }
         field.stringValue = text
@@ -717,17 +756,39 @@ final class StageEditorWindowController: NSWindowController, NSTextFieldDelegate
     /// Sizes the canvas in its scroll view: the whole room when fitted, else the stage at the
     /// chosen scale (a stage pixel is that percent of a point) with its margin, scrolled when larger.
     func layoutCanvas() {
-        let room = canvasScroll.contentView.bounds.size
+        let warpingShown = tabControl.selectedSegment == 1
+        let scroll = warpingShown ? warping.scroll : canvasScroll
+        let view: NSView = warpingShown ? warping.canvas : canvas
+        let room = scroll.contentView.bounds.size
         guard let p = canvasScale else {
-            canvas.frame = NSRect(origin: .zero, size: room)
+            view.frame = NSRect(origin: .zero, size: room)
             return
         }
-        let (w, h) = stageSize
-        let m = StageCanvasView.margin * 2
+        let (w, h) =
+            warpingShown
+            ? (Int(warping.canvas.routeSize.width), Int(warping.canvas.routeSize.height)) : stageSize
+        let m = (warpingShown ? WarpCanvasView.margin : StageCanvasView.margin) * 2
         let size = NSSize(
             width: max(room.width, (CGFloat(w) * CGFloat(p) / 100).rounded() + m),
             height: max(room.height, (CGFloat(h) * CGFloat(p) / 100).rounded() + m))
-        canvas.frame = NSRect(origin: .zero, size: size)
+        view.frame = NSRect(origin: .zero, size: size)
+    }
+
+    /// Which tab shows: Layout's box, tools and canvas, or Warping's.
+    func showTab(warping on: Bool) {
+        tabControl.selectedSegment = on ? 1 : 0
+        for v in [regionBox, regionTools, canvasScroll] as [NSView] { v.isHidden = on }
+        for v in [warping.box, warping.tools, warping.scroll, warping.guidesLabel, warping.guidesPopup] as [NSView] {
+            v.isHidden = !on
+        }
+    }
+
+    @objc func tabChosen() {
+        endTyping()
+        showTab(warping: tabControl.selectedSegment == 1)
+        window?.contentView?.layoutSubtreeIfNeeded()
+        redraw()
+        layoutCanvas()
     }
 
     /// A region's lower-left and upper-right corners measured from the stage's centre, x to the
@@ -752,7 +813,10 @@ final class StageEditorWindowController: NSWindowController, NSTextFieldDelegate
     private func closeGone() {
         seenStage = false
         resizeDialog?.cancel()
-        for f in [nameField, layerField, regionWidthField, regionHeightField, lowerLeftXField, lowerLeftYField] {
+        for f in [
+            nameField, layerField, regionWidthField, regionHeightField, lowerLeftXField, lowerLeftYField,
+            warping.centreXField, warping.centreYField, warping.pointXField, warping.pointYField,
+        ] {
             f.abortEditing()
         }
         close()
@@ -760,6 +824,24 @@ final class StageEditorWindowController: NSWindowController, NSTextFieldDelegate
     }
 
     // MARK: Selecting
+
+    /// Selects region `index` (the Layout and Warping canvases and the table).
+    func selectRegion(index: Int) { select(index: index) }
+
+    /// Draws every control again from the model.
+    func redraw() {
+        drawn = nil
+        render()
+    }
+
+    /// Whether a field's text was changed since it was drawn (so its end commits it); either way
+    /// it is no longer being typed in.
+    func committed(_ field: NSTextField) -> Bool {
+        let key = ObjectIdentifier(field)
+        let unchanged = field.stringValue == drawnText[key]
+        drawnText[key] = field.stringValue
+        return !unchanged && stage != nil
+    }
 
     private func select(index: Int) {
         let regions = self.regions
@@ -772,7 +854,7 @@ final class StageEditorWindowController: NSWindowController, NSTextFieldDelegate
     /// Ends the typing in a field, which commits it (before what the operator clicked next).
     /// True when typing ended: that edit's reason, if refused, must stand.
     @discardableResult
-    private func endTyping() -> Bool {
+    func endTyping() -> Bool {
         guard window?.firstResponder is NSText else { return false }
         window?.makeFirstResponder(nil)
         return true
@@ -784,11 +866,12 @@ final class StageEditorWindowController: NSWindowController, NSTextFieldDelegate
         layoutCanvas()
         if canvasScale != nil {
             // The stage's centre in view, as a zoom does.
-            let room = canvasScroll.contentView.bounds.size
-            canvas.scroll(
+            let warpingShown = tabControl.selectedSegment == 1
+            let view: NSView = warpingShown ? warping.canvas : canvas
+            let room = (warpingShown ? warping.scroll : canvasScroll).contentView.bounds.size
+            view.scroll(
                 NSPoint(
-                    x: max(0, (canvas.frame.width - room.width) / 2), y: max(0, (canvas.frame.height - room.height) / 2)
-                ))
+                    x: max(0, (view.frame.width - room.width) / 2), y: max(0, (view.frame.height - room.height) / 2)))
         }
     }
 
@@ -802,7 +885,7 @@ final class StageEditorWindowController: NSWindowController, NSTextFieldDelegate
     /// Runs `edit` after the edits before it; a refusal shows why, and every field shows the
     /// model's value again. `typed` is true for a click that ended typing: the typed value's
     /// reason (shown now, or on its way from the engine) is not cleared by the click's edit.
-    private func edit(after typed: Bool = false, _ body: @escaping @MainActor () async -> Result<OkBody, EngineError>) {
+    func edit(after typed: Bool = false, _ body: @escaping @MainActor () async -> Result<OkBody, EngineError>) {
         if !typed { messageLabel.stringValue = "" }
         let previous = editing
         editing = Task { [weak self] in
@@ -819,7 +902,7 @@ final class StageEditorWindowController: NSWindowController, NSTextFieldDelegate
     }
 
     /// Refuses a value here: says why and shows the model's values again.
-    private func refuse(_ reason: String) {
+    func refuse(_ reason: String) {
         messageLabel.stringValue = reason
         drawn = nil
         render()
