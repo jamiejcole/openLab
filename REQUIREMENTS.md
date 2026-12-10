@@ -58,7 +58,7 @@ This is the master list. Scope for each release (starting with v0.0.1) is chosen
 - [x] **WS-01** `v0.0.1` A workspace is a single document containing cue lists, carts, patches, settings and references to media.
 - [x] **WS-02** `v0.0.1` New / Open / Save / Save As / Close; multiple workspaces open at once (no Revert, as QLab 5).
 - [x] **WS-03** `v0.0.1` Media referenced by relative path when inside the workspace folder, absolute otherwise; relink missing media (single and batch "find in folder").
-- [ ] **WS-04** "Bundle workspace": copy workspace + all referenced media into one self-contained folder for transport between machines.
+- [x] **WS-04** "Bundle workspace": copy workspace + all referenced media into one self-contained folder for transport between machines.
 - [ ] **WS-05** Workspace templates (start a new show from a saved template).
 - [x] **WS-06** `v0.0.1` Per-workspace settings (patches, MIDI/OSC config, hotkeys, defaults) travel with the file; per-machine settings (device names, window layout) do not.
 - [x] **WS-07** `v0.0.1` Device patch mapping: a workspace refers to logical outputs; on a different machine the operator maps them to physical devices once.
@@ -76,7 +76,7 @@ This is the master list. Scope for each release (starting with v0.0.1) is chosen
 - [ ] **CL-04** `v0.0.3` Carts: grid of cues fired directly by click/hotkey/trigger, independent of the playhead. Configurable grid size.
 - [x] **CL-05** `v0.0.1` Cue list / cart switching via tabs or sidebar.
 - [x] **CL-06** `v0.0.1` Playhead visibly distinct; "standing by" cue shown large with name and notes.
-- [ ] **CL-07** `v0.0.2` Open a cue list in a new window (sidebar button and context menu; a second window on the same workspace), as QLab 5.
+- [x] **CL-07** `v0.0.2` Open a cue list in a new window (sidebar button and context menu; a second window on the same workspace), as QLab 5.
 
 ---
 
@@ -99,9 +99,9 @@ This is the master list. Scope for each release (starting with v0.0.1) is chosen
 ### 5.1 Media
 - [x] **CT-01** `v0.0.1` **Audio** — plays an audio file through the routing matrix (see §7).
 - [ ] **CT-02** `v0.0.3` **Mic** — routes live audio input(s) through the matrix with levels/fades/effects.
-- [ ] **CT-03** `v0.0.2` **Video** — plays a video file or still image to a video surface (see §8).
+- [x] **CT-03** `v0.0.2` **Video** — plays a video file or still image to a video surface (see §8).
 - [ ] **CT-04** **Camera** — displays a live video input on a surface.
-- [ ] **CT-05** **Text** — renders styled text to a video surface.
+- [x] **CT-05** **Text** — renders styled text to a video surface.
 - ~~**CT-06** **Light** — sets lighting levels with a fade time (see §9).~~ *(retired: lighting deferred)*
 
 ### 5.2 Control
@@ -113,7 +113,7 @@ This is the master list. Scope for each release (starting with v0.0.1) is chosen
 - [x] **CT-15** `v0.0.1` **Reset** — resets target to its saved state.
 - [x] **CT-16** `v0.0.1` **Devamp** — exits the current loop of a target at the end of the loop, optionally starting the next cue.
 - [x] **CT-17** `v0.0.1` **GoTo** — moves the playhead to the target (optionally and GO).
-- [ ] **CT-18** **Target** — changes another cue's target at run time.
+- [x] **CT-18** **Target** — changes another cue's target at run time.
 - [x] **CT-19** `v0.0.1` **Arm / Disarm** — arms or disarms a target.
 - [x] **CT-20** `v0.0.1` **Wait** — does nothing for its duration (used for timing in sequences).
 - [x] **CT-21** `v0.0.1` **Memo** — does nothing; notes for the operator.
@@ -124,7 +124,7 @@ This is the master list. Scope for each release (starting with v0.0.1) is chosen
 - [x] **CT-30** `v0.0.1` **Network** — sends OSC (UDP/TCP) or raw UDP/TCP string messages to a configured destination; parameter fades for OSC values.
 - [ ] **CT-31** **MIDI** — sends note, CC, program change, pitch bend, SysEx, MIDI Show Control (MSC) messages; CC fades.
 - [ ] **CT-32** **MIDI File** — plays a Standard MIDI File to a MIDI output, synced to the cue clock.
-- [ ] **CT-33** **Timecode** — generates LTC (via audio output) or MTC (via MIDI) at a chosen frame rate and start time.
+- [x] **CT-33** **Timecode** — generates LTC (via audio output) or MTC (via MIDI) at a chosen frame rate and start time.
 
 ---
 
@@ -146,7 +146,7 @@ This is the master list. Scope for each release (starting with v0.0.1) is chosen
 
 ## 7. Audio Engine
 - [x] **AUD-01** `v0.0.1` Device back-ends: CoreAudio (macOS); WASAPI and ASIO (Windows).
-- [ ] **AUD-02** `v0.0.2` Multiple simultaneous output devices (a device per output patch, as QLab 5); aggregate/device-sync guidance where clocks differ.
+- [x] **AUD-02** `v0.0.2` Multiple simultaneous output devices (a device per output patch, as QLab 5); aggregate/device-sync guidance where clocks differ.
 - [x] **AUD-03** `v0.0.1` Arbitrary channel counts (at least 64 outputs per device).
 - [x] **AUD-04** `v0.0.1` File formats: WAV, AIFF, FLAC, MP3, AAC/M4A, OGG; 16/24/32-bit int and float; any common sample rate with high-quality resampling to the device rate.
 - [x] **AUD-05** `v0.0.1` Stream from disk with read-ahead buffering; optional preload-to-RAM per cue for short or critical files.
@@ -165,7 +165,7 @@ This is the master list. Scope for each release (starting with v0.0.1) is chosen
 - ~~**AUD-18** Output protection: optional brick-wall limiter per output.~~ *(retired: not required)*
 - [x] **AUD-19** `v0.0.1` Metering: peak meters beside the faders in the cue's levels and trim tabs and in the patch editor, as QLab 5; none in the Active Cues panel or the cue list.
 - [ ] **AUD-20** `v0.0.3` Live input (Mic cues) with selectable input device/channels and low-latency monitoring.
-- [ ] **AUD-21** `v0.0.2` Configurable audio buffer size per machine (app preferences, Hardware). ~~Sample-rate chooser and latency readout~~ *(dropped 2026-10-29: QLab 5 has no equivalent; the rate comes from the device.)*
+- [x] **AUD-21** `v0.0.2` Configurable audio buffer size per machine (app preferences, Hardware). ~~Sample-rate chooser and latency readout~~ *(dropped 2026-10-29: QLab 5 has no equivalent; the rate comes from the device.)*
 
 ---
 
@@ -173,8 +173,8 @@ This is the master list. Scope for each release (starting with v0.0.1) is chosen
 - [ ] **VID-01** `v0.0.2` Video surfaces: named outputs mapped to one or more displays; windowed mode for editing.
 - [ ] **VID-02** `v0.0.2` Multi-display output; multiple surfaces per display.
 - [ ] **VID-03** `v0.0.2` Codecs: H.264, HEVC, ProRes, HAP (and HAP variants); still images (PNG, JPEG, TIFF); hardware decode where available.
-- [ ] **VID-04** `v0.0.2` Per-cue geometry: position, scale, rotation, crop, opacity, layer order, blend mode.
-- [ ] **VID-05** `v0.0.2` Fades of opacity and geometry via Fade cues; integrated fade-in/out.
+- [x] **VID-04** `v0.0.2` Per-cue geometry: position, scale, rotation, crop, opacity, layer order, blend mode.
+- [x] **VID-05** `v0.0.2` Fades of opacity and geometry via Fade cues; integrated fade-in/out.
 - [ ] **VID-06** `v0.0.2` Video audio track routed through the audio engine, frame-synced.
 - [ ] **VID-07** `v0.0.2` Loop, trim, playback rate, hold last frame.
 - [ ] **VID-08** Corner-pin / keystone correction per surface.
@@ -204,9 +204,9 @@ Lighting is out of scope until further notice. Items kept for reference only.
 - [ ] **TRG-02** `v0.0.3` MIDI input triggers: note, CC, program change, MSC; per-cue and global (GO/Stop via MIDI).
 - [x] **TRG-03** `v0.0.1` OSC input triggers: per-cue and global.
 - [ ] **TRG-04** Timecode input (LTC via audio, MTC via MIDI) triggering cues at specific timecode values; chase/freewheel handling for dropouts.
-- [ ] **TRG-05** Wall-clock triggers (time of day, with day-of-week).
+- [x] **TRG-05** Wall-clock triggers (time of day, with day-of-week).
 - [ ] **TRG-06** Generic USB/HID controllers (foot pedals, Stream Deck via Companion) through MIDI/OSC/hotkey mapping.
-- [ ] **TRG-07** `v0.0.2` The key map includes QLab 5's cue-editing keys column: edit number, name, notes, target, cycle target type, pre-wait, action duration, post-wait, cycle continue mode, flag/unflag; plus Preview Selected as remappable; Esc and double-Esc shown read-only.
+- [x] **TRG-07** `v0.0.2` The key map includes QLab 5's cue-editing keys column: edit number, name, notes, target, cycle target type, pre-wait, action duration, post-wait, cycle continue mode, flag/unflag; plus Preview Selected as remappable; Esc and double-Esc shown read-only.
 
 ---
 
@@ -239,7 +239,7 @@ Lighting is out of scope until further notice. Items kept for reference only.
 - [x] **ED-03** `v0.0.1` Drag to reorder cues, move into/out of groups, drop onto a cue to set its target.
 - [x] **ED-04** `v0.0.1` Multi-select with batch editing of shared properties.
 - [x] **ED-05** `v0.0.1` Cut / copy / paste / duplicate cues, including across workspaces.
-- [ ] **ED-06** `v0.0.2` Paste properties (selectively) from one cue to others.
+- [x] **ED-06** `v0.0.2` Paste properties (selectively) from one cue to others.
 - [x] **ED-07** `v0.0.1` Unlimited undo/redo covering every edit, including routing and settings.
 - [x] **ED-08** `v0.0.1` Auto-numbering on cue creation (configurable start/increment) and bulk renumber.
 - [x] **ED-09** `v0.0.1` Find bar (by name, number, notes, type, file): found count, previous/next, select found. ~~Find-and-replace~~ *(dropped 2026-10-29: QLab 5 has none.)*
@@ -274,7 +274,7 @@ Lighting is out of scope until further notice. Items kept for reference only.
 ## 17. Preferences & UI
 - [x] **UI-01** `v0.0.1` Settings split as in QLab 5. Application preferences (per machine): launch behaviour, autosave interval, audio devices and buffer size. Workspace settings (travel with the show file, WS-06): GO protection, Panic time, backups, output patches and dB limits, hotkeys. ~~Theme~~ *(dropped 2026-10-29: QLab 5 has no theme control.)*
 - [x] **UI-02** `v0.0.1` Resizable, dockable panels; layouts saved per machine.
-- [ ] **UI-03** `v0.0.2` UI scaling / font size for small laptop screens and high-DPI displays.
+- [x] **UI-03** `v0.0.2` UI scaling / font size for small laptop screens and high-DPI displays.
 - [x] **UI-04** `v0.0.1` Cue state is never conveyed by colour alone (icon/shape too) — colour-blind safe. A cue colour is a row highlight only, as in QLab; it is not a state.
 - [ ] **UI-05** Basic screen-reader support (VoiceOver / Narrator) for core list and transport controls.
 - [x] **UI-06** `v0.0.1` UI text externalised for future localisation.
@@ -305,7 +305,7 @@ Lighting is out of scope until further notice. Items kept for reference only.
 
 ## 20. Documentation
 - [x] **DOC-01** `v0.0.1` User manual (getting started, every cue type, show-day checklist).
-- [ ] **DOC-02** `v0.0.2` OSC API reference, written for end users.
+- [x] **DOC-02** `v0.0.2` OSC API reference, written for end users.
 - [x] **DOC-03** `v0.0.1` Workspace file format specification.
 - [x] **DOC-04** `v0.0.1` Contributor guide (build, architecture, testing rules).
 
@@ -349,5 +349,8 @@ Scope decided by the user on 2026-11-13; the work is the open issues of the `v0.
 - **Video:** Video cues (video files and stills), stages each sent to a chosen display, geometry, opacity and geometry fades (CT-10 video part), the video's audio through the audio engine, black when idle, a stage monitor window.
 - **VID-01 / VID-02** a stage is one region on one display; stages spanning several displays, masks and warping are later.
 - **VID-04** no blend modes (they sit with video effects, VID-10).
-- **VID-07** no playback rate (with AUD-13, v0.0.3).
+- **VID-07** no playback rate (with AUD-13: #892).
+- **CT-33** LTC through an audio output only; MTC needs MIDI, which is not built (checked 2026-12-10).
+- **AUD-02** a device per patch; no written guidance on aggregate devices or clocks that differ (checked 2026-12-10).
+- **WS-04** as QLab 5, which has no separate bundle command: media is copied into the show folder on demand, and that folder travels whole (checked 2026-12-10).
 - **Not in v0.0.2:** Camera and Text cues, NDI, Syphon, video effects, edge blending; cue templates, carts, Mic cues, MIDI triggers, the group timeline view and playback rate are v0.0.3.
