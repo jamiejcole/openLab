@@ -5685,7 +5685,10 @@ fn a_cue_template_with_a_cues_id_still_saves() {
     let mut ws = workspace(vec![memo(2)]);
     let mut history = History::new();
     history
-        .execute(&mut ws, set_template("memo", Some(template_of(CueKind::Memo, 2))))
+        .execute(
+            &mut ws,
+            set_template("memo", Some(template_of(CueKind::Memo, 2))),
+        )
         .unwrap();
     history
         .execute(
