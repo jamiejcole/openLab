@@ -68,6 +68,7 @@ fn workspace(cues: Vec<Cue>) -> Workspace {
             open_cue_on: false,
             close_cue: None,
             close_cue_on: false,
+            cue_templates: Default::default(),
         },
         patches: vec![],
         network_patches: vec![],

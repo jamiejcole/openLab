@@ -19,6 +19,7 @@
 mod numbers;
 mod properties;
 mod structure;
+pub(crate) mod templates;
 
 use std::collections::{HashMap, HashSet};
 
@@ -45,6 +46,7 @@ pub use numbers::next_auto_number;
 
 use numbers::{next_number, renumber, set_numbers};
 use properties::{batch_set, set_property};
+use templates::{set_template, set_template_property};
 use structure::{Taken, insert, position_of, relocate, remove};
 
 /// What undoes a command. Applying it gives the command that redoes the original.
@@ -387,6 +389,21 @@ pub enum Command {
     SetCueListNumber {
         id: CueListId,
         number: Option<String>,
+    },
+    /// Sets the template of one cue type (CUE-10) to `template`, or back to the app's built-in
+    /// default (`None`). `kind` is a cue type name (`audio`, `go_to`, ...); the template is a cue of
+    /// that type with no number, no hotkey and, for a Group, no children, judged as a cue of the
+    /// type is. Cues already made are not changed. Its inverse is this command with the old one.
+    SetCueTemplate {
+        kind: String,
+        #[serde(default)]
+        template: Option<Box<Cue>>,
+    },
+    /// One property of the template of `kind`, which must be set already: the edit
+    /// `SetCueProperty` makes of a cue, judged as it is. Its inverse is a `SetCueTemplate`.
+    SetCueTemplateProperty {
+        kind: String,
+        property: CueProperty,
     },
     /// Renames the workspace: the show title (`name` of the settings upsert), not the file.
     RenameWorkspace {
@@ -781,6 +798,12 @@ fn single(ws: &mut Workspace, command: Command, restoring: bool) -> Result<Inver
             prefix,
             suffix,
         } => renumber(ws, &ids, start, increment, &prefix, &suffix),
+        Command::SetCueTemplate { kind, template } => {
+            set_template(ws, &kind, template.map(|t| *t), restoring)
+        }
+        Command::SetCueTemplateProperty { kind, property } => {
+            set_template_property(ws, &kind, property, restoring)
+        }
         Command::Transaction { .. } => Err(CommandError::NestedTransaction),
         other => apply_model(ws, &other, restoring).unwrap_or(Err(CommandError::Internal)),
     }

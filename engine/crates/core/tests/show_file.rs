@@ -1713,6 +1713,7 @@ fn any_settings() -> impl Strategy<Value = WorkspaceSettings> {
                     open_cue_on: false,
                     close_cue: None,
                     close_cue_on: false,
+                    cue_templates: Default::default(),
                 }
             },
         )

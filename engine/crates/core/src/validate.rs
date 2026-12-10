@@ -902,6 +902,7 @@ pub fn repair(workspace: &mut Workspace) -> Vec<ValidationIssue> {
     for patch in &mut workspace.patches {
         checker.patch(patch);
     }
+    checker.templates(&mut workspace.settings.cue_templates);
     for list in &mut workspace.cue_lists {
         checker.cues(&mut list.cues, 1);
     }
@@ -1199,6 +1200,30 @@ impl Checker {
             }
             seen.insert(entry.passcode.clone());
             access.passcodes.push(entry);
+        }
+    }
+
+    /// Cue templates (CUE-10): one that names no cue type, is of another one or holds children
+    /// is dropped; a number or hotkey is cleared; the rest is repaired as a cue is.
+    fn templates(&mut self, templates: &mut std::collections::BTreeMap<String, Cue>) {
+        let keys: Vec<String> = templates.keys().cloned().collect();
+        for key in keys {
+            let Some(cue) = templates.get_mut(&key) else {
+                continue;
+            };
+            let id = Some(cue.id);
+            if cue.number.take().is_some() {
+                self.warn(id, IssueKind::InvalidValue { field: "template.number" });
+            }
+            if cue.triggers.hotkey.take().is_some() || std::mem::take(&mut cue.triggers.hotkey_enabled) {
+                self.warn(id, IssueKind::InvalidValue { field: "template.hotkey" });
+            }
+            if crate::command::templates::template_problem(&key, cue).is_some() {
+                self.warn(id, IssueKind::InvalidValue { field: "settings.cue_templates" });
+                templates.remove(&key);
+                continue;
+            }
+            self.cues(std::slice::from_mut(cue), 1);
         }
     }
 

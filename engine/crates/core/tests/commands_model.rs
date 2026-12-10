@@ -5188,3 +5188,221 @@ fn undo_of_a_warp_on_a_perspective_route_brings_back_a_bezier_curve_exactly() {
     assert!(history.redo(&mut work).unwrap());
     assert_eq!(warp_of(&work, 0), Some(curve));
 }
+
+// ---------------------------------------------------------------------------------------------
+// Cue templates (CUE-10)
+
+fn template_of(kind: CueKind, n: u128) -> Cue {
+    let mut c = cue(n, kind);
+    c.triggers.hotkey_enabled = false;
+    c
+}
+
+fn set_template(kind: &str, template: Option<Cue>) -> Command {
+    Command::SetCueTemplate {
+        kind: kind.into(),
+        template: template.map(Box::new),
+    }
+}
+
+fn template_prop(kind: &str, property: CueProperty) -> Command {
+    Command::SetCueTemplateProperty {
+        kind: kind.into(),
+        property,
+    }
+}
+
+/// A template is set, edited, reset, undone and redone exactly, saved and loaded back as it was,
+/// and a change of it reaches clients as a settings upsert.
+#[test]
+fn a_cue_template_sets_edits_resets_and_undoes_exactly() {
+    let ws = workspace(vec![memo(2)]);
+    let mut work = round_trip(&ws, set_template("audio", Some(template_of(audio(), 900))));
+    let mut history = History::new();
+    history
+        .execute(&mut work, set_template("audio", Some(template_of(audio(), 900))))
+        .unwrap();
+    // The same template again is not an edit.
+    assert!(
+        !history
+            .execute(&mut work, set_template("audio", Some(template_of(audio(), 900))))
+            .unwrap()
+    );
+    let before_edit = work.clone();
+    let edit = template_prop("audio", CueProperty::PreWait { value: 2.5 });
+    let footprint = edit.footprint();
+    history.execute(&mut work, edit).unwrap();
+    assert_eq!(work.settings.cue_templates["audio"].pre_wait, 2.5);
+    assert_clean(&work);
+    let (upserts, _) = model_changes(&work, &footprint);
+    assert!(upserts.iter().any(|u| matches!(u, Upsert::Settings { .. })));
+    // Cues already made are not changed.
+    assert_eq!(work.cue_lists[0].cues, ws.cue_lists[0].cues);
+    history.undo(&mut work).unwrap();
+    assert_eq!(work, before_edit);
+    history.redo(&mut work).unwrap();
+    let edited = work.clone();
+    history.execute(&mut work, set_template("audio", None)).unwrap();
+    assert!(work.settings.cue_templates.is_empty());
+    history.undo(&mut work).unwrap();
+    assert_eq!(work, edited, "a reset gives the previous template back");
+    // Saved and loaded back with its templates.
+    let loaded = load_show(&save_show(&work).unwrap()).unwrap();
+    assert_eq!(loaded.workspace.settings.cue_templates, work.settings.cue_templates);
+}
+
+/// A value a real cue refuses is refused in a template with the same reason, and the template
+/// keeps its previous value; a template of the wrong shape is refused whole.
+#[test]
+fn a_cue_template_refuses_what_a_cue_refuses() {
+    let mut ws = workspace(vec![]);
+    let mut history = History::new();
+    history
+        .execute(&mut ws, set_template("wait", Some(template_of(CueKind::Wait { duration: 5.0 }, 900))))
+        .unwrap();
+    let kept = ws.clone();
+    for property in [
+        CueProperty::PreWait { value: -1.0 },
+        CueProperty::PostWait { value: f64::NAN },
+        CueProperty::Duration { value: 100_000.0 },
+    ] {
+        let template_error = history
+            .execute(&mut ws, template_prop("wait", property.clone()))
+            .unwrap_err();
+        let mut real = workspace(vec![cue(900, CueKind::Wait { duration: 5.0 })]);
+        let cue_error = real
+            .apply(Command::SetCueProperty { id: cue_id(900), property })
+            .unwrap_err();
+        assert_eq!(template_error.to_string(), cue_error.to_string());
+        assert_eq!(ws, kept, "a refused edit changes nothing");
+    }
+    // Whole templates: a value out of range, the wrong type, a Group's children, a number, a hotkey.
+    let mut late = template_of(CueKind::Wait { duration: 5.0 }, 901);
+    late.pre_wait = -3.0;
+    let mut numbered = template_of(CueKind::Wait { duration: 5.0 }, 902);
+    numbered.number = Some("7".into());
+    let mut keyed = template_of(CueKind::Wait { duration: 5.0 }, 903);
+    keyed.triggers.hotkey_enabled = true;
+    let full_group = template_of(group(vec![memo(5)]), 904);
+    for (kind, template) in [
+        ("wait", late),
+        ("wait", numbered),
+        ("wait", keyed),
+        ("memo", template_of(CueKind::Wait { duration: 5.0 }, 905)),
+        ("group", full_group),
+        ("hovercraft", template_of(CueKind::Memo, 906)),
+    ] {
+        assert!(
+            history.execute(&mut ws, set_template(kind, Some(template))).is_err(),
+            "{kind}"
+        );
+        assert_eq!(ws, kept);
+    }
+    // No template to edit yet, a hotkey, and a change of type.
+    assert!(history.execute(&mut ws, template_prop("fade", CueProperty::PreWait { value: 1.0 })).is_err());
+    let hotkey = Triggers {
+        hotkey: Some(Hotkey { key: "a".into(), modifiers: Modifiers::default() }),
+        hotkey_enabled: true,
+        wall_clock: Default::default(),
+    };
+    assert!(history.execute(&mut ws, template_prop("wait", CueProperty::Triggers { value: hotkey })).is_err());
+    assert!(
+        history
+            .execute(&mut ws, template_prop("wait", CueProperty::Kind { value: CueKind::Memo }))
+            .is_err()
+    );
+    assert_eq!(ws, kept);
+}
+
+/// A level out of range is refused, as on a cue, and lowering the maximum later
+/// brings the templates' levels down in the one step that lowers it.
+#[test]
+fn a_cue_template_keeps_its_levels_within_the_volume_limits() {
+    let mut ws = workspace(vec![]);
+    let mut loud = template_of(audio(), 900);
+    if let CueKind::Audio { levels, .. } = &mut loud.kind {
+        levels.master_db = 40.0;
+    }
+    let mut history = History::new();
+    // Past the range a level can be at all: refused, as for a cue.
+    assert!(history.execute(&mut ws, set_template("audio", Some(loud.clone()))).is_err());
+    if let CueKind::Audio { levels, .. } = &mut loud.kind {
+        levels.master_db = 12.0;
+    }
+    history.execute(&mut ws, set_template("audio", Some(loud))).unwrap();
+    let master = |ws: &Workspace| match &ws.settings.cue_templates["audio"].kind {
+        CueKind::Audio { levels, .. } => levels.master_db,
+        _ => panic!(),
+    };
+    assert_eq!(master(&ws), 12.0);
+    let mut ids = 5000;
+    let prepared = setting(WorkspaceSetting::OutputMaxDb { value: -6.0 })
+        .prepare(
+            &ws,
+            &MediaPaths {
+                show_dir: None,
+                style: PathStyle::Posix,
+            },
+            &mut || {
+                ids += 1;
+                cue_id(ids)
+            },
+        )
+        .unwrap();
+    history.execute(&mut ws, prepared).unwrap();
+    assert_eq!(master(&ws), -6.0);
+    assert_clean(&ws);
+    history.undo(&mut ws).unwrap();
+    assert_eq!(master(&ws), 12.0, "one undo brings the template and the limit back");
+}
+
+/// A show whose templates are damaged loads: a template of another type, a numbered or keyed
+/// one is mended or dropped with a warning, never refused, and an unknown type is dropped.
+#[test]
+fn a_damaged_cue_template_is_mended_on_load() {
+    let mut ws = workspace(vec![]);
+    let mut numbered = template_of(CueKind::Wait { duration: 5.0 }, 901);
+    numbered.number = Some("3".into());
+    ws.settings.cue_templates.insert("wait".into(), numbered);
+    ws.settings
+        .cue_templates
+        .insert("memo".into(), template_of(CueKind::Wait { duration: 1.0 }, 902));
+    ws.settings
+        .cue_templates
+        .insert("hovercraft".into(), template_of(CueKind::Memo, 903));
+    let mut late = template_of(CueKind::Load { target: None, load_to_time: 0.0 }, 904);
+    late.pre_wait = 9.0e9;
+    ws.settings.cue_templates.insert("load".into(), late);
+    let issues = repair(&mut ws);
+    assert!(!issues.is_empty());
+    assert_eq!(
+        ws.settings.cue_templates.keys().collect::<Vec<_>>(),
+        ["load", "wait"]
+    );
+    assert_eq!(ws.settings.cue_templates["wait"].number, None);
+    assert!(ws.settings.cue_templates["load"].pre_wait <= MAX_TIME);
+    assert_clean(&ws);
+}
+
+/// A drag in the template's inspector (many edits of one value, one coalesce key) is one undo step.
+#[test]
+fn a_cue_template_drag_is_one_undo_step() {
+    let mut ws = workspace(vec![]);
+    let mut history = History::new();
+    history
+        .execute(&mut ws, set_template("wait", Some(template_of(CueKind::Wait { duration: 5.0 }, 900))))
+        .unwrap();
+    let start = ws.clone();
+    for n in 1..=20 {
+        history
+            .execute_coalescing(
+                &mut ws,
+                template_prop("wait", CueProperty::PreWait { value: f64::from(n) }),
+                Some("template-wait-pre-wait"),
+            )
+            .unwrap();
+    }
+    assert_eq!(ws.settings.cue_templates["wait"].pre_wait, 20.0);
+    history.undo(&mut ws).unwrap();
+    assert_eq!(ws, start);
+}

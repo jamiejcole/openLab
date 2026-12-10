@@ -1069,7 +1069,39 @@ pub enum CueKind {
     },
 }
 
+/// The cue types, by the `type` tag they carry in a file, in the order a cue type list shows them
+/// (the keys a workspace's cue templates may have).
+pub const CUE_TYPES: [&str; 19] = [
+    "audio", "video", "text", "timecode", "group", "memo", "wait", "fade", "start", "stop", "pause",
+    "load", "reset", "devamp", "go_to", "target", "arm", "disarm", "network",
+];
+
 impl CueKind {
+    /// This kind's `type` tag, one of [`CUE_TYPES`].
+    pub fn type_name(&self) -> &'static str {
+        match self {
+            Self::Audio { .. } => "audio",
+            Self::Video { .. } => "video",
+            Self::Text { .. } => "text",
+            Self::Timecode { .. } => "timecode",
+            Self::Group { .. } => "group",
+            Self::Memo => "memo",
+            Self::Wait { .. } => "wait",
+            Self::Fade { .. } => "fade",
+            Self::Start { .. } => "start",
+            Self::Stop { .. } => "stop",
+            Self::Pause { .. } => "pause",
+            Self::Load { .. } => "load",
+            Self::Reset { .. } => "reset",
+            Self::Devamp { .. } => "devamp",
+            Self::GoTo { .. } => "go_to",
+            Self::Target { .. } => "target",
+            Self::Arm { .. } => "arm",
+            Self::Disarm { .. } => "disarm",
+            Self::Network { .. } => "network",
+        }
+    }
+
     /// The media file of an Audio or Video cue, if it has one.
     pub fn media(&self) -> Option<&MediaRef> {
         match self {
