@@ -322,7 +322,7 @@ Where a tagged requirement is only partly in v0.0.1, the limit is:
 - **CUE-09** hotkey and OSC triggers only.
 - **CT-10** audio level fades only (video fades in v0.0.2).
 - **WS-06**: per-cue-type defaults deferred with CUE-10.
-- **CT-30**: OSC send only; raw UDP/TCP string messages and OSC parameter fades later.
+- **CT-30**: OSC messages, sent once or, with a duration, resent or 1D/2D faded at 1 to 120 messages a second; raw UDP/TCP string messages later.
 - **PB-10** OSC/network output override only (MIDI/timecode not yet present).
 - **PB-12** wall clock only.
 - **AUD-01** CoreAudio and WASAPI; ASIO later.

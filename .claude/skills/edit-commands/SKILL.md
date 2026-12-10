@@ -38,6 +38,7 @@ Undo and redo move the name with the step, a coalesced gesture keeps its first e
 
 ## Network cue properties
 `destination`, `address` and `args` of `CueProperty` apply to Network cues only (`PropertyNotApplicable` otherwise). They undo, redo, coalesce (one gesture key, one slot per property) and batch like other properties.
+- `Duration` applies to a Network cue too (`send.duration`). The fade fields (`fade_type`, `fps`, `number_type`, `fade_from`, `fade_to`, `fade_from_y`, `fade_to_y`, `fade_curve`) are `KindFields`, flattened into the kind; a value `NetworkSend::repair` would change on load (fps outside 1 to 120, a value beyond 1e9, a curve not linear or custom) is refused through `subtree_issues` with the field's words, as on every path that makes the cue.
 - As in QLab 5, the editor **accepts a malformed message and a destination naming no network patch**: the cue shows broken (`network_message_invalid` / `network_patch_missing`) and never sends.
 - Only memory bounds are refused (`InvalidMessage(reason)`, nothing changes): see `references/limits.md`.
 - Every path that creates or replaces a Network cue applies the same bounds: `AddCue`, `Paste`, `PasteClipboard` (each new cue at any depth in a pasted group) and `SetCueProperty { Kind }`, from `subtree_issues`, refused as `InvalidCue` (`TooLarge`). Every refusal reaches the client as `command_refused`. Load keeps an over-limit message and warns.

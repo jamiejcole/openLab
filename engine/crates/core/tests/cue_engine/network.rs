@@ -780,3 +780,17 @@ fn a_timed_network_cue_auto_follows_when_its_duration_ends() {
     let two: Vec<SampleTime> = sent.iter().filter(|s| s.1 == "/two").map(|s| s.0).collect();
     assert_eq!(two, [1_000]);
 }
+
+#[test]
+fn a_fade_loaded_to_a_time_starts_from_the_value_there_and_ends_on_time() {
+    let mut rig = Rig::with_lookahead(vec![fade_1d(1, "/x", vec![token()], 0.0, 1.0)], 10);
+    rig.at(0, Input::Load { cue: id(1), time: 0.5 });
+    let sent = go_sent(&mut rig, 10, 1_000);
+    let values = floats(&sent);
+    // The messages from halfway on: 0.5 to 1.0, the last half a second after GO.
+    assert_eq!(values.len(), 6, "{values:?}");
+    assert!((values[0] - 0.5).abs() < 1e-6, "{values:?}");
+    assert_eq!(values.last(), Some(&1.0));
+    assert_eq!(sent.last().map(|s| s.0), Some(510));
+    assert_eq!(rig.state(1), CueState::Idle);
+}
