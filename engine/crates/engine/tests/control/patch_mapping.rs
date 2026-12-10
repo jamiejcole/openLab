@@ -885,12 +885,7 @@ fn a_workspace_plain_text_port_is_read_opened_refused_and_reported_when_in_use()
         },
         Outcome::Error(e) => panic!("refused: {e:?}"),
     };
-    let set = |s: &mut OfflineShow, setting| {
-        edit(
-            s,
-            Command::SetWorkspaceSetting { setting },
-        )
-    };
+    let set = |s: &mut OfflineShow, setting| edit(s, Command::SetWorkspaceSetting { setting });
     let free = test_port(false).port;
     let mut ws = workspace(vec![]);
     ws.settings.osc_text_port = free;
@@ -931,7 +926,10 @@ fn a_workspace_plain_text_port_is_read_opened_refused_and_reported_when_in_use()
     let now = text(&ask(&mut s, Request::OscState)).unwrap();
     assert_eq!((now.port, now.open), (taken.port, false));
     assert!(now.error.unwrap().contains("already in use"));
-    assert!(osc_data(&ask(&mut s, Request::OscState)).1, "OSC still listens");
+    assert!(
+        osc_data(&ask(&mut s, Request::OscState)).1,
+        "OSC still listens"
+    );
 
     // Back to the app-wide port, which this server has none of: nothing is reported, and the
     // OSC port of its own still listens.
@@ -946,7 +944,10 @@ fn a_workspace_plain_text_port_is_read_opened_refused_and_reported_when_in_use()
     );
     s.tick();
     assert_eq!(text(&ask(&mut s, Request::OscState)), None);
-    assert_eq!(osc_data(&ask(&mut s, Request::OscState)), (osc_port, true, None));
+    assert_eq!(
+        osc_data(&ask(&mut s, Request::OscState)),
+        (osc_port, true, None)
+    );
     drop(s);
     server.stop();
 }

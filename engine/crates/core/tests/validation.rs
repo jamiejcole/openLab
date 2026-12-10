@@ -694,7 +694,12 @@ fn settings_are_clamped_to_their_ranges() {
     );
     let s = &ws.settings;
     assert_eq!(
-        (s.min_go_interval, s.panic_duration, s.osc_port, s.osc_text_port),
+        (
+            s.min_go_interval,
+            s.panic_duration,
+            s.osc_port,
+            s.osc_text_port
+        ),
         (10.0, 0.0, 53000, 53535)
     );
     assert_eq!((s.output_max_db, s.auto_number_increment), (MAX_DB, 1.0));

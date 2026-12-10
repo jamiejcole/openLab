@@ -5213,7 +5213,10 @@ fn a_workspace_plain_text_port_is_set_undone_and_refused_at_zero_or_on_the_osc_p
     let mut history = History::new();
     assert_eq!(ws.settings.osc_text_port, DEFAULT_OSC_TEXT_PORT);
     history
-        .execute(&mut ws, setting(WorkspaceSetting::OscTextPort { value: 53600 }))
+        .execute(
+            &mut ws,
+            setting(WorkspaceSetting::OscTextPort { value: 53600 }),
+        )
         .unwrap();
     assert_eq!(ws.settings.osc_text_port, 53600);
     let before = ws.clone();
@@ -5226,7 +5229,10 @@ fn a_workspace_plain_text_port_is_set_undone_and_refused_at_zero_or_on_the_osc_p
         WorkspaceSetting::OscPort { value: 53600 },
     ] {
         let error = history.execute(&mut ws, setting(bad.clone())).unwrap_err();
-        assert!(matches!(error, CommandError::InvalidModel(_)), "{bad:?}: {error:?}");
+        assert!(
+            matches!(error, CommandError::InvalidModel(_)),
+            "{bad:?}: {error:?}"
+        );
         assert_eq!(ws, before, "a refused port changes nothing");
     }
     assert!(history.undo(&mut ws).unwrap());

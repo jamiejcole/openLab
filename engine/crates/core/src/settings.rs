@@ -873,8 +873,9 @@ mod tests {
 
     #[test]
     fn the_retired_backup_count_and_osc_port_keys_are_ignored_and_dropped_on_rewrite() {
-        let loaded =
-            load_settings(r#"{"settings_version": 1, "backup_keep": 4, "osc_port": 53100, "osc_text_port": 53600}"#);
+        let loaded = load_settings(
+            r#"{"settings_version": 1, "backup_keep": 4, "osc_port": 53100, "osc_text_port": 53600}"#,
+        );
         assert!(loaded.warnings.is_empty());
         assert_eq!(loaded.settings, MachineSettings::default());
         let out = save_settings(&loaded.settings).unwrap();
