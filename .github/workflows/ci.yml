@@ -315,7 +315,7 @@ jobs:
     # about 0.7 min; the app and engine build (about 5 min) is inside the test step. Job limit = setup + step
     # limits, with headroom, so the step is cancelled first: PR lint entry (shard `unit`, no test step) well
     # inside 35; bundle entry 0.7 + about 11 for the three bundle steps (50); nightly and on
-    # demand 0.7 + core flows 18 + tests 120 = 138.7, leaving 31 of the 165 for the bundle and rebuild
+    # demand 0.7 + core flows 18 + tests 120 = 138.7, leaving 26 of the 165 for the bundle and rebuild
     # (about 16 on the 2026-12-06 run).
     timeout-minutes: ${{ matrix.shard == 'full' && 165 || (matrix.shard == 'unit' && 35 || 50) }}
     steps:
