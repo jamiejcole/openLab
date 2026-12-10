@@ -451,6 +451,7 @@ fn all_requests() -> Vec<(&'static str, Request)> {
             "set_live_fade_preview",
             Request::SetLiveFadePreview { on: true },
         ),
+        ("set_osc_text_port", Request::SetOscTextPort { port: 53600 }),
     ]
 }
 
@@ -1842,6 +1843,11 @@ fn fixtures() -> Vec<(String, Sample)> {
                     port: 53000,
                     open: true,
                     error: Some("could not listen on 0.0.0.0:53100: it is already in use".into()),
+                    text: Some(openlab_core::protocol::OscTextState {
+                        port: 53535,
+                        open: true,
+                        error: None,
+                    }),
                 }),
             }),
         }),
@@ -2679,7 +2685,7 @@ fn every_message_type_and_variant_has_a_fixture() {
         }
     }
     assert_eq!(all_actions().len(), 25);
-    assert_eq!(all_requests().len(), 40);
+    assert_eq!(all_requests().len(), 41);
 }
 
 #[test]
@@ -5464,6 +5470,7 @@ fn arb_request() -> impl Strategy<Value = Request> {
         any::<u32>().prop_map(|count| Request::SetBackupKeep { count }),
         Just(Request::OscState),
         any::<u16>().prop_map(|port| Request::SetOscPort { port }),
+        any::<u16>().prop_map(|port| Request::SetOscTextPort { port }),
         any::<bool>().prop_map(|on| Request::SetStandBack { on }),
         Just(Request::ListDisplays),
         Just(Request::ListRouteDisplays),

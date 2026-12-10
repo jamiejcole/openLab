@@ -456,6 +456,40 @@ impl Engine {
         self.config.osc.as_ref().map(|osc| osc.state())
     }
 
+    /// The plain-text listener's state, for the `osc` answers.
+    pub(super) fn osc_text_state(&self) -> Option<openlab_core::protocol::OscTextState> {
+        self.config.osc.as_ref().and_then(|osc| osc.text_state())
+    }
+
+    /// `set_osc_text_port`: opens the new UDP port first and keeps the old one if that fails; the
+    /// choice is kept for the next start.
+    pub(super) fn set_osc_text_port(&mut self, port: u16) -> Result<(), ErrorBody> {
+        let Some(osc) = self.config.osc.clone() else {
+            return Err(ErrorBody::new(ErrorCode::Unsupported, "OSC is not running"));
+        };
+        if port == 0 {
+            return Err(ErrorBody::new(
+                ErrorCode::BadRequest,
+                "an OSC plain-text port is a number from 1 to 65535",
+            ));
+        }
+        self.require_saveable()?;
+        osc.set_text_port(port).map_err(|why| {
+            self.log(LogLevel::Warn, format!("OSC plain-text port {port}: {why}"));
+            ErrorBody::new(ErrorCode::Io, why)
+        })?;
+        self.config
+            .machine
+            .set_osc_text_port(port)
+            .map_err(|why| ErrorBody::new(ErrorCode::BadRequest, why))?;
+        self.save_machine();
+        self.log(
+            LogLevel::Info,
+            format!("OSC plain text is taken on UDP port {port}"),
+        );
+        Ok(())
+    }
+
     /// `set_osc_port`: opens the new port first and keeps the old one if that fails; the choice is
     /// kept for the next start.
     pub(super) fn set_osc_port(&mut self, port: u16) -> Result<crate::net::OscState, ErrorBody> {

@@ -16,6 +16,7 @@ Anything not listed here is not implemented: openLab answers it with an `error` 
 | What | Where |
 |---|---|
 | Messages to openLab | UDP or TCP port **53000** (changed on the workspace settings' OSC page), on every IPv4 network interface of the show computer |
+| Plain text | UDP port **53535** (changed on the workspace settings' OSC page), see [Plain text](#plain-text) |
 | Replies and updates over UDP | the sender's IP address, port **53001** (whatever port it sent from), unless it asked for another with `/udpReplyPort` |
 | Replies and updates over TCP | back on the same connection |
 
@@ -28,6 +29,30 @@ Anything not listed here is not implemented: openLab answers it with an `error` 
 - If port 53000 is taken by another program when openLab starts, OSC is off for that session and
   the show log says why. Quit the other program and restart openLab.
 
+### Plain text
+
+A second UDP port takes one line of text per datagram and reads it as the OSC message it spells, for
+a device that can send text but not OSC. `/cue/selected/start` starts the selected cue exactly as
+that OSC message to port 53000 would.
+
+- The address starts with `/`; arguments follow, separated by spaces. Digits are an integer,
+  digits with a point a decimal, text in double quotes a string (quotes keep spaces; `\"` and `\\`
+  are a quote and a backslash), `\T` and `\F` true and false; any other word is a string. So
+  `/cue/1/name "Door slam"` names cue 1 and `/cue/1/preWait 2.5` sets its pre-wait.
+- At most 32 arguments, strings up to 4096 bytes. An empty datagram, bytes that are not text, a
+  line without a leading `/`, or anything else that is not a line is ignored and noted in the show
+  log (the reason, never the text).
+- Everything after the reading is the OSC port's: the same passcodes and rights, so with no rights
+  `/go` is refused and `/connect "1234"` sent as text from the same sender lets its later lines
+  through (the session is per sender address, shared with port 53000), the same
+  [repeat rule](#things-to-know), and queries are answered as OSC to the sender's reply port
+  (53001 unless `/udpReplyPort` set another), not as text.
+- The port is set beside the OSC port on **Workspace Settings > OSC**, applies at once and is kept
+  for the next start. A number out of range, the OSC port's own number or one another program holds
+  is refused and the previous port keeps listening. The port belongs to this computer's openLab,
+  not to one workspace: a line reaches every open workspace as an un-prefixed message does, or one
+  with `/workspace/{id}/` in front.
+
 ### Passcodes and rights
 
 Each workspace has its own passcode table in **Workspace Settings > OSC**. A row is a four-digit
@@ -37,7 +62,7 @@ passcode and the rights it gives:
 |---|---|
 | View | read cue properties and the cue lists, receive updates, edit cue notes, set its reply port |
 | Edit | change cue names, numbers, waits, durations, armed and flagged, and move the selection |
-| Control | GO, stop, pause, panic, reset, move the playhead, and start, stop or load single cues |
+| Control | GO, stop, pause, panic, reset, move the playhead, switch live fade preview, and start, stop or load single cues |
 
 Edit and Control need View. The **No Passcode** row says what a remote may do before it sends a
 passcode. A new workspace has one random passcode with every right and nothing without a
@@ -163,6 +188,8 @@ float. "Right" is what a remote needs (see [Passcodes and rights](#passcodes-and
 | `/select/next` | none | Edit | the same as `/playhead/next` |
 | `/select/previous` | none | Edit | the same as `/playhead/previous` |
 | `/select/{number}` | none | Edit | the same as `/playhead/{number}` |
+| `/liveFadePreview` | none to read, or 1 or true / 0 or false to set | View to read, Control to set | the workspace's live fade preview, the same switch as the Tools menu item and a Fade cue's Preview button. A read replies `true` or `false`; setting it to what it already is changes nothing. Works in Show Mode |
+| `/toggleLiveFadePreview` | none to flip it, or 1 or true / 0 or false to set | Control | flips live fade preview, or sets it with an argument. No reply |
 
 ### Questions about the workspace
 
@@ -255,6 +282,7 @@ what it shows. Updates carry no values themselves (`{ws}` is the workspace id):
 | `/update/workspace/{ws}/cue_id/__root__` | the cue lists changed shape, or too many cues changed at once to name them: ask for everything again |
 | `/update/workspace/{ws}/cueList/{list}/playbackPosition` | a playhead moved; the argument is the id of the cue it is on (none when it is past the end) |
 | `/update/workspace/{ws}/dashboard` | a cue started or a playhead moved |
+| `/update/workspace/{ws}/liveFadePreview` | live fade preview was switched, from OSC, the Tools menu or a Preview button: ask `/liveFadePreview` |
 
 Updates go only to a remote with View. Over UDP they stop after 60 seconds of silence from the
 remote (see [Connecting](#passcodes-and-rights)); a remote that falls behind loses updates and

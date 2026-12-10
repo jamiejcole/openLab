@@ -128,6 +128,7 @@ Request shapes: `docs/protocol.md`. `new`, `open` and `open_recovery` open anoth
   "backup_keep": 20,
   "output_device": "Scarlett 2i2",
   "osc_port": 53000,
+  "osc_text_port": 53535,
   "buffer_frames": { "Scarlett 18i20": 256 },
   "workspaces": {
     "<workspace-id>": {

@@ -1711,6 +1711,8 @@ impl RealLoop {
                     bind: Ipv4Addr::LOCALHOST.into(),
                     port: 0,
                     reply_port: client.local_addr().unwrap().port(),
+                    // Reads repeat within the real clock's 100 ms.
+                    duplicate_window: Duration::ZERO,
                     ..OscConfig::default()
                 }),
                 ..ServerConfig::default()
@@ -1805,6 +1807,14 @@ impl RealLoop {
         }
     }
 
+    /// What `/liveFadePreview` reads.
+    async fn preview(&self) -> bool {
+        self.send(msg("/liveFadePreview", vec![])).await;
+        body(&self.recv_at("/reply/liveFadePreview").await)["data"]
+            .as_bool()
+            .unwrap()
+    }
+
     /// Reads `/cue/{number}/{field}` and returns the reply's JSON.
     async fn read(&self, number: &str, field: &str) -> Value {
         let addr = format!("/cue/{number}/{field}");
@@ -1839,6 +1849,47 @@ async fn go_over_the_wire_starts_the_cue_in_the_real_control_loop() {
         started |= m.addr == format!("/update/workspace/{ws_id}/cue_id/{}", id(1));
         moved |= m.addr.ends_with("/playbackPosition") && m.args == vec![text(&id(2).to_string())];
     }
+    real.stop();
+}
+
+/// Flow: live fade preview over OSC in the real control loop. The toggle turns it on and a read
+/// answers so (and the engine's own `document` says the same, which is what the app's menu item
+/// follows); an operator's switch (the app's request) is read back and told to `/updates`
+/// listeners; setting it to what it is changes nothing; with Show Mode on the toggle still works.
+#[tokio::test]
+async fn live_fade_preview_is_read_and_switched_over_osc_and_follows_the_apps_switch() {
+    let ws = test_workspace();
+    let real = RealLoop::start(ws.clone()).await;
+    let ws_id = ws.id.to_string().to_uppercase();
+    let changed = format!("/update/workspace/{ws_id}/liveFadePreview");
+    real.send(msg("/updates", vec![OscType::Int(1)])).await;
+    assert!(!real.preview().await);
+
+    real.send(msg("/toggleLiveFadePreview", vec![])).await;
+    real.recv_at(&changed).await;
+    assert!(real.preview().await);
+
+    // The app's menu item or Preview button (a request) switches it off: OSC reads it and the
+    // listener is told.
+    real.ask(Request::SetLiveFadePreview { on: false }).await;
+    real.recv_at(&changed).await;
+    assert!(!real.preview().await);
+
+    // A set to the state it is in is no change: no update follows the read that proves it.
+    real.send(msg("/liveFadePreview", vec![OscType::Int(0)]))
+        .await;
+    assert!(!real.preview().await);
+    real.send(msg("/liveFadePreview", vec![OscType::Int(1)]))
+        .await;
+    real.recv_at(&changed).await;
+    assert!(real.preview().await);
+
+    // Show Mode is no obstacle: the setting is a view option.
+    real.ask(Request::SetShowMode { on: true }).await;
+    real.send(msg("/liveFadePreview", vec![OscType::Int(0)]))
+        .await;
+    real.recv_at(&changed).await;
+    assert!(!real.preview().await);
     real.stop();
 }
 
@@ -3867,4 +3918,210 @@ async fn an_osc_client_reads_and_writes_a_fade_or_resets_target_type_and_patch()
     real.recv_at(&updated).await;
     assert_eq!(real.read("2", "targetMode").await["data"], json!(0));
     real.stop();
+}
+
+// ---- the plain-text port (#690)
+
+/// A fixture with the plain-text port open (the OS picks it).
+async fn text_fixture(ws: Workspace) -> Fix {
+    fixture_with(ws, |c| c.text_port = Some(0)).await
+}
+
+impl Fix {
+    fn text_state(&self) -> openlab_core::protocol::OscTextState {
+        self.server.osc_server().unwrap().text_state().unwrap()
+    }
+
+    fn text_target(&self) -> SocketAddr {
+        SocketAddr::from((Ipv4Addr::LOCALHOST, self.text_state().port))
+    }
+
+    /// Sends one datagram of text to the plain-text port.
+    async fn text_send(&self, line: &[u8]) {
+        self.udp.send_to(line, self.text_target()).await.unwrap();
+    }
+}
+
+/// Flow: a datagram holding `/go` on the plain-text port acts as the OSC message would.
+#[tokio::test]
+async fn a_text_datagram_acts_as_the_osc_message_to_the_osc_port() {
+    let f = text_fixture(test_workspace()).await;
+    f.text_send(b"/go").await;
+    f.control
+        .wait_seen("the text GO", |seen| seen.iter().any(is_input))
+        .await;
+    assert_eq!(blank_ids(f.control.inputs()), vec![go()]);
+    // A line with a newline and a workspace prefix too.
+    f.text_send(format!("/workspace/{}/cue/2/start\n", ws_id()).as_bytes())
+        .await;
+    f.control
+        .wait_seen("the second input", |seen| {
+            seen.iter().filter(|m| is_input(m)).count() == 2
+        })
+        .await;
+    assert_eq!(
+        blank_ids(f.control.inputs())[1],
+        ClientMessage::Transport {
+            id: RequestId(0),
+            action: TransportAction::Start { cue: id(2) },
+        }
+    );
+}
+
+/// Flow: text with arguments names a cue and sets its pre-wait: quoted strings keep their spaces,
+/// digits are an int, a decimal a float.
+#[tokio::test]
+async fn text_arguments_name_a_cue_and_set_a_pre_wait() {
+    let f = text_fixture(test_workspace()).await;
+    f.text_send(br#"/cue/1/name "Door slam""#).await;
+    f.text_send(b"/cue/1/preWait 2.5").await;
+    f.control
+        .wait_seen("both edits", |seen| {
+            seen.iter().filter(|m| is_input(m)).count() == 2
+        })
+        .await;
+    let inputs = f.control.inputs();
+    let mut name = None;
+    let mut wait = None;
+    for input in &inputs {
+        let ClientMessage::Command { command, .. } = input else {
+            panic!("{input:?}")
+        };
+        match command.as_ref() {
+            openlab_core::Command::SetCueProperty {
+                property: openlab_core::CueProperty::Name { value },
+                ..
+            } => name = Some(value.clone()),
+            openlab_core::Command::SetCueProperty {
+                property: openlab_core::CueProperty::PreWait { value: seconds },
+                ..
+            } => wait = Some(*seconds),
+            other => panic!("{other:?}"),
+        }
+    }
+    assert_eq!(name.as_deref(), Some("Door slam"));
+    assert_eq!(wait, Some(2.5));
+}
+
+/// Flow: the passcode rules are the OSC port's: text GO is refused without rights, text `/connect`
+/// from the same sender lets later text commands through.
+#[tokio::test]
+async fn text_commands_follow_the_passcode_rules_and_connect_by_text() {
+    let f = text_fixture(with_passcode("1234")).await;
+    f.text_send(b"/go").await;
+    let refused = f.udp_recv().await;
+    assert_eq!(refused.addr, "/reply/go");
+    assert_eq!(body(&refused)["status"], "denied");
+    f.udp_sync().await;
+    assert!(
+        f.control.inputs().is_empty(),
+        "a refused GO reached control"
+    );
+
+    f.text_send(br#"/connect "1234""#).await;
+    let connected = f.udp_recv().await;
+    assert_eq!(connected.addr, "/reply/connect");
+    assert_eq!(body(&connected)["data"], "ok:view|edit|control");
+    f.text_send(b"/go").await;
+    f.control
+        .wait_seen("the GO after connecting", |seen| seen.iter().any(is_input))
+        .await;
+    assert_eq!(blank_ids(f.control.inputs()), vec![go()]);
+}
+
+/// Flow: a query sent as text is answered as OSC to the reply port, as for UDP OSC.
+#[tokio::test]
+async fn a_text_query_is_answered_as_osc_on_the_reply_port() {
+    let f = text_fixture(test_workspace()).await;
+    f.text_send(b"/cue/1/name").await;
+    let reply = f.udp_recv().await;
+    assert_eq!(reply.addr, "/reply/cue/1/name");
+    assert_eq!(body(&reply)["data"], "Opening");
+}
+
+/// Flow: garbage on the port is ignored with a log entry (the reason, never the text), and the
+/// port keeps serving.
+#[tokio::test]
+async fn garbage_on_the_text_port_is_ignored_logged_and_the_port_goes_on() {
+    let f = fixture_with(test_workspace(), |c| {
+        c.text_port = Some(0);
+        c.refusal_log_interval = Duration::ZERO;
+    })
+    .await;
+    f.text_send(b"").await;
+    f.text_send(&[0xFF, 0xFE, 0x00, 0x80]).await;
+    f.text_send(b"go without a slash secret-1234").await;
+    // macOS refuses a datagram over its default send buffer: ask for one that holds this.
+    let big = socket2::Socket::new(socket2::Domain::IPV4, socket2::Type::DGRAM, None).unwrap();
+    big.set_send_buffer_size(1 << 20).unwrap();
+    big.send_to(&vec![b'z'; 65_000], &f.text_target().into())
+        .unwrap();
+    f.control
+        .wait_for("the ignored-datagram log", |c| {
+            c.logs
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|l| l.starts_with("OSC plain-text port ignored") && !l.contains("secret-1234"))
+        })
+        .await;
+    assert!(f.control.inputs().is_empty());
+    f.text_send(b"/go").await;
+    f.control
+        .wait_seen("the GO after the garbage", |seen| seen.iter().any(is_input))
+        .await;
+    assert_eq!(blank_ids(f.control.inputs()), vec![go()]);
+}
+
+/// Flow: the operator changes the text port: the engine listens there at once and the old number
+/// stops answering; a port that cannot be had (out of range, the OSC port, taken) is refused and
+/// the previous port keeps working.
+#[tokio::test]
+async fn changing_the_text_port_moves_the_listener_and_a_bad_port_keeps_the_old_one() {
+    let f = text_fixture(test_workspace()).await;
+    let server = f.server.osc_server().unwrap();
+    let old = f.text_state().port;
+    let taken = std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let free = {
+        let probe = std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        probe.local_addr().unwrap().port()
+    };
+
+    // Refused: out of range, the OSC port itself, another program's port.
+    assert!(server.set_text_port(0).is_err());
+    let osc_port = f.udp_port;
+    assert!(
+        server
+            .set_text_port(osc_port)
+            .unwrap_err()
+            .contains("OSC port")
+    );
+    let busy = taken.local_addr().unwrap().port();
+    assert!(server.set_text_port(busy).unwrap_err().contains("in use"));
+    let state = f.text_state();
+    assert!(state.open && state.port == old, "{state:?}");
+    assert!(state.error.is_some());
+    f.text_send(b"/cue/1/name").await;
+    assert_eq!(f.udp_recv().await.addr, "/reply/cue/1/name");
+
+    // Accepted: the new port answers, the old one does not.
+    server.set_text_port(free).unwrap();
+    let state = f.text_state();
+    assert_eq!((state.port, state.open, state.error), (free, true, None));
+    f.udp
+        .send_to(
+            b"/cue/1/name",
+            SocketAddr::from((Ipv4Addr::LOCALHOST, free)),
+        )
+        .await
+        .unwrap();
+    assert_eq!(f.udp_recv().await.addr, "/reply/cue/1/name");
+    // The old number is closed, not just quiet: another socket can have it.
+    std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, old)).expect("the old text port is still held");
+
+    // A change of the OSC port keeps the text port listening, and the new OSC port refuses it.
+    assert!(server.set_port(free).unwrap_err().contains("plain-text"));
+    server.set_port(osc_port.wrapping_add(1).max(1024)).ok();
+    f.text_send(b"/cue/1/name").await;
+    assert_eq!(f.udp_recv().await.addr, "/reply/cue/1/name");
 }

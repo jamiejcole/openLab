@@ -27,7 +27,7 @@ use openlab_core::{OscAccess, WorkspaceId};
 use rosc::{OscMessage, OscType};
 use socket2::{Domain, Socket, Type};
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
-use tokio::sync::{Notify, Semaphore, mpsc};
+use tokio::sync::{Notify, Semaphore, mpsc, oneshot};
 use tokio::time::{Instant, MissedTickBehavior, interval_at, sleep_until, timeout};
 
 use super::hub::{Tap, TapSlot};
@@ -37,8 +37,9 @@ use crate::control::{Inbox, OscLogTicket, Outgoing, ReplyRx, ReplyTx, reply_chan
 use crate::osc::{
     DocShow, MAX_PACKET_BYTES, OSC_PORT, OSC_REPLY_PORT, Osc, OscInput, OscShow, OscStats,
     Outcome as OscOutcome, Peer, ServerInfo, SlipDecoder, encode_message, named_workspaces,
-    slip_encode, upper,
+    parse_text, slip_encode, upper,
 };
+use openlab_core::protocol::OscTextState;
 
 /// OSC request ids start here, well away from the small numbers clients count up from, and
 /// never reach `u64::MAX` (the WebSocket server's own id). The control loop answers each
@@ -144,6 +145,9 @@ pub struct OscConfig {
     pub refusal_log_interval: Duration,
     /// Dropped or malformed input is logged (once, with counts) this often, if there was any.
     pub stats_log_interval: Duration,
+    /// The UDP port that takes plain text lines as OSC messages (on `bind`); `None`: not
+    /// listening. Whether it opens is [`OscServer::text_state`].
+    pub text_port: Option<u16>,
 }
 
 impl Default for OscConfig {
@@ -162,6 +166,7 @@ impl Default for OscConfig {
             duplicate_window: crate::osc::DUPLICATE_WINDOW,
             refusal_log_interval: Duration::from_secs(10),
             stats_log_interval: Duration::from_secs(10),
+            text_port: None,
         }
     }
 }
@@ -207,13 +212,64 @@ struct Shared {
     pending_total: Arc<AtomicUsize>,
 }
 
+/// The task reading the plain-text socket; it ends, and drops its socket, when told to.
+struct TextTask {
+    stop: oneshot::Sender<()>,
+    /// Receives when the task has dropped its socket.
+    done: std::sync::mpsc::Receiver<()>,
+}
+
 /// The running OSC server, as seen from outside.
 pub struct Running {
     pub ports: OscPorts,
     stats: Arc<Shared>,
+    handle: tokio::runtime::Handle,
+    /// Where the plain-text task feeds datagrams: the queue the OSC UDP socket's reader feeds.
+    events: mpsc::Sender<Event>,
+    inbox: Sender<Inbox>,
+    ignored_log_interval: Duration,
+    text: Mutex<Option<TextTask>>,
 }
 
 impl Running {
+    /// Reads plain text lines from `socket` from now on, in place of the socket it read before;
+    /// `None` stops it. Returns when the old socket is closed, so the old port no longer answers.
+    pub fn set_text(&self, socket: Option<StdUdp>) -> io::Result<()> {
+        let new = match socket {
+            Some(socket) => {
+                socket.set_nonblocking(true)?;
+                let _guard = self.handle.enter();
+                Some(UdpSocket::from_std(socket)?)
+            }
+            None => None,
+        };
+        let mut slot = crate::lock(&self.text);
+        if let Some(old) = slot.take() {
+            let _ = old.stop.send(());
+            // A task that is gone already has dropped its socket; one hung for 2 s is left to the
+            // runtime (it has nothing else to wait for but this socket).
+            let _ = old.done.recv_timeout(Duration::from_secs(2));
+        }
+        if let Some(socket) = new {
+            *slot = Some(self.spawn_text(socket));
+        }
+        Ok(())
+    }
+
+    fn spawn_text(&self, socket: UdpSocket) -> TextTask {
+        let (stop, stop_rx) = oneshot::channel();
+        let (done_tx, done) = std::sync::mpsc::channel();
+        let events = self.events.clone();
+        let inbox = self.inbox.clone();
+        let interval = self.ignored_log_interval;
+        self.handle.spawn(async move {
+            text_loop(&socket, events, inbox, interval, stop_rx).await;
+            drop(socket);
+            let _ = done_tx.send(());
+        });
+        TextTask { stop, done }
+    }
+
     pub fn stats(&self) -> OscListenerStats {
         let mut stats = *crate::lock(&self.stats.stats);
         stats.udp_dropped = self.stats.udp_dropped.load(Ordering::Relaxed);
@@ -228,6 +284,9 @@ pub struct Bound {
     udp: StdUdp,
     tcp: StdListener,
     ports: OscPorts,
+    /// The plain-text socket, a duplicate of the server's own so a runtime that stops closes only
+    /// its duplicate.
+    text: Option<StdUdp>,
 }
 
 /// Buffer size asked for on the UDP socket. A datagram may be up to 65507 bytes, and macOS
@@ -246,8 +305,9 @@ fn bind_udp(addr: SocketAddr) -> io::Result<StdUdp> {
     Ok(socket.into())
 }
 
-/// Binds both sockets. Done before the tasks start so the caller knows whether OSC is up.
-pub fn bind(config: &OscConfig) -> io::Result<Bound> {
+/// Binds both sockets. Done before the tasks start so the caller knows whether OSC is up. `text`
+/// is the bound plain-text socket, if any.
+pub fn bind(config: &OscConfig, text: Option<&StdUdp>) -> io::Result<Bound> {
     let udp = bind_udp(SocketAddr::new(config.bind, config.port))?;
     let tcp = StdListener::bind(SocketAddr::new(config.bind, config.port))?;
     udp.set_nonblocking(true)?;
@@ -256,7 +316,13 @@ pub fn bind(config: &OscConfig) -> io::Result<Bound> {
         udp: udp.local_addr()?.port(),
         tcp: tcp.local_addr()?.port(),
     };
-    Ok(Bound { udp, tcp, ports })
+    let text = text.map(StdUdp::try_clone).transpose()?;
+    Ok(Bound {
+        udp,
+        tcp,
+        ports,
+        text,
+    })
 }
 
 /// Starts the tasks on `runtime`. `inbox` is the control inbox. The [`Tap`] goes to the hub's
@@ -281,6 +347,8 @@ pub fn start(
     };
     let ports = bound.ports;
     let (reply_tx, reply_rx) = reply_channel();
+    let log_inbox = inbox.clone();
+    let log_interval = config.refusal_log_interval;
     let config = Arc::new(config);
     let pending_total = shared.pending_total.clone();
 
@@ -344,6 +412,8 @@ pub fn start(
         lagged,
         wake,
     ));
+    let text = bound.text;
+    let events = udp_tx.clone();
     runtime.spawn(udp_loop(udp, udp_tx, shared.clone()));
     runtime.spawn(accept_loop(
         tcp,
@@ -354,13 +424,128 @@ pub fn start(
         shared.clone(),
         pending_total,
     ));
-    Some((
-        Running {
-            ports,
-            stats: shared,
-        },
-        tap,
-    ))
+    let running = Running {
+        ports,
+        stats: shared,
+        handle: runtime.handle().clone(),
+        events,
+        inbox: log_inbox,
+        ignored_log_interval: log_interval,
+        text: Mutex::new(None),
+    };
+    if running.set_text(text).is_err() {
+        let _ = running.inbox.send(Inbox::Log {
+            level: LogLevel::Warn,
+            message: "OSC plain-text port could not be registered and is off".into(),
+        });
+    }
+    Some((running, tap))
+}
+
+/// Reads plain text datagrams and puts each, as the OSC datagram it spells, on the queue the OSC
+/// UDP socket feeds: from there it is the same message as one sent to the OSC port. What is not
+/// a line is ignored and counted, and logged (the reason, never the text: it may carry a
+/// passcode) at most once per `interval`.
+async fn text_loop(
+    socket: &UdpSocket,
+    events: mpsc::Sender<Event>,
+    inbox: Sender<Inbox>,
+    interval: Duration,
+    mut stop: oneshot::Receiver<()>,
+) {
+    let mut buf = vec![0u8; MAX_PACKET_BYTES + 1];
+    let mut ignored = IgnoredLog::new(interval);
+    loop {
+        let due = ignored.due();
+        let received = tokio::select! {
+            _ = &mut stop => return,
+            () = sleep_until(due.unwrap_or_else(Instant::now)), if due.is_some() => {
+                ignored.flush(&inbox);
+                continue;
+            }
+            received = socket.recv_from(&mut buf) => received,
+        };
+        match received {
+            Ok((len, from)) => {
+                let line = buf.get(..len).unwrap_or_default();
+                let bytes = parse_text(line)
+                    .map_err(|e| e.describe())
+                    .and_then(|m| encode_message(&m).map_err(|_| "a message that cannot be sent"));
+                match bytes {
+                    Ok(bytes) => {
+                        let event = Event::Datagram {
+                            ip: from.ip(),
+                            bytes,
+                            at: Instant::now(),
+                        };
+                        match events.try_send(event) {
+                            Ok(()) => {}
+                            // The actor is behind: dropped as an OSC datagram would be.
+                            Err(mpsc::error::TrySendError::Full(_)) => {
+                                ignored.ignored("the OSC queue was full", &inbox);
+                            }
+                            Err(mpsc::error::TrySendError::Closed(_)) => return,
+                        }
+                    }
+                    Err(why) => ignored.ignored(why, &inbox),
+                }
+            }
+            Err(e) if e.kind() == io::ErrorKind::ConnectionReset => {}
+            Err(_) => tokio::time::sleep(Duration::from_millis(50)).await,
+        }
+    }
+}
+
+/// Counts the datagrams the plain-text port ignored and logs them at most once per interval.
+struct IgnoredLog {
+    interval: Duration,
+    count: u64,
+    last_reason: &'static str,
+    last_log: Option<Instant>,
+}
+
+impl IgnoredLog {
+    fn new(interval: Duration) -> Self {
+        Self {
+            interval,
+            count: 0,
+            last_reason: "",
+            last_log: None,
+        }
+    }
+
+    fn ignored(&mut self, reason: &'static str, inbox: &Sender<Inbox>) {
+        self.count += 1;
+        self.last_reason = reason;
+        if self.due().is_some_and(|t| t <= Instant::now()) {
+            self.flush(inbox);
+        }
+    }
+
+    fn due(&self) -> Option<Instant> {
+        if self.count == 0 {
+            return None;
+        }
+        Some(
+            self.last_log
+                .map_or_else(Instant::now, |t| t + self.interval),
+        )
+    }
+
+    fn flush(&mut self, inbox: &Sender<Inbox>) {
+        if self.count == 0 {
+            return;
+        }
+        let _ = inbox.send(Inbox::Log {
+            level: LogLevel::Warn,
+            message: format!(
+                "OSC plain-text port ignored {} datagram(s); the last was {}",
+                self.count, self.last_reason
+            ),
+        });
+        self.count = 0;
+        self.last_log = Some(Instant::now());
+    }
 }
 
 enum Event {
@@ -1984,6 +2169,10 @@ fn update_message(workspace: &str, update: &Update) -> OscMessage {
             addr: format!("{base}/dashboard"),
             args: Vec::new(),
         },
+        Update::LiveFadePreview => OscMessage {
+            addr: format!("{base}/liveFadePreview"),
+            args: Vec::new(),
+        },
     }
 }
 /// Whether moving from the table `old` to `new` can take something away from a session: a row
@@ -2019,6 +2208,11 @@ struct Inner {
     live: Option<Live>,
     port: u16,
     error: Option<String>,
+    /// The plain-text socket as the server holds it: each runtime reads a duplicate of it.
+    text_socket: Option<StdUdp>,
+    /// The plain-text port in use while its socket is bound, else the one asked for.
+    text_port: u16,
+    text_error: Option<String>,
 }
 
 /// The OSC server: starts it, and changes its port. A new port is bound first: if that fails the
@@ -2042,7 +2236,20 @@ impl OscServer {
     /// Tries to open `config`'s port. A failure is logged and the server stays off (the UI protocol
     /// is unaffected); `state` says so.
     pub fn start(config: OscConfig, inbox: Sender<Inbox>, slot: TapSlot) -> Arc<Self> {
-        let first = open(&config, &inbox);
+        let (text_socket, text_error) = match config.text_port {
+            Some(port) => match bind_text(&config, port) {
+                Ok(socket) => (Some(socket), None),
+                Err(why) => {
+                    let _ = inbox.send(Inbox::Log {
+                        level: LogLevel::Warn,
+                        message: format!("OSC plain-text port is off: {why}"),
+                    });
+                    (None, Some(why))
+                }
+            },
+            None => (None, None),
+        };
+        let first = open(&config, &inbox, text_socket.as_ref());
         let (live, error) = match first {
             Ok((live, tap)) => {
                 *crate::lock(&slot) = Some(tap);
@@ -2062,6 +2269,9 @@ impl OscServer {
                 live,
                 port: config.port,
                 error,
+                text_socket,
+                text_port: config.text_port.unwrap_or(0),
+                text_error,
             }),
             config,
             slot,
@@ -2078,6 +2288,74 @@ impl OscServer {
             open: inner.live.is_some(),
             error: inner.error.clone(),
         }
+    }
+
+    /// The plain-text listener: its port, whether it is open, and why the last start or change
+    /// failed. `None` when it was never asked for.
+    pub fn text_state(&self) -> Option<OscTextState> {
+        let inner = crate::lock(&self.inner);
+        if self.config.text_port.is_none() && inner.text_port == 0 {
+            return None;
+        }
+        let port = inner
+            .text_socket
+            .as_ref()
+            .and_then(|s| s.local_addr().ok())
+            .map_or(inner.text_port, |a| a.port());
+        Some(OscTextState {
+            port,
+            open: inner.live.is_some() && inner.text_socket.is_some(),
+            error: inner.text_error.clone(),
+        })
+    }
+
+    /// Takes plain text lines on UDP `port` from now on. The new port is bound first: on failure
+    /// the old one goes on and `text_state().error` says why. The OSC port itself is refused.
+    pub fn set_text_port(&self, port: u16) -> Result<(), String> {
+        let mut inner = crate::lock(&self.inner);
+        if port == 0 {
+            return Err("a plain-text port is a number from 1 to 65535".into());
+        }
+        let osc_port = inner
+            .live
+            .as_ref()
+            .map_or(inner.port, |l| l.running.ports.udp);
+        if port == osc_port {
+            let why = "it is the OSC port".to_owned();
+            inner.text_error = Some(why.clone());
+            return Err(why);
+        }
+        let current = inner
+            .text_socket
+            .as_ref()
+            .and_then(|s| s.local_addr().ok())
+            .map(|a| a.port());
+        if current == Some(port) {
+            inner.text_error = None;
+            return Ok(());
+        }
+        let socket = match bind_text(&self.config, port) {
+            Ok(socket) => socket,
+            Err(why) => {
+                inner.text_error = Some(why.clone());
+                if inner.text_socket.is_none() {
+                    inner.text_port = port;
+                }
+                return Err(why);
+            }
+        };
+        if let Some(live) = &inner.live {
+            let duplicate = socket
+                .try_clone()
+                .map_err(|e| format!("could not share the plain-text socket: {e}"))?;
+            live.running
+                .set_text(Some(duplicate))
+                .map_err(|e| format!("could not start the plain-text listener: {e}"))?;
+        }
+        inner.text_socket = Some(socket);
+        inner.text_port = port;
+        inner.text_error = None;
+        Ok(())
     }
 
     pub fn ports(&self) -> Option<OscPorts> {
@@ -2102,6 +2380,16 @@ impl OscServer {
             return Err("an OSC port is a number from 1 to 65535".into());
         }
         if inner
+            .text_socket
+            .as_ref()
+            .and_then(|s| s.local_addr().ok())
+            .is_some_and(|a| a.port() == port)
+        {
+            let why = "it is the plain-text port".to_owned();
+            inner.error = Some(why.clone());
+            return Err(why);
+        }
+        if inner
             .live
             .as_ref()
             .is_some_and(|l| l.running.ports.udp == port)
@@ -2112,7 +2400,7 @@ impl OscServer {
         }
         let mut config = self.config.clone();
         config.port = port;
-        match open(&config, &self.inbox) {
+        match open(&config, &self.inbox, inner.text_socket.as_ref()) {
             Ok((live, tap)) => {
                 *crate::lock(&self.slot) = Some(tap);
                 let old = inner.live.replace(live);
@@ -2161,9 +2449,29 @@ fn bind_failure(e: &io::Error, windows: bool) -> String {
     }
 }
 
+/// Binds the plain-text UDP socket on `port`, with the OSC server's address.
+fn bind_text(config: &OscConfig, port: u16) -> Result<StdUdp, String> {
+    let socket = bind_udp(SocketAddr::new(config.bind, port)).map_err(|e| {
+        format!(
+            "could not listen on {}:{}: {}",
+            config.bind,
+            port,
+            bind_failure(&e, cfg!(windows))
+        )
+    })?;
+    socket
+        .set_nonblocking(true)
+        .map_err(|e| format!("could not listen on {}:{port}: {e}", config.bind))?;
+    Ok(socket)
+}
+
 /// Binds `config`'s port and starts the server on a runtime of its own.
-fn open(config: &OscConfig, inbox: &Sender<Inbox>) -> Result<(Live, Tap), String> {
-    let bound = bind(config).map_err(|e| {
+fn open(
+    config: &OscConfig,
+    inbox: &Sender<Inbox>,
+    text: Option<&StdUdp>,
+) -> Result<(Live, Tap), String> {
+    let bound = bind(config, text).map_err(|e| {
         format!(
             "could not listen on {}:{}: {}",
             config.bind,

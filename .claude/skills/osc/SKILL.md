@@ -22,6 +22,7 @@ The address space follows QLab 5's OSC dictionary so existing remotes work. Anyt
 
 ## Transport
 - UDP and TCP on port **53000** (or the machine's `osc_port`, set on the OSC settings page with `set_osc_port`), IPv4, all interfaces (as QLab; set a passcode on a network you do not control). `OscServer` (`net/osc.rs`) runs the sockets on a runtime of its own; a new port is bound first, the tap swapped, the old runtime stopped, and a port that cannot be bound leaves the old listeners serving with `state().error` set.
+- **Plain-text port** (default **53535**, UDP, machine `osc_text_port`, `set_osc_text_port`): one datagram holding one line is read by `osc/text.rs` (`parse_text`: address starting `/`, arguments split on white space with the Network cue's rules, max 32 arguments, strings 4096 bytes) and re-encoded as an OSC datagram put on the same queue the OSC UDP socket feeds, as an `Event::Datagram` from the sender's IP: passcodes, sessions, dedupe, budgets, replies (OSC to the reply port) and routing to docs are the OSC port's, never a second path. A bad datagram is dropped and logged (reason only, never the text, at most once per `refusal_log_interval`). The socket belongs to `OscServer` (a duplicate of it is read by each OSC runtime, so an OSC port change keeps it); `set_text_port` binds the new socket first, swaps the reading task, waits for the old task to drop its socket, and a port that cannot be had (the OSC port, in use) leaves the old one with `text_state().error` set. Test engines on the virtual device open it only when `osc_text_port` is in their settings. It is machine-wide like `osc_port`, not per workspace.
 - UDP is bound before TCP. A taken port's reason says it is in use on every platform; on Windows a port held for another socket's exclusive use or reserved by the system (WSAEACCES) reads "already in use or reserved by the system" (`bind_failure`).
 - UDP replies and updates go to the peer's IP on port **53001** whatever port it sent from, unless it set another with `/udpReplyPort`. A datagram is never answered on its source port.
 - TCP carries OSC 1.1 SLIP frames (END `0xC0` at both ends; `0xDB 0xDC` is a literal END, `0xDB 0xDD` a literal ESC). OSC 1.0 length-prefixed framing is not supported.
@@ -83,6 +84,7 @@ A message that succeeds gets **no reply** (actions, writes, `/updates`). A failu
 | `/cue/{number}/pause`, `/resume` | none | `transport pause` / `resume` |
 | `/cue/{number}/load` | optional seconds >= 0 | `transport load` (`at` 0 if omitted) |
 | `/cue/{number}/reset`, `/preview` | none | `transport reset` / `preview` |
+| `/liveFadePreview`, `/toggleLiveFadePreview` | none or one flag (0/1 or boolean) | `request set_live_fade_preview { on }` (`OscInput::Request`), the app's menu-item switch; the new state is worked out from the copy's `document.live_fade_preview`. `/liveFadePreview` with no argument reads (reply `data` true/false, View); the toggle with none flips; a flag sets; setting what it is sends nothing; other arguments are `error`. Control to set, also in Show Mode (Q1300). A `document` message that changes it makes the update `/update/workspace/{ws}/liveFadePreview` |
 | `/cue/{number}/name`, `/notes` | one string | `command set_cue_property` |
 | `/cue/{number}/number` | string, int or float; empty string clears | `command set_cue_numbers` |
 | `/cue/{number}/preWait`, `/postWait` | one number, 0 to 86400 (a day) | `command set_cue_property`. A Wait cue's post-wait is its duration: read as the duration, and core writes the duration (Q350) |
@@ -131,9 +133,9 @@ Every message except `/connect`, `/version`, `/workspaces` and `/updates` needs 
 
 | Right | Allows |
 |---|---|
-| View | every read (`/cue/{n}/{prop}` without argument, `selected|playhead|active`, `/cueLists`, `/runningCues`, `/runningOrPausedCues`, `/selectedCues`, `/playheadID`), writing `notes`, `/udpReplyPort`. A peer without View has the strict reply budget and the 4 KiB frame limit |
+| View | every read (`/liveFadePreview` without argument, `/cue/{n}/{prop}` without argument, `selected|playhead|active`, `/cueLists`, `/runningCues`, `/runningOrPausedCues`, `/selectedCues`, `/playheadID`), writing `notes`, `/udpReplyPort`. A peer without View has the strict reply budget and the 4 KiB frame limit |
 | Edit | writing `name`, `number`, `preWait`, `postWait`, `duration`, `armed`, `flagged`, a Video cue's geometry fields; `/select/...`. (A read-only property write is refused as `error` once allowed) |
-| Control | `/go`, `/stop`, `/hardStop`, `/panic`, `/pause`, `/resume`, `/reset`, `/playhead/...`, cue verbs (start, stop, hardStop, panic, pause, resume, load, reset, preview; by number, id or pattern), and any address nothing answers to |
+| Control | `/go`, `/stop`, `/hardStop`, `/panic`, `/pause`, `/resume`, `/reset`, `/playhead/...`, `/toggleLiveFadePreview`, setting `/liveFadePreview`, cue verbs (start, stop, hardStop, panic, pause, resume, load, reset, preview; by number, id or pattern), and any address nothing answers to |
 
 - An address nothing answers to is classed with transport and needs Control: a peer without it gets `denied`, any other peer `error`.
 - Edit or Control without View are cleared on load (warning) and ignored by the access check, so a broken table never grants more than it says.

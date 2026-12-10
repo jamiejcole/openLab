@@ -291,6 +291,9 @@ pub enum ResultData {
         open: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         error: Option<String>,
+        /// The plain-text listener beside it; absent while OSC is not running.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        text: Option<OscTextState>,
     },
     /// Answer to `list_patch_mappings`: every patch of the workspace, in workspace order.
     PatchMappings { patches: Vec<PatchMappingEntry> },
@@ -371,6 +374,16 @@ pub struct StageEntry {
 
 fn is_dark(shade: &crate::stage_link::GridShade) -> bool {
     *shade == crate::stage_link::GridShade::Dark
+}
+
+/// The plain-text OSC listener as `osc` reports it: the UDP port in use while `open`, else the one
+/// asked for, and why the last start or change failed (absent: no failure).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OscTextState {
+    pub port: u16,
+    pub open: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 /// One patch's mapping on this machine; `mapping` is absent for a patch that has none (never

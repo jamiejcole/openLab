@@ -12,6 +12,7 @@ mod dispatch;
 pub mod fuzz;
 mod pattern;
 mod session;
+mod text;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::Duration;
@@ -43,11 +44,14 @@ pub use session::{
     MAX_BAD_PASSCODES, MAX_KNOWN_IPS, MAX_PEERS, OPEN_REPLY_BURST_BYTES, OPEN_REPLY_BYTES_PER_SEC,
     Peer, REPLY_BURST_BYTES, REPLY_BYTES_PER_SEC, Sessions, UDP_IDLE,
 };
+pub use text::{MAX_TEXT_ARGS, MAX_TEXT_STRING_BYTES, TextError, parse_text};
 
 /// The UDP port QLab listens on, and so do we (UDP and TCP).
 pub const OSC_PORT: u16 = 53000;
 /// The UDP port replies and updates go to.
 pub const OSC_REPLY_PORT: u16 = 53001;
+/// The UDP port that takes plain text lines (QLab's default for it).
+pub const OSC_TEXT_PORT: u16 = 53535;
 
 /// How often idle UDP peers are looked for.
 const EXPIRE_EVERY: Duration = Duration::from_secs(10);

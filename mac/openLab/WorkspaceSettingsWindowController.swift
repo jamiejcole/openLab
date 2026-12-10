@@ -81,6 +81,8 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
     let oscEnabledCheck = NSButton(checkboxWithTitle: loc("settings.osc.enabled"), target: nil, action: nil)
     let oscPortField = SettingsField(key: "oscPort")
     let oscPortStatus = NSTextField(wrappingLabelWithString: "")
+    let oscTextPortField = SettingsField(key: "oscTextPort")
+    let oscTextPortStatus = NSTextField(wrappingLabelWithString: "")
     let oscAddressesLabel = NSTextField(wrappingLabelWithString: "")
 
     // OSC passcode table (NET-02); built and drawn in `+Osc`.
@@ -526,6 +528,7 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
         pane?.messageLabel.stringValue = ""
         // The OSC port is the machine's: another workspace's show may be run over it.
         if oscPortField.isHeld, showElsewhere() { oscPortField.dropTyped() }
+        if oscTextPortField.isHeld, showElsewhere() { oscTextPortField.dropTyped() }
         endTyping()
         await edits.answered()
         for pane in panes { await pane.pending?.value }
