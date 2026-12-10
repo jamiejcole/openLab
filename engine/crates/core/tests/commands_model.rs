@@ -195,9 +195,6 @@ fn every_selected_cue_key_can_be_set_and_undone() {
             "f2",
             "pause_resume_selected",
         ),
-        (TransportKey::StartSelected, "f3", "start_selected"),
-        (TransportKey::StopSelected, "f4", "stop_selected"),
-        (TransportKey::ResetSelected, "f5", "reset_selected"),
         (TransportKey::PreviewSelected, "f6", "preview_selected"),
         (TransportKey::PanicSelected, "f7", "panic_selected"),
     ] {
@@ -311,7 +308,7 @@ fn the_cue_editing_keys_are_set_cleared_and_refused_like_the_other_keys() {
 fn esc_and_up_down_with_any_modifiers_are_refused_as_workspace_keys() {
     let ws = workspace(vec![]);
     for (key, value) in [
-        (TransportKey::StopAll, plain("escape")),
+        (TransportKey::EditName, plain("escape")),
         (
             TransportKey::Go,
             with_mods("escape", true, true, true, true),
@@ -336,7 +333,7 @@ fn esc_and_up_down_with_any_modifiers_are_refused_as_workspace_keys() {
             with_mods("up", false, true, false, false),
         ),
         (
-            TransportKey::StartSelected,
+            TransportKey::PreviewSelected,
             with_mods("down", true, true, true, true),
         ),
     ] {
@@ -348,11 +345,11 @@ fn esc_and_up_down_with_any_modifiers_are_refused_as_workspace_keys() {
     // Left / Right are keys like any other.
     round_trip(
         &ws,
-        set_key(TransportKey::StartSelected, Some(plain("right"))),
+        set_key(TransportKey::PreviewSelected, Some(plain("right"))),
     );
     // The whole map is judged the same way, and no default is an arrow.
     let mut bad = ws.settings.hotkeys.clone();
-    bad.stop_selected = Some(with_mods("up", false, false, false, true));
+    bad.panic_selected = Some(with_mods("up", false, false, false, true));
     refusal(
         &ws,
         setting(WorkspaceSetting::Hotkeys {
@@ -382,7 +379,7 @@ fn a_key_already_in_the_map_is_refused_naming_its_action() {
     );
     assert!(message.contains("settings.hotkeys.go"), "{message}");
     // A selected-cue key against a transport key, and the other way round.
-    let (_, reason, _) = refusal(&ws, set_key(TransportKey::StopSelected, Some(plain("["))));
+    let (_, reason, _) = refusal(&ws, set_key(TransportKey::PanicSelected, Some(plain("["))));
     assert_eq!(
         reason,
         HotkeyClash::Workspace {
@@ -414,8 +411,8 @@ fn a_cue_hotkey_is_refused_as_a_workspace_key_naming_the_cue() {
     child.triggers.hotkey = Some(plain("f7"));
     let ws = workspace(vec![numbered_cue, cue(2, group(vec![child]))]);
     let (field, reason, message) =
-        refusal(&ws, set_key(TransportKey::StartSelected, Some(plain("f6"))));
-    assert_eq!(field, "settings.hotkeys.start_selected");
+        refusal(&ws, set_key(TransportKey::PreviewSelected, Some(plain("f6"))));
+    assert_eq!(field, "settings.hotkeys.preview_selected");
     assert_eq!(
         reason,
         HotkeyClash::Cue {
@@ -438,17 +435,17 @@ fn a_cue_hotkey_is_refused_as_a_workspace_key_naming_the_cue() {
 
 #[test]
 fn a_clash_the_show_was_loaded_with_does_not_block_other_key_edits() {
-    // A hand-edited file: GO and Pause All share a key, Stop All is Esc.
+    // A hand-edited file: GO and Pause All share a key, Edit Name is Esc.
     let mut ws = workspace(vec![]);
     ws.settings.hotkeys.pause_all = Some(plain("space"));
-    ws.settings.hotkeys.stop_all = Some(plain("escape"));
+    ws.settings.hotkeys.edit_name = Some(plain("escape"));
     let ws = round_trip(&ws, set_key(TransportKey::ResumeAll, Some(plain("f8"))));
     // Fixing one side of the clash is accepted, and so is undoing the fix.
     round_trip(&ws, set_key(TransportKey::PauseAll, Some(plain("f9"))));
     // But the edit may not make a new one with the old key.
     let (_, reason, _) = refusal(
         &ws,
-        set_key(TransportKey::StartSelected, Some(plain("space"))),
+        set_key(TransportKey::PreviewSelected, Some(plain("space"))),
     );
     assert_eq!(
         reason,
@@ -482,7 +479,7 @@ fn the_whole_map_swaps_and_resets_in_one_undo_step() {
     assert_eq!(reset, ws);
     // The map is judged by the same rules.
     let mut bad = swapped.clone();
-    bad.reset_selected = Some(plain("escape"));
+    bad.edit_name = Some(plain("escape"));
     let (field, reason, _) = refusal(
         &ws,
         setting(WorkspaceSetting::Hotkeys {
@@ -491,10 +488,10 @@ fn the_whole_map_swaps_and_resets_in_one_undo_step() {
     );
     assert_eq!(
         (field, reason),
-        ("settings.hotkeys.reset_selected", HotkeyClash::Reserved)
+        ("settings.hotkeys.edit_name", HotkeyClash::Reserved)
     );
     let mut dup = swapped;
-    dup.stop_selected = Some(plain("]"));
+    dup.panic_selected = Some(plain("]"));
     let (field, reason, _) = refusal(
         &ws,
         setting(WorkspaceSetting::Hotkeys {
@@ -502,7 +499,7 @@ fn the_whole_map_swaps_and_resets_in_one_undo_step() {
         }),
     );
     // The changed key is the one refused, naming the key it clashes with.
-    assert_eq!(field, "settings.hotkeys.stop_selected");
+    assert_eq!(field, "settings.hotkeys.panic_selected");
     assert_eq!(
         reason,
         HotkeyClash::Workspace {
@@ -525,10 +522,10 @@ fn the_whole_map_swaps_and_resets_in_one_undo_step() {
 
 #[test]
 fn undo_puts_back_a_key_the_rules_would_refuse_now() {
-    // Stop All = Esc, as a v4 hand edit could leave it; clearing it and undoing restores Esc.
+    // A key set to Esc, as a hand edit could leave it; clearing it and undoing restores Esc.
     let mut ws = workspace(vec![]);
-    ws.settings.hotkeys.stop_all = Some(plain("escape"));
-    round_trip(&ws, set_key(TransportKey::StopAll, None));
+    ws.settings.hotkeys.edit_name = Some(plain("escape"));
+    round_trip(&ws, set_key(TransportKey::EditName, None));
     // A cue hotkey that became a key of the map later: clearing the key and undoing works.
     let mut c = cue(1, audio());
     c.triggers.hotkey = Some(plain("l"));

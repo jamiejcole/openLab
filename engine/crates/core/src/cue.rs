@@ -964,8 +964,6 @@ pub enum CueKind {
     },
     Stop {
         target: Option<CueId>,
-        /// Fade the target out before stopping it (CT-12). Duration 0 = stop at once.
-        fade_out: FadeSpec,
     },
     Pause {
         target: Option<CueId>,
@@ -994,8 +992,6 @@ pub enum CueKind {
     },
     GoTo {
         target: Option<CueId>,
-        /// GO after moving the playhead (CT-17).
-        then_go: bool,
     },
     Arm {
         target: Option<CueId>,

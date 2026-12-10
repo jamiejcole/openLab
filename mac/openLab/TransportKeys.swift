@@ -86,14 +86,10 @@ extension WorkspaceKey {
     var command: TransportCommand? {
         switch self {
         case .go: return .go
-        case .stopAll: return .stopAll
         case .pauseAll: return .pauseAll
         case .resumeAll: return .resumeAll
         case .loadSelected: return .loadSelected
         case .pauseResumeSelected: return .pauseResumeSelected
-        case .startSelected: return .startSelected
-        case .stopSelected: return .stopSelected
-        case .resetSelected: return .resetSelected
         case .previewSelected: return .previewSelected
         case .panicSelected: return .panicSelected
         default: return nil
@@ -117,8 +113,8 @@ extension WorkspaceKey {
         }
     }
 
-    /// A new workspace's key, QLab 5's defaults (manual pp. 69-70): Stop All, Start, Stop and Reset
-    /// Selected have none; the target type steps on Option-T (p. 121).
+    /// A new workspace's key, QLab 5's defaults (manual pp. 69-70); the target type steps on
+    /// Option-T (p. 121).
     var defaultChord: KeyChord? {
         if self == .cycleTargetType { return KeyChord("t", [.option]) }
         let keys: [WorkspaceKey: String] = [
@@ -140,12 +136,11 @@ extension WorkspaceKey {
 /// The key map of one workspace, read from its `settings.hotkeys` (QLab keeps it per workspace).
 /// How each model field maps:
 /// - `go`, `pause_all`, `resume_all` and the selected-cue keys `load_selected`, `pause_resume_selected`,
-///   `start_selected`, `stop_selected`, `reset_selected`, `preview_selected`, `panic_selected`: bound as
+///   `preview_selected`, `panic_selected`: bound as
 ///   given, the engine's own map. Absent: the default (`WorkspaceKey.defaultChord`); `null`: no key.
 /// - The cue-editing keys `edit_number` ... `toggle_flag` (TRG-07) and `cycle_target_type` the same way:
 ///   each edits the cues selected in the front window's list (`editKey(for:)`), N, Q, O, T, E, D, W, C,
 ///   F and Option-T by default.
-/// - `stop_all`: Esc is the fixed app-wide panic, so it binds nothing; any other key binds Stop All.
 /// - There are no Next / Previous Cue keys (format v6): QLab's key map has none and takes no Up or
 ///   Down arrow; the arrows and the fixed Select Next / Select Previous items move the selection.
 /// - Panic All (Esc) is the only fixed key.
@@ -194,7 +189,7 @@ struct TransportKeys: Equatable {
                 }
             }
             guard let chord else { continue }
-            if chord.key == KeyChord.escape { continue }  // stop_all = Esc: the app-wide panic
+            if chord.key == KeyChord.escape { continue }  // Esc is the app-wide panic
             if let error = Self.validate(chord, for: key, in: bound) {
                 warnings.append(
                     String(format: loc("hotkeys.warn.unusable"), loc(key.titleKey), Self.describe(error)))

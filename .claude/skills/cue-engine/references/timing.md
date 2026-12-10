@@ -125,7 +125,7 @@ The Start column is for option `Nothing`; other options replace `TriggerIgnored`
 - Stop with fade ends the cue when the fade ends, without waiting for feedback (events can be lost on queue overflow). A second stop is hard. An operation on an id not in the workspace warns `UnknownCue`.
 
 ## Second trigger
-Each cue has `second_trigger` and `second_trigger_on_release` (names: `docs/file-format.md`). The option applies to every trigger that would start an active cue: Start, GO, Start cue, GoTo-and-GO, any continue, Devamp's start-next-cue, a group starting its children, and any binary start (hotkey, OSC, protocol). Double-GO protection filters GOs first.
+Each cue has `second_trigger` and `second_trigger_on_release` (names: `docs/file-format.md`). The option applies to every trigger that would start an active cue: Start, GO, Start cue, any continue, Devamp's start-next-cue, a group starting its children, and any binary start (hotkey, OSC, protocol). Double-GO protection filters GOs first.
 
 - `Nothing` (default): ignored (`TriggerIgnored`); a paused cue resumes.
 - `Panic`: the cue's own panic (fade over `panic_duration`, 0 = at once). Not a workspace panic: other cues and `panic_end()` untouched. Counts as fading out in a panic.

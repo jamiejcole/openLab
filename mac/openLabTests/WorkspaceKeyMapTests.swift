@@ -17,7 +17,7 @@ final class WorkspaceKeyMapTests: XCTestCase {
     }
 
     func testOneKeyEncodesAsTheFixture() throws {
-        let command = Command.setWorkspaceKey(.stopAll, key("f1"))
+        let command = Command.setWorkspaceKey(.pauseAll, key("f1"))
         let encoded = JSONValue.parse(try command.json.text())
         let fixture = try Fixtures.json("client", "command_set_workspace_setting_hotkey")["command"]
         XCTAssertEqual(encoded, fixture ?? .null)
@@ -45,8 +45,6 @@ final class WorkspaceKeyMapTests: XCTestCase {
         XCTAssertEqual(ws.hotkey(.go)?["key"]?.stringValue, "space")
         XCTAssertEqual(ws.hotkey(.loadSelected)?["key"]?.stringValue, "l")
         XCTAssertEqual(ws.hotkey(.pauseResumeSelected)?["key"]?.stringValue, "p")
-        XCTAssertNil(ws.hotkey(.stopAll), "v5: Esc is panic, Stop All has no key")
-        XCTAssertNil(ws.hotkey(.startSelected))
         XCTAssertNil(ws.settings["hotkeys"]?["playhead_next"], "v6: no Next / Previous Cue key")
         XCTAssertNil(ws.settings["hotkeys"]?["playhead_previous"])
     }
@@ -57,7 +55,7 @@ final class WorkspaceKeyMapTests: XCTestCase {
             settings: .object(["hotkeys": .object(["go": key("space")])]), patches: [], networkPatches: [],
             cueLists: [])
         XCTAssertEqual(ws.hotkey(.go)?["key"]?.stringValue, "space")
-        XCTAssertNil(ws.hotkey(.resetSelected))
+        XCTAssertNil(ws.hotkey(.resumeAll))
         let none = WorkspaceModel(
             id: ModelID("00000000-0000-0000-0000-000000000001"), name: "Old", settings: .null, patches: [],
             networkPatches: [], cueLists: [])

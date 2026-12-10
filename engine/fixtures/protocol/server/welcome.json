@@ -38,7 +38,6 @@
               "command": false
             }
           },
-          "stop_all": null,
           "pause_all": {
             "key": "[",
             "modifiers": {
@@ -75,9 +74,6 @@
               "command": false
             }
           },
-          "start_selected": null,
-          "stop_selected": null,
-          "reset_selected": null,
           "preview_selected": {
             "key": "v",
             "modifiers": {

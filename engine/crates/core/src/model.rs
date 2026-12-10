@@ -472,17 +472,12 @@ impl WorkspaceSettings {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TransportHotkeys {
     pub go: Option<Hotkey>,
-    /// Stop All. Since format v5 no key by default: Esc is panic, outside this map.
-    pub stop_all: Option<Hotkey>,
     pub pause_all: Option<Hotkey>,
     pub resume_all: Option<Hotkey>,
     /// Load the selected cue (QLab: Load Last Selected, `L`).
     pub load_selected: Option<Hotkey>,
     /// Pause or resume the selected cues (QLab: `P`).
     pub pause_resume_selected: Option<Hotkey>,
-    pub start_selected: Option<Hotkey>,
-    pub stop_selected: Option<Hotkey>,
-    pub reset_selected: Option<Hotkey>,
     /// Preview the selected cue (QLab: Preview, `V`).
     pub preview_selected: Option<Hotkey>,
     /// Panic the selected cue (QLab: Panic Selected, `S`). Panic All (Esc) stays outside the map.
@@ -525,18 +520,14 @@ fn cycle_target_type_key() -> Option<Hotkey> {
 }
 
 impl TransportHotkeys {
-    /// Every key with its field name (`"go"`, `"stop_all"`, ...), in declaration order.
-    pub fn slots(&self) -> [(&'static str, &Option<Hotkey>); 21] {
+    /// Every key with its field name (`"go"`, `"pause_all"`, ...), in declaration order.
+    pub fn slots(&self) -> [(&'static str, &Option<Hotkey>); 17] {
         [
             ("go", &self.go),
-            ("stop_all", &self.stop_all),
             ("pause_all", &self.pause_all),
             ("resume_all", &self.resume_all),
             ("load_selected", &self.load_selected),
             ("pause_resume_selected", &self.pause_resume_selected),
-            ("start_selected", &self.start_selected),
-            ("stop_selected", &self.stop_selected),
-            ("reset_selected", &self.reset_selected),
             ("preview_selected", &self.preview_selected),
             ("panic_selected", &self.panic_selected),
             ("edit_number", &self.edit_number),
@@ -553,7 +544,7 @@ impl TransportHotkeys {
     }
 
     /// The workspace action whose key is `hotkey` (same key and modifiers), by its field name
-    /// (`"go"`, `"stop_all"`, `"load_selected"`, ...), or `None`.
+    /// (`"go"`, `"load_selected"`, ...), or `None`.
     pub fn action_of(&self, hotkey: &Hotkey) -> Option<&'static str> {
         self.slots()
             .into_iter()
@@ -566,14 +557,10 @@ impl TransportHotkeys {
 pub(crate) fn hotkey_field(name: &str) -> &'static str {
     match name {
         "go" => "settings.hotkeys.go",
-        "stop_all" => "settings.hotkeys.stop_all",
         "pause_all" => "settings.hotkeys.pause_all",
         "resume_all" => "settings.hotkeys.resume_all",
         "load_selected" => "settings.hotkeys.load_selected",
         "pause_resume_selected" => "settings.hotkeys.pause_resume_selected",
-        "start_selected" => "settings.hotkeys.start_selected",
-        "stop_selected" => "settings.hotkeys.stop_selected",
-        "reset_selected" => "settings.hotkeys.reset_selected",
         "preview_selected" => "settings.hotkeys.preview_selected",
         "panic_selected" => "settings.hotkeys.panic_selected",
         "edit_number" => "settings.hotkeys.edit_number",
@@ -597,7 +584,7 @@ pub fn is_reserved_key(hotkey: &Hotkey) -> bool {
 }
 
 impl Default for TransportHotkeys {
-    /// A new workspace's keys, QLab 5's defaults; Stop All has no key (Esc is panic).
+    /// A new workspace's keys, QLab 5's defaults.
     fn default() -> Self {
         let key = |key: &str| {
             Some(Hotkey {
@@ -607,14 +594,10 @@ impl Default for TransportHotkeys {
         };
         Self {
             go: key("space"),
-            stop_all: None,
             pause_all: key("["),
             resume_all: key("]"),
             load_selected: key("l"),
             pause_resume_selected: key("p"),
-            start_selected: None,
-            stop_selected: None,
-            reset_selected: None,
             preview_selected: key("v"),
             panic_selected: key("s"),
             edit_number: key("n"),

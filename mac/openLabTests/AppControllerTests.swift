@@ -888,12 +888,33 @@ final class AppControllerTests: XCTestCase {
         XCTAssertTrue(transports(.hardStop(cue: "00000000-0000-0000-0000-00000000000a")).isEmpty, "no per-cue loop")
     }
 
-    func testStopAllKeyFromTheShowsHotkeysDispatches() async throws {
-        keyDoc = "1"
-        try await setHotkeys("1", #"{"stop_all":\#(Self.hotkey("j"))}"#)
-        XCTAssertNil(app.handleKeyDown(try keyEvent("j")))
-        await assertEventually { !transports(.stopAll).isEmpty }
-        XCTAssertEqual(transports(.stopAll), ["1"])
+    /// A show saved before Stop All, Start Selected, Stop Selected and Reset Selected left the key map
+    /// still holds their keys: pressing one in the cue list sends nothing and the app raises no beep.
+    func testAKeyAPreChangeShowBoundToARemovedActionDoesNothing() async throws {
+        let doc = try await openShow(
+            withHotkeys:
+                #"{"stop_all":\#(Self.hotkey("j")),"start_selected":\#(Self.hotkey("k")),"stop_selected":\#(Self.hotkey("m")),"reset_selected":\#(Self.hotkey("u"))}"#
+        )
+        keyDoc = doc
+        let wc = try XCTUnwrap(app.windows[doc])
+        let running = try XCTUnwrap(wc.cueList.roots.first?.id)
+        wc.cueList.select([running])
+        let beeps = beeps()
+        let before = engine.sent.count
+        for key in ["j", "k", "m", "u"] {
+            let event = try keyEvent(key)
+            XCTAssertTrue(app.handleKeyDown(event) === event, "\(key): bound to nothing, so it goes on")
+        }
+        let sent = engine.sent[before...].compactMap { m -> TransportAction? in
+            if case .transport(_, let a) = m { return a } else { return nil }
+        }
+        XCTAssertEqual(sent, [], "nothing starts, stops or resets")
+        XCTAssertEqual(beeps.count, 0)
+        // The removed keys are not in the model the engine now holds.
+        let map = try XCTUnwrap(app.session.stores[doc]?.model?.settings["hotkeys"])
+        for removed in ["stop_all", "start_selected", "stop_selected", "reset_selected"] {
+            XCTAssertNil(map[removed], removed)
+        }
     }
 
     func testEscStaysPanicNotStopAll() async throws {
@@ -1730,8 +1751,8 @@ final class AppControllerTests: XCTestCase {
         XCTAssertEqual(keys.chord(for: .go), KeyChord(" "))
         XCTAssertEqual(keys.chord(for: .pauseAll), KeyChord("["))
         XCTAssertEqual(keys.chord(for: .resumeAll), KeyChord("]"))
-        // Stop All has no key by default; there are no Next / Previous Cue items (format v6).
-        XCTAssertNil(keys.chord(for: .stopAll), "no Stop All key: Esc is the app-wide panic")
+        // There are no Next / Previous Cue items (format v6) and no Stop All key: Esc is the app-wide panic.
+        XCTAssertNil(keys.chord(for: .stopAll), "no Stop All key")
         XCTAssertNil(keys.chord(for: .panic), "Esc is handled app-wide")
         XCTAssertEqual(keys.chord(for: .pauseResumeSelected), KeyChord("p"))
         XCTAssertEqual(keys.chord(for: .panicSelected), KeyChord("s"))

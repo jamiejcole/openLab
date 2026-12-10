@@ -34,33 +34,33 @@ final class TransportKeysTests: XCTestCase {
             """)
         let keys = TransportKeys(settings: model)
         XCTAssertEqual(keys.chord(for: .go), KeyChord(" "))
-        XCTAssertNil(keys.chord(for: .stopAll), "Esc stays the app-wide panic")
+        XCTAssertNil(keys.chord(for: .stopAll), "a pre-change show's stop_all key is no action: nothing binds")
+        XCTAssertNil(keys.command(for: KeyChord(KeyChord.escape)), "Esc stays the app-wide panic")
         XCTAssertTrue(keys.warnings.isEmpty)
     }
 
     func testNullAbsentAndModifiers() throws {
         let keys = TransportKeys(
-            settings: try settings(#"{"go":null,"stop_all":\#(hk("s", ["command", "alt"]))}"#))
+            settings: try settings(#"{"go":null,"pause_all":\#(hk("s", ["command", "alt"]))}"#))
         XCTAssertNil(keys.chord(for: .go))
-        XCTAssertEqual(keys.chord(for: .stopAll), KeyChord("s", [.command, .option]))
-        XCTAssertEqual(keys.chord(for: .pauseAll), KeyChord("["))
+        XCTAssertEqual(keys.chord(for: .pauseAll), KeyChord("s", [.command, .option]))
+        XCTAssertEqual(keys.chord(for: .resumeAll), KeyChord("]"))
     }
 
     func testDuplicateReservedAndCueHotkeyAreRefusedWithWarnings() throws {
         let keys = TransportKeys(
-            settings: try settings(#"{"go":\#(hk("a")),"stop_all":\#(hk("a")),"pause_all":\#(hk("p"))}"#))
+            settings: try settings(#"{"go":\#(hk("a")),"resume_all":\#(hk("a")),"pause_all":\#(hk("p"))}"#))
         XCTAssertEqual(keys.chord(for: .go), KeyChord("a"))
-        XCTAssertNil(keys.chord(for: .stopAll))
+        XCTAssertNil(keys.chord(for: .resumeAll))
         XCTAssertEqual(keys.chord(for: .pauseAll), KeyChord("p"))
         XCTAssertNil(keys.chord(for: .pauseResumeSelected), "its default P is Pause All's here: the later field loses")
-        XCTAssertEqual(keys.chord(for: .resumeAll), KeyChord("]"), "cue hotkeys do not take transport keys")
         XCTAssertEqual(keys.warnings.count, 2, "\(keys.warnings)")
         XCTAssertTrue(keys.warnings[1].contains(loc("menu.transport.pauseResumeSelected")), "\(keys.warnings)")
         // The show log reads them: localised words and menu titles, never field names (L26).
         XCTAssertEqual(
             keys.warnings.first,
             String(
-                format: loc("hotkeys.warn.unusable"), loc("menu.transport.stopAll"),
+                format: loc("hotkeys.warn.unusable"), loc("menu.transport.resumeAll"),
                 String(format: loc("hotkeys.reason.duplicate"), loc("menu.transport.go"))))
         XCTAssertFalse(keys.warnings.contains { $0.contains("hotkeys.") || $0.contains("_") }, "\(keys.warnings)")
     }
@@ -68,13 +68,10 @@ final class TransportKeysTests: XCTestCase {
     func testEverySelectedCueKeyComesFromTheModel() throws {
         let keys = TransportKeys(
             settings: try settings(
-                #"{"load_selected":\#(hk("k")),"pause_resume_selected":null,"start_selected":\#(hk("j")),"stop_selected":\#(hk("i", ["shift"])),"reset_selected":\#(hk("u")),"preview_selected":\#(hk("y")),"panic_selected":null}"#
+                #"{"load_selected":\#(hk("k")),"pause_resume_selected":null,"preview_selected":\#(hk("y")),"panic_selected":null}"#
             ))
         XCTAssertEqual(keys.chord(for: .loadSelected), KeyChord("k"))
         XCTAssertNil(keys.chord(for: .pauseResumeSelected))
-        XCTAssertEqual(keys.chord(for: .startSelected), KeyChord("j"))
-        XCTAssertEqual(keys.chord(for: .stopSelected), KeyChord("i", [.shift]))
-        XCTAssertEqual(keys.chord(for: .resetSelected), KeyChord("u"))
         XCTAssertEqual(keys.chord(for: .previewSelected), KeyChord("y"), "remapped")
         XCTAssertNil(keys.chord(for: .panicSelected), "cleared")
         XCTAssertNil(keys.command(for: KeyChord("v")), "the old default is not kept")
@@ -84,9 +81,24 @@ final class TransportKeysTests: XCTestCase {
         let defaults = TransportKeys(settings: try settings("{}"))
         XCTAssertEqual(defaults.chord(for: .loadSelected), KeyChord("l"))
         XCTAssertEqual(defaults.chord(for: .pauseResumeSelected), KeyChord("p"))
-        XCTAssertNil(defaults.chord(for: .startSelected))
         XCTAssertEqual(defaults.chord(for: .previewSelected), KeyChord("v"))
         XCTAssertEqual(defaults.chord(for: .panicSelected), KeyChord("s"))
+    }
+
+    /// A show saved before Stop All, Start Selected, Stop Selected and Reset Selected left the key map
+    /// still holds their keys: they bind nothing and raise no warning.
+    func testTheRemovedKeyActionsOfAnOlderShowBindNothing() throws {
+        let keys = TransportKeys(
+            settings: try settings(
+                #"{"stop_all":\#(hk("j")),"start_selected":\#(hk("k")),"stop_selected":\#(hk("m")),"reset_selected":\#(hk("u"))}"#
+            ))
+        for key in ["j", "k", "m", "u"] { XCTAssertNil(keys.action(for: KeyChord(key)), key) }
+        XCTAssertNil(keys.command(for: KeyChord("j")))
+        XCTAssertTrue(keys.warnings.isEmpty, "\(keys.warnings)")
+        XCTAssertEqual(
+            Set(WorkspaceKey.allCases.map(\.rawValue)).intersection([
+                "stop_all", "start_selected", "stop_selected", "reset_selected",
+            ]), [])
     }
 
     func testAPreviewKeyRepeatedByAnotherKeyIsDroppedWithAWarning() throws {

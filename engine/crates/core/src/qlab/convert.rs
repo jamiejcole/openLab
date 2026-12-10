@@ -350,14 +350,10 @@ impl Converter<'_, '_> {
         }
         let mut keys = TransportHotkeys {
             go: None,
-            stop_all: None,
             pause_all: None,
             resume_all: None,
             load_selected: None,
             pause_resume_selected: None,
-            start_selected: None,
-            stop_selected: None,
-            reset_selected: None,
             preview_selected: None,
             panic_selected: None,
             edit_number: None,
@@ -374,14 +370,10 @@ impl Converter<'_, '_> {
         for (name, value) in entries {
             let slot = match name.as_str() {
                 "go" => &mut keys.go,
-                "stopAll" => &mut keys.stop_all,
                 "pauseAll" => &mut keys.pause_all,
                 "resumeAll" => &mut keys.resume_all,
                 "loadSelected" => &mut keys.load_selected,
                 "pauseResumeSelected" => &mut keys.pause_resume_selected,
-                "startSelected" => &mut keys.start_selected,
-                "stopSelected" => &mut keys.stop_selected,
-                "resetSelected" => &mut keys.reset_selected,
                 "preview" => &mut keys.preview_selected,
                 "panicSelected" => &mut keys.panic_selected,
                 "editNumber" => &mut keys.edit_number,
@@ -1158,10 +1150,7 @@ impl Converter<'_, '_> {
                 CueKind::Group { mode, children }
             }
             "StartCue" => CueKind::Start { target: None },
-            "StopCue" => CueKind::Stop {
-                target: None,
-                fade_out: no_fade(),
-            },
+            "StopCue" => CueKind::Stop { target: None },
             "PauseCue" => CueKind::Pause { target: None },
             "LoadCue" => CueKind::Load {
                 target: None,
@@ -1188,10 +1177,7 @@ impl Converter<'_, '_> {
                     DevampMode::CurrentSlice
                 },
             },
-            "GotoCue" => CueKind::GoTo {
-                target: None,
-                then_go: false,
-            },
+            "GotoCue" => CueKind::GoTo { target: None },
             "ArmCue" => CueKind::Arm { target: None },
             "DisarmCue" => CueKind::Disarm { target: None },
             "TargetCue" => {
@@ -2060,14 +2046,10 @@ fn num(ar: &Archive<'_>, f: &Fields<'_>, key: &str) -> Result<Option<i64>, QlabE
 fn key_action(name: &str) -> String {
     let words = match name {
         "go" => "GO",
-        "stopAll" => "stopping all cues",
         "pauseAll" => "pausing all cues",
         "resumeAll" => "resuming all cues",
         "loadSelected" => "loading the selected cue",
         "pauseResumeSelected" => "pausing or resuming the selected cue",
-        "startSelected" => "starting the selected cue",
-        "stopSelected" => "stopping the selected cue",
-        "resetSelected" => "resetting the selected cue",
         "preview" => "previewing the selected cue",
         "panicSelected" => "panicking the selected cue",
         "editNumber" => "editing the cue number",

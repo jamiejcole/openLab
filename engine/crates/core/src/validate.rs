@@ -200,7 +200,7 @@ pub enum IssueKind {
     TargetWrongKind { target: CueId },
     /// The cue targets itself.
     TargetSelf,
-    /// The Start or GoTo-and-GO cue would start itself again: through a chain of such cues, or
+    /// The Start cue would start itself again: through a chain of such cues, or
     /// by starting a group that contains it.
     TriggerCycle,
     /// The Audio cue's patch does not exist.
@@ -1615,9 +1615,6 @@ impl Checker {
                     self.warn(id, IssueKind::InvalidValue { field });
                 }
             }
-            CueKind::Stop { fade_out, .. } => {
-                self.time(id, "fade_out.duration", &mut fade_out.duration);
-            }
             // Negative: that long before the end of the target (QLab 5, manual pp. 680-681).
             CueKind::Load { load_to_time, .. } => {
                 self.time_in(id, "load_to_time", load_to_time, -MAX_TIME, MAX_TIME);
@@ -1703,6 +1700,7 @@ impl Checker {
             CueKind::Reset { target_type, .. } => self.target_type(id, target_type),
             CueKind::Group { .. }
             | CueKind::Start { .. }
+            | CueKind::Stop { .. }
             | CueKind::Pause { .. }
             | CueKind::Devamp { .. }
             | CueKind::GoTo { .. }
@@ -2183,16 +2181,12 @@ impl Checker {
 /// The cue this cue starts when it runs, if it starts one.
 fn starts(kind: &CueKind) -> Option<CueId> {
     match kind {
-        CueKind::Start { target }
-        | CueKind::GoTo {
-            target,
-            then_go: true,
-        } => *target,
+        CueKind::Start { target } => *target,
         _ => None,
     }
 }
 
-/// What starts what: Start/GoTo-and-GO cues start their target, and a group may start any of
+/// What starts what: Start cues start their target, and a group may start any of
 /// its children (whatever the mode, to stay on the safe side). A triggering cue is in a cycle
 /// exactly when it shares a strongly connected component with its target.
 struct TriggerGraph {

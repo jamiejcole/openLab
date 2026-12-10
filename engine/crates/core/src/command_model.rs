@@ -58,14 +58,10 @@ pub(crate) fn no_change() -> Inverse {
 #[serde(rename_all = "snake_case")]
 pub enum TransportKey {
     Go,
-    StopAll,
     PauseAll,
     ResumeAll,
     LoadSelected,
     PauseResumeSelected,
-    StartSelected,
-    StopSelected,
-    ResetSelected,
     PreviewSelected,
     PanicSelected,
     EditNumber,
@@ -178,8 +174,6 @@ struct StrictHotkeys {
     #[serde(deserialize_with = "required")]
     go: Option<Hotkey>,
     #[serde(deserialize_with = "required")]
-    stop_all: Option<Hotkey>,
-    #[serde(deserialize_with = "required")]
     pause_all: Option<Hotkey>,
     #[serde(deserialize_with = "required")]
     resume_all: Option<Hotkey>,
@@ -187,12 +181,6 @@ struct StrictHotkeys {
     load_selected: Option<Hotkey>,
     #[serde(deserialize_with = "required")]
     pause_resume_selected: Option<Hotkey>,
-    #[serde(deserialize_with = "required")]
-    start_selected: Option<Hotkey>,
-    #[serde(deserialize_with = "required")]
-    stop_selected: Option<Hotkey>,
-    #[serde(deserialize_with = "required")]
-    reset_selected: Option<Hotkey>,
     #[serde(deserialize_with = "required")]
     preview_selected: Option<Hotkey>,
     #[serde(deserialize_with = "required")]
@@ -231,14 +219,10 @@ fn strict_hotkeys<'de, D: serde::Deserializer<'de>>(
     let w = StrictHotkeys::deserialize(d)?;
     Ok(Box::new(TransportHotkeys {
         go: w.go,
-        stop_all: w.stop_all,
         pause_all: w.pause_all,
         resume_all: w.resume_all,
         load_selected: w.load_selected,
         pause_resume_selected: w.pause_resume_selected,
-        start_selected: w.start_selected,
-        stop_selected: w.stop_selected,
-        reset_selected: w.reset_selected,
         preview_selected: w.preview_selected,
         panic_selected: w.panic_selected,
         edit_number: w.edit_number,
@@ -358,14 +342,10 @@ impl WorkspaceSetting {
 fn key_name(key: TransportKey) -> &'static str {
     match key {
         TransportKey::Go => "go",
-        TransportKey::StopAll => "stop_all",
         TransportKey::PauseAll => "pause_all",
         TransportKey::ResumeAll => "resume_all",
         TransportKey::LoadSelected => "load_selected",
         TransportKey::PauseResumeSelected => "pause_resume_selected",
-        TransportKey::StartSelected => "start_selected",
-        TransportKey::StopSelected => "stop_selected",
-        TransportKey::ResetSelected => "reset_selected",
         TransportKey::PreviewSelected => "preview_selected",
         TransportKey::PanicSelected => "panic_selected",
         TransportKey::EditNumber => "edit_number",
@@ -385,14 +365,10 @@ fn hotkey_slot(s: &WorkspaceSettings, key: TransportKey) -> &Option<Hotkey> {
     let keys = &s.hotkeys;
     match key {
         TransportKey::Go => &keys.go,
-        TransportKey::StopAll => &keys.stop_all,
         TransportKey::PauseAll => &keys.pause_all,
         TransportKey::ResumeAll => &keys.resume_all,
         TransportKey::LoadSelected => &keys.load_selected,
         TransportKey::PauseResumeSelected => &keys.pause_resume_selected,
-        TransportKey::StartSelected => &keys.start_selected,
-        TransportKey::StopSelected => &keys.stop_selected,
-        TransportKey::ResetSelected => &keys.reset_selected,
         TransportKey::PreviewSelected => &keys.preview_selected,
         TransportKey::PanicSelected => &keys.panic_selected,
         TransportKey::EditNumber => &keys.edit_number,
@@ -412,14 +388,10 @@ fn hotkey_slot_mut(s: &mut WorkspaceSettings, key: TransportKey) -> &mut Option<
     let keys = &mut s.hotkeys;
     match key {
         TransportKey::Go => &mut keys.go,
-        TransportKey::StopAll => &mut keys.stop_all,
         TransportKey::PauseAll => &mut keys.pause_all,
         TransportKey::ResumeAll => &mut keys.resume_all,
         TransportKey::LoadSelected => &mut keys.load_selected,
         TransportKey::PauseResumeSelected => &mut keys.pause_resume_selected,
-        TransportKey::StartSelected => &mut keys.start_selected,
-        TransportKey::StopSelected => &mut keys.stop_selected,
-        TransportKey::ResetSelected => &mut keys.reset_selected,
         TransportKey::PreviewSelected => &mut keys.preview_selected,
         TransportKey::PanicSelected => &mut keys.panic_selected,
         TransportKey::EditNumber => &mut keys.edit_number,

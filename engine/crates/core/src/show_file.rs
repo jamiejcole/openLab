@@ -387,8 +387,7 @@ fn was_reserved_in_v5(hotkey: &Hotkey) -> bool {
 ///   Down / Up for the playhead.
 /// - Load Selected `L` and Pause/Resume Selected `P` were fixed app keys that yielded to a cue
 ///   hotkey or a transport key on the same chord: each becomes that key, or null where the app
-///   gave it up, so no cue loses its hotkey to the new workspace key. Start, Stop and Reset
-///   Selected had no key.
+///   gave it up, so no cue loses its hotkey to the new workspace key.
 ///
 /// A v4 reader ignored unknown keys, so hand-added selected-cue keys are replaced. A document
 /// that is not shaped like this is left for the model parse to refuse.
@@ -408,7 +407,6 @@ fn v4_to_v5(mut document: Value) -> Result<Value, String> {
     };
     let v4_fields = [
         "go",
-        "stop_all",
         "pause_all",
         "resume_all",
         "playhead_next",
@@ -437,9 +435,6 @@ fn v4_to_v5(mut document: Value) -> Result<Value, String> {
             serde_json::to_value(&hotkey).map_err(|e| e.to_string())?
         };
         keys.insert(field.into(), value);
-    }
-    for field in ["start_selected", "stop_selected", "reset_selected"] {
-        keys.insert(field.into(), Value::Null);
     }
     Ok(document)
 }

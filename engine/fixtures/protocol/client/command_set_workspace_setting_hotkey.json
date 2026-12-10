@@ -5,7 +5,7 @@
     "type": "set_workspace_setting",
     "setting": {
       "type": "hotkey",
-      "key": "stop_all",
+      "key": "pause_all",
       "value": {
         "key": "f1",
         "modifiers": {
