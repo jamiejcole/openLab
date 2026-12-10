@@ -49,6 +49,14 @@ pub const MAX_RAMP_SET: usize = 1 + MAX_CUE_OUTPUTS + MAX_VOICE_CHANNELS * MAX_C
 /// Capacity of the mixer's time-ordered pending set.
 pub const PENDING_CAPACITY: usize = 4096;
 const EVENT_CAPACITY: usize = 1024;
+/// A slipping voice ([`CommandKind::SlipVoice`]) slips at most one frame in this many output
+/// frames: 1000 parts per million, ten times the drift of the crystals a display's and an audio
+/// device's clocks run on, so a sound following a display's clock keeps up with it.
+pub const SLIP_EVERY: u64 = 1000;
+/// The shortest segment a frame is slipped over: its pitch moves by at most one part in this
+/// less one, for that segment only (64 frames at 48 kHz: 1.3 ms at 1.6 %, too short to hear
+/// as pitch).
+pub const SLIP_LEAST_SEGMENT: usize = 64;
 /// De-zipper length for gain changes without an explicit ramp.
 const DEZIP_SECONDS: f64 = 0.005;
 
@@ -355,6 +363,17 @@ pub enum CommandKind {
         voice: VoiceId,
         entry: usize,
         frames: u64,
+    },
+    /// The voice plays `frames` further into its source than its output counts (fewer when
+    /// negative), taken by varispeed: at most one frame in every [`SLIP_EVERY`] output frames,
+    /// each over a whole segment of at least [`SLIP_LEAST_SEGMENT`] frames read and stretched (or
+    /// squeezed) by interpolation, so the sound never steps or clicks. Added to what it still
+    /// has to slip. Slipped only where the segment crosses no loop or slice boundary and the
+    /// ring holds the frames; a Video cue's sound following a picture paced by a display.
+    /// Ignored for an unknown voice.
+    SlipVoice {
+        voice: VoiceId,
+        frames: i64,
     },
     /// Pause a playing voice on this sample (CUE-05). It keeps its source, position and state,
     /// consumes nothing and outputs silence (after a de-zipper-length declick fade-out) until

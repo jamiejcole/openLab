@@ -259,7 +259,23 @@ fn render_voice(
             .min(len)
     });
     let pos0 = v.pos;
-    let (got, outcome, rem) = v.read(live, len, block, t0, outbox);
+    // A slipping voice reads a frame more (or less) than it plays here and spreads what it read
+    // over the segment; the guard leaves the read full and within one play, so nothing else in
+    // it (events, underruns, the end) moves.
+    let k = v.slip_now(live, len);
+    let ask = match k {
+        1 => live + 1,
+        -1 => live - 1,
+        _ => live,
+    };
+    let (mut got, outcome, rem) = v.read(ask, ask.max(len), t0, outbox);
+    if k != 0 && got == ask {
+        v.stretch(ask, len);
+        v.slip -= k;
+        v.slip_gap = 0;
+        got = len;
+    }
+    v.slip_gap = v.slip_gap.saturating_add(len as u64);
     // The voice has moved on: a fault from here on must not make it play these frames again.
     v.upto = t0.saturating_add(len as u64);
     let (Some(vg), Some(og), Some(tmp), Some(acc)) = (
@@ -306,9 +322,10 @@ fn render_voice(
         vg.iter_mut().zip(tmp.iter()).for_each(|(g, t)| *g *= t);
     }
     // The declick acts on the input, so the tails it crossfades with share the voice's gains.
+    let stride = v.stride;
     if v.declick.is_ramping() || v.declick.current() != 1.0 {
         v.declick.fill(tmp, shapes);
-        for inp in v.input.chunks_mut(block).take(v.channels) {
+        for inp in v.input.chunks_mut(stride).take(v.channels) {
             inp.iter_mut().zip(tmp.iter()).for_each(|(x, d)| *x *= d);
         }
     }
@@ -338,7 +355,7 @@ fn render_voice(
         let tails = xbuf
             .chunks(*xstride)
             .map(|b| b.get(*xdone..).unwrap_or_default());
-        for (inp, tail) in input.chunks_mut(block).zip(tails).take(*channels) {
+        for (inp, tail) in input.chunks_mut(stride).zip(tails).take(*channels) {
             for ((x, e), t) in inp.iter_mut().zip(env.iter()).zip(tail) {
                 *x = *x * e + t;
             }
@@ -355,7 +372,7 @@ fn render_voice(
         ..
     } = v;
     for (inp, p) in input
-        .chunks_mut(block)
+        .chunks_mut(stride)
         .zip(in_gain.iter_mut())
         .take(*channels)
     {
@@ -422,7 +439,7 @@ fn render_voice(
         let Some(bo) = bus.get_mut(o * block..o * block + len) else {
             continue;
         };
-        let inputs = input.chunks(block).take(ch);
+        let inputs = input.chunks(stride).take(ch);
         mix_output(bo, acc, tmp, inputs, og, meter.get_mut(o), |i, tmp| {
             let Some(p) = xp.get_mut(i * outs + o).filter(|p| !p.is_silent()) else {
                 return XGain::Skip;
@@ -506,7 +523,7 @@ fn render_tail(
     let n = usize::try_from(p.len.saturating_sub(p.done))
         .unwrap_or(usize::MAX)
         .min(len);
-    let got = v.peek(p.done, n, Target::Input(block));
+    let got = v.peek(p.done, n, Target::Input(v.stride));
     let (m, d) = (
         v.master.current_own(&mut s.shapes, &v.fade_shapes),
         v.duck.current(),
@@ -557,6 +574,7 @@ fn mix_frozen(
         return;
     };
     let shapes = &mut s.shapes;
+    let v_stride = v.stride;
     let Voice {
         cue_out,
         out_trim,
@@ -576,7 +594,7 @@ fn mix_frozen(
     let (src, stride, from) = if kept {
         (&*xbuf, *xstride, *xdone)
     } else {
-        (&*input, block, 0)
+        (&*input, v_stride, 0)
     };
     let (outs, ch) = (cue_out.len(), *channels);
     for (o, co) in cue_out.iter().enumerate().take(*width) {

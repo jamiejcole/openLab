@@ -119,6 +119,12 @@ The mixer renders voices into the device buffer on the audio thread. The control
 
 If the event queue is full, `UnderrunEnded` is sent again each block until taken (`Outbox::try_emit`, one drop counted), with what the voice missed since added; one never taken before the voice ends is lost.
 
+## Slip (varispeed)
+- `SlipVoice { voice, frames }` adds to what the voice still has to slip (`Voice::slip`, signed: positive plays further into its source than its output counts). A Video cue's sound following a picture paced by its display (skill `video`, display clock) is the only user.
+- One frame at a time, at most one in `SLIP_EVERY` (1000) output frames (1000 ppm), each over a whole segment of at least `SLIP_LEAST_SEGMENT` (64) frames: the segment reads one frame more (or less) than it plays and `Voice::stretch` spreads them over it by straight-line interpolation, first and last frames kept, so the source's position moves on evenly and never steps (pitch moves by at most 1/63 for that segment only).
+- Only where nothing else in the read moves (`Voice::slip_now`): a whole segment (no stop cuts it), no kept tail, no exit buffer or awaited continuation, the current play has more than the segment left (no loop seam or slice boundary, so no event moves) and the ring holds every frame asked. Otherwise it waits for the next segment. `Voice::input` is `max_block_frames + 1` frames per channel (`Voice::stride`) for the frame a forward slip reads past the segment.
+- Tests: `tests/mixer.rs` `a_slipping_voice_moves_through_its_source_evenly_by_the_frames_asked`, `a_slip_never_moves_a_loops_seam`; `tests/rt_safety.rs` slips each way.
+
 ## Pause and resume
 `PauseVoice { voice }` on sample P and `ResumeVoice { voice, new_id }` on sample R keep the voice, its ring and all state. The resumed voice plays what the unpaused one would have, shifted by R - P, and every later event (`VoiceFinished` included) is R - P later. This is tested sample for sample for ring-fed, streamed, resampled, preloaded and looping voices.
 - **Position.** On P the voice stops consuming; on R it continues from that frame. The resampler runs on the disk thread ahead of the ring, so a pause cannot disturb it. While paused the disk thread keeps the ring full as usual, so a paused voice never blocks a worker and a pause of any length resumes without underrun.
