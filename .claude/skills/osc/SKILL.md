@@ -22,7 +22,7 @@ The address space follows QLab 5's OSC dictionary so existing remotes work. Anyt
 
 ## Transport
 - UDP and TCP on port **53000** for every workspace, IPv4, all interfaces (as QLab; set a passcode on a network you do not control). A workspace whose `osc_port` setting is another port also listens there: `OscServer` (`net/osc.rs`) runs one more listener per such port (`OwnPort::Osc`; an actor filtered to the workspaces that set it, `only_workspaces`, with its own tap in `TapSet`), kept in step by `sync_workspaces` from the control tick and from `osc_state`.
-  Workspaces that set the same port share its listener and each acts on an un-prefixed message (QLab manual p. 397); a change of who shares it reopens it (TCP peers reconnect).
+  Workspaces that set the same port share its listener and each acts on an un-prefixed message (QLab manual p. 397). A listener stays open while its port is wanted: a workspace joining or leaving changes its `Members` in place and the actor re-lists (`Running::relist`), so the other workspaces' TCP peers and `/connect` sessions (UDP too) survive; the docs of one that left are dropped and their sessions end.
   A port that cannot be bound (another program) leaves the workspaces on it off with its reason in `workspace_state`; nothing else is affected, and it is tried again when the list next changes.
   Each listener runs on a runtime of its own; taking a port away stops it and waits (up to 1 s, on a thread of its own: `stop_and_wait`) until its sockets are closed, so the same or another workspace can bind that port in the same call.
   The duplicate-message window is the machine's `duplicate_osc_ms`, read by every actor each turn (`set_duplicate_window`).

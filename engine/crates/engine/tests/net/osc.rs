@@ -20,11 +20,12 @@ use std::time::Duration;
 use crate::show::{cue, id, list_id, workspace};
 use crossbeam_channel::{Receiver, Sender};
 use openlab_audio::Mixer;
+use openlab_core::protocol::DocId;
 use openlab_core::protocol::{
     ClientMessage, DocumentState, OkBody, Outcome, Request, RequestId, RuntimeChange,
     ServerMessage, Snapshot, TransportAction, Upsert, WireCueState,
 };
-use openlab_core::{CueKind, GroupMode, OscAccess, OscPasscode, OscRights, Workspace};
+use openlab_core::{CueKind, GroupMode, OscAccess, OscPasscode, OscRights, Workspace, WorkspaceId};
 use openlab_engine::control::{
     Backend, Control, Inbox, OUTBOUND_CAPACITY, OscLogTicket, OutboundTx, Outgoing, ReplyTx,
     outbound_channel, runner,
@@ -1787,24 +1788,67 @@ impl RealLoop {
 
     /// Sends an app request to the control loop and waits for its reply.
     async fn ask(&self, request: Request) {
+        self.call(ClientMessage::Request {
+            id: RequestId(7),
+            request,
+        })
+        .await;
+    }
+
+    /// Sends an app message to the control loop and returns what its `ok` result carries.
+    async fn call(&self, message: ClientMessage) -> OkBody {
         let (tx, mut rx) = openlab_engine::control::reply_channel();
-        let id = RequestId(7);
         self.inbox
-            .send(Inbox::Client {
-                message: ClientMessage::Request { id, request },
-                reply: tx,
-            })
+            .send(Inbox::Client { message, reply: tx })
             .unwrap();
         loop {
             match guard("a reply", rx.recv()).await.unwrap() {
                 ServerMessage::Result {
-                    outcome: Outcome::Ok { .. },
+                    outcome: Outcome::Ok(body),
                     ..
-                } => return,
+                } => return body,
                 ServerMessage::Result { outcome, .. } => panic!("{outcome:?}"),
                 _ => {}
             }
         }
+    }
+
+    /// Opens `ws`, saved into `dir`, as a second doc and returns its doc id.
+    async fn open_doc(&self, ws: &Workspace, dir: &std::path::Path) -> DocId {
+        let path = dir.join(format!("{}.openlab", ws.name));
+        std::fs::write(&path, openlab_core::save_show(ws).unwrap()).unwrap();
+        let opened = self
+            .call(ClientMessage::Request {
+                id: RequestId(8),
+                request: Request::Open {
+                    path: path.to_string_lossy().into_owned(),
+                    recovery: None,
+                },
+            })
+            .await;
+        match opened.data {
+            Some(openlab_core::protocol::ResultData::Opened { doc }) => doc,
+            other => panic!("{other:?}"),
+        }
+    }
+
+    /// The OSC server the control loop keeps the workspaces' own ports of.
+    fn osc(&self) -> Arc<openlab_engine::net::OscServer> {
+        self.server.as_ref().unwrap().osc_server().unwrap()
+    }
+
+    /// Waits until the control loop has synced the own-port listeners so that each of `open`
+    /// has an OSC listener of its own and each of `gone` has none.
+    async fn wait_own_ports(&self, open: &[WorkspaceId], gone: &[WorkspaceId]) {
+        let osc = self.osc();
+        guard("the workspaces' own ports to be synced", async {
+            while !(open.iter().all(|w| osc.workspace_ports(*w).is_some())
+                && gone.iter().all(|w| osc.workspace_ports(*w).is_none()))
+            {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
     }
 
     /// The `displayName`s `/workspaces` lists.
@@ -2100,8 +2144,8 @@ async fn two_workspaces_on_one_port_both_act_on_a_message_to_it() {
             .await
             .unwrap();
     };
-    // The shared listener is opened again for both once the second workspace is open: until then
-    // a message may be lost, so it is sent again until it takes.
+    // The second workspace joins the shared listeners once the engine has it open: until then a
+    // message reaches the first alone, so it is sent again until it takes.
     let until = async |want: [&str; 2], port: u16, bytes: Vec<u8>| {
         guard("the rename to show", async {
             loop {
@@ -2132,6 +2176,165 @@ async fn two_workspaces_on_one_port_both_act_on_a_message_to_it() {
     )
     .await;
     real.stop();
+}
+
+/// A console `/connect`ed over UDP to a passcoded workspace on a port another workspace shares
+/// keeps its session when that other workspace closes: its reads are still answered, not
+/// `denied` (closing one show must not log a console out of another mid-show).
+#[tokio::test]
+async fn a_udp_session_on_a_shared_port_outlives_the_other_workspace_closing() {
+    let dir = tempfile::tempdir().unwrap();
+    let shared = test_port(false).port;
+    let mut first = with_passcode("1234");
+    first.settings.osc_port = shared;
+    let real = RealLoop::start_in(first.clone(), Some(dir.path())).await;
+    let mut second = other_workspace();
+    second.settings.osc_port = shared;
+    let doc = real.open_doc(&second, dir.path()).await;
+    real.wait_own_ports(&[first.id, second.id], &[]).await;
+
+    let prefix = format!("/workspace/{}", first.id.to_string().to_uppercase());
+    let ask = async |address: String, args: Vec<OscType>| {
+        real.client
+            .send_to(
+                &encode_message(&msg(&address, args)).unwrap(),
+                SocketAddr::from((Ipv4Addr::LOCALHOST, shared)),
+            )
+            .await
+            .unwrap();
+        body(&real.recv_at(&format!("/reply{address}")).await)
+    };
+    let connected = ask(format!("{prefix}/connect"), vec![text("1234")]).await;
+    assert_eq!(connected["status"], "ok", "{connected}");
+    let read = ask(format!("{prefix}/cue/1/name"), vec![]).await;
+    assert_eq!(
+        (read["status"].clone(), read["data"].clone()),
+        ("ok".into(), "Opening".into())
+    );
+
+    real.call(ClientMessage::Close {
+        id: RequestId(9),
+        doc: Some(doc),
+        discard_changes: true,
+    })
+    .await;
+    real.wait_own_ports(&[first.id], &[second.id]).await;
+    for n in 0..3 {
+        let read = ask(format!("{prefix}/cue/1/name"), vec![]).await;
+        assert_eq!(read["status"], "ok", "read {n} after the close: {read}");
+        assert_eq!(read["data"], "Opening");
+    }
+    real.stop();
+}
+
+/// A console connected over TCP to a passcoded workspace's own port stays connected, with its
+/// session, when another workspace opens on the same port.
+#[tokio::test]
+async fn a_tcp_peer_keeps_its_connection_and_session_when_another_workspace_joins_its_port() {
+    let dir = tempfile::tempdir().unwrap();
+    let shared = test_port(false).port;
+    let mut first = with_passcode("1234");
+    first.settings.osc_port = shared;
+    let real = RealLoop::start_in(first.clone(), Some(dir.path())).await;
+    real.wait_own_ports(&[first.id], &[]).await;
+
+    let stream = guard(
+        "connecting",
+        TcpStream::connect((Ipv4Addr::LOCALHOST, shared)),
+    )
+    .await
+    .unwrap();
+    stream.set_nodelay(true).unwrap();
+    let mut t = Tcp {
+        stream,
+        decoder: SlipDecoder::default(),
+        frames: Vec::new(),
+    };
+    let prefix = format!("/workspace/{}", first.id.to_string().to_uppercase());
+    t.send(&msg(&format!("{prefix}/connect"), vec![text("1234")]))
+        .await;
+    let connected = t.recv().await.unwrap();
+    assert_eq!(body(&connected)["status"], "ok", "{connected:?}");
+
+    let mut second = other_workspace();
+    second.settings.osc_port = shared;
+    real.open_doc(&second, dir.path()).await;
+    real.wait_own_ports(&[first.id, second.id], &[]).await;
+    for n in 0..3 {
+        t.send(&msg(&format!("{prefix}/cue/1/name"), vec![])).await;
+        let read = t
+            .recv()
+            .await
+            .unwrap_or_else(|| panic!("read {n}: the connection was closed"));
+        assert_eq!(body(&read)["status"], "ok", "read {n}: {read:?}");
+        assert_eq!(body(&read)["data"], "Opening");
+    }
+    real.stop();
+}
+
+/// A workspace that moves off a port it shared no longer acts on messages to it: a GO there
+/// reaches the one that stayed alone, and a read naming the one that left is not answered from
+/// it.
+#[tokio::test]
+async fn a_workspace_that_leaves_a_shared_port_no_longer_acts_on_messages_to_it() {
+    let ws = test_workspace();
+    let (a, b) = (ws.id, other_workspace().id);
+    let f = fixture(ws).await;
+    f.open_second().await;
+    let osc = f.server.osc_server().unwrap();
+    let shared = test_port(false).port;
+    let to_shared = SocketAddr::from((Ipv4Addr::LOCALHOST, shared));
+    let send = async |m: OscMessage| {
+        f.udp
+            .send_to(&encode_message(&m).unwrap(), to_shared)
+            .await
+            .unwrap();
+    };
+    // Every reply up to `/version`'s, which is answered after everything sent before it.
+    let replies_to = async |m: OscMessage| {
+        send(m).await;
+        send(msg("/version", vec![])).await;
+        let mut replies = Vec::new();
+        loop {
+            let r = f.udp_recv().await;
+            if r.addr == "/reply/version" {
+                return replies;
+            }
+            replies.push(body(&r));
+        }
+    };
+    osc.sync_workspaces(&[(a, osc_only(shared)), (b, osc_only(shared))]);
+    let other = replies_to(msg("/workspace/other/cue/1/name", vec![])).await;
+    assert_eq!(other.len(), 1);
+    assert_eq!(
+        (other[0]["status"].clone(), other[0]["data"].clone()),
+        ("ok".into(), "Other".into())
+    );
+    send(msg("/go", vec![])).await;
+    f.control
+        .wait_seen("a GO in each workspace", |seen| {
+            seen.iter().filter(|m| is_input(m)).count() >= 2
+        })
+        .await;
+
+    // The second moves to a port of its own.
+    osc.sync_workspaces(&[(a, osc_only(shared)), (b, osc_only(test_port(false).port))]);
+    let other = replies_to(msg("/workspace/other/cue/1/name", vec![OscType::Int(1)])).await;
+    assert_eq!(other.len(), 1, "{other:?}");
+    assert_eq!(
+        other[0]["status"], "error",
+        "the one that left answered: {other:?}"
+    );
+    replies_to(msg("/go", vec![])).await;
+    // A GO on the app-wide port, sent after the shared port's GO was handled, comes in after it.
+    f.udp_send(&msg(&format!("/workspace/{}/go", ws_id()), vec![]))
+        .await;
+    f.control
+        .wait_seen("the GO on the app-wide port", |seen| {
+            seen.iter().filter(|m| is_input(m)).count() >= 4
+        })
+        .await;
+    assert_eq!(f.control.inputs().len(), 4, "{:?}", f.control.inputs());
 }
 
 /// Flow: an OSC client sets and reads a Wait or Fade cue's duration by number (a Load cue's
