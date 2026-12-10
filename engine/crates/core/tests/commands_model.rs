@@ -5678,6 +5678,61 @@ fn a_cue_template_refuses_a_relative_file() {
     assert!(ws.settings.cue_templates.is_empty());
 }
 
+/// A template's id is not a cue id: a template with a cue's id, or another template's, is set
+/// and the show still saves and loads back whole. A cue made from a template takes a new id.
+#[test]
+fn a_cue_template_with_a_cues_id_still_saves() {
+    let mut ws = workspace(vec![memo(2)]);
+    let mut history = History::new();
+    history
+        .execute(&mut ws, set_template("memo", Some(template_of(CueKind::Memo, 2))))
+        .unwrap();
+    history
+        .execute(
+            &mut ws,
+            set_template(
+                "wait",
+                Some(template_of(CueKind::Wait { duration: 1.0 }, 2)),
+            ),
+        )
+        .unwrap();
+    assert_clean(&ws);
+    let loaded = load_show(&save_show(&ws).unwrap()).unwrap();
+    assert_eq!(loaded.workspace, ws);
+    assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
+}
+
+/// A cue added with the id a stored template has is a new cue like any other, and the show
+/// still saves.
+#[test]
+fn a_cue_added_with_a_templates_id_still_saves() {
+    let mut ws = workspace(vec![memo(2)]);
+    let mut history = History::new();
+    history
+        .execute(
+            &mut ws,
+            set_template("memo", Some(template_of(CueKind::Memo, 900))),
+        )
+        .unwrap();
+    history
+        .execute(
+            &mut ws,
+            Command::AddCue {
+                at: Position {
+                    list: list_id(1),
+                    parent: None,
+                    index: 1,
+                },
+                cue: memo(900),
+                auto_number: false,
+            },
+        )
+        .unwrap();
+    assert_clean(&ws);
+    let loaded = load_show(&save_show(&ws).unwrap()).unwrap();
+    assert_eq!(loaded.workspace, ws);
+}
+
 /// A template may point at a cue of the workspace (a Fade template aimed at it); the other types'
 /// templates are untouched. A cue that is gone is no refusal, as for a real cue: the app starts
 /// the new cue with no target then.

@@ -1285,7 +1285,14 @@ impl Checker {
                 templates.remove(&key);
                 continue;
             }
+            // A template's id is not a cue id (a cue made from one takes a new id), so it is
+            // checked against no other id: one equal to a cue's or another template's is no
+            // clash that could stop the show from saving.
+            let cue_ids = std::mem::take(&mut self.cue_ids);
+            let numbers = std::mem::take(&mut self.numbers);
             self.cues(std::slice::from_mut(cue), 1);
+            self.cue_ids = cue_ids;
+            self.numbers = numbers;
         }
     }
 
