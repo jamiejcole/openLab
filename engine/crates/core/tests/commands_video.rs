@@ -765,11 +765,17 @@ fn a_video_cues_clock_is_set_undone_saved_reopened_and_pasted_and_a_file_without
     )
     .unwrap();
     ws.apply(clipboard).unwrap();
-    assert_eq!(sound_of(&ws, 41).clock, VideoClock::Audio, "clipboard paste");
+    assert_eq!(
+        sound_of(&ws, 41).clock,
+        VideoClock::Audio,
+        "clipboard paste"
+    );
 
     // A file that has no key: the video clock, with no warning.
     let mut doc: serde_json::Value = serde_json::from_str(&saved).unwrap();
-    let kind = doc.pointer_mut("/workspace/cue_lists/0/cues/0/kind").unwrap();
+    let kind = doc
+        .pointer_mut("/workspace/cue_lists/0/cues/0/kind")
+        .unwrap();
     assert_eq!(kind["clock"], "audio");
     kind.as_object_mut().unwrap().remove("clock");
     let without = load_show(&doc.to_string()).unwrap();
@@ -784,7 +790,10 @@ fn a_video_cues_clock_is_set_undone_saved_reopened_and_pasted_and_a_file_without
         serde_json::Value::Null,
     ] {
         let r = ws.apply(set(1, sound_fields(serde_json::json!({ "clock": bad }))));
-        assert!(matches!(r, Err(CommandError::InvalidValue(_))), "{bad}: {r:?}");
+        assert!(
+            matches!(r, Err(CommandError::InvalidValue(_))),
+            "{bad}: {r:?}"
+        );
         let mut file = doc.clone();
         file.pointer_mut("/workspace/cue_lists/0/cues/0/kind")
             .unwrap()

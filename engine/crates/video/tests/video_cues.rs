@@ -24,7 +24,8 @@ use openlab_core::stage_link::{RouteState, ToStage};
 use openlab_core::video_probe::{ProbeReport, StillFormat, VideoCodec};
 use openlab_core::{
     Crosspoint, Cue, CueKind, CueLevels, CueOutput, CueProblem, CueState, DisplayChoice, MediaRef,
-    OutputRoute, PatchId, Region, RegionId, RouteId, Stage, StageId, VideoGeometry, Workspace,
+    OutputRoute, PatchId, Region, RegionId, RouteId, Stage, StageId, VideoClock, VideoGeometry,
+    Workspace,
 };
 use openlab_engine::control::ControlConfig;
 use openlab_engine::control::offline::OfflineShow;
@@ -8230,6 +8231,83 @@ fn picture_and_sound_stay_within_one_frame_of_each_other() {
         (25, 9_600, 8_820, 512, 600),
         (25, 48_000, 44_100, 512, 30),
     ]);
+}
+
+/// `c`, a Video cue, set to follow `clock`.
+fn on_clock(mut c: Cue, clock: VideoClock) -> Cue {
+    if let CueKind::Video { sound, .. } = &mut c.kind {
+        sound.clock = clock;
+    }
+    c
+}
+
+/// Clock flow 4 (QLab 5 manual p. 211): a Video cue with sound on the audio clock, started by
+/// one GO with an Audio cue on the same patch (the Video cue auto-continues into it), offline:
+/// the frame on the stage is the one the Audio cue's sound has reached, within one frame, from
+/// the first second to the last, and the movie's sound is heard beside it. The movie's position
+/// ramp plays on output 0; the Audio cue's file is a ramp of its own sample numbers on output 1.
+#[test]
+fn a_video_cue_with_sound_on_the_audio_clock_stays_within_one_frame_of_an_audio_cue_on_its_patch() {
+    let dir = tempfile::tempdir().unwrap();
+    let (fps, length) = (25u16, 20u16);
+    let movie = sound_movie!(dir.path(), "clocked.mov", (fps * length, fps), "pcm:2:8000");
+    let mut v = on_clock(sounding_cue(1, &movie), VideoClock::Audio);
+    if let CueKind::Video { sound, .. } = &mut v.kind {
+        sound.levels.crosspoints.retain(|c| c.output == 0);
+    }
+    v.continue_mode = openlab_core::ContinueMode::AutoContinue;
+    let seconds = f64::from(length);
+    let track = wav(&ramp(usize::try_from(samples(seconds)).unwrap()));
+    let mut s = video_show(vec![v, audio(2, &track, 1)]);
+    let at = go(&mut s);
+    let fps_f = f64::from(fps);
+    for t in (0..length).map(|t| f64::from(t) + 0.5) {
+        run_to(&mut s, at + samples(t));
+        let what = format!("{t} s");
+        let heard = s.rendered() - 1;
+        let (movie_sound, audio_cue) = outputs_at(&s, heard);
+        assert!(movie_sound > 0.0, "{what}: the movie's sound is heard");
+        // Where the Audio cue's file is on the sample the stage shows now.
+        let ahead = (s.now() - heard) as f64 / f64::from(RATE);
+        let audio_at = (f64::from(audio_cue) * 1_048_576.0 - 1.0) / f64::from(RATE) + ahead;
+        let frame = f64::from(on_stage(&mut s, &what));
+        let apart = audio_at - frame / fps_f;
+        assert!(
+            (-0.001..1.0 / fps_f + 0.001).contains(&apart),
+            "{what}: frame {frame} with the Audio cue at {audio_at} s ({apart} s apart)"
+        );
+    }
+    run_to(&mut s, at + samples(seconds) + 2 * BLOCK);
+    expect_state(&s, 1, CueState::Idle, "the movie's end");
+    expect_state(&s, 2, CueState::Idle, "the Audio cue's end");
+    assert_eq!(s.stalls(), 0);
+}
+
+/// Clock flow 6: a Video cue on the video clock whose stage has no display plays against the
+/// engine's clock as one on the audio clock does (each frame when the clock reaches it, ending
+/// at its last frame) with no problem on the cue and no workspace notice.
+#[test]
+fn a_video_cue_on_the_video_clock_whose_stage_has_no_display_plays_on_the_engine_clock_with_no_warning()
+ {
+    let dir = tempfile::tempdir().unwrap();
+    let movie = movie!(dir.path(), "clip.mov", (50, 25));
+    let mut s = video_show(vec![on_clock(
+        video_cue(1, Some(&movie)),
+        VideoClock::Video,
+    )]);
+    assert_eq!(stage_state(&mut s, stage_id()), Some(RouteState::NoDisplay));
+    let at = go(&mut s);
+    for want in [0u16, 12, 30, 49] {
+        run_to(&mut s, at + samples(f64::from(want) / 25.0) + samples(0.01));
+        let expected = frame_at((s.now() - at) as f64 / f64::from(RATE));
+        assert_eq!(shown(&mut s), Some(expected), "\n{}", seen(&s));
+    }
+    run_to(&mut s, at + samples(2.0) + BLOCK);
+    expect_state(&s, 1, CueState::Idle, "ends at its last frame");
+    assert_eq!(problems(&s, 1), vec![]);
+    let doc = s.control().doc_ids()[0];
+    let warnings = s.control().doc(doc).unwrap().warnings().to_vec();
+    assert!(warnings.is_empty(), "{warnings:?}");
 }
 
 /// A show of `ws` on stand-in audio devices (the first is the primary) with the real stage
