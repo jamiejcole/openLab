@@ -9,7 +9,7 @@ Q43 | Network patch is incomplete (cues broken `network_host_invalid`) when host
 Q54 | New workspace starts with one network patch "Network 1" to this Mac (127.0.0.1, UDP 53000). A workspace with none gets that patch added in the same undo step when a Network cue is created. New cue starts with an empty address, so it shows broken and sends nothing | manual p.111 for new workspaces; fallback assumed
 Q90 | Output override is engine-memory only: a relaunch or engine restart starts with network output on | assumed
 Q91 | Network cue under override shows a red circle in the status column | manual p.162
-Q92 | Our "Output Overrides" control needs only the network output switch, since the engine gates no inputs (QLab's counterpart: surfaces.json `window.override-controls`) | assumed
+Q92 | Our "Output Overrides" control has only the network output switch. QLab's override window also has input switches (surfaces.json `window.override-controls`); the engine gates no inputs, so those are not built. Updated 2026-12-10 | assumed
 Q109 | App starts while the engine already runs workspaces (app crash): the launch choice is not applied, the engine's workspaces are the show; an engine with none gets the choice | assumed 2026-11-05
 Q115 | Network message over the size bounds typed in the inspector: edit refused, field shows the cue's text again, a line says why | assumed
 Q116 | Network inspector Send on a disarmed or broken cue sends nothing. `\I` and `\N` (impulse, nil) arguments are refused with a message (not supported yet). Target column is empty (QLab lists Network as taking no target) | assumed
