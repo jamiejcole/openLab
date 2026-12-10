@@ -272,7 +272,7 @@ Lighting is out of scope until further notice. Items kept for reference only.
 ---
 
 ## 17. Preferences & UI
-- [x] **UI-01** `v0.0.1` Settings split as in QLab 5. Application preferences (per machine): launch behaviour, autosave interval, audio devices and buffer size, MIDI devices. Workspace settings (travel with the show file, WS-06): GO protection, Panic time, backups, output patches and dB limits, hotkeys. ~~Theme~~ *(dropped 2026-10-29: QLab 5 has no theme control.)*
+- [x] **UI-01** `v0.0.1` Settings split as in QLab 5. Application preferences (per machine): launch behaviour, autosave interval, audio devices and buffer size. Workspace settings (travel with the show file, WS-06): GO protection, Panic time, backups, output patches and dB limits, hotkeys. ~~Theme~~ *(dropped 2026-10-29: QLab 5 has no theme control.)*
 - [x] **UI-02** `v0.0.1` Resizable, dockable panels; layouts saved per machine.
 - [ ] **UI-03** `v0.0.2` UI scaling / font size for small laptop screens and high-DPI displays.
 - [x] **UI-04** `v0.0.1` Cue state is never conveyed by colour alone (icon/shape too) — colour-blind safe. A cue colour is a row highlight only, as in QLab; it is not a state.
@@ -319,12 +319,13 @@ Where a tagged requirement is only partly in v0.0.1, the limit is:
 - **NFR-31** Windows compiles and passes tests in CI; no installer, no hardware validation.
 - **WS-02** at most 8 workspaces open; they share one audio device (AUD-03).
 - **CL-05** cue lists only (carts later).
-- **CUE-09** hotkey and OSC triggers only.
+- **CUE-09** hotkey, OSC and wall-clock triggers; MIDI triggers need MIDI (TRG-02) and timecode triggers need timecode input (TRG-04), neither built (checked 2026-12-10).
 - **CT-10** audio level fades only (video fades in v0.0.2).
 - **WS-06**: per-cue-type defaults deferred with CUE-10.
-- **CT-30**: OSC send only; raw UDP/TCP string messages and OSC parameter fades later.
-- **PB-10** OSC/network output override only (MIDI/timecode not yet present).
+- **CT-30**: OSC send only; raw UDP/TCP string messages and OSC parameter fades are not built (fades: #683; checked 2026-12-10).
+- **PB-10** network output override only: MIDI output is not built, and the timecode output override for the Timecode cue's LTC is #947 (checked 2026-12-10).
 - **PB-12** wall clock only.
+- **AUD-19** meters on the Levels tab and in the patch editor; Audio cues have no Trim tab yet (#899), so none there (checked 2026-12-10).
 - **AUD-01** CoreAudio and WASAPI; ASIO later.
 - **AUD-03** single device, up to 64 outputs.
 - **AUD-04** OGG optional.
