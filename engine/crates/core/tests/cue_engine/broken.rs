@@ -1220,6 +1220,7 @@ fn fade_with(n: u128, levels: FadeLevels, stop: bool) -> Cue {
 
 fn no_levels() -> FadeLevels {
     FadeLevels {
+        gangs: Box::default(),
         master_db: None,
         output_db: vec![None, None],
         crosspoints: vec![],
@@ -1261,10 +1262,12 @@ fn a_fade_that_sets_no_level_is_broken_and_go_skips_it_even_with_stop_target() {
 #[test]
 fn a_fade_is_not_broken_once_it_sets_any_one_level() {
     let one_output = FadeLevels {
+        gangs: Box::default(),
         output_db: vec![None, Some(-6.0)],
         ..no_levels()
     };
     let one_crosspoint = FadeLevels {
+        gangs: Box::default(),
         crosspoints: vec![FadeCrosspoint {
             input: 0,
             output: 0,
@@ -1273,6 +1276,7 @@ fn a_fade_is_not_broken_once_it_sets_any_one_level() {
         ..no_levels()
     };
     let master = FadeLevels {
+        gangs: Box::default(),
         master_db: Some(-9.0),
         ..no_levels()
     };

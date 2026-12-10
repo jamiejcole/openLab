@@ -619,6 +619,12 @@
                     "output": 1,
                     "db": -20.0
                   }
+                ],
+                "gangs": [
+                  [
+                    0,
+                    1
+                  ]
                 ]
               },
               "stop_target_when_done": true,

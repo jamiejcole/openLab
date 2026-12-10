@@ -301,6 +301,13 @@ pub enum Input {
     PauseAll,
     /// Resume every paused cue (PB-04).
     ResumeAll,
+    /// Revert Fade Action (QLab 5 manual pp. 152, 204-205): the levels Fade cue `cue`'s last run
+    /// changed on targets still playing go back to what they were before it, except those changed
+    /// since by anything else. A Fade still running is stopped first. Anything else, or a Fade that
+    /// has not run, changes nothing. Runtime only, never in the model.
+    RevertFade {
+        cue: CueId,
+    },
     /// Reset All (QLab's sidebar reset): every cue and preview stops at once as in Stop All,
     /// every cue is reset (broken at run time cleared, loaded unloaded), random groups forget
     /// their cycles and each list's playhead goes back to its first cue: the workspace as it

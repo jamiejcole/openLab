@@ -101,15 +101,14 @@ struct LevelSet: Equatable {
         master = levels["master_db"]?.doubleValue
         outputs = []
         crosspoints = [:]
-        gangs = []
+        gangs = (levels["gangs"]?.arrayValue ?? []).map {
+            ($0.arrayValue ?? []).compactMap { $0.doubleValue.map(Int.init) }
+        }
         if isFade {
             outputs = (levels["output_db"]?.arrayValue ?? []).map { Output(db: $0.doubleValue) }
         } else {
             outputs = (levels["outputs"]?.arrayValue ?? []).map {
                 Output(db: $0["db"]?.doubleValue ?? LevelText.silence, mute: $0["mute"] == .bool(true))
-            }
-            gangs = (levels["gangs"]?.arrayValue ?? []).map {
-                ($0.arrayValue ?? []).compactMap { $0.doubleValue.map(Int.init) }
             }
         }
         for x in levels["crosspoints"]?.arrayValue ?? [] {
@@ -190,6 +189,9 @@ struct LevelSet: Equatable {
             levels.set(
                 "outputs",
                 .array(outputs.map { .object(["db": num($0.db ?? LevelText.silence), "mute": .bool($0.mute)]) }))
+        }
+        // A Fade's file leaves the key out while it has none (as the engine writes it).
+        if !isFade || !gangs.isEmpty || levels["gangs"] != nil {
             levels.set("gangs", .array(gangs.map { .array($0.map { .int(Int64($0)) }) }))
         }
         kind.set("levels", levels)
@@ -231,7 +233,8 @@ struct LevelSet: Equatable {
     // MARK: Editing
 
     /// Sets a level. A cue output in a gang moves its whole gang by the same amount, each member
-    /// held to the limits on its own (QLab, manual p. 181).
+    /// held to the limits on its own (QLab, manual p. 181). In a Fade a member it does not move yet
+    /// joins in at the level set (QLab 5 manual p. 200: its gangs work as an Audio cue's).
     mutating func set(_ slot: Slot, db: Double, drag: Bool = false, limits: VolumeLimits = VolumeLimits()) {
         let db = LevelText.clamp(db, limits: limits)
         switch slot {
@@ -243,9 +246,14 @@ struct LevelSet: Equatable {
             func travel(_ x: Double) -> Double { max(x, limits.min) }
             let old = travel(self.db(slot) ?? db)
             padOutputs(to: o + 1)
-            if !isFade, let g = gang(of: o), gangs[g].count > 1 {
+            if let g = gang(of: o), gangs[g].count > 1 {
                 let delta = travel(db) - old
+                if isFade { padOutputs(to: (gangs[g].max() ?? o) + 1) }
                 for m in gangs[g] where m != o && outputs.indices.contains(m) {
+                    if isFade, outputs[m].db == nil {
+                        outputs[m].db = db
+                        continue
+                    }
                     let was = outputs[m].db ?? LevelText.silence
                     var moved = travel(was) + delta
                     // A drag never takes a member past 0 dB (a member already above stays where it is).
@@ -333,7 +341,8 @@ struct LevelSet: Equatable {
     /// order; a letter with no gang starts a new one), or in none for an empty `letter`. An output
     /// is in at most one gang; emptied gangs are dropped (so the letters of later gangs may move up).
     mutating func setGang(of o: Int, letter: String) {
-        guard !isFade, outputs.indices.contains(o) else { return }
+        // A Fade lists only the outputs it moves: any of a patch's can be ganged.
+        guard isFade ? (0..<Self.maxCueOutputs).contains(o) : outputs.indices.contains(o) else { return }
         let named = letter.trimmingCharacters(in: .whitespaces).uppercased().unicodeScalars.first
         let target = named.flatMap { Self.gangIndex(letter: $0) }
         gangs = gangs.map { $0.filter { $0 != o } }

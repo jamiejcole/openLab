@@ -1,0 +1,15 @@
+{
+  "about": "A Fade's Levels tab (#946): its gang button full width below Set Levels from Target and Set All Silent; pressed, the levels and faders hide for gang letters; pressed again, the faders are back. Compare with the inspector.fade-audio-target.levels shot.",
+  "show": "Targets",
+  "media": {"media/a.wav": 30},
+  "window": {"width": 1400, "height": 900},
+  "steps": [
+    {"select": "3"},
+    {"tab": "fadeLevels"},
+    {"shot": "fade-levels"},
+    {"click": "fade-gangs"},
+    {"shot": "fade-gang-mode"},
+    {"click": "fade-gangs"},
+    {"shot": "fade-back-from-gang-mode"}
+  ]
+}

@@ -804,6 +804,10 @@ pub struct FadeLevels {
     pub output_db: Vec<Option<f64>>,
     /// Listed crosspoints fade to their `db`; unlisted ones are left alone.
     pub crosspoints: Vec<FadeCrosspoint>,
+    /// Sets of cue output indices whose levels move together when edited, as an Audio cue's
+    /// `gangs` (QLab 5 manual p. 200). Absent in a file: none. Boxed so a cue's kind stays small.
+    #[serde(default, skip_serializing_if = "<[Vec<u32>]>::is_empty")]
+    pub gangs: Box<Vec<Vec<u32>>>,
 }
 
 /// How a Fade cue's levels are read for an Audio target (a Group target always moves by them).

@@ -2215,13 +2215,14 @@ final class InspectorLevelsTests: XCTestCase {
         XCTAssertFalse(vc.canSetFadeLevelsFromTarget, "Show Mode locks it")
     }
 
-    /// Flows "Routed mark on the Levels tab title" and "... drawn in a narrow inspector": a crosspoint raised
-    /// from silence away from the default routing marks the title; putting it back removes it; the main
-    /// level alone never marks; the mark sits in the padding, clear of the label, at the narrowest width.
-    func testTheLevelsTabIsMarkedWhileRoutingGoesBeyondTheDefault() async throws {
+    /// Flows "Routed mark on the Levels tab title" and "Routed mark is drawn in a narrow inspector": a
+    /// crosspoint raised from silence marks the title, the default diagonal at 0 dB included; putting every
+    /// one back to silence removes it; the main level alone never marks; the mark sits in the padding,
+    /// clear of the label, at the narrowest width.
+    func testRoutedMarkOnTheLevelsTabTitleAndInANarrowInspector() async throws {
         vc.setSelection([Self.intro])
         let tab = try XCTUnwrap(vc.tabBar.buttons.first { $0.tabID == "levels" })
-        XCTAssertFalse(tab.isMarked, "the default routing")
+        XCTAssertFalse(tab.isMarked, "no crosspoint above silence")
         type(vc.audioLevels, "-4")
         await assertEventually { self.modelKind(Self.intro)?["levels"]?["master_db"] == .double(-4) }
         XCTAssertFalse(tab.isMarked, "the main level alone never shows it")
@@ -2236,6 +2237,49 @@ final class InspectorLevelsTests: XCTestCase {
         vc.audioLevels.select(.cross(input: 0, output: 1))
         type(vc.audioLevels, "-inf")
         await assertEventually("unmarked") { self.vc.tabBar.buttons.first { $0.tabID == "levels" }?.isMarked == false }
+        vc.audioLevels.select(.cross(input: 0, output: 0))
+        type(vc.audioLevels, "0")
+        await assertEventually("the default routing marks it too") {
+            self.vc.tabBar.buttons.first { $0.tabID == "levels" }?.isMarked == true
+        }
+        vc.setSelection([Self.fade])
+        XCTAssertEqual(
+            vc.tabBar.buttons.first { $0.tabID == "fadeLevels" }?.isMarked, false, "a Fade's Levels tab is never marked"
+        )
+    }
+
+    /// Flow "Assign Gangs on a Fade cue's Levels tab": the gang button sits below the Fade's other buttons;
+    /// pressing it, typing one letter in two outputs' boxes and pressing it again gangs them and brings the
+    /// levels back; dragging one fader then moves the other by the same amount.
+    func testAssignGangsOnAFadeCuesLevelsTab() async throws {
+        showCue(Self.fade)
+        let p = vc.fadeLevels
+        XCTAssertFalse(p.gangsButton.isHiddenOrHasHiddenAncestor, "on the Fade's Levels tab")
+        XCTAssertTrue(p.gangsButton.isEnabled)
+        XCTAssertEqual(p.gangsButton.title, loc("levels.fadeGangs"))
+        for (o, db) in [(0, "-10"), (1, "-4")] {
+            p.select(.output(o))
+            type(p, db)
+            await assertEventually { self.modelKind(Self.fade)?["levels"]?["output_db"]?.arrayValue?.count == o + 1 }
+        }
+        for o in 0..<2 {
+            let before = sent.count
+            p.assignGang("a", to: .output(o))
+            await assertEventually { self.sent.count == before + 1 }
+        }
+        await assertEventually("the gang is stored") {
+            self.modelKind(Self.fade)?["levels"]?["gangs"] == .array([.array([.double(0), .double(1)])])
+        }
+        XCTAssertFalse(p.gangMode, "back in its normal view")
+        XCTAssertFalse(p.faders[1].isHidden, "the faders are back")
+        XCTAssertTrue(p.matrix.columnLabel(0).hasSuffix(" A"), "each output's name shows its gang")
+        XCTAssertTrue(p.matrix.columnLabel(1).hasSuffix(" A"))
+        p.select(.output(0))
+        drag(p, to: [-8, -6])
+        await assertEventually("the second output moved by the same amount") {
+            self.modelKind(Self.fade)?["levels"]?["output_db"] == .array([.double(-6), .double(0)])
+        }
+        XCTAssertEqual(p.faders[2].doubleValue, 0, "and its fader with it")
     }
 
     func testFadeControlsLockedInShowMode() async throws {

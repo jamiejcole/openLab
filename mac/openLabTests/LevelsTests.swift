@@ -237,6 +237,29 @@ final class LevelSetTests: XCTestCase {
         XCTAssertTrue(s.crosspoints.isEmpty)
     }
 
+    /// A Fade's gangs are read and written with its levels (left out while it has none); ganged outputs
+    /// move together, and a member the Fade does not move yet joins in at the level set.
+    func testAFadesGangsMoveTogetherAndAMemberItDoesNotMoveJoinsIn() throws {
+        let k = try kind("fade")
+        var s = try XCTUnwrap(LevelSet(kind: k))
+        XCTAssertNil(s.json(into: k)["levels"]?["gangs"], "no gangs, no key")
+        s.set(.output(0), db: -10)
+        s.setGang(of: 0, letter: "A")
+        s.setGang(of: 2, letter: "a")
+        XCTAssertEqual(s.gangs, [[0, 2]], "an output the Fade does not move can be ganged")
+        s.set(.output(0), db: -4)
+        XCTAssertEqual(s.db(.output(2)), -4, "the member it did not move joins in at the level")
+        XCTAssertNil(s.db(.output(1)), "an output outside the gang is left alone")
+        s.set(.output(2), db: -8)
+        XCTAssertEqual(s.db(.output(0)), -8, "and from then on moves by the same amount")
+        let written = s.json(into: k)
+        XCTAssertEqual(written["levels"]?["gangs"], .array([.array([.int(0), .int(2)])]))
+        XCTAssertEqual(LevelSet(kind: written)?.gangs, [[0, 2]], "read back")
+        s.setGang(of: 0, letter: "")
+        s.setGang(of: 2, letter: "")
+        XCTAssertEqual(s.json(into: written)["levels"]?["gangs"], .array([]), "cleared gangs are sent as none")
+    }
+
     /// Cue outputs go to 128 (a patch's most) and file channels to 64: nothing beyond either is
     /// made by an edit, and an entry read beyond them is not trusted as a level (it is only written
     /// back as it came).

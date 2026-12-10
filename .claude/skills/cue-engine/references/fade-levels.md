@@ -22,6 +22,16 @@ Audio levels, and a Video cue's picture values (below, "Picture values"). A Vide
 - A Fade that sets no level has static problem `nothing_to_fade`: broken like any cue with problems (GO/Start skip it, stop-target-when-done does not fire; timing and continue run). The target need not be set for it to show (`no_target` is listed first). Setting any one level fixes it.
 - Feedback never breaks a Fade cue (no voice). Control and Fade cues read target and settings when their action starts.
 
+### Revert Fade Action (`revert.rs`)
+QLab 5 manual pp. 152, 204-205, 247; `Input::RevertFade { cue }` (transport `revert_fade`).
+- Each level a Fade run sets carries `Level::cause` (the Fade and run), kept through its pause, hold, resume and limit sweeps and after the fade lets go (`owner` cleared); anything else that changes the level replaces it (an edit removes the level, another Fade's ramp, a preview or a picture edit has another or no cause).
+- `fade_begin` notes the run's ramps (`reverts`, per Fade cue: target, target run, param, value on the ramp's first sample); a new run of the Fade replaces the record, a patch-aimed run clears it. Reset All and deleting the Fade drop it.
+- A revert takes the record (a second revert does nothing). A Fade still active is stopped first (`stop_tree`: levels held, target plays on). Each noted level still on the same target run with this cause goes back to its noted value: a gain over the edit ramp (`edit_frames`, 0 on the voice's start sample), within the limits now; a picture value at once, a turn back along its own turn, a path value as a plain value. The level is then owned by nobody, with no cause.
+- Not reverted: a target run that ended (its next start uses the model's levels anyway), levels edited or taken over since, a Fade that never ran. No warning in any case. The model is not touched; nothing goes on the undo stack.
+
+### Gangs on a Fade
+- `FadeLevels::gangs` (boxed, so `CueKind` stays small) are for editing only, as an Audio cue's: the app moves ganged outputs together. The engine fades each output to its own level; ganged outputs ramp on the same sample anyway, as all of one Fade's ramps on a voice do.
+
 ### Aimed at a patch (CT-10, CT-15)
 QLab 5 manual pp. 119-121, 198-200, 681; source `patch_fade.rs`. A Fade or Reset whose `target_type` is `Patch` acts on its `target_patch` (`CueKind::target_patch`; `target()` is then `None`, and the cue target it keeps is `cue_target()`, used again when switched back).
 - A patch-aimed Fade moves the patch's **live levels**: master, cue-output levels, crosspoints and device-output levels (`PatchParam`) set in its `patch_levels`, absolute or (`relative`) by their dB, within the workspace limits.

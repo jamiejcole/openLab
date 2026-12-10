@@ -396,6 +396,7 @@ fn a_fade_cue_ramps_a_playing_video_cues_levels() {
             duration: 1.0,
             curve: FadeCueCurve::like(FadeCurve::Linear),
             levels: FadeLevels {
+                gangs: Box::default(),
                 master_db: Some(-20.0),
                 output_db: vec![],
                 crosspoints: vec![],
@@ -445,6 +446,7 @@ fn picture_fade(
             duration: seconds,
             curve: FadeCueCurve::like(curve),
             levels: FadeLevels {
+                gangs: Box::default(),
                 master_db: None,
                 output_db: vec![],
                 crosspoints: vec![],
@@ -1748,4 +1750,36 @@ fn a_text_cue_starts_a_picture_that_stays_until_it_is_stopped() {
             .any(|a| matches!(a, Action::StopVoice { cue, .. } if *cue == id(1))),
         "{actions:?}"
     );
+}
+
+/// Revert Fade Action on a Fade of a picture (QLab 5 manual p. 247): its opacity and its turn go
+/// back to where they were before it ran, at once (a picture has no de-zipper).
+#[test]
+fn revert_fade_action_puts_a_pictures_values_back_at_once() {
+    let fade = turn_fade(2, RotationType::Z, FadeMode::Absolute, |g| {
+        g.rotation = 90.0;
+        g.fade_opacity = true;
+        g.opacity = 0.25;
+    });
+    let mut rig = rig(vec![video_on(1, Some(stage_id(1))), fade]);
+    rig.start(0, 1);
+    rig.start(0, 2);
+    rig.tick(2000);
+    let back = rig.at(2100, Input::RevertFade { cue: id(2) });
+    assert_eq!(
+        picture_ramps(&back),
+        vec![(
+            id(1),
+            PictureParam::Opacity,
+            2100,
+            1.0,
+            0,
+            RampCurve::LINEAR
+        )]
+    );
+    let t = turns(&back);
+    assert_eq!(t.len(), 1);
+    let (turn, from, to) = t[0];
+    assert_eq!((from, to), (90.0, 0.0), "back along the same turn");
+    assert!(turn.at(0.0).near(Orientation::UPRIGHT, 1e-9));
 }

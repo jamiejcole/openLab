@@ -293,6 +293,10 @@ pub struct LevelRamp {
 pub(super) struct Level {
     /// The Fade cue and run (`seq`) moving it, while that fade may still move it.
     pub owner: Option<(CueId, u64)>,
+    /// The Fade cue and run whose change this value is, kept after the fade lets go of it and
+    /// lost to anything else that changes it (an edit, another Fade): what Revert Fade Action
+    /// may put back (`revert.rs`).
+    pub cause: Option<(CueId, u64)>,
     pub from: f32,
     pub to: f32,
     pub start: SampleTime,
@@ -308,6 +312,7 @@ impl Level {
     pub fn held(gain: f32, at: SampleTime, owner: Option<(CueId, u64)>) -> Self {
         Self {
             owner,
+            cause: None,
             from: gain,
             to: gain,
             start: at,

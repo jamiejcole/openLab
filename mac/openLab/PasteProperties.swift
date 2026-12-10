@@ -72,7 +72,12 @@ enum PasteProperty: String, CaseIterable {
                 ? from == "fade" && to == "fade" : pictureKinds.contains(from) && pictureKinds.contains(to)
         case .text: return from == "text" && to == "text"
         case .fade:
-            if self == .integratedFade { return Self.fadeShapeKinds.contains(from) && Self.fadeShapeKinds.contains(to) }
+            // A Video cue's built-in fades have lengths and curves but no shape of their own, so a Fade's
+            // shape has nothing to go to there.
+            if self == .integratedFade {
+                return Self.fadeShapeKinds.contains(from) && Self.fadeShapeKinds.contains(to)
+                    && !(from == "fade" && to == "video")
+            }
             return from == "fade" && to == "fade"
         case .mode: return from == "group" && to == "group"
         case .loadTime: return from == "load" && to == "load"
@@ -244,7 +249,7 @@ enum PasteProperty: String, CaseIterable {
                 ])
             } else {
                 for key in ["fade_in", "fade_out"] { if let v = kind[key], v != .null { fields[key] = v } }
-                fields["fade_shape"] = kind["fade_shape"] ?? .null
+                if cue.kindType == "audio" { fields["fade_shape"] = kind["fade_shape"] ?? .null }
             }
             return fields.isEmpty ? [] : set(.kindFields(fields))
         case .fadeMode: return field("mode")

@@ -41,9 +41,12 @@ fn example_older() -> Workspace {
             curve,
             geometry,
             path,
+            levels,
             ..
         } = &mut cue.kind
         {
+            // A Fade's gangs are an optional key only the current example has.
+            levels.gangs.clear();
             *curve = FadeCueCurve::like(FadeCurve::Logarithmic);
             **geometry = FadeGeometry::default();
             **path = FadePath::default();
@@ -1341,6 +1344,7 @@ fn fade_kind() -> impl Strategy<Value = CueKind> {
         vec(crosspoint, 0..3),
     )
         .prop_map(|(master_db, output_db, crosspoints)| FadeLevels {
+            gangs: Box::default(),
             master_db,
             output_db,
             crosspoints,

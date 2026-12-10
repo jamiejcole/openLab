@@ -288,7 +288,7 @@ enum MainMenu {
 
     /// QLab's Tools menu, the parts openLab has: Load to Time (Cmd-T), Renumber (Cmd-R), Delete
     /// Numbers (Cmd-D), Jump to Targets (Opt-Cmd-J), Show Cue’s File in Finder, Find Missing Files (after it, as QLab
-    /// places its file search).
+    /// places its file search), the Fade tools (take from target, revert a Fade's changes: Shift-Cmd-R).
     private static func toolsMenu() -> NSMenu {
         menu(
             "menu.tools",
@@ -311,6 +311,8 @@ enum MainMenu {
                 takeFromTargetItem(
                     "menu.tools.takeGeometry", #selector(AppDelegate.takeGeometryFromTarget(_:)), "v",
                     [.command, .option, .control]),
+                takeFromTargetItem(
+                    "menu.tools.revertFade", #selector(AppDelegate.revertFade(_:)), "r", [.command, .shift]),
                 .separator(),
                 liveFadePreviewItem(),
             ])

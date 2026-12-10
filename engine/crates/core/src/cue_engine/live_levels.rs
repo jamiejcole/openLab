@@ -177,6 +177,7 @@ impl CueEngine {
                     ended.extend(held.owner);
                     *held = Level {
                         owner: None,
+                        cause: None,
                         from: held.value(at),
                         to,
                         start: at,
@@ -262,6 +263,7 @@ impl CueEngine {
                     ramp(at, first_stop, frames, RampCurve::LINEAR);
                     *held = Level {
                         owner: held.owner,
+                        cause: held.cause,
                         from: now,
                         to: first_stop,
                         start: at,
@@ -278,6 +280,7 @@ impl CueEngine {
                         ramp(on, to, rest, curve_left.clone());
                         *held = Level {
                             owner: held.owner,
+                            cause: held.cause,
                             from: first_stop,
                             to,
                             start: on,
@@ -299,6 +302,7 @@ impl CueEngine {
                     ramp(at, to, span, curve.clone());
                     *held = Level {
                         owner: held.owner,
+                        cause: held.cause,
                         from: now,
                         to,
                         start: at,

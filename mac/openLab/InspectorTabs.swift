@@ -142,8 +142,9 @@ extension InspectorViewController {
             marked: routedTabs())
     }
 
-    /// The Levels tab of an Audio or Video cue is marked while its routing sends something above silence
-    /// that the default routing (each input to its own output at 0 dB) does not.
+    /// The Levels tab of an Audio or Video cue is marked while any crosspoint sends a file channel to a cue
+    /// output above silence, the default routing included; the main level does not count (QLab 5 manual
+    /// p. 182: a cue faded in from silence is still routed).
     private func routedTabs() -> Set<String> {
         guard let cue, ["audio", "video"].contains(cue.kindType), let set = LevelSet(kind: cue.raw["kind"] ?? .null)
         else { return [] }
@@ -151,9 +152,7 @@ extension InspectorViewController {
     }
 
     static func isRouted(_ set: LevelSet) -> Bool {
-        set.crosspoints.contains { point, cross in
-            !cross.mute && cross.db > LevelText.silence && !(point.input == point.output && cross.db == 0)
-        }
+        set.crosspoints.values.contains { !$0.mute && $0.db > LevelText.silence }
     }
 
     /// The Devamp cue's Settings tab (QLab's Devamp Settings): start the next cue, stop the target

@@ -294,6 +294,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         appController.frontController?.takeGeometryFromTarget()
     }
     @MainActor @objc func pasteFadeShape(_ sender: Any?) { appController.frontController?.pasteFadeShape() }
+    @MainActor @objc func revertFade(_ sender: Any?) { appController.frontController?.revertFade() }
     @MainActor @objc func selectNextInspectorTab(_ sender: Any?) { appController.selectAdjacentInspectorTab(by: 1) }
     @MainActor @objc func selectPreviousInspectorTab(_ sender: Any?) {
         appController.selectAdjacentInspectorTab(by: -1)
@@ -463,6 +464,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             return textEditor == nil && (appController.frontController?.canTakeGeometryFromTarget ?? false)
         case #selector(pasteFadeShape(_:))?:
             return textEditor == nil && (appController.frontController?.canPasteFadeShape ?? false)
+        case #selector(revertFade(_:))?:
+            return textEditor == nil && (appController.frontController?.canRevertFade ?? false)
         case #selector(selectNextInspectorTab(_:))?, #selector(selectPreviousInspectorTab(_:))?:
             // Cmd-Left / Right move the insertion point of a text field being edited.
             guard let front = appController.frontController else { return false }

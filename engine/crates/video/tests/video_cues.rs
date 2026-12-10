@@ -7495,6 +7495,7 @@ fn a_fade_cue_fades_a_video_cues_sound() {
                 duration: 0.5,
                 curve: openlab_core::FadeCueCurve::like(openlab_core::FadeCurve::Linear),
                 levels: openlab_core::FadeLevels {
+                    gangs: Box::default(),
                     master_db: Some(db),
                     output_db: vec![],
                     crosspoints: vec![],
@@ -9189,6 +9190,7 @@ fn picture_fade(
             duration: seconds,
             curve: openlab_core::FadeCueCurve::like(curve),
             levels: openlab_core::FadeLevels {
+                gangs: Box::default(),
                 master_db: None,
                 output_db: vec![],
                 crosspoints: vec![],

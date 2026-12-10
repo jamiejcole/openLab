@@ -709,15 +709,15 @@ extension InspectorViewController {
         if let cue = cueForKindEdit, let model = store.model { renderFadeGeometry(cue, model: model) }
     }
 
-    /// Set Geometry from Target (QLab 5 manual p. 242; findings: ticks untouched, one undo step): the
-    /// Fade's opacity, translation, scale with its lock and 3D orientation become the target's
-    /// stored ones. With no Video target it does nothing.
     /// Whether Tools > Take Geometry from Target applies: a Fade whose target is a Video cue.
     var canSetFadeGeometryFromTarget: Bool {
         guard !isLocked, let cue = cueForKindEdit, cue.kindType == "fade", let model = store.model else { return false }
         return fadeVideoTarget(cue, model: model) != nil
     }
 
+    /// Set Geometry from Target (QLab 5 manual p. 242; findings: ticks untouched, one undo step): the
+    /// Fade's opacity, translation, scale with its lock and 3D orientation become the target's
+    /// stored ones. With no Video target it does nothing.
     func setFadeGeometryFromTarget() {
         guard !isLocked, let cue = cueForKindEdit, cue.kindType == "fade", let model = store.model,
             let target = fadeVideoTarget(cue, model: model)

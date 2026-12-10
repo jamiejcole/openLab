@@ -44,6 +44,8 @@ enum TransportAction: Hashable, Sendable, Codable {
     /// or loaded cue loads there, a playing or previewing one jumps there, a paused one moves there.
     case seek(cue: ModelID, position: Double)
     case reset(cue: ModelID)
+    /// Revert Fade Action: the levels a Fade cue's last run changed go back, except those changed since.
+    case revertFade(cue: ModelID)
     case triggerReleased(cue: ModelID)
     case preview(cue: ModelID)
     case stopPreview(cue: ModelID?)
@@ -77,6 +79,7 @@ enum TransportAction: Hashable, Sendable, Codable {
         case .load(let c, let at): return ("load", [("cue", c), ("at", at)])
         case .seek(let c, let p): return ("seek", [("cue", c), ("position", p)])
         case .reset(let c): return ("reset", [("cue", c)])
+        case .revertFade(let c): return ("revert_fade", [("cue", c)])
         case .triggerReleased(let c): return ("trigger_released", [("cue", c)])
         case .preview(let c): return ("preview", [("cue", c)])
         case .stopPreview(let c): return ("stop_preview", [("cue", c)])
@@ -114,6 +117,7 @@ enum TransportAction: Hashable, Sendable, Codable {
         case "load": self = .load(cue: try cue(), at: try c.decode(Double.self, forKey: "at"))
         case "seek": self = .seek(cue: try cue(), position: try c.decode(Double.self, forKey: "position"))
         case "reset": self = .reset(cue: try cue())
+        case "revert_fade": self = .revertFade(cue: try cue())
         case "trigger_released": self = .triggerReleased(cue: try cue())
         case "preview": self = .preview(cue: try cue())
         case "stop_preview": self = .stopPreview(cue: try c.decodeIfPresent(ModelID.self, forKey: "cue"))

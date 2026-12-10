@@ -965,6 +965,7 @@ fn routing_beyond_128_outputs_or_64_channels_is_dropped() {
         duration: 1.0,
         curve: Default::default(),
         levels: FadeLevels {
+            gangs: Box::new(vec![vec![1, 127], vec![128]]),
             master_db: None,
             output_db: vec![Some(0.0); 130],
             crosspoints: vec![
@@ -999,12 +1000,22 @@ fn routing_beyond_128_outputs_or_64_channels_is_dropped() {
             dropped(1, "levels.gangs", 2),
             dropped(2, "levels.output_db", 2),
             dropped(2, "levels.crosspoints", 1),
+            dropped(2, "levels.gangs", 1),
         ]
     );
     let levels = audio_parts(&ws, 1).0;
     assert_eq!(levels.outputs.len(), 128);
     assert_eq!(levels.crosspoints, vec![xp(0, 0, 0.0), xp(63, 127, 0.0)]);
     assert_eq!(levels.gangs, vec![vec![0, 127]]);
+    // A Fade's gangs as an Audio cue's: the emptied gang goes too.
+    assert_eq!(*fade_levels(&ws, 2).gangs, vec![vec![1, 127]]);
+}
+
+fn fade_levels(ws: &Workspace, n: u128) -> FadeLevels {
+    match &ws.find_cue(cue_id(n)).unwrap().kind {
+        CueKind::Fade { levels, .. } => levels.clone(),
+        other => panic!("{other:?}"),
+    }
 }
 
 #[test]
@@ -1041,6 +1052,7 @@ fn repeated_crosspoints_and_gang_members_are_removed() {
         duration: 1.0,
         curve: Default::default(),
         levels: FadeLevels {
+            gangs: Box::new(vec![vec![2, 3, 2], vec![3], vec![]]),
             master_db: None,
             output_db: vec![],
             crosspoints: vec![
@@ -1072,12 +1084,14 @@ fn repeated_crosspoints_and_gang_members_are_removed() {
             repeated(1, "levels.crosspoints", 1),
             repeated(1, "levels.gangs", 2),
             repeated(2, "levels.crosspoints", 1),
+            repeated(2, "levels.gangs", 2),
         ]
     );
     let levels = audio_parts(&ws, 1).0;
     // The first entry wins.
     assert_eq!(levels.crosspoints, vec![xp(0, 0, 0.0), xp(1, 1, 0.0)]);
     assert_eq!(levels.gangs, vec![vec![0, 1]]);
+    assert_eq!(*fade_levels(&ws, 2).gangs, vec![vec![2, 3]]);
     assert_eq!(repair(&mut ws), vec![], "repair is idempotent");
 }
 
