@@ -801,7 +801,7 @@ fn a_video_cues_clock_is_set_undone_saved_reopened_and_pasted_and_a_file_without
             .unwrap()
             .insert("clock".into(), bad.clone());
         assert!(load_show(&file.to_string()).is_err(), "{bad}: a file");
-        let mut kind = serde_json::to_value(&video()).unwrap();
+        let mut kind = serde_json::to_value(video()).unwrap();
         kind["clock"] = bad.clone();
         assert!(
             serde_json::from_value::<CueKind>(kind).is_err(),
