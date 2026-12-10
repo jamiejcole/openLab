@@ -189,6 +189,7 @@
       "log_osc_in": false,
       "log_osc_out": false,
       "cue_list_row_size": "medium",
+      "toolbox_order": [],
       "open_cue": null,
       "open_cue_on": false,
       "close_cue": null,

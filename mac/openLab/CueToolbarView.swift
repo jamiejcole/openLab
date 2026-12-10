@@ -85,6 +85,14 @@ final class CueToolbarView: NSView {
         ],
     ]
 
+    /// The icon a button of `kind` shows (the Toolbox's rows use it too).
+    static func icon(for kind: NewCueKind) -> Icon? {
+        for (g, group) in kinds.enumerated() {
+            if let i = group.firstIndex(where: { $0 == kind }) { return groups[g][i].icon }
+        }
+        return nil
+    }
+
     /// The icons shown, for tests.
     static var icons: [Icon] { groups.flatMap { $0.map(\.icon) } }
 

@@ -1036,6 +1036,9 @@ fn the_general_switches_are_workspace_settings_with_undo() {
         WorkspaceSetting::CueListRowSize {
             value: RowSize::Large,
         },
+        WorkspaceSetting::ToolboxOrder {
+            value: vec!["video".into(), "audio".into()],
+        },
     ] {
         history
             .execute(&mut ws, Command::SetWorkspaceSetting { setting })
@@ -1046,8 +1049,44 @@ fn the_general_switches_are_workspace_settings_with_undo() {
     assert!(!ws.settings.copy_media_on_add);
     assert!(ws.settings.log_osc_in && ws.settings.log_osc_out);
     assert_eq!(ws.settings.cue_list_row_size, RowSize::Large);
+    assert_eq!(ws.settings.toolbox_order, vec!["video", "audio"]);
     while history.undo(&mut ws).unwrap() {}
     assert_eq!(ws, before);
+}
+
+/// The Toolbox order is a list of cue type names, none twice and none malformed, so a stored
+/// order always loads back as it was set: a repeat, an empty or upper-case name, or too many
+/// names is refused and leaves the order as it was.
+#[test]
+fn the_toolbox_order_refuses_a_repeat_a_bad_name_and_too_many_names() {
+    let mut ws = workspace(vec![]);
+    let mut history = History::new();
+    let set = |ws: &mut Workspace, history: &mut History, names: Vec<String>| {
+        history.execute(
+            ws,
+            Command::SetWorkspaceSetting {
+                setting: WorkspaceSetting::ToolboxOrder { value: names },
+            },
+        )
+    };
+    let names = |list: &[&str]| list.iter().map(|n| (*n).to_owned()).collect::<Vec<_>>();
+    set(&mut ws, &mut history, names(&["video", "audio"])).unwrap();
+    for bad in [
+        names(&["audio", "audio"]),
+        names(&[""]),
+        names(&["Audio"]),
+        names(&["a b"]),
+        vec!["x".repeat(33)],
+        (0..65).map(|n| format!("t{}", "x".repeat(n % 3))).collect(),
+    ] {
+        assert!(set(&mut ws, &mut history, bad).is_err());
+        assert_eq!(ws.settings.toolbox_order, vec!["video", "audio"]);
+    }
+    // Empty is the default order, and one undo goes back a step.
+    set(&mut ws, &mut history, vec![]).unwrap();
+    assert!(ws.settings.toolbox_order.is_empty());
+    history.undo(&mut ws).unwrap();
+    assert_eq!(ws.settings.toolbox_order, vec!["video", "audio"]);
 }
 
 /// The open and close cues are stored by cue id (Workspace Settings, General; manual p. 100):

@@ -1790,6 +1790,7 @@ fn any_settings() -> impl Strategy<Value = WorkspaceSettings> {
                     log_osc_in,
                     log_osc_out,
                     cue_list_row_size: Default::default(),
+                    toolbox_order: Vec::new(),
                     open_cue: None,
                     open_cue_on: false,
                     close_cue: None,
@@ -2513,6 +2514,7 @@ fn a_file_without_the_basics_and_triggers_keys_loads_with_their_defaults() {
         "log_osc_in",
         "log_osc_out",
         "cue_list_row_size",
+        "toolbox_order",
         "open_cue",
         "open_cue_on",
         "close_cue",
@@ -2547,6 +2549,7 @@ fn a_file_without_the_basics_and_triggers_keys_loads_with_their_defaults() {
     // The show log records no OSC in or out until the operator asks (QLab starts with them off).
     assert!(!settings.log_osc_in && !settings.log_osc_out);
     assert_eq!(settings.cue_list_row_size, RowSize::Medium);
+    assert!(settings.toolbox_order.is_empty());
     assert_eq!((settings.open_cue, settings.close_cue), (None, None));
     assert!(!settings.open_cue_on && !settings.close_cue_on);
 }
@@ -2615,6 +2618,30 @@ fn the_cue_list_row_size_is_saved_with_the_show() {
         load_show(&doc.to_string()),
         Err(LoadError::Model(_))
     ));
+}
+
+/// The Toolbox order is saved with the show and comes back as set; a damaged list (a repeat, a
+/// malformed name) loads repaired with a warning, so a hand-edited file never stops the show.
+#[test]
+fn the_toolbox_order_is_saved_with_the_show_and_a_damaged_one_loads_repaired() {
+    let mut loaded = load_show(EXAMPLE).unwrap();
+    loaded.workspace.settings.toolbox_order = vec!["video".into(), "audio".into(), "go_to".into()];
+    let text = save_show(&loaded.workspace).unwrap();
+    let back = load_show(&text).unwrap();
+    assert_eq!(back.warnings, vec![]);
+    assert_eq!(
+        back.workspace.settings.toolbox_order,
+        vec!["video", "audio", "go_to"]
+    );
+    let mut doc: serde_json::Value = serde_json::from_str(EXAMPLE).unwrap();
+    doc["workspace"]["settings"]["toolbox_order"] =
+        serde_json::json!(["video", "video", "Bad Name", "audio"]);
+    let repaired = load_show(&doc.to_string()).unwrap();
+    assert_eq!(repaired.warnings.len(), 1);
+    assert_eq!(
+        repaired.workspace.settings.toolbox_order,
+        vec!["video", "audio"]
+    );
 }
 
 /// A value that is not one of the colours (or not a boolean) is refused like any wrongly typed

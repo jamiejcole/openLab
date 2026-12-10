@@ -65,7 +65,7 @@ extension WorkspaceWindowController {
         inspector.setPoppedOut(false)
         verticalSplit.addArrangedSubview(inspector.view)
         verticalSplit.setHoldingPriority(NSLayoutConstraint.Priority(251), forSubviewAt: 1)
-        show(.inspector, isShowMode ? false : wanted[.inspector] ?? true)
+        show(.inspector, isShowMode ? false : wanted[.inspector] ?? LayoutArea.inspector.shownByDefault)
         pendingInspectorHeight = inspectorHeightConstraint?.constant
         if isVisible(.inspector) { applyPendingSplit(.inspector) }
         window?.contentView?.layoutSubtreeIfNeeded()

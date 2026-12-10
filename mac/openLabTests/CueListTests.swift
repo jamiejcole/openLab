@@ -7672,7 +7672,7 @@ final class CueListColumnLayoutTests: XCTestCase {
 /// button hands out. (A real drag needs a real mouse; the list's own validate and accept methods run
 /// as AppKit calls them.)
 @MainActor
-private final class ToolbarDrag: NSObject, @MainActor NSDraggingInfo {
+final class ToolbarDrag: NSObject, @MainActor NSDraggingInfo {
     let draggingPasteboard: NSPasteboard
     init(_ item: NSPasteboardItem) {
         draggingPasteboard = NSPasteboard(name: NSPasteboard.Name("openlab-test-\(UUID().uuidString)"))

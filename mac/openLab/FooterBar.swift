@@ -3,7 +3,11 @@
 import AppKit
 
 enum LayoutArea: CaseIterable {
-    case toolbar, masthead, inspector, sidebar
+    case toolbar, masthead, inspector, sidebar, toolbox
+
+    /// Whether the area is shown in a window that has never been told: the sidebar and the toolbox
+    /// start closed.
+    var shownByDefault: Bool { self != .sidebar && self != .toolbox }
 }
 
 /// Bottom bar: Edit/Show switch (Show Mode), area toggles, status text, settings.
@@ -39,6 +43,7 @@ final class FooterBar: NSView {
     private(set) var toggles: [LayoutArea: NSButton] = [:]
 
     private static let specs: [(area: LayoutArea, id: String, icon: Icon, key: String)] = [
+        (.toolbox, AX.toggleToolbox, .layoutToolbox, "footer.toggle.toolbox"),
         (.masthead, AX.toggleMasthead, .layoutMasthead, "footer.toggle.masthead"),
         (.inspector, AX.toggleInspector, .layoutInspector, "footer.toggle.inspector"),
         (.sidebar, AX.toggleSidebar, .layoutSidebar, "footer.toggle.sidebar"),
@@ -100,7 +105,7 @@ final class FooterBar: NSView {
             b.setAX(spec.id, label: name)
             b.target = self
             b.action = #selector(toggled(_:))
-            b.state = spec.area == .sidebar ? .off : .on  // sidebar is hidden by default
+            b.state = spec.area.shownByDefault ? .on : .off
             b.tag = LayoutArea.allCases.firstIndex(of: spec.area) ?? 0
             toggles[spec.area] = b
         }
@@ -113,7 +118,7 @@ final class FooterBar: NSView {
 
         // QLab's footer: the mode switch and the one GO area toggle on the left; the count in the middle;
         // the warnings mark with the inspector, sidebar and settings buttons on the right.
-        let left = NSStackView(views: [modeSwitch] + [.masthead].compactMap { toggles[$0] })
+        let left = NSStackView(views: [modeSwitch] + [.toolbox, .masthead].compactMap { toggles[$0] })
         let right = NSStackView(
             views: [warningsButton] + [.inspector, .sidebar].compactMap { toggles[$0] } + [settingsButton])
         let centre = NSStackView(views: [countLabel, alarmButton, overrideLabel, noticeLabel])

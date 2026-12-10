@@ -179,7 +179,7 @@ final class FooterWarningsTests: XCTestCase {
             footer.countLabel.stringValue,
             FooterBar.countText(cues: rig.store.model?.cueCount ?? -1, lists: rig.store.model?.cueLists.count ?? -1))
         XCTAssertFalse(footer.modeSwitch.isHidden)
-        XCTAssertEqual(footer.toggles.count, 3)
+        XCTAssertEqual(footer.toggles.count, 4)
         XCTAssertTrue(footer.alarmButton.isHidden)
         XCTAssertTrue(footer.warningsButton.isHidden, "no warnings: no button")
         func words(_ v: NSView) -> [String] {

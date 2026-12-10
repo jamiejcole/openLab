@@ -110,7 +110,7 @@ extension WorkspaceWindowController {
         guard !isRestoringLayout, let (store, _, entry) = layoutPersistence, let window else { return }
         var layout = store.layout(forEntry: entry)
         if !window.isMiniaturized, !window.styleMask.contains(.fullScreen) { layout.frame = window.frame }
-        for area in LayoutArea.allCases { layout.shown[area] = wanted[area] ?? true }
+        for area in LayoutArea.allCases { layout.shown[area] = wanted[area] ?? area.shownByDefault }
         if let h = inspectorHeightConstraint?.constant, h > 0 { layout.inspectorHeight = h }
         if let w = sidebarWidthConstraint?.constant, w > 0 { layout.sidebarWidth = w }
         layout.sidebarTab = sidebar.tabs.selectedSegment
@@ -150,7 +150,7 @@ extension WorkspaceWindowController {
             guard most >= 200 else { return }
             sidebarWidthConstraint?.constant = max(target, 200)
             placeDivider(horizontalSplit, at: room - min(max(target, 200), most))
-        case .toolbar, .masthead:
+        case .toolbar, .masthead, .toolbox:
             break
         }
     }

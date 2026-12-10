@@ -175,6 +175,10 @@ pub enum WorkspaceSetting {
     CueListRowSize {
         value: RowSize,
     },
+    /// The order of the app's Toolbox rows: cue type names, none twice; empty is the default order.
+    ToolboxOrder {
+        value: Vec<String>,
+    },
     /// The open-cue row: whether it is ticked and the cue it names (kept while unticked). A
     /// ticked row needs a cue; a cue set or ticked here must exist.
     OpenCue {
@@ -332,6 +336,9 @@ impl WorkspaceSetting {
             Self::CueListRowSize { .. } => Self::CueListRowSize {
                 value: s.cue_list_row_size,
             },
+            Self::ToolboxOrder { .. } => Self::ToolboxOrder {
+                value: s.toolbox_order.clone(),
+            },
             Self::OpenCue { .. } => Self::OpenCue {
                 on: s.open_cue_on,
                 cue: s.open_cue,
@@ -368,6 +375,7 @@ impl WorkspaceSetting {
             Self::LogOscIn { value } => s.log_osc_in = *value,
             Self::LogOscOut { value } => s.log_osc_out = *value,
             Self::CueListRowSize { value } => s.cue_list_row_size = *value,
+            Self::ToolboxOrder { value } => s.toolbox_order.clone_from(value),
             Self::OpenCue { on, cue } => (s.open_cue_on, s.open_cue) = (*on, *cue),
             Self::CloseCue { on, cue } => (s.close_cue_on, s.close_cue) = (*on, *cue),
         }

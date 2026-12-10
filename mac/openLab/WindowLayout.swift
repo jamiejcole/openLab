@@ -91,6 +91,7 @@ extension LayoutArea {
         case .masthead: return "masthead"
         case .inspector: return "inspector"
         case .sidebar: return "sidebar"
+        case .toolbox: return "toolbox"
         }
     }
 }

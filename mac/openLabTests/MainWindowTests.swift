@@ -302,6 +302,7 @@ final class MainWindowTests: XCTestCase {
             .continueFollow: "continue-follow", .transportReset: "transport-reset", .transportPause: "transport-pause",
             .transportResume: "transport-resume", .activeCuePanic: "active-cue-panic",
             .layoutMasthead: "layout-masthead", .layoutInspector: "layout-inspector", .layoutSidebar: "layout-sidebar",
+            .layoutToolbox: "layout-toolbox",
             .settings: "settings",
             .statusWarning: "status-warning", .statusAlarm: "status-alarm", .playhead: "playhead",
             .timeToggle: "time-toggle", .timeToggleUp: "time-toggle-up", .targetFile: "target-file",
@@ -310,7 +311,7 @@ final class MainWindowTests: XCTestCase {
             .fieldReveal: "field-reveal",
             .inspectorPopOut: "inspector-pop-out", .inspectorPopIn: "inspector-pop-in",
         ]
-        XCTAssertEqual(approved.count, 33)
+        XCTAssertEqual(approved.count, 34)
         for (icon, name) in approved {
             XCTAssertEqual(icon.drawing, name, "\(icon)")
             XCTAssertNil(icon.symbol, "\(icon) keeps a symbol")
@@ -360,7 +361,7 @@ final class MainWindowTests: XCTestCase {
         let footer = wc.footer
         for (area, name) in [
             (LayoutArea.masthead, "layout-masthead"), (.inspector, "layout-inspector"),
-            (.sidebar, "layout-sidebar"),
+            (.sidebar, "layout-sidebar"), (.toolbox, "layout-toolbox"),
         ] {
             XCTAssertEqual(IconLookup.drawingName(of: footer.toggles[area]?.image), name, "\(area)")
         }
@@ -2118,6 +2119,34 @@ final class WindowLayoutTests: XCTestCase {
         XCTAssertNil(read.sidebarTab)
         XCTAssertEqual(read.inspectorHeight, 300)
         XCTAssertEqual(read.shown, layout.shown)
+    }
+
+    /// The Toolbox's order is saved with the show and the toolbox opens with it; whether it was open
+    /// is remembered per workspace file, the window closed and opened again.
+    func testTheToolboxOrderAndWhetherItWasOpenComeBack() async throws {
+        let file = try showFile("Toolbox")
+        let (doc, wc) = try await open(file)
+        XCTAssertFalse(wc.isVisible(.toolbox), "closed in a window that was never told")
+        try toggle(.toolbox, in: wc)
+        XCTAssertTrue(wc.isVisible(.toolbox))
+        wc.toolbox.move(.video, above: try XCTUnwrap(wc.toolbox.kinds.firstIndex(of: .audio)))
+        await assertEventually { wc.store.toolboxOrder.prefix(3) == [.group, .video, .audio] }
+        let saved = await app.saveWorkspace(wc.store)
+        XCTAssertTrue(saved)
+        await assertEventually { wc.store.document?.dirty == false }
+        await close(doc)
+
+        let (doc2, again) = try await open(file)
+        XCTAssertEqual(Array(again.toolbox.kinds.prefix(3)), [.group, .video, .audio], "the saved order")
+        XCTAssertTrue(again.isVisible(.toolbox), "it was open")
+        XCTAssertEqual(again.footer.toggles[.toolbox]?.state, .on)
+        try toggle(.toolbox, in: again)
+        await close(doc2)
+
+        let (_, third) = try await open(file)
+        XCTAssertFalse(third.isVisible(.toolbox), "it was closed")
+        XCTAssertEqual(third.footer.toggles[.toolbox]?.state, .off)
+        XCTAssertEqual(Array(third.toolbox.kinds.prefix(3)), [.group, .video, .audio], "the order stays")
     }
 
     func testTheStoredTableIsCapped() {

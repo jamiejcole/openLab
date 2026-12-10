@@ -554,6 +554,7 @@
 "footer.toggle.masthead" = "Show or hide the GO button, standby line and cue toolbar";
 "footer.toggle.inspector" = "Show or hide the inspector";
 "footer.toggle.sidebar" = "Show or hide the sidebar";
+"footer.toggle.toolbox" = "Show or hide the toolbox";
 "footer.settings" = "Settings";
 "footer.settings.open" = "Workspace Settings";
 "menu.file.workspaceSettings" = "Workspace Settings";
@@ -1137,6 +1138,9 @@
 "menu.view.inspector" = "Inspector";
 "menu.view.toolbar" = "Cue Toolbar";
 "menu.view.masthead" = "GO Area";
+"menu.view.toolbox" = "Toolbox";
+"toolbox.label" = "Toolbox";
+"toolbox.key" = "Command-%@ adds this cue";
 "menu.view.sidebar" = "Sidebar";
 "menu.view.warnings" = "Warnings";
 "menu.view.selectCue" = "Select Cue…";

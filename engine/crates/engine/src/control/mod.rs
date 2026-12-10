@@ -1858,6 +1858,7 @@ mod tests {
                 log_osc_in: false,
                 log_osc_out: false,
                 cue_list_row_size: Default::default(),
+                toolbox_order: Vec::new(),
                 open_cue: None,
                 open_cue_on: false,
                 close_cue: None,
