@@ -845,12 +845,12 @@ final class NetworkInspectorTests: XCTestCase {
     private var memo: ModelID = "none"
     private let patch1: ModelID = "00000000-0000-0000-0000-0000000000b1"
     private let patch2: ModelID = "00000000-0000-0000-0000-0000000000b2"
-    /// The engine's OSC port, for what a console on the network does.
+    /// The workspace's own OSC port, for what a console on the network does.
     private var oscPort: UInt16 = 0
 
     override func setUp() async throws {
         oscPort = freeOscPort()
-        engine = try await TestEngine.start(settings: Data(#"{"settings_version":1,"osc_port":\#(oscPort)}"#.utf8))
+        engine = try await TestEngine.start(osc: true)
         one = try UDPListener()
         two = try UDPListener()
         let url = engine.infoURL
@@ -1335,6 +1335,8 @@ final class NetworkInspectorTests: XCTestCase {
     /// duration makes it resend over 4 s; the inspector follows: the duration, Resend and the rate on.
     func testAnOscDurationWriteMakesTheCueResendAndTheInspectorFollows() async throws {
         let number = try XCTUnwrap(store.model?.cue(net)?.number, "a new cue has a number")
+        // The console talks to the workspace's own port, as one set on its OSC settings page.
+        guard case .success = await store.send(command: .setOscPort(oscPort)) else { return XCTFail("port") }
         let client = try XCTUnwrap(OscTcpClient(port: oscPort))
         // A new workspace lets no one in without its passcode, which has every right.
         let passcode = try XCTUnwrap(OscAccessTable(settings: store.model?.settings).rows.first?.passcode)
