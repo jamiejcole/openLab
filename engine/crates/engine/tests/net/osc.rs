@@ -1492,8 +1492,8 @@ async fn a_workspace_with_a_port_of_its_own_listens_there_and_the_app_port_goes_
 
 /// Two workspaces that set the same port share one listener there, both listening (QLab: both act
 /// on a message to it). A port another program holds leaves every workspace that set it off with
-/// the reason; nothing else is affected, and it listens once the port is free and the list next
-/// changes.
+/// the reason, one that was listening on a port of its own keeping that one; nothing else is
+/// affected, and it listens once the port is free and the list next changes.
 #[tokio::test]
 async fn a_port_two_workspaces_set_serves_both_and_one_a_program_holds_is_tried_again_when_freed() {
     let ws = test_workspace();
@@ -1526,9 +1526,9 @@ async fn a_port_two_workspaces_set_serves_both_and_one_a_program_holds_is_tried_
         })
         .await;
     // One leaving keeps the port open for the other.
-    osc.sync_workspaces(&[(b, port)]);
-    assert!(osc.workspace_state(b, port).open);
-    assert!(!osc.workspace_state(a, port).open);
+    osc.sync_workspaces(&[(a, port)]);
+    assert!(osc.workspace_state(a, port).open);
+    assert!(!osc.workspace_state(b, port).open);
 
     // Another program's port: both off with the reason, the app-wide listener goes on.
     let taken = test_port(true);
@@ -1545,8 +1545,23 @@ async fn a_port_two_workspaces_set_serves_both_and_one_a_program_holds_is_tried_
             "{state:?}"
         );
     }
-    assert!(osc.workspace_ports(a).is_none());
+    assert!(osc.workspace_ports(b).is_none());
     assert!(osc.state().open && osc.state().error.is_none());
+    // The one that was listening keeps its previous port until the new one opens (#944).
+    assert_eq!(osc.workspace_ports(a).map(|p| p.udp), Some(port.osc));
+    let before = f.control.inputs().len();
+    f.udp
+        .send_to(
+            &encode_message(&msg("/go", vec![])).unwrap(),
+            SocketAddr::from((Ipv4Addr::LOCALHOST, port.osc)),
+        )
+        .await
+        .unwrap();
+    f.control
+        .wait_seen("a GO on the previous port", |seen| {
+            seen.iter().filter(|m| is_input(m)).count() > before
+        })
+        .await;
     // The same list again changes nothing (no retry storm); once the port is free the next change
     // of the list opens it.
     osc.sync_workspaces(&[(a, held), (b, held)]);
@@ -4502,10 +4517,11 @@ async fn garbage_on_the_text_port_is_ignored_logged_and_the_port_goes_on() {
 }
 
 /// A workspace's own plain-text port: text there reaches it; a change moves the listener and
-/// closes the old number; a port another program holds leaves it off with the reason while the
-/// app-wide ports go on.
+/// closes the old number; a move to a port another program holds reports that one in use and
+/// leaves the old one listening (#690: the previous port keeps working) until a port that opens
+/// is set; the app-wide ports go on throughout.
 #[tokio::test]
-async fn a_workspace_plain_text_port_moves_closes_the_old_one_and_reports_one_in_use() {
+async fn a_workspace_plain_text_port_moves_and_one_in_use_leaves_the_old_one_listening() {
     let ws = test_workspace();
     let wid = ws.id;
     let f = text_fixture(ws).await;
@@ -4544,7 +4560,8 @@ async fn a_workspace_plain_text_port_moves_closes_the_old_one_and_reports_one_in
     })
     .await;
 
-    // Another program's port: off with the reason; the app-wide ports go on.
+    // Another program's port: reported in use, and the old one still takes text; the app-wide
+    // ports go on.
     let taken = test_port(true);
     osc.sync_workspaces(&[(wid, text_only(taken.port))]);
     let state = osc
@@ -4552,8 +4569,25 @@ async fn a_workspace_plain_text_port_moves_closes_the_old_one_and_reports_one_in
         .unwrap();
     assert_eq!((state.port, state.open), (taken.port, false));
     assert!(state.error.unwrap().contains("already in use"));
+    go_at(second).await;
     go_at(f.text_state().port).await;
     assert!(osc.state().open);
+
+    // A port that opens takes over and the old one closes.
+    let third = test_port(false).port;
+    osc.sync_workspaces(&[(wid, text_only(third))]);
+    assert!(
+        osc.workspace_text_state(wid, text_only(third))
+            .unwrap()
+            .open
+    );
+    go_at(third).await;
+    guard("the old text port to close", async {
+        while std::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, second)).is_err() {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await;
 }
 
 /// A workspace with both ports its own takes OSC on one and text on the other; a text port that

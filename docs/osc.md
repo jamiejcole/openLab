@@ -54,7 +54,10 @@ that OSC message to port 53000 would.
   workspaces given that port), or the one named with `/workspace/{id}/` in front. A number out of
   range or the workspace's own OSC port is refused and the previous port keeps listening; a port
   another program holds is kept as the setting, and the page says the workspace is not listening
-  there and why (its OSC port goes on listening).
+  there and why, while the port it listened on before goes on listening until one that opens is
+  set (its OSC port goes on listening too). The same holds for a workspace's own OSC port.
+- A workspace joining or leaving a port other workspaces listen on does not interrupt them: their
+  TCP connections stay open and their `/connect` sessions stay valid.
 
 ### Passcodes and rights
 

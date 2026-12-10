@@ -2517,10 +2517,12 @@ impl OscServer {
     ///
     /// A listener stays open while its port is wanted: a workspace that joins or leaves it
     /// changes its members in place, so the TCP peers and `/connect` sessions of the others are
-    /// kept (an operator closing one show must not log a console out of another). A listener
-    /// no one wants any more is closed first, then the new ones are opened, so a port given up is
-    /// free for another in the same call. A listener that failed is tried again whenever `wanted`
-    /// changes, for the port may have been freed. The same list again is a no-op.
+    /// kept (an operator closing one show must not log a console out of another). A workspace
+    /// that moved to a port that cannot be bound keeps the port it had until the new one opens.
+    /// A listener no one wants any more is closed after the new ones are opened, except one whose
+    /// number a new listener of the other kind needs, which is closed first. A listener that
+    /// failed is tried again whenever `wanted` changes, for the port may have been freed. The
+    /// same list again is a no-op.
     pub fn sync_workspaces(&self, wanted: &[(WorkspaceId, WorkspacePorts)]) {
         let mut workspaces = crate::lock(&self.workspaces);
         if workspaces.wanted == wanted {
@@ -2535,11 +2537,20 @@ impl OscServer {
                 .map(|(_, ids)| ids.as_slice())
         };
 
-        // Failed listeners go, to be tried again below, and so do those no one asks for.
+        // Failed listeners go, to be tried again below. A listener not asked for whose number a
+        // new one of the other kind binds (OSC's UDP socket and plain text cannot share one)
+        // closes before that one opens.
         let first: Vec<OwnPort> = workspaces
             .each
             .iter()
-            .filter(|(port, l)| l.live.is_none() || asked_of(**port).is_none())
+            .filter(|(port, l)| {
+                l.live.is_none()
+                    || (asked_of(**port).is_none()
+                        && asked.iter().any(|(p, _)| {
+                            p.number() == port.number()
+                                && workspaces.each.get(p).is_none_or(|l| l.live.is_none())
+                        }))
+            })
             .map(|(port, _)| *port)
             .collect();
         for port in first {
@@ -2553,9 +2564,20 @@ impl OscServer {
             }
         }
 
-        // Each listener now serves the workspaces that ask for its port.
+        // Each open listener now serves the workspaces that ask for its port, and those that
+        // left it for a port that did not open. One left with none closes.
+        let mut gone = Vec::new();
         for (port, listener) in &workspaces.each {
-            let target: Vec<WorkspaceId> = asked_of(*port).unwrap_or_default().to_vec();
+            let mut target: Vec<WorkspaceId> = asked_of(*port).unwrap_or_default().to_vec();
+            for id in listener.members.get() {
+                if !target.contains(&id) && kept_for(id, *port, wanted, &workspaces.each) {
+                    target.push(id);
+                }
+            }
+            if target.is_empty() {
+                gone.push(*port);
+                continue;
+            }
             let before = listener.members.get();
             if before.len() != target.len() || !target.iter().all(|id| before.contains(id)) {
                 listener.members.set(target);
@@ -2563,6 +2585,9 @@ impl OscServer {
                     live.running.relist();
                 }
             }
+        }
+        for port in gone {
+            self.close_listener(&mut workspaces, port);
         }
     }
 
@@ -2643,6 +2668,14 @@ impl OscServer {
     }
 }
 
+impl OwnPort {
+    fn number(self) -> u16 {
+        match self {
+            OwnPort::Osc(n) | OwnPort::Text(n) => n,
+        }
+    }
+}
+
 /// Each own port `wanted` asks for and the workspaces that ask for it, in the order asked.
 fn asked_ports(wanted: &[(WorkspaceId, WorkspacePorts)]) -> Vec<(OwnPort, Vec<WorkspaceId>)> {
     let mut asked: Vec<(OwnPort, Vec<WorkspaceId>)> = Vec::new();
@@ -2656,6 +2689,26 @@ fn asked_ports(wanted: &[(WorkspaceId, WorkspacePorts)]) -> Vec<(OwnPort, Vec<Wo
         }
     }
     asked
+}
+
+/// Whether workspace `id`, which `port` serves and which no longer asks for it, keeps it: it is
+/// open and asks for another port of the same kind, of its own, whose listener did not open: the
+/// port it had goes on working until the new one listens, so a typo or a port another program
+/// holds does not cut a console off mid-show.
+fn kept_for(
+    id: WorkspaceId,
+    port: OwnPort,
+    wanted: &[(WorkspaceId, WorkspacePorts)],
+    each: &HashMap<OwnPort, PortListener>,
+) -> bool {
+    let Some((_, ports)) = wanted.iter().find(|(w, _)| *w == id) else {
+        return false;
+    };
+    let now = match port {
+        OwnPort::Osc(_) => OwnPort::Osc(ports.osc),
+        OwnPort::Text(_) => OwnPort::Text(ports.text),
+    };
+    now != port && ports.own().any(|p| p == now) && each.get(&now).is_some_and(|l| l.live.is_none())
 }
 
 /// Windows' WSAEACCES: a bind refused because another socket holds the port for its exclusive use
