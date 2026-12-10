@@ -142,6 +142,14 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
     /// The action a key was just pressed for: its field is about to be left with it.
     var keyPressed: WorkspaceKey?
 
+    // Custom OSC addresses (`+OscControls`): one field and Capture button per action.
+    var oscControlFields: [OscControlAction: SettingsField] = [:]
+    var oscCaptureButtons: [OscControlAction: NSButton] = [:]
+    /// The row waiting for the next OSC message (Capture); nil: none.
+    var oscCaptureAction: OscControlAction?
+    /// The last request switching the engine's wait for a message.
+    var oscCaptureRequest: Task<Void, Never>?
+
     /// The Video pages (stages, their routing to displays, the displays), in their own file.
     let videoPane: VideoSettingsPane
     let videoRoutingPane: VideoSettingsPane
@@ -193,6 +201,8 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
         window.identifier = NSUserInterfaceItemIdentifier(AX.settingsWindow)
         window.isReleasedWhenClosed = false
         super.init(window: window)
+        // Esc (after the panic it always is) ends a wait for an OSC message.
+        window.onCancel = { [weak self] in self?.endOscCapture() }
         window.contentView = buildContent()
         window.center()
         edits.onAnswer = { [weak self] refused in self?.answered(refused: refused) }
@@ -201,6 +211,7 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
         // Published before they change: the sinks use the delivered value and render after it.
         subs.append(store.$status.sink { [weak self] _ in self?.renderSoon() })
         subs.append(store.$model.sink { [weak self] _ in self?.renderSoon() })
+        subs.append(store.oscCaptured.sink { [weak self] address in self?.oscCaptured(address) })
         // Show Mode locks the copy-media switch.
         subs.append(store.$showMode.removeDuplicates().sink { [weak self] _ in self?.renderSoon() })
         // The table is drawn from what the model last read from the engine, whoever asked for it.
@@ -275,6 +286,7 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
     /// A refusal line is about the tab it came from.
     func tabView(_ tabView: NSTabView, didSelect tabViewItem: NSTabViewItem?) {
         endKeyCapture()
+        endOscCapture()
         syncCategories()
         // A refusal that came while the window was closed is read at its next opening, on any page.
         if !returnsOnRefusal { edits.forgetRefusals() }
@@ -314,6 +326,7 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
     func windowWillClose(_ notification: Notification) {
         window?.makeFirstResponder(nil)
         endRouteEditor()
+        endOscCapture()
         edits.forgetRefusals()
         returnsOnRefusal = true
         model.keyRefusal = nil
@@ -358,6 +371,7 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
         for (label, view, id) in [
             (loc(SettingsPage.general.titleKey), general, "general"),
             (loc(SettingsPage.keys.titleKey), buildKeysTab(), "keys"),
+            (loc(SettingsPage.oscControls.titleKey), buildOscControlsTab(), "oscControls"),
             (loc(SettingsPage.audio.titleKey), buildAudioTab(), "audio"),
             (loc(SettingsPage.osc.titleKey), buildOscTab(), "osc"),
             (loc(SettingsPage.network.titleKey), buildNetworkTab(), "network"),
@@ -375,7 +389,7 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
                 view.bottomAnchor.constraint(equalTo: holder.bottomAnchor, constant: -16).isActive = true
             }
             // The key map's two columns and the patch and stage tables share the pane's width, so a long name wraps or is cut in its own.
-            if id == "keys" || id == "audio" || id == "network" || id.hasPrefix("video") {
+            if id == "keys" || id == "oscControls" || id == "audio" || id == "network" || id.hasPrefix("video") {
                 view.trailingAnchor.constraint(equalTo: holder.trailingAnchor, constant: -16).isActive = true
             }
             NSLayoutConstraint.activate([
@@ -472,6 +486,7 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
         renderOscAccess()
         renderNetwork(state.network, forced: forced)
         renderKeys(state.keys, refusal: state.keyRefusal)
+        renderOscControls()
         renderGeneral()
         renderPatches(forced: forced)
         messageLabel.stringValue = model.message ?? ""
@@ -522,6 +537,7 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
         for editor in patchEditors.values { editor.close() }
         for editor in stageEditors.values { editor.close() }
         endRouteEditor()
+        endOscCapture()
         super.close()
         returnsOnRefusal = false
     }
@@ -612,6 +628,7 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
         // Esc drops what was typed (the app has already panicked, which Esc does from any window):
         // the field shows the engine's value again and nothing is sent.
         if selector == #selector(NSResponder.cancelOperation(_:)) {
+            endOscCapture()
             if let field = control as? SettingsField {
                 field.dropTyped()
                 edits.forgetRefusal(of: field.key)

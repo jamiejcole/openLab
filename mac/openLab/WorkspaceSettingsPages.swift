@@ -6,12 +6,13 @@ import Foundation
 /// they are listed under, as in QLab 5's settings window: a list of categories on the left and the
 /// pages of the chosen one on the right (UI map `settings.*`).
 enum SettingsPage: String, CaseIterable {
-    case general, keys, audio, video, videoRouting, videoDevices, network, osc
+    case general, keys, oscControls, audio, video, videoRouting, videoDevices, network, osc
 
     var titleKey: String {
         switch self {
         case .general: return "settings.page.general"
         case .keys: return "settings.page.keys"
+        case .oscControls: return "settings.page.oscControls"
         case .audio: return "settings.page.audio"
         case .video: return "settings.page.video"
         case .videoRouting: return "settings.page.videoRouting"
@@ -24,7 +25,7 @@ enum SettingsPage: String, CaseIterable {
     var category: SettingsCategory {
         switch self {
         case .general: return .general
-        case .keys: return .controls
+        case .keys, .oscControls: return .controls
         case .audio: return .audio
         case .video, .videoRouting, .videoDevices: return .video
         case .network, .osc: return .network

@@ -266,6 +266,7 @@ final class WorkspaceSettingsModel: ObservableObject {
         var network: [NetworkPatchRow]
         var keys: [WorkspaceKey: KeyChord]
         var keyRefusal: KeyRefusal?
+        var oscControls: [OscControlAction: String]
         var oscListening: OscListening?
         var oscTextListening: OscListening?
         var addresses: [String]
@@ -284,8 +285,8 @@ final class WorkspaceSettingsModel: ObservableObject {
         DisplayState(
             devices: devices, patches: patchRows, loaded: loaded, message: message, panic: panicDuration,
             goInterval: minGoInterval, limits: limits, oscNone: osc.noPasscode, oscRows: oscRows.rows,
-            network: networkPatches, keys: keyMap.bound,
-            keyRefusal: keyRefusal, oscListening: oscListening, oscTextListening: oscTextListening,
+            network: networkPatches, keys: keyMap.bound, keyRefusal: keyRefusal, oscControls: oscControls,
+            oscListening: oscListening, oscTextListening: oscTextListening,
             addresses: addresses, newCuesAutoLoad: newCuesAutoLoad,
             switches: Dictionary(
                 uniqueKeysWithValues: WorkspaceSwitch.allCases.compactMap { item in isOn(item).map { (item, $0) } }),

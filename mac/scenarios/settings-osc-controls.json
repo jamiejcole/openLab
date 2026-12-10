@@ -1,0 +1,21 @@
+{
+  "about": "Workspace Settings, Controls, OSC (#955): a custom OSC address per action with Capture; /my/go typed for GO, a bad address and a dictionary address refused with the reason in the message line, Capture waiting on Panic All, then the page at the window's least size.",
+  "show": "Demo",
+  "steps": [
+    {"focus": "settings"},
+    {"tab": "oscControls"},
+    {"shot": "empty-page"},
+    {"type": "settings-osc-controls-go", "text": "/my/go"},
+    {"shot": "go-kept"},
+    {"type": "settings-osc-controls-pause_all", "text": "my go"},
+    {"shot": "no-slash-refused"},
+    {"type": "settings-osc-controls-panic_all", "text": "/go"},
+    {"shot": "dictionary-refused"},
+    {"click": "settings-osc-controls-capture-panic_all"},
+    {"shot": "capture-waiting"},
+    {"key": "escape"},
+    {"shot": "esc-ended-the-wait"},
+    {"resize": [808, 552]},
+    {"shot": "least-size"}
+  ]
+}
