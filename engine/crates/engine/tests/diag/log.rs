@@ -843,3 +843,52 @@ fn osc_from_many_forged_sources_does_not_crowd_triggers_out_of_their_own_sources
             .any(|e| e.kind == LogKind::OscIn && e.source.as_deref() == Some("other sources"))
     );
 }
+
+/// Flow "Debug log level preference": at level 0 (the default) the show log holds no playback
+/// lines; set to 2 through the preference, a cue's start and stop add one line each.
+#[test]
+fn the_debug_log_level_adds_cue_playback_lines_and_level_zero_adds_none() {
+    use openlab_core::{CueKind, TimecodeRate};
+    let lines = |s: &mut OfflineShow| -> Vec<String> {
+        tail(s, None)
+            .0
+            .into_iter()
+            .map(|e| e.message)
+            .filter(|m| m.starts_with("playback:"))
+            .collect()
+    };
+    let ws = workspace(vec![cue(
+        1,
+        CueKind::Timecode {
+            patch: patch_id(),
+            channel: 1,
+            rate: TimecodeRate::Fps25,
+            start_frame: 0,
+            end_frame: None,
+        },
+    )]);
+    let mut s = show_at(ws, 48_000, 256);
+    go(&mut s);
+    s.run(24_000);
+    s.transport(TransportAction::StopAll);
+    s.run(24_000);
+    assert!(lines(&mut s).is_empty(), "level 0 adds no line");
+    let id = s.request_id();
+    s.send(ClientMessage::Request {
+        id,
+        request: Request::SetPreferences {
+            autosave_interval: None,
+            log_level: Some(2),
+            duplicate_osc_ms: None,
+        },
+    });
+    crate::show::start(&mut s, 1);
+    s.run(24_000);
+    s.transport(TransportAction::StopAll);
+    s.run(24_000);
+    let got = lines(&mut s);
+    assert!(
+        got.iter().any(|l| l.contains("starts playing")) && got.iter().any(|l| l.contains("stops")),
+        "{got:?}"
+    );
+}

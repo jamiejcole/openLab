@@ -231,18 +231,13 @@ enum Request: Hashable, Sendable, Codable {
     /// Chooses the primary output device the engine opens at its next start (nil: the system
     /// default). App-scope; the engine keeps its primary device for its whole run.
     case setOutputDevice(device: String?)
-    /// How many backups of each workspace this machine keeps. App-scope.
-    case backupKeep
-    /// Keeps this many backups of each workspace (0: none are made). App-scope.
-    case setBackupKeep(count: UInt32)
-    /// The port OSC listens on and whether it is open. App-scope.
+    /// The app preferences kept on this machine. App-scope.
+    case preferences
+    /// Changes the app preferences given (autosave interval 5 to 600 s, log level 0 to 3, duplicate
+    /// OSC window 0 to 1000 ms); one out of range refuses all. App-scope.
+    case setPreferences(autosaveInterval: UInt32?, logLevel: UInt8?, duplicateOscMs: UInt32?)
+    /// The OSC port of the workspace the connection is bound to and whether it is open. Doc-scope.
     case oscState
-    /// Listens for OSC on this port from now on (1 to 65535). The engine opens it first and closes the
-    /// old one after; one that cannot be opened is refused and the old one stays. App-scope.
-    case setOscPort(port: UInt16)
-    /// Takes plain text lines as OSC messages on this UDP port (1 to 65535) from now on; opened first,
-    /// the old one stays when it cannot be. Answers `osc`. App-scope.
-    case setOscTextPort(port: UInt16)
     /// The stage on the display with the menu bar stands back under the app's windows while `on`.
     case setStandBack(on: Bool)
     /// AUD-21: frames per callback asked of an output device on this machine, 16 to 1024. A
@@ -253,7 +248,7 @@ enum Request: Hashable, Sendable, Codable {
     case preshowCheck
     case logTail(max: UInt32? = nil)
     /// PB-10: Network cues still run but send nothing. Engine-wide, in memory only.
-    case setOutputOverrides(networkDisabled: Bool)
+    case setOutputOverrides(networkDisabled: Bool, timecodeDisabled: Bool = false)
     /// SM-01/SM-07: the engine keeps Show Mode per workspace and holds off sleep while one is in it.
     case setShowMode(on: Bool)
     /// Live fade preview (QLab 5 Tools menu): per workspace, runtime only; an edit of a Fade is heard on its target.
@@ -360,11 +355,13 @@ enum Request: Hashable, Sendable, Codable {
         case .setOutputDevice(let device):
             opt(&f, "device", device)
             return ("set_output_device", f)
-        case .backupKeep: return ("backup_keep", [])
-        case .setBackupKeep(let count): return ("set_backup_keep", [("count", Int(count))])
+        case .preferences: return ("preferences", [])
+        case .setPreferences(let autosave, let level, let window):
+            opt(&f, "autosave_interval", autosave.map { Int($0) })
+            opt(&f, "log_level", level.map { Int($0) })
+            opt(&f, "duplicate_osc_ms", window.map { Int($0) })
+            return ("set_preferences", f)
         case .oscState: return ("osc_state", [])
-        case .setOscPort(let port): return ("set_osc_port", [("port", Int(port))])
-        case .setOscTextPort(let port): return ("set_osc_text_port", [("port", Int(port))])
         case .setStandBack(let on): return ("set_stand_back", [("on", on)])
         case .listPatchMappings: return ("list_patch_mappings", [])
         case .preshowCheck: return ("preshow_check", [])
@@ -373,7 +370,8 @@ enum Request: Hashable, Sendable, Codable {
             return ("log_tail", f)
         case .setBufferSize(let device, let frames):
             return ("set_buffer_size", [("device", device), ("frames", frames)])
-        case .setOutputOverrides(let disabled): return ("set_output_overrides", [("network_disabled", disabled)])
+        case .setOutputOverrides(let network, let timecode):
+            return ("set_output_overrides", [("network_disabled", network), ("timecode_disabled", timecode)])
         case .setShowMode(let on): return ("set_show_mode", [("on", on)])
         case .setLiveFadePreview(let on): return ("set_live_fade_preview", [("on", on)])
         case .setPatchMapping(let patch, let mapping):
@@ -461,11 +459,13 @@ enum Request: Hashable, Sendable, Codable {
         case "list_devices": self = .listDevices
         case "set_output_device":
             self = .setOutputDevice(device: try c.decodeIfPresent(String.self, forKey: "device"))
-        case "backup_keep": self = .backupKeep
-        case "set_backup_keep": self = .setBackupKeep(count: try c.decode(UInt32.self, forKey: "count"))
+        case "preferences": self = .preferences
+        case "set_preferences":
+            self = .setPreferences(
+                autosaveInterval: try c.decodeIfPresent(UInt32.self, forKey: "autosave_interval"),
+                logLevel: try c.decodeIfPresent(UInt8.self, forKey: "log_level"),
+                duplicateOscMs: try c.decodeIfPresent(UInt32.self, forKey: "duplicate_osc_ms"))
         case "osc_state": self = .oscState
-        case "set_osc_port": self = .setOscPort(port: try c.decode(UInt16.self, forKey: "port"))
-        case "set_osc_text_port": self = .setOscTextPort(port: try c.decode(UInt16.self, forKey: "port"))
         case "set_stand_back": self = .setStandBack(on: try c.decode(Bool.self, forKey: "on"))
         case "list_patch_mappings": self = .listPatchMappings
         case "preshow_check": self = .preshowCheck
@@ -475,7 +475,9 @@ enum Request: Hashable, Sendable, Codable {
                 device: try c.decode(String.self, forKey: "device"),
                 frames: try c.decode(UInt32.self, forKey: "frames"))
         case "set_output_overrides":
-            self = .setOutputOverrides(networkDisabled: try c.decode(Bool.self, forKey: "network_disabled"))
+            self = .setOutputOverrides(
+                networkDisabled: try c.decode(Bool.self, forKey: "network_disabled"),
+                timecodeDisabled: try c.decodeIfPresent(Bool.self, forKey: "timecode_disabled") ?? false)
         case "set_show_mode": self = .setShowMode(on: try c.decode(Bool.self, forKey: "on"))
         case "set_live_fade_preview": self = .setLiveFadePreview(on: try c.decode(Bool.self, forKey: "on"))
         case "set_patch_mapping":

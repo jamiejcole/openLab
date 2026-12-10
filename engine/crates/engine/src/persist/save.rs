@@ -30,7 +30,7 @@ pub struct SaveReport {
 
 /// Saves `workspace` to `path`. On error the file at `path` is exactly as it was: the new
 /// version is written beside it and renamed over it only when complete. `now_ms` names the
-/// backup; `keep` is the number of backups to retain (0 = no backups).
+/// backup of the file being replaced, made if the workspace's `backup_before_saving` is on.
 ///
 /// Runs `save_show`, which re-validates by loading the text back and can take about a second
 /// for a large show, so call it from the writer thread ([`super::SaveWriter`]), never from the
@@ -40,9 +40,8 @@ pub fn save_workspace(
     path: &Path,
     workspace: &Workspace,
     now_ms: i64,
-    keep: u32,
 ) -> Result<SaveReport, PersistError> {
-    save_workspace_with(dirs, path, workspace, now_ms, keep, |_| Ok(()))
+    save_workspace_with(dirs, path, workspace, now_ms, |_| Ok(()))
 }
 
 /// [`save_workspace`] with a failure-injection hook for the atomic write (see [`Stage`]).
@@ -51,10 +50,9 @@ pub fn save_workspace_with(
     path: &Path,
     workspace: &Workspace,
     now_ms: i64,
-    keep: u32,
     checkpoint: impl FnMut(Stage) -> io::Result<()>,
 ) -> Result<SaveReport, PersistError> {
-    save_workspace_inner(dirs, path, workspace, now_ms, keep, checkpoint, &|| true)
+    save_workspace_inner(dirs, path, workspace, now_ms, checkpoint, &|| true)
 }
 
 /// [`save_workspace_with`], removing the recovery files at the end only if `may_clear` says so
@@ -66,7 +64,6 @@ pub(crate) fn save_workspace_inner(
     path: &Path,
     workspace: &Workspace,
     now_ms: i64,
-    keep: u32,
     checkpoint: impl FnMut(Stage) -> io::Result<()>,
     may_clear: &dyn Fn() -> bool,
 ) -> Result<SaveReport, PersistError> {
@@ -77,17 +74,24 @@ pub(crate) fn save_workspace_inner(
     regular_file_or_absent(path)?;
     let mut report = SaveReport::default();
 
-    match backup_existing(dirs, workspace.id, path, now_ms, keep) {
-        Ok(backup) => report.backup = backup,
-        // A failed backup must not stop the save: the operator's changes matter more.
-        Err(e) => report.warnings.push(format!("backup failed: {e}")),
+    let settings = &workspace.settings;
+    if settings.backup_before_saving {
+        match backup_existing(path, now_ms) {
+            Ok(backup) => report.backup = backup,
+            // A failed backup must not stop the save: the operator's changes matter more.
+            Err(e) => report.warnings.push(format!("backup failed: {e}")),
+        }
     }
 
     if let Err(e) = write_atomic_with(path, text.as_bytes(), checkpoint) {
         // The backup duplicates the file that is still in place; do not let failed saves
         // push real older backups out of the rotation.
         if let Some(backup) = report.backup.take() {
-            let _ = fs::remove_file(backup);
+            let _ = fs::remove_file(&backup);
+            // The folder it made, unless something else is in it.
+            if let Some(dir) = backup.parent() {
+                let _ = fs::remove_dir(dir);
+            }
         }
         return Err(e);
     }
@@ -95,8 +99,8 @@ pub(crate) fn save_workspace_inner(
     // Best effort, and only after the new file is in place: a leftover is clutter, not data.
     remove_stale_tmp(path);
 
-    let rotated = if keep > 0 {
-        rotate(dirs, workspace.id, path, keep)
+    let rotated = if settings.rotate_backups {
+        rotate(path, now_ms)
     } else {
         Rotation::default()
     };

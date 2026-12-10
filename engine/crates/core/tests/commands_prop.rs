@@ -528,8 +528,11 @@ fn setting_value(p: &Pick) -> WorkspaceSetting {
             value: time(p.c) / 10.0,
         },
         1 => WorkspaceSetting::PanicDuration { value: time(p.c) },
-        2 => WorkspaceSetting::AutosaveInterval {
-            value: time(p.c) * 10.0,
+        2 if p.d.is_multiple_of(2) => WorkspaceSetting::OscPort {
+            value: (p.c % 70_000) as u16,
+        },
+        2 => WorkspaceSetting::OscTextPort {
+            value: (p.c % 70_000) as u16,
         },
         3 => WorkspaceSetting::OutputMinDb {
             value: level(p.c) - 70.0,

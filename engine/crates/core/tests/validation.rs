@@ -643,13 +643,39 @@ fn times_above_24_hours_are_clamped() {
     assert_eq!(ws.find_cue(cue_id(1)).unwrap().pre_wait, MAX_TIME);
 }
 
+/// One UDP port cannot take both OSC and plain text: a file whose plain-text port is its OSC port
+/// gets the default plain-text port back, or the one after it when the OSC port is the default.
+#[test]
+fn a_plain_text_port_on_the_osc_port_is_repaired_with_a_warning() {
+    for (osc, repaired) in [(53100, 53535), (53535, 53536)] {
+        let mut ws = workspace(vec![]);
+        ws.settings.osc_port = osc;
+        ws.settings.osc_text_port = osc;
+        assert_eq!(
+            repair(&mut ws),
+            vec![issue(
+                Severity::Warning,
+                None,
+                IssueKind::InvalidValue {
+                    field: "settings.osc_text_port"
+                }
+            )]
+        );
+        assert_eq!(
+            (ws.settings.osc_port, ws.settings.osc_text_port),
+            (osc, repaired)
+        );
+    }
+}
+
 #[test]
 fn settings_are_clamped_to_their_ranges() {
     let mut ws = workspace(vec![]);
     let s = &mut ws.settings;
     s.min_go_interval = 1e6;
     s.panic_duration = f64::NEG_INFINITY;
-    s.autosave_interval = 0.0001;
+    s.osc_port = 0;
+    s.osc_text_port = 0;
     s.output_max_db = 40.0;
     s.auto_number_increment = 0.0;
     let setting = |field| issue(Severity::Warning, None, IssueKind::InvalidTime { field });
@@ -659,24 +685,24 @@ fn settings_are_clamped_to_their_ranges() {
         vec![
             setting("settings.min_go_interval"),
             setting("settings.panic_duration"),
-            setting("settings.autosave_interval"),
+            value("settings.osc_port"),
+            value("settings.osc_text_port"),
             value("settings.output_max_db"),
             value("settings.auto_number_increment"),
         ]
     );
     let s = &ws.settings;
     assert_eq!(
-        (s.min_go_interval, s.panic_duration, s.autosave_interval),
-        (10.0, 0.0, 5.0)
+        (s.min_go_interval, s.panic_duration, s.osc_port, s.osc_text_port),
+        (10.0, 0.0, 53000, 53535)
     );
     assert_eq!((s.output_max_db, s.auto_number_increment), (MAX_DB, 1.0));
 
-    ws.settings.autosave_interval = 1e9;
     ws.settings.panic_duration = 61.0;
     ws.settings.auto_number_increment = f64::INFINITY;
     repair(&mut ws);
     let s = &ws.settings;
-    assert_eq!((s.autosave_interval, s.panic_duration), (3600.0, 60.0));
+    assert_eq!(s.panic_duration, 60.0);
     assert_eq!(s.auto_number_increment, MAX_AUTO_NUMBER);
 }
 
@@ -1616,9 +1642,15 @@ fn a_refusal_says_what_is_wrong_and_nothing_was_kept() {
         ),
         (
             no_cue(IssueKind::InvalidValue {
-                field: "settings.autosave_interval",
+                field: "settings.osc_port",
             }),
-            "the workspace's autosave interval is not valid",
+            "the workspace's OSC port is not valid",
+        ),
+        (
+            no_cue(IssueKind::InvalidValue {
+                field: "settings.osc_text_port",
+            }),
+            "the workspace's plain-text port is not valid",
         ),
         (
             warning(3, IssueKind::InvalidLevel { field: "levels" }),

@@ -88,10 +88,6 @@ pub enum WorkspaceSetting {
     PanicDuration {
         value: f64,
     },
-    /// Autosave period (NFR-05), 5 s to 1 h.
-    AutosaveInterval {
-        value: f64,
-    },
     /// Highest level any fader may hold (PB-11), -30 to +12 dB. Applied to a client by
     /// [`Command::prepare`], which puts the levels above the new maximum at it first.
     OutputMaxDb {
@@ -133,6 +129,34 @@ pub enum WorkspaceSetting {
     },
     /// Whether OSC may reach this workspace.
     OscEnabled {
+        value: bool,
+    },
+    /// Whether this workspace is autosaved.
+    Autosave {
+        value: bool,
+    },
+    /// Whether an autosave of a saved workspace also leaves a backup.
+    BackupAutomatically {
+        value: bool,
+    },
+    /// Whether a save first backs up the file it replaces.
+    BackupBeforeSaving {
+        value: bool,
+    },
+    /// Whether making a backup thins the backups folder.
+    RotateBackups {
+        value: bool,
+    },
+    /// The port this workspace listens on for OSC, 1 to 65535.
+    OscPort {
+        value: u16,
+    },
+    /// The UDP port this workspace takes plain text on, 1 to 65535, not its OSC port.
+    OscTextPort {
+        value: u16,
+    },
+    /// Whether the Active Cues tab lists the newest cue at the top.
+    ActiveCuesNewestTop {
         value: bool,
     },
     /// Whether files set as cue targets are copied into the show folder.
@@ -248,9 +272,6 @@ impl WorkspaceSetting {
             Self::PanicDuration { .. } => Self::PanicDuration {
                 value: s.panic_duration,
             },
-            Self::AutosaveInterval { .. } => Self::AutosaveInterval {
-                value: s.autosave_interval,
-            },
             Self::OutputMaxDb { .. } => Self::OutputMaxDb {
                 value: s.output_max_db,
             },
@@ -282,6 +303,23 @@ impl WorkspaceSetting {
             Self::OscEnabled { .. } => Self::OscEnabled {
                 value: s.osc_enabled,
             },
+            Self::Autosave { .. } => Self::Autosave { value: s.autosave },
+            Self::BackupAutomatically { .. } => Self::BackupAutomatically {
+                value: s.backup_automatically,
+            },
+            Self::BackupBeforeSaving { .. } => Self::BackupBeforeSaving {
+                value: s.backup_before_saving,
+            },
+            Self::RotateBackups { .. } => Self::RotateBackups {
+                value: s.rotate_backups,
+            },
+            Self::OscPort { .. } => Self::OscPort { value: s.osc_port },
+            Self::OscTextPort { .. } => Self::OscTextPort {
+                value: s.osc_text_port,
+            },
+            Self::ActiveCuesNewestTop { .. } => Self::ActiveCuesNewestTop {
+                value: s.active_cues_newest_top,
+            },
             Self::CopyMediaOnAdd { .. } => Self::CopyMediaOnAdd {
                 value: s.copy_media_on_add,
             },
@@ -309,7 +347,6 @@ impl WorkspaceSetting {
         match self {
             Self::MinGoInterval { value } => s.min_go_interval = *value,
             Self::PanicDuration { value } => s.panic_duration = *value,
-            Self::AutosaveInterval { value } => s.autosave_interval = *value,
             Self::OutputMaxDb { value } => s.output_max_db = *value,
             Self::OutputMinDb { value } => s.output_min_db = *value,
             Self::Hotkey { key, value } => hotkey_slot_mut(s, *key).clone_from(value),
@@ -320,6 +357,13 @@ impl WorkspaceSetting {
             Self::LockPlayhead { value } => s.lock_playhead = *value,
             Self::GoNeedsKeyUp { value } => s.go_needs_key_up = *value,
             Self::OscEnabled { value } => s.osc_enabled = *value,
+            Self::Autosave { value } => s.autosave = *value,
+            Self::BackupAutomatically { value } => s.backup_automatically = *value,
+            Self::BackupBeforeSaving { value } => s.backup_before_saving = *value,
+            Self::RotateBackups { value } => s.rotate_backups = *value,
+            Self::OscPort { value } => s.osc_port = *value,
+            Self::OscTextPort { value } => s.osc_text_port = *value,
+            Self::ActiveCuesNewestTop { value } => s.active_cues_newest_top = *value,
             Self::CopyMediaOnAdd { value } => s.copy_media_on_add = *value,
             Self::LogOscIn { value } => s.log_osc_in = *value,
             Self::LogOscOut { value } => s.log_osc_out = *value,

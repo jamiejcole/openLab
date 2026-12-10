@@ -230,9 +230,9 @@ final class TestEngine {
     /// A new engine of its own (a test that ends or kills it must not share it). `displays`
     /// (`ID:WxH,...`) gives it a stage host on virtual displays, drawn offscreen; `settings` is
     /// this machine's `settings.json` as it finds it at start.
-    static func start(displays: String? = nil, settings: Data? = nil) async throws -> TestEngine {
+    static func start(displays: String? = nil, settings: Data? = nil, osc: Bool = false) async throws -> TestEngine {
         try skipIfOff()
-        guard settings == nil else { return try await launch(displays: displays, settings: settings) }
+        guard settings == nil, !osc else { return try await launch(displays: displays, settings: settings, osc: osc) }
         let kind = displays ?? ""
         let spare = spares.removeValue(forKey: kind)
         spares[kind] = Task { try await launch(displays: displays, settings: nil) }
@@ -257,7 +257,7 @@ final class TestEngine {
         for spare in waiting { (try? await spare.value)?.stopInBackground() }
     }
 
-    private static func launch(displays: String?, settings: Data?) async throws -> TestEngine {
+    private static func launch(displays: String?, settings: Data?, osc: Bool = false) async throws -> TestEngine {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(
             "openlab-unit-\(UUID().uuidString)", isDirectory: true)
         let support = folder.appendingPathComponent("support", isDirectory: true)
@@ -272,7 +272,7 @@ final class TestEngine {
         let process = Process()
         process.executableURL = executable
         process.arguments =
-            TestEngineOptions(clock: .stepped, appSupport: support, displays: displays).engineArguments
+            TestEngineOptions(clock: .stepped, appSupport: support, displays: displays, osc: osc).engineArguments
         let stdin = Pipe()
         process.standardInput = stdin
         process.standardOutput = FileHandle.nullDevice
@@ -1171,6 +1171,21 @@ enum TestSnapshots {
 }
 
 extension WorkspaceStore {
+    /// Gives this workspace an OSC port of its own (UDP and TCP on one free port; a test engine's
+    /// app-wide listener has a UDP and a TCP port the system picked apart) and returns it once the
+    /// engine listens there.
+    func listenOnOwnOscPort() async throws -> UInt16 {
+        let port = freeOscPort()
+        let set = await send(command: .setOscPort(port))
+        guard case .success = set else { throw TestEngineError.refused("osc_port \(port): \(set)") }
+        // `osc_state` brings the listeners in step with the settings before it answers.
+        let state = await oscState()
+        guard case .success(let ok) = state, case .osc(port, true, nil, _)? = ok.data else {
+            throw TestEngineError.refused("OSC is not open on \(port): \(state)")
+        }
+        return port
+    }
+
     /// Merges `hotkeys` (a JSON object of key-map fields) into the workspace's key map through the
     /// engine (`set_key_map`) and waits until this store's model shows it.
     func setHotkeys(_ hotkeys: String) async throws {

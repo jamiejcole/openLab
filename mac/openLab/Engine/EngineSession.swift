@@ -203,8 +203,10 @@ final class EngineSession: ObservableObject, EngineClientDelegate {
     }
 
     /// Engine-wide: with `networkDisabled`, Network cues run but send nothing (PB-10).
-    func setOutputOverrides(networkDisabled: Bool) async -> Result<OkBody, EngineError> {
-        await appClient.send { .request(id: $0, .setOutputOverrides(networkDisabled: networkDisabled)) }
+    func setOutputOverrides(networkDisabled: Bool, timecodeDisabled: Bool = false) async -> Result<OkBody, EngineError> {
+        await appClient.send {
+            .request(id: $0, .setOutputOverrides(networkDisabled: networkDisabled, timecodeDisabled: timecodeDisabled))
+        }
     }
 
     /// App-scope cue hotkey: the engine matches it in every open workspace.

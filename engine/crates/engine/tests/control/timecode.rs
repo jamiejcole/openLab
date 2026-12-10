@@ -14,6 +14,7 @@
 use crate::show::*;
 use openlab_core::protocol::TransportAction;
 use openlab_core::{CueKind, TimecodeRate};
+use openlab_engine::control::offline::OfflineShow;
 
 const R48: u32 = 48_000;
 const B: u64 = 256;
@@ -345,4 +346,102 @@ fn a_timecode_cue_with_an_end_reports_its_remaining_time() {
         let left = left.expect("a remaining time");
         assert!((elapsed + left - 2.0005).abs() < 1e-3, "{elapsed} + {left}");
     }
+}
+
+/// Sets both output overrides as the app does (it always sends the pair it shows).
+fn overrides(s: &mut OfflineShow, network: bool, timecode: bool) {
+    let id = s.request_id();
+    s.send(openlab_core::protocol::ClientMessage::Request {
+        id,
+        request: openlab_core::protocol::Request::SetOutputOverrides {
+            network_disabled: network,
+            timecode_disabled: timecode,
+        },
+    });
+}
+
+/// Flow "Timecode output override stops LTC", "Overrides are independent": the code stops at
+/// once, the cue keeps running and keeps its clock, and switching the override off resumes the
+/// code at the frame the clock has reached; the network override is not touched by either.
+#[test]
+fn the_timecode_override_silences_the_code_while_the_cue_runs_and_its_clock_goes_on() {
+    let rate = TimecodeRate::Fps25;
+    let start = rate.parse("1:00:00:00").unwrap();
+    let ws = workspace(vec![timecode_cue(1, rate, start, None)]);
+    let mut s = show_at(ws, R48, B);
+    go(&mut s);
+    s.run(u64::from(R48) / 2);
+    overrides(&mut s, true, true);
+    s.run(u64::from(R48) / 100);
+    let off_at = s.now() as usize;
+    s.run(u64::from(R48));
+    overrides(&mut s, true, false);
+    s.run(u64::from(R48) / 100);
+    let on_at = s.now() as usize;
+    s.run(u64::from(R48) / 2);
+    let out = s.channel(0);
+    assert!(
+        out[..off_at - 2000].iter().any(|v| *v != 0.0),
+        "sounded before"
+    );
+    let silent = &out[off_at + 480..on_at - 480];
+    assert!(
+        silent.iter().all(|v| v.abs() < 1e-6),
+        "silent while overridden"
+    );
+    // Still running; the network override stays on and the timecode one is off.
+    assert_eq!(
+        s.control().engine().state(crate::show::id(1)),
+        openlab_core::CueState::Running
+    );
+    assert!(s.control().network_output_disabled());
+    assert!(!s.control().timecode_output_disabled());
+    // The code is back and its labels follow the cue's clock (about 2 s after the start).
+    // The code comes back mid-word, so a reader starts at the first offset it can lock on.
+    let (skip, frames) = (on_at + 4800..on_at + 9600)
+        .step_by(97)
+        .find_map(|skip| {
+            std::panic::catch_unwind(|| decode(&out[skip..], f64::from(R48) / (80.0 * 25.0)))
+                .ok()
+                .filter(|f| !f.is_empty())
+                .map(|f| (skip, f))
+        })
+        .expect("code resumed");
+    let first = frames.first().expect("code resumed");
+    let elapsed_frames = label(first, rate).unwrap() - start;
+    let expected = ((skip + first.at) as f64 / f64::from(R48) * 25.0) as u32;
+    assert!(
+        elapsed_frames.abs_diff(expected) <= 40,
+        "{elapsed_frames} vs {expected}"
+    );
+}
+
+/// A Timecode cue started while the override is on runs silent, and is heard from the moment
+/// the override goes off.
+#[test]
+fn a_timecode_cue_started_under_the_override_runs_silent() {
+    let rate = TimecodeRate::Fps25;
+    let ws = workspace(vec![timecode_cue(1, rate, 0, None)]);
+    let mut s = show_at(ws, R48, B);
+    overrides(&mut s, false, true);
+    s.run(u64::from(R48) / 50);
+    go(&mut s);
+    s.run(u64::from(R48) / 2);
+    assert!(s.channel(0).iter().all(|v| v.abs() < 1e-6));
+    assert_eq!(
+        s.control().engine().state(crate::show::id(1)),
+        openlab_core::CueState::Running
+    );
+    overrides(&mut s, false, false);
+    s.run(u64::from(R48) / 2);
+    assert!(s.channel(0).iter().any(|v| v.abs() > 0.1));
+}
+
+/// Flow "Override starts off after relaunch": a fresh engine has both overrides off.
+#[test]
+fn a_fresh_engine_has_no_timecode_override() {
+    let ws = workspace(vec![timecode_cue(1, TimecodeRate::Fps25, 0, None)]);
+    let s = show_at(ws, R48, B);
+    assert!(!s.control().timecode_output_disabled());
+    assert!(!s.control().network_output_disabled());
 }

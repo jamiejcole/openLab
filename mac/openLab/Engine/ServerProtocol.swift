@@ -676,6 +676,8 @@ struct SystemStatus: Hashable, Sendable, Decodable {
     let logSeq: UInt64
     /// PB-10: the network output override is on, so Network cues send nothing.
     let networkOutputDisabled: Bool
+    /// The timecode output override is on: Timecode cues run but send no LTC.
+    let timecodeOutputDisabled: Bool
     enum CodingKeys: String, CodingKey {
         case xruns, disk, device, outputs
         case cpuPercent = "cpu_percent"
@@ -683,6 +685,7 @@ struct SystemStatus: Hashable, Sendable, Decodable {
         case logDropped = "log_dropped"
         case logSeq = "log_seq"
         case networkOutputDisabled = "network_output_disabled"
+        case timecodeOutputDisabled = "timecode_output_disabled"
     }
 
     init(from decoder: Decoder) throws {
@@ -696,6 +699,7 @@ struct SystemStatus: Hashable, Sendable, Decodable {
         logDropped = try c.decode(UInt64.self, forKey: .logDropped)
         logSeq = try c.decodeIfPresent(UInt64.self, forKey: .logSeq) ?? 0
         networkOutputDisabled = try c.decodeIfPresent(Bool.self, forKey: .networkOutputDisabled) ?? false
+        timecodeOutputDisabled = try c.decodeIfPresent(Bool.self, forKey: .timecodeOutputDisabled) ?? false
     }
 }
 
@@ -980,12 +984,12 @@ enum ResultData: Sendable, Equatable, Decodable {
     /// playing now is the status message's `device`.
     case devices([DeviceEntry], selected: String?)
     case patchMappings([PatchMappingEntry])
-    /// `osc_state` and `set_osc_port`: the OSC listening port (the one in use while open), whether its
-    /// sockets are open, and why the last start or change failed; `text` is the plain-text UDP port
-    /// beside it (also the answer to `set_osc_text_port`), nil while OSC is not running.
+    /// `osc_state`: the workspace's OSC listening port (the one in use while open), whether its
+    /// sockets are open, and why the last start or change failed; `text` is its plain-text UDP port
+    /// the same way, nil when the engine has none (a test engine on the app-wide port).
     case osc(port: UInt16, open: Bool, error: String?, text: OscListening?)
-    /// `backup_keep` and `set_backup_keep`: how many backups of each workspace are kept.
-    case backupKeep(count: UInt32)
+    /// `preferences` and `set_preferences`: the app preferences.
+    case preferences(autosaveInterval: UInt32, logLevel: UInt8, duplicateOscMs: UInt32)
     case relink(RelinkResult)
     case recoveryOffer(path: String, workspaceName: String, modifiedMs: Int64)
     case recoveryEntries([RecoveryEntryInfo])
@@ -1021,7 +1025,11 @@ enum ResultData: Sendable, Equatable, Decodable {
             self = .devices(
                 try c.decode([DeviceEntry].self, forKey: "devices"),
                 selected: try c.decodeIfPresent(String.self, forKey: "selected"))
-        case "backup_keep": self = .backupKeep(count: try c.decode(UInt32.self, forKey: "count"))
+        case "preferences":
+            self = .preferences(
+                autosaveInterval: try c.decode(UInt32.self, forKey: "autosave_interval"),
+                logLevel: try c.decode(UInt8.self, forKey: "log_level"),
+                duplicateOscMs: try c.decode(UInt32.self, forKey: "duplicate_osc_ms"))
         case "osc":
             self = .osc(
                 port: try c.decode(UInt16.self, forKey: "port"), open: try c.decode(Bool.self, forKey: "open"),

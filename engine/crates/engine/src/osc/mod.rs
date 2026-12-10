@@ -50,8 +50,6 @@ pub use text::{MAX_TEXT_ARGS, MAX_TEXT_STRING_BYTES, TextError, parse_text};
 pub const OSC_PORT: u16 = 53000;
 /// The UDP port replies and updates go to.
 pub const OSC_REPLY_PORT: u16 = 53001;
-/// The UDP port that takes plain text lines (QLab's default for it).
-pub const OSC_TEXT_PORT: u16 = 53535;
 
 /// How often idle UDP peers are looked for.
 const EXPIRE_EVERY: Duration = Duration::from_secs(10);

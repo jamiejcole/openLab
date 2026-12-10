@@ -149,86 +149,113 @@ final class LauncherPreferencesTests: XCTestCase {
     }
 
     private func commit(_ prefs: PreferencesWindowController, _ text: String) async {
-        prefs.backupField.stringValue = text
-        _ = prefs.backupField.target?.perform(prefs.backupField.action, with: prefs.backupField)
+        prefs.autosaveField.stringValue = text
+        _ = prefs.autosaveField.target?.perform(prefs.autosaveField.action, with: prefs.autosaveField)
         await prefs.refreshing?.value
     }
 
-    private func engineCount(_ engine: TestEngine) async -> UInt32? {
-        guard case .success(let ok) = await engine.request(.backupKeep), case .backupKeep(let n)? = ok.data else {
-            return nil
-        }
-        return n
+    private func engineInterval(_ engine: TestEngine) async -> UInt32? {
+        guard case .success(let ok) = await engine.request(.preferences),
+            case .preferences(let seconds, _, _)? = ok.data
+        else { return nil }
+        return seconds
     }
 
-    /// Checklist: application preferences beyond the at-launch choice → backups kept: the General tab
-    /// shows what the engine has, a number typed is kept by it (0 turns backups off), and one that is
-    /// not a count is refused with the old number shown again.
-    func testBackupsKeptIsShownKeptByTheEngineAndARefusedNumberComesBack() async throws {
+    /// Flow "Autosave interval is an app preference": the General tab shows the interval the engine
+    /// has, a number from 5 to 600 typed is kept by it, and one outside is refused with the range
+    /// stated and the old value shown again. The interval is not on the workspace's General page.
+    func testTheAutosaveIntervalIsShownKeptByTheEngineAndARefusedNumberComesBack() async throws {
         let engine = try await TestEngine.start()
         self.engine = engine
         let prefs = try await preferences(engine)
-        let first = await engineCount(engine)
-        let start = try XCTUnwrap(first)
-        XCTAssertEqual(prefs.backupField.stringValue, String(start))
+        XCTAssertEqual(prefs.autosaveField.stringValue, "30")
         XCTAssertTrue(prefs.generalMessage.isHidden)
-        await commit(prefs, "3")
-        let three = await engineCount(engine)
-        XCTAssertEqual(three, 3)
-        XCTAssertEqual(prefs.backupField.stringValue, "3")
-        await commit(prefs, "0")
-        let zero = await engineCount(engine)
-        XCTAssertEqual(zero, 0, "0 turns backups off")
-        await commit(prefs, "many")
-        XCTAssertFalse(prefs.generalMessage.isHidden)
-        XCTAssertEqual(
-            prefs.generalMessage.stringValue,
-            String(
-                format: loc("prefs.general.backups.range"), 0,
-                Int(AudioPreferencesModel.backupKeepRange.upperBound)))
-        XCTAssertEqual(prefs.backupField.stringValue, "0", "the engine's number is shown again")
-        let kept = await engineCount(engine)
-        XCTAssertEqual(kept, 0)
-        await commit(prefs, "100000")
-        let still = await engineCount(engine)
-        XCTAssertEqual(still, 0, "a count above the limit changes nothing")
+        await commit(prefs, "5")
+        let five = await engineInterval(engine)
+        XCTAssertEqual(five, 5)
+        XCTAssertEqual(prefs.autosaveField.stringValue, "5")
+        for bad in ["4", "601", "many", "2.5", ""] {
+            await commit(prefs, bad)
+            XCTAssertEqual(
+                prefs.generalMessage.stringValue, String(format: loc("prefs.general.autosave.range"), 5, 600), bad)
+            XCTAssertFalse(prefs.generalMessage.isHidden)
+            XCTAssertEqual(prefs.autosaveField.stringValue, "5", "the field returns to its previous value")
+            let kept = await engineInterval(engine)
+            XCTAssertEqual(kept, 5, "\(bad) changes nothing")
+        }
+        await commit(prefs, "600")
+        XCTAssertTrue(prefs.generalMessage.isHidden, "a valid entry clears the refusal")
+        XCTAssertTrue(prefs.audio?.message == nil)
+        XCTAssertTrue(prefs.audioMessage.isHidden)
     }
 
-    /// Flow "General: backups kept 0, then out of range or not a number": 0 turns backups off and says
-    /// so; an invalid entry is refused with the allowed range and the field returns to what it held; a
-    /// valid value is kept for the next launch.
-    func testBackupsKeptZeroSaysSoARefusedEntryNamesTheRangeAndAValueSurvivesARelaunch() async throws {
-        // Started with a settings file, as the relaunch below is: both runs take the same start path.
-        let seed = Data(#"{"settings_version": 1, "backup_keep": 4}"#.utf8)
+    /// The interval survives a relaunch, and a settings file from before (with the backup count and
+    /// an OSC port the machine used to hold) starts without a word and changes nothing of them.
+    func testTheAutosaveIntervalSurvivesARelaunchAndOldMachineSettingsAreIgnored() async throws {
+        let seed = Data(#"{"settings_version": 1, "backup_keep": 4, "osc_port": 53100}"#.utf8)
         let engine = try await TestEngine.start(settings: seed)
         self.engine = engine
         let prefs = try await preferences(engine)
-        XCTAssertTrue(prefs.backupOffNote.isHidden)
-        await commit(prefs, "0")
-        XCTAssertFalse(prefs.backupOffNote.isHidden, "0 says backups are off")
-        XCTAssertEqual(prefs.backupOffNote.stringValue, loc("prefs.general.backups.off"))
+        XCTAssertEqual(prefs.autosaveField.stringValue, "30", "the old keys do not touch it")
         XCTAssertTrue(prefs.generalMessage.isHidden)
-
-        await commit(prefs, "7")
-        XCTAssertTrue(prefs.backupOffNote.isHidden)
-        for bad in ["-1", "1001", "2.5", ""] {
-            await commit(prefs, bad)
-            XCTAssertEqual(
-                prefs.generalMessage.stringValue, String(format: loc("prefs.general.backups.range"), 0, 1000), bad)
-            XCTAssertFalse(prefs.generalMessage.isHidden)
-            XCTAssertEqual(prefs.backupField.stringValue, "7", "the field returns to its previous value")
-        }
-        XCTAssertTrue(prefs.audio?.message == nil, "a backup refusal is not the audio page's message")
-        XCTAssertTrue(prefs.audioMessage.isHidden)
         await commit(prefs, "12")
-        XCTAssertTrue(prefs.generalMessage.isHidden, "a valid entry clears the refusal")
-
-        let saved = await engine.savedSettings(containing: "\"backup_keep\": 12")
-        let kept = try XCTUnwrap(saved, "the engine wrote the count to this machine's settings")
+        let saved = await engine.savedSettings(containing: "\"autosave_interval\": 12")
+        let kept = try XCTUnwrap(saved, "the engine wrote the interval to this machine's settings")
+        let text = String(decoding: kept, as: UTF8.self)
+        XCTAssertFalse(text.contains("backup_keep") || text.contains("osc_port"), "the old keys are dropped: \(text)")
         engine.stop()
         let again = try await TestEngine.start(settings: kept)
         self.engine = again
         let relaunched = try await preferences(again)
-        XCTAssertEqual(relaunched.backupField.stringValue, "12", "kept across a relaunch")
+        XCTAssertEqual(relaunched.autosaveField.stringValue, "12", "kept across a relaunch")
+    }
+
+    private func commitDuplicate(_ prefs: PreferencesWindowController, _ text: String) async {
+        prefs.duplicateField.stringValue = text
+        _ = prefs.duplicateField.target?.perform(prefs.duplicateField.action, with: prefs.duplicateField)
+        await prefs.refreshing?.value
+    }
+
+    /// Flow "Debug log level preference": the pop-up offers 0 to 3, starts at 0, and a choice of 2 is kept by
+    /// the engine and across a relaunch.
+    func testTheLogLevelOffersZeroToThreeStartsAtZeroAndIsKeptAcrossARelaunch() async throws {
+        let engine = try await TestEngine.start()
+        self.engine = engine
+        let prefs = try await preferences(engine)
+        XCTAssertEqual(prefs.logLevelPopup.numberOfItems, 4)
+        XCTAssertEqual(prefs.logLevelPopup.selectedTag(), 0)
+        prefs.logLevelPopup.selectItem(withTag: 2)
+        _ = prefs.logLevelPopup.target?.perform(prefs.logLevelPopup.action, with: prefs.logLevelPopup)
+        await prefs.refreshing?.value
+        let saved = await engine.savedSettings(containing: "\"log_level\": 2")
+        let kept = try XCTUnwrap(saved, "the engine wrote the level to this machine's settings")
+        engine.stop()
+        let again = try await TestEngine.start(settings: kept)
+        self.engine = again
+        let relaunched = try await preferences(again)
+        XCTAssertEqual(relaunched.logLevelPopup.selectedTag(), 2, "kept across a relaunch")
+    }
+
+    /// Flow "Duplicate OSC interval preference": the field starts at 100, takes 0 to 1000 and refuses a
+    /// value outside with the range stated and the old value back.
+    func testTheDuplicateIntervalStartsAtOneHundredTakesZeroToAThousandAndRefusesOthers() async throws {
+        let engine = try await TestEngine.start()
+        self.engine = engine
+        let prefs = try await preferences(engine)
+        XCTAssertEqual(prefs.duplicateField.stringValue, "100")
+        await commitDuplicate(prefs, "0")
+        XCTAssertEqual(prefs.duplicateField.stringValue, "0")
+        await commitDuplicate(prefs, "500")
+        XCTAssertEqual(prefs.duplicateField.stringValue, "500")
+        for bad in ["1001", "-1", "soon", ""] {
+            await commitDuplicate(prefs, bad)
+            XCTAssertEqual(
+                prefs.generalMessage.stringValue, String(format: loc("prefs.general.duplicate.range"), 0, 1000), bad)
+            XCTAssertEqual(prefs.duplicateField.stringValue, "500", "the field returns to the value in force")
+        }
+        guard case .success(let ok) = await engine.request(.preferences),
+            case .preferences(_, _, let ms)? = ok.data
+        else { return XCTFail("preferences") }
+        XCTAssertEqual(ms, 500)
     }
 }

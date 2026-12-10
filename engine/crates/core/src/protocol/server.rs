@@ -281,9 +281,13 @@ pub enum ResultData {
     /// `runtime` change the action made has a `seq` up to this one, so a client that has applied
     /// `seq` sees everything the action did (the broadcast can reach it after this result).
     Transport { seq: u64 },
-    /// Answer to `backup_keep` and `set_backup_keep`: how many backups of each workspace are kept.
-    BackupKeep { count: u32 },
-    /// Answer to `osc_state` and `set_osc_port`: the port OSC listens on (the one in use while
+    /// Answer to `preferences` and `set_preferences`: the app preferences.
+    Preferences {
+        autosave_interval: u32,
+        log_level: u8,
+        duplicate_osc_ms: u32,
+    },
+    /// Answer to `osc_state`: the port the workspace's OSC listens on (the one in use while
     /// `open`, else the one asked for), whether its sockets are open, and why the last start or
     /// change failed (absent: no failure).
     Osc {
@@ -291,7 +295,8 @@ pub enum ResultData {
         open: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         error: Option<String>,
-        /// The plain-text listener beside it; absent while OSC is not running.
+        /// The workspace's plain-text port beside it; absent when the workspace is on the
+        /// app-wide plain-text port and this engine has none (a test engine).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         text: Option<OscTextState>,
     },
@@ -376,8 +381,9 @@ fn is_dark(shade: &crate::stage_link::GridShade) -> bool {
     *shade == crate::stage_link::GridShade::Dark
 }
 
-/// The plain-text OSC listener as `osc` reports it: the UDP port in use while `open`, else the one
-/// asked for, and why the last start or change failed (absent: no failure).
+/// A workspace's plain-text port as `osc` reports it: its `osc_text_port` setting (the app-wide
+/// 53535 for a workspace on that), whether it is listening there, and why not (absent: no
+/// failure).
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct OscTextState {
     pub port: u16,
@@ -625,6 +631,10 @@ pub struct SystemStatus {
     /// show this plainly while it is true.
     #[serde(default)]
     pub network_output_disabled: bool,
+    /// The timecode output override is on: Timecode cues keep running and keep their clock but
+    /// send no LTC. The UI must show this plainly while it is true.
+    #[serde(default)]
+    pub timecode_output_disabled: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

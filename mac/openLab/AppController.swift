@@ -501,15 +501,16 @@ final class AppController {
         return out
     }
 
-    /// The Save panel, with QLab 5's choice under it (manual p. 117): a new show folder holding the
-    /// show and a copy of its media, or the show file only.
+    /// The Save panel, with QLab 5's Customize ticks under it (manual pp. 117-118): a new show folder
+    /// for the show and whether a copy of its media goes in, or the show file alone.
     private static func savePanel(_ name: String, newFolder: Bool) -> SaveTarget? {
+
         let panel = NSSavePanel()
         panel.nameFieldStringValue = suggestedFileName(name)
         if let type = UTType(filenameExtension: "openlab") { panel.allowedContentTypes = [type] }
-        let choice = SaveTarget.choicePopup(newFolder: newFolder)
-        panel.accessoryView = SaveTarget.accessory(choice)
+        let customize = SaveTarget.Customize(on: newFolder)
+        panel.accessoryView = customize.view
         guard StandBack.runModal(panel) == .OK, let url = panel.url else { return nil }
-        return SaveTarget(url: url, newFolder: choice.indexOfSelectedItem == 0)
+        return customize.target(for: url)
     }
 }

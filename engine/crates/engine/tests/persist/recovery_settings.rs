@@ -15,7 +15,7 @@ use openlab_engine::persist::{
 const SHOW_T: u64 = 1_000_000;
 
 fn show_with_mtime(env: &Env, ms: u64) {
-    save_workspace(&env.dirs, &env.show_path(), &example(), 1, 20).unwrap();
+    save_workspace(&env.dirs, &env.show_path(), &example(), 1).unwrap();
     set_mtime(&env.show_path(), ms);
 }
 
@@ -38,8 +38,9 @@ fn layout_under_app_support() {
         openlab_core::PathStyle::host(),
     ));
     assert_eq!(
-        env.dirs.backups_dir(id, &env.show_path()),
-        root.join("Backups").join(format!("{id}-{key}"))
+        openlab_engine::persist::backups_dir(&env.show_path()).unwrap(),
+        env.show_dir().join("My Show backups"),
+        "backups sit beside the show file"
     );
     assert_eq!(
         env.dirs.recovery_path(id, Some(&env.show_path())),
@@ -154,7 +155,7 @@ fn stale_files_are_bounded_and_kept_by_a_save() {
     assert_eq!(stale(&dir), 5, "newest five kept");
     // The oldest were the ones removed.
     assert!(names(&dir).iter().all(|n| !n.contains("000000000001000.")));
-    save_workspace(&env.dirs, &env.show_path(), &example(), 5, 20).unwrap();
+    save_workspace(&env.dirs, &env.show_path(), &example(), 5).unwrap();
     assert_eq!(
         stale(&dir),
         5,
@@ -200,12 +201,17 @@ fn backups_of_duplicated_shows_do_not_rotate_each_other() {
     for i in 0..4_i64 {
         let mut ws = example();
         ws.name = format!("n{i}");
-        save_workspace(&env.dirs, &env.show_path(), &ws, i * 10, 2).unwrap();
-        save_workspace(&env.dirs, &copy, &ws, i * 10 + 1, 2).unwrap();
+        save_workspace(&env.dirs, &env.show_path(), &ws, i * 10).unwrap();
+        save_workspace(&env.dirs, &copy, &ws, i * 10 + 1).unwrap();
     }
-    let id = example().id;
-    assert_eq!(names(&env.dirs.backups_dir(id, &env.show_path())).len(), 2);
-    assert_eq!(names(&env.dirs.backups_dir(id, &copy)).len(), 2);
+    // Each file has a folder of its own: with one shared, the minute rule would leave one.
+    let (a, b) = (
+        openlab_engine::persist::backups_dir(&env.show_path()).unwrap(),
+        openlab_engine::persist::backups_dir(&copy).unwrap(),
+    );
+    assert_ne!(a, b);
+    assert_eq!(names(&a).len(), 1);
+    assert_eq!(names(&b).len(), 1);
 }
 
 #[test]
@@ -332,7 +338,7 @@ fn settings_round_trip_through_the_file() {
     assert!(loaded.warnings.is_empty());
     assert_eq!(loaded.settings, settings);
     // Device mapping lives here, never in the show file.
-    save_workspace(&env.dirs, &env.show_path(), &ws, 1, 20).unwrap();
+    save_workspace(&env.dirs, &env.show_path(), &ws, 1).unwrap();
     let show = fs::read_to_string(env.show_path()).unwrap();
     assert!(!show.contains("Scarlett"));
 }

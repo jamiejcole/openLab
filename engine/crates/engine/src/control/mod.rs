@@ -516,6 +516,9 @@ struct Engine {
     watch_batches: Vec<WatchBatch>,
     /// PB-10: Network cues of every doc send nothing (runtime state, never saved).
     net_disabled: Arc<AtomicBool>,
+    /// The Timecode output override: Timecode cues keep running but their LTC is silent
+    /// (runtime state, never saved).
+    timecode_disabled: AtomicBool,
     /// Host look-up threads alive, every doc's (at most `netout::MAX_LOOKUPS`).
     lookups: LookupThreads,
     /// Where workers answer (each new doc's network output gets a clone).
@@ -871,6 +874,7 @@ impl Control {
             watch,
             watch_batches: Vec::new(),
             net_disabled: Arc::new(AtomicBool::new(false)),
+            timecode_disabled: AtomicBool::new(false),
             lookups: LookupThreads::default(),
             inbox,
             stages: stages::Stages::default(),
@@ -1130,6 +1134,11 @@ impl Engine {
     /// PB-10: whether the network output override is on.
     fn network_disabled(&self) -> bool {
         self.net_disabled.load(Ordering::SeqCst)
+    }
+
+    /// Whether the Timecode output override is on.
+    fn timecode_disabled(&self) -> bool {
+        self.timecode_disabled.load(Ordering::SeqCst)
     }
 
     /// A message for the show log and every client's `log`.
@@ -1608,11 +1617,9 @@ fn request_name(r: &Request) -> &'static str {
         Request::CopyMedia => "copy_media",
         Request::ListDevices => "list_devices",
         Request::SetOutputDevice { .. } => "set_output_device",
-        Request::BackupKeep => "backup_keep",
-        Request::SetBackupKeep { .. } => "set_backup_keep",
+        Request::Preferences => "preferences",
+        Request::SetPreferences { .. } => "set_preferences",
         Request::OscState => "osc_state",
-        Request::SetOscPort { .. } => "set_osc_port",
-        Request::SetOscTextPort { .. } => "set_osc_text_port",
         Request::SetStandBack { .. } => "set_stand_back",
         Request::SetBufferSize { .. } => "set_buffer_size",
         Request::PreshowCheck => "preshow_check",
@@ -1830,7 +1837,6 @@ mod tests {
             settings: openlab_core::WorkspaceSettings {
                 min_go_interval: 0.0,
                 panic_duration: 1.0,
-                autosave_interval: 30.0,
                 osc_access: openlab_core::OscAccess::default(),
                 output_max_db: 12.0,
                 output_min_db: -60.0,
@@ -1840,6 +1846,13 @@ mod tests {
                 auto_number_new_cues: true,
                 lock_playhead: true,
                 go_needs_key_up: false,
+                autosave: true,
+                backup_automatically: true,
+                backup_before_saving: true,
+                rotate_backups: true,
+                osc_port: 53000,
+                osc_text_port: 53535,
+                active_cues_newest_top: false,
                 osc_enabled: true,
                 copy_media_on_add: true,
                 log_osc_in: false,

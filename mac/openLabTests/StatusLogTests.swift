@@ -587,10 +587,10 @@ final class StatusLogTests: XCTestCase {
     /// arrives, a known address or one nothing answers to, is a row naming its address and peer.
     /// Untick it: newer messages make no row, the rows already there stay.
     func testReceivedOscMessagesAreRowsWhileTheReceivedTickIsOn() async throws {
-        let port = freeOscPort()
-        let engine = try await TestEngine.start(settings: Data(#"{"settings_version":1,"osc_port":\#(port)}"#.utf8))
+        let engine = try await TestEngine.start(osc: true)
         defer { engine.stop() }
         let rig = try await Rig.open("Demo", on: engine)
+        let port = try await rig.store.listenOnOwnOscPort()
         let log = LogWindowController(store: rig.store)
         log.showWindow(nil)
         defer { log.close() }

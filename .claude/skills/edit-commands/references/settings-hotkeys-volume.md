@@ -1,6 +1,8 @@
 # `SetWorkspaceSetting`: hotkey map and volume limits
 
-`WorkspaceSetting` variants (see `command_model.rs`): `min_go_interval`, `panic_duration`, `autosave_interval`, `output_max_db` (-30 to +12 dB), `output_min_db` (-180 to -40 dB; levels at or below it are silent), `hotkey { key, value }` (`key` is a `TransportKey`; `value` null = no key), `hotkeys { value }`, `auto_number_increment`, `new_cues_auto_load`, the switches below. Each carries the whole new value. A limit outside its range is refused.
+`WorkspaceSetting` variants (see `command_model.rs`): `min_go_interval`, `panic_duration`, `autosave`, `backup_automatically`, `backup_before_saving`, `rotate_backups`, `osc_port` (1 to 65535, otherwise `invalid_model`), `osc_text_port` (1 to 65535 and not the workspace's `osc_port`, otherwise `invalid_model`),
+`output_max_db` (-30 to +12 dB), `output_min_db` (-180 to -40 dB; levels at or below it are silent), `hotkey { key, value }` (`key` is a `TransportKey`; `value` null = no key), `hotkeys { value }`, `auto_number_increment`, `new_cues_auto_load`, the switches below.
+Each carries the whole new value. A limit outside its range is refused.
 - `new_cues_auto_load` is a bool: cues made by `AddCue` afterwards auto-load; existing cues keep theirs.
 - Auto-number: `next_auto_number(at)`: the new cue is numbered from the numeric cue before it (none = 0) plus the first step that stays below the numeric cue after it (none after = any), repeated while the number is used anywhere; steps, limits and edge cases are row Q611 in skill qlab-behaviour.
 - Switches: `auto_number_new_cues`, `lock_playhead`, `go_needs_key_up`, `osc_enabled`, `copy_media_on_add`, `log_osc_in`, `log_osc_out`.

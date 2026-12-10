@@ -28,7 +28,20 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
     let autoNumberCheck = NSButton(
         checkboxWithTitle: loc("settings.general.autoNumber"), target: nil, action: nil)
     let autoNumberField = SettingsField(key: "autoNumber")
-    let autosaveField = SettingsField(key: "autosave")
+    let autosaveCheck = NSButton(checkboxWithTitle: loc("settings.general.autosave"), target: nil, action: nil)
+    let backupAutoCheck = NSButton(
+        checkboxWithTitle: loc("settings.general.backupAuto"), target: nil, action: nil)
+    let backupBeforeCheck = NSButton(
+        checkboxWithTitle: loc("settings.general.backupBefore"), target: nil, action: nil)
+    let rotateCheck = NSButton(checkboxWithTitle: loc("settings.general.rotate"), target: nil, action: nil)
+    let activeTopCheck = NSButton(
+        checkboxWithTitle: loc("settings.general.activeTop"), target: nil, action: nil)
+    /// Opens the workspace's folder in Finder, at its backups folder when there is one.
+    let revealBackupsButton = NSButton(
+        title: loc("settings.general.revealBackups"), target: nil, action: nil)
+    let backupsSizeLabel = NSTextField(labelWithString: "")
+    /// How the folder is shown in Finder; a test sets it.
+    var revealInFinder: @MainActor ([URL]) -> Void = { NSWorkspace.shared.activateFileViewerSelecting($0) }
     let lockPlayheadCheck = NSButton(
         checkboxWithTitle: loc("settings.general.lockPlayhead"), target: nil, action: nil)
     let copyMediaCheck = NSButton(checkboxWithTitle: loc("settings.general.copyMedia"), target: nil, action: nil)
@@ -174,7 +187,7 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
         let window = PanicKeyWindow(
             // Wide enough by default for a device's whole name in the patch table, also as the
             // system output's choice names it.
-            contentRect: NSRect(x: 0, y: 0, width: 900, height: 540),
+            contentRect: NSRect(x: 0, y: 0, width: 900, height: 710),
             styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
         window.title = loc("settings.title")
         window.identifier = NSUserInterfaceItemIdentifier(AX.settingsWindow)
@@ -211,7 +224,7 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
         // column is then 199 pt with overlay scroll bars and 182 pt with an always-shown (legacy
         // 17 pt) one; a display name wider than that is cut with an ellipsis, its whole name in the
         // tooltip (with its size, "Built-in Retina Display (3024 × 1964)" needs 235 pt).
-        window.contentMinSize = NSSize(width: 808, height: 552)
+        window.contentMinSize = NSSize(width: 808, height: 710)
         window.delegate = self
         tabs.delegate = self
         // The table takes its width only once its tab is laid out, after the lines were wrapped:
@@ -465,7 +478,7 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
     }
 
     private func renderGeneral() {
-        for field in [panicField, goIntervalField, maxLimitField, minLimitField, autosaveField] {
+        for field in [panicField, goIntervalField, maxLimitField, minLimitField] {
             show(field)
             field.allow(enabled: field.engineText() != nil)
         }

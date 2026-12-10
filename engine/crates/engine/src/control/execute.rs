@@ -180,6 +180,7 @@ impl DocCx<'_> {
         let mut changes = Vec::new();
         let mut armed = Vec::new();
         let mut fx = Effects::default();
+        self.log_playback(actions);
         // A Video cue's picture is a voice of the stage host's, not the mixer's.
         let pictures: Vec<bool> = actions.iter().map(|a| self.is_picture_action(a)).collect();
         // Sound starts of a call that starts a picture wait with it (one GO's sequence).

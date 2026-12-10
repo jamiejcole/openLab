@@ -142,8 +142,18 @@ enum WorkspaceSwitch: String, CaseIterable, Sendable {
     /// workspace's Network cues send (the Logs page's ticks; off until asked, as in QLab).
     case logOscIn = "log_osc_in"
     case logOscOut = "log_osc_out"
+    /// Whether the engine writes a recovery copy of the workspace after changes (the interval
+    /// is an app preference).
+    case autosave
+    /// The three backup rules: an automatic copy beside the show file with each autosave, one
+    /// before each save, and thinning of the folder.
+    case backupAutomatically = "backup_automatically"
+    case backupBeforeSaving = "backup_before_saving"
+    case rotateBackups = "rotate_backups"
+    /// Active Cues lists the newest cue at the top (off: at the bottom, as the cues started).
+    case activeCuesNewestTop = "active_cues_newest_top"
 
-    var fallback: Bool { ![.goNeedsKeyUp, .logOscIn, .logOscOut].contains(self) }
+    var fallback: Bool { ![.goNeedsKeyUp, .logOscIn, .logOscOut, .activeCuesNewestTop].contains(self) }
 
     /// The switch in `model`, or its default while the show has no word on it; nil without a show.
     func isOn(in model: WorkspaceModel?) -> Bool? {
@@ -153,6 +163,18 @@ enum WorkspaceSwitch: String, CaseIterable, Sendable {
 }
 
 extension Command {
+    /// `SetWorkspaceSetting` for the port this workspace listens on for OSC.
+    static func setOscPort(_ port: UInt16) -> Command {
+        let setting = JSONValue.object(["type": .string("osc_port"), "value": .int(Int64(port))])
+        return Command(.object(["type": .string("set_workspace_setting"), "setting": setting]))
+    }
+
+    /// `SetWorkspaceSetting` for the UDP port this workspace takes plain text on.
+    static func setOscTextPort(_ port: UInt16) -> Command {
+        let setting = JSONValue.object(["type": .string("osc_text_port"), "value": .int(Int64(port))])
+        return Command(.object(["type": .string("set_workspace_setting"), "setting": setting]))
+    }
+
     /// `SetWorkspaceSetting` for one switch.
     static func setSwitch(_ item: WorkspaceSwitch, _ on: Bool) -> Command {
         let setting = JSONValue.object(["type": .string(item.rawValue), "value": .bool(on)])

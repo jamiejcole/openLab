@@ -15,8 +15,8 @@ Anything not listed here is not implemented: openLab answers it with an `error` 
 
 | What | Where |
 |---|---|
-| Messages to openLab | UDP or TCP port **53000** (changed on the workspace settings' OSC page), on every IPv4 network interface of the show computer |
-| Plain text | UDP port **53535** (changed on the workspace settings' OSC page), see [Plain text](#plain-text) |
+| Messages to openLab | UDP or TCP port **53000**, on every IPv4 network interface of the show computer, for every open workspace; a workspace given another port on its **Workspace Settings > OSC** page also listens there, for itself alone |
+| Plain text | UDP port **53535** for every open workspace; a workspace given another plain-text port also listens there, for itself alone; see [Plain text](#plain-text) |
 | Replies and updates over UDP | the sender's IP address, port **53001** (whatever port it sent from), unless it asked for another with `/udpReplyPort` |
 | Replies and updates over TCP | back on the same connection |
 
@@ -47,11 +47,13 @@ that OSC message to port 53000 would.
   through (the session is per sender address, shared with port 53000), the same
   [repeat rule](#things-to-know), and queries are answered as OSC to the sender's reply port
   (53001 unless `/udpReplyPort` set another), not as text.
-- The port is set beside the OSC port on **Workspace Settings > OSC**, applies at once and is kept
-  for the next start. A number out of range, the OSC port's own number or one another program holds
-  is refused and the previous port keeps listening. The port belongs to this computer's openLab,
-  not to one workspace: a line reaches every open workspace as an un-prefixed message does, or one
-  with `/workspace/{id}/` in front.
+- Each workspace's plain-text port is set beside its OSC port on **Workspace Settings > OSC**,
+  applies at once and is saved with the workspace. A line sent to a workspace's own port reaches
+  that workspace alone; one sent to 53535 reaches every open workspace as an un-prefixed message
+  does, or the one named with `/workspace/{id}/` in front. A number out of range or the
+  workspace's own OSC port is refused and the previous port keeps listening; a port another
+  program or workspace holds is kept as the setting, and the page says the workspace is not
+  listening there and why (its OSC port goes on listening).
 
 ### Passcodes and rights
 

@@ -289,6 +289,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         appController.frontController?.copyMediaIntoShowFolder()
     }
     @MainActor @objc func pasteLevels(_ sender: Any?) { appController.frontController?.pasteLevels() }
+    @MainActor @objc func takeLevelsFromTarget(_ sender: Any?) { appController.frontController?.takeLevelsFromTarget() }
+    @MainActor @objc func takeGeometryFromTarget(_ sender: Any?) {
+        appController.frontController?.takeGeometryFromTarget()
+    }
+    @MainActor @objc func pasteFadeShape(_ sender: Any?) { appController.frontController?.pasteFadeShape() }
     @MainActor @objc func selectNextInspectorTab(_ sender: Any?) { appController.selectAdjacentInspectorTab(by: 1) }
     @MainActor @objc func selectPreviousInspectorTab(_ sender: Any?) {
         appController.selectAdjacentInspectorTab(by: -1)
@@ -452,6 +457,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         case #selector(copyMediaIntoShowFolder(_:))?: return appController.frontController?.canCopyMedia ?? false
         case #selector(pasteLevels(_:))?:
             return textEditor == nil && (appController.frontController?.canPasteLevels ?? false)
+        case #selector(takeLevelsFromTarget(_:))?:
+            return textEditor == nil && (appController.frontController?.canTakeLevelsFromTarget ?? false)
+        case #selector(takeGeometryFromTarget(_:))?:
+            return textEditor == nil && (appController.frontController?.canTakeGeometryFromTarget ?? false)
+        case #selector(pasteFadeShape(_:))?:
+            return textEditor == nil && (appController.frontController?.canPasteFadeShape ?? false)
         case #selector(selectNextInspectorTab(_:))?, #selector(selectPreviousInspectorTab(_:))?:
             // Cmd-Left / Right move the insertion point of a text field being edited.
             guard let front = appController.frontController else { return false }

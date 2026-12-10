@@ -741,6 +741,7 @@ fn the_network_output_override_applies_to_every_doc() {
             id: rid,
             request: Request::SetOutputOverrides {
                 network_disabled: true,
+                timecode_disabled: false,
             },
         },
     );
@@ -767,6 +768,7 @@ fn the_network_output_override_applies_to_every_doc() {
             id: rid,
             request: Request::SetOutputOverrides {
                 network_disabled: false,
+                timecode_disabled: false,
             },
         },
     );
@@ -1364,6 +1366,7 @@ fn the_output_override_needs_no_open_doc() {
         id: rid,
         request: Request::SetOutputOverrides {
             network_disabled: true,
+            timecode_disabled: false,
         },
     });
     assert_eq!(result_error(&replies), None, "{replies:?}");

@@ -331,6 +331,10 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
     /// The cues selected in the shown list: one of them, in an open list, is highlighted in the tree too.
     var selectedProvider: () -> [ModelID] = { [] }
     /// Active cues in the order they started; a snapshot starts them in list order.
+    /// The Display setting: the newest active cue is the first row. `activeCues` is kept in the order
+    /// shown, so a change of the setting reverses it.
+    private var newestTop = false
+
     private(set) var activeCues: [ModelID] = [] {
         didSet {
             updateTabTitles()
@@ -358,7 +362,9 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         super.init(nibName: nil, bundle: nil)
         lists = store.model?.cueLists ?? []
         rebuildListRows()  // no observer runs for an assignment in init
+        newestTop = Self.newestTop(store)
         activeCues = Self.ordered(store: store)
+        if newestTop { activeCues.reverse() }
         updateTabTitles()
         sub = store.changes.sink { [weak self] change in
             MainActor.assumeIsolated { self?.handle(change) }
@@ -904,7 +910,9 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         switch change {
         case .reset:
             reloadLists()
+            newestTop = Self.newestTop(store)
             activeCues = Self.ordered(store: store)
+            if newestTop { activeCues.reverse() }
             if isViewLoaded { activeTable.reloadData() }
         case .model(let upserts, let deletes):
             var listsChanged = false
@@ -928,6 +936,12 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
             let emptiness = { (lists: [CueList]) in lists.map { $0.cues.isEmpty } }
             let emptinessChanged = !touched.isEmpty && emptiness(store.model?.cueLists ?? []) != emptiness(lists)
             if listsChanged || emptinessChanged || (!openLists.isEmpty && !touched.isEmpty) { reloadLists() }
+            // The Display setting changed: the rows turn over at once.
+            if Self.newestTop(store) != newestTop {
+                newestTop.toggle()
+                activeCues.reverse()
+                if isViewLoaded { activeTable.reloadData() }
+            }
             // A deleted cue leaves the panel; a renamed one is redrawn. A removed list takes its
             // cues with it without a delete for each.
             if listsChanged || !touched.isDisjoint(with: activeCues) { syncActive(changed: touched) }
@@ -938,6 +952,10 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         case .waits: break
         case .notices: break
         }
+    }
+
+    private static func newestTop(_ store: WorkspaceStore) -> Bool {
+        WorkspaceSwitch.activeCuesNewestTop.isOn(in: store.model) == true
     }
 
     /// Active cues that exist in the model, in list order (the order a snapshot starts them in).
@@ -972,10 +990,15 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
         if !added.isEmpty {
             // Cues that start together go in list order, so the order is the same every time.
             let order = Self.ordered(store: store).filter(added.contains)
-            let first = activeCues.count
-            activeCues += order
+            // A cue that starts joins at the end the setting names.
+            let first = newestTop ? 0 : activeCues.count
+            if newestTop {
+                activeCues.insert(contentsOf: order, at: 0)
+            } else {
+                activeCues += order
+            }
             if isViewLoaded {
-                activeTable.insertRows(at: IndexSet(first..<activeCues.count), withAnimation: [])
+                activeTable.insertRows(at: IndexSet(first..<first + order.count), withAnimation: [])
             }
         }
         redraw(changed.intersection(known))

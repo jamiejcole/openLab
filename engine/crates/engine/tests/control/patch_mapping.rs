@@ -14,7 +14,7 @@ use openlab_core::protocol::{
 };
 use openlab_core::{
     Command, CueKind, CueState, DeviceInfo, MachineSettings, PatchId, PatchMapping, PatchProperty,
-    Workspace,
+    Workspace, WorkspaceSetting,
 };
 use openlab_engine::control::ControlConfig;
 use openlab_engine::control::offline::OfflineShow;
@@ -801,14 +801,9 @@ fn osc_data(outcome: &Outcome) -> (u16, bool, Option<String>) {
     }
 }
 
-/// Workspace Settings, OSC: the page reads the port and whether it is open, a new port is opened
-/// and kept for the next start, one in use is refused (`io`) with the old port still serving and
-/// the reason in the state, port 0 is `bad_request`, and settings that cannot be kept refuse it.
-#[test]
-fn the_osc_port_is_read_changed_kept_and_refused_when_in_use() {
-    let env = env();
+fn osc_server() -> std::sync::Arc<openlab_engine::net::OscServer> {
     let (inbox, _rx) = crossbeam_channel::unbounded();
-    let server = openlab_engine::net::OscServer::start(
+    openlab_engine::net::OscServer::start(
         openlab_engine::net::OscConfig {
             bind: std::net::Ipv4Addr::LOCALHOST.into(),
             port: 0,
@@ -816,198 +811,211 @@ fn the_osc_port_is_read_changed_kept_and_refused_when_in_use() {
         },
         inbox,
         openlab_engine::net::TapSlot::default(),
-    );
+    )
+}
+
+/// Workspace Settings, OSC: the page reads the workspace's port and whether it is open; a
+/// workspace on a port of its own listens there once the engine ticks, one on a port in use is
+/// closed with the reason, and changing the setting moves the listener.
+#[test]
+fn a_workspace_osc_port_is_read_opened_and_reported_when_in_use() {
+    let env = env();
+    let server = osc_server();
     let mut c = from_disk(&env, vec![device("Offline", 4)]);
     c.osc = Some(server.clone());
-    let mut s = start_show(workspace(vec![]), c);
+    let free = test_port(false).port;
+    let mut ws = workspace(vec![]);
+    ws.settings.osc_port = free;
+    let mut s = start_show(ws, c);
+    s.tick();
     let (port, open, error) = osc_data(&ask(&mut s, Request::OscState));
-    assert!(open && error.is_none());
-    assert_ne!(port, 0);
+    assert_eq!((port, open, error), (free, true, None));
 
-    // A port in use is refused with `io`, the old one still serves, and the state says why. Both
-    // its sides are held here, so the engine's first bind (UDP) meets this test's own socket and
-    // not whatever else on the machine may hold, or reserve, that number's UDP side.
+    // Changed to a port in use (both sides held here): closed, with the reason, and the
+    // app-wide listener goes on.
     let taken = test_port(true);
     let busy = taken.port;
-    let Outcome::Error(e) = ask(&mut s, Request::SetOscPort { port: busy }) else {
-        panic!("a port in use was accepted");
-    };
-    assert_eq!(e.code, ErrorCode::Io);
-    assert!(e.message.contains("already in use"), "{}", e.message);
+    assert_eq!(
+        edit(
+            &mut s,
+            Command::SetWorkspaceSetting {
+                setting: openlab_core::WorkspaceSetting::OscPort { value: busy },
+            },
+        ),
+        Ok(())
+    );
+    s.tick();
     let (now, open, error) = osc_data(&ask(&mut s, Request::OscState));
-    assert_eq!((now, open), (port, true), "the old port is kept");
+    assert_eq!((now, open), (busy, false));
     assert!(error.unwrap().contains("already in use"));
-    assert_eq!(s.control().machine().osc_port, None, "nothing was kept");
+    assert!(server.state().open);
 
-    // Port 0 is a bad request.
-    let Outcome::Error(e) = ask(&mut s, Request::SetOscPort { port: 0 }) else {
-        panic!("port 0 was accepted");
-    };
-    assert_eq!(e.code, ErrorCode::BadRequest);
-
-    // A free port is opened and kept for the next start.
-    let free = test_port(false).port;
-    let (now, open, error) = osc_data(&ask(&mut s, Request::SetOscPort { port: free }));
-    assert_eq!((now, open, error), (free, true, None));
-    assert_eq!(s.control().machine().osc_port, Some(free));
+    // Back to the app-wide port: nothing of its own, and the state is that listener's.
+    assert_eq!(
+        edit(
+            &mut s,
+            Command::SetWorkspaceSetting {
+                setting: openlab_core::WorkspaceSetting::OscPort {
+                    value: openlab_core::DEFAULT_OSC_PORT,
+                },
+            },
+        ),
+        Ok(())
+    );
+    s.tick();
+    let (now, open, error) = osc_data(&ask(&mut s, Request::OscState));
+    assert_eq!((now, open, error), (server.state().port, true, None));
     drop(s);
-    let (loaded, _) = load_machine_settings_checked(&env.dirs);
-    assert_eq!(loaded.settings.osc_port, Some(free));
     server.stop();
 }
 
-/// The plain-text port beside it: the `osc` answers carry its state, a new port is opened and
-/// kept for the next start, port 0, the OSC port and a port in use are refused with the old one
-/// still serving, and settings that cannot be kept refuse it too.
+/// Workspace Settings, OSC: the workspace's plain-text port is reported beside its OSC port; one
+/// of its own is listened on once the engine ticks, a port in use is closed with the reason, port
+/// 0 and its own OSC port are refused as edits, and going back to 53535 closes its own socket.
 #[test]
-fn the_osc_text_port_is_read_changed_kept_and_refused() {
+fn a_workspace_plain_text_port_is_read_opened_refused_and_reported_when_in_use() {
     let env = env();
-    let (inbox, _rx) = crossbeam_channel::unbounded();
-    let server = openlab_engine::net::OscServer::start(
-        openlab_engine::net::OscConfig {
-            bind: std::net::Ipv4Addr::LOCALHOST.into(),
-            port: 0,
-            text_port: Some(0),
-            ..openlab_engine::net::OscConfig::default()
-        },
-        inbox,
-        openlab_engine::net::TapSlot::default(),
-    );
+    let server = osc_server();
     let mut c = from_disk(&env, vec![device("Offline", 4)]);
     c.osc = Some(server.clone());
-    let mut s = start_show(workspace(vec![]), c);
     let text = |outcome: &Outcome| match outcome {
         Outcome::Ok(ok) => match &ok.data {
-            Some(ResultData::Osc { text, .. }) => text.clone().expect("the text state"),
+            Some(ResultData::Osc { text, .. }) => text.clone(),
             other => panic!("not an osc answer: {other:?}"),
         },
         Outcome::Error(e) => panic!("refused: {e:?}"),
     };
-    let first = text(&ask(&mut s, Request::OscState));
-    assert!(first.open && first.error.is_none());
-    let (osc_port, _, _) = osc_data(&ask(&mut s, Request::OscState));
-
-    for (port, code) in [(0, ErrorCode::BadRequest), (osc_port, ErrorCode::Io)] {
-        let Outcome::Error(e) = ask(&mut s, Request::SetOscTextPort { port }) else {
-            panic!("port {port} was accepted");
-        };
-        assert_eq!(e.code, code, "{}", e.message);
-    }
-    let taken = std::net::UdpSocket::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
-    let busy = taken.local_addr().unwrap().port();
-    let Outcome::Error(e) = ask(&mut s, Request::SetOscTextPort { port: busy }) else {
-        panic!("a port in use was accepted");
+    let set = |s: &mut OfflineShow, setting| {
+        edit(
+            s,
+            Command::SetWorkspaceSetting { setting },
+        )
     };
-    assert_eq!(e.code, ErrorCode::Io);
-    let now = text(&ask(&mut s, Request::OscState));
-    assert_eq!(
-        (now.port, now.open),
-        (first.port, true),
-        "the old port is kept"
-    );
-    assert!(now.error.unwrap().contains("in use"));
-    assert_eq!(
-        s.control().machine().osc_text_port,
-        None,
-        "nothing was kept"
-    );
-
-    let free = std::net::UdpSocket::bind((std::net::Ipv4Addr::LOCALHOST, 0))
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
-    let now = text(&ask(&mut s, Request::SetOscTextPort { port: free }));
+    let free = test_port(false).port;
+    let mut ws = workspace(vec![]);
+    ws.settings.osc_text_port = free;
+    let mut s = start_show(ws, c);
+    s.tick();
+    let now = text(&ask(&mut s, Request::OscState)).expect("its own port is reported");
     assert_eq!((now.port, now.open, now.error), (free, true, None));
-    assert_eq!(s.control().machine().osc_text_port, Some(free));
-    drop(s);
-    let (loaded, _) = load_machine_settings_checked(&env.dirs);
-    assert_eq!(loaded.settings.osc_text_port, Some(free));
+    let reader = std::net::UdpSocket::bind((std::net::Ipv4Addr::LOCALHOST, free));
+    assert!(reader.is_err(), "the engine holds the port");
 
-    // Settings that cannot be kept refuse a change and leave the port as it is.
-    let mut c = from_disk(&env, vec![device("Offline", 4)]);
-    c.machine_writable = false;
-    c.osc = Some(server.clone());
-    let mut s = start_show(workspace(vec![]), c);
-    let spare = std::net::UdpSocket::bind((std::net::Ipv4Addr::LOCALHOST, 0))
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
-    let Outcome::Error(e) = ask(&mut s, Request::SetOscTextPort { port: spare }) else {
-        panic!("accepted");
-    };
-    assert_eq!(e.code, ErrorCode::Io);
-    assert_eq!(text(&ask(&mut s, Request::OscState)).port, free);
-    server.stop();
-}
-
-/// Settings that cannot be kept refuse a new OSC port and leave the old one listening.
-#[test]
-fn an_osc_port_that_cannot_be_saved_is_refused_and_the_old_one_stays() {
-    let env = env();
-    let (inbox, _rx) = crossbeam_channel::unbounded();
-    let server = openlab_engine::net::OscServer::start(
-        openlab_engine::net::OscConfig {
-            bind: std::net::Ipv4Addr::LOCALHOST.into(),
-            port: 0,
-            ..openlab_engine::net::OscConfig::default()
-        },
-        inbox,
-        openlab_engine::net::TapSlot::default(),
+    // Port 0 and the workspace's own OSC port are refused; the port in use stays.
+    let osc_port = test_port(false).port;
+    assert_eq!(
+        set(&mut s, WorkspaceSetting::OscPort { value: osc_port }),
+        Ok(())
     );
-    let before = server.state();
-    let mut c = from_disk(&env, vec![device("Offline", 4)]);
-    c.machine_writable = false;
-    c.osc = Some(server.clone());
-    let mut s = start_show(workspace(vec![]), c);
-    let Outcome::Error(e) = ask(&mut s, Request::SetOscPort { port: 54321 }) else {
-        panic!("accepted");
-    };
-    assert_eq!(e.code, ErrorCode::Io);
-    assert_eq!(server.state(), before);
+    for bad in [0, osc_port] {
+        assert!(
+            set(&mut s, WorkspaceSetting::OscTextPort { value: bad }).is_err(),
+            "{bad} was taken"
+        );
+    }
+    assert!(
+        set(&mut s, WorkspaceSetting::OscPort { value: free }).is_err(),
+        "an OSC port on the plain-text port was taken"
+    );
+    s.tick();
+    let now = text(&ask(&mut s, Request::OscState)).unwrap();
+    assert_eq!((now.port, now.open), (free, true));
+
+    // A port another program holds: closed with the reason; OSC goes on.
+    let taken = test_port(true);
+    assert_eq!(
+        set(&mut s, WorkspaceSetting::OscTextPort { value: taken.port }),
+        Ok(())
+    );
+    s.tick();
+    let now = text(&ask(&mut s, Request::OscState)).unwrap();
+    assert_eq!((now.port, now.open), (taken.port, false));
+    assert!(now.error.unwrap().contains("already in use"));
+    assert!(osc_data(&ask(&mut s, Request::OscState)).1, "OSC still listens");
+
+    // Back to the app-wide port, which this server has none of: nothing is reported, and the
+    // OSC port of its own still listens.
+    assert_eq!(
+        set(
+            &mut s,
+            WorkspaceSetting::OscTextPort {
+                value: openlab_core::DEFAULT_OSC_TEXT_PORT,
+            },
+        ),
+        Ok(())
+    );
+    s.tick();
+    assert_eq!(text(&ask(&mut s, Request::OscState)), None);
+    assert_eq!(osc_data(&ask(&mut s, Request::OscState)), (osc_port, true, None));
+    drop(s);
     server.stop();
 }
 
-/// Preferences: the number of backups kept is read, set (0 turns backups off), kept for the next
-/// start and refused above the maximum; settings that cannot be kept refuse it.
+/// Preferences: the autosave interval, log level and duplicate-OSC window are read, set, kept for
+/// the next start and refused outside their range (naming it) with nothing changed; settings that
+/// cannot be kept refuse them.
 #[test]
-fn the_backup_count_is_read_set_kept_and_refused_above_the_maximum() {
+fn the_preferences_are_read_set_kept_and_refused_outside_their_range() {
     let env = env();
     let mut s = start_show(
         workspace(vec![]),
         from_disk(&env, vec![device("Offline", 4)]),
     );
-    let count = |outcome: Outcome| match outcome {
+    let prefs = |outcome: Outcome| match outcome {
         Outcome::Ok(ok) => match ok.data {
-            Some(ResultData::BackupKeep { count }) => count,
-            other => panic!("not a backup answer: {other:?}"),
+            Some(ResultData::Preferences {
+                autosave_interval,
+                log_level,
+                duplicate_osc_ms,
+            }) => (autosave_interval, log_level, duplicate_osc_ms),
+            other => panic!("not a preferences answer: {other:?}"),
         },
         Outcome::Error(e) => panic!("refused: {e:?}"),
     };
-    let before = count(ask(&mut s, Request::BackupKeep));
-    assert_eq!(before, s.control().machine().backup_keep);
-    assert_eq!(count(ask(&mut s, Request::SetBackupKeep { count: 3 })), 3);
-    assert_eq!(count(ask(&mut s, Request::SetBackupKeep { count: 0 })), 0);
-    assert_eq!(s.control().machine().backup_keep, 0, "off");
-    let Outcome::Error(e) = ask(&mut s, Request::SetBackupKeep { count: 100_000 }) else {
-        panic!("a huge count was accepted");
+    let set = |autosave_interval, log_level, duplicate_osc_ms| Request::SetPreferences {
+        autosave_interval,
+        log_level,
+        duplicate_osc_ms,
     };
-    assert_eq!(e.code, ErrorCode::BadRequest);
-    assert_eq!(s.control().machine().backup_keep, 0, "nothing changed");
-    assert_eq!(count(ask(&mut s, Request::SetBackupKeep { count: 7 })), 7);
+    assert_eq!(prefs(ask(&mut s, Request::Preferences)), (30, 0, 100));
+    assert_eq!(
+        prefs(ask(&mut s, set(Some(120), Some(2), Some(250)))),
+        (120, 2, 250)
+    );
+    assert_eq!(prefs(ask(&mut s, set(None, Some(1), None))), (120, 1, 250));
+    for bad in [
+        set(Some(4), None, None),
+        set(Some(601), None, None),
+        set(None, Some(4), None),
+        set(None, None, Some(1001)),
+        // One bad value refuses the lot.
+        set(Some(60), None, Some(5000)),
+    ] {
+        let Outcome::Error(e) = ask(&mut s, bad) else {
+            panic!("an out-of-range value was accepted");
+        };
+        assert_eq!(e.code, ErrorCode::BadRequest);
+        assert_eq!(prefs(ask(&mut s, Request::Preferences)), (120, 1, 250));
+    }
     drop(s);
     let (loaded, _) = load_machine_settings_checked(&env.dirs);
-    assert_eq!(loaded.settings.backup_keep, 7);
+    assert_eq!(
+        (
+            loaded.settings.autosave_interval,
+            loaded.settings.log_level,
+            loaded.settings.duplicate_osc_ms
+        ),
+        (120, 1, 250)
+    );
 
     let mut c = from_disk(&env, vec![device("Offline", 4)]);
     c.machine_writable = false;
     let mut s = start_show(workspace(vec![]), c);
-    let Outcome::Error(e) = ask(&mut s, Request::SetBackupKeep { count: 5 }) else {
+    let Outcome::Error(e) = ask(&mut s, set(Some(60), None, None)) else {
         panic!("accepted");
     };
     assert_eq!(e.code, ErrorCode::Io);
-    assert_eq!(s.control().machine().backup_keep, 7);
+    assert_eq!(prefs(ask(&mut s, Request::Preferences)).0, 120);
 }
 
 /// A config for the stand-in devices whose machine settings come from the file in `env`, as

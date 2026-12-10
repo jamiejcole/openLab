@@ -201,6 +201,7 @@ fn override_request(s: &mut OfflineShow, disabled: bool) -> Vec<ServerMessage> {
         id,
         request: Request::SetOutputOverrides {
             network_disabled: disabled,
+            timecode_disabled: false,
         },
     })
 }

@@ -15,6 +15,8 @@ enum PasteProperty: String, CaseIterable {
     case videoGeometry, fadeGeometry
     case textStyle
     case fadeCurve, fadeMode, fadeStopTarget
+    /// The shape and length of an Audio or Video cue's built-in fades, or a Fade cue's curve, between those kinds.
+    case integratedFade
     case groupMode
     case loadTime
     case devampMode, devampStartNext, devampStopTarget
@@ -37,7 +39,7 @@ enum PasteProperty: String, CaseIterable {
         case .levels: return .levels
         case .videoGeometry, .fadeGeometry: return .geometry
         case .textStyle: return .text
-        case .fadeCurve, .fadeMode, .fadeStopTarget: return .fade
+        case .fadeCurve, .fadeMode, .fadeStopTarget, .integratedFade: return .fade
         case .groupMode: return .mode
         case .loadTime: return .loadTime
         case .devampMode, .devampStartNext, .devampStopTarget: return .devamp
@@ -69,7 +71,9 @@ enum PasteProperty: String, CaseIterable {
             return self == .fadeGeometry
                 ? from == "fade" && to == "fade" : pictureKinds.contains(from) && pictureKinds.contains(to)
         case .text: return from == "text" && to == "text"
-        case .fade: return from == "fade" && to == "fade"
+        case .fade:
+            if self == .integratedFade { return Self.fadeShapeKinds.contains(from) && Self.fadeShapeKinds.contains(to) }
+            return from == "fade" && to == "fade"
         case .mode: return from == "group" && to == "group"
         case .loadTime: return from == "load" && to == "load"
         case .devamp: return from == "devamp" && to == "devamp"
@@ -87,6 +91,9 @@ enum PasteProperty: String, CaseIterable {
     /// The kinds with an output patch and levels: which Video cues have sound is the cue's own
     /// question (`applies(from:to:media:)`).
     static let soundKinds: Set<String> = ["audio", "video"]
+
+    /// The kinds with a fade shape to give or take (`integratedFade`).
+    static let fadeShapeKinds: Set<String> = ["audio", "video", "fade"]
 
     /// The kinds that draw a picture on a stage: a stage and a placement go between them.
     var pictureKinds: Set<String> { ["video", "text"] }
@@ -218,6 +225,28 @@ enum PasteProperty: String, CaseIterable {
                     Dictionary(uniqueKeysWithValues: Self.textKeys.compactMap { key in kind[key].map { (key, $0) } })))
         case .fadeGeometry: return field("geometry") + field("path")
         case .fadeCurve: return field("curve")
+        case .integratedFade:
+            if cue.kindType == "fade" {
+                if source.kindType == "fade" { return field("curve") }
+                // A sound cue's built-in shape gives the Fade its rising and falling shapes.
+                guard let shape = kind["fade_shape"], shape != .null, var curve = cue.raw["kind"]?["curve"] else {
+                    return []
+                }
+                curve.set("rising", shape["rising"] ?? .null)
+                curve.set("falling", shape["falling"] ?? .null)
+                return set(.kindFields(["curve": curve]))
+            }
+            var fields: [String: JSONValue] = [:]
+            if source.kindType == "fade" {
+                guard let curve = kind["curve"] else { return [] }
+                fields["fade_shape"] = .object([
+                    "rising": curve["rising"] ?? .null, "falling": curve["falling"] ?? .null, "lock": .bool(false),
+                ])
+            } else {
+                for key in ["fade_in", "fade_out"] { if let v = kind[key], v != .null { fields[key] = v } }
+                fields["fade_shape"] = kind["fade_shape"] ?? .null
+            }
+            return fields.isEmpty ? [] : set(.kindFields(fields))
         case .fadeMode: return field("mode")
         case .fadeStopTarget: return field("stop_target_when_done")
         case .groupMode:

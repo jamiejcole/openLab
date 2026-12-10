@@ -12,27 +12,28 @@ use openlab_engine::persist::save_workspace;
 
 #[test]
 fn rotation_orders_by_backup_name_not_mtime() {
+    const MIN: i64 = 60_000;
     let env = env();
-    let id = example().id;
-    let dir = env.dirs.backups_dir(id, &env.show_path());
+    save_workspace(&env.dirs, &env.show_path(), &renamed("first"), 0).unwrap();
+    let dir = openlab_engine::persist::backups_dir(&env.show_path()).unwrap();
     fs::create_dir_all(&dir).unwrap();
-    // The clock stepped backwards: the newest names carry the oldest file times.
-    for (i, ms) in [(1, 9_000_000), (2, 5_000_000), (3, 1_000_000)] {
-        let path = dir.join(backup_file_name(i * 1000));
+    // 21 backups from the last hour, a minute apart. The clock stepped backwards: the newest
+    // names carry the oldest file times.
+    for i in 1..=21_i64 {
+        let path = dir.join(backup_file_name(i * MIN));
         fs::write(&path, b"x").unwrap();
-        set_mtime(&path, ms);
+        set_mtime(&path, (30 - i) as u64 * 1_000_000);
     }
-    save_workspace(&env.dirs, &env.show_path(), &renamed("a"), 4000, 2).unwrap();
-    save_workspace(&env.dirs, &env.show_path(), &renamed("b"), 5000, 2).unwrap();
-    let expected: Vec<String> = [3000, 5000].map(backup_file_name).to_vec();
+    // The save's own backup makes 22; the two oldest by name go, whatever their file times.
+    save_workspace(&env.dirs, &env.show_path(), &renamed("a"), 22 * MIN).unwrap();
+    let expected: Vec<String> = (3..=22).map(|i| backup_file_name(i * MIN)).collect();
     assert_eq!(names(&dir), expected);
 }
 
 #[test]
 fn rotation_removes_crash_left_backup_tmp_files_but_not_newer_or_foreign_ones() {
     let env = env();
-    let id = example().id;
-    let dir = env.dirs.backups_dir(id, &env.show_path());
+    let dir = openlab_engine::persist::backups_dir(&env.show_path()).unwrap();
     fs::create_dir_all(&dir).unwrap();
     let old_tmp = format!("{}.4000000000-0.tmp", backup_file_name(500));
     let own_tmp = format!("{}.{}-7.tmp", backup_file_name(600), std::process::id());
@@ -42,10 +43,10 @@ fn rotation_removes_crash_left_backup_tmp_files_but_not_newer_or_foreign_ones() 
     for name in [&old_tmp, &own_tmp, &newer_tmp, &foreign] {
         fs::write(dir.join(name), b"partial").unwrap();
     }
-    save_workspace(&env.dirs, &env.show_path(), &renamed("a"), 1000, 20).unwrap();
+    save_workspace(&env.dirs, &env.show_path(), &renamed("a"), 1000).unwrap();
     // The first save had nothing to back up, so no backup has finished: nothing is removed.
     assert!(names(&dir).contains(&old_tmp));
-    save_workspace(&env.dirs, &env.show_path(), &renamed("b"), 2000, 20).unwrap();
+    save_workspace(&env.dirs, &env.show_path(), &renamed("b"), 2000).unwrap();
     let all = names(&dir);
     assert!(!all.contains(&old_tmp));
     assert!(!all.contains(&own_tmp));
@@ -59,7 +60,7 @@ fn save_removes_old_leftover_tmp_beside_the_show_only() {
     let env = env();
     let dir = env.show_dir();
     let show = env.show_path();
-    save_workspace(&env.dirs, &show, &renamed("a"), 1, 20).unwrap();
+    save_workspace(&env.dirs, &show, &renamed("a"), 1).unwrap();
     let old = dir.join("My Show.openlab.4000000000-0.tmp");
     let young = dir.join("My Show.openlab.4000000000-1.tmp");
     // A counter value no save in this test binary reaches, so the save never meets it.
@@ -75,7 +76,7 @@ fn save_removes_old_leftover_tmp_beside_the_show_only() {
     for p in [&old, &own, &other_show, &users] {
         set_mtime(p, 1000);
     }
-    save_workspace(&env.dirs, &show, &renamed("b"), 2, 20).unwrap();
+    save_workspace(&env.dirs, &show, &renamed("b"), 2).unwrap();
     assert!(!old.exists(), "crash leftover removed");
     assert!(
         young.exists(),
@@ -112,14 +113,14 @@ mod unix {
     fn save_keeps_the_files_permission_mode() {
         let env = env();
         let show = env.show_path();
-        save_workspace(&env.dirs, &show, &renamed("a"), 1, 20).unwrap();
+        save_workspace(&env.dirs, &show, &renamed("a"), 1).unwrap();
         fs::set_permissions(&show, fs::Permissions::from_mode(0o640)).unwrap();
-        save_workspace(&env.dirs, &show, &renamed("b"), 2, 20).unwrap();
+        save_workspace(&env.dirs, &show, &renamed("b"), 2).unwrap();
         assert_eq!(mode(&show), 0o640);
         assert_eq!(name_of(&show), "b");
         // Also a mode the default umask would never give.
         fs::set_permissions(&show, fs::Permissions::from_mode(0o666)).unwrap();
-        save_workspace(&env.dirs, &show, &renamed("c"), 3, 20).unwrap();
+        save_workspace(&env.dirs, &show, &renamed("c"), 3).unwrap();
         assert_eq!(mode(&show), 0o666);
     }
 
@@ -129,11 +130,11 @@ mod unix {
         let real_dir = env.root.path().join("real");
         fs::create_dir(&real_dir).unwrap();
         let target = real_dir.join("Actual.openlab");
-        save_workspace(&env.dirs, &target, &renamed("a"), 1, 20).unwrap();
+        save_workspace(&env.dirs, &target, &renamed("a"), 1).unwrap();
         let link = env.show_path();
         symlink(&target, &link).unwrap();
 
-        save_workspace(&env.dirs, &link, &renamed("b"), 2, 20).unwrap();
+        save_workspace(&env.dirs, &link, &renamed("b"), 2).unwrap();
         assert!(
             fs::symlink_metadata(&link)
                 .unwrap()
@@ -142,9 +143,12 @@ mod unix {
         );
         assert_eq!(fs::read_link(&link).unwrap(), target);
         assert_eq!(name_of(&target), "b");
-        // No temp file beside either name.
+        // No temp file beside either name; the backup sits beside the name saved to.
         assert_eq!(names(&real_dir), vec!["Actual.openlab"]);
-        assert_eq!(names(&env.show_dir()), vec!["My Show.openlab"]);
+        assert_eq!(
+            names(&env.show_dir()),
+            vec!["My Show backups", "My Show.openlab"]
+        );
     }
 
     #[test]
@@ -152,7 +156,7 @@ mod unix {
         let env = env();
         let link = env.show_path();
         symlink(env.root.path().join("gone.openlab"), &link).unwrap();
-        let error = save_workspace(&env.dirs, &link, &renamed("a"), 1, 20).unwrap_err();
+        let error = save_workspace(&env.dirs, &link, &renamed("a"), 1).unwrap_err();
         assert!(matches!(error, PersistError::Io { .. }), "{error}");
         assert!(
             fs::symlink_metadata(&link)
@@ -167,11 +171,11 @@ mod unix {
     fn read_only_destination_is_refused_and_untouched() {
         let env = env();
         let show = env.show_path();
-        save_workspace(&env.dirs, &show, &renamed("a"), 1, 20).unwrap();
+        save_workspace(&env.dirs, &show, &renamed("a"), 1).unwrap();
         let before = fs::read(&show).unwrap();
         fs::set_permissions(&show, fs::Permissions::from_mode(0o444)).unwrap();
 
-        let error = save_workspace(&env.dirs, &show, &renamed("b"), 2, 20).unwrap_err();
+        let error = save_workspace(&env.dirs, &show, &renamed("b"), 2).unwrap_err();
         match &error {
             PersistError::Io { source, .. } => {
                 assert_eq!(source.kind(), io::ErrorKind::PermissionDenied);
@@ -183,7 +187,7 @@ mod unix {
         assert_eq!(mode(&show), 0o444);
         assert_eq!(names(&env.show_dir()), vec!["My Show.openlab"]);
         // The pre-save backup made for the failed save is gone again.
-        let dir = env.dirs.backups_dir(example().id, &show);
+        let dir = openlab_engine::persist::backups_dir(&show).unwrap();
         assert!(names(&dir).is_empty());
     }
 }
@@ -206,7 +210,7 @@ fn worker_save(
     path: &std::path::Path,
 ) -> Result<openlab_engine::persist::SaveReport, openlab_engine::persist::PersistError> {
     writer
-        .save(ws.clone(), path.to_path_buf(), 1000, 3, 1)
+        .save(ws.clone(), path.to_path_buf(), 1000, 1)
         .recv_timeout(std::time::Duration::from_secs(30))
         .expect("the worker hung on the target")
 }
@@ -225,7 +229,7 @@ fn save_onto_a_fifo_or_a_symlink_to_one_is_refused_and_the_worker_keeps_serving(
     }
     // Still a FIFO: nothing replaced it, and no backup was made.
     assert!(!fs::metadata(&fifo).unwrap().is_file());
-    let dir = env.dirs.backups_dir(example().id, &fifo);
+    let dir = openlab_engine::persist::backups_dir(&fifo).unwrap();
     assert!(!dir.exists() || names(&dir).is_empty());
     worker_save(&writer, &example(), &env.show_path()).unwrap();
     assert!(env.show_path().is_file());
@@ -248,7 +252,7 @@ fn backing_up_a_fifo_is_an_error_not_a_hang() {
     let env = env();
     let fifo = env.show_dir().join("pipe.openlab");
     make_fifo(&fifo);
-    let err = openlab_engine::persist::backup_existing(&env.dirs, example().id, &fifo, 1, 3);
+    let err = openlab_engine::persist::backup_existing(&fifo, 1);
     assert!(err.is_err());
 }
 
@@ -257,19 +261,13 @@ fn backing_up_a_fifo_is_an_error_not_a_hang() {
 #[test]
 fn a_backup_never_replaces_another_even_with_every_name_taken() {
     let env = env();
-    save_workspace(&env.dirs, &env.show_path(), &renamed("a"), 1000, 3).unwrap();
-    let dir = env.dirs.backups_dir(example().id, &env.show_path());
+    save_workspace(&env.dirs, &env.show_path(), &renamed("a"), 1000).unwrap();
+    let dir = openlab_engine::persist::backups_dir(&env.show_path()).unwrap();
     fs::create_dir_all(&dir).unwrap();
     for n in 0..1000 {
         fs::write(dir.join(backup_file_name(5000 + n)), "older backup").unwrap();
     }
-    let err = openlab_engine::persist::backup_existing(
-        &env.dirs,
-        example().id,
-        &env.show_path(),
-        5000,
-        3,
-    );
+    let err = openlab_engine::persist::backup_existing(&env.show_path(), 5000);
     assert!(err.is_err(), "{err:?}");
     for n in 0..1000 {
         let kept = fs::read_to_string(dir.join(backup_file_name(5000 + n))).unwrap();
@@ -283,15 +281,9 @@ fn a_backup_never_replaces_another_even_with_every_name_taken() {
     );
     // With a free name the backup is made.
     fs::remove_file(dir.join(backup_file_name(5500))).unwrap();
-    let made = openlab_engine::persist::backup_existing(
-        &env.dirs,
-        example().id,
-        &env.show_path(),
-        5000,
-        3,
-    )
-    .unwrap()
-    .unwrap();
+    let made = openlab_engine::persist::backup_existing(&env.show_path(), 5000)
+        .unwrap()
+        .unwrap();
     assert_eq!(made, dir.join(backup_file_name(5500)));
     assert!(fs::read_to_string(made).unwrap().contains("\"a\""));
 }
@@ -299,8 +291,8 @@ fn a_backup_never_replaces_another_even_with_every_name_taken() {
 #[test]
 fn a_regular_show_file_is_still_backed_up_before_it_is_replaced() {
     let env = env();
-    save_workspace(&env.dirs, &env.show_path(), &renamed("a"), 1000, 3).unwrap();
-    let report = save_workspace(&env.dirs, &env.show_path(), &renamed("b"), 2000, 3).unwrap();
+    save_workspace(&env.dirs, &env.show_path(), &renamed("a"), 1000).unwrap();
+    let report = save_workspace(&env.dirs, &env.show_path(), &renamed("b"), 2000).unwrap();
     let backup = report.backup.expect("backup of the first save");
     assert!(fs::read_to_string(backup).unwrap().contains("\"a\""));
 }
@@ -335,7 +327,7 @@ fn an_oversized_show_file_is_replaced_with_a_backup_warning() {
     big.set_len(openlab_core::MAX_SHOW_FILE_BYTES as u64 + 1)
         .unwrap();
     drop(big);
-    let report = save_workspace(&env.dirs, &target, &renamed("new"), 1000, 3).unwrap();
+    let report = save_workspace(&env.dirs, &target, &renamed("new"), 1000).unwrap();
     assert!(report.backup.is_none());
     assert!(
         report.warnings.iter().any(|w| w.contains("backup failed")),

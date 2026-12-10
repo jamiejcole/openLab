@@ -52,6 +52,7 @@ use std::time::{Duration, Instant};
 
 use openlab_core::{Workspace, WorkspaceId};
 
+use super::backup::{backup_workspace, rotate};
 use super::recovery::remove_exact;
 use super::save::save_workspace_inner;
 use super::threads::BoundedThreads;
@@ -71,15 +72,24 @@ type SaveReply = Sender<Result<SaveReport, PersistError>>;
 /// folder there, off the control thread. What it returns comes back in
 /// [`SaveReport::prepared`] if the save succeeds; it is dropped on the writer thread otherwise.
 pub type BeforeWrite = Box<dyn FnOnce(&mut Workspace) -> Box<dyn std::any::Any + Send> + Send>;
+/// What an autosave wrote.
+#[derive(Debug)]
+pub struct Autosaved {
+    /// The recovery file.
+    pub path: PathBuf,
+    /// Why the backup this autosave also makes (the workspace's `backup_automatically`, once
+    /// saved) failed; the recovery file is written all the same.
+    pub backup_warning: Option<String>,
+}
+
 /// `Ok(None)`: nothing written, because a newer autosave replaced this one, the state is
 /// already saved, or the writer is shutting down.
-type AutosaveReply = Sender<Result<Option<PathBuf>, PersistError>>;
+type AutosaveReply = Sender<Result<Option<Autosaved>, PersistError>>;
 
 struct SaveJob {
     workspace: Box<Workspace>,
     path: PathBuf,
     now_ms: i64,
-    keep: u32,
     revision: u64,
     /// Show files of other open workspaces: the save is refused if `path` is one of them.
     others: Vec<PathBuf>,
@@ -185,6 +195,8 @@ struct AutosaveJob {
     workspace: Box<Workspace>,
     show_path: Option<PathBuf>,
     revision: u64,
+    /// Names the backup this autosave makes.
+    now_ms: i64,
     reply: AutosaveReply,
 }
 
@@ -496,10 +508,9 @@ impl SaveWriter {
         workspace: Workspace,
         path: PathBuf,
         now_ms: i64,
-        keep: u32,
         revision: u64,
     ) -> Receiver<Result<SaveReport, PersistError>> {
-        self.save_unless(workspace, path, now_ms, keep, revision, Vec::new(), None)
+        self.save_unless(workspace, path, now_ms, revision, Vec::new(), None)
     }
 
     /// As [`Self::save`], refused with [`PersistError::OpenElsewhere`] (nothing written) when
@@ -512,7 +523,6 @@ impl SaveWriter {
         workspace: Workspace,
         path: PathBuf,
         now_ms: i64,
-        keep: u32,
         revision: u64,
         others: Vec<PathBuf>,
         before: Option<BeforeWrite>,
@@ -527,7 +537,6 @@ impl SaveWriter {
             workspace: Box::new(workspace),
             path,
             now_ms,
-            keep,
             revision,
             others,
             before,
@@ -558,7 +567,8 @@ impl SaveWriter {
         workspace: Workspace,
         show_path: Option<PathBuf>,
         revision: u64,
-    ) -> Receiver<Result<Option<PathBuf>, PersistError>> {
+        now_ms: i64,
+    ) -> Receiver<Result<Option<Autosaved>, PersistError>> {
         let (reply, answer) = mpsc::channel();
         let mut state = self.shared.lock();
         if state.closing {
@@ -569,6 +579,7 @@ impl SaveWriter {
             workspace: Box::new(workspace),
             show_path,
             revision,
+            now_ms,
             reply,
         };
         if let Some(refused) = state.refusal(&job.target()) {
@@ -757,6 +768,35 @@ fn begin_clearing(shared: &Shared, id: u64) -> bool {
     }
 }
 
+/// The backup an autosave of a saved workspace makes beside its show file, when the workspace
+/// asks for one, and the rotation after it. A failure is the warning returned; the autosave goes
+/// on.
+fn autosave_backup(job: &AutosaveJob) -> Option<String> {
+    let settings = &job.workspace.settings;
+    let show = job.show_path.as_deref()?;
+    if !settings.backup_automatically {
+        return None;
+    }
+    // Never before the first save: a folder next to a file that does not exist would be the
+    // only trace of a show the operator has not chosen to keep (manual p. 100).
+    if !show.is_file() {
+        return None;
+    }
+    let mut warnings = Vec::new();
+    if let Err(e) = backup_workspace(show, &job.workspace, job.now_ms) {
+        warnings.push(format!("backup failed: {e}"));
+    }
+    if settings.rotate_backups {
+        warnings.extend(
+            rotate(show, job.now_ms)
+                .delete_failures
+                .into_iter()
+                .map(|f| format!("could not remove old backup {f}")),
+        );
+    }
+    (!warnings.is_empty()).then(|| warnings.join("; "))
+}
+
 /// The job `id` is done. True when this thread should end: another thread that is not stuck
 /// serves the queue (a replacement took over while this one was stalled, or a spare).
 fn finish(shared: &Shared, id: u64) -> bool {
@@ -791,7 +831,6 @@ fn run(shared: &Shared, dirs: &AppDirs, hook: Option<&(dyn Fn(JobKind) + Send + 
                         &job.path,
                         &job.workspace,
                         job.now_ms,
-                        job.keep,
                         |_| Ok(()),
                         &may_clear,
                     )
@@ -824,7 +863,12 @@ fn run(shared: &Shared, dirs: &AppDirs, hook: Option<&(dyn Fn(JobKind) + Send + 
                     hook(JobKind::Autosave);
                 }
                 let result =
-                    write_recovery(dirs, &job.workspace, job.show_path.as_deref()).map(Some);
+                    write_recovery(dirs, &job.workspace, job.show_path.as_deref()).map(|path| {
+                        Some(Autosaved {
+                            path,
+                            backup_warning: autosave_backup(&job),
+                        })
+                    });
                 let _ = job.reply.send(result);
             }
         }

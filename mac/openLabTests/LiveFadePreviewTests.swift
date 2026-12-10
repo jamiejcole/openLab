@@ -15,11 +15,9 @@ final class LiveFadePreviewTests: XCTestCase {
     private var app: AppController!
     private var defaults: UserDefaults!
     private var suite = ""
-    private var oscPort: UInt16 = 0
 
     override func setUp() async throws {
-        oscPort = freeOscPort()
-        engine = try await TestEngine.start(settings: Data(#"{"settings_version":1,"osc_port":\#(oscPort)}"#.utf8))
+        engine = try await TestEngine.start(osc: true)
         suite = "openlab-live-fade-test-\(UUID().uuidString)"
         defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         let url = engine.infoURL
@@ -123,7 +121,8 @@ final class LiveFadePreviewTests: XCTestCase {
         let wc = try await openDemo()
         let (delegate, item) = try toolsItem()
         app.keyWindow = { wc.window }
-        let remote = try XCTUnwrap(OscTcpClient(port: oscPort))
+        let port = try await wc.store.listenOnOwnOscPort()
+        let remote = try XCTUnwrap(OscTcpClient(port: port))
         XCTAssertEqual(item.state, .off)
         shows(on: false, wc)
 

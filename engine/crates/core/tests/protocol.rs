@@ -261,6 +261,7 @@ fn all_requests() -> Vec<(&'static str, Request)> {
             "set_output_overrides",
             Request::SetOutputOverrides {
                 network_disabled: true,
+                timecode_disabled: false,
             },
         ),
         (
@@ -451,7 +452,6 @@ fn all_requests() -> Vec<(&'static str, Request)> {
             "set_live_fade_preview",
             Request::SetLiveFadePreview { on: true },
         ),
-        ("set_osc_text_port", Request::SetOscTextPort { port: 53600 }),
     ]
 }
 
@@ -507,10 +507,16 @@ fn request_variants() -> Vec<(&'static str, Request)> {
                 device: Some("openlab:virtual-2".into()),
             },
         ),
-        ("backup_keep", Request::BackupKeep),
-        ("set_backup_keep", Request::SetBackupKeep { count: 20 }),
+        ("preferences", Request::Preferences),
+        (
+            "set_preferences",
+            Request::SetPreferences {
+                autosave_interval: Some(5),
+                log_level: Some(2),
+                duplicate_osc_ms: Some(0),
+            },
+        ),
         ("osc_state", Request::OscState),
-        ("set_osc_port", Request::SetOscPort { port: 53100 }),
         ("set_stand_back", Request::SetStandBack { on: true }),
         (
             "drop_out",
@@ -622,9 +628,9 @@ fn fixtures() -> Vec<(String, Sample)> {
         client(ClientMessage::Command {
             id: rid(3),
             command: Box::new(Command::SetWorkspaceSetting {
-                setting: WorkspaceSetting::AutosaveInterval { value: 60.0 },
+                setting: WorkspaceSetting::PanicDuration { value: 60.0 },
             }),
-            coalesce: Some("autosave:1".into()),
+            coalesce: Some("panic:1".into()),
         }),
     );
     add(
@@ -1881,12 +1887,16 @@ fn fixtures() -> Vec<(String, Sample)> {
         }),
     );
     add(
-        "result_backup_keep",
+        "result_preferences",
         server(ServerMessage::Result {
             id: rid(48),
             outcome: Outcome::Ok(OkBody {
                 revision: None,
-                data: Some(ResultData::BackupKeep { count: 20 }),
+                data: Some(ResultData::Preferences {
+                    autosave_interval: 30,
+                    log_level: 0,
+                    duplicate_osc_ms: 100,
+                }),
             }),
         }),
     );
@@ -1901,7 +1911,7 @@ fn fixtures() -> Vec<(String, Sample)> {
                     open: true,
                     error: Some("could not listen on 0.0.0.0:53100: it is already in use".into()),
                     text: Some(openlab_core::protocol::OscTextState {
-                        port: 53535,
+                        port: 53600,
                         open: true,
                         error: None,
                     }),
@@ -2742,7 +2752,7 @@ fn every_message_type_and_variant_has_a_fixture() {
         }
     }
     assert_eq!(all_actions().len(), 25);
-    assert_eq!(all_requests().len(), 41);
+    assert_eq!(all_requests().len(), 40);
 }
 
 #[test]
@@ -4442,6 +4452,7 @@ fn status_sample() -> SystemStatus {
         log_dropped: 0,
         log_seq: 42,
         network_output_disabled: false,
+        timecode_output_disabled: false,
     }
 }
 
@@ -4763,7 +4774,13 @@ fn property_commands() -> Vec<(String, Command)> {
     let settings = [
         WorkspaceSetting::MinGoInterval { value: 2.0 },
         WorkspaceSetting::PanicDuration { value: 1.5 },
-        WorkspaceSetting::AutosaveInterval { value: 60.0 },
+        WorkspaceSetting::Autosave { value: true },
+        WorkspaceSetting::BackupAutomatically { value: true },
+        WorkspaceSetting::BackupBeforeSaving { value: false },
+        WorkspaceSetting::RotateBackups { value: true },
+        WorkspaceSetting::OscPort { value: 53010 },
+        WorkspaceSetting::OscTextPort { value: 53600 },
+        WorkspaceSetting::ActiveCuesNewestTop { value: true },
         WorkspaceSetting::OutputMaxDb { value: 0.0 },
         WorkspaceSetting::OutputMinDb { value: -80.0 },
         WorkspaceSetting::Hotkey {
@@ -5519,15 +5536,27 @@ fn arb_request() -> impl Strategy<Value = Request> {
             preview: false
         }),
         Just(Request::ListDevices),
-        any::<bool>().prop_map(|network_disabled| Request::SetOutputOverrides { network_disabled }),
+        any::<bool>().prop_map(|network_disabled| Request::SetOutputOverrides {
+            network_disabled,
+            timecode_disabled: !network_disabled,
+        }),
         Just(Request::PreshowCheck),
         Just(Request::CopyMedia),
         Just(Request::ListPatchMappings),
-        Just(Request::BackupKeep),
-        any::<u32>().prop_map(|count| Request::SetBackupKeep { count }),
+        Just(Request::Preferences),
+        (
+            proptest::option::of(any::<u32>()),
+            proptest::option::of(any::<u8>()),
+            proptest::option::of(any::<u32>())
+        )
+            .prop_map(|(autosave_interval, log_level, duplicate_osc_ms)| {
+                Request::SetPreferences {
+                    autosave_interval,
+                    log_level,
+                    duplicate_osc_ms,
+                }
+            }),
         Just(Request::OscState),
-        any::<u16>().prop_map(|port| Request::SetOscPort { port }),
-        any::<u16>().prop_map(|port| Request::SetOscTextPort { port }),
         any::<bool>().prop_map(|on| Request::SetStandBack { on }),
         Just(Request::ListDisplays),
         Just(Request::ListRouteDisplays),

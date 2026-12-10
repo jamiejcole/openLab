@@ -403,6 +403,24 @@ final class SidebarTests: XCTestCase {
         XCTAssertEqual(side.activeCues, [Self.rain])
     }
 
+    /// Flow "Active Cues order follows the Display setting": with the newest at the bottom the rows are in
+    /// the order the cues started; switching the setting turns them over at once, and a cue started later
+    /// joins at the top; switched back it turns over again.
+    func testActiveCuesFollowTheNewestAtTheTopSetting() async throws {
+        _ = try await make()
+        _ = side.activeTable.numberOfRows
+        XCTAssertEqual(side.activeCues, [Self.intro, Self.rain])
+        try model(
+            upserts: #"{"type":"settings","name":"general","settings":{"active_cues_newest_top":true}}"#)
+        XCTAssertEqual(side.activeCues, [Self.rain, Self.intro], "turned over at once")
+        try state(Self.door, "running")
+        XCTAssertEqual(side.activeCues, [Self.door, Self.rain, Self.intro], "a later cue joins at the top")
+        XCTAssertEqual(side.activeTable.numberOfRows, 3)
+        try model(
+            upserts: #"{"type":"settings","name":"general","settings":{"active_cues_newest_top":false}}"#)
+        XCTAssertEqual(side.activeCues, [Self.intro, Self.rain, Self.door], "and back")
+    }
+
     func testProgressUpdatesTouchOnlyTheirRows() async throws {
         _ = try await make()
         side.clearUpdateLog()

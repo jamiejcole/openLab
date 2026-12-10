@@ -15,7 +15,6 @@
       "settings": {
         "min_go_interval": 0.0,
         "panic_duration": 5.0,
-        "autosave_interval": 30.0,
         "osc_access": {
           "no_passcode": {
             "view": true,
@@ -186,6 +185,13 @@
         "auto_number_new_cues": true,
         "lock_playhead": true,
         "go_needs_key_up": false,
+        "autosave": true,
+        "backup_automatically": true,
+        "backup_before_saving": true,
+        "rotate_backups": true,
+        "osc_port": 53000,
+        "osc_text_port": 53535,
+        "active_cues_newest_top": false,
         "osc_enabled": true,
         "copy_media_on_add": true,
         "log_osc_in": false,

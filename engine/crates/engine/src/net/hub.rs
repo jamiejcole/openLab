@@ -221,17 +221,51 @@ impl Tap {
 }
 
 /// The fan-out task: runs until the control side hangs up (or the runtime stops).
-pub async fn distribute(hub: Arc<Hub>, mut outbound: OutboundRx, tap: TapSlot) {
+pub async fn distribute(hub: Arc<Hub>, mut outbound: OutboundRx, taps: TapSlot) {
     while let Some(out) = outbound.recv().await {
-        if let Some(tap) = crate::lock(&tap).as_ref() {
-            tap.offer(&out);
-        }
+        taps.offer(&out);
         hub.deliver(&out);
     }
 }
 
-/// The OSC server's tap, which a change of its port replaces while the fan-out runs.
-pub type TapSlot = Arc<std::sync::Mutex<Option<Tap>>>;
+/// The OSC listeners' taps: the app-wide one and one for each workspace with a port of its own.
+/// A change of a port replaces its tap while the fan-out runs.
+#[derive(Default)]
+pub struct TapSet {
+    app: std::sync::Mutex<Option<Tap>>,
+    workspaces: std::sync::Mutex<std::collections::HashMap<openlab_core::WorkspaceId, Tap>>,
+}
+
+pub type TapSlot = Arc<TapSet>;
+
+impl TapSet {
+    /// Replaces the app-wide listener's tap (`None`: it is off).
+    pub fn set_app(&self, tap: Option<Tap>) {
+        *crate::lock(&self.app) = tap;
+    }
+
+    /// Replaces the tap of `workspace`'s own listener (`None`: it has none).
+    pub fn set_workspace(&self, workspace: openlab_core::WorkspaceId, tap: Option<Tap>) {
+        let mut taps = crate::lock(&self.workspaces);
+        match tap {
+            Some(tap) => {
+                taps.insert(workspace, tap);
+            }
+            None => {
+                taps.remove(&workspace);
+            }
+        }
+    }
+
+    fn offer(&self, out: &Outgoing) {
+        if let Some(tap) = crate::lock(&self.app).as_ref() {
+            tap.offer(out);
+        }
+        for tap in crate::lock(&self.workspaces).values() {
+            tap.offer(out);
+        }
+    }
+}
 
 #[cfg(test)]
 mod tests {

@@ -918,9 +918,9 @@ final class InspectorLevelsTests: XCTestCase {
     /// device outputs; `tone`: the cue's file is a tone that long.
     private func reopenWithLevels(
         ofCue index: Int, patchOutputs: Int? = nil, patchCrosspoints: [JSONValue] = [], tone: Double? = nil,
-        _ edit: @escaping (inout JSONValue) -> Void
+        on engine: TestEngine? = nil, _ edit: @escaping (inout JSONValue) -> Void
     ) async throws {
-        try await reopen { show in
+        try await reopen(on: engine) { show in
             if let tone { try writeWAV(show.appendingPathComponent("media/a.wav"), seconds: tone) }
             try editShow(show.appendingPathComponent("Demo.openlab")) { ws in
                 guard var lists = ws["cue_lists"]?.arrayValue, var cues = lists.first?["cues"]?.arrayValue,
@@ -1196,8 +1196,10 @@ final class InspectorLevelsTests: XCTestCase {
     }
 
     /// A show whose Intro tone plays out of device output 1 only, with the demo Fade aimed at it.
-    private func reopenForLivePreview() async throws {
-        try await reopenWithLevels(ofCue: 0, patchOutputs: 128, patchCrosspoints: [Self.output100ToDevice1], tone: 6) {
+    private func reopenForLivePreview(on engine: TestEngine? = nil) async throws {
+        try await reopenWithLevels(
+            ofCue: 0, patchOutputs: 128, patchCrosspoints: [Self.output100ToDevice1], tone: 6, on: engine
+        ) {
             $0.set("outputs", Self.outputs128())
             $0.set("crosspoints", .array([Self.cross(0, 99, 0)]))
         }
@@ -1230,6 +1232,37 @@ final class InspectorLevelsTests: XCTestCase {
         showCue(Self.fade)
         vc.fadePreviewButton.performClick(nil)
         await assertEventually { self.store.document?.liveFadePreview == true }
+        let p = vc.fadeLevels
+        p.select(.master)
+        type(p, "-20")
+        await assertEventually { self.modelKind(Self.fade)?["levels"]?["master_db"] == .double(-20) }
+        showCue(Self.intro)
+        let quieter = try await heard(Self.intro, channel: 99)
+        XCTAssertEqual(Double(quieter.device / before.device), 0.1, accuracy: 0.02, "20 dB down where it is heard")
+        XCTAssertEqual(Double(quieter.meter / before.meter), 0.1, accuracy: 0.02, "and on the target's meter")
+        XCTAssertNotEqual(store.cueStates[Self.fade]?.state, .running, "the Fade did not run")
+    }
+
+    /// #938 flow "Preview on via OSC, the operator edits a Fade cue's level in the inspector": a remote
+    /// turns live fade preview on with the toggle address, the Fade's Preview button shows it on, and a
+    /// level typed in the Fade's Levels tab is heard on the playing target at once, as when the menu
+    /// turned it on; the Fade itself does not run.
+    func testPreviewOnViaOscTheOperatorEditsAFadeLevelInTheInspectorAndTheTargetPlaysTheEditLive() async throws {
+        let engine = try await TestEngine.start(osc: true)
+        defer { engine.stop() }
+        try await reopenForLivePreview(on: engine)
+        await aimFadeAtIntro()
+        showCue(Self.intro)
+        showMeters(vc.audioLevels)
+        guard case .success = await store.transport(.start(cue: Self.intro)) else { return XCTFail("start") }
+        let before = try await heard(Self.intro, channel: 99)
+        XCTAssertGreaterThan(before.device, 0.01, "the tone is heard")
+        let port = try await store.listenOnOwnOscPort()
+        let remote = try XCTUnwrap(OscTcpClient(port: port))
+        remote.send("/toggleLiveFadePreview")
+        await assertEventually("the remote turned preview on") { self.store.document?.liveFadePreview == true }
+        showCue(Self.fade)
+        XCTAssertEqual(vc.fadePreviewButton.accessibilityValue() as? String, "1", "the Preview button shows it on")
         let p = vc.fadeLevels
         p.select(.master)
         type(p, "-20")
@@ -2153,6 +2186,56 @@ final class InspectorLevelsTests: XCTestCase {
         let levels = lastKind?["levels"]
         XCTAssertEqual(levels?["master_db"], .double(-4))
         XCTAssertEqual(levels?["output_db"], .array([.double(0), .double(0)]))
+    }
+
+    private func toolsItem(_ key: String) throws -> NSMenuItem {
+        let tools = try XCTUnwrap(
+            MainMenu.make().bar.items.compactMap(\.submenu).first { $0.title == loc("menu.tools") })
+        return try XCTUnwrap(tools.items.first { $0.title == loc(key) })
+    }
+
+    /// Flow "Set audio levels from target, from the Tools menu": the item has its key; with a Fade of an
+    /// Audio cue selected the Fade's levels take the target's with no sheet; it is off for anything else
+    /// and in Show Mode's lock.
+    func testTakeLevelsFromTargetIsAToolsItemThatAppliesToAFadeOfASoundCue() async throws {
+        let item = try toolsItem("menu.tools.takeLevels")
+        XCTAssertEqual(item.keyEquivalent, "t")
+        XCTAssertEqual(item.keyEquivalentModifierMask, [.command, .shift])
+        vc.setSelection([Self.intro])
+        type(vc.audioLevels, "-4")
+        await assertEventually { self.modelKind(Self.intro)?["levels"]?["master_db"] == .double(-4) }
+        XCTAssertFalse(vc.canSetFadeLevelsFromTarget, "an Audio cue is not a Fade")
+        vc.setSelection([Self.fade])
+        XCTAssertTrue(vc.canSetFadeLevelsFromTarget)
+        let before = sent.count
+        vc.setFadeLevelsFromTarget()
+        await assertEventually { self.sent.count == before + 1 }
+        XCTAssertEqual(lastKind?["levels"]?["master_db"], .double(-4))
+        vc.isLocked = true
+        XCTAssertFalse(vc.canSetFadeLevelsFromTarget, "Show Mode locks it")
+    }
+
+    /// Flows "Routed mark on the Levels tab title" and "... drawn in a narrow inspector": a crosspoint raised
+    /// from silence away from the default routing marks the title; putting it back removes it; the main
+    /// level alone never marks; the mark sits in the padding, clear of the label, at the narrowest width.
+    func testTheLevelsTabIsMarkedWhileRoutingGoesBeyondTheDefault() async throws {
+        vc.setSelection([Self.intro])
+        let tab = try XCTUnwrap(vc.tabBar.buttons.first { $0.tabID == "levels" })
+        XCTAssertFalse(tab.isMarked, "the default routing")
+        type(vc.audioLevels, "-4")
+        await assertEventually { self.modelKind(Self.intro)?["levels"]?["master_db"] == .double(-4) }
+        XCTAssertFalse(tab.isMarked, "the main level alone never shows it")
+        vc.audioLevels.select(.cross(input: 0, output: 1))
+        type(vc.audioLevels, "-6")
+        await assertEventually("marked") { self.vc.tabBar.buttons.first { $0.tabID == "levels" }?.isMarked == true }
+        window.setContentSize(NSSize(width: 520, height: 240))
+        vc.view.layoutSubtreeIfNeeded()
+        let marked = try XCTUnwrap(vc.tabBar.buttons.first { $0.tabID == "levels" })
+        XCTAssertGreaterThanOrEqual(InspectorTabButton.padding, InspectorTabButton.markSize, "clear of the label")
+        XCTAssertLessThanOrEqual(marked.frame.maxX, vc.tabBar.scroll.documentView?.frame.width ?? 0)
+        vc.audioLevels.select(.cross(input: 0, output: 1))
+        type(vc.audioLevels, "-inf")
+        await assertEventually("unmarked") { self.vc.tabBar.buttons.first { $0.tabID == "levels" }?.isMarked == false }
     }
 
     func testFadeControlsLockedInShowMode() async throws {

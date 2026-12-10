@@ -3,10 +3,10 @@
 //! Rolling backups (NFR-06): file naming and which old backups to delete. Times are passed in
 //! as milliseconds since the Unix epoch (UTC); listing and deleting files is the engine's job.
 
-/// Default number of backups kept per workspace.
-pub const DEFAULT_BACKUP_KEEP: u32 = 20;
-/// Largest `keep` accepted from settings.
-pub const MAX_BACKUP_KEEP: u32 = 1000;
+/// Backups kept from the last hour; older ones thin out to one per hour, then one per day.
+pub const KEEP_LAST_HOUR: usize = 20;
+const MS_PER_MINUTE: i64 = 60_000;
+const MS_PER_HOUR: i64 = 3_600_000;
 
 const EXTENSION: &str = ".openlab";
 const MS_PER_DAY: i64 = 86_400_000;
@@ -58,23 +58,53 @@ pub fn parse_backup_name(name: &str) -> Option<i64> {
     (backup_file_name(ms) == name).then_some(ms)
 }
 
-/// Which of `names` to delete so that only the `keep` newest backups remain. Names that are not
-/// backups (anything [`parse_backup_name`] rejects) are never selected, so a user's own files
-/// in the folder are safe. The result is oldest first, without duplicates.
-pub fn select_backups_to_delete(names: &[String], keep: usize) -> Vec<String> {
+/// Which of `names` a rotation at `now_ms` deletes (QLab 5 rotates backups: manual pp. 100-101):
+/// of backups made in one minute only the newest stays; of those under an hour old the newest
+/// [`KEEP_LAST_HOUR`] stay; of those up to a day old the newest of each clock hour stays; of older
+/// ones the newest of each UTC day. Names that are not backups (anything [`parse_backup_name`]
+/// rejects) are never selected, so a user's own files in the folder are safe. A backup dated
+/// after `now_ms` (a clock stepped back) counts as new. The result is oldest first, without
+/// duplicates.
+pub fn select_backups_to_rotate(names: &[String], now_ms: i64) -> Vec<String> {
     let mut backups: Vec<(i64, &String)> = names
         .iter()
         .filter_map(|name| parse_backup_name(name).map(|ms| (ms, name)))
         .collect();
-    // Names are unique per time, so sorting by time orders them; dedup handles a repeated name.
-    backups.sort();
+    // Newest first; names are unique per time, so sorting by time orders them.
+    backups.sort_by(|a, b| b.cmp(a));
     backups.dedup();
-    let excess = backups.len().saturating_sub(keep);
-    backups
-        .into_iter()
-        .take(excess)
-        .map(|(_, name)| name.clone())
-        .collect()
+    let mut doomed = Vec::new();
+    let mut last_minute = None;
+    let mut last_hour_kept = 0;
+    let mut last_bucket = None;
+    for (ms, name) in backups {
+        let minute = ms.div_euclid(MS_PER_MINUTE);
+        if last_minute == Some(minute) {
+            doomed.push(name.clone());
+            continue;
+        }
+        last_minute = Some(minute);
+        let age = now_ms.saturating_sub(ms);
+        let keep = if age < MS_PER_HOUR {
+            last_hour_kept += 1;
+            last_hour_kept <= KEEP_LAST_HOUR
+        } else {
+            // A bucket is a clock hour for the first day, a UTC day beyond.
+            let bucket = if age < MS_PER_DAY {
+                (1, ms.div_euclid(MS_PER_HOUR))
+            } else {
+                (2, ms.div_euclid(MS_PER_DAY))
+            };
+            let fresh = last_bucket != Some(bucket);
+            last_bucket = Some(bucket);
+            fresh
+        };
+        if !keep {
+            doomed.push(name.clone());
+        }
+    }
+    doomed.reverse();
+    doomed
 }
 
 // Howard Hinnant's civil-date algorithms (public domain), on days since 1970-01-01.
@@ -170,27 +200,81 @@ mod tests {
         }
     }
 
+    const MIN: i64 = 60_000;
+    const HOUR: i64 = 3_600_000;
+    const DAY: i64 = 86_400_000;
+
     #[test]
-    fn keeps_exactly_the_newest() {
-        let all: Vec<String> = (0..25).map(|i| backup_file_name(i * 1000)).collect();
-        let doomed = select_backups_to_delete(&all, 20);
-        assert_eq!(doomed, all[..5].to_vec());
+    fn the_newest_twenty_of_the_last_hour_stay() {
+        let now = 10 * DAY;
+        // 30 backups, one every 100 s: the last 50 minutes.
+        let all: Vec<String> = (0..30)
+            .map(|i| backup_file_name(now - i * 100_000))
+            .collect();
+        let doomed = select_backups_to_rotate(&all, now);
+        assert_eq!(doomed.len(), 10);
+        // The ten oldest go, oldest first.
+        let mut expect: Vec<String> = all[20..].to_vec();
+        expect.reverse();
+        assert_eq!(doomed, expect);
         // Input order does not matter.
         let mut shuffled = all.clone();
         shuffled.reverse();
-        assert_eq!(select_backups_to_delete(&shuffled, 20), all[..5].to_vec());
-        assert!(select_backups_to_delete(&all, 25).is_empty());
-        assert!(select_backups_to_delete(&all, 100).is_empty());
-        assert_eq!(select_backups_to_delete(&all, 0).len(), 25);
+        assert_eq!(select_backups_to_rotate(&shuffled, now), doomed);
+    }
+
+    #[test]
+    fn older_backups_thin_to_one_per_hour_then_one_per_day() {
+        let now = 10 * DAY + 12 * HOUR + 30 * MIN;
+        let at = |age: i64| backup_file_name(now - age);
+        // Same clock hour, 2 h ago: the newest stays.
+        let hour_a = [
+            at(2 * HOUR + 31 * MIN),
+            at(2 * HOUR + 40 * MIN),
+            at(2 * HOUR + 50 * MIN),
+        ];
+        // Another hour.
+        let hour_b = [at(5 * HOUR + 31 * MIN), at(5 * HOUR + 45 * MIN)];
+        // Two days ago, three backups on the same UTC day, and one on the day before.
+        let day_a = [
+            at(2 * DAY + HOUR),
+            at(2 * DAY + 3 * HOUR),
+            at(2 * DAY + 5 * HOUR),
+        ];
+        let day_b = [at(3 * DAY + HOUR)];
+        let all: Vec<String> = [&hour_a[..], &hour_b[..], &day_a[..], &day_b[..]].concat();
+        let doomed = select_backups_to_rotate(&all, now);
+        let kept: Vec<&String> = all.iter().filter(|n| !doomed.contains(n)).collect();
+        assert_eq!(kept.len(), 4, "kept {kept:?}");
+        // The newest of each bucket: index 0 has the smallest age.
+        assert!(kept.contains(&&hour_a[0]) && kept.contains(&&hour_b[0]));
+        assert!(kept.contains(&&day_a[0]) && kept.contains(&&day_b[0]));
+    }
+
+    #[test]
+    fn two_backups_in_one_minute_leave_the_later_one() {
+        let now = 5 * DAY;
+        let early = backup_file_name(now - 10_000);
+        let late = backup_file_name(now - 2_000);
+        let doomed = select_backups_to_rotate(&[early.clone(), late], now);
+        assert_eq!(doomed, vec![early]);
+    }
+
+    #[test]
+    fn a_backup_from_the_future_counts_as_new() {
+        let now = 5 * DAY;
+        let future = backup_file_name(now + 3 * HOUR);
+        let past = backup_file_name(now - 10 * MIN);
+        assert!(select_backups_to_rotate(&[future, past], now).is_empty());
     }
 
     #[test]
     fn odd_names_are_left_alone() {
+        let now = 9 * DAY;
         let mut list = names(&["readme.txt", ".DS_Store", "ünï.openlab", "x.openlab.tmp"]);
-        list.extend((0..3).map(|i| backup_file_name(i * 1000)));
-        list.push(backup_file_name(1000)); // repeated
-        let doomed = select_backups_to_delete(&list, 2);
-        assert_eq!(doomed, vec![backup_file_name(0)]);
-        assert!(select_backups_to_delete(&[], 5).is_empty());
+        list.extend((0..3).map(|i| backup_file_name(now - i * 2 * MIN)));
+        list.push(backup_file_name(now)); // repeated
+        assert!(select_backups_to_rotate(&list, now).is_empty());
+        assert!(select_backups_to_rotate(&[], now).is_empty());
     }
 }

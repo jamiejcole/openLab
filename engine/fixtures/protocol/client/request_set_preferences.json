@@ -1,0 +1,10 @@
+{
+  "type": "request",
+  "id": 69,
+  "request": {
+    "type": "set_preferences",
+    "autosave_interval": 5,
+    "log_level": 2,
+    "duplicate_osc_ms": 0
+  }
+}

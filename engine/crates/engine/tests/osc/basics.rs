@@ -2775,6 +2775,42 @@ fn the_repeat_memory_is_bounded() {
     assert!(dedupe.is_empty());
 }
 
+/// Flow "Duplicate OSC interval preference", on the virtual clock: at the default 100 ms a repeat
+/// 50 ms later is dropped; at 0 it is handled; at 500 ms one 300 ms later is dropped and one
+/// 600 ms later is handled.
+#[test]
+fn the_duplicate_interval_decides_which_repeats_are_dropped() {
+    use openlab_engine::osc::Dedupe;
+    let peer = Peer::Udp(ip_n(1));
+    let ms = Duration::from_millis;
+    let mut dedupe = Dedupe::default();
+    assert!(!dedupe.is_duplicate(peer, ms(0), b"/cue/1/start"));
+    assert!(
+        dedupe.is_duplicate(peer, ms(50), b"/cue/1/start"),
+        "default drops 50 ms"
+    );
+    assert!(
+        !dedupe.is_duplicate(peer, ms(150), b"/cue/1/start"),
+        "150 ms is past it"
+    );
+    dedupe.set_window(Duration::ZERO);
+    assert!(!dedupe.is_duplicate(peer, ms(200), b"/cue/1/start"));
+    assert!(
+        !dedupe.is_duplicate(peer, ms(250), b"/cue/1/start"),
+        "0 drops nothing"
+    );
+    dedupe.set_window(ms(500));
+    assert!(!dedupe.is_duplicate(peer, ms(1000), b"/cue/1/start"));
+    assert!(
+        dedupe.is_duplicate(peer, ms(1300), b"/cue/1/start"),
+        "500 drops 300 ms"
+    );
+    assert!(
+        !dedupe.is_duplicate(peer, ms(1600), b"/cue/1/start"),
+        "600 ms later it is handled"
+    );
+}
+
 // 12. Limits
 
 #[test]

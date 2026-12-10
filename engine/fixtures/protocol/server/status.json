@@ -36,6 +36,7 @@
     ],
     "log_dropped": 0,
     "log_seq": 42,
-    "network_output_disabled": false
+    "network_output_disabled": false,
+    "timecode_output_disabled": false
   }
 }
