@@ -27,6 +27,8 @@ final class CueRowView: NSTableRowView {
     var tint: NSColor? { didSet { if tint != oldValue { needsDisplay = true } } }
     /// Tools > Highlight Related Cues: this cue targets, or is targeted by, a selected cue.
     var isRelated = false { didSet { if isRelated != oldValue { needsDisplay = true } } }
+    /// Find's match (the bar is up and this cue contains the text): a yellow tint.
+    var isFound = false { didSet { if isFound != oldValue { needsDisplay = true } } }
     var isPlayhead = false { didSet { if isPlayhead != oldValue { needsDisplay = true } } }
     /// Disarmed or skipped: drawn over the colour, and over the highlight of a selected row.
     var pattern: RowPattern? { didSet { if pattern != oldValue { needsDisplay = true } } }
@@ -35,6 +37,8 @@ final class CueRowView: NSTableRowView {
     static let pointerWidth: CGFloat = 10
     /// The grey of a related cue: apart from the selection's accent and a cue colour's tint.
     static let relatedColour = NSColor.systemGray.withAlphaComponent(0.4)
+    /// The yellow of a Find match: apart from the related grey and the selection's accent.
+    static let foundColour = NSColor.systemYellow.withAlphaComponent(0.45)
     /// The distance between a pattern's lines.
     static let patternPitch: CGFloat = 8
 
@@ -44,8 +48,9 @@ final class CueRowView: NSTableRowView {
             tint.withAlphaComponent(0.22).setFill()
             bounds.fill()
         }
-        if isRelated && !isSelected {
-            Self.relatedColour.setFill()
+        // A cue Find matched is yellow whether or not it is also related; a selected row is neither.
+        if !isSelected, isFound || isRelated {
+            (isFound ? Self.foundColour : Self.relatedColour).setFill()
             bounds.fill()
         }
         if !isSelected {
@@ -569,6 +574,8 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
         }
     }
     var relatedIDs: Set<ModelID> = []
+    /// The cues Find matched, drawn yellow while its bar is up (`setFound`).
+    var foundIDs: Set<ModelID> = []
     var highlightLoaded = false
     /// Internal so a test can detach it and deliver changes in a chosen order.
     var sub: AnyCancellable?
@@ -1677,6 +1684,7 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
         view.tint = CueKindStyle.colours[colour]?.tint
         view.pattern = RowPattern.of(node.cue)
         view.isRelated = highlightRelated && relatedIDs.contains(node.id)
+        view.isFound = foundIDs.contains(node.id)
         view.isPlayhead = isPlayheadRow(node.id)
         view.boxes = boxParts(node)
     }

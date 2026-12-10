@@ -72,6 +72,18 @@ extension CueListViewController {
         }
     }
 
+    /// Find's matches, drawn yellow (the colour QLab gives Find, told from the grey of related cues); empty
+    /// when the bar closes.
+    func setFound(_ ids: [ModelID]) {
+        let found = Set(ids)
+        guard found != foundIDs else { return }
+        foundIDs = found
+        outlineView.enumerateAvailableRowViews { view, row in
+            guard let view = view as? CueRowView, let node = outlineView.item(atRow: row) as? CueNode else { return }
+            view.isFound = found.contains(node.id)
+        }
+    }
+
     // MARK: Shuffle a Playlist group
 
     /// The one selected cue when it is a Playlist group, for Tools > Shuffle Order of Cues in Group.

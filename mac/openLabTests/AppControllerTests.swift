@@ -951,6 +951,115 @@ final class AppControllerTests: XCTestCase {
         let typed = try keyEvent(">", .shift)
         XCTAssertTrue(app.handleKeyDown(typed) === typed)
         XCTAssertFalse(open())
+        // The list's own name and number cells, with the group closed then open: the keys type.
+        for column in ["name", "number"] {
+            for opened in [false, true] {
+                if opened { list.outlineView.expandItem(group) } else { list.outlineView.collapseItem(group) }
+                XCTAssertTrue(window.makeFirstResponder(list.outlineView))
+                XCTAssertTrue(list.beginCellEdit(group.id, column: column), column)
+                let editor = try XCTUnwrap(window.firstResponder as? NSTextView, "the \(column) cell's field editor")
+                let original = editor.string
+                editor.string = ""
+                for char in [">", "<"] {
+                    let event = try keyEvent(char, .shift)
+                    XCTAssertTrue(app.handleKeyDown(event) === event, "\(char) is left for the \(column) cell")
+                    editor.keyDown(with: event)
+                }
+                XCTAssertEqual(editor.string, "><", "the \(column) cell took both characters")
+                XCTAssertEqual(open(), opened, "no group opened or closed while \(column) was typed")
+                XCTAssertGreaterThanOrEqual(list.outlineView.row(forItem: group), 0)
+                editor.string = original
+                window.makeFirstResponder(list.outlineView)  // ends the edit with nothing changed
+            }
+        }
+    }
+
+    /// Flow: the Tools menu's three group and file items follow the selection: Shuffle for one Playlist group
+    /// only, Open Target File for one Audio or Video cue (shown but off with its file missing, nothing
+    /// opens), Highlight Related Cues for any; in Show Mode all three are off.
+    func testFlowToolsGroupItemsShowAndEnableBySelectionAndShowMode() async throws {
+        keyDoc = "1"
+        let delegate = AppDelegate()
+        delegate.appController = app
+        let wc = try XCTUnwrap(app.windows["1"])
+        let list = wc.cueList
+        let highlight = try menuItem(#selector(AppDelegate.toggleHighlightRelatedCues(_:)))
+        let shuffle = try menuItem(#selector(AppDelegate.shuffleGroupOrder(_:)))
+        let open = try menuItem(#selector(AppDelegate.openTargetFileExternally(_:)))
+        var opened: [URL] = []
+        list.opener = { opened.append($0) }
+        func problems(_ cue: ModelID, _ list: String) throws {
+            let store = wc.store
+            _ = store.receive(
+                try ServerMessage.decode(
+                    #"{"type":"runtime","seq":\#(store.runtimeSeq + 1),"changes":[{"type":"problems","cue":"\#(cue)","problems":\#(list)}]}"#
+                ))
+        }
+        func state() -> String {
+            [highlight, shuffle, open].map { item -> String in
+                let on = delegate.validateMenuItem(item)
+                return (item.isHidden ? "hidden" : on ? "on" : "off")
+            }.joined(separator: " ")
+        }
+        // A Fade: no file, no group.
+        list.select([fade])
+        XCTAssertEqual(state(), "on hidden hidden")
+        // An Audio cue whose file is there, then missing, then there again.
+        list.select([intro])
+        try problems(intro, "[]")
+        XCTAssertEqual(state(), "on hidden on")
+        delegate.openTargetFileExternally(open)
+        XCTAssertEqual(opened.count, 1, "the file goes to the system's opener")
+        try problems(intro, #"[{"type":"media_missing","media":"media/a.wav"}]"#)
+        XCTAssertEqual(state(), "on hidden off", "shown, off: its file is missing")
+        delegate.openTargetFileExternally(open)
+        XCTAssertEqual(opened.count, 1, "nothing opens for a missing file")
+        try problems(intro, "[]")
+        list.select([intro, fade])
+        XCTAssertEqual(state(), "on hidden hidden", "one cue at a time")
+        // A group: Shuffle only once it is a Playlist.
+        let group = try XCTUnwrap(list.roots.first { $0.isGroup }).id
+        list.select([group])
+        XCTAssertEqual(state(), "on hidden hidden", "a Timeline group has no shuffle")
+        wc.inspector.setSelection([group])
+        let playlist = try XCTUnwrap(
+            wc.inspector.groupModeRadios[
+                try XCTUnwrap(InspectorViewController.groupModes.firstIndex(of: "playlist"))] as NSButton?)
+        playlist.performClick(nil)
+        await assertEventually("the group is a Playlist") {
+            wc.store.model?.cue(group)?.raw["kind"]?["mode"]?["type"]?.stringValue == "playlist"
+        }
+        XCTAssertEqual(state(), "on on hidden")
+        // Show Mode: the three are off; a Playlist's and an Audio cue's items stay where they are shown.
+        wc.setShowMode(true)
+        XCTAssertEqual(state(), "off off hidden")
+        list.select([intro])
+        XCTAssertEqual(state(), "off hidden off")
+        wc.setShowMode(false)
+        XCTAssertEqual(state(), "on hidden on", "Edit Mode again: on")
+    }
+
+    /// Flow: Find's matches are drawn yellow while its bar is up, apart from the grey of related cues, and the
+    /// yellow goes when the bar closes.
+    func testFlowFindMatchesAreYellowWhileTheBarIsUpAndRelatedGreyStaysApart() async throws {
+        keyDoc = "1"
+        let wc = try XCTUnwrap(app.windows["1"])
+        let list = wc.cueList
+        func view(_ id: ModelID) throws -> CueRowView {
+            let row = list.outlineView.row(forItem: try XCTUnwrap(list.node(id)))
+            return try XCTUnwrap(list.outlineView.rowView(atRow: row, makeIfNecessary: true) as? CueRowView)
+        }
+        list.toggleHighlightRelated()
+        addTeardownBlock { if list.highlightRelated { list.toggleHighlightRelated() } }
+        list.select([fade])
+        wc.openFind()
+        wc.setFindQuery("Intro")
+        XCTAssertTrue(wc.find.matches.contains(intro))
+        XCTAssertTrue(try view(intro).isFound, "the match is yellow")
+        XCTAssertTrue(try view(intro).isRelated, "and still the Fade's target")
+        wc.closeFind()
+        XCTAssertFalse(try view(intro).isFound, "Done clears the yellow")
+        XCTAssertTrue(try view(intro).isRelated, "the grey stays")
     }
 
     func testEscStaysPanicNotStopAll() async throws {

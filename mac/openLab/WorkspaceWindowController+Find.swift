@@ -62,6 +62,7 @@ extension WorkspaceWindowController {
         let hadFocus = findBar.fieldHasFocus || (window?.firstResponder as? NSView)?.isDescendant(of: findBar) == true
         let hidden = find.toolbarWasHidden
         find = FindState()
+        cueList.setFound([])
         findBar.clear()
         findBar.isHidden = true
         cueToolbar.isHidden = hidden
@@ -90,6 +91,7 @@ extension WorkspaceWindowController {
         find.countScan()
         find.matches = CueFinder.matches(find.query, in: cueList.roots, shownName: { cueList.shownName($0) })
         if let id = find.currentID, !find.matches.contains(id) { find.currentID = nil }
+        cueList.setFound(find.matches)
         findBar.setCount(
             found: find.matches.count, current: find.currentIndex,
             searching: !find.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)

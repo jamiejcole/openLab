@@ -396,6 +396,70 @@ final class GroupBoxesTests: XCTestCase {
         XCTAssertFalse(UserDefaults.standard.bool(forKey: key))
     }
 
+    /// Flow: Highlight Related Cues with a Find match and a selected cue on screen: the selected, grey related and
+    /// yellow Find rows are three different drawings, and a target inside a closed group is not tinted until
+    /// the group opens.
+    func testFlowRelatedGreyFindYellowAndSelectionAreToldApartAndAClosedGroupsTargetIsNotTinted() async throws {
+        let h = try await H()
+        let w = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 1000, height: 600), styleMask: [.titled], backing: .buffered,
+            defer: false)
+        w.isReleasedWhenClosed = false
+        w.appearance = NSAppearance(named: .aqua)
+        w.contentView = h.vc.view
+        window = w
+        w.layoutIfNeeded()
+        let key = "highlightRelatedCues.\(try XCTUnwrap(h.store.model?.id).raw)"
+        UserDefaults.standard.removeObject(forKey: key)
+        addTeardownBlock { UserDefaults.standard.removeObject(forKey: key) }
+        func rowView(_ id: ModelID) throws -> CueRowView {
+            let r = h.spy.row(forItem: h.vc.node(id))
+            return try XCTUnwrap(h.spy.rowView(atRow: r, makeIfNecessary: true) as? CueRowView, "row of \(id)")
+        }
+        /// The row's background at its right end, where no text or box is drawn.
+        func background(_ id: ModelID) throws -> NSColor {
+            let view = try rowView(id)
+            let rep = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+            view.cacheDisplay(in: view.bounds, to: rep)
+            return try XCTUnwrap(rep.colorAt(x: rep.pixelsWide - 4, y: rep.pixelsHigh / 2)?.usingColorSpace(.sRGB))
+        }
+        func rgb(_ c: NSColor) -> (CGFloat, CGFloat, CGFloat) { (c.redComponent, c.greenComponent, c.blueComponent) }
+        h.vc.toggleHighlightRelated()
+        h.vc.select([H.fade])
+        h.spy.expandItem(h.vc.node(H.group))
+        // The selected Fade, its target Intro (grey) and Door slam inside the group (a Find match).
+        h.vc.setFound([H.door])
+        XCTAssertTrue(try rowView(H.intro).isRelated)
+        XCTAssertFalse(try rowView(H.intro).isFound)
+        XCTAssertTrue(try rowView(H.door).isFound)
+        XCTAssertFalse(try rowView(H.fade).isFound, "a selected row is not Find yellow")
+        let (related, found, plain) = (try background(H.intro), try background(H.door), try background(H.rain))
+        let yellow = rgb(found)
+        XCTAssertTrue(yellow.0 > 0.7 && yellow.1 > 0.7 && yellow.2 < yellow.0 - 0.15, "Find is yellow: \(yellow)")
+        let grey = rgb(related)
+        XCTAssertLessThan(abs(grey.0 - grey.1) + abs(grey.1 - grey.2), 0.08, "the related cue is grey: \(grey)")
+        XCTAssertGreaterThan(abs(grey.0 - rgb(plain).0) + abs(grey.1 - rgb(plain).1), 0.02)
+        XCTAssertNotEqual(NSColor.selectedContentBackgroundColor.usingColorSpace(.sRGB), CueRowView.foundColour)
+        XCTAssertNotEqual(CueRowView.relatedColour, CueRowView.foundColour)
+        h.vc.setFound([])
+        XCTAssertFalse(try rowView(H.door).isFound, "Find closed: no yellow")
+        // A cue that targets a cue inside the closed group: the target has no row, and nothing else is grey.
+        let aimed: ModelID = "00000000-0000-0000-0000-0000000000f1"
+        var kind = try XCTUnwrap(h.vc.node(H.fade)?.cue.raw["kind"])
+        kind.set("target", .string(H.door.raw))
+        try h.change(upserts: [try H.upsertJSON(h.cue(aimed.raw, "Aimed", kind: kind), index: 5)])
+        h.spy.collapseItem(h.vc.node(H.group))
+        h.vc.select([aimed])
+        XCTAssertLessThan(h.spy.row(forItem: h.vc.node(H.door)), 0, "the target is hidden")
+        XCTAssertTrue(h.vc.relatedIDs.contains(H.door))
+        for row in 0..<h.spy.numberOfRows {
+            let view = try XCTUnwrap(h.spy.rowView(atRow: row, makeIfNecessary: true) as? CueRowView)
+            XCTAssertFalse(view.isRelated, "row \(row): nothing visible is tinted")
+        }
+        h.spy.expandItem(h.vc.node(H.group))
+        XCTAssertTrue(try rowView(H.door).isRelated, "opening the group shows its target tinted")
+    }
+
     /// Flow: a Playlist group selected, Shuffle Order of Cues in Group puts its children in another order, one
     /// undo step brings the old order back; the item is there for a Playlist group and no other cue.
     func testFlowShuffleOrderReordersAPlaylistsChildrenAndUndoRestoresThem() async throws {
