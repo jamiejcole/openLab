@@ -67,6 +67,8 @@ impl CueEngine {
             },
             _ => return,
         };
+        // This run is the one a revert undoes from now on, whatever it moves.
+        self.reverts.remove(&cue);
         // Until a path is followed (below) a looping Fade ends after one pass like any other, so
         // one whose target is gone, not running or not a picture never runs for ever.
         if let Some(Slot::Active(run)) = self.slots.get_mut(&cue)
@@ -213,6 +215,7 @@ impl CueEngine {
                     param,
                     Level {
                         owner: Some((cue, seq)),
+                        cause: Some((cue, seq)),
                         from,
                         to: gain,
                         start,
@@ -256,6 +259,7 @@ impl CueEngine {
                 // Drawn as sent: a picture has no de-zipper, 0 frames is at once.
                 let level = Level {
                     owner: Some((cue, seq)),
+                    cause: Some((cue, seq)),
                     from,
                     to,
                     start,
@@ -299,6 +303,7 @@ impl CueEngine {
         if fade.targets.is_empty() {
             cx.warn(EngineWarning::TargetNotRunning { cue, target });
         }
+        self.note_revert(cue, seq, &fade.ramps);
         if let Some(Slot::Active(run)) = self.slots.get_mut(&cue) {
             run.fade = Some(fade);
             if follows_path
@@ -404,6 +409,7 @@ impl CueEngine {
             *level = Level {
                 turn: level.turn,
                 path,
+                cause: level.cause,
                 ..Level::held(gain, when, keep.then_some((cue, seq)))
             };
             let ramp = Action::Ramp {
@@ -504,6 +510,7 @@ impl CueEngine {
             let from = level.value(start);
             *level = Level {
                 owner: Some((cue, seq)),
+                cause: level.cause,
                 from,
                 to: gain,
                 start,

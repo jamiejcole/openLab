@@ -218,6 +218,7 @@ impl CueEngine {
                 level::heard(start, frames, &curve, 0, self.config.sample_rate().get());
             let level = Level {
                 owner: Some((cue, seq)),
+                cause: None,
                 from,
                 to: gain,
                 start,
@@ -341,6 +342,7 @@ impl CueEngine {
             let (heard_frames, heard_curve) = level::heard(start, frames, curve, 0, rate);
             *level = Level {
                 owner: Some((cue, seq)),
+                cause: None,
                 from,
                 to: gain,
                 start,

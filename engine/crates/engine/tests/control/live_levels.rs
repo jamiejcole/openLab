@@ -187,6 +187,7 @@ fn master_fade(n: u128, target: u128, frames: u64, db: f64) -> openlab_core::Cue
             duration: secs(frames),
             curve: openlab_core::FadeCueCurve::like(FadeCurve::Linear),
             levels: FadeLevels {
+                gangs: Box::default(),
                 master_db: Some(db),
                 output_db: vec![],
                 crosspoints: vec![],
@@ -232,6 +233,52 @@ fn a_master_edit_during_a_fade_ends_the_fade_and_is_heard() {
     let x = s.channel(0);
     assert!(x[at + EDIT..].iter().all(|&v| v == 0.0));
     assert!(max_jump(&x[at - 100..]) <= ramp_step(LEVEL, 0.0));
+}
+
+/// Flow "Revert fade action restores only what the Fade changed", heard: a Fade takes the main
+/// level to -20 dB and the crosspoint to -10 dB; afterwards the operator moves the output to
+/// -6 dB by hand; Revert Fade Action brings the main level and the crosspoint back over the edit
+/// ramp, without a click, and the output stays at -6 dB. The show is not edited.
+#[test]
+fn revert_fade_action_is_heard_putting_back_only_what_the_fade_changed() {
+    let mut fade = master_fade(2, 1, 800, -20.0);
+    if let CueKind::Fade { levels, .. } = &mut fade.kind {
+        levels.crosspoints = vec![openlab_core::FadeCrosspoint {
+            input: 0,
+            output: 0,
+            db: -10.0,
+        }];
+    }
+    let mut s = long_show(vec![fade]);
+    start(&mut s, 1);
+    s.run(800);
+    start(&mut s, 2);
+    s.run(1600);
+    assert_eq!(s.control().engine().state(id(2)), CueState::Idle);
+    let faded = LEVEL * db_to_gain(-30.0);
+    assert!(near(*s.channel(0).last().unwrap(), faded));
+    let edit = set_levels(&mut s, 1, |l| l.outputs[0].db = -6.0);
+    s.run(800);
+    let by_hand = faded * db_to_gain(-6.0);
+    assert!(
+        near(*s.channel(0).last().unwrap(), by_hand),
+        "the edit is heard"
+    );
+    let saved = s.control().workspace().clone();
+    let at = s.now() as usize;
+    s.transport(TransportAction::RevertFade { cue: id(2) });
+    s.run(800);
+    let back = LEVEL * db_to_gain(-6.0);
+    let x = s.channel(0);
+    assert!(
+        x[at + EDIT..].iter().all(|&v| near(v, back)),
+        "main and crosspoint back, output kept"
+    );
+    // Two gains ramp together, so their product's steepest step is up to twice one ramp's; a
+    // click would be the whole move in one sample.
+    assert!(max_jump(&x[edit + EDIT..]) <= 2.0 * ramp_step(by_hand, back));
+    assert_eq!(*s.control().workspace(), saved, "nothing edited");
+    assert_eq!(s.control().engine().state(id(1)), CueState::Running);
 }
 
 /// Sets the live fade preview of the show's workspace.
@@ -895,6 +942,7 @@ fn a_faded_output_keeps_the_fade_level_when_its_patch_adds_it() {
             duration: secs(400),
             curve: openlab_core::FadeCueCurve::like(FadeCurve::Linear),
             levels: FadeLevels {
+                gangs: Box::default(),
                 master_db: None,
                 output_db: vec![None, Some(-6.0)],
                 crosspoints: vec![],
@@ -936,6 +984,7 @@ fn a_fade_brings_up_an_output_of_the_patch_the_cues_levels_do_not_list() {
             duration: secs(400),
             curve: openlab_core::FadeCueCurve::like(FadeCurve::Linear),
             levels: FadeLevels {
+                gangs: Box::default(),
                 master_db: None,
                 output_db: vec![None, Some(-6.0)],
                 crosspoints: vec![],
@@ -1224,6 +1273,7 @@ fn a_boost_never_takes_a_rendered_sample_past_the_workspace_maximum_nor_steps() 
             duration: 0.2,
             curve: openlab_core::FadeCueCurve::like(FadeCurve::Linear),
             levels: FadeLevels {
+                gangs: Box::default(),
                 master_db: Some(12.0),
                 output_db: vec![],
                 crosspoints: vec![],

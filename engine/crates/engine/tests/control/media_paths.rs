@@ -228,6 +228,7 @@ fn clipboard() -> Vec<openlab_core::Cue> {
             duration: 1.0,
             curve: openlab_core::FadeCueCurve::like(openlab_core::FadeCurve::Linear),
             levels: openlab_core::FadeLevels {
+                gangs: Box::default(),
                 master_db: None,
                 output_db: vec![],
                 crosspoints: vec![],

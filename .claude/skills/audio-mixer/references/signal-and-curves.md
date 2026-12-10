@@ -64,6 +64,7 @@ out[d]       = dev[d] * global_master(t)
 - Gangs exist only on the control side. `MixerController::ramp_gang(at, voice, members, delta_db, fade)` moves every member by the same dB offset, keeping relative levels.
 - A member at silence stays silent. Results are capped at +24 dB.
 - The member ramps go out as one batch, so the gang moves on one sample.
+- A Fade cue's gangs (`FadeLevels::gangs`) are for editing its levels only: when it runs, its ramps of ganged outputs go out in one `RampSet` with its other ramps on that voice, so they move on one sample.
 
 ## Gain domain and ramp definition (AUD-09, AUD-10)
 Fades interpolate linear amplitude. The perceptual shape comes from the curve, so a fade can start or end at true silence (exactly 0.0) with no minus-infinity special case.

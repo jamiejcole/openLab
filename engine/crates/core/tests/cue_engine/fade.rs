@@ -38,6 +38,7 @@ fn fade_to(
 
 fn master(db: f64) -> FadeLevels {
     FadeLevels {
+        gangs: Box::default(),
         master_db: Some(db),
         output_db: vec![],
         crosspoints: vec![],
@@ -100,6 +101,7 @@ const M: LevelParam = LevelParam::Master;
 #[test]
 fn fade_ramps_the_targets_levels_with_its_curve_and_duration() {
     let levels = FadeLevels {
+        gangs: Box::default(),
         master_db: Some(SILENCE_DB),
         // Output 2 is beyond the target's two outputs: ignored.
         output_db: vec![Some(-6.0), None, Some(-3.0)],
@@ -563,6 +565,7 @@ fn a_fade_on_a_group_fades_its_playing_audio_cues() {
         levels.outputs.truncate(1);
     }
     let fade = FadeLevels {
+        gangs: Box::default(),
         master_db: Some(-6.0),
         output_db: vec![None, Some(-12.0)],
         crosspoints: vec![],
@@ -736,6 +739,7 @@ fn muted_outputs_and_crosspoints_are_not_faded() {
         });
     }
     let fade = FadeLevels {
+        gangs: Box::default(),
         master_db: None,
         output_db: vec![Some(-6.0), Some(-6.0)],
         crosspoints: vec![FadeCrosspoint {
@@ -1042,6 +1046,7 @@ fn a_fade_moves_an_output_of_the_targets_patch_its_levels_do_not_list() {
         output_db[99] = Some(-20.0);
         output_db.push(None);
         FadeLevels {
+            gangs: Box::default(),
             master_db: None,
             output_db,
             crosspoints: vec![
@@ -1102,6 +1107,7 @@ fn patch_fade(n: u128, seconds: f64, levels: PatchFadeLevels) -> Cue {
             duration: seconds,
             curve: FadeCueCurve::like(FadeCurve::Linear),
             levels: FadeLevels {
+                gangs: Box::default(),
                 master_db: None,
                 output_db: vec![],
                 crosspoints: vec![],
@@ -1430,4 +1436,188 @@ fn switching_a_fade_to_a_patch_and_back_keeps_its_cue_target() {
     }
     assert_eq!(kind.target(), Some(cue_id(1)));
     assert_eq!(kind.target_patch(), None);
+}
+
+/// Cue 1 on a three-output patch, every output at 0 dB, and Fade 2 of it over one second
+/// (linear) to a main level of -20 dB, output 1 at -3 dB and output 2 at -10 dB.
+fn revert_rig() -> Rig {
+    let mut target = sound(1);
+    if let CueKind::Audio { levels, .. } = &mut target.kind {
+        levels.outputs = vec![out(0.0); 3];
+    }
+    let levels = FadeLevels {
+        gangs: Box::default(),
+        master_db: Some(-20.0),
+        output_db: vec![Some(-3.0), Some(-10.0)],
+        crosspoints: vec![],
+    };
+    let mut rig = Rig::new(vec![
+        target,
+        fade_to(2, 1, 1.0, FadeCurve::Linear, levels, false),
+    ]);
+    rig.ws.patches = vec![patch(1, 3)];
+    rig
+}
+
+/// Sets cue 1's output `o` to `db` as the operator's edit of a playing cue does, on `now`.
+fn edit_output(rig: &mut Rig, now: SampleTime, o: usize, db: f64) -> Vec<Action> {
+    if let CueKind::Audio { levels, .. } = &mut rig.find_mut(1).kind {
+        levels.outputs.get_mut(o).unwrap().db = db;
+    }
+    rig.tick(now)
+}
+
+fn revert(rig: &mut Rig, now: SampleTime, n: u128) -> Vec<Action> {
+    rig.at(now, Input::RevertFade { cue: id(n) })
+}
+
+/// Flow "Revert fade action restores only what the Fade changed" (QLab 5 manual pp. 152,
+/// 204-205): after the Fade has run, the levels it moved and nobody touched since go back over
+/// the edit ramp; one the operator moved since stays at the edit; one it never moved stays at the
+/// operator's level. The model is not changed (nothing to undo) and a second revert does nothing.
+#[test]
+fn revert_fade_action_restores_only_what_the_fade_changed() {
+    let mut rig = revert_rig();
+    rig.start(0, 1);
+    rig.start(100, 2);
+    rig.tick(1100);
+    assert_eq!(rig.state(2), CueState::Idle);
+    assert_eq!(rig.level(1, M, 1100), Some(db_to_gain(-20.0)));
+    // After the Fade, the operator moves output 3 (never faded) and output 1 (faded) by hand.
+    edit_output(&mut rig, 1200, 2, -6.0);
+    edit_output(&mut rig, 1210, 0, -9.0);
+    let model = rig.ws.clone();
+    let back = revert(&mut rig, 1300, 2);
+    const EDIT: SampleTime = 10;
+    let r = |param, gain| R {
+        cue: id(1),
+        at: 1300,
+        param,
+        gain,
+        frames: EDIT,
+        curve: RampCurve::LINEAR,
+    };
+    assert_eq!(
+        ramps(&back),
+        vec![r(M, 1.0), r(LevelParam::Output(1), 1.0)],
+        "the main level and output 2 only"
+    );
+    assert!(warnings(&back).is_empty());
+    assert_eq!(rig.level(1, M, 1310), Some(1.0));
+    assert_eq!(rig.level(1, LevelParam::Output(1), 1310), Some(1.0));
+    assert_eq!(
+        rig.level(1, LevelParam::Output(0), 1310),
+        None,
+        "the edit rules it"
+    );
+    assert_eq!(
+        rig.level(1, LevelParam::Output(2), 1310),
+        None,
+        "the edit rules it"
+    );
+    assert_eq!(rig.ws, model, "a revert is not an edit");
+    assert_eq!(rig.state(1), CueState::Running);
+    assert!(ramps(&revert(&mut rig, 1400, 2)).is_empty(), "once only");
+}
+
+/// A Fade still moving its target when reverted stops there (its target plays on) and its levels
+/// go back from where it got to; another Fade that took a level over keeps it.
+#[test]
+fn reverting_a_running_fade_stops_it_and_leaves_what_another_fade_took_over() {
+    let mut rig = revert_rig();
+    rig.cues_mut()
+        .push(fade_to(3, 1, 0.0, FadeCurve::Linear, master(-6.0), false));
+    rig.start(0, 1);
+    rig.start(100, 2);
+    rig.start(300, 3);
+    let back = revert(&mut rig, 600, 2);
+    assert_eq!(rig.state(2), CueState::Idle);
+    assert_eq!(rig.state(1), CueState::Running);
+    let moved: Vec<_> = ramps(&back)
+        .into_iter()
+        .filter(|r| r.frames > 0)
+        .map(|r| (r.param, r.gain))
+        .collect();
+    assert_eq!(
+        moved,
+        vec![(LevelParam::Output(0), 1.0), (LevelParam::Output(1), 1.0)],
+        "the main level is Fade 3's"
+    );
+    assert_eq!(rig.level(1, M, 700), Some(db_to_gain(-6.0)));
+    assert_eq!(rig.level(1, LevelParam::Output(1), 700), Some(1.0));
+}
+
+/// Flow "Revert before the Fade has run does nothing": no level moves, no warning; nor on a cue
+/// that is not a Fade.
+#[test]
+fn revert_before_the_fade_has_run_does_nothing() {
+    let mut rig = revert_rig();
+    rig.start(0, 1);
+    for n in [2, 1] {
+        let none = revert(&mut rig, 100, n);
+        assert!(ramps(&none).is_empty());
+        assert!(warnings(&none).is_empty());
+    }
+    assert_eq!(rig.state(1), CueState::Running);
+    assert_eq!(rig.state(2), CueState::Idle);
+}
+
+/// Flow "Revert applies on a Fade of a playing cue and a stopped one": a target stopped since the
+/// Fade ran has nothing to put back (its levels went with its run), and the next time it plays
+/// it starts from its stored levels; reverting then changes nothing either.
+#[test]
+fn revert_applies_on_a_fade_of_a_playing_cue_and_a_stopped_one() {
+    let mut rig = revert_rig();
+    rig.start(0, 1);
+    rig.start(100, 2);
+    rig.tick(1100);
+    rig.stop(1200, 1);
+    assert!(ramps(&revert(&mut rig, 1300, 2)).is_empty());
+    rig.start(1400, 1);
+    assert_eq!(rig.level(1, M, 1500), None, "its stored levels");
+    assert_eq!(rig.level(1, LevelParam::Output(1), 1500), None);
+    assert!(ramps(&revert(&mut rig, 1600, 2)).is_empty());
+    // Run again against the playing cue, the Fade's revert puts back what it changed.
+    rig.start(1700, 2);
+    rig.tick(2700);
+    let back = revert(&mut rig, 2800, 2);
+    assert_eq!(ramps(&back).len(), 3);
+    assert_eq!(rig.level(1, M, 2810), Some(1.0));
+}
+
+/// Flow "Gangs on a Fade survive reopen and fade together" (the run): a Fade's two ganged outputs
+/// move on the same sample, over the same frames and curve, each to its own level.
+#[test]
+fn a_fades_ganged_outputs_fade_together() {
+    let mut rig = revert_rig();
+    if let CueKind::Fade { levels, .. } = &mut rig.find_mut(2).kind {
+        levels.master_db = None;
+        levels.output_db = vec![Some(-12.0), Some(-6.0)];
+        *levels.gangs = vec![vec![0, 1]];
+    }
+    rig.start(0, 1);
+    let go = rig.start(100, 2);
+    let r = |param, gain| R {
+        cue: id(1),
+        at: 100,
+        param,
+        gain,
+        frames: 1000,
+        curve: RampCurve::from(FadeCurve::Linear),
+    };
+    assert_eq!(
+        ramps(&go),
+        vec![
+            r(LevelParam::Output(0), db_to_gain(-12.0)),
+            r(LevelParam::Output(1), db_to_gain(-6.0)),
+        ]
+    );
+    assert_eq!(
+        rig.level(1, LevelParam::Output(0), 1100),
+        Some(db_to_gain(-12.0))
+    );
+    assert_eq!(
+        rig.level(1, LevelParam::Output(1), 1100),
+        Some(db_to_gain(-6.0))
+    );
 }

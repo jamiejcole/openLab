@@ -23,6 +23,7 @@ mod playhead;
 mod playlist_mark;
 mod preview;
 mod preview_fade;
+mod revert;
 mod rng;
 mod run;
 mod second;
@@ -124,6 +125,8 @@ pub struct CueEngine {
     /// follows the edits (stops deleted cues, moves playheads) and recounts the chain limit.
     /// Without it those passes are skipped unless the outline changed: see `model_changed`.
     model_dirty: bool,
+    /// What each Fade cue's last run changed, for Revert Fade Action (`revert.rs`).
+    reverts: BTreeMap<CueId, revert::FadeRevert>,
     /// Live fade preview: `Some` while it is on, with each Fade cue as last seen (`preview_fade.rs`).
     preview_seen: Option<BTreeMap<CueId, preview_fade::Seen>>,
     /// The workspace limits as the preview last saw them.
@@ -217,6 +220,7 @@ impl CueEngine {
             problems: broken::Problems::default(),
             panic: None,
             model_dirty: true,
+            reverts: BTreeMap::new(),
             preview_seen: None,
             preview_limits: None,
             previews: BTreeMap::new(),
@@ -750,6 +754,11 @@ impl CueEngine {
             Input::Panic => self.panic(cx),
             Input::StopAll => self.stop_all(cx),
             Input::ResetAll => self.reset_all(cx),
+            Input::RevertFade { cue } => {
+                if self.known(cue, cx) {
+                    self.revert_fade(cue, cx);
+                }
+            }
             Input::PanicCue { cue } => {
                 self.batch_panicked.clear();
                 if self.known(cue, cx) {

@@ -853,6 +853,58 @@ fn ganged_default_and_pasted_levels_are_a_video_cues_as_an_audio_cues() {
     assert_eq!(ws, before);
 }
 
+/// A Fade cue's gangs (QLab 5 manual p. 200) go in with its levels as an Audio cue's do: set,
+/// undone and saved with the show; gangs a cue cannot hold are refused on a Fade as on an Audio
+/// cue, changing nothing.
+#[test]
+fn a_fade_cues_gangs_are_set_undone_saved_and_refused_as_an_audio_cues() {
+    use serde_json::json;
+    let mut ws = ws();
+    ws.apply(Command::AddCue {
+        at: Position {
+            list: list_id(1),
+            parent: None,
+            index: 3,
+        },
+        cue: cue(4, fade(3)),
+        auto_number: false,
+    })
+    .unwrap();
+    let levels = |gangs: serde_json::Value| {
+        sound_fields(json!({"levels": {
+            "master_db": null, "output_db": [-6.0, -6.0], "crosspoints": [], "gangs": gangs}}))
+    };
+    let gangs_of = |ws: &Workspace| match &ws.find_cue(cue_id(4)).unwrap().kind {
+        CueKind::Fade { levels, .. } => *levels.gangs.clone(),
+        other => panic!("{other:?}"),
+    };
+    let undo = ws.apply(set(4, levels(json!([[0, 1]])))).unwrap();
+    assert_eq!(gangs_of(&ws), vec![vec![0, 1]]);
+    let saved = save_show(&ws).unwrap();
+    assert_eq!(
+        gangs_of(&load_show(&saved).unwrap().workspace),
+        vec![vec![0, 1]]
+    );
+    let ganged = ws.clone();
+    ws.apply(undo).unwrap();
+    assert_eq!(gangs_of(&ws), Vec::<Vec<u32>>::new());
+    // No gangs: none written, so a show without them saves as it did.
+    let text: serde_json::Value = serde_json::from_str(&save_show(&ws).unwrap()).unwrap();
+    let fade_levels = &text["workspace"]["cue_lists"][0]["cues"][3]["kind"]["levels"];
+    assert!(fade_levels.is_object() && fade_levels.get("gangs").is_none());
+    for bad in [
+        json!([[]]),
+        json!([[0, 4096]]),
+        json!([[0, 0]]),
+        json!([[0], [0, 1]]),
+    ] {
+        assert!(
+            ganged.clone().apply(set(4, levels(bad.clone()))).is_err(),
+            "the Fade took gangs {bad}"
+        );
+    }
+}
+
 fn fade_geometry(ws: &Workspace, n: u128) -> FadeGeometry {
     match &ws.find_cue(cue_id(n)).unwrap().kind {
         CueKind::Fade { geometry, .. } => **geometry,

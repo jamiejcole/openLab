@@ -202,6 +202,11 @@ pub enum TransportAction {
     Reset {
         cue: CueId,
     },
+    /// Revert Fade Action on a Fade cue: the levels its last run changed on targets still playing
+    /// go back to what they were before it, except those changed since (`Input::RevertFade`).
+    RevertFade {
+        cue: CueId,
+    },
     /// The hotkey or MIDI key that triggered the cue went up (second trigger on release).
     TriggerReleased {
         cue: CueId,
@@ -257,6 +262,7 @@ impl TransportAction {
             | Self::PlayheadNext { .. }
             | Self::PlayheadPrevious { .. }
             | Self::TriggerReleased { .. }
+            | Self::RevertFade { .. }
             | Self::StopPreview { cue: None }
             | Self::Batch { .. } => None,
         }

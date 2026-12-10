@@ -1888,13 +1888,19 @@ impl Checker {
         for crosspoint in &mut levels.crosspoints {
             self.level(id, "levels.crosspoints.db", &mut crosspoint.db);
         }
+        self.gangs(id, &mut levels.gangs);
+    }
+
+    /// A cue's or a Fade's gangs: cue outputs a cue can have, each in at most one gang, no gang
+    /// empty.
+    fn gangs(&mut self, id: Option<CueId>, gangs: &mut Vec<Vec<u32>>) {
         let (mut dropped, mut seen, mut duplicates) = (0, HashSet::new(), 0);
-        for gang in &mut levels.gangs {
+        for gang in gangs.iter_mut() {
             dropped += retain_counted(gang, |&i| i < MAX_CUE_OUTPUTS);
             // An output belongs to at most one gang; the first wins.
             duplicates += retain_counted(gang, |&i| seen.insert(i));
         }
-        levels.gangs.retain(|gang| !gang.is_empty());
+        gangs.retain(|gang| !gang.is_empty());
         self.count(id, "levels.gangs", dropped);
         self.duplicates(id, "levels.gangs", duplicates);
     }
@@ -1983,6 +1989,7 @@ impl Checker {
         for crosspoint in &mut levels.crosspoints {
             self.level(id, "levels.crosspoints.db", &mut crosspoint.db);
         }
+        self.gangs(id, &mut levels.gangs);
         self.limits = limits;
     }
 

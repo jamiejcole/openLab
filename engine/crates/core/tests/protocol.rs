@@ -218,6 +218,7 @@ fn all_actions() -> Vec<(&'static str, TransportAction)> {
                 position: 3.5,
             },
         ),
+        ("revert_fade", TransportAction::RevertFade { cue: c }),
     ]
 }
 
@@ -2684,12 +2685,13 @@ fn every_message_type_and_variant_has_a_fixture() {
             | TransportAction::Seek { .. }
             | TransportAction::Reset { .. }
             | TransportAction::TriggerReleased { .. }
+            | TransportAction::RevertFade { .. }
             | TransportAction::Preview { .. }
             | TransportAction::StopPreview { .. }
             | TransportAction::Batch { .. } => {}
         }
     }
-    assert_eq!(all_actions().len(), 25);
+    assert_eq!(all_actions().len(), 26);
     assert_eq!(all_requests().len(), 40);
 }
 
@@ -5410,6 +5412,7 @@ fn arb_action() -> impl Strategy<Value = TransportAction> {
         (arb_cue(), arb_time()).prop_map(|(cue, position)| TransportAction::Seek { cue, position }),
         arb_cue().prop_map(|cue| TransportAction::Reset { cue }),
         arb_cue().prop_map(|cue| TransportAction::TriggerReleased { cue }),
+        arb_cue().prop_map(|cue| TransportAction::RevertFade { cue }),
         arb_cue().prop_map(|cue| TransportAction::Preview { cue }),
         proptest::option::of(arb_cue()).prop_map(|cue| TransportAction::StopPreview { cue }),
         // Distinct cues: a batch naming one twice is refused by design.

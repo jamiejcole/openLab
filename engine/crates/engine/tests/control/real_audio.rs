@@ -91,6 +91,7 @@ fn fade(n: u128, target: u128, secs: f64, curve: FadeCurve, master_db: f64, stop
             duration: secs,
             curve: openlab_core::FadeCueCurve::like(curve),
             levels: FadeLevels {
+                gangs: Box::default(),
                 master_db: Some(master_db),
                 output_db: vec![],
                 crosspoints: vec![],

@@ -114,6 +114,7 @@ impl CueEngine {
         self.reset_patches(cx);
         self.continued.clear();
         self.random_cycles.clear();
+        self.reverts.clear();
         // Every Target cue's change is undone (QLab 5 manual pp. 97-98, 686).
         if !self.temp_targets.is_empty() {
             self.temp_targets.clear();

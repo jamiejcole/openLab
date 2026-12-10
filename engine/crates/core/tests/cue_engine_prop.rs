@@ -370,6 +370,7 @@ fn build(specs: &[Spec]) -> Vec<Cue> {
                 duration: f64::from(s.post) * 0.6,
                 curve: FadeCueCurve::like(FadeCurve::SCurve),
                 levels: FadeLevels {
+                    gangs: Box::default(),
                     master_db: Some(f64::from(s.group_mode) * -10.0),
                     output_db: vec![Some(-3.0), None, Some(-6.0)],
                     crosspoints: vec![FadeCrosspoint {
@@ -418,6 +419,7 @@ fn build(specs: &[Spec]) -> Vec<Cue> {
                     duration: f64::from(s.post) * 0.3,
                     curve: FadeCueCurve::like(FadeCurve::EqualPower),
                     levels: FadeLevels {
+                        gangs: Box::default(),
                         master_db: Some(-20.0),
                         output_db: vec![],
                         crosspoints: vec![],
@@ -3752,6 +3754,7 @@ proptest! {
                 curve: FadeCueCurve::like(FadeCurve::Linear),
                 // A level to fade: one with none is broken (`nothing_to_fade`).
                 levels: FadeLevels {
+                    gangs: Box::default(),
                     master_db: Some(-6.0),
                     output_db: vec![],
                     crosspoints: vec![],
