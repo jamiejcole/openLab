@@ -49,7 +49,7 @@ pub trait OscShow {
     fn cue_exists(&self, id: CueId) -> bool;
     /// The value `/cue/{n}/{field}` reports; `None` when the cue has no such field.
     fn cue_property(&self, id: CueId, field: CueField) -> Option<Value>;
-    /// Whether `id`'s kind has `field` to write (a duration only on Wait and Fade cues).
+    /// Whether `id`'s kind has `field` to write (a duration only on Wait, Fade and Network cues).
     fn writable(&self, _id: CueId, _field: CueField) -> bool {
         true
     }

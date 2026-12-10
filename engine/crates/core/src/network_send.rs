@@ -319,7 +319,9 @@ mod tests {
     fn a_token_alone_becomes_a_number_and_inside_text_its_digits() {
         let mut send = fade(NetworkFadeType::Fade1d);
         let args = vec![
-            OscArg::String { value: "#v#".into() },
+            OscArg::String {
+                value: "#v#".into(),
+            },
             OscArg::String {
                 value: "at #v#".into(),
             },
@@ -349,11 +351,17 @@ mod tests {
         assert_eq!(one.check("/x", &[]), Err(MessageIssue::NoValueToken));
         assert_eq!(one.check("/x/#v#", &[]), Ok(()));
         let two = fade(NetworkFadeType::Fade2d);
-        let x = vec![OscArg::String { value: "#x#".into() }];
+        let x = vec![OscArg::String {
+            value: "#x#".into(),
+        }];
         assert_eq!(two.check("/xy", &x), Err(MessageIssue::NoPointTokens));
         let xy = vec![
-            OscArg::String { value: "#x#".into() },
-            OscArg::String { value: "#y#".into() },
+            OscArg::String {
+                value: "#x#".into(),
+            },
+            OscArg::String {
+                value: "#y#".into(),
+            },
         ];
         assert_eq!(two.check("/xy", &xy), Ok(()));
         // Resend sends the message as typed: a token is only text there.

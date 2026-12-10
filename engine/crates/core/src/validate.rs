@@ -330,7 +330,10 @@ fn field_words(field: &str) -> (String, bool) {
         "fps" => ("send rate (1 to 120 messages a second)", false),
         "fade_from" => ("fade start value (at most 1,000,000,000 either way)", false),
         "fade_to" => ("fade end value (at most 1,000,000,000 either way)", false),
-        "fade_from_y" => ("fade start Y value (at most 1,000,000,000 either way)", false),
+        "fade_from_y" => (
+            "fade start Y value (at most 1,000,000,000 either way)",
+            false,
+        ),
         "fade_to_y" => ("fade end Y value (at most 1,000,000,000 either way)", false),
         "fade_shape" => ("built-in fade shape", false),
         "slices.time" => ("slice markers", true),
