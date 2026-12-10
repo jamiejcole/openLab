@@ -30,8 +30,8 @@ const V1_EXAMPLE: &str = include_str!("../../../fixtures/show/v1-example.openlab
 const V0_EXAMPLE: &str = include_str!("../../../fixtures/show/v0-example.openlab");
 
 /// The current example as an older fixture migrates to: the same show without its stages,
-/// Video cues and Target cue, with every cue output unnamed, no patch crosspoints or device-output levels
-/// and no Fade or Reset aimed at a patch, which only the current version's example has (optional
+/// Video cues and Target cue, with every cue output unnamed, no patch crosspoints or device-output levels,
+/// no cue templates and no Fade or Reset aimed at a patch, which only the current version's example has (optional
 /// keys and a new cue kind; no migration adds them), and its Fade on the curve its older curve
 /// name (logarithmic) becomes.
 fn example_older() -> Workspace {
@@ -50,6 +50,7 @@ fn example_older() -> Workspace {
     for list in &mut ws.cue_lists {
         plain_network(&mut list.cues);
     }
+    ws.settings.cue_templates.clear();
     for cue in ws.cue_lists.iter_mut().flat_map(|l| l.cues.iter_mut()) {
         if let CueKind::Fade {
             curve,
@@ -1795,6 +1796,7 @@ fn any_settings() -> impl Strategy<Value = WorkspaceSettings> {
                     open_cue_on: false,
                     close_cue: None,
                     close_cue_on: false,
+                    cue_templates: Default::default(),
                 }
             },
         )

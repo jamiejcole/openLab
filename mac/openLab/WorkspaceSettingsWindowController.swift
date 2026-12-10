@@ -148,6 +148,8 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
     let videoPane: VideoSettingsPane
     let videoRoutingPane: VideoSettingsPane
     let videoDevicesPane: VideoSettingsPane
+    /// The Cue Templates page: the cue types and the inspector of the picked one (CUE-10).
+    let templatesPane: CueTemplatesPane
     /// Each stage's editor (one window per stage, as long as this window lives) and the one last
     /// opened; the route editor sheet while it is up (`+Video`).
     var stageEditors: [ModelID: StageEditorWindowController] = [:]
@@ -186,6 +188,7 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
         videoPane = VideoSettingsPane(store: store, section: .outputs)
         videoRoutingPane = VideoSettingsPane(store: store, section: .routing)
         videoDevicesPane = VideoSettingsPane(store: store, section: .devices)
+        templatesPane = CueTemplatesPane(store: store)
         let window = PanicKeyWindow(
             // Wide enough by default for a device's whole name in the patch table, also as the
             // system output's choice names it.
@@ -199,6 +202,9 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
         window.center()
         edits.onAnswer = { [weak self] refused in self?.answered(refused: refused) }
         videoPane.onEditStage = { [weak self] stage in self?.openStageEditor(stage) }
+        templatesPane.inspector.onEditPatch = { [weak self] id in self?.openPatchEditor(id) }
+        templatesPane.inspector.onEditStage = { [weak self] id in self?.openStageEditor(id) }
+        templatesPane.inspector.onOpenVideoSettings = { [weak self] in self?.show(page: .video) }
         videoRoutingPane.onEditRoute = { [weak self] route in self?.openRouteEditor(route) }
         // Published before they change: the sinks use the delivered value and render after it.
         subs.append(store.$status.sink { [weak self] _ in self?.renderSoon() })
@@ -366,6 +372,7 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
         for (label, view, id) in [
             (loc(SettingsPage.general.titleKey), general, "general"),
             (loc(SettingsPage.keys.titleKey), buildKeysTab(), "keys"),
+            (loc(SettingsPage.cueTemplates.titleKey), templatesPane.view, "cueTemplates"),
             (loc(SettingsPage.audio.titleKey), buildAudioTab(), "audio"),
             (loc(SettingsPage.osc.titleKey), buildOscTab(), "osc"),
             (loc(SettingsPage.network.titleKey), buildNetworkTab(), "network"),
@@ -379,11 +386,11 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
             view.translatesAutoresizingMaskIntoConstraints = false
             holder.addSubview(view)
             // The tables take the pane's height.
-            if id == "osc" || id == "network" || id == "audio" || id.hasPrefix("video") {
+            if id == "osc" || id == "network" || id == "audio" || id == "cueTemplates" || id.hasPrefix("video") {
                 view.bottomAnchor.constraint(equalTo: holder.bottomAnchor, constant: -16).isActive = true
             }
             // The key map's two columns and the patch and stage tables share the pane's width, so a long name wraps or is cut in its own.
-            if id == "keys" || id == "audio" || id == "network" || id.hasPrefix("video") {
+            if id == "keys" || id == "audio" || id == "network" || id == "cueTemplates" || id.hasPrefix("video") {
                 view.trailingAnchor.constraint(equalTo: holder.trailingAnchor, constant: -16).isActive = true
             }
             NSLayoutConstraint.activate([

@@ -19,6 +19,7 @@ The contract is `docs/file-format.md` (conventions, ยง3 load/validation table, ย
 - Touching `engine/crates/core/src/show_file*` triggers the mac PR checks (`scripts/paths.sh`).
 
 ## Must not break
+- `settings.cue_templates` (type tag to cue): load repair drops unknown or mismatched types and templates with children, clears a number, hotkey or relative media with a warning, and repairs the rest like a cue (`Checker::templates`)
 - Any input file, however hostile, loads, warns or is refused cleanly: never a panic, hang or unbounded allocation. Size and depth limits (`MAX_SHOW_FILE_BYTES`, parser depth) apply on every open path including recovery files.
 - Refuse only what makes the show ambiguous; the refuse/warn/repair table is `docs/file-format.md` section 3. Everything else loads with a warning naming the cue, and the cue shows broken where it cannot run. Oversize names and text are kept so the show opens; commands refuse new oversize values.
 - A limit or validation applies on every path that creates the data (load, command, paste, import) and is tested on each.

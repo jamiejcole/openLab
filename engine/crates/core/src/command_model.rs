@@ -2156,6 +2156,8 @@ impl Command {
                 a == b
             }
             (Self::RenameWorkspace { .. }, Self::RenameWorkspace { .. }) => true,
+            // Each sets a whole template, so the older one alone undoes both.
+            (Self::SetCueTemplate { kind: a, .. }, Self::SetCueTemplate { kind: b, .. }) => a == b,
             (Self::MoveCue { id: a, .. }, Self::MoveCue { id: b, .. }) => a == b,
             (Self::MovePatch { id: a, .. }, Self::MovePatch { id: b, .. }) => a == b,
             (Self::MoveNetworkPatch { id: a, .. }, Self::MoveNetworkPatch { id: b, .. }) => a == b,

@@ -4726,6 +4726,31 @@ fn model_commands() -> Vec<(String, Command)> {
             },
         ),
         (
+            "set_cue_template",
+            Command::SetCueTemplate {
+                kind: "wait".into(),
+                template: Some(Box::new({
+                    let mut template = cue(40, CueKind::Wait { duration: 8.0 });
+                    template.triggers.hotkey_enabled = false;
+                    template
+                })),
+            },
+        ),
+        (
+            "set_cue_template_reset",
+            Command::SetCueTemplate {
+                kind: "audio".into(),
+                template: None,
+            },
+        ),
+        (
+            "set_cue_template_property",
+            Command::SetCueTemplateProperty {
+                kind: "wait".into(),
+                property: CueProperty::PreWait { value: 2.0 },
+            },
+        ),
+        (
             "rename_workspace",
             Command::RenameWorkspace {
                 name: "Hamlet".into(),
@@ -5073,7 +5098,7 @@ fn property_commands() -> Vec<(String, Command)> {
     out
 }
 
-const MODEL_COMMAND_COUNT: usize = 29;
+const MODEL_COMMAND_COUNT: usize = 31;
 /// Index of a model command; `None` for the cue-tree commands. Exhaustive, so a new command
 /// stops compiling here until it has an index and a sample in [`model_commands`].
 fn model_command_idx(c: &Command) -> Option<usize> {
@@ -5118,6 +5143,8 @@ fn model_command_idx(c: &Command) -> Option<usize> {
         Command::RemoveRegion { .. } => 26,
         Command::SetRegionProperty { .. } => 27,
         Command::SetCueListNumber { .. } => 28,
+        Command::SetCueTemplate { .. } => 29,
+        Command::SetCueTemplateProperty { .. } => 30,
     })
 }
 

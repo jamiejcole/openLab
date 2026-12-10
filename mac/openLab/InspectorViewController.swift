@@ -259,6 +259,32 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
 
     var cue: Cue? {
         guard selection.count == 1, let id = selection.first else { return nil }
+        return modelCue(id)
+    }
+
+    /// The cue type whose template this inspector shows and edits instead of the workspace's cues (the Cue
+    /// Templates page, CUE-10), nil for the workspace window's. It reads the template as a cue under the
+    /// type's template id and sends its edits as template edits (`CueTemplates.rewrite`).
+    private(set) var templateKind: String?
+
+    /// Shows the template of the type `wireType` (nil: no template, the empty inspector).
+    func showTemplate(_ wireType: String?) {
+        templateKind = wireType
+        _ = view
+        numberField.isEnabled = false
+        numberField.placeholderString = loc("inspector.template.notApplicable")
+        setSelection(wireType.map { [CueTemplates.id(for: $0)] } ?? [])
+        // The same type again after a refusal or a model change: shown afresh.
+        render(force: Set(InspectorField.allCases))
+    }
+
+    /// The cue `id` as this inspector shows it: its template while it is the type's template id, else the
+    /// workspace's cue.
+    private func modelCue(_ id: ModelID) -> Cue? {
+        if let kind = templateKind {
+            guard id == CueTemplates.id(for: kind), let model = store.model else { return nil }
+            return CueTemplates.shown(kind, in: model)
+        }
         return store.model?.cue(id)
     }
 
@@ -285,7 +311,7 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
     /// The cue a kind edit is for: the drag's, gone if that cue has gone; else the selected one.
     var cueForKindEdit: Cue? {
         guard let gestureCue else { return cueForEdit }
-        return store.model?.cue(gestureCue).map(withPendingEdits)
+        return modelCue(gestureCue).map(withPendingEdits)
     }
 
     /// A panel's drag begins or ends.
@@ -1235,7 +1261,8 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
     /// do not say; the safe reading is that the operator can still audition).
     func updatePreviewButton(connected: Bool? = nil) {
         let active = cue.map { store.previewing.contains($0.id) } ?? false
-        let on = connected ?? (store.connectionState == .connected)
+        // A template is no cue to play.
+        let on = (connected ?? (store.connectionState == .connected)) && templateKind == nil
         fadePreviewButton.isEnabled = cue?.kindType == "fade" && on
         fadeGeometry.previewButton.isEnabled = cue?.kindType == "fade" && on
         timeLoops.showPreview(active: active, canPreview: ["audio", "video"].contains(cue?.kindType) && on)
@@ -1298,6 +1325,8 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
             view.window?.makeFirstResponder(nil)
         }
         for c in lockedControls { c.isEnabled = !isLocked }
+        // A template has no cue number.
+        if templateKind != nil { numberField.isEnabled = false }
         notesView.isEditable = !isLocked
         audioLevels.isLocked = isLocked
         fadeLevels.isLocked = isLocked
@@ -1420,7 +1449,11 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
                 if let sentKind, pendingKinds[cue] == sentKind { pendingKinds[cue] = nil }
                 for (id, kind) in kinds where pendingKinds[id] == kind { pendingKinds[id] = nil }
             }
-            let outcome = await store.send(command: command, coalesce: coalesce)
+            // A template's edits go as the template's own, whatever the control that made them.
+            let sent = templateKind.flatMap { kind in
+                store.model.map { CueTemplates.rewrite(command, wireType: kind, model: $0) }
+            }
+            let outcome = await store.send(command: sent ?? command, coalesce: coalesce)
             // Answered: the model holds the edit (or refused it), so the unanswered copy must not hide it
             // from the render below.
             if let sentKind, pendingKinds[cue] == sentKind {

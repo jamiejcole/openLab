@@ -139,6 +139,18 @@ impl Workspace {
                 });
             }
         }
+        for (kind, template) in &self.settings.cue_templates {
+            let mut cue = template.clone();
+            if cue
+                .kind
+                .clamp_levels(limits, self.limits_apply_to_fades(&cue.kind))
+            {
+                out.push(Command::SetCueTemplate {
+                    kind: kind.clone(),
+                    template: Some(Box::new(cue)),
+                });
+            }
+        }
         for cue in self.cues() {
             // Not a clone of every group (and its subtree).
             if !matches!(

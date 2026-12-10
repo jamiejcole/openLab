@@ -326,8 +326,23 @@ struct LevelSet: Equatable {
 
     /// An Audio cue's levels as a new cue has them: main and outputs at 0 dB, unmuted, and file
     /// channel n routed to cue output n at 0 dB (for the first 64). Gangs are kept. Nothing for a Fade.
-    mutating func setDefaults() {
+    ///
+    /// With a `template` (the workspace's Audio cue template's levels, CUE-10), the levels are the template's
+    /// instead: its main level and, for each cue output this set has, its output (a later one: 0 dB) and the
+    /// crosspoints between channels and outputs this set has.
+    mutating func setDefaults(template: LevelSet? = nil) {
         guard !isFade else { return }
+        if let template, !template.isFade {
+            master = template.master
+            outputs = outputs.indices.map {
+                template.outputs.indices.contains($0) ? template.outputs[$0] : Output(db: 0)
+            }
+            crosspoints = template.crosspoints.filter {
+                $0.key.input < Self.maxInputs && outputs.indices.contains($0.key.output)
+            }
+            unread = []
+            return
+        }
         master = 0
         for o in outputs.indices { outputs[o] = Output(db: 0) }
         crosspoints = [:]

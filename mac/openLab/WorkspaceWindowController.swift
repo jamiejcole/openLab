@@ -161,6 +161,7 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
         let sc = WorkspaceSettingsWindowController(store: store)
         sc.onQuietRefusal = { [weak self] in self?.quietNotice($0, error: true) }
         sc.showElsewhere = { [weak self] in self?.showElsewhere() ?? false }
+        sc.templatesPane.onChooseFile = { [weak self] kind in self?.pickFile(kind) }
         settingsController = sc
         return sc
     }
@@ -482,6 +483,24 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
         sc.window?.title = String(format: loc("settings.title.workspace"), workspaceName)
         if let page { sc.show(page: page) }
         return sc.present()
+    }
+
+    /// The type of the cue the keyboard's list has selected (the first of several): what Tools > Edit Template
+    /// names. Nil with nothing selected or for a type the app has no template for.
+    var selectedTemplateKind: NewCueKind? {
+        let list = keyList
+        guard let id = list.selectedIDs().first, let cue = store.model?.cue(id) else { return nil }
+        return NewCueKind(wireType: cue.kindType)
+    }
+
+    /// Tools > Edit Template: the settings window on the Cue Templates page with the selected cue's type picked.
+    /// Not in Show Mode.
+    @discardableResult
+    func editTemplateOfSelectedCue() -> Task<Void, Never>? {
+        guard !isShowMode, let kind = selectedTemplateKind else { return nil }
+        let task = showSettings(page: .cueTemplates)
+        settingsWindow.templatesPane.select(kind)
+        return task
     }
 
     /// Opens the patch editor of `patch` (the I/O and Levels tabs' buttons), with the settings window

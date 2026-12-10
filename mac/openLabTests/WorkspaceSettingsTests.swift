@@ -2618,42 +2618,6 @@ final class WorkspaceSettingsTests: XCTestCase {
         editor.close()
     }
 
-    /// Every visible control under `root` lies inside the visible part of each view that holds it, and
-    /// no two controls of one container overlap.
-    private func assertNothingClippedOrOverlapping(in root: NSView?, _ what: String) {
-        guard let root else { return XCTFail("no \(what)") }
-        var controls: [NSView] = []
-        func walk(_ v: NSView) {
-            if v.isHiddenOrHasHiddenAncestor { return }
-            if v is NSControl, !(v is NSScroller), v.frame.width > 0 { controls.append(v) }
-            // What a scroll view scrolls is reached by scrolling: its own clip view is not checked.
-            if v is NSClipView { return }
-            v.subviews.forEach(walk)
-        }
-        walk(root)
-        XCTAssertFalse(controls.isEmpty, what)
-        for c in controls {
-            var view: NSView? = c.superview
-            let frame = c.convert(c.bounds, to: nil)
-            while let v = view, v !== root.superview {
-                let visible = v.convert(v.visibleRect, to: nil)
-                XCTAssertTrue(
-                    visible.insetBy(dx: -0.5, dy: -0.5).contains(frame),
-                    "\(what): \(Swift.type(of: c)) \(c.accessibilityIdentifier()) \(frame) is cut by \(Swift.type(of: v)) \(visible)"
-                )
-                view = v.superview
-            }
-        }
-        for (i, a) in controls.enumerated() {
-            for b in controls[(i + 1)...] where a.superview === b.superview {
-                let fa = a.frame.insetBy(dx: 1, dy: 1)
-                XCTAssertFalse(
-                    fa.intersects(b.frame.insetBy(dx: 1, dy: 1)),
-                    "\(what): \(a.accessibilityIdentifier()) overlaps \(b.accessibilityIdentifier())")
-            }
-        }
-    }
-
     // MARK: Categories and pages
 
     /// Checklist: Workspace Settings → a list of categories on the left; picking one shows its pages
@@ -3496,5 +3460,44 @@ final class PatchRoutingTests: XCTestCase {
         XCTAssertEqual(
             defaults["commands"]?.arrayValue?.map { $0["property"]?["type"]?.stringValue },
             ["master_db", "outputs", "crosspoints", "device_outputs"])
+    }
+}
+
+@MainActor
+extension XCTestCase {
+    /// Every visible control under `root` lies inside the visible part of each view that holds it, and
+    /// no two controls of one container overlap.
+    func assertNothingClippedOrOverlapping(in root: NSView?, _ what: String) {
+        guard let root else { return XCTFail("no \(what)") }
+        var controls: [NSView] = []
+        func walk(_ v: NSView) {
+            if v.isHiddenOrHasHiddenAncestor { return }
+            if v is NSControl, !(v is NSScroller), v.frame.width > 0 { controls.append(v) }
+            // What a scroll view scrolls is reached by scrolling: its own clip view is not checked.
+            if v is NSClipView { return }
+            v.subviews.forEach(walk)
+        }
+        walk(root)
+        XCTAssertFalse(controls.isEmpty, what)
+        for c in controls {
+            var view: NSView? = c.superview
+            let frame = c.convert(c.bounds, to: nil)
+            while let v = view, v !== root.superview {
+                let visible = v.convert(v.visibleRect, to: nil)
+                XCTAssertTrue(
+                    visible.insetBy(dx: -0.5, dy: -0.5).contains(frame),
+                    "\(what): \(Swift.type(of: c)) \(c.accessibilityIdentifier()) \(frame) is cut by \(Swift.type(of: v)) \(visible)"
+                )
+                view = v.superview
+            }
+        }
+        for (i, a) in controls.enumerated() {
+            for b in controls[(i + 1)...] where a.superview === b.superview {
+                let fa = a.frame.insetBy(dx: 1, dy: 1)
+                XCTAssertFalse(
+                    fa.intersects(b.frame.insetBy(dx: 1, dy: 1)),
+                    "\(what): \(a.accessibilityIdentifier()) overlaps \(b.accessibilityIdentifier())")
+            }
+        }
     }
 }

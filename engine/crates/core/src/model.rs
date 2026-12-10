@@ -152,6 +152,7 @@ impl Workspace {
                 open_cue_on: false,
                 close_cue: None,
                 close_cue_on: false,
+                cue_templates: Default::default(),
             },
             patches: vec![OutputPatch {
                 id: patch,
@@ -482,6 +483,12 @@ pub struct WorkspaceSettings {
     /// workspace. Never on without a cue.
     #[serde(default)]
     pub close_cue_on: bool,
+    /// Cue templates (CUE-10; QLab 5, Workspace Settings, Templates, manual p. 105): by cue type
+    /// (a key of [`CUE_TYPES`](crate::cue::CUE_TYPES)), the cue a new cue of that type starts as.
+    /// A type with no entry starts as the app's built-in default. A template holds no number, no
+    /// hotkey and no children; its id is its own and never in the cue tree. Absent in a file: none.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub cue_templates: std::collections::BTreeMap<String, Cue>,
 }
 
 /// The display size of a cue list's rows: small shows the most cues, large reads best at a distance.

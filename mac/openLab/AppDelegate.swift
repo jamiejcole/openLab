@@ -317,6 +317,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     }
 
     @MainActor @objc func jumpToTargets(_ sender: Any?) { appController.frontController?.jumpToTargets() }
+    @MainActor @objc func editCueTemplate(_ sender: Any?) { appController.frontController?.editTemplateOfSelectedCue() }
     @MainActor @objc func showAbout(_ sender: Any?) { appController.aboutWindow.showWindow(nil) }
     @MainActor @objc func showPreferences(_ sender: Any?) {
         appController.preferencesWindow.reload()
@@ -483,6 +484,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             item.state = store.liveFadePreview ? .on : .off
             return store.connectionState == .connected
         case #selector(findMissingFiles(_:))?: return appController.frontController?.canFindMissingFiles ?? false
+        case #selector(editCueTemplate(_:))?:
+            // Names the selected cue's type; off in Show Mode, where templates cannot be edited.
+            let kind = appController.frontController?.selectedTemplateKind
+            item.title = kind.map { String(format: loc("menu.tools.editTemplate"), loc($0.titleKey)) }
+                ?? loc("menu.tools.editTemplate.none")
+            return canEditFront && kind != nil
         case #selector(closeAllWorkspaces(_:))?: return !appController.allWindows.isEmpty
         case #selector(showFind(_:))?, #selector(findNextCue(_:))?, #selector(findPreviousCue(_:))?:
             return canEditFront  // off in Show Mode, as in QLab

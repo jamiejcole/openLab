@@ -1,0 +1,9 @@
+{
+  "type": "command",
+  "id": 4,
+  "command": {
+    "type": "set_cue_template",
+    "kind": "audio",
+    "template": null
+  }
+}

@@ -330,6 +330,7 @@ enum MainMenu {
                 item("menu.tools.revealTarget", #selector(AppDelegate.revealTargetFile(_:))),
                 item("menu.tools.openTargetExternally", #selector(AppDelegate.openTargetFileExternally(_:))),
                 item("menu.tools.findMissingFiles", #selector(AppDelegate.findMissingFiles(_:))),
+                item("menu.tools.editTemplate.none", #selector(AppDelegate.editCueTemplate(_:))),
                 item("menu.tools.pasteLevels", #selector(AppDelegate.pasteLevels(_:))),
                 item("menu.tools.pasteFadeShape", #selector(AppDelegate.pasteFadeShape(_:))),
                 .separator(),

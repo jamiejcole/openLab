@@ -48,6 +48,8 @@ Variants are in `command.rs` / `command_model.rs`; only non-obvious rules here.
 
 | Command | Rules |
 |---|---|
+| `SetCueTemplate { kind, template }` | The per-type template (`settings.cue_templates[kind]`; None resets). The kind is one of `CUE_TYPES`, the cue's type matches, a Group has no children, no number, no hotkey, Audio/Video media empty or absolute. Footprint: settings. `limit_clamps` clamps templates in the same undo step. Two of one kind coalesce. Load repair: `Checker::templates` |
+| `SetCueTemplateProperty { kind, property }` | Runs the cue's own `set_property` on a one-cue shadow workspace, so a template refuses what a cue refuses. New cues from a template are built by the app (no engine `/new`); paste, duplicate and import copy their source and take none |
 | `AddCue { at, cue, auto_number }` | A Group brings its children. With `auto_number` and `auto_number_new_cues` on, the number is `next_auto_number(at)` (see settings reference). With the setting `new_cues_auto_load` on, the cue and its children get `auto_load` (not on undo or redo, which put back what was there; a `Paste` keeps the copied value). |
 | `Paste { at, cues }` | One undo step. Ids must be fresh (build with `prepare_paste`). Still accepted on the wire; its media is converted too. |
 | `PasteClipboard { at, cues, source_dir? }` | The raw clipboard (cues copied in any workspace). Core's `apply` refuses it (`NotPrepared`); only `Command::prepare` turns it into a `Paste` of `prepare_paste` (one undo step). A clipboard nested deeper than the limit is refused. |
