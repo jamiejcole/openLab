@@ -15,7 +15,7 @@ final class ToolboxTests: XCTestCase {
     var wc: WorkspaceWindowController { app.windows[doc]! }
     var store: WorkspaceStore { wc.store }
     var list: ModelID { wc.cueList.listID! }
-    let delegate = AppDelegate()
+    var delegate: AppDelegate!
 
     override func setUp() async throws {
         engine = try await TestEngine.start()
@@ -27,6 +27,7 @@ final class ToolboxTests: XCTestCase {
         app.keyWindow = { [unowned self] in app.windows[doc]?.window }
         app.isTextEditing = { false }
         app.beep = {}
+        delegate = AppDelegate()
         delegate.appController = app
         session.start()
         await assertEventually { session.appClient.state == .connected }
@@ -40,7 +41,7 @@ final class ToolboxTests: XCTestCase {
     }
 
     override func tearDown() async throws {
-        delegate.appController = nil
+        delegate = nil
         app?.closeAllWindows()
         app = nil
         engine?.stopInBackground()
