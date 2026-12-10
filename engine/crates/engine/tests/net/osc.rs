@@ -2016,7 +2016,8 @@ async fn two_workspaces_open_on_different_plain_text_ports() {
         let mut out = Vec::new();
         for ws in [&first, &second] {
             let prefix = format!("/workspace/{}", ws.id.to_string().to_uppercase());
-            real.send(msg(&format!("{prefix}/cue/1/name"), vec![])).await;
+            real.send(msg(&format!("{prefix}/cue/1/name"), vec![]))
+                .await;
             let reply = real.recv_at(&format!("/reply{prefix}/cue/1/name")).await;
             out.push(body(&reply)["data"].as_str().unwrap_or("").to_owned());
         }
@@ -2024,7 +2025,10 @@ async fn two_workspaces_open_on_different_plain_text_ports() {
     };
     let text_to = async |port: u16, line: &str| {
         real.client
-            .send_to(line.as_bytes(), SocketAddr::from((Ipv4Addr::LOCALHOST, port)))
+            .send_to(
+                line.as_bytes(),
+                SocketAddr::from((Ipv4Addr::LOCALHOST, port)),
+            )
             .await
             .unwrap();
     };
@@ -4137,39 +4141,44 @@ async fn text_arguments_name_a_cue_and_set_a_pre_wait() {
 }
 
 /// Flow: the passcode rules are the OSC port's: text GO is refused without rights, text `/connect`
-/// from the same sender lets later text commands through.
+/// from the same sender lets later text commands through. Neither the refusal nor the connect is
+/// answered: plain text gets no replies (manual p. 113).
 #[tokio::test]
 async fn text_commands_follow_the_passcode_rules_and_connect_by_text() {
     let f = text_fixture(with_passcode("1234")).await;
     f.text_send(b"/go").await;
-    let refused = f.udp_recv().await;
-    assert_eq!(refused.addr, "/reply/go");
-    assert_eq!(body(&refused)["status"], "denied");
-    f.udp_sync().await;
-    assert!(
-        f.control.inputs().is_empty(),
-        "a refused GO reached control"
-    );
-
     f.text_send(br#"/connect "1234""#).await;
-    let connected = f.udp_recv().await;
-    assert_eq!(connected.addr, "/reply/connect");
-    assert_eq!(body(&connected)["data"], "ok:view|edit|control");
     f.text_send(b"/go").await;
     f.control
         .wait_seen("the GO after connecting", |seen| seen.iter().any(is_input))
         .await;
-    assert_eq!(blank_ids(f.control.inputs()), vec![go()]);
+    assert_eq!(
+        blank_ids(f.control.inputs()),
+        vec![go()],
+        "the GO before the connect was refused, the one after it taken"
+    );
+    // The first reply to come back is the OSC one sent now: no denial, no connect answer.
+    f.udp_sync().await;
 }
 
-/// Flow: a query sent as text is answered as OSC to the reply port, as for UDP OSC.
+/// Flow: a query sent as text gets no reply (manual p. 113: no replies are sent to plain text),
+/// though the same query as OSC on the OSC port is answered.
 #[tokio::test]
-async fn a_text_query_is_answered_as_osc_on_the_reply_port() {
+async fn a_query_sent_as_text_gets_no_reply() {
     let f = text_fixture(test_workspace()).await;
     f.text_send(b"/cue/1/name").await;
+    f.text_send(b"/workspaces").await;
+    // Read in order after the queries: once it has acted, they were taken.
+    f.text_send(b"/go").await;
+    f.control
+        .wait_seen("the GO after the queries", |seen| seen.iter().any(is_input))
+        .await;
+    // The first reply to come back is the OSC query's, sent now.
+    f.udp_send(&msg("/cue/1/name", vec![])).await;
     let reply = f.udp_recv().await;
     assert_eq!(reply.addr, "/reply/cue/1/name");
     assert_eq!(body(&reply)["data"], "Opening");
+    f.udp_sync().await;
 }
 
 /// Flow: garbage on the port is ignored with a log entry (the reason, never the text), and the
@@ -4206,31 +4215,32 @@ async fn garbage_on_the_text_port_is_ignored_logged_and_the_port_goes_on() {
     assert_eq!(blank_ids(f.control.inputs()), vec![go()]);
 }
 
-/// A workspace's own plain-text port: text there reaches it (replies leave from that port, as the
-/// workspace has no OSC port of its own); a change moves the listener and closes the old number;
-/// a port another program holds leaves it off with the reason while the app-wide ports go on.
+/// A workspace's own plain-text port: text there reaches it; a change moves the listener and
+/// closes the old number; a port another program holds leaves it off with the reason while the
+/// app-wide ports go on.
 #[tokio::test]
 async fn a_workspace_plain_text_port_moves_closes_the_old_one_and_reports_one_in_use() {
     let ws = test_workspace();
     let wid = ws.id;
     let f = text_fixture(ws).await;
     let osc = f.server.osc_server().unwrap();
-    let read_at = async |port: u16| {
+    let go_at = async |port: u16| {
+        let before = f.control.inputs().len();
         f.udp
-            .send_to(b"/cue/1/name", SocketAddr::from((Ipv4Addr::LOCALHOST, port)))
+            .send_to(b"/go", SocketAddr::from((Ipv4Addr::LOCALHOST, port)))
             .await
             .unwrap();
-        let mut buf = vec![0u8; 70_000];
-        let (n, from) = guard("a reply", f.udp.recv_from(&mut buf)).await.unwrap();
-        let reply = decode_packet(&buf[..n]).unwrap().remove(0);
-        assert_eq!(body(&reply)["data"], "Opening");
-        from.port()
+        f.control
+            .wait_seen("a text GO", |seen| {
+                seen.iter().filter(|m| is_input(m)).count() > before
+            })
+            .await;
     };
     let first = test_port(false).port;
     osc.sync_workspaces(&[(wid, text_only(first))]);
     let state = osc.workspace_text_state(wid, text_only(first)).unwrap();
     assert_eq!((state.port, state.open, state.error), (first, true, None));
-    assert_eq!(read_at(first).await, first, "the reply leaves from the text port");
+    go_at(first).await;
     // Its OSC state is the app-wide listener's.
     assert_eq!(osc.workspace_state(wid, text_only(first)), osc.state());
 
@@ -4238,7 +4248,7 @@ async fn a_workspace_plain_text_port_moves_closes_the_old_one_and_reports_one_in
     osc.sync_workspaces(&[(wid, text_only(second))]);
     let state = osc.workspace_text_state(wid, text_only(second)).unwrap();
     assert_eq!((state.port, state.open, state.error), (second, true, None));
-    read_at(second).await;
+    go_at(second).await;
     // The old number is closed, not just quiet: another socket can have it (its runtime stops
     // in the background, so this may take a moment).
     guard("the old text port to close", async {
@@ -4251,11 +4261,12 @@ async fn a_workspace_plain_text_port_moves_closes_the_old_one_and_reports_one_in
     // Another program's port: off with the reason; the app-wide ports go on.
     let taken = test_port(true);
     osc.sync_workspaces(&[(wid, text_only(taken.port))]);
-    let state = osc.workspace_text_state(wid, text_only(taken.port)).unwrap();
+    let state = osc
+        .workspace_text_state(wid, text_only(taken.port))
+        .unwrap();
     assert_eq!((state.port, state.open), (taken.port, false));
     assert!(state.error.unwrap().contains("already in use"));
-    f.text_send(b"/cue/1/name").await;
-    assert_eq!(f.udp_recv().await.addr, "/reply/cue/1/name");
+    go_at(f.text_state().port).await;
     assert!(osc.state().open);
 }
 

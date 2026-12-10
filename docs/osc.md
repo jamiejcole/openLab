@@ -44,9 +44,10 @@ that OSC message to port 53000 would.
   log (the reason, never the text).
 - Everything after the reading is the OSC port's: the same passcodes and rights, so with no rights
   `/go` is refused and `/connect "1234"` sent as text from the same sender lets its later lines
-  through (the session is per sender address, shared with port 53000), the same
-  [repeat rule](#things-to-know), and queries are answered as OSC to the sender's reply port
-  (53001 unless `/udpReplyPort` set another), not as text.
+  through (the session is per sender address, shared with port 53000), and the same
+  [repeat rule](#things-to-know).
+- openLab answers nothing that arrives as plain text, as QLab does: a query sent as text does
+  nothing, and a refusal or a `/connect` gets no answer. Send queries as OSC.
 - Each workspace's plain-text port is set beside its OSC port on **Workspace Settings > OSC**,
   applies at once and is saved with the workspace. A line sent to a workspace's own port reaches
   that workspace alone; one sent to 53535 reaches every open workspace as an un-prefixed message

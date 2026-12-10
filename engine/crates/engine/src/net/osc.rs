@@ -158,7 +158,7 @@ pub struct OscConfig {
     pub text_port: Option<u16>,
     /// Whether the listener opens `port` for OSC (UDP and TCP). Off for a workspace that has a
     /// plain-text port of its own and the app-wide OSC port: its listener has the plain-text
-    /// socket alone, and sends its replies from it.
+    /// socket alone (and answers nothing read there).
     pub serve_osc: bool,
 }
 
@@ -363,7 +363,7 @@ pub fn start(
         (Ok(udp), Ok(tcp), Ok(text)) => {
             let (udp, text) = (udp.map(Arc::new), text.map(Arc::new));
             // Replies and updates leave from the OSC socket, or from the plain-text one on a
-            // listener that has no OSC port.
+            // listener that has no OSC port (plain text itself is never answered).
             udp.clone()
                 .or_else(|| text.clone())
                 .map(|out| (udp, tcp, text, out))
@@ -495,6 +495,7 @@ async fn text_loop(
                             ip: from.ip(),
                             bytes,
                             at: Instant::now(),
+                            text: true,
                         };
                         match events.try_send(event) {
                             Ok(()) => {}
@@ -571,6 +572,9 @@ enum Event {
         ip: IpAddr,
         bytes: Vec<u8>,
         at: Instant,
+        /// Read from the plain-text port: acted on as the OSC datagram, never answered (QLab sends
+        /// no replies to plain text).
+        text: bool,
     },
     TcpOpen {
         conn: u64,
@@ -634,6 +638,7 @@ async fn udp_loop(socket: Arc<UdpSocket>, events: mpsc::Sender<Event>, shared: A
                     ip: from.ip(),
                     bytes,
                     at: Instant::now(),
+                    text: false,
                 };
                 match events.try_send(event) {
                     Ok(()) => {}
@@ -1791,16 +1796,24 @@ impl Actor {
             .any(|d| d.mirror.as_ref().is_some_and(Mirror::logs_osc_in));
         self.osc.set_log_received(log);
         match event {
-            Event::Datagram { ip, bytes, at } => {
+            Event::Datagram {
+                ip,
+                bytes,
+                at,
+                text,
+            } => {
                 let stale = at.elapsed() >= self.config.max_input_age;
                 let peer = Peer::Udp(ip);
                 let now = self.now();
                 let arrived = at.saturating_duration_since(self.start);
                 let shows = shows(&self.docs);
                 let docs = doc_shows(&shows);
-                let outcome = self
+                let mut outcome = self
                     .osc
                     .handle_datagram_docs(peer, now, arrived, &bytes, &docs);
+                if text {
+                    outcome.replies.clear();
+                }
                 self.carry_out(peer, outcome, stale);
             }
             Event::TcpOpen {
@@ -2268,7 +2281,8 @@ impl WorkspacePorts {
 
     /// Whether either is not the app-wide one, so the workspace needs a listener of its own.
     pub fn own_listener(self) -> bool {
-        self.osc != openlab_core::DEFAULT_OSC_PORT || self.text != openlab_core::DEFAULT_OSC_TEXT_PORT
+        self.osc != openlab_core::DEFAULT_OSC_PORT
+            || self.text != openlab_core::DEFAULT_OSC_TEXT_PORT
     }
 }
 
@@ -2354,7 +2368,11 @@ impl OscServer {
     pub fn text_state(&self) -> Option<OscTextState> {
         let port = self.config.text_port?;
         let inner = crate::lock(&self.inner);
-        Some(text_state_of(port, inner.live.as_ref(), inner.error.as_ref()))
+        Some(text_state_of(
+            port,
+            inner.live.as_ref(),
+            inner.error.as_ref(),
+        ))
     }
 
     pub fn ports(&self) -> Option<OscPorts> {
@@ -2392,7 +2410,10 @@ impl OscServer {
         let workspaces = crate::lock(&self.workspaces);
         match workspaces.each.get(&workspace) {
             Some(l) if l.ports == ports => OscState {
-                port: l.live.as_ref().map_or(ports.osc, |live| live.running.ports.udp),
+                port: l
+                    .live
+                    .as_ref()
+                    .map_or(ports.osc, |live| live.running.ports.udp),
                 open: l.live.is_some(),
                 error: l.error.clone(),
             },
@@ -2442,7 +2463,10 @@ impl OscServer {
             .each
             .iter()
             .filter(|(id, l)| {
-                l.live.is_none() || !wanted.iter().any(|(w, ports)| w == *id && *ports == l.ports)
+                l.live.is_none()
+                    || !wanted
+                        .iter()
+                        .any(|(w, ports)| w == *id && *ports == l.ports)
             })
             .map(|(id, _)| *id)
             .collect();
@@ -2586,9 +2610,7 @@ fn text_state_of(port: u16, live: Option<&Live>, error: Option<&String>) -> OscT
     OscTextState {
         port: running.and_then(|r| r.text_port).unwrap_or(port),
         open: running.is_some_and(|r| r.text_port.is_some()),
-        error: running
-            .map_or(error, |r| r.text_error.as_ref())
-            .cloned(),
+        error: running.map_or(error, |r| r.text_error.as_ref()).cloned(),
     }
 }
 
