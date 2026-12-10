@@ -428,7 +428,7 @@ final class CueEditor {
     enum NotesOutcome { case saved, notSaved, blocked }
 
     @discardableResult
-    func setNotes(of id: ModelID, text: String) async -> NotesOutcome {
+    func setNotes(of id: ModelID, text: String, runs: [JSONValue]? = nil) async -> NotesOutcome {
         guard await begin() else {
             if !isLocked() {
                 notesNotSaved(NotesNotice(message: loc("notes.notSaved.blocked"), text: text))
@@ -439,7 +439,9 @@ final class CueEditor {
             notesNotSaved(NotesNotice(message: loc("notes.notSaved.cueGone"), text: text))
             return .notSaved
         }
-        if case .success(let command?) = InspectorEdit.command(.notes, text: text, cue: cue, model: model) {
+        if case .success(let command?) = InspectorEdit.command(
+            .notes, text: text, cue: cue, model: model, notesRuns: runs)
+        {
             if case .failure(let error) = await store.send(command: command) {
                 reportNotesNotSaved(of: id, text: text, error)
                 return .notSaved

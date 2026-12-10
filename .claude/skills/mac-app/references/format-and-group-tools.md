@@ -1,8 +1,14 @@
 # Edit > Format, Paste and Match Style, group keys and the Tools group items
 
-Rows Q1242-Q1249 in skill `qlab-behaviour`.
+Rows Q1242-Q1249 and Q1281-Q1290 in skill `qlab-behaviour`.
 
-- Edit > Format (`TextFormat.swift`, `AppDelegate.formatText`) and Paste and Match Style act on the Text tab's area being edited: the whole cue's style, never a range. Notes take the paste (plain words) only. Format is off elsewhere and in Show Mode. Copy Style and Paste Style carry font, size, colour and alignment through `TextStyleBoard`.
+- Edit > Format (`TextFormat.swift`, `AppDelegate.formatText`) and Paste and Match Style act on the styled text being edited: the Text tab's area (`TextEditorView`) or a cue's notes (`NotesTextView`, inspector and masthead).
+  - With characters selected an item restyles those (`SelectionFormat` in `StyledText.swift`); with none in a Text cue it restyles the cue's own style; the alignments are always the cue's, and off in notes.
+  - Format is off elsewhere and in Show Mode (a greyed item's key is swallowed, no beep). Copy Style and Paste Style go through `TextStyleBoard`.
+- Styled parts are core's `TextRun`s as JSON: `StyledText.runs(of:base:)` reads them from the field's text against its `TextBase` (the cue's style at the preview zoom, or the notes size), `StyledText.attributed` lays them back.
+  - Both fields are rich text and are re-laid from their runs after every change, so a paste keeps only what a run holds.
+  - The Text tab sends `text` and `runs` together (typing merged, a Format item its own undo step); notes send `{value, runs}` when the edit ends. Compare runs with `StyledText.canonical` (the engine's whole numbers come back as integers).
+- The colour panel's target is `SelectionColour.shared` (it outlives every window: the panel keeps no reference, and a rich text view taking the keys sets the panel's colour, which sends its action). It acts only for the view holding the keys and only on a colour that differs from what is drawn.
 - `>` and `<` (`CueListViewController+Groups.swift`, `AppController.expandCollapseKey`) open or close every group with the list focused and no field being edited, also in Show Mode (viewing).
 - Tools > Highlight Related Cues: per workspace in `UserDefaults`, drawn as the grey `CueRowView.isRelated`.
 - Tools > Shuffle Order of Cues in Group: `CueEditor.shuffleChildren`, one transaction of `move_cue`, shown for one Playlist group only.

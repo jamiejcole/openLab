@@ -65,7 +65,9 @@ extension InspectorViewController {
                 cues.map { InspectorEdit.display(f, cue: $0, model: model, media: store.mediaDurations[$0.id]) })
             let text = shown.count == 1 ? shown.first ?? "" : ""
             if f == .notes {
-                if notesView.string != text { notesView.string = text }
+                // Notes alike in words and style show their style; any other show plain.
+                let runs = Set(cues.map { $0.raw["notes_runs"] ?? .array([]) })
+                notesView.show(text: text, runs: runs.count == 1 ? runs.first?.arrayValue ?? [] : [])
                 // Notes that differ show as an empty view with a Mixed hint, as a text field does.
                 notesView.placeholder = shown.count > 1 ? loc("inspector.mixed") : nil
             } else if let tf = field(f) {
@@ -415,7 +417,8 @@ extension InspectorViewController {
         var commands: [Command] = []
         for cue in batchCues {
             switch InspectorEdit.command(
-                f, text: text, cue: cue, model: model, typed: true, media: store.mediaDurations[cue.id])
+                f, text: text, cue: cue, model: model, typed: true, media: store.mediaDurations[cue.id],
+                notesRuns: f == .notes ? notesView.styledRuns : nil)
             {
             case .failure(let r):
                 showRefusal(loc(r.messageKey))

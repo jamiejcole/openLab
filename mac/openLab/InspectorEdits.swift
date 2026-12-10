@@ -164,11 +164,17 @@ enum InspectorEdit {
         }
     }
 
-    /// The command for `text` in `field`; `.success(nil)` when it changes nothing.
+    /// The command for `text` in `field`; `.success(nil)` when it changes nothing. `notesRuns`: the notes'
+    /// styled parts as typed (nil: plain words, which keep the cue's parts while the words are unchanged).
     static func command(
         _ field: InspectorField, text: String, cue: Cue, model: WorkspaceModel, typed: Bool = false,
-        media: CueMediaDuration? = nil
+        media: CueMediaDuration? = nil, notesRuns: [JSONValue]? = nil
     ) -> Result<Command?, Rejection> {
+        if field == .notes, let runs = notesRuns {
+            let same = text == display(.notes, cue: cue, model: model)
+                && StyledText.canonical(runs) == StyledText.canonical(cue.raw["notes_runs"]?.arrayValue ?? [])
+            return .success(same ? nil : .setProperty(cue.id, .notes(text, runs: runs)))
+        }
         // An empty field over a target that is gone is a target to clear only when the operator emptied it:
         // a field that was only passed through must not change the cue.
         let dangling = typed && field == .target && hasMissingTarget(cue, model: model)

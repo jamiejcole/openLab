@@ -599,5 +599,29 @@ final class ProtocolFixtureTests: XCTestCase {
         XCTAssertEqual(
             normalised(JSONValue.parse(try Command.setNewCuesAutoLoad(true).json.text())),
             normalised(try Fixtures.json("client", "command_set_workspace_setting_new_cues_auto_load")["command"]))
+        // Notes with a styled part, as the notes field reads it from its text.
+        let base = TextBase.notes(size: TextBase.notesSize)
+        let styled = NSMutableAttributedString(string: "Watch the door", attributes: base.attributes)
+        let part = NSRange(location: 6, length: 3)
+        let menlo = try XCTUnwrap(NSFont(name: "Menlo-Regular", size: 18))
+        styled.addAttributes(
+            [
+                .font: NSFontManager.shared.convert(menlo, toHaveTrait: [.boldFontMask, .italicFontMask]),
+                .foregroundColor: NSColor(srgbRed: 1, green: 0, blue: 0, alpha: 1),
+                .backgroundColor: NSColor(srgbRed: 32 / 255, green: 32 / 255, blue: 32 / 255, alpha: 1),
+                .underlineStyle: NSUnderlineStyle.single.rawValue,
+            ], range: part)
+        let runs = StyledText.runs(of: styled, base: base)
+        let fixture = try XCTUnwrap(Fixtures.json("client", "command_styled_notes")["command"])
+        let command = Command.setProperty("00000000-0000-0000-0000-00000000000a", .notes("Watch the door", runs: runs))
+        let encoded = try XCTUnwrap(normalised(JSONValue.parse(try command.json.text())))
+        // Menlo has a bold face: the bold italic font is a name of its own, which the fixture's flags restate.
+        XCTAssertEqual(encoded["property"]?["runs"]?.arrayValue?.first?["font"]?.stringValue?.hasPrefix("Menlo-"), true)
+        let laid = StyledText.attributed(
+            "Watch the door", runs: fixture["property"]?["runs"]?.arrayValue ?? [], base: base)
+        XCTAssertEqual(
+            StyledText.canonical(StyledText.runs(of: laid, base: base)), StyledText.canonical(runs),
+            "the fixture's part reads back as the same style the field writes")
+        XCTAssertEqual(encoded["property"]?["value"], fixture["property"]?["value"])
     }
 }

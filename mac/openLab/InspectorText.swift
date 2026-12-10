@@ -2,8 +2,8 @@
 
 import AppKit
 
-/// The editing area of the Text tab: plain text on black. The font panel's changes are sent on to the panel,
-/// so a font chosen there is the cue's, whatever holds the keys.
+/// The editing area of the Text tab: styled text on black. The font panel's changes are sent on to the panel:
+/// with characters selected they restyle those, otherwise the font chosen is the cue's own.
 final class TextEditorView: NSTextView {
     var onFontChange: ((NSFontManager) -> Void)?
     /// Edit > Format, asked while this area has the keys.
@@ -15,9 +15,21 @@ final class TextEditorView: NSTextView {
     }
 }
 
+/// Words and their styled parts sent to the engine and not yet answered.
+private struct SentText: Equatable {
+    var text: String
+    var runs: [JSONValue]
+
+    init(text: String, runs: [JSONValue]) {
+        self.text = text
+        self.runs = StyledText.canonical(runs)
+    }
+}
+
 /// The Text tab (QLab 5 manual pp. 222-224; UI map `inspector.text.text`): an editing area drawn black with
-/// the text in the cue's font, size, colour and alignment, and under it the controls that style the cue as
-/// a whole: the font panel, the text and background colours, the four alignments, the width with the size
+/// the text in the cue's font, size, colour and alignment and its styled parts in theirs (one Text cue holds
+/// several styles, p. 223; Edit > Format restyles the selected characters), and under it the controls that
+/// style the cue as a whole: the font panel, the text and background colours, the four alignments, the width with the size
 /// the picture comes out at, the line spacing and the preview zoom. The zoom only scales the editing area.
 @MainActor
 final class TextPanel: NSObject, NSTextViewDelegate, NSTextFieldDelegate {
@@ -47,7 +59,13 @@ final class TextPanel: NSObject, NSTextViewDelegate, NSTextFieldDelegate {
     private(set) var shownCue: ModelID?
     private(set) var spec = TextSpec()
     /// What was typed and sent that the engine has not yet answered with.
-    private var sentTexts: [String] = []
+    private var sentTexts: [SentText] = []
+    /// The style the editing area's characters were last laid in: what its styled parts are read against.
+    private var laidBase = TextSpec().base(editor: true)
+    /// A change to the selected characters' style is under way (Format, the font or colour panel): it is sent
+    /// as its own undo step, merged only under this key (a panel's drag).
+    private var formatting = false
+    private var formatKey: String?
     /// The preview zoom: a view only, never sent and never saved.
     private(set) var zoom = 1.0
     var isLocked = false {
@@ -61,7 +79,7 @@ final class TextPanel: NSObject, NSTextViewDelegate, NSTextFieldDelegate {
 
     private func build() {
         textView.onFormat = { [weak self] in self?.perform(format: $0) }
-        textView.isRichText = false
+        textView.isRichText = true
         textView.importsGraphics = false
         textView.allowsUndo = false
         textView.isAutomaticQuoteSubstitutionEnabled = false
@@ -218,16 +236,14 @@ final class TextPanel: NSObject, NSTextViewDelegate, NSTextFieldDelegate {
         // While the keys are held the engine's answers to what was typed come back as the same text; any other
         // text (an undo or redo, another window's edit) is the cue's and replaces what is shown.
         var echo = false
-        if let i = sentTexts.firstIndex(of: spec.text), !newCue {
+        if let i = sentTexts.firstIndex(of: SentText(text: spec.text, runs: spec.runs)), !newCue {
             sentTexts.removeFirst(i + 1)
             echo = true
         } else {
             sentTexts.removeAll()
         }
         let editing = textView.window?.firstResponder === textView && !newCue && echo
-        restyle()
-        if !editing, textView.string != spec.text { textView.string = spec.text }
-        restyle()
+        restyle(text: editing ? nil : spec.text, runs: editing ? nil : spec.runs)
         colourWell.color = spec.textColour
         backgroundWell.color = spec.backgroundColour ?? .black
         backgroundClear.isEnabled = spec.background != nil && !isLocked
@@ -247,20 +263,33 @@ final class TextPanel: NSObject, NSTextViewDelegate, NSTextFieldDelegate {
     }
 
     /// The editing area drawn as the cue's style says at the preview zoom: black behind the text (the
-    /// cue's background colour behind the lines only), the text in its font, colour and alignment.
-    private func restyle() {
-        var attributes = spec.attributes(scale: zoom)
+    /// cue's background colour behind the lines only), the text in its font, colour and alignment, and its
+    /// styled parts over it. `text` and `runs` nil: the words and parts the area holds, laid again (a zoom,
+    /// a change to the cue's own style while typing).
+    private func restyle(text: String? = nil, runs: [JSONValue]? = nil) {
+        guard let storage = textView.textStorage else { return }
+        let parts = runs ?? StyledText.runs(of: storage, base: laidBase)
+        let base = spec.base(scale: zoom, editor: true)
+        laidBase = base
         // The editing area stays black; the cue's background is drawn behind the text only, as on the stage.
         textView.backgroundColor = .black
-        if let back = spec.backgroundColour { attributes[.backgroundColor] = back }
-        textView.font = spec.drawnFont(scale: zoom)
-        textView.textColor = spec.textColour
-        textView.typingAttributes = attributes
-        let all = NSRange(location: 0, length: textView.textStorage?.length ?? 0)
-        textView.textStorage?.setAttributes(attributes, range: all)
+        let wanted = StyledText.attributed(text ?? textView.string, runs: parts, base: base)
+        if !storage.isEqual(to: wanted) {
+            let selection = textView.selectedRange()
+            storage.setAttributedString(wanted)
+            let end = storage.length
+            let start = min(selection.location, end)
+            textView.setSelectedRange(NSRange(location: start, length: min(selection.length, end - start)))
+        }
+        if storage.length == 0 || textView.window?.firstResponder !== textView {
+            textView.typingAttributes = base.attributes
+        }
         textView.defaultParagraphStyle = spec.paragraph
         fitWidth()
     }
+
+    /// The styled parts the editing area holds, as the engine stores them.
+    var currentRuns: [JSONValue] { textView.textStorage.map { StyledText.runs(of: $0, base: laidBase) } ?? [] }
 
     /// Wraps the editing area at the cue's Width, as the stage does (centred in the editor); with an auto width
     /// it wraps at the editor's own width.
@@ -303,9 +332,24 @@ final class TextPanel: NSObject, NSTextViewDelegate, NSTextFieldDelegate {
 
     func textDidChange(_ notification: Notification) {
         guard !isLocked, let cue = shownCue else { return }
-        sentTexts.append(textView.string)
+        let runs = currentRuns
+        // Styled text pasted from elsewhere keeps only what a Text cue stores, in the cue's alignment: what is
+        // shown is what the stage draws. Never while a character is being composed.
+        if !textView.hasMarkedText() { restyle(runs: runs) }
+        sentTexts.append(SentText(text: textView.string, runs: runs))
         if sentTexts.count > 100 { sentTexts.removeFirst() }
-        onEdit?(["text": .string(textView.string)], "text.typing:\(cue.raw)")
+        onEdit?(
+            ["text": .string(textView.string), "runs": .array(runs)],
+            formatting ? formatKey : "text.typing:\(cue.raw)")
+    }
+
+    /// A change to the selected characters' style, sent as its own step (`key`: merged with others under it).
+    private func formatSelection(key: String? = nil, _ body: () -> Void) {
+        formatting = true
+        formatKey = key
+        body()
+        formatting = false
+        formatKey = nil
     }
 
     @objc private func fontClicked() {
@@ -316,17 +360,31 @@ final class TextPanel: NSObject, NSTextViewDelegate, NSTextFieldDelegate {
         NSFontPanel.shared.orderFront(nil)
     }
 
-    /// The font panel's choice, sent to us as the font manager's target.
+    /// The font panel's choice, sent to us as the font manager's target or through the editing area: the
+    /// selected characters' fonts, or with none selected the cue's own.
     @objc func changeFont(_ sender: NSFontManager?) {
-        guard let manager = sender else { return }
+        guard let manager = sender, !isLocked, let cue = shownCue else { return }
+        if textView.selectedRange().length > 0, textView.window?.firstResponder === textView {
+            formatSelection(key: "text.font:\(cue.raw)") {
+                SelectionFormat.restyleFonts(in: textView, range: textView.selectedRange(), base: laidBase) {
+                    manager.convert($0)
+                }
+            }
+            return
+        }
         // Converted from the cue's own font (the panel shows its size, not the zoomed one).
         apply(font: manager.convert(spec.drawnFont()))
     }
 
-    /// Edit > Format on the cue being edited: each item restyles the whole cue (it holds one style), the
-    /// same fields the controls under the editing area set.
+    /// Edit > Format on the cue being edited: with characters selected, those characters (the alignments are
+    /// always the cue's: all its text shares one); with none, the cue's own style as a whole, the same fields
+    /// the controls under the editing area set.
     func perform(format: TextFormat) {
         guard !isLocked, shownCue != nil else { return }
+        if textView.selectedRange().length > 0, format.align == nil {
+            if format == .showColours { return showColourPanel() }
+            return formatSelection { SelectionFormat.apply(format, to: textView, base: laidBase) }
+        }
         switch format {
         case .showFonts: fontClicked()
         case .bold: apply(font: spec.fontToggling(.boldFontMask))
@@ -335,24 +393,38 @@ final class TextPanel: NSObject, NSTextViewDelegate, NSTextFieldDelegate {
         case .bigger, .smaller:
             let size = spec.steppedSize(bigger: format == .bigger)
             if size != spec.size { onEdit?(["font_size": .double(size)], nil) }
-        case .showColours:
-            let panel = NSColorPanel.shared
-            panel.setTarget(self)
-            panel.setAction(#selector(colourPanelChanged(_:)))
-            panel.color = spec.textColour
-            panel.orderFront(nil)
+        case .showColours: showColourPanel()
         case .copyStyle: TextStyleBoard.shared.copy(spec)
         case .pasteStyle:
-            if let style = TextStyleBoard.shared.style { onEdit?(style, nil) }
+            if let style = TextStyleBoard.shared.cueFields { onEdit?(style, nil) }
         case .alignLeft, .alignCentre, .alignRight:
             if let align = format.align, align != spec.align { onEdit?(["align": .string(align)], nil) }
         }
     }
 
-    /// The colour panel's choice (Format > Show Colors): the cue's text colour.
-    @objc func colourPanelChanged(_ sender: NSColorPanel) {
-        guard !isLocked, let cue = shownCue else { return }
-        onEdit?(["text_colour": .string(TextSpec.hex(sender.color))], "text.colour:\(cue.raw)")
+    /// Format > Show Colors: the colour panel's choice is the selected characters' colour, or with none
+    /// selected the cue's text colour.
+    private func showColourPanel() {
+        let range = textView.selectedRange()
+        let storage = textView.textStorage
+        let colour =
+            range.length > 0 && range.location < (storage?.length ?? 0)
+            ? storage?.attribute(.foregroundColor, at: range.location, effectiveRange: nil) as? NSColor
+                ?? spec.textColour : spec.textColour
+        SelectionColour.shared.open(
+            for: textView, colour: colour,
+            selection: { [weak self] colour in
+                guard let self, !self.isLocked, let cue = self.shownCue else { return }
+                self.formatSelection(key: "text.colour:\(cue.raw)") {
+                    SelectionFormat.setColour(colour, in: self.textView)
+                }
+            },
+            whole: { [weak self] colour in
+                guard let self, !self.isLocked, let cue = self.shownCue,
+                    TextSpec.hex(colour) != TextSpec.hex(self.spec.textColour)
+                else { return }
+                self.onEdit?(["text_colour": .string(TextSpec.hex(colour))], "text.colour:\(cue.raw)")
+            })
     }
 
     /// A font chosen in the font panel: its name and size are the cue's.

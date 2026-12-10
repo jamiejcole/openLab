@@ -369,8 +369,9 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
         wireLoadTime()
         masthead.onEditingEnded = { [weak self] in self?.syncMasthead() }
         masthead.onCommitNotes = { [weak self] id, text in
+            let runs = self?.mastheadRuns(for: text)
             Task {
-                _ = await self?.editor.setNotes(of: id, text: text)
+                _ = await self?.editor.setNotes(of: id, text: text, runs: runs)
                 self?.masthead.notesCommitDone(id)
                 self?.syncMasthead()
             }
@@ -731,6 +732,11 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
     /// The footer's cue count follows the model (adds, deletes, a new snapshot).
     /// The shown list's playhead cue, with its notes; a skipped one too (a GO there moves the
     /// playhead on and starts nothing).
+    /// The styled parts of the masthead's notes when it holds `text` (they were counted in those words).
+    func mastheadRuns(for text: String) -> [JSONValue]? {
+        masthead.notesView.string == text ? masthead.notesView.styledRuns : nil
+    }
+
     func syncMasthead() {
         let id = cueList.listID.flatMap { store.playheads[$0] }
         let cue = id.flatMap { store.model?.cue($0) }
@@ -833,7 +839,7 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
         if let notes = masthead.pendingNotes() {
             // Refused notes raise their notice there and are not held: Close and Save go on. An
             // edit that never started (another typed edit is invalid) stops them.
-            switch await editor.setNotes(of: notes.id, text: notes.text) {
+            switch await editor.setNotes(of: notes.id, text: notes.text, runs: mastheadRuns(for: notes.text)) {
             case .saved: break
             case .notSaved: masthead.endTypingAfterRefusal()
             case .blocked:
