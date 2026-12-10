@@ -196,7 +196,7 @@ final class CueEditor {
         guard
             let cue = kind.cueJSON(
                 id: id, patch: store.model?.patches.first, networkPatch: network, target: target,
-                stage: store.model?.stages.first?.id)
+                stage: store.model?.stages.first?.id, model: store.model)
         else {
             notify(loc(kind == .timecode ? "edit.error.noPatchTimecode" : "edit.error.noPatch"))
             return nil

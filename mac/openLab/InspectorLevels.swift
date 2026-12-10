@@ -23,9 +23,19 @@ extension InspectorViewController {
     /// joins consecutive edits with the same key into one undo step (#280).
     static let launchToken = UUID().uuidString
 
+    /// The levels of the workspace's Audio cue template, which Set Default Levels gives an Audio cue; nil for
+    /// any other cue, with no template stored, and on the template page itself (its own default is the built-in).
+    func audioTemplateLevels() -> LevelSet? {
+        guard templateKind == nil, cue?.kindType == "audio", let model = store.model,
+            let template = CueTemplates.stored("audio", in: model)
+        else { return nil }
+        return template["kind"].flatMap { LevelSet(kind: $0) }
+    }
+
     func buildLevelsTabs() {
         audioLevels.onEdit = { [weak self] set, gesture in self?.sendLevels(set, gesture: gesture) }
         audioLevels.onEditPatch = { [weak self] in self?.editPatchClicked() }
+        audioLevels.templateLevels = { [weak self] in self?.audioTemplateLevels() }
         fadeLevels.onEdit = { [weak self] set, gesture in self?.sendLevels(set, gesture: gesture) }
         audioLevels.onGestureEnd = { [weak self] in self?.render() }
         audioLevels.onHold = { [weak self] in self?.gestureHold($0) }

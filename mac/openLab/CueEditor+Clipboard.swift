@@ -100,7 +100,8 @@ extension CueEditor {
             let id = ModelID(UUID().uuidString.lowercased())
             guard let made = Self.cueKind(forFile: url),
                 var cue = made.cueJSON(
-                    id: id, patch: store.model?.patches.first, stage: store.model?.stages.first?.id),
+                    id: id, patch: store.model?.patches.first, stage: store.model?.stages.first?.id,
+                    model: store.model),
                 var kind = cue["kind"]
             else {
                 notify(loc("edit.error.noPatch"))

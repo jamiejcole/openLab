@@ -272,7 +272,8 @@ extension LevelSet {
         case gang(output: Int, letter: String)
         case silenceAll
         case clearMutes
-        case defaults
+        /// Set Default Levels: the workspace's Audio cue template's levels, or the built-in ones (nil).
+        case defaults(template: LevelSet?)
     }
 
     /// These levels after `edit`, which left the shown levels as `shown`: the one level moved (an
@@ -302,7 +303,7 @@ extension LevelSet {
             s.setGang(of: o, letter: letter)
         case .silenceAll: s.silenceAll()
         case .clearMutes: s.clearMutes()
-        case .defaults: s.setDefaults()
+        case .defaults(let template): s.setDefaults(template: template)
         }
         return s
     }

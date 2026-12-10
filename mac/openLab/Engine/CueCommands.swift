@@ -105,10 +105,24 @@ enum NewCueKind: String, CaseIterable, Sendable {
 
     /// A whole new cue (no number: `auto_number` gives it one).
     /// `target`: the cue a new cue that takes a target starts with.
+    /// `model`: the workspace the cue is for; when it holds a template for this kind (CUE-10) the cue is that
+    /// template (`CueTemplates.newCue`), else the built-in default.
     func cueJSON(
         id: ModelID, patch: ModelObject?, networkPatch: ModelObject? = nil, target: ModelID? = nil,
-        stage: ModelID? = nil
+        stage: ModelID? = nil, model: WorkspaceModel? = nil
     ) -> JSONValue? {
+        if let model, let template = CueTemplates.stored(wireType, in: model) {
+            guard
+                var cue = CueTemplates.newCue(
+                    from: template, kind: self, id: id, model: model, patch: patch, networkPatch: networkPatch,
+                    stage: stage)
+            else { return nil }
+            if let target, var fields = cue["kind"], fields["target"] != nil {
+                fields.set("target", .string(target.raw))
+                cue.set("kind", fields)
+            }
+            return cue
+        }
         guard var kind = kindJSON(patch: patch, networkPatch: networkPatch, stage: stage) else { return nil }
         if let target, case .object(var fields) = kind, fields["target"] != nil {
             fields["target"] = .string(target.raw)

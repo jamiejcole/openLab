@@ -107,6 +107,8 @@ final class LevelsPanel: NSObject, NSTextFieldDelegate {
     /// Opens the patch editor of the cue's patch (an Audio cue's Levels tab; QLab 5 manual p. 189).
     let editPatchButton = NSButton(title: loc("levels.editPatch"), target: nil, action: nil)
     var onEditPatch: (() -> Void)?
+    /// The levels Set Default Levels gives (the workspace's Audio cue template's, CUE-10); nil: the built-in ones.
+    var templateLevels: (() -> LevelSet?)?
     static let sideWidth: CGFloat = 170
     /// The least height a fader has; a shorter tab scrolls.
     static let minFaderHeight: CGFloat = 70
@@ -588,7 +590,10 @@ final class LevelsPanel: NSObject, NSTextFieldDelegate {
     @objc private func silenceAll() { edit(as: .silenceAll) { $0.silenceAll() } }
 
     /// A new Audio cue's levels: everything at 0 dB, file channel n to cue output n.
-    @objc private func setDefaults() { edit(as: .defaults) { $0.setDefaults() } }
+    @objc private func setDefaults() {
+        let template = templateLevels?()
+        edit(as: .defaults(template: template)) { $0.setDefaults(template: template) }
+    }
 
     @objc private func setFromTarget() { onSetFromTarget?() }
 
