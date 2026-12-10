@@ -3901,3 +3901,138 @@ async fn an_osc_client_reads_and_writes_a_fade_or_resets_target_type_and_patch()
     assert_eq!(real.read("2", "targetMode").await["data"], json!(0));
     real.stop();
 }
+
+// ----- A Network cue's fade, rate and number type (QLab 5 manual pp. 554-555) -----
+
+fn network_cue(n: u128) -> openlab_core::Cue {
+    cue(
+        n,
+        CueKind::Network {
+            destination: openlab_core::NetworkPatchId(uuid::Uuid::nil()),
+            address: "/lx/level #v#".into(),
+            args: vec![],
+            send: Default::default(),
+        },
+    )
+}
+
+/// Writes `field` of cue `number` and waits for the show to change; for a write that changes
+/// nothing, the next read answers after it.
+async fn write_and_wait(real: &RealLoop, number: &str, field: &str, arg: OscType, n: u128) {
+    real.send(msg(&format!("/cue/{number}/{field}"), vec![arg]))
+        .await;
+    real.recv_at(&format!("/update/workspace/{}/cue_id/{}", ws_id(), id(n)))
+        .await;
+}
+
+/// Flow: `fadeType` 1 on a cue set to no fade reads back 1 and the cue's kind (what the
+/// inspector draws) says 1D; 2 says 2D; 0 says no fade again.
+#[tokio::test]
+async fn osc_sets_a_network_cues_fade_type_and_reads_it_back() {
+    let real = RealLoop::start(workspace(vec![network_cue(1)])).await;
+    real.send(msg("/updates", vec![OscType::Int(1)])).await;
+    assert_eq!(real.read("1", "fadeType").await["data"], json!(0));
+    for value in [1, 2, 0] {
+        write_and_wait(&real, "1", "fadeType", OscType::Int(value), 1).await;
+        assert_eq!(real.read("1", "fadeType").await["data"], json!(value));
+    }
+    real.stop();
+}
+
+/// Flow: a cue that cannot fade (a Memo) and a number out of range get an error and change
+/// nothing; the show keeps answering.
+#[tokio::test]
+async fn osc_refuses_a_fade_type_a_cue_cannot_take_and_one_out_of_range() {
+    let real = RealLoop::start(workspace(vec![network_cue(1), cue(2, CueKind::Memo)])).await;
+    for (number, arg) in [
+        ("2", OscType::Int(1)),
+        ("1", OscType::Int(3)),
+        ("1", OscType::Int(-1)),
+        ("1", OscType::String("1".into())),
+    ] {
+        real.send(msg(&format!("/cue/{number}/fadeType"), vec![arg.clone()]))
+            .await;
+        let reply = body(&real.recv_at(&format!("/reply/cue/{number}/fadeType")).await);
+        assert_eq!(reply["status"], json!("error"), "{number} {arg:?}");
+    }
+    assert_eq!(real.read("1", "fadeType").await["data"], json!(0));
+    assert_eq!(real.read("2", "fadeType").await["status"], json!("error"));
+    real.stop();
+}
+
+/// Flow: `fadeFrom` and `fadeTo` on a 1D fade read back as sent and are the values the fade
+/// runs between; a value out of range is refused.
+#[tokio::test]
+async fn osc_sets_a_1d_fades_start_and_end_values() {
+    let real = RealLoop::start(workspace(vec![network_cue(1)])).await;
+    real.send(msg("/updates", vec![OscType::Int(1)])).await;
+    write_and_wait(&real, "1", "fadeType", OscType::Int(1), 1).await;
+    write_and_wait(&real, "1", "fadeFrom", OscType::Float(0.25), 1).await;
+    write_and_wait(&real, "1", "fadeTo", OscType::Float(0.75), 1).await;
+    assert_eq!(real.read("1", "fadeFrom").await["data"], json!(0.25));
+    assert_eq!(real.read("1", "fadeTo").await["data"], json!(0.75));
+    real.send(msg("/cue/1/fadeFrom", vec![OscType::Float(2.0e9)]))
+        .await;
+    let reply = body(&real.recv_at("/reply/cue/1/fadeFrom").await);
+    assert_eq!(reply["status"], json!("error"));
+    assert_eq!(real.read("1", "fadeFrom").await["data"], json!(0.25));
+    real.stop();
+}
+
+/// Flow: on a cue set to no fade or to a 2D fade, `fadeFrom` and `fadeTo` change nothing and
+/// the read is the old value.
+#[tokio::test]
+async fn osc_fade_values_only_act_on_a_1d_fade() {
+    let real = RealLoop::start(workspace(vec![network_cue(1)])).await;
+    real.send(msg("/updates", vec![OscType::Int(1)])).await;
+    for field in ["fadeFrom", "fadeTo"] {
+        real.send(msg(&format!("/cue/1/{field}"), vec![OscType::Float(0.5)]))
+            .await;
+    }
+    assert_eq!(real.read("1", "fadeFrom").await["data"], json!(0.0));
+    assert_eq!(real.read("1", "fadeTo").await["data"], json!(1.0));
+    write_and_wait(&real, "1", "fadeType", OscType::Int(2), 1).await;
+    real.send(msg("/cue/1/fadeFrom", vec![OscType::Float(0.5)]))
+        .await;
+    assert_eq!(real.read("1", "fadeFrom").await["data"], json!(0.0));
+    real.stop();
+}
+
+/// Flow: `fadeNumberType` 0 makes a fading cue's values whole numbers, 1 floats again, a read
+/// returns 0 or 1; on a cue that is not fading the write changes nothing.
+#[tokio::test]
+async fn osc_sets_a_fading_cues_number_type_and_ignores_a_cue_not_fading() {
+    let real = RealLoop::start(workspace(vec![network_cue(1)])).await;
+    real.send(msg("/updates", vec![OscType::Int(1)])).await;
+    real.send(msg("/cue/1/fadeNumberType", vec![OscType::Int(0)]))
+        .await;
+    assert_eq!(real.read("1", "fadeNumberType").await["data"], json!(1));
+    write_and_wait(&real, "1", "fadeType", OscType::Int(1), 1).await;
+    write_and_wait(&real, "1", "fadeNumberType", OscType::Int(0), 1).await;
+    assert_eq!(real.read("1", "fadeNumberType").await["data"], json!(0));
+    write_and_wait(&real, "1", "fadeNumberType", OscType::Int(1), 1).await;
+    assert_eq!(real.read("1", "fadeNumberType").await["data"], json!(1));
+    real.send(msg("/cue/1/fadeNumberType", vec![OscType::Int(2)]))
+        .await;
+    let reply = body(&real.recv_at("/reply/cue/1/fadeNumberType").await);
+    assert_eq!(reply["status"], json!("error"));
+    real.stop();
+}
+
+/// Flow: `fps` sets a Network cue's rate; 0, 121 and a fraction are refused and the old rate
+/// stays.
+#[tokio::test]
+async fn osc_sets_a_network_cues_rate_and_refuses_one_out_of_range() {
+    let real = RealLoop::start(workspace(vec![network_cue(1)])).await;
+    real.send(msg("/updates", vec![OscType::Int(1)])).await;
+    assert_eq!(real.read("1", "fps").await["data"], json!(30));
+    write_and_wait(&real, "1", "fps", OscType::Int(60), 1).await;
+    assert_eq!(real.read("1", "fps").await["data"], json!(60));
+    for arg in [OscType::Int(0), OscType::Int(121), OscType::Float(12.5)] {
+        real.send(msg("/cue/1/fps", vec![arg.clone()])).await;
+        let reply = body(&real.recv_at("/reply/cue/1/fps").await);
+        assert_eq!(reply["status"], json!("error"), "{arg:?}");
+    }
+    assert_eq!(real.read("1", "fps").await["data"], json!(60));
+    real.stop();
+}

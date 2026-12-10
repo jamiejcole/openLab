@@ -9,8 +9,9 @@ use std::ops::ControlFlow;
 
 use openlab_core::protocol::{ClientMessage, DocId, RequestId, TransportAction};
 use openlab_core::{
-    Command, CueId, CueListId, CueProperty, FillStyle, MAX_CROP, MAX_CUE_LAYER, MAX_TIME,
-    NumberAssignment, OscAccess, OscRight, PatchId, TargetType, WorkspaceId,
+    Command, CueId, CueListId, CueProperty, FillStyle, MAX_CROP, MAX_CUE_LAYER, MAX_FADE_VALUE,
+    MAX_SEND_RATE, MAX_TIME, MIN_SEND_RATE, NumberAssignment, OscAccess, OscRight, PatchId,
+    TargetType, WorkspaceId,
 };
 use rosc::{OscMessage, OscType};
 use serde_json::{Map, Value, json};
@@ -51,6 +52,12 @@ pub trait OscShow {
     fn cue_property(&self, id: CueId, field: CueField) -> Option<Value>;
     /// Whether `id`'s kind has `field` to write (a duration only on Wait, Fade and Network cues).
     fn writable(&self, _id: CueId, _field: CueField) -> bool {
+        true
+    }
+    /// Whether writing `field` of `id` changes anything now. QLab answers a write that has no
+    /// effect (a 1D fade's start value on a cue not set to a 1D fade) without an error and
+    /// without a change.
+    fn writes_take_effect(&self, _id: CueId, _field: CueField) -> bool {
         true
     }
     /// The cue list that holds `cue` directly, not inside a group: a playhead only rests on such
@@ -163,6 +170,16 @@ pub enum CueField {
     TargetMode,
     /// The output patch a Fade or Reset cue aimed at a patch acts on, by unique id.
     PatchTargetId,
+    /// A Network cue's fade: none (0), one value (1) or two (2) moving over its duration (QLab 5
+    /// manual p. 555).
+    FadeType,
+    /// A 1D fade's start and end value (pp. 554-555).
+    FadeFrom,
+    FadeTo,
+    /// How a fade's values are written: whole numbers (0) or floats (1) (p. 554).
+    FadeNumberType,
+    /// Messages a second a Network cue sends over its duration, 1 to 120 (p. 555).
+    Fps,
 }
 
 /// What an accepted message asks the engine to do: the same inputs the UI sends.
@@ -270,6 +287,11 @@ impl CueField {
             Self::PathSmooth => "pathSmooth",
             Self::TargetMode => "targetMode",
             Self::PatchTargetId => "patchTargetID",
+            Self::FadeType => "fadeType",
+            Self::FadeFrom => "fadeFrom",
+            Self::FadeTo => "fadeTo",
+            Self::FadeNumberType => "fadeNumberType",
+            Self::Fps => "fps",
         }
     }
 }
@@ -504,6 +526,11 @@ pub const CUE_VERBS: &[Verb] = &[
     Verb::Field(CueField::PathSmooth),
     Verb::Field(CueField::TargetMode),
     Verb::Field(CueField::PatchTargetId),
+    Verb::Field(CueField::FadeType),
+    Verb::Field(CueField::FadeFrom),
+    Verb::Field(CueField::FadeTo),
+    Verb::Field(CueField::FadeNumberType),
+    Verb::Field(CueField::Fps),
 ];
 
 /// Application-level addresses: answered by the engine, not a workspace, so never under
@@ -991,6 +1018,7 @@ fn cue_verb(show: &dyn OscShow, cue: CueId, verb: Verb, args: &[OscType], out: &
                 return;
             }
             match set_field(cue, field, args).filter(|_| show.writable(cue, field)) {
+                Some(_) if !show.writes_take_effect(cue, field) => {}
                 Some(command) => out.inputs.push(OscInput::Command(Box::new(command))),
                 None => bad(out),
             }
@@ -1096,6 +1124,34 @@ fn set_field(cue: CueId, field: CueField, args: &[OscType]) -> Option<Command> {
             "target_patch",
             json!(PatchId(Uuid::parse_str(&string_arg(arg)?).ok()?)),
         ),
+        // A Network cue's sending. Each is one field of the kind, so a peer's edits sent back to
+        // back each hold. A value out of range is answered here, as for the Video fields.
+        CueField::FadeType => kind_field(
+            "fade_type",
+            json!(match number_arg(arg)? {
+                0.0 => "none",
+                1.0 => "fade_1d",
+                2.0 => "fade_2d",
+                _ => return None,
+            }),
+        ),
+        CueField::FadeFrom => kind_field("fade_from", json!(fade_value_arg(arg)?)),
+        CueField::FadeTo => kind_field("fade_to", json!(fade_value_arg(arg)?)),
+        CueField::FadeNumberType => kind_field(
+            "number_type",
+            json!(match number_arg(arg)? {
+                0.0 => "integers",
+                1.0 => "floats",
+                _ => return None,
+            }),
+        ),
+        CueField::Fps => kind_field(
+            "fps",
+            json!(number_arg(arg).filter(|v| {
+                v.fract() == 0.0
+                    && (f64::from(MIN_SEND_RATE)..=f64::from(MAX_SEND_RATE)).contains(v)
+            })? as u32),
+        ),
         // Read-only.
         CueField::UniqueId
         | CueField::IsLoaded
@@ -1123,6 +1179,11 @@ fn number_arg(arg: &OscType) -> Option<f64> {
         _ => return None,
     };
     value.is_finite().then_some(value)
+}
+
+/// A fade's start or end value: any number a Network cue holds.
+fn fade_value_arg(arg: &OscType) -> Option<f64> {
+    number_arg(arg).filter(|v| v.abs() <= MAX_FADE_VALUE)
 }
 
 /// A time in seconds a cue can hold: 0 to a day.
