@@ -741,12 +741,23 @@ fn say(text: &str) {
     let _ = writeln!(std::io::stderr().lock(), "openlab-engine: {text}");
 }
 
-/// OSC listens on the port this machine chose on the OSC settings page, else 53000.
+/// OSC listens on the port this machine chose on the OSC settings page, else 53000; plain text on
+/// its UDP port, else 53535.
 fn osc_config(config: &ControlConfig) -> OscConfig {
     let mut osc = OscConfig::default();
     if let Some(port) = config.machine.osc_port {
         osc.port = port;
     }
+    // Test engines run side by side: the plain-text port opens only where a test names one.
+    #[cfg(feature = "test-support")]
+    let test_engine = config.virtual_device.is_some();
+    #[cfg(not(feature = "test-support"))]
+    let test_engine = false;
+    osc.text_port = match config.machine.osc_text_port {
+        Some(port) => Some(port),
+        None if test_engine => None,
+        None => Some(crate::osc::OSC_TEXT_PORT),
+    };
     #[cfg(feature = "test-support")]
     if config.virtual_device.is_some() {
         osc.bind = std::net::Ipv4Addr::LOCALHOST.into();

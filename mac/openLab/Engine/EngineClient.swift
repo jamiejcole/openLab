@@ -491,7 +491,7 @@ extension ClientMessage {
             case .new, .open, .openRecovery, .scanRecovery, .discardRecovery, .save, .saveAs, .relink, .waveform,
                 .inspectQlab, .importQlab:
                 return false
-            case .listDevices, .setOutputDevice, .oscState, .setOscPort, .setStandBack, .backupKeep, .setBackupKeep,
+            case .listDevices, .setOutputDevice, .oscState, .setOscPort, .setOscTextPort, .setStandBack, .backupKeep, .setBackupKeep,
                 .setBufferSize,
                 .listPatchMappings, .preshowCheck, .logTail,
                 .setOutputOverrides,

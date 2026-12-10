@@ -4610,7 +4610,10 @@ fn the_toggle_address_flips_live_fade_preview_and_a_flag_sets_it() {
         ("/liveFadePreview", OscType::Int(0)),
         ("/toggleLiveFadePreview", OscType::Bool(false)),
     ] {
-        assert_eq!(one_input(&mut osc, &show, addr, vec![arg]), preview_request(false));
+        assert_eq!(
+            one_input(&mut osc, &show, addr, vec![arg]),
+            preview_request(false)
+        );
     }
     let out = send(
         &mut osc,

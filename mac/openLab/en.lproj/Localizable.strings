@@ -858,6 +858,10 @@
 "warnings.summary.hidden" = "%@ (%d hidden)";
 "settings.osc.enabled" = "Allow OSC control of this workspace";
 "settings.osc.port" = "Listening port";
+"settings.osc.textPort" = "Plain-text port";
+"settings.osc.textOpen" = "Open: a line of text such as /go sent to UDP port %d is read as that OSC message.";
+"settings.osc.textNotOpen" = "Not open: plain-text port %d could not be opened: %@.";
+"settings.osc.textStayedOpen" = "The new plain-text port could not be opened (%2$@), so port %1$d still listens.";
 "settings.osc.offOpen" = "OSC control is off: every message to this workspace is refused. Port %d is still bound.";
 "settings.osc.open" = "Open: listening on port %d (UDP and TCP).";
 "settings.osc.notOpen" = "Not open: port %d could not be opened. %@";

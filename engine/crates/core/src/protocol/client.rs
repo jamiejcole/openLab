@@ -413,6 +413,14 @@ pub enum Request {
     SetOscPort {
         port: u16,
     },
+    /// Takes plain text lines as OSC messages on UDP `port` (1 to 65535) from now on and at every
+    /// start: the new port is opened first and the old one closed only then. Answers `osc` (its
+    /// `text` part tells the new state); `bad_request` for port 0, `io` when the port is the OSC
+    /// port or cannot be opened (the old one goes on listening and the state carries the reason)
+    /// or the choice cannot be kept. App-scope.
+    SetOscTextPort {
+        port: u16,
+    },
     /// While `on`, the stage on the display with the menu bar stands back: under every app's
     /// windows (over the desktop), so a question the app asks there can be seen; nothing stops
     /// or fades. The app sets it for as long as an alert, sheet or panel of its own is up. Reset

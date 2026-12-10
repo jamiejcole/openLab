@@ -792,7 +792,9 @@ fn ask(s: &mut OfflineShow, request: Request) -> Outcome {
 fn osc_data(outcome: &Outcome) -> (u16, bool, Option<String>) {
     match outcome {
         Outcome::Ok(ok) => match &ok.data {
-            Some(ResultData::Osc { port, open, error }) => (*port, *open, error.clone()),
+            Some(ResultData::Osc {
+                port, open, error, ..
+            }) => (*port, *open, error.clone()),
             other => panic!("not an osc answer: {other:?}"),
         },
         Outcome::Error(e) => panic!("refused: {e:?}"),
@@ -851,6 +853,92 @@ fn the_osc_port_is_read_changed_kept_and_refused_when_in_use() {
     drop(s);
     let (loaded, _) = load_machine_settings_checked(&env.dirs);
     assert_eq!(loaded.settings.osc_port, Some(free));
+    server.stop();
+}
+
+/// The plain-text port beside it: the `osc` answers carry its state, a new port is opened and
+/// kept for the next start, port 0, the OSC port and a port in use are refused with the old one
+/// still serving, and settings that cannot be kept refuse it too.
+#[test]
+fn the_osc_text_port_is_read_changed_kept_and_refused() {
+    let env = env();
+    let (inbox, _rx) = crossbeam_channel::unbounded();
+    let server = openlab_engine::net::OscServer::start(
+        openlab_engine::net::OscConfig {
+            bind: std::net::Ipv4Addr::LOCALHOST.into(),
+            port: 0,
+            text_port: Some(0),
+            ..openlab_engine::net::OscConfig::default()
+        },
+        inbox,
+        openlab_engine::net::TapSlot::default(),
+    );
+    let mut c = from_disk(&env, vec![device("Offline", 4)]);
+    c.osc = Some(server.clone());
+    let mut s = start_show(workspace(vec![]), c);
+    let text = |outcome: &Outcome| match outcome {
+        Outcome::Ok(ok) => match &ok.data {
+            Some(ResultData::Osc { text, .. }) => text.clone().expect("the text state"),
+            other => panic!("not an osc answer: {other:?}"),
+        },
+        Outcome::Error(e) => panic!("refused: {e:?}"),
+    };
+    let first = text(&ask(&mut s, Request::OscState));
+    assert!(first.open && first.error.is_none());
+    let (osc_port, _, _) = osc_data(&ask(&mut s, Request::OscState));
+
+    for (port, code) in [(0, ErrorCode::BadRequest), (osc_port, ErrorCode::Io)] {
+        let Outcome::Error(e) = ask(&mut s, Request::SetOscTextPort { port }) else {
+            panic!("port {port} was accepted");
+        };
+        assert_eq!(e.code, code, "{}", e.message);
+    }
+    let taken = std::net::UdpSocket::bind((std::net::Ipv4Addr::LOCALHOST, 0)).unwrap();
+    let busy = taken.local_addr().unwrap().port();
+    let Outcome::Error(e) = ask(&mut s, Request::SetOscTextPort { port: busy }) else {
+        panic!("a port in use was accepted");
+    };
+    assert_eq!(e.code, ErrorCode::Io);
+    let now = text(&ask(&mut s, Request::OscState));
+    assert_eq!(
+        (now.port, now.open),
+        (first.port, true),
+        "the old port is kept"
+    );
+    assert!(now.error.unwrap().contains("in use"));
+    assert_eq!(
+        s.control().machine().osc_text_port,
+        None,
+        "nothing was kept"
+    );
+
+    let free = std::net::UdpSocket::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let now = text(&ask(&mut s, Request::SetOscTextPort { port: free }));
+    assert_eq!((now.port, now.open, now.error), (free, true, None));
+    assert_eq!(s.control().machine().osc_text_port, Some(free));
+    drop(s);
+    let (loaded, _) = load_machine_settings_checked(&env.dirs);
+    assert_eq!(loaded.settings.osc_text_port, Some(free));
+
+    // Settings that cannot be kept refuse a change and leave the port as it is.
+    let mut c = from_disk(&env, vec![device("Offline", 4)]);
+    c.machine_writable = false;
+    c.osc = Some(server.clone());
+    let mut s = start_show(workspace(vec![]), c);
+    let spare = std::net::UdpSocket::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    let Outcome::Error(e) = ask(&mut s, Request::SetOscTextPort { port: spare }) else {
+        panic!("accepted");
+    };
+    assert_eq!(e.code, ErrorCode::Io);
+    assert_eq!(text(&ask(&mut s, Request::OscState)).port, free);
     server.stop();
 }
 

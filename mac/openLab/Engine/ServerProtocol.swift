@@ -981,8 +981,9 @@ enum ResultData: Sendable, Equatable, Decodable {
     case devices([DeviceEntry], selected: String?)
     case patchMappings([PatchMappingEntry])
     /// `osc_state` and `set_osc_port`: the OSC listening port (the one in use while open), whether its
-    /// sockets are open, and why the last start or change failed.
-    case osc(port: UInt16, open: Bool, error: String?)
+    /// sockets are open, and why the last start or change failed; `text` is the plain-text UDP port
+    /// beside it (also the answer to `set_osc_text_port`), nil while OSC is not running.
+    case osc(port: UInt16, open: Bool, error: String?, text: OscListening?)
     /// `backup_keep` and `set_backup_keep`: how many backups of each workspace are kept.
     case backupKeep(count: UInt32)
     case relink(RelinkResult)
@@ -1024,7 +1025,8 @@ enum ResultData: Sendable, Equatable, Decodable {
         case "osc":
             self = .osc(
                 port: try c.decode(UInt16.self, forKey: "port"), open: try c.decode(Bool.self, forKey: "open"),
-                error: try c.decodeIfPresent(String.self, forKey: "error"))
+                error: try c.decodeIfPresent(String.self, forKey: "error"),
+                text: try c.decodeIfPresent(OscListening.self, forKey: "text"))
         case "patch_mappings": self = .patchMappings(try c.decode([PatchMappingEntry].self, forKey: "patches"))
         case "relink":
             self = .relink(

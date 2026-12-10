@@ -63,6 +63,24 @@ final class OscTcpClient {
     }
 }
 
+/// Sends `text` as one UDP datagram to `port` of the loopback: a line for the plain-text port.
+func sendPlainText(_ text: String, to port: UInt16) {
+    let fd = socket(AF_INET, SOCK_DGRAM, 0)
+    guard fd >= 0 else { return }
+    defer { close(fd) }
+    var addr = sockaddr_in()
+    addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)
+    addr.sin_family = sa_family_t(AF_INET)
+    addr.sin_port = port.bigEndian
+    addr.sin_addr.s_addr = inet_addr("127.0.0.1")
+    let bytes = Array(text.utf8)
+    _ = withUnsafePointer(to: &addr) {
+        $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
+            sendto(fd, bytes, bytes.count, 0, $0, socklen_t(MemoryLayout<sockaddr_in>.size))
+        }
+    }
+}
+
 /// A socket of `kind` bound to `port` of `address` (by default all of this Mac's); nil when another
 /// socket has it.
 private func boundSocket(_ kind: Int32, _ port: UInt16, address: String = "0.0.0.0") -> Int32? {
@@ -109,6 +127,7 @@ final class SettingsOscTests: XCTestCase {
     typealias H = CueListHarness
     var engine: TestEngine!
     var port: UInt16 = 0
+    var textPort: UInt16 = 0
 
     /// Types `text` in the port field, leaves it and waits for the engine's answer.
     private func commitPort(_ text: String, _ sc: WorkspaceSettingsWindowController) async throws {
@@ -118,9 +137,18 @@ final class SettingsOscTests: XCTestCase {
         await sc.edits.answered()
     }
 
+    /// Types `text` in the plain-text port field, leaves it and waits for the engine's answer.
+    private func commitTextPort(_ text: String, _ sc: WorkspaceSettingsWindowController) async throws {
+        sc.window?.makeFirstResponder(sc.oscTextPortField)
+        try XCTUnwrap(sc.oscTextPortField.currentEditor()).string = text
+        sc.window?.makeFirstResponder(nil)
+        await sc.edits.answered()
+    }
+
     override func setUp() async throws {
         port = freeOscPort()
-        let settings = Data(#"{"settings_version":1,"osc_port":\#(port)}"#.utf8)
+        textPort = freeOscPort()
+        let settings = Data(#"{"settings_version":1,"osc_port":\#(port),"osc_text_port":\#(textPort)}"#.utf8)
         engine = try await TestEngine.start(settings: settings)
     }
 
@@ -267,5 +295,89 @@ final class SettingsOscTests: XCTestCase {
         try await commitPort("http", sc)
         XCTAssertEqual(sc.messageLabel.stringValue, loc("settings.osc.badPort"))
         XCTAssertEqual(sc.oscPortField.stringValue, String(port))
+    }
+
+    /// Checklist (plain-text port): the page shows it beside the OSC port, and a datagram holding a
+    /// line of text acts as the OSC message would: `/go` moves the playhead, `/cue/1/name "Door
+    /// slam"` names the cue (quotes keep the space), `/cue/1/preWait 2.5` sets its pre-wait.
+    func testALineOfTextOnThePlainTextPortActsAsTheOscMessageAndThePageShowsThePort() async throws {
+        let (rig, sc) = try await open()
+        XCTAssertEqual(sc.oscTextPortField.stringValue, String(textPort))
+        XCTAssertEqual(sc.oscTextPortStatus.stringValue, String(format: loc("settings.osc.textOpen"), Int(textPort)))
+        XCTAssertEqual(sc.oscPortField.stringValue, String(port), "the OSC port is shown beside it")
+        let head: () -> ModelID? = { rig.store.playheads[ModelID(H.list)] }
+        XCTAssertEqual(head(), H.intro)
+        sendPlainText("/go", to: textPort)
+        await assertEventually("the text GO moved the playhead") {
+            try? await rig.advance(0.02)
+            return head() == H.fade
+        }
+        let client = try XCTUnwrap(OscTcpClient(port: port))
+        sendPlainText(#"/cue/1/name "Door slam""#, to: textPort)
+        sendPlainText("/cue/1/preWait 2.5", to: textPort)
+        await assertEventually("the cue is named and its pre-wait set") {
+            try? await rig.advance(0.02)
+            client.send("/cue/1/name")
+            let name = client.reply() ?? ""
+            client.send("/cue/1/preWait")
+            let wait = client.reply() ?? ""
+            return name.contains("Door slam") && wait.contains("2.5")
+        }
+        // Garbage is ignored and the port goes on.
+        sendPlainText("", to: textPort)
+        sendPlainText("not a line", to: textPort)
+        sendPlainText("/go", to: textPort)
+        await assertEventually("a GO after the garbage still works") {
+            try? await rig.advance(0.02)
+            return head() != H.fade
+        }
+    }
+
+    /// Checklist (plain-text port): the operator changes it → the engine listens there at once, the
+    /// old number is closed, and the choice is in this Mac's settings for the next start.
+    func testChangingThePlainTextPortListensThereAtOnceClosesTheOldOneAndKeepsTheChoice() async throws {
+        let (rig, sc) = try await open()
+        let new = freeOscPort()
+        try await commitTextPort(String(new), sc)
+        XCTAssertEqual(sc.messageLabel.stringValue, "", "not refused")
+        XCTAssertEqual(sc.oscTextPortStatus.stringValue, String(format: loc("settings.osc.textOpen"), Int(new)))
+        XCTAssertEqual(sc.oscTextPortField.stringValue, String(new))
+        let old = try XCTUnwrap(boundSocket(SOCK_DGRAM, textPort, address: "127.0.0.1"), "the old port is closed")
+        close(old)
+        let head: () -> ModelID? = { rig.store.playheads[ModelID(H.list)] }
+        sendPlainText("/go", to: new)
+        await assertEventually("the new port answers") {
+            try? await rig.advance(0.02)
+            return head() == H.fade
+        }
+        let saved = try XCTUnwrap(await engine.savedSettings(containing: "osc_text_port"))
+        let json = try JSONSerialization.jsonObject(with: saved) as? [String: Any]
+        XCTAssertEqual(json?["osc_text_port"] as? Int, Int(new))
+        XCTAssertEqual(json?["osc_port"] as? Int, Int(port), "the OSC port is untouched")
+    }
+
+    /// Checklist (plain-text port): a port that is out of range, the OSC port, or another program's
+    /// is refused with its reason and the previous port keeps working.
+    func testAPlainTextPortThatCannotBeHadIsRefusedAndThePreviousOneKeepsWorking() async throws {
+        let (rig, sc) = try await open()
+        let head: () -> ModelID? = { rig.store.playheads[ModelID(H.list)] }
+        try await commitTextPort("70000", sc)
+        XCTAssertEqual(sc.messageLabel.stringValue, loc("settings.osc.badPort"))
+        try await commitTextPort(String(port), sc)
+        XCTAssertTrue(sc.messageLabel.stringValue.contains("OSC port"), sc.messageLabel.stringValue)
+        let busy = freeOscPort()
+        let held = try XCTUnwrap(boundSocket(SOCK_DGRAM, busy, address: "127.0.0.1"))
+        defer { close(held) }
+        try await commitTextPort(String(busy), sc)
+        XCTAssertEqual(
+            sc.messageLabel.stringValue, String(format: loc("error.osc.portBusy"), Int(busy), "it is already in use"))
+        XCTAssertEqual(sc.oscTextPortField.stringValue, String(textPort), "the field shows the port that listens")
+        XCTAssertTrue(
+            sc.oscTextPortStatus.stringValue.contains(String(textPort)), sc.oscTextPortStatus.stringValue)
+        sendPlainText("/go", to: textPort)
+        await assertEventually("the previous port still works") {
+            try? await rig.advance(0.02)
+            return head() == H.fade
+        }
     }
 }

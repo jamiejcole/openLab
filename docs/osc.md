@@ -16,6 +16,7 @@ Anything not listed here is not implemented: openLab answers it with an `error` 
 | What | Where |
 |---|---|
 | Messages to openLab | UDP or TCP port **53000** (changed on the workspace settings' OSC page), on every IPv4 network interface of the show computer |
+| Plain text | UDP port **53535** (changed on the workspace settings' OSC page), see [Plain text](#plain-text) |
 | Replies and updates over UDP | the sender's IP address, port **53001** (whatever port it sent from), unless it asked for another with `/udpReplyPort` |
 | Replies and updates over TCP | back on the same connection |
 
@@ -27,6 +28,30 @@ Anything not listed here is not implemented: openLab answers it with an `error` 
   ignored.
 - If port 53000 is taken by another program when openLab starts, OSC is off for that session and
   the show log says why. Quit the other program and restart openLab.
+
+### Plain text
+
+A second UDP port takes one line of text per datagram and reads it as the OSC message it spells, for
+a device that can send text but not OSC. `/cue/selected/start` starts the selected cue exactly as
+that OSC message to port 53000 would.
+
+- The address starts with `/`; arguments follow, separated by spaces. Digits are an integer,
+  digits with a point a decimal, text in double quotes a string (quotes keep spaces; `\"` and `\\`
+  are a quote and a backslash), `\T` and `\F` true and false; any other word is a string. So
+  `/cue/1/name "Door slam"` names cue 1 and `/cue/1/preWait 2.5` sets its pre-wait.
+- At most 32 arguments, strings up to 4096 bytes. An empty datagram, bytes that are not text, a
+  line without a leading `/`, or anything else that is not a line is ignored and noted in the show
+  log (the reason, never the text).
+- Everything after the reading is the OSC port's: the same passcodes and rights, so with no rights
+  `/go` is refused and `/connect "1234"` sent as text from the same sender lets its later lines
+  through (the session is per sender address, shared with port 53000), the same
+  [repeat rule](#things-to-know), and queries are answered as OSC to the sender's reply port
+  (53001 unless `/udpReplyPort` set another), not as text.
+- The port is set beside the OSC port on **Workspace Settings > OSC**, applies at once and is kept
+  for the next start. A number out of range, the OSC port's own number or one another program holds
+  is refused and the previous port keeps listening. The port belongs to this computer's openLab,
+  not to one workspace: a line reaches every open workspace as an un-prefixed message does, or one
+  with `/workspace/{id}/` in front.
 
 ### Passcodes and rights
 

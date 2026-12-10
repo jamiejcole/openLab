@@ -144,6 +144,10 @@ pub struct MachineSettings {
     /// 1 to 65535.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub osc_port: Option<u16>,
+    /// The UDP port that takes plain text lines as OSC messages (the OSC settings page); absent:
+    /// 53535. 1 to 65535.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub osc_text_port: Option<u16>,
     /// Frames per callback asked of each output device, by name ([`MIN_BUFFER_FRAMES`] to
     /// [`MAX_BUFFER_FRAMES`]); a device not here is asked for [`DEFAULT_BUFFER_FRAMES`].
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -168,6 +172,7 @@ impl Default for MachineSettings {
             backup_keep: DEFAULT_BACKUP_KEEP,
             output_device: None,
             osc_port: None,
+            osc_text_port: None,
             buffer_frames: BTreeMap::new(),
             workspaces: BTreeMap::new(),
             extra: BTreeMap::new(),
@@ -223,6 +228,14 @@ pub fn load_settings(text: &str) -> LoadedSettings {
     {
         object.remove("osc_port");
         warnings.push("OSC port is not a port number; using 53000".to_owned());
+    }
+    if let Some(object) = value.as_object_mut()
+        && object
+            .get("osc_text_port")
+            .is_some_and(|v| !v.as_u64().is_some_and(|p| (1..=65535).contains(&p)))
+    {
+        object.remove("osc_text_port");
+        warnings.push("OSC plain-text port is not a port number; using 53535".to_owned());
     }
     // Likewise a buffer size that is not a frame count drops only itself.
     if let Some(sizes) = value
@@ -421,6 +434,15 @@ impl MachineSettings {
             return Err("an OSC port is a number from 1 to 65535".into());
         }
         self.osc_port = Some(port);
+        Ok(())
+    }
+
+    /// Sets the port plain text lines are taken on from the next engine start. Refuses 0.
+    pub fn set_osc_text_port(&mut self, port: u16) -> Result<(), String> {
+        if port == 0 {
+            return Err("an OSC plain-text port is a number from 1 to 65535".into());
+        }
+        self.osc_text_port = Some(port);
         Ok(())
     }
 
@@ -717,6 +739,26 @@ mod tests {
         let loaded = load_settings(r#"{"settings_version": 1, "osc_port": 53100}"#);
         assert_eq!(loaded.settings.osc_port, Some(53100));
         assert!(loaded.warnings.is_empty());
+    }
+
+    #[test]
+    fn an_osc_text_port_that_is_not_a_port_number_is_dropped_with_a_warning() {
+        for bad in ["0", "70000", "\"x\"", "-1", "1.5"] {
+            let loaded = load_settings(&format!(
+                r#"{{"settings_version": 1, "backup_keep": 4, "osc_text_port": {bad}}}"#
+            ));
+            assert_eq!(loaded.settings.osc_text_port, None, "{bad}");
+            assert_eq!(loaded.warnings.len(), 1, "{bad}: {:?}", loaded.warnings);
+            assert_eq!(loaded.settings.backup_keep, 4, "{bad}");
+        }
+        let loaded = load_settings(r#"{"settings_version": 1, "osc_text_port": 53600}"#);
+        assert_eq!(loaded.settings.osc_text_port, Some(53600));
+        assert!(loaded.warnings.is_empty());
+        let mut settings = MachineSettings::default();
+        assert!(settings.set_osc_text_port(0).is_err());
+        assert_eq!(settings.osc_text_port, None);
+        settings.set_osc_text_port(53600).unwrap();
+        assert!(save_settings(&settings).unwrap().contains("53600"));
     }
 
     #[test]

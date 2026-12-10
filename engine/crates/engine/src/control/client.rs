@@ -25,7 +25,11 @@ fn backup_result(id: openlab_core::protocol::RequestId, count: u32) -> ServerMes
 }
 
 /// The `osc` answer.
-fn osc_result(id: openlab_core::protocol::RequestId, state: crate::net::OscState) -> ServerMessage {
+fn osc_result(
+    id: openlab_core::protocol::RequestId,
+    state: crate::net::OscState,
+    text: Option<openlab_core::protocol::OscTextState>,
+) -> ServerMessage {
     ServerMessage::Result {
         id,
         outcome: Outcome::Ok(OkBody {
@@ -34,6 +38,7 @@ fn osc_result(id: openlab_core::protocol::RequestId, state: crate::net::OscState
                 port: state.port,
                 open: state.open,
                 error: state.error,
+                text,
             }),
         }),
     }
@@ -444,10 +449,11 @@ impl Control {
                 }
                 Request::OscState => {
                     let state = self.eng.osc_state();
+                    let text = self.eng.osc_text_state();
                     reply(
                         to,
                         match state {
-                            Some(state) => osc_result(id, state),
+                            Some(state) => osc_result(id, state, text),
                             None => failed(
                                 id,
                                 openlab_core::protocol::ErrorBody::new(
@@ -460,11 +466,30 @@ impl Control {
                 }
                 Request::SetOscPort { port } => {
                     let outcome = self.eng.set_osc_port(port);
+                    let text = self.eng.osc_text_state();
                     reply(
                         to,
                         match outcome {
-                            Ok(state) => osc_result(id, state),
+                            Ok(state) => osc_result(id, state, text),
                             Err(error) => failed(id, error),
+                        },
+                    );
+                }
+                Request::SetOscTextPort { port } => {
+                    let outcome = self.eng.set_osc_text_port(port);
+                    let text = self.eng.osc_text_state();
+                    reply(
+                        to,
+                        match (outcome, self.eng.osc_state()) {
+                            (Ok(()), Some(state)) => osc_result(id, state, text),
+                            (Ok(()), None) => failed(
+                                id,
+                                openlab_core::protocol::ErrorBody::new(
+                                    ErrorCode::Unsupported,
+                                    "OSC is not running",
+                                ),
+                            ),
+                            (Err(error), _) => failed(id, error),
                         },
                     );
                 }

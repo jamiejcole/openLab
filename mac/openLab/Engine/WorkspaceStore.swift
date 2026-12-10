@@ -452,6 +452,12 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
         await client.send { .request(id: $0, .setOscPort(port: port)) }
     }
 
+    /// Takes plain text lines on UDP `port` from now on; refused, with the old port still listening,
+    /// when it cannot be opened.
+    func setOscTextPort(_ port: UInt16) async -> Result<OkBody, EngineError> {
+        await client.send { .request(id: $0, .setOscTextPort(port: port)) }
+    }
+
     /// Chooses the output device for the engine's next start (nil: the system default).
     func setOutputDevice(_ name: String?) async -> Result<OkBody, EngineError> {
         await client.send { .request(id: $0, .setOutputDevice(device: name)) }

@@ -876,7 +876,12 @@ fn a_name_several_docs_share_is_refused_with_one_warning() {
 fn live_fade_preview_with_a_workspace_prefix_reaches_that_doc_only_and_without_it_every_doc() {
     let (a, b) = (hamlet(), lear());
     let mut osc = quiet();
-    let on = |doc| (doc, OscInput::Request(Request::SetLiveFadePreview { on: true }));
+    let on = |doc| {
+        (
+            doc,
+            OscInput::Request(Request::SetLiveFadePreview { on: true }),
+        )
+    };
     let out = send(
         &mut osc,
         &docs(&a, &b),
@@ -898,7 +903,12 @@ fn live_fade_preview_with_a_workspace_prefix_reaches_that_doc_only_and_without_i
     let mut a = hamlet();
     a.preview = true;
     let b = lear();
-    let out = send(&mut osc, &docs(&a, &b), udp(), &msg("/liveFadePreview", vec![]));
+    let out = send(
+        &mut osc,
+        &docs(&a, &b),
+        udp(),
+        &msg("/liveFadePreview", vec![]),
+    );
     let data: Vec<Value> = bodies(&out).iter().map(|b| b["data"].clone()).collect();
     assert_eq!(data, vec![json!(true), json!(false)]);
 }

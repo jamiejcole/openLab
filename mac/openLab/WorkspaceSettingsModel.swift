@@ -50,6 +50,8 @@ final class WorkspaceSettingsModel: ObservableObject {
     /// The OSC listening port and whether it is open, as the engine last said (nil: not read, or
     /// the engine has no OSC).
     @Published var oscListening: OscListening?
+    /// The plain-text UDP port beside it.
+    @Published var oscTextListening: OscListening?
     /// This Mac's IPv4 addresses, read when the page is shown (`localAddresses`).
     @Published var addresses: [String] = []
     /// Where the addresses come from (a test gives its own).
@@ -262,6 +264,7 @@ final class WorkspaceSettingsModel: ObservableObject {
         var keys: [WorkspaceKey: KeyChord]
         var keyRefusal: KeyRefusal?
         var oscListening: OscListening?
+        var oscTextListening: OscListening?
         var addresses: [String]
         var newCuesAutoLoad: Bool?
         var switches: [WorkspaceSwitch: Bool]
@@ -279,7 +282,8 @@ final class WorkspaceSettingsModel: ObservableObject {
             devices: devices, patches: patchRows, loaded: loaded, message: message, panic: panicDuration,
             goInterval: minGoInterval, limits: limits, oscNone: osc.noPasscode, oscRows: oscRows.rows,
             network: networkPatches, keys: keyMap.bound,
-            keyRefusal: keyRefusal, oscListening: oscListening, addresses: addresses, newCuesAutoLoad: newCuesAutoLoad,
+            keyRefusal: keyRefusal, oscListening: oscListening, oscTextListening: oscTextListening,
+            addresses: addresses, newCuesAutoLoad: newCuesAutoLoad,
             switches: Dictionary(
                 uniqueKeysWithValues: WorkspaceSwitch.allCases.compactMap { item in isOn(item).map { (item, $0) } }),
             autoNumberStep: autoNumberStep, autosaveInterval: autosaveInterval, rowSize: store.cueListRowSize,

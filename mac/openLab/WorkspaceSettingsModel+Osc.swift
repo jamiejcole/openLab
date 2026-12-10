@@ -130,8 +130,9 @@ extension WorkspaceSettingsModel {
     }
 }
 
-/// Where OSC is listening, as `osc_state` and `set_osc_port` answer.
-struct OscListening: Equatable {
+/// Where OSC is listening, as `osc_state` and `set_osc_port` answer (and the plain-text port, in
+/// their `text` part).
+struct OscListening: Equatable, Decodable {
     let port: UInt16
     let open: Bool
     let error: String?
@@ -167,11 +168,13 @@ extension WorkspaceSettingsModel {
     func refreshOsc() async {
         let found = localAddresses()
         if addresses != found { addresses = found }
-        if case .success(let ok) = await store.oscState(), case .osc(let port, let open, let error)? = ok.data {
+        if case .success(let ok) = await store.oscState(), case .osc(let port, let open, let error, let text)? = ok.data {
             let now = OscListening(port: port, open: open, error: error)
             if oscListening != now { oscListening = now }
-        } else if oscListening != nil {
-            oscListening = nil
+            if oscTextListening != text { oscTextListening = text }
+        } else {
+            if oscListening != nil { oscListening = nil }
+            if oscTextListening != nil { oscTextListening = nil }
         }
     }
 
@@ -189,6 +192,33 @@ extension WorkspaceSettingsModel {
             return true
         }
         let result = await store.setOscPort(value)
+        await refreshOsc()
+        switch result {
+        case .success:
+            message = nil
+            return true
+        case .failure(let e):
+            message =
+                FailureText.oscPort(Int(value), e)
+                ?? String(format: loc("settings.osc.portRefused"), Int(value), e.detailText)
+            return false
+        }
+    }
+
+    /// Takes plain text lines on the UDP port typed. False, with a message, when it is not a port
+    /// number or the engine could not open it: the old port goes on listening.
+    @discardableResult
+    func setOscTextPort(_ text: String) async -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespaces)
+        guard let value = UInt16(trimmed), value >= 1 else {
+            message = loc("settings.osc.badPort")
+            return false
+        }
+        if oscTextListening?.open == true, oscTextListening?.port == value {
+            message = nil
+            return true
+        }
+        let result = await store.setOscTextPort(value)
         await refreshOsc()
         switch result {
         case .success:
