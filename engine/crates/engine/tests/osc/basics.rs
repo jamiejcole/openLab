@@ -4949,6 +4949,14 @@ fn a_capture_wait_takes_one_message_and_it_does_nothing_else() {
     let out = send(&mut osc, &show, udp(), T0, &msg("/my/0", vec![]));
     assert!(out.captured.is_empty());
     assert_eq!(out.inputs.len(), 1);
+    // An address longer than any the parser takes is no message for the workspace: the wait
+    // stays for the next one, so a capture never gives the app more than 256 bytes.
+    show.capture = Some(4);
+    let long = format!("/{}", "é".repeat(200));
+    let out = send(&mut osc, &show, udp(), T0, &msg(&long, vec![]));
+    assert!(out.captured.is_empty(), "{out:?}");
+    let out = send(&mut osc, &show, udp(), T0, &msg("/btn/5", vec![]));
+    assert_eq!(out.captured, vec![(SINGLE_DOC, 4, "/btn/5".to_owned())]);
     // OSC off: nothing reaches the workspace, so nothing is taken.
     show.capture = Some(3);
     show.enabled = false;

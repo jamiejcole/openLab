@@ -797,9 +797,11 @@ impl DocCx<'_> {
                 Request::SetShowMode { on } => {
                     if self.doc.show_mode != on {
                         self.doc.show_mode = on;
-                        // Nothing is copied while the show runs.
+                        // Nothing is copied while the show runs, and no OSC message is taken
+                        // for a settings field: it is meant for the show.
                         if on {
                             self.eng.copies.stop_doc(self.doc.id);
+                            self.doc.osc_capture = None;
                         }
                         self.document();
                     }
@@ -811,6 +813,11 @@ impl DocCx<'_> {
                         self.document();
                     }
                     reply(to, ok(id, None));
+                }
+                Request::SetOscCapture { on: true } if self.doc.show_mode => {
+                    // A wait in a running show would swallow the next GO a console sends.
+                    let message = "an OSC address cannot be captured in Show Mode";
+                    fail(to, id, ErrorCode::CommandRefused, message);
                 }
                 Request::SetOscCapture { on } => {
                     self.doc.osc_capture = on.then(|| {

@@ -3034,6 +3034,35 @@ fn an_osc_capture_wait_ends_with_its_message_and_ignores_any_other() {
     assert!(!r.s.control().is_unsaved(), "a capture is not an edit");
 }
 
+/// A wait for an OSC message must not swallow a console's GO during a show: entering Show Mode
+/// ends one, and none starts in it (refused, the wait stays off); back in Edit Mode it starts.
+#[test]
+fn show_mode_ends_an_osc_capture_wait_and_none_starts_in_it() {
+    let mut r = saved_rig(memo_ws("one", &[1]));
+    // The wait as the last `document` broadcast says.
+    let mut last = None;
+    let mut waiting = |r: &mut Rig| {
+        for m in r.s.take_outbound() {
+            if let ServerMessage::Document { document } = m {
+                last = document.osc_capture;
+            }
+        }
+        last
+    };
+    ok_result(&request(&mut r.s, Request::SetOscCapture { on: true }));
+    assert!(waiting(&mut r).is_some());
+    set_show_mode(&mut r, true);
+    assert_eq!(waiting(&mut r), None, "Show Mode ended the wait");
+    let replies = request(&mut r.s, Request::SetOscCapture { on: true });
+    assert_eq!(error_code(&replies), ErrorCode::CommandRefused);
+    assert_eq!(waiting(&mut r), None);
+    // Ending a wait is always allowed.
+    ok_result(&request(&mut r.s, Request::SetOscCapture { on: false }));
+    set_show_mode(&mut r, false);
+    ok_result(&request(&mut r.s, Request::SetOscCapture { on: true }));
+    assert!(waiting(&mut r).is_some());
+}
+
 /// A Save As copy takes the mode the workspace is in at that moment; the file it was opened from
 /// is not touched by a mode change.
 #[test]
