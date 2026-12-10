@@ -1354,6 +1354,33 @@ final class NetworkInspectorTests: XCTestCase {
         XCTAssertTrue(inspector.networkRatePopup.isEnabled)
     }
 
+    /// Flow (CT-30, QLab 5 manual p. 555): a console's `/cue/{n}/fadeType 1` on a cue set to no fade
+    /// reads back 1 and the inspector shows a 1D fade; 2 shows a 2D fade and 0 shows no fade again.
+    func testAnOscFadeTypeWriteChangesTheFadeTheInspectorShows() async throws {
+        try await setMessageAndWait("/x #v# #x# #y#")
+        let number = try XCTUnwrap(store.model?.cue(net)?.number, "a new cue has a number")
+        XCTAssertEqual(inspector.networkFadePopup.titleOfSelectedItem, loc("inspector.network.noFade"))
+        let client = try XCTUnwrap(OscTcpClient(port: oscPort))
+        let passcode = try XCTUnwrap(OscAccessTable(settings: store.model?.settings).rows.first?.passcode)
+        client.send("/connect", string: passcode)
+        try await engine.advance(seconds: 0.02)
+        XCTAssertTrue((client.reply() ?? "").contains("edit"))
+        for (value, shape, title) in [
+            (Float(1), "fade_1d", "inspector.network.fade1d"),
+            (Float(2), "fade_2d", "inspector.network.fade2d"),
+            (Float(0), "none", "inspector.network.noFade"),
+        ] {
+            client.send("/cue/\(number)/fadeType", float: value)
+            await assertEventually("the cue holds \(shape)") {
+                try? await self.engine.advance(seconds: 0.02)
+                return self.kind?["fade_type"]?.stringValue == shape
+            }
+            await assertEventually("the inspector shows \(title)") {
+                self.inspector.networkFadePopup.titleOfSelectedItem == loc(title)
+            }
+        }
+    }
+
     /// The text the cue list draws in `column` of the Network cue's row.
     private func listText(_ column: String) -> String? {
         let ov = wc.cueList.outlineView
