@@ -261,6 +261,25 @@ An output route (QLab 5 manual pp. 232-234) is a raster its regions fill, turned
 
 At most 64 routes; a file with more keeps the first 64 with a warning (`TooManyRoutes`).
 
+### 4.9 Workspace settings file and patch file
+
+Two small files the app writes beside the show format and reads back (Workspace Settings, Import and Export, and a patch row dragged to a folder). They are JSON, never hold cues or media, and are not a show: the engine never reads them. The app reads them, checks them as set out here, and brings what it accepts into the workspace as the engine's editing commands in one `Transaction` (one undo step), which the engine checks again like any edit.
+
+**Settings file** (`.openlabsettings`). One object:
+
+| Key | Form | Meaning |
+|---|---|---|
+| `openlab_settings` | integer | File version, `1`. A larger one is refused as from a newer openLab; a missing or non-integer one is not a settings file. |
+| `settings` | object | Entries of the show file's `settings` (section 4.2) by their names, any of: the General group (`panic_duration`, `min_go_interval`, `autosave_interval`, `auto_number_increment`, `new_cues_auto_load`, `auto_number_new_cues`, `lock_playhead`, `go_needs_key_up`, `copy_media_on_add`, `cue_list_row_size`), `hotkeys` (the Keys group), `output_max_db` and `output_min_db` (the Audio group), `osc_enabled` and `osc_access` (the OSC group). A value out of range or of the wrong kind, an unknown key, an unusable hotkey and an invalid passcode row are each left out and named in the warning the Import sheet shows; the rest is kept. Cue ids (`open_cue`, `close_cue`) and the log switches are not part of it. |
+| `patches` | array, optional | Output patches as in section 4.4. Part of the Audio group. |
+| `network_patches` | array, optional | Network patches as in section 4.5: the Network group. |
+| `patch_mappings` | object, optional | Patch id to `{device, channels, system?}`: where each patch played on the exporting Mac. Machine-bound; applied as written, so a device this Mac lacks leaves the patch unavailable (never another device). |
+
+Limits: the file is at most 2 MiB, at most 256 patches of each kind and 16 passcodes; a patch needs an id, a name of at most 1024 scalars and values in range, else it is left out with a warning. A file with none of the groups is refused. What the file does not hold is not changed by an import. An import updates a patch the workspace already has by its id and adds the others; a patch the file does not name is removed unless a cue uses it (it stays, with a note). The imported key map and passcode table replace the workspace's.
+
+**Patch file** (`.openlabpatch`): `{ "openlab_patch": 1, "kind": "audio" | "network", "patch": {...}, "mapping": {...}? }`, one patch as in sections 4.4 and 4.5 (an audio patch with where it plays on this Mac). Dropped on a settings page of its kind it is added as a new patch with a fresh id and a name no other patch of the kind has (a number from 2 is appended when needed). Same size and range checks as above.
+
+
 ## 5. Cues
 
 ### 5.1 Fields every cue has

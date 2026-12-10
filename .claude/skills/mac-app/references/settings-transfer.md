@@ -1,0 +1,14 @@
+# Workspace settings import and export, and patch drag
+
+Files: `WorkspaceSettingsFile.swift` (the file form, reading with checks, defaults), `WorkspaceSettingsModel+Transfer.swift` (the plan of commands, apply, dropped patch), `WorkspaceSettingsWindowController+Transfer.swift` (footer buttons, menu, export, drag grip and drop view), `SettingsImportSheet.swift` (the checklist). File forms: docs/file-format.md 4.9.
+
+- Import and Export sit in the settings footer on every page.
+  - Export writes the settings (not cues or media) and works in Show Mode.
+  - Import offers a file, each other open workspace (`WorkspaceWindowController.otherWorkspaces`, set by `AppController`) or the app's defaults, then the checklist sheet.
+- The checklist starts with nothing ticked. Up and Down move, Space ticks, A ticks all, N none. The Audio, Network and OSC rows say they include machine-bound items.
+- Applying is one `Transaction` of ordinary commands, so one undo step; a value the engine refuses leaves everything as it was. Patches are matched by id (updated), the rest added; ones the file lacks are removed unless a cue uses them (kept, with a note in the footer message). Then each imported audio patch's mapping is set for this Mac (`setPatchMapping`, not undoable, as everywhere).
+- Reading checks the file before the engine does: size bound (2 MiB), version, kinds, ranges; a bad value is dropped and named in the sheet's warning, a whole-file problem is refused with a footer message.
+- Show Mode refuses Import and the patch drop (`settings.transfer.showMode`).
+- A patch row's grip (`PatchGripView`, in the last cell of Audio and Network rows) drags the patch as a `.openlabpatch` file (a Finder folder takes it) and as `.openLabPatch` pasteboard data. `PatchDropView` (the holder of the Audio and Network pages) adds a copy with a fresh id and a distinct name; a patch of the other kind is refused. Copy only: the source keeps its patch.
+- Tests seam the panels and the sheet (`chooseImportFile`, `chooseExportFile`, `presentImportSheet`) and drop through `PatchDropView.accept(pasteboard)`, the code the real drop runs.
+- Not covered: video stages and routes (neither the settings file nor the drag); the OSC listening port (a per-machine request, not a setting) and the cue templates and text port pages, which join the settings model on other branches.

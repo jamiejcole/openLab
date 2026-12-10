@@ -18,6 +18,12 @@ final class SettingsGroupTable: NSTableView {
             return super.keyDown(with: event)
         }
         switch chars {
+        case KeyChord.up, KeyChord.down:
+            let next = selectedRow + (chars == KeyChord.down ? 1 : -1)
+            if (0..<numberOfRows).contains(next) {
+                selectRowIndexes([next], byExtendingSelection: false)
+                scrollRowToVisible(next)
+            }
         case " ": onToggleSelected()
         case "a": onSetAll(true)
         case "n": onSetAll(false)
