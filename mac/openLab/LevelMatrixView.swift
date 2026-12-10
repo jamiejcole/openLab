@@ -4,7 +4,7 @@ import AppKit
 
 /// The value boxes of the cue levels (AUD-06, AUD-08), laid out as QLab's Levels tab is: the main
 /// level and each cue output's level in the top row (the panel puts a fader above each), their
-/// names under them, then a row per file channel with a crosspoint per cue output. Drawn by hand
+/// names under them, then a row per file channel: its input level, then a crosspoint per cue output. Drawn by hand
 /// and only where visible, so a 64 x 128 matrix is one view, not 8,192 (AUD-03).
 ///
 /// A click selects a level and a double-click types in it. Dragging a level up or down changes it,
@@ -52,6 +52,13 @@ final class LevelMatrixView: NSView {
         didSet { needsDisplay = true }
     }
     var isLocked = false
+    /// Each crosspoint row starts with its file channel's input level box, as QLab's Levels tab has
+    /// in its inputs column (an Audio or Video cue's levels; a Fade's rows have only their numbers).
+    var showsInputs = false {
+        didSet { if showsInputs != oldValue { needsDisplay = true } }
+    }
+    /// The row number left of an input level box.
+    static let rowNumberW: CGFloat = 14
     /// Gang assignment: the levels are not drawn; each cue output's box shows its gang letter.
     var gangMode = false {
         didSet { if gangMode != oldValue { needsDisplay = true } }
@@ -95,6 +102,7 @@ final class LevelMatrixView: NSView {
         case .master: return true
         case .output(let o): return o < outputCount
         case .cross(let i, let o): return i < inputs && o < outputCount
+        case .input(let i): return showsInputs && i < inputs
         }
     }
 
@@ -110,6 +118,10 @@ final class LevelMatrixView: NSView {
             return NSRect(
                 x: Self.headW + CGFloat(o) * Self.cellW, y: Self.crossTop + Self.cellH * CGFloat(i),
                 width: Self.cellW, height: Self.cellH)
+        case .input(let i):
+            return NSRect(
+                x: Self.rowNumberW, y: Self.crossTop + Self.cellH * CGFloat(i), width: Self.headW - Self.rowNumberW,
+                height: Self.cellH)
         }
     }
 
@@ -118,9 +130,11 @@ final class LevelMatrixView: NSView {
         let col = p.x < Self.headW ? -1 : Int((p.x - Self.headW) / Self.cellW)
         guard col < outputCount else { return nil }
         if p.y < Self.cellH { return col < 0 ? .master : .output(col) }
-        guard p.y >= Self.crossTop, col >= 0 else { return nil }
+        guard p.y >= Self.crossTop else { return nil }
         let row = Int((p.y - Self.crossTop) / Self.cellH)
-        return row < inputs ? .cross(input: row, output: col) : nil
+        guard row < inputs else { return nil }
+        if col < 0 { return showsInputs && p.x >= Self.rowNumberW ? .input(row) : nil }
+        return .cross(input: row, output: col)
     }
 
     // MARK: Drawing
@@ -172,9 +186,16 @@ final class LevelMatrixView: NSView {
         guard firstRow <= lastRow else { return }
         for row in firstRow...lastRow {
             if dirty.minX < Self.headW {
-                let r = NSRect(
-                    x: 0, y: Self.crossTop + CGFloat(row) * Self.cellH, width: Self.headW, height: Self.cellH)
-                centred("\(row + 1)", in: r, attributes: label)
+                let y = Self.crossTop + CGFloat(row) * Self.cellH
+                if showsInputs {
+                    centred(
+                        "\(row + 1)", in: NSRect(x: 0, y: y, width: Self.rowNumberW, height: Self.cellH),
+                        attributes: label)
+                    cell(.input(row), levels)
+                } else {
+                    centred(
+                        "\(row + 1)", in: NSRect(x: 0, y: y, width: Self.headW, height: Self.cellH), attributes: label)
+                }
             }
             guard firstCol <= lastCol else { continue }
             for o in firstCol...lastCol { cell(.cross(input: row, output: o), levels) }
@@ -318,7 +339,7 @@ final class LevelMatrixView: NSView {
         item.representedObject = SlotBox(s)
         item.state = levels.isMuted(s) ? .on : .off
         switch s {
-        case .master: item.isEnabled = false
+        case .master, .input: item.isEnabled = false
         case .output: break
         case .cross(let i, let o): item.isEnabled = levels.crosspoints[.init(input: i, output: o)] != nil
         }
@@ -355,18 +376,22 @@ final class LevelMatrixView: NSView {
         case 36, 76: return isLocked ? () : onType?(selection) ?? ()
         default: return super.keyDown(with: event)
         }
-        // Column -1 is the master's; row 0 the outputs'; rows below are file channels.
+        // Column -1 is the master's and the input levels'; row 0 the outputs'; rows below are file channels.
         var col = -1
         var row = 0
         switch selection {
         case .master: break
         case .output(let o): col = o
         case .cross(let i, let o): (row, col) = (i + 1, o)
+        case .input(let i): row = i + 1
         }
-        col = max(row == 0 ? -1 : 0, min(outputCount - 1, col + dc))
+        col = max(-1, min(outputCount - 1, col + dc))
         row = max(0, min(inputs, row + dr))
-        if row > 0, col < 0 { col = 0 }
-        let next: LevelSet.Slot = row == 0 ? (col < 0 ? .master : .output(col)) : .cross(input: row - 1, output: col)
+        if row > 0, col < 0, !showsInputs { col = 0 }
+        let next: LevelSet.Slot =
+            row == 0
+            ? (col < 0 ? .master : .output(col)) : col < 0 ? .input(row - 1) : .cross(input: row - 1, output: col)
+
         selection = next
         // An arrow can choose a box scrolled out of view: 128 columns are far wider than the tab.
         scrollToVisible(rect(of: next))

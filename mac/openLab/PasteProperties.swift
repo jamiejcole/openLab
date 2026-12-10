@@ -273,7 +273,7 @@ enum PasteProperty: String, CaseIterable {
 
 extension LevelSet {
     /// These levels as an Audio or Video cue with `dest`'s outputs takes them: the main level, each output
-    /// both have, the whole routing (a route to an output the cue's patch lacks is kept, silent, as
+    /// both have, the input levels, the whole routing (a route to an output the cue's patch lacks is kept, silent, as
     /// the engine keeps one; entries this app cannot read go too), and the gangs of its outputs. An
     /// output fader the cue lacks is left out; one these levels lack keeps the cue's own.
     func pasted(onto dest: LevelSet) -> LevelSet {
@@ -282,6 +282,7 @@ extension LevelSet {
         for o in d.outputs.indices where outputs.indices.contains(o) { d.outputs[o] = outputs[o] }
         let count = d.outputs.count
         d.crosspoints = crosspoints
+        d.inputs = inputs
         d.unread = unread
         d.gangs = gangs.map { $0.filter { $0 < count } }.filter { !$0.isEmpty }
         return d
@@ -324,6 +325,7 @@ extension LevelSet {
             case .master: return true
             case .output(let o): return o >= 0 && o < width
             case .cross(_, let o): return o >= 0 && o < width
+            case .input(let i): return i >= 0 && i < Self.maxInputs
             }
         }
         switch edit {
@@ -346,7 +348,11 @@ extension LevelSet {
     static func mixedSlots(_ sets: [LevelSet], inputs: Int, outputs: Int) -> Set<Slot> {
         guard let first = sets.first else { return [] }
         var slots: [Slot] = [.master] + (0..<max(0, outputs)).map { .output($0) }
-        for i in 0..<max(0, inputs) { for o in 0..<max(0, outputs) { slots.append(.cross(input: i, output: o)) } }
+        for i in 0..<max(0, inputs) {
+            slots.append(.input(i))
+            for o in 0..<max(0, outputs) { slots.append(.cross(input: i, output: o)) }
+        }
+
         return Set(
             slots.filter { slot in
                 sets.dropFirst().contains { $0.db(slot) != first.db(slot) || $0.isMuted(slot) != first.isMuted(slot) }

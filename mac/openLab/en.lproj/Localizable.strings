@@ -1268,6 +1268,7 @@
 
 /* Audio levels and routing matrix, Fade cue settings (AUD-06, AUD-08, CT-10, AUD-09) */
 "inspector.tab.levels" = "Levels";
+"inspector.tab.trim" = "Trim";
 "inspector.tab.curve" = "Curve";
 "inspector.tab.devamp" = "Devamp";
 "inspector.tab.network" = "Settings";
@@ -1502,6 +1503,9 @@
 "levels.setDefault" = "Set Default Levels";
 "levels.output" = "Cue output %d";
 "levels.cross" = "File channel %d to output %d";
+"levels.inputLevel" = "File channel %d input level";
+"trim.note" = "The trim turns the whole cue up or down after its levels, to suit the room. No Fade cue changes it.";
+"trim.range" = "A trim can be set from -inf to %@ dB.";
 "levels.mute" = "Mute";
 "levels.active" = "Fade this level";
 "levels.gangs" = "Gangs";

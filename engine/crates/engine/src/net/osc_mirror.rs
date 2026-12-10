@@ -1533,12 +1533,15 @@ mod tests {
             fade_out: no_fade,
             slices: vec![],
             last_slice_play_count: 1.into(),
-            levels: openlab_core::CueLevels {
+            levels: Box::new(openlab_core::CueLevels {
                 master_db: 0.0,
                 outputs: vec![],
                 crosspoints: vec![],
                 gangs: vec![],
-            },
+                input_db: vec![],
+                trim_db: 0.0,
+                output_trim_db: vec![],
+            }),
             preload: false,
         };
         let base = mirror(2);

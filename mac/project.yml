@@ -38,7 +38,9 @@ targets:
         INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.music
         INFOPLIST_KEY_NSHumanReadableCopyright: "Licensed under the GNU GPL v3 or later."
     # Merged with the generated Info.plist: the keys a build setting cannot hold. A show file is a
-    # document of this app, so Finder opens it here.
+    # document of this app, so Finder opens it here and draws it with a document icon the system
+    # makes from the app's. It is plain data to the system, not JSON or text: Quick Look then shows
+    # its icon and name, not its JSON as code.
     info:
       path: openLab/Info.plist
       properties:
@@ -47,10 +49,12 @@ targets:
             CFBundleTypeRole: Editor
             LSHandlerRank: Owner
             LSItemContentTypes: [dev.openlab.show]
+            CFBundleTypeIconSystemGenerated: 1
         UTExportedTypeDeclarations:
           - UTTypeIdentifier: dev.openlab.show
             UTTypeDescription: openLab Show
-            UTTypeConformsTo: [public.json]
+            UTTypeConformsTo: [public.data, public.content]
+
             UTTypeTagSpecification:
               public.filename-extension: [openlab]
     postCompileScripts:

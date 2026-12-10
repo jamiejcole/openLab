@@ -526,6 +526,50 @@ final class CopyMediaTests: XCTestCase {
         XCTAssertTrue(alerts.log.contains { $0.hasPrefix("unsaved:") }, "asked: \(alerts.log)")
     }
 
+    /// Whether Finder draws `folder` with an icon of its own: the custom-icon flag in its Finder info
+    /// and the icon file inside it holding an icon (`customIconKey` reads nil even then).
+    private func hasCustomIcon(_ folder: URL) -> Bool {
+        var info = [UInt8](repeating: 0, count: 32)
+        let read = getxattr(folder.path, "com.apple.FinderInfo", &info, info.count, 0, 0)
+        let flagged = read == 32 && info[8] & 0x04 != 0
+        let fork = folder.appendingPathComponent("Icon\r").path + "/..namedfork/rsrc"
+        let size = (try? FileManager.default.attributesOfItem(atPath: fork))?[.size] as? Int ?? 0
+        return flagged && size > 0
+    }
+
+    /// Flow (#803): a show saved from openLab into a new show folder → the folder has the openLab
+    /// folder icon and a plain folder beside it the system's; renamed or moved, the folder keeps it,
+    /// and the show inside opens.
+    func testAShowSavedIntoANewShowFolderGivesItTheOpenLabIconAPlainFolderKeepsTheSystemOneAndARenameKeepsIt()
+        async throws
+    {
+        await app.newWorkspace()
+        await assertEventually { self.app.windows.count == 1 }
+        let (doc, wc) = try XCTUnwrap(app.windows.first)
+        await assertEventually { wc.store.model != nil && wc.cueList.listID != nil }
+        let place = engine.folder.appendingPathComponent("icons-\(UUID().uuidString)", isDirectory: true)
+        let plain = place.appendingPathComponent("Plain", isDirectory: true)
+        try FileManager.default.createDirectory(at: plain, withIntermediateDirectories: true)
+        app.pickSaveURL = { _, _ in SaveTarget(url: place.appendingPathComponent("Iconic.openlab"), newFolder: true) }
+        let saved = await app.saveWorkspace(wc.store)
+        XCTAssertTrue(saved)
+        let showFolder = place.appendingPathComponent("Iconic", isDirectory: true)
+        let file = showFolder.appendingPathComponent("Iconic.openlab")
+        await assertEventually("saved inside the show folder") { wc.store.document?.path == file.path }
+        XCTAssertTrue(hasCustomIcon(showFolder), "the show folder has the openLab icon")
+        XCTAssertFalse(hasCustomIcon(plain), "a plain folder beside it has the system's")
+        let closed = await app.closeWorkspace(doc)
+        XCTAssertTrue(closed)
+        // Renamed and moved, as in Finder: the icon goes with the folder, and the show opens.
+        let renamed = plain.appendingPathComponent("Renamed", isDirectory: true)
+        try FileManager.default.moveItem(at: showFolder, to: renamed)
+        XCTAssertTrue(hasCustomIcon(renamed), "the renamed, moved folder keeps its icon")
+        XCTAssertFalse(hasCustomIcon(plain), "the folder it was moved into keeps the system's")
+        await app.openWorkspace(url: renamed.appendingPathComponent("Iconic.openlab"))
+        XCTAssertEqual(alerts.errors, [], "the show opens from the renamed folder")
+        await assertEventually { self.app.windows.count == 1 }
+    }
+
     /// The new show folder's name is taken → the next numbered one; the file-only choice copies
     /// nothing.
     func testTheNewShowFolderIsNumberedWhenTakenAndShowFileOnlyCopiesNothing() async throws {
@@ -549,6 +593,7 @@ final class CopyMediaTests: XCTestCase {
         try await engine.advance(seconds: 0)
         XCTAssertEqual(media(wc, cue), chosen.path)
         XCTAssertFalse(FileManager.default.fileExists(atPath: place.appendingPathComponent("audio").path))
+        XCTAssertFalse(hasCustomIcon(place), "a folder the show is saved into as a file alone keeps the system's icon")
     }
 
     /// Flow "Save sheet customize ticks apply to that save": the new-folder tick on and the copy tick off
@@ -728,5 +773,61 @@ final class MediaCopyNoticeTests: XCTestCase {
             MediaCopyNotice.line(report(onDemand: true, failed: [failure], count: 1)),
             String(format: loc("copyMedia.notice.copied"), 2, 4) + " "
                 + String(format: loc("copyMedia.notice.failed"), 1))
+    }
+}
+
+/// The show file type as the built app declares it to the system (#803): what Finder draws a show
+/// file with and what Quick Look shows for it come from these keys, so the tests read the app's own
+/// built Info.plist (the test host is the app). `make verify-bundle` checks the Release app the same way.
+@MainActor
+final class ShowFileTypeTests: XCTestCase {
+    private func showType() throws -> [String: Any] {
+        let types = try XCTUnwrap(
+            Bundle.main.object(forInfoDictionaryKey: "UTExportedTypeDeclarations") as? [[String: Any]])
+        return try XCTUnwrap(types.first { $0["UTTypeIdentifier"] as? String == "dev.openlab.show" })
+    }
+
+    private func documentType() throws -> [String: Any] {
+        let types = try XCTUnwrap(
+            Bundle.main.object(forInfoDictionaryKey: "CFBundleDocumentTypes") as? [[String: Any]])
+        XCTAssertEqual(types.count, 1, "the app claims one document type")
+        return try XCTUnwrap(types.first)
+    }
+
+    /// Flow: a built app → a .openlab file shows the openLab document icon (one the system makes from
+    /// the app's icon), and an unrelated .json file does not: the app claims show files only.
+    func testABuiltAppGivesAShowFileTheOpenLabDocumentIconAndClaimsNoJSONFile() throws {
+        let doc = try documentType()
+        XCTAssertEqual(doc["LSItemContentTypes"] as? [String], ["dev.openlab.show"])
+        XCTAssertEqual(doc["CFBundleTypeIconSystemGenerated"] as? Int, 1, "the system draws the document icon")
+        XCTAssertEqual(doc["LSHandlerRank"] as? String, "Owner")
+        XCTAssertNil(doc["CFBundleTypeExtensions"], "no .json or other extension is claimed")
+        let tags = try XCTUnwrap(try showType()["UTTypeTagSpecification"] as? [String: Any])
+        XCTAssertEqual(tags["public.filename-extension"] as? [String], ["openlab"])
+        XCTAssertEqual(Bundle.main.object(forInfoDictionaryKey: "CFBundleIconName") as? String, "AppIcon")
+    }
+
+    /// Flow: a .openlab file in Finder, Quick Look → not shown as code or JSON: the show type is plain
+    /// data to the system and the app brings no previewer, so Quick Look shows its icon and name and
+    /// never reads the file (a damaged or huge one cannot crash or hang it); a .json file is untouched.
+    func testQuickLookShowsAShowFilesIconAndNameNotItsJSON() throws {
+        let conforms = try XCTUnwrap(try showType()["UTTypeConformsTo"] as? [String])
+        XCTAssertEqual(Set(conforms), ["public.data", "public.content"])
+        let previews = Bundle.main.bundleURL.appendingPathComponent("Contents/Library/QuickLook")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: previews.path), "no Quick Look generator")
+        let plugins = (try? FileManager.default.contentsOfDirectory(atPath: Bundle.main.builtInPlugInsPath ?? "")) ?? []
+        XCTAssertFalse(plugins.contains { $0.localizedCaseInsensitiveContains("preview") }, "no preview extension")
+    }
+
+    /// Flow: the app's Info.plist as built → the show type conforms to neither JSON nor text (the
+    /// cause of the code preview), and it is still the app's own document, opened on a double-click.
+    func testTheBuiltShowTypeConformsToNeitherJSONNorTextAndStillOpensInOpenLab() throws {
+        let conforms = try XCTUnwrap(try showType()["UTTypeConformsTo"] as? [String])
+        for text in ["public.json", "public.text", "public.plain-text", "public.source-code"] {
+            XCTAssertFalse(conforms.contains(text), "the show type is not \(text)")
+        }
+        let doc = try documentType()
+        XCTAssertEqual(doc["CFBundleTypeRole"] as? String, "Editor")
+        XCTAssertEqual(doc["LSItemContentTypes"] as? [String], ["dev.openlab.show"], "opened here on a double-click")
     }
 }

@@ -30,11 +30,16 @@ enum LevelText {
     /// that is not a number, is -inf. Above +12 is held at +12 (QLab limits it to the workspace
     /// maximum). A decimal comma is read as a point.
     static func parse(_ text: String, limits: VolumeLimits = VolumeLimits()) -> Double {
+        clamp(typedValue(text) ?? silence, limits: limits)
+    }
+
+    /// The level typed, signed as `parse` reads it, before any limit; nil for text that is not a number.
+    static func typedValue(_ text: String) -> Double? {
         var t = text.trimmingCharacters(in: .whitespaces).lowercased().replacingOccurrences(of: ",", with: ".")
         t = t.replacingOccurrences(of: "db", with: "").trimmingCharacters(in: .whitespaces)
-        guard !t.isEmpty, let v = Double(t), !v.isNaN else { return silence }
+        guard !t.isEmpty, let v = Double(t), !v.isNaN else { return nil }
         let signed = t.hasPrefix("+") || t.hasPrefix("-")
-        return clamp(signed || v == 0 ? v : -v, limits: limits)
+        return signed || v == 0 ? v : -v
     }
 
     /// Text that is only white space, what a Space pressed in a selected level box leaves.
@@ -68,11 +73,13 @@ struct LevelSet: Equatable {
         var db: Double
         var mute = false
     }
-    /// Which level of the matrix: the master, a cue output's, or a crosspoint's.
+    /// Which level of the matrix: the master, a cue output's, a crosspoint's, or a file channel's
+    /// input level (an Audio or Video cue's, before its crosspoints).
     enum Slot: Hashable {
         case master
         case output(Int)
         case cross(input: Int, output: Int)
+        case input(Int)
     }
 
     /// The most file channels (crosspoint inputs) a cue's levels name (AUD-03).
@@ -81,11 +88,18 @@ struct LevelSet: Equatable {
     static let maxCueOutputs = 128
 
     var isFade: Bool
+    /// The cue's trims (its Trim tab), not its levels: `master` is the main trim and each output's
+    /// level its trim, an output not listed being at 0 dB; mutes and gangs are the levels' own, so
+    /// either tab sets the same ones. Crosspoints are held only for their mutes (Clear Mutes).
+    private(set) var isTrim = false
     /// nil: a Fade leaves the master alone.
     var master: Double?
     var outputs: [Output]
     var crosspoints: [Point: Cross]
     var gangs: [[Int]]
+    /// Each file channel's input level (`input_db`; an Audio or Video cue's), a channel not listed
+    /// being at 0 dB.
+    var inputs: [Double] = []
     /// Crosspoints read that this set cannot hold (beyond its bounds or not well formed): written
     /// back untouched, so an edit never loses routing the app does not show. Only "set all silent"
     /// and "set defaults", which replace the whole matrix, drop them.
@@ -110,6 +124,7 @@ struct LevelSet: Equatable {
             outputs = (levels["outputs"]?.arrayValue ?? []).map {
                 Output(db: $0["db"]?.doubleValue ?? LevelText.silence, mute: $0["mute"] == .bool(true))
             }
+            inputs = (levels["input_db"]?.arrayValue ?? []).prefix(Self.maxInputs).map { $0.doubleValue ?? 0 }
         }
         for x in levels["crosspoints"]?.arrayValue ?? [] {
             guard let i = x["input"]?.doubleValue, let o = x["output"]?.doubleValue, let db = x["db"]?.doubleValue,
@@ -119,6 +134,24 @@ struct LevelSet: Equatable {
                 continue
             }
             crosspoints[Point(input: Int(i), output: Int(o))] = Cross(db: db, mute: x["mute"] == .bool(true))
+        }
+    }
+
+    /// The trims of an Audio or Video cue (`kind.levels.trim_db`, `output_trim_db`), with the mutes
+    /// and gangs of its levels; nil for any other cue.
+    init?(trim kind: JSONValue) {
+        guard let base = LevelSet(kind: kind), !base.isFade else { return nil }
+        self = base
+        isTrim = true
+        inputs = []
+        unread = []
+        let levels = kind["levels"] ?? .null
+        master = levels["trim_db"]?.doubleValue ?? 0
+        let trims = Array((levels["output_trim_db"]?.arrayValue ?? []).prefix(Self.maxCueOutputs))
+        outputs = (0..<max(trims.count, base.outputs.count)).map { o in
+            Output(
+                db: trims.indices.contains(o) ? trims[o].doubleValue ?? 0 : 0,
+                mute: base.outputs.indices.contains(o) && base.outputs[o].mute)
         }
     }
 
@@ -168,9 +201,16 @@ struct LevelSet: Equatable {
 
     /// `kind` with its `levels` replaced by this set. Other fields of `levels` and of the kind stay.
     func json(into kind: JSONValue) -> JSONValue {
+        if isTrim { return trimJSON(into: kind) }
         var kind = kind
         var levels = kind["levels"] ?? .object([:])
         func num(_ d: Double) -> JSONValue { .double(d) }
+        if !isFade {
+            var given = inputs
+            while given.last == 0 { given.removeLast() }
+            // Left out when the cue never had any, so an edit elsewhere sends no key the engine drops.
+            if !given.isEmpty || levels["input_db"] != nil { levels.set("input_db", .array(given.map(num))) }
+        }
         levels.set("master_db", master.map(num) ?? (isFade ? .null : num(LevelText.silence)))
         let points = crosspoints.keys.sorted().map { p -> JSONValue in
             let c = crosspoints[p] ?? Cross(db: LevelText.silence)
@@ -198,6 +238,26 @@ struct LevelSet: Equatable {
         return kind
     }
 
+    /// A trim set (`init(trim:)`) written into `kind`: the trims, and the mutes and gangs into the
+    /// levels, which keep everything else.
+    private func trimJSON(into kind: JSONValue) -> JSONValue {
+        guard var base = LevelSet(kind: kind) else { return kind }
+        for o in outputs.indices { base.setMute(.output(o), outputs[o].mute) }
+        for (p, c) in crosspoints { base.setMute(.cross(input: p.input, output: p.output), c.mute) }
+        base.gangs = gangs
+        var kind = base.json(into: kind)
+        var levels = kind["levels"] ?? .object([:])
+        let main = master ?? 0
+        if main != 0 || levels["trim_db"] != nil { levels.set("trim_db", .double(main)) }
+        var trims = outputs.map { $0.db ?? 0 }
+        while trims.last == 0 { trims.removeLast() }
+        if !trims.isEmpty || levels["output_trim_db"] != nil {
+            levels.set("output_trim_db", .array(trims.map { .double($0) }))
+        }
+        kind.set("levels", levels)
+        return kind
+    }
+
     /// The highest file channel the routing mentions, plus one.
     var inputExtent: Int { (crosspoints.keys.map(\.input).max() ?? -1) + 1 }
     /// The highest cue output mentioned, plus one.
@@ -210,9 +270,13 @@ struct LevelSet: Equatable {
     func db(_ slot: Slot) -> Double? {
         switch slot {
         case .master: return master
-        case .output(let o): return outputs.indices.contains(o) ? outputs[o].db : (isFade ? nil : LevelText.silence)
+        case .output(let o):
+            return outputs.indices.contains(o) ? outputs[o].db : (isFade ? nil : isTrim ? 0 : LevelText.silence)
         case .cross(let i, let o):
             return crosspoints[Point(input: i, output: o)]?.db ?? (isFade ? nil : LevelText.silence)
+        case .input(let i):
+            if isFade || isTrim { return nil }
+            return inputs.indices.contains(i) ? inputs[i] : 0
         }
     }
 
@@ -221,11 +285,13 @@ struct LevelSet: Equatable {
         case .master: return false
         case .output(let o): return outputs.indices.contains(o) && outputs[o].mute
         case .cross(let i, let o): return crosspoints[Point(input: i, output: o)]?.mute ?? false
+        case .input: return false
         }
     }
 
-    /// Whether a Fade moves this level; an Audio cue's levels are always live.
-    func isActive(_ slot: Slot) -> Bool { isFade ? db(slot) != nil : true }
+    /// Whether a Fade moves this level; an Audio cue's levels are always live (a trim set has no
+    /// input levels).
+    func isActive(_ slot: Slot) -> Bool { isFade || isTrim ? db(slot) != nil : true }
 
     /// The gang (index into `gangs`) holding cue output `o`.
     func gang(of o: Int) -> Int? { gangs.firstIndex { $0.contains(o) } }
@@ -270,6 +336,10 @@ struct LevelSet: Equatable {
             } else {
                 crosspoints[p] = Cross(db: db, mute: crosspoints[p]?.mute ?? false)
             }
+        case .input(let i):
+            guard !isFade, !isTrim, i >= 0, i < Self.maxInputs else { return }
+            while inputs.count <= i { inputs.append(0) }
+            inputs[i] = db
         }
     }
 
@@ -288,6 +358,7 @@ struct LevelSet: Equatable {
         case .cross(let i, let o):
             let p = Point(input: i, output: o)
             if crosspoints[p] != nil { crosspoints[p]?.mute = mute }
+        case .input: return
         }
     }
 
@@ -308,6 +379,7 @@ struct LevelSet: Equatable {
         case .master: master = nil
         case .output(let o): if outputs.indices.contains(o) { outputs[o].db = nil }
         case .cross(let i, let o): crosspoints[Point(input: i, output: o)] = nil
+        case .input: return
         }
     }
 
@@ -347,6 +419,7 @@ struct LevelSet: Equatable {
         for o in outputs.indices { outputs[o] = Output(db: 0) }
         crosspoints = [:]
         unread = []
+        inputs = []
         // Only the channels a file can have: a route from a later one is refused by the engine,
         // and with it the whole edit.
         for n in outputs.indices.prefix(Self.maxInputs) { crosspoints[.init(input: n, output: n)] = Cross(db: 0) }
@@ -382,6 +455,7 @@ struct LevelSet: Equatable {
     }
 
     private mutating func padOutputs(to n: Int) {
-        while outputs.count < n { outputs.append(Output(db: isFade ? nil : LevelText.silence)) }
+        while outputs.count < n { outputs.append(Output(db: isFade ? nil : isTrim ? 0 : LevelText.silence)) }
+
     }
 }

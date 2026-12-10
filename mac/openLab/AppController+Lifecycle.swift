@@ -481,7 +481,7 @@ extension AppController {
             guard let target = pickSaveURL(name, copies) else { return false }
             var url = target.url
             if target.newFolder {
-                switch await SaveTarget.makeShowFolder(for: url) {
+                switch await SaveTarget.makeShowFolder(for: url, icon: SaveTarget.showFolderIcon()) {
                 case .success(let inside):
                     url = inside
                 case .failure(let e):

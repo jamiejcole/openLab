@@ -180,8 +180,9 @@ extension VideoCueTests {
 
         // The tabs, and the Levels tab as an Audio cue's.
         let inspector = try await show(id, tab: "levels")
-        XCTAssertEqual(tabs(), ["basics", "triggers", "io", "geometry", "timeLoops", "levels"])
-        XCTAssertEqual(InspectorTabs.ids(forKind: "audio").last, "levels", "where an Audio cue has it")
+        XCTAssertEqual(tabs(), ["basics", "triggers", "io", "geometry", "timeLoops", "levels", "trim"])
+        XCTAssertEqual(
+            InspectorTabs.ids(forKind: "audio").suffix(2), ["levels", "trim"], "where an Audio cue has them")
         let panel = inspector.audioLevels
         XCTAssertEqual(panel.matrix.inputs, 2, "one row per file channel")
         XCTAssertEqual(panel.matrix.outputCount, 2, "one column per cue output of Main PA")
@@ -266,6 +267,36 @@ extension VideoCueTests {
         try await show(id, tab: "io")
         XCTAssertFalse(inspector.outputPatchPopup.isEnabled)
         XCTAssertFalse(inspector.editPatchButton.isEnabled)
+    }
+
+    /// Input levels (#803): a Video cue with sound, Levels tab → its input rows have the Audio cue's
+    /// input level fields, at 0 dB, and a level typed there reaches the cue; its Trim tab follows.
+    func testAVideoCueWithSoundHasTheAudioCuesInputLevelFieldsOnItsLevelsTab() async throws {
+        var dropped: URL!
+        try await openVideoShow { folder in
+            dropped = folder.appendingPathComponent("media/sound.mov")
+            try writeTestMedia(dropped, seconds: 4, sound: Self.stereo)
+        }
+        let plan = try XCTUnwrap(wc.cueList.fileDropPlan([dropped], item: nil, index: 6))
+        wc.cueList.onFileDrop?(plan, CueListViewController.skipped([dropped], plan))
+        await soon("a cue was made") { self.wc.cueList.roots.count == 7 }
+        let id = try XCTUnwrap(wc.cueList.roots.last?.id)
+        await soon("its sound was probed") { self.store.mediaDurations[id]?.hasSound == true }
+        let inspector = try await show(id, tab: "levels")
+        XCTAssertEqual(tabs().suffix(2), ["levels", "trim"])
+        let panel = inspector.audioLevels
+        XCTAssertTrue(panel.matrix.showsInputs)
+        XCTAssertEqual(panel.matrix.inputs, 2)
+        for i in 0..<2 {
+            XCTAssertEqual(panel.levels?.db(.input(i)), 0)
+            XCTAssertLessThanOrEqual(
+                panel.matrix.rect(of: .input(i)).maxX, panel.matrix.rect(of: .cross(input: i, output: 0)).minX)
+        }
+        typeLevel(panel, .input(0), "-7")
+        await soon("the cue takes the input level") {
+            normalised(self.kind(id)?["levels"]?["input_db"]) == .array([.double(-7)])
+        }
+        XCTAssertEqual(panel.levels?.db(.input(0)), -7)
     }
 
     // MARK: Flow 2

@@ -917,7 +917,7 @@ fn audio_with(
 
 fn audio_parts(ws: &Workspace, n: u128) -> (CueLevels, Vec<SliceMarker>) {
     match &ws.find_cue(cue_id(n)).unwrap().kind {
-        CueKind::Audio { levels, slices, .. } => (levels.clone(), slices.clone()),
+        CueKind::Audio { levels, slices, .. } => ((**levels).clone(), slices.clone()),
         _ => panic!("not audio"),
     }
 }

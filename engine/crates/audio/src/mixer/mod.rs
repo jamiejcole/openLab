@@ -142,6 +142,22 @@ pub enum GainTarget {
         input: u16,
         output: u16,
     },
+    /// Input channel `n`'s level, applied before every crosspoint of its row: 1.0 at a start
+    /// unless [`VoiceStart::inputs`] says otherwise.
+    Input(u16),
+    /// A whole-voice gain after `Master`, `Duck` and the stop fade (the cue's trim, which no
+    /// Fade cue moves): 1.0 at a start unless [`VoiceStart::trim`] says otherwise.
+    Trim,
+    /// Cue output `n`'s trim, after its `CueOutput` gain: 1.0 at a start unless
+    /// [`VoiceStart::output_trims`] says otherwise. Naming one does not widen the voice.
+    CueOutputTrim(u16),
+}
+
+impl GainTarget {
+    /// An input level or a trim: never on a Fade cue curve of the voice's own.
+    pub(crate) fn is_plain(self) -> bool {
+        matches!(self, Self::Input(_) | Self::Trim | Self::CueOutputTrim(_))
+    }
 }
 
 /// How a voice's integrated fades go beyond their lengths and curves: a shape of the cue's own
@@ -181,6 +197,14 @@ pub struct VoiceStart {
     pub cue_outputs: Vec<f32>,
     /// Row-major `[input][cue output]`, `channels × cue_outputs.len()`.
     pub crosspoints: Vec<f32>,
+    /// Each input channel's level before the crosspoints (linear); channels past its end are
+    /// at 1.0, entries past `channels` are ignored.
+    pub inputs: Vec<f32>,
+    /// The whole voice's trim (linear), after its master.
+    pub trim: f32,
+    /// Each cue output's trim (linear), at most the mixer's cue outputs; outputs past its end
+    /// are at 1.0. Kept for outputs beyond `cue_outputs`, for a ramp that widens the voice.
+    pub output_trims: Vec<f32>,
     /// Frames discarded from the source before playback (in point).
     pub skip_frames: u64,
     /// Frames played after the skip (out point); `None` plays to end of stream.
@@ -215,6 +239,9 @@ impl VoiceStart {
             gain: 1.0,
             cue_outputs: vec![1.0; cue_outputs],
             crosspoints: vec![0.0; usize::from(channels) * cue_outputs],
+            inputs: Vec::new(),
+            trim: 1.0,
+            output_trims: Vec::new(),
             skip_frames: 0,
             play_frames: None,
             fade_in: Fade::NONE,

@@ -335,6 +335,11 @@ fn field_words(field: &str) -> (String, bool) {
         "levels.crosspoints" | "crosspoints" => ("crosspoint levels", true),
         "levels.crosspoints.db" | "crosspoints.db" => ("crosspoint level", false),
         "levels.gangs" => ("gangs", true),
+        "levels.input_db" => ("input levels", true),
+        "levels.input_db.db" => ("input level", false),
+        "levels.trim_db" => ("main trim", false),
+        "levels.output_trim_db" => ("output trims", true),
+        "levels.output_trim_db.db" => ("output trim", false),
         "device_outputs" => ("device output settings", true),
         "device_outputs.level_db" => ("device output level", false),
         "curve" | "fade_curve" => ("fade curve", false),
@@ -2039,6 +2044,20 @@ impl Checker {
             self.level(id, "levels.crosspoints.db", &mut crosspoint.db);
         }
         self.gangs(id, &mut levels.gangs);
+        // Input levels and trims are levels like the rest: within the same range and limits.
+        let extra = levels.input_db.len().saturating_sub(MAX_CHANNELS as usize);
+        levels.input_db.truncate(MAX_CHANNELS as usize);
+        self.count(id, "levels.input_db", extra);
+        for db in &mut levels.input_db {
+            self.level(id, "levels.input_db.db", db);
+        }
+        self.level(id, "levels.trim_db", &mut levels.trim_db);
+        let extra = levels.output_trim_db.len().saturating_sub(max);
+        levels.output_trim_db.truncate(max);
+        self.count(id, "levels.output_trim_db", extra);
+        for db in &mut levels.output_trim_db {
+            self.level(id, "levels.output_trim_db.db", db);
+        }
     }
 
     /// A cue's or a Fade's gangs: cue outputs a cue can have, each in at most one gang, no gang

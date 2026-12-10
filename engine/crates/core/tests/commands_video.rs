@@ -833,7 +833,7 @@ fn ganged_default_and_pasted_levels_are_a_video_cues_as_an_audio_cues() {
         panic!()
     };
     let undo = ws.apply(set(1, paste(&default))).unwrap();
-    assert_eq!(levels_of(&ws, 1), default);
+    assert_eq!(levels_of(&ws, 1), *default);
     ws.apply(undo).unwrap();
     assert_eq!(levels_of(&ws, 1), dragged);
     // Gangs a cue cannot hold (empty, an output no patch has, an output in two gangs) are

@@ -424,6 +424,124 @@ fn crosspoints_cue_outputs_and_voice_master() {
     assert!((out[150 * 3] - 0.8).abs() < 1e-6);
 }
 
+/// An input level scales its channel before every crosspoint of its row; the cue's trim and
+/// each output's trim come after the master and the output's level. Unlisted ones are unity.
+#[test]
+fn input_levels_and_trims_scale_their_own_stage_of_the_signal_path() {
+    let (mut ctl, mut r) = setup(config(3));
+    let stereo: Vec<f32> = (0..2000).flat_map(|_| [1.0, 0.5]).collect();
+    let mut v = VoiceStart::new(VoiceId(1), source(&stereo), 2, 3);
+    v.gain = 0.8;
+    v.set_crosspoint(0, 0, 0.5);
+    v.set_crosspoint(0, 1, 0.25);
+    v.set_crosspoint(1, 1, 1.0);
+    v.set_crosspoint(1, 2, 1.0);
+    v.inputs = vec![0.5];
+    v.trim = 0.5;
+    v.output_trims = vec![1.0, 0.25];
+    send_start(&mut ctl, 0, v);
+    let out = r.render(100, &[64]);
+    let frame = &out[50 * 3..51 * 3];
+    let expect = [
+        1.0 * 0.5 * 0.5 * 0.8 * 0.5,
+        (1.0 * 0.5 * 0.25 + 0.5 * 1.0) * 0.8 * 0.5 * 0.25,
+        0.5 * 1.0 * 0.8 * 0.5,
+    ];
+    for (got, want) in frame.iter().zip(expect) {
+        assert!((got - want).abs() < 1e-6, "{frame:?} vs {expect:?}");
+    }
+}
+
+/// A trim changed while a ramp moves the master glides over the de-zipper and leaves the ramp
+/// running: the output is the master's ramp times the new trim, with no step.
+#[test]
+fn a_trim_edit_glides_and_leaves_a_running_level_ramp_alone() {
+    let (mut ctl, mut r) = setup(config(1));
+    start(&mut ctl, 0, 1, mono_dc(5000), 1);
+    ctl.send(
+        0,
+        ramp(1, GainTarget::Master, 0.1, Fade::new(4000, Curve::Linear)),
+    );
+    ctl.send(1000, ramp(1, GainTarget::Trim, 0.5, Fade::NONE));
+    let out = r.render(4500, &[64, 1, 333]);
+    assert!(max_step(&out) < 0.01, "no click: {}", max_step(&out));
+    for at in [1500u64, 3000, 4000, 4400] {
+        let master = ramp_value(1.0, 0.1, at.min(4000), 4000, Curve::Linear);
+        let got = out[at as usize];
+        assert!(
+            (got - master * 0.5).abs() < 1e-5,
+            "{at}: {got} vs {}",
+            master * 0.5
+        );
+    }
+}
+
+/// An output's trim scales that output only; an input level ramped down moves that channel on
+/// every output and leaves the other channel alone.
+#[test]
+fn an_output_trim_and_an_input_level_move_only_their_own_signals() {
+    let (mut ctl, mut r) = setup(config(2));
+    let stereo: Vec<f32> = (0..6000).flat_map(|_| [1.0, 0.25]).collect();
+    let mut v = VoiceStart::new(VoiceId(1), source(&stereo), 2, 2);
+    for (i, o) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
+        v.set_crosspoint(i, o, 1.0);
+    }
+    send_start(&mut ctl, 0, v);
+    ctl.send(
+        1000,
+        ramp(1, GainTarget::CueOutputTrim(1), 0.25, Fade::NONE),
+    );
+    ctl.send(
+        2000,
+        ramp(1, GainTarget::Input(0), 0.5, Fade::new(100, Curve::Linear)),
+    );
+    let out = r.render(3000, &[128]);
+    let left = channel(&out, 2, 0);
+    let right = channel(&out, 2, 1);
+    assert!((left[1500] - 1.25).abs() < 1e-6 && (right[1500] - 1.25 * 0.25).abs() < 1e-6);
+    assert!((left[2500] - 0.75).abs() < 1e-6 && (right[2500] - 0.75 * 0.25).abs() < 1e-6);
+    assert!(max_step(&left) < 0.01 && max_step(&right) < 0.01);
+}
+
+/// A trim for a cue output past the voice's width does not widen it (nothing plays there), and
+/// the next voice of the slot starts with that trim back at unity.
+#[test]
+fn an_output_trim_past_the_width_is_kept_quiet_and_reset_by_the_next_start() {
+    let (mut ctl, mut r) = setup(MixerConfig {
+        max_voices: 1,
+        ..config(2)
+    });
+    let v = VoiceStart::new(VoiceId(1), mono_dc(500), 1, 1);
+    let mut v = v;
+    v.set_crosspoint(0, 0, 1.0);
+    send_start(&mut ctl, 0, v);
+    ctl.send(100, ramp(1, GainTarget::CueOutputTrim(1), 0.0, Fade::NONE));
+    ctl.send(200, ramp(1, GainTarget::CueOutput(1), 1.0, Fade::NONE));
+    ctl.send(
+        200,
+        ramp(
+            1,
+            GainTarget::Crosspoint {
+                input: 0,
+                output: 1,
+            },
+            1.0,
+            Fade::NONE,
+        ),
+    );
+    let out = r.render(600, &[64]);
+    assert_eq!(
+        out[400 * 2 + 1],
+        0.0,
+        "the trim on output 2 holds it silent"
+    );
+    let mut v = VoiceStart::new(VoiceId(2), mono_dc(500), 1, 2);
+    v.set_crosspoint(0, 1, 1.0);
+    send_start(&mut ctl, 700, v);
+    let out = r.render(300, &[64]);
+    assert_eq!(out[200 * 2 + 1], 1.0, "a new voice's output trim is unity");
+}
+
 #[test]
 fn patch_routing_maps_cue_outputs_to_device_outputs() {
     let (mut ctl, mut r) = setup(config(2));

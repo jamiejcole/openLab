@@ -588,6 +588,16 @@
                     0,
                     1
                   ]
+                ],
+                "input_db": [
+                  -3.0,
+                  0.0
+                ],
+                "trim_db": -6.0,
+                "output_trim_db": [
+                  0.0,
+                  -4.5,
+                  -2.0
                 ]
               },
               "preload": true

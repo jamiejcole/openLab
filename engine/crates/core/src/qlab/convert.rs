@@ -1349,7 +1349,7 @@ impl Converter<'_, '_> {
             fade_out: no_fade(),
             slices,
             last_slice_play_count: last,
-            levels,
+            levels: Box::new(levels),
             preload: false,
         })
     }
@@ -1430,6 +1430,9 @@ impl Converter<'_, '_> {
                 .collect(),
             crosspoints: Vec::new(),
             gangs: Vec::new(),
+            input_db: Vec::new(),
+            trim_db: 0.0,
+            output_trim_db: Vec::new(),
         };
         let mut folded = false;
         for input in 1..=MAX_INPUT_ROWS.min(MAX_CHANNELS) {
