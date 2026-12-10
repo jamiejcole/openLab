@@ -76,6 +76,31 @@ extension WorkspaceWindowController {
         inspector.setFadeGeometryFromTarget()
     }
 
+    /// Tools > Revert Fade Action: the selected Fade cues' last runs undone on their targets, by the
+    /// engine (it alone knows what each changed and what has changed since). Not an edit of the show,
+    /// so Show Mode keeps it; a Fade that has not run is left as it is.
+    var canRevertFade: Bool { !selectedFades.isEmpty }
+
+    private var selectedFades: [ModelID] {
+        guard let model = store.model else { return [] }
+        return cueList.selectedIDs().filter { model.cue($0)?.kindType == "fade" }
+    }
+
+    func revertFade() {
+        let fades = selectedFades
+        guard !fades.isEmpty else { return NSSound.beep() }
+        Task {
+            for fade in fades {
+                // Refused or undelivered: a beep and a show-log line, as for any transport action.
+                if case .failure(let e) = await store.transport(.revertFade(cue: fade)) {
+                    NSSound.beep()
+                    _ = store.receive(
+                        .log(.error, String(format: loc("error.transportFailed"), EngineSession.describe(e))))
+                }
+            }
+        }
+    }
+
     /// Tools > Paste Fade Shape: the copied cue's fade shape onto the selected cues at once, without the sheet.
     var canPasteFadeShape: Bool {
         guard !isShowMode, let source = editor.clipboardCue, let model = store.model else { return false }

@@ -1152,6 +1152,7 @@
 "menu.tools.pasteLevels" = "Paste Levels and Outputs";
 "menu.tools.takeLevels" = "Take Levels from Target";
 "menu.tools.takeGeometry" = "Take Geometry from Target";
+"menu.tools.revertFade" = "Revert Fade Changes";
 "menu.tools.pasteFadeShape" = "Paste Fade Shape";
 "inspector.tab.routed" = "This cue is routed beyond the default.";
 "paste.property.integratedFade" = "Fade in and out shape";
@@ -1440,6 +1441,7 @@
 "levels.mute" = "Mute";
 "levels.active" = "Fade this level";
 "levels.gangs" = "Gangs";
+"levels.fadeGangs" = "Set Gangs";
 "levels.clearMutes" = "Clear Mutes";
 "levels.setSilent" = "Set All Silent";
 "levels.fromTarget" = "Set Levels from Target";

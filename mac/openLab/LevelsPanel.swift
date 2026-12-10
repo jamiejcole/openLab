@@ -92,8 +92,8 @@ final class LevelsPanel: NSObject, NSTextFieldDelegate {
         return faders[0]
     }
     let activeCheck = NSButton(checkboxWithTitle: loc("levels.active"), target: nil, action: nil)
-    /// Gang assignment (an Audio cue): the levels are hidden and a letter typed in a cue output's box puts
-    /// it in that gang (QLab 5 manual p. 181).
+    /// Gang assignment (an Audio cue, and a Fade's own button below its others): the levels are hidden and a
+    /// letter typed in a cue output's box puts it in that gang (QLab 5 manual pp. 181, 200).
     let gangsButton = NSButton(title: loc("levels.gangs"), target: nil, action: nil)
     /// Un-mutes every cue output and crosspoint.
     let clearMutesButton = NSButton(title: loc("levels.clearMutes"), target: nil, action: nil)
@@ -193,6 +193,7 @@ final class LevelsPanel: NSObject, NSTextFieldDelegate {
         {
             c.target = self
         }
+        if isFade { gangsButton.title = loc("levels.fadeGangs") }
         gangsButton.setButtonType(.pushOnPushOff)
         gangsButton.action = #selector(gangsToggled)
         clearMutesButton.action = #selector(clearMutes)
@@ -234,7 +235,7 @@ final class LevelsPanel: NSObject, NSTextFieldDelegate {
         // level's block.
         let buttons: [NSButton] =
             isFade
-            ? [fromTargetButton, silentButton]
+            ? [fromTargetButton, silentButton, gangsButton]
             : [defaultButton, silentButton, gangsButton, clearMutesButton, editPatchButton]
         let chosen: [NSView] = isFade ? [cellLabel, activeCheck] : []
         cellLabel.font = .systemFont(ofSize: 11)
@@ -480,12 +481,12 @@ final class LevelsPanel: NSObject, NSTextFieldDelegate {
         if meter.isHidden != gangMode { meter.isHidden = gangMode }
         activeCheck.state = active ? .on : .off
         levelField.isEnabled = free
-        activeCheck.isEnabled = free
+        activeCheck.isEnabled = free && !gangMode
         let isOutput: Bool
         if case .output = slot { isOutput = true } else { isOutput = false }
         // Gang mode types in a cue output's box only, and only while the cues shown agree on their gangs.
         levelField.isEnabled = free && (!gangMode || (isOutput && !gangsMixed))
-        gangsButton.isEnabled = !levels.isFade && free && !gangsMixed
+        gangsButton.isEnabled = free && !gangsMixed
         gangsButton.state = gangMode ? .on : .off
         clearMutesButton.isEnabled = free && !levels.isFade && levels.hasMute
         defaultButton.isEnabled = free

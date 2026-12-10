@@ -8441,7 +8441,158 @@ extension PlayheadFlowTests {
 
     /// Flow "Paste an integrated fade shape": the copied Audio cue's fade in goes onto the selected
     /// Audio cues from Tools, with no sheet; the item is off with nothing copied.
-    func testPasteFadeShapeGivesTheCopiedCuesFadesToTheSelection() async throws {
+    // MARK: Fade tools (Tools menu)
+
+    /// An Audio cue of a long two-channel tone, a Video cue and a Fade cue aimed at the Audio cue, made as
+    /// an operator makes them.
+    private func fadeToolsWorkspace() async throws -> (audio: ModelID, video: ModelID, fade: ModelID) {
+        wc.cueList.isLeftButtonDown = { false }
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: dir) }
+        let tone = dir.appendingPathComponent("tone.wav")
+        try writeWAV(tone, seconds: 20)
+        let added = await wc.editor.addFiles([tone], parent: nil, index: 0)
+        let audio = try XCTUnwrap(added.first)
+        let madeVideo = await wc.editor.add(.video, after: [audio])
+        let video = try XCTUnwrap(madeVideo)
+        let madeFade = await wc.editor.add(.fade, after: [video])
+        let fade = try XCTUnwrap(madeFade)
+        guard case .success = await store.send(command: .setProperty(fade, .target(audio))) else {
+            throw TestEngineError.refused("the Fade could not be aimed")
+        }
+        await sync()
+        await assertEventually("the workspace is shown") {
+            self.wc.cueList.node(fade) != nil && self.kind(fade)?["target"]?.stringValue == audio.raw
+        }
+        return (audio, video, fade)
+    }
+
+    /// Gives `fade` a short run that leaves its target playing, moving the main level and the cue outputs
+    /// listed (nil: not moved).
+    private func setFade(_ fade: ModelID, master: Double?, outputs: [Double?]) async {
+        let levels = JSONValue.object([
+            "master_db": master.map { .double($0) } ?? .null,
+            "output_db": .array(outputs.map { $0.map { .double($0) } ?? .null }),
+            "crosspoints": .array([]),
+        ])
+        let edits: [CueProperty] = [
+            .duration(0.2), .kindFields(["stop_target_when_done": .bool(false), "levels": levels]),
+        ]
+        for edit in edits {
+            guard case .success = await store.send(command: .setProperty(fade, edit)) else {
+                return XCTFail("fade settings")
+            }
+        }
+        await sync()
+    }
+
+    /// The loudest each device output gets over three tenths of a second of the show, after a tenth for
+    /// an action to reach the sound.
+    private func heardOnDevice() async throws -> [Float] {
+        try await play(0.1)
+        wire.resetDevicePeaks()
+        for _ in 0..<3 { try await play(0.1) }
+        return wire.devicePeaks.values.first ?? []
+    }
+
+    /// The Revert fade actions the app sent for `fade`.
+    private func revertsSent(_ fade: ModelID) -> Int {
+        wire.sent.filter { if case .transport(_, .revertFade(let c)) = $0 { return c == fade } else { return false } }
+            .count
+    }
+
+    /// Chooses Tools > Revert fade action and waits until the engine has done it.
+    private func chooseRevert(_ delegate: AppDelegate, _ fade: ModelID) async {
+        let before = revertsSent(fade)
+        delegate.revertFade(nil)
+        await assertEventually("sent") { self.revertsSent(fade) == before + 1 }
+        await sync()
+    }
+
+    private func dB(_ db: Double) -> Double { pow(10, db / 20) }
+
+    /// Flow "Set audio levels from target, from the Tools menu".
+    func testSetAudioLevelsFromTargetFromTheToolsMenu() async throws {
+        let (audio, video, fade) = try await fadeToolsWorkspace()
+        let delegate = listDelegate
+        let item = try menuItem(#selector(AppDelegate.takeLevelsFromTarget(_:)))
+        XCTAssertEqual(item.keyEquivalent, "t")
+        XCTAssertEqual(item.keyEquivalentModifierMask, [.command, .shift])
+        var levels = try XCTUnwrap(kind(audio)?["levels"])
+        levels.set("master_db", .double(-7))
+        guard case .success = await store.send(command: .setProperty(audio, .kindFields(["levels": levels]))) else {
+            return XCTFail("the target's levels")
+        }
+        await assertEventually { self.kind(audio)?["levels"]?["master_db"]?.doubleValue == -7 }
+        let old = kind(fade)?["levels"]
+        XCTAssertNotEqual(old?["master_db"]?.doubleValue, -7, "the Fade's levels differ from the target's")
+        wc.cueList.select([fade])
+        await assertEventually("the Fade is shown") { self.wc.inspector.cue?.id == fade }
+        wc.inspector.tabView.selectTabViewItem(withIdentifier: "fadeLevels")
+        await assertEventually("on for a Fade of an Audio cue") { delegate.validateMenuItem(item) }
+        guard delegate.validateMenuItem(item) else {
+            return XCTFail(
+                "inspector \(wc.inspector.canSetFadeLevelsFromTarget), panel \(wc.inspector.fadeLevels.canSetFromTarget), "
+                    + "responder \(String(describing: wc.window?.firstResponder)), front \(String(describing: app.frontController === wc))"
+            )
+        }
+        delegate.takeLevelsFromTarget(nil)
+        await assertEventually("the Fade has the target's levels") {
+            self.kind(fade)?["levels"]?["master_db"]?.doubleValue == -7
+        }
+        XCTAssertNil(wc.window?.attachedSheet, "no paste sheet")
+        await assertEventually("its Levels tab shows them") { self.wc.inspector.fadeLevels.levels?.db(.master) == -7 }
+        delegate.undoEdit(nil)
+        await assertEventually("Undo restores the old ones") { self.kind(fade)?["levels"] == old }
+        await assertEventually { self.wc.inspector.fadeLevels.levels?.db(.master) != -7 }
+
+        guard case .success = await store.send(command: .setProperty(fade, .target(video))) else {
+            return XCTFail("aim at the Video cue")
+        }
+        await assertEventually("greyed for a target that is not an Audio cue") { !delegate.validateMenuItem(item) }
+        wc.cueList.select([audio])
+        XCTAssertFalse(delegate.validateMenuItem(item), "greyed when the selection is not a Fade")
+    }
+
+    /// Flow "Set video geometry from target, from the Tools menu".
+    func testSetVideoGeometryFromTargetFromTheToolsMenu() async throws {
+        let (_, video, fade) = try await fadeToolsWorkspace()
+        let delegate = listDelegate
+        let item = try menuItem(#selector(AppDelegate.takeGeometryFromTarget(_:)))
+        XCTAssertEqual(item.keyEquivalent, "v")
+        XCTAssertEqual(item.keyEquivalentModifierMask, [.command, .option, .control])
+        let placed: [String: JSONValue] = [
+            "opacity": .double(0.5), "translation": .object(["x": .double(120), "y": .double(-40)]),
+        ]
+        guard case .success = await store.send(command: .setProperty(video, .kindFields(placed))) else {
+            return XCTFail("the Video cue's geometry")
+        }
+        wc.cueList.select([fade])
+        await assertEventually { self.wc.inspector.cue?.id == fade }
+        XCTAssertFalse(delegate.validateMenuItem(item), "greyed for a target that is not a Video cue")
+        guard case .success = await store.send(command: .setProperty(fade, .target(video))) else {
+            return XCTFail("aim at the Video cue")
+        }
+        await assertEventually("on for a Fade of a Video cue") { delegate.validateMenuItem(item) }
+        delegate.takeGeometryFromTarget(nil)
+        await assertEventually("the Fade has the target's geometry") {
+            self.kind(fade)?["geometry"]?["opacity"]?.doubleValue == 0.5
+        }
+        XCTAssertEqual(kind(fade)?["geometry"]?["translation"]?["x"]?.doubleValue, 120)
+        XCTAssertEqual(kind(fade)?["geometry"]?["translation"]?["y"]?.doubleValue, -40)
+        XCTAssertNil(wc.window?.attachedSheet, "no sheet")
+        wc.inspector.tabView.selectTabViewItem(withIdentifier: "fadeGeometry")
+        let panel = wc.inspector.fadeGeometry
+        await assertEventually("the fields show them") {
+            panel.opacityField.stringValue == "50" && panel.xField.stringValue == "120"
+                && panel.yField.stringValue == "-40"
+        }
+    }
+
+    /// Flow "Paste integrated fade shape skips the sheet": a copied Audio cue's fade-in, with a custom shape,
+    /// goes onto an Audio cue, a Video cue and a Fade cue in turn, levels untouched, each undone by Undo.
+    func testPasteIntegratedFadeShapeSkipsTheSheet() async throws {
         try await threeCues()
         let pasteboard = NSPasteboard(name: NSPasteboard.Name("openlab-test-\(UUID().uuidString)"))
         addTeardownBlock { @MainActor in pasteboard.releaseGlobally() }
@@ -8450,19 +8601,207 @@ extension PlayheadFlowTests {
         let item = try menuItem(#selector(AppDelegate.pasteFadeShape(_:)))
         wc.cueList.select([cues[1]])
         XCTAssertFalse(delegate.validateMenuItem(item), "nothing is copied")
-        var fadeIn = try XCTUnwrap(store.model?.cue(cues[0])?.raw["kind"]?["fade_in"])
+        let madeVideo = await wc.editor.add(.video, after: [cues[2]])
+        let video = try XCTUnwrap(madeVideo)
+        let madeFade = await wc.editor.add(.fade, after: [video])
+        let fade = try XCTUnwrap(madeFade)
+        let madeMemo = await wc.editor.add(.memo, after: [fade])
+        let memo = try XCTUnwrap(madeMemo)
+        await assertEventually { self.wc.cueList.node(memo) != nil }
+        var fadeIn = try XCTUnwrap(kind(cues[0])?["fade_in"])
         fadeIn.set("duration", .double(2.5))
-        _ = await store.send(command: .setProperty(cues[0], .kindFields(["fade_in": fadeIn])))
+        let custom = JSONValue.object([
+            "type": .string("custom"), "parameter": .double(1),
+            "points": .array([.object(["t": .double(0.5), "v": .double(0.8)])]),
+        ])
+        let shape = JSONValue.object(["rising": custom, "falling": custom, "lock": .bool(false)])
+        guard
+            case .success = await store.send(
+                command: .setProperty(cues[0], .kindFields(["fade_in": fadeIn, "fade_shape": shape])))
+        else { return XCTFail("the custom fade-in") }
+        await assertEventually { self.kind(self.cues[0])?["fade_shape"]?["rising"]?["type"] == .string("custom") }
         wc.cueList.select([cues[0]])
         delegate.copyCues(nil)
         await assertEventually { self.wc.editor.clipboardCue != nil }
-        wc.cueList.select([cues[1]])
-        XCTAssertTrue(delegate.validateMenuItem(item))
-        delegate.pasteFadeShape(nil)
-        await assertEventually("the fade went over") {
-            self.store.model?.cue(self.cues[1])?.raw["kind"]?["fade_in"]?["duration"]?.doubleValue == 2.5
+        for target in [cues[1], video, fade] {
+            let before = kind(target)
+            wc.cueList.select([target])
+            XCTAssertTrue(delegate.validateMenuItem(item), "on for \(target)")
+            delegate.pasteFadeShape(nil)
+            await assertEventually("the fade went over") {
+                target == fade
+                    ? self.kind(fade)?["curve"]?["rising"]?["type"] == .string("custom")
+                    : self.kind(target)?["fade_in"]?["duration"]?.doubleValue == 2.5
+            }
+            if target == cues[1] {
+                XCTAssertEqual(kind(target)?["fade_shape"]?["rising"]?["type"], .string("custom"), "with its shape")
+            }
+            XCTAssertNil(wc.window?.attachedSheet, "no Paste Cue Properties sheet")
+            XCTAssertEqual(kind(target)?["levels"], before?["levels"], "the cue's levels untouched")
+            delegate.undoEdit(nil)
+            await assertEventually("Undo reverts it") { self.kind(target) == before }
         }
-        XCTAssertNotEqual(store.model?.cue(cues[2])?.raw["kind"]?["fade_in"]?["duration"]?.doubleValue, 2.5)
+        XCTAssertNotEqual(kind(cues[2])?["fade_in"]?["duration"]?.doubleValue, 2.5, "only the selection")
+        wc.cueList.select([memo])
+        XCTAssertFalse(delegate.validateMenuItem(item), "greyed for a cue with no built-in fade")
+    }
+
+    /// Flow "Revert fade action restores only what the Fade changed": the Fade took the main level to
+    /// -20 dB and output 1 to -10 dB; the operator then set output 2 by hand to -6 dB. Reverting puts the
+    /// main level and output 1 back and leaves output 2 at -6 dB, with nothing on the undo stack.
+    func testRevertFadeActionRestoresOnlyWhatTheFadeChanged() async throws {
+        let (audio, _, fade) = try await fadeToolsWorkspace()
+        let delegate = listDelegate
+        let item = try menuItem(#selector(AppDelegate.revertFade(_:)))
+        XCTAssertEqual(item.keyEquivalent, "r")
+        XCTAssertEqual(item.keyEquivalentModifierMask, [.command, .shift])
+        await setFade(fade, master: -20, outputs: [-10])
+        guard case .success = await store.transport(.start(cue: audio)) else { return XCTFail("start") }
+        let before = try await heardOnDevice()
+        XCTAssertEqual(before.count, 2, "both outputs are heard")
+        XCTAssertGreaterThan(before.min() ?? 0, 0.01)
+        guard case .success = await store.transport(.start(cue: fade)) else { return XCTFail("run the Fade") }
+        try await play(0.5)
+        var levels = try XCTUnwrap(kind(audio)?["levels"])
+        var outputs = try XCTUnwrap(levels["outputs"]?.arrayValue)
+        outputs[1].set("db", .double(-6))
+        levels.set("outputs", .array(outputs))
+        guard case .success = await store.send(command: .setProperty(audio, .kindFields(["levels": levels]))) else {
+            return XCTFail("output 2 by hand")
+        }
+        let faded = try await heardOnDevice()
+        XCTAssertEqual(Double(faded[0] / before[0]), dB(-30), accuracy: dB(-30) * 0.1, "main and output 1 faded")
+        XCTAssertEqual(Double(faded[1] / before[1]), dB(-26), accuracy: dB(-26) * 0.1, "main faded, output 2 by hand")
+        let step = store.document?.undoName
+
+        wc.cueList.select([fade])
+        XCTAssertTrue(delegate.validateMenuItem(item))
+        await chooseRevert(delegate, fade)
+        let reverted = try await heardOnDevice()
+        XCTAssertEqual(Double(reverted[0] / before[0]), 1, accuracy: 0.05, "main and output 1 back")
+        XCTAssertEqual(Double(reverted[1] / before[1]), dB(-6), accuracy: dB(-6) * 0.05, "output 2 still at -6 dB")
+        XCTAssertEqual(store.document?.undoName, step, "nothing on the undo stack")
+        XCTAssertEqual(kind(audio)?["levels"]?["outputs"]?.arrayValue?[1]["db"]?.doubleValue, -6, "the edit is kept")
+        XCTAssertEqual(store.cueStates[audio]?.state, .running, "the target plays on")
+    }
+
+    /// Flow "Revert before the Fade has run does nothing": no level change, no sheet, nothing to undo; the
+    /// item is off for a cue that is not a Fade.
+    func testRevertBeforeTheFadeHasRunDoesNothing() async throws {
+        let (audio, _, fade) = try await fadeToolsWorkspace()
+        let delegate = listDelegate
+        let item = try menuItem(#selector(AppDelegate.revertFade(_:)))
+        await setFade(fade, master: -20, outputs: [-10])
+        wc.cueList.select([audio])
+        XCTAssertFalse(delegate.validateMenuItem(item), "greyed for a cue that is not a Fade")
+        guard case .success = await store.transport(.start(cue: audio)) else { return XCTFail("start") }
+        let before = try await heardOnDevice()
+        let step = store.document?.undoName
+        wc.cueList.select([fade])
+        XCTAssertTrue(delegate.validateMenuItem(item))
+        await chooseRevert(delegate, fade)
+        let after = try await heardOnDevice()
+        for (a, b) in zip(after, before) { XCTAssertEqual(Double(a / b), 1, accuracy: 0.05, "no level change") }
+        XCTAssertNil(wc.window?.attachedSheet, "no sheet")
+        XCTAssertEqual(store.document?.undoName, step, "nothing on the undo stack")
+        XCTAssertFalse(store.logEntries.contains { $0.level == .error }, "no error")
+    }
+
+    /// Flow "Revert applies on a Fade of a playing cue and a stopped one": reverted while its target plays,
+    /// the level comes back at once; reverted after its target stopped, the target's stored levels stay
+    /// and its next play uses them.
+    func testRevertAppliesOnAFadeOfAPlayingCueAndAStoppedOne() async throws {
+        let (audio, _, fade) = try await fadeToolsWorkspace()
+        let delegate = listDelegate
+        await setFade(fade, master: -20, outputs: [])
+        guard case .success = await store.transport(.start(cue: audio)) else { return XCTFail("start") }
+        let before = try await heardOnDevice()
+        guard case .success = await store.transport(.start(cue: fade)) else { return XCTFail("run the Fade") }
+        try await play(0.5)
+        let faded = try await heardOnDevice()
+        XCTAssertEqual(Double(faded[0] / before[0]), dB(-20), accuracy: dB(-20) * 0.1)
+        wc.cueList.select([fade])
+        await chooseRevert(delegate, fade)
+        let playing = try await heardOnDevice()
+        XCTAssertEqual(Double(playing[0] / before[0]), 1, accuracy: 0.05, "back on the playing cue")
+
+        guard case .success = await store.transport(.start(cue: fade)) else { return XCTFail("run it again") }
+        try await play(0.5)
+        guard case .success = await store.transport(.stop(cue: audio, fadeOut: nil)) else { return XCTFail("stop") }
+        try await play(0.2)
+        await assertEventually("stopped") { self.store.cueStates[audio]?.state != .running }
+        await chooseRevert(delegate, fade)
+        XCTAssertEqual(kind(audio)?["levels"]?["master_db"]?.doubleValue, 0, "the target's stored levels")
+        guard case .success = await store.transport(.start(cue: audio)) else { return XCTFail("play it again") }
+        let again = try await heardOnDevice()
+        XCTAssertEqual(Double(again[0] / before[0]), 1, accuracy: 0.05, "its next play uses them")
+    }
+
+    /// Flow "Gangs on a Fade survive reopen and fade together": outputs 1 and 2 ganged on the Fade's
+    /// Levels tab, saved and reopened, show their gang; running the Fade takes both down as one.
+    func testGangsOnAFadeSurviveReopenAndFadeTogether() async throws {
+        let (audio, _, fade) = try await fadeToolsWorkspace()
+        await setFade(fade, master: nil, outputs: [])
+        guard case .success = await store.send(command: .setProperty(fade, .duration(1))) else {
+            return XCTFail("a second long")
+        }
+        wc.cueList.select([fade])
+        await assertEventually { self.wc.inspector.cue?.id == fade }
+        wc.inspector.tabView.selectTabViewItem(withIdentifier: "fadeLevels")
+        wc.inspector.view.layoutSubtreeIfNeeded()
+        var p = wc.inspector.fadeLevels
+        for o in 0..<2 { p.assignGang("a", to: .output(o)) }
+        await assertEventually("ganged") {
+            self.kind(fade)?["levels"]?["gangs"]?.arrayValue?.map { $0.arrayValue?.compactMap(\.doubleValue) } == [
+                [0, 1]
+            ]
+        }
+        // Output 1's fader dragged to -12 dB: output 2, which the Fade did not move, joins in there.
+        p.select(.output(0))
+        p.beginGesture()
+        p.fader.doubleValue = -12
+        _ = p.fader.target?.perform(p.fader.action, with: p.fader)
+        p.endGesture()
+        await assertEventually("the other output joins in at the level") {
+            self.kind(fade)?["levels"]?["output_db"]?.arrayValue?.map(\.doubleValue) == [-12, -12]
+        }
+
+        let path = engine.folder.appendingPathComponent("fade-gangs-\(UUID().uuidString).openlab").path
+        guard case .success = await store.saveAs(path: path) else { return XCTFail("save") }
+        _ = await app.session.close(doc: doc, discardChanges: true)
+        guard case .success(let opened) = await app.session.open(path: path) else { return XCTFail("open") }
+        doc = opened
+        await assertEventually("the window shows the workspace") {
+            self.app.windows[self.doc]?.store.model != nil && self.app.windows[self.doc]?.cueList.listID != nil
+        }
+        await assertEventually { self.wc.cueList.node(fade) != nil }
+        wc.cueList.isLeftButtonDown = { false }
+        wc.window?.setFrame(NSRect(x: 0, y: 0, width: 1400, height: 900), display: false)
+        click(fade)
+        await assertEventually("the reopened Fade is shown") { self.wc.inspector.cue?.id == fade }
+        guard wc.inspector.tabView.indexOfTabViewItem(withIdentifier: "fadeLevels") != NSNotFound else {
+            return XCTFail("no Levels tab on the reopened Fade")
+        }
+        wc.inspector.tabView.selectTabViewItem(withIdentifier: "fadeLevels")
+        p = wc.inspector.fadeLevels
+        await assertEventually("the gang is shown as before") {
+            p.matrix.columnLabel(0).hasSuffix(" A") && p.matrix.columnLabel(1).hasSuffix(" A")
+        }
+
+        guard case .success = await store.transport(.start(cue: audio)) else { return XCTFail("start") }
+        let before = try await heardOnDevice()
+        guard case .success = await store.transport(.start(cue: fade)) else { return XCTFail("run the Fade") }
+        try await play(0.3)
+        wire.resetDevicePeaks()
+        try await play(0.1)
+        let midway = wire.devicePeaks.values.first ?? []
+        XCTAssertEqual(midway.count, 2)
+        XCTAssertLessThan(Double(midway[0] / before[0]), 0.95, "on its way down")
+        XCTAssertEqual(
+            Double(midway[0] / before[0]), Double(midway[1] / before[1]), accuracy: 0.02, "the two move as one")
+        try await play(1)
+        let done = try await heardOnDevice()
+        for o in 0..<2 { XCTAssertEqual(Double(done[o] / before[o]), dB(-12), accuracy: dB(-12) * 0.05) }
     }
 
     func testEnterFullScreenIsAMenuItemOnTheWorkspaceWindowAndTheItemNamesWhatItDoes() async throws {
