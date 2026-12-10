@@ -313,8 +313,10 @@ enum MainMenu {
     }
 
     /// QLab's Tools menu, the parts openLab has: Load to Time (Cmd-T), Renumber (Cmd-R), Delete
-    /// Numbers (Cmd-D), Jump to Targets (Opt-Cmd-J), Show Cue’s File in Finder, Find Missing Files (after it, as QLab
-    /// places its file search), the Fade tools (take from target, revert a Fade's changes: Shift-Cmd-R).
+    /// Numbers (Cmd-D), Jump to Targets (Opt-Cmd-J), Shuffle (a Playlist group only), Show Cue’s File
+    /// in Finder, Find Missing Files (after it, as QLab places its file search), the Fade tools (take
+    /// from target, revert a Fade's changes: Shift-Cmd-R), then Live Fade Preview with Highlight
+    /// Related Cues under it.
     private static func toolsMenu() -> NSMenu {
         menu(
             "menu.tools",
@@ -323,7 +325,6 @@ enum MainMenu {
                 item("menu.cues.renumber", #selector(AppDelegate.renumberCues(_:)), "r"),
                 item("menu.cues.deleteNumbers", #selector(AppDelegate.deleteNumbers(_:)), "d"),
                 jumpToTargetsItem(),
-                item("menu.tools.highlightRelated", #selector(AppDelegate.toggleHighlightRelatedCues(_:))),
                 item("menu.tools.shuffleGroup", #selector(AppDelegate.shuffleGroupOrder(_:))),
                 .separator(),
                 item("menu.tools.revealTarget", #selector(AppDelegate.revealTargetFile(_:))),
@@ -341,6 +342,7 @@ enum MainMenu {
                     "menu.tools.revertFade", #selector(AppDelegate.revertFade(_:)), "r", [.command, .shift]),
                 .separator(),
                 liveFadePreviewItem(),
+                item("menu.tools.highlightRelated", #selector(AppDelegate.toggleHighlightRelatedCues(_:))),
             ])
     }
 
