@@ -783,12 +783,17 @@ fn autosave_backup(job: &AutosaveJob) -> Option<String> {
         return None;
     }
     let mut warnings = Vec::new();
-    if let Err(e) = backup_workspace(show, &job.workspace, job.now_ms) {
-        warnings.push(format!("backup failed: {e}"));
-    }
-    if settings.rotate_backups {
+    let made = match backup_workspace(show, &job.workspace, job.now_ms) {
+        Ok(_) => true,
+        Err(e) => {
+            warnings.push(format!("backup failed: {e}"));
+            false
+        }
+    };
+    // As after a save's backup: one per minute always, thinning by age only with rotation on.
+    if settings.rotate_backups || made {
         warnings.extend(
-            rotate(show, job.now_ms)
+            rotate(show, job.now_ms, settings.rotate_backups)
                 .delete_failures
                 .into_iter()
                 .map(|f| format!("could not remove old backup {f}")),

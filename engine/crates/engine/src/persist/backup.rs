@@ -80,13 +80,13 @@ pub fn backup_workspace(
     write_backup(show_path, text.as_bytes(), now_ms)
 }
 
-/// Thins the backups of `show_path` as of `now_ms` ([`select_backups_to_rotate`]) and removes
-/// the temp files a crash left behind. "Newest" is the time in the file name, never the file's
+/// Thins the backups of `show_path` as of `now_ms` ([`select_backups_to_rotate`]: one per minute,
+/// and with `by_age`, the workspace's rotation) and removes the temp files a crash left behind. "Newest" is the time in the file name, never the file's
 /// modification time, which a clock step backwards would turn upside down. A temp file goes
 /// when its backup name is not newer than the newest finished backup: one for a later time may
 /// be another instance's write in progress. Files in the folder that are neither are left
 /// alone. Never fails: what could not be removed is reported.
-pub(crate) fn rotate(show_path: &Path, now_ms: i64) -> Rotation {
+pub(crate) fn rotate(show_path: &Path, now_ms: i64, by_age: bool) -> Rotation {
     let mut outcome = Rotation::default();
     let Some(dir) = backups_dir(show_path) else {
         return outcome;
@@ -99,7 +99,7 @@ pub(crate) fn rotate(show_path: &Path, now_ms: i64) -> Rotation {
         .filter_map(|e| e.ok()?.file_name().into_string().ok())
         .collect();
     let newest = names.iter().filter_map(|n| parse_backup_name(n)).max();
-    let mut doomed = select_backups_to_rotate(&names, now_ms);
+    let mut doomed = select_backups_to_rotate(&names, now_ms, by_age);
     if let Some(newest) = newest {
         doomed.extend(
             names

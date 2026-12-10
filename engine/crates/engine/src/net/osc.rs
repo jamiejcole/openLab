@@ -148,8 +148,9 @@ pub struct OscConfig {
     /// Serves only these workspaces: the listener of a port workspaces set for themselves. Its
     /// un-prefixed messages reach each of them (QLab: every workspace listening on a port acts on
     /// a message to it), and it lists no other (`None`: the app-wide listener, which serves every
-    /// open workspace).
-    pub only_workspaces: Option<Vec<WorkspaceId>>,
+    /// open workspace). Shared with the server, which changes it in place as workspaces join or
+    /// leave the port (see [`Running::relist`]).
+    pub only_workspaces: Option<Arc<Members>>,
     /// Refused connections are logged at most this often, with a count.
     pub refusal_log_interval: Duration,
     /// Dropped or malformed input is logged (once, with counts) this often, if there was any.
@@ -186,6 +187,31 @@ impl Default for OscConfig {
             text_port: None,
             serve_osc: true,
         }
+    }
+}
+
+/// The workspaces a listener of a port workspaces set for themselves serves. The server changes
+/// it in place when a workspace joins or leaves the port, so the sockets, the TCP peers and the
+/// `/connect` sessions of the workspaces that stay are kept; the actor reads it each time it
+/// decides which docs it serves.
+#[derive(Debug, Default)]
+pub struct Members(Mutex<Vec<WorkspaceId>>);
+
+impl Members {
+    pub fn new(ids: Vec<WorkspaceId>) -> Self {
+        Self(Mutex::new(ids))
+    }
+
+    pub fn contains(&self, workspace: WorkspaceId) -> bool {
+        crate::lock(&self.0).contains(&workspace)
+    }
+
+    fn get(&self) -> Vec<WorkspaceId> {
+        crate::lock(&self.0).clone()
+    }
+
+    fn set(&self, ids: Vec<WorkspaceId>) {
+        *crate::lock(&self.0) = ids;
     }
 }
 
@@ -242,9 +268,21 @@ pub struct Running {
     /// The queues no socket task feeds on this listener, kept open: the actor stops when its
     /// input queues close.
     _idle: Vec<mpsc::Sender<Event>>,
+    /// The actor's rebuild flag and its wake, as the tap has them.
+    lagged: Arc<AtomicBool>,
+    wake: Arc<Notify>,
 }
 
 impl Running {
+    /// Makes the actor ask for the list of open docs again and rebuild its copies, as after a
+    /// tap that overflowed: after a change of [`OscConfig::only_workspaces`] it drops the docs
+    /// of workspaces that left (their sessions end) and takes in the ones that joined. Input
+    /// that may reach a doc waits meanwhile, so none is handled by the old list.
+    fn relist(&self) {
+        self.lagged.store(true, Ordering::Release);
+        self.wake.notify_one();
+    }
+
     pub fn stats(&self) -> OscListenerStats {
         let mut stats = *crate::lock(&self.stats.stats);
         stats.udp_dropped = self.stats.udp_dropped.load(Ordering::Relaxed);
@@ -345,6 +383,7 @@ pub fn start(
         lagged: lagged.clone(),
         wake: wake.clone(),
     };
+    let relist = (lagged.clone(), wake.clone());
     let ports = bound.ports;
     let (reply_tx, reply_rx) = reply_channel();
     let log_interval = config.refusal_log_interval;
@@ -459,6 +498,8 @@ pub fn start(
         text_error: bound.text_error,
         stats: shared,
         _idle: idle,
+        lagged: relist.0,
+        wake: relist.1,
     };
     Some((running, tap))
 }
@@ -2312,22 +2353,16 @@ pub enum OwnPort {
 }
 
 /// Whether a listener serving `only` (`None`: every workspace) serves `workspace`.
-fn serves(only: Option<&[WorkspaceId]>, workspace: WorkspaceId) -> bool {
-    only.is_none_or(|ids| ids.contains(&workspace))
+fn serves(only: Option<&Members>, workspace: WorkspaceId) -> bool {
+    only.is_none_or(|ids| ids.contains(workspace))
 }
 
-/// The listener of a port workspaces set for themselves: the workspaces it was opened for, which
-/// all hear what comes in on it, and why it is not open.
+/// The listener of a port workspaces set for themselves: the workspaces it serves, which all hear
+/// what comes in on it (shared with its actor), and why it is not open.
 struct PortListener {
-    members: Vec<WorkspaceId>,
+    members: Arc<Members>,
     live: Option<Live>,
     error: Option<String>,
-}
-
-impl PortListener {
-    fn serves_only(&self, ids: &[WorkspaceId]) -> bool {
-        self.members.len() == ids.len() && ids.iter().all(|id| self.members.contains(id))
-    }
 }
 
 /// The workspaces with a port of their own, as last asked for, and the listeners of those ports.
@@ -2429,7 +2464,9 @@ impl OscServer {
         crate::lock(&self.workspaces)
             .each
             .iter()
-            .find(|(port, l)| matches!(port, OwnPort::Osc(_)) && l.members.contains(&workspace))?
+            .find(|(port, l)| {
+                matches!(port, OwnPort::Osc(_)) && l.live.is_some() && l.members.contains(workspace)
+            })?
             .1
             .live
             .as_ref()
@@ -2445,7 +2482,7 @@ impl OscServer {
         }
         let workspaces = crate::lock(&self.workspaces);
         match workspaces.each.get(&OwnPort::Osc(ports.osc)) {
-            Some(l) if l.members.contains(&workspace) => OscState {
+            Some(l) if l.members.contains(workspace) => OscState {
                 port: l
                     .live
                     .as_ref()
@@ -2473,7 +2510,7 @@ impl OscServer {
         }
         let workspaces = crate::lock(&self.workspaces);
         Some(match workspaces.each.get(&OwnPort::Text(ports.text)) {
-            Some(l) if l.members.contains(&workspace) => {
+            Some(l) if l.members.contains(workspace) => {
                 text_state_of(ports.text, l.live.as_ref(), l.error.as_ref())
             }
             _ => OscTextState {
@@ -2487,87 +2524,133 @@ impl OscServer {
     /// Makes the listeners of the ports workspaces set for themselves match `wanted` (a workspace
     /// and the ports it set; one on both app-wide ports is not listed). Workspaces that set the
     /// same port share its listener and each acts on what comes in there (QLab: every workspace
-    /// listening on a port acts on a message to it). A listener whose port is no longer wanted, or
-    /// whose workspaces changed, is closed first, then the new ones are opened, so a port given up
-    /// is free for another in the same call; a listener reopened for a changed set of workspaces
-    /// drops its TCP connections. A listener that failed is tried again whenever `wanted`
-    /// changes, for the port may have been freed. The same list again is a no-op.
+    /// listening on a port acts on a message to it).
+    ///
+    /// A listener stays open while its port is wanted: a workspace that joins or leaves it
+    /// changes its members in place, so the TCP peers and `/connect` sessions of the others are
+    /// kept (an operator closing one show must not log a console out of another). A workspace
+    /// that moved to a port that cannot be bound keeps the port it had until the new one opens.
+    /// A listener no one wants any more is closed after the new ones are opened, except one whose
+    /// number a new listener of the other kind needs, which is closed first. A listener that
+    /// failed is tried again whenever `wanted` changes, for the port may have been freed. The
+    /// same list again is a no-op.
     pub fn sync_workspaces(&self, wanted: &[(WorkspaceId, WorkspacePorts)]) {
         let mut workspaces = crate::lock(&self.workspaces);
         if workspaces.wanted == wanted {
             return;
         }
         workspaces.wanted = wanted.to_vec();
-        let mut members: Vec<(OwnPort, Vec<WorkspaceId>)> = Vec::new();
-        for &(id, ports) in wanted {
-            for port in ports.own() {
-                match members.iter_mut().find(|(p, _)| *p == port) {
-                    Some((_, ids)) if !ids.contains(&id) => ids.push(id),
-                    Some(_) => {}
-                    None => members.push((port, vec![id])),
-                }
-            }
-        }
-        let stale: Vec<OwnPort> = workspaces
+        let asked = asked_ports(wanted);
+        let asked_of = |port: OwnPort| {
+            asked
+                .iter()
+                .find(|(p, _)| *p == port)
+                .map(|(_, ids)| ids.as_slice())
+        };
+
+        // Failed listeners go, to be tried again below. A listener not asked for whose number a
+        // new one of the other kind binds (OSC's UDP socket and plain text cannot share one)
+        // closes before that one opens.
+        let first: Vec<OwnPort> = workspaces
             .each
             .iter()
             .filter(|(port, l)| {
                 l.live.is_none()
-                    || !members
-                        .iter()
-                        .any(|(p, ids)| p == *port && l.serves_only(ids))
+                    || (asked_of(**port).is_none()
+                        && asked.iter().any(|(p, _)| {
+                            p.number() == port.number()
+                                && workspaces.each.get(p).is_none_or(|l| l.live.is_none())
+                        }))
             })
             .map(|(port, _)| *port)
             .collect();
-        for port in stale {
-            self.slot.set_own(port, None);
-            if let Some(live) = workspaces.each.remove(&port).and_then(|l| l.live) {
-                // Waited for: the next listener on this port, or on another a workspace has just
-                // moved to, may want it.
-                stop_and_wait(live);
+        for port in first {
+            self.close_listener(&mut workspaces, port);
+        }
+
+        for (port, ids) in &asked {
+            if !workspaces.each.contains_key(port) {
+                let listener = self.open_listener(*port, ids.clone());
+                workspaces.each.insert(*port, listener);
             }
         }
-        for (port, ids) in members {
-            if workspaces.each.contains_key(&port) {
+
+        // Each open listener now serves the workspaces that ask for its port, and those that
+        // left it for a port that did not open. One left with none closes.
+        let mut gone = Vec::new();
+        for (port, listener) in &workspaces.each {
+            let mut target: Vec<WorkspaceId> = asked_of(*port).unwrap_or_default().to_vec();
+            for id in listener.members.get() {
+                if !target.contains(&id) && kept_for(id, *port, wanted, &workspaces.each) {
+                    target.push(id);
+                }
+            }
+            if target.is_empty() {
+                gone.push(*port);
                 continue;
             }
-            let mut config = self.config.clone();
-            let what = match port {
-                OwnPort::Osc(number) => {
-                    config.serve_osc = true;
-                    config.port = number;
-                    config.text_port = None;
-                    format!("OSC for workspaces on port {number}")
+            let before = listener.members.get();
+            if before.len() != target.len() || !target.iter().all(|id| before.contains(id)) {
+                listener.members.set(target);
+                if let Some(live) = &listener.live {
+                    live.running.relist();
                 }
-                OwnPort::Text(number) => {
-                    config.serve_osc = false;
-                    config.text_port = Some(number);
-                    format!("OSC plain text for workspaces on port {number}")
+            }
+        }
+        for port in gone {
+            self.close_listener(&mut workspaces, port);
+        }
+    }
+
+    /// Opens the listener of `port` for the workspaces `ids`; one that cannot be opened is kept
+    /// off with the reason, and logged.
+    fn open_listener(&self, port: OwnPort, ids: Vec<WorkspaceId>) -> PortListener {
+        let members = Arc::new(Members::new(ids));
+        let mut config = self.config.clone();
+        let what = match port {
+            OwnPort::Osc(number) => {
+                config.serve_osc = true;
+                config.port = number;
+                config.text_port = None;
+                format!("OSC for workspaces on port {number}")
+            }
+            OwnPort::Text(number) => {
+                config.serve_osc = false;
+                config.text_port = Some(number);
+                format!("OSC plain text for workspaces on port {number}")
+            }
+        };
+        config.only_workspaces = Some(members.clone());
+        match open(&config, &self.inbox) {
+            Ok((live, tap)) => {
+                self.slot.set_own(port, Some(tap));
+                PortListener {
+                    members,
+                    live: Some(live),
+                    error: None,
                 }
-            };
-            config.only_workspaces = Some(ids.clone());
-            let listener = match open(&config, &self.inbox) {
-                Ok((live, tap)) => {
-                    self.slot.set_own(port, Some(tap));
-                    PortListener {
-                        members: ids,
-                        live: Some(live),
-                        error: None,
-                    }
+            }
+            Err(why) => {
+                let _ = self.inbox.send(Inbox::Log {
+                    level: LogLevel::Warn,
+                    message: format!("{what} is off: {why}"),
+                });
+                PortListener {
+                    members,
+                    live: None,
+                    error: Some(why),
                 }
-                Err(why) => {
-                    let _ = self.inbox.send(Inbox::Log {
-                        level: LogLevel::Warn,
-                        message: format!("{what} is off: {why}"),
-                    });
-                    PortListener {
-                        members: ids,
-                        live: None,
-                        error: Some(why),
-                    }
-                }
-            };
-            workspaces.each.insert(port, listener);
+            }
+        }
+    }
+
+    /// Closes the listener of `port`, if any, and waits for its sockets to go.
+    fn close_listener(&self, workspaces: &mut Workspaces, port: OwnPort) {
+        self.slot.set_own(port, None);
+        if let Some(live) = workspaces.each.remove(&port).and_then(|l| l.live) {
+            // Waited for: the next listener on this port, or on another a workspace has just
+            // moved to, may want it.
+            stop_and_wait(live);
         }
     }
 
@@ -2594,6 +2677,49 @@ impl OscServer {
             }
         }
     }
+}
+
+impl OwnPort {
+    fn number(self) -> u16 {
+        match self {
+            OwnPort::Osc(n) | OwnPort::Text(n) => n,
+        }
+    }
+}
+
+/// Each own port `wanted` asks for and the workspaces that ask for it, in the order asked.
+fn asked_ports(wanted: &[(WorkspaceId, WorkspacePorts)]) -> Vec<(OwnPort, Vec<WorkspaceId>)> {
+    let mut asked: Vec<(OwnPort, Vec<WorkspaceId>)> = Vec::new();
+    for &(id, ports) in wanted {
+        for port in ports.own() {
+            match asked.iter_mut().find(|(p, _)| *p == port) {
+                Some((_, ids)) if !ids.contains(&id) => ids.push(id),
+                Some(_) => {}
+                None => asked.push((port, vec![id])),
+            }
+        }
+    }
+    asked
+}
+
+/// Whether workspace `id`, which `port` serves and which no longer asks for it, keeps it: it is
+/// open and asks for another port of the same kind, of its own, whose listener did not open: the
+/// port it had goes on working until the new one listens, so a typo or a port another program
+/// holds does not cut a console off mid-show.
+fn kept_for(
+    id: WorkspaceId,
+    port: OwnPort,
+    wanted: &[(WorkspaceId, WorkspacePorts)],
+    each: &HashMap<OwnPort, PortListener>,
+) -> bool {
+    let Some((_, ports)) = wanted.iter().find(|(w, _)| *w == id) else {
+        return false;
+    };
+    let now = match port {
+        OwnPort::Osc(_) => OwnPort::Osc(ports.osc),
+        OwnPort::Text(_) => OwnPort::Text(ports.text),
+    };
+    now != port && ports.own().any(|p| p == now) && each.get(&now).is_some_and(|l| l.live.is_none())
 }
 
 /// Windows' WSAEACCES: a bind refused because another socket holds the port for its exclusive use
