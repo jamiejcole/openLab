@@ -784,7 +784,13 @@ fn a_timed_network_cue_auto_follows_when_its_duration_ends() {
 #[test]
 fn a_fade_loaded_to_a_time_starts_from_the_value_there_and_ends_on_time() {
     let mut rig = Rig::with_lookahead(vec![fade_1d(1, "/x", vec![token()], 0.0, 1.0)], 10);
-    rig.at(0, Input::Load { cue: id(1), time: 0.5 });
+    rig.at(
+        0,
+        Input::Load {
+            cue: id(1),
+            time: 0.5,
+        },
+    );
     let sent = go_sent(&mut rig, 10, 1_000);
     let values = floats(&sent);
     // The messages from halfway on: 0.5 to 1.0, the last half a second after GO.
@@ -793,4 +799,22 @@ fn a_fade_loaded_to_a_time_starts_from_the_value_there_and_ends_on_time() {
     assert_eq!(values.last(), Some(&1.0));
     assert_eq!(sent.last().map(|s| s.0), Some(510));
     assert_eq!(rig.state(1), CueState::Idle);
+}
+
+#[test]
+fn an_hour_late_tick_sends_only_the_message_due_last_and_the_one_due_now() {
+    let mut rig = Rig::with_lookahead(vec![timed(1, "/x", vec![], 7_200.0, 120)], 10);
+    go_sent(&mut rig, 0, 100);
+    let hour = 3_600_000;
+    let ats: Vec<SampleTime> = sends(&rig.tick(hour))
+        .into_iter()
+        .filter_map(|a| match a {
+            Action::SendOsc { at, .. } => Some(*at),
+            _ => None,
+        })
+        .collect();
+    // 120 a second at 1000 samples a second: the one before the hour, the hour's own and the
+    // next, inside the lookahead.
+    assert_eq!(ats, [hour - 8, hour, hour + 8]);
+    assert_eq!(rig.state(1), CueState::Running);
 }

@@ -103,13 +103,22 @@ impl CueEngine {
         let Some(net) = run.net.as_mut() else {
             return;
         };
+        let late = |net: &NetRun, j: u64| net.due(j, start, skipped).is_some_and(|d| d < cx.now);
         let mut k = net.frame;
-        while k < net.last
-            && net
-                .due(k + 1, start, skipped)
-                .is_some_and(|next| next < cx.now)
-        {
-            k += 1;
+        if k < net.last && late(net, k + 1) {
+            // The last late message, found from the time passed and set right by a step or two
+            // (a long hold-up must not cost a step per message it missed).
+            let passed = cx.now.saturating_sub(start).saturating_add(skipped);
+            let guess = u128::from(passed) * u128::from(net.send.fps.max(1)) / u128::from(net.rate);
+            k = u64::try_from(guess)
+                .unwrap_or(u64::MAX)
+                .clamp(k + 1, net.last);
+            while k > net.frame + 1 && !late(net, k) {
+                k -= 1;
+            }
+            while k < net.last && late(net, k + 1) {
+                k += 1;
+            }
         }
         let Some(at) = net.due(k, start, skipped) else {
             return;
