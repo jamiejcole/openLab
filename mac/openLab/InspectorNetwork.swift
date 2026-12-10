@@ -3,8 +3,15 @@
 import AppKit
 
 extension InspectorViewController {
-    /// The Settings tab of a Network cue (CT-30; QLab 5, manual p. 366): the patch it sends to, its
-    /// message as one line of text, and a Send button that sends the message now.
+    /// The fade choices, by their stored `fade_type`.
+    static let networkFadeTypes = ["none", "fade_1d", "fade_2d"]
+    /// The send rates the pop-up offers (QLab 5, manual p. 367: several, from 1 to 120 a second). A
+    /// cue set to another rate (by OSC) shows it as one more item.
+    static let networkRates = [1, 2, 5, 10, 15, 20, 24, 25, 30, 48, 50, 60, 100, 120]
+
+    /// The Settings tab of a Network cue (CT-30; QLab 5, manual pp. 366-367): the patch it sends to,
+    /// how it sends over its duration (once, again and again, or with faded values) and at what rate,
+    /// its duration, a Send button that sends the message now, and the message as one line of text.
     func networkTab(
         row: (String, NSView) -> NSView, column: ([NSView], CGFloat?) -> NSStackView
     ) -> NSTabViewItem {
@@ -31,8 +38,39 @@ extension InspectorViewController {
         let patchLabel = NSTextField(labelWithString: loc("inspector.network.patch"))
         patchLabel.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
         patchLabel.textColor = .secondaryLabelColor
-        let patchRow = NSStackView(views: [patchLabel, networkPatchPopup, networkSendButton])
+        func small(_ key: String) -> NSTextField {
+            let label = NSTextField(labelWithString: loc(key))
+            label.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+            label.textColor = .secondaryLabelColor
+            label.setContentHuggingPriority(.required, for: .horizontal)
+            return label
+        }
+        networkFadePopup.setAX("inspector-network-fade")
+        networkFadePopup.target = self
+        networkFadePopup.action = #selector(networkFadeChosen)
+        networkFadePopup.menu?.removeAllItems()
+        for key in ["inspector.network.noFade", "inspector.network.fade1d", "inspector.network.fade2d"] {
+            networkFadePopup.menu?.addItem(NSMenuItem(title: loc(key), action: nil, keyEquivalent: ""))
+        }
+        networkRatePopup.setAX("inspector-network-rate")
+        networkRatePopup.target = self
+        networkRatePopup.action = #selector(networkRateChosen)
+        for popup in [networkFadePopup, networkRatePopup] {
+            popup.controlSize = .small
+            popup.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+            popup.setContentHuggingPriority(.required, for: .horizontal)
+        }
+        networkDurationField.widthAnchor.constraint(equalToConstant: 80).isActive = true
+        // The duration sits at the row's end beside Send, the fade and rate after the patch (QLab's row).
+        let gap = NSView()
+        gap.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .horizontal)
+        let patchRow = NSStackView(views: [
+            patchLabel, networkPatchPopup, small("inspector.network.fade"), networkFadePopup,
+            small("inspector.network.at"), networkRatePopup, gap, small("cuelist.col.duration"),
+            networkDurationField, networkSendButton,
+        ])
         patchRow.spacing = 6
+        patchRow.alignment = .firstBaseline
         patchRow.distribution = .fill
         networkPatchPopup.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .horizontal)
         let content = column([patchRow, networkMessageField], nil)
@@ -91,6 +129,55 @@ extension InspectorViewController {
         let unpatched = (patches.isEmpty ? 0 : patches.count + 1)
         let chosen = patches.firstIndex { $0.id.raw == destination } ?? (gone ? ids.count - 1 : unpatched)
         if networkPatchPopup.indexOfSelectedItem != chosen { networkPatchPopup.selectItem(at: chosen) }
+    }
+
+    /// The fade and rate of `cues` (one, or a selection of Network cues): mixed where they differ.
+    /// The first choice reads Resend once a cue has a duration, No Fade without one, and the rate
+    /// counts only while there is a duration to send over (QLab 5, manual p. 367).
+    func renderNetworkSend(_ cues: [Cue]) {
+        let kinds = cues.filter { $0.kindType == "network" }.compactMap { $0.raw["kind"] }
+        guard !kinds.isEmpty else { return }
+        let timed = kinds.allSatisfy { ($0["duration"]?.doubleValue ?? 0) > 0 }
+        networkFadePopup.item(at: 0)?.title = loc(timed ? "inspector.network.resend" : "inspector.network.noFade")
+        showChoice(networkFadePopup, Self.networkFadeTypes, kinds.map { $0["fade_type"]?.stringValue ?? "none" })
+        let rates = kinds.map { Int($0["fps"]?.doubleValue ?? 30) }
+        let items = Set(Self.networkRates + rates.filter { (1...120).contains($0) }).sorted()
+        if items != networkRateItems {
+            networkRateItems = items
+            networkRatePopup.menu?.removeAllItems()
+            for rate in items {
+                let title = String(format: loc("inspector.network.rate"), rate)
+                networkRatePopup.menu?.addItem(NSMenuItem(title: title, action: nil, keyEquivalent: ""))
+            }
+        }
+        showChoice(networkRatePopup, items.map(String.init), rates.map(String.init))
+        networkRatePopup.isEnabled = timed && !isLocked
+    }
+
+    @objc func networkFadeChosen() {
+        let i = networkFadePopup.indexOfSelectedItem
+        guard Self.networkFadeTypes.indices.contains(i) else { return }
+        let fade = Self.networkFadeTypes[i]
+        sendKindEach(
+            { cue, kind in
+                guard cue.kindType == "network" else { return kind }
+                var kind = kind
+                kind["fade_type"] = .string(fade)
+                return kind
+            }, key: "fade_type")
+    }
+
+    @objc func networkRateChosen() {
+        let i = networkRatePopup.indexOfSelectedItem
+        guard networkRateItems.indices.contains(i) else { return }
+        let rate = networkRateItems[i]
+        sendKindEach(
+            { cue, kind in
+                guard cue.kindType == "network" else { return kind }
+                var kind = kind
+                kind["fps"] = .int(Int64(rate))
+                return kind
+            }, key: "fps")
     }
 
     @objc func networkPatchChosen() {

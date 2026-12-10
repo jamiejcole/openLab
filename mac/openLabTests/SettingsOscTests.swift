@@ -39,9 +39,11 @@ final class OscTcpClient {
         return bytes
     }
 
-    /// Sends `address` with no arguments as one SLIP frame.
-    func send(_ address: String) {
-        let message = padded(address) + padded(",")
+    /// Sends `address`, with one float or string argument when one is given, as one SLIP frame.
+    func send(_ address: String, float: Float? = nil, string: String? = nil) {
+        var message = padded(address) + padded("," + (float == nil ? "" : "f") + (string == nil ? "" : "s"))
+        if let float { withUnsafeBytes(of: float.bitPattern.bigEndian) { message += $0 } }
+        if let string { message += padded(string) }
         var frame: [UInt8] = [0xC0]
         for byte in message {
             switch byte {
