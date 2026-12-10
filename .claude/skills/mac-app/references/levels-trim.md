@@ -12,5 +12,5 @@ How the inspector shows an Audio cue's trims (its Trim tab) and each file channe
 - Show Mode locks it as Levels (`isLocked`); `commitPendingEdits` and `endGestures` cover it.
 
 ## Input levels
-- `LevelSet.inputs` (dB per file channel, 0 when not listed; `Slot.input(i)`) is read from and written to `levels.input_db` for an Audio or Video cue; a Fade's and a trim set's have none. `setDefaults` empties it; `silenceAll` leaves it. Paste Properties' levels (`pasted(onto:)`) and several selected cues' mixed boxes (`mixedSlots`) include it.
+- `LevelSet.inputs` (dB per file channel, 0 when not listed; `Slot.input(i)`) is read from and written to `levels.input_db` for an Audio or Video cue; a Fade's and a trim set's have none. `setDefaults` empties it (with an Audio template, takes the template's); `silenceAll` leaves it. Paste Properties' levels (`pasted(onto:)`) and several selected cues' mixed boxes (`mixedSlots`) include it.
 - `LevelMatrixView.showsInputs` (the Audio and Video Levels panel): each crosspoint row starts with the row number (`rowNumberW`) and the input level's box in the head column, under the "inputs" caption. A box is selected, typed in, dragged (never above 0 dB) and walked to with the arrow keys as the other boxes; its menu has no Mute. A Fade's rows keep only their numbers.

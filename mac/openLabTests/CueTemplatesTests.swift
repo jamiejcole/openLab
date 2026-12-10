@@ -332,12 +332,13 @@ final class CueTemplatesTests: XCTestCase {
     }
 
     /// The Audio template's levels changed → the audio inspector's Set Default Levels button gives a cue
-    /// those levels.
+    /// those levels, its input levels included (none listed on the template: all back to 0 dB).
     func testTheSetDefaultLevelsButtonGivesACueTheAudioTemplatesLevels() async throws {
         let (h, _, _) = try await open()
         try await setTemplate(h, "audio") { template in
             var levels = template["kind"]?["levels"] ?? .object([:])
             levels.set("master_db", .double(-6))
+            levels.set("input_db", .array([.double(0), .double(-3)]))
             self.setKind(&template, "levels", levels)
         }
         let inspector = InspectorViewController(store: h.store)
@@ -352,16 +353,26 @@ final class CueTemplatesTests: XCTestCase {
         inspector.view.layoutSubtreeIfNeeded()
         var set = try XCTUnwrap(LevelSet(kind: try XCTUnwrap(h.store.model?.cue(H.intro)?.raw["kind"])))
         set.master = -10
+        set.inputs = [-12]
         let levels = try XCTUnwrap(set.json(into: .object([:]))["levels"])
         guard case .success = await h.store.send(command: .setProperty(H.intro, .kindFields(["levels": levels])))
         else { return XCTFail("levels") }
-        await assertEventually("the cue is at -10") {
-            h.store.model?.cue(H.intro)?.raw["kind"]?["levels"]?["master_db"]?.doubleValue == -10
+        await assertEventually("the cue is at -10, its input 1 at -12") {
+            let levels = h.store.model?.cue(H.intro)?.raw["kind"]?["levels"]
+            return levels?["master_db"]?.doubleValue == -10 && levels?["input_db"]?.arrayValue?.compactMap(\.doubleValue) == [-12]
         }
         inspector.audioLevels.defaultButton.performClick(nil)
-        await assertEventually("the template's levels") {
-            h.store.model?.cue(H.intro)?.raw["kind"]?["levels"]?["master_db"]?.doubleValue == -6
+        await assertEventually("the template's levels, its input levels too") {
+            let levels = h.store.model?.cue(H.intro)?.raw["kind"]?["levels"]
+            return levels?["master_db"]?.doubleValue == -6 && levels?["input_db"]?.arrayValue?.compactMap(\.doubleValue) == [0, -3]
         }
+        // A template that lists no input levels puts every input back to 0 dB.
+        var trimmed = try XCTUnwrap(LevelSet(kind: try XCTUnwrap(h.store.model?.cue(H.intro)?.raw["kind"])))
+        var plain = trimmed
+        plain.inputs = []
+        trimmed.inputs = [-12]
+        trimmed.setDefaults(template: plain)
+        XCTAssertEqual(trimmed.inputs, [])
         // Set Default Levels on a template page itself is the built-in default (a template is the thing being set).
         let shown = try XCTUnwrap(CueTemplates.stored("audio", in: h.store.model!))["kind"]
         var builtIn = try XCTUnwrap(LevelSet(kind: try XCTUnwrap(shown)))
