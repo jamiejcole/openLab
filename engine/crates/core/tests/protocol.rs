@@ -4704,7 +4704,7 @@ fn property_commands() -> Vec<(String, Command)> {
         WorkspaceSetting::OutputMaxDb { value: 0.0 },
         WorkspaceSetting::OutputMinDb { value: -80.0 },
         WorkspaceSetting::Hotkey {
-            key: TransportKey::StopAll,
+            key: TransportKey::PauseAll,
             value: Some(Hotkey {
                 key: "f1".into(),
                 modifiers: Modifiers::default(),
@@ -5704,14 +5704,10 @@ fn a_partial_or_misspelt_key_map_is_bad_request() {
     };
     let keys = [
         "go",
-        "stop_all",
         "pause_all",
         "resume_all",
         "load_selected",
         "pause_resume_selected",
-        "start_selected",
-        "stop_selected",
-        "reset_selected",
         "preview_selected",
         "panic_selected",
         "edit_number",
@@ -5745,4 +5741,15 @@ fn a_partial_or_misspelt_key_map_is_bad_request() {
     }
     assert!(frame(&all(r#","load_selcted":null"#)).is_err(), "unknown");
     assert!(frame("{}").is_err());
+    // The four key actions QLab 5 lacks are unknown over the wire, whole map or single key.
+    for removed in ["stop_all", "start_selected", "stop_selected", "reset_selected"] {
+        assert!(
+            frame(&all(&format!(r#","{removed}":null"#))).is_err(),
+            "{removed} in the map"
+        );
+        let one = format!(
+            r#"{{"type":"command","id":1,"command":{{"type":"set_workspace_setting","setting":{{"type":"hotkey","key":"{removed}","value":null}}}}}}"#
+        );
+        assert!(decode_client(&one).is_err(), "{removed} as a single key");
+    }
 }

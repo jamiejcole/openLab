@@ -378,8 +378,8 @@ fn a_hotkey_follows_the_edited_key_map_of_each_doc() {
     s.hotkey(&plain("space"));
     s.run(BLOCK * 4);
     assert_eq!(state(&s, a, 2), CueState::Running);
-    // Stop Selected takes F3 in doc B; F2 still fires in both docs.
-    set(&mut s, b, TransportKey::StopSelected, Some(plain("f3")));
+    // Panic Selected takes F3 in doc B; F2 still fires in both docs.
+    set(&mut s, b, TransportKey::PanicSelected, Some(plain("f3")));
     s.hotkey(&plain("f2"));
     s.run(BLOCK * 4);
     assert_eq!(state(&s, a, 1), CueState::Running);

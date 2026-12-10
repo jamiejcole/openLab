@@ -194,12 +194,48 @@ enum MainMenu {
                 item("menu.edit.copy", #selector(AppDelegate.copyCues(_:)), "c"),
                 item("menu.edit.paste", #selector(AppDelegate.pasteCues(_:)), "v"),
                 item("menu.edit.pasteProperties", #selector(AppDelegate.pasteCueProperties(_:)), "V"),
+                pasteMatchStyleItem(),
                 deleteItem(),
                 item("menu.edit.selectAll", #selector(NSText.selectAll(_:)), "a"),
                 .separator(),
                 findItem(),
+                formatItem(),
             ]
         )
+    }
+
+    /// Edit > Paste and Match Style (Option-Shift-Cmd-V): the text on the pasteboard goes in as plain text.
+    private static func pasteMatchStyleItem() -> NSMenuItem {
+        let entry = item("menu.edit.pasteMatchStyle", #selector(AppDelegate.pasteMatchingStyle(_:)), "v")
+        entry.keyEquivalentModifierMask = [.command, .option, .shift]
+        return entry
+    }
+
+    /// Edit > Format (QLab 5's: Font and Text submenus): the Text cue's own style items. Kern, Ligatures and
+    /// Baseline are left out.
+    private static func formatItem() -> NSMenuItem {
+        func entry(_ format: TextFormat, _ key: String = "", _ mods: NSEvent.ModifierFlags = []) -> NSMenuItem {
+            let e = item(format.titleKey, #selector(AppDelegate.formatText(_:)), key)
+            e.keyEquivalentModifierMask = mods
+            e.representedObject = format.rawValue
+            return e
+        }
+        func holder(_ sub: NSMenu) -> NSMenuItem {
+            let top = NSMenuItem(title: sub.title, action: nil, keyEquivalent: "")
+            top.submenu = sub
+            return top
+        }
+        let font = menu(
+            "menu.edit.format.font",
+            [
+                entry(.showFonts, "t", [.command, .option, .shift]), entry(.bold), entry(.italic), entry(.underline),
+                .separator(), entry(.bigger, "+", [.command]), entry(.smaller, "-", [.command]), .separator(),
+                entry(.showColours, "c", [.command, .option, .shift]), .separator(),
+                entry(.copyStyle, "c", [.command, .option]), entry(.pasteStyle, "v", [.command, .option]),
+            ])
+        let text = menu(
+            "menu.edit.format.text", [entry(.alignLeft), entry(.alignCentre), entry(.alignRight)])
+        return holder(menu("menu.edit.format", [holder(font), holder(text)]))
     }
 
     /// Edit > Find (ED-09): Find (Cmd-F), Find Next (Cmd-G), Find Previous (Shift-Cmd-G).
@@ -261,8 +297,11 @@ enum MainMenu {
                 item("menu.cues.renumber", #selector(AppDelegate.renumberCues(_:)), "r"),
                 item("menu.cues.deleteNumbers", #selector(AppDelegate.deleteNumbers(_:)), "d"),
                 jumpToTargetsItem(),
+                item("menu.tools.highlightRelated", #selector(AppDelegate.toggleHighlightRelatedCues(_:))),
+                item("menu.tools.shuffleGroup", #selector(AppDelegate.shuffleGroupOrder(_:))),
                 .separator(),
                 item("menu.tools.revealTarget", #selector(AppDelegate.revealTargetFile(_:))),
+                item("menu.tools.openTargetExternally", #selector(AppDelegate.openTargetFileExternally(_:))),
                 item("menu.tools.findMissingFiles", #selector(AppDelegate.findMissingFiles(_:))),
                 item("menu.tools.pasteLevels", #selector(AppDelegate.pasteLevels(_:))),
                 .separator(),
@@ -342,7 +381,8 @@ enum MainMenu {
     /// The editing commands Show Mode (SM-01) locks: the one list both the Edit menu and the cue
     /// row menu read. (The editor refuses them too, `CueEditor.begin`.)
     enum LockedEdit: CaseIterable {
-        case undo, redo, delete, cut, copy, paste, pasteProperties, deleteNumbers, renumber, moveUp, moveDown
+        case undo, redo, delete, cut, copy, paste, pasteProperties, pasteMatchStyle, deleteNumbers, renumber, moveUp
+        case moveDown
 
         /// The locked edit a menu action stands for (nil: not an edit).
         init?(action: Selector?) {
@@ -359,6 +399,7 @@ enum MainMenu {
             case .copy: return #selector(AppDelegate.copyCues(_:))
             case .paste: return #selector(AppDelegate.pasteCues(_:))
             case .pasteProperties: return #selector(AppDelegate.pasteCueProperties(_:))
+            case .pasteMatchStyle: return #selector(AppDelegate.pasteMatchingStyle(_:))
             case .deleteNumbers: return #selector(AppDelegate.deleteNumbers(_:))
             case .renumber: return #selector(AppDelegate.renumberCues(_:))
             case .moveUp: return #selector(AppDelegate.moveCuesUp(_:))

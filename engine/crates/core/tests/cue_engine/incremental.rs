@@ -119,7 +119,6 @@ fn editing_a_target_refreshes_the_cue_that_points_at_it() {
     // Cue 1 fades cue 2; cue 3 stops cue 2. Neither is in any edit's footprint below.
     let stop = CueKind::Stop {
         target: Some(id(2)),
-        fade_out: no_fade(),
     };
     let mut twin = Twin::new(vec![
         cue(1, fade(2)),

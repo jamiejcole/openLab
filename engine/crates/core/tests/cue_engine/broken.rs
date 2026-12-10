@@ -354,7 +354,6 @@ fn invalid_self_and_wrong_kind_targets_are_broken() {
             4,
             CueKind::Stop {
                 target: Some(id(4)),
-                fade_out: no_fade(),
             },
         ),
         cue(5, fade(1)),

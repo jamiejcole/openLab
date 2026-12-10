@@ -12026,10 +12026,6 @@ fn scene_change(first: &Path, second: &Path, sound: Option<&Path>) -> Workspace 
             n,
             CueKind::Stop {
                 target: Some(id(target)),
-                fade_out: openlab_core::FadeSpec {
-                    duration: 0.0,
-                    curve: openlab_core::FadeCurve::Linear,
-                },
             },
         )
     };

@@ -108,14 +108,10 @@ enum CueProperty: Hashable, Sendable {
 /// selected-cue keys come first, then the cue-editing keys, in the engine's field order.
 enum WorkspaceKey: String, CaseIterable, Hashable, Sendable {
     case go
-    case stopAll = "stop_all"
     case pauseAll = "pause_all"
     case resumeAll = "resume_all"
     case loadSelected = "load_selected"
     case pauseResumeSelected = "pause_resume_selected"
-    case startSelected = "start_selected"
-    case stopSelected = "stop_selected"
-    case resetSelected = "reset_selected"
     case previewSelected = "preview_selected"
     case panicSelected = "panic_selected"
     case editNumber = "edit_number"

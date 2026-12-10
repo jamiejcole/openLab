@@ -319,6 +319,25 @@
 "inspector.mixed.level" = "–";
 
 "menu.edit.pasteProperties" = "Paste Properties…";
+"menu.edit.pasteMatchStyle" = "Paste and Match Style";
+"menu.tools.highlightRelated" = "Highlight Related Cues";
+"menu.tools.shuffleGroup" = "Shuffle Order of Cues in Group";
+"menu.tools.openTargetExternally" = "Open Target File in External Editor";
+"menu.edit.format" = "Format";
+"menu.edit.format.font" = "Font";
+"menu.edit.format.text" = "Text";
+"menu.edit.format.showFonts" = "Show Fonts";
+"menu.edit.format.bold" = "Bold";
+"menu.edit.format.italic" = "Italic";
+"menu.edit.format.underline" = "Underline";
+"menu.edit.format.bigger" = "Bigger";
+"menu.edit.format.smaller" = "Smaller";
+"menu.edit.format.showColours" = "Show Colors";
+"menu.edit.format.copyStyle" = "Copy Style";
+"menu.edit.format.pasteStyle" = "Paste Style";
+"menu.edit.format.alignLeft" = "Align Left";
+"menu.edit.format.alignCentre" = "Center";
+"menu.edit.format.alignRight" = "Align Right";
 "paste.title" = "Paste properties of %@ onto %d selected cues";
 "paste.title.one" = "Paste properties of %@ onto the selected cue";
 "paste.apply" = "Paste";

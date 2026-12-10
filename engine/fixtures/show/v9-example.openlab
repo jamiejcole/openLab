@@ -36,7 +36,6 @@
             "command": false
           }
         },
-        "stop_all": null,
         "pause_all": null,
         "resume_all": {
           "key": "]",
@@ -65,9 +64,6 @@
             "command": false
           }
         },
-        "start_selected": null,
-        "stop_selected": null,
-        "reset_selected": null,
         "preview_selected": {
           "key": "v",
           "modifiers": {
@@ -960,11 +956,7 @@
             },
             "kind": {
               "type": "stop",
-              "target": "00000000-0000-0000-0000-000000000002",
-              "fade_out": {
-                "duration": 1.0,
-                "curve": "exponential"
-              }
+              "target": "00000000-0000-0000-0000-000000000002"
             }
           },
           {
@@ -1145,8 +1137,7 @@
             },
             "kind": {
               "type": "go_to",
-              "target": "00000000-0000-0000-0000-000000000001",
-              "then_go": false
+              "target": "00000000-0000-0000-0000-000000000001"
             }
           },
           {

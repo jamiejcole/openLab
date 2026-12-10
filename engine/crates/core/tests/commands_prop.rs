@@ -506,14 +506,10 @@ fn readd(ws: &Workspace, g: &mut Gen, p: &Pick) -> Option<Vec<Command>> {
 fn setting_value(p: &Pick) -> WorkspaceSetting {
     let key = [
         TransportKey::Go,
-        TransportKey::StopAll,
         TransportKey::PauseAll,
         TransportKey::ResumeAll,
         TransportKey::LoadSelected,
         TransportKey::PauseResumeSelected,
-        TransportKey::StartSelected,
-        TransportKey::StopSelected,
-        TransportKey::ResetSelected,
         TransportKey::PreviewSelected,
         TransportKey::PanicSelected,
         TransportKey::EditNumber,
@@ -525,7 +521,7 @@ fn setting_value(p: &Pick) -> WorkspaceSetting {
         TransportKey::EditPostWait,
         TransportKey::CycleContinue,
         TransportKey::ToggleFlag,
-    ][p.c as usize % 20];
+    ][p.c as usize % 16];
     match p.b % 7 {
         0 => WorkspaceSetting::MinGoInterval {
             value: time(p.c) / 10.0,

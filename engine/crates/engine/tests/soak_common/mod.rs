@@ -305,10 +305,6 @@ pub fn build() -> Built {
             17,
             CueKind::Stop {
                 target: Some(id(12)),
-                fade_out: FadeSpec {
-                    duration: 0.3,
-                    curve: FadeCurve::Linear,
-                },
             },
         ),
         target(18, |t| CueKind::Pause { target: t }, 6),
@@ -336,13 +332,12 @@ pub fn build() -> Built {
             ContinueMode::AutoFollow,
         ),
         cue(25, CueKind::Memo),
-        // An endless loop driven by the engine alone: a clip, a GoTo back to it that GOs.
+        // An endless loop driven by the engine alone: a clip, a Start back to it.
         follow(audio(26, &f800, 0), ContinueMode::AutoFollow),
         cue(
             27,
-            CueKind::GoTo {
+            CueKind::Start {
                 target: Some(id(26)),
-                then_go: true,
             },
         ),
         audio(HEART, &beat, 0),

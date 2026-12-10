@@ -229,7 +229,6 @@ fn self_target_warns() {
             2,
             CueKind::GoTo {
                 target: Some(cue_id(2)),
-                then_go: true,
             },
         )]),
     )]);
@@ -240,10 +239,7 @@ fn self_target_warns() {
 fn unset_target_is_not_a_load_warning() {
     let ws = workspace(vec![cue(
         1,
-        CueKind::Stop {
-            target: None,
-            fade_out: no_fade(),
-        },
+        CueKind::Stop { target: None },
     )]);
     assert_eq!(validate(&ws), vec![]);
 }
@@ -594,13 +590,7 @@ fn invalid_times_are_clamped() {
         ),
         cue(
             5,
-            CueKind::Stop {
-                target: None,
-                fade_out: FadeSpec {
-                    duration: -2.0,
-                    curve: FadeCurve::Linear,
-                },
-            },
+            CueKind::Wait { duration: -2.0 },
         ),
     ]);
     let time = |field| IssueKind::InvalidTime { field };
@@ -611,7 +601,7 @@ fn invalid_times_are_clamped() {
             warning(1, time("post_wait")),
             warning(3, time("duration")),
             warning(4, time("load_to_time")),
-            warning(5, time("fade_out.duration")),
+            warning(5, time("duration")),
         ]
     );
     let memo = ws.find_cue(cue_id(1)).unwrap();
@@ -705,20 +695,10 @@ fn transport_hotkeys_have_defaults() {
         (key(&keys.pause_all), key(&keys.resume_all)),
         ("[".into(), "]".into())
     );
-    // Since v5: Esc is panic, outside the map, so Stop All has no key; L and P are QLab's
-    // selected-cue keys.
-    assert_eq!(keys.stop_all, None);
+    // L and P are QLab's selected-cue keys.
     assert_eq!(
         (key(&keys.load_selected), key(&keys.pause_resume_selected)),
         ("l".into(), "p".into())
-    );
-    assert_eq!(
-        (
-            &keys.start_selected,
-            &keys.stop_selected,
-            &keys.reset_selected
-        ),
-        (&None, &None, &None)
     );
     // No default breaks the edit rules, and none repeats another.
     let set: Vec<&Hotkey> = keys
@@ -1095,7 +1075,7 @@ fn invalid_hotkey_names_warn() {
     ok.triggers.hotkey = key("f5");
     let mut ws = workspace(vec![memo, ok]);
     ws.settings.hotkeys.go = key("");
-    ws.settings.hotkeys.stop_all = key("page down");
+    ws.settings.hotkeys.pause_all = key("page down");
     let bad = |cue: Option<u128>, field| {
         issue(Severity::Warning, cue, IssueKind::InvalidHotkey { field })
     };
@@ -1103,7 +1083,7 @@ fn invalid_hotkey_names_warn() {
         validate(&ws),
         vec![
             bad(None, "settings.hotkeys.go"),
-            bad(None, "settings.hotkeys.stop_all"),
+            bad(None, "settings.hotkeys.pause_all"),
             bad(Some(1), "triggers.hotkey"),
         ]
     );
@@ -1183,18 +1163,17 @@ fn start_cycles_of_any_length_warn() {
     let start = |target| CueKind::Start {
         target: Some(cue_id(target)),
     };
-    let go_to = |target, then_go| CueKind::GoTo {
+    let go_to = |target| CueKind::GoTo {
         target: Some(cue_id(target)),
-        then_go,
     };
     let ws = workspace(vec![
         cue(1, start(2)),
         cue(2, start(1)),
         cue(3, start(4)),
-        cue(4, go_to(5, true)),
+        cue(4, start(5)),
         cue(5, group(vec![cue(6, start(3))])),
         // Not cycles: a GoTo without GO, and a chain that ends.
-        cue(7, go_to(8, false)),
+        cue(7, go_to(8)),
         cue(8, start(7)),
         cue(9, start(10)),
         cue(10, CueKind::Memo),
@@ -1211,10 +1190,6 @@ fn start_cycle_check_handles_shared_nodes_and_tails() {
     let start = |target| CueKind::Start {
         target: Some(cue_id(target)),
     };
-    let go_to = |target| CueKind::GoTo {
-        target: Some(cue_id(target)),
-        then_go: true,
-    };
     let ws = workspace(vec![
         // A tail into a cycle (1 → 2 → 3 → 2): only the cycle warns.
         cue(1, start(2)),
@@ -1222,7 +1197,7 @@ fn start_cycle_check_handles_shared_nodes_and_tails() {
         cue(3, start(2)),
         // Two cycles sharing cue 5 (a figure eight: 4 ↔ 5 ↔ 6), with a tail out of it to 8.
         cue(4, start(5)),
-        cue(5, go_to(6)),
+        cue(5, start(6)),
         cue(
             6,
             CueKind::Group {
@@ -1235,7 +1210,7 @@ fn start_cycle_check_handles_shared_nodes_and_tails() {
         // Two separate two-cycles next to each other.
         cue(10, start(11)),
         cue(11, start(10)),
-        cue(12, go_to(13)),
+        cue(12, start(13)),
         cue(13, start(12)),
     ]);
     let cycle = |n| warning(n, IssueKind::TriggerCycle);
@@ -1317,16 +1292,14 @@ fn starting_an_ancestor_group_warns() {
                 ),
                 cue(
                     4,
-                    CueKind::GoTo {
+                    CueKind::Start {
                         target: Some(cue_id(2)),
-                        then_go: true,
                     },
                 ),
                 cue(
                     5,
                     CueKind::Stop {
                         target: Some(cue_id(1)),
-                        fade_out: no_fade(),
                     },
                 ),
             ]),

@@ -57,10 +57,7 @@ impl CueEngine {
         match &model.kind {
             // Dated on the action start, like any trigger, so a late tick keeps later timing.
             CueKind::Start { .. } => self.start(target, at, cx),
-            CueKind::Stop { fade_out, .. } => {
-                let fade = *fade_out;
-                self.as_of(at, cx, |e, cx| e.stop_tree(target, Some(fade), cx));
-            }
+            CueKind::Stop { .. } => self.as_of(at, cx, |e, cx| e.stop_tree(target, None, cx)),
             CueKind::Pause { .. } => self.as_of(at, cx, |e, cx| e.pause_tree(target, cx)),
             CueKind::Load { load_to_time, .. } => {
                 let time = self.load_time(target, *load_to_time, cx);
@@ -83,7 +80,7 @@ impl CueEngine {
                 at,
                 cx,
             ),
-            CueKind::GoTo { then_go, .. } => self.go_to(target, *then_go, at, cx),
+            CueKind::GoTo { .. } => self.go_to(target, cx),
             CueKind::Arm { .. } => self.set_armed(target, true, cx),
             CueKind::Disarm { .. } => self.set_armed(target, false, cx),
             CueKind::Target { new_target, .. } => self.retarget(cue, target, *new_target, cx),
@@ -222,10 +219,8 @@ impl CueEngine {
         self.armed.clear();
     }
 
-    /// GoTo: the playhead of the target's list moves to the target; with "and GO", a GO
-    /// follows there (not an operator GO: no double-GO check, and it does not restart the
-    /// double-GO interval).
-    fn go_to(&mut self, target: CueId, then_go: bool, at: SampleTime, cx: &mut Ctx) {
+    /// GoTo: the playhead of the target's list moves to the target; nothing starts.
+    fn go_to(&mut self, target: CueId, cx: &mut Ctx) {
         let ws = cx.ws;
         let Some(list) = tree::find_path(ws, target)
             .and_then(|path| ws.cue_lists.get(path.list))
@@ -234,16 +229,6 @@ impl CueEngine {
             return;
         };
         self.move_playhead(list, Some(target), cx);
-        if then_go && let Err(reason) = self.go_on(list, at, cx) {
-            // A cycle of GoTo cues is cut here, as a cycle of Start cues is.
-            if reason == GoIgnoredReason::ChainLimit {
-                cx.warn(EngineWarning::ChainLimit {
-                    cue: target,
-                    limit: cx.limit,
-                });
-            }
-            cx.out.push(Action::GoIgnored { list, reason });
-        }
     }
 
     /// Starts the list's playhead cue on `at` and moves the playhead past its continue chain.

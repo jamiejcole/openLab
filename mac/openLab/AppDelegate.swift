@@ -196,6 +196,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         (appController.keyWindow()?.firstResponder as? NSText).flatMap { $0.isEditable ? $0 : nil }
     }
 
+    /// The Text tab's editing area while it has the keys and the workspace can be edited: what Edit > Format acts on.
+    @MainActor private var formatTarget: TextEditorView? {
+        guard appController.frontController?.isShowMode != true,
+            let view = appController.keyWindow()?.firstResponder as? TextEditorView, view.isEditable
+        else { return nil }
+        return view
+    }
+
+    @MainActor @objc func formatText(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String, let format = TextFormat(rawValue: raw) else { return }
+        formatTarget?.onFormat?(format)
+    }
+
+    /// Edit > Paste and Match Style: the pasteboard's text goes in as plain text, in notes, a Text cue's text
+    /// and any field being edited.
+    @MainActor @objc func pasteMatchingStyle(_ sender: Any?) {
+        guard appController.frontController?.isShowMode != true else { return }
+        (textEditor as? NSTextView)?.pasteAsPlainText(sender)
+    }
+
     /// Any text in focus, editable or not, owns Cut, Copy and Paste.
     @MainActor private var anyText: NSText? { appController.keyWindow()?.firstResponder as? NSText }
 
@@ -271,6 +291,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     @MainActor @objc func revealTargetFile(_ sender: Any?) {
         appController.frontController?.keyList.revealSelectedTarget()
     }
+    @MainActor @objc func toggleHighlightRelatedCues(_ sender: Any?) {
+        appController.frontController?.keyList.toggleHighlightRelated()
+    }
+
+    @MainActor @objc func shuffleGroupOrder(_ sender: Any?) {
+        guard let front = appController.frontController, let group = front.keyList.selectedPlaylist else { return }
+        Task { await front.editor.shuffleChildren(of: group.id) }
+    }
+
+    @MainActor @objc func openTargetFileExternally(_ sender: Any?) {
+        appController.frontController?.keyList.openSelectedTargetExternally()
+    }
+
     @MainActor @objc func jumpToTargets(_ sender: Any?) { appController.frontController?.jumpToTargets() }
     @MainActor @objc func showAbout(_ sender: Any?) { appController.aboutWindow.showWindow(nil) }
     @MainActor @objc func showPreferences(_ sender: Any?) {
@@ -361,6 +394,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             return false
         }
         switch item.action {
+        case #selector(toggleHighlightRelatedCues(_:))?:
+            guard let front = appController.frontController else { return false }
+            item.state = front.keyList.highlightRelated ? .on : .off
+            return !front.isShowMode
+        case #selector(shuffleGroupOrder(_:))?:
+            // Shown for a Playlist group only; a group of fewer than two cues has no order to change.
+            let group = appController.frontController?.keyList.selectedPlaylist
+            item.isHidden = group == nil
+            return appController.frontController?.isShowMode != true && (group?.children.count ?? 0) > 1
+        case #selector(openTargetFileExternally(_:))?:
+            // Shown for one Audio or Video cue; off with its file missing.
+            guard let front = appController.frontController else { return false }
+            item.isHidden = !front.keyList.selectedTakesFile
+            return !front.isShowMode && front.keyList.canOpenSelectedTargetExternally
+        case #selector(formatText(_:))?:
+            guard formatTarget != nil, let raw = item.representedObject as? String,
+                let format = TextFormat(rawValue: raw)
+            else { return false }
+            // A Text cue has no underline; Paste Style waits for a style copied.
+            if format == .underline { return false }
+            return format != .pasteStyle || TextStyleBoard.shared.style != nil
+        case #selector(pasteMatchingStyle(_:))?:
+            return appController.frontController?.isShowMode != true && textEditor is NSTextView
         case #selector(clearRecents(_:))?:
             return !appController.openableRecentURLs().isEmpty
         case #selector(enterShowMode(_:))?, #selector(enterEditMode(_:))?:

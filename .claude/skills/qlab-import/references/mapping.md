@@ -20,7 +20,7 @@ Values: levels are linear gains (1.0 is 0 dB), converted to dB to a thousandth (
 | General: backups, autosave, start/close cue numbers, row and button sizes | not read | |
 | Audio `maxVolume`, `minVolume` (dB) | `output_max_db`, `output_min_db`, clamped to their ranges | all |
 | Key Map: a dictionary of action to key (`keyCharacter`, `keyCode`, `shift`, `control`, `option`, `command`, `function`, `numericPad`, `capsLock`) | `settings.hotkeys`; a QLab map with no entry for an action gives it no key | groups-triggers (`go` set to shift-G) |
-| Key Map `go`, `stopAll`, `pauseAll`, `resumeAll`, `loadSelected`, `pauseResumeSelected`, `startSelected`, `stopSelected`, `resetSelected`, `preview` | `go`, `stop_all`, `pause_all`, `resume_all`, `load_selected`, `pause_resume_selected`, `start_selected`, `stop_selected`, `reset_selected`, `preview_selected` | default map; `stopAll`, `startSelected`, `stopSelected`, `resetSelected` assumed (not in it) |
+| Key Map `go`, `pauseAll`, `resumeAll`, `loadSelected`, `pauseResumeSelected`, `preview` | `go`, `pause_all`, `resume_all`, `load_selected`, `pause_resume_selected`, `preview_selected` | default map; QLab's other names are dropped (openLab has no Stop All, Start, Stop or Reset Selected key) |
 | Key Map `panicSelected`, `editNumber`, `editName`, `editNotes`, `editTarget`, `editPreWait`, `editAction`, `editPostWait`, `cycleContinue`, `flag`, `cycleTargetType` | `panic_selected`, `edit_number`, `edit_name`, `edit_notes`, `edit_target`, `edit_pre_wait`, `edit_duration`, `edit_post_wait`, `cycle_continue`, `toggle_flag`, `cycle_target_type` | default map |
 | Key Map `auditionGo`, `auditionPreview`, `cycleTargetType` | dropped without a note (no openLab action; owner 2026-11-26) | all |
 | OSC Access (passcodes, ports) | not imported; the workspace gets its own passcode; a note says so | all |
@@ -106,7 +106,7 @@ Modifiers: `shift`, `control`, `option` (alt), `command`; `function`, `numericPa
 | `StopCue` | Stop, no fade | cue-types 4 |
 | `LoadCue` `loadTime` | Load `load_to_time` | cue-types 6 (0.75) |
 | `DevampCue` `devampType` 1 / 2, `fireNextCueAtMomentLoopEnds`, `stopTargetWhenDone` | current slice / looping cue, `start_next_cue`, `stop_target_when_slice_ends` | cue-types 8 |
-| `GotoCue` | Go To, `then_go` off (QLab stores no such option) | cue-types 9 |
+| `GotoCue` | Go To (QLab stores no then-go option) | cue-types 9 |
 | `TargetCue` `targetCueNumber` | Target, `new_target` by cue number | cue-types 12 (empty) |
 | `WaitCue` `duration` | Wait | cue-types 13 |
 | `MemoCue` | Memo | cue-types 14 |

@@ -212,6 +212,53 @@ fn an_autosave_names_its_show_file_and_loads_as_the_same_workspace() {
     }
 }
 
+/// A show saved while a GoTo had `then_go`, a Stop had a `fade_out` and the key map had Stop All,
+/// Start Selected, Stop Selected and Reset Selected opens as the current example does, with no
+/// warning, and saving it writes none of those keys back.
+#[test]
+fn a_show_holding_the_dropped_extras_opens_clean_and_saves_without_them() {
+    let mut doc: serde_json::Value = serde_json::from_str(EXAMPLE).unwrap();
+    let mut seen = 0;
+    fn walk(v: &mut serde_json::Value, seen: &mut u32) {
+        match v {
+            serde_json::Value::Object(map) => {
+                match map.get("type").and_then(|t| t.as_str()) {
+                    Some("go_to") => {
+                        map.insert("then_go".into(), true.into());
+                        *seen += 1;
+                    }
+                    Some("stop") if map.contains_key("target") => {
+                        map.insert(
+                            "fade_out".into(),
+                            serde_json::json!({"duration": 2.0, "curve": "linear"}),
+                        );
+                        *seen += 1;
+                    }
+                    _ => {}
+                }
+                map.values_mut().for_each(|c| walk(c, seen));
+            }
+            serde_json::Value::Array(items) => items.iter_mut().for_each(|c| walk(c, seen)),
+            _ => {}
+        }
+    }
+    walk(&mut doc, &mut seen);
+    assert!(seen >= 2, "the example has a GoTo and a Stop cue");
+    let keys = doc["workspace"]["settings"]["hotkeys"].as_object_mut().unwrap();
+    for removed in ["stop_all", "start_selected", "stop_selected", "reset_selected"] {
+        keys.insert(removed.into(), serde_json::json!({"key": "f9", "modifiers": {
+            "shift": false, "control": false, "alt": false, "command": false}}));
+    }
+    let loaded = load_show(&doc.to_string()).unwrap();
+    assert_eq!(loaded.warnings, load_show(EXAMPLE).unwrap().warnings);
+    assert_eq!(loaded.workspace, load_show(EXAMPLE).unwrap().workspace);
+    let saved = save_show(&loaded.workspace).unwrap();
+    for gone in ["then_go", "stop_all", "start_selected", "stop_selected", "reset_selected"] {
+        assert!(!saved.contains(gone), "{gone} written back");
+    }
+    assert_eq!(saved, EXAMPLE);
+}
+
 #[test]
 fn golden_fixture_is_in_canonical_form() {
     let loaded = load_show(EXAMPLE).unwrap();
@@ -289,21 +336,12 @@ fn v4_fixture_migrates_to_the_selected_cue_keys() {
     let loaded = load_show(V4_EXAMPLE).unwrap();
     assert_eq!(loaded.warnings, vec![master_removed(), delays_removed()]);
     let keys = &loaded.workspace.settings.hotkeys;
-    assert_eq!(keys.stop_all, None);
     assert_eq!(keys.go.as_ref().unwrap().key, "space");
     assert_eq!(keys.load_selected.as_ref().unwrap().key, "l");
     assert_eq!(keys.pause_resume_selected.as_ref().unwrap().key, "p");
     assert_eq!(
         keys.load_selected.as_ref().unwrap().modifiers,
         Modifiers::default()
-    );
-    assert_eq!(
-        (
-            &keys.start_selected,
-            &keys.stop_selected,
-            &keys.reset_selected
-        ),
-        (&None, &None, &None)
     );
     assert_eq!(loaded.workspace, example_older());
 }
@@ -461,10 +499,8 @@ fn v4_migration_keeps_every_key_a_cue_or_transport_key_had() {
     let mut doc: serde_json::Value = serde_json::from_str(V4_EXAMPLE).unwrap();
     let keys = &mut doc["workspace"]["settings"]["hotkeys"];
     keys["go"] = key("p", false, false);
-    keys["stop_all"] = key("escape", true, true);
     keys["playhead_next"] = key("down", false, true);
     keys["playhead_previous"] = key("up", true, false);
-    keys["start_selected"] = key("f9", false, false);
     // Thunder is a cue inside a group: the walk reaches children.
     let thunder = &mut doc["workspace"]["cue_lists"][0]["cues"][3]["kind"]["children"][0];
     assert_eq!(thunder["name"], "Thunder");
@@ -472,10 +508,8 @@ fn v4_migration_keeps_every_key_a_cue_or_transport_key_had() {
     let ws = load_show(&doc.to_string()).unwrap().workspace;
     let keys = &ws.settings.hotkeys;
     assert_eq!(keys.go.as_ref().unwrap().key, "p");
-    assert_eq!(keys.stop_all, None);
     assert_eq!(keys.load_selected, None, "L is Thunder's");
     assert_eq!(keys.pause_resume_selected, None, "P is GO's");
-    assert_eq!(keys.start_selected, None);
     // Thunder still fires from L: no workspace key took it.
     assert_eq!(
         ws.cues_with_hotkey(&Hotkey {
@@ -1360,7 +1394,7 @@ fn leaf_kind() -> impl Strategy<Value = CueKind> {
         audio_kind(),
         fade_kind(),
         target().prop_map(|target| CueKind::Start { target }),
-        (target(), fade_spec()).prop_map(|(target, fade_out)| CueKind::Stop { target, fade_out }),
+        target().prop_map(|target| CueKind::Stop { target }),
         target().prop_map(|target| CueKind::Pause { target }),
         (target(), time()).prop_map(|(target, load_to_time)| CueKind::Load {
             target,
@@ -1383,7 +1417,7 @@ fn leaf_kind() -> impl Strategy<Value = CueKind> {
                 },
             }
         ),
-        (target(), any::<bool>()).prop_map(|(target, then_go)| CueKind::GoTo { target, then_go }),
+        target().prop_map(|target| CueKind::GoTo { target }),
         target().prop_map(|target| CueKind::Arm { target }),
         target().prop_map(|target| CueKind::Disarm { target }),
         time().prop_map(|duration| CueKind::Wait { duration }),
@@ -1605,17 +1639,13 @@ fn any_access() -> impl Strategy<Value = OscAccess> {
 }
 
 fn any_settings() -> impl Strategy<Value = WorkspaceSettings> {
-    let hotkeys = vec(option::of(hotkey()), 21).prop_map(|keys| {
+    let hotkeys = vec(option::of(hotkey()), 17).prop_map(|keys| {
         let [
             go,
-            stop_all,
             pause_all,
             resume_all,
             load_selected,
             pause_resume_selected,
-            start_selected,
-            stop_selected,
-            reset_selected,
             preview_selected,
             panic_selected,
             edit_number,
@@ -1628,17 +1658,13 @@ fn any_settings() -> impl Strategy<Value = WorkspaceSettings> {
             cycle_continue,
             toggle_flag,
             cycle_target_type,
-        ] = <[Option<Hotkey>; 21]>::try_from(keys).unwrap();
+        ] = <[Option<Hotkey>; 17]>::try_from(keys).unwrap();
         TransportHotkeys {
             go,
-            stop_all,
             pause_all,
             resume_all,
             load_selected,
             pause_resume_selected,
-            start_selected,
-            stop_selected,
-            reset_selected,
             preview_selected,
             panic_selected,
             edit_number,
@@ -1887,7 +1913,7 @@ proptest! {
 
 /// The oracle of the v4 -> v5 step, written from its rules: reserved transport keys
 /// become none; Load Selected is L and Pause/Resume Selected P unless a cue hotkey or a kept
-/// transport key is that chord; Start, Stop and Reset Selected have none.
+/// transport key is that chord.
 fn migrate_keys_to_v5(ws: &mut Workspace) {
     let mut taken = Vec::new();
     for list in &ws.cue_lists {
@@ -1898,7 +1924,6 @@ fn migrate_keys_to_v5(ws: &mut Workspace) {
     let keys = &mut ws.settings.hotkeys;
     for key in [
         &mut keys.go,
-        &mut keys.stop_all,
         &mut keys.pause_all,
         &mut keys.resume_all,
     ] {
@@ -1919,15 +1944,11 @@ fn migrate_keys_to_v5(ws: &mut Workspace) {
     };
     keys.load_selected = Some(plain("l")).filter(|k| !taken.contains(k));
     keys.pause_resume_selected = Some(plain("p")).filter(|k| !taken.contains(k));
-    keys.start_selected = None;
-    keys.stop_selected = None;
-    keys.reset_selected = None;
     // The v8 -> v9 step: Preview Selected V, Panic Selected S and the cue-editing keys unless a cue
     // hotkey or another key of the map is that chord.
     taken.extend(
         [
             &keys.go,
-            &keys.stop_all,
             &keys.pause_all,
             &keys.resume_all,
             &keys.load_selected,

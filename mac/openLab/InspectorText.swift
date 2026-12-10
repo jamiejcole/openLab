@@ -6,6 +6,8 @@ import AppKit
 /// so a font chosen there is the cue's, whatever holds the keys.
 final class TextEditorView: NSTextView {
     var onFontChange: ((NSFontManager) -> Void)?
+    /// Edit > Format, asked while this area has the keys.
+    var onFormat: ((TextFormat) -> Void)?
 
     override func changeFont(_ sender: Any?) {
         guard let manager = sender as? NSFontManager else { return }
@@ -58,6 +60,7 @@ final class TextPanel: NSObject, NSTextViewDelegate, NSTextFieldDelegate {
     }
 
     private func build() {
+        textView.onFormat = { [weak self] in self?.perform(format: $0) }
         textView.isRichText = false
         textView.importsGraphics = false
         textView.allowsUndo = false
@@ -318,6 +321,38 @@ final class TextPanel: NSObject, NSTextViewDelegate, NSTextFieldDelegate {
         guard let manager = sender else { return }
         // Converted from the cue's own font (the panel shows its size, not the zoomed one).
         apply(font: manager.convert(spec.drawnFont()))
+    }
+
+    /// Edit > Format on the cue being edited: each item restyles the whole cue (it holds one style), the
+    /// same fields the controls under the editing area set.
+    func perform(format: TextFormat) {
+        guard !isLocked, shownCue != nil else { return }
+        switch format {
+        case .showFonts: fontClicked()
+        case .bold: apply(font: spec.fontToggling(.boldFontMask))
+        case .italic: apply(font: spec.fontToggling(.italicFontMask))
+        case .underline: break  // a Text cue has no underline to store
+        case .bigger, .smaller:
+            let size = spec.steppedSize(bigger: format == .bigger)
+            if size != spec.size { onEdit?(["font_size": .double(size)], nil) }
+        case .showColours:
+            let panel = NSColorPanel.shared
+            panel.setTarget(self)
+            panel.setAction(#selector(colourPanelChanged(_:)))
+            panel.color = spec.textColour
+            panel.orderFront(nil)
+        case .copyStyle: TextStyleBoard.shared.copy(spec)
+        case .pasteStyle:
+            if let style = TextStyleBoard.shared.style { onEdit?(style, nil) }
+        case .alignLeft, .alignCentre, .alignRight:
+            if let align = format.align, align != spec.align { onEdit?(["align": .string(align)], nil) }
+        }
+    }
+
+    /// The colour panel's choice (Format > Show Colors): the cue's text colour.
+    @objc func colourPanelChanged(_ sender: NSColorPanel) {
+        guard !isLocked, let cue = shownCue else { return }
+        onEdit?(["text_colour": .string(TextSpec.hex(sender.color))], "text.colour:\(cue.raw)")
     }
 
     /// A font chosen in the font panel: its name and size are the cue's.

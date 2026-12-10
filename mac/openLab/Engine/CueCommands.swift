@@ -65,7 +65,6 @@ enum NewCueKind: String, CaseIterable, Sendable {
                 "levels": .object(["master_db": .null, "output_db": .array([]), "crosspoints": .array([])]),
                 "stop_target_when_done": .bool(false), "mode": .string("absolute"),
             ]) { a, _ in a }
-        case .stop: fields.merge(["target": .null, "fade_out": fade]) { a, _ in a }
         case .load: fields.merge(["target": .null, "load_to_time": .double(0)]) { a, _ in a }
         case .devamp:
             fields.merge([
@@ -73,7 +72,7 @@ enum NewCueKind: String, CaseIterable, Sendable {
                 // The engine's default mode, the one a show from before the modes loads with.
                 "devamp_mode": .string("current_slice"),
             ]) { a, _ in a }
-        case .goto: fields.merge(["target": .null, "then_go": .bool(false)]) { a, _ in a }
+        case .goto: fields.merge(["target": .null]) { a, _ in a }
         // The cue it retargets and the cue that becomes that cue's target (QLab 5, manual p. 686).
         case .target: fields.merge(["target": .null, "new_target": .null]) { a, _ in a }
         case .network:
@@ -83,7 +82,7 @@ enum NewCueKind: String, CaseIterable, Sendable {
             fields.merge(["destination": .string(networkPatch.id.raw), "address": .string(""), "args": .array([])]) {
                 a, _ in a
             }
-        case .start, .pause, .reset, .arm, .disarm: fields["target"] = .null
+        case .start, .stop, .pause, .reset, .arm, .disarm: fields["target"] = .null
         }
         return .object(fields)
     }
