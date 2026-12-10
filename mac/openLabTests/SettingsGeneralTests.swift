@@ -345,6 +345,36 @@ final class SettingsGeneralTests: XCTestCase {
         XCTAssertEqual(sc.openCueField.stringValue, "1")
     }
 
+    /// A settings field being typed in is edited without spelling, grammar, substitution or data checks
+    /// (a field of numbers gains nothing from them), and the app's other text keeps its own editor.
+    func testASettingsFieldIsEditedWithNoSpellingSubstitutionOrDataChecks() async throws {
+        let other = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 200, height: 100), styleMask: [.titled],
+            backing: .buffered, defer: false)
+        other.isReleasedWhenClosed = false
+        let stock = try XCTUnwrap(other.fieldEditor(true, for: nil) as? NSTextView)
+        let stockSpelling = stock.isContinuousSpellCheckingEnabled
+        let (_, sc) = try await open()
+        let window = try XCTUnwrap(sc.window)
+        XCTAssertTrue(window.makeFirstResponder(sc.panicField))
+        let editor = try XCTUnwrap(sc.panicField.currentEditor() as? NSTextView, "the field is being typed in")
+        XCTAssertTrue(editor === sc.plainEditor)
+        XCTAssertTrue(editor.isFieldEditor)
+        XCTAssertFalse(editor.isContinuousSpellCheckingEnabled)
+        XCTAssertFalse(editor.isGrammarCheckingEnabled)
+        XCTAssertFalse(editor.isAutomaticSpellingCorrectionEnabled)
+        XCTAssertFalse(editor.isAutomaticQuoteSubstitutionEnabled)
+        XCTAssertFalse(editor.isAutomaticDashSubstitutionEnabled)
+        XCTAssertFalse(editor.isAutomaticTextReplacementEnabled)
+        XCTAssertFalse(editor.isAutomaticLinkDetectionEnabled)
+        XCTAssertFalse(editor.isAutomaticDataDetectionEnabled)
+        // Leaving the field ends the typing at once.
+        XCTAssertTrue(window.makeFirstResponder(nil))
+        XCTAssertNil(sc.panicField.currentEditor())
+        XCTAssertEqual(stock.isContinuousSpellCheckingEnabled, stockSpelling, "another window's editor is untouched")
+        XCTAssertFalse(stock === sc.plainEditor)
+        other.close()
+    }
+
     /// A cue number longer than the field shows is in the field's tooltip.
     func testALongCueNumberIsInTheFieldsTooltip() async throws {
         let (rig, sc) = try await open()

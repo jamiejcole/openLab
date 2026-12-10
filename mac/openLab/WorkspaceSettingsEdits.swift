@@ -83,6 +83,28 @@ final class SettingsEdits {
     }
 }
 
+/// The field editor of the workspace settings window: its fields hold numbers, ports, passcodes and
+/// names, so nothing checks spelling or grammar, swaps quotes or dashes, completes words or finds
+/// dates and links in them. A stock field editor runs those checks when a field is left, waiting on
+/// other processes on the main thread; a field of numbers gains nothing from them.
+@MainActor
+enum PlainFieldEditor {
+    static func make() -> NSTextView {
+        let editor = NSTextView(frame: .zero)
+        editor.isFieldEditor = true
+        editor.isContinuousSpellCheckingEnabled = false
+        editor.isGrammarCheckingEnabled = false
+        editor.isAutomaticSpellingCorrectionEnabled = false
+        editor.isAutomaticQuoteSubstitutionEnabled = false
+        editor.isAutomaticDashSubstitutionEnabled = false
+        editor.isAutomaticTextReplacementEnabled = false
+        editor.isAutomaticLinkDetectionEnabled = false
+        editor.isAutomaticDataDetectionEnabled = false
+        editor.isAutomaticTextCompletionEnabled = false
+        return editor
+    }
+}
+
 /// A text field of the workspace settings window. It shows the engine's value whenever that changes,
 /// the caret in it or not, except over text typed in it and not yet committed.
 @MainActor

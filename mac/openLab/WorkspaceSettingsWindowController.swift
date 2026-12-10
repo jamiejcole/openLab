@@ -14,6 +14,8 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
     let model: WorkspaceSettingsModel
     /// Sized before its tabs are added: a zero-sized tab view lays its tab strip out at a negative width.
     let tabs = NSTabView(frame: NSRect(x: 0, y: 0, width: 320, height: 240))
+    /// The field editor of every text field in the window.
+    let plainEditor = PlainFieldEditor.make()
     /// The categories on the left and the bar of the shown category's pages above them (`+Pages`).
     let categoryTable = NSTableView()
     let pageBar = NSSegmentedControl()
@@ -284,6 +286,12 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
     }
 
     func windowDidResignKey(_ notification: Notification) { endKeyCapture() }
+
+    /// Every text field here is edited in `plainEditor`, which runs no spelling, grammar, substitution
+    /// or data checks.
+    func windowWillReturnFieldEditor(_ sender: NSWindow, to client: Any?) -> Any? {
+        client is NSTextField ? plainEditor : nil
+    }
 
     /// A problem line under a patch wraps at the table's width, which follows the window's.
     func windowDidResize(_ notification: Notification) { fitProblemLines() }
