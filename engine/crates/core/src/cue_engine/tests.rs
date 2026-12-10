@@ -20,6 +20,7 @@ fn cue(n: u128, kind: CueKind, pre_wait: f64) -> Cue {
         number: None,
         name: String::new(),
         notes: String::new(),
+        notes_runs: Vec::new(),
         color: CueColor::None,
         second_color: CueColor::None,
         flagged: false,

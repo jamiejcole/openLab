@@ -1307,6 +1307,182 @@ fn every_path_that_makes_a_text_cue_refuses_a_bad_text_or_style() {
     assert_eq!(ws, before);
 }
 
+/// "Restyle a range of a Text cue" flow's model half: the words and their styled parts are set
+/// together, one undo step, undone and redone; another field keeps them; new words without parts
+/// are plain (an OSC peer's), and the undo of that brings the parts back.
+#[test]
+fn a_text_cues_styled_parts_go_with_its_words_and_plain_words_drop_them() {
+    use serde_json::json;
+    let mut ws = text_ws();
+    let mut history = History::default();
+    let bold = json!([{"start": 0, "length": 4, "font": "Helvetica", "font_size": 96.0}]);
+    history
+        .execute(
+            &mut ws,
+            set(
+                1,
+                fields(&[("text", json!("Look here")), ("runs", bold.clone())]),
+            ),
+        )
+        .unwrap();
+    let s = style(&ws, 1);
+    assert_eq!(s.text, "Look here");
+    assert_eq!(
+        s.runs,
+        [TextRun {
+            start: 0,
+            length: 4,
+            font: Some("Helvetica".into()),
+            font_size: Some(96.0),
+            ..TextRun::default()
+        }]
+    );
+    // The parts alone, with the words as they are.
+    let underlined = json!([{"start": 5, "length": 4, "underline": true}]);
+    history
+        .execute(&mut ws, set(1, fields(&[("runs", underlined)])))
+        .unwrap();
+    assert!(style(&ws, 1).runs[0].underline);
+    history
+        .execute(&mut ws, set(1, fields(&[("font_size", json!(40.0))])))
+        .unwrap();
+    assert_eq!(style(&ws, 1).runs.len(), 1, "another field keeps them");
+    history
+        .execute(&mut ws, set(1, fields(&[("text", json!("Other"))])))
+        .unwrap();
+    assert!(style(&ws, 1).runs.is_empty(), "new words alone are plain");
+    assert!(history.undo(&mut ws).unwrap());
+    assert_eq!(style(&ws, 1).text, "Look here");
+    assert!(
+        style(&ws, 1).runs[0].underline,
+        "undo brings the parts back"
+    );
+    assert!(history.undo(&mut ws).unwrap());
+    assert!(history.undo(&mut ws).unwrap());
+    assert_eq!(style(&ws, 1).runs[0].font.as_deref(), Some("Helvetica"));
+    assert!(history.undo(&mut ws).unwrap());
+    assert_eq!(style(&ws, 1), TextStyle::default());
+    assert!(history.redo(&mut ws).unwrap());
+    assert_eq!(style(&ws, 1).runs[0].font_size, Some(96.0));
+    // The same words without parts is no edit: they keep theirs.
+    assert!(
+        !history
+            .execute(&mut ws, set(1, fields(&[("text", json!("Look here"))])))
+            .unwrap()
+    );
+    assert_eq!(style(&ws, 1).runs.len(), 1);
+}
+
+/// Every limit of a Text cue's styled parts applies on every path that makes or changes one:
+/// add, paste, clipboard paste, kind change and the fields alone.
+#[test]
+fn every_path_that_makes_a_text_cue_refuses_bad_styled_parts() {
+    use serde_json::json;
+    type Edit = Box<dyn Fn(&mut TextStyle)>;
+    let part = |start, length| TextRun {
+        start,
+        length,
+        underline: true,
+        ..TextRun::default()
+    };
+    let cases: Vec<Edit> = vec![
+        Box::new(move |s| s.runs = vec![part(2, 10)]),
+        Box::new(move |s| s.runs = vec![part(0, 0)]),
+        Box::new(move |s| s.runs = vec![part(0, 3), part(2, 1)]),
+        Box::new(move |s| {
+            s.text = "\u{1F3AD}".into();
+            s.runs = vec![part(0, 1)];
+        }),
+        Box::new(move |s| {
+            s.text = "x".repeat(MAX_TEXT_RUNS + 1);
+            s.runs = (0..=MAX_TEXT_RUNS as u32).map(|i| part(i, 1)).collect();
+        }),
+        Box::new(move |s| {
+            s.runs = vec![TextRun {
+                font_size: Some(0.0),
+                ..part(0, 1)
+            }]
+        }),
+        Box::new(move |s| {
+            s.runs = vec![TextRun {
+                colour: Some("blue".into()),
+                ..part(0, 1)
+            }]
+        }),
+        Box::new(move |s| {
+            s.runs = vec![TextRun {
+                font: Some("a\u{7}b".into()),
+                ..part(0, 1)
+            }]
+        }),
+        Box::new(|s| {
+            s.runs = vec![TextRun {
+                start: 0,
+                length: 1,
+                ..TextRun::default()
+            }]
+        }),
+    ];
+    let at = Position {
+        list: list_id(1),
+        parent: None,
+        index: 0,
+    };
+    let mut ws = text_ws();
+    let before = ws.clone();
+    for (i, edit) in cases.iter().enumerate() {
+        let bad = || bad_text(10, edit);
+        refused_value(
+            ws.apply(Command::AddCue {
+                at: at.clone(),
+                cue: bad(),
+                auto_number: false,
+            }),
+            "runs",
+        );
+        refused_value(
+            ws.apply(Command::Paste {
+                at: at.clone(),
+                cues: vec![cue(11, group(vec![bad()]))],
+            }),
+            "runs",
+        );
+        let pasted = Command::PasteClipboard {
+            at: at.clone(),
+            cues: vec![bad()],
+            source_dir: None,
+        }
+        .prepare(
+            &ws,
+            &MediaPaths {
+                show_dir: None,
+                style: PathStyle::Posix,
+            },
+            &mut || cue_id(500),
+        )
+        .unwrap();
+        refused_value(ws.apply(pasted), "runs");
+        refused_value(
+            ws.apply(set(1, CueProperty::Kind { value: bad().kind })),
+            "runs",
+        );
+        assert_eq!(ws, before, "case {i}");
+    }
+    // The parts alone, as the app sends them: past the words, or not a list of parts.
+    refused_value(
+        ws.apply(set(
+            1,
+            fields(&[("runs", json!([{"start": 3, "length": 9, "bold": true}]))]),
+        )),
+        "runs",
+    );
+    assert!(
+        ws.apply(set(1, fields(&[("runs", json!("bold"))])))
+            .is_err()
+    );
+    assert_eq!(ws, before);
+}
+
 /// An absurd width is accepted (the cue then shows broken, "invalid size"), up to the limit.
 #[test]
 fn an_absurd_width_is_accepted_up_to_its_limit_and_no_further() {

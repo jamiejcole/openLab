@@ -2860,7 +2860,7 @@ async fn a_tcp_message_may_be_nearly_a_megabyte() {
         panic!("{inputs:?}")
     };
     let openlab_core::Command::SetCueProperty {
-        property: openlab_core::CueProperty::Notes { value },
+        property: openlab_core::CueProperty::Notes { value, .. },
         ..
     } = command.as_ref()
     else {

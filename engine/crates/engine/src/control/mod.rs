@@ -1863,6 +1863,7 @@ mod tests {
                     number: None,
                     name: String::new(),
                     notes: String::new(),
+                    notes_runs: Vec::new(),
                     color: openlab_core::CueColor::None,
                     second_color: openlab_core::CueColor::None,
                     flagged: false,

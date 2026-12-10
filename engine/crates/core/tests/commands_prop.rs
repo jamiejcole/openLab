@@ -281,6 +281,7 @@ fn property(ws: &Workspace, variant: u8, p: &Pick) -> CueProperty {
         },
         1 => CueProperty::Notes {
             value: format!("notes {}", p.b),
+            runs: Vec::new(),
         },
         2 => CueProperty::Color {
             value: [

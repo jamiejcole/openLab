@@ -1,27 +1,31 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 //! A Text cue's picture (CT-05): its text drawn by AppKit into a bitmap of our own, in the
-//! cue's font, size, colours, alignment, width and line spacing, as premultiplied BGRA pixels
-//! like any decoded still. The stage host is the only process that draws, so the app and the
+//! cue's font, size, colours, alignment, width and line spacing, with its styled parts in their
+//! own fonts, sizes, colours and underlines, as premultiplied BGRA pixels like any decoded
+//! still. The stage host is the only process that draws, so the app and the
 //! engine never do (the app's editor draws its own preview).
 
 use std::ffi::c_void;
 
+use objc2::AnyThread;
 use objc2::rc::Retained;
 use objc2::runtime::AnyObject;
 use objc2_app_kit::{
-    NSColor, NSFont, NSFontAttributeName, NSForegroundColorAttributeName, NSGraphicsContext,
-    NSLineBreakMode, NSMutableParagraphStyle, NSParagraphStyleAttributeName,
+    NSAttributedStringNSExtendedStringDrawing, NSBackgroundColorAttributeName, NSColor, NSFont,
+    NSFontAttributeName, NSFontDescriptorSymbolicTraits, NSForegroundColorAttributeName,
+    NSGraphicsContext, NSLineBreakMode, NSMutableParagraphStyle, NSParagraphStyleAttributeName,
     NSStringDrawingOptions, NSStringNSExtendedStringDrawing, NSTextAlignment,
+    NSUnderlineStyleAttributeName,
 };
 use objc2_core_foundation::{CFRetained, CGFloat, CGPoint, CGRect, CGSize};
 use objc2_core_graphics::{
     CGBitmapContextCreate, CGBitmapInfo, CGColorSpace, CGContext, CGImageAlphaInfo,
     CGImageByteOrderInfo,
 };
-use objc2_foundation::{NSDictionary, NSString};
+use objc2_foundation::{NSDictionary, NSMutableAttributedString, NSNumber, NSRange, NSString};
 use openlab_core::TextAlign;
-use openlab_core::stage_link::TextPicture;
+use openlab_core::stage_link::{PictureRun, TextPicture};
 use openlab_core::video_probe::picture_size_plays;
 
 /// Room offered to the layout when a size is free: far beyond any picture, so the answer is the
@@ -54,6 +58,73 @@ fn alignment(align: TextAlign) -> NSTextAlignment {
 fn colour(c: [u8; 3]) -> Retained<NSColor> {
     let [r, g, b] = c.map(|v| f64::from(v) / 255.0);
     NSColor::colorWithSRGBRed_green_blue_alpha(r, g, b, 1.0)
+}
+
+/// The font of a styled part: its own (or the picture's) at its own (or the picture's) size, made
+/// bold or italic by its family where it asks; a font this machine lacks draws in the system
+/// font, as the picture's own does.
+fn run_font(spec: &TextPicture, run: &PictureRun) -> Retained<NSFont> {
+    let size = run.font_size.unwrap_or(spec.font_size);
+    let name = run.font.as_deref().unwrap_or(&spec.font);
+    let font = font_named(name, size).unwrap_or_else(|| NSFont::systemFontOfSize(size));
+    let mut traits = NSFontDescriptorSymbolicTraits::empty();
+    if run.bold {
+        traits |= NSFontDescriptorSymbolicTraits::TraitBold;
+    }
+    if run.italic {
+        traits |= NSFontDescriptorSymbolicTraits::TraitItalic;
+    }
+    if traits.is_empty() {
+        return font;
+    }
+    let descriptor = font.fontDescriptor();
+    let wanted = descriptor.fontDescriptorWithSymbolicTraits(descriptor.symbolicTraits() | traits);
+    NSFont::fontWithDescriptor_size(&wanted, size).unwrap_or(font)
+}
+
+/// `text` in the picture's own attributes, with each styled part's laid over its range. The
+/// ranges were checked against the text when the link read them (`TextPicture`), so each is
+/// inside it.
+fn styled(
+    spec: &TextPicture,
+    text: &NSString,
+    attributes: &NSDictionary<NSString, AnyObject>,
+) -> Retained<NSMutableAttributedString> {
+    // SAFETY: the attributes are a font, a colour and a paragraph style under AppKit's keys.
+    let out = unsafe {
+        NSMutableAttributedString::initWithString_attributes(
+            NSMutableAttributedString::alloc(),
+            text,
+            Some(attributes),
+        )
+    };
+    let length = text.length();
+    for run in &spec.runs {
+        let (start, len) = (run.start as usize, run.length as usize);
+        if start.checked_add(len).is_none_or(|end| end > length) {
+            continue;
+        }
+        let range = NSRange::new(start, len);
+        // SAFETY: each value is of the type its AppKit key holds (a font, a colour, a number),
+        // and the range is inside the string (checked above).
+        unsafe {
+            if run.font.is_some() || run.font_size.is_some() || run.bold || run.italic {
+                out.addAttribute_value_range(NSFontAttributeName, &run_font(spec, run), range);
+            }
+            if let Some(c) = run.colour {
+                out.addAttribute_value_range(NSForegroundColorAttributeName, &colour(c), range);
+            }
+            if let Some(c) = run.background {
+                out.addAttribute_value_range(NSBackgroundColorAttributeName, &colour(c), range);
+            }
+            if run.underline {
+                // NSUnderlineStyleSingle.
+                let single = NSNumber::new_isize(1);
+                out.addAttribute_value_range(NSUnderlineStyleAttributeName, &single, range);
+            }
+        }
+    }
+    out
 }
 
 /// `spec` drawn: its pixel size and its pixels in rows of `width * 4` bytes. The picture is as
@@ -89,19 +160,12 @@ pub fn render(spec: &TextPicture) -> Result<((u32, u32), Vec<u8>), String> {
         dict
     };
     let attributes = attributes_for(spec.line_spacing);
-    let string = NSString::from_str(&spec.text);
+    let string = styled(spec, &NSString::from_str(&spec.text), &attributes);
     let options =
         NSStringDrawingOptions::UsesLineFragmentOrigin | NSStringDrawingOptions::UsesFontLeading;
     let room = CGSize::new(spec.width.map_or(UNBOUNDED, f64::from), UNBOUNDED);
-    // SAFETY: a measure of a string with valid attributes; the result is checked below.
-    let bounds = unsafe {
-        string.boundingRectWithSize_options_attributes_context(
-            room,
-            options,
-            Some(&attributes),
-            None,
-        )
-    };
+    // A measure of a string with valid attributes; the result is checked below.
+    let bounds = string.boundingRectWithSize_options_context(room, options, None);
     if !(bounds.size.width.is_finite() && bounds.size.height.is_finite()) {
         return Err("invalid size".into());
     }
@@ -170,7 +234,7 @@ pub fn render(spec: &TextPicture) -> Result<((u32, u32), Vec<u8>), String> {
         let drawing = NSGraphicsContext::graphicsContextWithCGContext_flipped(&ctx, false);
         NSGraphicsContext::saveGraphicsState_class();
         NSGraphicsContext::setCurrentContext(Some(&drawing));
-        string.drawWithRect_options_attributes_context(text_rect, options, Some(&attributes), None);
+        string.drawWithRect_options_context(text_rect, options, None);
         NSGraphicsContext::restoreGraphicsState_class();
     }
     Ok(((w, h), px))
@@ -190,6 +254,7 @@ mod tests {
             align: TextAlign::Centre,
             width: None,
             line_spacing: 1.0,
+            runs: Vec::new(),
         }
     }
 
@@ -222,6 +287,48 @@ mod tests {
             missing_fonts(&["Helvetica-Bold".into(), "No-Such-Font-XYZ".into()]),
             ["No-Such-Font-XYZ"]
         );
+    }
+
+    /// A styled part draws in its own colour, size, font and background, the rest in the
+    /// picture's own: a bigger part makes the picture taller, and a part in a font this machine
+    /// lacks still draws.
+    #[test]
+    fn styled_parts_draw_in_their_own_style() {
+        let plain = TextPicture {
+            text: "Hi there".into(),
+            background: None,
+            ..spec()
+        };
+        let ((_, plain_h), plain_px) = render(&plain).unwrap();
+        assert!(!plain_px.as_chunks::<4>().0.contains(&[255, 0, 0, 255]));
+        let styled = TextPicture {
+            runs: vec![
+                PictureRun {
+                    start: 3,
+                    length: 5,
+                    font_size: Some(160.0),
+                    colour: Some([0, 0, 255]),
+                    background: Some([0, 255, 0]),
+                    underline: true,
+                    bold: true,
+                    ..PictureRun::default()
+                },
+                PictureRun {
+                    start: 0,
+                    length: 2,
+                    font: Some("No-Such-Font-XYZ".into()),
+                    italic: true,
+                    ..PictureRun::default()
+                },
+            ],
+            ..plain
+        };
+        let ((_, h), px) = render(&styled).unwrap();
+        assert!(h > plain_h * 2, "{h} vs {plain_h}");
+        let pixels = px.as_chunks::<4>().0;
+        assert!(pixels.contains(&[255, 0, 0, 255]), "blue part (BGRA)");
+        assert!(pixels.contains(&[0, 255, 0, 255]), "its green background");
+        assert!(pixels.contains(&[0, 0, 255, 255]), "the red rest");
     }
 
     /// A spacing under 1 never cuts a line: a single line at 0.5 has as many rows of ink as at 1.

@@ -12,7 +12,7 @@ use crate::model::{CueId, NetworkPatchId, PatchId, StageId};
 use crate::timecode::TimecodeRate;
 use crate::video_geometry::VideoGeometry;
 use crate::video_sound::VideoSound;
-use crate::video_text::TextStyle;
+use crate::video_text::{TextRun, TextStyle};
 use crate::video_timing::VideoTiming;
 
 /// Levels at or below this are silence (−∞). The file writes this value for silence.
@@ -94,6 +94,10 @@ pub struct Cue {
     pub number: Option<String>,
     pub name: String,
     pub notes: String,
+    /// Parts of the notes styled apart from the rest, in order (QLab 5 manual p. 127: notes can
+    /// be styled). Absent in a file: none, plain notes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes_runs: Vec<TextRun>,
     pub color: CueColor,
     /// The colour the row shows once the cue has been started, until Reset All, a reset of the
     /// cue or the show is reopened; `none` = no second colour (QLab 5's locked second colour).

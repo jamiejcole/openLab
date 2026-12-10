@@ -259,6 +259,7 @@ fn edits(ws: &openlab_core::Workspace) -> Vec<(&'static str, Command)> {
                 id: leaf,
                 property: CueProperty::Notes {
                     value: "edited".into(),
+                    runs: Vec::new(),
                 },
             },
         ),

@@ -1532,6 +1532,13 @@ fn every_common_property_can_be_set_and_undone() {
         },
         CueProperty::Notes {
             value: "Check levels".into(),
+            runs: vec![TextRun {
+                start: 0,
+                length: 5,
+                bold: true,
+                font_size: Some(18.0),
+                ..TextRun::default()
+            }],
         },
         CueProperty::Color {
             value: CueColor::Red,

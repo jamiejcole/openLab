@@ -421,6 +421,21 @@
             "number": "2",
             "name": "Preshow music",
             "notes": "Loops until the house is called.",
+            "notes_runs": [
+              {
+                "start": 0,
+                "length": 5,
+                "bold": true
+              },
+              {
+                "start": 16,
+                "length": 5,
+                "font_size": 18.0,
+                "italic": true,
+                "underline": true,
+                "colour": "#d03030"
+              }
+            ],
             "color": "green",
             "second_color": "none",
             "flagged": false,
@@ -1523,7 +1538,18 @@
               "background": "#202020",
               "align": "right",
               "width": 600.0,
-              "line_spacing": 1.25
+              "line_spacing": 1.25,
+              "runs": [
+                {
+                  "start": 9,
+                  "length": 12,
+                  "font": "Helvetica",
+                  "font_size": 36.0,
+                  "underline": true,
+                  "colour": "#ffffff",
+                  "background": "#802020"
+                }
+              ]
             }
           },
           {

@@ -803,6 +803,7 @@ mod tests {
             number: Some(n.to_string()),
             name: format!("cue {n}"),
             notes: String::new(),
+            notes_runs: Vec::new(),
             color: CueColor::None,
             second_color: CueColor::None,
             flagged: false,

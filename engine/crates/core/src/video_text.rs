@@ -8,6 +8,10 @@
 //! Stored in the Text cue's kind (file format §5); a field missing from a file is its default.
 //! Colours and alignment are read leniently: a value that is not one of ours is a warning and
 //! its default, never a refused file ([`TextStyle::repair`]).
+//!
+//! Parts of the text may be styled apart from the rest ([`TextRun`]; QLab 5 manual p. 223: one
+//! Text cue holds several styles): each run names a range of the text and only what differs from
+//! the cue's own style. A cue's notes are styled the same way (`Cue::notes_runs`).
 
 use serde::{Deserialize, Serialize};
 
@@ -32,6 +36,8 @@ pub const DEFAULT_TEXT: &str = "Text";
 pub const DEFAULT_FONT: &str = "Helvetica-Bold";
 pub const DEFAULT_FONT_SIZE: f64 = 72.0;
 pub const DEFAULT_TEXT_COLOUR: &str = "#ffffff";
+/// Most styled runs one text holds (a Text cue's text, or a cue's notes).
+pub const MAX_TEXT_RUNS: usize = 1024;
 /// Most lines of text counted when the size is checked without drawing (a bound, not a limit).
 const MAX_LINES_COUNTED: usize = 1 << 20;
 
@@ -68,6 +74,157 @@ pub struct TextStyle {
     pub width: Option<f64>,
     /// A multiple of the font's line height, [`MIN_LINE_SPACING`] to [`MAX_LINE_SPACING`].
     pub line_spacing: f64,
+    /// Parts of the text styled apart from the rest, in order; none: all in the style above.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub runs: Vec<TextRun>,
+}
+
+/// A part of a text styled apart from the rest: the range `start` to `start + length`, counted
+/// in UTF-16 code units (as the app's and the stage host's text system counts), and what in it
+/// differs from the text's own style. A field left out is the text's own.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TextRun {
+    pub start: u32,
+    pub length: u32,
+    /// The font's PostScript name.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub font: Option<String>,
+    /// [`MIN_FONT_SIZE`] to [`MAX_FONT_SIZE`]: pixels in a Text cue, points in notes (at the
+    /// notes' standard size; a bigger notes field scales it).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub font_size: Option<f64>,
+    /// Made bold and italic by the font's own family, on top of `font` (for a font that has no
+    /// PostScript name of its own to store, such as the system's).
+    #[serde(skip_serializing_if = "is_false")]
+    pub bold: bool,
+    #[serde(skip_serializing_if = "is_false")]
+    pub italic: bool,
+    #[serde(skip_serializing_if = "is_false")]
+    pub underline: bool,
+    /// `#rrggbb`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub colour: Option<String>,
+    /// `#rrggbb` behind the characters.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub background: Option<String>,
+}
+
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
+impl TextRun {
+    /// Puts each field within its limit (a size beyond its range at its end, not finite: none;
+    /// a font name or colour that is not valid: none). Returns whether anything changed.
+    fn repair_fields(&mut self) -> bool {
+        let mut changed = false;
+        if self
+            .font
+            .as_deref()
+            .is_some_and(|f| font_name_problem(f).is_some())
+        {
+            self.font = None;
+            changed = true;
+        }
+        if let Some(size) = self.font_size
+            && !(size.is_finite() && (MIN_FONT_SIZE..=MAX_FONT_SIZE).contains(&size))
+        {
+            self.font_size = size
+                .is_finite()
+                .then(|| size.clamp(MIN_FONT_SIZE, MAX_FONT_SIZE));
+            changed = true;
+        }
+        for colour in [&mut self.colour, &mut self.background] {
+            if colour
+                .as_deref()
+                .is_some_and(|c| parse_text_colour(c).is_none())
+            {
+                *colour = None;
+                changed = true;
+            }
+        }
+        changed
+    }
+
+    /// Styles nothing apart from the text's own.
+    fn is_plain(&self) -> bool {
+        self.font.is_none()
+            && self.font_size.is_none()
+            && !self.bold
+            && !self.italic
+            && !self.underline
+            && self.colour.is_none()
+            && self.background.is_none()
+    }
+}
+
+/// Where each character of a text starts, and where it ends, counted in UTF-16 units.
+pub(crate) struct Utf16Bounds(Vec<u64>);
+
+impl Utf16Bounds {
+    pub(crate) fn of(text: &str) -> Self {
+        let mut bounds = Vec::with_capacity(text.len() + 1);
+        let mut at = 0u64;
+        for c in text.chars() {
+            bounds.push(at);
+            at += c.len_utf16() as u64;
+        }
+        bounds.push(at);
+        Self(bounds)
+    }
+
+    /// `p` is where a character starts or the text ends.
+    pub(crate) fn is_bound(&self, p: u64) -> bool {
+        self.0.binary_search(&p).is_ok()
+    }
+
+    /// Ranges (start, length) in order, none empty or overlapping the one before, each between
+    /// characters inside the text.
+    pub(crate) fn fit(&self, ranges: impl Iterator<Item = (u32, u32)>) -> bool {
+        let mut end = 0u64;
+        for (start, length) in ranges {
+            let (start, stop) = (u64::from(start), u64::from(start) + u64::from(length));
+            if length == 0 || start < end || !self.is_bound(start) || !self.is_bound(stop) {
+                return false;
+            }
+            end = stop;
+        }
+        true
+    }
+}
+
+/// Puts `runs` of `text` within their limits: at most [`MAX_TEXT_RUNS`]; each field valid
+/// ([`TextRun`]); and, dropped, a run that is empty, styles nothing, reaches past the text,
+/// starts or ends inside a character, or starts before the one before it ends. Returns whether
+/// anything changed. Never panics, whatever the numbers.
+pub fn repair_runs(text: &str, runs: &mut Vec<TextRun>) -> bool {
+    if runs.is_empty() {
+        return false;
+    }
+    let mut changed = false;
+    if runs.len() > MAX_TEXT_RUNS {
+        runs.truncate(MAX_TEXT_RUNS);
+        changed = true;
+    }
+    let bounds = Utf16Bounds::of(text);
+    let mut end = 0u64;
+    let before = runs.len();
+    runs.retain_mut(|run| {
+        changed |= run.repair_fields();
+        let start = u64::from(run.start);
+        let stop = start + u64::from(run.length);
+        let keep = run.length > 0
+            && !run.is_plain()
+            && start >= end
+            && bounds.is_bound(start)
+            && bounds.is_bound(stop);
+        if keep {
+            end = stop;
+        }
+        keep
+    });
+    changed || runs.len() != before
 }
 
 impl Default for TextStyle {
@@ -81,6 +238,7 @@ impl Default for TextStyle {
             align: TextAlign::Centre,
             width: None,
             line_spacing: 1.0,
+            runs: Vec::new(),
         }
     }
 }
@@ -183,7 +341,22 @@ impl TextStyle {
             };
             changed.push("line_spacing");
         }
+        // After the text, which a cut may have shortened.
+        if repair_runs(&self.text, &mut self.runs) {
+            changed.push("runs");
+        }
         changed
+    }
+
+    /// Every font the text is drawn in: its own, then each run's, each once, in that order.
+    pub fn fonts(&self) -> Vec<&str> {
+        let mut out = vec![self.font.as_str()];
+        for font in self.runs.iter().filter_map(|r| r.font.as_deref()) {
+            if !out.contains(&font) {
+                out.push(font);
+            }
+        }
+        out
     }
 
     /// Whether the picture the text makes is certainly beyond what a stage plays, from the
@@ -194,8 +367,10 @@ impl TextStyle {
     /// size").
     pub fn size_invalid(&self) -> bool {
         let lines = self.text.split('\n').take(MAX_LINES_COUNTED).count().max(1);
-        // At least the size of each line, whatever the font; wrapped lines only add to it.
-        let height = lines as f64 * self.font_size * self.line_spacing;
+        // At least the smallest size any of it is in on each line, whatever the font; wrapped
+        // lines only add to it.
+        let least = (self.runs.iter().filter_map(|r| r.font_size)).fold(self.font_size, f64::min);
+        let height = lines as f64 * least * self.line_spacing;
         if height > f64::from(MAX_VIDEO_PIXELS) {
             return true;
         }
@@ -224,6 +399,7 @@ mod tests {
             align: TextAlign::Invalid,
             width: Some(-3.0),
             line_spacing: 1e9,
+            runs: Vec::new(),
         };
         let changed = bad.repair();
         assert_eq!(
@@ -271,6 +447,150 @@ mod tests {
             ..TextStyle::default()
         };
         assert!(tall.size_invalid(), "31 lines of 1000 pixels");
+    }
+
+    fn run(start: u32, length: u32) -> TextRun {
+        TextRun {
+            start,
+            length,
+            underline: true,
+            ..TextRun::default()
+        }
+    }
+
+    /// Runs in order inside the text are kept as they are; each that is empty, styles nothing,
+    /// reaches past the end, splits a character or overlaps the one before is dropped; fields
+    /// beyond their limits are put within them; past the most runs, the rest are dropped.
+    #[test]
+    fn styled_runs_are_kept_in_their_text_or_dropped_and_their_fields_repaired() {
+        // "a\u{1F3AD}b": a at 0, the mask at 1..3 (two UTF-16 units), b at 3; length 4.
+        let text = "a\u{1F3AD}b";
+        let mut good = vec![run(0, 1), run(1, 2), run(3, 1)];
+        assert!(!repair_runs(text, &mut good));
+        assert_eq!(good.len(), 3);
+        let plain = TextRun {
+            start: 0,
+            length: 1,
+            ..TextRun::default()
+        };
+        for bad in [
+            run(0, 0),
+            plain,
+            run(3, 2),
+            run(u32::MAX, u32::MAX),
+            run(2, 1),
+            run(0, 2),
+        ] {
+            let mut runs = vec![bad.clone()];
+            assert!(repair_runs(text, &mut runs), "{bad:?}");
+            assert!(runs.is_empty(), "{bad:?}");
+        }
+        let mut overlapping = vec![run(0, 3), run(1, 2), run(3, 1)];
+        assert!(repair_runs(text, &mut overlapping));
+        assert_eq!(overlapping, [run(0, 3), run(3, 1)]);
+        let mut fields = vec![TextRun {
+            font: Some(String::new()),
+            font_size: Some(5000.0),
+            colour: Some("red".into()),
+            background: Some("#00ff00".into()),
+            ..run(0, 1)
+        }];
+        assert!(repair_runs(text, &mut fields));
+        assert_eq!(
+            fields,
+            [TextRun {
+                font_size: Some(MAX_FONT_SIZE),
+                background: Some("#00ff00".into()),
+                ..run(0, 1)
+            }]
+        );
+        let mut nan = vec![TextRun {
+            font_size: Some(f64::NAN),
+            ..run(0, 1)
+        }];
+        assert!(repair_runs(text, &mut nan));
+        assert_eq!(nan, [run(0, 1)]);
+        let long = "x".repeat(MAX_TEXT_RUNS + 10);
+        let mut many: Vec<_> = (0..MAX_TEXT_RUNS as u32 + 10).map(|i| run(i, 1)).collect();
+        assert!(repair_runs(&long, &mut many));
+        assert_eq!(many.len(), MAX_TEXT_RUNS);
+        assert!(!repair_runs(&long, &mut many), "repaired once is repaired");
+    }
+
+    /// A style's runs are repaired with it, after its text is cut; the fonts it draws in are its
+    /// own and its runs', each once; a run in a smaller size lowers the least height a line has.
+    #[test]
+    fn a_styles_runs_follow_its_text_and_name_its_fonts() {
+        let mut s = TextStyle {
+            text: "x".repeat(MAX_TEXT_CUE_BYTES + 5),
+            runs: vec![run(0, 1), run(MAX_TEXT_CUE_BYTES as u32, 5)],
+            ..TextStyle::default()
+        };
+        assert_eq!(s.repair(), ["text", "runs"]);
+        assert_eq!(s.runs, [run(0, 1)]);
+        let fonts = TextStyle {
+            runs: vec![
+                TextRun {
+                    font: Some("Menlo-Regular".into()),
+                    ..run(0, 1)
+                },
+                TextRun {
+                    font: Some(DEFAULT_FONT.into()),
+                    ..run(1, 1)
+                },
+                TextRun {
+                    font: Some("Menlo-Regular".into()),
+                    ..run(2, 1)
+                },
+            ],
+            ..TextStyle::default()
+        };
+        assert_eq!(fonts.fonts(), [DEFAULT_FONT, "Menlo-Regular"]);
+        let tall = TextStyle {
+            font_size: 1000.0,
+            text: "a\n".repeat(30),
+            runs: vec![TextRun {
+                font_size: Some(10.0),
+                ..run(0, 1)
+            }],
+            ..TextStyle::default()
+        };
+        assert!(
+            !tall.size_invalid(),
+            "a line may be as small as its smallest run"
+        );
+    }
+
+    /// A styled style is stored with its runs and read back the same; a plain one stores none.
+    #[test]
+    fn styled_runs_round_trip_and_a_plain_style_writes_none() {
+        let styled = TextStyle {
+            runs: vec![TextRun {
+                start: 1,
+                length: 2,
+                font: Some("Menlo-Bold".into()),
+                font_size: Some(36.0),
+                bold: true,
+                italic: true,
+                underline: true,
+                colour: Some("#ff0000".into()),
+                background: Some("#0000ff".into()),
+            }],
+            ..TextStyle::default()
+        };
+        let json = serde_json::to_value(&styled).unwrap();
+        assert_eq!(
+            serde_json::from_value::<TextStyle>(json.clone()).unwrap(),
+            styled
+        );
+        assert_eq!(json["runs"][0]["font_size"], 36.0);
+        let plain = serde_json::to_value(TextStyle::default()).unwrap();
+        assert!(plain.get("runs").is_none());
+        let sparse = serde_json::to_value(run(0, 1)).unwrap();
+        assert_eq!(
+            sparse,
+            serde_json::json!({"start": 0, "length": 1, "underline": true})
+        );
     }
 
     #[test]

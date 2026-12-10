@@ -20,8 +20,9 @@ use crate::video::{
 use crate::video_geometry::{PictureParam, PictureRamp, VideoGeometry};
 use crate::video_probe::MAX_VIDEO_PIXELS;
 use crate::video_text::{
-    MAX_FONT_NAME_BYTES, MAX_FONT_SIZE, MAX_LINE_SPACING, MAX_TEXT_CUE_BYTES, MIN_FONT_SIZE,
-    MIN_LINE_SPACING, TextAlign, TextStyle, font_name_problem, parse_text_colour,
+    MAX_FONT_NAME_BYTES, MAX_FONT_SIZE, MAX_LINE_SPACING, MAX_TEXT_CUE_BYTES, MAX_TEXT_RUNS,
+    MIN_FONT_SIZE, MIN_LINE_SPACING, TextAlign, TextStyle, Utf16Bounds, font_name_problem,
+    parse_text_colour,
 };
 use crate::video_timing::{PictureFades, PlanPass, picture_run_ok};
 use crate::video_warp::{
@@ -29,7 +30,7 @@ use crate::video_warp::{
 };
 
 /// The link version both ends speak; a stage host answering another version is not used.
-pub const LINK_VERSION: u32 = 19;
+pub const LINK_VERSION: u32 = 20;
 /// Longest line either end accepts, newline excluded: enough for a `stages` set of
 /// [`MAX_LINK_STAGES`] stages of [`MAX_REGIONS`] regions each whose monitor titles are all
 /// [`MAX_TEXT_BYTES`] long, and [`MAX_LINK_ROUTES`] routes whose display ids and guide names are
@@ -222,6 +223,32 @@ pub struct TextPicture {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub width: Option<u32>,
     pub line_spacing: f64,
+    /// Parts of the text drawn apart from the rest, in order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub runs: Vec<PictureRun>,
+}
+
+/// A part of a Text cue's picture drawn apart from the rest ([`crate::TextRun`]): UTF-16 units
+/// `start` to `start + length`, and what in it differs from the picture's own style.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct PictureRun {
+    pub start: u32,
+    pub length: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub font: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub font_size: Option<f64>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub bold: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub italic: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub underline: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub colour: Option<[u8; 3]>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub background: Option<[u8; 3]>,
 }
 
 impl TextPicture {
@@ -247,6 +274,27 @@ impl TextPicture {
             align: style.align,
             width,
             line_spacing: style.line_spacing,
+            runs: style
+                .runs
+                .iter()
+                .map(|r| {
+                    let colour = |c: &Option<String>| match c {
+                        None => Some(None),
+                        Some(c) => parse_text_colour(c).map(Some),
+                    };
+                    Some(PictureRun {
+                        start: r.start,
+                        length: r.length,
+                        font: r.font.clone(),
+                        font_size: r.font_size,
+                        bold: r.bold,
+                        italic: r.italic,
+                        underline: r.underline,
+                        colour: colour(&r.colour)?,
+                        background: colour(&r.background)?,
+                    })
+                })
+                .collect::<Option<_>>()?,
         })
     }
 
@@ -263,6 +311,16 @@ impl TextPicture {
                 .is_none_or(|w| (1..=MAX_VIDEO_PIXELS).contains(&w))
             && self.line_spacing.is_finite()
             && (MIN_LINE_SPACING..=MAX_LINE_SPACING).contains(&self.line_spacing)
+            && self.runs.len() <= MAX_TEXT_RUNS
+            && self.runs.iter().all(|r| {
+                r.font
+                    .as_deref()
+                    .is_none_or(|f| font_name_problem(f).is_none())
+                    && r.font_size.is_none_or(|s| {
+                        s.is_finite() && (MIN_FONT_SIZE..=MAX_FONT_SIZE).contains(&s)
+                    })
+            })
+            && Utf16Bounds::of(&self.text).fit(self.runs.iter().map(|r| (r.start, r.length)))
     }
 }
 
@@ -1082,6 +1140,77 @@ mod tests {
             ..TextStyle::default()
         };
         assert!(TextPicture::of(&wide).is_none());
+    }
+
+    /// A Text cue's styled parts reach the stage host with their colours as bytes; a part past
+    /// the text, inside a character, overlapping, too many or out of its limits is refused at the
+    /// stage host's end of the link.
+    #[test]
+    fn a_text_pictures_styled_parts_cross_the_link_and_bad_ones_are_refused() {
+        let style = TextStyle {
+            text: "Hi \u{1F3AD}".into(),
+            runs: vec![crate::TextRun {
+                start: 3,
+                length: 2,
+                font: Some("Menlo-Regular".into()),
+                colour: Some("#ff0000".into()),
+                underline: true,
+                ..crate::TextRun::default()
+            }],
+            ..TextStyle::default()
+        };
+        let good = TextPicture::of(&style).unwrap();
+        assert_eq!(good.runs[0].colour, Some([255, 0, 0]));
+        assert_eq!(good.runs[0].font.as_deref(), Some("Menlo-Regular"));
+        let load = |text: TextPicture| ToStage::Load {
+            picture: 1,
+            stage: StageId(uuid::Uuid::from_u128(1)),
+            file: String::new(),
+            still: true,
+            offset: 0.0,
+            geometry: VideoGeometry::default(),
+            text: Some(Box::new(text)),
+        };
+        let line = encode(&load(good.clone())).unwrap();
+        assert_eq!(
+            decode_to_stage(line.as_bytes()).unwrap(),
+            load(good.clone())
+        );
+        let part = |start, length| PictureRun {
+            start,
+            length,
+            underline: true,
+            ..PictureRun::default()
+        };
+        let long = TextPicture {
+            text: "x".repeat(MAX_TEXT_RUNS + 1),
+            runs: (0..=MAX_TEXT_RUNS as u32).map(|i| part(i, 1)).collect(),
+            ..good.clone()
+        };
+        for runs in [
+            vec![part(3, 9)],
+            vec![part(4, 1)],
+            vec![part(0, 0)],
+            vec![part(0, 2), part(1, 1)],
+            vec![PictureRun {
+                font_size: Some(0.0),
+                ..part(0, 1)
+            }],
+            vec![PictureRun {
+                font: Some(String::new()),
+                ..part(0, 1)
+            }],
+        ]
+        .into_iter()
+        .map(|runs| TextPicture {
+            runs,
+            ..good.clone()
+        })
+        .chain([long])
+        {
+            let line = encode(&load(runs.clone())).unwrap();
+            assert!(decode_to_stage(line.as_bytes()).is_err(), "{:?}", runs.runs);
+        }
     }
     use uuid::Uuid;
 

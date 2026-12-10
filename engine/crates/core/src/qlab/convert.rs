@@ -2310,6 +2310,7 @@ fn base_cue(id: CueId, common: &Common) -> Cue {
         number: (!common.number.is_empty()).then(|| common.number.clone()),
         name: common.name.clone(),
         notes: common.notes.clone(),
+        notes_runs: Vec::new(),
         color: CueColor::None,
         second_color: CueColor::None,
         flagged: false,

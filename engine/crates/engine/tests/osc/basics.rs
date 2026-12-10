@@ -415,6 +415,7 @@ fn cue_properties_are_set_with_commands() {
             s("watch the lift"),
             set(CueProperty::Notes {
                 value: "watch the lift".into(),
+                runs: Vec::new(),
             }),
         ),
         (

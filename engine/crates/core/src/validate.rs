@@ -335,6 +335,8 @@ fn field_words(field: &str) -> (String, bool) {
         "args" => ("message arguments", true),
         "args.value" => ("longest text argument", false),
         "notes" => ("notes", true),
+        "notes_runs" => ("styled parts of its notes", true),
+        "runs" => ("styled parts of its text", true),
         "name" => ("name", false),
         "cue" | "settings" | "patch" => ("settings", true),
         "settings.auto_number_increment" => ("step for numbering new cues", false),
@@ -1521,6 +1523,15 @@ impl Checker {
             }
             self.too_large(id, "name", cue.name.len(), MAX_CUE_NAME_BYTES);
             self.too_large(id, "notes", cue.notes.len(), MAX_CUE_NOTES_BYTES);
+            // Styled parts beyond their limits or outside the notes: dropped or put within them.
+            if crate::video_text::repair_runs(&cue.notes, &mut cue.notes_runs) {
+                self.warn(
+                    id,
+                    IssueKind::InvalidValue {
+                        field: "notes_runs",
+                    },
+                );
+            }
             self.hotkey(id, "triggers.hotkey", cue.triggers.hotkey.as_ref());
             self.wall_clock(id, &mut cue.triggers.wall_clock);
             self.time(id, "pre_wait", &mut cue.pre_wait);

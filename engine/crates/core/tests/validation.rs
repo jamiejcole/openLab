@@ -237,10 +237,7 @@ fn self_target_warns() {
 
 #[test]
 fn unset_target_is_not_a_load_warning() {
-    let ws = workspace(vec![cue(
-        1,
-        CueKind::Stop { target: None },
-    )]);
+    let ws = workspace(vec![cue(1, CueKind::Stop { target: None })]);
     assert_eq!(validate(&ws), vec![]);
 }
 
@@ -588,10 +585,7 @@ fn invalid_times_are_clamped() {
                 load_to_time: -MAX_TIME - 1.0,
             },
         ),
-        cue(
-            5,
-            CueKind::Wait { duration: -2.0 },
-        ),
+        cue(5, CueKind::Wait { duration: -2.0 }),
     ]);
     let time = |field| IssueKind::InvalidTime { field };
     assert_eq!(
@@ -2266,6 +2260,75 @@ fn a_text_cues_bad_values_load_with_a_warning_each_and_a_stand_in() {
     let again = load_show(&save_show(&loaded.workspace).unwrap()).unwrap();
     assert!(again.warnings.is_empty());
     assert_eq!(again.workspace, loaded.workspace);
+}
+
+/// Styled parts in a hand-edited file that reach past their text, split a character, overlap,
+/// carry huge numbers or bad values, or are too many: the file opens with one warning per text,
+/// the bad parts dropped or put within their limits and the good ones kept; saved and loaded
+/// again, no warning is left.
+#[test]
+fn bad_styled_parts_of_a_text_or_notes_load_with_a_warning_and_good_ones_stay() {
+    use serde_json::json;
+    let mut ws = workspace(vec![cue(1, text()), cue(2, CueKind::Memo)]);
+    ws.stages = vec![Stage::new(stage_id(1), "Stage 1", 1920, 1080)];
+    let mut doc: serde_json::Value = serde_json::from_str(&show_text(&ws)).unwrap();
+    let cues = &mut doc["workspace"]["cue_lists"][0]["cues"];
+    cues[0]["kind"]["text"] = json!("ab\u{1F3AD}");
+    cues[0]["kind"]["runs"] = json!([
+        {"start": 0, "length": 1, "bold": true},
+        {"start": 0, "length": 2, "underline": true},
+        {"start": 2, "length": 1, "underline": true},
+        {"start": 1, "length": 1, "font_size": 1.0e9, "colour": "red"},
+        {"start": 4294967295u64, "length": 4294967295u64, "underline": true},
+    ]);
+    cues[1]["notes"] = json!("note");
+    let many: Vec<_> = (0..MAX_TEXT_RUNS + 3)
+        .map(|i| json!({"start": i, "length": 1, "italic": true}))
+        .collect();
+    cues[1]["notes"] = json!("n".repeat(MAX_TEXT_RUNS + 3));
+    cues[1]["notes_runs"] = serde_json::Value::Array(many);
+    let loaded = load_show(&doc.to_string()).unwrap();
+    assert_eq!(
+        loaded.warnings,
+        vec![
+            warning(1, IssueKind::InvalidValue { field: "runs" }),
+            warning(
+                2,
+                IssueKind::InvalidValue {
+                    field: "notes_runs"
+                }
+            ),
+        ]
+    );
+    let runs = match &loaded.workspace.find_cue(cue_id(1)).unwrap().kind {
+        CueKind::Text { style, .. } => style.runs.clone(),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(
+        runs,
+        [
+            TextRun {
+                start: 0,
+                length: 1,
+                bold: true,
+                ..TextRun::default()
+            },
+            TextRun {
+                start: 1,
+                length: 1,
+                font_size: Some(MAX_FONT_SIZE),
+                ..TextRun::default()
+            },
+        ]
+    );
+    let notes = &loaded.workspace.find_cue(cue_id(2)).unwrap().notes_runs;
+    assert_eq!(notes.len(), MAX_TEXT_RUNS);
+    let again = load_show(&save_show(&loaded.workspace).unwrap()).unwrap();
+    assert!(again.warnings.is_empty());
+    assert_eq!(again.workspace, loaded.workspace);
+    // A file without styled parts opens as before: no key is written for them.
+    let plain = save_show(&ws).unwrap();
+    assert!(!plain.contains("runs"));
 }
 
 /// A Text cue whose stage is not in the workspace warns, as a Video cue's does, and is kept.

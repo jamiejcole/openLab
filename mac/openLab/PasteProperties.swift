@@ -168,7 +168,7 @@ enum PasteProperty: String, CaseIterable {
         }
         switch self {
         case .name: return set(.name(source.name))
-        case .notes: return set(.notes(raw["notes"]?.stringValue ?? ""))
+        case .notes: return set(.notes(raw["notes"]?.stringValue ?? "", runs: raw["notes_runs"]?.arrayValue ?? []))
         case .preWait: return set(.preWait(raw["pre_wait"]?.doubleValue ?? 0))
         case .postWait: return set(.postWait(source.postWait))
         case .duration:
