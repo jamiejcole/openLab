@@ -11907,6 +11907,51 @@ fn a_text_cue_in_a_font_this_mac_lacks_is_broken_until_another_is_chosen() {
     );
 }
 
+/// "A styled Text cue" end to end: a part of the text given its own background reaches the
+/// stage host and is drawn there behind its characters; a part in a font this Mac lacks breaks
+/// the cue with that font named, and dropping the part clears it.
+#[test]
+fn a_text_cues_styled_part_is_drawn_on_the_stage_and_its_font_is_checked() {
+    let mut styled = text_cue(1, "HH");
+    if let CueKind::Text { style, .. } = &mut styled.kind {
+        style.runs = vec![openlab_core::TextRun {
+            start: 1,
+            length: 1,
+            background: Some("#ff0000".into()),
+            ..openlab_core::TextRun::default()
+        }];
+    }
+    let mut s = video_show(vec![styled]);
+    start(&mut s, 1);
+    s.run(samples(0.5));
+    // Above the crossbar of the H: between its strokes, the background shows.
+    let row = along_x(&mut s, 0.2, 0.8, 0.43, 61);
+    assert!(row.contains(&RED), "the part's background: {row:?}");
+    assert!(row.contains(&BLUE), "the rest's: {row:?}");
+    set_geometry(
+        &mut s,
+        1,
+        serde_json::json!({ "runs": [{"start": 0, "length": 1, "font": "No-Such-Run-Font"}] }),
+    );
+    assert!(
+        s.wait_for(|c| !c.engine().problems(id(1)).is_empty()),
+        "the stage host's answer\n{}",
+        seen(&s)
+    );
+    assert_eq!(
+        problems(&s, 1),
+        vec![CueProblem::MissingFont {
+            font: "No-Such-Run-Font".into()
+        }]
+    );
+    set_geometry(&mut s, 1, serde_json::json!({ "runs": [] }));
+    assert!(
+        s.wait_for(|c| c.engine().problems(id(1)).is_empty()),
+        "{}",
+        seen(&s)
+    );
+}
+
 /// Flow "Broken states": an absurd width marks the cue broken with an invalid-size reason, which
 /// clears when the value is fixed; GO on it draws nothing.
 #[test]

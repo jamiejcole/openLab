@@ -26,6 +26,7 @@ impl CueProperty {
             },
             Self::Notes { .. } => Self::Notes {
                 value: cue.notes.clone(),
+                runs: cue.notes_runs.clone(),
             },
             Self::Color { .. } => Self::Color { value: cue.color },
             Self::SecondColor { .. } => Self::SecondColor {
@@ -136,7 +137,10 @@ impl CueProperty {
     fn write(&self, cue: &mut Cue) -> bool {
         match self {
             Self::Name { value } => cue.name.clone_from(value),
-            Self::Notes { value } => cue.notes.clone_from(value),
+            Self::Notes { value, runs } => {
+                cue.notes.clone_from(value);
+                cue.notes_runs.clone_from(runs);
+            }
             Self::Color { value } => cue.color = *value,
             Self::SecondColor { value } => cue.second_color = *value,
             Self::Flagged { value } => cue.flagged = *value,
@@ -242,6 +246,7 @@ fn blank_cue(id: CueId) -> Cue {
         number: None,
         name: String::new(),
         notes: String::new(),
+        notes_runs: Vec::new(),
         color: CueColor::None,
         second_color: CueColor::None,
         flagged: false,
@@ -269,12 +274,13 @@ const PARTIAL_FIELDS: [&str; 6] = ["translation", "scale", "anchor", "crop", "ge
 
 /// Kind fields, by kind, a file leaves out at their default (so they are missing from the kind
 /// as it is now) that a `KindFields` edit may still name.
-const OMITTED_FIELDS: [(&str, &str); 5] = [
+const OMITTED_FIELDS: [(&str, &str); 6] = [
     ("fade", "target_type"),
     ("fade", "target_patch"),
     ("fade", "patch_levels"),
     ("reset", "target_type"),
     ("reset", "target_patch"),
+    ("text", "runs"),
 ];
 
 /// The cue's kind with `fields` set, every other field as it is now.
@@ -313,6 +319,16 @@ fn merge_kind_fields(
             continue;
         }
         *slot = value.clone();
+    }
+    // A Text cue's new words without their styled parts are plain: runs counted in the old words
+    // would style the wrong characters (an OSC peer's or another client's text alone).
+    if let CueKind::Text { style, .. } = kind
+        && !fields.contains_key("runs")
+        && fields
+            .get("text")
+            .is_some_and(|t| t.as_str() != Some(style.text.as_str()))
+    {
+        merged.remove("runs");
     }
     serde_json::from_value(serde_json::Value::Object(merged))
         .map_err(|_| CommandError::InvalidValue("a kind field has a value of the wrong type"))

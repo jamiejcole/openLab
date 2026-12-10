@@ -86,6 +86,8 @@ fn example_older() -> Workspace {
     for list in &mut ws.cue_lists {
         for cue in &mut list.cues {
             cue.triggers.wall_clock = WallClockTrigger::default();
+            // Styled notes are an optional key only the current example has.
+            cue.notes_runs.clear();
         }
     }
     for patch in &mut ws.network_patches {
@@ -244,16 +246,32 @@ fn a_show_holding_the_dropped_extras_opens_clean_and_saves_without_them() {
     }
     walk(&mut doc, &mut seen);
     assert!(seen >= 2, "the example has a GoTo and a Stop cue");
-    let keys = doc["workspace"]["settings"]["hotkeys"].as_object_mut().unwrap();
-    for removed in ["stop_all", "start_selected", "stop_selected", "reset_selected"] {
-        keys.insert(removed.into(), serde_json::json!({"key": "f9", "modifiers": {
-            "shift": false, "control": false, "alt": false, "command": false}}));
+    let keys = doc["workspace"]["settings"]["hotkeys"]
+        .as_object_mut()
+        .unwrap();
+    for removed in [
+        "stop_all",
+        "start_selected",
+        "stop_selected",
+        "reset_selected",
+    ] {
+        keys.insert(
+            removed.into(),
+            serde_json::json!({"key": "f9", "modifiers": {
+            "shift": false, "control": false, "alt": false, "command": false}}),
+        );
     }
     let loaded = load_show(&doc.to_string()).unwrap();
     assert_eq!(loaded.warnings, load_show(EXAMPLE).unwrap().warnings);
     assert_eq!(loaded.workspace, load_show(EXAMPLE).unwrap().workspace);
     let saved = save_show(&loaded.workspace).unwrap();
-    for gone in ["then_go", "stop_all", "start_selected", "stop_selected", "reset_selected"] {
+    for gone in [
+        "then_go",
+        "stop_all",
+        "start_selected",
+        "stop_selected",
+        "reset_selected",
+    ] {
         assert!(!saved.contains(gone), "{gone} written back");
     }
     assert_eq!(saved, EXAMPLE);
@@ -272,6 +290,18 @@ fn golden_fixture_is_in_canonical_form() {
         (120, 60)
     );
     assert!(loaded.warnings.is_empty());
+    // Styled notes and a styled part of a Text cue are in it.
+    let styled = (loaded.workspace.cue_lists[0].cues.iter())
+        .find(|c| !c.notes_runs.is_empty())
+        .map(|c| (c.notes_runs.len(), c.notes_runs[1].underline));
+    assert_eq!(styled, Some((2, true)));
+    let text_runs = (loaded.workspace.cue_lists.iter())
+        .flat_map(|l| &l.cues)
+        .find_map(|c| match &c.kind {
+            CueKind::Text { style, .. } => Some(style.runs.clone()),
+            _ => None,
+        });
+    assert_eq!(text_runs.map(|r| r[0].font_size), Some(Some(36.0)));
 }
 
 /// A current-version show saved before the target-type key existed gets Option-T for it; a
@@ -1922,11 +1952,7 @@ fn migrate_keys_to_v5(ws: &mut Workspace) {
         });
     }
     let keys = &mut ws.settings.hotkeys;
-    for key in [
-        &mut keys.go,
-        &mut keys.pause_all,
-        &mut keys.resume_all,
-    ] {
+    for key in [&mut keys.go, &mut keys.pause_all, &mut keys.resume_all] {
         if key.as_ref().is_some_and(|k| {
             // An independent oracle of the v5 rule the v4 migration applies (not the stricter
             // rule of edits), written out so it does not share the code it checks.

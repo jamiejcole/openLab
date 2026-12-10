@@ -1672,6 +1672,36 @@ fn a_text_cue_is_broken_for_no_stage_a_missing_font_or_an_invalid_size_until_fix
         },
     );
     assert!(rig.problems(1).is_empty());
+    // A styled part's font counts too: missing, it breaks the cue; back, it clears it.
+    edit_style(&mut rig, 3, |s| {
+        s.runs = vec![TextRun {
+            start: 0,
+            length: 1,
+            font: Some("Gone-Font".into()),
+            ..TextRun::default()
+        }];
+    });
+    rig.tick(12);
+    rig.at(
+        12,
+        Input::FontStatus {
+            fonts: vec![("Gone-Font".into(), true)],
+        },
+    );
+    assert_eq!(
+        rig.problems(3),
+        vec![CueProblem::MissingFont {
+            font: "Gone-Font".into()
+        }]
+    );
+    assert!(rig.problems(1).is_empty(), "a cue without that part is not");
+    rig.at(
+        12,
+        Input::FontStatus {
+            fonts: vec![("Gone-Font".into(), false)],
+        },
+    );
+    assert!(rig.problems(3).is_empty());
     // An absurd width marks it broken ("invalid size") and fixing the value clears it.
     edit_style(&mut rig, 1, |s| s.width = Some(1_000_000.0));
     rig.tick(13);

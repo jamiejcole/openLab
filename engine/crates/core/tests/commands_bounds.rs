@@ -190,6 +190,7 @@ fn an_oversize_name_or_notes_is_refused_on_every_path() {
         },
         CueProperty::Notes {
             value: long_notes.clone(),
+            runs: Vec::new(),
         },
     ] {
         assert_refused(
@@ -209,6 +210,100 @@ fn an_oversize_name_or_notes_is_refused_on_every_path() {
     }
 }
 
+/// Styled parts of notes that reach past them, split a character, overlap, are too many or hold
+/// a bad value are refused on every path that makes or changes notes; good ones are taken.
+#[test]
+fn bad_styled_parts_of_notes_are_refused_on_every_path() {
+    let w = ws();
+    let part = |start, length| TextRun {
+        start,
+        length,
+        bold: true,
+        ..TextRun::default()
+    };
+    let cases: Vec<(&str, Vec<TextRun>)> = vec![
+        ("ab", vec![part(1, 5)]),
+        ("ab", vec![part(0, 2), part(1, 1)]),
+        ("\u{1F3AD}", vec![part(1, 1)]),
+        ("ab", vec![part(0, 0)]),
+        (
+            "ab",
+            vec![TextRun {
+                colour: Some("#zzzzzz".into()),
+                ..part(0, 1)
+            }],
+        ),
+        (
+            "ab",
+            vec![TextRun {
+                font_size: Some(f64::INFINITY),
+                ..part(0, 1)
+            }],
+        ),
+        (
+            "ab",
+            vec![TextRun {
+                start: 0,
+                length: 1,
+                ..TextRun::default()
+            }],
+        ),
+    ];
+    let many = "x".repeat(MAX_TEXT_RUNS + 1);
+    let too_many: Vec<_> = (0..=MAX_TEXT_RUNS as u32).map(|i| part(i, 1)).collect();
+    for (notes, runs) in cases
+        .into_iter()
+        .map(|(n, r)| (n.to_owned(), r))
+        .chain([(many, too_many)])
+    {
+        let mut noted = cue(5, CueKind::Memo);
+        noted.notes.clone_from(&notes);
+        noted.notes_runs.clone_from(&runs);
+        for command in [
+            Command::AddCue {
+                at: at_end(),
+                cue: noted.clone(),
+                auto_number: false,
+            },
+            Command::Paste {
+                at: at_end(),
+                cues: vec![noted.clone()],
+            },
+            Command::PasteClipboard {
+                at: at_end(),
+                cues: vec![noted.clone()],
+                source_dir: None,
+            },
+            Command::SetCueProperty {
+                id: cue_id(1),
+                property: CueProperty::Notes {
+                    value: notes.clone(),
+                    runs: runs.clone(),
+                },
+            },
+            Command::BatchSet {
+                ids: vec![cue_id(1)],
+                property: CueProperty::Notes {
+                    value: notes.clone(),
+                    runs: runs.clone(),
+                },
+            },
+        ] {
+            assert_refused(&w, command);
+        }
+    }
+    let mut good = w.clone();
+    good.apply(Command::SetCueProperty {
+        id: cue_id(1),
+        property: CueProperty::Notes {
+            value: "a\u{1F3AD}b".into(),
+            runs: vec![part(1, 2), part(3, 1)],
+        },
+    })
+    .unwrap();
+    assert_eq!(good.find_cue(cue_id(1)).unwrap().notes_runs.len(), 2);
+}
+
 #[test]
 fn values_at_the_limits_are_accepted() {
     let mut w = ws();
@@ -224,6 +319,7 @@ fn values_at_the_limits_are_accepted() {
         id: cue_id(1),
         property: CueProperty::Notes {
             value: "n".repeat(64 * 1024),
+            runs: Vec::new(),
         },
     })
     .unwrap();
@@ -301,6 +397,7 @@ fn a_loaded_over_limit_value_cannot_be_replaced_by_a_longer_one() {
         &w,
         set(CueProperty::Notes {
             value: "n".repeat(70 * 1024 + 1),
+            runs: Vec::new(),
         }),
     );
     let mut w = w;
@@ -310,6 +407,7 @@ fn a_loaded_over_limit_value_cannot_be_replaced_by_a_longer_one() {
         },
         CueProperty::Notes {
             value: "m".repeat(65 * 1024),
+            runs: Vec::new(),
         },
     ] {
         w.apply(set(property)).unwrap();

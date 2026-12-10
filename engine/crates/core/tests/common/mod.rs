@@ -36,6 +36,7 @@ pub fn cue(n: u128, kind: CueKind) -> Cue {
         number: None,
         name: String::new(),
         notes: String::new(),
+        notes_runs: Vec::new(),
         color: CueColor::None,
         second_color: CueColor::None,
         flagged: false,

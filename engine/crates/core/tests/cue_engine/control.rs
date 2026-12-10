@@ -265,10 +265,7 @@ fn stop_cue_stops_its_target_at_once() {
     let mut rig = Rig::new(vec![stop_cue(1, 3), memo(2), sound(3)]);
     rig.start(0, 3);
     let go = rig.go(500);
-    assert_eq!(
-        voice_stops(&go),
-        vec![(id(3), 500, None)]
-    );
+    assert_eq!(voice_stops(&go), vec![(id(3), 500, None)]);
     assert_eq!(rig.state(3), CueState::Idle);
     assert_eq!(rig.state(1), CueState::Idle);
 }
@@ -298,11 +295,7 @@ fn stop_cue_on_idle_paused_and_broken_targets() {
 #[test]
 fn stop_cue_in_the_lookahead_window_acts_on_its_own_sample() {
     let mut rig = Rig::with_lookahead(
-        vec![
-            timed(stop_cue(1, 3), 0.05, 0.0, DNC),
-            memo(2),
-            sound(3),
-        ],
+        vec![timed(stop_cue(1, 3), 0.05, 0.0, DNC), memo(2), sound(3)],
         100,
     );
     rig.start(0, 3);

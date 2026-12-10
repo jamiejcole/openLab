@@ -510,7 +510,10 @@ fn an_edit_costs_what_it_touched() {
     let before = checks(&twin);
     twin.edit(Command::BatchSet {
         ids: vec![id(200), id(201), id(202)],
-        property: CueProperty::Notes { value: "n".into() },
+        property: CueProperty::Notes {
+            value: "n".into(),
+            runs: Vec::new(),
+        },
     });
     assert_eq!(checks(&twin), before + 3, "a batch of three: those");
 

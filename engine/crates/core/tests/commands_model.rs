@@ -410,8 +410,10 @@ fn a_cue_hotkey_is_refused_as_a_workspace_key_naming_the_cue() {
     let mut child = cue(3, audio());
     child.triggers.hotkey = Some(plain("f7"));
     let ws = workspace(vec![numbered_cue, cue(2, group(vec![child]))]);
-    let (field, reason, message) =
-        refusal(&ws, set_key(TransportKey::PreviewSelected, Some(plain("f6"))));
+    let (field, reason, message) = refusal(
+        &ws,
+        set_key(TransportKey::PreviewSelected, Some(plain("f6"))),
+    );
     assert_eq!(field, "settings.hotkeys.preview_selected");
     assert_eq!(
         reason,

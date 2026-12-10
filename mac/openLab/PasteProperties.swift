@@ -92,7 +92,7 @@ enum PasteProperty: String, CaseIterable {
     var pictureKinds: Set<String> { ["video", "text"] }
 
     /// The fields of a Text cue's kind that are its text and style (the engine's `TextStyle`).
-    static let textKeys = ["text", "font", "font_size", "text_colour", "background", "align", "width", "line_spacing"]
+    static let textKeys = ["text", "runs", "font", "font_size", "text_colour", "background", "align", "width", "line_spacing"]
 
     /// Whether `cue` can take this property from `source`: by their kinds; an output patch or levels
     /// only from and to a cue with sound (an Audio cue, a Video cue whose movie has sound: a silent
@@ -168,7 +168,7 @@ enum PasteProperty: String, CaseIterable {
         }
         switch self {
         case .name: return set(.name(source.name))
-        case .notes: return set(.notes(raw["notes"]?.stringValue ?? ""))
+        case .notes: return set(.notes(raw["notes"]?.stringValue ?? "", runs: raw["notes_runs"]?.arrayValue ?? []))
         case .preWait: return set(.preWait(raw["pre_wait"]?.doubleValue ?? 0))
         case .postWait: return set(.postWait(source.postWait))
         case .duration:

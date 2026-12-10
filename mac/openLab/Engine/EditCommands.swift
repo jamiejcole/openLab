@@ -6,7 +6,8 @@ import Foundation
 /// Enum-like values (colour, continue mode) stay the engine's snake_case strings.
 enum CueProperty: Hashable, Sendable {
     case name(String)
-    case notes(String)
+    /// The notes and their styled parts (core's `TextRun`s, as JSON) together; none: plain notes.
+    case notes(String, runs: [JSONValue] = [])
     case color(String)
     /// The colour shown once the cue has been started (`none`: no second colour).
     case secondColor(String)
@@ -60,7 +61,10 @@ enum CueProperty: Hashable, Sendable {
         func p(_ type: String, _ value: JSONValue) -> JSONValue { .object(["type": .string(type), "value": value]) }
         switch self {
         case .name(let v): return p("name", .string(v))
-        case .notes(let v): return p("notes", .string(v))
+        case .notes(let v, let runs):
+            var value: [String: JSONValue] = ["type": .string("notes"), "value": .string(v)]
+            if !runs.isEmpty { value["runs"] = .array(runs) }
+            return .object(value)
         case .color(let v): return p("color", .string(v))
         case .secondColor(let v): return p("second_color", .string(v))
         case .flagged(let v): return p("flagged", .bool(v))

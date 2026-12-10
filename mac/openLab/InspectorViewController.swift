@@ -345,12 +345,15 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         }
         notesView.setAX(AX.inspectorNotes)
         notesView.delegate = self
-        notesView.isRichText = false
+        // Styled, as QLab 5's notes are (manual p. 127); pictures are not kept.
+        notesView.isRichText = true
+        notesView.importsGraphics = false
         notesView.isAutomaticQuoteSubstitutionEnabled = false
         notesView.isAutomaticDashSubstitutionEnabled = false
         notesView.isVerticallyResizable = true
         notesView.autoresizingMask = .width
         notesView.font = .systemFont(ofSize: NSFont.systemFontSize)
+        notesView.typingAttributes = notesView.styleBase.attributes
         notesView.textContainerInset = NSSize(width: 2, height: 4)
         colourPopup.setAX(AX.inspectorColour)
         continuePopup.setAX(AX.inspectorContinue)
@@ -1157,7 +1160,7 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         for f in InspectorField.allCases where force.contains(f) || !isEditing(f) {
             let text = InspectorEdit.display(f, cue: cue, model: model, media: store.mediaDurations[cue.id])
             if f == .notes {
-                if notesView.string != text { notesView.string = text }
+                notesView.show(text: text, runs: cue.raw["notes_runs"]?.arrayValue ?? [])
             } else if let tf = field(f), tf.stringValue != text {
                 tf.stringValue = text
             }
@@ -1320,7 +1323,8 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         if isBatch { return commitBatch(f, text: text, typed: wasDirty) }
         guard let cue = cueForEdit else { return true }
         switch InspectorEdit.command(
-            f, text: text, cue: cue, model: model, typed: wasDirty, media: store.mediaDurations[cue.id])
+            f, text: text, cue: cue, model: model, typed: wasDirty, media: store.mediaDurations[cue.id],
+            notesRuns: f == .notes ? notesView.styledRuns : nil)
         {
         case .failure(let r):
             show(rejection: r)
@@ -1675,8 +1679,55 @@ final class NotesTextView: NSTextView {
     /// The hint is drawn: the view is empty and has one.
     var showsPlaceholder: Bool { string.isEmpty && placeholder != nil }
 
+    /// The size plain notes are drawn at; styled parts' sizes scale with it (the masthead's are larger).
+    var baseSize = TextBase.notesSize {
+        didSet {
+            guard baseSize != oldValue, let storage = textStorage else { return }
+            let runs = StyledText.runs(of: storage, base: .notes(size: oldValue))
+            show(text: string, runs: runs)
+        }
+    }
+
+    /// The notes' own style, which styled parts are read against.
+    var styleBase: TextBase { .notes(size: baseSize) }
+
+    /// The notes' styled parts as the engine stores them.
+    var styledRuns: [JSONValue] { textStorage.map { StyledText.runs(of: $0, base: styleBase) } ?? [] }
+
+    /// Shows `text` with its styled parts; nothing is redrawn when that is what is shown.
+    func show(text: String, runs: [JSONValue]) {
+        guard let storage = textStorage else { return }
+        let wanted = StyledText.attributed(text, runs: runs, base: styleBase)
+        if !storage.isEqual(to: wanted) {
+            // The selection stays where it was, so a second Format item acts on the same characters.
+            let selection = selectedRange()
+            storage.setAttributedString(wanted)
+            let end = storage.length
+            let start = min(selection.location, end)
+            setSelectedRange(NSRange(location: start, length: min(selection.length, end - start)))
+        }
+        if text.isEmpty { typingAttributes = styleBase.attributes }
+    }
+
+    /// Edit > Format on the notes: the selected characters, or what is typed next.
+    func format(_ format: TextFormat) {
+        guard isEditable else { return }
+        SelectionFormat.apply(format, to: self, base: styleBase)
+    }
+
+    /// The font panel's change, on the selected characters (Format > Show Fonts).
+    override func changeFont(_ sender: Any?) {
+        guard isEditable, let manager = sender as? NSFontManager else { return }
+        SelectionFormat.restyleFonts(in: self, range: selectedRange(), base: styleBase) { manager.convert($0) }
+    }
+
     override func didChangeText() {
         super.didChangeText()
+        // Styled text pasted from elsewhere keeps only what notes store (font, size, colour, underline,
+        // background): what is shown is what is saved. Never while a character is being composed.
+        if !hasMarkedText(), let storage = textStorage {
+            show(text: string, runs: StyledText.runs(of: storage, base: styleBase))
+        }
         // The first character typed hides the hint, deleting the last brings it back.
         needsDisplay = true
     }

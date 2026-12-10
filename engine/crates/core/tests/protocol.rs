@@ -577,6 +577,31 @@ fn fixtures() -> Vec<(String, Sample)> {
             coalesce: None,
         }),
     );
+    // Styled notes: the words and their styled parts together.
+    add(
+        "command_styled_notes",
+        client(ClientMessage::Command {
+            id: rid(1),
+            command: Box::new(Command::SetCueProperty {
+                id: cue_id(10),
+                property: CueProperty::Notes {
+                    value: "Watch the door".into(),
+                    runs: vec![TextRun {
+                        start: 6,
+                        length: 3,
+                        font: Some("Menlo-Regular".into()),
+                        font_size: Some(18.0),
+                        bold: true,
+                        italic: true,
+                        underline: true,
+                        colour: Some("#ff0000".into()),
+                        background: Some("#202020".into()),
+                    }],
+                },
+            }),
+            coalesce: None,
+        }),
+    );
     // Renumber with a prefix and a suffix: cues read "A10b", "A11b".
     add(
         "command_renumber",
@@ -1314,6 +1339,38 @@ fn fixtures() -> Vec<(String, Sample)> {
                     parent: None,
                     index: 0,
                     cue: Box::new(sample_cue()),
+                },
+                // Styled notes and a Text cue with a styled part.
+                Upsert::Cue {
+                    list: list(),
+                    parent: None,
+                    index: 1,
+                    cue: Box::new(Cue {
+                        notes: "Slow fade".into(),
+                        notes_runs: vec![TextRun {
+                            start: 0,
+                            length: 4,
+                            underline: true,
+                            ..TextRun::default()
+                        }],
+                        ..cue(
+                            12,
+                            CueKind::Text {
+                                stage: None,
+                                geometry: Default::default(),
+                                style: Box::new(TextStyle {
+                                    runs: vec![TextRun {
+                                        start: 1,
+                                        length: 2,
+                                        font_size: Some(96.0),
+                                        colour: Some("#00ff00".into()),
+                                        ..TextRun::default()
+                                    }],
+                                    ..TextStyle::default()
+                                }),
+                            },
+                        )
+                    }),
                 },
                 Upsert::CueList {
                     id: list(),
@@ -5749,7 +5806,12 @@ fn a_partial_or_misspelt_key_map_is_bad_request() {
     assert!(frame(&all(r#","load_selcted":null"#)).is_err(), "unknown");
     assert!(frame("{}").is_err());
     // The four key actions QLab 5 lacks are unknown over the wire, whole map or single key.
-    for removed in ["stop_all", "start_selected", "stop_selected", "reset_selected"] {
+    for removed in [
+        "stop_all",
+        "start_selected",
+        "stop_selected",
+        "reset_selected",
+    ] {
         assert!(
             frame(&all(&format!(r#","{removed}":null"#))).is_err(),
             "{removed} in the map"

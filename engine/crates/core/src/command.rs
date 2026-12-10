@@ -67,8 +67,11 @@ pub enum CueProperty {
     Name {
         value: String,
     },
+    /// The notes and their styled parts together; leaving `runs` out makes them plain.
     Notes {
         value: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        runs: Vec<crate::TextRun>,
     },
     Color {
         value: CueColor,

@@ -19,6 +19,8 @@ struct TextSpec: Equatable, Sendable {
     /// Pixels, or nil: as wide as the text.
     var width: Double?
     var lineSpacing = 1.0
+    /// Parts of the text styled apart from the rest (core's `TextRun`s, as JSON).
+    var runs: [JSONValue] = []
 
     /// The widest picture width the engine takes (core's `MAX_TEXT_WIDTH`).
     static let maxWidth = 10_000_000.0
@@ -38,6 +40,7 @@ struct TextSpec: Equatable, Sendable {
         align = kind["align"]?.stringValue ?? align
         width = kind["width"]?.doubleValue
         lineSpacing = kind["line_spacing"]?.doubleValue ?? lineSpacing
+        runs = kind["runs"]?.arrayValue ?? []
     }
 
     /// The font on this Mac, or nil where it has none (the cue is broken: `missing_font`).
@@ -87,6 +90,21 @@ struct TextSpec: Equatable, Sendable {
         return [.font: drawnFont(scale: scale), .foregroundColor: textColour, .paragraphStyle: style]
     }
 
+    /// The cue's own style at `scale`, which its styled parts are read against; `editor`: with its background
+    /// behind the characters, as the Text tab draws it.
+    func base(scale: Double = 1, editor: Bool = false, multiple: Double? = nil) -> TextBase {
+        let style = (paragraph.mutableCopy() as? NSMutableParagraphStyle) ?? NSMutableParagraphStyle()
+        if let multiple { style.lineHeightMultiple = CGFloat(multiple) }
+        return TextBase(
+            font: drawnFont(scale: scale), colour: textColour, background: editor ? backgroundColour : nil,
+            scale: scale, paragraph: style)
+    }
+
+    /// The text with its styled parts, as the stage host draws it.
+    func attributed(scale: Double = 1) -> NSAttributedString {
+        StyledText.attributed(text, runs: runs, base: base(scale: scale))
+    }
+
     static let options: NSString.DrawingOptions = [.usesLineFragmentOrigin, .usesFontLeading]
     /// Room offered to the layout when a size is free: far beyond any picture.
     static let unbounded: CGFloat = 1.0e7
@@ -105,7 +123,7 @@ struct TextSpec: Equatable, Sendable {
 
     func pictureSize() -> CGSize? {
         let room = CGSize(width: width.map { CGFloat($0) } ?? Self.unbounded, height: Self.unbounded)
-        let bounds = (text as NSString).boundingRect(with: room, options: Self.options, attributes: attributes())
+        let bounds = attributed().boundingRect(with: room, options: Self.options)
         guard bounds.width.isFinite, bounds.height.isFinite else { return nil }
         let height = max(1, ceil(bounds.height + topPad()))
         let w = width?.rounded() ?? max(1, ceil(bounds.width))
@@ -123,7 +141,7 @@ struct TextSpec: Equatable, Sendable {
                 rect.fill()
             }
             let lowered = NSRect(x: rect.minX, y: rect.minY - spec.topPad(), width: rect.width, height: rect.height)
-            (spec.text as NSString).draw(with: lowered, options: Self.options, attributes: spec.attributes())
+            spec.attributed().draw(with: lowered, options: Self.options, context: nil)
             return true
         }
     }

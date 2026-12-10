@@ -196,17 +196,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         (appController.keyWindow()?.firstResponder as? NSText).flatMap { $0.isEditable ? $0 : nil }
     }
 
-    /// The Text tab's editing area while it has the keys and the workspace can be edited: what Edit > Format acts on.
-    @MainActor private var formatTarget: TextEditorView? {
+    /// The styled text area being edited while the workspace can be edited (the Text tab's area, or a cue's
+    /// notes in the inspector or the masthead): what Edit > Format acts on.
+    @MainActor private var formatTarget: NSTextView? {
         guard appController.frontController?.isShowMode != true,
-            let view = appController.keyWindow()?.firstResponder as? TextEditorView, view.isEditable
+            let view = appController.keyWindow()?.firstResponder as? NSTextView, view.isEditable,
+            view is TextEditorView || view is NotesTextView
         else { return nil }
         return view
     }
 
     @MainActor @objc func formatText(_ sender: NSMenuItem) {
         guard let raw = sender.representedObject as? String, let format = TextFormat(rawValue: raw) else { return }
-        formatTarget?.onFormat?(format)
+        switch formatTarget {
+        case let text as TextEditorView: text.onFormat?(format)
+        case let notes as NotesTextView: notes.format(format)
+        default: break
+        }
     }
 
     /// Edit > Paste and Match Style: the pasteboard's text goes in as plain text, in notes, a Text cue's text
@@ -409,12 +415,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             item.isHidden = !front.keyList.selectedTakesFile
             return !front.isShowMode && front.keyList.canOpenSelectedTargetExternally
         case #selector(formatText(_:))?:
-            guard formatTarget != nil, let raw = item.representedObject as? String,
+            guard let target = formatTarget, let raw = item.representedObject as? String,
                 let format = TextFormat(rawValue: raw)
             else { return false }
-            // A Text cue has no underline; Paste Style waits for a style copied.
-            if format == .underline { return false }
-            return format != .pasteStyle || TextStyleBoard.shared.style != nil
+            // Paste Style waits for a style copied; notes have no alignment; a Text cue's own style has no
+            // underline, so Underline needs characters selected there.
+            if format == .pasteStyle { return TextStyleBoard.shared.copied != nil }
+            if target is NotesTextView { return format.align == nil }
+            return format != .underline || target.selectedRange().length > 0
         case #selector(pasteMatchingStyle(_:))?:
             return appController.frontController?.isShowMode != true && textEditor is NSTextView
         case #selector(clearRecents(_:))?:

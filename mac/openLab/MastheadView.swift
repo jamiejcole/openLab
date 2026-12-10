@@ -58,7 +58,9 @@ final class MastheadView: NSView, NSTextViewDelegate {
         // swallows the transport keys (Space = GO).
         notesView.isEditable = false
         notesView.isSelectable = false
-        notesView.isRichText = false
+        // Styled, as the inspector's notes are; pictures are not kept.
+        notesView.isRichText = true
+        notesView.importsGraphics = false
         notesView.isAutomaticQuoteSubstitutionEnabled = false
         notesView.isAutomaticDashSubstitutionEnabled = false
         notesView.delegate = self
@@ -138,8 +140,8 @@ final class MastheadView: NSView, NSTextViewDelegate {
             ])
         standbyField.font = .systemFont(ofSize: m.standbyFontSize)
         standbyField.textColor = .labelColor
-        notesView.font = .systemFont(ofSize: m.notesFontSize)
-        notesView.textColor = .labelColor
+        // Plain notes in the field's size and colour; styled parts scale with it.
+        notesView.baseSize = Double(m.notesFontSize)
         applyColours()
         needsLayout = true
     }
@@ -241,10 +243,11 @@ final class MastheadView: NSView, NSTextViewDelegate {
             standbyField.stringValue = loc("masthead.standby.none")
         }
         var notes = cue?.raw["notes"]?.stringValue ?? ""
+        var runs = cue?.raw["notes_runs"]?.arrayValue ?? []
         if let held = committing, held.id == cue?.id {
-            if notes == held.text { committing = nil } else { notes = held.text }
+            if notes == held.text { committing = nil } else { (notes, runs) = (held.text, notesView.styledRuns) }
         }
-        if notesView.string != notes, changed || editingID == nil { notesView.string = notes }
+        if changed || editingID == nil { notesView.show(text: notes, runs: runs) }
         applyEditable()
     }
 

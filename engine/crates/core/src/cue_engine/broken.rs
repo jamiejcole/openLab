@@ -103,7 +103,8 @@ struct TimecodeFacts {
 struct TextFacts {
     stage: Option<StageId>,
     stage_exists: bool,
-    font: String,
+    /// Its own font, then each styled part's.
+    fonts: Vec<String>,
     invalid_size: bool,
 }
 
@@ -887,7 +888,9 @@ impl CueEngine {
             .model
             .facts
             .iter()
-            .filter(|(_, f)| f.text.as_ref().is_some_and(|t| changed.contains(&t.font)))
+            .filter(|(_, f)| {
+                (f.text.as_ref()).is_some_and(|t| t.fonts.iter().any(|font| changed.contains(font)))
+            })
             .map(|(cue, _)| *cue)
             .collect();
         self.refresh(cues, cx);
@@ -1145,10 +1148,8 @@ fn combine(cue: CueId, f: &Facts, p: &Problems) -> Vec<CueProblem> {
         found.extend(t.channel.iter().cloned());
     }
     if let Some(t) = &f.text {
-        if p.missing_fonts.contains(&t.font) {
-            found.push(CueProblem::MissingFont {
-                font: t.font.clone(),
-            });
+        if let Some(font) = t.fonts.iter().find(|f| p.missing_fonts.contains(*f)) {
+            found.push(CueProblem::MissingFont { font: font.clone() });
         }
         if t.invalid_size {
             found.push(CueProblem::InvalidSize);
@@ -1472,7 +1473,7 @@ fn facts_of<'w>(
         CueKind::Text { stage, style, .. } => Some(TextFacts {
             stage: *stage,
             stage_exists: stage.is_some_and(&stage_exists),
-            font: style.font.clone(),
+            fonts: style.fonts().into_iter().map(str::to_owned).collect(),
             invalid_size: style.size_invalid(),
         }),
         _ => None,

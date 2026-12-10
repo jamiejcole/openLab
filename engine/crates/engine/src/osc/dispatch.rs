@@ -1062,8 +1062,10 @@ fn set_field(cue: CueId, field: CueField, args: &[OscType]) -> Option<Command> {
         CueField::Name => set(CueProperty::Name {
             value: string_arg(arg)?,
         }),
+        // Plain words: the notes' styled parts go with the old words.
         CueField::Notes => set(CueProperty::Notes {
             value: string_arg(arg)?,
+            runs: Vec::new(),
         }),
         CueField::Number => {
             let text = match arg {

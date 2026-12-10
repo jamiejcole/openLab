@@ -2,9 +2,10 @@
 
 import AppKit
 
-/// What Edit > Format does to the Text cue being edited. A Text cue holds one font, one size, one colour
-/// and one alignment for all its text (docs/file-format.md `text`), so each item restyles the cue as a
-/// whole, whatever range is selected; Underline has nowhere to be stored and stays off.
+/// What Edit > Format does to the styled text being edited: with characters selected (in a cue's notes or a
+/// Text cue's text), those characters (`SelectionFormat`); with none selected in a Text cue, the cue's own
+/// style as a whole. The alignments are always the Text cue's whole (all its text shares one alignment,
+/// QLab 5 manual p. 223), and notes have none.
 enum TextFormat: String, CaseIterable {
     case showFonts, bold, italic, underline, bigger, smaller, showColours, copyStyle, pasteStyle
     case alignLeft, alignCentre, alignRight
@@ -22,17 +23,43 @@ enum TextFormat: String, CaseIterable {
     var titleKey: String { "menu.edit.format.\(rawValue)" }
 }
 
-/// The style Copy Style took, for Paste Style: the font, size, colour and alignment of a Text cue.
+/// The style Copy Style took, for Paste Style: a font (with its size in stored units), a colour, an underline,
+/// and a Text cue's alignment when it was copied from the cue as a whole.
+struct CopiedStyle {
+    var font: NSFont
+    var size: Double
+    var colour: NSColor
+    var underline = false
+    var align: String?
+}
+
 @MainActor
 final class TextStyleBoard {
     static let shared = TextStyleBoard()
-    private(set) var style: [String: JSONValue]?
+    private(set) var copied: CopiedStyle?
 
+    /// A Text cue's own style, copied with no characters selected.
     func copy(_ spec: TextSpec) {
-        style = [
-            "font": .string(spec.font), "font_size": .double(spec.size), "text_colour": .string(spec.colour),
-            "align": .string(spec.align),
+        copied = CopiedStyle(font: spec.drawnFont(), size: spec.size, colour: spec.textColour, align: spec.align)
+    }
+
+    /// The style of the first selected character, `font` drawn at `scale` times its stored size.
+    func copy(font: NSFont, scale: Double, colour: NSColor, underline: Bool) {
+        copied = CopiedStyle(
+            font: font, size: (Double(font.pointSize) / scale * 100).rounded() / 100, colour: colour,
+            underline: underline)
+    }
+
+    /// The copied style as a Text cue's own fields (Paste Style with no characters selected): its font when it
+    /// has a name to store, size, colour and alignment.
+    var cueFields: [String: JSONValue]? {
+        guard let c = copied else { return nil }
+        var fields: [String: JSONValue] = [
+            "font_size": .double(min(1000, max(1, c.size))), "text_colour": .string(TextSpec.hex(c.colour)),
         ]
+        if !c.font.fontName.hasPrefix(".") { fields["font"] = .string(c.font.fontName) }
+        if let align = c.align { fields["align"] = .string(align) }
+        return fields
     }
 }
 
@@ -44,9 +71,11 @@ extension TextSpec {
     ]
 
     /// The next size up or down the list from `size` (the ends stay where they are).
-    func steppedSize(bigger: Bool) -> Double {
-        if bigger { return Self.sizeSteps.first { $0 > size } ?? 1000 }
-        return Self.sizeSteps.last { $0 < size } ?? 1
+    func steppedSize(bigger: Bool) -> Double { Self.steppedSize(size, bigger: bigger) }
+
+    static func steppedSize(_ size: Double, bigger: Bool) -> Double {
+        if bigger { return sizeSteps.first { $0 > size + 0.001 } ?? 1000 }
+        return sizeSteps.last { $0 < size - 0.001 } ?? 1
     }
 
     /// The font with its bold or italic trait flipped, by the family's own faces; the font itself where the
