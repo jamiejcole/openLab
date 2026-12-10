@@ -119,10 +119,13 @@ enum EngineMode: Equatable {
         /// Virtual displays for the engine's stage host (`ID:WxH,...`), drawn offscreen; nil: no
         /// stage host (no video output) in this test engine.
         var displays: String?
+        /// OSC listens in this test engine, on the loopback and a port the system picks (the
+        /// app-wide one); a workspace's own port is the one its settings name.
+        var osc = false
 
         var engineArguments: [String] {
             ["--virtual-device", clock.rawValue, "--app-support", appSupport.path, "--watch-stdin"]
-                + (displays.map { ["--virtual-displays", $0] } ?? [])
+                + (displays.map { ["--virtual-displays", $0] } ?? []) + (osc ? ["--virtual-osc"] : [])
         }
 
         var openArguments: [String] { open.flatMap { ["--open", $0] } }

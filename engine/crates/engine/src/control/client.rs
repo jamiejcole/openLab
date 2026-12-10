@@ -13,17 +13,6 @@ use openlab_core::protocol::{
 
 use super::docs::DocSource;
 
-/// The `backup_keep` answer.
-fn backup_result(id: openlab_core::protocol::RequestId, count: u32) -> ServerMessage {
-    ServerMessage::Result {
-        id,
-        outcome: Outcome::Ok(OkBody {
-            revision: None,
-            data: Some(ResultData::BackupKeep { count }),
-        }),
-    }
-}
-
 /// The `osc` answer.
 fn osc_result(id: openlab_core::protocol::RequestId, state: crate::net::OscState) -> ServerMessage {
     ServerMessage::Result {
@@ -257,6 +246,26 @@ impl Control {
                     self.set_grid_blends(doc, id, stage, blends, to);
                     Flow::Continue
                 }
+                ClientMessage::Request {
+                    id,
+                    request: Request::OscState,
+                } => {
+                    let state = self.workspace_osc_state(doc);
+                    reply(
+                        to,
+                        match state {
+                            Some(state) => osc_result(id, state),
+                            None => failed(
+                                id,
+                                openlab_core::protocol::ErrorBody::new(
+                                    ErrorCode::Unsupported,
+                                    "OSC is not running",
+                                ),
+                            ),
+                        },
+                    );
+                    Flow::Continue
+                }
                 #[cfg(feature = "test-support")]
                 ClientMessage::Request {
                     id,
@@ -429,41 +438,34 @@ impl Control {
                         },
                     );
                 }
-                Request::BackupKeep => {
-                    reply(to, backup_result(id, self.eng.config.machine.backup_keep))
-                }
-                Request::SetBackupKeep { count } => {
-                    let outcome = self.eng.set_backup_keep(count);
+                Request::Preferences => reply(
+                    to,
+                    ServerMessage::Result {
+                        id,
+                        outcome: Outcome::Ok(OkBody {
+                            revision: None,
+                            data: Some(self.eng.preferences()),
+                        }),
+                    },
+                ),
+                Request::SetPreferences {
+                    autosave_interval,
+                    log_level,
+                    duplicate_osc_ms,
+                } => {
+                    let outcome =
+                        self.eng
+                            .set_preferences(autosave_interval, log_level, duplicate_osc_ms);
                     reply(
                         to,
                         match outcome {
-                            Ok(count) => backup_result(id, count),
-                            Err(error) => failed(id, error),
-                        },
-                    );
-                }
-                Request::OscState => {
-                    let state = self.eng.osc_state();
-                    reply(
-                        to,
-                        match state {
-                            Some(state) => osc_result(id, state),
-                            None => failed(
+                            Ok(data) => ServerMessage::Result {
                                 id,
-                                openlab_core::protocol::ErrorBody::new(
-                                    ErrorCode::Unsupported,
-                                    "OSC is not running",
-                                ),
-                            ),
-                        },
-                    );
-                }
-                Request::SetOscPort { port } => {
-                    let outcome = self.eng.set_osc_port(port);
-                    reply(
-                        to,
-                        match outcome {
-                            Ok(state) => osc_result(id, state),
+                                outcome: Outcome::Ok(OkBody {
+                                    revision: None,
+                                    data: Some(data),
+                                }),
+                            },
                             Err(error) => failed(id, error),
                         },
                     );
@@ -565,6 +567,32 @@ impl Control {
             message => return Err(message),
         }
         Ok(Flow::Continue)
+    }
+
+    /// The OSC state of the workspace in `doc`, for `osc_state`. `None`: OSC is not running.
+    pub(super) fn workspace_osc_state(&mut self, doc: DocId) -> Option<crate::net::OscState> {
+        // A port changed a moment ago is opened before it is read back.
+        self.sync_osc_listeners();
+        let osc = self.eng.config.osc.as_ref()?;
+        let ws = self.docs.iter().find(|d| d.id == doc)?.model.ws();
+        Some(osc.workspace_state(ws.id, ws.settings.osc_port))
+    }
+
+    /// Keeps the workspaces' own OSC listeners in step with their `osc_port` settings: one for
+    /// each open workspace on a port other than the app-wide one. Cheap when nothing changed
+    /// (one comparison of a few ports), so it runs every tick.
+    pub(super) fn sync_osc_listeners(&mut self) {
+        let Some(osc) = self.eng.config.osc.clone() else {
+            return;
+        };
+        let wanted: Vec<_> = self
+            .docs
+            .iter()
+            .map(|d| d.model.ws())
+            .filter(|ws| ws.settings.osc_port != openlab_core::DEFAULT_OSC_PORT)
+            .map(|ws| (ws.id, ws.settings.osc_port))
+            .collect();
+        osc.sync_workspaces(&wanted);
     }
 
     /// PB-10: Network cues of every open doc send nothing (or again).

@@ -27,7 +27,7 @@ The show-file JSON schema and the stored media-path spelling are in `docs/file-f
 
 ```
 <app-support>/openLab/settings.json                                       per-machine settings
-<app-support>/openLab/Backups/<workspace-id>-<path-hash>/<time>.openlab   rolling backups
+<show folder>/<show name> backups/<time>.openlab                           rolling backups, beside the show file
 <app-support>/openLab/Recovery/<workspace-id>-<path-hash>.openlab         autosave of a saved show
 <app-support>/openLab/Recovery/<workspace-id>.openlab                     autosave of a never-saved show
 ```
@@ -52,12 +52,12 @@ Details of the replace:
   This process's own temps and a user's own `.tmp` files (the name must match exactly) are never removed.
 
 ## Backups (NFR-06)
-- Named `YYYYMMDD-HHMMSS-mmm.openlab` in UTC, so names sort in time order. `select_backups_to_delete(names, keep)` keeps the `keep` newest.
+- Beside the show file, in `<show name> backups` (`backups_dir(show_path)`), named `YYYYMMDD-HHMMSS-mmm.openlab` in UTC, so names sort in time order. `select_backups_to_rotate(names, now_ms)` (QLab 5's rule) keeps the newest of each minute, the newest 20 of the last hour, the newest of each clock hour for the day, then of each UTC day; names that are not backups are never selected. Three workspace settings decide: `backup_before_saving` (a save first copies the file it replaces; no folder is made before there is a file to copy), `backup_automatically` (an autosave of a workspace that has a show file also writes the workspace as it is into the folder; none before the first manual save) and `rotate_backups` (rotation runs after a backup is made; off deletes nothing).
 - Two saves in the same millisecond get consecutive names. A backup is written and synced under a temp name, then put in place with `rename_no_replace` (a hard link, which fails on an existing name, then the temp removed; on a file system without hard links, a check then a rename). A taken name tries the next millisecond, up to 1000; all taken means a failed backup (the save warns and goes on).
 - Stale recovery files are moved aside the same way (up to 100 names; all taken leaves the file in place).
 - Why name order: a clock stepped backwards must not make the newest backup rotate out first.
 - Rotation also removes backup temps (`<backup name>.<pid>-<n>.tmp`) left by a crash, provided the backup name is not newer than the newest finished backup (a newer one may be an instance still writing).
-- `keep` is `MachineSettings::backup_keep` (default 20, at most 1000). 0 turns backups off and leaves existing ones alone.
+- `backup_keep` of earlier versions is gone from machine settings; an old file's key is dropped on load without a word.
 
 ## Autosave and recovery (NFR-05)
 - `write_recovery` writes the bound recovery file atomically and never touches the show file. `discard_recovery` removes only the current file, never the files moved aside: after a save, after a Save As (at the path left) and on `close` with `discard_changes`.
@@ -106,8 +106,8 @@ Request shapes: `docs/protocol.md`. `new`, `open` and `open_recovery` open anoth
 - **Closing.** The doc is removed, the requester gets its `result`, then `closed { doc }` goes out tagged with the doc (resent at the next wake if it did not fit), so the network layer writes it to the doc's connections and closes them after the result.
 - **Revision and seq are per doc.** `revision` starts at 1, `runtime_seq` at 0; a connection sees one doc's.
 - **Document state.** `document` (`path`, `dirty`, `can_undo`, `can_redo`): dirty is `revision != saved_revision`. Opening an autosave installs it dirty (`saved_revision = revision - 1`).
-- **Autosave pacing.** Each tick, if the workspace is dirty, no autosave is in flight, the revision was not already autosaved, and `autosave_due(dirty_since, last_autosave, now, interval)` says so (`interval` is `autosave_interval`, at least 1 s; `now` is `ControlConfig::clock`, tests inject `ManualClock`), the loop hands a clone to the writer, bound to the show path (or the workspace id before the first save).
-  So the first autosave is one interval after the workspace became dirty, later ones one interval after the previous. A failed autosave is logged once per run of failures and retried at the next due time. The writer drops an autosave whose revision a manual save already made durable.
+- **Autosave pacing.** Each tick, if the workspace's `autosave` setting is on, it is dirty, no autosave is in flight, the revision was not already autosaved, and `autosave_due(dirty_since, last_autosave, last_edit, now, interval)` says so (`interval` is the machine's `autosave_interval`, 5 to 600 s, an app preference; `now` is `ControlConfig::clock`, tests inject `ManualClock`), the loop hands a clone to the writer, bound to the show path (or the workspace id before the first save).
+  So an autosave comes once the workspace has been left alone for the interval (`last_edit` is the first tick that saw the revision), and never later than ten minutes after the previous one (or after it became dirty) however steadily edits arrive. A failed autosave is logged once per run of failures and retried at the next due time. The writer drops an autosave whose revision a manual save already made durable. An autosave's backup failure comes back with the recovery path (`Autosaved`) and is logged once per run.
 - **Save As to another folder rebases relative media** (cue media and stage masks, `rebase`) so references name the same files. The copy being written is rebased first (`relink_command` on the clone), on the writer thread just before it is written (`BeforeWrite`, `prepare_move`), which also builds the catalog's index for the new folder there (`Indexed::prepare`).
   The control thread only clones the workspace for the save.
   When the write succeeds the live workspace gets the same relinks without an undo step: history is cleared, `revision` rises, the doc's clients get a `snapshot`, the media catalog resets to the new folder (every file probed again) and the workspace is clean unless edited meanwhile.
@@ -120,14 +120,13 @@ Request shapes: `docs/protocol.md`. `new`, `open` and `open_recovery` open anoth
 - **Shutdown** writes a final recovery file for every doc with unsaved changes, waited for, and must come before the docs are dropped (see `references/writer-queue.md`).
 
 ## Per-machine settings (WS-06, WS-07)
-`settings.json` is never part of a show file. Settings that travel with the show (hotkeys, autosave interval, passcode) stay in the show file.
+`settings.json` is never part of a show file. Settings that travel with the show (hotkeys, the autosave and backup boxes, OSC port, passcode) stay in the show file. App preferences are machine settings: `autosave_interval` (seconds, 5 to 600, default 30), `log_level` (0 to 3) and `duplicate_osc_ms` (0 to 1000, default 100), read and set with `preferences` / `set_preferences`.
 
 ```json
 {
   "settings_version": 1,
-  "backup_keep": 20,
+  "autosave_interval": 30,
   "output_device": "Scarlett 2i2",
-  "osc_port": 53000,
   "buffer_frames": { "Scarlett 18i20": 256 },
   "workspaces": {
     "<workspace-id>": {
@@ -139,7 +138,7 @@ Request shapes: `docs/protocol.md`. `new`, `open` and `open_recovery` open anoth
 - `channels[i]` is the device channel (0-based) for logical output `i` of the patch.
 - `"system": true` (written only when true) puts the patch on the system output: `{"device": "", "channels": [0, 1], "system": true}`; it plays on whichever device the system's default output is (skill `devices`). An entry with `system` and a device name is dropped with a warning on load and refused by `set_patch_mapping`.
 - `buffer_frames` (AUD-21): frames per callback asked of each device by name, 16 to 1024; a device not listed gets 512. A bad entry is dropped with a warning (`load_settings`), as `set_buffer_frames` refuses it.
-- `load_settings` never fails: unreadable content gives defaults and a warning; invalid entries are dropped with a warning; `backup_keep` is clamped. Workspace and patch ids are normalised to lower-case hyphenated form. Unknown keys are ignored but kept on rewrite (`MachineSettings::extra`).
+- `load_settings` never fails: unreadable content gives defaults and a warning; invalid entries are dropped with a warning; a preference out of its range is dropped (the default is used). Workspace and patch ids are normalised to lower-case hyphenated form. Unknown keys are ignored but kept on rewrite (`MachineSettings::extra`).
 - A file that produced warnings is first copied to `settings.json.corrupt` (`.corrupt.1`, ... a few at most) before anything overwrites it.
 - **Auto-map.** A patch with no entry on this machine (new workspace, show from another Mac, patch added later) is mapped to the first N outputs of the primary device, when it has at least N, and the file is rewritten atomically off the control thread.
   A new workspace has one patch, mapped to the primary device (skill `devices`). Existing entries are never overwritten. The operator's `set_patch_mapping` also rewrites the file. Default-mapping rules: skill `engine-control`.

@@ -12,8 +12,7 @@ extension WorkspaceSettingsWindowController {
         panicField.setAX(AX.settingsPanicField, label: loc("settings.general.panic"))
         goIntervalField.setAX(AX.settingsGoIntervalField, label: loc("settings.general.goInterval"))
         autoNumberField.setAX("settings-auto-number-step", label: loc("settings.general.autoNumber"))
-        autosaveField.setAX("settings-autosave-interval", label: loc("settings.general.autosave"))
-        for field in [panicField, goIntervalField, autoNumberField, autosaveField] {
+        for field in [panicField, goIntervalField, autoNumberField] {
             field.alignment = .right
             field.delegate = self
             field.widthAnchor.constraint(equalToConstant: 70).isActive = true
@@ -22,8 +21,6 @@ extension WorkspaceSettingsWindowController {
         panicField.send = { [model] in await model.setPanicDuration($0) }
         goIntervalField.engineText = { [model] in model.minGoInterval.map(Self.format) }
         goIntervalField.send = { [model] in await model.setMinGoInterval($0) }
-        autosaveField.engineText = { [model] in model.autosaveInterval.map(Self.format) }
-        autosaveField.send = { [model] in await model.setAutosaveInterval($0) }
         autoNumberField.engineText = { [model] in model.autoNumberStep.map(Self.format) }
         autoNumberField.send = { [model] in await model.setAutoNumberStep($0) }
         buildStartCues()
@@ -33,6 +30,10 @@ extension WorkspaceSettingsWindowController {
             (autoLoadCheck, "settings-new-cues-auto-load", #selector(autoLoadClicked)),
             (lockPlayheadCheck, "settings-lock-playhead", #selector(switchClicked(_:))),
             (copyMediaCheck, AX.settingsCopyMedia, #selector(switchClicked(_:))),
+            (autosaveCheck, "settings-autosave", #selector(switchClicked(_:))),
+            (backupAutoCheck, "settings-backup-automatically", #selector(switchClicked(_:))),
+            (backupBeforeCheck, "settings-backup-before-saving", #selector(switchClicked(_:))),
+            (rotateCheck, "settings-rotate-backups", #selector(switchClicked(_:))),
         ]
         for (box, id, action) in boxes {
             box.setAX(id)
@@ -71,7 +72,22 @@ extension WorkspaceSettingsWindowController {
         startCueLineRows = [openLine, closeLine]
         for row in startCueLineRows { row.topPadding = -3 }
         rule()
-        grid.addRow(with: [label("settings.general.autosave"), autosaveField, unit()])
+        grid.addRow(with: [autosaveCheck])
+        rule()
+        grid.addRow(with: [backupAutoCheck])
+        let backupAutoNote = grid.addRow(with: [note("settings.general.backupAuto.note")])
+        backupAutoNote.topPadding = -4
+        revealBackupsButton.setAX("settings-reveal-backups")
+        revealBackupsButton.bezelStyle = .rounded
+        revealBackupsButton.target = self
+        revealBackupsButton.action = #selector(revealBackupsClicked)
+        backupsSizeLabel.setAX("settings-backups-size")
+        backupsSizeLabel.textColor = .secondaryLabelColor
+        grid.addRow(with: [revealBackupsButton, backupsSizeLabel])
+        grid.addRow(with: [backupBeforeCheck])
+        grid.addRow(with: [rotateCheck])
+        let rotateNote = grid.addRow(with: [note("settings.general.rotate.note")])
+        rotateNote.topPadding = -4
         rule()
         grid.addRow(with: [autoNumberCheck, autoNumberField])
         grid.addRow(with: [autoLoadCheck])
@@ -92,7 +108,8 @@ extension WorkspaceSettingsWindowController {
         }
         grid.addRow(with: [label("settings.general.rowSize"), sizes])
         // A rule and the note run the whole width: their cells are merged once every column exists.
-        for row in rules + [noteRow, openNote, openLine, closeLine] {
+        let notes = [backupAutoNote, rotateNote]
+        for row in rules + notes + [noteRow, openNote, openLine, closeLine] {
             row.mergeCells(in: NSRange(location: 0, length: grid.numberOfColumns))
         }
         return grid
@@ -114,6 +131,10 @@ extension WorkspaceSettingsWindowController {
         case autoNumberCheck: return .autoNumberNewCues
         case lockPlayheadCheck: return .lockPlayhead
         case copyMediaCheck: return .copyMediaOnAdd
+        case autosaveCheck: return .autosave
+        case backupAutoCheck: return .backupAutomatically
+        case backupBeforeCheck: return .backupBeforeSaving
+        case rotateCheck: return .rotateBackups
         default: return nil
         }
     }
@@ -121,7 +142,8 @@ extension WorkspaceSettingsWindowController {
     func renderSwitches() {
         for (box, item) in [
             (keyUpCheck, WorkspaceSwitch.goNeedsKeyUp), (autoNumberCheck, .autoNumberNewCues),
-            (lockPlayheadCheck, .lockPlayhead),
+            (lockPlayheadCheck, .lockPlayhead), (autosaveCheck, .autosave), (backupAutoCheck, .backupAutomatically),
+            (backupBeforeCheck, .backupBeforeSaving), (rotateCheck, .rotateBackups),
         ] {
             let on = model.isOn(item)
             drawBox(box, on)
@@ -134,6 +156,21 @@ extension WorkspaceSettingsWindowController {
         copyMediaCheck.isEnabled = copy != nil && !model.store.showMode
         renderAutoLoad()
         renderRowSize()
+        renderBackups()
+    }
+
+    /// The reveal button and the size of the backups folder beside it; nothing to reveal until the
+    /// workspace has been saved once.
+    func renderBackups() {
+        revealBackupsButton.isEnabled = model.showFileURL != nil
+        backupsSizeLabel.stringValue = String(format: loc("settings.general.backupsSize"), model.backupsSizeText)
+        backupsSizeLabel.isHidden = model.showFileURL == nil
+    }
+
+    @objc private func revealBackupsClicked() {
+        guard let folder = model.backupsFolder, let file = model.showFileURL else { return }
+        // The folder when one exists, else the show file in its own folder.
+        revealInFinder([FileManager.default.fileExists(atPath: folder.path) ? folder : file])
     }
 
     /// The display size the show has, shown by the one radio button that is on (what was clicked and not
@@ -296,15 +333,6 @@ extension WorkspaceSettingsModel {
         guard case .failure(let e) = await store.send(command: command) else { return true }
         message = e.detailText
         return false
-    }
-
-    static let autosaveRange = 5.0...3600.0
-
-    var autosaveInterval: Double? { store.model?.settings["autosave_interval"]?.doubleValue }
-
-    @discardableResult
-    func setAutosaveInterval(_ text: String) async -> Bool {
-        await setNumber("autosave_interval", text, Self.autosaveRange)
     }
 
     static let autoNumberStepRange = 0.001...1_000_000.0

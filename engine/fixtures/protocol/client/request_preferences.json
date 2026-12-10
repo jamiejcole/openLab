@@ -2,6 +2,6 @@
   "type": "request",
   "id": 68,
   "request": {
-    "type": "backup_keep"
+    "type": "preferences"
   }
 }

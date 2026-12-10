@@ -1,40 +1,58 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Rolling timestamped backups (NFR-06).
+//! Timestamped backups beside the show file (NFR-06): `<name> backups` next to `<name>.openlab`,
+//! made before a save replaces the file and at each autosave, thinned by rotation.
 
+use std::ffi::OsString;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
 use openlab_core::{
-    MAX_SHOW_FILE_BYTES, WorkspaceId, backup_file_name, parse_backup_name, select_backups_to_delete,
+    MAX_SHOW_FILE_BYTES, Workspace, backup_file_name, parse_backup_name, save_show,
+    select_backups_to_rotate,
 };
 
 use super::atomic::{split_tmp_name, write_new};
 use super::files::{read_bytes, regular_file_or_absent};
-use super::{AppDirs, PersistError};
+use super::PersistError;
 
 #[derive(Debug, Default)]
 pub(crate) struct Rotation {
-    /// Old backups removed to stay within the limit.
+    /// Old backups removed.
     pub deleted: usize,
-    /// Old backups that could not be removed; they are retried on the next save.
+    /// Old backups that could not be removed; they are retried on the next backup.
     pub delete_failures: Vec<String>,
 }
 
-/// Copies the current contents of `show_path` into the workspace's backup folder, named for
-/// `now_ms`. Does nothing if `keep` is 0 (backups off) or the show file does not exist yet. A
-/// show file that cannot be read is an error. Rotation is separate: see [`rotate`].
-pub fn backup_existing(
-    dirs: &AppDirs,
-    workspace: WorkspaceId,
-    show_path: &Path,
-    now_ms: i64,
-    keep: u32,
-) -> Result<Option<PathBuf>, PersistError> {
-    if keep == 0 {
-        return Ok(None);
-    }
+/// The folder a show file's backups go in: `<name> backups` beside it, where `<name>` is the
+/// file's name without its extension. `None` for a path with no folder or file name to build it
+/// from.
+pub fn backups_dir(show_path: &Path) -> Option<PathBuf> {
+    let stem = show_path.file_stem()?;
+    let mut name = OsString::from(stem);
+    name.push(" backups");
+    Some(show_path.parent()?.join(name))
+}
+
+/// Writes `bytes` as a new backup of `show_path`, named for `now_ms`. No backup ever replaces
+/// another: two in the same millisecond get consecutive names (all 1000 taken is a failed
+/// backup, which the caller reports and goes on without). Rotation is separate: see [`rotate`].
+fn write_backup(show_path: &Path, bytes: &[u8], now_ms: i64) -> Result<PathBuf, PersistError> {
+    let dir = backups_dir(show_path).ok_or_else(|| PersistError::Io {
+        op: "name the backups folder of",
+        path: show_path.to_path_buf(),
+        source: io::Error::new(io::ErrorKind::InvalidInput, "the path has no file name"),
+    })?;
+    fs::create_dir_all(&dir).map_err(PersistError::io("create", &dir))?;
+    let names = (0..1000).map(|n| dir.join(backup_file_name(now_ms.saturating_add(n))));
+    write_new(names, bytes)
+}
+
+/// Copies the current contents of `show_path` into its backups folder, named for `now_ms`: the
+/// backup before a save. `None` when the show file does not exist yet (nothing to protect). A
+/// show file that cannot be read is an error.
+pub fn backup_existing(show_path: &Path, now_ms: i64) -> Result<Option<PathBuf>, PersistError> {
     // Checked before opening: opening a FIFO for reading blocks for ever, and the document
     // worker would stop saving for the rest of the show.
     if !regular_file_or_absent(show_path)? {
@@ -47,29 +65,32 @@ pub fn backup_existing(
         }
         Err(e) => return Err(e),
     };
-    let dir = dirs.backups_dir(workspace, show_path);
-    fs::create_dir_all(&dir).map_err(PersistError::io("create", &dir))?;
-    // Two saves in the same millisecond must not overwrite each other's backup, and no backup
-    // ever replaces another: the next free millisecond's name is taken (all of them taken is
-    // a failed backup, which the save reports and goes on without).
-    let names = (0..1000).map(|n| dir.join(backup_file_name(now_ms.saturating_add(n))));
-    write_new(names, &bytes).map(Some)
+    write_backup(show_path, &bytes, now_ms).map(Some)
 }
 
-/// Deletes all but the `keep` newest backups of `workspace`, and the temp files a crash left
-/// behind. "Newest" is the time in the file name, never the file's modification time, which a
-/// clock step backwards would turn upside down. A temp file goes when its backup name is not
-/// newer than the newest finished backup: one for a later time may be another instance's write
-/// in progress. Files in the folder that are neither are left alone. Never fails: what could not
-/// be removed is reported.
-pub(crate) fn rotate(
-    dirs: &AppDirs,
-    workspace: WorkspaceId,
+/// Writes `workspace` as it is now into the backups folder of `show_path`: the backup an
+/// autosave makes. Like a save it serialises and checks the text loads back, so a workspace
+/// that would not load is never written.
+pub fn backup_workspace(
     show_path: &Path,
-    keep: u32,
-) -> Rotation {
-    let dir = dirs.backups_dir(workspace, show_path);
+    workspace: &Workspace,
+    now_ms: i64,
+) -> Result<PathBuf, PersistError> {
+    let text = save_show(workspace)?;
+    write_backup(show_path, text.as_bytes(), now_ms)
+}
+
+/// Thins the backups of `show_path` as of `now_ms` ([`select_backups_to_rotate`]) and removes
+/// the temp files a crash left behind. "Newest" is the time in the file name, never the file's
+/// modification time, which a clock step backwards would turn upside down. A temp file goes
+/// when its backup name is not newer than the newest finished backup: one for a later time may
+/// be another instance's write in progress. Files in the folder that are neither are left
+/// alone. Never fails: what could not be removed is reported.
+pub(crate) fn rotate(show_path: &Path, now_ms: i64) -> Rotation {
     let mut outcome = Rotation::default();
+    let Some(dir) = backups_dir(show_path) else {
+        return outcome;
+    };
     let Ok(entries) = fs::read_dir(&dir) else {
         return outcome;
     };
@@ -78,7 +99,7 @@ pub(crate) fn rotate(
         .filter_map(|e| e.ok()?.file_name().into_string().ok())
         .collect();
     let newest = names.iter().filter_map(|n| parse_backup_name(n)).max();
-    let mut doomed = select_backups_to_delete(&names, keep as usize);
+    let mut doomed = select_backups_to_rotate(&names, now_ms);
     if let Some(newest) = newest {
         doomed.extend(
             names

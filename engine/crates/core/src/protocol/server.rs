@@ -281,9 +281,13 @@ pub enum ResultData {
     /// `runtime` change the action made has a `seq` up to this one, so a client that has applied
     /// `seq` sees everything the action did (the broadcast can reach it after this result).
     Transport { seq: u64 },
-    /// Answer to `backup_keep` and `set_backup_keep`: how many backups of each workspace are kept.
-    BackupKeep { count: u32 },
-    /// Answer to `osc_state` and `set_osc_port`: the port OSC listens on (the one in use while
+    /// Answer to `preferences` and `set_preferences`: the app preferences.
+    Preferences {
+        autosave_interval: u32,
+        log_level: u8,
+        duplicate_osc_ms: u32,
+    },
+    /// Answer to `osc_state`: the port the workspace's OSC listens on (the one in use while
     /// `open`, else the one asked for), whether its sockets are open, and why the last start or
     /// change failed (absent: no failure).
     Osc {

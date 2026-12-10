@@ -1654,7 +1654,7 @@ fn any_settings() -> impl Strategy<Value = WorkspaceSettings> {
         }
     });
     (
-        (num(0.0..=10.0), num(0.0..=60.0), num(5.0..=3600.0)),
+        (num(0.0..=10.0), num(0.0..=60.0)),
         any_access(),
         hotkeys,
         (
@@ -1673,7 +1673,7 @@ fn any_settings() -> impl Strategy<Value = WorkspaceSettings> {
     )
         .prop_map(
             |(
-                (min_go_interval, panic_duration, autosave_interval),
+                (min_go_interval, panic_duration),
                 osc_access,
                 hotkeys,
                 (
@@ -1693,7 +1693,6 @@ fn any_settings() -> impl Strategy<Value = WorkspaceSettings> {
                 WorkspaceSettings {
                     min_go_interval,
                     panic_duration,
-                    autosave_interval,
                     osc_access,
                     // The levels above are anywhere in range, so the limits are the widest default.
                     output_max_db: 12.0,
@@ -1704,6 +1703,12 @@ fn any_settings() -> impl Strategy<Value = WorkspaceSettings> {
                     auto_number_new_cues,
                     lock_playhead,
                     go_needs_key_up,
+                    autosave: true,
+                    backup_automatically: true,
+                    backup_before_saving: true,
+                    rotate_backups: true,
+                    osc_port: 53000,
+                    active_cues_newest_top: false,
                     osc_enabled,
                     copy_media_on_add,
                     log_osc_in,
@@ -2429,6 +2434,12 @@ fn a_file_without_the_basics_and_triggers_keys_loads_with_their_defaults() {
         "auto_number_new_cues",
         "lock_playhead",
         "go_needs_key_up",
+        "autosave",
+        "backup_automatically",
+        "backup_before_saving",
+        "rotate_backups",
+        "osc_port",
+        "active_cues_newest_top",
         "osc_enabled",
         "copy_media_on_add",
         "log_osc_in",
@@ -2459,6 +2470,12 @@ fn a_file_without_the_basics_and_triggers_keys_loads_with_their_defaults() {
     assert!(settings.auto_number_new_cues && settings.lock_playhead && settings.osc_enabled);
     assert!(settings.copy_media_on_add);
     assert!(!settings.go_needs_key_up);
+    // Autosave, both kinds of backup and rotation are on, OSC listens on the app-wide port and
+    // Active Cues puts the newest at the bottom in a file that never said.
+    assert!(settings.autosave && settings.backup_automatically);
+    assert!(settings.backup_before_saving && settings.rotate_backups);
+    assert_eq!(settings.osc_port, 53000);
+    assert!(!settings.active_cues_newest_top);
     // The show log records no OSC in or out until the operator asks (QLab starts with them off).
     assert!(!settings.log_osc_in && !settings.log_osc_out);
     assert_eq!(settings.cue_list_row_size, RowSize::Medium);

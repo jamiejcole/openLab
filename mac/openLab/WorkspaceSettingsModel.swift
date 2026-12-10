@@ -52,6 +52,8 @@ final class WorkspaceSettingsModel: ObservableObject {
     @Published var oscListening: OscListening?
     /// This Mac's IPv4 addresses, read when the page is shown (`localAddresses`).
     @Published var addresses: [String] = []
+    /// Bytes in this workspace's backups folder, read again with the rest.
+    @Published var backupsSize: Int64 = 0
     /// Where the addresses come from (a test gives its own).
     var localAddresses: () -> [String] = { LocalAddresses.ipv4() }
 
@@ -99,6 +101,7 @@ final class WorkspaceSettingsModel: ObservableObject {
     /// Reads the device list and the patch mappings again.
     func refresh() async {
         await refreshOsc()
+        await refreshBackupsSize()
         switch await store.listDevices() {
         case .success(let ok):
             if case .devices(let list, _)? = ok.data {
@@ -266,7 +269,7 @@ final class WorkspaceSettingsModel: ObservableObject {
         var newCuesAutoLoad: Bool?
         var switches: [WorkspaceSwitch: Bool]
         var autoNumberStep: Double?
-        var autosaveInterval: Double?
+        var backupsSize: Int64
         var rowSize: RowSize
         var openCue: StartCueState
         var closeCue: StartCueState
@@ -282,7 +285,7 @@ final class WorkspaceSettingsModel: ObservableObject {
             keyRefusal: keyRefusal, oscListening: oscListening, addresses: addresses, newCuesAutoLoad: newCuesAutoLoad,
             switches: Dictionary(
                 uniqueKeysWithValues: WorkspaceSwitch.allCases.compactMap { item in isOn(item).map { (item, $0) } }),
-            autoNumberStep: autoNumberStep, autosaveInterval: autosaveInterval, rowSize: store.cueListRowSize,
+            autoNumberStep: autoNumberStep, backupsSize: backupsSize, rowSize: store.cueListRowSize,
             openCue: store.startCue(.open), closeCue: store.startCue(.close),
             startCueNumbers: StartCue.allCases.map(store.startCueNumber), showMode: store.showMode)
     }

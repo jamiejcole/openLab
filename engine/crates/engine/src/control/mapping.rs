@@ -5,8 +5,10 @@
 //! on the device the mixer uses, each patch on the device's first outputs, as QLab does. An
 //! operator's mapping is never touched.
 
-use openlab_core::protocol::{DeviceEntry, ErrorBody, ErrorCode, LogLevel, RequestId};
+use openlab_core::protocol::{DeviceEntry, ErrorBody, ErrorCode, LogLevel, RequestId, ResultData};
 use openlab_core::{CueId, CueState, Input, PatchId, PatchMapping, SampleTime};
+
+use std::time::Duration;
 
 use super::inbox::reply;
 use super::{Backend, Control, DocCx, DocId, Engine, Flow, ReplyTx, failed, ok};
@@ -436,50 +438,53 @@ impl Engine {
         Ok(())
     }
 
-    /// `set_backup_keep`: how many backups of each workspace later saves keep.
-    pub(super) fn set_backup_keep(&mut self, count: u32) -> Result<u32, ErrorBody> {
+    /// The app preferences, for `preferences`.
+    pub(super) fn preferences(&self) -> ResultData {
+        let machine = &self.config.machine;
+        ResultData::Preferences {
+            autosave_interval: machine.autosave_interval,
+            log_level: machine.log_level,
+            duplicate_osc_ms: machine.duplicate_osc_ms,
+        }
+    }
+
+    /// `set_preferences`: every value is checked before any is applied, so a refusal changes
+    /// nothing; the choice is kept for the next start.
+    pub(super) fn set_preferences(
+        &mut self,
+        autosave_interval: Option<u32>,
+        log_level: Option<u8>,
+        duplicate_osc_ms: Option<u32>,
+    ) -> Result<ResultData, ErrorBody> {
         self.require_saveable()?;
-        self.config
-            .machine
-            .set_backup_keep(count)
-            .map_err(|why| ErrorBody::new(ErrorCode::BadRequest, why))?;
+        let mut next = self.config.machine.clone();
+        for refusal in [
+            autosave_interval.map(|v| next.set_autosave_interval(v)),
+            log_level.map(|v| next.set_log_level(v)),
+            duplicate_osc_ms.map(|v| next.set_duplicate_osc_ms(v)),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            refusal.map_err(|why| ErrorBody::new(ErrorCode::BadRequest, why))?;
+        }
+        self.config.machine = next;
+        if let Some(osc) = &self.config.osc {
+            osc.set_duplicate_window(Duration::from_millis(u64::from(
+                self.config.machine.duplicate_osc_ms,
+            )));
+        }
         self.save_machine();
         self.log(
             LogLevel::Info,
-            format!("{count} backups of each workspace will be kept"),
+            format!(
+                "preferences: autosave after {} s quiet, log level {}, duplicate OSC window {} ms",
+                self.config.machine.autosave_interval,
+                self.config.machine.log_level,
+                self.config.machine.duplicate_osc_ms
+            ),
         );
-        Ok(count)
-    }
-
-    /// The OSC server's state, for `osc_state`.
-    pub(super) fn osc_state(&self) -> Option<crate::net::OscState> {
-        self.config.osc.as_ref().map(|osc| osc.state())
-    }
-
-    /// `set_osc_port`: opens the new port first and keeps the old one if that fails; the choice is
-    /// kept for the next start.
-    pub(super) fn set_osc_port(&mut self, port: u16) -> Result<crate::net::OscState, ErrorBody> {
-        let Some(osc) = self.config.osc.clone() else {
-            return Err(ErrorBody::new(ErrorCode::Unsupported, "OSC is not running"));
-        };
-        if port == 0 {
-            return Err(ErrorBody::new(
-                ErrorCode::BadRequest,
-                "an OSC port is a number from 1 to 65535",
-            ));
-        }
-        self.require_saveable()?;
-        let state = osc.set_port(port).map_err(|why| {
-            self.log(LogLevel::Warn, format!("OSC port {port}: {why}"));
-            ErrorBody::new(ErrorCode::Io, why)
-        })?;
-        self.config
-            .machine
-            .set_osc_port(port)
-            .map_err(|why| ErrorBody::new(ErrorCode::BadRequest, why))?;
-        self.save_machine();
-        self.log(LogLevel::Info, format!("OSC listens on port {port}"));
-        Ok(state)
+        Ok(self.preferences())
     }
 
     /// Refuses an operator's change to the machine settings that could not be kept: they would

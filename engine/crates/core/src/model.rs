@@ -126,7 +126,6 @@ impl Workspace {
             settings: WorkspaceSettings {
                 min_go_interval: 0.0,
                 panic_duration: 1.0,
-                autosave_interval: 30.0,
                 osc_access: OscAccess::default(),
                 output_max_db: DEFAULT_OUTPUT_MAX_DB,
                 output_min_db: DEFAULT_OUTPUT_MIN_DB,
@@ -136,6 +135,12 @@ impl Workspace {
                 auto_number_new_cues: true,
                 lock_playhead: true,
                 go_needs_key_up: false,
+                autosave: true,
+                backup_automatically: true,
+                backup_before_saving: true,
+                rotate_backups: true,
+                osc_port: DEFAULT_OSC_PORT,
+                active_cues_newest_top: false,
                 osc_enabled: true,
                 copy_media_on_add: true,
                 log_osc_in: false,
@@ -370,8 +375,6 @@ pub struct WorkspaceSettings {
     pub min_go_interval: f64,
     /// Panic fade-out time (PB-03), 0 to 60 s.
     pub panic_duration: f64,
-    /// Autosave period while dirty (NFR-05), 5 s to 1 h.
-    pub autosave_interval: f64,
     /// Who may do what over OSC (NET-02): the passcode table with each passcode's rights.
     pub osc_access: OscAccess,
     /// Highest level any fader in the workspace may hold, -30 to +12 dB (PB-11).
@@ -397,6 +400,33 @@ pub struct WorkspaceSettings {
     /// (manual p. 100). Absent in a file: off. The engine only stores it; the app acts on it.
     #[serde(default)]
     pub go_needs_key_up: bool,
+    /// Whether this workspace is autosaved (QLab 5, Workspace Settings, General; manual pp.
+    /// 99-102). The interval is the app's, not the workspace's. Absent in a file: on.
+    #[serde(default = "default_true")]
+    pub autosave: bool,
+    /// Whether each autosave of a saved workspace also leaves a timestamped copy in its backups
+    /// folder (manual p. 100). Absent in a file: on.
+    #[serde(default = "default_true")]
+    pub backup_automatically: bool,
+    /// Whether a save first copies the file it replaces into the backups folder (manual p. 100).
+    /// Absent in a file: on.
+    #[serde(default = "default_true")]
+    pub backup_before_saving: bool,
+    /// Whether making a backup also thins the folder: the newest 20 of the last hour, then one
+    /// per hour for a day, then one per day (manual pp. 100-101). Off deletes nothing. Absent in
+    /// a file: on.
+    #[serde(default = "default_true")]
+    pub rotate_backups: bool,
+    /// The port this workspace listens on for OSC, UDP and TCP (QLab 5, Network; manual pp.
+    /// 111-113). 53000 is the app-wide port every workspace answers on, so only another value
+    /// opens a listener of its own. Absent in a file: 53000.
+    #[serde(default = "default_osc_port")]
+    pub osc_port: u16,
+    /// Whether the Active Cues tab lists the newest cue at the top (QLab 5, Workspace Settings,
+    /// General, Display; manual p. 102). Absent in a file: off (newest at the bottom). The
+    /// engine only stores it; the app acts on it.
+    #[serde(default)]
+    pub active_cues_newest_top: bool,
     /// Whether OSC may reach this workspace at all (QLab 5, Network, OSC Access; manual p. 112).
     /// Off: every OSC message to it is refused with `denied`, whoever the peer, and peers
     /// connected before lose their rights. Absent in a file: on.
@@ -452,6 +482,13 @@ pub enum RowSize {
 
 fn default_true() -> bool {
     true
+}
+
+/// The app-wide OSC port, which a workspace without a port of its own answers on.
+pub const DEFAULT_OSC_PORT: u16 = 53000;
+
+fn default_osc_port() -> u16 {
+    DEFAULT_OSC_PORT
 }
 
 impl WorkspaceSettings {

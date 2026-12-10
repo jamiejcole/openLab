@@ -2,7 +2,7 @@
 
 //! Per-machine settings (WS-06, WS-07, AUD-21): what belongs to this computer and never travels
 //! with a show file: the mapping of each workspace's logical patches to physical audio devices,
-//! each device's buffer size, and the backup count. Text in, text out; the engine reads and writes
+//! each device's buffer size, and the app preferences (autosave interval, log level, duplicate OSC interval). Text in, text out; the engine reads and writes
 //! `<app-support>/openLab/settings.json`.
 
 use std::collections::BTreeMap;
@@ -10,7 +10,6 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::backup::{DEFAULT_BACKUP_KEEP, MAX_BACKUP_KEEP};
 use crate::cue::MAX_CUE_OUTPUTS;
 use crate::model::{OutputPatch, PatchId, RouteId, WorkspaceId};
 
@@ -29,6 +28,18 @@ pub const MAX_BUFFER_FRAMES: u32 = 1024;
 pub const DEFAULT_BUFFER_FRAMES: u32 = 512;
 /// Devices with a buffer size kept; more in a file are dropped.
 const MAX_BUFFER_ENTRIES: usize = 256;
+
+/// The autosave interval preference, in seconds (QLab 5, Preferences, General; manual pp.
+/// 85-87, 99-102): the shortest, the longest and the default.
+pub const MIN_AUTOSAVE_SECS: u32 = 5;
+pub const MAX_AUTOSAVE_SECS: u32 = 600;
+pub const DEFAULT_AUTOSAVE_SECS: u32 = 30;
+/// The debug log level preference: 0 (the show log as it is) to 3 (the most detail).
+pub const MAX_LOG_LEVEL: u8 = 3;
+/// The duplicate OSC message window preference, in milliseconds (assumed range: the manual
+/// names no limits). 0 drops nothing.
+pub const MAX_DUPLICATE_OSC_MS: u32 = 1000;
+pub const DEFAULT_DUPLICATE_OSC_MS: u32 = 100;
 
 /// What a patch on the system output whose Mac has no default output device resolves to (a
 /// device no layer lists, so it is missing).
@@ -133,17 +144,22 @@ fn display_choice_problem(mapping: &DisplayChoice) -> Option<&'static str> {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MachineSettings {
     pub settings_version: u32,
-    /// Backups kept per workspace; 0 turns backups off (NFR-06).
-    #[serde(default = "default_backup_keep")]
-    pub backup_keep: u32,
+    /// Seconds a workspace must stay unedited before it is autosaved (NFR-05), the same for
+    /// every open workspace: [`MIN_AUTOSAVE_SECS`] to [`MAX_AUTOSAVE_SECS`].
+    #[serde(default = "default_autosave_secs")]
+    pub autosave_interval: u32,
+    /// How much the show log says about what the engine does: 0 (the default) to
+    /// [`MAX_LOG_LEVEL`]. Read at start and changed while running.
+    #[serde(default)]
+    pub log_level: u8,
+    /// An identical OSC message from the same peer closer than this many milliseconds to the
+    /// last is dropped (0 to [`MAX_DUPLICATE_OSC_MS`]).
+    #[serde(default = "default_duplicate_osc_ms")]
+    pub duplicate_osc_ms: u32,
     /// The output device the engine opens at start, by the name `list_devices` gives
     /// (`set_output_device`). None: the system default device.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output_device: Option<String>,
-    /// The port OSC listens on (UDP and TCP), set on the OSC settings page; absent: 53000.
-    /// 1 to 65535.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub osc_port: Option<u16>,
     /// Frames per callback asked of each output device, by name ([`MIN_BUFFER_FRAMES`] to
     /// [`MAX_BUFFER_FRAMES`]); a device not here is asked for [`DEFAULT_BUFFER_FRAMES`].
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -157,17 +173,22 @@ pub struct MachineSettings {
     pub extra: BTreeMap<String, serde_json::Value>,
 }
 
-fn default_backup_keep() -> u32 {
-    DEFAULT_BACKUP_KEEP
+fn default_autosave_secs() -> u32 {
+    DEFAULT_AUTOSAVE_SECS
+}
+
+fn default_duplicate_osc_ms() -> u32 {
+    DEFAULT_DUPLICATE_OSC_MS
 }
 
 impl Default for MachineSettings {
     fn default() -> Self {
         Self {
             settings_version: SETTINGS_VERSION,
-            backup_keep: DEFAULT_BACKUP_KEEP,
+            autosave_interval: DEFAULT_AUTOSAVE_SECS,
+            log_level: 0,
+            duplicate_osc_ms: DEFAULT_DUPLICATE_OSC_MS,
             output_device: None,
-            osc_port: None,
             buffer_frames: BTreeMap::new(),
             workspaces: BTreeMap::new(),
             extra: BTreeMap::new(),
@@ -215,14 +236,30 @@ pub fn load_settings(text: &str) -> LoadedSettings {
         object.remove("output_device");
         warnings.push("output device is not a name; using the system default".to_owned());
     }
-    // Likewise an OSC port that is not a port number drops only itself.
-    if let Some(object) = value.as_object_mut()
-        && object
-            .get("osc_port")
-            .is_some_and(|v| !v.as_u64().is_some_and(|p| (1..=65535).contains(&p)))
-    {
-        object.remove("osc_port");
-        warnings.push("OSC port is not a port number; using 53000".to_owned());
+    // Likewise a preference that is not a number in its range drops only itself.
+    for (key, lo, hi, what) in [
+        (
+            "autosave_interval",
+            u64::from(MIN_AUTOSAVE_SECS),
+            u64::from(MAX_AUTOSAVE_SECS),
+            "autosave interval",
+        ),
+        ("log_level", 0, u64::from(MAX_LOG_LEVEL), "log level"),
+        (
+            "duplicate_osc_ms",
+            0,
+            u64::from(MAX_DUPLICATE_OSC_MS),
+            "duplicate OSC interval",
+        ),
+    ] {
+        if let Some(object) = value.as_object_mut()
+            && object
+                .get(key)
+                .is_some_and(|v| !v.as_u64().is_some_and(|n| (lo..=hi).contains(&n)))
+        {
+            object.remove(key);
+            warnings.push(format!("the {what} is not a number from {lo} to {hi}; using the default"));
+        }
     }
     // Likewise a buffer size that is not a frame count drops only itself.
     if let Some(sizes) = value
@@ -265,13 +302,9 @@ fn sanitise(settings: &mut MachineSettings, warnings: &mut Vec<String>) {
     settings.settings_version = SETTINGS_VERSION;
     // Written by an earlier build; recent files are app-side now (WS-08).
     settings.extra.remove("recent_files");
-    if settings.backup_keep > MAX_BACKUP_KEEP {
-        warnings.push(format!(
-            "backup count {} is too large; using {MAX_BACKUP_KEEP}",
-            settings.backup_keep
-        ));
-        settings.backup_keep = MAX_BACKUP_KEEP;
-    }
+    // Backups and the OSC port are per workspace now, in the show file.
+    settings.extra.remove("backup_keep");
+    settings.extra.remove("osc_port");
     if settings
         .output_device
         .as_ref()
@@ -405,22 +438,36 @@ impl MachineSettings {
             .get(&patch.to_string())
     }
 
-    /// Keeps `count` backups per workspace (0 turns them off). Refuses more than
-    /// [`MAX_BACKUP_KEEP`] and changes nothing.
-    pub fn set_backup_keep(&mut self, count: u32) -> Result<(), String> {
-        if count > MAX_BACKUP_KEEP {
-            return Err(format!("at most {MAX_BACKUP_KEEP} backups can be kept"));
+    /// Sets the autosave interval in seconds. Refuses a value outside
+    /// [`MIN_AUTOSAVE_SECS`]..=[`MAX_AUTOSAVE_SECS`], naming the range, and changes nothing.
+    pub fn set_autosave_interval(&mut self, secs: u32) -> Result<(), String> {
+        if !(MIN_AUTOSAVE_SECS..=MAX_AUTOSAVE_SECS).contains(&secs) {
+            return Err(format!(
+                "the autosave interval is from {MIN_AUTOSAVE_SECS} to {MAX_AUTOSAVE_SECS} seconds"
+            ));
         }
-        self.backup_keep = count;
+        self.autosave_interval = secs;
         Ok(())
     }
 
-    /// Sets the port OSC listens on from the next engine start. Refuses 0 and changes nothing.
-    pub fn set_osc_port(&mut self, port: u16) -> Result<(), String> {
-        if port == 0 {
-            return Err("an OSC port is a number from 1 to 65535".into());
+    /// Sets the debug log level. Refuses a level above [`MAX_LOG_LEVEL`] and changes nothing.
+    pub fn set_log_level(&mut self, level: u8) -> Result<(), String> {
+        if level > MAX_LOG_LEVEL {
+            return Err(format!("the log level is from 0 to {MAX_LOG_LEVEL}"));
         }
-        self.osc_port = Some(port);
+        self.log_level = level;
+        Ok(())
+    }
+
+    /// Sets the duplicate OSC window in milliseconds. Refuses more than
+    /// [`MAX_DUPLICATE_OSC_MS`] and changes nothing.
+    pub fn set_duplicate_osc_ms(&mut self, ms: u32) -> Result<(), String> {
+        if ms > MAX_DUPLICATE_OSC_MS {
+            return Err(format!(
+                "the duplicate message interval is from 0 to {MAX_DUPLICATE_OSC_MS} milliseconds"
+            ));
+        }
+        self.duplicate_osc_ms = ms;
         Ok(())
     }
 
@@ -705,18 +752,55 @@ mod tests {
     }
 
     #[test]
-    fn an_osc_port_that_is_not_a_port_number_is_dropped_with_a_warning() {
-        for bad in ["0", "70000", "\"x\"", "-1", "1.5"] {
+    fn a_preference_that_is_not_in_its_range_is_dropped_with_a_warning() {
+        for (key, bad) in [
+            ("autosave_interval", "4"),
+            ("autosave_interval", "601"),
+            ("autosave_interval", "\"x\""),
+            ("autosave_interval", "1.5"),
+            ("log_level", "4"),
+            ("log_level", "-1"),
+            ("duplicate_osc_ms", "1001"),
+        ] {
             let loaded = load_settings(&format!(
-                r#"{{"settings_version": 1, "backup_keep": 4, "osc_port": {bad}}}"#
+                r#"{{"settings_version": 1, "{key}": {bad}}}"#
             ));
-            assert_eq!(loaded.settings.osc_port, None, "{bad}");
-            assert_eq!(loaded.warnings.len(), 1, "{bad}: {:?}", loaded.warnings);
-            assert_eq!(loaded.settings.backup_keep, 4, "{bad}");
+            assert_eq!(loaded.warnings.len(), 1, "{key} {bad}");
+            let fresh = MachineSettings::default();
+            assert_eq!(loaded.settings.autosave_interval, fresh.autosave_interval, "{key} {bad}");
+            assert_eq!(loaded.settings.duplicate_osc_ms, fresh.duplicate_osc_ms, "{key} {bad}");
         }
-        let loaded = load_settings(r#"{"settings_version": 1, "osc_port": 53100}"#);
-        assert_eq!(loaded.settings.osc_port, Some(53100));
+        let loaded = load_settings(
+            r#"{"settings_version": 1, "autosave_interval": 5, "log_level": 3, "duplicate_osc_ms": 0}"#,
+        );
         assert!(loaded.warnings.is_empty());
+        assert_eq!(
+            (loaded.settings.autosave_interval, loaded.settings.log_level, loaded.settings.duplicate_osc_ms),
+            (5, 3, 0)
+        );
+    }
+
+    #[test]
+    fn the_setters_refuse_a_value_out_of_range_and_name_the_range() {
+        let mut s = MachineSettings::default();
+        assert!(s.set_autosave_interval(4).unwrap_err().contains("5 to 600"));
+        assert!(s.set_autosave_interval(601).is_err());
+        assert!(s.set_log_level(4).unwrap_err().contains("0 to 3"));
+        assert!(s.set_duplicate_osc_ms(1001).unwrap_err().contains("0 to 1000"));
+        assert_eq!(s, MachineSettings::default(), "a refusal changes nothing");
+        s.set_autosave_interval(5).unwrap();
+        s.set_log_level(3).unwrap();
+        s.set_duplicate_osc_ms(0).unwrap();
+        assert_eq!((s.autosave_interval, s.log_level, s.duplicate_osc_ms), (5, 3, 0));
+    }
+
+    #[test]
+    fn the_retired_backup_count_and_osc_port_keys_are_ignored_and_dropped_on_rewrite() {
+        let loaded = load_settings(r#"{"settings_version": 1, "backup_keep": 4, "osc_port": 53100}"#);
+        assert!(loaded.warnings.is_empty());
+        assert_eq!(loaded.settings, MachineSettings::default());
+        let out = save_settings(&loaded.settings).unwrap();
+        assert!(!out.contains("backup_keep") && !out.contains("osc_port"), "{out}");
     }
 
     #[test]
@@ -745,7 +829,7 @@ mod tests {
     #[test]
     fn round_trip() {
         let mut settings = MachineSettings {
-            backup_keep: 7,
+            autosave_interval: 7,
             ..MachineSettings::default()
         };
         settings
@@ -792,7 +876,6 @@ mod tests {
         let loaded = load_settings(r#"{"settings_version": 1}"#);
         assert_eq!(loaded.settings, MachineSettings::default());
         assert!(loaded.warnings.is_empty());
-        assert_eq!(loaded.settings.backup_keep, 20);
     }
 
     #[test]
@@ -815,7 +898,7 @@ mod tests {
 
     #[test]
     fn newer_version_and_oversize_give_defaults() {
-        let loaded = load_settings(r#"{"settings_version": 99, "backup_keep": 3}"#);
+        let loaded = load_settings(r#"{"settings_version": 99, "autosave_interval": 9}"#);
         assert_eq!(loaded.settings, MachineSettings::default());
         assert_eq!(loaded.warnings.len(), 1);
         let huge = " ".repeat(MAX_SETTINGS_BYTES + 1);
@@ -833,7 +916,7 @@ mod tests {
         let good_ws = ws(1).to_string();
         let good_patch = pid(2).to_string();
         let text = format!(
-            r#"{{"settings_version": 1, "backup_keep": 5000, "workspaces": {{
+            r#"{{"settings_version": 1, "workspaces": {{
                 "{good_ws}": {{"patches": {{
                     "{good_patch}": {{"device": "A", "channels": [0, 1]}},
                     "nope": {{"device": "A", "channels": [0]}},
@@ -848,8 +931,7 @@ mod tests {
             p5 = pid(5)
         );
         let loaded = load_settings(&text);
-        assert_eq!(loaded.settings.backup_keep, MAX_BACKUP_KEEP);
-        assert_eq!(loaded.warnings.len(), 6, "{:?}", loaded.warnings);
+        assert_eq!(loaded.warnings.len(), 5, "{:?}", loaded.warnings);
         assert_eq!(loaded.settings.workspaces.len(), 1);
         assert_eq!(
             loaded.settings.workspaces[&good_ws]
@@ -1058,10 +1140,10 @@ mod tests {
     fn a_settings_file_with_the_retired_recent_files_key_still_loads() {
         // Recent files were kept here for a while and are now the app's (WS-08).
         let loaded = load_settings(
-            r#"{"settings_version": 1, "backup_keep": 7, "recent_files": ["/a.openlab", 1]}"#,
+            r#"{"settings_version": 1, "autosave_interval": 7, "recent_files": ["/a.openlab", 1]}"#,
         );
         assert!(loaded.warnings.is_empty());
-        assert_eq!(loaded.settings.backup_keep, 7);
+        assert_eq!(loaded.settings.autosave_interval, 7);
     }
 
     #[test]

@@ -99,10 +99,10 @@ func freeOscPort() -> UInt16 {
     }
 }
 
-/// NET-01: the OSC page of the workspace settings against the real engine with its OSC listeners
-/// open on a port of its own (its machine settings name one). Each test is a flow of the page: what
-/// it shows of the listening port, the switch that stops all OSC control, and a port that cannot
-/// be opened.
+/// NET-01: the OSC page of the workspace settings against the real engine with OSC listening (the
+/// app-wide listener on a port the system picks) and the workspace on a port of its own, which each
+/// test gives it through the page. Each test is a flow of the page: what it shows of the listening
+/// port, the switch that stops all OSC control, and a port that cannot be opened.
 @MainActor
 final class SettingsOscTests: XCTestCase {
     typealias H = CueListHarness
@@ -119,8 +119,7 @@ final class SettingsOscTests: XCTestCase {
 
     override func setUp() async throws {
         port = freeOscPort()
-        let settings = Data(#"{"settings_version":1,"osc_port":\#(port)}"#.utf8)
-        engine = try await TestEngine.start(settings: settings)
+        engine = try await TestEngine.start(osc: true)
     }
 
     override func tearDown() async throws { engine?.stop() }
@@ -132,6 +131,7 @@ final class SettingsOscTests: XCTestCase {
         addTeardownBlock { @MainActor in sc.close() }
         await sc.present().value
         sc.show(page: .osc)
+        try await commitPort(String(port), sc)
         return (rig, sc)
     }
 
@@ -157,6 +157,21 @@ final class SettingsOscTests: XCTestCase {
         defer { for fd in held { close(fd) } }
         let given = freeOscPort()
         XCTAssertFalse(((first + 1)...(first + 8)).contains(given), "\(given) is held for UDP")
+    }
+
+    /// Flow "Each workspace listens on its own OSC port": the port typed on the page is the
+    /// workspace's, kept in the show and open on both UDP and TCP; one outside 1 to 65535 is
+    /// refused with the range stated and the field returns to the port in force.
+    func testTheWorkspaceListensOnThePortTypedAndARefusedPortComesBack() async throws {
+        let (rig, sc) = try await open()
+        XCTAssertEqual(rig.store.model?.settings["osc_port"]?.doubleValue, Double(port))
+        XCTAssertNotNil(OscTcpClient(port: port))
+        for bad in ["0", "65536", "http", ""] {
+            try await commitPort(bad, sc)
+            XCTAssertEqual(sc.messageLabel.stringValue, loc("settings.osc.badPort"), bad)
+            XCTAssertEqual(sc.oscPortField.stringValue, String(port), "the field returns to the port in force")
+        }
+        XCTAssertEqual(rig.store.model?.settings["osc_port"]?.doubleValue, Double(port))
     }
 
     /// Checklist: OSC page → the listening port and whether it is open, this Mac's addresses and a
@@ -237,10 +252,10 @@ final class SettingsOscTests: XCTestCase {
         XCTAssertFalse(sc.window?.isVisible == true)
     }
 
-    /// Checklist: the listening port is changed to one in use → the page says the port could not be
-    /// opened and the old one is not left half open (it still serves, and the failed port has no
-    /// socket of ours).
-    func testAPortInUseIsRefusedWithItsReasonAndTheOldPortKeepsServing() async throws {
+    /// Flow "Port conflict is reported, not fatal": a port another program holds is kept as the
+    /// workspace's, the page says it could not be opened and why, the failed port has no socket of
+    /// the engine's, and a free port typed after it opens.
+    func testAPortInUseIsReportedWithItsReasonAndNothingElseIsAffected() async throws {
         let (_, sc) = try await open()
         // Another program holds a port (TCP only: the UDP bind that comes first must be undone).
         let busy = freeOscPort()
@@ -251,20 +266,20 @@ final class SettingsOscTests: XCTestCase {
         XCTAssertTrue(
             sc.oscPortStatus.stringValue.contains("could not be opened"),
             "the page says it could not be opened: \(sc.oscPortStatus.stringValue)")
+        await assertEventually("the old port is closed") { OscTcpClient(port: self.port) == nil }
         let udp = boundSocket(SOCK_DGRAM, busy, address: "127.0.0.1")
         XCTAssertNotNil(udp, "no UDP socket of the engine's is left on it")
         udp.map { _ = close($0) }
-        // The refusal names the port and says why in words about ports, never as a file error.
+        // Not a refusal of the edit: the page says why in words about ports.
+        XCTAssertEqual(sc.messageLabel.stringValue, "")
         XCTAssertEqual(
-            sc.messageLabel.stringValue, String(format: loc("error.osc.portBusy"), Int(busy), "it is already in use"))
-        XCTAssertEqual(sc.oscPortField.stringValue, String(port), "the field shows the port that listens")
-        XCTAssertNotNil(OscTcpClient(port: port), "the old port keeps serving")
-        let client = try XCTUnwrap(OscTcpClient(port: port))
-        client.send("/version")
-        XCTAssertNotNil(client.reply(), "and answers")
-        // A port that is not a number is refused without asking the engine.
-        try await commitPort("http", sc)
-        XCTAssertEqual(sc.messageLabel.stringValue, loc("settings.osc.badPort"))
-        XCTAssertEqual(sc.oscPortField.stringValue, String(port))
+            sc.oscPortStatus.stringValue,
+            String(format: loc("settings.osc.notOpen"), Int(busy), "it is already in use"))
+        XCTAssertEqual(sc.oscPortField.stringValue, String(busy))
+        // The next free port typed opens, and the status is plain again.
+        let free = freeOscPort()
+        try await commitPort(String(free), sc)
+        XCTAssertEqual(sc.oscPortStatus.stringValue, String(format: loc("settings.osc.open"), Int(free)))
+        XCTAssertNotNil(OscTcpClient(port: free))
     }
 }

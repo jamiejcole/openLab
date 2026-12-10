@@ -140,6 +140,14 @@ pub struct OscConfig {
     /// An identical message from the same peer within this long of the previous one is dropped
     /// (QLab does: about 100 ms; zero drops nothing).
     pub duplicate_window: Duration,
+    /// The window in milliseconds, shared by every listener of the server so a change (the
+    /// duplicate-message preference) reaches the running ones. A listener starts with
+    /// `duplicate_window` and follows this from the first change to it.
+    pub window_ms: Arc<AtomicU64>,
+    /// Serves only this workspace: the listener a workspace with a port of its own has. Its
+    /// un-prefixed messages reach this workspace alone, and it lists no other (`None`: the
+    /// app-wide listener, which serves every open workspace).
+    pub only_workspace: Option<WorkspaceId>,
     /// Refused connections are logged at most this often, with a count.
     pub refusal_log_interval: Duration,
     /// Dropped or malformed input is logged (once, with counts) this often, if there was any.
@@ -160,6 +168,10 @@ impl Default for OscConfig {
             tcp_idle_evict: Duration::from_secs(60),
             max_input_age: Duration::from_secs(2),
             duplicate_window: crate::osc::DUPLICATE_WINDOW,
+            window_ms: Arc::new(AtomicU64::new(
+                u64::try_from(crate::osc::DUPLICATE_WINDOW.as_millis()).unwrap_or(100),
+            )),
+            only_workspace: None,
             refusal_log_interval: Duration::from_secs(10),
             stats_log_interval: Duration::from_secs(10),
         }
@@ -320,6 +332,7 @@ pub fn start(
         reply_tx,
         counter: 0,
         waits: HashMap::new(),
+        window_seen: config.window_ms.load(Ordering::Relaxed),
         held: None,
         lagged: false,
         held_input: VecDeque::new(),
@@ -976,6 +989,8 @@ struct Actor {
     /// must not be applied before it, and one made before is dropped as stale once it is in),
     /// and so does input that may reach it. While the list is out, nothing is ready.
     waits: HashMap<RequestId, Wait>,
+    /// The shared duplicate window ([`OscConfig::window_ms`]) as last looked at.
+    window_seen: u64,
     /// The answer that came ahead of its `result` (a `snapshot` or `workspaces` message names no
     /// request; the `result` right after it on the channel does).
     held: Option<ServerMessage>,
@@ -1017,6 +1032,11 @@ impl Actor {
             return;
         }
         loop {
+            let window = self.config.window_ms.load(Ordering::Relaxed);
+            if window != self.window_seen {
+                self.window_seen = window;
+                self.osc.set_duplicate_window(Duration::from_millis(window));
+            }
             self.lagged = lagged.load(Ordering::Acquire);
             if self.waits.is_empty() && self.lagged {
                 // The copies missed broadcasts: the list, then every doc's snapshot. Cleared
@@ -1182,6 +1202,11 @@ impl Actor {
     /// control loop is gone.
     fn listed(&mut self, workspaces: &[WorkspaceInfo]) -> bool {
         self.listed = true;
+        let workspaces: Vec<WorkspaceInfo> = workspaces
+            .iter()
+            .filter(|w| self.in_scope(w))
+            .cloned()
+            .collect();
         let gone: Vec<DocId> = self
             .docs
             .iter()
@@ -1191,13 +1216,20 @@ impl Actor {
         for doc in gone {
             self.drop_doc(doc);
         }
-        for info in workspaces {
+        for info in &workspaces {
             self.add_doc(info);
             if !self.ask(Wait::Snapshot(info.doc)) {
                 return false;
             }
         }
         true
+    }
+
+    /// Whether this listener serves the workspace: all of them, or the one it was opened for.
+    fn in_scope(&self, info: &WorkspaceInfo) -> bool {
+        self.config
+            .only_workspace
+            .is_none_or(|only| only == info.workspace_id)
     }
 
     /// Knows the doc from now on (no copy yet), in open order; a doc it knows notes what the
@@ -1269,7 +1301,11 @@ impl Actor {
             // a doc: `closed` and our own list do. A closed doc it names again answers our
             // snapshot request with `no_workspace` and is dropped.
             if let ServerMessage::Workspaces { workspaces } = message {
-                for info in &workspaces {
+                let only = self.config.only_workspace;
+                for info in workspaces
+                    .iter()
+                    .filter(|w| only.is_none_or(|only| only == w.workspace_id))
+                {
                     let known = self.docs.iter().any(|d| d.doc == info.doc);
                     self.add_doc(info);
                     if !known && !self.ask(Wait::Snapshot(info.doc)) {
@@ -2021,15 +2057,30 @@ struct Inner {
     error: Option<String>,
 }
 
-/// The OSC server: starts it, and changes its port. A new port is bound first: if that fails the
-/// old sockets go on serving and the failure is reported; if it works the new server takes over
-/// the tap and the old one is stopped (its sockets close with its runtime), so no port is ever
-/// half open.
+/// The listener of one workspace with a port of its own: its port, and why it is not open.
+struct WorkspaceListener {
+    port: u16,
+    live: Option<Live>,
+    error: Option<String>,
+}
+
+/// The workspaces with a port of their own, as last asked for and as opened.
+#[derive(Default)]
+struct Workspaces {
+    wanted: Vec<(WorkspaceId, u16)>,
+    each: HashMap<WorkspaceId, WorkspaceListener>,
+}
+
+/// The OSC server: the app-wide listener (port 53000, every workspace) and the listeners of the
+/// workspaces that set a port of their own, each on a runtime of its own so closing one stops
+/// its sockets and nothing else. A port that cannot be bound leaves its listener off with the
+/// reason kept; the others go on.
 pub struct OscServer {
     inbox: Sender<Inbox>,
     config: OscConfig,
     slot: TapSlot,
     inner: Mutex<Inner>,
+    workspaces: Mutex<Workspaces>,
 }
 
 impl std::fmt::Debug for OscServer {
@@ -2045,7 +2096,7 @@ impl OscServer {
         let first = open(&config, &inbox);
         let (live, error) = match first {
             Ok((live, tap)) => {
-                *crate::lock(&slot) = Some(tap);
+                slot.set_app(Some(tap));
                 (Some(live), None)
             }
             Err(why) => {
@@ -2065,6 +2116,7 @@ impl OscServer {
             }),
             config,
             slot,
+            workspaces: Mutex::new(Workspaces::default()),
         })
     }
 
@@ -2094,53 +2146,123 @@ impl OscServer {
             .map(|l| l.running.stats())
     }
 
-    /// Listens on `port` from now on. The same port as now is a no-op. On failure nothing changes
-    /// but `state().error`.
-    pub fn set_port(&self, port: u16) -> Result<OscState, String> {
-        let mut inner = crate::lock(&self.inner);
-        if port == 0 {
-            return Err("an OSC port is a number from 1 to 65535".into());
-        }
-        if inner
+    /// The ports of `workspace`'s own listener, if it has one open.
+    pub fn workspace_ports(&self, workspace: WorkspaceId) -> Option<OscPorts> {
+        crate::lock(&self.workspaces)
+            .each
+            .get(&workspace)?
             .live
             .as_ref()
-            .is_some_and(|l| l.running.ports.udp == port)
-        {
-            inner.error = None;
-            drop(inner);
-            return Ok(self.state());
+            .map(|l| l.running.ports)
+    }
+
+    /// What `workspace`, whose port setting is `port`, hears OSC on: its own listener's state if
+    /// it has one (asked for by [`Self::sync_workspaces`]), else the app-wide one's. A port
+    /// asked for and not yet looked at is closed with no reason.
+    pub fn workspace_state(&self, workspace: WorkspaceId, port: u16) -> OscState {
+        let own = {
+            let workspaces = crate::lock(&self.workspaces);
+            match workspaces.each.get(&workspace) {
+                Some(l) if l.port == port => Some(OscState {
+                    port: l.live.as_ref().map_or(port, |live| live.running.ports.udp),
+                    open: l.live.is_some(),
+                    error: l.error.clone(),
+                }),
+                _ => None,
+            }
+        };
+        own.unwrap_or_else(|| {
+            if port == openlab_core::DEFAULT_OSC_PORT {
+                self.state()
+            } else {
+                OscState {
+                    port,
+                    open: false,
+                    error: None,
+                }
+            }
+        })
+    }
+
+    /// Makes the workspaces' own listeners match `wanted` (a workspace and the port it set; one
+    /// on the app-wide port is not listed): closes the ones no longer wanted or on another port,
+    /// then opens the new ones, so a port one workspace gives up is free for another in the same
+    /// call. A listener that failed is tried again whenever `wanted` changes, for it may have
+    /// been the port another workspace has just freed. The same list again is a no-op.
+    pub fn sync_workspaces(&self, wanted: &[(WorkspaceId, u16)]) {
+        let mut workspaces = crate::lock(&self.workspaces);
+        if workspaces.wanted == wanted {
+            return;
         }
-        let mut config = self.config.clone();
-        config.port = port;
-        match open(&config, &self.inbox) {
-            Ok((live, tap)) => {
-                *crate::lock(&self.slot) = Some(tap);
-                let old = inner.live.replace(live);
-                inner.port = port;
-                inner.error = None;
-                drop(inner);
+        workspaces.wanted = wanted.to_vec();
+        let stale: Vec<WorkspaceId> = workspaces
+            .each
+            .iter()
+            .filter(|(id, l)| {
+                l.live.is_none() || !wanted.iter().any(|(w, port)| w == *id && *port == l.port)
+            })
+            .map(|(id, _)| *id)
+            .collect();
+        for id in stale {
+            self.slot.set_workspace(id, None);
+            if let Some(live) = workspaces.each.remove(&id).and_then(|l| l.live) {
                 // Its sockets close as its tasks are dropped.
-                if let Some(old) = old {
-                    old.runtime.shutdown_background();
-                }
-                Ok(self.state())
-            }
-            Err(why) => {
-                inner.error = Some(why.clone());
-                if inner.live.is_none() {
-                    inner.port = port;
-                }
-                Err(why)
+                live.runtime.shutdown_background();
             }
         }
+        for &(id, port) in wanted {
+            if workspaces.each.contains_key(&id) {
+                continue;
+            }
+            let mut config = self.config.clone();
+            config.port = port;
+            config.only_workspace = Some(id);
+            let listener = match open(&config, &self.inbox) {
+                Ok((live, tap)) => {
+                    self.slot.set_workspace(id, Some(tap));
+                    WorkspaceListener {
+                        port,
+                        live: Some(live),
+                        error: None,
+                    }
+                }
+                Err(why) => {
+                    let _ = self.inbox.send(Inbox::Log {
+                        level: LogLevel::Warn,
+                        message: format!("OSC for a workspace on port {port} is off: {why}"),
+                    });
+                    WorkspaceListener {
+                        port,
+                        live: None,
+                        error: Some(why),
+                    }
+                }
+            };
+            workspaces.each.insert(id, listener);
+        }
+    }
+
+    /// Drops an identical message from the same peer closer than `window` to the last (zero
+    /// drops none), from the next message on, on every listener.
+    pub fn set_duplicate_window(&self, window: Duration) {
+        let ms = u64::try_from(window.as_millis()).unwrap_or(u64::MAX);
+        self.config.window_ms.store(ms, Ordering::Relaxed);
     }
 
     /// Stops the server (the engine is going down).
     pub fn stop(&self) {
         let old = crate::lock(&self.inner).live.take();
-        *crate::lock(&self.slot) = None;
+        self.slot.set_app(None);
         if let Some(old) = old {
             old.runtime.shutdown_background();
+        }
+        let mut workspaces = crate::lock(&self.workspaces);
+        workspaces.wanted.clear();
+        for (id, listener) in workspaces.each.drain() {
+            self.slot.set_workspace(id, None);
+            if let Some(live) = listener.live {
+                live.runtime.shutdown_background();
+            }
         }
     }
 }

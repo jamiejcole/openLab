@@ -267,7 +267,7 @@ extension WorkspaceSettingsWindowController {
             oscPortStatus.stringValue = String(format: loc("settings.osc.open"), Int(state.port))
             oscPortStatus.textColor = .systemGreen
         case let state?:
-            let reason = state.error ?? ""
+            let reason = FailureText.osReason(state.error ?? "")
             oscPortStatus.stringValue =
                 state.open
                 ? String(format: loc("settings.osc.stayedOpen"), Int(state.port), reason)

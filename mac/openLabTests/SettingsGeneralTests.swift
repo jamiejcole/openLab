@@ -138,35 +138,62 @@ final class SettingsGeneralTests: XCTestCase {
         XCTAssertEqual(masthead.goFlash.alphaValue, 0, "the flash went with it")
     }
 
-    // MARK: Autosave
+    // MARK: Autosave and backups
 
-    /// Checklist: application preferences → autosave interval: typed on the General page (the
-    /// interval is the workspace's, kept in the show), a number outside 5 seconds to 1 hour is
-    /// refused and the engine's number shown again. No explanation sits under the field (the owner
-    /// asked for it to go).
-    func testTheAutosaveIntervalIsTypedOnThePageAndKeptByTheEngine() async throws {
+    /// Flow "Autosave on/off stays per workspace": the box is on this page, kept in the show; the
+    /// interval is not on it (it is an application preference).
+    func testAutosaveIsABoxOnThePageAndItsIntervalIsNot() async throws {
         let (rig, sc) = try await open()
-        XCTAssertEqual(sc.autosaveField.stringValue, "30")
+        XCTAssertEqual(sc.autosaveCheck.state, .on)
         func texts(_ view: NSView) -> [String] {
             ((view as? NSTextField).map { [$0.stringValue] } ?? []) + view.subviews.flatMap(texts)
         }
         let page = texts(sc.buildGeneralTab())
-        XCTAssertTrue(page.contains(loc("settings.general.autosave")), "the autosave row is on the page")
-        XCTAssertFalse(page.contains { $0.contains("recovery copy") || $0.hasPrefix("5 seconds") }, "\(page)")
-        func type(_ text: String) {
-            sc.autosaveField.stringValue = text
-            commit(sc, sc.autosaveField)
+        XCTAssertFalse(page.contains { $0.contains("seconds") && $0.contains("utosave") }, "\(page)")
+        await click(sc.autosaveCheck, until: .autosave, rig, is: false)
+        XCTAssertEqual(sc.autosaveCheck.state, .off)
+        await click(sc.autosaveCheck, until: .autosave, rig, is: true)
+    }
+
+    /// The three backup boxes are on the page and stored in the show; all start ticked.
+    func testTheBackupBoxesAreStoredInTheShow() async throws {
+        let (rig, sc) = try await open()
+        for (box, item) in [
+            (sc.backupAutoCheck, WorkspaceSwitch.backupAutomatically), (sc.backupBeforeCheck, .backupBeforeSaving),
+            (sc.rotateCheck, .rotateBackups),
+        ] {
+            XCTAssertEqual(box.state, .on)
+            await click(box, until: item, rig, is: false)
+            XCTAssertEqual(rig.store.model?.settings[item.rawValue], .bool(false))
         }
-        type("90")
-        await assertEventually("the engine kept 90") {
-            rig.store.model?.settings["autosave_interval"]?.doubleValue == 90
-        }
-        type("2")
-        await assertEventually("the refusal shows") {
-            sc.messageLabel.stringValue == sc.model.rangeText(5...3600)
-        }
-        XCTAssertEqual(sc.autosaveField.stringValue, "90")
-        XCTAssertEqual(rig.store.model?.settings["autosave_interval"]?.doubleValue, 90)
+    }
+
+    /// Flow "Reveal backups and size": before the workspace is saved the button is off; once it
+    /// is, the size reads zero until a backup exists, then the folder's size, and the button shows
+    /// the backups folder in Finder (the show file's folder before there is one).
+    func testRevealBackupsShowsTheFolderAndItsSize() async throws {
+        let (rig, sc) = try await open()
+        var revealed: [[URL]] = []
+        sc.revealInFinder = { revealed.append($0) }
+        XCTAssertTrue(sc.revealBackupsButton.isEnabled == (sc.model.showFileURL != nil))
+        let file = try XCTUnwrap(sc.model.showFileURL, "the Demo show is a saved file")
+        let folder = try XCTUnwrap(sc.model.backupsFolder)
+        XCTAssertEqual(folder.lastPathComponent, file.deletingPathExtension().lastPathComponent + " backups")
+        await sc.model.refreshBackupsSize()
+        sc.redraw()
+        XCTAssertEqual(sc.backupsSizeLabel.stringValue, String(format: loc("settings.general.backupsSize"), "0 bytes"))
+        sc.revealBackupsButton.performClick(nil)
+        XCTAssertEqual(revealed, [[file]], "no folder yet: the show file is revealed")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try Data(count: 3000).write(to: folder.appendingPathComponent("20200101-000000-000.openlab"))
+        addTeardownBlock { try? FileManager.default.removeItem(at: folder) }
+        await sc.model.refreshBackupsSize()
+        sc.redraw()
+        XCTAssertEqual(sc.model.backupsSize, 3000)
+        XCTAssertNotEqual(sc.backupsSizeLabel.stringValue, String(format: loc("settings.general.backupsSize"), "0 bytes"))
+        sc.revealBackupsButton.performClick(nil)
+        XCTAssertEqual(revealed.last, [folder])
+        _ = rig
     }
 
     // MARK: Lock playhead
@@ -352,7 +379,7 @@ final class SettingsGeneralTests: XCTestCase {
         let page = try XCTUnwrap(sc.openCueCheck.superview, "the General page's grid")
         sc.model.message = String(repeating: "A refusal that runs on and on. ", count: 12)
         sc.redraw()
-        for size in [NSSize(width: 900, height: 552), window.contentMinSize] {
+        for size in [NSSize(width: 900, height: window.contentMinSize.height), window.contentMinSize] {
             window.setContentSize(size)
             content.layoutSubtreeIfNeeded()
             let line = content.convert(sc.messageLabel.bounds, from: sc.messageLabel)

@@ -58,7 +58,7 @@ use super::{
     Scope, fail, notice, ok,
 };
 use crate::persist::{
-    AppDirs, BeforeWrite, JobKind, MAX_RECOVERY_ENTRIES, PersistError, RecoveryCheck,
+    AppDirs, Autosaved, BeforeWrite, JobKind, MAX_RECOVERY_ENTRIES, PersistError, RecoveryCheck,
     RecoveryEntry, SaveReport, SaveWriter, ScanLimits, check_recovery, file_key, find_in_folder,
     lexical_key, media_path, modified_ms, path_key, read_text, scan_recovery,
 };
@@ -69,8 +69,6 @@ const MAX_LOAD_NOTICES: usize = 50;
 /// to read a file are refused until one of them comes back (each stuck thread is a leaked
 /// thread, like a stuck probe worker).
 const MAX_STUCK_WORKERS: usize = 4;
-/// The shortest autosave period honoured, whatever the workspace says.
-const MIN_AUTOSAVE_SECS: f64 = 1.0;
 
 /// Where "now" in wall-clock milliseconds since the Unix epoch comes from: names backups and
 /// paces autosave. The loop's own time is sample time, which stands still while a device is
@@ -531,7 +529,7 @@ struct Moved {
     indexed: Indexed,
 }
 
-type AutosaveRx = Receiver<Result<Option<PathBuf>, PersistError>>;
+type AutosaveRx = Receiver<Result<Option<Autosaved>, PersistError>>;
 
 /// What the control loop and one document worker tell each other.
 #[derive(Default)]
@@ -603,6 +601,12 @@ pub(super) struct DocFile {
     autosaved_revision: Option<u64>,
     dirty_since: Option<i64>,
     last_autosave: Option<i64>,
+    /// The revision the next field was last set for, and when the workspace changed to it: the
+    /// autosave waits for the workspace to be quiet.
+    edit_seen: Option<u64>,
+    last_edit: Option<i64>,
+    /// The last autosave's backup failed (said once per run of failures, as `autosave_failed`).
+    backup_failed: bool,
     /// Notices about how the workspace was loaded (repairs, recovery), shown with the
     /// workspace-level warnings while it is open.
     pub(super) notices: Vec<WireWarning>,
@@ -631,6 +635,9 @@ impl DocFile {
             autosaved_revision: None,
             dirty_since: None,
             last_autosave: None,
+            edit_seen: None,
+            last_edit: None,
+            backup_failed: false,
             notices: Vec::new(),
             resend_snapshot: false,
         }
@@ -1813,7 +1820,6 @@ impl DocCx<'_> {
             copy,
             path.clone(),
             self.config_clock_ms(),
-            self.eng.config.machine.backup_keep,
             self.doc.revision,
             others,
             before,
@@ -2085,8 +2091,18 @@ impl DocCx<'_> {
         self.doc.file.autosave = None;
         let path = self.doc.file.autosave_path.take();
         match result {
-            Ok(written) => {
+            Ok(autosaved) => {
                 self.doc.file.autosave_failed = false;
+                let backup_warning = autosaved.as_ref().and_then(|a| a.backup_warning.clone());
+                match backup_warning {
+                    Some(warning) if !self.doc.file.backup_failed => {
+                        self.log(LogLevel::Warn, format!("autosave: {warning}"));
+                        self.doc.file.backup_failed = true;
+                    }
+                    Some(_) => {}
+                    None => self.doc.file.backup_failed = false,
+                }
+                let written = autosaved.map(|a| a.path);
                 // Written at the current path, after every path left behind was left: it holds
                 // every edit their recovery files do (#383).
                 if written.is_some() && path.is_none() {
@@ -2136,22 +2152,24 @@ impl DocCx<'_> {
         }
         let now_ms = self.config_clock_ms();
         let dirty_since = *self.doc.file.dirty_since.get_or_insert(now_ms);
+        if self.doc.file.edit_seen != Some(self.doc.revision) {
+            self.doc.file.edit_seen = Some(self.doc.revision);
+            self.doc.file.last_edit = Some(now_ms);
+        }
+        if !self.doc.model.ws().settings.autosave {
+            return;
+        }
         if self.doc.file.autosave.is_some()
             || self.doc.file.autosaved_revision == Some(self.doc.revision)
         {
             return;
         }
         let seconds = |ms: i64| ms as f64 / 1000.0;
-        let interval = self
-            .doc
-            .model
-            .ws()
-            .settings
-            .autosave_interval
-            .max(MIN_AUTOSAVE_SECS);
+        let interval = f64::from(self.eng.config.machine.autosave_interval);
         if !autosave_due(
             Some(seconds(dirty_since)),
             self.doc.file.last_autosave.map(seconds),
+            self.doc.file.last_edit.map(seconds),
             seconds(now_ms),
             interval,
         ) {
@@ -2164,6 +2182,7 @@ impl DocCx<'_> {
             self.doc.saved_workspace(),
             self.doc.show_path.clone(),
             self.doc.revision,
+            now_ms,
         );
         self.doc.file.autosave = Some(rx);
         self.doc.file.autosave_path.clone_from(&self.doc.show_path);
@@ -3198,7 +3217,12 @@ impl Control {
                 (None, true) => counts.written += 1,
                 (_, false) => match &self.eng.docs.writer {
                     Some(writer) => {
-                        let rx = writer.autosave(copy, doc.show_path.clone(), doc.revision);
+                        let rx = writer.autosave(
+                            copy,
+                            doc.show_path.clone(),
+                            doc.revision,
+                            self.eng.config.clock.now_ms(),
+                        );
                         file.autosaved_revision = Some(doc.revision);
                         waiting.push_back((index, name, rx, false));
                     }
@@ -3242,8 +3266,12 @@ impl Control {
                             "could not write the recovery file of \"{name}\" at shutdown: {e}; trying once more"
                         ),
                     ));
-                    let rx =
-                        writer.autosave(doc.saved_workspace(), doc.show_path.clone(), doc.revision);
+                    let rx = writer.autosave(
+                        doc.saved_workspace(),
+                        doc.show_path.clone(),
+                        doc.revision,
+                        self.eng.config.clock.now_ms(),
+                    );
                     waiting.push_back((index, name, rx, true));
                 }
                 Ok(Err(e)) => {

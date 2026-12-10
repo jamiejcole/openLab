@@ -161,7 +161,7 @@ enum AX {
     static let settingsTabs = "settings-tabs"
     static let statusWindow = "status-window"
     static let statusTabs = "status-tabs"
-    static let preferencesBackupField = "preferences-backup-field"
+    static let preferencesAutosaveField = "preferences-autosave-field"
     static let preferencesGeneralMessage = "preferences-general-message"
     static let launcherVersion = "launcher-version"
     static let settingsCategories = "settings-categories"

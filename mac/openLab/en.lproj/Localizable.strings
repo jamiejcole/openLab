@@ -831,14 +831,19 @@
 "settings.page.network" = "Network Outputs";
 "settings.page.osc" = "OSC Access";
 "menu.file.workspaceSettings.window" = "Settings Window…";
-"prefs.general.backups" = "Backups kept:";
-"prefs.general.backups.ax" = "Backups kept of each workspace";
-"prefs.general.backups.unit" = "of each workspace";
-"prefs.general.backups.off" = "Backups are off: saving over a workspace keeps no earlier copy.";
-"prefs.general.backups.note" = "A backup of the workspace is made whenever it is saved over; the oldest go first. 0 turns backups off.";
-"prefs.general.backups.range" = "Enter a whole number from %d to %d.";
+"prefs.general.autosave" = "Autosave after:";
+"prefs.general.autosave.ax" = "Autosave interval in seconds";
+"prefs.general.autosave.note" = "A workspace is autosaved once it has been left alone for this long, and at least every ten minutes while it is being edited. Autosave is switched on or off for each workspace.";
+"prefs.general.autosave.range" = "Enter a whole number of seconds from %d to %d.";
 "launcher.version" = "Version %@";
-"settings.general.autosave" = "Autosave a changed workspace every";
+"settings.general.autosave" = "Autosave this workspace";
+"settings.general.backupAuto" = "Automatically make backup copies of this workspace";
+"settings.general.backupAuto.note" = "Each autosave also puts a copy in a backups folder beside the show file, once it has been saved.";
+"settings.general.backupBefore" = "Make a backup copy before saving";
+"settings.general.rotate" = "Rotate backups";
+"settings.general.rotate.note" = "Keeps the newest 20 from the last hour, then one an hour for a day, then one a day.";
+"settings.general.revealBackups" = "Reveal in Finder";
+"settings.general.backupsSize" = "Backups size: %@";
 "status.title" = "Workspace Status";
 "status.title.workspace" = "Workspace Status: %@";
 "status.page.warnings" = "Warnings";
@@ -860,8 +865,8 @@
 "settings.osc.port" = "Listening port";
 "settings.osc.offOpen" = "OSC control is off: every message to this workspace is refused. Port %d is still bound.";
 "settings.osc.open" = "Open: listening on port %d (UDP and TCP).";
-"settings.osc.notOpen" = "Not open: port %d could not be opened. %@";
-"settings.osc.stayedOpen" = "The new port could not be opened, so port %d still listens. %@";
+"settings.osc.notOpen" = "Not listening: port %d could not be opened (%@). The app-wide port 53000 still works.";
+"settings.osc.stayedOpen" = "Port %d is open, but: %@";
 "settings.osc.noOsc" = "OSC is not running in this engine.";
 "settings.osc.badPort" = "Enter a port number from 1 to 65535.";
 "settings.osc.portRefused" = "Port %d could not be opened: %@";
@@ -1673,7 +1678,6 @@
 "inspector.io.patchGone" = "Deleted patch";
 "inspector.network.gone" = "Deleted destination";
 "error.device.notFound" = "“%@” is not connected to this Mac. Connect it, or choose another device.";
-"error.osc.portBusy" = "Port %d could not be opened: %@. Choose another port.";
 
 
 "inspector.fadePath.canvas" = "The path's canvas";

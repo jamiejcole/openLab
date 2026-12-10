@@ -665,7 +665,7 @@ fn settings_are_clamped_to_their_ranges() {
     let s = &mut ws.settings;
     s.min_go_interval = 1e6;
     s.panic_duration = f64::NEG_INFINITY;
-    s.autosave_interval = 0.0001;
+    s.osc_port = 0;
     s.output_max_db = 40.0;
     s.auto_number_increment = 0.0;
     let setting = |field| issue(Severity::Warning, None, IssueKind::InvalidTime { field });
@@ -675,24 +675,23 @@ fn settings_are_clamped_to_their_ranges() {
         vec![
             setting("settings.min_go_interval"),
             setting("settings.panic_duration"),
-            setting("settings.autosave_interval"),
+            value("settings.osc_port"),
             value("settings.output_max_db"),
             value("settings.auto_number_increment"),
         ]
     );
     let s = &ws.settings;
     assert_eq!(
-        (s.min_go_interval, s.panic_duration, s.autosave_interval),
-        (10.0, 0.0, 5.0)
+        (s.min_go_interval, s.panic_duration, s.osc_port),
+        (10.0, 0.0, 53000)
     );
     assert_eq!((s.output_max_db, s.auto_number_increment), (MAX_DB, 1.0));
 
-    ws.settings.autosave_interval = 1e9;
     ws.settings.panic_duration = 61.0;
     ws.settings.auto_number_increment = f64::INFINITY;
     repair(&mut ws);
     let s = &ws.settings;
-    assert_eq!((s.autosave_interval, s.panic_duration), (3600.0, 60.0));
+    assert_eq!(s.panic_duration, 60.0);
     assert_eq!(s.auto_number_increment, MAX_AUTO_NUMBER);
 }
 
@@ -1649,9 +1648,9 @@ fn a_refusal_says_what_is_wrong_and_nothing_was_kept() {
         ),
         (
             no_cue(IssueKind::InvalidValue {
-                field: "settings.autosave_interval",
+                field: "settings.osc_port",
             }),
-            "the workspace's autosave interval is not valid",
+            "the workspace's OSC port is not valid",
         ),
         (
             warning(3, IssueKind::InvalidLevel { field: "levels" }),

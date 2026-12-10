@@ -26,7 +26,7 @@ use openlab_core::{SaveError, WorkspaceId};
 
 pub(crate) use atomic::{STALE_TMP_AGE, split_tmp_name, write_engine_file};
 pub use atomic::{Stage, write_atomic, write_atomic_with};
-pub use backup::backup_existing;
+pub use backup::{backup_existing, backup_workspace, backups_dir};
 pub use files::{modified_ms, read_text, unique_sibling};
 pub(crate) use files::{path_key, remove_if_present};
 pub(crate) use files::{read_bytes, regular_file_or_absent};
@@ -49,7 +49,7 @@ pub use settings::{
     SettingsWriter, load_machine_settings, load_machine_settings_checked, save_machine_settings,
 };
 pub use writer::{
-    BeforeWrite, DROP_WAIT, JobKind, MAX_FORCED_TARGETS, MAX_PENDING_TARGETS, MAX_WRITERS,
+    Autosaved, BeforeWrite, DROP_WAIT, JobKind, MAX_FORCED_TARGETS, MAX_PENDING_TARGETS, MAX_WRITERS,
     SaveWriter,
 };
 
@@ -105,14 +105,6 @@ impl AppDirs {
 
     pub fn settings_path(&self) -> PathBuf {
         self.root.join("settings.json")
-    }
-
-    /// `Backups/<workspace-id>-<hash of show path>`: a duplicated show has the same workspace
-    /// id, and its backups must not rotate the original's out.
-    pub fn backups_dir(&self, workspace: WorkspaceId, show_path: &Path) -> PathBuf {
-        self.root
-            .join("Backups")
-            .join(format!("{workspace}-{}", files::path_key(show_path)))
     }
 
     /// The show log files (`openlab.log`, rotated to `openlab.1.log`...).

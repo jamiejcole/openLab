@@ -338,7 +338,7 @@ fn field_words(field: &str) -> (String, bool) {
         "name" => ("name", false),
         "cue" | "settings" | "patch" => ("settings", true),
         "settings.auto_number_increment" => ("step for numbering new cues", false),
-        "settings.autosave_interval" => ("autosave interval", false),
+        "settings.osc_port" => ("OSC port", false),
         "settings.min_go_interval" => ("double-GO protection time", false),
         "settings.output_max_db" => ("maximum volume limit", false),
         "settings.output_min_db" => ("minimum volume limit", false),
@@ -1217,13 +1217,15 @@ impl Checker {
             0.0,
             60.0,
         );
-        self.time_in(
-            None,
-            "settings.autosave_interval",
-            &mut s.autosave_interval,
-            5.0,
-            3600.0,
-        );
+        if s.osc_port == 0 {
+            s.osc_port = crate::DEFAULT_OSC_PORT;
+            self.warn(
+                None,
+                IssueKind::InvalidValue {
+                    field: "settings.osc_port",
+                },
+            );
+        }
         for (field, value, (lo, hi)) in [
             (
                 "settings.output_max_db",

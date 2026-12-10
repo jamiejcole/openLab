@@ -130,7 +130,7 @@ extension WorkspaceSettingsModel {
     }
 }
 
-/// Where OSC is listening, as `osc_state` and `set_osc_port` answer.
+/// Where this workspace's OSC listens, as `osc_state` answers.
 struct OscListening: Equatable {
     let port: UInt16
     let open: Bool
@@ -175,8 +175,9 @@ extension WorkspaceSettingsModel {
         }
     }
 
-    /// Listens on the port typed. False, with a message, when it is not a port number or the engine
-    /// could not open it: the old port goes on listening (the state is read again either way).
+    /// Keeps the port typed as this workspace's own. False, with a message naming the range, when
+    /// it is not a port number. A port the system will not give is not refused: it is kept, and
+    /// the state read back says why the workspace is not listening on it.
     @discardableResult
     func setOscPort(_ text: String) async -> Bool {
         let trimmed = text.trimmingCharacters(in: .whitespaces)
@@ -184,20 +185,19 @@ extension WorkspaceSettingsModel {
             message = loc("settings.osc.badPort")
             return false
         }
-        if oscListening?.open == true, oscListening?.port == value {
+        if store.model?.settings["osc_port"]?.doubleValue == Double(value) {
             message = nil
+            await refreshOsc()
             return true
         }
-        let result = await store.setOscPort(value)
+        let result = await store.send(command: .setOscPort(value))
         await refreshOsc()
         switch result {
         case .success:
             message = nil
             return true
         case .failure(let e):
-            message =
-                FailureText.oscPort(Int(value), e)
-                ?? String(format: loc("settings.osc.portRefused"), Int(value), e.detailText)
+            message = String(format: loc("settings.osc.portRefused"), Int(value), e.detailText)
             return false
         }
     }

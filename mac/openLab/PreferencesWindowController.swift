@@ -4,7 +4,7 @@ import AppKit
 import Combine
 
 /// The app-wide preferences (the app menu's Preferences; Workspace Settings are per workspace).
-/// General tab: what happens at launch and how many backups are kept. Audio tab (QLab 5's hardware
+/// General tab: what happens at launch and how long a workspace is left alone before it is autosaved. Audio tab (QLab 5's hardware
 /// tab, manual p. 87): the clock device, and each output device with the buffer size it is asked for.
 /// Both tabs share one layout: a label column to the right edge of its text, controls beside it, help
 /// text in the small grey type under the control it explains.
@@ -23,11 +23,10 @@ final class PreferencesWindowController: NSWindowController, NSTabViewDelegate, 
     }
 
     let launchPopup = NSPopUpButton(frame: .zero, pullsDown: false)
-    /// How many backups of each workspace are kept (0: none), a machine setting (`+` the engine).
-    let backupField = NSTextField()
+    /// Seconds a workspace is left alone before it is autosaved, a machine setting (kept by the engine).
+    let autosaveField = NSTextField()
     /// Ask before a workspace's open cue runs (QLab 5 keeps it in its General preferences).
     let askOpenCueCheck = NSButton(checkboxWithTitle: loc("prefs.general.askOpenCue"), target: nil, action: nil)
-    let backupOffNote = PreferencesWindowController.help("")
     let generalMessage = PreferencesWindowController.help("")
     /// Sized before its tabs are added: a zero-sized tab view lays its tab strip out at a negative width.
     let tabs = NSTabView(frame: NSRect(x: 0, y: 0, width: 320, height: 240))
@@ -177,19 +176,16 @@ final class PreferencesWindowController: NSWindowController, NSTabViewDelegate, 
         launchPopup.setAX(AX.preferencesLaunchPopup, label: loc("prefs.launch.label"))
         let launchHelp = Self.help(loc("prefs.launch.help"))
 
-        backupField.alignment = .right
-        backupField.setAX(AX.preferencesBackupField, label: loc("prefs.general.backups.ax"))
-        backupField.target = self
-        backupField.action = #selector(backupCommitted)
-        backupField.widthAnchor.constraint(equalToConstant: 60).isActive = true
-        let unit = NSTextField(labelWithString: loc("prefs.general.backups.unit"))
-        let backupRow = NSStackView(views: [backupField, unit])
-        backupRow.orientation = .horizontal
-        backupRow.spacing = 8
-        backupRow.alignment = .firstBaseline
-        backupOffNote.textColor = .systemOrange
-        backupOffNote.stringValue = loc("prefs.general.backups.off")
-        backupOffNote.isHidden = true
+        autosaveField.alignment = .right
+        autosaveField.setAX(AX.preferencesAutosaveField, label: loc("prefs.general.autosave.ax"))
+        autosaveField.target = self
+        autosaveField.action = #selector(autosaveCommitted)
+        autosaveField.widthAnchor.constraint(equalToConstant: 60).isActive = true
+        let unit = NSTextField(labelWithString: loc("settings.seconds"))
+        let autosaveRow = NSStackView(views: [autosaveField, unit])
+        autosaveRow.orientation = .horizontal
+        autosaveRow.spacing = 8
+        autosaveRow.alignment = .firstBaseline
         generalMessage.textColor = .systemRed
         generalMessage.setAX(AX.preferencesGeneralMessage)
         generalMessage.isHidden = true
@@ -201,9 +197,8 @@ final class PreferencesWindowController: NSWindowController, NSTabViewDelegate, 
             (loc("prefs.launch.label"), Self.cell(launchPopup, [launchHelp])),
             ("", Self.cell(askOpenCueCheck, [Self.help(loc("prefs.general.askOpenCue.note"))])),
             (
-                loc("prefs.general.backups"),
-                Self.cell(
-                    backupRow, [Self.help(loc("prefs.general.backups.note")), backupOffNote, generalMessage])
+                loc("prefs.general.autosave"),
+                Self.cell(autosaveRow, [Self.help(loc("prefs.general.autosave.note")), generalMessage])
             ),
         ])
         return Self.page(holding: grid)
@@ -323,7 +318,7 @@ final class PreferencesWindowController: NSWindowController, NSTabViewDelegate, 
         guard let audio else { return }
         refreshing = Task {
             await audio.refresh()
-            await audio.refreshBackups()
+            await audio.refreshPreferences()
             renderAudio()
         }
     }
@@ -382,11 +377,12 @@ final class PreferencesWindowController: NSWindowController, NSTabViewDelegate, 
             audioMessage.isHidden = false
         }
 
-        backupField.isEnabled = audio?.backupKeep != nil
-        backupField.placeholderString = audio?.backupKeep == nil ? waiting : nil
-        if backupField.currentEditor() == nil { backupField.stringValue = audio?.backupKeep.map(String.init) ?? "" }
-        backupOffNote.isHidden = audio?.backupKeep != 0
-        generalMessage.stringValue = audio?.backupMessage ?? ""
+        autosaveField.isEnabled = audio?.autosaveInterval != nil
+        autosaveField.placeholderString = audio?.autosaveInterval == nil ? waiting : nil
+        if autosaveField.currentEditor() == nil {
+            autosaveField.stringValue = audio?.autosaveInterval.map(String.init) ?? ""
+        }
+        generalMessage.stringValue = audio?.preferencesMessage ?? ""
         generalMessage.isHidden = generalMessage.stringValue.isEmpty
     }
 
@@ -460,12 +456,12 @@ final class PreferencesWindowController: NSWindowController, NSTabViewDelegate, 
         return column
     }
 
-    @objc private func backupCommitted() {
+    @objc private func autosaveCommitted() {
         guard let audio else { return }
-        let text = backupField.stringValue
+        let text = autosaveField.stringValue
         refreshing = Task {
-            await audio.setBackupKeep(text)
-            backupField.stringValue = audio.backupKeep.map(String.init) ?? ""
+            await audio.setAutosaveInterval(text)
+            autosaveField.stringValue = audio.autosaveInterval.map(String.init) ?? ""
             renderAudio()
         }
     }

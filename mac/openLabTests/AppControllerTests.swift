@@ -3680,8 +3680,8 @@ final class AppControllerTests: XCTestCase {
         XCTAssertEqual(alerts.log.filter { $0 == "unsaved:Demo" }.count, asked + 1, "\(alerts.log)")
     }
 
-    /// Another workspace runs a show: closing this one brings no settings window up, and its OSC port, the
-    /// machine's, is not changed by text left in the field.
+    /// Another workspace runs a show: closing this one brings no settings window up, and its OSC port is
+    /// not changed by text left in the field.
     func testClosingAWorkspaceWhileAnotherRunsAShowTouchesNothingOfTheMachine() async throws {
         let showing = try XCTUnwrap(app.windows["1"])
         let doc = try await addWorkspace()
@@ -3690,15 +3690,16 @@ final class AppControllerTests: XCTestCase {
         await assertEventually { showing.store.document?.showMode == true }
         await wc.showSettings(page: .osc).value
         let sc = wc.settingsWindow
-        sc.model.oscListening = OscListening(port: 53000, open: true, error: nil)
+        sc.model.oscListening = OscListening(port: 53010, open: true, error: nil)
         sc.redraw()
         await assertEventually { sc.oscPortField.isEnabled }
         sc.window?.makeFirstResponder(sc.oscPortField)
         sc.oscPortField.currentEditor()?.string = "53007"
+        let editsBefore = engine.sent.filter { isCommand($0) }.count
         let closed = await app.closeWorkspace(doc)
         XCTAssertTrue(closed)
         await settle()
-        XCTAssertEqual(engine.requestCount { if case .setOscPort = $0 { return true } else { return false } }, 0)
+        XCTAssertEqual(engine.sent.filter { isCommand($0) }.count, editsBefore, "the typed port was not sent")
 
         // A refusal of a workspace that runs no show does not come in front of the one that does.
         let second = try await addWorkspace()

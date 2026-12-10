@@ -107,6 +107,10 @@ pub struct Options {
     /// never a window on the test machine's own displays.
     #[cfg(feature = "test-support")]
     pub virtual_displays: Option<String>,
+    /// OSC listens on the virtual device too (`--virtual-osc`; test-support builds only), on the
+    /// loopback and a port the system picks, so engines of tests side by side do not meet.
+    #[cfg(feature = "test-support")]
+    pub virtual_osc: bool,
 }
 
 /// This run's `engine.json` once written: shared by the run, the thread that marks it stopping
@@ -552,12 +556,11 @@ fn run_with(
         Relaunch::new(action)
     });
     let (stopping, stopping_rx) = Stopping::new();
-    // On the virtual device the OSC listeners stay off unless the machine settings name a port (a
-    // test of the OSC page does): test engines run side by side, and whichever got port 53000
-    // first would log differently from the others. Then it listens on the loopback only.
+    // On the virtual device the OSC listeners stay off unless asked (`--virtual-osc`): test
+    // engines run side by side, and whichever got port 53000 first would log differently from
+    // the others.
     #[cfg(feature = "test-support")]
-    let osc = (config.virtual_device.is_none() || config.machine.osc_port.is_some())
-        .then(|| osc_config(&config));
+    let osc = (config.virtual_device.is_none() || options.virtual_osc).then(|| osc_config(&config));
     #[cfg(not(feature = "test-support"))]
     let osc = Some(osc_config(&config));
     let net_config = ServerConfig {
@@ -741,15 +744,19 @@ fn say(text: &str) {
     let _ = writeln!(std::io::stderr().lock(), "openlab-engine: {text}");
 }
 
-/// OSC listens on the port this machine chose on the OSC settings page, else 53000.
+/// OSC listens on port 53000 for every workspace; a workspace that sets a port of its own also
+/// listens there. The duplicate-message window is the machine's preference.
 fn osc_config(config: &ControlConfig) -> OscConfig {
     let mut osc = OscConfig::default();
-    if let Some(port) = config.machine.osc_port {
-        osc.port = port;
-    }
+    osc.duplicate_window =
+        std::time::Duration::from_millis(u64::from(config.machine.duplicate_osc_ms));
+    osc.window_ms = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(u64::from(
+        config.machine.duplicate_osc_ms,
+    )));
     #[cfg(feature = "test-support")]
     if config.virtual_device.is_some() {
         osc.bind = std::net::Ipv4Addr::LOCALHOST.into();
+        osc.port = 0;
     }
     osc
 }

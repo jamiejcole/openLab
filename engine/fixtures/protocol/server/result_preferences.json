@@ -1,0 +1,12 @@
+{
+  "type": "result",
+  "id": 48,
+  "ok": {
+    "data": {
+      "type": "preferences",
+      "autosave_interval": 30,
+      "log_level": 0,
+      "duplicate_osc_ms": 100
+    }
+  }
+}

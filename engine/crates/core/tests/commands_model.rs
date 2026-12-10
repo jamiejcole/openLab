@@ -116,7 +116,7 @@ fn every_setting_can_be_set_and_undone() {
         setting(WorkspaceSetting::MinGoInterval { value: 2.5 }),
         setting(WorkspaceSetting::PanicDuration { value: 0.0 }),
         setting(WorkspaceSetting::PanicDuration { value: 60.0 }),
-        setting(WorkspaceSetting::AutosaveInterval { value: 300.0 }),
+        setting(WorkspaceSetting::OscPort { value: 53010 }),
         setting(WorkspaceSetting::OutputMinDb { value: -72.0 }),
         setting(WorkspaceSetting::AutoNumberIncrement { value: 0.5 }),
         setting(WorkspaceSetting::Hotkey {
@@ -773,8 +773,7 @@ fn out_of_range_settings_are_refused_whole() {
         WorkspaceSetting::PanicDuration {
             value: f64::INFINITY,
         },
-        WorkspaceSetting::AutosaveInterval { value: 4.0 },
-        WorkspaceSetting::AutosaveInterval { value: 3601.0 },
+        WorkspaceSetting::OscPort { value: 0 },
         WorkspaceSetting::OutputMinDb { value: 30.0 },
         WorkspaceSetting::OutputMinDb { value: f64::NAN },
         WorkspaceSetting::AutoNumberIncrement { value: 0.0 },
@@ -5187,4 +5186,44 @@ fn undo_of_a_warp_on_a_perspective_route_brings_back_a_bezier_curve_exactly() {
     assert!(history.undo(&mut work).unwrap());
     assert!(history.redo(&mut work).unwrap());
     assert_eq!(warp_of(&work, 0), Some(curve));
+}
+
+#[test]
+fn a_workspace_osc_port_is_set_undone_and_refused_at_zero() {
+    let mut ws = workspace(vec![]);
+    let mut history = History::new();
+    assert_eq!(ws.settings.osc_port, DEFAULT_OSC_PORT);
+    history
+        .execute(&mut ws, setting(WorkspaceSetting::OscPort { value: 53010 }))
+        .unwrap();
+    assert_eq!(ws.settings.osc_port, 53010);
+    let before = ws.clone();
+    let error = history
+        .execute(&mut ws, setting(WorkspaceSetting::OscPort { value: 0 }))
+        .unwrap_err();
+    assert!(matches!(error, CommandError::InvalidModel(_)), "{error:?}");
+    assert_eq!(ws, before, "a refused port changes nothing");
+    assert!(history.undo(&mut ws).unwrap());
+    assert_eq!(ws.settings.osc_port, DEFAULT_OSC_PORT);
+}
+
+#[test]
+fn autosave_and_backup_settings_are_set_and_undone() {
+    let mut ws = workspace(vec![]);
+    let mut history = History::new();
+    for edit in [
+        WorkspaceSetting::Autosave { value: false },
+        WorkspaceSetting::BackupAutomatically { value: false },
+        WorkspaceSetting::BackupBeforeSaving { value: false },
+        WorkspaceSetting::RotateBackups { value: false },
+    ] {
+        history.execute(&mut ws, setting(edit)).unwrap();
+    }
+    let s = &ws.settings;
+    assert!(!s.autosave && !s.backup_automatically && !s.backup_before_saving && !s.rotate_backups);
+    for _ in 0..4 {
+        assert!(history.undo(&mut ws).unwrap());
+    }
+    let s = &ws.settings;
+    assert!(s.autosave && s.backup_automatically && s.backup_before_saving && s.rotate_backups);
 }

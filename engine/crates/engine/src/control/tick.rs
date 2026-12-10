@@ -31,6 +31,7 @@ impl Control {
         let moved_before = self.moves_taken_up();
         self.eng.read_local_time();
         self.each_doc(|cx| cx.tick());
+        self.sync_osc_listeners();
         self.clear_left_autosaves();
         self.end_meter_round();
         self.balance_primes();

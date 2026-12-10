@@ -393,26 +393,27 @@ pub enum Request {
         #[serde(default)]
         device: Option<String>,
     },
-    /// How many backups of each workspace this machine keeps (0: none are made): answers
-    /// `backup_keep`. App-scope.
-    BackupKeep,
-    /// Keeps this many backups of each workspace from the next save on (0 to the engine's maximum;
-    /// 0 turns backups off), in the machine settings. Answers `backup_keep`; `bad_request` above the
-    /// maximum, `io` when the choice cannot be kept; nothing changes on a refusal. App-scope.
-    SetBackupKeep {
-        count: u32,
-    },
-    /// The port OSC listens on and whether it is open: answers `osc` (`port`, `open`, `error`).
+    /// The app preferences this machine keeps (QLab 5, Preferences, General): answers
+    /// `preferences`. App-scope.
+    Preferences,
+    /// Changes the app preferences named (each absent one is left as it is), in the machine
+    /// settings: `autosave_interval` whole seconds 5 to 600, `log_level` 0 to 3,
+    /// `duplicate_osc_ms` 0 to 1000. Answers `preferences`; `bad_request` naming the range of a
+    /// value outside it, `io` when the choice cannot be kept; nothing changes on a refusal.
     /// App-scope.
-    OscState,
-    /// Listens for OSC on `port` (1 to 65535, UDP and TCP) from now on and at every start: the
-    /// new port is opened first and the old one closed only then. Answers `osc` once it is open;
-    /// `bad_request` for port 0, `io` when the new port cannot be opened (in use, say): the old one
-    /// then goes on listening and the `osc` state carries the reason; `io` too when the choice
-    /// cannot be kept. App-scope.
-    SetOscPort {
-        port: u16,
+    SetPreferences {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        autosave_interval: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        log_level: Option<u8>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        duplicate_osc_ms: Option<u32>,
     },
+    /// The OSC port the workspace this connection is bound to listens on, whether it is open and
+    /// why not: answers `osc` (`port`, `open`, `error`). A workspace on the app-wide port 53000
+    /// reports that port, open while the app-wide listener is. Doc-scope. The port itself is the
+    /// workspace's `osc_port` setting.
+    OscState,
     /// While `on`, the stage on the display with the menu bar stands back: under every app's
     /// windows (over the desktop), so a question the app asks there can be seen; nothing stops
     /// or fades. The app sets it for as long as an alert, sheet or panel of its own is up. Reset
