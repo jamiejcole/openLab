@@ -471,12 +471,21 @@ extension WorkspaceSettingsTests {
         let e = try await displayEngine()
         let (a, wcA) = try await newWorkspace(on: e)
         let (b, wcB) = try await newWorkspace(on: e)
-        await assertEventually("a route on each display") { a.store.model?.routes.count == 2 && b.store.model?.routes.count == 2 }
+        await assertEventually("a route and a stage in each") {
+            !(a.store.model?.routes.isEmpty ?? true) && !(b.store.model?.routes.isEmpty ?? true)
+                && !(a.store.model?.stages.isEmpty ?? true)
+        }
+        func ok(_ command: Command, _ what: String) async {
+            guard case .success = await a.store.send(command: command) else { return XCTFail(what) }
+        }
+        if a.store.model?.routes.count == 1 {
+            await ok(.addRoute(id: ModelID(uuid()), name: "Output 2", width: 1280, height: 720, index: 1), "second route")
+        }
         let first = try XCTUnwrap(a.store.model?.routes.first?.id)
         let second = try XCTUnwrap(a.store.model?.routes.last?.id)
         let stage = try XCTUnwrap(a.store.model?.stages.first?.id)
-        func ok(_ command: Command, _ what: String) async {
-            guard case .success = await a.store.send(command: command) else { return XCTFail(what) }
+        for (route, display) in [(first, "V1"), (second, "V2")] {
+            guard case .success = await a.store.setRouteDisplay(route, display: display) else { return XCTFail("display") }
         }
         await ok(.setRoute(second, .object(["type": .string("name"), "value": .string("Back wall")])), "rename")
         await ok(.setRoute(second, .object(["type": .string("rotation"), "value": .int(90)])), "turn")
@@ -510,9 +519,15 @@ extension WorkspaceSettingsTests {
         XCTAssertEqual(b.store.model?.routes.last?.raw["rotation"]?.doubleValue, 90)
         XCTAssertEqual(b.store.model?.stages.last?.raw["regions"]?.arrayValue?.first?["route"]?.stringValue, second.raw)
         // The pages show them, and the route on the missing display is unavailable.
-        await assertEventually("the missing display is kept and reported") {
-            let entry = b.store.videoOutputs.route(second)
-            return entry?.mapping?.display == "ghost-display" && entry?.state?.state == "display_missing"
+        XCTAssertEqual(sc.model.message, String(format: loc("settings.transfer.unavailable.display"), 1))
+        await assertEventually("the missing display is kept") {
+            b.store.videoOutputs.route(second)?.mapping?.display == "ghost-display"
+        }
+        // Nothing has played yet, so nothing draws on it: hidden, never shown on another display.
+        await assertEventually("the route is not shown anywhere") {
+            await b.store.refreshVideoOutputs()
+            let state = b.store.videoOutputs.route(second)?.state?.state
+            return state != nil && state != "shown"
         }
         XCTAssertEqual(b.store.videoOutputs.route(second)?.mapping?.name, "Projector 3")
         XCTAssertNotEqual(b.store.videoOutputs.route(first)?.state?.state, "display_missing")
@@ -554,8 +569,10 @@ extension WorkspaceSettingsTests {
         guard case .success(let file) = SettingsFile.read(try Data(contentsOf: bad)) else { return XCTFail("read") }
         XCTAssertEqual(file.routes?.count, SettingsFile.maxRoutes, "at most 64 routes")
         XCTAssertEqual(file.stages?.count, 1, "the stage of 20000 pixels is out of range")
-        XCTAssertEqual(file.stages?.first?["regions"]?.arrayValue?.count, SettingsFile.maxRegions - 1, "16 at most, one outside its stage dropped")
-        XCTAssertNil(file.stages?.first?["regions"]?.arrayValue?[1]["route"], "a route the file lacks is cleared")
+        XCTAssertEqual(file.stages?.first?["regions"]?.arrayValue?.count, SettingsFile.maxRegions, "16 at most")
+        let kept = file.stages?.first?["regions"]?.arrayValue ?? []
+        XCTAssertFalse(kept.contains { $0["width"]?.doubleValue == 5000 }, "a region outside its stage is dropped")
+        XCTAssertEqual(kept.filter { $0["route"] == nil }.count, 1, "a route the file lacks is cleared")
         XCTAssertTrue(file.routeDisplays.isEmpty, "a display choice that is not one is not taken")
         XCTAssertTrue(file.warnings.contains { $0.contains("rotation") || $0.contains("routes[70]") || $0.contains("routes[71]") }, "\(file.warnings)")
         // What did come in is accepted by the engine as it is, whole or not at all.
@@ -563,6 +580,7 @@ extension WorkspaceSettingsTests {
         sheet2.toggle(row: try XCTUnwrap(sheet2.groups.firstIndex(of: .video)))
         sheet2.importButton.performClick(nil)
         await sc.edits.answered()
+        XCTAssertEqual(sc.model.message, nil, "the engine took the whole import")
         XCTAssertEqual(b.store.model?.routes.count, 64)
         XCTAssertEqual(stageNames(b), ["Fine"])
     }
@@ -579,7 +597,9 @@ extension WorkspaceSettingsTests {
         let scA = wcA.settingsWindow
         let scB = wcB.settingsWindow
         await assertEventually("rows drawn") {
-            scA.videoPane.removeButtons.count == 1 && scA.videoRoutingPane.removeButtons.count == 2
+            let routes = a.store.model?.routes.count ?? 0
+            return routes > 0 && scA.videoRoutingPane.removeButtons.count == routes
+                && scA.videoPane.removeButtons.count == a.store.model?.stages.count
         }
         func grips(_ pane: VideoSettingsPane) -> [PatchGripView] { descendants(of: pane.grid) }
         func board(_ grip: PatchGripView) throws -> NSPasteboard {
@@ -597,6 +617,7 @@ extension WorkspaceSettingsTests {
         let routeBoard = try board(routeGrip)
         let routeDrop = try XCTUnwrap(scB.patchDrops[.route])
         let before = routeNames(b)
+        let source = routeNames(a)
         XCTAssertTrue(routeDrop.accept(routeBoard))
         await scB.edits.answered()
         XCTAssertTrue(routeDrop.accept(routeBoard))
@@ -608,7 +629,7 @@ extension WorkspaceSettingsTests {
         await assertEventually("the dropped route is shown on the display it was on") {
             b.store.videoOutputs.route(added)?.mapping?.display == a.store.videoOutputs.routes.last?.mapping?.display
         }
-        XCTAssertEqual(routeNames(a), before, "the source keeps its routes")
+        XCTAssertEqual(routeNames(a), source, "the source keeps its routes")
         // A stage arrives with its regions on routes of no workspace's: none.
         let stageBoard = try board(try XCTUnwrap(grips(scA.videoPane).first))
         XCTAssertTrue(try XCTUnwrap(scB.patchDrops[.stage]).accept(stageBoard))

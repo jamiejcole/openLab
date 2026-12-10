@@ -203,7 +203,7 @@ extension WorkspaceSettingsModel {
     private func videoPlan(_ plan: inout ImportPlan, _ file: SettingsFile, _ model: WorkspaceModel) {
         if let routes = file.routes {
             Self.tablePlan(
-                &plan, routes, now: model.routes.map(\.raw), used: [],
+                &plan, routes, now: model.routes.map(\.raw), used: [], removeFirst: true,
                 add: { Command(.object(["type": .string("add_route"), "index": .int(Int64($0)), "route": $1])) },
                 remove: { Command.removeRoute(ModelID($0)) },
                 move: { Command.moveRoute(ModelID($0), to: $1) },
@@ -227,7 +227,7 @@ extension WorkspaceSettingsModel {
                 return stage
             }
             Self.tablePlan(
-                &plan, given, now: model.stages.map(\.raw), used: Self.idsInUse(model),
+                &plan, given, now: model.stages.map(\.raw), used: Self.idsInUse(model), removeFirst: true,
                 add: { Command(.object(["type": .string("add_stage"), "index": .int(Int64($0)), "stage": $1])) },
                 remove: { Command.removeStage(ModelID($0)) },
                 move: { Command.moveStage(ModelID($0), to: $1) },
@@ -256,14 +256,28 @@ extension WorkspaceSettingsModel {
     }
 
     /// Updates, additions, removals then moves, in that order: the table is never empty on the way
-    /// and the final order is the file's, then the kept ones.
+    /// and the final order is the file's, then the kept ones. `removeFirst` takes the removals
+    /// before the additions instead, for a table with a size limit that may be full.
     private static func tablePlan(
         _ plan: inout ImportPlan, _ patches: [JSONValue], now: [JSONValue], used: Set<String>,
+        removeFirst: Bool = false,
         add: (Int, JSONValue) -> Command, remove: (String) -> Command, move: (String, Int) -> Command,
         update: (String, [String: JSONValue], [String: JSONValue]) -> [Command], noteKey: String
     ) {
         var order = now.compactMap { $0["id"]?.stringValue }
         let wanted = patches.compactMap { $0["id"]?.stringValue }
+        var kept = 0
+        func removals() {
+            for id in order where !wanted.contains(id) {
+                if used.contains(id) {
+                    kept += 1
+                } else {
+                    plan.commands.append(remove(id))
+                }
+            }
+            order.removeAll { !wanted.contains($0) && !used.contains($0) }
+        }
+        if removeFirst { removals() }
         for patch in patches {
             guard let id = patch["id"]?.stringValue else { continue }
             if let old = now.first(where: { $0["id"]?.stringValue == id }) {
@@ -273,15 +287,7 @@ extension WorkspaceSettingsModel {
                 order.append(id)
             }
         }
-        var kept = 0
-        for id in order where !wanted.contains(id) {
-            if used.contains(id) {
-                kept += 1
-            } else {
-                plan.commands.append(remove(id))
-            }
-        }
-        order.removeAll { !wanted.contains($0) && !used.contains($0) }
+        if !removeFirst { removals() }
         let target = wanted + order.filter { !wanted.contains($0) }
         for (i, id) in target.enumerated() where order[i] != id {
             plan.commands.append(move(id, i))
@@ -328,6 +334,7 @@ extension WorkspaceSettingsModel {
         }
         if unavailable > 0 { notes.append(String(format: loc("settings.transfer.unavailable"), unavailable)) }
         message = notes.isEmpty ? nil : notes.joined(separator: " ")
+        if !plan.displays.isEmpty { await store.refreshVideoOutputs() }
         await refresh()
         return true
     }
