@@ -96,10 +96,13 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
     /// The Levels tab of an Audio cue (AUD-06, AUD-08) and the Fade tab of a Fade cue (CT-10), each in
     /// the tab view only while such a cue is selected.
     let audioLevels = LevelsPanel(isFade: false)
+    /// The Trim tab of an Audio cue or a Video cue with sound, after its Levels tab.
+    let trimLevels = LevelsPanel(isFade: false, isTrim: true)
     let fadeLevels = LevelsPanel(isFade: true)
     let fadeSettings = FadeSettingsPanel()
     let fadeGeometry = FadeGeometryPanel()
     var levelsItem: NSTabViewItem?
+    var trimItem: NSTabViewItem?
     var curveItem: NSTabViewItem?
     var fadeLevelsItem: NSTabViewItem?
     /// Every tab by identifier; `syncTabs` puts the shown cue's into the tab view in order.
@@ -298,6 +301,8 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         geometry.endScrubbing()
         fadeGeometry.endScrubbing()
         audioLevels.endGesture()
+        trimLevels.endGesture()
+
         fadeLevels.endGesture()
         gestureHold(false)
     }
@@ -590,7 +595,8 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
             item, triggers, devamp, network, io, geometryItem, fadeGeometryItem, newTarget, textItem, videoFxItem,
             timecodeItem,
         ]
-            + [modeItem, loadTimeItem, levelsItem, curveItem, fadeLevelsItem, timeLoopsItem].compactMap({ $0 })
+            + [modeItem, loadTimeItem, levelsItem, trimItem, curveItem, fadeLevelsItem, timeLoopsItem].compactMap({ $0 }
+            )
             + [batchLoopsItem].compactMap({ $0 })
         {
             if let id = i.identifier as? String { tabItems[id] = i }
@@ -1287,6 +1293,7 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         for c in lockedControls { c.isEnabled = !isLocked }
         notesView.isEditable = !isLocked
         audioLevels.isLocked = isLocked
+        trimLevels.isLocked = isLocked
         fadeLevels.isLocked = isLocked
         fadeSettings.isLocked = isLocked
         fadeGeometry.isLocked = isLocked
@@ -1355,6 +1362,7 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         var ok = true
         // A level typed in a Levels panel is sent like the fields below; before the lock, which would refuse it.
         audioLevels.commitTyping()
+        trimLevels.commitTyping()
         fadeLevels.commitTyping()
         for f in InspectorField.allCases where dirty.contains(f) { ok = commit(f) && ok }
         let failuresBefore = sendFailures

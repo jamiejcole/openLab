@@ -325,6 +325,8 @@ enum PatchLive {
                 index($0["output"]?.doubleValue) == o && index($0["device_output"]?.doubleValue) == d
             }
             return entry?["db"]?.doubleValue ?? (o == d ? 0 : LevelText.silence)
+        case .input: return 0  // a patch Fade's levels have no input levels
         }
+
     }
 }

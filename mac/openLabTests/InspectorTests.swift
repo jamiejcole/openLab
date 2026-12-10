@@ -2758,7 +2758,7 @@ final class UserTestFlowTests: XCTestCase {
         await select(Self.intro)
         XCTAssertEqual(
             inspector.tabView.tabViewItems.compactMap { $0.identifier as? String },
-            ["basics", "triggers", "io", "timeLoops", "levels"])
+            ["basics", "triggers", "io", "timeLoops", "levels", "trim"])
         inspector.tabView.selectTabViewItem(withIdentifier: "io")
         wc.window?.layoutIfNeeded()
         let popup = inspector.outputPatchPopup

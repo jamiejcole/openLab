@@ -2707,6 +2707,132 @@ fn skipped_and_endless_slices_survive_save_and_reopen() {
     );
 }
 
+/// Cue 10's levels after `edit` (sent as the app sends a levels edit) as they come back from a
+/// save and reopen, from a copy pasted as cue 11 (as the app pastes a clipboard), and after the
+/// paste is undone (cue 10's).
+fn levels_saved_reopened_and_pasted(edit: impl Fn(&mut CueLevels)) -> [CueLevels; 3] {
+    let env = crate::common::env();
+    let path = env.show_path();
+    let engine = || {
+        let mut c = config_at(&workspace(vec![]), R48, B);
+        c.app_dirs = Some(env.dirs.clone());
+        let mut s = OfflineShow::new(workspace(vec![]), mixer_config_at(R48, B), c).unwrap();
+        s.settle_media();
+        s
+    };
+    let request = |s: &mut OfflineShow, kind: &str| {
+        let json = format!(
+            r#"{{"type":"request","id":{},"request":{{"type":"{kind}","path":{}}}}}"#,
+            s.request_id().0,
+            serde_json::to_string(path.to_str().unwrap()).unwrap()
+        );
+        app(s, &json)
+    };
+    let mut s = engine();
+    add(&mut s, &audio(10, &dc_wav(R48 as usize), 0), 0);
+    let mut levels = model_levels(&s, 10);
+    edit(&mut levels);
+    set_levels(&mut s, 10, &serde_json::to_string(&levels).unwrap());
+    assert_eq!(model_levels(&s, 10), levels, "the edit is taken");
+    request(&mut s, "save_as");
+    let mut again = engine();
+    request(&mut again, "open");
+    let doc = again
+        .control()
+        .doc_ids()
+        .into_iter()
+        .find(|&d| {
+            again
+                .control()
+                .doc(d)
+                .is_some_and(|d| d.workspace().find_cue(id(10)).is_some())
+        })
+        .expect("the saved show is open");
+    let reopened = again
+        .control()
+        .doc(doc)
+        .unwrap()
+        .workspace()
+        .find_cue(id(10))
+        .and_then(|c| c.kind.levels())
+        .cloned()
+        .unwrap();
+    let mut copy = s.control().workspace().find_cue(id(10)).unwrap().clone();
+    copy.id = id(11);
+    command(
+        &mut s,
+        &format!(
+            r#"{{"type":"paste_clipboard","at":{{"list":"{}","parent":null,"index":1}},"cues":[{}]}}"#,
+            uuid(900),
+            serde_json::to_string(&copy).unwrap()
+        ),
+    );
+    let pasted = s
+        .control()
+        .workspace()
+        .cue_lists
+        .iter()
+        .flat_map(|l| l.cues.iter())
+        .find(|c| c.id != id(10))
+        .and_then(|c| c.kind.levels())
+        .cloned()
+        .expect("the copy is pasted");
+    let json = format!(r#"{{"type":"undo","id":{}}}"#, s.request_id().0);
+    app(&mut s, &json);
+    assert_eq!(
+        s.control().workspace().cue_lists[0].cues.len(),
+        1,
+        "the paste is undone"
+    );
+    [reopened, pasted, model_levels(&s, 10)]
+}
+
+/// Trim (#953): a cue with trim set, the show saved and reopened (or the cue copied and pasted):
+/// the trim is the same.
+#[test]
+fn a_cue_with_trim_set_saved_and_reopened_or_copied_and_pasted_keeps_the_same_trim() {
+    let edit = |l: &mut CueLevels| {
+        l.trim_db = -6.5;
+        l.output_trim_db = vec![0.0, -12.0];
+    };
+    for (levels, how) in levels_saved_reopened_and_pasted(edit)
+        .into_iter()
+        .zip(["reopened", "pasted", "after undo"])
+    {
+        assert_eq!(
+            (levels.trim_db, levels.output_trim_db),
+            (-6.5, vec![0.0, -12.0]),
+            "{how}"
+        );
+    }
+}
+
+/// Input levels (#803): input levels set, the show saved and reopened (and the cue copied and
+/// pasted, then undo): the values are the same each time; a show file with no input levels loads
+/// as 0 dB (none listed: each channel at 0 dB, heard at full level).
+#[test]
+fn input_levels_set_are_the_same_after_save_and_reopen_copy_and_paste_and_undo_and_none_is_0_db() {
+    for (levels, how) in levels_saved_reopened_and_pasted(|l| l.input_db = vec![-6.0, -3.5])
+        .into_iter()
+        .zip(["reopened", "pasted", "after undo"])
+    {
+        assert_eq!(levels.input_db, vec![-6.0, -3.5], "{how}");
+    }
+    // The demo cue lists none: its one channel plays at 0 dB.
+    let path = dc_wav(R48 as usize);
+    let mut c = audio(1, &path, 0);
+    assert!(levels(&mut c).input_db.is_empty());
+    let mut s = app_show(std::slice::from_ref(&c), R48);
+    let at = go_app(&mut s);
+    s.run(4800);
+    close(
+        db(f64::from(s.channel(0)[at + 2400]) / 0.5),
+        0.0,
+        0.001,
+        "no input levels: 0 dB",
+    );
+}
+
 /// AUD-10: an integrated fade-in and fade-out set through the app follow each documented
 /// curve sample by sample; the fade-out's last sample is the trimmed file's last.
 #[test]

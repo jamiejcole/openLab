@@ -64,14 +64,19 @@ final class LevelsBoard: NSView {
     nonisolated override var isFlipped: Bool { true }
 }
 
-/// An Audio cue's Levels tab (AUD-06, AUD-08) and a Fade cue's levels (CT-10), laid out as QLab's
-/// are: buttons in a column on the left; on the right a fader for the main level and for each cue
-/// output, each over its value box, and the crosspoints below. Edits are applied to the panel's own
+/// An Audio cue's Levels tab (AUD-06, AUD-08), its Trim tab and a Fade cue's levels (CT-10), laid out
+/// as QLab's are: buttons in a column on the left; on the right a fader for the main level and for
+/// each cue output, each over its value box, and the crosspoints below (each row after its file
+/// channel's input level; the Trim tab has no crosspoints). Edits are applied to the panel's own
 /// copy at once and reported as a whole new `LevelSet`; the inspector sends them and calls `show`
 /// again with the model, which also takes back an edit the engine refused.
 @MainActor
 final class LevelsPanel: NSObject, NSTextFieldDelegate {
     let isFade: Bool
+    /// The Trim tab: the cue's trims, which no Fade cue moves (QLab 5 manual pp. 183-184).
+    let isTrim: Bool
+    /// The Trim tab's note, at the top of its column.
+    let trimNote = NSTextField(wrappingLabelWithString: loc("trim.note"))
     let view = NSStackView()
     /// The left column; the inspector adds a Fade's own controls at its end.
     let side = NSStackView()
@@ -119,6 +124,8 @@ final class LevelsPanel: NSObject, NSTextFieldDelegate {
     var onEdit: ((LevelSet, Int?) -> Void)?
     /// A gesture ended: the model may be shown again.
     var onGestureEnd: (() -> Void)?
+    /// A typed value was refused (a trim above the maximum), with why.
+    var onInvalid: ((String) -> Void)?
     var onSetFromTarget: (() -> Void)?
     /// Where a level not yet ticked to fade starts when it is ticked; nil: the level it shows.
     var startLevel: ((LevelSet.Slot) -> Double)?
@@ -167,10 +174,12 @@ final class LevelsPanel: NSObject, NSTextFieldDelegate {
         }
     }
 
-    init(isFade: Bool) {
+    init(isFade: Bool, isTrim: Bool = false) {
         self.isFade = isFade
+        self.isTrim = isTrim && !isFade
         super.init()
-        let prefix = isFade ? "fade" : "levels"
+        let prefix = self.prefix
+        matrix.showsInputs = !isFade && !isTrim
         matrix.setAX("\(prefix)-matrix", label: loc("levels.matrix"))
         cellLabel.setAX("\(prefix)-cell")
         levelField.setAX("\(prefix)-field")
@@ -181,7 +190,8 @@ final class LevelsPanel: NSObject, NSTextFieldDelegate {
         defaultButton.setAX("\(prefix)-default")
         silentButton.setAX("\(prefix)-silent")
         fromTargetButton.setAX("\(prefix)-from-target")
-        editPatchButton.setAX(AX.levelsEditPatch, label: loc("levels.editPatch"))
+        editPatchButton.setAX(isTrim ? "trim-edit-patch" : AX.levelsEditPatch, label: loc("levels.editPatch"))
+        trimNote.setAX("trim-note")
         editPatchButton.target = self
         editPatchButton.action = #selector(editPatchClicked)
         levelField.delegate = self
@@ -232,10 +242,13 @@ final class LevelsPanel: NSObject, NSTextFieldDelegate {
         // An Audio cue's column is buttons only, as QLab's is: its meters are beside the faders, a
         // level's mute is in the box's menu, its gang is typed in gang mode. A Fade keeps the chosen
         // level's block.
+        // The Trim tab's column is its note, then Clear Mutes and Edit Patch at its foot.
         let buttons: [NSButton] =
             isFade
             ? [fromTargetButton, silentButton]
-            : [defaultButton, silentButton, gangsButton, clearMutesButton, editPatchButton]
+            : isTrim
+                ? [clearMutesButton, editPatchButton]
+                : [defaultButton, silentButton, gangsButton, clearMutesButton, editPatchButton]
         let chosen: [NSView] = isFade ? [cellLabel, activeCheck] : []
         cellLabel.font = .systemFont(ofSize: 11)
         cellLabel.textColor = .secondaryLabelColor
@@ -244,6 +257,15 @@ final class LevelsPanel: NSObject, NSTextFieldDelegate {
         side.orientation = .vertical
         side.alignment = .leading
         side.spacing = 8
+        if isTrim {
+            trimNote.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+            trimNote.textColor = .secondaryLabelColor
+            side.addArrangedSubview(trimNote)
+            trimNote.widthAnchor.constraint(equalTo: side.widthAnchor).isActive = true
+            let spacer = NSView()
+            spacer.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .vertical)
+            side.addArrangedSubview(spacer)
+        }
         for b in buttons {
             b.controlSize = .small
             b.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
@@ -283,6 +305,8 @@ final class LevelsPanel: NSObject, NSTextFieldDelegate {
                 sideScroll.widthAnchor.constraint(
                     equalToConstant: Self.sideWidth + NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy)),
             ])
+            // At least the tab's height, so the Trim tab's buttons sit at the column's foot.
+            if isTrim { column.heightAnchor.constraint(greaterThanOrEqualTo: clip.heightAnchor).isActive = true }
             view.addArrangedSubview(sideScroll)
             sideScroll.heightAnchor.constraint(equalTo: view.heightAnchor).isActive = true
         }
@@ -307,7 +331,6 @@ final class LevelsPanel: NSObject, NSTextFieldDelegate {
             f.isContinuous = true
             f.controlSize = .small
             f.tag = n
-            let prefix = isFade ? "fade" : "levels"
             // The main fader keeps the name the single fader had.
             f.setAX(n == 0 ? "\(prefix)-fader" : "\(prefix)-fader-\(n)", label: Self.name(of: Self.slot(ofFader: n)))
             f.onGestureBegin = { [weak self] in
@@ -322,11 +345,15 @@ final class LevelsPanel: NSObject, NSTextFieldDelegate {
 
     private static func slot(ofFader n: Int) -> LevelSet.Slot { n == 0 ? .master : .output(n - 1) }
 
+    /// The accessibility names' start: one panel's controls from another's.
+    private var prefix: String { isFade ? "fade" : isTrim ? "trim" : "levels" }
+
     static func name(of slot: LevelSet.Slot) -> String {
         switch slot {
         case .master: return loc("levels.master")
         case .output(let o): return String(format: loc("levels.output"), o + 1)
         case .cross(let i, let o): return String(format: loc("levels.cross"), i + 1, o + 1)
+        case .input(let i): return String(format: loc("levels.inputLevel"), i + 1)
         }
     }
 
@@ -418,6 +445,7 @@ final class LevelsPanel: NSObject, NSTextFieldDelegate {
         case .master: return true
         case .output(let o): return o < matrix.outputCount
         case .cross(let i, let o): return i < matrix.inputs && o < matrix.outputCount
+        case .input(let i): return matrix.showsInputs && i < matrix.inputs
         }
     }
 
@@ -556,7 +584,7 @@ final class LevelsPanel: NSObject, NSTextFieldDelegate {
     func isMuteable(_ slot: LevelSet.Slot, _ levels: LevelSet) -> Bool {
         guard !isLocked, !levels.isFade else { return false }
         switch slot {
-        case .master: return false
+        case .master, .input: return false
         case .output: return true
         case .cross(let i, let o): return levels.crosspoints[.init(input: i, output: o)] != nil
         }
@@ -636,6 +664,12 @@ final class LevelsPanel: NSObject, NSTextFieldDelegate {
         // (ours).
         if LevelText.isStraySpace(text) || (text.isEmpty && levels?.isActive(slot) == false) { return }
         let limits = limits
+        // A trim above the maximum is refused, the old value kept (a level is held at the maximum).
+        if isTrim, let typed = LevelText.typedValue(text), typed > limits.max {
+            onInvalid?(String(format: loc("trim.range"), LevelText.format(limits.max)))
+            return
+        }
+
         let db = LevelText.parse(text, limits: limits)
         edit(as: .level(slot)) { $0.set(slot, db: db, limits: limits) }
     }
