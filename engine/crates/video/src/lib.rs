@@ -10,8 +10,9 @@ pub mod card;
 pub mod hap;
 pub mod host;
 pub mod mask;
+pub mod monitor_layout;
 mod platform;
 
 pub use platform::run;
 #[cfg(all(target_os = "macos", feature = "test-support"))]
-pub use platform::{MonitorReport, Presentation, WindowReport, window_report};
+pub use platform::{ControlsReport, MonitorReport, Presentation, WindowReport, window_report};

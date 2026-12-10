@@ -11,7 +11,9 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::cue::MAX_CUE_OUTPUTS;
-use crate::model::{OutputPatch, PatchId, RouteId, WorkspaceId};
+use crate::model::{OutputPatch, PatchId, RouteId, StageId, WorkspaceId};
+use crate::stage_link::MonitorLayout;
+use crate::video::MAX_STAGES;
 
 pub const SETTINGS_VERSION: u32 = 1;
 /// Larger settings files are ignored.
@@ -107,6 +109,10 @@ pub struct WorkspaceMachineSettings {
     /// entry has no display on this machine.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub routes: BTreeMap<String, DisplayChoice>,
+    /// Where each stage's monitor window was last put and whether it floats, keyed by stage id:
+    /// it opens there next time (QLab 5 manual p. 157: monitors are windows).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub monitors: BTreeMap<String, MonitorLayout>,
 }
 
 /// The display one output route is shown on, on this machine. The name and pixel size are what
@@ -375,9 +381,29 @@ fn sanitise(settings: &mut MachineSettings, warnings: &mut Vec<String>) {
                 routes.entry(route_id.to_string()).or_insert(mapping);
             }
         }
+        let mut monitors = BTreeMap::new();
+        for (stage, layout) in machine.monitors {
+            let reason = match Uuid::parse_str(&stage) {
+                Err(_) => Some("not a stage id"),
+                Ok(_) if !layout.ok() => Some("monitor position out of range"),
+                Ok(_) if monitors.len() >= MAX_STAGES => Some("too many monitors"),
+                Ok(_) => None,
+            };
+            if let Some(reason) = reason {
+                warnings.push(format!(
+                    "workspace {workspace}, stage {stage}: {reason}; monitor position dropped"
+                ));
+            } else if let Ok(stage_id) = Uuid::parse_str(&stage) {
+                monitors.entry(stage_id.to_string()).or_insert(layout);
+            }
+        }
         workspaces
             .entry(workspace_id.to_string())
-            .or_insert(WorkspaceMachineSettings { patches, routes });
+            .or_insert(WorkspaceMachineSettings {
+                patches,
+                routes,
+                monitors,
+            });
     }
     settings.workspaces = workspaces;
 }
@@ -565,6 +591,39 @@ impl MachineSettings {
                 }
             }
         }
+        Ok(())
+    }
+
+    /// Where `stage`'s monitor window was last put on this machine.
+    pub fn monitor_layout(&self, workspace: WorkspaceId, stage: StageId) -> Option<MonitorLayout> {
+        self.workspaces
+            .get(&workspace.to_string())?
+            .monitors
+            .get(&stage.to_string())
+            .copied()
+    }
+
+    /// Remembers where `stage`'s monitor window is. Refuses a layout out of range and changes
+    /// nothing; past [`MAX_STAGES`] remembered, a new stage's is not kept.
+    pub fn set_monitor_layout(
+        &mut self,
+        workspace: WorkspaceId,
+        stage: StageId,
+        layout: MonitorLayout,
+    ) -> Result<(), &'static str> {
+        if !layout.ok() {
+            return Err("monitor position out of range");
+        }
+        let monitors = &mut self
+            .workspaces
+            .entry(workspace.to_string())
+            .or_default()
+            .monitors;
+        let key = stage.to_string();
+        if !monitors.contains_key(&key) && monitors.len() >= MAX_STAGES {
+            return Err("too many monitors");
+        }
+        monitors.insert(key, layout);
         Ok(())
     }
 
@@ -1307,6 +1366,56 @@ mod tests {
             !save_settings(&MachineSettings::default())
                 .unwrap()
                 .contains("routes")
+        );
+    }
+
+    /// A monitor window's place is kept per workspace and stage on this machine: set, written,
+    /// read back, another stage's own; a layout out of range is refused, and a damaged entry in
+    /// the file drops only itself, with a warning.
+    #[test]
+    fn a_monitor_layout_is_kept_per_stage_and_checked() {
+        let layout = |x: i32, width: u32| MonitorLayout {
+            float: true,
+            x,
+            y: 20,
+            width,
+            height: 360,
+        };
+        let (a, b) = (StageId(Uuid::from_u128(10)), StageId(Uuid::from_u128(11)));
+        let mut s = MachineSettings::default();
+        s.set_monitor_layout(ws(1), a, layout(-1500, 640)).unwrap();
+        s.set_monitor_layout(ws(1), b, layout(40, 320)).unwrap();
+        assert_eq!(s.monitor_layout(ws(1), a), Some(layout(-1500, 640)));
+        assert_eq!(s.monitor_layout(ws(1), b), Some(layout(40, 320)));
+        assert_eq!(s.monitor_layout(ws(2), a), None);
+        assert!(s.set_monitor_layout(ws(1), a, layout(0, 0)).is_err());
+        assert_eq!(s.monitor_layout(ws(1), a), Some(layout(-1500, 640)));
+        let loaded = load_settings(&save_settings(&s).unwrap());
+        assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
+        assert_eq!(loaded.settings, s);
+        let text = format!(
+            r#"{{"settings_version":1,"workspaces":{{"{w}":{{"patches":{{}},"monitors":{{
+                "{good}":{{"float":false,"x":5,"y":5,"width":100,"height":100}},
+                "{bad}":{{"float":false,"x":5,"y":5,"width":0,"height":100}},
+                "{far}":{{"float":false,"x":99999999,"y":5,"width":9,"height":9}},
+                "not-an-id":{{"float":true,"x":1,"y":1,"width":9,"height":9}}}}}}}}}}"#,
+            w = Uuid::from_u128(1),
+            good = Uuid::from_u128(10),
+            bad = Uuid::from_u128(11),
+            far = Uuid::from_u128(12),
+        );
+        let loaded = load_settings(&text);
+        assert_eq!(loaded.warnings.len(), 3, "{:?}", loaded.warnings);
+        assert_eq!(
+            loaded.settings.monitor_layout(ws(1), a).map(|l| l.x),
+            Some(5)
+        );
+        assert_eq!(loaded.settings.monitor_layout(ws(1), b), None);
+        assert_eq!(
+            loaded
+                .settings
+                .monitor_layout(ws(1), StageId(Uuid::from_u128(12))),
+            None
         );
     }
 

@@ -30,7 +30,7 @@ use crate::video_warp::{
 };
 
 /// The link version both ends speak; a stage host answering another version is not used.
-pub const LINK_VERSION: u32 = 20;
+pub const LINK_VERSION: u32 = 21;
 /// Longest line either end accepts, newline excluded: enough for a `stages` set of
 /// [`MAX_LINK_STAGES`] stages of [`MAX_REGIONS`] regions each whose monitor titles are all
 /// [`MAX_TEXT_BYTES`] long, and [`MAX_LINK_ROUTES`] routes whose display ids and guide names are
@@ -192,6 +192,23 @@ pub enum ToStage {
     /// Test support: the operator closes the stage's monitor window (its close button).
     #[cfg(feature = "test-support")]
     CloseMonitorWindow { stage: StageId },
+    /// Test support: the operator does something to one of the stage's monitor windows (`window`:
+    /// its place in [`FromStage::MonitorWindows`], from 0): ticks Float, presses Clone, moves or
+    /// resizes it. On a stage host with real windows the window itself follows.
+    #[cfg(feature = "test-support")]
+    MonitorUi {
+        stage: StageId,
+        window: u32,
+        action: MonitorUi,
+    },
+    /// Test support: whether the operator's app is the front application, as the stage host would
+    /// read it on a Mac.
+    #[cfg(feature = "test-support")]
+    OperatorFront { front: bool },
+    /// Test support: read the stage's monitor windows as the stage host holds them, answered by
+    /// `monitor_windows`.
+    #[cfg(feature = "test-support")]
+    ProbeMonitorWindows { stage: StageId },
     /// Test support: stop reading and answering, as a hung stage host would.
     #[cfg(feature = "test-support")]
     Hang,
@@ -345,6 +362,11 @@ pub struct StageOutput {
     /// the stage is shown on a display) while the operator has it open; `None`: no monitor.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub monitor: Option<String>,
+    /// Where the monitor window opens and whether it floats, as this machine last had it (what the
+    /// operator last did to one of the stage's monitors); `None`: a new one opens at the stage's
+    /// shape, cascaded, not floating. Read when a window opens, never moves one that is open.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub monitor_layout: Option<MonitorLayout>,
     /// The curve of its regions' blends, in thousandths ([`crate::MIN_BLEND_GAMMA`] to
     /// [`crate::MAX_BLEND_GAMMA`]). Absent: the default.
     #[serde(default = "default_gamma_millis")]
@@ -591,6 +613,20 @@ pub enum FromStage {
         frame: Option<u16>,
         colours: Vec<[u8; 4]>,
     },
+    /// The operator moved or resized a monitor window of the stage, or ticked its Float box: the
+    /// window's layout now, for the engine to keep with this machine's settings. Sent when it
+    /// changed, at most every [`MONITOR_REPORT_MS`].
+    MonitorLayout {
+        stage: StageId,
+        layout: MonitorLayout,
+    },
+    /// Test support: the answer to `probe_monitor_windows`: the stage's monitor windows in the
+    /// order they were opened.
+    #[cfg(feature = "test-support")]
+    MonitorWindows {
+        stage: StageId,
+        windows: Vec<MonitorWindow>,
+    },
     /// Test support: the answer to `probe_monitor`, as `probed` is to `probe`; no colours when
     /// the stage has no monitor window open.
     #[cfg(feature = "test-support")]
@@ -600,6 +636,67 @@ pub enum FromStage {
         frame: Option<u16>,
         colours: Vec<[u8; 4]>,
     },
+}
+
+/// The least time between two `monitor_layout` reports of a window being moved or resized, so a
+/// drag is one report as it settles, not one for every pixel.
+pub const MONITOR_REPORT_MS: u64 = 250;
+/// Largest side of a remembered monitor window, in points.
+pub const MAX_MONITOR_SIDE: u32 = 16_384;
+/// Largest distance a remembered monitor window's corner may be from the origin, in points.
+pub const MAX_MONITOR_COORD: i32 = 1_000_000;
+
+/// A monitor window's float option and frame in whole screen points (the origin the system's
+/// own: the bottom left of the main display, y up).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MonitorLayout {
+    pub float: bool,
+    pub x: i32,
+    pub y: i32,
+    pub width: u32,
+    pub height: u32,
+}
+
+impl MonitorLayout {
+    /// Whether the size is at least one point and at most [`MAX_MONITOR_SIDE`] and the corner
+    /// is within [`MAX_MONITOR_COORD`] of the origin.
+    pub fn ok(&self) -> bool {
+        let side = |v: u32| (1..=MAX_MONITOR_SIDE).contains(&v);
+        let at = |v: i32| (-MAX_MONITOR_COORD..=MAX_MONITOR_COORD).contains(&v);
+        side(self.width) && side(self.height) && at(self.x) && at(self.y)
+    }
+}
+
+/// What the operator does to a monitor window (test support: [`ToStage::MonitorUi`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "do", rename_all = "snake_case")]
+pub enum MonitorUi {
+    /// Presses the clone button: another window of the same stage opens.
+    Clone,
+    /// Ticks or clears the Float box.
+    Float { on: bool },
+    /// Moves and resizes the window to this frame.
+    Frame {
+        x: i32,
+        y: i32,
+        width: u32,
+        height: u32,
+    },
+    /// Closes the window.
+    Close,
+}
+
+/// One monitor window as the stage host holds it (test support: [`FromStage::MonitorWindows`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MonitorWindow {
+    /// Its Float box.
+    pub float: bool,
+    /// Whether it is drawn above other windows now: Float is on and the operator's app is the
+    /// front application.
+    pub above: bool,
+    /// Its frame (x, y, width, height); `None` before the stage host has placed it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frame: Option<[i32; 4]>,
 }
 
 /// A display the stage host can show a stage on.
@@ -843,6 +940,27 @@ fn check_to_stage(message: &ToStage) -> Result<(), LinkError> {
             check_points(points)
         }
         #[cfg(feature = "test-support")]
+        ToStage::MonitorUi {
+            action:
+                MonitorUi::Frame {
+                    x,
+                    y,
+                    width,
+                    height,
+                },
+            ..
+        } if !(MonitorLayout {
+            float: false,
+            x: *x,
+            y: *y,
+            width: *width,
+            height: *height,
+        })
+        .ok() =>
+        {
+            Err(LinkError::Invalid("monitor frame out of range"))
+        }
+        #[cfg(feature = "test-support")]
         ToStage::SetDisplays { displays } => check_displays(displays),
         #[cfg(feature = "test-support")]
         ToStage::AdvanceMediaClock { ms } if *ms > 86_400_000 => {
@@ -905,6 +1023,9 @@ fn check_stages(stages: &[StageOutput], routes: &[RouteOutput]) -> Result<(), Li
         if stage.monitor.as_deref().is_some_and(|t| !text_ok(t)) {
             return Err(LinkError::Invalid("bad monitor title"));
         }
+        if stage.monitor_layout.as_ref().is_some_and(|l| !l.ok()) {
+            return Err(LinkError::Invalid("monitor layout out of range"));
+        }
         if stage.regions.len() > MAX_REGIONS {
             return Err(LinkError::Invalid("too many regions"));
         }
@@ -963,6 +1084,9 @@ fn check_from_stage(message: &FromStage) -> Result<(), LinkError> {
         },
         FromStage::Log { message, .. } if !message_ok(message) => {
             Err(LinkError::Invalid("bad log message"))
+        }
+        FromStage::MonitorLayout { layout, .. } if !layout.ok() => {
+            Err(LinkError::Invalid("monitor layout out of range"))
         }
         FromStage::MaskStatus {
             problem: Some(why), ..
@@ -1299,6 +1423,7 @@ mod tests {
                 keep_black: true,
                 stack: 0,
                 monitor: None,
+                monitor_layout: None,
             }],
             routes: vec![route_out(1, None)],
         };
@@ -1345,6 +1470,7 @@ mod tests {
                     keep_black: true,
                     stack: 3,
                     monitor: Some("Stage 1".into()),
+                    monitor_layout: None,
                 }],
                 routes: vec![
                     route_out(1, Some("D1")),
@@ -1515,6 +1641,7 @@ mod tests {
                 keep_black: true,
                 stack: u32::MAX,
                 monitor: Some("m".repeat(MAX_TEXT_BYTES)),
+                monitor_layout: None,
             })
             .collect();
         // And as many warp points as the link carries, every coordinate at its longest.
@@ -1578,6 +1705,7 @@ mod tests {
                 keep_black: true,
                 stack: 0,
                 monitor: None,
+                monitor_layout: None,
             }],
             routes: vec![route_out(1, None)],
         };
@@ -1629,6 +1757,7 @@ mod tests {
                     keep_black: true,
                     stack: 0,
                     monitor: None,
+                    monitor_layout: None,
                     blend_gamma: default_gamma_millis(),
                     mask: None,
                 })
@@ -1952,6 +2081,7 @@ mod tests {
                 keep_black: true,
                 stack: 0,
                 monitor: None,
+                monitor_layout: None,
             }],
             routes: Vec::new(),
         };
@@ -1972,6 +2102,7 @@ mod tests {
                     keep_black: false,
                     stack: 0,
                     monitor: Some(title.to_owned()),
+                    monitor_layout: None,
                 }],
                 routes: Vec::new(),
             };
@@ -1984,6 +2115,79 @@ mod tests {
         }
         let log = r#"{"type":"log","level":"warn","message":"a\u0000b"}"#;
         assert!(decode_from_stage(log.as_bytes()).is_err());
+    }
+
+    /// A monitor's remembered layout reads back, and one out of range is refused on every
+    /// path it can arrive by (the stage set, the test-support move), never reaching a window.
+    #[test]
+    fn a_monitor_layout_is_checked_where_it_is_read() {
+        let layout = |width: u32, x: i32| MonitorLayout {
+            float: true,
+            x,
+            y: -40,
+            width,
+            height: 360,
+        };
+        let set = |l: MonitorLayout| ToStage::Stages {
+            stages: vec![StageOutput {
+                blend_gamma: default_gamma_millis(),
+                mask: None,
+                id: stage(1),
+                width: 1920,
+                height: 1080,
+                regions: Vec::new(),
+                keep_black: false,
+                stack: 0,
+                monitor: Some("Stage 1".into()),
+                monitor_layout: Some(l),
+            }],
+            routes: Vec::new(),
+        };
+        let good = set(layout(640, -1200));
+        assert_eq!(
+            decode_to_stage(encode(&good).unwrap().as_bytes()).unwrap(),
+            good
+        );
+        for bad in [
+            layout(0, 0),
+            layout(MAX_MONITOR_SIDE + 1, 0),
+            layout(640, MAX_MONITOR_COORD + 1),
+            layout(640, i32::MIN),
+        ] {
+            assert_eq!(
+                decode_to_stage(encode(&set(bad)).unwrap().as_bytes()),
+                Err(LinkError::Invalid("monitor layout out of range")),
+                "{bad:?}"
+            );
+        }
+        // The stage host's own report is held to the same range.
+        let said = |l: MonitorLayout| FromStage::MonitorLayout {
+            stage: stage(1),
+            layout: l,
+        };
+        let line = encode(&said(layout(640, 5))).unwrap();
+        assert_eq!(
+            decode_from_stage(line.as_bytes()).unwrap(),
+            said(layout(640, 5))
+        );
+        let line = encode(&said(layout(0, 5))).unwrap();
+        assert!(decode_from_stage(line.as_bytes()).is_err());
+        #[cfg(feature = "test-support")]
+        {
+            let frame = |width: u32| ToStage::MonitorUi {
+                stage: stage(1),
+                window: 0,
+                action: MonitorUi::Frame {
+                    x: 10,
+                    y: 10,
+                    width,
+                    height: 90,
+                },
+            };
+            let line = encode(&frame(640)).unwrap();
+            assert_eq!(decode_to_stage(line.as_bytes()).unwrap(), frame(640));
+            assert!(decode_to_stage(encode(&frame(0)).unwrap().as_bytes()).is_err());
+        }
     }
 
     /// Routes and regions are checked as they are read: sizes, rotations, display ids, region
@@ -2001,6 +2205,7 @@ mod tests {
                 keep_black: true,
                 stack: 0,
                 monitor: None,
+                monitor_layout: None,
             }],
             routes,
         };

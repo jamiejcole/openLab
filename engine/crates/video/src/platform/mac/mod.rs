@@ -25,6 +25,8 @@ mod label;
 mod mask;
 mod media;
 mod monitor;
+#[cfg(feature = "test-support")]
+pub use monitor::ControlsReport;
 mod probe;
 mod stage_view;
 #[cfg(feature = "test-support")]
@@ -52,12 +54,15 @@ use objc2_core_graphics::{
 use objc2_foundation::{NSNumber, NSPoint, NSRect, NSString};
 use objc2_metal::{MTLCommandBuffer, MTLDevice, MTLDrawable, MTLPixelFormat};
 use objc2_quartz_core::{CAMetalDrawable, CAMetalLayer};
-use openlab_core::StageId;
 use openlab_core::stage_link::{Display, FromStage, LinkLevel, ToStage};
 
 use self::displays::Found;
 use self::gpu::Gpu;
-use crate::host::{Flow, Guide, Host, Layer, PictureEvent, Platform, Presented, write_all};
+use crate::host::{
+    Flow, Guide, Host, Layer, MonitorEvent, MonitorKey, MonitorOpen, PictureEvent, Platform,
+    Presented, write_all,
+};
+use crate::monitor_layout::Frame;
 use openlab_core::stage_link::{Line, read_line};
 
 pub fn run(args: Vec<String>) -> ExitCode {
@@ -141,8 +146,8 @@ struct Windows {
     mtm: MainThreadMarker,
     /// One window per display with stages shown on it, by display id.
     open: HashMap<String, DisplayWindow>,
-    /// The monitor windows open, by stage.
-    monitors: HashMap<StageId, monitor::Monitor>,
+    /// The monitor windows open.
+    monitors: HashMap<MonitorKey, monitor::Monitor>,
 }
 
 struct DisplayWindow {
@@ -354,22 +359,32 @@ impl Platform for Mac {
         self.windows.is_some()
     }
 
-    fn present_monitor(&mut self, title: &str, layer: &Layer) -> Result<(), String> {
+    fn present_monitor(
+        &mut self,
+        key: MonitorKey,
+        title: &str,
+        layer: &Layer,
+        open: &MonitorOpen,
+    ) -> Result<(), String> {
         let gpu = self.gpu.as_mut().map_err(|e| e.clone())?;
         let Some(windows) = self.windows.as_mut() else {
             // Offscreen: drawn only when a probe asks.
             return Ok(());
         };
-        if !windows.monitors.contains_key(&layer.stage) {
+        if !windows.monitors.contains_key(&key) {
             let opened = windows.monitors.len();
-            let m = monitor::build(windows.mtm, title, (layer.width, layer.height), opened, gpu)?;
+            let m = monitor::build(
+                windows.mtm,
+                title,
+                (layer.width, layer.height),
+                opened,
+                open,
+                gpu,
+            )?;
             order_front(&m.window);
-            windows.monitors.insert(layer.stage, m);
+            windows.monitors.insert(key, m);
         }
-        let m = windows
-            .monitors
-            .get_mut(&layer.stage)
-            .ok_or("monitor lost")?;
+        let m = windows.monitors.get_mut(&key).ok_or("monitor lost")?;
         m.set_title(title);
         if !m.ready() {
             return Ok(());
@@ -405,8 +420,8 @@ impl Platform for Mac {
         Ok(())
     }
 
-    fn raise_monitor(&mut self, stage: StageId) {
-        if let Some(m) = self.windows.as_ref().and_then(|w| w.monitors.get(&stage)) {
+    fn raise_monitor(&mut self, key: MonitorKey) {
+        if let Some(m) = self.windows.as_ref().and_then(|w| w.monitors.get(&key)) {
             if m.window.isMiniaturized() {
                 m.window.deminiaturize(None);
             }
@@ -414,13 +429,66 @@ impl Platform for Mac {
         }
     }
 
-    fn close_monitor(&mut self, stage: StageId) {
-        if let Some(m) = self
-            .windows
-            .as_mut()
-            .and_then(|w| w.monitors.remove(&stage))
-        {
+    fn close_monitor(&mut self, key: MonitorKey) {
+        if let Some(m) = self.windows.as_mut().and_then(|w| w.monitors.remove(&key)) {
             m.window.close();
+        }
+    }
+
+    fn set_monitor_above(&mut self, key: MonitorKey, above: bool) {
+        if let Some(m) = self.windows.as_ref().and_then(|w| w.monitors.get(&key)) {
+            m.set_above(above);
+        }
+    }
+
+    fn operator_front(&self) -> bool {
+        stage_view::operator_front()
+    }
+
+    fn screen_areas(&self) -> Vec<Frame> {
+        #[cfg(feature = "test-support")]
+        if let Some(virtuals) = &self.virtual_displays {
+            // Side by side from the origin, the first one the main.
+            let mut x = 0i32;
+            return virtuals
+                .iter()
+                .map(|d| {
+                    let w = i32::try_from(d.width).unwrap_or(i32::MAX);
+                    let h = i32::try_from(d.height).unwrap_or(i32::MAX);
+                    let at = x;
+                    x = x.saturating_add(w);
+                    [at, 0, w, h]
+                })
+                .collect();
+        }
+        let Some(windows) = &self.windows else {
+            return Vec::new();
+        };
+        NSScreen::screens(windows.mtm)
+            .iter()
+            .map(|s| {
+                let f = s.visibleFrame();
+                [
+                    f.origin.x.round() as i32,
+                    f.origin.y.round() as i32,
+                    f.size.width.round() as i32,
+                    f.size.height.round() as i32,
+                ]
+            })
+            .collect()
+    }
+
+    #[cfg(feature = "test-support")]
+    fn set_monitor_float(&mut self, key: MonitorKey, float: bool) {
+        if let Some(m) = self.windows.as_ref().and_then(|w| w.monitors.get(&key)) {
+            m.set_float(float);
+        }
+    }
+
+    #[cfg(feature = "test-support")]
+    fn set_monitor_frame(&mut self, key: MonitorKey, frame: Frame) {
+        if let Some(m) = self.windows.as_ref().and_then(|w| w.monitors.get(&key)) {
+            m.set_frame(frame);
         }
     }
 
@@ -460,20 +528,29 @@ impl Platform for Mac {
             .map(|f| f.display.id.clone())
     }
 
-    fn take_closed_monitors(&mut self) -> Vec<StageId> {
+    fn take_monitor_events(&mut self) -> Vec<MonitorEvent> {
         let Some(windows) = self.windows.as_mut() else {
             return Vec::new();
         };
-        let closed: Vec<StageId> = windows
-            .monitors
-            .iter()
-            .filter(|(_, m)| m.closed())
-            .map(|(id, _)| *id)
-            .collect();
-        for id in &closed {
-            windows.monitors.remove(id);
+        let mut events = Vec::new();
+        let mut closed = Vec::new();
+        for (key, m) in &mut windows.monitors {
+            if m.closed() {
+                closed.push(*key);
+                events.push(MonitorEvent::Closed(*key));
+                continue;
+            }
+            if m.clone_pressed() {
+                events.push(MonitorEvent::Clone(*key));
+            }
+            if let Some(layout) = m.changed() {
+                events.push(MonitorEvent::Layout(*key, layout));
+            }
         }
-        closed
+        for key in closed {
+            windows.monitors.remove(&key);
+        }
+        events
     }
 }
 
@@ -804,6 +881,8 @@ pub struct MonitorReport {
     pub level: isize,
     pub content: (f64, f64),
     pub visible: bool,
+    /// The Float box and clone button at the right of its title bar, clicked.
+    pub controls: ControlsReport,
 }
 
 /// Test support: builds an output window on the main thread for the main screen's frame and
@@ -912,6 +991,7 @@ fn monitor_report(mtm: MainThreadMarker) -> MonitorReport {
         level: panel.level(),
         content: (content.width, content.height),
         visible: panel.isVisible(),
+        controls: monitor::controls_report(mtm),
     };
     panel.close();
     report

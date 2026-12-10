@@ -227,6 +227,19 @@ impl OfflineShow {
         }
     }
 
+    /// Test support: `stage`'s monitor windows as the stage host holds them now (every earlier
+    /// message to it has been handled first).
+    #[cfg(feature = "test-support")]
+    #[track_caller]
+    pub fn monitor_windows(
+        &mut self,
+        stage: openlab_core::StageId,
+    ) -> Vec<openlab_core::stage_link::MonitorWindow> {
+        self.control.probe_monitor_windows(stage);
+        self.wait_for(|c| c.monitor_windows(stage).is_some());
+        self.control.monitor_windows(stage).unwrap_or_default()
+    }
+
     /// Waits until the stage host has been told every stage and has said where each one is, and
     /// no probe waits (answers handled, ticking). Bounded by the settle timeout, counted in
     /// [`Self::stalls`].

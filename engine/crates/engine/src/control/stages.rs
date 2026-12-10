@@ -13,8 +13,8 @@ use openlab_core::protocol::{
     ServerMessage, StageEntry,
 };
 use openlab_core::stage_link::{
-    Display, GridShade, LinkLevel, RegionOutput, RegionWarp, RouteGuide, RouteOutput, RouteState,
-    StageOutput,
+    Display, GridShade, LinkLevel, MonitorLayout, RegionOutput, RegionWarp, RouteGuide,
+    RouteOutput, RouteState, StageOutput,
 };
 use openlab_core::{Command, CommandError, CueKind, CueState, RouteId, StageId};
 
@@ -130,6 +130,9 @@ pub(super) struct Stages {
     monitors: HashSet<StageId>,
     /// Counts changes to [`Stages::monitors`].
     monitor_changes: u64,
+    /// Test support: each stage's monitor windows as the stage host last answered.
+    #[cfg(feature = "test-support")]
+    monitor_windows: HashMap<StageId, Vec<openlab_core::stage_link::MonitorWindow>>,
     /// Why each stage's mask is not in use, as the stage host last said, and whether because
     /// its file is not there.
     mask_problems: HashMap<StageId, (String, bool)>,
@@ -641,6 +644,15 @@ impl Control {
                         .monitors
                         .contains(&stage.id)
                         .then(|| openlab_core::stage_link::link_text(&stage.name, "Stage")),
+                    // Only read by a window as it opens: a layout reported while one is open
+                    // does not count as a change of the stage's monitor.
+                    monitor_layout: self
+                        .eng
+                        .stages
+                        .monitors
+                        .contains(&stage.id)
+                        .then(|| self.eng.config.machine.monitor_layout(ws.id, stage.id))
+                        .flatten(),
                     blend_gamma: openlab_core::stage_link::gamma_millis(stage.blend_gamma),
                     mask: mask_file(stage.mask.as_ref(), show_dir),
                 });
@@ -912,6 +924,11 @@ impl Control {
                     self.sync_stages();
                 }
             }
+            StageEvent::MonitorLayout { stage, layout } => self.monitor_layout(stage, layout),
+            #[cfg(feature = "test-support")]
+            StageEvent::MonitorWindows { stage, windows } => {
+                self.eng.stages.monitor_windows.insert(stage, windows);
+            }
             StageEvent::MaskStatus {
                 stage,
                 problem,
@@ -1053,6 +1070,35 @@ impl Control {
             .flat_map(|d| d.model.ws().stages.iter())
             .find(|s| s.id == stage)
             .map_or_else(|| stage.to_string(), |s| s.name.clone())
+    }
+
+    /// The operator moved or resized a monitor window of `stage` or ticked its Float box: kept in
+    /// this machine's settings, so the next window of that stage in that workspace opens the same.
+    /// The stage host reads it only as a window opens, so the set it holds is not resent for it.
+    fn monitor_layout(&mut self, stage: StageId, layout: MonitorLayout) {
+        let Some(workspace) = self
+            .docs
+            .iter()
+            .find(|d| d.model.ws().stages.iter().any(|s| s.id == stage))
+            .map(|d| d.model.ws().id)
+        else {
+            return;
+        };
+        if self.eng.config.machine.monitor_layout(workspace, stage) == Some(layout) {
+            return;
+        }
+        match self
+            .eng
+            .config
+            .machine
+            .set_monitor_layout(workspace, stage, layout)
+        {
+            Ok(()) => self.eng.save_machine(),
+            Err(why) => self.eng.log(
+                LogLevel::Warn,
+                format!("a monitor position was not kept: {why}"),
+            ),
+        }
     }
 
     /// `set_stage_monitor`, for doc `doc`: opens (or brings to the front) or closes the stage's
@@ -1587,6 +1633,70 @@ impl Control {
             .stages
             .probes
             .push((ProbeTarget::Monitor(stage), id, to.clone()));
+    }
+
+    /// Test support: the operator does `action` to window `window` of `stage`'s monitor on the stage
+    /// host (its Float box, clone button, or moving, resizing or closing it).
+    #[cfg(feature = "test-support")]
+    pub fn monitor_ui(
+        &self,
+        stage: StageId,
+        window: u32,
+        action: openlab_core::stage_link::MonitorUi,
+    ) {
+        if let Some(host) = &self.eng.stages.host {
+            host.send(openlab_core::stage_link::ToStage::MonitorUi {
+                stage,
+                window,
+                action,
+            });
+        }
+    }
+
+    /// Test support: tells the stage host whether the operator's app is the front application.
+    #[cfg(feature = "test-support")]
+    pub fn operator_front(&self, front: bool) {
+        if let Some(host) = &self.eng.stages.host {
+            host.send(openlab_core::stage_link::ToStage::OperatorFront { front });
+        }
+    }
+
+    /// Test support: asks the stage host for `stage`'s monitor windows; `monitor_windows` reads
+    /// the answer once it has come.
+    #[cfg(feature = "test-support")]
+    pub fn probe_monitor_windows(&mut self, stage: StageId) {
+        self.eng.stages.monitor_windows.remove(&stage);
+        if let Some(host) = &self.eng.stages.host {
+            host.send(openlab_core::stage_link::ToStage::ProbeMonitorWindows { stage });
+        }
+    }
+
+    /// Test support: the stage host's answer to the last `probe_monitor_windows` of `stage`.
+    #[cfg(feature = "test-support")]
+    pub fn monitor_windows(
+        &self,
+        stage: StageId,
+    ) -> Option<Vec<openlab_core::stage_link::MonitorWindow>> {
+        self.eng.stages.monitor_windows.get(&stage).cloned()
+    }
+
+    /// Test support: this machine's settings as the engine holds them (what settings.json has).
+    #[cfg(feature = "test-support")]
+    pub fn machine_settings(&self) -> &openlab_core::MachineSettings {
+        &self.eng.config.machine
+    }
+
+    /// Test support: where `stage`'s monitor window is kept in this machine's settings.
+    #[cfg(feature = "test-support")]
+    pub fn saved_monitor_layout(&self, stage: StageId) -> Option<MonitorLayout> {
+        let ws = self
+            .docs
+            .iter()
+            .find(|d| d.model.ws().stages.iter().any(|s| s.id == stage))?
+            .model
+            .ws()
+            .id;
+        self.eng.config.machine.monitor_layout(ws, stage)
     }
 
     /// Test support: the operator closes `stage`'s monitor window on the stage host (its close

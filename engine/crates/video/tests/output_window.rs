@@ -149,6 +149,26 @@ fn main() {
     assert_eq!(m.level, r.normal_level);
     assert_eq!(m.content, (640.0, 360.0), "opens at the stage's shape");
     assert!(!m.visible, "built, never shown");
+    // #757: a Float box and a clone button at the right of the title bar. A click on the box
+    // ticks it; a click on the button reaches its target once; Float is the floating level, and
+    // clearing it is the normal one.
+    let c = &m.controls;
+    assert_eq!(c.float_title, "Float");
+    assert!(c.float_starts_off, "a new monitor does not float");
+    assert!(c.float_on_after_a_click, "the box shows its state");
+    assert_eq!(c.clone_title_or_tip, "Clone");
+    assert!(
+        c.clone_press_seen_once,
+        "a click on the clone button is one press"
+    );
+    assert_eq!(c.among_level, r.normal_level);
+    assert!(c.above_level > c.among_level, "above the normal windows");
+    assert!(
+        c.above_level < r.level,
+        "below the stage's own windows, so a monitor never covers a display's output"
+    );
+    assert_eq!(c.window_level_after_above, c.above_level);
+    assert_eq!(c.window_level_after_among, c.among_level);
     println!("output_window: ok");
 }
 
