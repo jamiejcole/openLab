@@ -1,0 +1,12 @@
+{
+  "type": "command",
+  "id": 4,
+  "command": {
+    "type": "set_cue_template_property",
+    "kind": "wait",
+    "property": {
+      "type": "pre_wait",
+      "value": 2.0
+    }
+  }
+}
