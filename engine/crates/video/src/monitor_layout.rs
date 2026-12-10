@@ -3,8 +3,6 @@
 //! The parts of a monitor window's remembered place that need no window: fitting a frame onto
 //! the screens connected now, and holding back the reports of a window being dragged.
 
-use std::time::{Duration, Instant};
-
 use openlab_core::stage_link::{MONITOR_REPORT_MS, MonitorLayout};
 
 /// A frame as the system gives it: x, y (the bottom left corner, y up), width, height.
@@ -45,7 +43,7 @@ pub fn fit_frame(frame: Frame, screens: &[Frame]) -> Frame {
     // The first of equals wins, so the main display is the fallback.
     let mut best = first;
     let mut most = area(whole, first);
-    for s in &screens[1..] {
+    for s in screens.iter().skip(1) {
         let a = area(whole, *s);
         if a > most {
             (best, most) = (*s, a);
@@ -69,7 +67,8 @@ pub struct Report {
     /// remembered tells nothing new).
     told: Option<MonitorLayout>,
     pending: Option<MonitorLayout>,
-    at: Option<Instant>,
+    /// The time of the last report, in milliseconds on the host's own clock.
+    at: Option<u64>,
 }
 
 impl Report {
@@ -97,19 +96,18 @@ impl Report {
 
     /// The layout to report now: a change seen, and the last report at least
     /// [`MONITOR_REPORT_MS`] ago or `force`d (a window is closing).
-    pub fn due(&mut self, now: Instant, force: bool) -> Option<MonitorLayout> {
+    pub fn due(&mut self, now_ms: u64, force: bool) -> Option<MonitorLayout> {
         let layout = self.pending?;
-        let wait = Duration::from_millis(MONITOR_REPORT_MS);
         if !force
             && self
                 .at
-                .is_some_and(|t| now.saturating_duration_since(t) < wait)
+                .is_some_and(|t| now_ms.saturating_sub(t) < MONITOR_REPORT_MS)
         {
             return None;
         }
         self.pending = None;
         self.told = Some(layout);
-        self.at = Some(now);
+        self.at = Some(now_ms);
         Some(layout)
     }
 }
@@ -170,7 +168,7 @@ mod tests {
 
     #[test]
     fn a_drag_is_reported_once_it_has_stood_and_a_closing_window_at_once() {
-        let t0 = Instant::now();
+        let t0 = 1_000u64;
         let mut r = Report::new(Some(layout(0)));
         // Unchanged: nothing to say.
         r.seen(layout(0));
@@ -180,24 +178,21 @@ mod tests {
         assert_eq!(r.due(t0, false), Some(layout(5)));
         r.seen(layout(9));
         r.seen(layout(12));
-        assert_eq!(r.due(t0 + Duration::from_millis(100), false), None);
-        assert_eq!(
-            r.due(t0 + Duration::from_millis(MONITOR_REPORT_MS), false),
-            Some(layout(12))
-        );
-        assert_eq!(r.due(t0 + Duration::from_secs(9), false), None);
+        assert_eq!(r.due(t0 + 100, false), None);
+        assert_eq!(r.due(t0 + MONITOR_REPORT_MS, false), Some(layout(12)));
+        assert_eq!(r.due(t0 + 9_000, false), None);
         // Moved back to what the engine has: nothing owed.
         r.seen(layout(40));
         r.seen(layout(12));
-        assert_eq!(r.due(t0 + Duration::from_secs(9), false), None);
+        assert_eq!(r.due(t0 + 9_000, false), None);
         // A window going says its last place whatever the time.
         r.seen(layout(77));
-        assert_eq!(r.due(t0 + Duration::from_secs(9), true), Some(layout(77)));
+        assert_eq!(r.due(t0 + 9_000, true), Some(layout(77)));
     }
 
     #[test]
     fn the_first_sight_of_a_new_window_is_not_a_move() {
-        let t0 = Instant::now();
+        let t0 = 5;
         let mut r = Report::new(None);
         r.seen(layout(3));
         assert_eq!(r.due(t0, true), None);

@@ -25,6 +25,8 @@ mod label;
 mod mask;
 mod media;
 mod monitor;
+#[cfg(feature = "test-support")]
+pub use monitor::ControlsReport;
 mod probe;
 mod stage_view;
 #[cfg(feature = "test-support")]
@@ -879,6 +881,8 @@ pub struct MonitorReport {
     pub level: isize,
     pub content: (f64, f64),
     pub visible: bool,
+    /// The Float box and clone button at the right of its title bar, clicked.
+    pub controls: ControlsReport,
 }
 
 /// Test support: builds an output window on the main thread for the main screen's frame and
@@ -987,6 +991,7 @@ fn monitor_report(mtm: MainThreadMarker) -> MonitorReport {
         level: panel.level(),
         content: (content.width, content.height),
         visible: panel.isVisible(),
+        controls: monitor::controls_report(mtm),
     };
     panel.close();
     report

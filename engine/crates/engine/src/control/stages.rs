@@ -1680,6 +1680,12 @@ impl Control {
         self.eng.stages.monitor_windows.get(&stage).cloned()
     }
 
+    /// Test support: this machine's settings as the engine holds them (what settings.json has).
+    #[cfg(feature = "test-support")]
+    pub fn machine_settings(&self) -> &openlab_core::MachineSettings {
+        &self.eng.config.machine
+    }
+
     /// Test support: where `stage`'s monitor window is kept in this machine's settings.
     #[cfg(feature = "test-support")]
     pub fn saved_monitor_layout(&self, stage: StageId) -> Option<MonitorLayout> {

@@ -139,7 +139,7 @@ pub fn build(
     open: &MonitorOpen,
     gpu: &Gpu,
 ) -> Result<Monitor, String> {
-    let (window, float_box, clone_target) = panel_parts(mtm, title, stage);
+    let (window, float_box, _clone, clone_target) = panel_parts(mtm, title, stage);
     match open.frame {
         Some([x, y, w, h]) => window.setFrame_display(
             NSRect::new(
@@ -203,7 +203,12 @@ fn panel_parts(
     mtm: MainThreadMarker,
     title: &str,
     stage: (u32, u32),
-) -> (Retained<NSPanel>, Retained<NSButton>, Retained<CloneTarget>) {
+) -> (
+    Retained<NSPanel>,
+    Retained<NSButton>,
+    Retained<NSButton>,
+    Retained<CloneTarget>,
+) {
     let (w, h) = opening_size(stage);
     let content = NSRect::new(NSPoint::new(0.0, 0.0), NSSize::new(w, h));
     let window = NSPanel::initWithContentRect_styleMask_backing_defer(
@@ -222,8 +227,8 @@ fn panel_parts(
     window.setContentMinSize(NSSize::new(LEAST_SIDE, LEAST_SIDE));
     window.setBackgroundColor(Some(&NSColor::blackColor()));
     let target = CloneTarget::new(mtm);
-    let float_box = add_title_bar_controls(mtm, &window, &target);
-    (window, float_box, target)
+    let (float_box, clone) = add_title_bar_controls(mtm, &window, &target);
+    (window, float_box, clone, target)
 }
 
 /// The Float box and the clone button at the right of the title bar; the box is returned.
@@ -231,7 +236,7 @@ fn add_title_bar_controls(
     mtm: MainThreadMarker,
     window: &NSPanel,
     target: &CloneTarget,
-) -> Retained<NSButton> {
+) -> (Retained<NSButton>, Retained<NSButton>) {
     let target: &AnyObject = target;
     // SAFETY: the checkbox and button take a target and a selector the target answers
     // (`cloneMonitor:`; the checkbox has no action), and the target outlives them (held by the
@@ -280,7 +285,55 @@ fn add_title_bar_controls(
     accessory.setLayoutAttribute(NSLayoutAttribute::Right);
     accessory.setView(&holder);
     window.addTitlebarAccessoryViewController(&accessory);
-    float_box
+    (float_box, clone)
+}
+
+/// Test support: the controls of a monitor window as built, and what clicking them does.
+#[cfg(feature = "test-support")]
+pub struct ControlsReport {
+    pub float_title: String,
+    pub float_starts_off: bool,
+    pub float_on_after_a_click: bool,
+    pub clone_title_or_tip: String,
+    /// The clone button's click reached its target once, and the press is taken once.
+    pub clone_press_seen_once: bool,
+    pub above_level: isize,
+    pub among_level: isize,
+    pub window_level_after_above: isize,
+    pub window_level_after_among: isize,
+}
+
+/// Test support: builds the window of a monitor, clicks its controls and reads what happened.
+#[cfg(feature = "test-support")]
+pub fn controls_report(mtm: MainThreadMarker) -> ControlsReport {
+    let (window, float_box, clone, target) = panel_parts(mtm, "Stage 1", (1920, 1080));
+    let float_title = float_box.title().to_string();
+    let float_starts_off = float_box.state() == NSControlStateValueOff;
+    // SAFETY: `performClick:` on a button of ours with no sender; it sends the button's action.
+    unsafe { float_box.performClick(None) };
+    let float_on_after_a_click = float_box.state() == NSControlStateValueOn;
+    let first = target.ivars().replace(false);
+    // SAFETY: as above; its action is `cloneMonitor:` on `target`.
+    unsafe { clone.performClick(None) };
+    let pressed = target.ivars().replace(false);
+    let again = target.ivars().replace(false);
+    let clone_title_or_tip = clone.toolTip().map(|t| t.to_string()).unwrap_or_default();
+    window.setLevel(level_for(true));
+    let window_level_after_above = window.level();
+    window.setLevel(level_for(false));
+    let window_level_after_among = window.level();
+    window.close();
+    ControlsReport {
+        float_title,
+        float_starts_off,
+        float_on_after_a_click,
+        clone_title_or_tip,
+        clone_press_seen_once: !first && pressed && !again,
+        above_level: level_for(true),
+        among_level: level_for(false),
+        window_level_after_above,
+        window_level_after_among,
+    }
 }
 
 impl Monitor {

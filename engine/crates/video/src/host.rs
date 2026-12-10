@@ -959,6 +959,8 @@ pub struct Host<P: Platform> {
     deferring: bool,
     /// Monitor windows the engine asked for, by stage.
     monitors: BTreeMap<StageId, Monitor>,
+    /// The host's own clock for holding back monitor reports: when it was made.
+    epoch: Instant,
     /// Test support: whether the operator's app is in front, in place of the platform's word.
     #[cfg(feature = "test-support")]
     front: Option<bool>,
@@ -993,6 +995,7 @@ impl<P: Platform> Host<P> {
             deferring: false,
             masks: crate::mask::Masks::new(platform_decoder),
             monitors: BTreeMap::new(),
+            epoch: Instant::now(),
             #[cfg(feature = "test-support")]
             front: None,
             meshes: HashMap::new(),
@@ -1261,7 +1264,7 @@ impl<P: Platform> Host<P> {
             self.monitor_event(event, out);
         }
         self.monitor_levels();
-        self.report_monitors(now, false, out);
+        self.report_monitors(false, out);
         draw
     }
 
@@ -1302,7 +1305,7 @@ impl<P: Platform> Host<P> {
             self.platform.close_monitor((stage, w.id));
         }
         m.closed = true;
-        self.report_monitors(Instant::now(), true, out);
+        self.report_monitors(true, out);
         out.push(FromStage::MonitorClosed { stage });
     }
 
@@ -1318,7 +1321,7 @@ impl<P: Platform> Host<P> {
         self.platform.close_monitor(key);
         if m.windows.is_empty() {
             m.closed = true;
-            self.report_monitors(Instant::now(), true, out);
+            self.report_monitors(true, out);
             out.push(FromStage::MonitorClosed { stage: key.0 });
         }
     }
@@ -1354,13 +1357,18 @@ impl<P: Platform> Host<P> {
         let Some(m) = self.monitors.get_mut(&key.0).filter(|m| !m.closed) else {
             return;
         };
-        let Some(from) = m.windows.iter().position(|w| w.id == key.1) else {
+        let Some((from, source)) = m
+            .windows
+            .iter()
+            .enumerate()
+            .find(|(_, w)| w.id == key.1)
+            .map(|(i, w)| (i, *w))
+        else {
             return;
         };
         if m.windows.len() >= MAX_MONITOR_WINDOWS {
             return;
         }
-        let source = m.windows[from];
         let frame = source.frame.map(|[x, y, w, h]| {
             fit_frame(
                 [
@@ -1411,7 +1419,8 @@ impl<P: Platform> Host<P> {
     }
 
     /// Tells the engine of a monitor window moved, resized or floated, a stage at a time.
-    fn report_monitors(&mut self, now: Instant, force: bool, out: &mut Vec<FromStage>) {
+    fn report_monitors(&mut self, force: bool, out: &mut Vec<FromStage>) {
+        let now = u64::try_from(self.epoch.elapsed().as_millis()).unwrap_or(u64::MAX);
         for (stage, m) in &mut self.monitors {
             if let Some(layout) = m.report.due(now, force) {
                 out.push(FromStage::MonitorLayout {
