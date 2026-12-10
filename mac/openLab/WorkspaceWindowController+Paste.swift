@@ -62,6 +62,34 @@ extension WorkspaceWindowController {
         }
     }
 
+    /// Tools > Take Levels from Target and Take Geometry from Target: what the Fade's inspector buttons do.
+    var canTakeLevelsFromTarget: Bool { !isShowMode && inspector.canSetFadeLevelsFromTarget }
+    var canTakeGeometryFromTarget: Bool { !isShowMode && inspector.canSetFadeGeometryFromTarget }
+
+    func takeLevelsFromTarget() {
+        guard canTakeLevelsFromTarget else { return NSSound.beep() }
+        inspector.setFadeLevelsFromTarget()
+    }
+
+    func takeGeometryFromTarget() {
+        guard canTakeGeometryFromTarget else { return NSSound.beep() }
+        inspector.setFadeGeometryFromTarget()
+    }
+
+    /// Tools > Paste Fade Shape: the copied cue's fade shape onto the selected cues at once, without the sheet.
+    var canPasteFadeShape: Bool {
+        guard !isShowMode, let source = editor.clipboardCue, let model = store.model else { return false }
+        return cueList.selectedIDs().compactMap { model.cue($0) }.contains {
+            PasteProperty.integratedFade.applies(from: source, to: $0, media: store.mediaDurations, model: model)
+        }
+    }
+
+    func pasteFadeShape() {
+        guard canPasteFadeShape, let source = editor.clipboardCue else { return NSSound.beep() }
+        let cues = cueList.selectedIDs()
+        Task { await editor.pasteProperties([.integratedFade], from: source, onto: cues) }
+    }
+
     func pasteLevels() {
         guard canPasteLevels, let source = editor.clipboardCue else { return NSSound.beep() }
         let cues = cueList.selectedIDs()

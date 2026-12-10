@@ -1150,6 +1150,11 @@
 "copyMedia.reason.other" = "it could not be copied";
 "cuelist.target.copying" = "Copying into the show folder";
 "menu.tools.pasteLevels" = "Paste Levels and Outputs";
+"menu.tools.takeLevels" = "Take Levels from Target";
+"menu.tools.takeGeometry" = "Take Geometry from Target";
+"menu.tools.pasteFadeShape" = "Paste Fade Shape";
+"inspector.tab.routed" = "This cue is routed beyond the default.";
+"paste.property.integratedFade" = "Fade in and out shape";
 "menu.view.playheadNext" = "Move Playhead to Next Cue";
 "menu.view.playheadPrevious" = "Move Playhead to Previous Cue";
 "cue.prompt.number" = "Number of the cue:";

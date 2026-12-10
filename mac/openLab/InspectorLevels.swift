@@ -91,6 +91,7 @@ extension InspectorViewController {
         let audio = cue.sounds(store.mediaDurations[cue.id])
         let fade = cue.kindType == "fade"
         let set = LevelSet(kind: kind)
+        syncTabBar()
         audioLevels.meter.bank = store.meters
         audioLevels.meter.source = audio ? .cue(cue.id) : nil
         audioLevels.matrix.outputNames = Self.outputNames(of: cue, model: model)
@@ -272,6 +273,14 @@ extension InspectorViewController {
                 }
                 return kind
             }, key: "fade", coalesce: gesture.map { g in { "curve:\($0):\(Self.launchToken):\(g)" } })
+    }
+
+    /// Whether Tools > Take Levels from Target applies: a Fade of a cue whose levels it can read, outside
+    /// Show Mode's lock.
+    var canSetFadeLevelsFromTarget: Bool {
+        guard !isLocked, let cue, cue.kindType == "fade", cue.raw["kind"]?["target_type"]?.stringValue != "patch"
+        else { return false }
+        return fadeLevels.canSetFromTarget
     }
 
     /// "Set Levels from Target" (QLab, manual p. 200): the Fade moves every level of its Audio target

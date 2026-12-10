@@ -13,6 +13,17 @@ final class InspectorTabButton: NSButton {
             setAccessibilityValue(isChosen ? 1 : 0)
         }
     }
+    /// A grey dog-ear in the top right corner: the tab holds something set away from its default (the
+    /// Levels tab of a cue routed beyond the default). Drawn inside the title's padding, so it never
+    /// touches the label.
+    var isMarked = false {
+        didSet {
+            guard isMarked != oldValue else { return }
+            needsDisplay = true
+            setAccessibilityHelp(isMarked ? loc("inspector.tab.routed") : nil)
+        }
+    }
+    static let markSize: CGFloat = 8
     static let font = NSFont.systemFont(ofSize: 11)
     static let padding: CGFloat = 12
 
@@ -45,6 +56,16 @@ final class InspectorTabButton: NSButton {
             bounds.fill()
             NSColor.controlAccentColor.setFill()
             NSRect(x: 0, y: bounds.height - 2, width: bounds.width, height: 2).fill()
+        }
+        if isMarked {
+            let m = Self.markSize
+            let corner = NSBezierPath()
+            corner.move(to: NSPoint(x: bounds.width - m, y: 0))
+            corner.line(to: NSPoint(x: bounds.width, y: 0))
+            corner.line(to: NSPoint(x: bounds.width, y: m))
+            corner.close()
+            NSColor.secondaryLabelColor.setFill()
+            corner.fill()
         }
         let attrs: [NSAttributedString.Key: Any] = [
             .font: Self.font,
@@ -92,7 +113,7 @@ final class InspectorTabBar: NSView {
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
     /// Draws the buttons for `tabs` (identifier, title), the one with identifier `selected` chosen.
-    func show(_ tabs: [(id: String, title: String)], selected: String?) {
+    func show(_ tabs: [(id: String, title: String)], selected: String?, marked: Set<String> = []) {
         if buttons.map(\.tabID) != tabs.map(\.id) || buttons.map(\.title) != tabs.map(\.title) {
             for b in buttons { b.removeFromSuperview() }
             buttons = tabs.map { t in
@@ -110,6 +131,7 @@ final class InspectorTabBar: NSView {
             }
             strip.frame = NSRect(x: 0, y: 0, width: x, height: Self.height)
         }
+        for b in buttons { b.isMarked = marked.contains(b.tabID) }
         select(selected)
     }
 

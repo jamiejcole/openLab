@@ -2155,6 +2155,56 @@ final class InspectorLevelsTests: XCTestCase {
         XCTAssertEqual(levels?["output_db"], .array([.double(0), .double(0)]))
     }
 
+    private func toolsItem(_ key: String) throws -> NSMenuItem {
+        let tools = try XCTUnwrap(
+            MainMenu.make().bar.items.compactMap(\.submenu).first { $0.title == loc("menu.tools") })
+        return try XCTUnwrap(tools.items.first { $0.title == loc(key) })
+    }
+
+    /// Flow "Set audio levels from target, from the Tools menu": the item has its key; with a Fade of an
+    /// Audio cue selected the Fade's levels take the target's with no sheet; it is off for anything else
+    /// and in Show Mode's lock.
+    func testTakeLevelsFromTargetIsAToolsItemThatAppliesToAFadeOfASoundCue() async throws {
+        let item = try toolsItem("menu.tools.takeLevels")
+        XCTAssertEqual(item.keyEquivalent, "t")
+        XCTAssertEqual(item.keyEquivalentModifierMask, [.command, .shift])
+        vc.setSelection([Self.intro])
+        type(vc.audioLevels, "-4")
+        await assertEventually { self.modelKind(Self.intro)?["levels"]?["master_db"] == .double(-4) }
+        XCTAssertFalse(vc.canSetFadeLevelsFromTarget, "an Audio cue is not a Fade")
+        vc.setSelection([Self.fade])
+        XCTAssertTrue(vc.canSetFadeLevelsFromTarget)
+        let before = sent.count
+        vc.setFadeLevelsFromTarget()
+        await assertEventually { self.sent.count == before + 1 }
+        XCTAssertEqual(lastKind?["levels"]?["master_db"], .double(-4))
+        vc.isLocked = true
+        XCTAssertFalse(vc.canSetFadeLevelsFromTarget, "Show Mode locks it")
+    }
+
+    /// Flows "Routed mark on the Levels tab title" and "... drawn in a narrow inspector": a crosspoint raised
+    /// from silence away from the default routing marks the title; putting it back removes it; the main
+    /// level alone never marks; the mark sits in the padding, clear of the label, at the narrowest width.
+    func testTheLevelsTabIsMarkedWhileRoutingGoesBeyondTheDefault() async throws {
+        vc.setSelection([Self.intro])
+        let tab = try XCTUnwrap(vc.tabBar.buttons.first { $0.tabID == "levels" })
+        XCTAssertFalse(tab.isMarked, "the default routing")
+        type(vc.audioLevels, "-4")
+        await assertEventually { self.modelKind(Self.intro)?["levels"]?["master_db"] == .double(-4) }
+        XCTAssertFalse(tab.isMarked, "the main level alone never shows it")
+        vc.audioLevels.select(.cross(input: 0, output: 1))
+        type(vc.audioLevels, "-6")
+        await assertEventually("marked") { self.vc.tabBar.buttons.first { $0.tabID == "levels" }?.isMarked == true }
+        window.setContentSize(NSSize(width: 520, height: 240))
+        vc.view.layoutSubtreeIfNeeded()
+        let marked = try XCTUnwrap(vc.tabBar.buttons.first { $0.tabID == "levels" })
+        XCTAssertGreaterThanOrEqual(InspectorTabButton.padding, InspectorTabButton.markSize, "clear of the label")
+        XCTAssertLessThanOrEqual(marked.frame.maxX, vc.tabBar.scroll.documentView?.frame.width ?? 0)
+        vc.audioLevels.select(.cross(input: 0, output: 1))
+        type(vc.audioLevels, "-inf")
+        await assertEventually("unmarked") { self.vc.tabBar.buttons.first { $0.tabID == "levels" }?.isMarked == false }
+    }
+
     func testFadeControlsLockedInShowMode() async throws {
         vc.setSelection([Self.fade])
         vc.isLocked = true

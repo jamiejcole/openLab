@@ -265,9 +265,24 @@ enum MainMenu {
                 item("menu.tools.revealTarget", #selector(AppDelegate.revealTargetFile(_:))),
                 item("menu.tools.findMissingFiles", #selector(AppDelegate.findMissingFiles(_:))),
                 item("menu.tools.pasteLevels", #selector(AppDelegate.pasteLevels(_:))),
+                item("menu.tools.pasteFadeShape", #selector(AppDelegate.pasteFadeShape(_:))),
+                .separator(),
+                takeFromTargetItem(
+                    "menu.tools.takeLevels", #selector(AppDelegate.takeLevelsFromTarget(_:)), "t", [.command, .shift]),
+                takeFromTargetItem(
+                    "menu.tools.takeGeometry", #selector(AppDelegate.takeGeometryFromTarget(_:)), "v",
+                    [.command, .option, .control]),
                 .separator(),
                 liveFadePreviewItem(),
             ])
+    }
+
+    private static func takeFromTargetItem(
+        _ key: String, _ action: Selector, _ keyEquivalent: String, _ mask: NSEvent.ModifierFlags
+    ) -> NSMenuItem {
+        let entry = item(key, action, keyEquivalent)
+        entry.keyEquivalentModifierMask = mask
+        return entry
     }
 
     /// Live Fade Preview (Shift-Cmd-P): a check mark says whether this workspace has it on.

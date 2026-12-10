@@ -138,7 +138,22 @@ extension InspectorViewController {
     func syncTabBar() {
         tabBar.show(
             tabView.tabViewItems.compactMap { i in (i.identifier as? String).map { ($0, i.label) } },
-            selected: tabView.selectedTabViewItem?.identifier as? String)
+            selected: tabView.selectedTabViewItem?.identifier as? String,
+            marked: routedTabs())
+    }
+
+    /// The Levels tab of an Audio or Video cue is marked while its routing sends something above silence
+    /// that the default routing (each input to its own output at 0 dB) does not.
+    private func routedTabs() -> Set<String> {
+        guard let cue, ["audio", "video"].contains(cue.kindType), let set = LevelSet(kind: cue.raw["kind"] ?? .null)
+        else { return [] }
+        return Self.isRouted(set) ? ["levels"] : []
+    }
+
+    static func isRouted(_ set: LevelSet) -> Bool {
+        set.crosspoints.contains { point, cross in
+            !cross.mute && cross.db > LevelText.silence && !(point.input == point.output && cross.db == 0)
+        }
     }
 
     /// The Devamp cue's Settings tab (QLab's Devamp Settings): start the next cue, stop the target

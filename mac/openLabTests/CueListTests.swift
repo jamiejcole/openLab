@@ -8439,6 +8439,32 @@ extension PlayheadFlowTests {
         XCTAssertNotEqual(store.model?.cue(cues[2])?.raw["kind"]?["levels"]?["master_db"]?.doubleValue, -7)
     }
 
+    /// Flow "Paste an integrated fade shape": the copied Audio cue's fade in goes onto the selected
+    /// Audio cues from Tools, with no sheet; the item is off with nothing copied.
+    func testPasteFadeShapeGivesTheCopiedCuesFadesToTheSelection() async throws {
+        try await threeCues()
+        let pasteboard = NSPasteboard(name: NSPasteboard.Name("openlab-test-\(UUID().uuidString)"))
+        addTeardownBlock { @MainActor in pasteboard.releaseGlobally() }
+        wc.editor.pasteboard = pasteboard
+        let delegate = listDelegate
+        let item = try menuItem(#selector(AppDelegate.pasteFadeShape(_:)))
+        wc.cueList.select([cues[1]])
+        XCTAssertFalse(delegate.validateMenuItem(item), "nothing is copied")
+        var fadeIn = try XCTUnwrap(store.model?.cue(cues[0])?.raw["kind"]?["fade_in"])
+        fadeIn.set("duration", .double(2.5))
+        _ = await store.send(command: .setProperty(cues[0], .kindFields(["fade_in": fadeIn])))
+        wc.cueList.select([cues[0]])
+        delegate.copyCues(nil)
+        await assertEventually { self.wc.editor.clipboardCue != nil }
+        wc.cueList.select([cues[1]])
+        XCTAssertTrue(delegate.validateMenuItem(item))
+        delegate.pasteFadeShape(nil)
+        await assertEventually("the fade went over") {
+            self.store.model?.cue(self.cues[1])?.raw["kind"]?["fade_in"]?["duration"]?.doubleValue == 2.5
+        }
+        XCTAssertNotEqual(store.model?.cue(cues[2])?.raw["kind"]?["fade_in"]?["duration"]?.doubleValue, 2.5)
+    }
+
     func testEnterFullScreenIsAMenuItemOnTheWorkspaceWindowAndTheItemNamesWhatItDoes() async throws {
         try await threeCues()
         let delegate = listDelegate
