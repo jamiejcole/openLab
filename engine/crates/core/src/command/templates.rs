@@ -31,7 +31,16 @@ pub(crate) fn template_problem(kind: &str, cue: &Cue) -> Option<&'static str> {
     if cue.triggers.hotkey.is_some() || cue.triggers.hotkey_enabled {
         return Some("a template has no hotkey");
     }
+    if cue.kind.media().is_some_and(|m| !file_allowed(m.as_str())) {
+        return Some("a template's file is an absolute path");
+    }
     None
+}
+
+/// Whether a template may hold `media`: no file yet, or an absolute path. A relative one would
+/// name another file once the show is saved in another folder, which a template is not rebased for.
+pub(crate) fn file_allowed(media: &str) -> bool {
+    media.is_empty() || crate::media_path::is_absolute(media)
 }
 
 /// `SetCueTemplate`: the template of `kind` becomes `template`, or the built-in default (`None`).

@@ -308,3 +308,7 @@ Q1141 | The Duration cell of an infinite loop shows one pass, as for any looping
 Q1142 | With slice markers the two choices and the count are replaced by a note that each slice has its own count; deleting the last marker brings the choices back showing the remaining slice's count or infinite state | manual p.179 | assumed 2026-12-07 for #935
 Q1143 | Several Audio or Video cues selected (also one of each) show the Time & Loops tab with the play count alone: a differing count shows mixed, a typed count or a choice is set on every cue without slices in one Undo step, a cue with slices keeps its slice counts | assumed 2026-12-07 for #935 (searched: multiple cues selected inspector, mixed)
 Q1144 | In Show Mode the inspector is off: the tab's choices and field cannot be edited, and the cue plays its stored count | manual pp.96-97 | assumed 2026-12-07 for #935
+Q1370 | A selected cue of a targetable type overrides the template's target when a new cue of that type is made | assumed 2026-12-11 for #780 (searched: cue template target)
+Q1371 | A template names a patch, destination or stage the workspace no longer has: a new cue takes the first one, as a built-in new cue does | assumed 2026-12-11 for #780
+Q1372 | A template has no number and no hotkey; media in an Audio or Video template is an absolute path | assumed 2026-12-11 for #780 (searched: cue template media)
+Q1373 | Reset on the page returns the type to the built-in default; it is an undo step. QLab's page has no such button | assumed 2026-12-11 for #780

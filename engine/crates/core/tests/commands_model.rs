@@ -5195,6 +5195,12 @@ fn undo_of_a_warp_on_a_perspective_route_brings_back_a_bezier_curve_exactly() {
 fn template_of(kind: CueKind, n: u128) -> Cue {
     let mut c = cue(n, kind);
     c.triggers.hotkey_enabled = false;
+    // A template's file is an absolute path, so the cue it makes needs no rebasing.
+    if let CueKind::Audio { media, .. } | CueKind::Video { media, .. } = &mut c.kind {
+        if let Some(m) = media.clone() {
+            *media = Some(MediaRef::new(format!("/Volumes/Show/{}", m.as_str())));
+        }
+    }
     c
 }
 
@@ -5373,12 +5379,18 @@ fn a_damaged_cue_template_is_mended_on_load() {
     let mut late = template_of(CueKind::Load { target: None, load_to_time: 0.0 }, 904);
     late.pre_wait = 9.0e9;
     ws.settings.cue_templates.insert("load".into(), late);
+    let mut relative = template_of(audio(), 905);
+    if let CueKind::Audio { media, .. } = &mut relative.kind {
+        *media = Some(MediaRef::new("a.wav"));
+    }
+    ws.settings.cue_templates.insert("audio".into(), relative);
     let issues = repair(&mut ws);
     assert!(!issues.is_empty());
     assert_eq!(
         ws.settings.cue_templates.keys().collect::<Vec<_>>(),
-        ["load", "wait"]
+        ["audio", "load", "wait"]
     );
+    assert_eq!(ws.settings.cue_templates["audio"].kind.media(), None, "a relative file is cleared");
     assert_eq!(ws.settings.cue_templates["wait"].number, None);
     assert!(ws.settings.cue_templates["load"].pre_wait <= MAX_TIME);
     assert_clean(&ws);
@@ -5405,4 +5417,15 @@ fn a_cue_template_drag_is_one_undo_step() {
     assert_eq!(ws.settings.cue_templates["wait"].pre_wait, 20.0);
     history.undo(&mut ws).unwrap();
     assert_eq!(ws, start);
+}
+
+#[test]
+fn a_cue_template_refuses_a_relative_file() {
+    let mut ws = workspace(vec![]);
+    let mut relative = template_of(audio(), 900);
+    if let CueKind::Audio { media, .. } = &mut relative.kind {
+        *media = Some(MediaRef::new("a.wav"));
+    }
+    assert!(History::new().execute(&mut ws, set_template("audio", Some(relative))).is_err());
+    assert!(ws.settings.cue_templates.is_empty());
 }

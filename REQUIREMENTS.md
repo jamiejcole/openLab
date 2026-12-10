@@ -90,7 +90,7 @@ This is the master list. Scope for each release (starting with v0.0.1) is chosen
 - [x] **CUE-07** `v0.0.1` Disarmed cues are skipped/ignored when triggered (still visible).
 - [x] **CUE-08** `v0.0.1` Unique persistent internal ID per cue, independent of cue number (used by targets, OSC, scripts).
 - [x] **CUE-09** `v0.0.1` Hotkey, MIDI, OSC, timecode and wall-clock triggers assignable per cue (see §10).
-- [ ] **CUE-10** `v0.0.3` Default settings per cue type, configurable per workspace.
+- [ ] **CUE-10** `v0.0.3` Default settings per cue type, configurable per workspace (built; tick after merge).
 
 ---
 
@@ -321,7 +321,7 @@ Where a tagged requirement is only partly in v0.0.1, the limit is:
 - **CL-05** cue lists only (carts later).
 - **CUE-09** hotkey and OSC triggers only.
 - **CT-10** audio level fades only (video fades in v0.0.2).
-- **WS-06**: per-cue-type defaults deferred with CUE-10.
+- **WS-06**: per-cue-type defaults are the Cue Templates page (CUE-10); workspace templates, per-user templates and the launcher tab are not built.
 - **CT-30**: OSC send only; raw UDP/TCP string messages and OSC parameter fades later.
 - **PB-10** OSC/network output override only (MIDI/timecode not yet present).
 - **PB-12** wall clock only.

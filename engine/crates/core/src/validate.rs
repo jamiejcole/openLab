@@ -1218,6 +1218,14 @@ impl Checker {
             if cue.triggers.hotkey.take().is_some() || std::mem::take(&mut cue.triggers.hotkey_enabled) {
                 self.warn(id, IssueKind::InvalidValue { field: "template.hotkey" });
             }
+            if let CueKind::Audio { media, .. } | CueKind::Video { media, .. } = &mut cue.kind
+                && media
+                    .as_ref()
+                    .is_some_and(|m| !crate::command::templates::file_allowed(m.as_str()))
+            {
+                *media = None;
+                self.warn(id, IssueKind::InvalidValue { field: "template.media" });
+            }
             if crate::command::templates::template_problem(&key, cue).is_some() {
                 self.warn(id, IssueKind::InvalidValue { field: "settings.cue_templates" });
                 templates.remove(&key);
