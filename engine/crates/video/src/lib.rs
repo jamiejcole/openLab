@@ -10,6 +10,7 @@ pub mod card;
 pub mod hap;
 pub mod host;
 pub mod mask;
+pub mod monitor_layout;
 mod platform;
 
 pub use platform::run;

@@ -9,10 +9,12 @@ use std::io::{BufRead, Write};
 use std::time::Instant;
 
 use openlab_core::stage_link::{
-    Display, FromStage, GridShade, LINK_VERSION, Line, LinkLevel, RouteOutput, RouteState,
-    StageOutput, TextPicture, ToStage, decode_to_stage, encode, read_line,
+    Display, FromStage, GridShade, LINK_VERSION, Line, LinkLevel, MonitorLayout, RouteOutput,
+    RouteState, StageOutput, TextPicture, ToStage, decode_to_stage, encode, read_line,
 };
 use std::sync::Arc;
+
+use crate::monitor_layout::{CLONE_STEP, Frame, Report, fit_frame};
 
 use openlab_core::{
     BlendRect, HOLD_BEFORE_END, PictureFades, PictureParam, PictureRamp, PlanPass, RouteId,
@@ -748,21 +750,47 @@ pub trait Platform {
     fn live(&self) -> bool {
         false
     }
-    /// Draws `layer` (one stage) fitted to its monitor window titled `title`, black bars
-    /// where the shapes differ, opening the window (at the stage's shape) if it is not open.
+    /// Draws `layer` (one stage) fitted to the monitor window `key` titled `title`, black bars
+    /// where the shapes differ, opening the window as `open` says if it is not open.
     /// Called after every display has been drawn; a monitor never holds the displays up, so
     /// one that cannot take a frame now skips it.
-    fn present_monitor(&mut self, _title: &str, _layer: &Layer) -> Result<(), String> {
+    fn present_monitor(
+        &mut self,
+        _key: MonitorKey,
+        _title: &str,
+        _layer: &Layer,
+        _open: &MonitorOpen,
+    ) -> Result<(), String> {
         Ok(())
     }
-    /// Brings the stage's monitor window to the front, if it is open.
-    fn raise_monitor(&mut self, _stage: StageId) {}
-    /// Takes the stage's monitor window down, if it has one.
-    fn close_monitor(&mut self, _stage: StageId) {}
-    /// The stages whose monitor window the operator closed since the last call.
-    fn take_closed_monitors(&mut self) -> Vec<StageId> {
+    /// Brings the monitor window to the front, if it is open.
+    fn raise_monitor(&mut self, _key: MonitorKey) {}
+    /// Takes the monitor window down, if it is open.
+    fn close_monitor(&mut self, _key: MonitorKey) {}
+    /// What the operator did to monitor windows since the last call: closed one, pressed its
+    /// clone button, or moved, resized or ticked Float (told as the window's layout, and once
+    /// for a window as it is first placed).
+    fn take_monitor_events(&mut self) -> Vec<MonitorEvent> {
         Vec::new()
     }
+    /// The monitor window is drawn above other windows (`true`) or among them.
+    fn set_monitor_above(&mut self, _key: MonitorKey, _above: bool) {}
+    /// Whether the operator's app is the front application (true where it is not known): a
+    /// floating monitor stays above only while it is, so it never covers another application.
+    fn operator_front(&self) -> bool {
+        true
+    }
+    /// The usable area of each connected display, in the system's own points, the main one
+    /// first; empty where not known.
+    fn screen_areas(&self) -> Vec<Frame> {
+        Vec::new()
+    }
+    /// Test support: the window's Float box is ticked or cleared as the operator would.
+    #[cfg(feature = "test-support")]
+    fn set_monitor_float(&mut self, _key: MonitorKey, _float: bool) {}
+    /// Test support: the window is moved and resized as the operator would.
+    #[cfg(feature = "test-support")]
+    fn set_monitor_frame(&mut self, _key: MonitorKey, _frame: Frame) {}
     /// The display with the menu bar (the operator's; a laptop's only one), if it is one of
     /// the displays listed.
     fn menu_bar_display(&self) -> Option<String> {
@@ -777,6 +805,39 @@ pub trait Platform {
     /// Called from every poll: the stage host never keeps the keys. If something made it the
     /// active app (a click on a stage, the system at its start), the operator's app gets them back.
     fn keep_keys_with_operator(&mut self) {}
+}
+
+/// Most windows one stage's monitor has (the clone button stops there).
+pub const MAX_MONITOR_WINDOWS: usize = 8;
+
+/// A side of a window frame as a point count.
+fn layout_side(side: u32) -> i32 {
+    i32::try_from(side).unwrap_or(i32::MAX)
+}
+
+/// A monitor window: its stage and its number among that stage's windows (never reused while
+/// the stage's monitor is up).
+pub type MonitorKey = (StageId, u32);
+
+/// How a monitor window opens.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MonitorOpen {
+    pub float: bool,
+    /// Drawn above other windows now.
+    pub above: bool,
+    /// Where; `None`: the stage's shape, cascaded from the centre of the main screen.
+    pub frame: Option<Frame>,
+}
+
+/// What the operator did to a monitor window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MonitorEvent {
+    /// Closed it.
+    Closed(MonitorKey),
+    /// Pressed its clone button.
+    Clone(MonitorKey),
+    /// It is now like this (a move, a resize, Float ticked, or its first placing).
+    Layout(MonitorKey, MonitorLayout),
 }
 
 /// How long the stage host may hear nothing at all from the engine (it pings every second while
@@ -797,12 +858,30 @@ pub const SKIP_LIMIT: std::time::Duration = std::time::Duration::from_secs(3);
 /// else to draw it.
 pub const SKIP_RETRY: std::time::Duration = std::time::Duration::from_secs(3);
 
-/// One stage's monitor window as the engine asked for it.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// One stage's monitor as the engine asked for it: its windows (one, and a clone for each press
+/// of a clone button).
+#[derive(Debug)]
 struct Monitor {
     title: String,
-    /// The operator closed it: it stays closed until the engine raises it again or drops it.
+    /// The operator closed every window: it stays closed until the engine raises it again or
+    /// drops it.
     closed: bool,
+    /// Where a window opens (what the engine had of this machine when the monitor was asked for).
+    layout: Option<MonitorLayout>,
+    windows: Vec<MonitorWindow>,
+    /// The number the next window gets.
+    next: u32,
+    report: Report,
+}
+
+/// One window of a stage's monitor.
+#[derive(Clone, Copy, Debug)]
+struct MonitorWindow {
+    id: u32,
+    float: bool,
+    frame: Option<Frame>,
+    /// Drawn above other windows now: Float on and the operator's app in front.
+    above: bool,
 }
 
 /// How far past the last clock message the stage host moves the clock on by itself. The
@@ -880,6 +959,9 @@ pub struct Host<P: Platform> {
     deferring: bool,
     /// Monitor windows the engine asked for, by stage.
     monitors: BTreeMap<StageId, Monitor>,
+    /// Test support: whether the operator's app is in front, in place of the platform's word.
+    #[cfg(feature = "test-support")]
+    front: Option<bool>,
     /// Stage masks, read on a thread of their own.
     masks: crate::mask::Masks,
     /// Each warped region's triangles, by stage and region index, from the last `stages`.
@@ -911,6 +993,8 @@ impl<P: Platform> Host<P> {
             deferring: false,
             masks: crate::mask::Masks::new(platform_decoder),
             monitors: BTreeMap::new(),
+            #[cfg(feature = "test-support")]
+            front: None,
             meshes: HashMap::new(),
         }
     }
@@ -1173,9 +1257,11 @@ impl<P: Platform> Host<P> {
         if draw {
             self.apply(out);
         }
-        for stage in self.platform.take_closed_monitors() {
-            self.monitor_closed(stage, out);
+        for event in self.platform.take_monitor_events() {
+            self.monitor_event(event, out);
         }
+        self.monitor_levels();
+        self.report_monitors(now, false, out);
         draw
     }
 
@@ -1202,24 +1288,148 @@ impl<P: Platform> Host<P> {
         }
     }
 
-    /// The stage's monitor window is gone (the operator closed it, or it could not be drawn):
-    /// the engine is told, and it stays closed until the engine raises it again.
+    /// Test support: every window of the stage's monitor is gone at once: the engine is told,
+    /// and it stays closed until the engine raises it again.
+    #[cfg(feature = "test-support")]
     fn monitor_closed(&mut self, stage: StageId, out: &mut Vec<FromStage>) {
-        if let Some(m) = self.monitors.get_mut(&stage)
-            && !m.closed
-        {
+        let Some(m) = self.monitors.get_mut(&stage) else {
+            return;
+        };
+        if m.closed {
+            return;
+        }
+        for w in std::mem::take(&mut m.windows) {
+            self.platform.close_monitor((stage, w.id));
+        }
+        m.closed = true;
+        self.report_monitors(Instant::now(), true, out);
+        out.push(FromStage::MonitorClosed { stage });
+    }
+
+    /// One window of a monitor is gone; the monitor is closed with the last.
+    fn close_window(&mut self, key: MonitorKey, out: &mut Vec<FromStage>) {
+        let Some(m) = self.monitors.get_mut(&key.0) else {
+            return;
+        };
+        let Some(at) = m.windows.iter().position(|w| w.id == key.1) else {
+            return;
+        };
+        m.windows.remove(at);
+        self.platform.close_monitor(key);
+        if m.windows.is_empty() {
             m.closed = true;
-            self.platform.close_monitor(stage);
-            out.push(FromStage::MonitorClosed { stage });
+            self.report_monitors(Instant::now(), true, out);
+            out.push(FromStage::MonitorClosed { stage: key.0 });
         }
     }
 
-    /// Follows a new stage set's monitors: one no longer asked for goes, a new one opens, a
-    /// title follows its stage's name. One the operator closed stays closed.
+    /// What the operator did to a monitor window.
+    fn monitor_event(&mut self, event: MonitorEvent, out: &mut Vec<FromStage>) {
+        match event {
+            MonitorEvent::Closed(key) => self.close_window(key, out),
+            MonitorEvent::Clone(key) => self.clone_window(key),
+            MonitorEvent::Layout(key, layout) => {
+                let Some(m) = self.monitors.get_mut(&key.0) else {
+                    return;
+                };
+                let Some(w) = m.windows.iter_mut().find(|w| w.id == key.1) else {
+                    return;
+                };
+                w.float = layout.float;
+                w.frame = Some([
+                    layout.x,
+                    layout.y,
+                    layout_side(layout.width),
+                    layout_side(layout.height),
+                ]);
+                m.report.seen(layout);
+            }
+        }
+    }
+
+    /// Another window of the monitor, copying `key`'s: its Float and size, a step down and to the
+    /// right of it (kept on a screen), drawn the same stage.
+    fn clone_window(&mut self, key: MonitorKey) {
+        let screens = self.platform.screen_areas();
+        let Some(m) = self.monitors.get_mut(&key.0).filter(|m| !m.closed) else {
+            return;
+        };
+        let Some(from) = m.windows.iter().position(|w| w.id == key.1) else {
+            return;
+        };
+        if m.windows.len() >= MAX_MONITOR_WINDOWS {
+            return;
+        }
+        let source = m.windows[from];
+        let frame = source.frame.map(|[x, y, w, h]| {
+            fit_frame(
+                [
+                    x.saturating_add(CLONE_STEP),
+                    y.saturating_sub(CLONE_STEP),
+                    w,
+                    h,
+                ],
+                &screens,
+            )
+        });
+        let id = m.next;
+        m.next = m.next.wrapping_add(1);
+        m.windows.insert(
+            from + 1,
+            MonitorWindow {
+                id,
+                float: source.float,
+                frame,
+                above: source.above,
+            },
+        );
+        self.redraw_due = true;
+    }
+
+    /// Whether the operator's app is the front application.
+    fn operator_front(&self) -> bool {
+        #[cfg(feature = "test-support")]
+        if let Some(front) = self.front {
+            return front;
+        }
+        self.platform.operator_front()
+    }
+
+    /// A floating window is above other windows only while the operator's app is the front
+    /// application, so it never covers another application's windows.
+    fn monitor_levels(&mut self) {
+        let front = self.operator_front();
+        for (stage, m) in &mut self.monitors {
+            for w in &mut m.windows {
+                let above = w.float && front;
+                if w.above != above {
+                    w.above = above;
+                    self.platform.set_monitor_above((*stage, w.id), above);
+                }
+            }
+        }
+    }
+
+    /// Tells the engine of a monitor window moved, resized or floated, a stage at a time.
+    fn report_monitors(&mut self, now: Instant, force: bool, out: &mut Vec<FromStage>) {
+        for (stage, m) in &mut self.monitors {
+            if let Some(layout) = m.report.due(now, force) {
+                out.push(FromStage::MonitorLayout {
+                    stage: *stage,
+                    layout,
+                });
+            }
+        }
+    }
+
+    /// Follows a new stage set's monitors: one no longer asked for goes, a new one opens at the
+    /// layout the engine remembers (kept on a connected screen), a title follows its stage's
+    /// name. One the operator closed stays closed, and windows already open stay where they are.
     fn follow_monitors(&mut self, stages: &[StageOutput]) {
-        let wanted: BTreeMap<StageId, &str> = stages
+        let wanted: BTreeMap<StageId, &StageOutput> = stages
             .iter()
-            .filter_map(|s| Some((s.id, s.monitor.as_deref()?)))
+            .filter(|s| s.monitor.is_some())
+            .map(|s| (s.id, s))
             .collect();
         let gone: Vec<StageId> = self
             .monitors
@@ -1228,16 +1438,95 @@ impl<P: Platform> Host<P> {
             .copied()
             .collect();
         for stage in gone {
-            self.monitors.remove(&stage);
-            self.platform.close_monitor(stage);
+            if let Some(m) = self.monitors.remove(&stage) {
+                for w in m.windows {
+                    self.platform.close_monitor((stage, w.id));
+                }
+            }
         }
-        for (stage, title) in wanted {
-            let m = self.monitors.entry(stage).or_insert_with(|| Monitor {
-                title: String::new(),
-                closed: false,
+        let screens = self.platform.screen_areas();
+        let front = self.operator_front();
+        for (stage, output) in wanted {
+            let layout = output.monitor_layout;
+            let m = self.monitors.entry(stage).or_insert_with(|| {
+                let float = layout.is_some_and(|l| l.float);
+                Monitor {
+                    title: String::new(),
+                    closed: false,
+                    layout,
+                    windows: vec![MonitorWindow {
+                        id: 0,
+                        float,
+                        frame: layout.map(|l| {
+                            fit_frame(
+                                [l.x, l.y, layout_side(l.width), layout_side(l.height)],
+                                &screens,
+                            )
+                        }),
+                        above: float && front,
+                    }],
+                    next: 1,
+                    report: Report::new(layout),
+                }
             });
-            title.clone_into(&mut m.title);
+            if let Some(title) = &output.monitor {
+                title.clone_into(&mut m.title);
+            }
+            m.layout = layout;
         }
+    }
+
+    /// Test support: the operator does `action` to the monitor's `window`th window.
+    #[cfg(feature = "test-support")]
+    fn monitor_ui(
+        &mut self,
+        stage: StageId,
+        window: usize,
+        action: openlab_core::stage_link::MonitorUi,
+        out: &mut Vec<FromStage>,
+    ) {
+        use openlab_core::stage_link::MonitorUi;
+        let Some(w) = self
+            .monitors
+            .get(&stage)
+            .and_then(|m| m.windows.get(window).copied())
+        else {
+            return;
+        };
+        let key = (stage, w.id);
+        let [x, y, width, height] = w.frame.unwrap_or([0, 0, 640, 360]);
+        let layout = |float: bool, [x, y, width, height]: Frame| MonitorLayout {
+            float,
+            x,
+            y,
+            width: u32::try_from(width).unwrap_or(1),
+            height: u32::try_from(height).unwrap_or(1),
+        };
+        match action {
+            MonitorUi::Clone => {
+                self.platform.set_monitor_float(key, w.float);
+                self.monitor_event(MonitorEvent::Clone(key), out);
+            }
+            MonitorUi::Float { on } => {
+                self.platform.set_monitor_float(key, on);
+                let l = layout(on, [x, y, width, height]);
+                self.monitor_event(MonitorEvent::Layout(key, l), out);
+            }
+            MonitorUi::Frame {
+                x,
+                y,
+                width,
+                height,
+            } => {
+                let frame = [x, y, layout_side(width), layout_side(height)];
+                self.platform.set_monitor_frame(key, frame);
+                let l = layout(w.float, frame);
+                self.monitor_event(MonitorEvent::Layout(key, l), out);
+            }
+            MonitorUi::Close => self.monitor_event(MonitorEvent::Closed(key), out),
+        }
+        self.monitor_levels();
+        self.redraw_due = true;
     }
 
     /// One message from [`serve`], or (`None`) a poll between messages, which also draws
@@ -1393,8 +1682,10 @@ impl<P: Platform> Host<P> {
                 for display in std::mem::take(&mut self.presented) {
                     self.platform.close(&display);
                 }
-                for stage in std::mem::take(&mut self.monitors).into_keys() {
-                    self.platform.close_monitor(stage);
+                for (stage, m) in std::mem::take(&mut self.monitors) {
+                    for w in m.windows {
+                        self.platform.close_monitor((stage, w.id));
+                    }
                 }
                 return Flow::Quit;
             }
@@ -1433,15 +1724,64 @@ impl<P: Platform> Host<P> {
                 }
             }
             ToStage::RaiseMonitor { stage } => {
+                let screens = self.platform.screen_areas();
+                let front = self.operator_front();
                 if let Some(m) = self.monitors.get_mut(&stage) {
-                    // Closed by the operator: drawn (so opened) again by the next apply.
-                    m.closed = false;
-                    self.platform.raise_monitor(stage);
+                    // Closed by the operator: a window opens again at the layout the engine
+                    // remembers, drawn by the next apply.
+                    if m.closed || m.windows.is_empty() {
+                        m.closed = false;
+                        let float = m.layout.is_some_and(|l| l.float);
+                        let id = m.next;
+                        m.next = m.next.wrapping_add(1);
+                        m.windows = vec![MonitorWindow {
+                            id,
+                            float,
+                            frame: m.layout.map(|l| {
+                                fit_frame(
+                                    [l.x, l.y, layout_side(l.width), layout_side(l.height)],
+                                    &screens,
+                                )
+                            }),
+                            above: float && front,
+                        }];
+                    }
+                    for w in &m.windows {
+                        self.platform.raise_monitor((stage, w.id));
+                    }
                     self.apply(out);
                 }
             }
             #[cfg(feature = "test-support")]
             ToStage::CloseMonitorWindow { stage } => self.monitor_closed(stage, out),
+            #[cfg(feature = "test-support")]
+            ToStage::OperatorFront { front } => {
+                self.front = Some(front);
+                self.monitor_levels();
+            }
+            #[cfg(feature = "test-support")]
+            ToStage::MonitorUi {
+                stage,
+                window,
+                action,
+            } => self.monitor_ui(stage, window as usize, action, out),
+            #[cfg(feature = "test-support")]
+            ToStage::ProbeMonitorWindows { stage } => {
+                self.monitor_levels();
+                out.push(FromStage::MonitorWindows {
+                    stage,
+                    windows: self.monitors.get(&stage).map_or_else(Vec::new, |m| {
+                        m.windows
+                            .iter()
+                            .map(|w| openlab_core::stage_link::MonitorWindow {
+                                float: w.float,
+                                above: w.above,
+                                frame: w.frame,
+                            })
+                            .collect()
+                    }),
+                });
+            }
             #[cfg(feature = "test-support")]
             ToStage::ProbeMonitor {
                 stage,
@@ -1563,7 +1903,15 @@ impl<P: Platform> Host<P> {
                 && self.app_connected
             {
                 let layer = layer_of(stage, picture, on.clone(), None, self.masks.get(stage.id));
-                plan.watched.push((m.title.clone(), layer));
+                for w in &m.windows {
+                    let open = MonitorOpen {
+                        float: w.float,
+                        above: w.above,
+                        frame: w.frame,
+                    };
+                    plan.watched
+                        .push(((stage.id, w.id), m.title.clone(), layer.clone(), open));
+                }
             }
             // Off, a stage with nothing to show draws nothing: the desktop shows there.
             let idle = !stage.keep_black && picture == Picture::Black && on.is_empty();
@@ -1753,13 +2101,13 @@ impl<P: Platform> Host<P> {
             self.platform.close(&id);
         }
         // After every display: a monitor never holds an output up.
-        for (title, layer) in watched {
-            if let Err(why) = self.platform.present_monitor(&title, &layer) {
+        for (key, title, layer, open) in watched {
+            if let Err(why) = self.platform.present_monitor(key, &title, &layer, &open) {
                 out.push(FromStage::Log {
                     level: LinkLevel::Warn,
                     message: short(format!("the monitor of a stage could not be drawn: {why}")),
                 });
-                self.monitor_closed(layer.stage, out);
+                self.close_window(key, out);
             }
         }
         self.report_failures(out);
@@ -1968,8 +2316,8 @@ struct Plan {
     on: BTreeMap<String, Vec<Drawn>>,
     /// By display: the guides drawn over its layers, in route order.
     guides: BTreeMap<String, Vec<Guide>>,
-    /// Each open monitor's title and its stage's whole layer.
-    watched: Vec<(String, Layer)>,
+    /// Each open monitor window with its title, its stage's whole layer and how it opens.
+    watched: Vec<(MonitorKey, String, Layer, MonitorOpen)>,
 }
 
 /// Test support: what a probe drew: the test card's frame read from its barcode cells, if
@@ -2325,6 +2673,14 @@ pub(crate) mod tests {
         monitors: HashMap<StageId, (String, Layer)>,
         /// Monitor windows the operator closed, not yet taken.
         user_closed: Vec<StageId>,
+        /// Monitor windows up, by key, as they were opened.
+        windows: BTreeMap<MonitorKey, MonitorOpen>,
+        /// Whether each monitor window was last told to be above other windows.
+        levels: HashMap<MonitorKey, bool>,
+        /// The usable area of each screen the platform reports.
+        screens: Vec<Frame>,
+        /// Whether the operator's app is the front application.
+        operator_in_front: bool,
         /// Monitor windows brought to the front.
         raised: Vec<StageId>,
         fail_monitors: bool,
@@ -2408,20 +2764,42 @@ pub(crate) mod tests {
         fn take_picture_events(&mut self) -> Vec<PictureEvent> {
             std::mem::take(&mut self.events)
         }
-        fn present_monitor(&mut self, title: &str, layer: &Layer) -> Result<(), String> {
+        fn present_monitor(
+            &mut self,
+            key: MonitorKey,
+            title: &str,
+            layer: &Layer,
+            open: &MonitorOpen,
+        ) -> Result<(), String> {
             if self.fail_monitors {
                 return Err("no drawable".into());
             }
             self.monitors
                 .insert(layer.stage, (title.to_owned(), layer.clone()));
+            self.windows.entry(key).or_insert(*open);
             Ok(())
         }
-        fn raise_monitor(&mut self, stage: StageId) {
-            self.raised.push(stage);
+        fn raise_monitor(&mut self, key: MonitorKey) {
+            self.raised.push(key.0);
         }
-        fn close_monitor(&mut self, stage: StageId) {
-            self.monitors.remove(&stage);
+        fn close_monitor(&mut self, key: MonitorKey) {
+            self.windows.remove(&key);
+            self.levels.remove(&key);
+            if !self.windows.keys().any(|k| k.0 == key.0) {
+                self.monitors.remove(&key.0);
+            }
         }
+        fn set_monitor_above(&mut self, key: MonitorKey, above: bool) {
+            self.levels.insert(key, above);
+        }
+        fn operator_front(&self) -> bool {
+            self.operator_in_front
+        }
+        fn screen_areas(&self) -> Vec<Frame> {
+            self.screens.clone()
+        }
+        fn set_monitor_float(&mut self, _key: MonitorKey, _float: bool) {}
+        fn set_monitor_frame(&mut self, _key: MonitorKey, _frame: Frame) {}
         fn menu_bar_display(&self) -> Option<String> {
             self.menu_bar.clone()
         }
@@ -2434,12 +2812,22 @@ pub(crate) mod tests {
         fn keep_keys_with_operator(&mut self) {
             self.keeps += 1;
         }
-        fn take_closed_monitors(&mut self) -> Vec<StageId> {
-            let closed = std::mem::take(&mut self.user_closed);
-            for stage in &closed {
-                self.monitors.remove(stage);
+        fn take_monitor_events(&mut self) -> Vec<MonitorEvent> {
+            let mut events = Vec::new();
+            for stage in std::mem::take(&mut self.user_closed) {
+                let keys: Vec<MonitorKey> = self
+                    .windows
+                    .keys()
+                    .filter(|k| k.0 == stage)
+                    .copied()
+                    .collect();
+                for key in keys {
+                    self.windows.remove(&key);
+                    events.push(MonitorEvent::Closed(key));
+                }
+                self.monitors.remove(&stage);
             }
-            closed
+            events
         }
     }
 
@@ -3629,6 +4017,7 @@ pub(crate) mod tests {
                 keep_black,
                 stack: u32::from(n),
                 monitor: None,
+                monitor_layout: None,
             },
             display: display.map(Into::into),
         }
@@ -3680,6 +4069,10 @@ pub(crate) mod tests {
             events: Vec::new(),
             monitors: HashMap::new(),
             user_closed: Vec::new(),
+            windows: BTreeMap::new(),
+            levels: HashMap::new(),
+            screens: Vec::new(),
+            operator_in_front: true,
             raised: Vec::new(),
             fail_monitors: false,
             operator: None,
@@ -4120,6 +4513,312 @@ pub(crate) mod tests {
         assert!(monitor_closed(&out).is_empty());
     }
 
+    fn ui(h: &mut Host<Fake>, n: u8, window: u32, action: openlab_core::stage_link::MonitorUi) {
+        send(
+            h,
+            ToStage::MonitorUi {
+                stage: id(n),
+                window,
+                action,
+            },
+        );
+    }
+
+    /// The stage's monitor windows as the host holds them.
+    fn windows_of(h: &mut Host<Fake>, n: u8) -> Vec<openlab_core::stage_link::MonitorWindow> {
+        let out = send(h, ToStage::ProbeMonitorWindows { stage: id(n) });
+        out.into_iter()
+            .find_map(|m| match m {
+                FromStage::MonitorWindows { windows, .. } => Some(windows),
+                _ => None,
+            })
+            .unwrap_or_default()
+    }
+
+    fn layouts(out: &[FromStage]) -> Vec<MonitorLayout> {
+        out.iter()
+            .filter_map(|m| match m {
+                FromStage::MonitorLayout { layout, .. } => Some(*layout),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// #757 flows: Float keeps a monitor above other windows only while the operator's app is the
+    /// front application (never over another application's windows), and the monitor keeps
+    /// its Float box through the front application changing.
+    #[test]
+    fn a_floating_monitor_is_above_only_while_the_operators_app_is_in_front() {
+        use openlab_core::stage_link::MonitorUi;
+        let mut h = greeted(&["D1"]);
+        send(&mut h, stages_msg(vec![watched(1, Some("D1"))]));
+        let key = (id(1), 0);
+        assert!(!windows_of(&mut h, 1)[0].float);
+        assert!(!windows_of(&mut h, 1)[0].above);
+        assert_eq!(h.platform.levels.get(&key), None, "among the windows");
+        ui(&mut h, 1, 0, MonitorUi::Float { on: true });
+        let w = windows_of(&mut h, 1)[0];
+        assert!(w.float && w.above);
+        assert_eq!(h.platform.levels.get(&key), Some(&true));
+        // Another application comes to the front: lowered, the box still ticked.
+        send(&mut h, ToStage::OperatorFront { front: false });
+        let w = windows_of(&mut h, 1)[0];
+        assert!(w.float && !w.above);
+        assert_eq!(h.platform.levels.get(&key), Some(&false));
+        // The platform's own word (a poll) is read when no test word is given.
+        h.front = None;
+        h.platform.operator_in_front = true;
+        let mut out = Vec::new();
+        h.step(None, &mut out);
+        assert!(windows_of(&mut h, 1)[0].above);
+        h.platform.operator_in_front = false;
+        h.step(None, &mut out);
+        assert!(!windows_of(&mut h, 1)[0].above);
+        h.platform.operator_in_front = true;
+        h.step(None, &mut out);
+        ui(&mut h, 1, 0, MonitorUi::Float { on: false });
+        assert!(!windows_of(&mut h, 1)[0].above);
+    }
+
+    /// #757 flows: the clone button opens another window of the same stage, drawn the same;
+    /// each has its own Float and frame; closing one leaves the other, and the monitor is
+    /// closed (told once) with the last.
+    #[test]
+    fn a_cloned_monitor_is_a_second_window_of_the_stage_with_its_own_float_and_frame() {
+        use openlab_core::stage_link::MonitorUi;
+        let mut h = greeted(&["D1"]);
+        h.platform.screens = vec![[0, 0, 1440, 875]];
+        send(&mut h, stages_msg(vec![watched(1, Some("D1"))]));
+        ui(
+            &mut h,
+            1,
+            0,
+            MonitorUi::Frame {
+                x: 100,
+                y: 100,
+                width: 640,
+                height: 400,
+            },
+        );
+        ui(&mut h, 1, 0, MonitorUi::Float { on: true });
+        ui(&mut h, 1, 0, MonitorUi::Clone);
+        h.step(None, &mut Vec::new());
+        let both = windows_of(&mut h, 1);
+        assert_eq!(both.len(), 2);
+        assert_eq!(
+            both[1].frame,
+            Some([124, 76, 640, 400]),
+            "beside the first, a step down"
+        );
+        assert!(both[1].float, "copies the first's Float");
+        assert_eq!(
+            (h.platform.windows.len(), h.platform.monitors.len()),
+            (2, 1),
+            "two windows of one stage"
+        );
+        // Both are drawn with the stage as the first is.
+        assert!(h.platform.windows.contains_key(&(id(1), 0)));
+        assert!(h.platform.windows.contains_key(&(id(1), 1)));
+        // The clone's own Float and size; the first stays as it was.
+        ui(&mut h, 1, 1, MonitorUi::Float { on: false });
+        ui(
+            &mut h,
+            1,
+            1,
+            MonitorUi::Frame {
+                x: 800,
+                y: 50,
+                width: 320,
+                height: 200,
+            },
+        );
+        let both = windows_of(&mut h, 1);
+        assert_eq!(both[0].frame, Some([100, 100, 640, 400]));
+        assert!(both[0].float && both[0].above);
+        assert_eq!(both[1].frame, Some([800, 50, 320, 200]));
+        assert!(!both[1].float && !both[1].above);
+        // Closing the first leaves the clone running, and the engine is not told.
+        let mut out = Vec::new();
+        h.handle(
+            ToStage::MonitorUi {
+                stage: id(1),
+                window: 0,
+                action: MonitorUi::Close,
+            },
+            &mut out,
+        );
+        assert!(monitor_closed(&out).is_empty());
+        assert_eq!(windows_of(&mut h, 1).len(), 1);
+        assert!(h.platform.monitors.contains_key(&id(1)));
+        // A stage set sent meanwhile does not bring it back.
+        send(&mut h, stages_msg(vec![watched(1, Some("D1"))]));
+        assert_eq!(windows_of(&mut h, 1).len(), 1);
+        // The last one closing closes the monitor, once.
+        let mut out = Vec::new();
+        h.handle(
+            ToStage::MonitorUi {
+                stage: id(1),
+                window: 0,
+                action: MonitorUi::Close,
+            },
+            &mut out,
+        );
+        assert_eq!(monitor_closed(&out), [id(1)]);
+        assert!(h.platform.monitors.is_empty());
+        let mut out = Vec::new();
+        h.step(None, &mut out);
+        assert!(monitor_closed(&out).is_empty(), "said once");
+        // A clone of a window that is gone, or past the limit, opens nothing.
+        ui(&mut h, 1, 0, MonitorUi::Clone);
+        assert!(windows_of(&mut h, 1).is_empty());
+    }
+
+    /// The clone button stops at [`MAX_MONITOR_WINDOWS`], so a held key cannot open windows without
+    /// end.
+    #[test]
+    fn the_clone_button_stops_at_the_window_limit() {
+        use openlab_core::stage_link::MonitorUi;
+        let mut h = greeted(&["D1"]);
+        send(&mut h, stages_msg(vec![watched(1, Some("D1"))]));
+        for _ in 0..MAX_MONITOR_WINDOWS + 5 {
+            ui(&mut h, 1, 0, MonitorUi::Clone);
+        }
+        assert_eq!(windows_of(&mut h, 1).len(), MAX_MONITOR_WINDOWS);
+    }
+
+    /// #757 flows: what the operator does to a window is told to the engine (the first change at
+    /// once, a window going with its last place), a window opens where the engine remembers
+    /// (Float too), and one remembered off the connected screens opens fully on one.
+    #[test]
+    fn a_monitor_reports_its_place_and_opens_where_the_engine_remembers_it() {
+        use openlab_core::stage_link::MonitorUi;
+        let mut h = greeted(&["D1"]);
+        h.platform.screens = vec![[0, 0, 1440, 875]];
+        send(&mut h, stages_msg(vec![watched(1, Some("D1"))]));
+        // The first placing (the platform's own) tells nothing; a move does.
+        let mut out = Vec::new();
+        h.handle(
+            ToStage::MonitorUi {
+                stage: id(1),
+                window: 0,
+                action: MonitorUi::Frame {
+                    x: 10,
+                    y: 20,
+                    width: 640,
+                    height: 360,
+                },
+            },
+            &mut out,
+        );
+        h.step(None, &mut out);
+        assert!(layouts(&out).is_empty(), "the first sight is not a move");
+        let mut out = Vec::new();
+        h.handle(
+            ToStage::MonitorUi {
+                stage: id(1),
+                window: 0,
+                action: MonitorUi::Frame {
+                    x: 30,
+                    y: 40,
+                    width: 500,
+                    height: 300,
+                },
+            },
+            &mut out,
+        );
+        h.handle(
+            ToStage::MonitorUi {
+                stage: id(1),
+                window: 0,
+                action: MonitorUi::Float { on: true },
+            },
+            &mut out,
+        );
+        h.step(None, &mut out);
+        let told = layouts(&out);
+        assert_eq!(
+            told,
+            [MonitorLayout {
+                float: true,
+                x: 30,
+                y: 40,
+                width: 500,
+                height: 300
+            }],
+            "one report for the drag and the tick"
+        );
+        // Another move, then the window closes at once: its last place is said before.
+        let mut out = Vec::new();
+        h.handle(
+            ToStage::MonitorUi {
+                stage: id(1),
+                window: 0,
+                action: MonitorUi::Frame {
+                    x: 70,
+                    y: 80,
+                    width: 500,
+                    height: 300,
+                },
+            },
+            &mut out,
+        );
+        h.handle(
+            ToStage::MonitorUi {
+                stage: id(1),
+                window: 0,
+                action: MonitorUi::Close,
+            },
+            &mut out,
+        );
+        assert_eq!(
+            layouts(&out).last().map(|l| (l.x, l.y, l.float)),
+            Some((70, 80, true))
+        );
+        assert_eq!(monitor_closed(&out), [id(1)]);
+        // Asked for again with that layout: it opens there, floating.
+        let remembered = MonitorLayout {
+            float: true,
+            x: 70,
+            y: 80,
+            width: 500,
+            height: 300,
+        };
+        let mut again = watched(1, Some("D1"));
+        again.out.monitor_layout = Some(remembered);
+        send(&mut h, stages_msg(vec![stage(1, Some("D1"), false)]));
+        send(&mut h, stages_msg(vec![again]));
+        let w = windows_of(&mut h, 1)[0];
+        assert_eq!(w.frame, Some([70, 80, 500, 300]));
+        assert!(w.float && w.above);
+        assert_eq!(
+            h.platform.windows[&(id(1), 0)],
+            MonitorOpen {
+                float: true,
+                above: true,
+                frame: Some([70, 80, 500, 300])
+            },
+            "opened as remembered"
+        );
+        // Remembered on a display that is gone: opens whole on the connected one.
+        let mut off = watched(2, Some("D1"));
+        off.out.monitor_layout = Some(MonitorLayout {
+            float: false,
+            x: 5000,
+            y: -300,
+            width: 640,
+            height: 360,
+        });
+        send(&mut h, stages_msg(vec![stage(1, Some("D1"), false), off]));
+        assert_eq!(windows_of(&mut h, 2)[0].frame, Some([800, 0, 640, 360]));
+        // Windows open as they were remembered are not reported as moved.
+        let mut out = Vec::new();
+        h.step(None, &mut out);
+        assert!(
+            layouts(&out).is_empty(),
+            "an opening where it was remembered tells nothing"
+        );
+    }
+
     fn routed(
         id: u8,
         size: (u32, u32),
@@ -4175,6 +4874,7 @@ pub(crate) mod tests {
                 keep_black,
                 stack: 0,
                 monitor: None,
+                monitor_layout: None,
             }],
             vec![
                 routed(1, (1920, 1080), 0, RouteScaling::Fill, Some("D1")),

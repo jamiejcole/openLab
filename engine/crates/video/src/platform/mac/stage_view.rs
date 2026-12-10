@@ -87,6 +87,16 @@ pub fn set_operator(pid: Option<u32>) {
     OPERATOR.with(|o| o.set(pid));
 }
 
+/// Whether the operator's app is the front application; true when none is known or it cannot
+/// be found (a floating monitor then stays up, as before).
+pub fn operator_front() -> bool {
+    OPERATOR
+        .with(Cell::get)
+        .and_then(|pid| i32::try_from(pid).ok().filter(|p| *p > 0))
+        .and_then(NSRunningApplication::runningApplicationWithProcessIdentifier)
+        .is_none_or(|app| app.isActive())
+}
+
 /// A click on a stage: the operator's app comes forward and its key window takes the keys again.
 /// Nothing is done when it is the active app already (the stage's window does not activate the
 /// stage host, so a click then changes nothing on screen); only its key and main windows are
