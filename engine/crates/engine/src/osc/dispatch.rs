@@ -7,7 +7,7 @@
 
 use std::ops::ControlFlow;
 
-use openlab_core::protocol::{ClientMessage, DocId, RequestId, TransportAction};
+use openlab_core::protocol::{ClientMessage, DocId, Request, RequestId, TransportAction};
 use openlab_core::{
     Command, CueId, CueListId, CueProperty, FillStyle, MAX_CROP, MAX_CUE_LAYER, MAX_TIME,
     NumberAssignment, OscAccess, OscRight, PatchId, TargetType, WorkspaceId,
@@ -74,6 +74,10 @@ pub trait OscShow {
     /// depth first) and its number text (empty for a list and a cue without a number), until it
     /// breaks.
     fn visit_targets(&self, _visit: &mut dyn FnMut(Target, &str) -> ControlFlow<()>) {}
+    /// Whether the workspace's live fade preview is on (what `/liveFadePreview` reads).
+    fn live_fade_preview(&self) -> bool {
+        false
+    }
     /// The cue as QLab's cue objects in `/runningCues` and friends.
     fn cue_object(&self, _id: CueId) -> Option<Value> {
         None
@@ -170,6 +174,8 @@ pub enum CueField {
 pub enum OscInput {
     Transport(TransportAction),
     Command(Box<Command>),
+    /// A workspace setting that is no edit (live fade preview): the request the app sends.
+    Request(Request),
 }
 
 impl OscInput {
@@ -182,6 +188,7 @@ impl OscInput {
                 command,
                 coalesce: None,
             },
+            Self::Request(request) => ClientMessage::Request { id, request },
         }
     }
 }
@@ -302,6 +309,10 @@ pub enum Address {
     ResumeAll,
     /// The workspace's Reset All (QLab's `/workspace/{id}/reset`).
     ResetAll,
+    /// `/liveFadePreview`: no argument reads the setting, a flag sets it.
+    LiveFadePreview,
+    /// `/toggleLiveFadePreview`: no argument flips the setting, a flag sets it.
+    ToggleLiveFadePreview,
     Playhead(PlayheadTarget),
     Select(PlayheadTarget),
     Cue {
@@ -445,6 +456,8 @@ pub const WORDS: &[(&str, Address)] = &[
     ("pause", Address::PauseAll),
     ("resume", Address::ResumeAll),
     ("reset", Address::ResetAll),
+    ("liveFadePreview", Address::LiveFadePreview),
+    ("toggleLiveFadePreview", Address::ToggleLiveFadePreview),
     ("runningCues", Address::Query(Query::RunningCues)),
     (
         "runningOrPausedCues",
@@ -538,6 +551,9 @@ pub fn required_right(address: &Address, args: &[OscType]) -> Option<OscRight> {
         }
         Address::UdpReplyPort | Address::Query(_) | Address::Unsupported(_) => OscRight::View,
         Address::Select(_) => OscRight::Edit,
+        // A read is a read; setting it is a Control action (it is a view option, not an edit).
+        Address::LiveFadePreview if args.is_empty() => OscRight::View,
+        Address::LiveFadePreview | Address::ToggleLiveFadePreview => OscRight::Control,
         Address::Go
         | Address::Stop
         | Address::HardStop
@@ -712,9 +728,35 @@ pub fn resolve(
         Address::ResumeAll => Resolved::input(TransportAction::ResumeAll),
         Address::ResetAll => Resolved::input(TransportAction::ResetAll),
         Address::Go => go(show, args),
+        Address::LiveFadePreview => live_fade_preview(show, args, false),
+        Address::ToggleLiveFadePreview => live_fade_preview(show, args, true),
         Address::Playhead(target) | Address::Select(target) => playhead(show, target),
         Address::Query(query) => query_reply(show, *query),
         Address::Cue { cue, verb } => cue_message(show, cue, *verb, args, budget),
+    }
+}
+
+/// `/liveFadePreview` and `/toggleLiveFadePreview`. The new state is worked out from the copy; a
+/// message already in flight when the copy is stale can be wrong, which the 100 ms dedupe bounds.
+/// Anything but one flag (or none) is an error and sends nothing.
+fn live_fade_preview(show: &dyn OscShow, args: &[OscType], toggle: bool) -> Resolved {
+    let now = show.live_fade_preview();
+    let on = match args {
+        [] if toggle => !now,
+        [] => return Resolved::reply(Reply::ok(json!(now))),
+        [arg] => match flag_arg(arg) {
+            Some(on) => on,
+            None => return Resolved::error(),
+        },
+        _ => return Resolved::error(),
+    };
+    // Setting what is already set sends nothing: the engine would only answer with a no-op.
+    if on == now {
+        return Resolved::default();
+    }
+    Resolved {
+        inputs: vec![OscInput::Request(Request::SetLiveFadePreview { on })],
+        ..Resolved::default()
     }
 }
 

@@ -15,7 +15,7 @@ use std::net::{IpAddr, Ipv4Addr};
 use std::ops::ControlFlow;
 use std::time::Duration;
 
-use openlab_core::protocol::{ClientMessage, RequestId, TransportAction};
+use openlab_core::protocol::{ClientMessage, Request, RequestId, TransportAction};
 use openlab_core::{
     Command, CueId, CueListId, CueProperty, MAX_TIME, NumberAssignment, OscAccess, OscPasscode,
     OscRight, OscRights, WorkspaceId,
@@ -68,6 +68,7 @@ struct Show {
     running: Vec<CueId>,
     paused: Vec<CueId>,
     playheads: HashMap<CueListId, CueId>,
+    preview: bool,
 }
 
 impl Show {
@@ -83,6 +84,7 @@ impl Show {
             running: Vec::new(),
             paused: Vec::new(),
             playheads: HashMap::new(),
+            preview: false,
         }
     }
 
@@ -151,6 +153,9 @@ impl OscShow for Show {
             CueField::IsPaused => Some(json!(self.paused.contains(&id))),
             _ => None,
         }
+    }
+    fn live_fade_preview(&self) -> bool {
+        self.preview
     }
     fn top_level_list(&self, cue: CueId) -> Option<CueListId> {
         match cue {
@@ -4573,5 +4578,122 @@ fn every_address_osc_answers_is_in_the_user_reference() {
     for address in ["/playhead/1/x", "/cue/1", "/cue_id/x", "/foo/bar"] {
         let parsed = parse_address(address).unwrap();
         assert!(matches!(parsed.address, Address::Other(_)), "{address}");
+    }
+}
+
+// ---- live fade preview (#938)
+
+fn preview_request(on: bool) -> OscInput {
+    OscInput::Request(Request::SetLiveFadePreview { on })
+}
+
+#[test]
+fn the_toggle_address_flips_live_fade_preview_and_a_flag_sets_it() {
+    let mut show = Show::open();
+    let mut osc = quiet_osc();
+    // Off, no argument: on.
+    assert_eq!(
+        one_input(&mut osc, &show, "/toggleLiveFadePreview", vec![]),
+        preview_request(true)
+    );
+    assert_eq!(
+        one_input(&mut osc, &show, "/liveFadePreview", vec![OscType::Int(1)]),
+        preview_request(true)
+    );
+    show.preview = true;
+    // On, no argument: off; argument 0: off; argument 1: stays on and sends nothing.
+    assert_eq!(
+        one_input(&mut osc, &show, "/toggleLiveFadePreview", vec![]),
+        preview_request(false)
+    );
+    for (addr, arg) in [
+        ("/liveFadePreview", OscType::Int(0)),
+        ("/toggleLiveFadePreview", OscType::Bool(false)),
+    ] {
+        assert_eq!(one_input(&mut osc, &show, addr, vec![arg]), preview_request(false));
+    }
+    let out = send(
+        &mut osc,
+        &show,
+        udp(),
+        T0,
+        &msg("/liveFadePreview", vec![OscType::Int(1)]),
+    );
+    assert!(out.inputs.is_empty() && out.replies.is_empty(), "{out:?}");
+}
+
+#[test]
+fn a_read_of_live_fade_preview_replies_with_the_state_and_changes_nothing() {
+    let mut show = Show::open();
+    let mut osc = quiet_osc();
+    for on in [false, true] {
+        show.preview = on;
+        let out = send(&mut osc, &show, udp(), T0, &msg("/liveFadePreview", vec![]));
+        assert!(out.inputs.is_empty(), "{out:?}");
+        assert_eq!(
+            reply_json(&out.replies[0]),
+            json!({
+                "address": "/workspace/00000000-0000-0000-0000-0000000000AB/liveFadePreview",
+                "status": "ok",
+                "data": on,
+                "workspace_id": "00000000-0000-0000-0000-0000000000AB",
+            })
+        );
+    }
+}
+
+#[test]
+fn live_fade_preview_with_a_bad_argument_is_an_error_and_sends_nothing() {
+    let show = Show::open();
+    let mut osc = quiet_osc();
+    for args in [
+        vec![s("on")],
+        vec![OscType::Int(1), OscType::Int(0)],
+        vec![OscType::Float(0.5)],
+    ] {
+        for addr in ["/liveFadePreview", "/toggleLiveFadePreview"] {
+            let out = send(&mut osc, &show, udp(), T0, &msg(addr, args.clone()));
+            assert!(out.inputs.is_empty(), "{addr} {args:?}: {out:?}");
+            assert_eq!(reply_json(&out.replies[0])["status"], "error");
+        }
+    }
+}
+
+#[test]
+fn setting_live_fade_preview_needs_control_and_a_read_needs_view() {
+    let show = Show::with_access(table(OscRights::NONE));
+    for (code, may_set) in [
+        (VIEW_ONLY, false),
+        (VIEW_EDIT, false),
+        (VIEW_CONTROL, true),
+        (EVERYTHING, true),
+    ] {
+        for addr in ["/liveFadePreview", "/toggleLiveFadePreview"] {
+            let mut osc = quiet_osc();
+            connect_status(&mut osc, &show, udp(), T0, code);
+            let args = if addr == "/liveFadePreview" {
+                vec![OscType::Int(1)]
+            } else {
+                vec![]
+            };
+            let out = send(&mut osc, &show, udp(), T0, &msg(addr, args));
+            assert_eq!(!was_denied(&out), may_set, "{code} {addr}");
+            assert_eq!(out.inputs.len(), usize::from(may_set), "{code} {addr}");
+        }
+        // Every passcode here has View: a read is answered.
+        let mut osc = quiet_osc();
+        connect_status(&mut osc, &show, udp(), T0, code);
+        let out = send(&mut osc, &show, udp(), T0, &msg("/liveFadePreview", vec![]));
+        assert_eq!(reply_json(&out.replies[0])["status"], "ok");
+    }
+    // No passcode and no rights: both are refused and nothing is sent.
+    let mut osc = quiet_osc();
+    for (addr, args) in [
+        ("/liveFadePreview", vec![]),
+        ("/liveFadePreview", vec![OscType::Int(1)]),
+        ("/toggleLiveFadePreview", vec![]),
+    ] {
+        let out = send(&mut osc, &show, udp(), T0, &msg(addr, args));
+        assert!(was_denied(&out) && out.inputs.is_empty(), "{addr}");
     }
 }

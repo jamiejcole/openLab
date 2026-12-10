@@ -49,6 +49,8 @@ pub enum Update {
     Playhead { list: CueListId, cue: Option<CueId> },
     /// `.../dashboard`: the playhead moved, a cue started, or the cue tree changed shape.
     Dashboard,
+    /// `.../liveFadePreview`: the workspace's live fade preview was switched; ask.
+    LiveFadePreview,
 }
 
 /// How a broadcast met the copy.
@@ -350,8 +352,13 @@ impl Mirror {
     /// tells (a `document` message does not say what was opened).
     pub fn document(&mut self, document: &DocumentState) -> Applied {
         if document.path == self.document.path {
+            let preview = document.live_fade_preview != self.document.live_fade_preview;
             self.document = document.clone();
-            Applied::Updates(Vec::new())
+            Applied::Updates(if preview {
+                vec![Update::LiveFadePreview]
+            } else {
+                Vec::new()
+            })
         } else {
             Applied::Resync
         }
@@ -676,6 +683,10 @@ impl OscShow for MirrorShow<'_> {
                 }
             }
         })
+    }
+
+    fn live_fade_preview(&self) -> bool {
+        self.0.document.live_fade_preview
     }
 
     fn writable(&self, id: CueId, field: CueField) -> bool {

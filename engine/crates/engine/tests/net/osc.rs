@@ -1711,6 +1711,8 @@ impl RealLoop {
                     bind: Ipv4Addr::LOCALHOST.into(),
                     port: 0,
                     reply_port: client.local_addr().unwrap().port(),
+                    // Reads repeat within the real clock's 100 ms.
+                    duplicate_window: Duration::ZERO,
                     ..OscConfig::default()
                 }),
                 ..ServerConfig::default()
@@ -1805,6 +1807,14 @@ impl RealLoop {
         }
     }
 
+    /// What `/liveFadePreview` reads.
+    async fn preview(&self) -> bool {
+        self.send(msg("/liveFadePreview", vec![])).await;
+        body(&self.recv_at("/reply/liveFadePreview").await)["data"]
+            .as_bool()
+            .unwrap()
+    }
+
     /// Reads `/cue/{number}/{field}` and returns the reply's JSON.
     async fn read(&self, number: &str, field: &str) -> Value {
         let addr = format!("/cue/{number}/{field}");
@@ -1839,6 +1849,47 @@ async fn go_over_the_wire_starts_the_cue_in_the_real_control_loop() {
         started |= m.addr == format!("/update/workspace/{ws_id}/cue_id/{}", id(1));
         moved |= m.addr.ends_with("/playbackPosition") && m.args == vec![text(&id(2).to_string())];
     }
+    real.stop();
+}
+
+/// Flow: live fade preview over OSC in the real control loop. The toggle turns it on and a read
+/// answers so (and the engine's own `document` says the same, which is what the app's menu item
+/// follows); an operator's switch (the app's request) is read back and told to `/updates`
+/// listeners; setting it to what it is changes nothing; with Show Mode on the toggle still works.
+#[tokio::test]
+async fn live_fade_preview_is_read_and_switched_over_osc_and_follows_the_apps_switch() {
+    let ws = test_workspace();
+    let real = RealLoop::start(ws.clone()).await;
+    let ws_id = ws.id.to_string().to_uppercase();
+    let changed = format!("/update/workspace/{ws_id}/liveFadePreview");
+    real.send(msg("/updates", vec![OscType::Int(1)])).await;
+    assert_eq!(real.preview().await, false);
+
+    real.send(msg("/toggleLiveFadePreview", vec![])).await;
+    real.recv_at(&changed).await;
+    assert!(real.preview().await);
+
+    // The app's menu item or Preview button (a request) switches it off: OSC reads it and the
+    // listener is told.
+    real.ask(Request::SetLiveFadePreview { on: false }).await;
+    real.recv_at(&changed).await;
+    assert!(!real.preview().await);
+
+    // A set to the state it is in is no change: no update follows the read that proves it.
+    real.send(msg("/liveFadePreview", vec![OscType::Int(0)]))
+        .await;
+    assert!(!real.preview().await);
+    real.send(msg("/liveFadePreview", vec![OscType::Int(1)]))
+        .await;
+    real.recv_at(&changed).await;
+    assert!(real.preview().await);
+
+    // Show Mode is no obstacle: the setting is a view option.
+    real.ask(Request::SetShowMode { on: true }).await;
+    real.send(msg("/liveFadePreview", vec![OscType::Int(0)]))
+        .await;
+    real.recv_at(&changed).await;
+    assert!(!real.preview().await);
     real.stop();
 }
 

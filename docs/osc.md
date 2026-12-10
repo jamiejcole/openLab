@@ -37,7 +37,7 @@ passcode and the rights it gives:
 |---|---|
 | View | read cue properties and the cue lists, receive updates, edit cue notes, set its reply port |
 | Edit | change cue names, numbers, waits, durations, armed and flagged, and move the selection |
-| Control | GO, stop, pause, panic, reset, move the playhead, and start, stop or load single cues |
+| Control | GO, stop, pause, panic, reset, move the playhead, switch live fade preview, and start, stop or load single cues |
 
 Edit and Control need View. The **No Passcode** row says what a remote may do before it sends a
 passcode. A new workspace has one random passcode with every right and nothing without a
@@ -163,6 +163,8 @@ float. "Right" is what a remote needs (see [Passcodes and rights](#passcodes-and
 | `/select/next` | none | Edit | the same as `/playhead/next` |
 | `/select/previous` | none | Edit | the same as `/playhead/previous` |
 | `/select/{number}` | none | Edit | the same as `/playhead/{number}` |
+| `/liveFadePreview` | none to read, or 1 or true / 0 or false to set | View to read, Control to set | the workspace's live fade preview, the same switch as the Tools menu item and a Fade cue's Preview button. A read replies `true` or `false`; setting it to what it already is changes nothing. Works in Show Mode |
+| `/toggleLiveFadePreview` | none to flip it, or 1 or true / 0 or false to set | Control | flips live fade preview, or sets it with an argument. No reply |
 
 ### Questions about the workspace
 
@@ -255,6 +257,7 @@ what it shows. Updates carry no values themselves (`{ws}` is the workspace id):
 | `/update/workspace/{ws}/cue_id/__root__` | the cue lists changed shape, or too many cues changed at once to name them: ask for everything again |
 | `/update/workspace/{ws}/cueList/{list}/playbackPosition` | a playhead moved; the argument is the id of the cue it is on (none when it is past the end) |
 | `/update/workspace/{ws}/dashboard` | a cue started or a playhead moved |
+| `/update/workspace/{ws}/liveFadePreview` | live fade preview was switched, from OSC, the Tools menu or a Preview button: ask `/liveFadePreview` |
 
 Updates go only to a remote with View. Over UDP they stop after 60 seconds of silence from the
 remote (see [Connecting](#passcodes-and-rights)); a remote that falls behind loses updates and

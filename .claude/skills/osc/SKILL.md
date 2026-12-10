@@ -83,6 +83,7 @@ A message that succeeds gets **no reply** (actions, writes, `/updates`). A failu
 | `/cue/{number}/pause`, `/resume` | none | `transport pause` / `resume` |
 | `/cue/{number}/load` | optional seconds >= 0 | `transport load` (`at` 0 if omitted) |
 | `/cue/{number}/reset`, `/preview` | none | `transport reset` / `preview` |
+| `/liveFadePreview`, `/toggleLiveFadePreview` | none or one flag (0/1 or boolean) | `request set_live_fade_preview { on }` (`OscInput::Request`), the app's menu-item switch; the new state is worked out from the copy's `document.live_fade_preview`. `/liveFadePreview` with no argument reads (reply `data` true/false, View); the toggle with none flips; a flag sets; setting what it is sends nothing; other arguments are `error`. Control to set, also in Show Mode (Q1300). A `document` message that changes it makes the update `/update/workspace/{ws}/liveFadePreview` |
 | `/cue/{number}/name`, `/notes` | one string | `command set_cue_property` |
 | `/cue/{number}/number` | string, int or float; empty string clears | `command set_cue_numbers` |
 | `/cue/{number}/preWait`, `/postWait` | one number, 0 to 86400 (a day) | `command set_cue_property`. A Wait cue's post-wait is its duration: read as the duration, and core writes the duration (Q350) |

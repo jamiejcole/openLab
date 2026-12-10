@@ -39,9 +39,10 @@ final class OscTcpClient {
         return bytes
     }
 
-    /// Sends `address` with no arguments as one SLIP frame.
-    func send(_ address: String) {
-        let message = padded(address) + padded(",")
+    /// Sends `address` as one SLIP frame, with one int argument when `int` is given.
+    func send(_ address: String, int: Int32? = nil) {
+        var message = padded(address) + padded(int == nil ? "," : ",i")
+        if let int { message += (0..<4).map { UInt8(truncatingIfNeeded: UInt32(bitPattern: int) >> (24 - 8 * UInt32($0))) } }
         var frame: [UInt8] = [0xC0]
         for byte in message {
             switch byte {

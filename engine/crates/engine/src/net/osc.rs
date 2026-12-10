@@ -1984,6 +1984,10 @@ fn update_message(workspace: &str, update: &Update) -> OscMessage {
             addr: format!("{base}/dashboard"),
             args: Vec::new(),
         },
+        Update::LiveFadePreview => OscMessage {
+            addr: format!("{base}/liveFadePreview"),
+            args: Vec::new(),
+        },
     }
 }
 /// Whether moving from the table `old` to `new` can take something away from a session: a row

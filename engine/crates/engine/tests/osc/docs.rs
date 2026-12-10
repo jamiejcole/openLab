@@ -11,7 +11,7 @@ use std::net::{IpAddr, Ipv4Addr};
 use std::ops::ControlFlow;
 use std::time::Duration;
 
-use openlab_core::protocol::{DocId, TransportAction};
+use openlab_core::protocol::{DocId, Request, TransportAction};
 use openlab_core::{CueId, CueListId, OscAccess, OscPasscode, OscRights, WorkspaceId};
 use openlab_engine::osc::{
     CueField, CuePattern, DocShow, GLOBAL_MAX_FAILURES, LOCKOUT, MATCH_BUDGET, MAX_BAD_PASSCODES,
@@ -32,6 +32,7 @@ struct Show {
     access: OscAccess,
     list: CueListId,
     cues: u128,
+    preview: bool,
 }
 
 impl Show {
@@ -42,6 +43,7 @@ impl Show {
             access: OscAccess::default(),
             list: CueListId(Uuid::from_u128(n << 16)),
             cues,
+            preview: false,
         }
     }
 
@@ -93,6 +95,9 @@ impl OscShow for Show {
             CueField::Number => Some(json!(n.to_string())),
             _ => None,
         }
+    }
+    fn live_fade_preview(&self) -> bool {
+        self.preview
     }
     fn top_level_list(&self, cue: CueId) -> Option<CueListId> {
         self.cue_exists(cue).then_some(self.list)
@@ -865,4 +870,35 @@ fn a_name_several_docs_share_is_refused_with_one_warning() {
         &msg(&format!("/workspace/{}/go", ws(&b)), vec![]),
     );
     assert_eq!(out.input_docs, vec![B]);
+}
+
+#[test]
+fn live_fade_preview_with_a_workspace_prefix_reaches_that_doc_only_and_without_it_every_doc() {
+    let (a, b) = (hamlet(), lear());
+    let mut osc = quiet();
+    let on = |doc| (doc, OscInput::Request(Request::SetLiveFadePreview { on: true }));
+    let out = send(
+        &mut osc,
+        &docs(&a, &b),
+        udp(),
+        &msg(
+            &format!("/workspace/{}/toggleLiveFadePreview", ws(&b)),
+            vec![],
+        ),
+    );
+    assert_eq!(out.routed().collect::<Vec<_>>(), vec![on(B)]);
+    let out = send(
+        &mut osc,
+        &docs(&a, &b),
+        udp(),
+        &msg("/toggleLiveFadePreview", vec![]),
+    );
+    assert_eq!(out.routed().collect::<Vec<_>>(), vec![on(A), on(B)]);
+    // Each doc answers a read from its own state.
+    let mut a = hamlet();
+    a.preview = true;
+    let b = lear();
+    let out = send(&mut osc, &docs(&a, &b), udp(), &msg("/liveFadePreview", vec![]));
+    let data: Vec<Value> = bodies(&out).iter().map(|b| b["data"].clone()).collect();
+    assert_eq!(data, vec![json!(true), json!(false)]);
 }
