@@ -4590,6 +4590,30 @@ async fn a_workspace_plain_text_port_moves_and_one_in_use_leaves_the_old_one_lis
     .await;
 }
 
+/// A workspace that gives up a port of its own for OSC and takes the same number for plain text in
+/// one change gets it: the OSC listener closes before the plain-text one binds that number.
+#[tokio::test]
+async fn a_number_given_up_for_osc_is_taken_for_plain_text_in_the_same_change() {
+    let ws = test_workspace();
+    let wid = ws.id;
+    let f = fixture(ws).await;
+    let osc = f.server.osc_server().unwrap();
+    let number = test_port(false).port;
+    osc.sync_workspaces(&[(wid, osc_only(number))]);
+    assert!(osc.workspace_state(wid, osc_only(number)).open);
+    osc.sync_workspaces(&[(wid, text_only(number))]);
+    let state = osc.workspace_text_state(wid, text_only(number)).unwrap();
+    assert_eq!((state.port, state.open, state.error), (number, true, None));
+    assert!(osc.workspace_ports(wid).is_none());
+    f.udp
+        .send_to(b"/go", SocketAddr::from((Ipv4Addr::LOCALHOST, number)))
+        .await
+        .unwrap();
+    f.control
+        .wait_seen("a text GO", |seen| seen.iter().any(is_input))
+        .await;
+}
+
 /// A workspace with both ports its own takes OSC on one and text on the other; a text port that
 /// cannot be had leaves its OSC port listening, with the reason on the text side only.
 #[tokio::test]
