@@ -282,8 +282,8 @@ fn a_backup_never_replaces_another_even_with_every_name_taken() {
     // With a free name the backup is made.
     fs::remove_file(dir.join(backup_file_name(5500))).unwrap();
     let made = openlab_engine::persist::backup_existing(&env.show_path(), 5000)
-    .unwrap()
-    .unwrap();
+        .unwrap()
+        .unwrap();
     assert_eq!(made, dir.join(backup_file_name(5500)));
     assert!(fs::read_to_string(made).unwrap().contains("\"a\""));
 }

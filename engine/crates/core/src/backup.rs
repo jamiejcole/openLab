@@ -228,11 +228,19 @@ mod tests {
         let now = 10 * DAY + 12 * HOUR + 30 * MIN;
         let at = |age: i64| backup_file_name(now - age);
         // Same clock hour, 2 h ago: the newest stays.
-        let hour_a = [at(2 * HOUR + 31 * MIN), at(2 * HOUR + 40 * MIN), at(2 * HOUR + 50 * MIN)];
+        let hour_a = [
+            at(2 * HOUR + 31 * MIN),
+            at(2 * HOUR + 40 * MIN),
+            at(2 * HOUR + 50 * MIN),
+        ];
         // Another hour.
         let hour_b = [at(5 * HOUR + 31 * MIN), at(5 * HOUR + 45 * MIN)];
         // Two days ago, three backups on the same UTC day, and one on the day before.
-        let day_a = [at(2 * DAY + HOUR), at(2 * DAY + 3 * HOUR), at(2 * DAY + 5 * HOUR)];
+        let day_a = [
+            at(2 * DAY + HOUR),
+            at(2 * DAY + 3 * HOUR),
+            at(2 * DAY + 5 * HOUR),
+        ];
         let day_b = [at(3 * DAY + HOUR)];
         let all: Vec<String> = [&hour_a[..], &hour_b[..], &day_a[..], &day_b[..]].concat();
         let doomed = select_backups_to_rotate(&all, now);

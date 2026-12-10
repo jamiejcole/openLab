@@ -862,8 +862,8 @@ fn run(shared: &Shared, dirs: &AppDirs, hook: Option<&(dyn Fn(JobKind) + Send + 
                 if let Some(hook) = hook {
                     hook(JobKind::Autosave);
                 }
-                let result = write_recovery(dirs, &job.workspace, job.show_path.as_deref())
-                    .map(|path| {
+                let result =
+                    write_recovery(dirs, &job.workspace, job.show_path.as_deref()).map(|path| {
                         Some(Autosaved {
                             path,
                             backup_warning: autosave_backup(&job),

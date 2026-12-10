@@ -15,7 +15,7 @@ The address space follows QLab 5's OSC dictionary so existing remotes work. Anyt
 - Rights are judged on address and argument count before any cue lookup, so a refusal reveals nothing about which cues exist.
 - A GO must not fire the wrong show: a workspace name shared by two open docs is refused, never guessed.
 - A wrong `/connect` never disconnects a connected peer or lowers its rights.
-- Identical messages within 100 ms from one peer are dropped, `/go` included (a double-tapped GO fires once).
+- Identical messages within the duplicate window (the machine's `duplicate_osc_ms` preference, 0 to 1000 ms, default 100) from one peer are dropped, `/go` included (a double-tapped GO fires once).
 - Stale input is dropped, not replayed: input held more than `max_input_age` (2 s) is discarded so a GO mash during startup is not replayed.
 - OSC answers from its own copy of each doc; it never asks the control thread a question per message.
 - A Network cue is never broken for an unresolved host name or an unreachable destination (see `network-cue` reference).
@@ -152,7 +152,7 @@ Every message except `/connect`, `/version`, `/workspaces` and `/updates` needs 
 - Recovery: wait 30 s without a wrong guess, use another IP, or stay connected (a connected peer keeps its rights through lockouts).
 
 ## Identical messages
-A message with the same address and arguments as the peer's previous one, arriving less than **100 ms** after it, is dropped: no action, no reply (`/go` included; QLab-measured). Time is arrival, not handling time; frames from one TCP read share its arrival time. Only the last message per peer is remembered and a dropped repeat does not renew the time. Memory: one fingerprint for at most 1024 peers. A client polling the same query faster than every 100 ms sees some polls unanswered.
+A message with the same address and arguments as the peer's previous one, arriving less than the duplicate window (**100 ms** by default; the `duplicate_osc_ms` preference, 0 turns it off) after it, is dropped: no action, no reply (`/go` included; QLab-measured). Time is arrival, not handling time; frames from one TCP read share its arrival time. Only the last message per peer is remembered and a dropped repeat does not renew the time. Memory: one fingerprint for at most 1024 peers. A client polling the same query faster than every 100 ms sees some polls unanswered.
 
 ## Differences from QLab (deliberate; do not "fix")
 - Lockout is our stricter shared guard; QLab backs off per TCP connection, unshared. Replies are QLab's (`denied`).

@@ -214,15 +214,30 @@ mod tests {
 
     #[test]
     fn autosave_waits_for_quiet() {
-        assert!(!autosave_due(None, None, None, 1000.0, 30.0), "clean never saves");
+        assert!(
+            !autosave_due(None, None, None, 1000.0, 30.0),
+            "clean never saves"
+        );
         assert!(!autosave_due(Some(100.0), None, None, 129.9, 30.0));
         assert!(autosave_due(Some(100.0), None, None, 130.0, 30.0));
         // An edit restarts the wait.
         assert!(!autosave_due(Some(100.0), None, Some(120.0), 130.0, 30.0));
         assert!(autosave_due(Some(100.0), None, Some(120.0), 150.0, 30.0));
         // After an autosave the next waits for a quiet interval after the next edit.
-        assert!(!autosave_due(Some(100.0), Some(130.0), Some(140.0), 150.0, 30.0));
-        assert!(autosave_due(Some(100.0), Some(130.0), Some(140.0), 170.0, 30.0));
+        assert!(!autosave_due(
+            Some(100.0),
+            Some(130.0),
+            Some(140.0),
+            150.0,
+            30.0
+        ));
+        assert!(autosave_due(
+            Some(100.0),
+            Some(130.0),
+            Some(140.0),
+            170.0,
+            30.0
+        ));
         // An autosave from a previous dirty period does not delay a new one.
         assert!(autosave_due(Some(200.0), Some(130.0), None, 230.0, 30.0));
         assert!(!autosave_due(Some(200.0), Some(130.0), None, 229.0, 30.0));
@@ -245,7 +260,19 @@ mod tests {
         }
         assert_eq!(due_at, Some(600.0));
         // After that one, the next waits ten minutes from it.
-        assert!(!autosave_due(Some(0.0), Some(600.0), Some(900.0), 900.0, 5.0));
-        assert!(autosave_due(Some(0.0), Some(600.0), Some(1198.0), 1200.0, 5.0));
+        assert!(!autosave_due(
+            Some(0.0),
+            Some(600.0),
+            Some(900.0),
+            900.0,
+            5.0
+        ));
+        assert!(autosave_due(
+            Some(0.0),
+            Some(600.0),
+            Some(1198.0),
+            1200.0,
+            5.0
+        ));
     }
 }

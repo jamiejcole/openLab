@@ -3,34 +3,65 @@
 import AppKit
 
 /// Where a Save puts a show: the file the Save panel chose and whether the show goes into a new
-/// show folder of its own with a copy of its media (QLab 5, Managing Workspaces, manual p. 117),
-/// or is saved as the file alone.
+/// show folder of its own and whether a copy of its media goes into the folder the show sits in
+/// (QLab 5, Managing Workspaces, manual pp. 117-118: the Save panel's Customize ticks). Both
+/// off: the show file alone.
 struct SaveTarget: Equatable {
     var url: URL
     var newFolder = false
+    var copyMedia = false
+
+    /// `copyMedia` follows `newFolder` unless said: the old single choice (folder and media, or file only).
+    init(url: URL, newFolder: Bool = false, copyMedia: Bool? = nil) {
+        self.url = url
+        self.newFolder = newFolder
+        self.copyMedia = copyMedia ?? newFolder
+    }
 
     /// Most numbered folder names tried when the show's own is taken (`Show 2` ...).
     static let maxFolderNumber = 1000
 
-    /// The Save panel's choice: a new show folder with the media (first), or the show file only.
+    /// The Save panel's Customize area: a disclosure that shows two ticks, a new show folder and a
+    /// copy of the media into it. Made fresh for every panel, so one save's choice never carries to
+    /// the next; both start as `on` (the workspace's copy-media setting).
     @MainActor
-    static func choicePopup(newFolder: Bool) -> NSPopUpButton {
-        let popup = NSPopUpButton(frame: .zero, pullsDown: false)
-        popup.addItems(withTitles: [loc("save.choice.folder"), loc("save.choice.fileOnly")])
-        popup.selectItem(at: newFolder ? 0 : 1)
-        popup.setAX(AX.saveChoice, label: loc("save.choice.label"))
-        return popup
-    }
+    final class Customize {
+        let disclosure = NSButton(title: loc("save.customize"), target: nil, action: nil)
+        let folderCheck = NSButton(checkboxWithTitle: loc("save.customize.folder"), target: nil, action: nil)
+        let copyCheck = NSButton(checkboxWithTitle: loc("save.customize.copy"), target: nil, action: nil)
+        let view = NSStackView()
 
-    /// The popup with its label, as the panel's accessory view.
-    @MainActor
-    static func accessory(_ popup: NSPopUpButton) -> NSView {
-        let label = NSTextField(labelWithString: loc("save.choice.label"))
-        let row = NSStackView(views: [label, popup])
-        row.orientation = .horizontal
-        row.spacing = 8
-        row.edgeInsets = NSEdgeInsets(top: 8, left: 16, bottom: 8, right: 16)
-        return row
+        init(on: Bool) {
+            disclosure.setButtonType(.pushOnPushOff)
+            disclosure.bezelStyle = .disclosure
+            disclosure.state = .off
+            disclosure.target = self
+            disclosure.action = #selector(toggled)
+            disclosure.setAX(AX.saveCustomize, label: loc("save.customize"))
+            for (box, id) in [(folderCheck, AX.saveNewFolder), (copyCheck, AX.saveCopyMedia)] {
+                box.state = on ? .on : .off
+                box.setAX(id)
+                box.isHidden = true
+            }
+            let header = NSStackView(views: [disclosure, NSTextField(labelWithString: loc("save.customize"))])
+            header.spacing = 6
+            view.setViews([header, folderCheck, copyCheck], in: .top)
+            view.orientation = .vertical
+            view.alignment = .leading
+            view.spacing = 6
+            view.edgeInsets = NSEdgeInsets(top: 8, left: 16, bottom: 8, right: 16)
+        }
+
+        @objc private func toggled() {
+            let open = disclosure.state == .on
+            folderCheck.isHidden = !open
+            copyCheck.isHidden = !open
+        }
+
+        /// What the ticks say for the chosen file.
+        func target(for url: URL) -> SaveTarget {
+            SaveTarget(url: url, newFolder: folderCheck.state == .on, copyMedia: copyCheck.state == .on)
+        }
     }
 
     /// Makes the show folder for a show saved as `url` (`/X/Show.openlab`): `/X/Show`, or the first

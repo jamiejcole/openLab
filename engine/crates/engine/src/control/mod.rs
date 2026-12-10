@@ -516,6 +516,9 @@ struct Engine {
     watch_batches: Vec<WatchBatch>,
     /// PB-10: Network cues of every doc send nothing (runtime state, never saved).
     net_disabled: Arc<AtomicBool>,
+    /// The Timecode output override: Timecode cues keep running but their LTC is silent
+    /// (runtime state, never saved).
+    timecode_disabled: AtomicBool,
     /// Host look-up threads alive, every doc's (at most `netout::MAX_LOOKUPS`).
     lookups: LookupThreads,
     /// Where workers answer (each new doc's network output gets a clone).
@@ -871,6 +874,7 @@ impl Control {
             watch,
             watch_batches: Vec::new(),
             net_disabled: Arc::new(AtomicBool::new(false)),
+            timecode_disabled: AtomicBool::new(false),
             lookups: LookupThreads::default(),
             inbox,
             stages: stages::Stages::default(),
@@ -1130,6 +1134,11 @@ impl Engine {
     /// PB-10: whether the network output override is on.
     fn network_disabled(&self) -> bool {
         self.net_disabled.load(Ordering::SeqCst)
+    }
+
+    /// Whether the Timecode output override is on.
+    fn timecode_disabled(&self) -> bool {
+        self.timecode_disabled.load(Ordering::SeqCst)
     }
 
     /// A message for the show log and every client's `log`.

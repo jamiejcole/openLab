@@ -13,9 +13,9 @@ use openlab_core::{
     select_backups_to_rotate,
 };
 
+use super::PersistError;
 use super::atomic::{split_tmp_name, write_new};
 use super::files::{read_bytes, regular_file_or_absent};
-use super::PersistError;
 
 #[derive(Debug, Default)]
 pub(crate) struct Rotation {

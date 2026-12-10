@@ -676,6 +676,8 @@ struct SystemStatus: Hashable, Sendable, Decodable {
     let logSeq: UInt64
     /// PB-10: the network output override is on, so Network cues send nothing.
     let networkOutputDisabled: Bool
+    /// The timecode output override is on: Timecode cues run but send no LTC.
+    let timecodeOutputDisabled: Bool
     enum CodingKeys: String, CodingKey {
         case xruns, disk, device, outputs
         case cpuPercent = "cpu_percent"
@@ -683,6 +685,7 @@ struct SystemStatus: Hashable, Sendable, Decodable {
         case logDropped = "log_dropped"
         case logSeq = "log_seq"
         case networkOutputDisabled = "network_output_disabled"
+        case timecodeOutputDisabled = "timecode_output_disabled"
     }
 
     init(from decoder: Decoder) throws {
@@ -696,6 +699,7 @@ struct SystemStatus: Hashable, Sendable, Decodable {
         logDropped = try c.decode(UInt64.self, forKey: .logDropped)
         logSeq = try c.decodeIfPresent(UInt64.self, forKey: .logSeq) ?? 0
         networkOutputDisabled = try c.decodeIfPresent(Bool.self, forKey: .networkOutputDisabled) ?? false
+        timecodeOutputDisabled = try c.decodeIfPresent(Bool.self, forKey: .timecodeOutputDisabled) ?? false
     }
 }
 

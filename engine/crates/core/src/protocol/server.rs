@@ -616,6 +616,10 @@ pub struct SystemStatus {
     /// show this plainly while it is true.
     #[serde(default)]
     pub network_output_disabled: bool,
+    /// The timecode output override is on: Timecode cues keep running and keep their clock but
+    /// send no LTC. The UI must show this plainly while it is true.
+    #[serde(default)]
+    pub timecode_output_disabled: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]

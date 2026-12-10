@@ -44,9 +44,9 @@ Raw UDP/TCP string messages and OSC parameter fades are not implemented.
 While the workspace's `log_osc_out` setting is on (the Logs page's OSC sent tick; off in a new workspace, as in QLab), a message handed to its destination's worker is one `osc_out` show-log record (address, arguments, `to <patch>`; a `/connect`'s arguments hidden), limited to 50 per patch per 10 s. A message the override holds back or a refused one is not (the override has its own info line, a refusal its warning).
 
 ## Output override (PB-10)
-- `Request::SetOutputOverrides { network_disabled }` sets one engine-wide flag shared by every doc's `NetOut` and send threads, settable through any doc. It is in memory only: not in a show file, machine setting or undo step; a restarted engine starts with output on.
+- `Request::SetOutputOverrides { network_disabled, timecode_disabled }` sets two engine-wide flags (the second is the Timecode output override, which mutes a Timecode voice's gain through the mixer without stopping it: `Voices::set_timecode_muted`, followed per doc at each tick); the first is one flag shared by every doc's `NetOut` and send threads, settable through any doc. It is in memory only: not in a show file, machine setting or undo step; a restarted engine starts with output on.
 - With it set, `SendOsc` is received and dropped (info log, nothing queued): Network cues still run, complete and continue. Turning it on also drops what is queued (the sender checks before each send); only a message already being sent goes out.
-- `network_output_disabled` is in every `status` message and a change sends one early (`docs/protocol.md`). The UI must show it plainly.
+- `network_output_disabled` and `timecode_output_disabled` are in every `status` message and a change sends one early (`docs/protocol.md`). The UI must show it plainly.
 
 ## Interface
 - A network patch may name the interface its messages leave by (`NetworkPatch.interface`, the system's name such as `en0`; absent: the system routes; QLab 5's per-patch Interface column). It is part of the sender's `Destination`, so changing it replaces the sender and the next message leaves by the new one. The name is checked like a host on every path that sets it (`interface_problem`: 1 to 15 ASCII letters, digits and `. _ - :`; commands refuse, load warns `InvalidName` and keeps it).

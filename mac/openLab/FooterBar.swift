@@ -32,6 +32,9 @@ final class FooterBar: NSView {
     let noticeLabel = NSTextField(labelWithString: "")
     /// "12 cues in 2 lists", from the model (QLab's footer centre).
     let countLabel = NSTextField(labelWithString: "")
+    /// Red words while an output override (network or timecode) is on, so nobody runs a show with
+    /// output silently held back. Hidden otherwise.
+    let overrideLabel = NSTextField(labelWithString: loc("footer.override"))
     let settingsButton = NSButton()
     private(set) var toggles: [LayoutArea: NSButton] = [:]
 
@@ -77,6 +80,11 @@ final class FooterBar: NSView {
         countLabel.textColor = .secondaryLabelColor
         countLabel.font = .systemFont(ofSize: 12)
         showCount(cues: 0, lists: 0)
+        overrideLabel.setAX(AX.footerOverride)
+        overrideLabel.textColor = .systemRed
+        overrideLabel.font = .systemFont(ofSize: 12, weight: .semibold)
+        overrideLabel.isHidden = true
+        overrideLabel.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(2), for: .horizontal)
         noticeLabel.setAX(AX.footerNotice)
         noticeLabel.textColor = .secondaryLabelColor
         noticeLabel.lineBreakMode = .byTruncatingTail
@@ -108,7 +116,7 @@ final class FooterBar: NSView {
         let left = NSStackView(views: [modeSwitch] + [.masthead].compactMap { toggles[$0] })
         let right = NSStackView(
             views: [warningsButton] + [.inspector, .sidebar].compactMap { toggles[$0] } + [settingsButton])
-        let centre = NSStackView(views: [countLabel, alarmButton, noticeLabel])
+        let centre = NSStackView(views: [countLabel, alarmButton, overrideLabel, noticeLabel])
         let bar = NSStackView(views: [left, centre, right])
         bar.distribution = .equalCentering
         bar.translatesAutoresizingMaskIntoConstraints = false
@@ -197,6 +205,7 @@ final class FooterBar: NSView {
     /// Shows or clears the device alarm. Without a connection the last status is stale: nothing is
     /// shown (the engine alarm window speaks for a missing engine).
     func show(status: SystemStatus?, connected: Bool) {
+        overrideLabel.isHidden = !(connected && (status?.networkOutputDisabled == true || status?.timecodeOutputDisabled == true))
         let text = connected ? Self.alarmText(status) : nil
         alarmButton.isHidden = text == nil
         guard let text else { return }

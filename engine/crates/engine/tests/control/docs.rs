@@ -647,7 +647,11 @@ fn the_workspace_backup_settings_are_honoured_by_saves() {
             ok_result(&request(&mut s, Request::Save));
         }
         let backups = openlab_engine::persist::backups_dir(&path).unwrap();
-        assert_eq!(names(&backups).len(), expect, "before {before}, rotate {rotate}");
+        assert_eq!(
+            names(&backups).len(),
+            expect,
+            "before {before}, rotate {rotate}"
+        );
     }
 }
 
@@ -684,7 +688,7 @@ fn workspace_settings_travel_with_the_file_and_machine_settings_do_not() {
 
 #[test]
 fn autosave_fires_on_the_workspace_interval_and_a_save_clears_it() {
-    let mut ws = memo_ws("one", &[1]);
+    let ws = memo_ws("one", &[1]);
     let mut r = saved_rig(ws);
     let recovery = r.env.dirs.recovery_dir();
     // Clean: nothing, however long.
@@ -765,7 +769,7 @@ fn recovered_at(r: &Rig, workspace: openlab_core::WorkspaceId, show: &Path) -> S
 /// so it goes, and is not offered again beside P2 (#383).
 #[test]
 fn save_as_removes_the_autosave_left_at_the_old_path() {
-    let mut ws = memo_ws("one", &[1]);
+    let ws = memo_ws("one", &[1]);
     let mut r = saved_rig(ws);
     let workspace = r.s.control().workspace().id;
     let old = r.env.show_path();
@@ -794,7 +798,7 @@ fn save_as_removes_the_autosave_left_at_the_old_path() {
 /// the set-aside file.
 #[test]
 fn save_as_keeps_the_autosaves_set_aside_from_the_old_path() {
-    let mut ws = memo_ws("one", &[1]);
+    let ws = memo_ws("one", &[1]);
     let mut r = saved_rig(ws);
     let workspace = r.s.control().workspace().id;
     let old = r.env.show_path();
@@ -830,7 +834,7 @@ fn save_as_keeps_the_autosaves_set_aside_from_the_old_path() {
 /// A plain Save removes this doc's own autosave and keeps the files set aside from the path.
 #[test]
 fn save_keeps_the_autosaves_set_aside_from_the_path() {
-    let mut ws = memo_ws("one", &[1]);
+    let ws = memo_ws("one", &[1]);
     let mut r = saved_rig(ws);
     let workspace = r.s.control().workspace().id;
     let old = r.env.show_path();
@@ -869,7 +873,7 @@ fn an_autosave_left_at_the_old_path_stays_while_it_holds_edits_or_another_worksp
             let _ = release.lock().unwrap().recv();
         }
     }));
-    let mut ws = memo_ws("one", &[1]);
+    let ws = memo_ws("one", &[1]);
     let mut r = rig_with(ws, None, Some(hook));
     let _unblock = Unblock(release_tx.clone());
     let old = r.env.show_path();
@@ -992,7 +996,7 @@ fn an_autosave_left_at_the_old_path_stays_while_it_holds_edits_or_another_worksp
 /// never wrote it (#383).
 #[test]
 fn a_recovery_file_kept_at_open_survives_a_save_as_elsewhere() {
-    let mut ws = memo_ws("one", &[1]);
+    let ws = memo_ws("one", &[1]);
     let mut r = saved_rig(ws);
     let workspace = r.s.control().workspace().id;
     let old = r.env.show_path();
@@ -4109,12 +4113,21 @@ fn autosave_interval_is_an_app_preference() {
     r.s.settle_docs();
     r.clock.advance(4_999);
     r.s.settle_docs();
-    assert!(!has_recovery(&r, "one", &r.env.show_path()), "not before 5 s");
+    assert!(
+        !has_recovery(&r, "one", &r.env.show_path()),
+        "not before 5 s"
+    );
     assert!(!has_recovery(&r, "two", &two_path));
     r.clock.advance(1);
     r.s.settle_docs();
-    assert!(has_recovery(&r, "one", &r.env.show_path()), "5 s after the edit");
-    assert!(has_recovery(&r, "two", &two_path), "a second workspace follows");
+    assert!(
+        has_recovery(&r, "one", &r.env.show_path()),
+        "5 s after the edit"
+    );
+    assert!(
+        has_recovery(&r, "two", &two_path),
+        "a second workspace follows"
+    );
 }
 
 #[test]
@@ -4203,7 +4216,11 @@ fn no_automatic_backup_before_the_first_manual_save() {
     r.s.settle_docs();
     r.clock.advance(120_000);
     r.s.settle_docs();
-    assert_eq!(names(&r.env.dirs.recovery_dir()).len(), 1, "recovery is kept");
+    assert_eq!(
+        names(&r.env.dirs.recovery_dir()).len(),
+        1,
+        "recovery is kept"
+    );
     assert!(names(&r.env.show_dir()).is_empty(), "no backups folder");
     // Saved once: the next autosave backs up.
     let path = r.env.show_dir().join("Untitled.openlab");
@@ -4245,7 +4262,11 @@ fn back_up_before_saving_one_per_minute() {
             .name
             .clone()
     };
-    assert_eq!(held(&names(&folder)[0]), "cue 1", "the state it was opened in");
+    assert_eq!(
+        held(&names(&folder)[0]),
+        "cue 1",
+        "the state it was opened in"
+    );
     r.clock.advance(30_000);
     rename(&mut r.s, 1, "12:05:30");
     ok_result(&request(&mut r.s, Request::Save));

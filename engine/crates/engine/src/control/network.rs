@@ -38,6 +38,21 @@ impl Engine {
     }
 }
 
+impl Engine {
+    /// The Timecode output override, for every doc: the voices follow at the next tick.
+    pub(super) fn set_timecode_disabled(&mut self, disabled: bool) {
+        if self.timecode_disabled() != disabled {
+            self.timecode_disabled.store(disabled, Ordering::SeqCst);
+            let text = if disabled {
+                "timecode output disabled: Timecode cues send no timecode"
+            } else {
+                "timecode output enabled"
+            };
+            self.log(LogLevel::Warn, text.to_owned());
+        }
+    }
+}
+
 impl DocCx<'_> {
     /// A Network cue's turn (CT-30): encodes the message and hands it to its destination's
     /// worker. Whatever goes wrong is a warning; the cue completes regardless (QLab: a Network

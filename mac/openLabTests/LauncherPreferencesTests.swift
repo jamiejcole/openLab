@@ -209,4 +209,53 @@ final class LauncherPreferencesTests: XCTestCase {
         let relaunched = try await preferences(again)
         XCTAssertEqual(relaunched.autosaveField.stringValue, "12", "kept across a relaunch")
     }
+
+    private func commitDuplicate(_ prefs: PreferencesWindowController, _ text: String) async {
+        prefs.duplicateField.stringValue = text
+        _ = prefs.duplicateField.target?.perform(prefs.duplicateField.action, with: prefs.duplicateField)
+        await prefs.refreshing?.value
+    }
+
+    /// Flow "Debug log level preference": the pop-up offers 0 to 3, starts at 0, and a choice of 2 is kept by
+    /// the engine and across a relaunch.
+    func testTheLogLevelOffersZeroToThreeStartsAtZeroAndIsKeptAcrossARelaunch() async throws {
+        let engine = try await TestEngine.start()
+        self.engine = engine
+        let prefs = try await preferences(engine)
+        XCTAssertEqual(prefs.logLevelPopup.numberOfItems, 4)
+        XCTAssertEqual(prefs.logLevelPopup.selectedTag(), 0)
+        prefs.logLevelPopup.selectItem(withTag: 2)
+        _ = prefs.logLevelPopup.target?.perform(prefs.logLevelPopup.action, with: prefs.logLevelPopup)
+        await prefs.refreshing?.value
+        let saved = await engine.savedSettings(containing: "\"log_level\": 2")
+        let kept = try XCTUnwrap(saved, "the engine wrote the level to this machine's settings")
+        engine.stop()
+        let again = try await TestEngine.start(settings: kept)
+        self.engine = again
+        let relaunched = try await preferences(again)
+        XCTAssertEqual(relaunched.logLevelPopup.selectedTag(), 2, "kept across a relaunch")
+    }
+
+    /// Flow "Duplicate OSC interval preference": the field starts at 100, takes 0 to 1000 and refuses a
+    /// value outside with the range stated and the old value back.
+    func testTheDuplicateIntervalStartsAtOneHundredTakesZeroToAThousandAndRefusesOthers() async throws {
+        let engine = try await TestEngine.start()
+        self.engine = engine
+        let prefs = try await preferences(engine)
+        XCTAssertEqual(prefs.duplicateField.stringValue, "100")
+        await commitDuplicate(prefs, "0")
+        XCTAssertEqual(prefs.duplicateField.stringValue, "0")
+        await commitDuplicate(prefs, "500")
+        XCTAssertEqual(prefs.duplicateField.stringValue, "500")
+        for bad in ["1001", "-1", "soon", ""] {
+            await commitDuplicate(prefs, bad)
+            XCTAssertEqual(
+                prefs.generalMessage.stringValue, String(format: loc("prefs.general.duplicate.range"), 0, 1000), bad)
+            XCTAssertEqual(prefs.duplicateField.stringValue, "500", "the field returns to the value in force")
+        }
+        guard case .success(let ok) = await engine.request(.preferences),
+            case .preferences(_, _, let ms)? = ok.data
+        else { return XCTFail("preferences") }
+        XCTAssertEqual(ms, 500)
+    }
 }

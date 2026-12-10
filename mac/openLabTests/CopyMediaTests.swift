@@ -551,6 +551,46 @@ final class CopyMediaTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: place.appendingPathComponent("audio").path))
     }
 
+    /// Flow "Save sheet customize ticks apply to that save": the new-folder tick on and the copy tick off
+    /// makes the folder holding the show file and no copied media; the cue still plays from its own path.
+    func testAFolderWithoutTheMediaCopyHoldsOnlyTheShowFile() async throws {
+        await app.newWorkspace()
+        await assertEventually { self.app.windows.count == 1 }
+        let (_, wc) = try XCTUnwrap(app.windows.first)
+        await assertEventually { wc.store.model != nil && wc.cueList.listID != nil }
+        let chosen = try libFile("kept.wav", seconds: 0.4)
+        let added = await wc.editor.addFiles([chosen], parent: nil, index: 0)
+        let cue = try XCTUnwrap(added.first)
+        let place = engine.folder.appendingPathComponent("saves-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: place, withIntermediateDirectories: true)
+        let customize = SaveTarget.Customize(on: true)
+        customize.copyCheck.state = .off
+        app.pickSaveURL = { _, _ in customize.target(for: place.appendingPathComponent("Folder.openlab")) }
+        let saved = await app.saveWorkspace(wc.store)
+        XCTAssertTrue(saved)
+        let showFolder = place.appendingPathComponent("Folder", isDirectory: true)
+        await assertEventually { wc.store.document?.path == showFolder.appendingPathComponent("Folder.openlab").path }
+        try await engine.advance(seconds: 0)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: showFolder.appendingPathComponent("Folder.openlab").path))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: showFolder.appendingPathComponent("audio").path))
+        XCTAssertEqual(media(wc, cue), chosen.path, "the cue still plays from its original path")
+    }
+
+    /// Flow "Customize choice does not leak": each Save panel makes its own ticks, both on, whatever the
+    /// last save left; the choices are hidden under the Customize disclosure until it is opened.
+    func testEachSavePanelStartsWithBothTicksOnAndTheDisclosureClosed() {
+        let first = SaveTarget.Customize(on: true)
+        XCTAssertTrue(first.folderCheck.isHidden && first.copyCheck.isHidden, "closed")
+        first.disclosure.performClick(nil)
+        XCTAssertFalse(first.folderCheck.isHidden || first.copyCheck.isHidden, "opened")
+        first.folderCheck.state = .off
+        first.copyCheck.state = .off
+        let url = URL(fileURLWithPath: "/tmp/x.openlab")
+        XCTAssertEqual(first.target(for: url), SaveTarget(url: url, newFolder: false, copyMedia: false))
+        let second = SaveTarget.Customize(on: true)
+        XCTAssertEqual(second.target(for: url), SaveTarget(url: url, newFolder: true, copyMedia: true))
+    }
+
     /// Show Mode on → the command is off and the setting is locked.
     func testShowModeTurnsTheCommandOffAndLocksTheSetting() async throws {
         let (wc, _) = try await openDemo(copies: true)

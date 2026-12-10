@@ -171,6 +171,11 @@ impl Control {
         self.eng.network_disabled()
     }
 
+    /// Whether the Timecode output override is on.
+    pub fn timecode_output_disabled(&self) -> bool {
+        self.eng.timecode_disabled()
+    }
+
     /// The first open doc's workspace.
     pub fn workspace(&self) -> &Workspace {
         self.first().map_or(&self.none.ws, |d| d.model.ws())

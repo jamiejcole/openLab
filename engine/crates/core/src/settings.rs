@@ -258,7 +258,9 @@ pub fn load_settings(text: &str) -> LoadedSettings {
                 .is_some_and(|v| !v.as_u64().is_some_and(|n| (lo..=hi).contains(&n)))
         {
             object.remove(key);
-            warnings.push(format!("the {what} is not a number from {lo} to {hi}; using the default"));
+            warnings.push(format!(
+                "the {what} is not a number from {lo} to {hi}; using the default"
+            ));
         }
     }
     // Likewise a buffer size that is not a frame count drops only itself.
@@ -762,20 +764,28 @@ mod tests {
             ("log_level", "-1"),
             ("duplicate_osc_ms", "1001"),
         ] {
-            let loaded = load_settings(&format!(
-                r#"{{"settings_version": 1, "{key}": {bad}}}"#
-            ));
+            let loaded = load_settings(&format!(r#"{{"settings_version": 1, "{key}": {bad}}}"#));
             assert_eq!(loaded.warnings.len(), 1, "{key} {bad}");
             let fresh = MachineSettings::default();
-            assert_eq!(loaded.settings.autosave_interval, fresh.autosave_interval, "{key} {bad}");
-            assert_eq!(loaded.settings.duplicate_osc_ms, fresh.duplicate_osc_ms, "{key} {bad}");
+            assert_eq!(
+                loaded.settings.autosave_interval, fresh.autosave_interval,
+                "{key} {bad}"
+            );
+            assert_eq!(
+                loaded.settings.duplicate_osc_ms, fresh.duplicate_osc_ms,
+                "{key} {bad}"
+            );
         }
         let loaded = load_settings(
             r#"{"settings_version": 1, "autosave_interval": 5, "log_level": 3, "duplicate_osc_ms": 0}"#,
         );
         assert!(loaded.warnings.is_empty());
         assert_eq!(
-            (loaded.settings.autosave_interval, loaded.settings.log_level, loaded.settings.duplicate_osc_ms),
+            (
+                loaded.settings.autosave_interval,
+                loaded.settings.log_level,
+                loaded.settings.duplicate_osc_ms
+            ),
             (5, 3, 0)
         );
     }
@@ -786,21 +796,32 @@ mod tests {
         assert!(s.set_autosave_interval(4).unwrap_err().contains("5 to 600"));
         assert!(s.set_autosave_interval(601).is_err());
         assert!(s.set_log_level(4).unwrap_err().contains("0 to 3"));
-        assert!(s.set_duplicate_osc_ms(1001).unwrap_err().contains("0 to 1000"));
+        assert!(
+            s.set_duplicate_osc_ms(1001)
+                .unwrap_err()
+                .contains("0 to 1000")
+        );
         assert_eq!(s, MachineSettings::default(), "a refusal changes nothing");
         s.set_autosave_interval(5).unwrap();
         s.set_log_level(3).unwrap();
         s.set_duplicate_osc_ms(0).unwrap();
-        assert_eq!((s.autosave_interval, s.log_level, s.duplicate_osc_ms), (5, 3, 0));
+        assert_eq!(
+            (s.autosave_interval, s.log_level, s.duplicate_osc_ms),
+            (5, 3, 0)
+        );
     }
 
     #[test]
     fn the_retired_backup_count_and_osc_port_keys_are_ignored_and_dropped_on_rewrite() {
-        let loaded = load_settings(r#"{"settings_version": 1, "backup_keep": 4, "osc_port": 53100}"#);
+        let loaded =
+            load_settings(r#"{"settings_version": 1, "backup_keep": 4, "osc_port": 53100}"#);
         assert!(loaded.warnings.is_empty());
         assert_eq!(loaded.settings, MachineSettings::default());
         let out = save_settings(&loaded.settings).unwrap();
-        assert!(!out.contains("backup_keep") && !out.contains("osc_port"), "{out}");
+        assert!(
+            !out.contains("backup_keep") && !out.contains("osc_port"),
+            "{out}"
+        );
     }
 
     #[test]

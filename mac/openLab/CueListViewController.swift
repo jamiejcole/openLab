@@ -557,6 +557,8 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
     var sub: AnyCancellable?
     /// The engine's network output override (PB-10): Network cues show a red circle while it is on.
     private(set) var networkOutputDisabled = false
+    /// The timecode output override: Timecode cues show the same mark.
+    private(set) var timecodeOutputDisabled = false
     private var overrideSub: AnyCancellable?
     /// While `applyModel` runs: every cue it touched (their targeters refresh), the groups it created
     /// (shown expanded, like QLab) and the existing groups that were collapsed (they stay so).
@@ -605,17 +607,19 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
         }
         (outlineView as? CueOutlineView)?.onStatusPress = { [weak self] row in self?.statusPressed(row) }
         // Published before it changes: use the delivered value.
-        overrideSub = store.$status.map { $0?.networkOutputDisabled ?? false }.removeDuplicates().sink {
-            [weak self] disabled in
-            MainActor.assumeIsolated { self?.outputOverrideChanged(disabled) }
-        }
+        overrideSub = store.$status
+            .map { [$0?.networkOutputDisabled ?? false, $0?.timecodeOutputDisabled ?? false] }
+            .removeDuplicates().sink { [weak self] flags in
+                MainActor.assumeIsolated { self?.outputOverrideChanged(network: flags[0], timecode: flags[1]) }
+            }
         rebuild()
     }
 
-    private func outputOverrideChanged(_ disabled: Bool) {
+    private func outputOverrideChanged(network disabled: Bool, timecode: Bool) {
         networkOutputDisabled = disabled
-        let network = Set(nodes.values.filter { $0.cue.kindType == "network" }.map(\.id))
-        if !network.isEmpty { refresh(network, columns: ["status"]) }
+        timecodeOutputDisabled = timecode
+        let affected = Set(nodes.values.filter { ["network", "timecode"].contains($0.cue.kindType) }.map(\.id))
+        if !affected.isEmpty { refresh(affected, columns: ["status"]) }
     }
 
     @available(*, unavailable)
@@ -2337,7 +2341,9 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
             cell.images[2].setAccessibilityIdentifier("cue-preview")
             if store.previewing.contains(node.id) {
                 cell.setImage(2, icon: .preview, label: loc("cue.previewing"), tint: .systemBlue)
-            } else if cue.kindType == "network" && networkOutputDisabled {
+            } else if (cue.kindType == "network" && networkOutputDisabled)
+                || (cue.kindType == "timecode" && timecodeOutputDisabled)
+            {
                 // A Network cue's preview holds no state, so it never takes that slot for a preview mark.
                 cell.images[2].setAccessibilityIdentifier("cue-override")
                 cell.setImage(2, icon: .outputOverridden, label: loc("cue.outputOverridden"), tint: .systemRed)

@@ -261,6 +261,7 @@ fn all_requests() -> Vec<(&'static str, Request)> {
             "set_output_overrides",
             Request::SetOutputOverrides {
                 network_disabled: true,
+                timecode_disabled: false,
             },
         ),
         (
@@ -4389,6 +4390,7 @@ fn status_sample() -> SystemStatus {
         log_dropped: 0,
         log_seq: 42,
         network_output_disabled: false,
+        timecode_output_disabled: false,
     }
 }
 
@@ -5471,7 +5473,10 @@ fn arb_request() -> impl Strategy<Value = Request> {
             preview: false
         }),
         Just(Request::ListDevices),
-        any::<bool>().prop_map(|network_disabled| Request::SetOutputOverrides { network_disabled }),
+        any::<bool>().prop_map(|network_disabled| Request::SetOutputOverrides {
+            network_disabled,
+            timecode_disabled: !network_disabled,
+        }),
         Just(Request::PreshowCheck),
         Just(Request::CopyMedia),
         Just(Request::ListPatchMappings),
@@ -5481,13 +5486,13 @@ fn arb_request() -> impl Strategy<Value = Request> {
             proptest::option::of(any::<u8>()),
             proptest::option::of(any::<u32>())
         )
-            .prop_map(
-                |(autosave_interval, log_level, duplicate_osc_ms)| Request::SetPreferences {
+            .prop_map(|(autosave_interval, log_level, duplicate_osc_ms)| {
+                Request::SetPreferences {
                     autosave_interval,
                     log_level,
-                    duplicate_osc_ms
+                    duplicate_osc_ms,
                 }
-            ),
+            }),
         Just(Request::OscState),
         any::<bool>().prop_map(|on| Request::SetStandBack { on }),
         Just(Request::ListDisplays),

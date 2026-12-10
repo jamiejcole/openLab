@@ -150,8 +150,10 @@ enum WorkspaceSwitch: String, CaseIterable, Sendable {
     case backupAutomatically = "backup_automatically"
     case backupBeforeSaving = "backup_before_saving"
     case rotateBackups = "rotate_backups"
+    /// Active Cues lists the newest cue at the top (off: at the bottom, as the cues started).
+    case activeCuesNewestTop = "active_cues_newest_top"
 
-    var fallback: Bool { ![.goNeedsKeyUp, .logOscIn, .logOscOut].contains(self) }
+    var fallback: Bool { ![.goNeedsKeyUp, .logOscIn, .logOscOut, .activeCuesNewestTop].contains(self) }
 
     /// The switch in `model`, or its default while the show has no word on it; nil without a show.
     func isOn(in model: WorkspaceModel?) -> Bool? {

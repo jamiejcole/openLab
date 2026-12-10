@@ -484,7 +484,6 @@ extension AppController {
                 switch await SaveTarget.makeShowFolder(for: url) {
                 case .success(let inside):
                     url = inside
-                    copyMedia = true
                 case .failure(let e):
                     raise(
                         FailureText.message(.save, name: name, .engine(code: .io, message: e.localizedDescription)),
@@ -492,6 +491,7 @@ extension AppController {
                     return false
                 }
             }
+            copyMedia = target.copyMedia
             saveAsURL = url
             reply = await bounded { await store.saveAs(path: url.path) }
         } else {

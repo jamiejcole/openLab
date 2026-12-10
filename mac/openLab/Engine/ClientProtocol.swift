@@ -248,7 +248,7 @@ enum Request: Hashable, Sendable, Codable {
     case preshowCheck
     case logTail(max: UInt32? = nil)
     /// PB-10: Network cues still run but send nothing. Engine-wide, in memory only.
-    case setOutputOverrides(networkDisabled: Bool)
+    case setOutputOverrides(networkDisabled: Bool, timecodeDisabled: Bool = false)
     /// SM-01/SM-07: the engine keeps Show Mode per workspace and holds off sleep while one is in it.
     case setShowMode(on: Bool)
     /// Live fade preview (QLab 5 Tools menu): per workspace, runtime only; an edit of a Fade is heard on its target.
@@ -370,7 +370,8 @@ enum Request: Hashable, Sendable, Codable {
             return ("log_tail", f)
         case .setBufferSize(let device, let frames):
             return ("set_buffer_size", [("device", device), ("frames", frames)])
-        case .setOutputOverrides(let disabled): return ("set_output_overrides", [("network_disabled", disabled)])
+        case .setOutputOverrides(let network, let timecode):
+            return ("set_output_overrides", [("network_disabled", network), ("timecode_disabled", timecode)])
         case .setShowMode(let on): return ("set_show_mode", [("on", on)])
         case .setLiveFadePreview(let on): return ("set_live_fade_preview", [("on", on)])
         case .setPatchMapping(let patch, let mapping):
@@ -474,7 +475,9 @@ enum Request: Hashable, Sendable, Codable {
                 device: try c.decode(String.self, forKey: "device"),
                 frames: try c.decode(UInt32.self, forKey: "frames"))
         case "set_output_overrides":
-            self = .setOutputOverrides(networkDisabled: try c.decode(Bool.self, forKey: "network_disabled"))
+            self = .setOutputOverrides(
+                networkDisabled: try c.decode(Bool.self, forKey: "network_disabled"),
+                timecodeDisabled: try c.decodeIfPresent(Bool.self, forKey: "timecode_disabled") ?? false)
         case "set_show_mode": self = .setShowMode(on: try c.decode(Bool.self, forKey: "on"))
         case "set_live_fade_preview": self = .setLiveFadePreview(on: try c.decode(Bool.self, forKey: "on"))
         case "set_patch_mapping":

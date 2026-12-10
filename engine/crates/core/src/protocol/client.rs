@@ -438,6 +438,9 @@ pub enum Request {
     SetOutputOverrides {
         /// Network cues still run, complete and continue, but send nothing.
         network_disabled: bool,
+        /// Timecode cues still run and keep their clock, but send no LTC. Absent: off.
+        #[serde(default)]
+        timecode_disabled: bool,
     },
     /// Copies every file the connection's workspace's cues target that is not inside its show
     /// folder into the folder's `audio` or `video` folder, and points those cues at the copies

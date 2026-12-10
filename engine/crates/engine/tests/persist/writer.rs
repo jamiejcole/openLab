@@ -51,12 +51,9 @@ type SaveAnswer = Receiver<Result<SaveReport, PersistError>>;
 
 /// Starts a save and waits until the writer is stuck inside it.
 fn occupy(gate: &Gate, env: &Env) -> SaveAnswer {
-    let answer = gate.writer.save(
-        named("first"),
-        env.show_dir().join("first.openlab"),
-        1,
-        1,
-    );
+    let answer = gate
+        .writer
+        .save(named("first"), env.show_dir().join("first.openlab"), 1, 1);
     assert_eq!(gate.started.recv().unwrap(), JobKind::Save);
     answer
 }
@@ -117,7 +114,9 @@ fn autosave_covered_by_a_manual_save_never_recreates_the_recovery_file() {
     let gate = gated(&env);
     let first = occupy(&gate, &env);
     // Revision 5 is autosaved, then manually saved, while the writer is busy.
-    let auto = gate.writer.autosave(named("r5"), Some(env.show_path()), 5, 1_000);
+    let auto = gate
+        .writer
+        .autosave(named("r5"), Some(env.show_path()), 5, 1_000);
     let save = gate.writer.save(named("r5"), env.show_path(), 2, 5);
     gate.release.send(()).unwrap();
     gate.release.send(()).unwrap();
@@ -129,7 +128,9 @@ fn autosave_covered_by_a_manual_save_never_recreates_the_recovery_file() {
 
     // A later revision is a real change and is written.
     gate.release.send(()).unwrap();
-    let later = gate.writer.autosave(named("r6"), Some(env.show_path()), 6, 1_000);
+    let later = gate
+        .writer
+        .autosave(named("r6"), Some(env.show_path()), 6, 1_000);
     assert!(later.recv().unwrap().unwrap().is_some());
     assert!(recovery.exists());
 }
@@ -141,7 +142,9 @@ fn a_failed_manual_save_does_not_cancel_the_autosave() {
     let first = occupy(&gate, &env);
     let bad = env.root.path().join("nope/x.openlab");
     let save = gate.writer.save(named("r5"), bad, 2, 5);
-    let auto = gate.writer.autosave(named("r5"), Some(env.show_path()), 5, 1_000);
+    let auto = gate
+        .writer
+        .autosave(named("r5"), Some(env.show_path()), 5, 1_000);
     for _ in 0..3 {
         gate.release.send(()).unwrap();
     }
@@ -201,7 +204,10 @@ fn queue_stays_bounded_under_a_stuck_disk() {
     let gate = gated(&env);
     let first = occupy(&gate, &env);
     let answers: Vec<_> = (2..2002_u64)
-        .map(|rev| gate.writer.autosave(named("x"), Some(env.show_path()), rev, 1_000))
+        .map(|rev| {
+            gate.writer
+                .autosave(named("x"), Some(env.show_path()), rev, 1_000)
+        })
         .collect();
     // Every autosave but the last was dropped on arrival.
     assert!(
@@ -310,9 +316,7 @@ fn a_manual_save_of_one_workspace_does_not_cover_anothers_autosave() {
     let (a, pa) = target(&env, 1);
     let (b, _) = target(&env, 2);
     let ra = gate.writer.autosave(a.clone(), pa.clone(), 5, 1_000);
-    let save = gate
-        .writer
-        .save(b, env.show_dir().join("B.openlab"), 2, 9);
+    let save = gate.writer.save(b, env.show_dir().join("B.openlab"), 2, 9);
     for _ in 0..3 {
         gate.release.send(()).unwrap();
     }
@@ -448,10 +452,20 @@ fn saved_revisions_are_remembered_for_the_most_recent_workspaces_only() {
     }
     // The newest is covered: no recovery file for already-saved state.
     let (w, p) = target(&env, n);
-    assert!(matches!(writer.autosave(w, p, 5, 1_000).recv().unwrap(), Ok(None)));
+    assert!(matches!(
+        writer.autosave(w, p, 5, 1_000).recv().unwrap(),
+        Ok(None)
+    ));
     // The oldest was evicted: the worst case is one redundant autosave, never a lost one.
     let (w, p) = target(&env, 1);
-    assert!(writer.autosave(w, p, 5, 1_000).recv().unwrap().unwrap().is_some());
+    assert!(
+        writer
+            .autosave(w, p, 5, 1_000)
+            .recv()
+            .unwrap()
+            .unwrap()
+            .is_some()
+    );
 }
 
 /// A writer whose first job blocks in the hook until released (a write stuck on a volume that

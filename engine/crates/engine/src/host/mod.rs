@@ -747,12 +747,16 @@ fn say(text: &str) {
 /// OSC listens on port 53000 for every workspace; a workspace that sets a port of its own also
 /// listens there. The duplicate-message window is the machine's preference.
 fn osc_config(config: &ControlConfig) -> OscConfig {
-    let mut osc = OscConfig::default();
-    osc.duplicate_window =
-        std::time::Duration::from_millis(u64::from(config.machine.duplicate_osc_ms));
-    osc.window_ms = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(u64::from(
-        config.machine.duplicate_osc_ms,
-    )));
+    #[cfg_attr(not(feature = "test-support"), allow(unused_mut))]
+    let mut osc = OscConfig {
+        duplicate_window: std::time::Duration::from_millis(u64::from(
+            config.machine.duplicate_osc_ms,
+        )),
+        window_ms: std::sync::Arc::new(std::sync::atomic::AtomicU64::new(u64::from(
+            config.machine.duplicate_osc_ms,
+        ))),
+        ..OscConfig::default()
+    };
     #[cfg(feature = "test-support")]
     if config.virtual_device.is_some() {
         osc.bind = std::net::Ipv4Addr::LOCALHOST.into();

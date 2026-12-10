@@ -361,8 +361,12 @@ impl Control {
     ) -> Result<Flow, ClientMessage> {
         match message {
             ClientMessage::Request { id, request } => match request {
-                Request::SetOutputOverrides { network_disabled } => {
+                Request::SetOutputOverrides {
+                    network_disabled,
+                    timecode_disabled,
+                } => {
                     self.set_network_disabled(network_disabled);
+                    self.eng.set_timecode_disabled(timecode_disabled);
                     reply(to, ok(id, None));
                 }
                 Request::New {} => self.open_doc(DocSource::New, id, to),

@@ -25,6 +25,10 @@ final class PreferencesWindowController: NSWindowController, NSTabViewDelegate, 
     let launchPopup = NSPopUpButton(frame: .zero, pullsDown: false)
     /// Seconds a workspace is left alone before it is autosaved, a machine setting (kept by the engine).
     let autosaveField = NSTextField()
+    /// How much the show log records: 0 (the usual) to 3.
+    let logLevelPopup = NSPopUpButton(frame: .zero, pullsDown: false)
+    /// Milliseconds within which a repeated OSC message is dropped.
+    let duplicateField = NSTextField()
     /// Ask before a workspace's open cue runs (QLab 5 keeps it in its General preferences).
     let askOpenCueCheck = NSButton(checkboxWithTitle: loc("prefs.general.askOpenCue"), target: nil, action: nil)
     let generalMessage = PreferencesWindowController.help("")
@@ -186,6 +190,22 @@ final class PreferencesWindowController: NSWindowController, NSTabViewDelegate, 
         autosaveRow.orientation = .horizontal
         autosaveRow.spacing = 8
         autosaveRow.alignment = .firstBaseline
+        for level in AudioPreferencesModel.logLevels {
+            logLevelPopup.addItem(withTitle: loc("prefs.general.logLevel.\(level)"))
+            logLevelPopup.lastItem?.tag = Int(level)
+        }
+        logLevelPopup.target = self
+        logLevelPopup.action = #selector(logLevelChanged)
+        logLevelPopup.setAX(AX.preferencesLogLevel, label: loc("prefs.general.logLevel"))
+        duplicateField.alignment = .right
+        duplicateField.setAX(AX.preferencesDuplicateField, label: loc("prefs.general.duplicate.ax"))
+        duplicateField.target = self
+        duplicateField.action = #selector(duplicateCommitted)
+        duplicateField.widthAnchor.constraint(equalToConstant: 60).isActive = true
+        let duplicateRow = NSStackView(views: [duplicateField, NSTextField(labelWithString: loc("settings.milliseconds"))])
+        duplicateRow.orientation = .horizontal
+        duplicateRow.spacing = 8
+        duplicateRow.alignment = .firstBaseline
         generalMessage.textColor = .systemRed
         generalMessage.setAX(AX.preferencesGeneralMessage)
         generalMessage.isHidden = true
@@ -199,6 +219,14 @@ final class PreferencesWindowController: NSWindowController, NSTabViewDelegate, 
             (
                 loc("prefs.general.autosave"),
                 Self.cell(autosaveRow, [Self.help(loc("prefs.general.autosave.note")), generalMessage])
+            ),
+            (
+                loc("prefs.general.duplicate"),
+                Self.cell(duplicateRow, [Self.help(loc("prefs.general.duplicate.note"))])
+            ),
+            (
+                loc("prefs.general.logLevel"),
+                Self.cell(logLevelPopup, [Self.help(loc("prefs.general.logLevel.note"))])
             ),
         ])
         return Self.page(holding: grid)
@@ -382,6 +410,13 @@ final class PreferencesWindowController: NSWindowController, NSTabViewDelegate, 
         if autosaveField.currentEditor() == nil {
             autosaveField.stringValue = audio?.autosaveInterval.map(String.init) ?? ""
         }
+        logLevelPopup.isEnabled = audio?.logLevel != nil
+        if let level = audio?.logLevel { logLevelPopup.selectItem(withTag: Int(level)) }
+        duplicateField.isEnabled = audio?.duplicateOscMs != nil
+        duplicateField.placeholderString = audio?.duplicateOscMs == nil ? waiting : nil
+        if duplicateField.currentEditor() == nil {
+            duplicateField.stringValue = audio?.duplicateOscMs.map(String.init) ?? ""
+        }
         generalMessage.stringValue = audio?.preferencesMessage ?? ""
         generalMessage.isHidden = generalMessage.stringValue.isEmpty
     }
@@ -462,6 +497,24 @@ final class PreferencesWindowController: NSWindowController, NSTabViewDelegate, 
         refreshing = Task {
             await audio.setAutosaveInterval(text)
             autosaveField.stringValue = audio.autosaveInterval.map(String.init) ?? ""
+            renderAudio()
+        }
+    }
+
+    @objc private func logLevelChanged() {
+        guard let audio, let level = UInt8(exactly: logLevelPopup.selectedTag()) else { return }
+        refreshing = Task {
+            await audio.setLogLevel(level)
+            renderAudio()
+        }
+    }
+
+    @objc private func duplicateCommitted() {
+        guard let audio else { return }
+        let text = duplicateField.stringValue
+        refreshing = Task {
+            await audio.setDuplicateOscMs(text)
+            duplicateField.stringValue = audio.duplicateOscMs.map(String.init) ?? ""
             renderAudio()
         }
     }

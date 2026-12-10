@@ -56,19 +56,14 @@ fn failure_before_rename_leaves_original_byte_identical() {
         let before = fs::read(env.show_path()).unwrap();
         let backups_before = names(&env.show_dir());
 
-        let result = save_workspace_with(
-            &env.dirs,
-            &env.show_path(),
-            &renamed("B"),
-            2000,
-            |stage| {
+        let result =
+            save_workspace_with(&env.dirs, &env.show_path(), &renamed("B"), 2000, |stage| {
                 if stage == failing {
                     Err(io::Error::other("injected"))
                 } else {
                     Ok(())
                 }
-            },
-        );
+            });
         assert!(
             matches!(result, Err(PersistError::Io { .. })),
             "{failing:?}: {result:?}"
@@ -177,9 +172,13 @@ fn failed_save_rotates_nothing_out() {
     let dir = openlab_engine::persist::backups_dir(&env.show_path()).unwrap();
     let before = names(&dir);
     assert_eq!(before.len(), 2);
-    let result = save_workspace_with(&env.dirs, &env.show_path(), &renamed("v3"), 9_000_000, |_| {
-        Err(io::Error::other("injected"))
-    });
+    let result = save_workspace_with(
+        &env.dirs,
+        &env.show_path(),
+        &renamed("v3"),
+        9_000_000,
+        |_| Err(io::Error::other("injected")),
+    );
     assert!(result.is_err());
     assert_eq!(names(&dir), before, "nothing deleted, nothing added");
 }
@@ -213,7 +212,11 @@ fn workspace_that_would_not_load_back_writes_nothing() {
     let error = save_workspace(&env.dirs, &env.show_path(), &bad, 2000).unwrap_err();
     assert!(matches!(error, PersistError::Serialize(_)));
     assert_eq!(fs::read(env.show_path()).unwrap(), before);
-    assert!(!openlab_engine::persist::backups_dir(&env.show_path()).unwrap().exists());
+    assert!(
+        !openlab_engine::persist::backups_dir(&env.show_path())
+            .unwrap()
+            .exists()
+    );
 }
 
 /// Writes `n` empty-looking backups into the folder of the show, `ages_ms` before `now`.
@@ -244,7 +247,13 @@ fn rotation_thins_the_folder_to_twenty_of_the_last_hour_then_one_per_hour_then_o
     let earlier = plant_backups(
         &env,
         now,
-        [2 * HOUR, 4 * HOUR + 5 * MIN, 4 * HOUR + 15 * MIN, 4 * HOUR + 25 * MIN, 8 * HOUR],
+        [
+            2 * HOUR,
+            4 * HOUR + 5 * MIN,
+            4 * HOUR + 15 * MIN,
+            4 * HOUR + 25 * MIN,
+            8 * HOUR,
+        ],
     );
     // 4 from earlier days, 2 of them on one UTC day.
     let days = plant_backups(&env, now, [2 * DAY, 2 * DAY + 2 * HOUR, 3 * DAY, 9 * DAY]);
@@ -263,9 +272,14 @@ fn rotation_thins_the_folder_to_twenty_of_the_last_hour_then_one_per_hour_then_o
     for name in &recent[..19] {
         assert!(left.contains(name), "a newer one of the hour was deleted");
     }
-    assert!(!left.contains(&recent[19]), "the 20th-newest planted one goes");
+    assert!(
+        !left.contains(&recent[19]),
+        "the 20th-newest planted one goes"
+    );
     // One per clock hour for the rest of the day: the three of one hour leave the newest.
-    assert!(left.contains(&earlier[1]) && !left.contains(&earlier[2]) && !left.contains(&earlier[3]));
+    assert!(
+        left.contains(&earlier[1]) && !left.contains(&earlier[2]) && !left.contains(&earlier[3])
+    );
     assert!(left.contains(&earlier[0]) && left.contains(&earlier[4]));
     // One per UTC day beyond: the newer of the two on one day stays.
     assert!(left.contains(&days[0]) && !left.contains(&days[1]));
@@ -330,7 +344,10 @@ fn saves_in_the_same_millisecond_do_not_overwrite_backups() {
         ws.settings.rotate_backups = false;
         save_workspace(&env.dirs, &env.show_path(), &ws, 5000).unwrap();
     }
-    assert_eq!(names(&openlab_engine::persist::backups_dir(&env.show_path()).unwrap()).len(), 3);
+    assert_eq!(
+        names(&openlab_engine::persist::backups_dir(&env.show_path()).unwrap()).len(),
+        3
+    );
 }
 
 #[test]
@@ -358,10 +375,15 @@ fn two_saves_in_one_minute_leave_the_last_backup_made_in_it() {
     assert_eq!(reload(&first).name, "12:00");
     // Saved again 30 s later: the 12:05 state is backed up and the earlier backup of the minute
     // is replaced by it.
-    let second = save_workspace(&env.dirs, &env.show_path(), &renamed("12:05:30"), t + 330_000)
-        .unwrap()
-        .backup
-        .unwrap();
+    let second = save_workspace(
+        &env.dirs,
+        &env.show_path(),
+        &renamed("12:05:30"),
+        t + 330_000,
+    )
+    .unwrap()
+    .backup
+    .unwrap();
     assert_eq!(reload(&second).name, "12:05");
     let dir = openlab_engine::persist::backups_dir(&env.show_path()).unwrap();
     assert_eq!(names(&dir), vec![backup_file_name(t + 330_000)]);
@@ -418,13 +440,7 @@ fn writer_thread_saves_and_autosaves() {
 
     // A failing job reports on its own channel and the writer carries on.
     let bad = env.root.path().join("nope/x.openlab");
-    assert!(
-        writer
-            .save(ws.clone(), bad, 1, 3)
-            .recv()
-            .unwrap()
-            .is_err()
-    );
+    assert!(writer.save(ws.clone(), bad, 1, 3).recv().unwrap().is_err());
     assert!(
         writer
             .save(ws, env.show_path(), 2, 3)

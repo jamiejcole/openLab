@@ -632,6 +632,8 @@ struct Sig {
 
 #[derive(Default)]
 pub struct Voices {
+    /// The Timecode output override: Timecode voices sound nothing while set.
+    timecode_muted: bool,
     recs: HashMap<VoiceId, VoiceRec>,
     by_run: HashMap<RunId, VoiceId>,
     /// Old id of a re-keyed voice → (current id, the run it had).
@@ -1493,6 +1495,7 @@ impl Fades {
 /// frames, as that is past the fade-in's start) and the `crossfade` it takes over on
 /// (`Fade::NONE` for a start).
 fn voice_start(
+    muted: bool,
     env: &Env<'_>,
     cue: CueId,
     prepared: PreparedStream,
@@ -1515,7 +1518,7 @@ fn voice_start(
         if output >= patch_outputs.min(width) {
             return None;
         }
-        vs.gain = 1.0;
+        vs.gain = if muted { 0.0 } else { 1.0 };
         vs.cue_outputs.fill(1.0);
         vs.set_crosspoint(0, output, 1.0);
         return Some((Box::new(vs), handle));

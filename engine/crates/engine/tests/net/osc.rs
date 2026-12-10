@@ -1432,7 +1432,10 @@ async fn a_workspace_with_a_port_of_its_own_listens_there_and_the_app_port_goes_
     osc.sync_workspaces(&[(wid, own)]);
     let state = osc.workspace_state(wid, own);
     assert_eq!((state.port, state.open, state.error), (own, true, None));
-    assert_eq!(osc.workspace_ports(wid).map(|p| (p.udp, p.tcp)), Some((own, own)));
+    assert_eq!(
+        osc.workspace_ports(wid).map(|p| (p.udp, p.tcp)),
+        Some((own, own))
+    );
     // A GO on its own port reaches the workspace; one on the app-wide port still does.
     for port in [own, f.udp_port] {
         f.udp
@@ -1454,7 +1457,10 @@ async fn a_workspace_with_a_port_of_its_own_listens_there_and_the_app_port_goes_
     assert!(osc.workspace_ports(wid).is_none());
     guard("the workspace's port to close", async {
         loop {
-            if TcpStream::connect((Ipv4Addr::LOCALHOST, own)).await.is_err() {
+            if TcpStream::connect((Ipv4Addr::LOCALHOST, own))
+                .await
+                .is_err()
+            {
                 return;
             }
             tokio::task::yield_now().await;
@@ -1472,7 +1478,10 @@ async fn a_workspace_with_a_port_of_its_own_listens_there_and_the_app_port_goes_
 #[tokio::test]
 async fn a_workspace_port_in_use_is_reported_not_fatal_and_is_tried_again_when_freed() {
     let ws = test_workspace();
-    let (a, b) = (ws.id, openlab_core::WorkspaceId(uuid::Uuid::from_u128(0xb0b)));
+    let (a, b) = (
+        ws.id,
+        openlab_core::WorkspaceId(uuid::Uuid::from_u128(0xb0b)),
+    );
     let f = fixture(ws).await;
     let osc = f.server.osc_server().unwrap();
     let port = test_port(false).port;
@@ -1480,7 +1489,13 @@ async fn a_workspace_port_in_use_is_reported_not_fatal_and_is_tried_again_when_f
     assert!(osc.workspace_state(a, port).open);
     let state = osc.workspace_state(b, port);
     assert!(!state.open, "{state:?}");
-    assert!(state.error.as_deref().is_some_and(|e| e.contains("already in use")), "{state:?}");
+    assert!(
+        state
+            .error
+            .as_deref()
+            .is_some_and(|e| e.contains("already in use")),
+        "{state:?}"
+    );
     assert!(osc.workspace_ports(b).is_none());
     // The one that holds the port goes on working, and so does the app-wide listener.
     f.udp

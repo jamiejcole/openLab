@@ -40,13 +40,21 @@ final class AudioPreferencesModel {
     /// Seconds a workspace is left alone before it is autosaved (nil: not read yet).
     private(set) var autosaveInterval: UInt32?
     static let autosaveRange: ClosedRange<UInt32> = 5...600
+    /// How much the show log records (0 to 3; 0 the usual), and the window in which a repeated
+    /// OSC message is dropped, in milliseconds (nil: not read yet).
+    private(set) var logLevel: UInt8?
+    private(set) var duplicateOscMs: UInt32?
+    static let logLevels: ClosedRange<UInt8> = 0...3
+    static let duplicateRange: ClosedRange<UInt32> = 0...1000
 
     /// Reads the preferences (with `refresh`).
     func refreshPreferences() async {
         if case .success(let ok) = await client.send({ .request(id: $0, .preferences) }),
-            case .preferences(let autosave, _, _)? = ok.data
+            case .preferences(let autosave, let level, let duplicate)? = ok.data
         {
             autosaveInterval = autosave
+            logLevel = level
+            duplicateOscMs = duplicate
         }
     }
 
@@ -65,6 +73,39 @@ final class AudioPreferencesModel {
         let result = await client.send({
             .request(id: $0, .setPreferences(autosaveInterval: seconds, logLevel: nil, duplicateOscMs: nil))
         })
+        await refreshPreferences()
+        switch result {
+        case .success:
+            preferencesMessage = nil
+            return true
+        case .failure(let e):
+            preferencesMessage = e.detailText
+            return false
+        }
+    }
+
+    /// Sets the log level (the pop-up offers only 0 to 3).
+    @discardableResult
+    func setLogLevel(_ level: UInt8) async -> Bool {
+        await sendPreference(.setPreferences(autosaveInterval: nil, logLevel: level, duplicateOscMs: nil))
+    }
+
+    /// Sets the duplicate OSC message window to `text` milliseconds; false, with a message naming the
+    /// range, when it is not a whole number in range or the engine refuses.
+    @discardableResult
+    func setDuplicateOscMs(_ text: String) async -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespaces)
+        guard let ms = UInt32(trimmed), Self.duplicateRange.contains(ms) else {
+            preferencesMessage = String(
+                format: loc("prefs.general.duplicate.range"), Int(Self.duplicateRange.lowerBound),
+                Int(Self.duplicateRange.upperBound))
+            return false
+        }
+        return await sendPreference(.setPreferences(autosaveInterval: nil, logLevel: nil, duplicateOscMs: ms))
+    }
+
+    private func sendPreference(_ request: Request) async -> Bool {
+        let result = await client.send({ .request(id: $0, request) })
         await refreshPreferences()
         switch result {
         case .success:

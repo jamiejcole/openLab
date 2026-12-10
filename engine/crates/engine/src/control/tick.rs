@@ -374,6 +374,10 @@ impl DocCx<'_> {
         self.picture_failures(now);
         self.flush_media(now);
         let mut fx = Effects::default();
+        let muted = self.eng.timecode_disabled();
+        self.doc
+            .voices
+            .set_timecode_muted(self.doc.model.ws(), muted, now, &mut fx);
         // The mixer's events of this doc's voices, routed here by the engine this wake.
         let mut events = std::mem::take(&mut self.doc.events);
         for e in events.drain(..) {

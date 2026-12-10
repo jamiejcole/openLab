@@ -34,6 +34,7 @@ extension WorkspaceSettingsWindowController {
             (backupAutoCheck, "settings-backup-automatically", #selector(switchClicked(_:))),
             (backupBeforeCheck, "settings-backup-before-saving", #selector(switchClicked(_:))),
             (rotateCheck, "settings-rotate-backups", #selector(switchClicked(_:))),
+            (activeTopCheck, "settings-active-cues-newest-top", #selector(switchClicked(_:))),
         ]
         for (box, id, action) in boxes {
             box.setAX(id)
@@ -107,6 +108,7 @@ extension WorkspaceSettingsWindowController {
             button.action = #selector(rowSizeClicked(_:))
         }
         grid.addRow(with: [label("settings.general.rowSize"), sizes])
+        grid.addRow(with: [activeTopCheck])
         // A rule and the note run the whole width: their cells are merged once every column exists.
         let notes = [backupAutoNote, rotateNote]
         for row in rules + notes + [noteRow, openNote, openLine, closeLine] {
@@ -135,6 +137,7 @@ extension WorkspaceSettingsWindowController {
         case backupAutoCheck: return .backupAutomatically
         case backupBeforeCheck: return .backupBeforeSaving
         case rotateCheck: return .rotateBackups
+        case activeTopCheck: return .activeCuesNewestTop
         default: return nil
         }
     }
@@ -144,6 +147,7 @@ extension WorkspaceSettingsWindowController {
             (keyUpCheck, WorkspaceSwitch.goNeedsKeyUp), (autoNumberCheck, .autoNumberNewCues),
             (lockPlayheadCheck, .lockPlayhead), (autosaveCheck, .autosave), (backupAutoCheck, .backupAutomatically),
             (backupBeforeCheck, .backupBeforeSaving), (rotateCheck, .rotateBackups),
+            (activeTopCheck, .activeCuesNewestTop),
         ] {
             let on = model.isOn(item)
             drawBox(box, on)
