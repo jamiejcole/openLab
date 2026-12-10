@@ -5429,3 +5429,22 @@ fn a_cue_template_refuses_a_relative_file() {
     assert!(History::new().execute(&mut ws, set_template("audio", Some(relative))).is_err());
     assert!(ws.settings.cue_templates.is_empty());
 }
+
+/// A template may point at a cue of the workspace (a Fade template aimed at it); the other types'
+/// templates are untouched. A cue that is gone is no refusal, as for a real cue: the app starts
+/// the new cue with no target then.
+#[test]
+fn a_cue_template_may_target_a_cue_of_the_workspace() {
+    let mut ws = workspace(vec![audio_at(1, 0.0, 0.0), memo(2)]);
+    let mut history = History::new();
+    history
+        .execute(&mut ws, set_template("fade", Some(template_of(fade(1), 901))))
+        .unwrap();
+    assert!(matches!(
+        &ws.settings.cue_templates["fade"].kind,
+        CueKind::Fade { target, .. } if *target == Some(cue_id(1))
+    ));
+    assert_eq!(ws.settings.cue_templates.len(), 1, "no other type has a template");
+    let loaded = load_show(&save_show(&ws).unwrap()).unwrap();
+    assert_eq!(loaded.workspace.settings.cue_templates, ws.settings.cue_templates);
+}

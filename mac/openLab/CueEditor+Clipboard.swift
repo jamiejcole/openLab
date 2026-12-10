@@ -109,7 +109,7 @@ extension CueEditor {
             }
             kind.set("media", .string(Self.mediaPath(url)))
             cue.set("kind", kind)
-            // No name: the cue follows its file, so a renamed file shows at once.
+            // The template's name, if it has one; else none, so the cue follows its file and a renamed file shows at once.
             commands.append(.addCue(cue, list: list, parent: parent, index: index + n))
             ids.append(id)
         }

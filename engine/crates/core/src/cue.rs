@@ -1069,8 +1069,7 @@ pub enum CueKind {
     },
 }
 
-/// The cue types, by the `type` tag they carry in a file, in the order a cue type list shows them
-/// (the keys a workspace's cue templates may have).
+/// The cue types, by the `type` tag they carry in a file (the keys a workspace's cue templates may have).
 pub const CUE_TYPES: [&str; 19] = [
     "audio", "video", "text", "timecode", "group", "memo", "wait", "fade", "start", "stop", "pause",
     "load", "reset", "devamp", "go_to", "target", "arm", "disarm", "network",
