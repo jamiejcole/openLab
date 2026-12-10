@@ -2,7 +2,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # Checks a built openLab.app: app, engine and stage host are universal (arm64 + x86_64), every slice targets
 # macOS 12.0, the bundle's and the stage host helper's signatures are valid, the app cannot start the test
-# engine, the engine has no virtual audio device and links no GUI framework, and neither engine nor stage
+# engine, the engine has no virtual audio device and links no GUI framework, show files are declared as data
+# with a document icon (not JSON or text), and neither engine nor stage
 # host takes test-only displays.
 set -euo pipefail
 
@@ -51,6 +52,20 @@ if [ "$ext" != "openlab" ] || [ "$doc" != "dev.openlab.show" ]; then
     echo "error: $app does not declare .openlab show files as its documents" >&2
     exit 1
 fi
+# A show file is plain data to the system, never JSON or text: Quick Look then shows its icon and
+# name, not its JSON as code. Its document icon is the one the system makes from the app's.
+conforms=$(/usr/libexec/PlistBuddy -c "Print :UTExportedTypeDeclarations:0:UTTypeConformsTo" "$app/Contents/Info.plist" 2>/dev/null || true)
+if ! grep -q -x '[[:space:]]*public\.data' <<<"$conforms" \
+    || grep -q -E -x '[[:space:]]*public\.(json|text|plain-text|source-code)' <<<"$conforms"; then
+    echo "error: $app declares show files as JSON or text, or not as data: $conforms" >&2
+    exit 1
+fi
+generated=$(/usr/libexec/PlistBuddy -c "Print :CFBundleDocumentTypes:0:CFBundleTypeIconSystemGenerated" "$app/Contents/Info.plist" 2>/dev/null || true)
+if [ "$generated" != 1 ] && [ "$generated" != true ]; then
+    echo "error: $app gives show files no document icon" >&2
+    exit 1
+fi
+
 support=$(mktemp -d)
 set +e
 "$engine" --virtual-device stepped --app-support "$support" --watch-stdin </dev/null >/dev/null 2>&1
