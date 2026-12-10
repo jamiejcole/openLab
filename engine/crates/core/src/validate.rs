@@ -324,6 +324,11 @@ fn field_words(field: &str) -> (String, bool) {
         "levels.crosspoints" | "crosspoints" => ("crosspoint levels", true),
         "levels.crosspoints.db" | "crosspoints.db" => ("crosspoint level", false),
         "levels.gangs" => ("gangs", true),
+        "levels.input_db" => ("input levels", true),
+        "levels.input_db.db" => ("input level", false),
+        "levels.trim_db" => ("main trim", false),
+        "levels.output_trim_db" => ("output trims", true),
+        "levels.output_trim_db.db" => ("output trim", false),
         "device_outputs" => ("device output settings", true),
         "device_outputs.level_db" => ("device output level", false),
         "curve" => ("fade curve", false),
@@ -1895,6 +1900,20 @@ impl Checker {
         levels.gangs.retain(|gang| !gang.is_empty());
         self.count(id, "levels.gangs", dropped);
         self.duplicates(id, "levels.gangs", duplicates);
+        // Input levels and trims are levels like the rest: within the same range and limits.
+        let extra = levels.input_db.len().saturating_sub(MAX_CHANNELS as usize);
+        levels.input_db.truncate(MAX_CHANNELS as usize);
+        self.count(id, "levels.input_db", extra);
+        for db in &mut levels.input_db {
+            self.level(id, "levels.input_db.db", db);
+        }
+        self.level(id, "levels.trim_db", &mut levels.trim_db);
+        let extra = levels.output_trim_db.len().saturating_sub(max);
+        levels.output_trim_db.truncate(max);
+        self.count(id, "levels.output_trim_db", extra);
+        for db in &mut levels.output_trim_db {
+            self.level(id, "levels.output_trim_db.db", db);
+        }
     }
 
     /// A target type the file names that openLab has not (an audio map's, or garbage): a cue.

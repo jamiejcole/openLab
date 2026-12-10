@@ -51,6 +51,12 @@ fn no_allocation_across_a_busy_voice_lifecycle() {
         if id % 3 == 0 {
             v.crossfade = Fade::new(120, Curve::Linear);
         }
+        // Trims and input levels given with the start; others ramp below.
+        if id % 5 == 2 {
+            v.trim = 0.5;
+            v.output_trims = vec![1.0, 0.25];
+            v.inputs = vec![0.7];
+        }
         // A table with a loop inside its fade-out, the fade replayed by file frame each pass,
         // and a last slice whose end moves while it plays (the fade-out glides to the new end).
         if id % 6 == 1 {
@@ -102,6 +108,24 @@ fn no_allocation_across_a_busy_voice_lifecycle() {
                 target: GainTarget::Master,
                 gain: 0.7,
                 fade: Fade::NONE,
+            },
+        );
+        let plain = [
+            GainTarget::Trim,
+            GainTarget::CueOutputTrim((id % 8) as u16),
+            GainTarget::Input((id % 2) as u16),
+        ];
+        ctl.send(
+            650 + id,
+            CommandKind::Ramp {
+                voice: VoiceId(id),
+                target: plain[id as usize % 3],
+                gain: 0.6,
+                fade: if id % 2 == 0 {
+                    Fade::new(300, curves[id as usize % 5])
+                } else {
+                    Fade::NONE
+                },
             },
         );
         let fade = if id % 2 == 0 {
@@ -184,6 +208,11 @@ fn no_allocation_across_pause_and_resume() {
         if id % 2 == 0 {
             v.play_frames = Some(5000);
             v.fade_out = Fade::new(400, Curve::SCurve);
+        } else {
+            // A paused voice's tails are heard through its trims and input levels.
+            v.trim = 0.5;
+            v.output_trims = vec![0.5, 1.0];
+            v.inputs = vec![1.0, 0.5];
         }
         send_start(&mut ctl, id * 3, v);
         let fade = Fade::new(700, Curve::Exponential);
@@ -204,6 +233,15 @@ fn no_allocation_across_pause_and_resume() {
                 target: GainTarget::CueOutput(1),
                 gain: 0.5,
                 fade: Fade::NONE,
+            },
+        );
+        ctl.send(
+            950,
+            CommandKind::Ramp {
+                voice: VoiceId(id),
+                target: GainTarget::CueOutputTrim(0),
+                gain: 0.25,
+                fade: Fade::new(100, Curve::Linear),
             },
         );
         match id % 4 {

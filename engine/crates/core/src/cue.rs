@@ -741,6 +741,37 @@ pub struct CueLevels {
     pub crosspoints: Vec<Crosspoint>,
     /// Sets of cue output indices whose levels move together.
     pub gangs: Vec<Vec<u32>>,
+    /// The level of each file channel (`input_db[i]` for channel `i`) going into the routing
+    /// matrix, before its crosspoints. At most [`MAX_CHANNELS`]; a channel not listed is at 0 dB.
+    /// A Fade cue's crosspoints leave it alone. Absent in a file: none listed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub input_db: Vec<f64>,
+    /// The cue's trim: a level applied after its levels and every Fade cue's change to them, so
+    /// no Fade, OSC or other automation moves it (QLab 5's Trim tab). Absent in a file: 0 dB.
+    #[serde(default, skip_serializing_if = "is_unity")]
+    pub trim_db: f64,
+    /// Each cue output's trim (`output_trim_db[o]` for output `o`), applied as [`Self::trim_db`]
+    /// is. At most [`MAX_CUE_OUTPUTS`]; an output not listed is at 0 dB, and entries past the
+    /// patch's outputs are kept. Absent in a file: none listed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub output_trim_db: Vec<f64>,
+}
+
+/// A trim of 0 dB, which the file leaves out.
+fn is_unity(db: &f64) -> bool {
+    *db == 0.0
+}
+
+impl CueLevels {
+    /// Every level it holds, to change: main, outputs, crosspoints, inputs and trims.
+    pub fn each_level_mut(&mut self, mut f: impl FnMut(&mut f64)) {
+        f(&mut self.master_db);
+        self.outputs.iter_mut().for_each(|o| f(&mut o.db));
+        self.crosspoints.iter_mut().for_each(|c| f(&mut c.db));
+        self.input_db.iter_mut().for_each(&mut f);
+        f(&mut self.trim_db);
+        self.output_trim_db.iter_mut().for_each(&mut f);
+    }
 }
 
 impl CueKind {
@@ -759,9 +790,7 @@ impl CueKind {
         match self {
             Self::Audio { .. } | Self::Video { .. } => {
                 if let Some(levels) = self.levels_mut() {
-                    set(&mut levels.master_db);
-                    levels.outputs.iter_mut().for_each(|o| set(&mut o.db));
-                    levels.crosspoints.iter_mut().for_each(|c| set(&mut c.db));
+                    levels.each_level_mut(&mut set);
                 }
             }
             Self::Fade {
@@ -920,7 +949,7 @@ pub enum CueKind {
         slices: Vec<SliceMarker>,
         /// How the slice after the last marker plays.
         last_slice_play_count: PlayCount,
-        levels: CueLevels,
+        levels: Box<CueLevels>,
         /// Decode the whole file into memory when loaded (AUD-05).
         preload: bool,
     },

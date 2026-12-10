@@ -330,6 +330,12 @@ pub(super) struct Voice {
     pub(super) cue_out: Vec<Param>,
     /// Row-major `[input][cue output]`, a row per input as wide as `cue_out`.
     pub(super) xp: Vec<Param>,
+    /// See [`GainTarget::Input`]: one per input channel the mixer allows.
+    pub(super) in_gain: Vec<Param>,
+    /// See [`GainTarget::Trim`].
+    pub(super) trim: Param,
+    /// See [`GainTarget::CueOutputTrim`]: one per cue output of the mixer.
+    pub(super) out_trim: Vec<Param>,
     /// The cue outputs the voice uses: its start's, raised by a ramp naming a later one. Only
     /// these are rendered and metered.
     pub(super) width: usize,
@@ -424,6 +430,9 @@ impl Voice {
             stop_end: None,
             cue_out: vec![Param::new(0.0); outputs],
             xp: vec![Param::new(0.0); max_channels * outputs],
+            in_gain: vec![Param::new(1.0); max_channels],
+            trim: Param::new(1.0),
+            out_trim: vec![Param::new(1.0); outputs],
             width: 0,
             used: 0,
             input: vec![0.0; max_channels * block],
@@ -703,8 +712,18 @@ impl Voice {
                 p.set(given.get(o).map_or(0.0, |g| sanitize_gain(*g)));
             }
         }
+        // Trims and input levels are 1.0 unless the start says otherwise. Output trims are kept
+        // past the width (a ramp may widen the voice to them), so they count as used.
+        let trims = s.output_trims.len().min(outs);
+        for (o, p) in self.out_trim.iter_mut().enumerate().take(reset.max(trims)) {
+            p.set(s.output_trims.get(o).map_or(1.0, |g| sanitize_gain(*g)));
+        }
+        self.trim.set(sanitize_gain(s.trim));
+        for (i, p) in self.in_gain.iter_mut().enumerate() {
+            p.set(s.inputs.get(i).map_or(1.0, |g| sanitize_gain(*g)));
+        }
         self.width = width;
-        self.used = width;
+        self.used = width.max(trims);
         meters.widen(self.slot, width);
         self.fresh = true;
         self.underrunning = false;
@@ -771,6 +790,15 @@ impl Voice {
             else {
                 return;
             };
+            // `own_shape` only looks for slots that levels follow: a trim or input level never
+            // takes one.
+            let shape = if target.is_plain() { None } else { shape };
+            // A trim of an output the voice does not render yet is not heard: it is set at once
+            // rather than held part way until a ramp widens the voice to it.
+            let frames = match target {
+                GainTarget::CueOutputTrim(o) if usize::from(o) >= self.width => 0,
+                _ => frames,
+            };
             if let Some(p) = self.param_mut(target) {
                 p.ramp_shaped(from, gain, frames, curve, shape);
             }
@@ -792,6 +820,12 @@ impl Voice {
                 }
                 self.xp.get(i * outs + o)
             }
+            GainTarget::Input(i) => {
+                let i = usize::from(i);
+                (i < self.channels).then(|| self.in_gain.get(i)).flatten()
+            }
+            GainTarget::Trim => Some(&self.trim),
+            GainTarget::CueOutputTrim(o) => self.out_trim.get(usize::from(o)),
         }
     }
 
@@ -804,6 +838,24 @@ impl Voice {
             GainTarget::DuckCap => return Some(&mut self.duck_cap),
             // Not a `Param`: `ramp_gain` moves it.
             GainTarget::Duck => return None,
+            GainTarget::Input(i) => {
+                let i = usize::from(i);
+                return if i < self.channels {
+                    self.in_gain.get_mut(i)
+                } else {
+                    None
+                };
+            }
+            GainTarget::Trim => return Some(&mut self.trim),
+            // A trim alone plays nothing, so it does not widen the voice; the next start resets
+            // it.
+            GainTarget::CueOutputTrim(o) => {
+                let o = usize::from(o);
+                if o < outs {
+                    self.used = self.used.max(o + 1);
+                }
+                return self.out_trim.get_mut(o);
+            }
             GainTarget::CueOutput(o) => usize::from(o),
             GainTarget::Crosspoint { input, output } => {
                 if usize::from(input) >= self.channels {
@@ -820,7 +872,7 @@ impl Voice {
         match target {
             GainTarget::CueOutput(_) => self.cue_out.get_mut(o),
             GainTarget::Crosspoint { input, .. } => self.xp.get_mut(usize::from(input) * outs + o),
-            GainTarget::Master | GainTarget::Duck | GainTarget::DuckCap => None,
+            _ => None,
         }
     }
 

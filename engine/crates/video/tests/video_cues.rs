@@ -4601,6 +4601,9 @@ fn straight_levels() -> CueLevels {
         outputs: vec![out; 2],
         crosspoints: vec![to(0, 0), to(1, 1)],
         gangs: vec![],
+        input_db: vec![],
+        trim_db: 0.0,
+        output_trim_db: vec![],
     }
 }
 

@@ -5,6 +5,7 @@
 
 use std::sync::atomic::Ordering;
 
+use crate::gain::Param;
 use crate::meter::track_all;
 
 use super::voice::{Move, ReadOutcome, Target, Voice};
@@ -300,6 +301,10 @@ fn render_voice(
         v.stop.fill(tmp, shapes);
         vg.iter_mut().zip(tmp.iter()).for_each(|(g, t)| *g *= t);
     }
+    if !is_unity(&v.trim) {
+        v.trim.fill(tmp, shapes);
+        vg.iter_mut().zip(tmp.iter()).for_each(|(g, t)| *g *= t);
+    }
     // The declick acts on the input, so the tails it crossfades with share the voice's gains.
     if v.declick.is_ramping() || v.declick.current() != 1.0 {
         v.declick.fill(tmp, shapes);
@@ -340,9 +345,33 @@ fn render_voice(
         }
         *xdone += xn;
     }
+    // Each channel's input level, before the crosspoints (kept tails included: they share the
+    // gains that move).
+    let Voice {
+        input,
+        in_gain,
+        channels,
+        ..
+    } = v;
+    for (inp, p) in input
+        .chunks_mut(block)
+        .zip(in_gain.iter_mut())
+        .take(*channels)
+    {
+        if is_unity(p) {
+            continue;
+        }
+        if let Some(g) = p.steady() {
+            inp.iter_mut().take(len).for_each(|x| *x *= g);
+        } else {
+            p.fill(tmp, shapes);
+            inp.iter_mut().zip(tmp.iter()).for_each(|(x, g)| *x *= g);
+        }
+    }
 
     let Voice {
         cue_out,
+        out_trim,
         xp,
         input,
         channels,
@@ -353,10 +382,16 @@ fn render_voice(
     } = v;
     let own = &**fade_shapes;
     let (outs, ch) = (cue_out.len(), *channels);
-    for (o, co) in cue_out.iter_mut().enumerate().take(*width) {
+    for ((o, co), tr) in cue_out
+        .iter_mut()
+        .enumerate()
+        .zip(out_trim.iter_mut())
+        .take(*width)
+    {
         let audible = (0..ch).any(|i| xp.get(i * outs + o).is_some_and(|p| !p.is_silent()));
-        if !audible || co.is_silent() {
+        if !audible || co.is_silent() || tr.is_silent() {
             co.advance(len);
+            tr.advance(len);
             xp.iter_mut()
                 .skip(o)
                 .step_by(outs)
@@ -370,6 +405,16 @@ fn render_voice(
             None => {
                 co.fill_own(og, shapes, own);
                 og.iter_mut().zip(vg.iter()).for_each(|(g, v)| *g *= v);
+            }
+        }
+        // The output's trim comes after its level; `tmp` is free until the crosspoints.
+        if !is_unity(tr) {
+            match tr.steady() {
+                Some(t) => og.iter_mut().for_each(|g| *g *= t),
+                None => {
+                    tr.fill(tmp, shapes);
+                    og.iter_mut().zip(tmp.iter()).for_each(|(g, t)| *g *= t);
+                }
             }
         }
         let Some(bo) = bus.get_mut(o * block..o * block + len) else {
@@ -469,7 +514,7 @@ fn render_tail(
     } else {
         m * d
     };
-    let g = ducked * v.stop.current();
+    let g = ducked * v.stop.current() * v.trim.current();
     if let Some(vg) = s.vgain.get_mut(..n) {
         v.tail_gain(p, p.done, got, g * v.declick.current(), vg);
         mix_frozen(v, false, got, n, block, bus, s);
@@ -512,7 +557,9 @@ fn mix_frozen(
     let shapes = &mut s.shapes;
     let Voice {
         cue_out,
+        out_trim,
         xp,
+        in_gain,
         input,
         xbuf,
         xstride,
@@ -531,7 +578,7 @@ fn mix_frozen(
     };
     let (outs, ch) = (cue_out.len(), *channels);
     for (o, co) in cue_out.iter().enumerate().take(*width) {
-        let co = co.current_own(shapes, own);
+        let co = co.current_own(shapes, own) * out_trim.get(o).map_or(1.0, Param::current);
         // As in `render_voice`: an output nothing reaches costs nothing (Pause All on many
         // voices × outputs renders every tail in one block).
         if co == 0.0
@@ -553,6 +600,7 @@ fn mix_frozen(
             let g = xp
                 .get(i * outs + o)
                 .map_or(0.0, |x| x.current_own(shapes, own))
+                * in_gain.get(i).map_or(1.0, Param::current)
                 * co;
             if g == 0.0 {
                 XGain::Skip
@@ -565,6 +613,12 @@ fn mix_frozen(
             s.metered += acc.len() as u64;
         }
     }
+}
+
+/// A gain at exactly 1.0 and not moving: multiplying by it changes nothing, so it is skipped
+/// (an untrimmed voice pays nothing for its trims and input levels).
+fn is_unity(p: &Param) -> bool {
+    p.steady() == Some(1.0)
 }
 
 /// Zeroes the first `len` frames of each `block`-frame channel of `bus`.

@@ -84,12 +84,15 @@ pub fn audio() -> CueKind {
         fade_out: no_fade(),
         slices: vec![],
         last_slice_play_count: 1.into(),
-        levels: CueLevels {
+        levels: Box::new(CueLevels {
             master_db: 0.0,
             outputs: vec![out(0.0), out(0.0)],
             crosspoints: vec![],
             gangs: vec![],
-        },
+            input_db: vec![],
+            trim_db: 0.0,
+            output_trim_db: vec![],
+        }),
         preload: false,
     }
 }

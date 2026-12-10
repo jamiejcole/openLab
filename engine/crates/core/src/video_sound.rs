@@ -37,6 +37,9 @@ impl Default for VideoSound {
                 outputs: Vec::new(),
                 crosspoints: Vec::new(),
                 gangs: Vec::new(),
+                input_db: Vec::new(),
+                trim_db: 0.0,
+                output_trim_db: Vec::new(),
             },
             audio_track: 0,
         }

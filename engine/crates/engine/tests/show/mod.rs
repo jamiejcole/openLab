@@ -98,7 +98,7 @@ pub fn audio(n: u128, path: &Path, out: u32) -> Cue {
             },
             slices: vec![],
             last_slice_play_count: 1.into(),
-            levels: CueLevels {
+            levels: Box::new(CueLevels {
                 master_db: 0.0,
                 outputs: vec![
                     CueOutput {
@@ -114,7 +114,10 @@ pub fn audio(n: u128, path: &Path, out: u32) -> Cue {
                     mute: false,
                 }],
                 gangs: vec![],
-            },
+                input_db: vec![],
+                trim_db: 0.0,
+                output_trim_db: vec![],
+            }),
             preload: false,
         },
     )

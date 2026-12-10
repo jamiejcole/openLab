@@ -1071,6 +1071,9 @@ fn initial_gain(vs: &VoiceStart, target: GainTarget) -> f32 {
                 .copied()
                 .unwrap_or(0.0)
         }
+        GainTarget::Input(i) => vs.inputs.get(usize::from(i)).copied().unwrap_or(1.0),
+        GainTarget::Trim => vs.trim,
+        GainTarget::CueOutputTrim(o) => vs.output_trims.get(usize::from(o)).copied().unwrap_or(1.0),
     }
 }
 
@@ -1265,6 +1268,9 @@ fn target(p: LevelParam) -> Option<GainTarget> {
             input: clamp(input),
             output: clamp(output),
         },
+        LevelParam::Input(i) => GainTarget::Input(clamp(i)),
+        LevelParam::Trim => GainTarget::Trim,
+        LevelParam::OutputTrim(o) => GainTarget::CueOutputTrim(clamp(o)),
         LevelParam::Picture(_) => return None,
     })
 }
@@ -1332,6 +1338,9 @@ static NO_LEVELS: CueLevels = CueLevels {
     outputs: Vec::new(),
     crosspoints: Vec::new(),
     gangs: Vec::new(),
+    input_db: Vec::new(),
+    trim_db: 0.0,
+    output_trim_db: Vec::new(),
 };
 static NO_FADE: FadeSpec = FadeSpec {
     duration: 0.0,
@@ -1536,6 +1545,20 @@ fn voice_start(
             vs.set_crosspoint(input, output, db_to_gain(xp.db));
         }
     }
+    // Input levels and trims as the model holds them; a trim is kept for an output past the
+    // patch's (heard if the patch grows).
+    let channels = usize::from(vs.channels);
+    vs.inputs = levels
+        .input_db
+        .iter()
+        .take(channels)
+        .map(|db| db_to_gain(*db))
+        .collect();
+    vs.trim = db_to_gain(levels.trim_db);
+    vs.output_trims = (levels.output_trim_db.iter())
+        .take(env.cue_outputs.max(1))
+        .map(|db| db_to_gain(*db))
+        .collect();
     vs.fade_in = fades.fade_in;
     vs.fade_out = fades.fade_out;
     vs.envelope = FadeEnvelope {

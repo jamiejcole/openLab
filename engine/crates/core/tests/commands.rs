@@ -3359,6 +3359,117 @@ fn a_bad_duck_level_or_time_is_refused_by_a_command_and_a_paste_and_repaired_on_
             }));
 }
 
+/// Trims and input levels are levels: -inf to +12 dB within the workspace's limits, on every
+/// path. An edit, an add and a paste refuse one out of range; a file has it clamped with a
+/// warning naming it; a good one is kept by save, load, undo and redo.
+#[test]
+fn trims_and_input_levels_out_of_range_are_refused_by_an_edit_and_a_paste_and_clamped_on_load() {
+    let mut ws = workspace(vec![sound(1)]);
+    let with = |edit: &dyn Fn(&mut CueLevels)| {
+        let mut kind = sound(1).kind;
+        if let Some(levels) = kind.levels_mut() {
+            edit(levels);
+        }
+        kind
+    };
+    let fields = |kind: &CueKind| {
+        let mut value = serde_json::Map::new();
+        value.insert(
+            "levels".into(),
+            serde_json::to_value(kind.levels().unwrap()).unwrap(),
+        );
+        value
+    };
+    type Edit = fn(&mut CueLevels);
+    let bad: [(Edit, &str); 4] = [
+        (|l| l.trim_db = 50.0, "levels.trim_db"),
+        (
+            |l| l.output_trim_db = vec![0.0, 13.0],
+            "levels.output_trim_db.db",
+        ),
+        (|l| l.input_db = vec![12.5], "levels.input_db.db"),
+        (|l| l.input_db = vec![0.0; 65], "levels.input_db"),
+    ];
+    for (edit, field) in bad {
+        let kind = with(&edit);
+        let CommandError::InvalidCue(issues) = refused(
+            &mut ws,
+            set(
+                1,
+                CueProperty::KindFields {
+                    value: fields(&kind),
+                },
+            ),
+        ) else {
+            panic!("{field}: not refused as invalid");
+        };
+        assert!(
+            issues.iter().any(|i| match i.kind {
+                IssueKind::InvalidLevel { field: f }
+                | IssueKind::IndexOutOfRange { field: f, .. } => f == field,
+                _ => false,
+            }),
+            "{field}: {issues:?}"
+        );
+        let mut pasted = sound(2);
+        pasted.kind = kind.clone();
+        refused(
+            &mut ws,
+            Command::Paste {
+                at: pos(None, 1),
+                cues: vec![pasted.clone()],
+            },
+        );
+        refused(&mut ws, add(pos(None, 1), pasted));
+    }
+    let good = with(&|l| {
+        l.trim_db = -6.0;
+        l.output_trim_db = vec![SILENCE_DB, 12.0, 0.0];
+        l.input_db = vec![-12.0, 3.0];
+    });
+    round_trip(
+        &mut ws,
+        set(
+            1,
+            CueProperty::KindFields {
+                value: fields(&good),
+            },
+        ),
+    );
+    let loaded = load_show(&save_show(&ws).unwrap()).unwrap();
+    assert_eq!(loaded.workspace, ws);
+    assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
+    // Hand-edited out of range: clamped to the maximum with one warning each.
+    let mut hand = sound(1);
+    hand.kind = with(&|l| {
+        l.trim_db = 50.0;
+        l.output_trim_db = vec![40.0];
+        l.input_db = vec![30.0];
+    });
+    let loaded = load_show(&show_text(&workspace(vec![hand]))).unwrap();
+    let levels = loaded.workspace.cue_lists[0].cues[0].kind.levels().unwrap();
+    assert_eq!(
+        (
+            levels.trim_db,
+            levels.output_trim_db.clone(),
+            levels.input_db.clone()
+        ),
+        (MAX_DB, vec![MAX_DB], vec![MAX_DB])
+    );
+    for field in [
+        "levels.trim_db",
+        "levels.output_trim_db.db",
+        "levels.input_db.db",
+    ] {
+        assert!(
+            loaded.warnings.iter().any(|w| w.cue_id == Some(cue_id(1))
+                && w.kind == IssueKind::InvalidLevel { field }),
+            "{field}: {:?}",
+            loaded.warnings
+        );
+    }
+}
+
 #[test]
 fn a_fade_curve_it_may_not_hold_is_refused_by_an_edit_an_add_and_a_paste() {
     let mut ws = workspace(vec![sound(1), cue(2, fade(1))]);

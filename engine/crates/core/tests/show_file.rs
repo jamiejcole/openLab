@@ -31,7 +31,7 @@ const V0_EXAMPLE: &str = include_str!("../../../fixtures/show/v0-example.openlab
 
 /// The current example as an older fixture migrates to: the same show without its stages,
 /// Video cues and Target cue, with every cue output unnamed, no patch crosspoints or device-output levels
-/// and no Fade or Reset aimed at a patch, which only the current version's example has (optional
+/// no input levels or trims and no Fade or Reset aimed at a patch, which only the current version's example has (optional
 /// keys and a new cue kind; no migration adds them), and its Fade on the curve its older curve
 /// name (logarithmic) becomes.
 fn example_older() -> Workspace {
@@ -47,6 +47,11 @@ fn example_older() -> Workspace {
             *curve = FadeCueCurve::like(FadeCurve::Logarithmic);
             **geometry = FadeGeometry::default();
             **path = FadePath::default();
+        }
+        if let Some(levels) = cue.kind.levels_mut() {
+            levels.input_db.clear();
+            levels.trim_db = 0.0;
+            levels.output_trim_db.clear();
         }
         match &mut cue.kind {
             CueKind::Fade { patch_levels, .. } => **patch_levels = PatchFadeLevels::default(),
@@ -1214,13 +1219,21 @@ fn audio_kind() -> impl Strategy<Value = CueKind> {
         outputs,
         vec(crosspoint(), 0..3),
         vec(vec(index(), 0..3), 0..2),
+        (vec(level(), 0..3), level(), vec(level(), 0..3)),
     )
-        .prop_map(|(master_db, outputs, crosspoints, gangs)| CueLevels {
-            master_db,
-            outputs,
-            crosspoints,
-            gangs,
-        });
+        .prop_map(
+            |(master_db, outputs, crosspoints, gangs, (input_db, trim_db, output_trim_db))| {
+                CueLevels {
+                    master_db,
+                    outputs,
+                    crosspoints,
+                    gangs,
+                    input_db,
+                    trim_db,
+                    output_trim_db,
+                }
+            },
+        );
     let slices = vec(
         (time(), play_count()).prop_map(|(time, play_count)| SliceMarker { time, play_count }),
         0..4,
@@ -1258,7 +1271,7 @@ fn audio_kind() -> impl Strategy<Value = CueKind> {
                     fade_out,
                     slices,
                     last_slice_play_count: last,
-                    levels,
+                    levels: Box::new(levels),
                     preload,
                 }
             },
