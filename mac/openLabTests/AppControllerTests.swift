@@ -917,6 +917,42 @@ final class AppControllerTests: XCTestCase {
         }
     }
 
+    /// Flow: the cue list focused, `>` opens every group and `<` closes every group, the selection and the
+    /// playhead where they were; Show Mode keeps both keys; a field being typed in takes the character.
+    func testFlowGreaterAndLessThanKeysOpenAndCloseEveryGroup() async throws {
+        let doc = try await openShow(withHotkeys: "{}")
+        keyDoc = doc
+        let wc = try XCTUnwrap(app.windows[doc])
+        let window = try XCTUnwrap(wc.window)
+        app.keyWindow = { window }
+        let list = wc.cueList
+        let group = try XCTUnwrap(list.roots.first { $0.isGroup })
+        let child = try XCTUnwrap(group.children.first)
+        XCTAssertTrue(window.makeFirstResponder(list.outlineView))
+        func open() -> Bool { list.outlineView.isItemExpanded(group) }
+        list.outlineView.collapseItem(group)
+        list.select([group.id])
+        let head = wc.store.engineHeads[list.listID ?? ""]
+        for mode in [false, true] {
+            wc.setShowMode(mode)
+            let greater = try keyEvent(">", .shift)
+            XCTAssertNil(app.handleKeyDown(greater), "> is taken")
+            XCTAssertTrue(open(), "> opens the group (Show Mode \(mode))")
+            XCTAssertGreaterThanOrEqual(list.outlineView.row(forItem: child), 0, "its children's rows appear")
+            XCTAssertNil(app.handleKeyDown(try keyEvent("<", .shift)))
+            XCTAssertFalse(open(), "< closes it")
+            XCTAssertLessThan(list.outlineView.row(forItem: child), 0)
+        }
+        XCTAssertEqual(list.selectedIDs(), [group.id], "the selection is where it was")
+        XCTAssertEqual(wc.store.engineHeads[list.listID ?? ""], head, "the playhead is where it was")
+        // Typing in a field: the character is the field's.
+        wc.setShowMode(false)
+        XCTAssertTrue(window.makeFirstResponder(wc.inspector.notesView))
+        let typed = try keyEvent(">", .shift)
+        XCTAssertTrue(app.handleKeyDown(typed) === typed)
+        XCTAssertFalse(open())
+    }
+
     func testEscStaysPanicNotStopAll() async throws {
         keyDoc = "1"
         _ = app.handleKeyDown(try escEvent())

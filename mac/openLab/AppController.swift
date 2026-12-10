@@ -346,7 +346,20 @@ final class AppController {
         }
         if swallowsDisabledMenuChord(chord) { return nil }
         if fireCueHotkeys(chord, event: event) { return nil }
-        return listWindowKey && moveBySequenceKey(chord, event: event) ? nil : event
+        if listWindowKey, moveBySequenceKey(chord, event: event) || expandCollapseKey(chord, event: event) {
+            return nil
+        }
+        return event
+    }
+
+    /// `>` opens and `<` closes every group of the list (QLab 5 manual p. 73), with the list focused and no
+    /// text being typed; viewing only, so Show Mode keeps it.
+    private func expandCollapseKey(_ chord: KeyChord, event: NSEvent) -> Bool {
+        guard chord.key == ">" || chord.key == "<", chord.modifiers.subtracting(.shift).isEmpty, !event.isARepeat,
+            !isTextEditing(), let list = frontController?.keyList, keyWindow()?.firstResponder === list.outlineView
+        else { return false }
+        list.setAllGroups(open: chord.key == ">")
+        return true
     }
 
     /// Whether the app's menu says a Command chord is off (an item of its own, greyed by

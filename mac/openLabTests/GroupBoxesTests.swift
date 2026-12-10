@@ -356,4 +356,89 @@ final class GroupBoxesTests: XCTestCase {
         XCTAssertLessThan(views.count, 200, "row views are reused, not made per row")
         XCTAssertLessThan(seconds, 20)
     }
+
+    // MARK: Related cues and shuffling
+
+    /// Flow: Highlight Related Cues on, a Fade selected: its target's row is grey and told from a selected row's
+    /// colour; moving the selection moves the grey; off clears it; the choice is kept for the workspace.
+    func testFlowHighlightRelatedCuesTintsTheTargetAndAnythingTargetingTheSelection() async throws {
+        let h = try await H()
+        let w = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 1000, height: 600), styleMask: [.titled], backing: .buffered,
+            defer: false)
+        w.isReleasedWhenClosed = false
+        w.contentView = h.vc.view
+        window = w
+        w.layoutIfNeeded()
+        let key = "highlightRelatedCues.\(try XCTUnwrap(h.store.model?.id).raw)"
+        UserDefaults.standard.removeObject(forKey: key)
+        addTeardownBlock { UserDefaults.standard.removeObject(forKey: key) }
+        func related(_ id: ModelID) -> Bool? {
+            let r = h.spy.row(forItem: h.vc.node(id))
+            return (h.spy.rowView(atRow: r, makeIfNecessary: true) as? CueRowView)?.isRelated
+        }
+        h.vc.select([H.fade])
+        XCTAssertEqual(related(H.intro), false, "off: nothing is grey")
+        h.vc.toggleHighlightRelated()
+        XCTAssertEqual(related(H.intro), true, "the Fade's target")
+        XCTAssertEqual(related(H.fade), false, "the selected cue itself is selection-coloured")
+        XCTAssertTrue(UserDefaults.standard.bool(forKey: key), "kept for the workspace")
+        h.vc.select([H.intro])
+        XCTAssertEqual(related(H.fade), true, "a cue that targets the selected one")
+        XCTAssertEqual(related(H.intro), false)
+        h.vc.select([H.door])
+        XCTAssertEqual(related(H.fade), false, "the grey moved with the selection")
+        let grey = CueRowView.relatedColour.usingColorSpace(.sRGB)
+        XCTAssertNotEqual(grey, NSColor.selectedContentBackgroundColor.usingColorSpace(.sRGB))
+        h.vc.select([H.fade])
+        h.vc.toggleHighlightRelated()
+        XCTAssertEqual(related(H.intro), false, "off clears it")
+        XCTAssertFalse(UserDefaults.standard.bool(forKey: key))
+    }
+
+    /// Flow: a Playlist group selected, Shuffle Order of Cues in Group puts its children in another order, one
+    /// undo step brings the old order back; the item is there for a Playlist group and no other cue.
+    func testFlowShuffleOrderReordersAPlaylistsChildrenAndUndoRestoresThem() async throws {
+        let h = try await harness()
+        let playlist = try id(h, "3")
+        let editor = CueEditor(store: h.store, cueList: h.vc)
+        h.vc.editor = editor
+        func order() throws -> [String] { try XCTUnwrap(h.vc.node(playlist)).children.compactMap(\.cue.number) }
+        XCTAssertEqual(try order(), ["3.1", "3.2", "3.3"])
+        h.vc.select([try id(h, "2")])
+        XCTAssertNil(h.vc.selectedPlaylist, "a Timeline group has no shuffle")
+        h.vc.select([playlist])
+        XCTAssertNotNil(h.vc.selectedPlaylist)
+        editor.shuffler = { Array($0.reversed()) }
+        await editor.shuffleChildren(of: playlist)
+        await assertEventually("the children are reordered") { (try? order()) == ["3.3", "3.2", "3.1"] }
+        _ = await h.store.undo()
+        await assertEventually("undo restores the order") { (try? order()) == ["3.1", "3.2", "3.3"] }
+        // A shuffle that comes back as the same order still changes it.
+        editor.shuffler = { $0 }
+        await editor.shuffleChildren(of: playlist)
+        await assertEventually("never the same order") { (try? order()) != ["3.1", "3.2", "3.3"] }
+    }
+
+    /// Flow: Open Target File in External Editor: one Audio cue selected has it, a missing file and a cue with no
+    /// file do not, and choosing it hands the file to the system opener.
+    func testFlowOpenTargetFileInExternalEditorIsForOneCueWithAFile() async throws {
+        let h = try await H()
+        var opened: [URL] = []
+        h.vc.opener = { opened.append($0) }
+        h.vc.select([H.fade])
+        XCTAssertFalse(h.vc.selectedTakesFile, "a Fade has no file")
+        XCTAssertFalse(h.vc.openSelectedTargetExternally())
+        h.vc.select([H.intro])
+        XCTAssertTrue(h.vc.selectedTakesFile)
+        if h.vc.canOpenSelectedTargetExternally {
+            XCTAssertTrue(h.vc.openSelectedTargetExternally())
+            XCTAssertEqual(opened.count, 1)
+        } else {
+            XCTAssertFalse(h.vc.openSelectedTargetExternally())
+            XCTAssertTrue(opened.isEmpty, "a file that is missing opens nothing")
+        }
+        h.vc.select([H.intro, H.fade])
+        XCTAssertFalse(h.vc.selectedTakesFile, "one cue at a time")
+    }
 }

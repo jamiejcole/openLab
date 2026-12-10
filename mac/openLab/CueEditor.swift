@@ -286,6 +286,29 @@ final class CueEditor {
 
     private func moved(_ id: ModelID, in command: Command) -> Bool { command.json["id"]?.stringValue == id.raw }
 
+    /// Picks a new order for a group's children; a test fixes it.
+    var shuffler: ([ModelID]) -> [ModelID] = { $0.shuffled() }
+
+    /// Tools > Shuffle Order of Cues in Group: the group's children take a new random order (never the one
+    /// they have), as one undo step. Only the cues' places in the list change: a child that is playing keeps
+    /// playing.
+    func shuffleChildren(of group: ModelID) async {
+        guard await begin(), let node = cueList?.node(group), node.isGroup else { return }
+        let ids = node.children.map(\.id)
+        guard ids.count > 1 else { return }
+        var order = shuffler(ids)
+        if Set(order) != Set(ids) || order.count != ids.count || order == ids { order = Array(ids.dropFirst()) + [ids[0]] }
+        var current = ids
+        var commands: [Command] = []
+        for (i, id) in order.enumerated() where current[i] != id {
+            commands.append(.moveCue(id, index: i))
+            current.removeAll { $0 == id }
+            current.insert(id, at: i)
+        }
+        guard let command = Command.transaction(commands) else { return }
+        _ = report(await store.send(command: command))
+    }
+
     /// A drop in the outline (already validated): `ids` go before child `index` of `parent`.
     func move(_ ids: [ModelID], to parent: ModelID?, at index: Int) async {
         guard await begin(), let list = cueList?.listID else { return }

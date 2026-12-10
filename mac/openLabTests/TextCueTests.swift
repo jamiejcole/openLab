@@ -561,6 +561,170 @@ extension VideoCueTests {
         XCTAssertFalse(textPanel.textView.isEditable)
     }
 
+    // MARK: Flow: Edit > Format and Paste and Match Style
+
+    /// The Edit menu's items by what they do: the Format items by `TextFormat`, and Paste and Match Style.
+    private func formatMenu() -> (delegate: AppDelegate, format: [TextFormat: NSMenuItem], pasteMatch: NSMenuItem) {
+        let delegate = AppDelegate()
+        delegate.appController = app
+        app.keyWindow = { [weak self] in self?.wc.window }
+        let edit = MainMenu.make().edit
+        func all(_ menu: NSMenu) -> [NSMenuItem] { menu.items.flatMap { [$0] + ($0.submenu.map(all) ?? []) } }
+        let items = all(edit)
+        var byFormat: [TextFormat: NSMenuItem] = [:]
+        for item in items {
+            if let raw = item.representedObject as? String, let format = TextFormat(rawValue: raw) {
+                byFormat[format] = item
+            }
+        }
+        return (delegate, byFormat, items.first { $0.action == #selector(AppDelegate.pasteMatchingStyle(_:)) }!)
+    }
+
+    private func fontTraits(_ id: ModelID) -> NSFontTraitMask {
+        guard let name = textKind(id)?["font"]?.stringValue, let font = NSFont(name: name, size: 12) else { return [] }
+        return NSFontManager.shared.traits(of: font)
+    }
+
+    /// With nothing being edited the Format items and Paste and Match Style are there but off, and their
+    /// keys do nothing; with the Text tab's area editing, Bigger, Smaller, Bold and the alignments restyle the
+    /// cue and each is one undo step; Show Mode turns them off again.
+    func testFormatItemsAreOffUntilATextCueIsBeingEdited() async throws {
+        try await openNewWorkspace()
+        let id = try await addTextCue()
+        let menu = formatMenu()
+        XCTAssertEqual(Set(menu.format.keys), Set(TextFormat.allCases), "every Format item is on the menu")
+        let window = try XCTUnwrap(wc.window)
+        XCTAssertTrue(window.makeFirstResponder(wc.cueList.outlineView), "the cue list has the keys")
+        for (format, item) in menu.format { XCTAssertFalse(menu.delegate.validateMenuItem(item), "\(format)") }
+        XCTAssertFalse(menu.delegate.validateMenuItem(menu.pasteMatch))
+        let before = textKind(id)
+        for (_, item) in menu.format { menu.delegate.formatText(item) }
+        menu.delegate.pasteMatchingStyle(nil)
+        await Task.yield()
+        XCTAssertEqual(textKind(id), before, "their shortcuts change nothing")
+
+        // Editing the Text tab's area: on, except Underline (a Text cue holds none) and Paste Style (nothing copied).
+        XCTAssertTrue(window.makeFirstResponder(textPanel.textView))
+        for (format, item) in menu.format {
+            let expected = format != .underline && format != .pasteStyle
+            XCTAssertEqual(menu.delegate.validateMenuItem(item), expected, "\(format)")
+        }
+        XCTAssertTrue(menu.delegate.validateMenuItem(menu.pasteMatch))
+        let size = try XCTUnwrap(textKind(id)?["font_size"]?.doubleValue)
+        menu.delegate.formatText(try XCTUnwrap(menu.format[.bigger]))
+        await soon("Bigger") { (self.textKind(id)?["font_size"]?.doubleValue ?? 0) > size }
+        let bigger = try XCTUnwrap(textKind(id)?["font_size"]?.doubleValue)
+        XCTAssertGreaterThan(bigger, size)
+        menu.delegate.formatText(try XCTUnwrap(menu.format[.smaller]))
+        await soon("Smaller") { self.textKind(id)?["font_size"]?.doubleValue == size }
+        XCTAssertTrue(fontTraits(id).contains(.boldFontMask), "a new Text cue is bold")
+        menu.delegate.formatText(try XCTUnwrap(menu.format[.bold]))
+        await soon("Bold toggled off") { !self.fontTraits(id).contains(.boldFontMask) }
+        menu.delegate.formatText(try XCTUnwrap(menu.format[.italic]))
+        await soon("Italic") { self.fontTraits(id).contains(.italicFontMask) }
+        menu.delegate.formatText(try XCTUnwrap(menu.format[.alignRight]))
+        await soon("Align Right") { self.textKind(id)?["align"]?.stringValue == "right" }
+        XCTAssertEqual(textPanel.alignment.selectedSegment, 3, "the control shows it")
+        menu.delegate.formatText(try XCTUnwrap(menu.format[.alignLeft]))
+        await soon("Align Left") { self.textKind(id)?["align"]?.stringValue == "left" }
+        _ = await store.undo()
+        await soon("undo reverts the alignment") { self.textKind(id)?["align"]?.stringValue == "right" }
+
+        wc.setShowMode(true)
+        for (format, item) in menu.format {
+            XCTAssertFalse(menu.delegate.validateMenuItem(item), "\(format) in Show Mode")
+        }
+        XCTAssertFalse(menu.delegate.validateMenuItem(menu.pasteMatch))
+    }
+
+    /// Copy Style on one Text cue, Paste Style on another: the second takes the first's font, size, colour and
+    /// alignment and keeps its own words.
+    func testCopyStyleAndPasteStyleCarryAStyleButNotTheWords() async throws {
+        try await openNewWorkspace()
+        let first = try await addTextCue()
+        try typeText("First")
+        textPanel.apply(font: try XCTUnwrap(NSFont(name: "Menlo-Regular", size: 90)))
+        setColour(textPanel.colourWell, 1, 0.5, 0)
+        textPanel.alignment.selectedSegment = 3
+        send(textPanel.alignment)
+        await soon("the first cue is styled") {
+            let k = self.textKind(first)
+            return k?["font"]?.stringValue == "Menlo-Regular" && k?["text_colour"]?.stringValue == "#ff8000"
+                && k?["align"]?.stringValue == "right" && k?["text"]?.stringValue == "First"
+        }
+        let menu = formatMenu()
+        let window = try XCTUnwrap(wc.window)
+        XCTAssertTrue(window.makeFirstResponder(textPanel.textView))
+        menu.delegate.formatText(try XCTUnwrap(menu.format[.copyStyle]))
+        let second = try await addTextCue()
+        XCTAssertNotEqual(second, first)
+        try typeText("Second")
+        await soon("the second cue's words") { self.textKind(second)?["text"]?.stringValue == "Second" }
+        XCTAssertTrue(window.makeFirstResponder(textPanel.textView))
+        XCTAssertTrue(menu.delegate.validateMenuItem(try XCTUnwrap(menu.format[.pasteStyle])), "a style is copied")
+        menu.delegate.formatText(try XCTUnwrap(menu.format[.pasteStyle]))
+        await soon("the second cue has the first's style") {
+            let k = self.textKind(second)
+            return k?["font"]?.stringValue == "Menlo-Regular" && k?["font_size"]?.doubleValue == 90
+                && k?["text_colour"]?.stringValue == "#ff8000" && k?["align"]?.stringValue == "right"
+        }
+        XCTAssertEqual(textKind(second)?["text"]?.stringValue, "Second", "its own words")
+        XCTAssertEqual(textKind(first)?["text"]?.stringValue, "First")
+    }
+
+    /// Show Colors opens the colour panel and a colour picked in it is the cue's text colour and nothing else;
+    /// Show Fonts opens the font panel.
+    func testShowColorsAndShowFontsRestyleOnlyTheirOwnField() async throws {
+        try await openNewWorkspace()
+        let id = try await addTextCue()
+        let menu = formatMenu()
+        XCTAssertTrue(try XCTUnwrap(wc.window).makeFirstResponder(textPanel.textView))
+        let before = try XCTUnwrap(textKind(id))
+        menu.delegate.formatText(try XCTUnwrap(menu.format[.showColours]))
+        XCTAssertTrue(NSColorPanel.shared.isVisible)
+        NSColorPanel.shared.color = NSColor(srgbRed: 0, green: 1, blue: 0, alpha: 1)
+        textPanel.colourPanelChanged(NSColorPanel.shared)
+        await soon("the colour") { self.textKind(id)?["text_colour"]?.stringValue == "#00ff00" }
+        let after = try XCTUnwrap(textKind(id))
+        for key in ["font", "font_size", "align", "text", "background", "width"] {
+            XCTAssertEqual(after[key], before[key], key)
+        }
+        menu.delegate.formatText(try XCTUnwrap(menu.format[.showFonts]))
+        XCTAssertTrue(NSFontPanel.shared.isVisible)
+    }
+
+    /// Paste and Match Style in a Text cue's area takes the pasteboard's words in the cue's own style, with no
+    /// foreign font or colour; in notes the same item pastes the plain words.
+    func testPasteAndMatchStyleTakesTheWordsInTheFieldsOwnStyle() async throws {
+        try await openNewWorkspace()
+        let id = try await addTextCue()
+        let menu = formatMenu()
+        let window = try XCTUnwrap(wc.window)
+        XCTAssertTrue(window.makeFirstResponder(textPanel.textView))
+        textPanel.textView.selectAll(nil)
+        let styled = NSMutableAttributedString(string: "Pasted words")
+        styled.addAttributes(
+            [.font: NSFont(name: "Courier", size: 31) ?? .systemFont(ofSize: 31), .foregroundColor: NSColor.red],
+            range: NSRange(location: 0, length: styled.length))
+        let board = NSPasteboard.general
+        board.clearContents()
+        board.writeObjects([styled])
+        menu.delegate.pasteMatchingStyle(nil)
+        await soon("the words reached the cue") { self.textKind(id)?["text"]?.stringValue == "Pasted words" }
+        let storage = try XCTUnwrap(textPanel.textView.textStorage)
+        let attributes = storage.attributes(at: 0, effectiveRange: nil)
+        XCTAssertEqual((attributes[.font] as? NSFont)?.familyName, textPanel.spec.drawnFont().familyName)
+        XCTAssertNotEqual((attributes[.foregroundColor] as? NSColor)?.usingColorSpace(.sRGB), NSColor.red)
+        XCTAssertEqual(textKind(id)?["font"]?.stringValue, "Helvetica-Bold", "the cue's style is untouched")
+        // Notes: the same item, plain words.
+        wc.inspector.tabView.selectTabViewItem(withIdentifier: "basics")
+        let notes = wc.inspector.notesView
+        XCTAssertTrue(window.makeFirstResponder(notes))
+        notes.string = ""
+        menu.delegate.pasteMatchingStyle(nil)
+        XCTAssertEqual(notes.string, "Pasted words")
+    }
+
     /// Duplicate and Paste Cue Properties carry the Text cue's settings: a copy has them all, and the Text category
     /// of the sheet sets text and style on another Text cue.
     func testDuplicateAndPastePropertiesCarryATextCuesSettings() async throws {

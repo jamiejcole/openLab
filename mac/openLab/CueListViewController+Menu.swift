@@ -393,6 +393,24 @@ extension CueListViewController: NSMenuDelegate {
         selectedIDs().count == 1 && selectedIDs().last.flatMap { node($0) }.flatMap { revealURL($0) } != nil
     }
 
+    /// Tools > Open Target File in External Editor: the one selected cue's file, as the row menu opens it.
+    @discardableResult
+    func openSelectedTargetExternally() -> Bool {
+        guard canOpenSelectedTargetExternally, let id = selectedIDs().last else { return false }
+        return openFileExternally(of: id)
+    }
+
+    /// One Audio or Video cue is selected (the Tools item shows for it; other cues have no file to open).
+    var selectedTakesFile: Bool {
+        selectedIDs().count == 1 && selectedIDs().last.flatMap { node($0) }?.cue.takesFile == true
+    }
+
+    /// Its file is there to open: not a missing one.
+    var canOpenSelectedTargetExternally: Bool {
+        guard selectedTakesFile, let id = selectedIDs().last, let node = node(id) else { return false }
+        return revealURL(node) != nil && !(store.problems[id] ?? []).contains { $0.type == "media_missing" }
+    }
+
     /// The selected cues' cue targets, in row order (an Audio cue's file is not one).
     var selectedTargets: [ModelID] { selectedIDs().compactMap { node($0)?.targetID } }
 }
