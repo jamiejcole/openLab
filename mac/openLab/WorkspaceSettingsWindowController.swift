@@ -149,6 +149,18 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
     var onQuietRefusal: (String) -> Void = { _ in }
 
     let messageLabel = NSTextField(wrappingLabelWithString: "")
+    /// The footer's Import and Export buttons, and what they use (`+Transfer`).
+    let importButton = NSButton(title: loc("settings.transfer.import"), target: nil, action: nil)
+    let exportButton = NSButton(title: loc("settings.transfer.export"), target: nil, action: nil)
+    var importSheet: SettingsImportSheet?
+    /// The other open workspaces an import can read from (the app fills it in).
+    var otherWorkspaces: () -> [SettingsSource] = { [] }
+    /// The panels, and the sheet's place, are seams: a test gives its own answers.
+    var chooseImportFile: @MainActor () -> URL? = { SettingsFilePanels.chooseFile() }
+    var chooseExportFile: @MainActor (String) -> URL? = { SettingsFilePanels.chooseSaveLocation($0) }
+    var presentImportSheet: (@MainActor (NSWindow) -> Void)?
+    /// The pages that take a dropped patch (`+Transfer`).
+    var patchDrops: [PatchKind: PatchDropView] = [:]
     let doneButton = DoneButton(title: loc("settings.done"), target: nil, action: nil)
 
     var subs: [AnyCancellable] = []
@@ -352,7 +364,15 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
         ] {
             let item = NSTabViewItem(identifier: id)
             item.label = label
-            let holder = NSView()
+            let holder: NSView
+            if let kind = Self.dropKind(of: id) {
+                let drop = PatchDropView(kind: kind)
+                configureDrop(drop)
+                patchDrops[kind] = drop
+                holder = drop
+            } else {
+                holder = NSView()
+            }
             view.translatesAutoresizingMaskIntoConstraints = false
             holder.addSubview(view)
             // The tables take the pane's height.
@@ -390,7 +410,8 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
         messageLabel.lineBreakMode = .byWordWrapping
         messageLabel.cell?.wraps = true
         messageLabel.cell?.truncatesLastVisibleLine = true
-        let bottom = NSStackView(views: [messageLabel, doneButton])
+        let bottom = NSStackView(views: [importButton, exportButton, messageLabel, doneButton])
+        configureTransferButtons()
         bottom.heightAnchor.constraint(equalToConstant: 32).isActive = true
         bottom.orientation = .horizontal
         // The line takes the free width, so Done stays at the right edge with or without a message.

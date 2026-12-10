@@ -151,6 +151,8 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
     private var settingsController: WorkspaceSettingsWindowController?
     /// Another workspace's window is in Show Mode (the app says).
     var showElsewhere: () -> Bool = { false }
+    /// The other open workspaces (their names and stores), for the settings window's Import.
+    var otherWorkspaces: () -> [SettingsSource] = { [] }
     /// The settings window if it was ever made.
     var existingSettingsWindow: WorkspaceSettingsWindowController? { settingsController }
     /// The workspace settings window, made on first use. It closes with this window.
@@ -159,6 +161,7 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
         let sc = WorkspaceSettingsWindowController(store: store)
         sc.onQuietRefusal = { [weak self] in self?.quietNotice($0, error: true) }
         sc.showElsewhere = { [weak self] in self?.showElsewhere() ?? false }
+        sc.otherWorkspaces = { [weak self] in self?.otherWorkspaces() ?? [] }
         settingsController = sc
         return sc
     }
