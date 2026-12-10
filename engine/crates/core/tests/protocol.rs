@@ -518,6 +518,17 @@ fn request_variants() -> Vec<(&'static str, Request)> {
                 count: 3,
             },
         ),
+        (
+            "store_patch_mapping",
+            Request::StorePatchMapping {
+                patch: PatchId(uuid::Uuid::from_u128(0x70)),
+                mapping: PatchMapping {
+                    device: "Studio Interface 99".into(),
+                    channels: vec![0, 1],
+                    system: false,
+                },
+            },
+        ),
     ]
 }
 

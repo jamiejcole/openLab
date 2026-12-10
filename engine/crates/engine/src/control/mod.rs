@@ -1620,6 +1620,7 @@ fn request_name(r: &Request) -> &'static str {
         Request::SetShowMode { .. } => "set_show_mode",
         Request::SetLiveFadePreview { .. } => "set_live_fade_preview",
         Request::SetPatchMapping { .. } => "set_patch_mapping",
+        Request::StorePatchMapping { .. } => "store_patch_mapping",
         Request::LogTail { .. } => "log_tail",
         Request::SetOutputOverrides { .. } => "set_output_overrides",
         Request::Snapshot => "snapshot",

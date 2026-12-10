@@ -194,7 +194,7 @@ impl Control {
             let mapping = mapping.map(|m| fit_to_device(m, &devices_listed));
             let refusal = mapping
                 .as_ref()
-                .and_then(|m| super::mapping::mapping_refusal(m, outputs, &devices_listed));
+                .and_then(|m| super::mapping::mapping_refusal(m, outputs, &devices_listed, true));
             let machine = &mut self.eng.config.machine;
             match (mapping, refusal) {
                 (Some(m), None) => {

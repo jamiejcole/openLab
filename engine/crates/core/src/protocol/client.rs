@@ -473,6 +473,16 @@ pub enum Request {
         #[serde(default)]
         mapping: Option<PatchMapping>,
     },
+    /// As [`Request::SetPatchMapping`] for a mapping brought from another machine (a settings
+    /// import or a dropped patch file): a device this machine does not list is accepted, and the
+    /// patch is then `device_missing` (unavailable) until it is plugged in, never moved to
+    /// another device. A device that is listed is checked as `set_patch_mapping` checks it; the
+    /// patch must have 1 to its output count channels either way. A `system` mapping is checked
+    /// as `set_patch_mapping` checks it. Workspace-bound.
+    StorePatchMapping {
+        patch: PatchId,
+        mapping: PatchMapping,
+    },
     /// Where each of the connection's workspace's patches plays on this machine (WS-07), for a
     /// patch editor: answers `patch_mappings`. Workspace-bound.
     ListPatchMappings,

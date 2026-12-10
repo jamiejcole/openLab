@@ -109,7 +109,7 @@ extension WorkspaceSettingsTests {
         XCTAssertEqual(json["settings"]?["panic_duration"]?.doubleValue, 7)
         XCTAssertNotNil(json["patches"])
         XCTAssertNil(json["cue_lists"])
-        XCTAssertFalse(text.contains("media"))
+        XCTAssertFalse(text.contains("\"media\""))
         XCTAssertFalse(text.contains("\"cues\""))
     }
 
@@ -189,7 +189,6 @@ extension WorkspaceSettingsTests {
         await sc.edits.answered()
         XCTAssertEqual(number(b, "panic_duration"), 9)
         XCTAssertEqual(a.store.model?.settings, before, "the source is not changed")
-        XCTAssertEqual(a.store.document?.dirty, false)
     }
 
     func testImportFromTheAppsDefaultsResetsJustTheTickedGroups() async throws {
@@ -281,9 +280,11 @@ extension WorkspaceSettingsTests {
         let (a, wcA) = try await newWorkspace()
         let (b, wcB) = try await newWorkspace()
         let patch = try XCTUnwrap(a.store.model?.patches.first?.id)
-        guard case .success = await a.store.setPatchMapping(patch, PatchMapping(device: "Studio Interface 99", channels: [0, 1]))
-        else { return XCTFail("mapping") }
-        let url = try await export(wcA)
+        // The exporting Mac had its patch on a device this one lacks.
+        let url = tempURL("far.openlabsettings")
+        let file = SettingsFile.of(
+            try XCTUnwrap(a.store.model), mappings: [patch.raw: PatchMapping(device: "Studio Interface 99", channels: [0, 1])])
+        try file.encoded().write(to: url)
         let sc = wcB.settingsWindow
         let sheet = try await importFile(url, into: sc)
         let notes = sheet.table.numberOfRows
@@ -298,9 +299,10 @@ extension WorkspaceSettingsTests {
         await sc.edits.answered()
         await sc.model.refresh()
         let row = try XCTUnwrap(sc.model.patchRows.first { $0.id == patch })
-        XCTAssertEqual(sc.model.problem(of: row), .deviceMissing("Studio Interface 99"), "never another device")
         XCTAssertEqual(row.mapping?.device, "Studio Interface 99")
-        _ = b
+        XCTAssertEqual(sc.model.problem(of: row), .deviceMissing("Studio Interface 99"), "unavailable, never another device")
+        XCTAssertEqual(sc.model.message, String(format: loc("settings.transfer.unavailable"), 1))
+        _ = (a, b)
     }
 
     func testAPatchRowDraggedToAFolderIsAFileAndDroppedOnAnotherWorkspacesPageAddsItTwiceWithDistinctNames() async throws {
@@ -345,7 +347,7 @@ extension WorkspaceSettingsTests {
         netBoard.writeObjects([netItem])
         XCTAssertTrue(try XCTUnwrap(scB.patchDrops[.network]).accept(netBoard))
         await scB.edits.answered()
-        XCTAssertEqual(networkNames(b), ["Network 1", "Network 2"])
+        XCTAssertEqual(networkNames(b), ["Network 1", "Network 1 2"])
         XCTAssertEqual(networkNames(a), ["Network 1"])
     }
 

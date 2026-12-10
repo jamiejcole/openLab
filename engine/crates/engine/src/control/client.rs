@@ -195,7 +195,13 @@ impl Control {
                     id,
                     request: Request::SetPatchMapping { patch, mapping },
                 } if self.cx_of(doc).is_some() => {
-                    self.set_patch_mapping(doc, id, patch, mapping, to)
+                    self.set_patch_mapping(doc, id, patch, mapping, true, to)
+                }
+                ClientMessage::Request {
+                    id,
+                    request: Request::StorePatchMapping { patch, mapping },
+                } if self.cx_of(doc).is_some() => {
+                    self.set_patch_mapping(doc, id, patch, Some(mapping), false, to)
                 }
                 // Routes' displays are the machine's and the stage host the engine's.
                 ClientMessage::Request {

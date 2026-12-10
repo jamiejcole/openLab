@@ -25,6 +25,7 @@ impl Control {
         id: RequestId,
         patch: PatchId,
         mapping: Option<PatchMapping>,
+        require_device: bool,
         to: &ReplyTx,
     ) -> Flow {
         let devices = self.eng.device_list();
@@ -34,7 +35,7 @@ impl Control {
         let outcome = match self.cx_of(doc) {
             Some(mut cx) => {
                 workspace = Some(cx.doc.model.ws().id);
-                cx.apply_patch_mapping(patch, mapping, &devices)
+                cx.apply_patch_mapping(patch, mapping, &devices, require_device)
             }
             None => Err(ErrorBody::new(ErrorCode::NoWorkspace, "no such workspace")),
         };
@@ -63,6 +64,7 @@ pub(super) fn mapping_refusal(
     mapping: &PatchMapping,
     outputs: usize,
     devices: &[DeviceEntry],
+    require_device: bool,
 ) -> Option<ErrorBody> {
     let device = if mapping.system {
         // The system output is no device of its own: its channels are checked against the
@@ -78,6 +80,20 @@ pub(super) fn mapping_refusal(
         devices.iter().find(|d| d.name == mapping.device)
     };
     let Some(device) = device else {
+        // A mapping brought from another machine may name a device this one lacks: kept, so the
+        // patch shows as unavailable rather than playing elsewhere. Its channels are judged by
+        // count only.
+        if !require_device && !mapping.system && !mapping.device.is_empty() {
+            return (mapping.channels.is_empty() || mapping.channels.len() > outputs).then(|| {
+                ErrorBody::new(
+                    ErrorCode::BadRequest,
+                    format!(
+                        "the patch has {outputs} outputs; the mapping lists {} channels",
+                        mapping.channels.len()
+                    ),
+                )
+            });
+        }
         return Some(ErrorBody::new(
             ErrorCode::NotFound,
             if mapping.system {
@@ -152,6 +168,7 @@ impl DocCx<'_> {
         patch: PatchId,
         mapping: Option<PatchMapping>,
         devices: &[DeviceEntry],
+        require_device: bool,
     ) -> Result<(), ErrorBody> {
         let Some((name, outputs)) = self
             .doc
@@ -168,7 +185,7 @@ impl DocCx<'_> {
         self.eng.require_saveable()?;
         let message = match mapping {
             Some(mapping) => {
-                if let Some(refusal) = mapping_refusal(&mapping, outputs, devices) {
+                if let Some(refusal) = mapping_refusal(&mapping, outputs, devices, require_device) {
                     return Err(refusal);
                 }
                 let text = format!(

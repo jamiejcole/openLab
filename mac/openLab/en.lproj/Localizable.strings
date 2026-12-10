@@ -1863,3 +1863,4 @@
 "settings.transfer.dropWrongPage" = "That patch belongs on another page.";
 "settings.transfer.dragTip" = "Drag to a folder to save this patch as a file, or to another workspace's settings to copy it.";
 "settings.transfer.exportName" = "%@ Settings";
+"settings.transfer.unavailable" = "Patches that play on a device this Mac does not have are unavailable until one is chosen (%ld).";

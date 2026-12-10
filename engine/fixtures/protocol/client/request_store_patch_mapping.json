@@ -1,0 +1,15 @@
+{
+  "type": "request",
+  "id": 74,
+  "request": {
+    "type": "store_patch_mapping",
+    "patch": "00000000-0000-0000-0000-000000000070",
+    "mapping": {
+      "device": "Studio Interface 99",
+      "channels": [
+        0,
+        1
+      ]
+    }
+  }
+}

@@ -202,3 +202,4 @@ QLab 5 maps a new workspace's audio patch to the current output device automatic
 ## References
 
 - `references/virtual-device.md`: read when writing or debugging an app/UI test that needs an engine without hardware, or changing `control/virtual_device.rs`.
+- `store_patch_mapping` (mapping.rs, same code as `set_patch_mapping` with `require_device` off) keeps a mapping made on another machine (settings import, dropped patch file): a device this machine lacks is accepted and the patch resolves `device_missing`, so it is unavailable and never on another device. Only the channel count is checked for a missing device; a listed one is checked as always.

@@ -258,6 +258,9 @@ enum Request: Hashable, Sendable, Codable {
     /// WS-07: sets, or with nil clears, where the workspace's patch plays on this machine. Kept in
     /// the engine's machine settings, not the show file. A clear travels as an explicit `null`.
     case setPatchMapping(patch: ModelID, mapping: PatchMapping?)
+    /// As `setPatchMapping` for a mapping brought from another machine: a device this Mac lacks is
+    /// kept, so the patch is unavailable rather than moved to another device.
+    case storePatchMapping(patch: ModelID, mapping: PatchMapping)
     /// AUD-14: an Audio cue's file peaks over file seconds `start..<end` in `buckets` parts (1 to 8192).
     case waveform(cue: ModelID, start: Double, end: Double, buckets: UInt32)
     case snapshot
@@ -374,6 +377,8 @@ enum Request: Hashable, Sendable, Codable {
         case .setLiveFadePreview(let on): return ("set_live_fade_preview", [("on", on)])
         case .setPatchMapping(let patch, let mapping):
             return ("set_patch_mapping", [("patch", patch), ("mapping", mapping as PatchMapping?)])
+        case .storePatchMapping(let patch, let mapping):
+            return ("store_patch_mapping", [("patch", patch), ("mapping", mapping)])
         case .snapshot: return ("snapshot", [])
         case .waveform(let cue, let start, let end, let buckets):
             return ("waveform", [("cue", cue), ("start", start), ("end", end), ("buckets", buckets)])
@@ -477,6 +482,10 @@ enum Request: Hashable, Sendable, Codable {
             self = .setPatchMapping(
                 patch: try c.decode(ModelID.self, forKey: "patch"),
                 mapping: try c.decodeIfPresent(PatchMapping.self, forKey: "mapping"))
+        case "store_patch_mapping":
+            self = .storePatchMapping(
+                patch: try c.decode(ModelID.self, forKey: "patch"),
+                mapping: try c.decode(PatchMapping.self, forKey: "mapping"))
         case "snapshot": self = .snapshot
         case "waveform":
             self = .waveform(

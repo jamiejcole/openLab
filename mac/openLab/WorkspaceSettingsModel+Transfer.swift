@@ -187,11 +187,28 @@ extension WorkspaceSettingsModel {
                 return false
             }
         }
+        // A device this Mac lacks is kept: the patch is unavailable, never moved to another device.
+        var notes = plan.notes
+        var unavailable = 0
         for (patch, mapping) in plan.mappings {
-            if case .failure(let e) = await store.setPatchMapping(patch, mapping) { message = e.detailText }
+            switch await store.storePatchMapping(patch, mapping) {
+            case .success:
+                if await !hasDevice(mapping) { unavailable += 1 }
+            case .failure(let e): message = e.detailText
+            }
         }
-        message = plan.notes.isEmpty ? nil : plan.notes.joined(separator: " ")
+        if unavailable > 0 { notes.append(String(format: loc("settings.transfer.unavailable"), unavailable)) }
+        message = notes.isEmpty ? nil : notes.joined(separator: " ")
         await refresh()
+        return true
+    }
+
+    /// Whether this Mac lists the device `mapping` names (the system output always counts).
+    private func hasDevice(_ mapping: PatchMapping) async -> Bool {
+        if mapping.system { return true }
+        if case .success(let ok) = await store.listDevices(), case .devices(let list, _)? = ok.data {
+            return list.contains { $0.name == mapping.device }
+        }
         return true
     }
 
@@ -230,10 +247,15 @@ extension WorkspaceSettingsModel {
             message = e.detailText
             return false
         }
+        var note: String?
         if let mapping = dropped.mapping, dropped.kind == .audio {
-            _ = await store.setPatchMapping(id, mapping)
+            switch await store.storePatchMapping(id, mapping) {
+            case .success:
+                if await !hasDevice(mapping) { note = String(format: loc("settings.transfer.unavailable"), 1) }
+            case .failure(let e): note = e.detailText
+            }
         }
-        message = nil
+        message = note
         await refresh()
         return true
     }

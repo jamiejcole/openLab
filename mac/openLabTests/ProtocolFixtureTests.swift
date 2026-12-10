@@ -208,6 +208,16 @@ final class ProtocolFixtureTests: XCTestCase {
         XCTAssertEqual(lost.outputs.map(\.state), [.lost, .up, .closed, .failed])
     }
 
+    func testStorePatchMappingKeepsADeviceThisMacLacks() throws {
+        let stored = try JSONDecoder().decode(
+            ClientMessage.self, from: Data(try Fixtures.text("client", "request_store_patch_mapping").utf8))
+        guard case .request(_, .storePatchMapping(let patch, let mapping)) = stored else { return XCTFail("store") }
+        XCTAssertEqual(patch, "00000000-0000-0000-0000-000000000070")
+        XCTAssertEqual(mapping, PatchMapping(device: "Studio Interface 99", channels: [0, 1]))
+        let again = try JSONDecoder().decode(ClientMessage.self, from: Data(try stored.text().utf8))
+        XCTAssertEqual(again, stored, "encodes as the fixture has it")
+    }
+
     func testSetPatchMappingSetsAndClears() throws {
         let set = try JSONDecoder().decode(
             ClientMessage.self, from: Data(try Fixtures.text("client", "request_set_patch_mapping").utf8))
