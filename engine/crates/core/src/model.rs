@@ -130,6 +130,7 @@ impl Workspace {
                 output_max_db: DEFAULT_OUTPUT_MAX_DB,
                 output_min_db: DEFAULT_OUTPUT_MIN_DB,
                 hotkeys: TransportHotkeys::default(),
+                osc_controls: crate::OscControls::default(),
                 auto_number_increment: 1.0,
                 new_cues_auto_load: false,
                 auto_number_new_cues: true,
@@ -385,6 +386,10 @@ pub struct WorkspaceSettings {
     /// Levels at or below this are silent (-inf), -180 to -40 dB (PB-11).
     pub output_min_db: f64,
     pub hotkeys: TransportHotkeys,
+    /// Each workspace action's custom OSC address (QLab 5, Workspace Settings, Controls, OSC;
+    /// manual pp. 102-104). Absent in a file: none.
+    #[serde(default)]
+    pub osc_controls: crate::OscControls,
     /// Step between auto-numbered cues; greater than 0.
     pub auto_number_increment: f64,
     /// Cues made from now on have `auto_load` set (QLab 5, Workspace Settings, General; manual

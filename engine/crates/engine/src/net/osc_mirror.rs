@@ -690,6 +690,14 @@ impl OscShow for MirrorShow<'_> {
         self.0.document.live_fade_preview
     }
 
+    fn osc_control(&self, path: &str) -> Option<openlab_core::OscControlAction> {
+        self.0.workspace.settings.osc_controls.action_of(path)
+    }
+
+    fn osc_capture(&self) -> Option<u64> {
+        self.0.document.osc_capture
+    }
+
     fn writable(&self, id: CueId, field: CueField) -> bool {
         let Some(cue) = self.0.workspace.find_cue(id) else {
             return false;
@@ -861,6 +869,7 @@ mod tests {
                 output_max_db: 12.0,
                 output_min_db: -60.0,
                 hotkeys: TransportHotkeys::default(),
+                osc_controls: Default::default(),
                 auto_number_increment: 1.0,
                 new_cues_auto_load: false,
                 auto_number_new_cues: true,
@@ -909,6 +918,7 @@ mod tests {
                 redo_name: None,
                 show_mode: false,
                 live_fade_preview: false,
+                osc_capture: None,
             },
             workspace,
             cue_states: vec![],
@@ -1191,6 +1201,7 @@ mod tests {
             redo_name: None,
             show_mode: false,
             live_fade_preview: false,
+            osc_capture: None,
         };
         assert_eq!(m.document(&doc(None, true)), Applied::Updates(vec![]));
         assert_eq!(m.document(&doc(Some("/a"), false)), Applied::Resync);

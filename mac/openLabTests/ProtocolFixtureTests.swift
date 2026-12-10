@@ -28,6 +28,7 @@ final class ProtocolFixtureTests: XCTestCase {
         case .videoOutputs: return "video_outputs"
         case .mediaCopyProgress: return "media_copy_progress"
         case .mediaCopied: return "media_copied"
+        case .oscCaptured: return "osc_captured"
         case .waveformPartial: return "waveform_partial"
         case .unknown(_): return "?"
         }
@@ -447,6 +448,29 @@ final class ProtocolFixtureTests: XCTestCase {
                 ClientMessage.self, from: Data(try Fixtures.text("client", "request_set_live_fade_preview").utf8))
         else { return XCTFail("set_live_fade_preview") }
         XCTAssertTrue(asked)
+    }
+
+    /// The capture wait (Workspace Settings, Controls, OSC) from the engine's fixtures: the wait's
+    /// number in `document`, absent when none; the captured address; the request that starts it.
+    func testOscCaptureDecodesFromTheEngineFixturesAndTheRequestMatchesThem() throws {
+        let fixture = try Fixtures.text("server", "document_osc_capture")
+        guard case .document(let waiting) = try ServerMessage.decode(fixture) else {
+            return XCTFail("document_osc_capture")
+        }
+        XCTAssertEqual(waiting.oscCapture, 3)
+        guard case .document(let plain) = try ServerMessage.decode(try Fixtures.text("server", "document_show_mode"))
+        else { return XCTFail("document_show_mode") }
+        XCTAssertNil(plain.oscCapture)
+        guard case .oscCaptured(let address) = try ServerMessage.decode(try Fixtures.text("server", "osc_captured"))
+        else { return XCTFail("osc_captured") }
+        XCTAssertEqual(address, "/btn/7")
+        guard
+            case .request(_, .setOscCapture(let on)) = try JSONDecoder().decode(
+                ClientMessage.self, from: Data(try Fixtures.text("client", "request_set_osc_capture").utf8))
+        else { return XCTFail("set_osc_capture") }
+        XCTAssertTrue(on)
+        let edit = try JSONValue.parse(Fixtures.text("client", "command_set_workspace_setting_osc_control"))
+        XCTAssertEqual(edit?["command"], Command.setOscControl(.panicAll, "/btn/7").json)
     }
 
     /// SM-07: the engine's Show Mode reaches the app from its own fixture; absent reads as false.

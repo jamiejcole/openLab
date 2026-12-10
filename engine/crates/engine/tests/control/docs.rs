@@ -2977,6 +2977,93 @@ fn live_fade_preview_is_per_workspace_unsaved_and_off_at_open() {
     assert!(!snapshot(&replies).document.live_fade_preview);
 }
 
+/// Flow "Capture: the field fills with /btn/7, Capture ticks itself off, and a second message
+/// does not change the field" (the engine's part): a capture wait is reported in `document`; the
+/// OSC task's message for it ends it, `document` first, then `osc_captured` with the address; a
+/// message for an ended or replaced wait changes nothing; a wait ended by the app is gone too.
+/// None of it is an edit or saved.
+#[test]
+fn an_osc_capture_wait_ends_with_its_message_and_ignores_any_other() {
+    let mut r = saved_rig(memo_ws("one", &[1]));
+    let doc = r.s.control().doc_ids()[0];
+    let wait = |r: &mut Rig| {
+        ok_result(&request(&mut r.s, Request::SetOscCapture { on: true }));
+        let documents: Vec<Option<u64>> = (r.s.take_outbound().into_iter())
+            .filter_map(|m| match m {
+                ServerMessage::Document { document } => Some(document.osc_capture),
+                _ => None,
+            })
+            .collect();
+        documents.last().copied().flatten().unwrap()
+    };
+    let captured = |r: &mut Rig, capture, address: &str| {
+        r.s.deliver(Inbox::OscCaptured {
+            doc,
+            capture,
+            address: address.into(),
+        });
+        r.s.take_outbound()
+    };
+    let first = wait(&mut r);
+    // A second wait replaces the first: the message the first one took is not used.
+    let second = wait(&mut r);
+    assert_ne!(first, second);
+    assert!(captured(&mut r, first, "/old").is_empty());
+    let out = captured(&mut r, second, "/btn/7");
+    assert!(
+        matches!(
+            out.as_slice(),
+            [
+                ServerMessage::Document { document },
+                ServerMessage::OscCaptured { address },
+            ] if document.osc_capture.is_none() && address == "/btn/7"
+        ),
+        "{out:?}"
+    );
+    assert!(
+        captured(&mut r, second, "/btn/8").is_empty(),
+        "one message per wait"
+    );
+    // Ended by the app (Esc, the page closed): a late message is dropped.
+    let third = wait(&mut r);
+    ok_result(&request(&mut r.s, Request::SetOscCapture { on: false }));
+    assert!(
+        captured(&mut r, third, "/btn/9")
+            .into_iter()
+            .all(|m| !matches!(m, ServerMessage::OscCaptured { .. }))
+    );
+    assert!(!r.s.control().is_unsaved(), "a capture is not an edit");
+}
+
+/// A wait for an OSC message must not swallow a console's GO during a show: entering Show Mode
+/// ends one, and none starts in it (refused, the wait stays off); back in Edit Mode it starts.
+#[test]
+fn show_mode_ends_an_osc_capture_wait_and_none_starts_in_it() {
+    let mut r = saved_rig(memo_ws("one", &[1]));
+    // The wait as the last `document` broadcast says.
+    let mut last = None;
+    let mut waiting = |r: &mut Rig| {
+        for m in r.s.take_outbound() {
+            if let ServerMessage::Document { document } = m {
+                last = document.osc_capture;
+            }
+        }
+        last
+    };
+    ok_result(&request(&mut r.s, Request::SetOscCapture { on: true }));
+    assert!(waiting(&mut r).is_some());
+    set_show_mode(&mut r, true);
+    assert_eq!(waiting(&mut r), None, "Show Mode ended the wait");
+    let replies = request(&mut r.s, Request::SetOscCapture { on: true });
+    assert_eq!(error_code(&replies), ErrorCode::CommandRefused);
+    assert_eq!(waiting(&mut r), None);
+    // Ending a wait is always allowed.
+    ok_result(&request(&mut r.s, Request::SetOscCapture { on: false }));
+    set_show_mode(&mut r, false);
+    ok_result(&request(&mut r.s, Request::SetOscCapture { on: true }));
+    assert!(waiting(&mut r).is_some());
+}
+
 /// A Save As copy takes the mode the workspace is in at that moment; the file it was opened from
 /// is not touched by a mode change.
 #[test]

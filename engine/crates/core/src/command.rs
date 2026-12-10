@@ -508,6 +508,10 @@ pub enum CommandError {
         field: &'static str,
         reason: HotkeyClash,
     },
+    /// A custom OSC address edit broke a rule ([`crate::check_osc_control`]); the reason in
+    /// words names the action that has the address already.
+    #[error("{reason}")]
+    OscAddressRefused { reason: crate::OscAddressProblem },
     #[error("the Network cue's message is invalid: {0}")]
     InvalidMessage(MessageIssue),
     #[error("values are invalid: {}", join(.0))]

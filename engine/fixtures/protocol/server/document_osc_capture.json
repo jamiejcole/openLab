@@ -1,0 +1,10 @@
+{
+  "type": "document",
+  "document": {
+    "path": null,
+    "dirty": false,
+    "can_undo": false,
+    "can_redo": false,
+    "osc_capture": 3
+  }
+}

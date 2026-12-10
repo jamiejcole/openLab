@@ -188,6 +188,8 @@ enum AX {
     static let settingsMessage = "settings-message"
     /// The Keys tab: `-<key>` (the field, by its show-file name), `-clear-<key>`, `-reason-<key>`, `-escape-N`.
     static let settingsKeys = "settings-keys"
+    static let settingsOscControls = "settings-osc-controls"
+    static let settingsOscControlsToAccess = "settings-osc-controls-to-access"
     /// Prefix of the OSC tab's controls: `-add`, `-none-view`, `-code-N`, `-view-N`, `-delete-N`.
     static let settingsOsc = "settings-osc"
     static let settingsNetwork = "settings-network"

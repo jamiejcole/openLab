@@ -89,6 +89,7 @@ fn snapshot() -> Snapshot {
             redo_name: None,
             show_mode: false,
             live_fade_preview: false,
+            osc_capture: None,
         },
         workspace: workspace(vec![sample_cue(), cue(11, fade(10))]),
         cue_states: vec![CueStateEntry {
@@ -453,6 +454,7 @@ fn all_requests() -> Vec<(&'static str, Request)> {
             "set_live_fade_preview",
             Request::SetLiveFadePreview { on: true },
         ),
+        ("set_osc_capture", Request::SetOscCapture { on: true }),
     ]
 }
 
@@ -1433,6 +1435,7 @@ fn fixtures() -> Vec<(String, Sample)> {
                 redo_name: None,
                 show_mode: false,
                 live_fade_preview: false,
+                osc_capture: None,
             },
         }),
     );
@@ -1448,7 +1451,30 @@ fn fixtures() -> Vec<(String, Sample)> {
                 redo_name: None,
                 show_mode: false,
                 live_fade_preview: true,
+                osc_capture: None,
             },
+        }),
+    );
+    add(
+        "document_osc_capture",
+        server(ServerMessage::Document {
+            document: DocumentState {
+                path: None,
+                dirty: false,
+                can_undo: false,
+                can_redo: false,
+                undo_name: None,
+                redo_name: None,
+                show_mode: false,
+                live_fade_preview: false,
+                osc_capture: Some(3),
+            },
+        }),
+    );
+    add(
+        "osc_captured",
+        server(ServerMessage::OscCaptured {
+            address: "/btn/7".into(),
         }),
     );
     add(
@@ -1463,6 +1489,7 @@ fn fixtures() -> Vec<(String, Sample)> {
                 redo_name: Some(StepName::AddRegion),
                 show_mode: true,
                 live_fade_preview: false,
+                osc_capture: None,
             },
         }),
     );
@@ -2755,7 +2782,7 @@ fn every_message_type_and_variant_has_a_fixture() {
         }
     }
     assert_eq!(all_actions().len(), 26);
-    assert_eq!(all_requests().len(), 40);
+    assert_eq!(all_requests().len(), 41);
 }
 
 #[test]
@@ -4808,6 +4835,10 @@ fn property_commands() -> Vec<(String, Command)> {
         WorkspaceSetting::RotateBackups { value: true },
         WorkspaceSetting::OscPort { value: 53010 },
         WorkspaceSetting::OscTextPort { value: 53600 },
+        WorkspaceSetting::OscControl {
+            action: OscControlAction::PanicAll,
+            address: Some("/btn/7".into()),
+        },
         WorkspaceSetting::ActiveCuesNewestTop { value: true },
         WorkspaceSetting::OutputMaxDb { value: 0.0 },
         WorkspaceSetting::OutputMinDb { value: -80.0 },
@@ -5616,6 +5647,7 @@ fn arb_request() -> impl Strategy<Value = Request> {
             .prop_map(|(device, frames)| Request::SetBufferSize { device, frames }),
         any::<bool>().prop_map(|on| Request::SetShowMode { on }),
         any::<bool>().prop_map(|on| Request::SetLiveFadePreview { on }),
+        any::<bool>().prop_map(|on| Request::SetOscCapture { on }),
         (
             any::<u128>(),
             proptest::option::of(("[ -~]{1,20}", proptest::collection::vec(0u32..64, 0..8))),

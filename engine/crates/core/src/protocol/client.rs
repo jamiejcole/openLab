@@ -470,6 +470,15 @@ pub enum Request {
     SetLiveFadePreview {
         on: bool,
     },
+    /// Starts (`on`) or ends a wait for the next OSC message that reaches the connection's
+    /// workspace (Workspace Settings, Controls, OSC, Capture): its address goes to the
+    /// workspace's connections as `osc_captured` and the wait ends; that message does nothing
+    /// else in the workspace. A new wait replaces one under way. Runtime only (no undo step,
+    /// not saved); reported in `document.osc_capture`. Answers `ok` with no data.
+    /// Workspace-bound.
+    SetOscCapture {
+        on: bool,
+    },
     /// Sets (`mapping`) or clears (`mapping` null or absent) where the connection's workspace's
     /// `patch` plays on this machine (WS-07). Stored in the machine settings under this
     /// workspace's id, not in the show file. The device must be one `list_devices` names, there

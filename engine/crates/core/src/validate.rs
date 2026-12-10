@@ -294,6 +294,13 @@ pub enum IssueKind {
     /// The OSC passcode in row `row` was removed (`reason`: empty, too long, a repeat, or past
     /// the table's size limit). Passcodes are never named: they are secret.
     OscPasscodeDropped { row: usize, reason: &'static str },
+    /// The custom OSC address of `action` was removed: `reason` says what was wrong with it (an
+    /// address the OSC dictionary has, or another action's, included). The address is not named:
+    /// it may be long or hold control characters.
+    OscControlDropped {
+        action: crate::OscControlAction,
+        reason: crate::OscAddressProblem,
+    },
     /// The OSC passcode in row `row` is not made of digits only (QLab's are numeric): kept, since
     /// removing it would change who can connect, but the user should replace it.
     OscPasscodeNotDigits { row: usize },
@@ -818,6 +825,11 @@ impl ValidationIssue {
             IssueKind::OscPasscodeDropped { row, reason } => {
                 write!(f, "OSC passcode row {row} removed: {reason}")
             }
+            IssueKind::OscControlDropped { action, reason } => write!(
+                f,
+                "the custom OSC address of {} was removed: {reason}",
+                action.words()
+            ),
             IssueKind::OscPasscodeNotDigits { row } => write!(
                 f,
                 "OSC passcode row {row} is not made of digits only; replace it"
@@ -1272,6 +1284,23 @@ impl Checker {
         }
     }
 
+    /// Custom OSC addresses: one that breaks the edit rules, or repeats an earlier action's, is
+    /// removed (the first action keeps it), so a hand-edited file never makes an address run two
+    /// actions or shadow a dictionary address.
+    fn osc_controls(&mut self, controls: &mut crate::OscControls) {
+        let mut kept = crate::OscControls::default();
+        for action in crate::OscControlAction::ALL {
+            let Some(address) = controls.slot_mut(action).take() else {
+                continue;
+            };
+            match crate::check_osc_control(&kept, action, &address) {
+                Ok(()) => *kept.slot_mut(action) = Some(address),
+                Err(reason) => self.warn(None, IssueKind::OscControlDropped { action, reason }),
+            }
+        }
+        *controls = kept;
+    }
+
     fn settings(&mut self, s: &mut WorkspaceSettings) {
         self.time_in(
             None,
@@ -1350,6 +1379,7 @@ impl Checker {
                 },
             );
         }
+        self.osc_controls(&mut s.osc_controls);
         if !(s.auto_number_increment > 0.0 && s.auto_number_increment <= MAX_AUTO_NUMBER) {
             s.auto_number_increment = if s.auto_number_increment > 0.0 {
                 MAX_AUTO_NUMBER

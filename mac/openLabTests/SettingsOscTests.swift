@@ -85,7 +85,7 @@ func sendPlainText(_ text: String, to port: UInt16) {
 
 /// A socket of `kind` bound to `port` of `address` (by default all of this Mac's); nil when another
 /// socket has it.
-private func boundSocket(_ kind: Int32, _ port: UInt16, address: String = "0.0.0.0") -> Int32? {
+func boundSocket(_ kind: Int32, _ port: UInt16, address: String = "0.0.0.0") -> Int32? {
     let fd = socket(AF_INET, kind, 0)
     var addr = sockaddr_in()
     addr.sin_len = UInt8(MemoryLayout<sockaddr_in>.size)

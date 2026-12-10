@@ -274,6 +274,42 @@ Examples:
 /cue/12/duration -1           replies {"status":"error", ...} and leaves the cue alone
 ```
 
+## Your own addresses for workspace actions
+
+A device that cannot send the addresses above (a button box with fixed messages, say) can still
+run the main workspace actions: in **Workspace Settings > Controls > OSC** give an action an
+address of your own, by typing it or by ticking **Capture** and sending one message from the
+device. A message to that address then runs the action exactly as its address above does, with
+the same right needed (Control) and the same replies:
+
+| Action | Runs as |
+|---|---|
+| GO | `/go` |
+| Preview Selected | `/cue/selected/preview` |
+| Load | `/cue/selected/load` |
+| Panic Selected | `/cue/selected/panic` |
+| Pause or Resume Selected | `/cue/selected/resume` when that cue is paused, else `/cue/selected/pause` (nothing when it is not running) |
+| Playhead Previous | `/playhead/previous` |
+| Playhead Next | `/playhead/next` |
+| Panic All | `/panic` |
+| Pause All | `/pause` |
+| Resume All | `/resume` |
+| Reset All | `/reset` |
+
+- Matching is exact and case-sensitive. The message's arguments are ignored. Like the addresses
+  above it may be sent with a `/workspace/{id}` prefix, and without one it reaches every open
+  workspace (one without that address answers `error`).
+- The workspace must allow OSC (**Workspace Settings > Network > OSC Access**), and the remote
+  needs the Control right, as for any action. A remote that has not connected has the No
+  Passcode rights, so a device that cannot send `/connect` needs Control there.
+- An address is refused when it is empty, does not start with `/`, holds a space or one of
+  `# * , ? [ ] { }`, is longer than 255 bytes, has `//` or ends with `/`, has more than 8 parts,
+  is one of the addresses above (or starts `/workspace/`), or is another action's already.
+- **Capture** takes the next message that reaches the workspace (on its own OSC or plain-text
+  port, or the shared ones) from any remote, whatever its rights, as long as the workspace allows
+  OSC; `/connect` is not taken. That message only fills the field: it does nothing else in that
+  workspace.
+
 ## Updates
 
 After `/updates 1`, openLab tells the remote when something changed, so it can ask again for

@@ -1,0 +1,8 @@
+{
+  "type": "request",
+  "id": 80,
+  "request": {
+    "type": "set_osc_capture",
+    "on": true
+  }
+}

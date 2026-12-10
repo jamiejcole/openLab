@@ -5239,6 +5239,100 @@ fn a_workspace_plain_text_port_is_set_undone_and_refused_at_zero_or_on_the_osc_p
     assert_eq!(ws.settings.osc_text_port, DEFAULT_OSC_TEXT_PORT);
 }
 
+/// A custom OSC address is set, refused with its reason in words (bad syntax, another action's,
+/// a dictionary address), cleared, and undone back to the one before.
+#[test]
+fn a_custom_osc_address_is_set_refused_and_undone() {
+    let mut ws = workspace(vec![]);
+    let mut history = History::new();
+    let set = |action, address: Option<&str>| {
+        setting(WorkspaceSetting::OscControl {
+            action,
+            address: address.map(str::to_owned),
+        })
+    };
+    history
+        .execute(&mut ws, set(OscControlAction::Go, Some("/my/go")))
+        .unwrap();
+    assert_eq!(
+        ws.settings.osc_controls.get(OscControlAction::Go),
+        Some("/my/go")
+    );
+    let before = ws.clone();
+    for (action, address, reason) in [
+        (OscControlAction::Go, "", "the address is empty"),
+        (
+            OscControlAction::Go,
+            "my/go",
+            "an OSC address starts with a slash (/)",
+        ),
+        (
+            OscControlAction::Go,
+            "/my go",
+            "an OSC address cannot hold a space",
+        ),
+        (
+            OscControlAction::Go,
+            "/my/*",
+            "an OSC address cannot hold the character *",
+        ),
+        (
+            OscControlAction::PanicAll,
+            "/my/go",
+            "the address is already the GO address",
+        ),
+        (
+            OscControlAction::PanicAll,
+            "/go",
+            "the address is taken by the OSC dictionary",
+        ),
+    ] {
+        let error = history
+            .execute(&mut ws, set(action, Some(address)))
+            .unwrap_err();
+        assert!(
+            matches!(error, CommandError::OscAddressRefused { .. }),
+            "{address:?}: {error:?}"
+        );
+        assert_eq!(error.to_string(), reason, "{address:?}");
+        assert_eq!(ws, before, "a refused address changes nothing");
+    }
+    let long = format!("/{}", "a".repeat(255));
+    let error = history
+        .execute(&mut ws, set(OscControlAction::Go, Some(&long)))
+        .unwrap_err();
+    assert_eq!(error.to_string(), "the address is longer than 255 bytes");
+    // A new address for the same action, then cleared; each undo puts the one before back.
+    history
+        .execute(&mut ws, set(OscControlAction::Go, Some("/my/go2")))
+        .unwrap();
+    history
+        .execute(&mut ws, set(OscControlAction::Go, None))
+        .unwrap();
+    assert_eq!(ws.settings.osc_controls.get(OscControlAction::Go), None);
+    assert!(history.undo(&mut ws).unwrap());
+    assert_eq!(
+        ws.settings.osc_controls.get(OscControlAction::Go),
+        Some("/my/go2")
+    );
+    assert!(history.undo(&mut ws).unwrap());
+    assert_eq!(
+        ws.settings.osc_controls.get(OscControlAction::Go),
+        Some("/my/go")
+    );
+    // The address the GO row gave up is free for another action.
+    history
+        .execute(&mut ws, set(OscControlAction::Go, Some("/other")))
+        .unwrap();
+    history
+        .execute(&mut ws, set(OscControlAction::PanicAll, Some("/my/go")))
+        .unwrap();
+    assert_eq!(
+        ws.settings.osc_controls.action_of("/my/go"),
+        Some(OscControlAction::PanicAll)
+    );
+}
+
 #[test]
 fn autosave_and_backup_settings_are_set_and_undone() {
     let mut ws = workspace(vec![]);

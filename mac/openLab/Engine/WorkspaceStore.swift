@@ -87,6 +87,8 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
     @Published private(set) var copyOnDemandRunning = false
     /// WS-04: each copy's end, as the engine reports it (the window shows the notice).
     let mediaCopied = PassthroughSubject<MediaCopyReport, Never>()
+    /// The address of each OSC message a capture wait took (`setOscCapture`).
+    let oscCaptured = PassthroughSubject<String, Never>()
     /// Workspace-level notices in force (replaced by each `warnings` message).
     @Published private(set) var warnings: [WireWarning] = []
     /// Notices the app raises itself for this workspace (a key-map key that took a menu command's
@@ -411,6 +413,13 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
         }
     }
 
+    /// Starts (or ends) a wait for the next OSC message that reaches the workspace: its address
+    /// comes in `oscCaptured`, and the wait ends there.
+    @discardableResult
+    func setOscCapture(_ on: Bool) async -> Result<OkBody, EngineError> {
+        await client.send { .request(id: $0, .setOscCapture(on: on)) }
+    }
+
     private func sendShowMode() async -> Result<OkBody, EngineError> {
         let on = showMode
         showModeUnsent = true
@@ -576,6 +585,8 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
         case .mediaCopied(let report):
             setCopying([], onDemand: false)
             mediaCopied.send(report)
+        case .oscCaptured(let address):
+            oscCaptured.send(address)
         case .result, .error, .appWelcome, .workspaces, .unknown, .waveformPartial:
             // These belong to the client or session.
             break
