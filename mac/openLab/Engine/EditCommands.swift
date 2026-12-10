@@ -188,6 +188,22 @@ extension WorkspaceStore {
 }
 
 extension Command {
+    /// `SetWorkspaceSetting { toolbox_order }`: the Toolbox's rows, undoable like every setting.
+    static func setToolboxOrder(_ order: [NewCueKind]) -> Command {
+        let names = ToolboxOrder.stored(order).map(JSONValue.string)
+        let setting = JSONValue.object(["type": .string("toolbox_order"), "value": .array(names)])
+        return Command(.object(["type": .string("set_workspace_setting"), "setting": setting]))
+    }
+}
+
+extension WorkspaceStore {
+    /// The Toolbox's rows in the workspace's order (the default while the show has no word on it).
+    var toolboxOrder: [NewCueKind] {
+        ToolboxOrder.resolve(model?.settings["toolbox_order"]?.arrayValue?.compactMap(\.stringValue) ?? [])
+    }
+}
+
+extension Command {
     /// `SetWorkspaceSetting { hotkey { key, value } }`: one key of the map; nil clears it. The
     /// engine refuses Esc, Up/Down with any modifiers, a key already in the map and a cue's hotkey
     /// (`command_refused`, the message names the clash).

@@ -154,10 +154,10 @@ final class MainMenuTests: XCTestCase {
             XCTAssertEqual(item(selector)?.keyEquivalent, key, NSStringFromSelector(selector))
             XCTAssertEqual(item(selector)?.keyEquivalentModifierMask, mods, NSStringFromSelector(selector))
         }
-        // The layout toggles: one item per footer toggle, Inspector Cmd-I and Sidebar Cmd-L.
+        // The layout toggles: one item per footer toggle, Inspector Cmd-I, Toolbox Cmd-K and Sidebar Cmd-L.
         let toggles = view.items.filter { $0.action == #selector(AppDelegate.toggleLayoutArea(_:)) }
-        XCTAssertEqual(toggles.compactMap { MainMenu.layoutArea(of: $0) }, [.inspector, .toolbar, .masthead, .sidebar])
-        XCTAssertEqual(toggles.map(\.keyEquivalent), ["i", "", "", "l"])
+        XCTAssertEqual(toggles.compactMap { MainMenu.layoutArea(of: $0) }, [.inspector, .toolbar, .masthead, .toolbox, .sidebar])
+        XCTAssertEqual(toggles.map(\.keyEquivalent), ["i", "", "", "k", "l"])
     }
 
     func testFileAndWindowMenusHaveCloseAllAndTheLauncher() throws {

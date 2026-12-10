@@ -223,31 +223,57 @@ enum MainMenu {
         return delete
     }
 
-    /// The Cues menu's kinds in QLab's order: media (Group, Audio, Video), Fade, the control cues, then
-    /// Wait and Memo. Kinds QLab has but openLab lacks are absent.
-    static let cueMenuGroups: [[NewCueKind]] = [
-        [.group, .audio, .video, .text], [.fade],
-        [.network, .timecode, .start, .stop, .pause, .load, .reset, .devamp, .goto, .target, .arm, .disarm],
-        [.wait, .memo],
-    ]
-
-    /// New cues of each kind (QLab keys: Cmd-0 Group, Cmd-1 Audio, Cmd-3 Video, Cmd-5 Text, Cmd-7 Fade, Cmd-8 Network; the
-    /// other types have none).
-    /// `representedObject` carries the kind.
+    /// New cues of each kind, in the front workspace's Toolbox order (`arrangeCuesMenu`; QLab's own keys
+    /// by default: Cmd-0 Group, Cmd-1 Audio, Cmd-3 Video, Cmd-5 Text, Cmd-7 Fade, Cmd-8 Network). The
+    /// other types have none. `representedObject` carries the kind.
     private static func cuesMenu() -> NSMenu {
-        let keys: [NewCueKind: String] = [.group: "0", .audio: "1", .video: "3", .text: "5", .fade: "7", .network: "8"]
-        var items: [NSMenuItem] = []
-        for (n, group) in cueMenuGroups.enumerated() {
-            if n > 0 { items.append(.separator()) }
-            for kind in group {
-                let entry = NSMenuItem(
-                    title: String(format: localized("menu.cues.new"), localized(kind.titleKey)),
-                    action: #selector(AppDelegate.newCue(_:)), keyEquivalent: keys[kind] ?? "")
-                entry.representedObject = kind.rawValue
-                items.append(entry)
+        let items = ToolboxOrder.defaultOrder.map { kind -> NSMenuItem in
+            let entry = NSMenuItem(
+                title: String(format: localized("menu.cues.new"), localized(kind.titleKey)),
+                action: #selector(AppDelegate.newCue(_:)), keyEquivalent: "")
+            entry.representedObject = kind.rawValue
+            return entry
+        }
+        let cues = menu("menu.cues", items)
+        arrangeCuesMenu(cues, order: ToolboxOrder.defaultOrder)
+        return cues
+    }
+
+    /// Puts the Cues menu's new-cue items in the Toolbox's `order` (a separator where the default
+    /// groups change) and gives the number keys to the first rows, as the Toolbox shows them.
+    static func arrangeCuesMenu(_ cues: NSMenu, order: [NewCueKind]) {
+        var byKind: [NewCueKind: NSMenuItem] = [:]
+        for entry in cues.items {
+            if let kind = (entry.representedObject as? String).flatMap(NewCueKind.init(rawValue:)) {
+                byKind[kind] = entry
             }
         }
-        return menu("menu.cues", items)
+        let arranged = order.compactMap { kind in byKind[kind].map { (kind, $0) } }
+        // The menu is asked about on every key press: leave it alone when it is already so.
+        var layout: [(NewCueKind?, String)] = []
+        for (row, (kind, _)) in arranged.enumerated() {
+            if let last = layout.last?.0, ToolboxOrder.group(of: last) != ToolboxOrder.group(of: kind) {
+                layout.append((nil, ""))
+            }
+            layout.append((kind, ToolboxOrder.numberKey(row: row) ?? ""))
+        }
+        let now = cues.items.map { entry in
+            ((entry.representedObject as? String).flatMap(NewCueKind.init(rawValue:)), entry.keyEquivalent)
+        }
+        guard now.count != layout.count || !zip(now, layout).allSatisfy({ $0.0 == $1.0 && $0.1 == $1.1 }) else {
+            return
+        }
+        cues.removeAllItems()
+        var previous: NewCueKind?
+        for (row, (kind, entry)) in arranged.enumerated() {
+            if let previous, ToolboxOrder.group(of: previous) != ToolboxOrder.group(of: kind) {
+                cues.addItem(.separator())
+            }
+            entry.keyEquivalent = ToolboxOrder.numberKey(row: row) ?? ""
+            entry.keyEquivalentModifierMask = [.command]
+            cues.addItem(entry)
+            previous = kind
+        }
     }
 
     /// QLab's Tools menu, the parts openLab has: Load to Time (Cmd-T), Renumber (Cmd-R), Delete
@@ -309,6 +335,7 @@ enum MainMenu {
                 chord(area("menu.view.inspector", .inspector, "i"), cmd),
                 area("menu.view.toolbar", .toolbar),
                 area("menu.view.masthead", .masthead),
+                chord(area("menu.view.toolbox", .toolbox, "k"), cmd),
                 area("menu.view.sidebar", .sidebar, "l"),
                 chord(item("menu.view.sidebarTab", #selector(AppDelegate.toggleSidebarTab(_:)), "l"), shiftCmd),
                 item("menu.view.warnings", #selector(AppDelegate.showWorkspaceStatus(_:)), "b"),
@@ -389,6 +416,7 @@ enum MainMenu {
         NSWindow.allowsAutomaticWindowTabbing = false
         let menu = make()
         menu.edit.delegate = delegate
+        menu.cues.delegate = delegate
         menu.openRecent.delegate = delegate
         app.mainMenu = menu.bar
         app.windowsMenu = menu.windows

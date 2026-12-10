@@ -1,0 +1,13 @@
+{
+  "about": "The cue-type Toolbox opened from the footer: a list of every cue type with its icon, name and Cmd-number key at the left of the cue list, under the cue toolbar; the footer button shows it is on.",
+  "show": "Demo",
+  "window": {"width": 1200, "height": 800},
+  "steps": [
+    {"advance": 2},
+    {"shot": "toolbox-closed"},
+    {"click": "toggle-toolbox"},
+    {"shot": "toolbox-open"},
+    {"click": "toggle-toolbox"},
+    {"shot": "toolbox-closed-again"}
+  ]
+}

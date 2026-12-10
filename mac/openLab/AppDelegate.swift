@@ -452,6 +452,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             MainMenu.fillRecent(menu, appController.existingRecentURLs())
             return
         }
+        // The new-cue items follow the front workspace's Toolbox order and its number keys.
+        if menu.title == NSLocalizedString("menu.cues", comment: "") {
+            let order = appController.frontController?.store.toolboxOrder ?? ToolboxOrder.defaultOrder
+            MainMenu.arrangeCuesMenu(menu, order: order)
+            return
+        }
         // Show Mode (SM-01): the editing items go dark in the front window's Show Mode.
         if menu.title == NSLocalizedString("menu.edit", comment: "") {
             MainMenu.lockEditItems(in: menu, locked: appController.frontController?.isShowMode == true)

@@ -213,6 +213,9 @@ enum AX {
     static let toggleMasthead = "toggle-masthead"
     static let toggleInspector = "toggle-inspector"
     static let toggleSidebar = "toggle-sidebar"
+    static let toggleToolbox = "toggle-toolbox"
+    static let toolbox = "toolbox"
+    static let toolboxTable = "toolbox-table"
 }
 
 extension NSView {
