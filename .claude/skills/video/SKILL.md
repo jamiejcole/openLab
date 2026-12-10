@@ -8,6 +8,7 @@ description: "Load when changing or reviewing video: stages, regions, output rou
 QLab 5 model: manual pp. 207-212 (Video cues), 225-234 (stages, regions, output routes), 241-243 (Fade cues).
 
 Design: decode and drawing live in a third process, the stage host; macOS decodes with AVFoundation/VideoToolbox (HAP in-house) and draws with Metal; video follows the audio clock; there is no video on Windows yet.
+A Video cue's `clock` (`VideoClock::Video`, the default, or `Audio`; file format §5) is stored and edited only: every cue still plays by the audio clock of its patch, whichever it stores, until display pacing is designed and built (#954). Tests: core `commands_video.rs` (`a_video_cues_clock_is_set_undone_saved_reopened_and_pasted_*`), `video_cues.rs` (`a_video_cue_with_sound_on_the_audio_clock_stays_within_one_frame_of_an_audio_cue_on_its_patch`, `a_video_cue_on_the_video_clock_whose_stage_has_no_display_*`).
 
 Built so far: stages with regions, output routes and their per-machine display and alignment guides, the stage host with black output windows, its supervision by the engine, the test card read back in tests, and the Video cue's model, file format, commands and problems (`CueKind::Video { media, stage, duration, geometry, timing, sound }`; skills `cue-engine` (its kinds reference) and `edit-commands`).
 
@@ -275,7 +276,7 @@ HAP, HAP Alpha and HAP Q movies play (below). Monitor windows are built (below).
   - The app's `VideoCueTests` per flow.
 
 ## Sound (VID-06; `openlab-core` `video_sound.rs`; engine `control/picture_sound.rs`, `control/media/`; audio `decode.rs`, `mp4_priming.rs`)
-- Model: `CueKind::Video`'s `sound: VideoSound { patch: Option<PatchId>, levels: CueLevels, audio_track }`, stored as fields of the kind (file format §5). `CueKind::levels()` / `levels_mut()` / `sound_patch()` are what level edits, Fade cues, volume limits, paste repair and patch removal read for both Audio and Video cues: nothing treats "has levels" as "is an Audio cue".
+- Model: `CueKind::Video`'s `sound: VideoSound { patch: Option<PatchId>, levels: CueLevels, audio_track, clock: VideoClock }`, stored as fields of the kind (file format §5). `CueKind::levels()` / `levels_mut()` / `sound_patch()` are what level edits, Fade cues, volume limits, paste repair and patch removal read for both Audio and Video cues: nothing treats "has levels" as "is an Audio cue".
 - Probe: the picture probe's worker also reads the movie's sound with the audio decoder (`openlab_audio::probe_movie`: every sound track, at most `MAX_MOVIE_SOUND_TRACKS`, each probed as an audio file is, so damage is known at cue load).
   - The engine never links a video decoder for it: symphonia reads the MP4/QuickTime container's audio tracks (PCM, AAC, ALAC), found by a bounded scan of the `hdlr`/`stsd` boxes (`mp4_priming.rs`), so a sound track in a codec it cannot decode is seen as a track that fails, never as "no sound".
 - A movie with any track that cannot be played (unknown codec, damaged at its start, over 64 channels) fails its probe as a whole (`media_unsupported`, the reason naming the track): it never plays its picture silently. A file without a sound track has no sound: no voice, and its cue never has a patch problem.
