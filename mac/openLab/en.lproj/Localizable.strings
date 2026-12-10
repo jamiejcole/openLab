@@ -1285,6 +1285,10 @@
 "inspector.io.outputs.many" = "%d outputs";
 "inspector.io.format" = "Video format";
 "inspector.io.formatUnknown" = "Not read";
+"inspector.io.clock" = "Clock";
+"inspector.io.clock.video" = "Video clock";
+"inspector.io.clock.audio" = "Audio clock";
+"inspector.io.clock.tip" = "The clock this cue plays by: the display’s, for the smoothest picture, or the audio device of its patch, to stay in step with the other cues there";
 "inspector.io.stage" = "Stage";
 "inspector.io.stageNone" = "No stage";
 "inspector.io.stageSize" = "Stage size";

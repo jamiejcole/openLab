@@ -1328,7 +1328,7 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
             devampStopCheck,
             devampModePopup, networkPatchPopup, outputPatchPopup, editPatchButton, networkMessageField,
             networkSendButton, networkFadePopup, networkRatePopup, networkDurationField, videoIO.stagePopup,
-            videoIO.clearButton, videoIO.trackPopup,
+            videoIO.clearButton, videoIO.trackPopup, videoIO.clockPopup,
             secondTriggerPopup, onReleaseCheck, groupLoopCheck, groupShuffleCheck, colourPopup,
             continuePopup, flaggedCheck, armedCheck, secondColourCheck, secondColourPopup, autoLoadCheck, skipCheck,
             hotkeyEnableCheck, fadeOthersCheck, fadeOthersScopePopup, fadeOthersTimeField, duckCheck, duckDbField,

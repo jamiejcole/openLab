@@ -735,6 +735,156 @@ final class VideoCueTests: XCTestCase {
         XCTAssertEqual(v.patchRow?.isHidden, false)
     }
 
+    // MARK: The clock (QLab 5 manual p. 211)
+
+    /// The I/O tab of `id`, with its controls.
+    func ioTab(_ id: ModelID) async throws -> VideoIOControls {
+        let inspector = wc.inspector
+        click(id)
+        await soon("the inspector shows the cue") { inspector.cue?.id == id }
+        let io = try XCTUnwrap(inspector.tabView.tabViewItems.first { $0.identifier as? String == "io" })
+        inspector.tabView.selectTabViewItem(io)
+        return inspector.videoIO
+    }
+
+    func clock(_ id: ModelID) -> String? { store.model?.cue(id)?.raw["kind"]?["clock"]?.stringValue }
+
+    static let clockTitles = [loc("inspector.io.clock.video"), loc("inspector.io.clock.audio")]
+
+    /// A pick from the clock pop-up, as the operator makes it.
+    func pickClock(_ v: VideoIOControls, _ clock: VideoClock, line: UInt = #line) {
+        XCTAssertTrue(v.clockPopup.isEnabled, "the pop-up is on", line: line)
+        v.clockPopup.selectItem(withTitle: loc("inspector.io.clock.\(clock.rawValue)"))
+        XCTAssertTrue(v.clockPopup.sendAction(v.clockPopup.action, to: v.clockPopup.target), line: line)
+    }
+
+    /// Clock flow 1: a Video cue with a movie, and one with a still, on the I/O tab: the clock
+    /// pop-up sits at the right of the format line, on screen, with the two clocks and the video
+    /// clock chosen (the show's cues store none: a new cue's), and on.
+    func testClock1AVideoCueWithAFileShowsTheClockPopUpBesideItsFormatOnTheVideoClock() async throws {
+        try await openVideoShow()
+        for id in [Self.movie, Self.still] {
+            let v = try await ioTab(id)
+            await soon("the format") { !v.formatLabel.stringValue.isEmpty }
+            XCTAssertEqual(v.videoRows.first?.isHidden, false, "the format row is shown")
+            XCTAssertFalse(v.clockPopup.isHiddenOrHasHiddenAncestor)
+            XCTAssertEqual(v.clockPopup.itemTitles, Self.clockTitles)
+            XCTAssertEqual(v.clockPopup.titleOfSelectedItem, loc("inspector.io.clock.video"), "\(id)")
+            XCTAssertTrue(v.clockPopup.isEnabled)
+            // Beside the format, at the row's right, on the same line.
+            v.clockPopup.window?.layoutIfNeeded()
+            let popup = v.clockPopup.convert(v.clockPopup.bounds, to: nil)
+            let format = v.formatLabel.convert(v.formatLabel.bounds, to: nil)
+            let row = try XCTUnwrap(v.stagePopup.superview).convert(
+                try XCTUnwrap(v.stagePopup.superview).bounds, to: nil)
+            XCTAssertGreaterThanOrEqual(popup.minX, format.maxX, "right of the format")
+            XCTAssertEqual(popup.maxX, row.maxX, accuracy: 1, "at the row's right, as the stage row ends")
+            XCTAssertLessThan(abs(popup.midY - format.midY), popup.height / 2, "on the format's line")
+            XCTAssertEqual(clock(id), "video", "the show file stores none: the default")
+        }
+    }
+
+    /// Clock flow 2: on the video clock, the audio clock picked: the pop-up shows it, it is
+    /// stored, the window marks the show changed; undo returns the video clock to the pop-up.
+    func testClock2PickingTheAudioClockShowsItMarksTheShowChangedAndUndoReturnsTheVideoClock() async throws {
+        try await openVideoShow()
+        let v = try await ioTab(Self.movie)
+        XCTAssertFalse(wc.window?.isDocumentEdited ?? true, "an unchanged show")
+        pickClock(v, .audio)
+        await soon("stored") { self.clock(Self.movie) == "audio" }
+        XCTAssertEqual(v.clockPopup.titleOfSelectedItem, loc("inspector.io.clock.audio"))
+        await soon("the show is marked changed") { self.wc.window?.isDocumentEdited == true }
+        _ = await store.undo()
+        await soon("undo") {
+            self.clock(Self.movie) == "video" && v.clockPopup.titleOfSelectedItem == loc("inspector.io.clock.video")
+        }
+        // The same clock again sends nothing: no step to undo.
+        pickClock(v, .video)
+        try await play(0)
+        XCTAssertEqual(clock(Self.movie), "video")
+    }
+
+    /// Clock flow 3: the audio clock saved and the show reopened from a copy, then the cue copied
+    /// and pasted: the pop-up shows the audio clock each time. A show whose cues store no clock
+    /// (the test show) opens on the video clock (flow 1).
+    func testClock3TheClockIsKeptThroughSaveReopenAndCopyPaste() async throws {
+        try await openVideoShow()
+        var v = try await ioTab(Self.movie)
+        pickClock(v, .audio)
+        await soon("stored") { self.clock(Self.movie) == "audio" }
+        let saved = await app.saveWorkspace(store)
+        XCTAssertTrue(saved)
+        let text = try String(contentsOf: folder.appendingPathComponent("Video.openlab"), encoding: .utf8)
+        XCTAssertTrue(text.contains("\"clock\": \"audio\""), "the file holds it")
+
+        // Reopened: the copy's window shows the audio clock.
+        let copy = engine.folder.appendingPathComponent("reopened-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.copyItem(at: folder, to: copy)
+        app.closeAllWindows()
+        guard case .success(let opened) = await app.session.open(path: copy.appendingPathComponent("Video.openlab").path)
+        else { return XCTFail("reopen") }
+        doc = opened
+        try await windowUp()
+        v = try await ioTab(Self.movie)
+        XCTAssertEqual(clock(Self.movie), "audio")
+        XCTAssertEqual(v.clockPopup.titleOfSelectedItem, loc("inspector.io.clock.audio"), "reopened")
+
+        // Copied and pasted: the new cue shows the audio clock too.
+        let board = NSPasteboard.withUniqueName()
+        wc.editor.pasteboard = board
+        let copied = await wc.editor.copySelection(of: [Self.movie])
+        XCTAssertTrue(copied)
+        let before = Set(store.model?.cueLists.first?.cues.map(\.id) ?? [])
+        await wc.editor.paste(after: [Self.movie])
+        var pasted: ModelID?
+        await soon("pasted") {
+            pasted = self.store.model?.cueLists.first?.cues.map(\.id).first { !before.contains($0) }
+            return pasted != nil
+        }
+        let new = try XCTUnwrap(pasted)
+        XCTAssertEqual(clock(new), "audio")
+        v = try await ioTab(new)
+        XCTAssertEqual(v.clockPopup.titleOfSelectedItem, loc("inspector.io.clock.audio"), "pasted")
+    }
+
+    /// Clock flow 6: a cue on the video clock whose stage has no display: the pop-up stays on,
+    /// GO plays it against the engine's clock to its end, and no warning is listed.
+    func testClock6ACueOnTheVideoClockWithNoDisplayPlaysAsBeforeWithNoWarning() async throws {
+        try await openVideoShow()
+        let v = try await ioTab(Self.movie)
+        XCTAssertTrue(
+            v.stagePopup.titleOfSelectedItem?.contains(String(format: loc("video.route.noDisplayNamed"), "Output 1"))
+                == true, "its stage has no display")
+        XCTAssertEqual(v.clockPopup.titleOfSelectedItem, loc("inspector.io.clock.video"))
+        XCTAssertTrue(v.clockPopup.isEnabled)
+        try await go()
+        await soon("playing") { self.status(Self.movie) == loc("cue.state.running") }
+        try await play(1)
+        let frame = await shownFrame()
+        XCTAssertEqual(Double(frame ?? 0), 25, accuracy: 2, "the frame the engine's clock has reached")
+        try await play(3.2)
+        await soon("ended at its length") { self.status(Self.movie) != loc("cue.state.running") }
+        XCTAssertEqual(warningRows(Self.movie).count, 0, "no warning about it")
+    }
+
+    /// Clock flow 7: in Show Mode the inspector is not shown, and GO plays a cue on the video
+    /// clock as in Edit Mode: from its first frame, ending at its length.
+    func testClock7InShowModeACueOnTheVideoClockPlaysAsInEditMode() async throws {
+        try await openVideoShow()
+        XCTAssertEqual(clock(Self.movie), "video")
+        click(Self.movie)
+        wc.setShowMode(true)
+        await soon { self.store.showMode }
+        XCTAssertFalse(wc.isVisible(.inspector), "the inspector is not shown")
+        try await go()
+        await soon("playing") { self.status(Self.movie) == loc("cue.state.running") }
+        try await play(1)
+        let frame = await shownFrame()
+        XCTAssertEqual(Double(frame ?? 0), 25, accuracy: 2, "in step with the engine's clock")
+        try await play(3.2)
+        await soon("ended at its length") { self.status(Self.movie) != loc("cue.state.running") }
+    }
+
     /// The frame `stage`'s monitor window shows at 640 x 360 (nil: none, or no window open), read
     /// back from the stage host.
     func monitorFrame(_ stage: ModelID = VideoCueTests.stage) async -> UInt16? {

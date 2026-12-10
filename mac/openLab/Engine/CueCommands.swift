@@ -23,7 +23,8 @@ enum NewCueKind: String, CaseIterable, Sendable {
     /// A Video cue starts on `stage` (the caller gives the workspace's first stage: QLab 5 p. 212
     /// names no default), with no file and no duration; with no stage it has none and shows broken.
     /// For its movie's sound it takes `patch` and that patch's default levels as an Audio cue does;
-    /// with no patch it has none, which only matters once its file has sound.
+    /// with no patch it has none, which only matters once its file has sound. It follows the video clock,
+    /// QLab's default (manual p. 211).
     func kindJSON(patch: ModelObject?, networkPatch: ModelObject? = nil, stage: ModelID? = nil) -> JSONValue? {
         let fade = JSONValue.object(["duration": .double(0), "curve": .string("linear")])
         var fields: [String: JSONValue] = ["type": .string(wireType)]
@@ -40,7 +41,7 @@ enum NewCueKind: String, CaseIterable, Sendable {
             fields.merge([
                 "media": .null, "stage": stage.map { .string($0.raw) } ?? .null, "duration": .null,
                 "patch": patch.map { .string($0.id.raw) } ?? .null, "levels": Self.defaultLevels(patch: patch),
-                "audio_track": .int(0),
+                "audio_track": .int(0), "clock": .string(VideoClock.video.rawValue),
             ]) { a, _ in a }
         // The stage like a Video cue's; its text and style are the engine's defaults (QLab 5 manual p. 222: a
         // short placeholder word on a transparent background).

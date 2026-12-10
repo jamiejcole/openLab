@@ -8,7 +8,8 @@ description: "Load when changing or reviewing video: stages, regions, output rou
 QLab 5 model: manual pp. 207-212 (Video cues), 225-234 (stages, regions, output routes), 241-243 (Fade cues).
 
 Design: decode and drawing live in a third process, the stage host; macOS decodes with AVFoundation/VideoToolbox (HAP in-house) and draws with Metal; video follows the audio clock; there is no video on Windows yet.
-A Video cue's `clock` (`VideoClock::Video`, the default, or `Audio`; file format §5) is stored and edited only: every cue still plays by the audio clock of its patch, whichever it stores, until display pacing is designed and built (#954). Tests: core `commands_video.rs` (`a_video_cues_clock_is_set_undone_saved_reopened_and_pasted_*`), `video_cues.rs` (`a_video_cue_with_sound_on_the_audio_clock_stays_within_one_frame_of_an_audio_cue_on_its_patch`, `a_video_cue_on_the_video_clock_whose_stage_has_no_display_*`).
+A Video cue's `clock` (`VideoClock::Video`, the default, or `Audio`; file format §5) is stored and edited only: every cue still plays by the audio clock of its patch, whichever it stores, until display pacing is designed and built (#954).
+  Tests: core `commands_video.rs` (`a_video_cues_clock_is_set_undone_saved_reopened_and_pasted_*`), `video_cues.rs` (`a_video_cue_with_sound_on_the_audio_clock_stays_within_one_frame_of_an_audio_cue_on_its_patch`, `a_video_cue_on_the_video_clock_whose_stage_has_no_display_*`).
 
 Built so far: stages with regions, output routes and their per-machine display and alignment guides, the stage host with black output windows, its supervision by the engine, the test card read back in tests, and the Video cue's model, file format, commands and problems (`CueKind::Video { media, stage, duration, geometry, timing, sound }`; skills `cue-engine` (its kinds reference) and `edit-commands`).
 
