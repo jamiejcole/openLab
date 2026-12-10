@@ -117,6 +117,14 @@ pub enum Inbox {
         more: u64,
         ticket: OscLogTicket,
     },
+    /// The OSC task took a message for doc `doc`'s capture wait `capture` (internal feedback):
+    /// its address, without any `/workspace/{id}` prefix. Dropped unless that wait is still the
+    /// doc's.
+    OscCaptured {
+        doc: super::DocId,
+        capture: u64,
+        address: String,
+    },
     /// The stage host supervisor's report (video output).
     Stage(crate::stage::StageEvent),
     /// An app connection (one bound to no workspace) said `hello`, naming its process `pid` if it

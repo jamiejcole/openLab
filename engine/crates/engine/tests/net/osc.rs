@@ -182,6 +182,7 @@ fn snapshot(ws: &Workspace, revision: u64) -> Snapshot {
             redo_name: None,
             show_mode: false,
             live_fade_preview: false,
+            osc_capture: None,
         },
         workspace: ws.clone(),
         cue_states: vec![],
@@ -1797,6 +1798,60 @@ impl RealLoop {
         }
     }
 
+    /// Sends an app edit (or with `None` an undo) to the control loop and waits for its reply.
+    async fn edit(&self, command: Option<openlab_core::Command>) {
+        let (tx, mut rx) = openlab_engine::control::reply_channel();
+        let id = RequestId(8);
+        let message = match command {
+            Some(command) => ClientMessage::Command {
+                id,
+                command: Box::new(command),
+                coalesce: None,
+            },
+            None => ClientMessage::Undo { id },
+        };
+        self.inbox
+            .send(Inbox::Client { message, reply: tx })
+            .unwrap();
+        loop {
+            match guard("a reply", rx.recv()).await.unwrap() {
+                ServerMessage::Result {
+                    outcome: Outcome::Ok { .. },
+                    ..
+                } => return,
+                ServerMessage::Result { outcome, .. } => panic!("{outcome:?}"),
+                _ => {}
+            }
+        }
+    }
+
+    /// Sends `addr` until the OSC side answers as `fires` says: an update that cue `cue` started
+    /// (the edit the app just made has reached its copy), or the `error` an address nothing
+    /// answers to gets. Each try differs in its argument, which a custom address ignores.
+    async fn until_answered(&self, addr: &str, cue: u128, fires: bool) {
+        let started = format!(
+            "/update/workspace/{}/cue_id/{}",
+            test_workspace().id.to_string().to_uppercase(),
+            id(cue)
+        );
+        for n in 0..1000 {
+            self.send(msg(addr, vec![OscType::Int(n)])).await;
+            loop {
+                let m = self.recv().await;
+                if fires && m.addr == started {
+                    return;
+                }
+                if m.addr == format!("/reply{addr}") {
+                    if !fires {
+                        return;
+                    }
+                    break;
+                }
+            }
+        }
+        panic!("{addr} never answered");
+    }
+
     /// The `displayName`s `/workspaces` lists.
     async fn workspace_names(&self) -> Vec<String> {
         // A message equal to the peer's last one a moment before is dropped, so each ask differs.
@@ -1893,6 +1948,43 @@ async fn go_over_the_wire_starts_the_cue_in_the_real_control_loop() {
         started |= m.addr == format!("/update/workspace/{ws_id}/cue_id/{}", id(1));
         moved |= m.addr.ends_with("/playbackPosition") && m.args == vec![text(&id(2).to_string())];
     }
+    real.stop();
+}
+
+/// Flows "an empty GO field: the user types /my/go ... an OSC message to /my/go fires GO exactly
+/// as /go does" and "an address edited and undone: the old address answers, the new one no
+/// longer does", in the real control loop: an address the app sets fires GO over the wire; a
+/// new one replaces it; an undo puts the old one back.
+#[tokio::test]
+async fn a_custom_address_the_app_sets_fires_go_over_the_wire_and_undo_puts_the_old_back() {
+    use openlab_core::{Command, OscControlAction, WorkspaceSetting};
+    let mut ws = test_workspace();
+    ws.cue_lists[0].cues.push(cue(
+        3,
+        CueKind::Group {
+            mode: GroupMode::Timeline,
+            children: vec![],
+        },
+    ));
+    let real = RealLoop::start(ws).await;
+    real.send(msg("/updates", vec![OscType::Int(1)])).await;
+    let set = |address: &str| {
+        Some(Command::SetWorkspaceSetting {
+            setting: WorkspaceSetting::OscControl {
+                action: OscControlAction::Go,
+                address: Some(address.into()),
+            },
+        })
+    };
+    // Each new address is tried until the OSC side has the edit, so the old one is judged after.
+    real.edit(set("/my/go")).await;
+    real.until_answered("/my/go", 1, true).await;
+    real.edit(set("/my/go2")).await;
+    real.until_answered("/my/go2", 2, true).await;
+    real.until_answered("/my/go", 0, false).await;
+    real.edit(None).await;
+    real.until_answered("/my/go", 3, true).await;
+    real.until_answered("/my/go2", 0, false).await;
     real.stop();
 }
 
@@ -2186,6 +2278,7 @@ async fn a_document_with_another_path_asks_for_a_new_snapshot() {
             redo_name: None,
             show_mode: false,
             live_fade_preview: false,
+            osc_capture: None,
         },
     };
     // Same path: nothing to do. Another path: the workspace may be another one.
@@ -3124,6 +3217,7 @@ async fn the_active_list_survives_a_resync_and_a_snapshot_so_go_fires_the_same_l
                 redo_name: None,
                 show_mode: false,
                 live_fade_preview: false,
+                osc_capture: None,
             },
         })
         .await

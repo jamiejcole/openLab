@@ -37,6 +37,7 @@ pub const SERVER_TYPES: &[&str] = &[
     "video_outputs",
     "media_copy_progress",
     "media_copied",
+    "osc_captured",
     "waveform_partial",
     "result",
     "error",
@@ -156,6 +157,12 @@ pub enum ServerMessage {
     /// Boxed: it lists failures.
     MediaCopied {
         report: Box<MediaCopyReport>,
+    },
+    /// To the connections bound to a workspace: the address of the OSC message a
+    /// `set_osc_capture` wait took (without any `/workspace/{id}` prefix, at most 256 bytes).
+    /// The wait has ended; the `document` saying so comes first.
+    OscCaptured {
+        address: String,
     },
     /// To the connection that sent a `waveform` request still waiting for its file to be read
     /// (AUD-14): the start of the answer, drawn from what is read so far. `id` is the request's;
@@ -948,6 +955,11 @@ pub struct DocumentState {
     /// while it runs, not saved. Absent: `false`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub live_fade_preview: bool,
+    /// The workspace waits for one OSC message to capture its address (`set_osc_capture`):
+    /// a number that tells this wait from the next. Kept by the engine while it runs, not
+    /// saved. Absent: no wait.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub osc_capture: Option<u64>,
 }
 
 /// An entity that was added, changed or moved. A group's upsert carries its whole subtree and
@@ -1242,6 +1254,7 @@ impl ServerMessage {
             Self::VideoOutputs { .. } => "video_outputs",
             Self::MediaCopyProgress { .. } => "media_copy_progress",
             Self::MediaCopied { .. } => "media_copied",
+            Self::OscCaptured { .. } => "osc_captured",
             Self::WaveformPartial { .. } => "waveform_partial",
             Self::Result { .. } => "result",
             Self::Error { .. } => "error",

@@ -531,8 +531,15 @@ fn setting_value(p: &Pick) -> WorkspaceSetting {
         2 if p.d.is_multiple_of(2) => WorkspaceSetting::OscPort {
             value: (p.c % 70_000) as u16,
         },
-        2 => WorkspaceSetting::OscTextPort {
+        2 if p.d % 3 == 1 => WorkspaceSetting::OscTextPort {
             value: (p.c % 70_000) as u16,
+        },
+        // Good, repeated, dictionary and bad addresses: refusals and accepted edits alike.
+        2 => WorkspaceSetting::OscControl {
+            action: OscControlAction::ALL[p.c as usize % OscControlAction::ALL.len()],
+            address: ["/my/go", "/btn/7", "/go", "bad", "/a b"]
+                .get(p.d as usize % 6)
+                .map(|a| (*a).to_owned()),
         },
         3 => WorkspaceSetting::OutputMinDb {
             value: level(p.c) - 70.0,

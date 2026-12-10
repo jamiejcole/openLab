@@ -1,0 +1,378 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Custom OSC addresses for workspace actions (QLab 5, Workspace Settings, Controls, OSC; manual
+//! pp. 102-104, 350): for a device that cannot send the OSC dictionary's own messages, each
+//! action may have one address of the user's, which runs the action as the dictionary's address
+//! for it does. Pure data and its rules; the engine's OSC layer does the matching.
+
+use std::fmt;
+
+use serde::{Deserialize, Serialize};
+
+/// Longest custom address, bytes.
+pub const MAX_OSC_CONTROL_ADDRESS_BYTES: usize = 255;
+/// Most `/`-separated parts in a custom address: the OSC layer reads no longer address.
+pub const MAX_OSC_CONTROL_ADDRESS_PARTS: usize = 8;
+
+/// The single-word addresses of the OSC dictionary the engine answers (`/go`, `/panic`, ...). A
+/// custom address may not be one of them, so it never changes what a dictionary address does.
+pub const OSC_DICTIONARY_WORDS: &[&str] = &[
+    "connect",
+    "updates",
+    "udpReplyPort",
+    "version",
+    "workspaces",
+    "go",
+    "stop",
+    "hardStop",
+    "panic",
+    "pause",
+    "resume",
+    "reset",
+    "liveFadePreview",
+    "toggleLiveFadePreview",
+    "runningCues",
+    "runningOrPausedCues",
+    "selectedCues",
+    "cueLists",
+    "playheadID",
+    "playheadId",
+];
+
+/// The dictionary's addresses of more than one part, by first part and part count
+/// (`/playhead/{target}`, `/select/{target}`, `/cue/{number}/{verb}`, `/cue_id/{id}/{verb}`).
+pub const OSC_DICTIONARY_SHAPES: &[(&str, usize)] =
+    &[("playhead", 2), ("select", 2), ("cue", 3), ("cue_id", 3)];
+
+/// A workspace action a custom OSC address can run. Those openLab has of QLab's list; the
+/// Audition and Sequence rows are not built.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OscControlAction {
+    Go,
+    PreviewSelected,
+    /// Load the selected cue (the playhead's: OSC has no other selection).
+    LoadSelected,
+    PanicSelected,
+    PauseResumeSelected,
+    PlayheadPrevious,
+    PlayheadNext,
+    PanicAll,
+    PauseAll,
+    ResumeAll,
+    ResetAll,
+}
+
+impl OscControlAction {
+    /// Every action, in the order the settings page lists them.
+    pub const ALL: [Self; 11] = [
+        Self::Go,
+        Self::PreviewSelected,
+        Self::LoadSelected,
+        Self::PanicSelected,
+        Self::PauseResumeSelected,
+        Self::PlayheadPrevious,
+        Self::PlayheadNext,
+        Self::PanicAll,
+        Self::PauseAll,
+        Self::ResumeAll,
+        Self::ResetAll,
+    ];
+
+    /// The show-file path of its address, for warnings.
+    pub fn field(self) -> &'static str {
+        match self {
+            Self::Go => "settings.osc_controls.go",
+            Self::PreviewSelected => "settings.osc_controls.preview_selected",
+            Self::LoadSelected => "settings.osc_controls.load_selected",
+            Self::PanicSelected => "settings.osc_controls.panic_selected",
+            Self::PauseResumeSelected => "settings.osc_controls.pause_resume_selected",
+            Self::PlayheadPrevious => "settings.osc_controls.playhead_previous",
+            Self::PlayheadNext => "settings.osc_controls.playhead_next",
+            Self::PanicAll => "settings.osc_controls.panic_all",
+            Self::PauseAll => "settings.osc_controls.pause_all",
+            Self::ResumeAll => "settings.osc_controls.resume_all",
+            Self::ResetAll => "settings.osc_controls.reset_all",
+        }
+    }
+
+    /// The action as the settings page names it, for refusals and warnings.
+    pub fn words(self) -> &'static str {
+        match self {
+            Self::Go => "GO",
+            Self::PreviewSelected => "Preview Selected",
+            Self::LoadSelected => "Load",
+            Self::PanicSelected => "Panic Selected",
+            Self::PauseResumeSelected => "Pause or Resume Selected",
+            Self::PlayheadPrevious => "Playhead Previous",
+            Self::PlayheadNext => "Playhead Next",
+            Self::PanicAll => "Panic All",
+            Self::PauseAll => "Pause All",
+            Self::ResumeAll => "Resume All",
+            Self::ResetAll => "Reset All",
+        }
+    }
+}
+
+/// Each action's custom address (`settings.osc_controls`); `None`: none. Absent in a file: none
+/// at all. An unknown key in the object is ignored.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OscControls {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub go: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub preview_selected: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub load_selected: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub panic_selected: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pause_resume_selected: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub playhead_previous: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub playhead_next: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub panic_all: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pause_all: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resume_all: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reset_all: Option<String>,
+}
+
+impl OscControls {
+    /// `action`'s address.
+    pub fn get(&self, action: OscControlAction) -> Option<&str> {
+        self.slot(action).as_deref()
+    }
+
+    fn slot(&self, action: OscControlAction) -> &Option<String> {
+        match action {
+            OscControlAction::Go => &self.go,
+            OscControlAction::PreviewSelected => &self.preview_selected,
+            OscControlAction::LoadSelected => &self.load_selected,
+            OscControlAction::PanicSelected => &self.panic_selected,
+            OscControlAction::PauseResumeSelected => &self.pause_resume_selected,
+            OscControlAction::PlayheadPrevious => &self.playhead_previous,
+            OscControlAction::PlayheadNext => &self.playhead_next,
+            OscControlAction::PanicAll => &self.panic_all,
+            OscControlAction::PauseAll => &self.pause_all,
+            OscControlAction::ResumeAll => &self.resume_all,
+            OscControlAction::ResetAll => &self.reset_all,
+        }
+    }
+
+    /// `action`'s address, to set.
+    pub fn slot_mut(&mut self, action: OscControlAction) -> &mut Option<String> {
+        match action {
+            OscControlAction::Go => &mut self.go,
+            OscControlAction::PreviewSelected => &mut self.preview_selected,
+            OscControlAction::LoadSelected => &mut self.load_selected,
+            OscControlAction::PanicSelected => &mut self.panic_selected,
+            OscControlAction::PauseResumeSelected => &mut self.pause_resume_selected,
+            OscControlAction::PlayheadPrevious => &mut self.playhead_previous,
+            OscControlAction::PlayheadNext => &mut self.playhead_next,
+            OscControlAction::PanicAll => &mut self.panic_all,
+            OscControlAction::PauseAll => &mut self.pause_all,
+            OscControlAction::ResumeAll => &mut self.resume_all,
+            OscControlAction::ResetAll => &mut self.reset_all,
+        }
+    }
+
+    /// The action whose address is exactly `address` (case-sensitive, as every OSC address).
+    pub fn action_of(&self, address: &str) -> Option<OscControlAction> {
+        OscControlAction::ALL
+            .into_iter()
+            .find(|a| self.get(*a) == Some(address))
+    }
+
+    /// Whether no action has an address.
+    pub fn is_empty(&self) -> bool {
+        OscControlAction::ALL
+            .into_iter()
+            .all(|a| self.get(a).is_none())
+    }
+}
+
+/// Why an address cannot be a custom address.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OscAddressProblem {
+    Empty,
+    NoLeadingSlash,
+    /// A space, a character OSC reserves (`#*,?[]{}`), or a control character.
+    BadCharacter(char),
+    TooLong,
+    /// Two slashes in a row, or a slash at the end.
+    EmptyPart,
+    TooManyParts,
+    /// One of the OSC dictionary's addresses (or under its `/workspace/` prefix).
+    Dictionary,
+    /// Another action already has it.
+    TakenBy(OscControlAction),
+}
+
+impl fmt::Display for OscAddressProblem {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Empty => f.write_str("the address is empty"),
+            Self::NoLeadingSlash => f.write_str("an OSC address starts with a slash (/)"),
+            Self::BadCharacter(' ') => f.write_str("an OSC address cannot hold a space"),
+            Self::BadCharacter(c) if c.is_control() => {
+                f.write_str("an OSC address cannot hold a control character")
+            }
+            Self::BadCharacter(c) => write!(f, "an OSC address cannot hold the character {c}"),
+            Self::TooLong => write!(
+                f,
+                "the address is longer than {MAX_OSC_CONTROL_ADDRESS_BYTES} bytes"
+            ),
+            Self::EmptyPart => {
+                f.write_str("the address has two slashes in a row or ends with a slash")
+            }
+            Self::TooManyParts => write!(
+                f,
+                "the address has more than {MAX_OSC_CONTROL_ADDRESS_PARTS} parts"
+            ),
+            Self::Dictionary => f.write_str("the address is taken by the OSC dictionary"),
+            Self::TakenBy(action) => {
+                write!(f, "the address is already the {} address", action.words())
+            }
+        }
+    }
+}
+
+/// What is wrong with `address` as a custom address on its own (not counting other actions').
+pub fn osc_address_problem(address: &str) -> Option<OscAddressProblem> {
+    if address.is_empty() {
+        return Some(OscAddressProblem::Empty);
+    }
+    if address.len() > MAX_OSC_CONTROL_ADDRESS_BYTES {
+        return Some(OscAddressProblem::TooLong);
+    }
+    let Some(path) = address.strip_prefix('/') else {
+        return Some(OscAddressProblem::NoLeadingSlash);
+    };
+    if let Some(c) = address.chars().find(|c| {
+        matches!(c, ' ' | '#' | '*' | ',' | '?' | '[' | ']' | '{' | '}') || c.is_control()
+    }) {
+        return Some(OscAddressProblem::BadCharacter(c));
+    }
+    let parts: Vec<&str> = path.split('/').collect();
+    if parts.iter().any(|p| p.is_empty()) {
+        return Some(OscAddressProblem::EmptyPart);
+    }
+    if parts.len() > MAX_OSC_CONTROL_ADDRESS_PARTS {
+        return Some(OscAddressProblem::TooManyParts);
+    }
+    let dictionary = match parts.as_slice() {
+        ["workspace", ..] => true,
+        [word] => OSC_DICTIONARY_WORDS.contains(word),
+        [head, ..] => OSC_DICTIONARY_SHAPES.contains(&(*head, parts.len())),
+        [] => false,
+    };
+    dictionary.then_some(OscAddressProblem::Dictionary)
+}
+
+/// The rules of an edit that gives `action` the address `address` in `controls` (the addresses
+/// before the edit): valid on its own and no other action's.
+pub fn check_osc_control(
+    controls: &OscControls,
+    action: OscControlAction,
+    address: &str,
+) -> Result<(), OscAddressProblem> {
+    if let Some(problem) = osc_address_problem(address) {
+        return Err(problem);
+    }
+    match controls.action_of(address) {
+        Some(other) if other != action => Err(OscAddressProblem::TakenBy(other)),
+        _ => Ok(()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_address_is_judged_by_the_documented_rules() {
+        for good in [
+            "/my/go",
+            "/btn/7",
+            "/GO",
+            "/a/b/c/d/e/f/g/h",
+            "/cue/1",
+            "/cue/1/x/y",
+        ] {
+            assert_eq!(osc_address_problem(good), None, "{good}");
+        }
+        let long = format!("/{}", "a".repeat(MAX_OSC_CONTROL_ADDRESS_BYTES));
+        for (bad, problem) in [
+            ("", OscAddressProblem::Empty),
+            ("my/go", OscAddressProblem::NoLeadingSlash),
+            ("/my go", OscAddressProblem::BadCharacter(' ')),
+            ("/my#go", OscAddressProblem::BadCharacter('#')),
+            ("/my/*", OscAddressProblem::BadCharacter('*')),
+            ("/a,b", OscAddressProblem::BadCharacter(',')),
+            ("/a?", OscAddressProblem::BadCharacter('?')),
+            ("/[a]", OscAddressProblem::BadCharacter('[')),
+            ("/a]", OscAddressProblem::BadCharacter(']')),
+            ("/{a}", OscAddressProblem::BadCharacter('{')),
+            ("/a}", OscAddressProblem::BadCharacter('}')),
+            ("/a\tb", OscAddressProblem::BadCharacter('\t')),
+            (long.as_str(), OscAddressProblem::TooLong),
+            ("/", OscAddressProblem::EmptyPart),
+            ("/a//b", OscAddressProblem::EmptyPart),
+            ("/a/", OscAddressProblem::EmptyPart),
+            ("/a/b/c/d/e/f/g/h/i", OscAddressProblem::TooManyParts),
+            ("/go", OscAddressProblem::Dictionary),
+            ("/panic", OscAddressProblem::Dictionary),
+            ("/playhead/next", OscAddressProblem::Dictionary),
+            ("/cue/1/start", OscAddressProblem::Dictionary),
+            ("/cue_id/x/y", OscAddressProblem::Dictionary),
+            ("/workspace/x/go", OscAddressProblem::Dictionary),
+        ] {
+            assert_eq!(osc_address_problem(bad), Some(problem), "{bad:?}");
+        }
+        // 255 bytes is the most.
+        let most = format!("/{}", "a".repeat(MAX_OSC_CONTROL_ADDRESS_BYTES - 1));
+        assert_eq!(osc_address_problem(&most), None);
+    }
+
+    #[test]
+    fn a_second_action_cannot_take_an_address_another_has() {
+        let mut controls = OscControls::default();
+        *controls.slot_mut(OscControlAction::Go) = Some("/my/go".into());
+        assert_eq!(
+            check_osc_control(&controls, OscControlAction::PanicAll, "/my/go"),
+            Err(OscAddressProblem::TakenBy(OscControlAction::Go))
+        );
+        assert_eq!(
+            check_osc_control(&controls, OscControlAction::Go, "/my/go"),
+            Ok(())
+        );
+        assert_eq!(
+            OscAddressProblem::TakenBy(OscControlAction::Go).to_string(),
+            "the address is already the GO address"
+        );
+        assert_eq!(controls.action_of("/my/go"), Some(OscControlAction::Go));
+        assert_eq!(controls.action_of("/My/go"), None);
+    }
+
+    #[test]
+    fn every_action_has_its_own_field() {
+        let mut controls = OscControls::default();
+        for (i, action) in OscControlAction::ALL.into_iter().enumerate() {
+            *controls.slot_mut(action) = Some(format!("/a/{i}"));
+        }
+        for (i, action) in OscControlAction::ALL.into_iter().enumerate() {
+            assert_eq!(controls.get(action), Some(format!("/a/{i}").as_str()));
+            let field = action
+                .field()
+                .strip_prefix("settings.osc_controls.")
+                .unwrap();
+            let json = serde_json::to_value(&controls).unwrap();
+            assert_eq!(json[field], format!("/a/{i}"));
+        }
+    }
+}

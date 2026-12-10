@@ -112,6 +112,15 @@ impl Control {
                 }
                 drop(ticket);
             }
+            Inbox::OscCaptured {
+                doc,
+                capture,
+                address,
+            } => {
+                if let Some(mut cx) = self.cx_of(doc) {
+                    cx.osc_captured(capture, address);
+                }
+            }
             Inbox::Stage(event) => self.stage_event(event),
             Inbox::AppConnected { pid } => self.eng.set_app(true, pid),
             Inbox::AppsGone => {
@@ -649,6 +658,19 @@ fn no_doc(message: ClientMessage, to: &ReplyTx) -> Flow {
 }
 
 impl DocCx<'_> {
+    /// The OSC task took a message for capture wait `capture`: if that wait is still on, it ends
+    /// (the `document` saying so first) and the doc's connections get the address.
+    fn osc_captured(&mut self, capture: u64, address: String) {
+        if self.doc.osc_capture != Some(capture) {
+            return;
+        }
+        self.doc.osc_capture = None;
+        self.document();
+        self.eng
+            .out
+            .send(Some(self.doc.id), ServerMessage::OscCaptured { address });
+    }
+
     fn client(&mut self, message: ClientMessage, to: &ReplyTx) -> Flow {
         let now = self.now();
         match message {
@@ -788,6 +810,14 @@ impl DocCx<'_> {
                         self.doc.model.set_live_fade_preview(on);
                         self.document();
                     }
+                    reply(to, ok(id, None));
+                }
+                Request::SetOscCapture { on } => {
+                    self.doc.osc_capture = on.then(|| {
+                        self.doc.osc_capture_serial = self.doc.osc_capture_serial.wrapping_add(1);
+                        self.doc.osc_capture_serial
+                    });
+                    self.document();
                     reply(to, ok(id, None));
                 }
                 Request::ListPatchMappings => {

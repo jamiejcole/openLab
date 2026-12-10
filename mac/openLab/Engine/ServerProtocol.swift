@@ -1223,6 +1223,8 @@ enum ServerMessage: Sendable, Decodable {
     case mediaCopyProgress(MediaCopyProgress)
     /// WS-04: the copy ended.
     case mediaCopied(MediaCopyReport)
+    /// The address of the OSC message a capture wait took (Workspace Settings, Controls, OSC).
+    case oscCaptured(address: String)
     /// AUD-14: the start of a `waveform` answer, sent while its file is still being read.
     case waveformPartial(WaveformPartial)
     /// A `type` this client does not know: logged and dropped by the client.
@@ -1271,6 +1273,7 @@ enum ServerMessage: Sendable, Decodable {
                     routes: try d("routes"), stages: try d("stages")))
         case "media_copy_progress": self = .mediaCopyProgress(try MediaCopyProgress(from: decoder))
         case "media_copied": self = .mediaCopied(try d("report"))
+        case "osc_captured": self = .oscCaptured(address: try d("address"))
         case "waveform_partial": self = .waveformPartial(try WaveformPartial(from: decoder))
         default: self = .unknown(type: type)
         }

@@ -668,6 +668,54 @@ fn a_plain_text_port_on_the_osc_port_is_repaired_with_a_warning() {
     }
 }
 
+/// A hand-edited file with a bad custom OSC address loads with a warning and without that
+/// address; a repeat keeps the first action's, and a dictionary address is dropped too.
+#[test]
+fn bad_custom_osc_addresses_are_dropped_with_a_warning() {
+    let mut ws = workspace(vec![]);
+    let c = &mut ws.settings.osc_controls;
+    c.go = Some("/my/go".into());
+    c.panic_all = Some("no slash".into());
+    c.pause_all = Some("/my/go".into());
+    c.resume_all = Some("/go".into());
+    c.reset_all = Some("/ok".into());
+    let issues = repair(&mut ws);
+    let dropped = |action, reason| {
+        issue(
+            Severity::Warning,
+            None,
+            IssueKind::OscControlDropped { action, reason },
+        )
+    };
+    assert_eq!(
+        issues,
+        vec![
+            dropped(
+                OscControlAction::PanicAll,
+                OscAddressProblem::NoLeadingSlash
+            ),
+            dropped(
+                OscControlAction::PauseAll,
+                OscAddressProblem::TakenBy(OscControlAction::Go)
+            ),
+            dropped(OscControlAction::ResumeAll, OscAddressProblem::Dictionary),
+        ]
+    );
+    let c = &ws.settings.osc_controls;
+    assert_eq!(
+        (c.go.as_deref(), c.reset_all.as_deref()),
+        (Some("/my/go"), Some("/ok"))
+    );
+    assert_eq!(
+        (&c.panic_all, &c.pause_all, &c.resume_all),
+        (&None, &None, &None)
+    );
+    assert_eq!(
+        issues[0].to_string(),
+        "the custom OSC address of Panic All was removed: an OSC address starts with a slash (/)"
+    );
+}
+
 #[test]
 fn settings_are_clamped_to_their_ranges() {
     let mut ws = workspace(vec![]);

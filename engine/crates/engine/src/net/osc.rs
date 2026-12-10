@@ -1941,6 +1941,7 @@ impl Actor {
             received,
             received_more,
             replies,
+            captured,
         } = outcome;
         // Before the inputs, so the show log reads message, then what it did. One inbox entry
         // per datagram or read; the control loop applies the per-source limit.
@@ -1971,6 +1972,16 @@ impl Actor {
                 level: LogLevel::Warn,
                 message,
             });
+        }
+        // Stale input is dropped, not replayed; a capture is no different.
+        if !stale {
+            for (doc, capture, address) in captured {
+                let _ = self.inbox.send(Inbox::OscCaptured {
+                    doc,
+                    capture,
+                    address,
+                });
+            }
         }
         for (doc, input) in input_docs.into_iter().zip(inputs) {
             if stale {

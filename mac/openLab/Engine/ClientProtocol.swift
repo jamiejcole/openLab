@@ -253,6 +253,8 @@ enum Request: Hashable, Sendable, Codable {
     case setShowMode(on: Bool)
     /// Live fade preview (QLab 5 Tools menu): per workspace, runtime only; an edit of a Fade is heard on its target.
     case setLiveFadePreview(on: Bool)
+    /// Starts or ends a wait for the next OSC message to the workspace (Controls, OSC, Capture).
+    case setOscCapture(on: Bool)
     /// WS-07: sets, or with nil clears, where the workspace's patch plays on this machine. Kept in
     /// the engine's machine settings, not the show file. A clear travels as an explicit `null`.
     case setPatchMapping(patch: ModelID, mapping: PatchMapping?)
@@ -374,6 +376,7 @@ enum Request: Hashable, Sendable, Codable {
             return ("set_output_overrides", [("network_disabled", network), ("timecode_disabled", timecode)])
         case .setShowMode(let on): return ("set_show_mode", [("on", on)])
         case .setLiveFadePreview(let on): return ("set_live_fade_preview", [("on", on)])
+        case .setOscCapture(let on): return ("set_osc_capture", [("on", on)])
         case .setPatchMapping(let patch, let mapping):
             return ("set_patch_mapping", [("patch", patch), ("mapping", mapping as PatchMapping?)])
         case .snapshot: return ("snapshot", [])
@@ -480,6 +483,7 @@ enum Request: Hashable, Sendable, Codable {
                 timecodeDisabled: try c.decodeIfPresent(Bool.self, forKey: "timecode_disabled") ?? false)
         case "set_show_mode": self = .setShowMode(on: try c.decode(Bool.self, forKey: "on"))
         case "set_live_fade_preview": self = .setLiveFadePreview(on: try c.decode(Bool.self, forKey: "on"))
+        case "set_osc_capture": self = .setOscCapture(on: try c.decode(Bool.self, forKey: "on"))
         case "set_patch_mapping":
             self = .setPatchMapping(
                 patch: try c.decode(ModelID.self, forKey: "patch"),

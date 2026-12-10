@@ -2976,6 +2976,64 @@ fn live_fade_preview_is_per_workspace_unsaved_and_off_at_open() {
     assert!(!snapshot(&replies).document.live_fade_preview);
 }
 
+/// Flow "Capture: the field fills with /btn/7, Capture ticks itself off, and a second message
+/// does not change the field" (the engine's part): a capture wait is reported in `document`; the
+/// OSC task's message for it ends it, `document` first, then `osc_captured` with the address; a
+/// message for an ended or replaced wait changes nothing; a wait ended by the app is gone too.
+/// None of it is an edit or saved.
+#[test]
+fn an_osc_capture_wait_ends_with_its_message_and_ignores_any_other() {
+    let mut r = saved_rig(memo_ws("one", &[1]));
+    let doc = r.s.control().doc_ids()[0];
+    let wait = |r: &mut Rig| {
+        ok_result(&request(&mut r.s, Request::SetOscCapture { on: true }));
+        let documents: Vec<Option<u64>> = (r.s.take_outbound().into_iter())
+            .filter_map(|m| match m {
+                ServerMessage::Document { document } => Some(document.osc_capture),
+                _ => None,
+            })
+            .collect();
+        documents.last().copied().flatten().unwrap()
+    };
+    let captured = |r: &mut Rig, capture, address: &str| {
+        r.s.deliver(Inbox::OscCaptured {
+            doc,
+            capture,
+            address: address.into(),
+        });
+        r.s.take_outbound()
+    };
+    let first = wait(&mut r);
+    // A second wait replaces the first: the message the first one took is not used.
+    let second = wait(&mut r);
+    assert_ne!(first, second);
+    assert!(captured(&mut r, first, "/old").is_empty());
+    let out = captured(&mut r, second, "/btn/7");
+    assert!(
+        matches!(
+            out.as_slice(),
+            [
+                ServerMessage::Document { document },
+                ServerMessage::OscCaptured { address },
+            ] if document.osc_capture.is_none() && address == "/btn/7"
+        ),
+        "{out:?}"
+    );
+    assert!(
+        captured(&mut r, second, "/btn/8").is_empty(),
+        "one message per wait"
+    );
+    // Ended by the app (Esc, the page closed): a late message is dropped.
+    let third = wait(&mut r);
+    ok_result(&request(&mut r.s, Request::SetOscCapture { on: false }));
+    assert!(
+        captured(&mut r, third, "/btn/9")
+            .into_iter()
+            .all(|m| !matches!(m, ServerMessage::OscCaptured { .. }))
+    );
+    assert!(!r.s.control().is_unsaved(), "a capture is not an edit");
+}
+
 /// A Save As copy takes the mode the workspace is in at that moment; the file it was opened from
 /// is not touched by a mode change.
 #[test]

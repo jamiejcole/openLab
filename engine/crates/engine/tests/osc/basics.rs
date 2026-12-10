@@ -17,8 +17,9 @@ use std::time::Duration;
 
 use openlab_core::protocol::{ClientMessage, Request, RequestId, TransportAction};
 use openlab_core::{
-    Command, CueId, CueListId, CueProperty, MAX_TIME, NumberAssignment, OscAccess, OscPasscode,
-    OscRight, OscRights, WorkspaceId,
+    Command, CueId, CueListId, CueProperty, MAX_TIME, NumberAssignment, OSC_DICTIONARY_SHAPES,
+    OSC_DICTIONARY_WORDS, OscAccess, OscControlAction, OscControls, OscPasscode, OscRight,
+    OscRights, WorkspaceId,
 };
 use openlab_engine::osc::{
     Address, CUE_VERBS, CueField, CuePattern, DecodeError, GLOBAL_MAX_FAILURES, GLOBAL_WINDOW,
@@ -69,6 +70,9 @@ struct Show {
     paused: Vec<CueId>,
     playheads: HashMap<CueListId, CueId>,
     preview: bool,
+    controls: OscControls,
+    capture: Option<u64>,
+    enabled: bool,
 }
 
 impl Show {
@@ -85,6 +89,9 @@ impl Show {
             paused: Vec::new(),
             playheads: HashMap::new(),
             preview: false,
+            controls: OscControls::default(),
+            capture: None,
+            enabled: true,
         }
     }
 
@@ -156,6 +163,15 @@ impl OscShow for Show {
     }
     fn live_fade_preview(&self) -> bool {
         self.preview
+    }
+    fn osc_control(&self, path: &str) -> Option<OscControlAction> {
+        self.controls.action_of(path)
+    }
+    fn osc_capture(&self) -> Option<u64> {
+        self.capture
+    }
+    fn enabled(&self) -> bool {
+        self.enabled
     }
     fn top_level_list(&self, cue: CueId) -> Option<CueListId> {
         match cue {
@@ -4735,5 +4751,221 @@ fn setting_live_fade_preview_needs_control_and_a_read_needs_view() {
     ] {
         let out = send(&mut osc, &show, udp(), T0, &msg(addr, args));
         assert!(was_denied(&out) && out.inputs.is_empty(), "{addr}");
+    }
+}
+
+// ---- custom addresses for workspace actions (Workspace Settings, Controls, OSC)
+
+/// The dictionary address each action runs as, with no arguments.
+const DICTIONARY_OF: [(OscControlAction, &str); 11] = [
+    (OscControlAction::Go, "/go"),
+    (OscControlAction::PreviewSelected, "/cue/selected/preview"),
+    (OscControlAction::LoadSelected, "/cue/selected/load"),
+    (OscControlAction::PanicSelected, "/cue/selected/panic"),
+    (OscControlAction::PauseResumeSelected, "/cue/selected/pause"),
+    (OscControlAction::PlayheadPrevious, "/playhead/previous"),
+    (OscControlAction::PlayheadNext, "/playhead/next"),
+    (OscControlAction::PanicAll, "/panic"),
+    (OscControlAction::PauseAll, "/pause"),
+    (OscControlAction::ResumeAll, "/resume"),
+    (OscControlAction::ResetAll, "/reset"),
+];
+
+/// A show whose playhead is on cue 1 and where every action has the address `/my/{n}`.
+fn show_with_controls() -> Show {
+    let mut show = Show::open();
+    show.playheads.insert(LIST, CUE_1);
+    for (n, action) in OscControlAction::ALL.into_iter().enumerate() {
+        *show.controls.slot_mut(action) = Some(format!("/my/{n}"));
+    }
+    show
+}
+
+/// Flow "an empty GO field: /my/go fires GO exactly as /go does": every custom address makes the
+/// same inputs and replies as its dictionary address, whatever arguments it carries.
+#[test]
+fn a_custom_address_runs_its_action_as_the_dictionary_address_does() {
+    let mut show = show_with_controls();
+    show.running.push(CUE_1);
+    for (n, (action, dictionary)) in DICTIONARY_OF.into_iter().enumerate() {
+        assert_eq!(OscControlAction::ALL[n], action);
+        let mut osc = quiet_osc();
+        let builtin = send(&mut osc, &show, udp(), T0, &msg(dictionary, vec![]));
+        let custom = send(
+            &mut osc,
+            &show,
+            udp(),
+            T0,
+            &msg(&format!("/my/{n}"), vec![OscType::Int(5), s("x")]),
+        );
+        assert_eq!(custom.inputs, builtin.inputs, "{action:?}");
+        assert!(!custom.inputs.is_empty(), "{action:?}");
+        assert_eq!(custom.replies.len(), builtin.replies.len(), "{action:?}");
+    }
+}
+
+/// Pause or Resume Selected pauses a running cue at the playhead, resumes a paused one, leaves an
+/// idle one alone, and with no cue at the playhead answers as `/cue/selected/resume` does.
+#[test]
+fn pause_or_resume_selected_by_custom_address_follows_the_cue_state() {
+    let address = "/my/4";
+    let mut show = show_with_controls();
+    let input = |show: &Show| {
+        let out = send(&mut quiet_osc(), show, udp(), T0, &msg(address, vec![]));
+        (out.inputs, out.replies.len())
+    };
+    show.running = vec![CUE_1];
+    assert_eq!(
+        input(&show),
+        (vec![transport(TransportAction::Pause { cue: CUE_1 })], 0)
+    );
+    show.running.clear();
+    show.paused = vec![CUE_1];
+    assert_eq!(
+        input(&show),
+        (vec![transport(TransportAction::Resume { cue: CUE_1 })], 0)
+    );
+    show.paused.clear();
+    assert_eq!(input(&show), (vec![], 0), "an idle cue is left alone");
+    show.playheads.clear();
+    let out = send(&mut quiet_osc(), &show, udp(), T0, &msg(address, vec![]));
+    let builtin = send(
+        &mut quiet_osc(),
+        &show,
+        udp(),
+        T0,
+        &msg("/cue/selected/resume", vec![]),
+    );
+    assert!(out.inputs.is_empty());
+    assert_eq!(reply_json(&out.replies[0])["status"], "error");
+    assert_eq!(
+        reply_json(&out.replies[0])["status"],
+        reply_json(&builtin.replies[0])["status"]
+    );
+}
+
+/// Matching is exact and case-sensitive; the workspace prefix and one trailing slash work as for
+/// a dictionary address; an address no action has is still unknown.
+#[test]
+fn a_custom_address_matches_exactly_with_or_without_the_workspace_prefix() {
+    let show = show_with_controls();
+    let go = vec![transport(TransportAction::Go { list: LIST })];
+    let mut osc = quiet_osc();
+    for addr in [
+        "/my/0".to_owned(),
+        "/my/0/".to_owned(),
+        format!("/workspace/{}/my/0", upper(workspace())),
+        "/workspace/Hamlet/my/0".to_owned(),
+    ] {
+        let out = send(&mut osc, &show, udp(), T0, &msg(&addr, vec![]));
+        assert_eq!(out.inputs, go, "{addr}");
+    }
+    for addr in ["/My/0", "/my/0/x", "/my", "/my/00"] {
+        let out = send(&mut osc, &show, udp(), T0, &msg(addr, vec![]));
+        assert!(out.inputs.is_empty(), "{addr}");
+        assert_eq!(reply_json(&out.replies[0])["status"], "error", "{addr}");
+    }
+}
+
+/// Flow "OSC access off or a passcode without control rights: a custom address is refused as a
+/// built-in one is (denied); with access back on it works".
+#[test]
+fn a_custom_address_is_refused_as_its_dictionary_address_is() {
+    let mut show = show_with_controls();
+    show.access = table(OscRights::NONE);
+    for (code, may) in [
+        (None, false),
+        (Some(VIEW_ONLY), false),
+        (Some(VIEW_EDIT), false),
+        (Some(VIEW_CONTROL), true),
+        (Some(EVERYTHING), true),
+    ] {
+        let mut osc = quiet_osc();
+        if let Some(code) = code {
+            connect_status(&mut osc, &show, udp(), T0, code);
+        }
+        for addr in ["/my/0", "/go"] {
+            let out = send(&mut osc, &show, udp(), T0, &msg(addr, vec![]));
+            assert_eq!(!was_denied(&out), may, "{code:?} {addr}");
+            assert_eq!(out.inputs.len(), usize::from(may), "{code:?} {addr}");
+        }
+    }
+    // Control without a passcode: a device that cannot send /connect.
+    show.access = table(rights(true, false, true));
+    let mut osc = quiet_osc();
+    show.enabled = false;
+    for addr in ["/my/0", "/go"] {
+        let out = send(&mut osc, &show, udp(), T0, &msg(addr, vec![]));
+        assert!(was_denied(&out) && out.inputs.is_empty(), "OSC off: {addr}");
+    }
+    show.enabled = true;
+    let out = send(&mut osc, &show, udp(), T0, &msg("/my/0", vec![]));
+    assert_eq!(
+        out.inputs,
+        vec![transport(TransportAction::Go { list: LIST })]
+    );
+}
+
+/// Flow "Capture: a device sends /btn/7, the field fills, a second message does not change it":
+/// a wait takes the next message that reaches the workspace (its address without the prefix),
+/// whatever the peer's rights, and the message does nothing else; `/connect` is not taken; a
+/// second message is not taken for the same wait, and a new wait takes the next one.
+#[test]
+fn a_capture_wait_takes_one_message_and_it_does_nothing_else() {
+    let mut show = show_with_controls();
+    show.access = table(OscRights::NONE);
+    show.capture = Some(1);
+    let mut osc = quiet_osc();
+    let out = send(
+        &mut osc,
+        &show,
+        udp(),
+        T0,
+        &msg("/connect", vec![s("1111")]),
+    );
+    assert!(out.captured.is_empty(), "a /connect is not taken");
+    let prefixed = format!("/workspace/{}/btn/7", upper(workspace()));
+    let out = send(
+        &mut osc,
+        &show,
+        udp(),
+        T0,
+        &msg(&prefixed, vec![OscType::Int(1)]),
+    );
+    assert_eq!(out.captured, vec![(SINGLE_DOC, 1, "/btn/7".to_owned())]);
+    assert!(out.inputs.is_empty() && out.replies.is_empty(), "{out:?}");
+    // The same wait is not filled twice, even while the copy still says it is on.
+    let out = send(&mut osc, &show, udp(), T0, &msg("/btn/8", vec![]));
+    assert!(out.captured.is_empty());
+    // A custom address under capture is taken, not run.
+    show.capture = Some(2);
+    let mut osc = quiet_osc();
+    show.access = table(rights(true, false, true));
+    let out = send(&mut osc, &show, udp(), T0, &msg("/my/0", vec![]));
+    assert_eq!(out.captured, vec![(SINGLE_DOC, 2, "/my/0".to_owned())]);
+    assert!(out.inputs.is_empty());
+    // No wait: the address runs again.
+    show.capture = None;
+    let out = send(&mut osc, &show, udp(), T0, &msg("/my/0", vec![]));
+    assert!(out.captured.is_empty());
+    assert_eq!(out.inputs.len(), 1);
+    // OSC off: nothing reaches the workspace, so nothing is taken.
+    show.capture = Some(3);
+    show.enabled = false;
+    let out = send(&mut osc, &show, udp(), T0, &msg("/btn/9", vec![]));
+    assert!(out.captured.is_empty() && was_denied(&out));
+}
+
+/// The dictionary the custom-address rules refuse is the one the parser answers.
+#[test]
+fn the_custom_address_rules_know_every_dictionary_address() {
+    let mut words: Vec<&str> = WORDS.iter().map(|(word, _)| *word).collect();
+    let mut known = OSC_DICTIONARY_WORDS.to_vec();
+    words.sort_unstable();
+    known.sort_unstable();
+    assert_eq!(words, known);
+    assert_eq!(SHAPES, OSC_DICTIONARY_SHAPES);
+    for word in WORDS.iter().map(|(word, _)| format!("/{word}")) {
+        assert!(openlab_core::osc_address_problem(&word).is_some(), "{word}");
     }
 }

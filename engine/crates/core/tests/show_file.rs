@@ -63,6 +63,8 @@ fn example_older() -> Workspace {
     }
     ws.stages.clear();
     ws.routes.clear();
+    // Custom OSC addresses are an optional key only the current example has.
+    ws.settings.osc_controls = OscControls::default();
     for list in &mut ws.cue_lists {
         // Cue-list numbers are an optional key only the current example has.
         list.number = None;
@@ -1709,10 +1711,23 @@ fn any_settings() -> impl Strategy<Value = WorkspaceSettings> {
             cycle_target_type,
         }
     });
+    // Good addresses, repeats, dictionary ones and bad ones: repair drops all but the first of
+    // each good one.
+    let address = prop::option::of(prop::sample::select(vec![
+        "/my/go", "/btn/7", "/btn/8", "/go", "bad", "/a//b", "/x y", "",
+    ]));
+    let osc_controls = vec(address, 11).prop_map(|addresses| {
+        let mut controls = OscControls::default();
+        for (action, address) in OscControlAction::ALL.into_iter().zip(addresses) {
+            *controls.slot_mut(action) = address.map(str::to_owned);
+        }
+        controls
+    });
     (
         (num(0.0..=10.0), num(0.0..=60.0)),
         any_access(),
         hotkeys,
+        osc_controls,
         (
             num(0.1..=10.0),
             (
@@ -1732,6 +1747,7 @@ fn any_settings() -> impl Strategy<Value = WorkspaceSettings> {
                 (min_go_interval, panic_duration),
                 osc_access,
                 hotkeys,
+                osc_controls,
                 (
                     step,
                     (
@@ -1754,6 +1770,7 @@ fn any_settings() -> impl Strategy<Value = WorkspaceSettings> {
                     output_max_db: 12.0,
                     output_min_db: -60.0,
                     hotkeys,
+                    osc_controls,
                     auto_number_increment: step,
                     new_cues_auto_load,
                     auto_number_new_cues,

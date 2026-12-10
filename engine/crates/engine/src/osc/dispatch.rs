@@ -10,7 +10,8 @@ use std::ops::ControlFlow;
 use openlab_core::protocol::{ClientMessage, DocId, Request, RequestId, TransportAction};
 use openlab_core::{
     Command, CueId, CueListId, CueProperty, FillStyle, MAX_CROP, MAX_CUE_LAYER, MAX_TIME,
-    NumberAssignment, OscAccess, OscRight, PatchId, TargetType, WorkspaceId,
+    NumberAssignment, OSC_DICTIONARY_SHAPES, OscAccess, OscControlAction, OscRight, PatchId,
+    TargetType, WorkspaceId,
 };
 use rosc::{OscMessage, OscType};
 use serde_json::{Map, Value, json};
@@ -77,6 +78,16 @@ pub trait OscShow {
     /// Whether the workspace's live fade preview is on (what `/liveFadePreview` reads).
     fn live_fade_preview(&self) -> bool {
         false
+    }
+    /// The workspace action whose custom OSC address is exactly `path` (Workspace Settings,
+    /// Controls, OSC).
+    fn osc_control(&self, _path: &str) -> Option<OscControlAction> {
+        None
+    }
+    /// The capture wait under way (`document.osc_capture`): the next message that reaches the
+    /// workspace is taken for it.
+    fn osc_capture(&self) -> Option<u64> {
+        None
     }
     /// The cue as QLab's cue objects in `/runningCues` and friends.
     fn cue_object(&self, _id: CueId) -> Option<Value> {
@@ -328,6 +339,9 @@ pub enum Address {
     Pattern(String),
     /// In the API's shape but not something this build does.
     Unsupported(&'static str),
+    /// A workspace action's custom address (never what [`parse_address`] gives: the endpoint
+    /// puts it in place of an [`Address::Other`] the doc has as a custom address).
+    Control(OscControlAction),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -478,7 +492,7 @@ pub const WORDS: &[(&str, Address)] = &[
 /// The addresses of more than one part, by first part and part count: `/playhead/{target}`,
 /// `/select/{target}`, `/cue/{number}/{verb}`, `/cue_id/{id}/{verb}`. `parse_rest` answers no
 /// other, so a new shape is added here, where the reference test sees it.
-pub const SHAPES: &[(&str, usize)] = &[("playhead", 2), ("select", 2), ("cue", 3), ("cue_id", 3)];
+pub const SHAPES: &[(&str, usize)] = OSC_DICTIONARY_SHAPES;
 
 /// Every verb after `/cue/{number}/` (and `/cue_id/{id}/`, `/cue/selected/` ...), by its name.
 pub const CUE_VERBS: &[Verb] = &[
@@ -562,6 +576,7 @@ pub fn required_right(address: &Address, args: &[OscType]) -> Option<OscRight> {
         | Address::ResumeAll
         | Address::ResetAll
         | Address::Playhead(_)
+        | Address::Control(_)
         | Address::Other(_)
         | Address::Pattern(_) => OscRight::Control,
         Address::Cue { verb, .. } => match verb {
@@ -733,6 +748,38 @@ pub fn resolve(
         Address::Playhead(target) | Address::Select(target) => playhead(show, target),
         Address::Query(query) => query_reply(show, *query),
         Address::Cue { cue, verb } => cue_message(show, cue, *verb, args, budget),
+        Address::Control(action) => control(show, *action, budget),
+    }
+}
+
+/// A custom address's action: what its dictionary address does with no arguments (the
+/// custom message's own are ignored).
+fn control(show: &dyn OscShow, action: OscControlAction, budget: &mut u64) -> Resolved {
+    let selected = |verb, budget: &mut u64| cue_message(show, &CueRef::Selected, verb, &[], budget);
+    match action {
+        OscControlAction::Go => go(show, &[]),
+        OscControlAction::PreviewSelected => selected(Verb::Preview, budget),
+        OscControlAction::LoadSelected => selected(Verb::Load, budget),
+        OscControlAction::PanicSelected => selected(Verb::Panic, budget),
+        OscControlAction::PauseResumeSelected => {
+            let cue = show.active_list().and_then(|list| show.playhead(list));
+            let is = |field| cue.and_then(|c| show.cue_property(c, field)) == Some(json!(true));
+            // As the app's key: a paused cue (or one that broke while paused, which reads
+            // broken) resumes, a running one pauses, any other is left as it is.
+            if cue.is_none() || is(CueField::IsPaused) || is(CueField::IsBroken) {
+                selected(Verb::Resume, budget)
+            } else if is(CueField::IsRunning) {
+                selected(Verb::Pause, budget)
+            } else {
+                Resolved::default()
+            }
+        }
+        OscControlAction::PlayheadPrevious => playhead(show, &PlayheadTarget::Previous),
+        OscControlAction::PlayheadNext => playhead(show, &PlayheadTarget::Next),
+        OscControlAction::PanicAll => Resolved::input(TransportAction::Panic),
+        OscControlAction::PauseAll => Resolved::input(TransportAction::PauseAll),
+        OscControlAction::ResumeAll => Resolved::input(TransportAction::ResumeAll),
+        OscControlAction::ResetAll => Resolved::input(TransportAction::ResetAll),
     }
 }
 

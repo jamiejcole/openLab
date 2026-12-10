@@ -108,6 +108,12 @@ pub enum WorkspaceSetting {
         #[serde(deserialize_with = "strict_hotkeys")]
         value: Box<TransportHotkeys>,
     },
+    /// One workspace action's custom OSC address (`null`: none). A new address must pass
+    /// [`crate::check_osc_control`].
+    OscControl {
+        action: crate::OscControlAction,
+        address: Option<String>,
+    },
     AutoNumberIncrement {
         value: f64,
     },
@@ -285,6 +291,10 @@ impl WorkspaceSetting {
             Self::Hotkeys { .. } => Self::Hotkeys {
                 value: Box::new(s.hotkeys.clone()),
             },
+            Self::OscControl { action, .. } => Self::OscControl {
+                action: *action,
+                address: s.osc_controls.get(*action).map(str::to_owned),
+            },
             Self::AutoNumberIncrement { .. } => Self::AutoNumberIncrement {
                 value: s.auto_number_increment,
             },
@@ -351,6 +361,9 @@ impl WorkspaceSetting {
             Self::OutputMinDb { value } => s.output_min_db = *value,
             Self::Hotkey { key, value } => hotkey_slot_mut(s, *key).clone_from(value),
             Self::Hotkeys { value } => s.hotkeys.clone_from(&**value),
+            Self::OscControl { action, address } => {
+                s.osc_controls.slot_mut(*action).clone_from(address);
+            }
             Self::AutoNumberIncrement { value } => s.auto_number_increment = *value,
             Self::NewCuesAutoLoad { value } => s.new_cues_auto_load = *value,
             Self::AutoNumberNewCues { value } => s.auto_number_new_cues = *value,
@@ -377,6 +390,7 @@ impl WorkspaceSetting {
     fn same_slot(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Hotkey { key: a, .. }, Self::Hotkey { key: b, .. }) => a == b,
+            (Self::OscControl { action: a, .. }, Self::OscControl { action: b, .. }) => a == b,
             _ => std::mem::discriminant(self) == std::mem::discriminant(other),
         }
     }
@@ -532,6 +546,18 @@ fn set_setting(
     setting: &WorkspaceSetting,
     restoring: bool,
 ) -> Result<Inverse, CommandError> {
+    // Judged before the load rules below, which would only say the address is removed.
+    if let (
+        false,
+        WorkspaceSetting::OscControl {
+            action,
+            address: Some(address),
+        },
+    ) = (restoring, setting)
+    {
+        crate::check_osc_control(&ws.settings.osc_controls, *action, address)
+            .map_err(|reason| CommandError::OscAddressRefused { reason })?;
+    }
     let old = setting.current(&ws.settings);
     let mut candidate = ws.settings.clone();
     setting.write(&mut candidate);

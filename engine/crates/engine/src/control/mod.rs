@@ -660,6 +660,11 @@ struct Doc {
     /// Since when (UTC second) the local time has been unknown, and whether the operator was
     /// told; `None` while it is known.
     wall_clock_unknown: Option<(i64, bool)>,
+    /// The OSC capture wait under way (`set_osc_capture`), by its number; never saved.
+    osc_capture: Option<u64>,
+    /// The number the last capture wait got: each new one gets the next, so the OSC task tells
+    /// a new wait from one it already filled.
+    osc_capture_serial: u64,
 }
 
 /// Counters already reported, so each increase is reported once.
@@ -1378,6 +1383,8 @@ impl Doc {
             underruns: std::collections::HashMap::new(),
             wall_clock: openlab_core::WallClockWatch::new(),
             wall_clock_unknown: None,
+            osc_capture: None,
+            osc_capture_serial: 0,
         }
     }
 
@@ -1401,6 +1408,7 @@ impl Doc {
             redo_name: self.history.redo_name(),
             show_mode: self.show_mode,
             live_fade_preview: self.model.engine().live_fade_preview(),
+            osc_capture: self.osc_capture,
         }
     }
 
@@ -1627,6 +1635,7 @@ fn request_name(r: &Request) -> &'static str {
         Request::SequenceSpan { .. } => "sequence_span",
         Request::SetShowMode { .. } => "set_show_mode",
         Request::SetLiveFadePreview { .. } => "set_live_fade_preview",
+        Request::SetOscCapture { .. } => "set_osc_capture",
         Request::SetPatchMapping { .. } => "set_patch_mapping",
         Request::LogTail { .. } => "log_tail",
         Request::SetOutputOverrides { .. } => "set_output_overrides",
@@ -1841,6 +1850,7 @@ mod tests {
                 output_max_db: 12.0,
                 output_min_db: -60.0,
                 hotkeys: openlab_core::TransportHotkeys::default(),
+                osc_controls: Default::default(),
                 auto_number_increment: 1.0,
                 new_cues_auto_load: false,
                 auto_number_new_cues: true,
