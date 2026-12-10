@@ -529,6 +529,19 @@ fn request_variants() -> Vec<(&'static str, Request)> {
                 },
             },
         ),
+        (
+            "store_route_display",
+            Request::StoreRouteDisplay {
+                route: RouteId(uuid::Uuid::from_u128(0x90)),
+                choice: DisplayChoice {
+                    display: "ghost-display".into(),
+                    name: "Projector 3".into(),
+                    width: 1920,
+                    height: 1080,
+                    partial: None,
+                },
+            },
+        ),
     ]
 }
 

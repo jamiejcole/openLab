@@ -59,7 +59,7 @@ final class VideoSettingsPane: NSObject, NSTextFieldDelegate {
 
     /// A column of a section's table.
     enum Col: Equatable {
-        case handle, name, size, display, layout, guides, devices, edit, monitor, remove, device, resolution, rate
+        case handle, name, size, display, layout, guides, devices, edit, monitor, remove, grip, device, resolution, rate
 
         /// The key of its title (`settings.video.col.<key>`).
         var key: String {
@@ -74,6 +74,7 @@ final class VideoSettingsPane: NSObject, NSTextFieldDelegate {
             case .edit: return "edit"
             case .monitor: return "monitor"
             case .remove: return "remove"
+            case .grip: return "grip"
             case .device: return "device"
             case .resolution: return "resolution"
             case .rate: return "rate"
@@ -92,6 +93,7 @@ final class VideoSettingsPane: NSObject, NSTextFieldDelegate {
             case .edit: return 34
             case .monitor: return VideoSettingsPane.monitorWidth
             case .remove: return 16
+            case .grip: return WorkspaceSettingsWindowController.gripWidth
             case .device: return 70
             case .resolution: return 100
             case .rate: return 80
@@ -177,6 +179,9 @@ final class VideoSettingsPane: NSObject, NSTextFieldDelegate {
     /// Opens a stage's or a route's editor (the settings window owns them).
     var onEditStage: ((ModelID) -> Void)?
     var onEditRoute: ((ModelID) -> Void)?
+    /// Makes the handle a row is dragged out by (the settings window gives it, so a stage or route
+    /// goes to a Finder folder or another workspace as a patch does); nil: no handle.
+    var makeGrip: ((PatchKind, ModelID, Int) -> NSView)?
     /// Opens a URL outside the app (the Displays settings); tests give their own.
     var openURL: (URL) -> Void = { NSWorkspace.shared.open($0) }
     /// Opens the add pop-up's menu, as Command-N on the page does (tests give their own: a menu
@@ -190,8 +195,8 @@ final class VideoSettingsPane: NSObject, NSTextFieldDelegate {
     /// The columns of `section`'s table, left to right.
     static func columns(of section: Section) -> [Col] {
         switch section {
-        case .outputs: return [.handle, .name, .size, .devices, .edit, .monitor, .remove]
-        case .routing: return [.handle, .name, .size, .display, .layout, .guides, .edit, .remove]
+        case .outputs: return [.handle, .name, .size, .devices, .edit, .monitor, .remove, .grip]
+        case .routing: return [.handle, .name, .size, .display, .layout, .guides, .edit, .remove, .grip]
         case .devices: return [.device, .name, .resolution, .rate]
         }
     }
@@ -373,7 +378,7 @@ final class VideoSettingsPane: NSObject, NSTextFieldDelegate {
         grid.columnSpacing = columnSpacing
         for (c, col) in cols.enumerated() {
             grid.column(at: c).width = col.width
-            if [.edit, .monitor, .remove, .handle].contains(col) { grid.column(at: c).xPlacement = .center }
+            if [.edit, .monitor, .remove, .handle, .grip].contains(col) { grid.column(at: c).xPlacement = .center }
         }
         grid.yPlacement = .center
         return grid
@@ -683,7 +688,7 @@ final class VideoSettingsPane: NSObject, NSTextFieldDelegate {
                 layout.setAX("\(Self.id)-layout-\(n)", label: "\(row.name), \(loc("settings.video.col.layout"))")
                 layoutPopups.append(layout)
                 let guides = guidesCell(row, tag: i, enabled: enabled)
-                grid.addRow(with: [handle, cell, size, popup, layout, guides, edit, remove])
+                grid.addRow(with: [handle, cell, size, popup, layout, guides, edit, remove, grip(.route, row.id, n)])
             } else {
                 let devices = Self.cellLabel(
                     row.devices.isEmpty ? loc("settings.video.noDestinations") : row.devices.joined(separator: ", "),
@@ -696,7 +701,7 @@ final class VideoSettingsPane: NSObject, NSTextFieldDelegate {
                 monitor.toolTip = loc("settings.video.monitor.tip")
                 monitor.setAX("\(Self.id)-monitor-\(n)", label: "\(row.name), \(loc("settings.video.monitor.ax"))")
                 monitorButtons.append(monitor)
-                grid.addRow(with: [handle, cell, size, devices, edit, monitor, remove])
+                grid.addRow(with: [handle, cell, size, devices, edit, monitor, remove, grip(.stage, row.id, n)])
             }
             nameFields.append(name)
             addWarning(row, n)
@@ -708,6 +713,10 @@ final class VideoSettingsPane: NSObject, NSTextFieldDelegate {
         grid.layoutSubtreeIfNeeded()
         drawSelection()
         if let resume { self.resume(resume) }
+    }
+
+    private func grip(_ kind: PatchKind, _ id: ModelID, _ n: Int) -> NSView {
+        makeGrip?(kind, id, n) ?? NSView()
     }
 
     /// The add pop-up's items: an empty stage and a stage on each route (Video Outputs), or a

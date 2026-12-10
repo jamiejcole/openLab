@@ -41,7 +41,7 @@ enum SettingsFilePanels {
 /// Import and Export in the footer of the workspace settings window (QLab 5 manual p. 99), and the
 /// patch rows that are dragged out as files and dropped in again (manual p. 114).
 extension WorkspaceSettingsWindowController {
-    static let gripWidth: CGFloat = 14
+    nonisolated static let gripWidth: CGFloat = 14
 
     // MARK: Buttons
 
@@ -202,6 +202,8 @@ extension WorkspaceSettingsWindowController {
         switch tab {
         case "audio": return .audio
         case "network": return .network
+        case "video": return .stage
+        case "videoRouting": return .route
         default: return nil
         }
     }
@@ -234,10 +236,18 @@ extension WorkspaceSettingsModel {
     /// The patch row `id` as it is dragged: its values and, for an audio patch, where it plays here.
     func draggable(_ id: ModelID, kind: PatchKind) -> DroppedPatch? {
         guard let model = store.model else { return nil }
-        let object = (kind == .audio ? model.patches : model.networkPatches).first { $0.id == id }
-        guard let object else { return nil }
+        let rows: [ModelObject]
+        switch kind {
+        case .audio: rows = model.patches
+        case .network: rows = model.networkPatches
+        case .route: rows = model.routes
+        case .stage: rows = model.stages
+        }
+        guard let object = rows.first(where: { $0.id == id }) else { return nil }
         let mapping = kind == .audio ? patches.first { $0.id == id }?.mapping : nil
-        return DroppedPatch(kind: kind, patch: object.raw, mapping: mapping)
+        let display = kind == .route ? store.videoOutputs.route(id)?.mapping.map(RouteDisplayChoice.init) : nil
+        let raw = kind == .stage ? SettingsFile.withoutMask(object.raw) : object.raw
+        return DroppedPatch(kind: kind, patch: raw, mapping: mapping, display: display)
     }
 }
 
@@ -285,7 +295,8 @@ final class PatchGripView: NSView, NSDraggingSource {
     /// item that names it. nil when the patch is gone or the file could not be written.
     func pasteboardItem() -> NSPasteboardItem? {
         guard let dropped = patch(),
-            let data = try? SettingsFile.patchFile(kind: dropped.kind, patch: dropped.patch, mapping: dropped.mapping)
+            let data = try? SettingsFile.patchFile(
+                kind: dropped.kind, patch: dropped.patch, mapping: dropped.mapping, display: dropped.display)
         else { return nil }
         let name = Self.fileName(dropped.patch["name"]?.stringValue ?? "")
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(

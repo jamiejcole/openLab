@@ -225,6 +225,13 @@ impl Control {
                 }
                 ClientMessage::Request {
                     id,
+                    request: Request::StoreRouteDisplay { route, choice },
+                } => {
+                    self.store_route_display(doc, id, route, choice, to);
+                    Flow::Continue
+                }
+                ClientMessage::Request {
+                    id,
                     request: Request::SetStageMonitor { stage, open },
                 } => {
                     self.set_stage_monitor(doc, id, stage, open, to);

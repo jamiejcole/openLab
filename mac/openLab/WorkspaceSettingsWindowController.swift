@@ -195,6 +195,9 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
         edits.onAnswer = { [weak self] refused in self?.answered(refused: refused) }
         videoPane.onEditStage = { [weak self] stage in self?.openStageEditor(stage) }
         videoRoutingPane.onEditRoute = { [weak self] route in self?.openRouteEditor(route) }
+        for pane in [videoPane, videoRoutingPane] {
+            pane.makeGrip = { [weak self] kind, id, n in self?.makeGrip(kind: kind, id: id, number: n) ?? NSView() }
+        }
         // Published before they change: the sinks use the delivered value and render after it.
         subs.append(store.$status.sink { [weak self] _ in self?.renderSoon() })
         subs.append(store.$model.sink { [weak self] _ in self?.renderSoon() })

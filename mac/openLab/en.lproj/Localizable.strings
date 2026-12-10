@@ -1863,4 +1863,11 @@
 "settings.transfer.dropWrongPage" = "That patch belongs on another page.";
 "settings.transfer.dragTip" = "Drag to a folder to save this patch as a file, or to another workspace's settings to copy it.";
 "settings.transfer.exportName" = "%@ Settings";
+"settings.transfer.group.video" = "Video outputs";
+"settings.transfer.includes.video" = "Includes the stages, the output routes and the display each route is shown on this Mac.";
+"settings.transfer.warn.display" = "The display of output route %@ was not taken.";
+"settings.transfer.kept.route" = "Output routes were kept (%ld).";
+"settings.transfer.kept.stage" = "Stages a cue plays on were kept (%ld).";
+"settings.transfer.unavailable.display" = "Output routes shown on a display this Mac does not have are unavailable until one is chosen (%ld).";
+"settings.video.col.grip" = "";
 "settings.transfer.unavailable" = "Patches that play on a device this Mac does not have are unavailable until one is chosen (%ld).";

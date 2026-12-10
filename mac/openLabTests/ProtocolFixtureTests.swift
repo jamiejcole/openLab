@@ -218,6 +218,16 @@ final class ProtocolFixtureTests: XCTestCase {
         XCTAssertEqual(again, stored, "encodes as the fixture has it")
     }
 
+    func testStoreRouteDisplayKeepsADisplayThisMacLacks() throws {
+        let stored = try JSONDecoder().decode(
+            ClientMessage.self, from: Data(try Fixtures.text("client", "request_store_route_display").utf8))
+        guard case .request(_, .storeRouteDisplay(let route, let choice)) = stored else { return XCTFail("store") }
+        XCTAssertEqual(route, "00000000-0000-0000-0000-000000000090")
+        XCTAssertEqual(choice, RouteDisplayChoice(display: "ghost-display", name: "Projector 3", width: 1920, height: 1080))
+        let again = try JSONDecoder().decode(ClientMessage.self, from: Data(try stored.text().utf8))
+        XCTAssertEqual(again, stored, "encodes as the fixture has it")
+    }
+
     func testSetPatchMappingSetsAndClears() throws {
         let set = try JSONDecoder().decode(
             ClientMessage.self, from: Data(try Fixtures.text("client", "request_set_patch_mapping").utf8))

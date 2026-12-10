@@ -1628,6 +1628,7 @@ fn request_name(r: &Request) -> &'static str {
         Request::ListDisplays => "list_displays",
         Request::ListRouteDisplays => "list_route_displays",
         Request::SetRouteDisplay { .. } => "set_route_display",
+        Request::StoreRouteDisplay { .. } => "store_route_display",
         Request::SetStageMonitor { .. } => "set_stage_monitor",
         Request::SetRouteGuides { .. } => "set_route_guides",
         Request::SetRegionGrids { .. } => "set_region_grids",

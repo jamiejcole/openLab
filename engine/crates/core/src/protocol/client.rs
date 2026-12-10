@@ -507,6 +507,16 @@ pub enum Request {
         #[serde(default)]
         partial: Option<crate::video::Partial>,
     },
+    /// As [`Request::SetRouteDisplay`] for a choice brought from another machine (a settings
+    /// import): the display need not be one this machine lists. It is kept as given, so the route
+    /// is `display_missing` (shown on nothing, naming that display) until it is plugged in, never
+    /// moved to another display. `choice` is checked as `set_route_display` checks a stored one
+    /// (text, sizes, part). Answers `ok`, `not_found` (route), `bad_request` or `io`.
+    /// Workspace-bound.
+    StoreRouteDisplay {
+        route: RouteId,
+        choice: crate::settings::DisplayChoice,
+    },
     /// Opens (`open`) or closes the monitor window of the connection's workspace's `stage`: a
     /// live copy of the stage, scaled to fit a resizable window, drawn by the stage host whether
     /// or not the stage is shown on a display. Opening one already open brings it to the front.

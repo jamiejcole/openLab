@@ -344,6 +344,82 @@ fn a_stage_display_is_chosen_from_the_listed_displays() {
     assert_eq!(state(&mut s, 1), Some(RouteState::NoDisplay));
 }
 
+/// `store_route_display` keeps a display choice made on another machine whether or not this one
+/// lists it: the route is shown on nothing, naming that display, and never on another one; a
+/// listed display is shown on as usual; a choice that is not one is refused and changes nothing.
+#[test]
+fn a_display_choice_from_another_machine_is_kept_and_its_route_shows_it_missing() {
+    let mut s = stage_show(
+        with_stages(vec![], vec![stage(1)]),
+        virtual_host(),
+        Some("V1"),
+    );
+    let store = |s: &mut OfflineShow, choice: DisplayChoice| {
+        request(
+            s,
+            Request::StoreRouteDisplay {
+                route: route_id(1),
+                choice,
+            },
+        )
+    };
+    let far = DisplayChoice {
+        display: "ghost-display".into(),
+        name: "Projector 3".into(),
+        width: 1920,
+        height: 1080,
+        partial: None,
+    };
+    assert!(matches!(store(&mut s, far.clone()), Outcome::Ok(_)));
+    s.settle_stages();
+    let entry = mappings(&mut s).remove(0);
+    assert_eq!(entry.mapping, Some(far.clone()), "kept as chosen");
+    assert_eq!(
+        entry.state,
+        Some(RouteState::DisplayMissing {
+            display: "ghost-display".into()
+        }),
+        "unavailable, never moved to V1 or V2"
+    );
+    // A display this machine lists works as set_route_display would.
+    assert!(matches!(store(&mut s, mapping("V2")), Outcome::Ok(_)));
+    s.settle_stages();
+    assert_eq!(
+        state(&mut s, 1),
+        Some(RouteState::Shown {
+            display: "V2".into()
+        })
+    );
+    // Refusals change nothing: bad text, a size out of range, a part that is not one, no route.
+    let mut bad = far.clone();
+    bad.name = "line\nbreak".into();
+    let mut wide = far.clone();
+    wide.width = 0;
+    let mut part = far.clone();
+    part.partial = Some(openlab_core::Partial {
+        columns: 1,
+        rows: 1,
+        index: 0,
+    });
+    for choice in [bad, wide, part] {
+        match store(&mut s, choice) {
+            Outcome::Error(e) => assert_eq!(e.code, ErrorCode::BadRequest),
+            o => panic!("{o:?}"),
+        }
+    }
+    match request(
+        &mut s,
+        Request::StoreRouteDisplay {
+            route: route_id(9),
+            choice: far,
+        },
+    ) {
+        Outcome::Error(e) => assert_eq!(e.code, ErrorCode::NotFound),
+        o => panic!("{o:?}"),
+    }
+    assert_eq!(mappings(&mut s).remove(0).mapping, Some(mapping("V2")));
+}
+
 /// A stage with no display on this machine, or whose display is not connected, is not an
 /// error: the workspace opens, the stage says why it is not shown, and the log warns.
 #[test]

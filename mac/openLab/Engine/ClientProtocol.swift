@@ -261,6 +261,9 @@ enum Request: Hashable, Sendable, Codable {
     /// As `setPatchMapping` for a mapping brought from another machine: a device this Mac lacks is
     /// kept, so the patch is unavailable rather than moved to another device.
     case storePatchMapping(patch: ModelID, mapping: PatchMapping)
+    /// As `setRouteDisplay` for a display chosen on another machine: one this Mac lacks is kept, so
+    /// the route is shown on nothing and says which display is missing.
+    case storeRouteDisplay(route: ModelID, choice: RouteDisplayChoice)
     /// AUD-14: an Audio cue's file peaks over file seconds `start..<end` in `buckets` parts (1 to 8192).
     case waveform(cue: ModelID, start: Double, end: Double, buckets: UInt32)
     case snapshot
@@ -379,6 +382,8 @@ enum Request: Hashable, Sendable, Codable {
             return ("set_patch_mapping", [("patch", patch), ("mapping", mapping as PatchMapping?)])
         case .storePatchMapping(let patch, let mapping):
             return ("store_patch_mapping", [("patch", patch), ("mapping", mapping)])
+        case .storeRouteDisplay(let route, let choice):
+            return ("store_route_display", [("route", route), ("choice", choice.json)])
         case .snapshot: return ("snapshot", [])
         case .waveform(let cue, let start, let end, let buckets):
             return ("waveform", [("cue", cue), ("start", start), ("end", end), ("buckets", buckets)])
@@ -486,6 +491,12 @@ enum Request: Hashable, Sendable, Codable {
             self = .storePatchMapping(
                 patch: try c.decode(ModelID.self, forKey: "patch"),
                 mapping: try c.decode(PatchMapping.self, forKey: "mapping"))
+        case "store_route_display":
+            guard let choice = RouteDisplayChoice(try c.decode(JSONValue.self, forKey: "choice")) else {
+                throw DecodingError.dataCorruptedError(
+                    forKey: "choice", in: c, debugDescription: "not a display choice")
+            }
+            self = .storeRouteDisplay(route: try c.decode(ModelID.self, forKey: "route"), choice: choice)
         case "snapshot": self = .snapshot
         case "waveform":
             self = .waveform(

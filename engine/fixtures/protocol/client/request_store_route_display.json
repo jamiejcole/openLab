@@ -1,0 +1,14 @@
+{
+  "type": "request",
+  "id": 75,
+  "request": {
+    "type": "store_route_display",
+    "route": "00000000-0000-0000-0000-000000000090",
+    "choice": {
+      "display": "ghost-display",
+      "name": "Projector 3",
+      "width": 1920,
+      "height": 1080
+    }
+  }
+}

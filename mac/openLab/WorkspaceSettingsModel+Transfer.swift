@@ -7,6 +7,8 @@ import Foundation
 struct ImportPlan {
     var commands: [Command] = []
     var mappings: [(patch: ModelID, mapping: PatchMapping)] = []
+    /// Where the imported routes are shown on this Mac, as the file gives them.
+    var displays: [(route: ModelID, choice: RouteDisplayChoice)] = []
     /// Lines for the operator about what the import left alone.
     var notes: [String] = []
 }
@@ -20,7 +22,12 @@ extension WorkspaceSettingsModel {
     /// This workspace's settings as a file, with where its patches play on this Mac.
     func settingsFile() async -> SettingsFile? {
         guard let model = store.model else { return nil }
-        return SettingsFile.of(model, mappings: await Self.mappings(of: store))
+        await store.refreshVideoOutputs()
+        var displays: [String: RouteDisplayChoice] = [:]
+        for entry in store.videoOutputs.routes {
+            if let choice = entry.mapping { displays[entry.route.raw] = RouteDisplayChoice(choice) }
+        }
+        return SettingsFile.of(model, mappings: await Self.mappings(of: store), displays: displays)
     }
 
     static func mappings(of store: WorkspaceStore) async -> [String: PatchMapping] {
@@ -37,7 +44,7 @@ extension WorkspaceSettingsModel {
         var used = Set<String>()
         func walk(_ cues: [Cue]) {
             for cue in cues {
-                for key in ["patch", "target_patch", "destination"] {
+                for key in ["patch", "target_patch", "destination", "stage"] {
                     if let id = cue.raw["kind"]?[key]?.stringValue { used.insert(id) }
                 }
                 walk(cue.children)
@@ -122,7 +129,121 @@ extension WorkspaceSettingsModel {
                 },
                 noteKey: "settings.transfer.kept.network")
         }
+        if groups.contains(.video) { videoPlan(&plan, file, model) }
         return plan
+    }
+
+    // MARK: Video
+
+    private static func routeCommands(_ id: String, _ new: [String: JSONValue], _ old: [String: JSONValue])
+        -> [Command]
+    {
+        var out: [Command] = []
+        let rid = ModelID(id)
+        func differs(_ key: String, _ fallback: JSONValue) -> Bool {
+            new[key] != nil && (new[key] ?? fallback) != (old[key] ?? fallback)
+        }
+        if differs("name", .null), let v = new["name"] { out.append(.setRoute(rid, .object(["type": .string("name"), "value": v]))) }
+        if differs("width", .null) || differs("height", .null), let w = new["width"], let h = new["height"] {
+            out.append(.setRoute(rid, .object(["type": .string("size"), "width": w, "height": h])))
+        }
+        if differs("rotation", .int(0)), let v = new["rotation"] {
+            out.append(.setRoute(rid, .object(["type": .string("rotation"), "value": v])))
+        }
+        if differs("scaling", .string("fill")), let v = new["scaling"] {
+            out.append(.setRoute(rid, .object(["type": .string("scaling"), "value": v])))
+        }
+        if differs("rear_projection", .bool(false)), let v = new["rear_projection"] {
+            out.append(.setRoute(rid, .object(["type": .string("rear_projection"), "value": v])))
+        }
+        if differs("warp", .string("perspective")), let v = new["warp"] {
+            out.append(.setRoute(rid, .object(["type": .string("warp_kind"), "value": v])))
+        }
+        if differs("guide_colour", .null), let hex = new["guide_colour"]?.stringValue {
+            out.append(.setRouteGuideColour(rid, hex: hex))
+        }
+        return out
+    }
+
+    private static func stageCommands(_ id: String, _ new: [String: JSONValue], _ old: [String: JSONValue])
+        -> [Command]
+    {
+        var out: [Command] = []
+        let sid = ModelID(id)
+        func differs(_ key: String, _ fallback: JSONValue) -> Bool {
+            new[key] != nil && (new[key] ?? fallback) != (old[key] ?? fallback)
+        }
+        if differs("name", .null), let v = new["name"] { out.append(.setStage(sid, .object(["type": .string("name"), "value": v]))) }
+        if differs("keep_black", .bool(true)), let v = new["keep_black"] {
+            out.append(.setStage(sid, .object(["type": .string("keep_black"), "value": v])))
+        }
+        if differs("layer", .int(1)), let v = new["layer"] {
+            out.append(.setStage(sid, .object(["type": .string("layer"), "value": v])))
+        }
+        if differs("blend_gamma", .double(0.8)), let v = new["blend_gamma"] {
+            out.append(.setStage(sid, .object(["type": .string("blend_gamma"), "value": v])))
+        }
+        // The size and the regions go together, the regions exactly as the file has them.
+        if differs("width", .null) || differs("height", .null) || (new["regions"] ?? .array([])) != (old["regions"] ?? .array([])),
+            let w = new["width"], let h = new["height"]
+        {
+            out.append(
+                .setStage(
+                    sid,
+                    .object([
+                        "type": .string("size"), "width": w, "height": h,
+                        "regions": new["regions"] ?? .array([]),
+                    ])))
+        }
+        return out
+    }
+
+    /// Routes, then stages (whose regions name routes): each updated by id, added when new and
+    /// removed when the file lacks it, except a stage a cue uses, which stays with a note.
+    private func videoPlan(_ plan: inout ImportPlan, _ file: SettingsFile, _ model: WorkspaceModel) {
+        if let routes = file.routes {
+            Self.tablePlan(
+                &plan, routes, now: model.routes.map(\.raw), used: [],
+                add: { Command(.object(["type": .string("add_route"), "index": .int(Int64($0)), "route": $1])) },
+                remove: { Command.removeRoute(ModelID($0)) },
+                move: { Command.moveRoute(ModelID($0), to: $1) },
+                update: { id, new, old in Self.routeCommands(id, new, old) },
+                noteKey: "settings.transfer.kept.route")
+            for route in routes {
+                if let id = route["id"]?.stringValue, let choice = file.routeDisplays[id] {
+                    plan.displays.append((ModelID(id), choice))
+                }
+            }
+        }
+        if let stages = file.stages {
+            // A region id is unique in the workspace: a stage added here takes new ones for any the
+            // workspace already has.
+            var taken = Set(model.stages.flatMap { $0.raw["regions"]?.arrayValue ?? [] }.compactMap { $0["id"]?.stringValue })
+            let existing = Set(model.stages.map(\.id.raw))
+            let given: [JSONValue] = stages.map { stage in
+                guard let id = stage["id"]?.stringValue, !existing.contains(id) else { return stage }
+                var stage = stage
+                stage.set("regions", .array((stage["regions"]?.arrayValue ?? []).map { Self.withFreeId($0, &taken) }))
+                return stage
+            }
+            Self.tablePlan(
+                &plan, given, now: model.stages.map(\.raw), used: Self.idsInUse(model),
+                add: { Command(.object(["type": .string("add_stage"), "index": .int(Int64($0)), "stage": $1])) },
+                remove: { Command.removeStage(ModelID($0)) },
+                move: { Command.moveStage(ModelID($0), to: $1) },
+                update: { id, new, old in Self.stageCommands(id, new, old) },
+                noteKey: "settings.transfer.kept.stage")
+        }
+    }
+
+    /// `region` with an id nobody in `taken` has (kept when free); the id is then taken.
+    private static func withFreeId(_ region: JSONValue, _ taken: inout Set<String>) -> JSONValue {
+        var region = region
+        if let id = region["id"]?.stringValue, taken.insert(id).inserted { return region }
+        let fresh = UUID().uuidString.lowercased()
+        taken.insert(fresh)
+        region.set("id", .string(fresh))
+        return region
     }
 
     /// The OSC table made equal to `access` (`osc_access`): the old rows out, the new in.
@@ -187,9 +308,17 @@ extension WorkspaceSettingsModel {
                 return false
             }
         }
-        // A device this Mac lacks is kept: the patch is unavailable, never moved to another device.
+        // A device or display this Mac lacks is kept: unavailable, never moved to another one.
         var notes = plan.notes
         var unavailable = 0
+        var noDisplay = 0
+        for (route, choice) in plan.displays {
+            switch await store.storeRouteDisplay(route, choice) {
+            case .success: if !hasDisplay(choice) { noDisplay += 1 }
+            case .failure(let e): message = e.detailText
+            }
+        }
+        if noDisplay > 0 { notes.append(String(format: loc("settings.transfer.unavailable.display"), noDisplay)) }
         for (patch, mapping) in plan.mappings {
             switch await store.storePatchMapping(patch, mapping) {
             case .success:
@@ -210,6 +339,11 @@ extension WorkspaceSettingsModel {
             return list.contains { $0.name == mapping.device }
         }
         return true
+    }
+
+    /// Whether this Mac lists the display `choice` names now.
+    private func hasDisplay(_ choice: RouteDisplayChoice) -> Bool {
+        store.videoOutputs.displays.contains { $0.id == choice.display }
     }
 
     // MARK: A dropped patch
@@ -234,13 +368,35 @@ extension WorkspaceSettingsModel {
         var patch = dropped.patch
         let id = ModelID(UUID().uuidString.lowercased())
         patch.set("id", .string(id.raw))
-        let existing = dropped.kind == .audio ? model.patches : model.networkPatches
+        let existing: [ModelObject]
+        switch dropped.kind {
+        case .audio: existing = model.patches
+        case .network: existing = model.networkPatches
+        case .route: existing = model.routes
+        case .stage: existing = model.stages
+        }
         let name = Self.distinctName(
             patch["name"]?.stringValue ?? "", among: existing.map { $0.raw["name"]?.stringValue ?? "" })
         patch.set("name", .string(name))
-        let command: Command =
-            dropped.kind == .audio
-            ? Self.addPatch(existing.count, patch) : .addNetworkPatch(patch, index: existing.count)
+        let command: Command
+        switch dropped.kind {
+        case .audio: command = Self.addPatch(existing.count, patch)
+        case .network: command = .addNetworkPatch(patch, index: existing.count)
+        case .route:
+            command = Command(
+                .object(["type": .string("add_route"), "index": .int(Int64(existing.count)), "route": patch]))
+        case .stage:
+            // Its regions get ids of their own and no route: the routes are the other workspace's.
+            let regions: [JSONValue] = (patch["regions"]?.arrayValue ?? []).map { region in
+                var fresh = region
+                fresh.set("id", .string(UUID().uuidString.lowercased()))
+                fresh.remove("route")
+                return fresh
+            }
+            patch.set("regions", .array(regions))
+            command = Command(
+                .object(["type": .string("add_stage"), "index": .int(Int64(existing.count)), "stage": patch]))
+        }
         switch await store.send(command: command) {
         case .success: break
         case .failure(let e):
@@ -248,6 +404,13 @@ extension WorkspaceSettingsModel {
             return false
         }
         var note: String?
+        if let choice = dropped.display, dropped.kind == .route {
+            switch await store.storeRouteDisplay(id, choice) {
+            case .success:
+                if !hasDisplay(choice) { note = String(format: loc("settings.transfer.unavailable.display"), 1) }
+            case .failure(let e): note = e.detailText
+            }
+        }
         if let mapping = dropped.mapping, dropped.kind == .audio {
             switch await store.storePatchMapping(id, mapping) {
             case .success:

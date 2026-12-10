@@ -5,13 +5,13 @@ import Foundation
 /// The groups of workspace settings an import brings in, as the checklist offers them (QLab 5
 /// manual p. 99): one box each.
 enum SettingsGroup: String, CaseIterable, Hashable {
-    case general, keys, audio, network, osc
+    case general, keys, audio, network, video, osc
 
     var titleKey: String { "settings.transfer.group.\(rawValue)" }
     /// The line under the group that says what machine-bound items it includes (nil: none).
     var includesKey: String? {
         switch self {
-        case .audio, .network, .osc: return "settings.transfer.includes.\(rawValue)"
+        case .audio, .network, .video, .osc: return "settings.transfer.includes.\(rawValue)"
         default: return nil
         }
     }
@@ -27,7 +27,7 @@ enum SettingsGroup: String, CaseIterable, Hashable {
             ]
         case .keys: return ["hotkeys"]
         case .audio: return ["output_max_db", "output_min_db"]
-        case .network: return []
+        case .network, .video: return []
         case .osc: return ["osc_enabled", "osc_access"]
         }
     }
@@ -67,12 +67,25 @@ struct SettingsFile: Equatable {
     static let maxPatches = 256
     static let maxPasscodes = 16
     static let maxName = 1024
+    /// The show file's limits on stages, routes and a stage's regions (docs/file-format.md 4.7, 4.8).
+    static let maxStages = 64
+    static let maxRoutes = 64
+    static let maxRegions = 16
+    static let maxStagePixels = 16384.0
+    static let maxRoutePixels = 30000.0
 
     /// The `settings` entries of the show file this file holds, by key.
     var settings: [String: JSONValue] = [:]
     /// The output patches, as in the show file; nil: the file says nothing about them.
     var patches: [JSONValue]?
     var networkPatches: [JSONValue]?
+    /// The video output routes and stages, as in the show file (a stage without its mask: a mask is
+    /// a media file); nil: the file says nothing about them.
+    var routes: [JSONValue]?
+    var stages: [JSONValue]?
+    /// Where each route (by id) is shown on the Mac that exported it: machine-bound, applied as
+    /// written, so a display this Mac lacks shows the route as unavailable, never on another display.
+    var routeDisplays: [String: RouteDisplayChoice] = [:]
     /// Where each patch (by id) plays on the Mac that exported it: machine-bound, applied on import
     /// as written, so a device this Mac lacks shows the patch as unavailable.
     var mappings: [String: PatchMapping] = [:]
@@ -83,6 +96,7 @@ struct SettingsFile: Equatable {
         SettingsGroup.allCases.filter { group in
             switch group {
             case .network: return networkPatches != nil
+            case .video: return routes != nil || stages != nil
             case .audio: return patches != nil || group.settingKeys.contains { settings[$0] != nil }
             default: return group.settingKeys.contains { settings[$0] != nil }
             }
@@ -92,7 +106,9 @@ struct SettingsFile: Equatable {
     // MARK: Making
 
     /// The settings of `model` (`mappings`: where its patches play on this Mac).
-    static func of(_ model: WorkspaceModel, mappings: [String: PatchMapping]) -> SettingsFile {
+    static func of(
+        _ model: WorkspaceModel, mappings: [String: PatchMapping], displays: [String: RouteDisplayChoice] = [:]
+    ) -> SettingsFile {
         var file = SettingsFile()
         let all = SettingsGroup.allCases.flatMap(\.settingKeys)
         for key in all {
@@ -104,7 +120,18 @@ struct SettingsFile: Equatable {
         file.networkPatches = model.networkPatches.map(\.raw)
         let ids = Set(model.patches.map(\.id.raw))
         file.mappings = mappings.filter { ids.contains($0.key) }
+        file.routes = model.routes.map(\.raw)
+        file.stages = model.stages.map { Self.withoutMask($0.raw) }
+        let routeIds = Set(model.routes.map(\.id.raw))
+        file.routeDisplays = displays.filter { routeIds.contains($0.key) }
         return file
+    }
+
+    /// A stage as a file holds it: its mask is a media file, which a settings file never carries.
+    static func withoutMask(_ stage: JSONValue) -> JSONValue {
+        var out = stage
+        out.remove("mask")
+        return out
     }
 
     /// The app's built-in values: what a new workspace starts with. Patches are the workspace's
@@ -145,6 +172,9 @@ struct SettingsFile: Equatable {
         var body: [String: JSONValue] = [Self.tag: .int(Int64(Self.version)), "settings": .object(settings)]
         if let patches { body["patches"] = .array(patches) }
         if let networkPatches { body["network_patches"] = .array(networkPatches) }
+        if let routes { body["routes"] = .array(routes) }
+        if let stages { body["stages"] = .array(stages) }
+        if !routeDisplays.isEmpty { body["route_displays"] = .object(routeDisplays.mapValues(\.json)) }
         if !mappings.isEmpty {
             var out: [String: JSONValue] = [:]
             for (id, mapping) in mappings {
@@ -181,6 +211,22 @@ struct SettingsFile: Equatable {
         }
         if let list = root["network_patches"] {
             file.networkPatches = file.checkNetworkPatches(list)
+        }
+        if let list = root["routes"] {
+            file.routes = file.checkRoutes(list)
+        }
+        if let list = root["stages"] {
+            file.stages = file.checkStages(list)
+        }
+        if let table = root["route_displays"]?.objectValue {
+            let ids = Set((file.routes ?? []).compactMap { $0["id"]?.stringValue })
+            for (id, value) in table where ids.contains(id) {
+                if let choice = RouteDisplayChoice(value) {
+                    file.routeDisplays[id] = choice
+                } else {
+                    file.warnings.append(String(format: loc("settings.transfer.warn.display"), id))
+                }
+            }
         }
         if let table = root["patch_mappings"]?.objectValue {
             let ids = Set((file.patches ?? []).compactMap { $0["id"]?.stringValue })
@@ -351,14 +397,127 @@ struct SettingsFile: Equatable {
         return out
     }
 
+    /// A whole number `lo...hi` (JSON numbers are doubles).
+    private static func whole(_ v: JSONValue?, _ range: ClosedRange<Double>) -> Double? {
+        guard let d = finite(v, in: range), d == d.rounded() else { return nil }
+        return d
+    }
+
+    private static let scalings: Set<String> = ["centre", "fit", "stretch", "fill"]
+    private static let warpKinds: Set<String> = ["perspective", "linear", "bezier"]
+
+    /// Whether `colour` is `#` and six hex digits, as a route's guide colour is stored.
+    static func isGuideColour(_ colour: String) -> Bool {
+        let u = Array(colour.utf8)
+        return u.count == 7 && u[0] == 0x23 && u.dropFirst().allSatisfy { ($0 >= 0x30 && $0 <= 0x39) || ($0 | 0x20 >= 0x61 && $0 | 0x20 <= 0x66) }
+    }
+
+    /// One route as the show file holds it, or nil when a value is out of its range (the engine
+    /// checks it again when it is added).
+    private static func routeOK(_ route: JSONValue) -> Bool {
+        guard name(route["name"]) != nil, whole(route["width"], 1...maxRoutePixels) != nil,
+            whole(route["height"], 1...maxRoutePixels) != nil
+        else { return false }
+        if let r = route["rotation"], whole(r, 0...270).map({ [0, 90, 180, 270].contains($0) }) != true { return false }
+        if let s = route["scaling"], s.stringValue.map(scalings.contains) != true { return false }
+        if let w = route["warp"], w.stringValue.map(warpKinds.contains) != true { return false }
+        if let b = route["rear_projection"], case .bool = b {} else if route["rear_projection"] != nil { return false }
+        if let c = route["guide_colour"], c.stringValue.map(isGuideColour) != true { return false }
+        return true
+    }
+
+    private mutating func checkRoutes(_ list: JSONValue) -> [JSONValue] {
+        guard let array = list.arrayValue else {
+            drop("routes")
+            return []
+        }
+        var out: [JSONValue] = []
+        var ids = Set<String>()
+        for (i, route) in array.enumerated() {
+            guard out.count < Self.maxRoutes, let id = Self.name(route["id"]), !id.isEmpty, ids.insert(id).inserted,
+                Self.routeOK(route)
+            else {
+                drop("routes[\(i)]")
+                continue
+            }
+            out.append(route)
+        }
+        return out
+    }
+
+    /// The stages that pass a first check. A region the stage does not hold inside it is dropped,
+    /// and a route a region names that the file lacks is cleared, each with a warning.
+    private mutating func checkStages(_ list: JSONValue) -> [JSONValue] {
+        guard let array = list.arrayValue else {
+            drop("stages")
+            return []
+        }
+        let routeIds = Set((routes ?? []).compactMap { $0["id"]?.stringValue })
+        var out: [JSONValue] = []
+        var ids = Set<String>()
+        var regionIds = Set<String>()
+        for (i, stage) in array.enumerated() {
+            guard out.count < Self.maxStages, let id = Self.name(stage["id"]), !id.isEmpty, ids.insert(id).inserted,
+                Self.name(stage["name"]) != nil,
+                let width = Self.whole(stage["width"], 1...Self.maxStagePixels),
+                let height = Self.whole(stage["height"], 1...Self.maxStagePixels),
+                Self.stageValuesOK(stage)
+            else {
+                drop("stages[\(i)]")
+                continue
+            }
+            var kept = Self.withoutMask(stage)
+            if let regions = stage["regions"] {
+                guard let given = regions.arrayValue else {
+                    drop("stages[\(i)].regions")
+                    continue
+                }
+                var good: [JSONValue] = []
+                for (r, region) in given.enumerated() {
+                    guard good.count < Self.maxRegions, let rid = Self.name(region["id"]), !rid.isEmpty,
+                        regionIds.insert(rid).inserted,
+                        let x = Self.whole(region["x"], 0...width), let y = Self.whole(region["y"], 0...height),
+                        let w = Self.whole(region["width"], 1...width), let h = Self.whole(region["height"], 1...height),
+                        x + w <= width, y + h <= height
+                    else {
+                        drop("stages[\(i)].regions[\(r)]")
+                        continue
+                    }
+                    var region = region
+                    if let route = region["route"] {
+                        if let route = route.stringValue, routeIds.contains(route) {
+                        } else {
+                            drop("stages[\(i)].regions[\(r)].route")
+                            region.remove("route")
+                        }
+                    }
+                    good.append(region)
+                }
+                kept.set("regions", .array(good))
+            }
+            out.append(kept)
+        }
+        return out
+    }
+
+    private static func stageValuesOK(_ stage: JSONValue) -> Bool {
+        if stage["keep_black"] != nil, case .bool? = stage["keep_black"] {} else if stage["keep_black"] != nil { return false }
+        if let l = stage["layer"], whole(l, 0...1000) == nil { return false }
+        if let g = stage["blend_gamma"], finite(g, in: 0.1...5) == nil { return false }
+        return true
+    }
+
     // MARK: One patch (the file a patch row is dragged out as)
 
     /// What a dragged patch row is written as: the patch and, for an audio patch, where it plays.
-    static func patchFile(kind: PatchKind, patch: JSONValue, mapping: PatchMapping?) throws -> Data {
+    static func patchFile(
+        kind: PatchKind, patch: JSONValue, mapping: PatchMapping?, display: RouteDisplayChoice? = nil
+    ) throws -> Data {
         var body: [String: JSONValue] = [
             patchTag: .int(Int64(version)), "kind": .string(kind.rawValue), "patch": patch,
         ]
         if let mapping { body["mapping"] = json(mapping) ?? .null }
+        if let display { body["display"] = display.json }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .prettyPrinted, .withoutEscapingSlashes]
         return try encoder.encode(JSONValue.object(body))
@@ -374,15 +533,25 @@ struct SettingsFile: Equatable {
         guard let kind = root["kind"]?.stringValue.flatMap(PatchKind.init(rawValue:)), let patch = root["patch"]
         else { return .failure(.damaged) }
         var file = SettingsFile()
-        let checked = kind == .audio ? file.checkPatches(.array([patch])) : file.checkNetworkPatches(.array([patch]))
+        let checked: [JSONValue]
+        switch kind {
+        case .audio: checked = file.checkPatches(.array([patch]))
+        case .network: checked = file.checkNetworkPatches(.array([patch]))
+        case .route: checked = file.checkRoutes(.array([patch]))
+        // A dragged stage's regions name routes of the workspace it came from: none are kept.
+        case .stage: checked = file.checkStages(.array([patch]))
+        }
         guard let one = checked.first else { return .failure(.damaged) }
-        return .success(DroppedPatch(kind: kind, patch: one, mapping: root["mapping"].flatMap(Self.mapping)))
+        return .success(
+            DroppedPatch(
+                kind: kind, patch: one, mapping: root["mapping"].flatMap(Self.mapping),
+                display: kind == .route ? root["display"].flatMap { RouteDisplayChoice($0) } : nil))
     }
 }
 
 /// The kind of a patch a row stands for. (Raw values are what a patch file says.)
 enum PatchKind: String, Hashable {
-    case audio, network
+    case audio, network, route, stage
 }
 
 /// A patch read from a dragged file.
@@ -390,4 +559,81 @@ struct DroppedPatch: Equatable {
     var kind: PatchKind
     var patch: JSONValue
     var mapping: PatchMapping?
+    /// A route's display on the Mac it was dragged from.
+    var display: RouteDisplayChoice?
+}
+
+/// The display a route is shown on, as the Mac that chose it recorded it (the name and size are
+/// what the display was then, so a display this Mac lacks can still be named).
+struct RouteDisplayChoice: Hashable, Sendable {
+    var display: String
+    var name: String
+    var width: Int
+    var height: Int
+    var partial: DisplayPart?
+
+    init(display: String, name: String, width: Int, height: Int, partial: DisplayPart? = nil) {
+        self.display = display
+        self.name = name
+        self.width = width
+        self.height = height
+        self.partial = partial
+    }
+
+    init(_ choice: DisplayChoice) {
+        self.init(
+            display: choice.display, name: choice.name, width: Int(choice.width), height: Int(choice.height),
+            partial: choice.partial)
+    }
+
+    /// Reads a choice with the engine's own limits: text of 1 to 512 bytes without control
+    /// characters, sizes 1 to 16384, a part that is one of a display cut in 2 to 4 each way.
+    init?(_ value: JSONValue) {
+        func text(_ v: JSONValue?) -> String? {
+            guard let s = v?.stringValue, (1...512).contains(s.utf8.count),
+                !s.unicodeScalars.contains(where: { $0.properties.generalCategory == .control })
+            else { return nil }
+            return s
+        }
+        func side(_ v: JSONValue?) -> Int? {
+            guard let d = v?.doubleValue, d == d.rounded(), (1...16384).contains(d) else { return nil }
+            return Int(d)
+        }
+        guard let display = text(value["display"]), let name = text(value["name"]), let width = side(value["width"]),
+            let height = side(value["height"])
+        else { return nil }
+        var part: DisplayPart?
+        if let p = value["partial"] {
+            guard let c = p["columns"]?.doubleValue, let r = p["rows"]?.doubleValue, let i = p["index"]?.doubleValue,
+                [c, r, i].allSatisfy({ $0 == $0.rounded() && $0 >= 0 && $0 <= 4 }), c >= 1, r >= 1, c * r >= 2,
+                i < c * r
+            else { return nil }
+            part = DisplayPart(columns: Int(c), rows: Int(r), index: Int(i))
+        }
+        self.init(display: display, name: name, width: width, height: height, partial: part)
+    }
+
+    var json: JSONValue {
+        var out: [String: JSONValue] = [
+            "display": .string(display), "name": .string(name), "width": .int(Int64(width)),
+            "height": .int(Int64(height)),
+        ]
+        if let partial {
+            out["partial"] = .object([
+                "columns": .int(Int64(partial.columns)), "rows": .int(Int64(partial.rows)),
+                "index": .int(Int64(partial.index)),
+            ])
+        }
+        return .object(out)
+    }
+}
+
+extension JSONValue {
+    /// Takes `key` off an object value (no-op on anything else).
+    mutating func remove(_ key: String) {
+        if case .object(var o) = self {
+            o[key] = nil
+            self = .object(o)
+        }
+    }
 }
