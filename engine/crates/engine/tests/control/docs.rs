@@ -624,8 +624,9 @@ fn saving_keeps_backups_and_leaves_no_temporary_files() {
 
 #[test]
 fn the_workspace_backup_settings_are_honoured_by_saves() {
-    // (back up before saving, rotate, backups left after four saves a second apart)
-    for (before, rotate, expect) in [(true, false, 4usize), (true, true, 1), (false, true, 0)] {
+    // (back up before saving, rotate, backups left after four saves a second apart): one backup
+    // per minute whether or not rotation is on.
+    for (before, rotate, expect) in [(true, false, 1usize), (true, true, 1), (false, true, 0)] {
         let mut ws = memo_ws("one", &[1]);
         ws.settings.backup_before_saving = before;
         ws.settings.rotate_backups = rotate;

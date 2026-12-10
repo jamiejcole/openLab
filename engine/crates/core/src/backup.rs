@@ -58,14 +58,15 @@ pub fn parse_backup_name(name: &str) -> Option<i64> {
     (backup_file_name(ms) == name).then_some(ms)
 }
 
-/// Which of `names` a rotation at `now_ms` deletes (QLab 5 rotates backups: manual pp. 100-101):
-/// of backups made in one minute only the newest stays; of those under an hour old the newest
-/// [`KEEP_LAST_HOUR`] stay; of those up to a day old the newest of each clock hour stays; of older
-/// ones the newest of each UTC day. Names that are not backups (anything [`parse_backup_name`]
-/// rejects) are never selected, so a user's own files in the folder are safe. A backup dated
-/// after `now_ms` (a clock stepped back) counts as new. The result is oldest first, without
-/// duplicates.
-pub fn select_backups_to_rotate(names: &[String], now_ms: i64) -> Vec<String> {
+/// Which of `names` thinning after a backup at `now_ms` deletes. Of backups made in one minute
+/// only the newest stays, always (QLab 5 keeps one backup per minute: manual p. 101). With
+/// `by_age` (the workspace rotates its backups, manual pp. 100-101) also: of those under an hour
+/// old the newest [`KEEP_LAST_HOUR`] stay; of those up to a day old the newest of each clock hour
+/// stays; of older ones the newest of each UTC day. Names that are not backups (anything
+/// [`parse_backup_name`] rejects) are never selected, so a user's own files in the folder are
+/// safe. A backup dated after `now_ms` (a clock stepped back) counts as new. The result is oldest
+/// first, without duplicates.
+pub fn select_backups_to_rotate(names: &[String], now_ms: i64, by_age: bool) -> Vec<String> {
     let mut backups: Vec<(i64, &String)> = names
         .iter()
         .filter_map(|name| parse_backup_name(name).map(|ms| (ms, name)))
@@ -84,6 +85,9 @@ pub fn select_backups_to_rotate(names: &[String], now_ms: i64) -> Vec<String> {
             continue;
         }
         last_minute = Some(minute);
+        if !by_age {
+            continue;
+        }
         let age = now_ms.saturating_sub(ms);
         let keep = if age < MS_PER_HOUR {
             last_hour_kept += 1;
@@ -211,7 +215,7 @@ mod tests {
         let all: Vec<String> = (0..30)
             .map(|i| backup_file_name(now - i * 100_000))
             .collect();
-        let doomed = select_backups_to_rotate(&all, now);
+        let doomed = select_backups_to_rotate(&all, now, true);
         assert_eq!(doomed.len(), 10);
         // The ten oldest go, oldest first.
         let mut expect: Vec<String> = all[20..].to_vec();
@@ -220,7 +224,7 @@ mod tests {
         // Input order does not matter.
         let mut shuffled = all.clone();
         shuffled.reverse();
-        assert_eq!(select_backups_to_rotate(&shuffled, now), doomed);
+        assert_eq!(select_backups_to_rotate(&shuffled, now, true), doomed);
     }
 
     #[test]
@@ -243,7 +247,7 @@ mod tests {
         ];
         let day_b = [at(3 * DAY + HOUR)];
         let all: Vec<String> = [&hour_a[..], &hour_b[..], &day_a[..], &day_b[..]].concat();
-        let doomed = select_backups_to_rotate(&all, now);
+        let doomed = select_backups_to_rotate(&all, now, true);
         let kept: Vec<&String> = all.iter().filter(|n| !doomed.contains(n)).collect();
         assert_eq!(kept.len(), 4, "kept {kept:?}");
         // The newest of each bucket: index 0 has the smallest age.
@@ -256,8 +260,19 @@ mod tests {
         let now = 5 * DAY;
         let early = backup_file_name(now - 10_000);
         let late = backup_file_name(now - 2_000);
-        let doomed = select_backups_to_rotate(&[early.clone(), late], now);
+        let doomed = select_backups_to_rotate(&[early.clone(), late], now, true);
         assert_eq!(doomed, vec![early]);
+    }
+
+    #[test]
+    fn without_rotation_only_the_minute_rule_deletes() {
+        let now = 5 * DAY;
+        // Two in one minute, and 30 more a minute apart: past the twenty of the last hour.
+        let early = backup_file_name(now - 10_000);
+        let mut all = vec![early.clone(), backup_file_name(now - 2_000)];
+        all.extend((1..=30).map(|i| backup_file_name(now - i * MIN - 30_000)));
+        assert_eq!(select_backups_to_rotate(&all, now, false), vec![early]);
+        assert_eq!(select_backups_to_rotate(&all, now, true).len(), 12);
     }
 
     #[test]
@@ -265,7 +280,7 @@ mod tests {
         let now = 5 * DAY;
         let future = backup_file_name(now + 3 * HOUR);
         let past = backup_file_name(now - 10 * MIN);
-        assert!(select_backups_to_rotate(&[future, past], now).is_empty());
+        assert!(select_backups_to_rotate(&[future, past], now, true).is_empty());
     }
 
     #[test]
@@ -274,7 +289,7 @@ mod tests {
         let mut list = names(&["readme.txt", ".DS_Store", "ünï.openlab", "x.openlab.tmp"]);
         list.extend((0..3).map(|i| backup_file_name(now - i * 2 * MIN)));
         list.push(backup_file_name(now)); // repeated
-        assert!(select_backups_to_rotate(&list, now).is_empty());
-        assert!(select_backups_to_rotate(&[], now).is_empty());
+        assert!(select_backups_to_rotate(&list, now, true).is_empty());
+        assert!(select_backups_to_rotate(&[], now, true).is_empty());
     }
 }

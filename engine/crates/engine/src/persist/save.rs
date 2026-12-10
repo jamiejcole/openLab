@@ -99,8 +99,10 @@ pub(crate) fn save_workspace_inner(
     // Best effort, and only after the new file is in place: a leftover is clutter, not data.
     remove_stale_tmp(path);
 
-    let rotated = if settings.rotate_backups {
-        rotate(path, now_ms)
+    // One backup per minute after any backup, whether or not the workspace rotates them (QLab 5:
+    // manual p. 101); thinning by age only when it does.
+    let rotated = if settings.rotate_backups || report.backup.is_some() {
+        rotate(path, now_ms, settings.rotate_backups)
     } else {
         Rotation::default()
     };

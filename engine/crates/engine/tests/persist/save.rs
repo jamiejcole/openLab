@@ -286,18 +286,28 @@ fn rotation_thins_the_folder_to_twenty_of_the_last_hour_then_one_per_hour_then_o
     assert!(left.contains(&days[2]) && left.contains(&days[3]));
 }
 
+/// With rotation off a backup still keeps one per minute (QLab 5: manual p. 101) and deletes
+/// nothing else: saves at 12:05:00 and 12:05:30 leave the second's backup alone for 12:05, and 40
+/// older backups a minute apart, which rotation would thin to one per hour, all stay.
 #[test]
-fn with_rotation_off_nothing_is_deleted() {
+fn with_rotation_off_saves_keep_one_backup_per_minute_and_delete_nothing_else() {
+    const MIN: i64 = 60_000;
     let env = env();
     let mut ws = renamed("v0");
     ws.settings.rotate_backups = false;
-    save_workspace(&env.dirs, &env.show_path(), &ws, 1).unwrap();
-    let planted = plant_backups(&env, 100 * 86_400_000, (1..=40).map(|i| i * 1000));
+    let noon = 100 * 86_400_000 + 12 * 60 * MIN + 5 * MIN;
+    save_workspace(&env.dirs, &env.show_path(), &ws, noon - 120 * MIN).unwrap();
+    let planted = plant_backups(&env, noon, (61..=100).map(|m| m * MIN));
     ws.name = "v1".into();
-    save_workspace(&env.dirs, &env.show_path(), &ws, 100 * 86_400_000).unwrap();
+    let first = save_workspace(&env.dirs, &env.show_path(), &ws, noon).unwrap();
+    ws.name = "v2".into();
+    let second = save_workspace(&env.dirs, &env.show_path(), &ws, noon + 30_000).unwrap();
+    let (first, second) = (first.backup.unwrap(), second.backup.unwrap());
+    assert!(!first.exists() && second.exists());
     let dir = openlab_engine::persist::backups_dir(&env.show_path()).unwrap();
     let left = names(&dir);
-    assert_eq!(left.len(), planted.len() + 1);
+    assert_eq!(left.len(), planted.len() + 1, "{left:?}");
+    assert!(planted.iter().all(|p| left.contains(p)));
 }
 
 #[test]
@@ -338,15 +348,14 @@ fn rotation_ignores_foreign_files_and_odd_names() {
 #[test]
 fn saves_in_the_same_millisecond_do_not_overwrite_backups() {
     let env = env();
-    // Rotation would leave one of them (same minute): off, to see every name taken.
-    for i in 0..4 {
-        let mut ws = renamed(&format!("v{i}"));
-        ws.settings.rotate_backups = false;
-        save_workspace(&env.dirs, &env.show_path(), &ws, 5000).unwrap();
+    save_workspace(&env.dirs, &env.show_path(), &renamed("v0"), 1000).unwrap();
+    // The backups alone: the minute rule after a save would leave one of them.
+    for _ in 0..4 {
+        openlab_engine::persist::backup_existing(&env.show_path(), 5000).unwrap();
     }
     assert_eq!(
         names(&openlab_engine::persist::backups_dir(&env.show_path()).unwrap()).len(),
-        3
+        4
     );
 }
 
