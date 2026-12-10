@@ -1016,11 +1016,15 @@ pub enum CueKind {
         duration: f64,
     },
     Memo,
-    /// Sends one OSC message (CT-30).
+    /// Sends an OSC message (CT-30): once, or with a duration again and again over it, as it is
+    /// or with values faded in it (QLab 5 manual pp. 366-368).
     Network {
         destination: NetworkPatchId,
         address: String,
         args: Vec<OscArg>,
+        /// Its duration, rate and fade, stored as fields of the kind.
+        #[serde(flatten)]
+        send: Box<crate::network_send::NetworkSend>,
     },
     /// Plays a video file or shows a still image on a stage (CT-03, VID-03; QLab 5 manual
     /// p. 209). A video's length comes from the file; a still shows until it is stopped, or for

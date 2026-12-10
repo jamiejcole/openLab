@@ -53,6 +53,7 @@ fn osc(n: u128, address: &str, args: Vec<OscArg>) -> openlab_core::Cue {
             destination: net_id(),
             address: address.into(),
             args,
+            send: Default::default(),
         },
     )
 }

@@ -255,6 +255,7 @@ fn a_nested_clipboard_from_another_workspace_is_repaired_for_this_one() {
             destination: net_id(98),
             address: "/x".into(),
             args: vec![],
+            send: Default::default(),
         },
     );
     let children = vec![

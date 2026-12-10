@@ -56,6 +56,7 @@ fn network_cue(n: u128, destination: NetworkPatchId) -> Cue {
             destination,
             address: "/go".into(),
             args: vec![],
+            send: Default::default(),
         },
     )
 }

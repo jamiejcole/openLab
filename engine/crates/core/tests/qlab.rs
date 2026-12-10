@@ -773,6 +773,7 @@ fn every_cue_type_converts_and_unsupported_ones_become_placeholders() {
         destination,
         address,
         args,
+        ..
     } = &by_number(ws, "15").kind
     else {
         panic!()

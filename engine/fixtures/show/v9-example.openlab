@@ -852,7 +852,25 @@
                         "type": "bool",
                         "value": true
                       }
-                    ]
+                    ],
+                    "duration": 2.5,
+                    "fade_type": "none",
+                    "fps": 60,
+                    "number_type": "integers",
+                    "fade_from": -10.0,
+                    "fade_to": 100.0,
+                    "fade_from_y": 0.0,
+                    "fade_to_y": 1.0,
+                    "fade_curve": {
+                      "type": "custom",
+                      "parameter": 1.0,
+                      "points": [
+                        {
+                          "t": 0.5,
+                          "v": 0.8
+                        }
+                      ]
+                    }
                   }
                 },
                 {

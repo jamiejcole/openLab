@@ -56,7 +56,20 @@
             "type": "network",
             "destination": "00000000-0000-0000-0000-000000000005",
             "address": "",
-            "args": []
+            "args": [],
+            "duration": 0.0,
+            "fade_type": "none",
+            "fps": 30,
+            "number_type": "floats",
+            "fade_from": 0.0,
+            "fade_to": 1.0,
+            "fade_from_y": 0.0,
+            "fade_to_y": 1.0,
+            "fade_curve": {
+              "type": "linear",
+              "parameter": 1.0,
+              "points": []
+            }
           }
         },
         "auto_number": true

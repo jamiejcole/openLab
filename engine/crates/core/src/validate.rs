@@ -326,7 +326,12 @@ fn field_words(field: &str) -> (String, bool) {
         "levels.gangs" => ("gangs", true),
         "device_outputs" => ("device output settings", true),
         "device_outputs.level_db" => ("device output level", false),
-        "curve" => ("fade curve", false),
+        "curve" | "fade_curve" => ("fade curve", false),
+        "fps" => ("send rate (1 to 120 messages a second)", false),
+        "fade_from" => ("fade start value (at most 1,000,000,000 either way)", false),
+        "fade_to" => ("fade end value (at most 1,000,000,000 either way)", false),
+        "fade_from_y" => ("fade start Y value (at most 1,000,000,000 either way)", false),
+        "fade_to_y" => ("fade end Y value (at most 1,000,000,000 either way)", false),
         "fade_shape" => ("built-in fade shape", false),
         "slices.time" => ("slice markers", true),
         "triggers.hotkey" => ("hotkey", false),
@@ -1673,7 +1678,17 @@ impl Checker {
                     self.warn(id, IssueKind::InvalidValue { field });
                 }
             }
-            CueKind::Network { address, args, .. } => {
+            CueKind::Network {
+                address,
+                args,
+                send,
+                ..
+            } => {
+                // Its duration, rate, fade values and curve within range, with a warning each.
+                self.time(id, "duration", &mut send.duration);
+                for field in send.repair() {
+                    self.warn(id, IssueKind::InvalidValue { field });
+                }
                 self.too_large(id, "address", address.len(), MAX_NETWORK_ADDRESS_BYTES);
                 self.too_large(id, "args", args.len(), MAX_NETWORK_ARGS);
                 let longest = args

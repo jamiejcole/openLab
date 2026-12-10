@@ -19,6 +19,7 @@ fn network_to(n: u128, patch: u128, address: &str, args: Vec<OscArg>) -> Cue {
             destination: net_id(patch),
             address: address.into(),
             args,
+            send: Default::default(),
         },
     )
 }
@@ -437,4 +438,345 @@ fn send_now_from_a_disarmed_cue_sends_nothing() {
             reason: PreviewIgnoredReason::Disarmed
         })]
     );
+}
+
+// ----- A Network cue with a duration: resend and fades (QLab 5 manual pp. 366-368) -----
+
+/// A Network cue sending `address`/`args` over `duration` seconds at `fps`, as it is.
+fn timed(n: u128, address: &str, args: Vec<OscArg>, duration: f64, fps: u32) -> Cue {
+    let mut c = network_to(n, 1, address, args);
+    send_of(&mut c).duration = duration;
+    send_of(&mut c).fps = fps;
+    c
+}
+
+fn send_of(c: &mut Cue) -> &mut NetworkSend {
+    match &mut c.kind {
+        CueKind::Network { send, .. } => send,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// A 1D fade of `#v#` from `from` to `to` over one second, ten messages a second.
+fn fade_1d(n: u128, address: &str, args: Vec<OscArg>, from: f64, to: f64) -> Cue {
+    let mut c = timed(n, address, args, 1.0, 10);
+    let send = send_of(&mut c);
+    send.fade_type = NetworkFadeType::Fade1d;
+    send.fade_from = from;
+    send.fade_to = to;
+    c
+}
+
+fn token() -> OscArg {
+    OscArg::String {
+        value: VALUE_TOKEN.into(),
+    }
+}
+
+type Sent = Vec<(SampleTime, String, Vec<OscArg>)>;
+
+/// Every send, as (sample, address, args), from a tick every `block` samples (with a lookahead
+/// of one block, as the binary runs) from `from` until `to`.
+fn sent_until(rig: &mut Rig, from: SampleTime, to: SampleTime, block: SampleTime) -> Sent {
+    let mut out = Vec::new();
+    let mut now = from;
+    while now <= to {
+        for a in rig.tick(now) {
+            if let Action::SendOsc {
+                at, address, args, ..
+            } = a
+            {
+                out.push((at, address, args));
+            }
+        }
+        now += block;
+    }
+    out
+}
+
+/// GO on `at`, then [`sent_until`] `to`: every message the run sends.
+fn go_sent(rig: &mut Rig, at: SampleTime, to: SampleTime) -> Sent {
+    let mut out: Sent = rig
+        .go(at)
+        .into_iter()
+        .filter_map(|a| match a {
+            Action::SendOsc {
+                at, address, args, ..
+            } => Some((at, address, args)),
+            _ => None,
+        })
+        .collect();
+    out.extend(sent_until(rig, at + 10, to, 10));
+    out
+}
+
+fn floats(sent: &Sent) -> Vec<f32> {
+    sent.iter()
+        .map(|(_, _, args)| match args.first() {
+            Some(OscArg::Float { value }) => *value,
+            other => panic!("{other:?}"),
+        })
+        .collect()
+}
+
+#[test]
+fn resend_sends_the_same_message_at_its_rate_until_the_duration_ends() {
+    let mut rig = Rig::with_lookahead(
+        vec![timed(1, "/lx/go", vec![OscArg::Int { value: 7 }], 10.0, 30)],
+        10,
+    );
+    let sent = go_sent(&mut rig, 0, 12_000);
+    // A message every 1/30 s from the start, the last on the end: 301 in ten seconds.
+    assert_eq!(sent.len(), 301);
+    let ats: Vec<SampleTime> = sent.iter().map(|s| s.0).collect();
+    let expected: Vec<SampleTime> = (0..=300u64).map(|k| (k * 1000 * 2 + 30) / 60).collect();
+    assert_eq!(ats, expected);
+    assert!(
+        sent.iter()
+            .all(|(_, a, args)| a == "/lx/go" && *args == [OscArg::Int { value: 7 }])
+    );
+    // Nothing after its end, and it finished on its end.
+    assert_eq!(rig.state(1), CueState::Idle);
+    assert!(rig.engine.next_deadline().is_none());
+}
+
+#[test]
+fn a_timed_network_cue_runs_with_a_countdown_and_ends_on_its_duration() {
+    let mut rig = Rig::with_lookahead(vec![timed(1, "/x", vec![], 10.0, 30)], 10);
+    rig.go(0);
+    sent_until(&mut rig, 0, 4_000, 10);
+    assert_eq!(rig.state(1), CueState::Running);
+    let action: Vec<TimerProgress> = rig
+        .engine
+        .timers(4_000)
+        .filter(|t| t.timer == Timer::Action)
+        .collect();
+    assert_eq!(action.len(), 1);
+    assert_eq!(action[0].elapsed, 4_000);
+    assert_eq!(action[0].remaining, Some(6_000));
+    let mut ended = Vec::new();
+    let mut now = 4_010;
+    while now <= 10_000 {
+        ended.extend(changes(&rig.tick(now), 1));
+        now += 10;
+    }
+    assert_eq!(ended, [(CueState::Idle, 10_000)]);
+}
+
+#[test]
+fn the_rate_is_what_is_sent_at_each_end_of_its_range() {
+    for fps in [MIN_SEND_RATE, MAX_SEND_RATE] {
+        let mut rig = Rig::with_lookahead(vec![timed(1, "/x", vec![], 2.0, fps)], 10);
+        let sent = go_sent(&mut rig, 0, 3_000);
+        // Two seconds at `fps`, and the last message on the end.
+        assert_eq!(sent.len(), 2 * fps as usize + 1, "{fps}");
+    }
+}
+
+#[test]
+fn a_1d_fade_sends_values_rising_evenly_and_ends_on_its_end_value() {
+    let mut rig = Rig::with_lookahead(vec![fade_1d(1, "/x/level", vec![token()], 0.0, 1.0)], 10);
+    let values = floats(&go_sent(&mut rig, 0, 2_000));
+    // Ten a second for one second: 0, 0.1, ... 1.0, each a float.
+    assert_eq!(values.len(), 11);
+    for (k, v) in values.iter().enumerate() {
+        assert!((f64::from(*v) - k as f64 / 10.0).abs() < 1e-6, "{values:?}");
+    }
+    assert_eq!(values.last(), Some(&1.0));
+}
+
+#[test]
+fn a_1d_fade_in_integers_sends_whole_numbers_only() {
+    let mut c = fade_1d(1, "/x/level", vec![token()], 0.0, 10.0);
+    send_of(&mut c).number_type = NetworkNumberType::Integers;
+    let mut rig = Rig::with_lookahead(vec![c], 10);
+    let ints: Vec<i32> = go_sent(&mut rig, 0, 2_000)
+        .iter()
+        .map(|(_, _, args)| match args.first() {
+            Some(OscArg::Int { value }) => *value,
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    assert_eq!(ints, (0..=10).collect::<Vec<i32>>());
+}
+
+#[test]
+fn a_token_in_the_address_is_replaced_there_too() {
+    let mut c = fade_1d(1, "/ch/#v#/on", vec![OscArg::Int { value: 1 }], 1.0, 3.0);
+    send_of(&mut c).number_type = NetworkNumberType::Integers;
+    let mut rig = Rig::with_lookahead(vec![c], 10);
+    let sent = go_sent(&mut rig, 0, 2_000);
+    assert_eq!(sent.first().map(|s| s.1.as_str()), Some("/ch/1/on"));
+    assert_eq!(sent.last().map(|s| s.1.as_str()), Some("/ch/3/on"));
+    assert!(
+        sent.iter()
+            .all(|(_, _, args)| *args == [OscArg::Int { value: 1 }])
+    );
+}
+
+#[test]
+fn a_2d_fade_moves_both_values_together() {
+    let args = vec![
+        OscArg::String {
+            value: X_TOKEN.into(),
+        },
+        OscArg::String {
+            value: Y_TOKEN.into(),
+        },
+    ];
+    let mut c = timed(1, "/pan", args, 1.0, 10);
+    let send = send_of(&mut c);
+    send.fade_type = NetworkFadeType::Fade2d;
+    (send.fade_from, send.fade_to) = (0.0, 10.0);
+    (send.fade_from_y, send.fade_to_y) = (100.0, 0.0);
+    let mut rig = Rig::with_lookahead(vec![c], 10);
+    let sent = go_sent(&mut rig, 0, 2_000);
+    assert_eq!(sent.len(), 11);
+    for (k, (_, _, args)) in sent.iter().enumerate() {
+        let share = k as f32 / 10.0;
+        let [OscArg::Float { value: x }, OscArg::Float { value: y }] = args.as_slice() else {
+            panic!("{args:?}");
+        };
+        assert!((x - 10.0 * share).abs() < 1e-4, "{x} at {k}");
+        assert!((y - (100.0 - 100.0 * share)).abs() < 1e-4, "{y} at {k}");
+    }
+}
+
+#[test]
+fn a_custom_curve_shapes_the_values_and_a_reset_curve_is_straight_again() {
+    let mut c = fade_1d(1, "/x", vec![token()], 0.0, 1.0);
+    send_of(&mut c).fade_curve = CurveShape {
+        kind: CurveType::Linear,
+        parameter: 1.0,
+        points: vec![CurvePoint { t: 0.5, v: 0.9 }],
+    };
+    let mut rig = Rig::with_lookahead(vec![c], 10);
+    let values = floats(&go_sent(&mut rig, 0, 2_000));
+    // Halfway the curve is at 0.9, not 0.5.
+    assert!((values[5] - 0.9).abs() < 1e-6, "{values:?}");
+    assert_eq!(values.last(), Some(&1.0));
+    // The curve reset: a straight line again.
+    send_of(&mut rig.ws.cue_lists[0].cues[0]).fade_curve = straight_curve();
+    rig.engine.model_changed();
+    rig.set_playhead(3_000, 1);
+    let values = floats(&go_sent(&mut rig, 3_000, 5_000));
+    assert!((values[5] - 0.5).abs() < 1e-6, "{values:?}");
+}
+
+#[test]
+fn a_fade_without_its_token_is_broken_and_sends_nothing_while_the_show_goes_on() {
+    let mut rig = Rig::with_lookahead(
+        vec![
+            fade_1d(1, "/x", vec![OscArg::Int { value: 1 }], 0.0, 1.0),
+            network_to(2, 1, "/next", vec![]),
+        ],
+        10,
+    );
+    assert!(matches!(
+        rig.problems(1).as_slice(),
+        [CueProblem::NetworkMessageInvalid { reason }] if reason.contains("#v#")
+    ));
+    assert_eq!(rig.state(1), CueState::Broken);
+    assert!(sends(&rig.go(0)).is_empty());
+    assert!(sent_until(&mut rig, 10, 2_000, 10).is_empty());
+    // The next GO still sends the next cue.
+    assert_eq!(sends(&rig.go(2_010)).len(), 1);
+}
+
+#[test]
+fn pause_stops_the_messages_and_resume_carries_on_from_the_same_one() {
+    let mut rig = Rig::with_lookahead(vec![fade_1d(1, "/x", vec![token()], 0.0, 1.0)], 10);
+    let before = go_sent(&mut rig, 0, 400);
+    rig.pause(410, 1);
+    assert_eq!(rig.state(1), CueState::Paused);
+    // Nothing while paused, and the countdown stands.
+    let at_pause: Vec<TimerProgress> = rig.engine.timers(410).collect();
+    assert!(sent_until(&mut rig, 420, 5_000, 10).is_empty());
+    assert_eq!(rig.engine.timers(5_000).collect::<Vec<_>>(), at_pause);
+    rig.resume(5_010, 1);
+    let after = sent_until(&mut rig, 5_010, 7_000, 10);
+    let values: Vec<f32> = floats(&before).into_iter().chain(floats(&after)).collect();
+    // Every value once, in order, and the cue ends.
+    assert_eq!(values.len(), 11, "{values:?}");
+    assert!(values.windows(2).all(|w| w[0] < w[1]));
+    assert_eq!(rig.state(1), CueState::Idle);
+}
+
+#[test]
+fn stop_and_panic_end_the_messages_at_once() {
+    for panic_all in [false, true] {
+        let mut rig = Rig::panicking_with(vec![timed(1, "/x", vec![], 10.0, 30)], 10);
+        rig.go(0);
+        assert!(!sent_until(&mut rig, 0, 1_000, 10).is_empty());
+        if panic_all {
+            rig.at(1_010, Input::Panic);
+        } else {
+            rig.stop(1_010, 1);
+        }
+        assert!(
+            sent_until(&mut rig, 1_020, 12_000, 10).is_empty(),
+            "panic: {panic_all}"
+        );
+        assert_eq!(rig.state(1), CueState::Idle);
+    }
+}
+
+#[test]
+fn a_late_tick_sends_the_latest_value_once_not_a_burst() {
+    let mut rig = Rig::with_lookahead(vec![fade_1d(1, "/x", vec![token()], 0.0, 1.0)], 10);
+    go_sent(&mut rig, 0, 100);
+    // The next call comes half a second late: of the messages it missed only the one due
+    // last goes, then the one due now; not the burst of 0.2 to 0.4.
+    let late = rig.tick(600);
+    let sent: Vec<(SampleTime, &[OscArg])> = sends(&late)
+        .into_iter()
+        .filter_map(|a| match a {
+            Action::SendOsc { at, args, .. } => Some((*at, args.as_slice())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        sent,
+        [
+            (500, &[OscArg::Float { value: 0.5 }][..]),
+            (600, &[OscArg::Float { value: 0.6 }][..])
+        ]
+    );
+}
+
+#[test]
+fn a_fade_with_no_duration_sends_its_end_value_once() {
+    let mut c = fade_1d(1, "/x", vec![token()], 0.0, 5.0);
+    send_of(&mut c).duration = 0.0;
+    let mut rig = Rig::checked(vec![c]);
+    let actions = rig.go(0);
+    let sent = sends(&actions);
+    assert_eq!(sent.len(), 1);
+    assert!(
+        matches!(sent[0], Action::SendOsc { args, .. } if args == &[OscArg::Float { value: 5.0 }])
+    );
+    assert_eq!(rig.state(1), CueState::Idle);
+}
+
+#[test]
+fn send_now_on_a_timed_cue_sends_its_first_message_once() {
+    let mut rig = Rig::checked(vec![fade_1d(1, "/x", vec![token()], 2.0, 5.0)]);
+    let actions = rig.preview(0, 1);
+    let sent = sends(&actions);
+    assert_eq!(sent.len(), 1);
+    assert!(
+        matches!(sent[0], Action::SendOsc { args, .. } if args == &[OscArg::Float { value: 2.0 }])
+    );
+    assert!(rig.engine.next_deadline().is_none());
+    assert_eq!(rig.state(1), CueState::Idle);
+}
+
+#[test]
+fn a_timed_network_cue_auto_follows_when_its_duration_ends() {
+    let mut c = timed(1, "/x", vec![], 1.0, 10);
+    c.continue_mode = ContinueMode::AutoFollow;
+    let mut rig = Rig::with_lookahead(vec![c, network_to(2, 1, "/two", vec![])], 10);
+    let sent = go_sent(&mut rig, 0, 2_000);
+    let two: Vec<SampleTime> = sent.iter().filter(|s| s.1 == "/two").map(|s| s.0).collect();
+    assert_eq!(two, [1_000]);
 }

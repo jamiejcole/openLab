@@ -665,6 +665,7 @@ fn fixtures() -> Vec<(String, Sample)> {
             destination: net_id(5),
             address: String::new(),
             args: vec![],
+            send: Default::default(),
         },
     );
     network.number = None;

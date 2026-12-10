@@ -112,6 +112,9 @@ impl CueProperty {
                 CueKind::Wait { duration } | CueKind::Fade { duration, .. } => {
                     Self::Duration { value: *duration }
                 }
+                CueKind::Network { send, .. } => Self::Duration {
+                    value: send.duration,
+                },
                 // Its duration is held as its end frame: the whole kind puts that back exactly.
                 CueKind::Timecode { .. } => Self::Kind {
                     value: cue.kind.clone(),
@@ -187,6 +190,9 @@ impl CueProperty {
             },
             Self::Duration { value } => match &mut cue.kind {
                 CueKind::Wait { duration } | CueKind::Fade { duration, .. } => *duration = *value,
+                // No fade with a duration is the resend (QLab 5 manual p. 366): nothing else
+                // changes.
+                CueKind::Network { send, .. } => send.duration = *value,
                 // The end moves to the frame that far after the start (QLab 5 manual p. 379).
                 CueKind::Timecode {
                     rate,

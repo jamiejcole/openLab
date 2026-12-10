@@ -30,6 +30,7 @@ fn network_cue(n: u128) -> Cue {
         destination: net_id(1),
         address: "/go".into(),
         args: vec![OscArg::Int { value: 1 }],
+        send: Default::default(),
     };
     c
 }
@@ -53,6 +54,7 @@ fn network(ws: &Workspace) -> (NetworkPatchId, String, Vec<OscArg>) {
             destination,
             address,
             args,
+            ..
         } => (*destination, address.clone(), args.clone()),
         other => panic!("{other:?}"),
     }

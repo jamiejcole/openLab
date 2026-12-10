@@ -258,6 +258,7 @@ fn missing_patches_warn() {
         destination: net_id(9),
         address: "/go".into(),
         args: vec![],
+        send: Default::default(),
     };
     let ws = workspace(vec![cue(1, group(vec![cue(2, a), cue(3, net)]))]);
     assert_eq!(
@@ -1160,6 +1161,7 @@ fn non_finite_osc_float_is_reset_so_the_show_still_saves() {
         destination: net_id(1),
         address: "/go".into(),
         args: vec![OscArg::Float { value: 1.0 }],
+        send: Default::default(),
     };
     let text =
         show_text(&workspace(vec![cue(1, net)])).replace("\"value\":1.0}", "\"value\":1e39}");
