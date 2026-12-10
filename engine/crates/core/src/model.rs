@@ -141,6 +141,7 @@ impl Workspace {
                 log_osc_in: false,
                 log_osc_out: false,
                 cue_list_row_size: RowSize::Medium,
+                toolbox_order: Vec::new(),
                 open_cue: None,
                 open_cue_on: false,
                 close_cue: None,
@@ -420,6 +421,12 @@ pub struct WorkspaceSettings {
     /// manual p. 102). Absent in a file: medium. The engine only stores it; the app acts on it.
     #[serde(default)]
     pub cue_list_row_size: RowSize,
+    /// The order of the app's Toolbox rows (QLab 5 manual p. 98): cue type names (`audio`,
+    /// `go_to`, ...). Empty: the default order. A type missing from the list follows the listed
+    /// ones in the default order, so a cue type added later still has a row. The engine only
+    /// stores it (names it does not know are the app's to ignore); the app draws and acts on it.
+    #[serde(default)]
+    pub toolbox_order: Vec<String>,
     /// The cue named in the open-cue row (QLab 5, Workspace Settings, General; manual p. 100);
     /// `None`: none. Kept while the row is unticked, as QLab keeps the number beside an empty box.
     /// Stored by id so renumbering keeps the link. A cue deleted since leaves its id here (an undo

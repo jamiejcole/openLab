@@ -4724,6 +4724,9 @@ fn property_commands() -> Vec<(String, Command)> {
         WorkspaceSetting::CueListRowSize {
             value: RowSize::Large,
         },
+        WorkspaceSetting::ToolboxOrder {
+            value: vec!["video".into(), "audio".into()],
+        },
         WorkspaceSetting::OpenCue {
             on: true,
             cue: Some(cue_id(5)),

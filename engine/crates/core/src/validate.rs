@@ -113,6 +113,10 @@ pub fn interface_problem(name: &str) -> Option<&'static str> {
 pub const MAX_GROUP_DEPTH: usize = 32;
 /// Largest auto-numbering start value and increment.
 pub const MAX_AUTO_NUMBER: f64 = 1_000_000.0;
+/// The most names `settings.toolbox_order` holds (more than there are cue types).
+pub const MAX_TOOLBOX_ROWS: usize = 64;
+/// The longest name in `settings.toolbox_order`.
+pub const MAX_TOOLBOX_NAME: usize = 32;
 /// Shortest slice of an Audio cue, seconds: between its trim points and slice markers, every
 /// slice (and so every loop) is at least this long. QLab 5 refuses a shorter slice or trim in its
 /// editor (nothing under 0.05 s), and plays a loop of exactly this length (QLab check D6).
@@ -1244,6 +1248,24 @@ impl Checker {
         self.osc_access(&mut s.osc_access);
         for (name, key) in s.hotkeys.slots() {
             self.hotkey(None, hotkey_field(name), key.as_ref());
+        }
+        // A name that is not a lower-case cue type name, a repeat, and anything past the limit go.
+        let before = s.toolbox_order.len();
+        let mut seen = HashSet::new();
+        s.toolbox_order.retain(|name| {
+            !name.is_empty()
+                && name.len() <= MAX_TOOLBOX_NAME
+                && name.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')
+                && seen.insert(name.clone())
+        });
+        s.toolbox_order.truncate(MAX_TOOLBOX_ROWS);
+        if s.toolbox_order.len() != before {
+            self.warn(
+                None,
+                IssueKind::InvalidValue {
+                    field: "settings.toolbox_order",
+                },
+            );
         }
         if !(s.auto_number_increment > 0.0 && s.auto_number_increment <= MAX_AUTO_NUMBER) {
             s.auto_number_increment = if s.auto_number_increment > 0.0 {

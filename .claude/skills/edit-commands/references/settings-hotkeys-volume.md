@@ -10,6 +10,7 @@
 - `open_cue` / `close_cue` (`on` bool, `cue` a cue id or null; one undo step for both): the open-cue / close-cue row, ticked or not, and the cue it names, kept while unticked. `set_setting` refuses `on` without a cue (`InvalidValue`) and a cue the workspace lacks when it is named anew or ticked (`CueNotFound`), unless it is an undo or redo; unticking a cue deleted since is allowed (it stays named, and an Undo of the delete restores it).
   A load clears an id with no cue and turns its row off, and turns off a row ticked without a cue, each with a `StartCueOff` warning. Only stored: the app acts on them (skill `mac-app`).
 - `cue_list_row_size` (`small`, `medium` default, `large`; an enum, not a switch) is only stored: the app scales the cue list's rows by it.
+- `toolbox_order` (list of cue type names, `[]` default): the app's Toolbox row order, only stored. Names are lower-case `a-z_`, 1-32 long, none twice, at most 64 (`MAX_TOOLBOX_ROWS`, `MAX_TOOLBOX_NAME`); the command refuses a bad list (`InvalidModel`), a load repairs it with a warning. Not a list of every type: the app appends missing types and ignores unknown ones.
 
 ## Hotkey map
 - The map (`TransportHotkeys`) holds the transport keys, the selected-cue keys and the cue-editing keys (`edit_number` ... `toggle_flag`, TRG-07, and `cycle_target_type`, Option-T by default, which steps a Fade or Reset between a cue and a patch target).
