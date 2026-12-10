@@ -190,6 +190,8 @@ pub(super) struct Run {
     pub duration: Option<SampleTime>,
     /// Audio cues with a started voice: where its duck stage is and is going (`others.rs`).
     pub duck: DuckLevel,
+    /// A Network cue sending over its duration, from its action start (`send.rs`).
+    pub net: Option<Box<super::send::NetRun>>,
 }
 
 /// A voice's duck stage as the mixer plays it: a ramp even in dB from `from` on `start` to `to`
@@ -424,6 +426,7 @@ impl Run {
             fade: None,
             duration: None,
             duck: DuckLevel::NONE,
+            net: None,
         }
     }
 
@@ -470,7 +473,19 @@ impl Run {
             Phase::Done => None,
         };
         let devamp = self.devamp.and_then(|d| d.at);
-        [phase, self.post_wait, devamp].into_iter().flatten().min()
+        [phase, self.post_wait, devamp, self.send_due()]
+            .into_iter()
+            .flatten()
+            .min()
+    }
+
+    /// The sample a Network cue's next message is due on, while it sends over its duration.
+    pub fn send_due(&self) -> Option<SampleTime> {
+        let net = self.net.as_ref()?;
+        let Phase::Action { start, .. } = self.phase else {
+            return None;
+        };
+        net.due(net.frame, start, self.action_offset)
     }
 
     /// Nothing left to do: the action is complete and no post-wait or fade-out is pending.

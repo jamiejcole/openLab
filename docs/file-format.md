@@ -87,7 +87,7 @@ cue, and the cue shows as broken where it cannot run.
 | A level between `-120` and the workspace's `output_min_db`, or at it | Set to `-120` (it was silent anyway); one warning for the whole file (`LevelsBelowMinimum`, no cue). Not for a Fade cue aimed at a Group |
 | `output_max_db` or `output_min_db` outside its range | Warning; clamped into it |
 | An OSC `float` argument too large for 32 bits | Warning; set to `0` |
-| A Network cue's `address` is not a valid OSC address, or its arguments are too many or too large (skill `osc`) | Kept; the cue shows as broken until it is edited |
+| A Network cue's `address` is not a valid OSC address, or its arguments are too many or too large (skill `osc`), or its fade's message lacks its `#v#` (or `#x#` and `#y#`) | Kept; the cue shows as broken until it is edited |
 | An Audio or Video cue's `end_time` not after its `start_time` | Warning; `end_time` cleared (play to end) |
 | An Audio or Video cue's `end_time` less than 50 ms after its `start_time` (`MIN_SLICE_SECONDS`) | Warning; `end_time` moved to `start_time` + 50 ms (QLab 5's shortest trim) |
 | A Fade cue's `curve` with a value out of range (§5.2 "Fade cue curve": a parameter outside 0.01 to 100, more than 64 points, a point outside the graph, on an end or out of time order) | Warning (`InvalidValue` naming `curve`); both shapes become the default, the audio domain is kept. An edit, add or paste carrying one is refused |
@@ -431,10 +431,18 @@ A key missing from a file is its default. A value out of its limit loads with an
 
 Its duration is `(end_frame - start_frame)` over the real frame rate (29.97 non-drop, `108000` to `216000`: 3603.6 s). Setting the cue's duration moves `end_frame` to the start plus that many seconds of frames, rounded to a whole frame; a duration of 0 sets it to `null` (QLab 5 manual p. 379). A changed `rate` keeps the labels the start and end read: each is converted to its label at the old rate and back to an index at the new one, frames past the new rate's last frame of a second becoming that last frame (`:29` is `:24` at 25 fps) and a label a drop-frame rate skips the next one it has (`1:01:00;00` is `1:01:00;02`); a frame the same edit sets is kept as given. A frame beyond the rate's day loads at the last frame, and an `end_frame` before `start_frame` loads as `null`, each with an `InvalidValue` warning naming the field; an edit that puts the end before the start is refused. With no name the cue is named by its start label, e.g. `1:00:00:00`.
 
-**`network`** — sends one OSC message.
+**`network`** — sends one OSC message, or with a duration sends it again and again or with values faded from one number to another (QLab 5 manual pp. 366-368).
 
 | Field | Type | Meaning |
 |---|---|---|
 | `destination` | network patch id | |
 | `address` | string | OSC address, e.g. `"/lx/go"`: starts with `/`, printable ASCII, no spaces, at most 512 bytes. |
 | `args` | array | Typed arguments: `{"type": "int", "value": i32}`, `{"type": "float", "value": f32}`, `{"type": "string", "value": string}`, `{"type": "bool", "value": bool}`. |
+| `duration` | number | Optional (absent: `0`). Seconds, 0 to 24 h. `0` sends the message once on GO. Above 0 the cue runs that long (its action, with a countdown) and sends at `fps` from its start, the last message on its end. |
+| `fade_type` | string | Optional (absent: `"none"`). `"none"`: with a duration the same message is resent. `"fade_1d"`: each `#v#` in the address and in string arguments is replaced by a value moving from `fade_from` to `fade_to`. `"fade_2d"`: each `#x#` by one moving from `fade_from` to `fade_to` and each `#y#` by one moving from `fade_from_y` to `fade_to_y`, both on the one curve. A fade whose message lacks its token (`#v#`; both `#x#` and `#y#`) is broken (`network_message_invalid`) until it is edited. With no duration a fade sends its end values once. |
+| `fps` | integer | Optional (absent: `30`). Messages a second while it runs, 1 to 120. |
+| `number_type` | string | Optional (absent: `"floats"`). `"floats"` or `"integers"` (rounded to whole numbers). A string argument that is only the token is sent as a float or int argument; a token inside other text is replaced by the number's digits (a float with six decimals). |
+| `fade_from`, `fade_to`, `fade_from_y`, `fade_to_y` | number | Optional (absent: `0`, `1`, `0`, `1`). The values a fade moves between, at most 1,000,000,000 either way. |
+| `fade_curve` | shape | Optional (absent: straight, `{"type": "linear", "parameter": 1, "points": []}`). How the values move, as a rising shape of a Fade cue curve (§5.2) with `type` `"linear"` or `"custom"` only. |
+
+Out of range on load (a duration below 0 or past 24 h, `fps` outside 1 to 120, a value beyond 1,000,000,000 or not finite, a curve a Fade cue curve may not hold or of another type): put in range (a bad curve becomes straight) with an `InvalidValue` (or `InvalidTime` for `duration`) warning naming the field; an edit, add or paste carrying one is refused. The fields are read when the cue starts: an edit while it runs is sent from its next start. A message whose values make it longer than the send limits at their widest (each token as 18 digits) is broken, as any message over them is.

@@ -35,6 +35,7 @@ fn oversize_kinds() -> Vec<CueKind> {
         destination: net_id(1),
         address,
         args,
+        send: Default::default(),
     };
     vec![
         kind(format!("/{}", "a".repeat(64 * 1024)), vec![]),
@@ -144,6 +145,7 @@ fn an_oversize_network_message_is_refused_on_every_path_that_makes_one() {
             destination: net_id(1),
             address: "/go".into(),
             args: vec![],
+            send: Default::default(),
         };
         assert_refused(
             &small,
@@ -330,6 +332,7 @@ fn values_at_the_limits_are_accepted() {
                 destination: net_id(1),
                 address: "a".repeat(64 * 1024),
                 args: vec![OscArg::Int { value: 0 }; 1024],
+                send: Default::default(),
             },
         },
     })

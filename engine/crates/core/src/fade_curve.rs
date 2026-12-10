@@ -226,6 +226,11 @@ impl ShapeEval {
         }
     }
 
+    /// `shape` drawn rising, from the bottom left to the top right; it must be valid.
+    pub fn rising(shape: &CurveShape) -> Self {
+        Self::new(shape, true)
+    }
+
     fn shape(&self) -> CurveShape {
         let inner = self.ts.len().saturating_sub(1);
         CurveShape {

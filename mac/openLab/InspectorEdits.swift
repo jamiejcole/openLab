@@ -7,9 +7,13 @@ import Foundation
 enum InspectorField: Hashable, CaseIterable {
     case number, name, notes, preWait, postWait, target, duration, loadTime, message, newTarget
     case fadeOthersTime, duckDb, duckTime, wallClock
+    /// A Network cue's duration on its Settings tab, beside the fade and rate it governs.
+    case networkDuration
 
     /// The fields that hold a time, shown as stored (`90` becomes `01:30.00`) once committed.
-    static let times: Set<InspectorField> = [.preWait, .postWait, .duration, .loadTime, .fadeOthersTime, .duckTime]
+    static let times: Set<InspectorField> = [
+        .preWait, .postWait, .duration, .loadTime, .fadeOthersTime, .duckTime, .networkDuration,
+    ]
 }
 
 /// Turns what the user typed into a model command, or rejects it locally so nothing is sent.
@@ -67,14 +71,15 @@ enum InspectorEdit {
     }
 
     /// Kinds whose duration is set by hand (QLab 5: "some cues" have an editable duration; an Audio
-    /// cue's comes from its file and trims, a control cue's action is instant).
-    static let durationKinds: Set<String> = ["wait", "fade"]
+    /// cue's comes from its file and trims, a control cue's action is instant). A Network cue's is
+    /// how long it resends or fades its message (manual p. 367).
+    static let durationKinds: Set<String> = ["wait", "fade", "network"]
 
     /// The length a cue has at rest (a Fade's or Wait's duration, an Audio or Video cue's file), nil for
     /// a kind without one. The list's Duration cell and an auto-follow cue's post-wait read it.
     static func restingDuration(_ cue: Cue, media: CueMediaDuration?) -> Double? {
         switch cue.kindType {
-        case "fade", "wait": return cue.raw["kind"]?["duration"]?.doubleValue ?? 0
+        case "fade", "wait", "network": return cue.raw["kind"]?["duration"]?.doubleValue ?? 0
         case "audio": return media?.shownDuration
         case "video": return videoDuration(cue, media: media)
         case "timecode": return TimecodeSpec(kind: cue.raw["kind"])?.duration
@@ -135,6 +140,9 @@ enum InspectorEdit {
             if cue.kindType == "timecode" { return shown(TimecodeSpec(kind: cue.raw["kind"])?.duration ?? 0) }
             // A kind with no duration of its own reads zero (off), as the list's column and QLab's field do.
             guard durationKinds.contains(cue.kindType) else { return shown(0) }
+            return shown(cue.raw["kind"]?["duration"]?.doubleValue ?? 0)
+        case .networkDuration:
+            guard cue.kindType == "network" else { return "" }
             return shown(cue.raw["kind"]?["duration"]?.doubleValue ?? 0)
         case .loadTime:
             guard cue.kindType == "load" else { return "" }
@@ -208,6 +216,9 @@ enum InspectorEdit {
             }
             return .success(.setProperty(cue.id, field == .preWait ? .preWait(seconds) : .postWait(seconds)))
         case .duration: return durationCommand(text: text, cue: cue, media: media)
+        case .networkDuration:
+            guard cue.kindType == "network" else { return .failure(.noEditableDuration) }
+            return durationCommand(text: text, cue: cue, media: media)
         case .loadTime:
             guard cue.kindType == "load" else { return .failure(.noLoadTime) }
             // A leading minus counts back from the target's end (QLab 5, manual pp. 680-681).

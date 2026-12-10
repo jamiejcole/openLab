@@ -1433,6 +1433,13 @@
 "inspector.network.messageHint" = "/address 1 2.5 \"text\" \\T";
 "inspector.network.send" = "Send";
 "inspector.network.unpatched" = "No destination";
+"inspector.network.fade" = "Fade";
+"inspector.network.noFade" = "None";
+"inspector.network.resend" = "Resend";
+"inspector.network.fade1d" = "1D fade";
+"inspector.network.fade2d" = "2D fade";
+"inspector.network.at" = "at";
+"inspector.network.rate" = "%d fps";
 "inspector.devamp.startNext" = "Start next cue";
 "inspector.devamp.stopTarget" = "Stop target when its slice ends";
 "inspector.devampMode" = "Leaves";

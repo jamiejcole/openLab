@@ -725,6 +725,7 @@ fn the_network_output_override_applies_to_every_doc() {
                 destination: NetworkPatchId(Uuid::from_u128(1)),
                 address: "/go".into(),
                 args: vec![],
+                send: Default::default(),
             },
         )
     };

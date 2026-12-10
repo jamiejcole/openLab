@@ -2129,6 +2129,39 @@ async fn an_osc_client_sets_and_reads_a_duration_by_number() {
     real.stop();
 }
 
+/// Flow (CT-30, QLab 5 manual pp. 553-556): `/cue/{n}/duration` reads a Network cue's send time
+/// (0 when it sends once) and a write sets it: a positive one on a cue with no duration makes
+/// it resend. The cue's new kind reaches the clients the inspector draws from. A value out of
+/// range gets an error reply and changes nothing.
+#[tokio::test]
+async fn osc_reads_and_writes_a_network_cues_duration() {
+    let network = CueKind::Network {
+        destination: openlab_core::NetworkPatchId(uuid::Uuid::nil()),
+        address: "/lx/go".into(),
+        args: vec![],
+        send: Default::default(),
+    };
+    let real = RealLoop::start(workspace(vec![cue(1, network)])).await;
+    real.send(msg("/updates", vec![OscType::Int(1)])).await;
+    assert_eq!(real.read("1", "duration").await["data"], json!(0.0));
+    real.send(msg("/cue/1/duration", vec![OscType::Float(10.0)]))
+        .await;
+    real.recv_at(&format!("/update/workspace/{}/cue_id/{}", ws_id(), id(1)))
+        .await;
+    let reply = real.read("1", "duration").await;
+    assert_eq!(
+        (&reply["status"], &reply["data"]),
+        (&json!("ok"), &json!(10.0))
+    );
+    for arg in [OscType::Float(-1.0), OscType::Double(86_400.5)] {
+        real.send(msg("/cue/1/duration", vec![arg.clone()])).await;
+        let reply = body(&real.recv_at("/reply/cue/1/duration").await);
+        assert_eq!(reply["status"], json!("error"), "{arg:?}");
+    }
+    assert_eq!(real.read("1", "duration").await["data"], json!(10.0));
+    real.stop();
+}
+
 #[tokio::test]
 async fn unanswered_requests_are_capped_and_the_rest_dropped() {
     let f = fixture_with(test_workspace(), |c| c.max_inflight = 256).await;

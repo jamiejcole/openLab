@@ -53,6 +53,7 @@ fn osc(n: u128, address: &str, args: Vec<OscArg>) -> openlab_core::Cue {
             destination: net_id(),
             address: address.into(),
             args,
+            send: Default::default(),
         },
     )
 }
@@ -934,4 +935,114 @@ fn an_interface_the_computer_lacks_is_a_warning_and_the_show_goes_on() {
     assert_eq!(s.control().engine().state(id(1)), CueState::Idle);
     let mut buf = [0u8; 64];
     assert!(socket.recv_from(&mut buf).is_err(), "nothing was sent");
+}
+
+// ----- A Network cue with a duration (QLab 5 manual pp. 366-368) -----
+
+/// A Network cue that resends `address` for `seconds` at `fps` messages a second.
+fn resending(n: u128, address: &str, seconds: f64, fps: u32) -> openlab_core::Cue {
+    let mut c = osc(n, address, vec![]);
+    if let CueKind::Network { send, .. } = &mut c.kind {
+        send.duration = seconds;
+        send.fps = fps;
+    }
+    c
+}
+
+/// Runs `seconds` of the show a tenth of a second at a time, each tenth's sends answered
+/// before the next, so each failure is taken in at about the time it happened.
+fn run_answered(s: &mut OfflineShow, seconds: u64) {
+    for _ in 0..seconds * 10 {
+        s.run(u64::from(RATE) / 10);
+        s.settle_net();
+    }
+}
+
+/// The show log's lines that contain `needle`, oldest first.
+fn log_lines(s: &mut OfflineShow, needle: &str) -> Vec<String> {
+    use openlab_core::protocol::{OkBody, ResultData};
+    let id = s.request_id();
+    let replies = s.send(ClientMessage::Request {
+        id,
+        request: Request::LogTail { max: None },
+    });
+    match replies.last() {
+        Some(ServerMessage::Result {
+            outcome:
+                Outcome::Ok(OkBody {
+                    data: Some(ResultData::LogTail { entries, .. }),
+                    ..
+                }),
+            ..
+        }) => entries
+            .iter()
+            .filter(|e| e.message.contains(needle))
+            .map(|e| e.message.clone())
+            .collect(),
+        other => panic!("no log tail: {other:?}"),
+    }
+}
+
+#[test]
+fn a_resending_cue_sends_its_message_at_its_rate_then_completes() {
+    let fake = Arc::new(Fake::default());
+    let mut s = show_of(
+        vec![resending(1, "/lx/go", 1.0, 10)],
+        patch("127.0.0.1", 9000, NetworkProtocol::Udp),
+        Some(Arc::clone(&fake)),
+    );
+    go(&mut s);
+    s.run(u64::from(RATE) / 2);
+    assert_eq!(s.control().engine().state(id(1)), CueState::Running);
+    run_answered(&mut s, 2);
+    // Ten a second for a second, the last on its end; every one the same datagram.
+    let sent = fake.sent();
+    assert_eq!(sent.len(), 11);
+    assert!(sent.iter().all(|(_, p)| p.starts_with(b"/lx/go\0\0")));
+    assert_eq!(s.control().engine().state(id(1)), CueState::Idle);
+}
+
+#[test]
+fn a_resending_cue_to_a_failing_destination_is_reported_at_most_once_a_second() {
+    let fake = Arc::new(Fake::default());
+    fake.fail_with(Some("no route to host"));
+    let mut s = show_of(
+        vec![resending(1, "/x", 3.0, 120)],
+        patch("127.0.0.1", 9000, NetworkProtocol::Udp),
+        Some(Arc::clone(&fake)),
+    );
+    go(&mut s);
+    run_answered(&mut s, 4);
+    let failed: Vec<String> = notices(&s.take_outbound())
+        .into_iter()
+        .filter(|(code, _)| code == "network_send_failed")
+        .map(|(_, message)| message)
+        .collect();
+    // 361 failures over three seconds: one report a second, each after the first saying how
+    // many it stands for.
+    assert!((3..=4).contains(&failed.len()), "{failed:?}");
+    assert!(
+        failed[1..]
+            .iter()
+            .all(|m| m.contains("more since the last report")),
+        "{failed:?}"
+    );
+    // The show went on: the cue ran its time and completed.
+    assert_eq!(s.control().engine().state(id(1)), CueState::Idle);
+}
+
+#[test]
+fn a_resending_cue_under_the_output_override_logs_at_most_once_a_second() {
+    let fake = Arc::new(Fake::default());
+    let mut s = show_of(
+        vec![resending(1, "/x", 3.0, 120)],
+        patch("127.0.0.1", 9000, NetworkProtocol::Udp),
+        Some(Arc::clone(&fake)),
+    );
+    override_request(&mut s, true);
+    go(&mut s);
+    run_answered(&mut s, 4);
+    assert!(fake.sent().is_empty());
+    let lines = log_lines(&mut s, "network output is disabled");
+    assert!((3..=4).contains(&lines.len()), "{lines:?}");
 }

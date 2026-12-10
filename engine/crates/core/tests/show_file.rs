@@ -36,6 +36,20 @@ const V0_EXAMPLE: &str = include_str!("../../../fixtures/show/v0-example.openlab
 /// name (logarithmic) becomes.
 fn example_older() -> Workspace {
     let mut ws = load_show(EXAMPLE).unwrap().workspace;
+    // A Network cue's duration and fade are keys only the current example has (its Network
+    // cue is inside a group).
+    fn plain_network(cues: &mut [Cue]) {
+        for cue in cues {
+            match &mut cue.kind {
+                CueKind::Network { send, .. } => **send = NetworkSend::default(),
+                CueKind::Group { children, .. } => plain_network(children),
+                _ => {}
+            }
+        }
+    }
+    for list in &mut ws.cue_lists {
+        plain_network(&mut list.cues);
+    }
     for cue in ws.cue_lists.iter_mut().flat_map(|l| l.cues.iter_mut()) {
         if let CueKind::Fade {
             curve,
@@ -1460,7 +1474,8 @@ fn leaf_kind() -> impl Strategy<Value = CueKind> {
             |(destination, address, args)| CueKind::Network {
                 destination,
                 address,
-                args
+                args,
+                send: Default::default(),
             }
         ),
     ]

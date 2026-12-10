@@ -55,10 +55,12 @@ A running Wait takes an edited duration (`broken-and-edits.md`); its pending aut
 - Group that is not a looping playlist, or already devamped: `DevampIgnored`. Target not running (idle, loaded, pre-waiting or paused in its pre-wait, stopping, broken): `TargetNotRunning`. Other kind: `TargetWrongKind`.
 
 ## Network cue (core side)
-- Action has no duration: at action start it emits `Action::SendOsc { cue, at, destination, address, args }` and completes at once, so pre-wait, post-wait and continues behave as for a Memo. `at` is the sample the action started on (OSC is not sample accurate).
+- With no duration (`send.duration` 0) the action has none: at action start it emits `Action::SendOsc { cue, at, destination, address, args }` and completes at once, so pre-wait, post-wait and continues behave as for a Memo. `at` is the sample the action started on (OSC is not sample accurate). An untimed fade sends its end values.
+- With a duration (`Act::Resend`, `cue_engine/send.rs`): the action lasts it, like a Wait (timers, countdown, auto-follow on its end, load to time skipping the messages before the loaded point), and its run holds a `NetRun` whose next message is one of the run's deadlines (`Run::send_due`, in `next_deadline`).
+- `advance` sends each message due up to the horizon (`sends_on` / `send_next`), outside its step guard; a deadline already behind `now` is skipped unless it is the last one missed, so a late tick never sends a burst. No deadline while paused or stopping, and the `NetRun` is dropped when the action ends. Message values and timing: skill `osc` (`references/network-cue.md`). Not added to `run.duration`, so edits never retime a running one.
 - Only an armed cue with no problems emits it. Disarmed: skipped like any disarmed cue. Broken: skipped for its problems.
 - Delivery is never the cue's business: it is complete when handed over and a failed send is a warning from the binary. With network output disabled `SendOsc` is received and dropped; the cue still runs, completes and continues.
-- Send now: `Input::Preview { cue }` on a Network cue emits one `SendOsc { at: now }` and nothing else: no preview state (`is_previewing` false, no `PreviewChanged`), no cue state, playhead or continue; never `already_previewing`. With problems: `CueBroken`, nothing sent. Disarmed: `PreviewIgnored { reason: disarmed }`. Output disabled drops it.
+- Send now: `Input::Preview { cue }` on a Network cue emits one `SendOsc { at: now }` (`NetworkSend::single_message`: a timed cue's first message, an untimed fade's end values) and nothing else: no preview state (`is_previewing` false, no `PreviewChanged`), no cue state, playhead or continue; never `already_previewing`. With problems: `CueBroken`, nothing sent. Disarmed: `PreviewIgnored { reason: disarmed }`. Output disabled drops it.
 - Sending rules, limits, workers, host look-ups and "never break for an unresolved host": skill `osc`.
 
 ## Video cue (core side)

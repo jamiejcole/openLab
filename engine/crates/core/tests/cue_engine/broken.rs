@@ -375,6 +375,7 @@ fn invalid_self_and_wrong_kind_targets_are_broken() {
                 destination: net_id(5),
                 address: "/go".into(),
                 args: vec![],
+                send: Default::default(),
             },
         ),
     ]);

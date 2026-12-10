@@ -253,6 +253,7 @@ fn kind(ws: &Workspace, p: &Pick) -> CueKind {
             args: vec![OscArg::Float {
                 value: p.b as f32 / 7.0,
             }],
+            send: Default::default(),
         },
     }
 }
@@ -1658,6 +1659,7 @@ fn hostile_base() -> Workspace {
             destination: net_id(3),
             address: "/go".into(),
             args: vec![],
+            send: Default::default(),
         },
     );
     net.number = Some("12".into());

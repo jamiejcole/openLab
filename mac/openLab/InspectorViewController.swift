@@ -172,6 +172,12 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
     var outputPatchGone = false
     let networkMessageField = NSTextField()
     let networkSendButton = NSButton(title: loc("inspector.network.send"), target: nil, action: nil)
+    /// The Network cue's fade (none or resend, 1D, 2D), its send rate and its duration, in the patch
+    /// row as QLab's. `networkRateItems[i]` is the rate item i stands for.
+    let networkFadePopup = NSPopUpButton()
+    let networkRatePopup = NSPopUpButton()
+    let networkDurationField = NSTextField()
+    var networkRateItems: [Int] = []
     var networkPatchIDs: [ModelID?] = []
     var networkPatchNames: [String] = []
     let kindIcon = NSImageView()
@@ -317,6 +323,7 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         case .duckDb: return duckDbField
         case .duckTime: return duckTimeField
         case .wallClock: return wallClockField
+        case .networkDuration: return networkDurationField
         case .notes: return nil
         }
     }
@@ -336,7 +343,7 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
             (networkMessageField, "inspector-network-message"), (newTargetField, AX.inspectorNewTarget),
             (fadeOthersTimeField, "inspector-fade-others-time"),
             (duckDbField, "inspector-duck-others-db"), (duckTimeField, "inspector-duck-others-time"),
-            (wallClockField, AX.inspectorWallClockTime),
+            (wallClockField, AX.inspectorWallClockTime), (networkDurationField, "inspector-network-duration"),
         ] {
             f.setAX(id)
             f.delegate = self
@@ -1177,6 +1184,7 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         // Only Wait and Fade cues, and stills, have a duration to type; others take theirs from content
         // or have none.
         durationField.isEnabled = InspectorEdit.editsDuration(cue, media: store.mediaDurations[cue.id])
+        networkDurationField.isEnabled = kind == "network"
         syncTabs(InspectorTabs.ids(for: cue, model: model, media: store.mediaDurations), kind: kind, cue: cue.id)
         showChoice(colourPopup, Self.colourItems, [cue.raw["color"]?.stringValue ?? "none"])
         let second = cue.raw["second_color"]?.stringValue ?? "none"
@@ -1211,6 +1219,7 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         renderMode(cue)
         renderDevamp(cue)
         renderNetwork(cue, model: model)
+        renderNetworkSend([cueForKindEdit ?? cue])
         renderIO(cue, model: model)
         renderGeometry(cueForKindEdit ?? cue, model: model)
         renderText(cueForEdit ?? cue)
@@ -1270,7 +1279,8 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
             clearTargetButton, devampStartNextCheck,
             devampStopCheck,
             devampModePopup, networkPatchPopup, outputPatchPopup, editPatchButton, networkMessageField,
-            networkSendButton, videoIO.stagePopup, videoIO.clearButton, videoIO.trackPopup,
+            networkSendButton, networkFadePopup, networkRatePopup, networkDurationField, videoIO.stagePopup,
+            videoIO.clearButton, videoIO.trackPopup,
             secondTriggerPopup, onReleaseCheck, groupLoopCheck, groupShuffleCheck, colourPopup,
             continuePopup, flaggedCheck, armedCheck, secondColourCheck, secondColourPopup, autoLoadCheck, skipCheck,
             hotkeyEnableCheck, fadeOthersCheck, fadeOthersScopePopup, fadeOthersTimeField, duckCheck, duckDbField,

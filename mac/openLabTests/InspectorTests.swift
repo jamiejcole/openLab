@@ -845,9 +845,12 @@ final class NetworkInspectorTests: XCTestCase {
     private var memo: ModelID = "none"
     private let patch1: ModelID = "00000000-0000-0000-0000-0000000000b1"
     private let patch2: ModelID = "00000000-0000-0000-0000-0000000000b2"
+    /// The engine's OSC port, for what a console on the network does.
+    private var oscPort: UInt16 = 0
 
     override func setUp() async throws {
-        engine = try await TestEngine.start()
+        oscPort = freeOscPort()
+        engine = try await TestEngine.start(settings: Data(#"{"settings_version":1,"osc_port":\#(oscPort)}"#.utf8))
         one = try UDPListener()
         two = try UDPListener()
         let url = engine.infoURL
@@ -1284,9 +1287,192 @@ final class NetworkInspectorTests: XCTestCase {
         XCTAssertEqual(kind?["args"], .array([]))
     }
 
+    /// Types `text` in the Settings tab's Duration field and ends the typing with Tab.
+    private func typeDuration(_ text: String) throws {
+        let field = inspector.networkDurationField
+        XCTAssertTrue(try XCTUnwrap(wc.window).makeFirstResponder(field))
+        field.currentEditor()?.selectAll(nil)
+        try type(text)
+        try tab()
+    }
+
+    private func choose(_ popup: NSPopUpButton, _ title: String) {
+        popup.selectItem(withTitle: title)
+        XCTAssertEqual(popup.titleOfSelectedItem, title)
+        XCTAssertTrue(popup.sendAction(popup.action, to: popup.target))
+    }
+
+    /// Flow (CT-30, QLab 5 manual p. 366): with no duration the fade choice reads None, the rate is
+    /// off and GO sends the message once. Typing a duration of 10 s makes the choice read Resend by
+    /// itself and turns the rate on; the Basics tab's duration and the list's column show it.
+    func testDurationZeroShowsNoFadeAndTypingTenSecondsMakesItResend() async throws {
+        try await setMessageAndWait("/x 1")
+        XCTAssertEqual(inspector.networkFadePopup.titleOfSelectedItem, loc("inspector.network.noFade"))
+        XCTAssertFalse(inspector.networkRatePopup.isEnabled, "no duration: the rate counts for nothing")
+        XCTAssertEqual(
+            inspector.networkRatePopup.titleOfSelectedItem, String(format: loc("inspector.network.rate"), 30))
+        XCTAssertEqual(inspector.networkDurationField.stringValue, CueTime.precise(0))
+        try go()
+        let sent = await received(one)
+        XCTAssertEqual(sent, "/x i:1")
+        let silent = try await quiet()
+        XCTAssertTrue(silent, "sent once")
+        click(net)
+        await assertEventually { self.inspector.cue?.id == self.net }
+        try typeDuration("10")
+        await assertEventually("the cue holds the duration") { self.kind?["duration"]?.doubleValue == 10 }
+        await assertEventually("the choice reads Resend") {
+            self.inspector.networkFadePopup.titleOfSelectedItem == loc("inspector.network.resend")
+        }
+        XCTAssertEqual(kind?["fade_type"]?.stringValue, "none")
+        XCTAssertTrue(inspector.networkRatePopup.isEnabled)
+        XCTAssertEqual(inspector.networkDurationField.stringValue, CueTime.precise(10))
+        XCTAssertEqual(inspector.durationField.stringValue, CueTime.precise(10), "the Basics tab shows it too")
+        XCTAssertTrue(inspector.durationField.isEnabled, "and takes it typed")
+    }
+
+    /// Flow (CT-30, QLab 5 manual pp. 553-556): a console's `/cue/{n}/duration 4` on a cue with no
+    /// duration makes it resend over 4 s; the inspector follows: the duration, Resend and the rate on.
+    func testAnOscDurationWriteMakesTheCueResendAndTheInspectorFollows() async throws {
+        let number = try XCTUnwrap(store.model?.cue(net)?.number, "a new cue has a number")
+        let client = try XCTUnwrap(OscTcpClient(port: oscPort))
+        // A new workspace lets no one in without its passcode, which has every right.
+        let passcode = try XCTUnwrap(OscAccessTable(settings: store.model?.settings).rows.first?.passcode)
+        client.send("/connect", string: passcode)
+        try await engine.advance(seconds: 0.02)
+        let connected = client.reply() ?? ""
+        XCTAssertTrue(connected.contains("edit"), connected)
+        client.send("/cue/\(number)/duration", float: 4)
+        await assertEventually("the cue holds the duration") {
+            try? await self.engine.advance(seconds: 0.02)
+            return self.kind?["duration"]?.doubleValue == 4
+        }
+        await assertEventually("the inspector follows") {
+            self.inspector.networkDurationField.stringValue == CueTime.precise(4)
+                && self.inspector.networkFadePopup.titleOfSelectedItem == loc("inspector.network.resend")
+        }
+        XCTAssertTrue(inspector.networkRatePopup.isEnabled)
+    }
+
+    /// The text the cue list draws in `column` of the Network cue's row.
+    private func listText(_ column: String) -> String? {
+        let ov = wc.cueList.outlineView
+        guard let node = wc.cueList.node(net) else { return nil }
+        let col = ov.column(withIdentifier: NSUserInterfaceItemIdentifier(column))
+        return (ov.view(atColumn: col, row: ov.row(forItem: node), makeIfNecessary: true) as? CueCell)?.label
+            .stringValue
+    }
+
+    /// Gives the Network cue a 4 s resend of `/x 1` at 10 per second and leaves it selected.
+    private func makeFourSecondResend() async throws {
+        try await setMessageAndWait("/x 1")
+        choose(inspector.networkRatePopup, String(format: loc("inspector.network.rate"), 10))
+        try typeDuration("4")
+        await assertEventually("the cue holds the duration") { self.kind?["duration"]?.doubleValue == 4 }
+        click(net)
+        await assertEventually { self.inspector.cue?.id == self.net }
+    }
+
+    private func drain(_ listener: UDPListener) -> Int {
+        var n = 0
+        while listener.receiveMessage() != nil { n += 1 }
+        return n
+    }
+
+    private func runState(_ id: ModelID) -> String? { status(id, 1)?.accessibilityLabel() }
+
+    /// Flow (CT-30, QLab 5 manual p. 367): a Network cue with a duration resends its message, and the
+    /// list shows it running with the time gone counting up, then idle with its duration again.
+    func testATimedNetworkCueShowsRunningWithItsCountdownInTheListWhileItResends() async throws {
+        try await makeFourSecondResend()
+        XCTAssertEqual(listText("duration"), CueTime.format(4))
+        try go()
+        await assertEventually("the list shows the cue running") { self.runState(self.net) == loc("cue.state.running") }
+        await assertEventually("the duration cell counts the time gone") {
+            try? await self.engine.advance(seconds: 0.1)
+            let t = self.listText("duration")
+            return t != nil && t != CueTime.format(4) && t != CueTime.format(0)
+        }
+        try await engine.advance(seconds: 1)
+        await settle()
+        XCTAssertGreaterThan(drain(one), 5, "the message went on being sent")
+        // Past the duration the cue ends: the mark goes and the cell reads the duration again.
+        await assertEventually("the list shows the cue finished") {
+            try? await self.engine.advance(seconds: 0.5)
+            return self.runState(self.net) == nil && self.listText("duration") == CueTime.format(4)
+        }
+        _ = drain(one)
+        let silent = try await quiet()
+        XCTAssertTrue(silent, "no more messages after the duration")
+    }
+
+    /// Flow (CT-30, assumed as for other timed cues): Pause freezes the countdown and the sending,
+    /// Resume goes on, Stop ends the cue and the sending, and Panic does the same.
+    func testPauseResumeStopAndPanicOfARunningNetworkCueShowInTheList() async throws {
+        try await makeFourSecondResend()
+        try go()
+        await assertEventually("running") { self.runState(self.net) == loc("cue.state.running") }
+        try await engine.advance(seconds: 1)
+        click(net)
+        app.performNow(.pauseResumeSelected, isRepeat: false)
+        await assertEventually("the list shows it paused") { self.runState(self.net) == loc("cue.state.paused") }
+        _ = try await quiet()  // the last progress report before the pause lands
+        _ = drain(one)
+        let frozen = listText("duration")
+        let silentPaused = try await quiet()
+        XCTAssertTrue(silentPaused, "nothing is sent while paused")
+        XCTAssertEqual(listText("duration"), frozen, "the countdown stands still")
+        app.performNow(.pauseResumeSelected, isRepeat: false)
+        await assertEventually("running again") { self.runState(self.net) == loc("cue.state.running") }
+        let again = await received(one)
+        XCTAssertEqual(again, "/x i:1", "sending carries on")
+        app.performNow(.stopSelected, isRepeat: false)
+        await assertEventually("Stop ended the cue in the list") {
+            try? await self.engine.advance(seconds: 0.1)
+            return self.runState(self.net) == nil
+        }
+        _ = drain(one)
+        let silentStopped = try await quiet()
+        XCTAssertTrue(silentStopped, "nothing is sent after Stop")
+        click(net)
+        app.performNow(.startSelected, isRepeat: false)
+        await assertEventually("running a second time") { self.runState(self.net) == loc("cue.state.running") }
+        app.performNow(.panicSelected, isRepeat: false)
+        await assertEventually("Panic ended the cue in the list") {
+            try? await self.engine.advance(seconds: 0.1)
+            return self.runState(self.net) == nil
+        }
+        _ = drain(one)
+        let silentPanicked = try await quiet()
+        XCTAssertTrue(silentPanicked, "nothing is sent after Panic")
+    }
+
+    /// Flows (CT-30, QLab 5 manual pp. 367-368): the rate chosen is the cue's; a 1D fade whose message
+    /// has no `#v#` shows broken and sends nothing on GO while the next cue still goes; given the
+    /// token it is whole again.
+    func testChoosingARateAndAFadeWithoutItsTokenShowsTheCueBroken() async throws {
+        try await setMessageAndWait("/x 1")
+        try typeDuration("1")
+        await assertEventually { self.inspector.networkRatePopup.isEnabled }
+        choose(inspector.networkRatePopup, String(format: loc("inspector.network.rate"), 120))
+        await assertEventually("the cue holds the rate") { self.kind?["fps"]?.doubleValue == 120 }
+        choose(inspector.networkFadePopup, loc("inspector.network.fade1d"))
+        await assertEventually("the cue holds the fade") { self.kind?["fade_type"]?.stringValue == "fade_1d" }
+        await assertEventually("shown broken") { self.isBroken(self.net) }
+        try go()
+        let silent = try await quiet()
+        XCTAssertTrue(silent, "a broken cue sends nothing")
+        await assertEventually("the playhead went on") { self.store.engineHeads[self.list] == self.memo }
+        click(net)
+        await assertEventually { self.inspector.cue?.id == self.net }
+        try await setMessageAndWait("/x #v#")
+        await assertEventually("whole again") { !self.isBroken(self.net) }
+    }
+
     func testShowModeLocksTheSettings() async throws {
         let controls: [NSControl] = [
             inspector.networkPatchPopup, inspector.networkMessageField, inspector.networkSendButton,
+            inspector.networkFadePopup, inspector.networkDurationField,
         ]
         XCTAssertTrue(controls.allSatisfy(\.isEnabled))
         await wc.requestShowMode(true)

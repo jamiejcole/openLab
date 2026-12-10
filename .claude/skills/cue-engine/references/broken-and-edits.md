@@ -12,7 +12,7 @@ Problems are found before a cue is triggered (NFR-07), so the operator sees them
 - `nothing_plays`: from `Input::SliceProblems` too (`SliceProblem::NothingPlays`): every slice inside the trims is skipped, so no part of the file plays (QLab 5 manual pp. 184-185). Shown and cleared as `slices_unplayable` is; a still Video cue (which ignores its time and loops) never has it.
 - `no_patch`: a Video cue whose file has sound (`Input::MediaSound`) with its patch "none"; its `patch_missing` and `device_unavailable` likewise only while its file has sound.
 - `patch_missing`: model. `device_unavailable { patch, resolution }`: `Input::PatchStatus` with any resolution but `mapped`.
-- `network_patch_missing`, `network_host_invalid`, `network_message_invalid`: Network cues, from the model via `check_endpoint` / `check_message` (limits: skill `osc`).
+- `network_patch_missing`, `network_host_invalid`, `network_message_invalid`: Network cues, from the model via `check_endpoint` / `NetworkSend::check` (`check_message` on the message at its widest, plus a fade's missing token; limits: skill `osc`).
 - `started_broken`: shown alone while a cue triggered with problems, fixed since, still has that run pending.
 
 - Not problems: damaged media that plays (the binary reports it `available`); a trigger cycle (validation warns; the engine bounds it at run time because a timed loop of Start cues is legitimate); a disarmed cue (still broken if it has problems); an unresolved network host.

@@ -322,7 +322,7 @@ Where a tagged requirement is only partly in v0.0.1, the limit is:
 - **CUE-09** hotkey, OSC and wall-clock triggers; MIDI triggers need MIDI (TRG-02) and timecode triggers need timecode input (TRG-04), neither built (checked 2026-12-10).
 - **CT-10** audio level fades only (video fades in v0.0.2).
 - **WS-06**: per-cue-type defaults deferred with CUE-10.
-- **CT-30**: OSC send only; raw UDP/TCP string messages and OSC parameter fades are not built (fades: #683; checked 2026-12-10).
+- **CT-30**: OSC messages, sent once or, with a duration, resent or 1D/2D faded at 1 to 120 messages a second; raw UDP/TCP string messages later.
 - **PB-10** network output override only: MIDI output is not built, and the timecode output override for the Timecode cue's LTC is #947 (checked 2026-12-10).
 - **PB-12** wall clock only.
 - **AUD-19** meters on the Levels tab and in the patch editor; Audio cues have no Trim tab yet (#899), so none there (checked 2026-12-10).

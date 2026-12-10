@@ -43,6 +43,7 @@ fn network_cue(n: u128, destination: u128) -> Cue {
         destination: net_id(destination),
         address: "/go".into(),
         args: vec![],
+        send: Default::default(),
     };
     c
 }

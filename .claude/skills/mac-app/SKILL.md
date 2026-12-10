@@ -136,7 +136,7 @@ Stack rules (Swift 6, AppKit, macOS 12.0, no SwiftUI/Observation/third-party pac
 - Delete (`deleteAlert`, `confirmAndDelete`) always asks, also for an empty list: it names the list and counts its cues, groups' children included (no count when empty); Delete is the default button, Cancel sends nothing. A running cue in the list stops with no error alert. The last list's Delete and Cut are greyed; undo brings the list and its cues back in one step. When the shown list goes, the cue list shows another and tells the inspector (`applyModel`).
 - The cue row menu (QLab's order): the cue's number and name (greyed), Edit, then Preview, Load, Panic, Move Playhead, Show File in Finder and Open File in Default App (off when the file is missing), Find Missing File… (on only then; runs the window's Find Missing Files), Cut to Delete; in Edit > Color, a switch to the second colour once started, greyed until the cue has one.
 - New List is drawn on the Cue Lists tab only (hidden on Active Cues). It and Open in New Window are small buttons, as QLab's, so both fit the sidebar at its least width (250 pt) without holding it wider.
-- A Network cue's Settings tab sits in a plain container so its message area fills the tab from the first draw.
+- A Network cue's Settings tab (its patch row's fade, rate and Duration): references/network-cue.md.
 - An auto-follow cue's inspector Post-Wait reads its resting duration, as the list's cell does (`InspectorEdit.restingDuration`), not editable.
 - A Warnings row for a broken cue is marked with the red cross of its list row (`WarningRow.broken`), a notice with the caution mark.
 - A still's Timing & Loops tab keeps the Built-in fades box beside its curve pop-up.

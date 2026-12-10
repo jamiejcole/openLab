@@ -534,6 +534,8 @@ impl MirrorShow<'_> {
 fn action_length(cue: &Cue, lengths: &HashMap<CueId, f64>) -> Option<f64> {
     match &cue.kind {
         CueKind::Wait { duration } | CueKind::Fade { duration, .. } => Some(*duration),
+        // How long it resends or fades its message; 0 when it sends once.
+        CueKind::Network { send, .. } => Some(send.duration),
         // A Video cue's: its movie's length or its still's typed duration, as the engine
         // reports it (none while unknown, or for a still shown until stopped).
         CueKind::Audio { .. } | CueKind::Video { .. } | CueKind::Text { .. } => {
@@ -557,8 +559,7 @@ fn action_length(cue: &Cue, lengths: &HashMap<CueId, f64>) -> Option<f64> {
         | CueKind::GoTo { .. }
         | CueKind::Arm { .. }
         | CueKind::Disarm { .. }
-        | CueKind::Target { .. }
-        | CueKind::Network { .. } => Some(0.0),
+        | CueKind::Target { .. } => Some(0.0),
     }
 }
 
@@ -694,7 +695,10 @@ impl OscShow for MirrorShow<'_> {
             return false;
         };
         match field {
-            CueField::Duration => matches!(cue.kind, CueKind::Wait { .. } | CueKind::Fade { .. }),
+            CueField::Duration => matches!(
+                cue.kind,
+                CueKind::Wait { .. } | CueKind::Fade { .. } | CueKind::Network { .. }
+            ),
             CueField::Opacity
             | CueField::Layer
             | CueField::FillStage
@@ -1473,6 +1477,29 @@ mod tests {
         assert!(!write(3, CueField::Duration));
         assert!(write(4, CueField::Name));
         assert!(!write(99, CueField::Name));
+    }
+
+    /// A Network cue's duration is how long it resends or fades its message (0: it sends once),
+    /// and it is written like a Wait cue's.
+    #[test]
+    fn a_network_cues_duration_is_its_send_time_and_is_written() {
+        let mut m = mirror(1);
+        let send = openlab_core::NetworkSend {
+            duration: 4.5,
+            ..Default::default()
+        };
+        m.workspace.cue_lists[0].cues[0].kind = CueKind::Network {
+            destination: openlab_core::NetworkPatchId(uuid::Uuid::nil()),
+            address: "/x".into(),
+            args: vec![],
+            send: Box::new(send),
+        };
+        let show = MirrorShow(&m);
+        assert_eq!(
+            show.cue_property(cue_id(1), CueField::Duration),
+            Some(json!(4.5))
+        );
+        assert!(show.writable(cue_id(1), CueField::Duration));
     }
 
     /// An Audio cue's duration is its action length from the media durations (snapshot, then

@@ -27,7 +27,7 @@ use crate::changes::Footprint;
 use crate::cue::{Cue, CueKind, MediaRef, PlayCount, TargetType};
 use crate::cue_index::{CueContainer, CueIndex, IndexChange, IndexDelta};
 use crate::model::{CueId, NetworkPatch, NetworkPatchId, PatchId, StageId, Workspace};
-use crate::network::{HostKind, check_endpoint, check_message};
+use crate::network::{HostKind, check_endpoint};
 use crate::settings::PatchResolution;
 use crate::validate::{Retarget, can_target, retarget_problem};
 
@@ -1411,6 +1411,7 @@ fn facts_of<'w>(
             destination,
             address,
             args,
+            send,
         } => {
             let patch = *destination;
             let mut fixed = Vec::new();
@@ -1424,7 +1425,8 @@ fn facts_of<'w>(
                     }),
                 },
             }
-            if let Err(issue) = check_message(address, args) {
+            // With a fade's tokens and the values they may stand for.
+            if let Err(issue) = send.check(address, args) {
                 fixed.push(CueProblem::NetworkMessageInvalid {
                     reason: issue.to_string(),
                 });

@@ -24,6 +24,12 @@ impl CueEngine {
         self.end_timed_previews(cx);
         let mut steps = 0usize;
         while let Some((cue, at)) = self.earliest_due(cx.horizon) {
+            // A Network cue's next message starts nothing and moves its run on by one message,
+            // of which a call holds at most the lookahead's worth: not a step of the guard.
+            if self.sends_on(cue, at) {
+                self.send_next(cue, cx);
+                continue;
+            }
             // Read each round: a stale limit can be raised while this runs (`budget_left`).
             let guard = self
                 .slots
@@ -55,6 +61,13 @@ impl CueEngine {
             })
             .min()
             .map(|(d, _, id)| (id, d))
+    }
+
+    /// Whether the deadline of `cue` on `at` is a Network cue's next message (before its action
+    /// end or post-wait on the same sample: the last message goes out on the end).
+    fn sends_on(&self, cue: CueId, at: SampleTime) -> bool {
+        matches!(self.slots.get(&cue), Some(Slot::Active(run))
+            if run.stop_end.is_none() && run.send_due().is_some_and(|d| d <= at))
     }
 
     /// Carries out the deadline of `cue` that falls on `at`.
@@ -98,6 +111,7 @@ impl CueEngine {
                 return self.resolve_group(cue, Exit::Completed, at, cx);
             }
             run.phase = Phase::Done;
+            run.net = None;
             // An audio action ended on its known length: its voice is done with, and the
             // mixer's report that follows is stale.
             run.voice = Voice::None;
@@ -170,6 +184,9 @@ impl CueEngine {
             | CueKind::Arm { .. }
             | CueKind::Disarm { .. }
             | CueKind::Target { .. } => Act::Control,
+            CueKind::Network { send, .. } if send.is_timed() => {
+                Act::Resend(cx.secs(send.duration, &self.config))
+            }
             CueKind::Network { .. } => Act::Send,
         };
         // QLab: a Devamp cue's "start next cue" is its continue, fired when the loop is left
@@ -233,16 +250,27 @@ impl CueEngine {
                     destination,
                     address,
                     args,
+                    send,
                 } = &model.kind
                 {
+                    let (address, args) = send.single_message(address, args);
                     cx.out.push(Action::SendOsc {
                         cue,
                         at,
                         destination: *destination,
-                        address: address.clone(),
-                        args: args.clone(),
+                        address,
+                        args,
                     });
                 }
+                if run.voice == Voice::Loaded {
+                    cx.out.push(Action::UnloadVoice { cue, run: run.run });
+                }
+                run.voice = Voice::None;
+            }
+            Act::Resend(length) => {
+                // Its messages are deadlines from here: the first is due on `at`.
+                let rate = u64::from(self.config.sample_rate().get());
+                run.net = super::send::NetRun::new(&model.kind, length, rate, offset).map(Box::new);
                 if run.voice == Voice::Loaded {
                     cx.out.push(Action::UnloadVoice { cue, run: run.run });
                 }
@@ -262,7 +290,9 @@ impl CueEngine {
             start: at,
             end: match act {
                 Act::Fade(_) if loops => None,
-                Act::Silent(d) | Act::Fade(d) => Some(at.saturating_add(d.saturating_sub(offset))),
+                Act::Silent(d) | Act::Fade(d) | Act::Resend(d) => {
+                    Some(at.saturating_add(d.saturating_sub(offset)))
+                }
                 Act::Control | Act::Send => Some(at),
                 Act::Voice | Act::Group => None,
             },
@@ -299,7 +329,7 @@ impl CueEngine {
             Act::Group => self.start_children(cue, at, cx),
             Act::Fade(_) => self.fade_begin(cue, at, cx),
             Act::Control => self.control(cue, at, cx),
-            Act::Voice | Act::Silent(_) | Act::Send => {}
+            Act::Voice | Act::Silent(_) | Act::Send | Act::Resend(_) => {}
         }
     }
 
@@ -412,6 +442,8 @@ enum Act {
     Control,
     /// Sends a Network cue's OSC message and completes at once.
     Send,
+    /// Sends a Network cue's message at its rate; completes after this many samples.
+    Resend(SampleTime),
     /// Runs the group's children; completes when none is busy.
     Group,
 }
