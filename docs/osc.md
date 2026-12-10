@@ -15,8 +15,8 @@ Anything not listed here is not implemented: openLab answers it with an `error` 
 
 | What | Where |
 |---|---|
-| Messages to openLab | UDP or TCP port **53000**, on every IPv4 network interface of the show computer, for every open workspace; a workspace given another port on its **Workspace Settings > OSC** page also listens there, for itself alone |
-| Plain text | UDP port **53535** for every open workspace; a workspace given another plain-text port also listens there, for itself alone; see [Plain text](#plain-text) |
+| Messages to openLab | UDP or TCP port **53000**, on every IPv4 network interface of the show computer, for every open workspace; a workspace given another port on its **Workspace Settings > OSC** page also listens there, with any other workspace given the same port |
+| Plain text | UDP port **53535** for every open workspace; a workspace given another plain-text port also listens there, with any other workspace given the same port; see [Plain text](#plain-text) |
 | Replies and updates over UDP | the sender's IP address, port **53001** (whatever port it sent from), unless it asked for another with `/udpReplyPort` |
 | Replies and updates over TCP | back on the same connection |
 
@@ -44,17 +44,17 @@ that OSC message to port 53000 would.
   log (the reason, never the text).
 - Everything after the reading is the OSC port's: the same passcodes and rights, so with no rights
   `/go` is refused and `/connect "1234"` sent as text from the same sender lets its later lines
-  through (the session is per sender address, shared with port 53000), and the same
+  through (the session is per sender address; on 53535 it is shared with port 53000), and the same
   [repeat rule](#things-to-know).
 - openLab answers nothing that arrives as plain text, as QLab does: a query sent as text does
   nothing, and a refusal or a `/connect` gets no answer. Send queries as OSC.
 - Each workspace's plain-text port is set beside its OSC port on **Workspace Settings > OSC**,
-  applies at once and is saved with the workspace. A line sent to a workspace's own port reaches
-  that workspace alone; one sent to 53535 reaches every open workspace as an un-prefixed message
-  does, or the one named with `/workspace/{id}/` in front. A number out of range or the
-  workspace's own OSC port is refused and the previous port keeps listening; a port another
-  program or workspace holds is kept as the setting, and the page says the workspace is not
-  listening there and why (its OSC port goes on listening).
+  applies at once and is saved with the workspace. A line sent to a port reaches every open
+  workspace listening on it as an un-prefixed message does (53535: all of them; another port: the
+  workspaces given that port), or the one named with `/workspace/{id}/` in front. A number out of
+  range or the workspace's own OSC port is refused and the previous port keeps listening; a port
+  another program holds is kept as the setting, and the page says the workspace is not listening
+  there and why (its OSC port goes on listening).
 
 ### Passcodes and rights
 

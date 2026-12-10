@@ -228,12 +228,12 @@ pub async fn distribute(hub: Arc<Hub>, mut outbound: OutboundRx, taps: TapSlot) 
     }
 }
 
-/// The OSC listeners' taps: the app-wide one and one for each workspace with a port of its own.
+/// The OSC listeners' taps: the app-wide one and one for each port workspaces set for themselves.
 /// A change of a port replaces its tap while the fan-out runs.
 #[derive(Default)]
 pub struct TapSet {
     app: std::sync::Mutex<Option<Tap>>,
-    workspaces: std::sync::Mutex<std::collections::HashMap<openlab_core::WorkspaceId, Tap>>,
+    own: std::sync::Mutex<std::collections::HashMap<super::osc::OwnPort, Tap>>,
 }
 
 pub type TapSlot = Arc<TapSet>;
@@ -244,15 +244,16 @@ impl TapSet {
         *crate::lock(&self.app) = tap;
     }
 
-    /// Replaces the tap of `workspace`'s own listener (`None`: it has none).
-    pub fn set_workspace(&self, workspace: openlab_core::WorkspaceId, tap: Option<Tap>) {
-        let mut taps = crate::lock(&self.workspaces);
+    /// Replaces the tap of the listener on `port`, a port workspaces set for themselves (`None`: it
+    /// has none).
+    pub fn set_own(&self, port: super::osc::OwnPort, tap: Option<Tap>) {
+        let mut taps = crate::lock(&self.own);
         match tap {
             Some(tap) => {
-                taps.insert(workspace, tap);
+                taps.insert(port, tap);
             }
             None => {
-                taps.remove(&workspace);
+                taps.remove(&port);
             }
         }
     }
@@ -261,7 +262,7 @@ impl TapSet {
         if let Some(tap) = crate::lock(&self.app).as_ref() {
             tap.offer(out);
         }
-        for tap in crate::lock(&self.workspaces).values() {
+        for tap in crate::lock(&self.own).values() {
             tap.offer(out);
         }
     }

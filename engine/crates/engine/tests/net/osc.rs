@@ -1489,10 +1489,12 @@ async fn a_workspace_with_a_port_of_its_own_listens_there_and_the_app_port_goes_
     assert_eq!((app.open, app.port), (true, osc.state().port));
 }
 
-/// A workspace whose port is taken (by another workspace, or by anything) stays off with the
-/// reason; nothing else is affected, and it listens once the port is free.
+/// Two workspaces that set the same port share one listener there, both listening (QLab: both act
+/// on a message to it). A port another program holds leaves every workspace that set it off with
+/// the reason; nothing else is affected, and it listens once the port is free and the list next
+/// changes.
 #[tokio::test]
-async fn a_workspace_port_in_use_is_reported_not_fatal_and_is_tried_again_when_freed() {
+async fn a_port_two_workspaces_set_serves_both_and_one_a_program_holds_is_tried_again_when_freed() {
     let ws = test_workspace();
     let (a, b) = (
         ws.id,
@@ -1502,18 +1504,14 @@ async fn a_workspace_port_in_use_is_reported_not_fatal_and_is_tried_again_when_f
     let osc = f.server.osc_server().unwrap();
     let port = osc_only(test_port(false).port);
     osc.sync_workspaces(&[(a, port), (b, port)]);
-    assert!(osc.workspace_state(a, port).open);
-    let state = osc.workspace_state(b, port);
-    assert!(!state.open, "{state:?}");
-    assert!(
-        state
-            .error
-            .as_deref()
-            .is_some_and(|e| e.contains("already in use")),
-        "{state:?}"
-    );
-    assert!(osc.workspace_ports(b).is_none());
-    // The one that holds the port goes on working, and so does the app-wide listener.
+    for w in [a, b] {
+        let state = osc.workspace_state(w, port);
+        assert_eq!(
+            (state.port, state.open, state.error),
+            (port.osc, true, None)
+        );
+    }
+    assert_eq!(osc.workspace_ports(a), osc.workspace_ports(b));
     f.udp
         .send_to(
             &encode_message(&msg("/go", vec![])).unwrap(),
@@ -1522,28 +1520,40 @@ async fn a_workspace_port_in_use_is_reported_not_fatal_and_is_tried_again_when_f
         .await
         .unwrap();
     f.control
-        .wait_seen("a GO on the workspace that holds the port", |seen| {
+        .wait_seen("a GO on the shared port", |seen| {
             seen.iter().filter(|m| is_input(m)).count() == 1
         })
         .await;
-    assert!(osc.state().open && osc.state().error.is_none());
-    // The same list again changes nothing (no retry storm); the holder going frees the port.
-    osc.sync_workspaces(&[(a, port), (b, port)]);
-    assert!(!osc.workspace_state(b, port).open);
+    // One leaving keeps the port open for the other.
     osc.sync_workspaces(&[(b, port)]);
-    guard("the freed port to be taken by the other workspace", async {
-        loop {
-            if osc.workspace_state(b, port).open {
-                return;
-            }
-            // The old listener's sockets close as its runtime stops in the background.
-            osc.sync_workspaces(&[]);
-            osc.sync_workspaces(&[(b, port)]);
-            tokio::task::yield_now().await;
-        }
-    })
-    .await;
-    assert_eq!(osc.workspace_state(b, port).error, None);
+    assert!(osc.workspace_state(b, port).open);
+    assert!(!osc.workspace_state(a, port).open);
+
+    // Another program's port: both off with the reason, the app-wide listener goes on.
+    let taken = test_port(true);
+    let held = osc_only(taken.port);
+    osc.sync_workspaces(&[(a, held), (b, held)]);
+    for w in [a, b] {
+        let state = osc.workspace_state(w, held);
+        assert!(!state.open, "{state:?}");
+        assert!(
+            state
+                .error
+                .as_deref()
+                .is_some_and(|e| e.contains("already in use")),
+            "{state:?}"
+        );
+    }
+    assert!(osc.workspace_ports(a).is_none());
+    assert!(osc.state().open && osc.state().error.is_none());
+    // The same list again changes nothing (no retry storm); once the port is free the next change
+    // of the list opens it.
+    osc.sync_workspaces(&[(a, held), (b, held)]);
+    assert!(!osc.workspace_state(a, held).open);
+    drop(taken);
+    osc.sync_workspaces(&[(a, held)]);
+    let state = osc.workspace_state(a, held);
+    assert_eq!((state.open, state.error), (true, None));
 }
 
 #[tokio::test]
@@ -2048,6 +2058,79 @@ async fn two_workspaces_open_on_different_plain_text_ports() {
     };
     until(["Via A", "Other"], port_a, r#"/cue/1/name "Via A""#).await;
     until(["Via A", "Via B"], port_b, r#"/cue/1/name "Via B""#).await;
+    real.stop();
+}
+
+/// Two workspaces listening on the same OSC port and the same plain-text port both act on an
+/// un-prefixed message to either (manual p. 397: both workspaces GO); a `/workspace/{id}` prefix
+/// reaches that one alone.
+#[tokio::test]
+async fn two_workspaces_on_one_port_both_act_on_a_message_to_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let (osc_port, text_port) = (test_port(false).port, test_port(false).port);
+    let mut first = test_workspace();
+    first.settings.osc_port = osc_port;
+    first.settings.osc_text_port = text_port;
+    let real = RealLoop::start_in(first.clone(), Some(dir.path())).await;
+    let mut second = other_workspace();
+    second.settings.osc_port = osc_port;
+    second.settings.osc_text_port = text_port;
+    let path = dir.path().join("second.openlab");
+    std::fs::write(&path, openlab_core::save_show(&second).unwrap()).unwrap();
+    real.ask(Request::Open {
+        path: path.to_string_lossy().into_owned(),
+        recovery: None,
+    })
+    .await;
+    // Names read by id on the app-wide port (this loop drops no repeats).
+    let names = async || {
+        let mut out = Vec::new();
+        for ws in [&first, &second] {
+            let prefix = format!("/workspace/{}", ws.id.to_string().to_uppercase());
+            real.send(msg(&format!("{prefix}/cue/1/name"), vec![]))
+                .await;
+            let reply = real.recv_at(&format!("/reply{prefix}/cue/1/name")).await;
+            out.push(body(&reply)["data"].as_str().unwrap_or("").to_owned());
+        }
+        out
+    };
+    let to = async |port: u16, bytes: &[u8]| {
+        real.client
+            .send_to(bytes, SocketAddr::from((Ipv4Addr::LOCALHOST, port)))
+            .await
+            .unwrap();
+    };
+    // The shared listener is opened again for both once the second workspace is open: until then
+    // a message may be lost, so it is sent again until it takes.
+    let until = async |want: [&str; 2], port: u16, bytes: Vec<u8>| {
+        guard("the rename to show", async {
+            loop {
+                to(port, &bytes).await;
+                if names().await == want {
+                    return;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await;
+    };
+    let osc_name = |address: &str, name: &str| {
+        encode_message(&msg(address, vec![OscType::String(name.into())])).unwrap()
+    };
+    until(["Both", "Both"], osc_port, osc_name("/cue/1/name", "Both")).await;
+    until(
+        ["Text", "Text"],
+        text_port,
+        br#"/cue/1/name "Text""#.to_vec(),
+    )
+    .await;
+    let prefix = format!("/workspace/{}", second.id.to_string().to_uppercase());
+    until(
+        ["Text", "Second"],
+        osc_port,
+        osc_name(&format!("{prefix}/cue/1/name"), "Second"),
+    )
+    .await;
     real.stop();
 }
 
