@@ -1965,6 +1965,26 @@ impl RealLoop {
         decode_packet(&buf[..n]).unwrap().remove(0)
     }
 
+    /// Cue 1's name in the workspace `id`, read on the app-wide port. The read is sent again when
+    /// no answer comes: a peer with no passcode has a reply byte budget, which a tight read loop
+    /// on a slow runner can use up (the reply is then dropped), and a datagram can be lost, so a
+    /// read whose reply never came would otherwise be waited on for ever.
+    async fn read_cue_1_name(&self, id: WorkspaceId) -> String {
+        let prefix = format!("/workspace/{}", id.to_string().to_uppercase());
+        loop {
+            self.send(msg(&format!("{prefix}/cue/1/name"), vec![]))
+                .await;
+            let reply = tokio::time::timeout(
+                Duration::from_secs(1),
+                self.recv_at(&format!("/reply{prefix}/cue/1/name")),
+            )
+            .await;
+            if let Ok(reply) = reply {
+                return body(&reply)["data"].as_str().unwrap_or("").to_owned();
+            }
+        }
+    }
+
     /// The next message whose address is `addr`, passing over the others.
     async fn recv_at(&self, addr: &str) -> OscMessage {
         loop {
@@ -2176,11 +2196,7 @@ async fn two_workspaces_open_on_different_plain_text_ports() {
     let names = async || {
         let mut out = Vec::new();
         for ws in [&first, &second] {
-            let prefix = format!("/workspace/{}", ws.id.to_string().to_uppercase());
-            real.send(msg(&format!("{prefix}/cue/1/name"), vec![]))
-                .await;
-            let reply = real.recv_at(&format!("/reply{prefix}/cue/1/name")).await;
-            out.push(body(&reply)["data"].as_str().unwrap_or("").to_owned());
+            out.push(real.read_cue_1_name(ws.id).await);
         }
         out
     };
@@ -2237,11 +2253,7 @@ async fn two_workspaces_on_one_port_both_act_on_a_message_to_it() {
     let names = async || {
         let mut out = Vec::new();
         for ws in [&first, &second] {
-            let prefix = format!("/workspace/{}", ws.id.to_string().to_uppercase());
-            real.send(msg(&format!("{prefix}/cue/1/name"), vec![]))
-                .await;
-            let reply = real.recv_at(&format!("/reply{prefix}/cue/1/name")).await;
-            out.push(body(&reply)["data"].as_str().unwrap_or("").to_owned());
+            out.push(real.read_cue_1_name(ws.id).await);
         }
         out
     };
