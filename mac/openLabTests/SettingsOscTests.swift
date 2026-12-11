@@ -283,35 +283,52 @@ final class SettingsOscTests: XCTestCase {
         XCTAssertFalse(sc.window?.isVisible == true)
     }
 
-    /// Flow "Port conflict is reported, not fatal": a port another program holds is kept as the
-    /// workspace's, the page says it could not be opened and why, the failed port has no socket of
-    /// the engine's, and a free port typed after it opens.
-    func testAPortInUseIsReportedWithItsReasonAndNothingElseIsAffected() async throws {
-        let (_, sc) = try await open()
+    /// #944 flow "A port another program holds is reported, not fatal": workspace A listens on its
+    /// port; set to a port another program holds, the page says that port is in use, A keeps answering
+    /// on its old port and nothing else is affected; a free port typed next opens and the old one
+    /// closes. Workspace B set to A's port instead shares it: a message to it acts on both.
+    func testAPortAnotherProgramHoldsIsReportedNotFatal() async throws {
+        let (rig, sc) = try await open()
         // Another program holds a port (TCP only: the UDP bind that comes first must be undone).
         let busy = freeOscPort()
         let tcp = try XCTUnwrap(boundSocket(SOCK_STREAM, busy, address: "127.0.0.1"))
         defer { close(tcp) }
         listen(tcp, 1)
         try await commitPort(String(busy), sc)
-        XCTAssertTrue(
-            sc.oscPortStatus.stringValue.contains("could not be opened"),
-            "the page says it could not be opened: \(sc.oscPortStatus.stringValue)")
-        await assertEventually("the old port is closed") { OscTcpClient(port: self.port) == nil }
-        let udp = boundSocket(SOCK_DGRAM, busy, address: "127.0.0.1")
-        XCTAssertNotNil(udp, "no UDP socket of the engine's is left on it")
-        udp.map { _ = close($0) }
         // Not a refusal of the edit: the page says why in words about ports.
         XCTAssertEqual(sc.messageLabel.stringValue, "")
         XCTAssertEqual(
             sc.oscPortStatus.stringValue,
             String(format: loc("settings.osc.notOpen"), Int(busy), "it is already in use"))
         XCTAssertEqual(sc.oscPortField.stringValue, String(busy))
-        // The next free port typed opens, and the status is plain again.
+        let udp = boundSocket(SOCK_DGRAM, busy, address: "127.0.0.1")
+        XCTAssertNotNil(udp, "no UDP socket of the engine's is left on it")
+        udp.map { _ = close($0) }
+        // A still answers on its old port.
+        let old = try XCTUnwrap(OscTcpClient(port: port), "A keeps listening on its old port")
+        try await waitForStatus("ok", old, rig)
+        // The next free port typed opens, the status is plain again and the old port closes.
         let free = freeOscPort()
         try await commitPort(String(free), sc)
         XCTAssertEqual(sc.oscPortStatus.stringValue, String(format: loc("settings.osc.open"), Int(free)))
         XCTAssertNotNil(OscTcpClient(port: free))
+        await assertEventually("the old port is closed") { OscTcpClient(port: self.port) == nil }
+        // Workspace B (another copy of the show, as a workspace of its own) set to A's port shares it.
+        let second = try await Rig.open("Demo", on: engine) { dir in
+            let file = dir.appendingPathComponent("Demo.openlab")
+            let text = try String(contentsOf: file, encoding: .utf8)
+            try text.replacingOccurrences(
+                of: "00000000-0000-0000-0000-0000000000d1", with: "00000000-0000-0000-0000-0000000000e1"
+            ).write(to: file, atomically: true, encoding: .utf8)
+        }
+        _ = try await second.store.send(command: .setOscPort(free)).get()
+        let shared = try XCTUnwrap(OscTcpClient(port: free))
+        shared.send("/cue/1/name", string: "Both")
+        await assertEventually("the message acts on both workspaces") {
+            try? await rig.advance(0.02)
+            await second.sync()
+            return rig.store.model?.cue(H.intro)?.name == "Both" && second.store.model?.cue(H.intro)?.name == "Both"
+        }
     }
 
     /// The page opened with the workspace on its own OSC port and its own plain-text port (both typed
