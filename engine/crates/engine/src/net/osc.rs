@@ -2529,7 +2529,9 @@ impl OscServer {
     /// A listener stays open while its port is wanted: a workspace that joins or leaves it
     /// changes its members in place, so the TCP peers and `/connect` sessions of the others are
     /// kept (an operator closing one show must not log a console out of another). A workspace
-    /// that moved to a port that cannot be bound keeps the port it had until the new one opens.
+    /// that moved to a port that cannot be bound keeps the port it had until the new one opens,
+    /// but only while no other workspace asks for that port: a console of the one that does must
+    /// not fire a show the operator moved off it.
     /// A listener no one wants any more is closed after the new ones are opened, except one whose
     /// number a new listener of the other kind needs, which is closed first. A listener that
     /// failed is tried again whenever `wanted` changes, for the port may have been freed. The
@@ -2575,13 +2577,18 @@ impl OscServer {
             }
         }
 
-        // Each open listener now serves the workspaces that ask for its port, and those that
-        // left it for a port that did not open. One left with none closes.
+        // Each open listener now serves the workspaces that ask for its port, and, while no
+        // workspace asks for it, those that left it for a port that did not open. One left with
+        // none closes.
         let mut gone = Vec::new();
         for (port, listener) in &workspaces.each {
-            let mut target: Vec<WorkspaceId> = asked_of(*port).unwrap_or_default().to_vec();
+            let asked_here = asked_of(*port);
+            let mut target: Vec<WorkspaceId> = asked_here.unwrap_or_default().to_vec();
             for id in listener.members.get() {
-                if !target.contains(&id) && kept_for(id, *port, wanted, &workspaces.each) {
+                if asked_here.is_none()
+                    && !target.contains(&id)
+                    && kept_for(id, *port, wanted, &workspaces.each)
+                {
                     target.push(id);
                 }
             }
@@ -2705,7 +2712,8 @@ fn asked_ports(wanted: &[(WorkspaceId, WorkspacePorts)]) -> Vec<(OwnPort, Vec<Wo
 /// Whether workspace `id`, which `port` serves and which no longer asks for it, keeps it: it is
 /// open and asks for another port of the same kind, of its own, whose listener did not open: the
 /// port it had goes on working until the new one listens, so a typo or a port another program
-/// holds does not cut a console off mid-show.
+/// holds does not cut a console off mid-show. The caller keeps it only while no other workspace
+/// asks for `port`.
 fn kept_for(
     id: WorkspaceId,
     port: OwnPort,

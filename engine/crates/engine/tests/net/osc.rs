@@ -2444,6 +2444,86 @@ async fn a_workspace_that_leaves_a_shared_port_no_longer_acts_on_messages_to_it(
     assert_eq!(f.control.inputs().len(), 4, "{:?}", f.control.inputs());
 }
 
+/// How many inputs one `/go` to `port` gives: it is sent, a `/version` sent after it is answered
+/// (so the GO was handled), then a start of cue 2 in workspace A on the app-wide port marks the
+/// end: every input before it is the port's.
+async fn inputs_of_one_go(f: &Fix, port: u16) -> usize {
+    let before = f.control.inputs().len();
+    let to = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+    for m in [msg("/go", vec![]), msg("/version", vec![])] {
+        f.udp
+            .send_to(&encode_message(&m).unwrap(), to)
+            .await
+            .unwrap();
+    }
+    while f.udp_recv().await.addr != "/reply/version" {}
+    f.udp_send(&msg(&format!("/workspace/{}/cue/2/start", ws_id()), vec![]))
+        .await;
+    let marker = ClientMessage::Transport {
+        id: RequestId(0),
+        action: TransportAction::Start { cue: id(2) },
+    };
+    let is_marker = |m: &ClientMessage| blank_ids(vec![m.clone()]) == vec![marker.clone()];
+    f.control
+        .wait_seen("the marking start on the app-wide port", |seen| {
+            seen.iter()
+                .filter(|m| is_input(m))
+                .skip(before)
+                .any(is_marker)
+        })
+        .await;
+    let after: Vec<ClientMessage> = f.control.inputs().into_iter().skip(before).collect();
+    after.iter().take_while(|m| !is_marker(m)).count()
+}
+
+/// A workspace whose move to a port another program holds failed keeps its old port only while
+/// no other workspace asks for it: once one does, a GO from that one's console fires only that
+/// one's show (REVIEW-C H1).
+#[tokio::test]
+async fn a_kept_old_port_is_given_up_once_another_workspace_asks_for_it() {
+    let ws = test_workspace();
+    let (a, b) = (ws.id, other_workspace().id);
+    let f = fixture(ws).await;
+    f.open_second().await;
+    let osc = f.server.osc_server().unwrap();
+    let port = osc_only(test_port(false).port);
+    let taken = test_port(true);
+    let held = osc_only(taken.port);
+    osc.sync_workspaces(&[(a, port)]);
+    osc.sync_workspaces(&[(a, held)]);
+    assert_eq!(osc.workspace_ports(a).map(|p| p.udp), Some(port.osc));
+    osc.sync_workspaces(&[(a, held), (b, port)]);
+    assert!(osc.workspace_state(b, port).open);
+    let a_state = osc.workspace_state(a, held);
+    assert!(
+        !a_state.open,
+        "A's page still says its port is in use: {a_state:?}"
+    );
+    assert!(osc.workspace_ports(a).is_none(), "A has no listener now");
+    assert_eq!(inputs_of_one_go(&f, port.osc).await, 1, "B's alone");
+    drop(taken);
+}
+
+/// Two workspaces share a port and one moves to a port another program holds: the other's
+/// console no longer reaches the one that moved (REVIEW-C H1).
+#[tokio::test]
+async fn a_workspace_that_moves_off_a_shared_port_to_a_held_one_is_not_reached_there() {
+    let ws = test_workspace();
+    let (a, b) = (ws.id, other_workspace().id);
+    let f = fixture(ws).await;
+    f.open_second().await;
+    let osc = f.server.osc_server().unwrap();
+    let port = osc_only(test_port(false).port);
+    let taken = test_port(true);
+    let held = osc_only(taken.port);
+    osc.sync_workspaces(&[(a, port), (b, port)]);
+    assert_eq!(inputs_of_one_go(&f, port.osc).await, 2, "both share it");
+    osc.sync_workspaces(&[(a, held), (b, port)]);
+    assert!(!osc.workspace_state(a, held).open);
+    assert_eq!(inputs_of_one_go(&f, port.osc).await, 1, "only B");
+    drop(taken);
+}
+
 /// Flow: an OSC client sets and reads a Wait or Fade cue's duration by number (a Load cue's
 /// load time has no OSC address, as in QLab 5). Each write reaches the engine, which announces the cue to `/updates` subscribers
 /// (what a remote's list redraws from) and to every client of the hub (the OSC copy the read
