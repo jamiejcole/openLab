@@ -19,6 +19,8 @@ final class PreferencesWindowController: NSWindowController, NSTabViewDelegate, 
         static let labelColumn: CGFloat = 110
         /// Where help text wraps; the window's least width leaves room for it beside the label column.
         static let helpWidth: CGFloat = 310
+        /// The least size the Audio tab's list needs. The window's least height is this or the General
+        /// tab's form, whichever is taller (`fitGeneralPage`).
         static let leastSize = NSSize(width: 500, height: 330)
     }
 
@@ -74,6 +76,7 @@ final class PreferencesWindowController: NSWindowController, NSTabViewDelegate, 
         tabs.delegate = self
         tabs.setAX(AX.preferencesTabs)
         window.contentView = tabs
+        fitGeneralPage(general)
         window.center()
         reload()
         window.delegate = self
@@ -232,6 +235,26 @@ final class PreferencesWindowController: NSWindowController, NSTabViewDelegate, 
             ),
         ])
         return Self.page(holding: grid)
+    }
+
+    /// Raises the window's least height until the General tab's form, with a line of refusal under the
+    /// autosave field, fits above the bottom margin: help text wraps at a fixed width, so the form's
+    /// height does not depend on the window's width. Without this a longer form is cut off at the
+    /// least size.
+    private func fitGeneralPage(_ item: NSTabViewItem) {
+        guard let window, let form = item.view?.subviews.first else { return }
+        let hidden = generalMessage.isHidden
+        let text = generalMessage.stringValue
+        generalMessage.stringValue = " "
+        generalMessage.isHidden = false
+        let formHeight = form.fittingSize.height
+        generalMessage.stringValue = text
+        generalMessage.isHidden = hidden
+        let chrome = tabs.frame.height - tabs.contentRect.height
+        let height = max(Layout.leastSize.height, (chrome + formHeight + 2 * Layout.inset).rounded(.up))
+        let least = NSSize(width: Layout.leastSize.width, height: height)
+        window.contentMinSize = least
+        window.setContentSize(least)
     }
 
     /// A tab's page with `content` pinned at the top left, inside the common margin.
