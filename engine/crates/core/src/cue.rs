@@ -747,7 +747,7 @@ pub struct CueLevels {
     pub gangs: Vec<Vec<u32>>,
     /// The level of each file channel (`input_db[i]` for channel `i`) going into the routing
     /// matrix, before its crosspoints. At most [`MAX_CHANNELS`]; a channel not listed is at 0 dB.
-    /// A Fade cue's crosspoints leave it alone. Absent in a file: none listed.
+    /// A Fade cue moves it only with its own `input_db`. Absent in a file: none listed.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub input_db: Vec<f64>,
     /// The cue's trim: a level applied after its levels and every Fade cue's change to them, so
@@ -806,6 +806,7 @@ impl CueKind {
                     levels.master_db.iter_mut().for_each(&mut set);
                     levels.output_db.iter_mut().flatten().for_each(&mut set);
                     levels.crosspoints.iter_mut().for_each(|c| set(&mut c.db));
+                    levels.input_db.iter_mut().flatten().for_each(&mut set);
                 }
                 // A patch's levels, whatever the cue target is.
                 patch_levels.each_mut(&mut set);
@@ -837,6 +838,12 @@ pub struct FadeLevels {
     /// `gangs` (QLab 5 manual p. 200). Absent in a file: none. Boxed so a cue's kind stays small.
     #[serde(default, skip_serializing_if = "<[Vec<u32>]>::is_empty")]
     pub gangs: Box<Vec<Vec<u32>>>,
+    /// The input level of each of the target's file channels (`input_db[i]` for channel `i`),
+    /// indexed as an Audio cue's `input_db`; `None` leaves that input alone. At most
+    /// [`MAX_CHANNELS`], each at most 0 dB. Moved only on the Fade's own target, never on the
+    /// cues inside a Group. Absent in a file: none. Boxed, as `gangs`.
+    #[serde(default, skip_serializing_if = "<[Option<f64>]>::is_empty")]
+    pub input_db: Box<Vec<Option<f64>>>,
 }
 
 /// How a Fade cue's levels are read for an Audio target (a Group target always moves by them).

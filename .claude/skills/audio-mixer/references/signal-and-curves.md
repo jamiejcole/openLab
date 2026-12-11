@@ -34,7 +34,7 @@ out[d]       = dev[d] * global_master(t)
 
 **Input levels and trims** (a cue's `input_db`, `trim_db`, `output_trim_db`)
 - `Input(i)` scales file channel `i` before every crosspoint of its row; `Trim` scales the whole voice after master, duck and stop fade; `CueOutputTrim(o)` scales output `o` after its `CueOutput` gain. Each is 1.0 at a start unless `VoiceStart::inputs`, `trim` or `output_trims` say otherwise, and at exactly 1.0 and not ramping it costs nothing.
-- No Fade cue moves them (the engine never sends one on a Fade's curve; a shaped ramp naming one moves it linearly). A paused voice's tails are heard through them at their frozen values.
+- No Fade cue moves a trim (a shaped ramp naming one moves it linearly, `GainTarget::is_plain`). A Fade cue moves an input level on its own curve as it moves a master (`Voice::own_shape` counts input levels as followers; the input stage and the kept tails read them through `fill_own` and `current_own`). A paused voice's tails are heard through them at their frozen values.
 - `CueOutputTrim(o)` never widens the voice. For an output past its width it is set at once (nothing is heard there), kept for a later widening, and reset to 1.0 by the slot's next start.
 
 **Duck and DuckCap** ("duck or boost others")
@@ -89,7 +89,7 @@ s(t) = 1 - f(1 - t)    if b < a    (falling)
 A Fade cue's curve (rising and falling shapes, audio domain; skill `cue-engine` `fade-levels.md`) reaches the mixer as `CommandKind::ShapedRamp(Box<ShapedRamp>)`: one voice, its gains with their targets, `frames` (> 0) and a `FadeShape` (fixed-size and `Copy`: up to 66 knots a side, the domain and the decibel floor).
 
 The engine sends a Fade cue ramp so (`voices::queued`, `mixer_shape`) unless its curve is a standard one, and merges those of one voice, sample, length and shape into one command (`ramps_together`).
-- The voice keeps the curve in one of its `VOICE_SHAPES` (4) slots (`Voice::own_shape`, preallocated at `Voice::new`, cleared at each start): the slot holding an equal curve, else one no gain's ramp follows (master, cue outputs, crosspoints scanned).
+- The voice keeps the curve in one of its `VOICE_SHAPES` (4) slots (`Voice::own_shape`, preallocated at `Voice::new`, cleared at each start): the slot holding an equal curve, else one no gain's ramp follows (master, cue outputs, crosspoints and input levels scanned).
   - Each gain ramps naming that slot (`Ramp::shape`); `Param::fill_own` and `current_own` evaluate it from the voice's slots, two exact evaluations per 64-frame knot interval (`FadeShape::fill`), the samples between by the same operations as `FadeShape::value`, so a value is a pure function of ramp and position whatever the block split.
   - With every slot followed, the gains ramp linearly and `Shared::shapeless_ramps` counts it; the engine logs a rise (`observe.rs`). A paused voice keeps its slots, so a resume follows the same curve.
 - `FadeShape::value` is openlab-core's `RampShape::gain` copied operation for operation; `core/tests/level_maths.rs` holds them equal to the bit and `engine/tests/control/real_audio.rs` holds the rendered sound to the core maths for every curve type and domain.

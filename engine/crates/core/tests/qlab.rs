@@ -1714,6 +1714,55 @@ fn fades_and_resets_aimed_at_a_patch_import_aimed_at_it() {
     );
 }
 
+/// A Fade's input levels (column 0 of its rows) import as its input levels, at most 0 dB; one
+/// past the 64th input is left out with a note.
+#[test]
+fn a_fades_input_levels_import_at_most_0_db() {
+    let file = one_list(|a| {
+        let cell = |a: &mut Archive, row: i64, gain: f64| {
+            a.object(
+                "LevelEntry",
+                &[
+                    ("row", V::Int(row)),
+                    ("column", V::Int(0)),
+                    ("endValue", V::Real(gain)),
+                    ("live", V::Bool(true)),
+                ],
+            )
+        };
+        let cells = [cell(a, 2, 0.5), cell(a, 3, 2.0), cell(a, 65, 0.5)];
+        let keys: Vec<(V, V)> = cells
+            .iter()
+            .enumerate()
+            .map(|(i, c)| (a.string(&format!("{i}")), *c))
+            .collect();
+        let entries = a.dict(&keys);
+        let fade = a.object("FadeFunction", &[("entries", entries)]);
+        let number = a.string("F1");
+        vec![qcue(
+            a,
+            "FadeCue",
+            "f1",
+            &[("number", number), ("fade", fade)],
+        )]
+    });
+    let import = read(&file).unwrap();
+    let CueKind::Fade { levels, .. } = &by_number(&import.workspace, "F1").kind else {
+        panic!()
+    };
+    assert_eq!(levels.input_db.len(), 3, "{levels:?}");
+    assert_eq!(levels.input_db[0], None);
+    assert!(levels.input_db[1].is_some_and(|db| (db + 6.0206).abs() < 1e-3));
+    assert_eq!(levels.input_db[2], Some(0.0), "never above 0 dB");
+    assert!(
+        import
+            .report
+            .notes
+            .iter()
+            .any(|n| n.number == "F1" && n.kind == QlabNoteKind::LevelDropped)
+    );
+}
+
 /// A Network cue as QLab saves one: the message text, the duration, the fade type, the rate,
 /// the values and whether they are floats.
 fn network_cue(a: &mut Archive, id: &str, text: &str, fields: &[(&str, V)]) -> V {

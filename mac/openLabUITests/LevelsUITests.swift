@@ -83,9 +83,12 @@ final class LevelsUITests: XCTestCase {
         open("Levels", in: app)
         let matrix = app.groups["fade-matrix"]
         XCTAssertTrue(matrix.waitForExistence(timeout: 5))
-        cell(matrix, row: 0, column: 1).click()  // cue output 2: not faded yet
+        // Cue output 2, not faded yet: a click turns it on, another turns it off (QLab 5 manual p. 200).
+        cell(matrix, row: 0, column: 1).click()
         let active = app.checkBoxes["fade-active"]
-        XCTAssertTrue(waitFor("value == 0", active), "this level is not faded yet")
+        XCTAssertTrue(waitFor("value == 1", active), "a click makes the Fade move this level")
+        cell(matrix, row: 0, column: 1).click()
+        XCTAssertTrue(waitFor("value == 0", active), "a second click stops it")
         var field = openCell(matrix, row: 0, column: 1, field: "fade-field", in: app)
         type("-20", into: field)
         XCTAssertTrue(waitFor("value == 1", active), "typing a level makes the Fade move it")

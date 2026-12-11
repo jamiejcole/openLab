@@ -1083,6 +1083,26 @@ extension PlayheadFlowTests {
         }
     }
 
+    /// #958 flow "Paste Levels": a Fade with input levels copied, Paste Cue Properties › Levels onto
+    /// another Fade: its input levels come too.
+    func testPasteLevels() async throws {
+        try await pasteWorkspace()
+        try await setLevels(fade) { $0.set(.input(1), db: -9) }
+        let added = await wc.editor.add(.fade, after: [fade])
+        let other = try XCTUnwrap(added)
+        await sync()
+        _ = await wc.editor.copySelection(of: [fade])
+        await selectAll([other])
+        try await chooseFromEditMenu()
+        let s = try XCTUnwrap(sheet)
+        try tick(.levels)
+        try userClick(s.applyButton)
+        await assertEventually("the other Fade takes the input levels") {
+            self.store.model?.cue(other)?.raw["kind"]?["levels"]?["input_db"]?.arrayValue?.map(\.doubleValue)
+                == [nil, -9]
+        }
+    }
+
     /// The previous set is what the last Apply sent, not that merged with older ticks of properties a
     /// different kind's sheet offered.
     func testPreviousSetIsNotMergedWithEarlierTicks() async throws {

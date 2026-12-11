@@ -136,7 +136,9 @@ impl CueEngine {
         let at = run.commit(cx.now.max(started));
         let base = cue.kind.levels();
         let outputs = level::cue_outputs(ws, &cue.kind);
-        for (param, gain) in level::fade_targets(&fade.levels, &cue.kind, outputs, Some(limits)) {
+        for (param, gain) in
+            level::fade_targets(&fade.levels, &cue.kind, outputs, Some(limits), true)
+        {
             let from = run
                 .levels
                 .get(&param)

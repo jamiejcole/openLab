@@ -60,8 +60,9 @@ fn example_older() -> Workspace {
             ..
         } = &mut cue.kind
         {
-            // A Fade's gangs are an optional key only the current example has.
+            // A Fade's gangs and input levels are optional keys only the current example has.
             levels.gangs.clear();
+            levels.input_db.clear();
             *curve = FadeCueCurve::like(FadeCurve::Logarithmic);
             **geometry = FadeGeometry::default();
             **path = FadePath::default();
@@ -1375,6 +1376,7 @@ fn fade_kind() -> impl Strategy<Value = CueKind> {
     )
         .prop_map(|(master_db, output_db, crosspoints)| FadeLevels {
             gangs: Box::default(),
+            input_db: Box::default(),
             master_db,
             output_db,
             crosspoints,

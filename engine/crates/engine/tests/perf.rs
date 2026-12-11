@@ -129,6 +129,7 @@ fn scaled_workspace(k: u128) -> openlab_core::Workspace {
                 curve: openlab_core::FadeCueCurve::like(FadeCurve::EqualPower),
                 levels: FadeLevels {
                     gangs: Box::default(),
+                    input_db: Box::default(),
                     master_db: Some(-12.0),
                     output_db: vec![],
                     crosspoints: vec![],

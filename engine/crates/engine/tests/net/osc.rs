@@ -2537,6 +2537,7 @@ async fn an_osc_client_sets_and_reads_a_duration_by_number() {
         curve: openlab_core::FadeCueCurve::like(openlab_core::FadeCurve::Linear),
         levels: openlab_core::FadeLevels {
             gangs: Box::default(),
+            input_db: Box::default(),
             master_db: Some(-6.0),
             output_db: vec![],
             crosspoints: vec![],
@@ -4400,6 +4401,7 @@ async fn an_osc_client_sets_and_reads_a_fades_path_smoothing() {
         curve: openlab_core::FadeCueCurve::like(openlab_core::FadeCurve::Linear),
         levels: openlab_core::FadeLevels {
             gangs: Box::default(),
+            input_db: Box::default(),
             master_db: Some(-6.0),
             output_db: vec![],
             crosspoints: vec![],

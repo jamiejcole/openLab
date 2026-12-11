@@ -28,7 +28,8 @@ pub enum LevelParam {
     Output(u32),
     /// The crosspoint from file channel `input` to cue output `output`.
     Crosspoint { input: u32, output: u32 },
-    /// File channel `n`'s level into the routing matrix (0-based). No Fade cue moves it.
+    /// File channel `n`'s level into the routing matrix (0-based). Only a Fade cue aimed at the
+    /// cue itself moves it, never one aimed at a Group around it.
     Input(u32),
     /// The cue's trim, after its levels and fades. No Fade cue moves it.
     Trim,
@@ -422,8 +423,17 @@ pub(super) fn model_gain(levels: &CueLevels, param: LevelParam, outputs: usize) 
                 None => Some(0.0),
             }
         }
+        // An input the levels do not list is at 0 dB.
+        LevelParam::Input(i) => (i < MAX_CHANNELS).then(|| {
+            let db = usize::try_from(i)
+                .ok()
+                .and_then(|i| levels.input_db.get(i))
+                .copied()
+                .unwrap_or(0.0);
+            db_to_gain(db)
+        }),
         // Not a Fade cue's to move.
-        LevelParam::Input(_) | LevelParam::Trim | LevelParam::OutputTrim(_) => None,
+        LevelParam::Trim | LevelParam::OutputTrim(_) => None,
         LevelParam::Picture(_) => None,
     }
 }
@@ -432,12 +442,13 @@ pub(super) fn model_gain(levels: &CueLevels, param: LevelParam, outputs: usize) 
 /// `(parameter, target gain)` for every set value that names a parameter the cue has and that is
 /// not muted. Outputs (and crosspoint outputs) beyond the cue's outputs, and crosspoint inputs of
 /// [`MAX_CHANNELS`] or more, are ignored; crosspoint inputs beyond the file's channels are ignored
-/// by the mixer.
+/// by the mixer. Input levels only when `inputs` (the Fade is aimed at this cue, not a Group).
 pub(super) fn fade_targets(
     fade: &FadeLevels,
     target: &CueKind,
     outputs: usize,
     limits: Option<LevelLimits>,
+    inputs: bool,
 ) -> Vec<(LevelParam, f32)> {
     let Some(levels) = target.levels() else {
         return Vec::new();
@@ -467,6 +478,13 @@ pub(super) fn fade_targets(
                 },
                 c.db,
             );
+        }
+    }
+    if inputs {
+        for (i, db) in fade.input_db.iter().enumerate() {
+            if let (Some(db), Ok(i)) = (db, u32::try_from(i)) {
+                add(LevelParam::Input(i), *db);
+            }
         }
     }
     out
@@ -591,13 +609,16 @@ mod tests {
                 },
             ]
         );
-        for param in [
-            LevelParam::Input(0),
-            LevelParam::Trim,
-            LevelParam::OutputTrim(1),
-        ] {
+        for param in [LevelParam::Trim, LevelParam::OutputTrim(1)] {
             assert_eq!(model_gain(&old, param, 2), None, "{param:?}");
         }
+        // A Fade moves an input level: from the listed one, else 0 dB; never one past 64.
+        assert_eq!(
+            model_gain(&old, LevelParam::Input(0), 2),
+            Some(db_to_gain(-6.0))
+        );
+        assert_eq!(model_gain(&old, LevelParam::Input(1), 2), Some(1.0));
+        assert_eq!(model_gain(&old, LevelParam::Input(MAX_CHANNELS), 2), None);
     }
 
     #[test]

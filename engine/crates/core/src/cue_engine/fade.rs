@@ -154,8 +154,14 @@ impl CueEngine {
                 continue;
             }
             let outputs = level::cue_outputs(ws, &c.kind);
-            let wanted =
-                level::fade_targets(levels, &c.kind, outputs, (!relative).then_some(limits));
+            // Input levels are the target's own: a Group's Fade moves none inside it.
+            let wanted = level::fade_targets(
+                levels,
+                &c.kind,
+                outputs,
+                (!relative).then_some(limits),
+                c.id == target,
+            );
             let before = self.state(c.id);
             let Some(Slot::Active(run)) = self.slots.get_mut(&c.id) else {
                 continue;

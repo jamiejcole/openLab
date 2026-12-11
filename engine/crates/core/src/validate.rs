@@ -2166,6 +2166,22 @@ impl Checker {
             self.level(id, "levels.crosspoints.db", &mut crosspoint.db);
         }
         self.gangs(id, &mut levels.gangs);
+        // An input level is never above 0 dB, as the box's own limit.
+        let extra = levels.input_db.len().saturating_sub(MAX_CHANNELS as usize);
+        levels.input_db.truncate(MAX_CHANNELS as usize);
+        self.count(id, "levels.input_db", extra);
+        for db in levels.input_db.iter_mut().flatten() {
+            self.level(id, "levels.input_db.db", db);
+            if *db > 0.0 {
+                *db = 0.0;
+                self.warn(
+                    id,
+                    IssueKind::InvalidLevel {
+                        field: "levels.input_db.db",
+                    },
+                );
+            }
+        }
         self.limits = limits;
     }
 

@@ -138,7 +138,7 @@ Modifiers: `shift`, `control`, `option` (alt), `command`; `function`, `numericPa
 | `duration` | `duration` | fades F1 (2) |
 | `mode` 0 / 1 | absolute / relative | fades F1, F2 |
 | `stopTargetWhenDone` | `stop_target_when_done` | fades F3 |
-| `fade.entries` (`FadeValueEntry`: `row`, `column`, `endValue` linear, `live`): only `live` ones | row 0 column 0 master; row 0 column n `output_db[n-1]`; row i column n crosspoint i-1 to n-1; row i column 0 (input level) dropped. A level QLab sets to −∞ is stored as no entry | fades F1 (−20), F2 (−6 relative), F3 (none), F4 (out 1 −10, 1→1 −3, 2→2 0) |
+| `fade.entries` (`FadeValueEntry`: `row`, `column`, `endValue` linear, `live`): only `live` ones | row 0 column 0 master; row 0 column n `output_db[n-1]`; row i column n crosspoint i-1 to n-1; row i column 0 `input_db[i-1]`, at most 0 dB (a row past 64 dropped, noted). A level QLab sets to −∞ is stored as no entry | fades F1 (−20), F2 (−6 relative), F3 (none), F4 (out 1 −10, 1→1 −3, 2→2 0); `a_fades_input_levels_import_at_most_0_db` |
 | `fade.shapes.upShape` / `downShape` | `curve.rising` / `curve.falling` | fades F5-F11 |
 | a shape's `type`: 0 custom, 1 S-curve, 2 parametric, 3 linear (none: S-curve) | `custom`, `s_curve`, `parametric`, `linear`; any other type (4 seen, which QLab's menu does not offer and draws as a straight rising line) is noted and the curve takes the default shapes | fades F5, F6, F7, F9, F8 (4): each seen in QLab's Curve tab menu |
 | a shape's `curveParameter` (none: 1) | `parameter` | fades F11 (2 on the rising shape) |

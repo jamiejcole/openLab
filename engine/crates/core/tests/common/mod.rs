@@ -141,6 +141,7 @@ pub fn fade(target: u128) -> CueKind {
         curve: Default::default(),
         levels: FadeLevels {
             gangs: Box::default(),
+            input_db: Box::default(),
             master_db: Some(SILENCE_DB),
             output_db: vec![],
             crosspoints: vec![],

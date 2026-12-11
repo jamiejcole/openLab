@@ -1,0 +1,82 @@
+{
+  "about": "#958 A Fade's input levels, light: with no target the main fader, outputs 1 and 2 and 64 rows of an input box and two crosspoints, scrolled to row 64; aimed at the two-channel Audio cue 1, one input box per input, off; -12 typed in input 1 (yellow, its number); a click on that box turns it off; Set Levels from Target turns both on at the cue's levels; Set All Silent turns all off. Compare with the inspector.fade.levels and inspector.fade-audio-target.levels shots.",
+  "show": "Targets",
+  "media": {
+    "media/a.wav": 30
+  },
+  "window": {
+    "width": 1400,
+    "height": 900
+  },
+  "appearance": "light",
+  "steps": [
+    {
+      "select": "3"
+    },
+    {
+      "tab": "fadeLevels"
+    },
+    {
+      "shot": "no-target"
+    },
+    {
+      "scroll": "fade-matrix",
+      "dy": -4000
+    },
+    {
+      "shot": "no-target-scrolled-to-64"
+    },
+    {
+      "tab": "basics"
+    },
+    {
+      "type": "inspector-target",
+      "text": "1"
+    },
+    {
+      "tab": "fadeLevels"
+    },
+    {
+      "shot": "audio-target-inputs-off"
+    },
+    {
+      "double_click": "fade-matrix",
+      "at": [
+        0.236,
+        0.717
+      ]
+    },
+    {
+      "type": "fade-field",
+      "text": "-12"
+    },
+    {
+      "shot": "input-1-at-minus-12"
+    },
+    {
+      "click": "fade-matrix",
+      "at": [
+        0.236,
+        0.717
+      ]
+    },
+    {
+      "advance": 0.1
+    },
+    {
+      "shot": "input-1-clicked-off"
+    },
+    {
+      "click": "fade-from-target"
+    },
+    {
+      "shot": "from-target"
+    },
+    {
+      "click": "fade-silent"
+    },
+    {
+      "shot": "all-silent"
+    }
+  ]
+}

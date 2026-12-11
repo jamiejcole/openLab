@@ -2801,6 +2801,343 @@ final class InspectorLevelsTests: XCTestCase {
         try assertInsideTheTab(p)
         _ = try renderView(vc.view)
     }
+
+    // MARK: A Fade's input levels (#958)
+
+    /// A click (or `count` clicks) on the box of `slot`, as the mouse gives it to the matrix.
+    private func click(_ m: LevelMatrixView, _ slot: LevelSet.Slot, count: Int = 1) throws {
+        let r = m.rect(of: slot)
+        let at = m.convert(NSPoint(x: r.midX, y: r.midY), to: nil)
+        for n in 1...count {
+            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                let e = try XCTUnwrap(
+                    NSEvent.mouseEvent(
+                        with: type, location: at, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
+                        context: nil, eventNumber: 0, clickCount: n, pressure: 1))
+                if type == .leftMouseDown { m.mouseDown(with: e) } else { m.mouseUp(with: e) }
+            }
+        }
+    }
+
+    /// A drag on the box of `slot` by `points` (up is louder).
+    private func dragBox(_ m: LevelMatrixView, _ slot: LevelSet.Slot, up points: CGFloat) throws {
+        let r = m.rect(of: slot)
+        let start = NSPoint(x: r.midX, y: r.midY)
+        let end = NSPoint(x: r.midX, y: r.midY + (m.isFlipped ? -points : points))
+        for (type, p) in [
+            (NSEvent.EventType.leftMouseDown, start), (.leftMouseDragged, end), (.leftMouseUp, end),
+        ] {
+            let e = try XCTUnwrap(
+                NSEvent.mouseEvent(
+                    with: type, location: m.convert(p, to: nil), modifierFlags: [], timestamp: 0,
+                    windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+            switch type {
+            case .leftMouseDown: m.mouseDown(with: e)
+            case .leftMouseDragged: m.mouseDragged(with: e)
+            default: m.mouseUp(with: e)
+            }
+        }
+    }
+
+    private func fadeInputs() -> JSONValue? { modelKind(Self.fade)?["levels"]?["input_db"] }
+
+    /// Whether the box of `slot` shows a number (an active Fade level does, an inactive one is empty).
+    private func showsNumber(_ m: LevelMatrixView, _ slot: LevelSet.Slot) throws -> Bool {
+        try inkedPixels(drawn(m), m.rect(of: slot).insetBy(dx: 4, dy: 4)) > 0
+    }
+
+    /// The demo show with the Intro cue's tone on cue outputs 100 (input 1, also heard on device
+    /// output 1) and 99 (input 2), the Fade aimed at it, half a second long, leaving it playing.
+    private func reopenForInputFade(tone: Double = 6, _ edit: @escaping (inout JSONValue) -> Void = { _ in })
+        async throws
+    {
+        try await reopenWithLevels(
+            ofCue: 0, patchOutputs: 128, patchCrosspoints: [Self.output100ToDevice1], tone: tone
+        ) {
+            $0.set("outputs", Self.outputs128())
+            $0.set("crosspoints", .array([Self.cross(0, 99, 0), Self.cross(1, 98, 0)]))
+            edit(&$0)
+        }
+        await aimFadeAtIntro()
+        // The demo Fade fades the main level; these Fades move input levels alone.
+        showCue(Self.fade)
+        let p = vc.fadeLevels
+        p.select(.master)
+        p.activeCheck.state = .off
+        fire(p.activeCheck)
+        await assertEventually { self.modelKind(Self.fade)?["levels"]?["master_db"]?.doubleValue == nil }
+    }
+
+    /// Runs the Intro cue, then the Fade: what its inputs 1 and 2 give their outputs after the Fade,
+    /// each over what it gave before.
+    private func inputsAfterTheFade() async throws -> (input1: Double, input2: Double) {
+        showCue(Self.intro)
+        showMeters(vc.audioLevels)
+        guard case .success = await store.transport(.start(cue: Self.intro)) else {
+            XCTFail("GO on the Audio cue was refused")
+            return (.nan, .nan)
+        }
+        let before1 = try await heard(Self.intro, channel: 99).meter
+        let before2 = try await heard(Self.intro, channel: 98).meter
+        XCTAssertGreaterThan(before1, 0.01, "the tone is heard")
+        guard case .success = await store.transport(.start(cue: Self.fade)) else {
+            XCTFail("GO on the Fade was refused")
+            return (.nan, .nan)
+        }
+        try await play(0.7)
+        let after1 = try await heard(Self.intro, channel: 99).meter
+        let after2 = try await heard(Self.intro, channel: 98).meter
+        return (Double(after1 / before1), Double(after2 / before2))
+    }
+
+    /// Flow "Input boxes for a target": a Fade of the two-channel Intro cue starts each crosspoint row
+    /// with its number and an input box, one row per input, all inactive.
+    func testInputBoxesForATarget() async throws {
+        showCue(Self.fade)
+        let p = vc.fadeLevels
+        let m = p.matrix
+        XCTAssertTrue(m.showsInputs)
+        XCTAssertEqual(m.inputs, 2, "one row per input of the target")
+        for i in 0..<2 {
+            XCTAssertEqual(p.levels?.isActive(.input(i)), false, "input \(i + 1) starts inactive")
+            XCTAssertFalse(try showsNumber(m, .input(i)), "an inactive box is empty")
+            let box = m.rect(of: .input(i))
+            let first = m.rect(of: .cross(input: i, output: 0))
+            XCTAssertLessThanOrEqual(box.maxX, first.minX, "left of the crosspoints")
+            XCTAssertEqual(box.midY, first.midY, "on its row")
+            XCTAssertEqual(m.slot(at: NSPoint(x: box.midX, y: box.midY)), .input(i))
+        }
+        XCTAssertNil(fadeInputs())
+    }
+
+    /// Flow "A typed input level fades": -12 typed in input 1's box draws it active; GO the Intro cue,
+    /// then the Fade: input 1 ends 12 dB down, input 2 as it was, and the Intro cue's own Levels tab
+    /// still shows its input levels at 0 dB.
+    func testATypedInputLevelFades() async throws {
+        try await reopenForInputFade()
+        showCue(Self.fade)
+        let p = vc.fadeLevels
+        typeInBox(p, .input(0), "-12")
+        await assertEventually { self.fadeInputs() == .array([.double(-12)]) }
+        XCTAssertEqual(p.levels?.isActive(.input(0)), true)
+        XCTAssertTrue(try showsNumber(p.matrix, .input(0)), "the box shows its level")
+        XCTAssertFalse(try showsNumber(p.matrix, .input(1)))
+        let (input1, input2) = try await inputsAfterTheFade()
+        XCTAssertEqual(input1, pow(10, -12.0 / 20), accuracy: 0.02, "input 1 faded to -12 dB")
+        XCTAssertEqual(input2, 1, accuracy: 0.02, "input 2 untouched")
+        XCTAssertEqual(store.cueStates[Self.intro]?.state, .running)
+        showCue(Self.intro)
+        XCTAssertEqual(vc.audioLevels.levels?.db(.input(0)), 0, "the cue's own input level stays")
+        XCTAssertNil(modelKind(Self.intro)?["levels"]?["input_db"])
+    }
+
+    /// Flow "Deactivate by clicking": a click on the active input 1 box, another box chosen, turns it
+    /// off; a click on input 2's turns it on at 0 dB; a double-click types without turning it on or
+    /// off (QLab 5 manual p. 200). Run, the Fade leaves input 1 alone.
+    func testDeactivateByClicking() async throws {
+        try await reopenForInputFade()
+        showCue(Self.fade)
+        let p = vc.fadeLevels
+        let m = p.matrix
+        let shipped = LevelMatrixView.clickWait
+        LevelMatrixView.clickWait = { 0 }
+        addTeardownBlock { @MainActor in LevelMatrixView.clickWait = shipped }
+        typeInBox(p, .input(0), "-12")
+        await assertEventually { self.fadeInputs() == .array([.double(-12)]) }
+        p.select(.output(0))
+        let edits = sent.count
+        try click(m, .input(0))
+        await assertEventually("the click turned it off") { self.fadeInputs() == nil }
+        XCTAssertEqual(p.selection, .input(0), "and chose it")
+        XCTAssertEqual(p.levels?.isActive(.input(0)), false)
+        XCTAssertFalse(try showsNumber(m, .input(0)), "drawn inactive")
+        XCTAssertEqual(sent.count, edits + 1, "one edit")
+        try click(m, .input(1))
+        await assertEventually("the click turned input 2 on") { self.fadeInputs() == .array([.null, .double(0)]) }
+        XCTAssertTrue(try showsNumber(m, .input(1)))
+        // A double-click types in the box, with no toggle.
+        try click(m, .input(0), count: 2)
+        XCTAssertFalse(p.levelField.isHidden, "the box opens for typing")
+        await settle()
+        XCTAssertEqual(sent.count, edits + 2, "the double-click toggled nothing")
+        window.makeFirstResponder(nil)
+        XCTAssertEqual(fadeInputs(), .array([.null, .double(0)]))
+        let (input1, input2) = try await inputsAfterTheFade()
+        XCTAssertEqual(input1, 1, accuracy: 0.02, "input 1 left alone")
+        XCTAssertEqual(input2, 1, accuracy: 0.02, "input 2 faded to where it was")
+    }
+
+    /// Flow "Never above 0 dB": +6 typed in an input box reads 0 dB; a drag up stops at 0 dB.
+    func testNeverAbove0dB() async throws {
+        showCue(Self.fade)
+        let p = vc.fadeLevels
+        typeInBox(p, .input(1), "+6")
+        await assertEventually { self.fadeInputs() == .array([.null, .double(0)]) }
+        XCTAssertEqual(p.levels?.db(.input(1)), 0)
+        try dragBox(p.matrix, .input(0), up: 80)
+        await assertEventually("a drag up from an input not yet on stays at 0") {
+            self.fadeInputs() == .array([.double(0), .double(0)])
+        }
+        try dragBox(p.matrix, .input(0), up: -40)
+        await assertEventually { self.fadeInputs()?.arrayValue?.first == .double(-10) }
+        try dragBox(p.matrix, .input(0), up: 200)
+        await assertEventually("a drag up stops at 0 dB") { self.fadeInputs()?.arrayValue?.first == .double(0) }
+    }
+
+    /// Flow "Set Levels from Target": the target's input 2 at -6 dB → Set Levels from Target makes
+    /// both input boxes active at the target's levels, the main and crosspoint levels as before.
+    func testSetLevelsFromTarget() async throws {
+        showCue(Self.intro)
+        typeInBox(vc.audioLevels, .input(1), "-6")
+        await assertEventually {
+            self.modelKind(Self.intro)?["levels"]?["input_db"] == .array([.double(0), .double(-6)])
+        }
+        showCue(Self.fade)
+        let p = vc.fadeLevels
+        fire(p.fromTargetButton)
+        await assertEventually { self.fadeInputs() == .array([.double(0), .double(-6)]) }
+        XCTAssertEqual(p.levels?.isActive(.input(0)), true)
+        XCTAssertEqual(p.levels?.db(.input(1)), -6)
+        XCTAssertTrue(try showsNumber(p.matrix, .input(1)))
+        let levels = modelKind(Self.fade)?["levels"]
+        XCTAssertEqual(levels?["master_db"], .double(0))
+        XCTAssertEqual(levels?["output_db"], .array([.double(0), .double(0)]))
+    }
+
+    /// Flow "Set All Silent Levels": no level of the Fade stays active, input boxes included.
+    func testSetAllSilentLevels() async throws {
+        showCue(Self.fade)
+        let p = vc.fadeLevels
+        typeInBox(p, .input(0), "-12")
+        await assertEventually { self.fadeInputs() == .array([.double(-12)]) }
+        fire(p.silentButton)
+        await assertEventually {
+            self.fadeInputs() == nil && self.modelKind(Self.fade)?["levels"]?["master_db"]?.doubleValue == nil
+        }
+        for slot in [LevelSet.Slot.master, .output(0), .input(0), .input(1), .cross(input: 0, output: 0)] {
+            XCTAssertEqual(p.levels?.isActive(slot), false, "\(slot)")
+        }
+    }
+
+    /// Flow "Relative fade": the Intro cue's input 1 at -3 dB, a relative Fade with input 1 at -6:
+    /// running it leaves input 1 at -9 dB, 6 dB down from where it was.
+    func testRelativeFade() async throws {
+        try await reopenForInputFade { $0.set("input_db", .array([.double(-3)])) }
+        guard
+            case .success = await store.send(
+                command: .setProperty(Self.fade, .kindFields(["mode": .string("relative")])))
+        else { return XCTFail("relative") }
+        showCue(Self.fade)
+        typeInBox(vc.fadeLevels, .input(0), "-6")
+        await assertEventually { self.fadeInputs() == .array([.double(-6)]) }
+        let (input1, input2) = try await inputsAfterTheFade()
+        XCTAssertEqual(input1, pow(10, -6.0 / 20), accuracy: 0.02, "-3 moved by -6 is -9")
+        XCTAssertEqual(input2, 1, accuracy: 0.02)
+        XCTAssertEqual(modelKind(Self.intro)?["levels"]?["input_db"], .array([.double(-3)]))
+    }
+
+    /// Flow "A looping target": the Intro cue loops a 0.2 s tone; the Fade's input fade (0.5 s) crosses
+    /// its seams and still ends where it was set, the cue playing on.
+    func testALoopingTarget() async throws {
+        try await reopenForInputFade(tone: 0.2)
+        guard
+            case .success = await store.send(
+                command: .setProperty(Self.intro, .kindFields(["last_slice_play_count": .int(0)])))
+        else { return XCTFail("loop") }
+        showCue(Self.fade)
+        typeInBox(vc.fadeLevels, .input(0), "-20")
+        await assertEventually { self.fadeInputs() == .array([.double(-20)]) }
+        let (input1, input2) = try await inputsAfterTheFade()
+        XCTAssertEqual(input1, pow(10, -20.0 / 20), accuracy: 0.01)
+        XCTAssertEqual(input2, 1, accuracy: 0.02)
+        XCTAssertEqual(store.cueStates[Self.intro]?.state, .running, "still looping")
+    }
+
+    /// Flow "Undo, save and reopen": undo removes a typed input level and redo puts it back; saved and
+    /// reopened, the Fade's input levels and which are active are as they were.
+    func testUndoSaveAndReopen() async throws {
+        showCue(Self.fade)
+        let p = vc.fadeLevels
+        typeInBox(p, .input(1), "-9")
+        await assertEventually { self.fadeInputs() == .array([.null, .double(-9)]) }
+        _ = await store.undo()
+        await assertEventually("undo") { self.fadeInputs() == nil }
+        XCTAssertEqual(p.levels?.isActive(.input(1)), false)
+        _ = await store.redo()
+        await assertEventually("redo") { self.fadeInputs() == .array([.null, .double(-9)]) }
+        guard case .success = await store.save() else { return XCTFail("save") }
+        // The saved show folder, copied, is opened as the show file it is.
+        let saved = URL(fileURLWithPath: try XCTUnwrap(store.document?.path))
+        let copy = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        addTeardownBlock { try? FileManager.default.removeItem(at: copy) }
+        try FileManager.default.copyItem(at: saved.deletingLastPathComponent(), to: copy)
+        var file = try XCTUnwrap(JSONValue.parse(try String(contentsOf: saved, encoding: .utf8)))
+        file["workspace"]?.set("id", .string(UUID().uuidString.lowercased()))
+        let path = copy.appendingPathComponent(saved.lastPathComponent)
+        try file.text().write(to: path, atomically: true, encoding: .utf8)
+        let engine = rig.testEngine
+        let doc = try await engine.open(path: path.path)
+        let reopened = Rig(engine: engine, workspace: doc)
+        let connected = await reopened.connect()
+        XCTAssertTrue(connected)
+        await assertEventually { reopened.store.model != nil }
+        rig.client.stop()
+        rig = reopened
+        store = reopened.store
+        vc = InspectorViewController(store: store)
+        window.contentView = vc.view
+        showCue(Self.fade)
+        XCTAssertEqual(fadeInputs(), .array([.null, .double(-9)]))
+        XCTAssertEqual(vc.fadeLevels.levels?.isActive(.input(0)), false)
+        XCTAssertEqual(vc.fadeLevels.levels?.db(.input(1)), -9)
+    }
+
+    /// Flow "No target": the main fader, outputs 1 and 2 and 64 numbered rows, each an input box and
+    /// two crosspoints; the matrix scrolls to row 64, whose box takes a level; Set Levels from Target
+    /// is off.
+    func testNoTarget() async throws {
+        guard case .success = await store.send(command: .setProperty(Self.fade, .target(nil))) else {
+            return XCTFail("no target")
+        }
+        await assertEventually { self.modelKind(Self.fade)?["target"]?.stringValue == nil }
+        showCue(Self.fade)
+        let p = vc.fadeLevels
+        let m = p.matrix
+        vc.view.layoutSubtreeIfNeeded()
+        XCTAssertTrue(m.showsInputs)
+        XCTAssertEqual(m.outputCount, 2)
+        XCTAssertEqual(m.inputs, 64)
+        XCTAssertFalse(p.fromTargetButton.isEnabled)
+        XCTAssertGreaterThan(p.board.frame.height, p.scroll.contentView.bounds.height, "the rows scroll")
+        try assertInsideTheTab(p)
+        m.scrollToVisible(m.rect(of: .input(63)))
+        XCTAssertEqual(shown(p, m.rect(of: .input(63)), of: m).size, m.rect(of: .input(63)).size, "row 64 shows")
+        XCTAssertEqual(p.levels?.isActive(.input(63)), false)
+        typeInBox(p, .input(63), "-3")
+        await assertEventually { self.fadeInputs()?.arrayValue?.count == 64 }
+        XCTAssertEqual(fadeInputs()?.arrayValue?.last, .double(-3))
+    }
+
+    /// Flow "A Group or patch target": no input boxes, the rows as before.
+    func testAGroupOrPatchTarget() async throws {
+        guard case .success = await store.send(command: .setProperty(Self.fade, .target(TestSnapshots.group))) else {
+            return XCTFail("group")
+        }
+        await assertEventually { self.modelKind(Self.fade)?["target"] == .string(TestSnapshots.group.raw) }
+        showCue(Self.fade)
+        XCTAssertFalse(vc.fadeLevels.matrix.showsInputs, "a Group's Fade")
+        XCTAssertGreaterThan(vc.fadeLevels.matrix.inputs, 0, "its rows are still there")
+        guard
+            case .success = await store.send(
+                command: .setProperty(
+                    Self.fade,
+                    .kindFields(["target_type": .string("patch"), "target_patch": .string(Self.patch.raw)])))
+        else { return XCTFail("patch") }
+        await assertEventually { self.modelKind(Self.fade)?["target_type"] == .string("patch") }
+        vc.setSelection([])
+        showCue(Self.fade)
+        XCTAssertFalse(vc.fadeLevels.matrix.showsInputs, "a patch's Fade")
+    }
 }
 
 /// #445: the Basics tab at the inspector's real height (240 pt) and at minimum and typical widths.

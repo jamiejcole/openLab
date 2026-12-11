@@ -3711,3 +3711,89 @@ fn a_fade_and_a_reset_are_aimed_at_a_patch_by_their_kind_fields_and_undone_in_on
         CommandError::PropertyNotApplicable(cue_id(1))
     );
 }
+
+/// A Fade's input levels (`levels.input_db`) are set by its kind fields, undone and saved as its
+/// other levels are; one above 0 dB or past the 64th input is refused on every path that makes
+/// the cue (the fields, the whole kind, add, paste), changing nothing.
+#[test]
+fn a_fades_input_levels_are_edited_saved_and_checked_on_every_path() {
+    let mut ws = workspace(vec![cue(1, audio()), cue(2, fade(1))]);
+    let mut history = History::default();
+    let inputs = |input_db: serde_json::Value| {
+        fields(serde_json::json!({ "levels": {
+            "master_db": null, "output_db": [], "crosspoints": [], "input_db": input_db
+        }}))
+    };
+    assert!(
+        history
+            .execute(&mut ws, set(2, inputs(serde_json::json!([-12.0, null]))))
+            .unwrap()
+    );
+    let input_db = |ws: &Workspace| match kind_of(ws, 2) {
+        CueKind::Fade { levels, .. } => *levels.input_db,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(input_db(&ws), vec![Some(-12.0), None]);
+    assert_clean(&ws);
+    let reloaded = load_show(&save_show(&ws).unwrap()).unwrap();
+    assert_eq!(reloaded.warnings, vec![]);
+    assert_eq!(input_db(&reloaded.workspace), vec![Some(-12.0), None]);
+    assert!(history.undo(&mut ws).unwrap());
+    assert_eq!(input_db(&ws), vec![]);
+    assert!(history.redo(&mut ws).unwrap());
+    assert_eq!(input_db(&ws), vec![Some(-12.0), None]);
+
+    let before = ws.clone();
+    for bad in [serde_json::json!([6.0]), serde_json::json!(vec![-3.0; 65])] {
+        assert!(
+            matches!(
+                refused(&mut ws, set(2, inputs(bad.clone()))),
+                CommandError::InvalidCue(_)
+            ),
+            "{bad}"
+        );
+    }
+    let mut loud = fade(1);
+    if let CueKind::Fade { levels, .. } = &mut loud {
+        *levels.input_db = vec![Some(6.0)];
+    }
+    let at = Position {
+        list: list_id(1),
+        parent: None,
+        index: 0,
+    };
+    assert!(matches!(
+        refused(
+            &mut ws,
+            set(
+                2,
+                CueProperty::Kind {
+                    value: loud.clone()
+                }
+            )
+        ),
+        CommandError::InvalidCue(_)
+    ));
+    assert!(matches!(
+        refused(
+            &mut ws,
+            Command::AddCue {
+                at: at.clone(),
+                cue: cue(20, loud.clone()),
+                auto_number: false,
+            }
+        ),
+        CommandError::InvalidCue(_)
+    ));
+    assert!(matches!(
+        refused(
+            &mut ws,
+            Command::Paste {
+                at,
+                cues: vec![cue(21, group(vec![cue(22, loud)]))],
+            }
+        ),
+        CommandError::InvalidCue(_)
+    ));
+    assert_eq!(ws, before);
+}

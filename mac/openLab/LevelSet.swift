@@ -100,6 +100,9 @@ struct LevelSet: Equatable {
     /// Each file channel's input level (`input_db`; an Audio or Video cue's), a channel not listed
     /// being at 0 dB.
     var inputs: [Double] = []
+    /// The input levels a Fade moves its target's to (its `input_db`): nil, or a channel not listed,
+    /// leaves that input alone. Never above 0 dB.
+    var fadeInputs: [Double?] = []
     /// Crosspoints read that this set cannot hold (beyond its bounds or not well formed): written
     /// back untouched, so an edit never loses routing the app does not show. Only "set all silent"
     /// and "set defaults", which replace the whole matrix, drop them.
@@ -120,6 +123,7 @@ struct LevelSet: Equatable {
         }
         if isFade {
             outputs = (levels["output_db"]?.arrayValue ?? []).map { Output(db: $0.doubleValue) }
+            fadeInputs = (levels["input_db"]?.arrayValue ?? []).prefix(Self.maxInputs).map { $0.doubleValue }
         } else {
             outputs = (levels["outputs"]?.arrayValue ?? []).map {
                 Output(db: $0["db"]?.doubleValue ?? LevelText.silence, mute: $0["mute"] == .bool(true))
@@ -210,6 +214,12 @@ struct LevelSet: Equatable {
             while given.last == 0 { given.removeLast() }
             // Left out when the cue never had any, so an edit elsewhere sends no key the engine drops.
             if !given.isEmpty || levels["input_db"] != nil { levels.set("input_db", .array(given.map(num))) }
+        } else {
+            var given = fadeInputs
+            while given.last == .some(nil) { given.removeLast() }
+            if !given.isEmpty || levels["input_db"] != nil {
+                levels.set("input_db", .array(given.map { $0.map(num) ?? .null }))
+            }
         }
         levels.set("master_db", master.map(num) ?? (isFade ? .null : num(LevelText.silence)))
         let points = crosspoints.keys.sorted().map { p -> JSONValue in
@@ -258,8 +268,11 @@ struct LevelSet: Equatable {
         return kind
     }
 
-    /// The highest file channel the routing mentions, plus one.
-    var inputExtent: Int { (crosspoints.keys.map(\.input).max() ?? -1) + 1 }
+    /// The highest file channel the routing (or a Fade's input levels) mentions, plus one.
+    var inputExtent: Int {
+        let fading = (fadeInputs.lastIndex { $0 != nil } ?? -1) + 1
+        return max((crosspoints.keys.map(\.input).max() ?? -1) + 1, fading)
+    }
     /// The highest cue output mentioned, plus one.
     var outputExtent: Int {
         max(outputs.count, (crosspoints.keys.map(\.output).max() ?? -1) + 1)
@@ -275,7 +288,8 @@ struct LevelSet: Equatable {
         case .cross(let i, let o):
             return crosspoints[Point(input: i, output: o)]?.db ?? (isFade ? nil : LevelText.silence)
         case .input(let i):
-            if isFade || isTrim { return nil }
+            if isTrim { return nil }
+            if isFade { return fadeInputs.indices.contains(i) ? fadeInputs[i] : nil }
             return inputs.indices.contains(i) ? inputs[i] : 0
         }
     }
@@ -337,7 +351,13 @@ struct LevelSet: Equatable {
                 crosspoints[p] = Cross(db: db, mute: crosspoints[p]?.mute ?? false)
             }
         case .input(let i):
-            guard !isFade, !isTrim, i >= 0, i < Self.maxInputs else { return }
+            guard !isTrim, i >= 0, i < Self.maxInputs else { return }
+            if isFade {
+                // A Fade's input level is never above 0 dB, whatever the limits allow.
+                while fadeInputs.count <= i { fadeInputs.append(nil) }
+                fadeInputs[i] = min(db, 0)
+                return
+            }
             while inputs.count <= i { inputs.append(0) }
             inputs[i] = db
         }
@@ -379,7 +399,7 @@ struct LevelSet: Equatable {
         case .master: master = nil
         case .output(let o): if outputs.indices.contains(o) { outputs[o].db = nil }
         case .cross(let i, let o): crosspoints[Point(input: i, output: o)] = nil
-        case .input: return
+        case .input(let i): if fadeInputs.indices.contains(i) { fadeInputs[i] = nil }
         }
     }
 
@@ -390,6 +410,7 @@ struct LevelSet: Equatable {
         if isFade {
             master = nil
             outputs = []
+            fadeInputs = []
         } else {
             master = LevelText.silence
             for o in outputs.indices { outputs[o].db = LevelText.silence }

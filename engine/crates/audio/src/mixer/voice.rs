@@ -755,6 +755,7 @@ impl Voice {
             std::iter::once(&self.master)
                 .chain(&self.cue_out)
                 .chain(&self.xp)
+                .chain(&self.in_gain)
                 .any(|p| p.shape().is_some_and(|s| usize::from(s) == i))
         };
         let free = (0..self.fade_shapes.len()).find(|&i| !followed(i))?;
@@ -790,8 +791,8 @@ impl Voice {
             else {
                 return;
             };
-            // `own_shape` only looks for slots that levels follow: a trim or input level never
-            // takes one.
+            // `own_shape` only looks for slots that levels and input levels follow: a trim
+            // never takes one.
             let shape = if target.is_plain() { None } else { shape };
             // A trim of an output the voice does not render yet is not heard: it is set at once
             // rather than held part way until a ramp widens the voice to it.

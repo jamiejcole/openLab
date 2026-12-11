@@ -515,6 +515,7 @@ fn a_fade_with_nothing_to_fade_is_broken_in_the_snapshot_and_go_skips_it() {
             curve: openlab_core::FadeCueCurve::like(FadeCurve::Linear),
             levels: FadeLevels {
                 gangs: Box::default(),
+                input_db: Box::default(),
                 master_db: None,
                 output_db: vec![None],
                 crosspoints: vec![],
