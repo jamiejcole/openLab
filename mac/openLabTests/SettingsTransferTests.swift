@@ -398,6 +398,11 @@ extension WorkspaceSettingsTests {
         let (rig, wc) = try await newWorkspace(on: e)
         let sc = wc.settingsWindow
         await sc.model.addNetworkPatch()
+        await assertEventually("a route") { !(rig.store.model?.routes.isEmpty ?? true) }
+        if rig.store.model?.routes.count == 1 {
+            let second = Command.addRoute(id: ModelID(uuid()), name: "Output 2", width: 1280, height: 720, index: 1)
+            guard case .success = await rig.store.send(command: second) else { return XCTFail("second route") }
+        }
         let window = try XCTUnwrap(sc.window)
         func x(_ view: NSView) -> CGFloat { view.convert(view.bounds, to: nil).minX }
         func check(_ page: String, grid: NSView, rows: [[NSView]], line: UInt = #line) {
@@ -423,7 +428,7 @@ extension WorkspaceSettingsTests {
         let routing = sc.videoRoutingPane
         check("videoRouting", grid: routing.grid, rows: routing.nameFields.indices.map { [routing.nameFields[$0]] })
         XCTAssertEqual(routing.handles, descendants(of: routing.grid), "the grip is the row's one handle")
-        XCTAssertGreaterThanOrEqual(routing.handles.count, 2)
+        guard routing.handles.count >= 2 else { return XCTFail("two routes: \(routing.handles.count)") }
         let order = routeNames(rig)
         let grip = routing.handles[1]
         // No patch to carry, so leaving the window starts no real drag session in the test.
@@ -446,6 +451,27 @@ extension WorkspaceSettingsTests {
         grip.mouseUp(with: try event(.leftMouseUp, above))
         await sc.edits.answered()
         XCTAssertEqual(routeNames(rig), order, "nothing moved")
+
+        // That copy let go back on its own page adds nothing; from elsewhere (a Finder file) it is taken.
+        let own = routing.handles[0]
+        XCTAssertTrue(own.window === window)
+        let item = try XCTUnwrap(own.pasteboardItem())
+        let board = NSPasteboard(name: NSPasteboard.Name("openlab-test-" + UUID().uuidString))
+        board.clearContents()
+        board.writeObjects([item])
+        let drop = try XCTUnwrap(sc.patchDrops[.route])
+        XCTAssertFalse(drop.takes(from: own), "no copy cursor over its own window")
+        XCTAssertFalse(drop.accept(board, from: own))
+        await sc.edits.answered()
+        XCTAssertEqual(routeNames(rig), order, "no duplicate route")
+        XCTAssertTrue(drop.takes(from: nil), "a drag from outside openLab is taken")
+        XCTAssertTrue(drop.takes(from: PatchGripView(kind: .route)), "a grip of another window is taken")
+
+        // The Video grips say they move the row too; the Audio and Network ones only copy.
+        XCTAssertEqual(own.toolTip, loc("settings.transfer.moveOrDragTip"))
+        XCTAssertEqual(stages.handles.first?.toolTip, loc("settings.transfer.moveOrDragTip"))
+        XCTAssertEqual(descendants(of: sc.patchGrid).first?.toolTip, loc("settings.transfer.dragTip"))
+        XCTAssertEqual(descendants(of: sc.networkGrid).first?.toolTip, loc("settings.transfer.dragTip"))
     }
 
     private func descendants(of view: NSView) -> [PatchGripView] {

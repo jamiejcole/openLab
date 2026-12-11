@@ -424,10 +424,29 @@ final class PatchDropView: NSView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
-    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation { .copy }
-    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation { .copy }
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        takes(from: sender.draggingSource) ? .copy : []
+    }
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        takes(from: sender.draggingSource) ? .copy : []
+    }
 
-    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool { accept(sender.draggingPasteboard) }
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        accept(sender.draggingPasteboard, from: sender.draggingSource)
+    }
+
+    /// A row's grip of this same window is never a copy here: a row dragged to reorder that strays out of the
+    /// window and comes back is let go with nothing added.
+    func takes(from source: Any?) -> Bool {
+        guard let grip = source as? PatchGripView else { return true }
+        return grip.window == nil || grip.window !== window
+    }
+
+    /// Takes the patch on `pasteboard` dragged from `source`; false for a grip of this same window.
+    @discardableResult
+    func accept(_ pasteboard: NSPasteboard, from source: Any?) -> Bool {
+        takes(from: source) && accept(pasteboard)
+    }
 
     /// Takes the patch on `pasteboard`; false when there is none, or it is not a readable patch of
     /// this page's kind (the reason goes to `onRefuse`).
