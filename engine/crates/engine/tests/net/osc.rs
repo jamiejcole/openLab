@@ -4966,3 +4966,60 @@ async fn osc_sets_a_network_cues_rate_and_refuses_one_out_of_range() {
     assert_eq!(real.read("1", "fps").await["data"], json!(60));
     real.stop();
 }
+
+/// While a copy is not ready, input is held and handled in order once it is in. A TCP peer that
+/// floods in that time must not hold tens of thousands of its messages ahead of a console's
+/// datagram: its held reads are capped, and the rest dropped and counted.
+#[tokio::test]
+async fn a_flooding_peers_held_input_is_capped_and_a_connect_is_not_behind_all_of_it() {
+    let f = fixture_held(with_passcode("sesame"), true, |c| {
+        c.max_input_age = Duration::from_secs(3600);
+    })
+    .await;
+    f.control
+        .wait_for("the first snapshot request", |c| c.snapshot_requests() == 1)
+        .await;
+    let frame = slip_encode(&encode_message(&msg("/cue/1/name", vec![])).unwrap());
+    let burst: Vec<u8> = frame
+        .iter()
+        .copied()
+        .cycle()
+        .take(frame.len() * 50)
+        .collect();
+    let mut flooders = Vec::new();
+    for _ in 0..4 {
+        let t = f.tcp().await;
+        let burst = burst.clone();
+        flooders.push(tokio::spawn(async move {
+            loop {
+                let mut rest = burst.as_slice();
+                while !rest.is_empty() {
+                    if t.stream.writable().await.is_err() {
+                        return;
+                    }
+                    match t.stream.try_write(rest) {
+                        Ok(n) => rest = &rest[n..],
+                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+                        Err(_) => return,
+                    }
+                }
+            }
+        }));
+    }
+    // Either the cap bites or the held list fills: the second is the fault.
+    f.wait_stats("the flood to be capped or fill the held list", |s| {
+        s.inputs_dropped > 0 || s.held_inputs >= MAX_HELD_INPUTS
+    })
+    .await;
+    let stats = f.stats();
+    assert!(
+        stats.inputs_dropped > 0 && stats.held_inputs < MAX_HELD_INPUTS,
+        "{stats:?}"
+    );
+    f.udp_send(&msg("/connect", vec![text("sesame")])).await;
+    f.control.release();
+    assert_eq!(body(&f.udp_recv().await)["status"], "ok");
+    for flooder in flooders {
+        flooder.abort();
+    }
+}

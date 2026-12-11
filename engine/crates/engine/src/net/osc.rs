@@ -72,6 +72,12 @@ pub const TAP_QUEUE: usize = 1024;
 /// Public so a test can fill it whatever its size.
 pub const MAX_HELD_INPUTS: usize = UDP_QUEUE + EVENT_QUEUE;
 const MAX_HELD_INPUT_BYTES: usize = 16 * 1024 * 1024;
+/// Bytes of input the actor holds for one TCP connection while a copy is not ready; a connection's
+/// reads past it are dropped and counted as `inputs_dropped`. Held input is handled in order
+/// once the copy is in, so a peer that floods while it waits would otherwise put every console's
+/// datagram behind tens of thousands of its messages. A connection's first held item is always
+/// kept, whatever its size (one frame may be 1 MiB).
+const MAX_HELD_BYTES_PER_PEER: usize = 64 * 1024;
 /// Broadcasts the actor holds for docs whose copy is not ready; more is a lag, as a full tap.
 const MAX_HELD_BROADCASTS: usize = TAP_QUEUE;
 /// Messages waiting to be written to one TCP connection.
@@ -1762,6 +1768,19 @@ impl Actor {
                 Event::TcpFrames { frames, .. } => frames.iter().map(Vec::len).sum(),
                 Event::TcpOpen { .. } | Event::TcpClosed { .. } => 0,
             };
+            if matches!(peer, Peer::Tcp { .. }) && bytes > 0 {
+                let held: usize = self
+                    .held_input
+                    .iter()
+                    .filter(|h| h.peer == peer)
+                    .map(|h| h.bytes)
+                    .sum();
+                if held > 0 && held.saturating_add(bytes) > MAX_HELD_BYTES_PER_PEER {
+                    self.listener.inputs_dropped += 1;
+                    self.publish();
+                    return;
+                }
+            }
             self.held_input_bytes = self.held_input_bytes.saturating_add(bytes);
             self.held_input.push_back(HeldInput {
                 peer,
