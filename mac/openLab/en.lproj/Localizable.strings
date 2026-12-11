@@ -872,7 +872,7 @@
 "settings.templates.intro" = "A new cue starts with the settings of its type's template below. Cues already made are not changed.";
 "settings.templates.reset" = "Reset Template";
 "settings.templates.reset.tip" = "Give this type its built-in settings again.";
-"inspector.template.notApplicable" = "(not applicable)";
+"inspector.template.notApplicable" = "n/a";
 "menu.tools.editTemplate" = "Edit Template for %@ Cues…";
 "menu.tools.editTemplate.none" = "Edit Cue Template…";
 "settings.page.oscControls" = "OSC";

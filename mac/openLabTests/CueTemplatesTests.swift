@@ -185,6 +185,11 @@ final class CueTemplatesTests: XCTestCase {
             XCTAssertFalse(number.isEnabled, "\(why): off")
             XCTAssertEqual(number.stringValue, "", why)
             XCTAssertEqual(number.placeholderString, loc("inspector.template.notApplicable"), "\(why): not applicable")
+            pane.view.layoutSubtreeIfNeeded()
+            let words = NSAttributedString(
+                string: number.placeholderString ?? "", attributes: [.font: number.font ?? .systemFont(ofSize: 13)])
+            let room = number.cell?.drawingRect(forBounds: number.bounds).width ?? 0
+            XCTAssertLessThanOrEqual(words.size().width, room, "\(why): the words fit the field whole")
             XCTAssertTrue(pane.inspector.popButton.isHidden, "\(why): no pop-out")
         }
         pane.select(.group)
