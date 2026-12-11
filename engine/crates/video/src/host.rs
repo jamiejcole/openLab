@@ -2583,12 +2583,27 @@ impl<P: Platform> Host<P> {
             .map(|[x, y]| [left + x * (right - left), top + y * (bottom - top)])
             .collect();
         all.extend_from_slice(points);
-        let colours = self.platform.probe(size, layers, guides, &all)?;
+        // Drawn again, at the same clock, when the draw failed: a CI virtual machine's
+        // paravirtual GPU reported a hang on one probe's command buffer mid-run, the machine's
+        // fault and not what the stage shows. Said in the answer's log line.
+        let mut redrawn = None;
+        let mut tries = 1;
+        let colours = loop {
+            match self.platform.probe(size, layers, guides, &all) {
+                Ok(colours) => break colours,
+                Err(why) if tries < PROBE_TRIES => {
+                    tries += 1;
+                    redrawn.get_or_insert(why);
+                }
+                Err(why) => return Err(why),
+            }
+        };
         let (code, asked) = colours.split_at(colours.len().min(crate::card::CELLS));
         Ok(Read {
             frame: crate::card::read_frame(code),
             colours: asked.to_vec(),
             code: code.to_vec(),
+            redrawn,
         })
     }
 
@@ -2757,7 +2772,14 @@ struct Read {
     frame: Option<u16>,
     colours: Vec<[u8; 4]>,
     code: Vec<[u8; 4]>,
+    /// Why an earlier try failed, when the probe had to be drawn again.
+    redrawn: Option<String>,
 }
+
+/// Test support: how many times a probe is drawn when the draw fails, before the failure is
+/// answered.
+#[cfg(feature = "test-support")]
+const PROBE_TRIES: u32 = 3;
 
 /// Test support: a probe's frame and colours. A probe that could not be drawn, or that read no
 /// frame with cue pictures loaded (`loaded`, of which `due` were drawn at the clock), is said
@@ -2771,11 +2793,21 @@ fn probe_answer(
     (clock, rate): (u64, u32),
     out: &mut Vec<FromStage>,
 ) -> (Option<u16>, Vec<[u8; 4]>) {
+    if let Ok(Read {
+        redrawn: Some(why), ..
+    }) = &read
+    {
+        out.push(FromStage::Log {
+            level: LinkLevel::Warn,
+            message: short(format!("probe drawn again: {why}")),
+        });
+    }
     match read {
         Ok(Read {
             frame: None,
             colours,
             code,
+            ..
         }) if loaded > 0 => {
             let cells: Vec<String> = code
                 .iter()
@@ -3091,6 +3123,8 @@ pub(crate) mod tests {
         /// The display whose window stands back, as last told.
         stood_back: Option<String>,
         fail: bool,
+        /// So many probes fail to draw (as a GPU fault would) before they draw again.
+        fail_probes: u32,
         /// Each frame is skipped (no drawable), the window staying up.
         skip: bool,
         /// Presents asked for, drawn or not.
@@ -3187,6 +3221,10 @@ pub(crate) mod tests {
         ) -> Result<Vec<[u8; 4]>, String> {
             if self.fail {
                 return Err("no GPU".into());
+            }
+            if self.fail_probes > 0 {
+                self.fail_probes -= 1;
+                return Err("the GPU failed the probe".into());
             }
             Ok(vec![[0, 0, 0, 255]; p.len()])
         }
@@ -3721,7 +3759,8 @@ pub(crate) mod tests {
     }
 
     /// A probe that reads no frame with a picture loaded, or that cannot be drawn, says so in
-    /// the log, so a test that finds nothing on its stage shows why.
+    /// the log, so a test that finds nothing on its stage shows why; one whose draw failed is
+    /// drawn again (twice at most) and says so too.
     #[cfg(feature = "test-support")]
     #[test]
     fn a_probe_that_reads_nothing_says_why() {
@@ -3743,7 +3782,7 @@ pub(crate) mod tests {
             "{said:?}"
         );
         h.platform_mut().fail = true;
-        let out = send(&mut h, probe);
+        let out = send(&mut h, probe.clone());
         assert!(
             matches!(logs(&out).as_slice(), [(LinkLevel::Warn, m)] if m == "probe not drawn: no GPU"),
             "{out:?}"
@@ -3752,6 +3791,28 @@ pub(crate) mod tests {
             out.iter()
                 .any(|m| matches!(m, FromStage::Probed { frame: None, .. })),
             "still answered: {out:?}"
+        );
+        // A draw the GPU fails is drawn again, at the same clock, and said; past the tries it
+        // is not drawn.
+        h.platform_mut().fail = false;
+        h.platform_mut().fail_probes = PROBE_TRIES - 1;
+        let out = send(&mut h, probe.clone());
+        assert!(
+            matches!(logs(&out).first(), Some((LinkLevel::Warn, m))
+                if m == "probe drawn again: the GPU failed the probe"),
+            "{out:?}"
+        );
+        assert!(
+            out.iter()
+                .any(|m| matches!(m, FromStage::Probed { colours, .. } if colours.len() == 1)),
+            "drawn: {out:?}"
+        );
+        h.platform_mut().fail_probes = PROBE_TRIES;
+        let out = send(&mut h, probe);
+        assert!(
+            matches!(logs(&out).as_slice(), [(LinkLevel::Warn, m)]
+                if m == "probe not drawn: the GPU failed the probe"),
+            "{out:?}"
         );
     }
 
@@ -4878,6 +4939,7 @@ pub(crate) mod tests {
             menu_bar: None,
             stood_back: None,
             fail: false,
+            fail_probes: 0,
             skip: false,
             presents: 0,
             closes: 0,
