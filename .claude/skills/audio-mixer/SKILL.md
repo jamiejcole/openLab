@@ -129,7 +129,8 @@ If the event queue is full, `UnderrunEnded` is sent again each block until taken
 - **Edge cases.**
   - A voice paused on its start sample (nothing heard) gets no tail and no fade-in; it plays as if started on R.
   - A resume during the tail (R < P+D) crossfades: the rest of the tail keeps playing while frame P fades in, so for a few ms two nearby stretches overlap.
-  - The resume copies the rest of the tail into the voice's kept-tail buffer (`xbuf`, D frames per channel) at the declick gain and integrated fade envelope its own frames have. From then on it is added to the voice's input one frame per sample and shares only the gains that move (master, duck, stop fade, cue outputs, crosspoints). On those samples the voice's own envelope multiplies its input instead of its gain.
+  - The resume copies the rest of the tail into the voice's kept-tail buffer (`xbuf`, D frames per channel) at the declick gain and integrated fade envelope its own frames have.
+  - From then on the kept tail is added to the voice's input one frame per sample and shares only the gains that move and the trims (master, duck, stop fade, Trim, each input level `Input(i)`, cue outputs, each output trim `CueOutputTrim(o)`, crosspoints). On those samples the voice's own envelope multiplies its input instead of its gain.
   - Any number of pauses and resumes inside one tail: each resume adds the tail it cuts short to the kept-tail buffer, and a pause leaves the buffer playing (at the frozen gains) beside its new tail. No tail is ever cut, so the output steps by no more than the declick slopes of the tails sounding together (tested on a steady signal: one slope, 1/D, for a single tail).
   - Pause and resume on the same sample before any tail played change nothing audible.
   - Still a cut, by design: a `StopVoice` without a fade on a playing voice, kept tails included.
