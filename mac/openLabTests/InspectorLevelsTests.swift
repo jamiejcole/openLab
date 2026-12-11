@@ -2573,6 +2573,29 @@ final class InspectorLevelsTests: XCTestCase {
         XCTAssertEqual(p.faders[0].doubleValue, 0)
     }
 
+    /// A playing cue's Trim tab with an output's box selected → its main fader pressed and moved, as a mouse
+    /// drag drives it (gesture begun by the press, the slider's action per move, ended on release) → the
+    /// main trim follows the fader, its box shows it and it is selected; the levels are not touched.
+    func testPressingAndMovingAPlayingCuesMainTrimFaderSetsTheMainTrim() async throws {
+        showTrim(Self.intro)
+        let p = vc.trimLevels
+        guard case .success = await store.transport(.start(cue: Self.intro)) else { return XCTFail("start") }
+        p.select(.output(0))
+        let main = p.faders[0]
+        XCTAssertEqual(main.maxValue, 12, "up to +12 dB")
+        main.onGestureBegin?()
+        for v in [3.0, 5.5, 7.25] {
+            main.doubleValue = v
+            fire(main)
+        }
+        main.onGestureEnd?()
+        await assertEventually("the engine has the main trim") { self.trims(Self.intro).main == .double(7.3) }
+        XCTAssertEqual(p.selection, .master, "the pressed fader's box is selected")
+        XCTAssertEqual(p.levelField.stringValue, "7.3")
+        XCTAssertEqual(main.doubleValue, 7.3, accuracy: 0.001)
+        XCTAssertNil(trims(Self.intro).outputs, "no output trim moved")
+    }
+
     /// Flow: a playing cue, main trim at 0 → -12 typed into an output's trim → that output's meter
     /// drops by 12 dB within the next update and the other output's is unchanged.
     func testMinus12TypedIntoAPlayingCuesOutputTrimDropsThatOutputsMeterBy12AndLeavesTheOther() async throws {
