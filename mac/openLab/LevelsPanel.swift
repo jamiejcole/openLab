@@ -227,8 +227,8 @@ final class LevelsPanel: NSObject, NSTextFieldDelegate {
             if on { self?.beginGesture() } else { self?.endGesture() }
         }
         matrix.onType = { [weak self] slot in self?.beginTyping(slot) }
-        // A Fade's chosen level is turned on or off by a click on its box (QLab 5 manual p. 200).
-        if isFade { matrix.onClickChosen = { [weak self] slot in self?.toggleActive(slot) } }
+        // A click on a Fade's level box turns that level on or off (QLab 5 manual p. 200).
+        if isFade { matrix.onSingleClick = { [weak self] slot in self?.toggleActive(slot) } }
 
         board.addSubview(matrix)
         board.addSubview(levelField)
@@ -606,7 +606,7 @@ final class LevelsPanel: NSObject, NSTextFieldDelegate {
 
     @objc private func activeToggled() { setActive(selection, activeCheck.state == .on) }
 
-    /// A click on a Fade's chosen level box: it is turned off if the Fade moves it, else on.
+    /// A click on a Fade's level box: it is turned off if the Fade moves it, else on.
     func toggleActive(_ slot: LevelSet.Slot) {
         guard isFade, !isLocked, !gangMode, isValid(slot), let levels else { return }
         setActive(slot, !levels.isActive(slot))

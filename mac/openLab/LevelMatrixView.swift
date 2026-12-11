@@ -76,14 +76,14 @@ final class LevelMatrixView: NSView {
     var onPress: ((Bool) -> Void)?
     /// A level was double-clicked, or Return pressed on the chosen one: type in it.
     var onType: ((LevelSet.Slot) -> Void)?
-    /// A single click on the level already chosen (a Fade's: turn it on or off). Told once the
-    /// double-click time has passed with no second click, so a double-click only types.
-    var onClickChosen: ((LevelSet.Slot) -> Void)?
-    /// How long a click on the chosen level waits for a second click: the system's double-click time.
+    /// A single click on a level (a Fade's: turn it on or off). Told once the double-click time has
+    /// passed with no second click, so a double-click only types.
+    var onSingleClick: ((LevelSet.Slot) -> Void)?
+    /// How long a single click on a level waits for a second click: the system's double-click time.
     static var clickWait: () -> TimeInterval = { NSEvent.doubleClickInterval }
     private var pendingClick: DispatchWorkItem?
-    /// The press began on the level that was already chosen.
-    private var pressOnChosen = false
+    /// The press is a single click (not the second of a double-click).
+    private var singlePress = false
 
     private var dragStartY: CGFloat = 0
     private var dragStartDb = 0.0
@@ -327,7 +327,7 @@ final class LevelMatrixView: NSView {
         pendingClick?.cancel()
         pendingClick = nil
         guard let s = dragSlot else { return }
-        pressOnChosen = s == selection && event.clickCount == 1
+        singlePress = event.clickCount == 1
         selection = s
         onSelect?(s)
         if event.clickCount == 2, !isLocked {
@@ -382,7 +382,7 @@ final class LevelMatrixView: NSView {
         if let box = item.representedObject as? SlotBox { onMute?(box.slot) }
     }
 
-    /// Forgets a click on the chosen level that is waiting out the double-click time.
+    /// Forgets a single click on a level that is waiting out the double-click time.
     func cancelPendingClick() {
         pendingClick?.cancel()
         pendingClick = nil
@@ -390,7 +390,7 @@ final class LevelMatrixView: NSView {
 
     override func mouseUp(with event: NSEvent) {
         if dragging { onDragEnd?() }
-        if !dragging, pressOnChosen, !isLocked, !gangMode, let s = dragSlot, let onClick = onClickChosen {
+        if !dragging, singlePress, !isLocked, !gangMode, let s = dragSlot, let onClick = onSingleClick {
             let work = DispatchWorkItem { [weak self] in
                 self?.pendingClick = nil
                 onClick(s)
@@ -398,7 +398,7 @@ final class LevelMatrixView: NSView {
             pendingClick = work
             DispatchQueue.main.asyncAfter(deadline: .now() + Self.clickWait(), execute: work)
         }
-        pressOnChosen = false
+        singlePress = false
         dragging = false
         dragSlot = nil
         onPress?(false)

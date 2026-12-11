@@ -2873,11 +2873,17 @@ final class InspectorLevelsTests: XCTestCase {
     private func inputsAfterTheFade() async throws -> (input1: Double, input2: Double) {
         showCue(Self.intro)
         showMeters(vc.audioLevels)
-        guard case .success = await store.transport(.start(cue: Self.intro)) else { throw XCTSkip("start") }
+        guard case .success = await store.transport(.start(cue: Self.intro)) else {
+            XCTFail("GO on the Audio cue was refused")
+            return (.nan, .nan)
+        }
         let before1 = try await heard(Self.intro, channel: 99).meter
         let before2 = try await heard(Self.intro, channel: 98).meter
         XCTAssertGreaterThan(before1, 0.01, "the tone is heard")
-        guard case .success = await store.transport(.start(cue: Self.fade)) else { throw XCTSkip("fade") }
+        guard case .success = await store.transport(.start(cue: Self.fade)) else {
+            XCTFail("GO on the Fade was refused")
+            return (.nan, .nan)
+        }
         try await play(0.7)
         let after1 = try await heard(Self.intro, channel: 99).meter
         let after2 = try await heard(Self.intro, channel: 98).meter
@@ -2925,9 +2931,11 @@ final class InspectorLevelsTests: XCTestCase {
         XCTAssertNil(modelKind(Self.intro)?["levels"]?["input_db"])
     }
 
-    /// Flow "Deactivate by clicking": a click on the chosen, active input 1 box turns it off; a click
-    /// on another box only chooses it, and a double-click types without turning it on or off.
+    /// Flow "Deactivate by clicking": a click on the active input 1 box, another box chosen, turns it
+    /// off; a click on input 2's turns it on at 0 dB; a double-click types without turning it on or
+    /// off (QLab 5 manual p. 200). Run, the Fade leaves input 1 alone.
     func testDeactivateByClicking() async throws {
+        try await reopenForInputFade()
         showCue(Self.fade)
         let p = vc.fadeLevels
         let m = p.matrix
@@ -2936,27 +2944,27 @@ final class InspectorLevelsTests: XCTestCase {
         addTeardownBlock { @MainActor in LevelMatrixView.clickWait = shipped }
         typeInBox(p, .input(0), "-12")
         await assertEventually { self.fadeInputs() == .array([.double(-12)]) }
-        p.select(.input(0))
+        p.select(.output(0))
         let edits = sent.count
         try click(m, .input(0))
         await assertEventually("the click turned it off") { self.fadeInputs() == nil }
+        XCTAssertEqual(p.selection, .input(0), "and chose it")
         XCTAssertEqual(p.levels?.isActive(.input(0)), false)
         XCTAssertFalse(try showsNumber(m, .input(0)), "drawn inactive")
         XCTAssertEqual(sent.count, edits + 1, "one edit")
-        // A click on another box chooses it and changes nothing.
         try click(m, .input(1))
-        XCTAssertEqual(p.selection, .input(1))
-        await settle()
-        XCTAssertEqual(sent.count, edits + 1)
-        XCTAssertEqual(p.levels?.isActive(.input(1)), false)
-        // A double-click on the chosen box types in it, with no toggle.
-        try click(m, .input(1), count: 2)
+        await assertEventually("the click turned input 2 on") { self.fadeInputs() == .array([.null, .double(0)]) }
+        XCTAssertTrue(try showsNumber(m, .input(1)))
+        // A double-click types in the box, with no toggle.
+        try click(m, .input(0), count: 2)
         XCTAssertFalse(p.levelField.isHidden, "the box opens for typing")
         await settle()
-        XCTAssertEqual(sent.count, edits + 1, "the double-click toggled nothing")
+        XCTAssertEqual(sent.count, edits + 2, "the double-click toggled nothing")
         window.makeFirstResponder(nil)
-        // The Fade, run, leaves input 1 alone: it moves no input level at all.
-        XCTAssertNil(fadeInputs())
+        XCTAssertEqual(fadeInputs(), .array([.null, .double(0)]))
+        let (input1, input2) = try await inputsAfterTheFade()
+        XCTAssertEqual(input1, 1, accuracy: 0.02, "input 1 left alone")
+        XCTAssertEqual(input2, 1, accuracy: 0.02, "input 2 faded to where it was")
     }
 
     /// Flow "Never above 0 dB": +6 typed in an input box reads 0 dB; a drag up stops at 0 dB.

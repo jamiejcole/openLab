@@ -556,6 +556,53 @@ fn an_input_level_follows_a_fade_cues_own_curve() {
     assert_eq!(ctl.shapeless_ramps(), 0);
 }
 
+/// Paused in the middle of a shaped ramp of input 1, a voice's pause tail goes on from the level
+/// the Fade's own curve had reached: no step where the tail starts.
+#[test]
+fn a_voice_paused_while_a_fade_moves_its_input_level_has_no_step_into_its_tail() {
+    let (mut ctl, mut r) = setup(config(2));
+    let stereo: Vec<f32> = (0..6000).flat_map(|_| [1.0, 0.25]).collect();
+    let mut v = VoiceStart::new(VoiceId(1), source(&stereo), 2, 2);
+    for (i, o) in [(0, 0), (1, 1)] {
+        v.set_crosspoint(i, o, 1.0);
+    }
+    send_start(&mut ctl, 0, v);
+    let side = |a: f64, m: f64, b: f64| {
+        ShapeSide::new(ShapeKind::Linear, 1.0, &[0.0, 0.5, 1.0], &[a, m, b]).unwrap()
+    };
+    let shape = FadeShape::new(
+        ShapeDomain::Linear,
+        -60.0,
+        side(0.0, 0.1, 1.0),
+        side(1.0, 0.1, 0.0),
+    );
+    ctl.send(
+        1000,
+        CommandKind::ShapedRamp(Box::new(ShapedRamp {
+            voice: VoiceId(1),
+            gains: vec![(GainTarget::Input(0), 0.25)].into(),
+            frames: 2000,
+            shape,
+        })),
+    );
+    ctl.send(2000, CommandKind::PauseVoice { voice: VoiceId(1) });
+    let mut out = vec![0.0; 2 * 4000];
+    no_alloc(|| r.render_into(&mut out, &[128]));
+    let left = channel(&out, 2, 0);
+    let at_pause = shape.value(1.0, 0.25, 1000, 2000);
+    assert!(
+        (left[1999] - at_pause).abs() < 1e-3,
+        "on the curve at the pause: {} vs {at_pause}",
+        left[1999]
+    );
+    assert!(max_step(&left[1500..2500]) < 0.01, "a step into the tail");
+    assert!(
+        left[2500..].iter().all(|s| *s == 0.0),
+        "silent once the tail ends"
+    );
+    assert_eq!(ctl.shapeless_ramps(), 0);
+}
+
 /// A trim for a cue output past the voice's width does not widen it (nothing plays there), and
 /// the next voice of the slot starts with that trim back at unity.
 #[test]

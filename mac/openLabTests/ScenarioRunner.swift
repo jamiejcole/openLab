@@ -679,7 +679,7 @@ final class ScenarioRunner {
     private var prefs: PreferencesWindowController?
     /// What new meter views asked before the run (restored when it ends).
     private var shippedCovered: ((NSWindow, Bool) -> Bool)?
-    /// How long a click on a chosen level box waited before the run (restored when it ends).
+    /// How long a click on a level box waited before the run (restored when it ends).
     private var shippedClickWait: (() -> TimeInterval)?
 
     private func start() async throws {
@@ -687,7 +687,7 @@ final class ScenarioRunner {
         MeterView.countsWindowsOffScreen = true
         shippedCovered = MeterView.defaultWindowIsCovered
         MeterView.defaultWindowIsCovered = { _, _ in false }
-        // Device time moves faster than the clock: a click on a chosen level box acts at once, not
+        // Device time moves faster than the clock: a click on a Fade's level box acts at once, not
         // after the double-click time.
         shippedClickWait = LevelMatrixView.clickWait
         LevelMatrixView.clickWait = { 0 }
