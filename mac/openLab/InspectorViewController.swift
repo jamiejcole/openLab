@@ -180,6 +180,8 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
     let networkFadePopup = NSPopUpButton()
     let networkRatePopup = NSPopUpButton()
     let networkDurationField = NSTextField()
+    /// Under the message: says where a 1D or 2D fade puts its values while the message has no place for them.
+    let networkTokenHint = NSTextField(wrappingLabelWithString: "")
     var networkRateItems: [Int] = []
     var networkPatchIDs: [ModelID?] = []
     var networkPatchNames: [String] = []

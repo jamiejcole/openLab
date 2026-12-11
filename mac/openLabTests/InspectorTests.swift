@@ -1486,9 +1486,19 @@ final class NetworkInspectorTests: XCTestCase {
         await assertEventually { self.inspector.networkRatePopup.isEnabled }
         choose(inspector.networkRatePopup, String(format: loc("inspector.network.rate"), 120))
         await assertEventually("the cue holds the rate") { self.kind?["fps"]?.doubleValue == 120 }
+        XCTAssertTrue(inspector.networkTokenHint.isHidden, "no fade: no help line")
         choose(inspector.networkFadePopup, loc("inspector.network.fade1d"))
         await assertEventually("the cue holds the fade") { self.kind?["fade_type"]?.stringValue == "fade_1d" }
         await assertEventually("shown broken") { self.isBroken(self.net) }
+        await assertEventually("the help line says where the value goes") {
+            !self.inspector.networkTokenHint.isHidden
+                && self.inspector.networkTokenHint.stringValue == loc("inspector.network.tokenHint1d")
+        }
+        inspector.view.window?.contentView?.layoutSubtreeIfNeeded()
+        let hint = inspector.networkTokenHint.convert(inspector.networkTokenHint.bounds, to: nil)
+        let message = inspector.networkMessageField.convert(inspector.networkMessageField.bounds, to: nil)
+        XCTAssertLessThanOrEqual(hint.maxY, message.minY + 1, "under the message")
+        XCTAssertGreaterThan(hint.height, 0)
         try go()
         let silent = try await quiet()
         XCTAssertTrue(silent, "a broken cue sends nothing")
@@ -1497,6 +1507,14 @@ final class NetworkInspectorTests: XCTestCase {
         await assertEventually { self.inspector.cue?.id == self.net }
         try await setMessageAndWait("/x #v#")
         await assertEventually("whole again") { !self.isBroken(self.net) }
+        XCTAssertTrue(inspector.networkTokenHint.isHidden, "the token given: no help line")
+        // A 2D fade wants both of its tokens; one is not enough.
+        choose(inspector.networkFadePopup, loc("inspector.network.fade2d"))
+        await assertEventually { self.inspector.networkTokenHint.stringValue == loc("inspector.network.tokenHint2d") }
+        try await setMessageAndWait("/x #x#")
+        XCTAssertFalse(inspector.networkTokenHint.isHidden, "#y# still missing")
+        try await setMessageAndWait("/x #x# #y#")
+        await assertEventually("both given") { self.inspector.networkTokenHint.isHidden }
     }
 
     func testShowModeLocksTheSettings() async throws {

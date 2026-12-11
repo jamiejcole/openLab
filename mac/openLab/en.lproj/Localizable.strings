@@ -1475,6 +1475,8 @@
 "inspector.network.fade2d" = "2D fade";
 "inspector.network.at" = "at";
 "inspector.network.rate" = "%d fps";
+"inspector.network.tokenHint1d" = "A 1D fade sends its value in place of #v#: put #v# in the address or an argument where the value goes.";
+"inspector.network.tokenHint2d" = "A 2D fade sends its values in place of #x# and #y#: put both in the address or the arguments where they go.";
 "inspector.devamp.startNext" = "Start next cue";
 "inspector.devamp.stopTarget" = "Stop target when its slice ends";
 "inspector.devampMode" = "Leaves";
