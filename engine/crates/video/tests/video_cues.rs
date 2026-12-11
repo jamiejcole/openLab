@@ -9280,8 +9280,12 @@ fn a_paced_movies_sound_moved_to_another_device_stays_with_its_picture() {
         }
     };
     // The sound on `name` against the cue's elapsed time on the sample its progress is next
-    // counted at; returns the picture's distance from the audio clock.
+    // counted at; returns the picture's distance from the audio clock. The stage host is
+    // caught up first (a probe is answered after every line before it): the stand-in devices
+    // run the show faster than real time without waiting for it, and on a loaded machine it
+    // fell seconds of show behind, its reports then telling where the picture was seconds ago.
     let with_picture = |s: &mut show::device::DeviceShow, name: &str, dev: &str, what: &str| {
+        device_shown(s);
         s.take_outbound();
         for _ in 0..8 {
             s.step();

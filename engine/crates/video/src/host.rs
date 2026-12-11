@@ -550,27 +550,55 @@ struct Pic {
 const MAX_RAMPS: usize = 8;
 
 /// A paced play from sample `at`: it keeps the display it was paced by, and its anchor when the
-/// play is from the same sample (a plan sent again) or from the sample it last told the engine
-/// (the engine following it), so the picture moves on unbroken; any other play is anchored
-/// where the engine's clock reaches it.
+/// play is from the same sample (a plan sent again: what was told stays told) or from a sample
+/// it told the engine (the engine following that report), so the picture moves on unbroken; any
+/// other play is anchored where the engine's clock reaches it.
+///
+/// The engine answers a report with a play from its sample only after a round trip, and a
+/// stage host that fell behind (its main thread held, its input backed up) may have told
+/// another since, which the engine drops as of a play it has replaced: so a play is matched
+/// against every report still kept, not only the last, and what the picture moved since that
+/// report (in the later ones too) is told again of the new play at once.
 fn repace(was: Option<Pace>, at: u64) -> Pace {
     let Some(was) = was else {
         return Pace::default();
     };
-    let anchor = match (was.anchor, was.told) {
-        (Some((a, d)), _) if a == at => Some((a, d)),
-        (_, Some((t, d))) if t == at => Some((t, d)),
-        _ => None,
-    };
+    if let Some((a, d)) = was.anchor.filter(|(a, _)| *a == at) {
+        return Pace {
+            anchor: Some((a, d)),
+            ..was
+        };
+    }
+    let told = (was.told.iter().rev()).find(|t| t.at == at);
+    let anchor = told.map(|t| (t.at, t.display));
+    // Of the new play: where the picture was from it as last followed, less what that report
+    // told (which the new play takes).
+    let off = told.map_or(0.0, |t| was.off - t.off);
     Pace {
         display: was.display,
         period: was.period,
         anchor,
-        told: None,
+        told: Vec::new(),
         told_off: 0.0,
-        off: 0.0,
+        off,
         seen: if anchor.is_some() { was.seen } else { None },
     }
+}
+
+/// Most reports a paced picture keeps for the play the engine sends back from one: a stage host
+/// tells one at most every [`PACE_STEP`] of drift, so these span seconds of a display's clock
+/// far from the engine's, past any round trip that still follows it.
+const MAX_TOLD: usize = 16;
+
+/// A position told the engine (`FromStage::Paced`), kept for the play the engine sends back.
+#[derive(Clone, Copy, Debug)]
+struct Told {
+    /// The report's sample (`at`), which the engine's play following it is dated.
+    at: u64,
+    /// The display's clock that puts the told position on that sample.
+    display: f64,
+    /// The picture's distance from the engine's clock it told (`Pace::told_off` then).
+    off: f64,
 }
 
 impl Pic {
@@ -801,9 +829,9 @@ struct Pace {
     /// Its run's `at` and the display's clock then: its plan moves on by the display's clock
     /// from there.
     anchor: Option<(u64, f64)>,
-    /// A position told the engine: its sample and the display's clock that puts the told
-    /// position there, for the play the engine sends back from that sample.
-    told: Option<(u64, f64)>,
+    /// The positions told the engine of this play, oldest first (at most [`MAX_TOLD`]), for
+    /// the play the engine sends back from one's sample.
+    told: Vec<Told>,
     /// How far (seconds) the picture was from the engine's clock when last told (`PACE_STEP`).
     told_off: f64,
     /// That distance as followed (smoothed on a real display, `PACE_SMOOTHING`).
@@ -1854,7 +1882,14 @@ impl<P: Platform> Host<P> {
             let told = into + (clock.saturating_sub(at) as f64) / rate_f + pace.off;
             let actual = into + (own as f64 - at as f64) / rate_f;
             let since = signed_since(clock, seen) as f64 / rate_f;
-            pace.told = Some((clock, d - (actual - told) + since));
+            if pace.told.len() >= MAX_TOLD {
+                pace.told.remove(0);
+            }
+            pace.told.push(Told {
+                at: clock,
+                display: d - (actual - told) + since,
+                off: pace.off,
+            });
             if told.is_finite() && told >= 0.0 {
                 out.push(FromStage::Paced {
                     picture: id,
@@ -3424,6 +3459,57 @@ pub(crate) mod tests {
         assert!((at - 10.0).abs() < 1e-9, "{at}");
         let (_, at) = refresh(&mut h, "D", 59.1, 10100);
         assert!((at - 12.0).abs() < 1e-9, "{at}");
+    }
+
+    /// A stage host behind the engine tells a second report before it reads the engine's play
+    /// following the first (which the engine then drops as of a play it replaced): that play
+    /// still moves the picture on unbroken from the first report, and what the picture moved
+    /// since (the second's) is told again of the new play at once. So is a plan sent again from
+    /// the play's own sample in between (a devamp), which keeps what was told.
+    #[test]
+    fn a_play_following_an_earlier_report_than_the_last_goes_on_unbroken_and_the_rest_is_told_again()
+     {
+        let mut h = paced_host(Some("D"));
+        refresh(&mut h, "D", 50.0, 1000);
+        refresh(&mut h, "D", 52.0, 3000);
+        let (out, _) = refresh(&mut h, "D", 54.0, 4998);
+        assert!(
+            matches!(
+                paced_news(&out).as_slice(),
+                [FromStage::Paced {
+                    from: 1000,
+                    at: 4998,
+                    ..
+                }]
+            ),
+            "{out:?}"
+        );
+        // The plan sent again from the play's sample, as a devamp does.
+        send(&mut h, paced_play(7, 1000, 0.0));
+        let (out, at) = refresh(&mut h, "D", 58.0, 8996);
+        assert!((at - 8.0).abs() < 1e-9, "{at}");
+        assert!(
+            matches!(
+                paced_news(&out).as_slice(),
+                [FromStage::Paced {
+                    from: 1000,
+                    at: 8996,
+                    ..
+                }]
+            ),
+            "{out:?}"
+        );
+        // Only now the engine's play following the first report: where the picture is (the
+        // second report's place) is told of it as it is taken.
+        let out = send(&mut h, paced_play(7, 4998, 4.0));
+        assert!(
+            matches!(paced_news(&out).as_slice(), [FromStage::Paced { from: 4998, at: 8996, into, .. }]
+                if (into - 8.0).abs() < 1e-9),
+            "{out:?}"
+        );
+        let (out, at) = refresh(&mut h, "D", 58.0, 9000);
+        assert!((at - 8.004).abs() < 1e-9, "unbroken: {at}");
+        assert_eq!(paced_news(&out), vec![]);
     }
 
     /// A paced picture whose display gives no refresh clock, or is unplugged, or stops
