@@ -897,9 +897,12 @@ fn audio_levels_crosspoints_gangs_trims_slices_and_loops_map_to_db() {
     assert_eq!(levels.outputs[0].db, -3.0);
     // QLab stores no cell for -inf.
     assert_eq!(levels.outputs[1].db, SILENCE_DB);
-    // A trim of 0.5 (about -6 dB) folds into its output's level.
-    assert_eq!(levels.outputs[3].db, -6.021);
-    // Input 1's level (-1.5 dB) folds into its crosspoints.
+    // A trim of 0.5 (about -6 dB) on output 4 is that output's trim; its level stays its own.
+    assert_eq!(levels.outputs[3].db, 0.0);
+    assert_eq!(levels.output_trim_db, vec![0.0, 0.0, 0.0, -6.021]);
+    assert_eq!(levels.trim_db, 0.0);
+    // Input 1's level (-1.5 dB) is its input level; its crosspoints keep their own.
+    assert_eq!(levels.input_db, vec![-1.5]);
     let xp = |i: u32, o: u32| {
         levels
             .crosspoints
@@ -907,8 +910,8 @@ fn audio_levels_crosspoints_gangs_trims_slices_and_loops_map_to_db() {
             .find(|c| c.input == i && c.output == o)
             .map(|c| c.db)
     };
-    assert_eq!(xp(0, 0), Some(-1.5));
-    assert_eq!(xp(0, 1), Some(-13.5));
+    assert_eq!(xp(0, 0), Some(0.0));
+    assert_eq!(xp(0, 1), Some(-12.0));
     assert_eq!(xp(1, 0), None);
     assert_eq!(xp(1, 1), Some(0.0));
     assert_eq!(levels.gangs, vec![vec![0, 2]]);
@@ -919,7 +922,10 @@ fn audio_levels_crosspoints_gangs_trims_slices_and_loops_map_to_db() {
         .filter(|n| n.number == "1")
         .map(|n| n.kind)
         .collect();
-    assert!(kinds.contains(&QlabNoteKind::LevelFolded));
+    assert!(
+        !kinds.contains(&QlabNoteKind::LevelFolded),
+        "nothing is folded: {kinds:?}"
+    );
 
     let CueKind::Audio {
         start_time,
@@ -1295,6 +1301,101 @@ fn i6_a_cue_has_its_hotkey_ticked_only_when_the_qlab_cue_has_one() {
     let off = triggers("off");
     assert_eq!(off.hotkey.as_ref().map(|k| k.key.as_str()), Some("a"));
     assert!(!off.hotkey_enabled);
+}
+
+/// An Audio cue's trims (QLab 5's Trim tab, manual pp. 183-184) come in as its trims and its
+/// input levels as its input levels, apart from its levels; a trim on a crosspoint, which openLab
+/// has none of, folds into it with a note, and an input QLab stores no cell for is silent.
+#[test]
+fn an_audio_cues_trims_and_input_levels_import_as_its_own() {
+    let mut top = Archive::new();
+    let device = top.dict_str(&[("outputChannels", V::Int(4))]);
+    let pid = top.string("P");
+    let p = top.object(
+        "AudioOutputPatch",
+        &[
+            ("uniqueID", pid),
+            ("cueOutputChannels", V::Int(3)),
+            ("deviceDescription", device),
+        ],
+    );
+    let patches = top.array(&[p]);
+    let audio = top.dict_str(&[("audioOutputPatches", patches)]);
+    let settings = top.dict_str(&[("Audio", audio)]);
+    let mut a = Archive::new();
+    let knob = |a: &mut Archive, row: i64, column: i64, level: f64, trim: f64| {
+        a.object(
+            "AudioLevelKnobs",
+            &[
+                ("row", V::Int(row)),
+                ("column", V::Int(column)),
+                ("initialLevel", V::Real(level)),
+                ("trimLevel", V::Real(trim)),
+            ],
+        )
+    };
+    let knobs = [
+        knob(&mut a, 0, 0, 0.5, 0.25),
+        knob(&mut a, 0, 1, 1.0, 1.0),
+        knob(&mut a, 0, 2, 1.0, 0.5),
+        knob(&mut a, 1, 0, 0.5, 1.0),
+        knob(&mut a, 1, 1, 1.0, 1.0),
+        knob(&mut a, 2, 0, 1.0, 1.0),
+        knob(&mut a, 2, 2, 1.0, 0.5),
+        knob(&mut a, 3, 3, 1.0, 1.0),
+    ];
+    let keys: Vec<(V, V)> = knobs
+        .iter()
+        .enumerate()
+        .map(|(i, k)| (a.string(&format!("{i}")), *k))
+        .collect();
+    let entries = a.dict(&keys);
+    let matrix = a.object("AudioLevelMatrix", &[("entries", entries)]);
+    let (number, patch_id) = (a.string("1"), a.string("P"));
+    let cue = qcue(
+        &mut a,
+        "AudioCue",
+        "a1",
+        &[
+            ("number", number),
+            ("audioOutputPatchID", patch_id),
+            ("levels", matrix),
+        ],
+    );
+    let file = qlab_file("trims", top, Some(settings), a, vec![("Main", vec![cue])]);
+    let import = read(&file).unwrap();
+    let CueKind::Audio { levels, .. } = &by_number(&import.workspace, "1").kind else {
+        panic!()
+    };
+    let db = |g: f64| (20.0 * g.log10() * 1000.0).round() / 1000.0;
+    assert_eq!(levels.master_db, db(0.5));
+    assert_eq!(levels.trim_db, db(0.25));
+    let outs: Vec<f64> = levels.outputs.iter().map(|o| o.db).collect();
+    assert_eq!(outs, vec![0.0, 0.0, SILENCE_DB]);
+    assert_eq!(levels.output_trim_db, vec![0.0, db(0.5)]);
+    // Input 3 has a crosspoint but no input cell: silent, as QLab's matrix leaves it.
+    assert_eq!(levels.input_db, vec![db(0.5), 0.0, SILENCE_DB]);
+    let xp = |i: u32, o: u32| {
+        levels
+            .crosspoints
+            .iter()
+            .find(|c| c.input == i && c.output == o)
+            .map(|c| c.db)
+    };
+    assert_eq!(xp(0, 0), Some(0.0));
+    assert_eq!(xp(1, 1), Some(db(0.5)), "a crosspoint's trim folds into it");
+    assert_eq!(xp(2, 2), Some(0.0));
+    let folded = import
+        .report
+        .notes
+        .iter()
+        .filter(|n| n.number == "1" && n.kind == QlabNoteKind::LevelFolded)
+        .count();
+    assert_eq!(folded, 1);
+    let ws = load_show(&save_show(&import.workspace).unwrap())
+        .unwrap()
+        .workspace;
+    assert_eq!(ws, import.workspace, "saves and loads back unchanged");
 }
 
 #[test]

@@ -1405,7 +1405,9 @@ impl Converter<'_, '_> {
 
     /// An Audio cue's level matrix: row 0 column 0 is the master, row 0 column n cue output n,
     /// row i column 0 input i's level, row i column n the crosspoint from input i to output n.
-    /// A cell QLab does not store is silent. Trims and input levels fold into the levels.
+    /// A cell QLab does not store is silent. The trims of the master and the cue outputs (QLab's
+    /// Trim tab) are the cue's trims; a trim QLab keeps on an input or a crosspoint, which openLab
+    /// has none of, folds into that cell's level.
     fn levels(
         &mut self,
         f: &Fields<'_>,
@@ -1413,57 +1415,65 @@ impl Converter<'_, '_> {
         outputs: u32,
     ) -> Result<CueLevels, QlabError> {
         let matrix = Matrix::read(self.ar, f.get("levels"), MAX_CHANNELS, MAX_CUE_OUTPUTS)?;
-        if matrix.trimmed {
-            self.note(
-                Some(common),
-                QlabNoteKind::LevelFolded,
-                "Its trims were folded into its levels.",
-            );
-        }
         let outputs = outputs.min(MAX_CUE_OUTPUTS);
+        let mut output_trim_db: Vec<f64> = (1..=outputs).map(|n| matrix.trim_db(0, n)).collect();
+        while output_trim_db.last() == Some(&0.0) {
+            output_trim_db.pop();
+        }
         let mut levels = CueLevels {
-            master_db: matrix.db(0, 0),
+            master_db: matrix.level_db(0, 0),
             outputs: (1..=outputs)
                 .map(|n| CueOutput {
-                    db: matrix.db(0, n),
+                    db: matrix.level_db(0, n),
                     mute: false,
                 })
                 .collect(),
             crosspoints: Vec::new(),
             gangs: Vec::new(),
             input_db: Vec::new(),
-            trim_db: 0.0,
-            output_trim_db: Vec::new(),
+            trim_db: matrix.trim_db(0, 0),
+            output_trim_db,
         };
         let mut folded = false;
+        let mut inputs = 0;
         for input in 1..=MAX_INPUT_ROWS.min(MAX_CHANNELS) {
-            let input_gain = matrix.gain(input, 0);
+            folded |= matrix.trimmed_at(input, 0);
             for output in 1..=outputs {
                 let gain = matrix.gain(input, output);
                 if gain <= 0.0 {
                     continue;
                 }
-                folded |= input_gain != 1.0 && input_gain > 0.0;
-                if input_gain > 0.0 {
-                    levels.crosspoints.push(Crosspoint {
-                        input: input - 1,
-                        output: output - 1,
-                        db: gain_db(gain * input_gain),
-                        mute: false,
-                    });
-                }
+                folded |= matrix.trimmed_at(input, output);
+                inputs = input;
+                levels.crosspoints.push(Crosspoint {
+                    input: input - 1,
+                    output: output - 1,
+                    db: gain_db(gain),
+                    mute: false,
+                });
             }
+            if matrix.stored(input, 0) {
+                inputs = inputs.max(input);
+            }
+        }
+        // Each input up to the last one that is routed or set; one QLab stores no cell for is
+        // silent, as every cell it leaves out is.
+        levels.input_db = (1..=inputs).map(|i| gain_db(matrix.gain(i, 0))).collect();
+        while levels.input_db.last() == Some(&0.0) {
+            levels.input_db.pop();
         }
         if folded {
             self.note(
                 Some(common),
                 QlabNoteKind::LevelFolded,
-                "Its input levels were folded into its crosspoints.",
+                "Its trims of inputs or crosspoints were folded into their levels.",
             );
         }
         self.ar.keep(
             levels.outputs.len() * std::mem::size_of::<CueOutput>()
-                + levels.crosspoints.len() * std::mem::size_of::<Crosspoint>(),
+                + levels.crosspoints.len() * std::mem::size_of::<Crosspoint>()
+                + (levels.input_db.len() + levels.output_trim_db.len())
+                    * std::mem::size_of::<f64>(),
         )?;
         let mut dropped_gang = false;
         for (_, cells) in matrix.gangs {
@@ -1990,11 +2000,10 @@ impl Converter<'_, '_> {
 /// The QLab network patch type that sends OSC messages.
 const OSC_DEVICE: &str = "com.figure53.oscmessage";
 
-/// A QLab level matrix (`AudioLevelMatrix`), as linear gains times trims.
+/// A QLab level matrix (`AudioLevelMatrix`): each cell's linear level and its trim.
 struct Matrix {
-    cells: HashMap<(u32, u32), f64>,
+    cells: HashMap<(u32, u32), (f64, f64)>,
     gangs: HashMap<String, Vec<(u32, u32)>>,
-    trimmed: bool,
 }
 
 impl Matrix {
@@ -2008,7 +2017,6 @@ impl Matrix {
         let mut matrix = Self {
             cells: HashMap::new(),
             gangs: HashMap::new(),
-            trimmed: false,
         };
         let Some(fields) = ar.fields(value.unwrap_or(Value::Null))? else {
             return Ok(matrix);
@@ -2028,8 +2036,7 @@ impl Matrix {
             }
             let level = ar.number(e.get("initialLevel"))?.unwrap_or(0.0).max(0.0);
             let trim = ar.number(e.get("trimLevel"))?.unwrap_or(1.0).max(0.0);
-            matrix.trimmed |= trim != 1.0 && level > 0.0;
-            matrix.cells.insert((row, col), level * trim);
+            matrix.cells.insert((row, col), (level, trim));
             if let Some(gang) = ar.string(e.get("gang"))?.filter(|g| !g.is_empty()) {
                 matrix.gangs.entry(gang).or_default().push((row, col));
             }
@@ -2040,13 +2047,38 @@ impl Matrix {
         Ok(matrix)
     }
 
-    /// The linear gain at a cell; 0 (silent) where QLab stores none.
+    /// The linear gain at a cell, its trim applied; 0 (silent) where QLab stores none.
     fn gain(&self, row: u32, col: u32) -> f64 {
-        self.cells.get(&(row, col)).copied().unwrap_or(0.0)
+        self.cells
+            .get(&(row, col))
+            .map_or(0.0, |(level, trim)| level * trim)
     }
 
     fn db(&self, row: u32, col: u32) -> f64 {
         gain_db(self.gain(row, col))
+    }
+
+    /// The level at a cell without its trim, in dB; silent where QLab stores none.
+    fn level_db(&self, row: u32, col: u32) -> f64 {
+        gain_db(self.cells.get(&(row, col)).map_or(0.0, |(level, _)| *level))
+    }
+
+    /// The trim at a cell in dB; 0 dB where QLab stores none.
+    fn trim_db(&self, row: u32, col: u32) -> f64 {
+        self.cells
+            .get(&(row, col))
+            .map_or(0.0, |(_, trim)| gain_db(*trim))
+    }
+
+    /// Whether a sounding cell has a trim other than unity.
+    fn trimmed_at(&self, row: u32, col: u32) -> bool {
+        self.cells
+            .get(&(row, col))
+            .is_some_and(|(level, trim)| *trim != 1.0 && *level > 0.0)
+    }
+
+    fn stored(&self, row: u32, col: u32) -> bool {
+        self.cells.contains_key(&(row, col))
     }
 }
 
