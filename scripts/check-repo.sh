@@ -489,7 +489,7 @@ wedged_report() { # samples in the driver; samples waiting on WindowServer: seve
     printf '  Thread 0x2 Thread name "com.apple.NSEventThread"\n'
     printf "$wait" '*' "$5"
   fi
-  printf 'Process: WindowServer [2]\nNum samples: 9 (1-9)\n  Thread 0x3 Thread name "ws_main_thread"\n  *%s AppleParavirtDevice::createObjectInternal 1-9\n' "$1"
+  printf 'Process: WindowServer [2]\nNum samples: 9 (1-9)\n  Thread 0x3 Thread name "ws_main_thread"\n  *%s %s 1-9\n' "$1" "${6:-AppleParavirtDevice::createObjectInternal}"
 }
 wedged_classifier() {
   local d out timeout other
@@ -527,6 +527,10 @@ wedged_classifier() {
   scripts/run-mac-tests.sh --classify "$d/hung.json" "$d" >/dev/null 2>&1 && fail wedged-classifier "WindowServer only passing through the driver must not excuse a hang"
   wedged_report 9 3 >"$d/s.txt"
   scripts/run-mac-tests.sh --classify "$d/hung.json" "$d" >/dev/null 2>&1 && fail wedged-classifier "a process not waiting on WindowServer must not be excused"
+  wedged_report 9 9 '' '' '' '-[IOGPUMetalResource setPurgeableState:] (in IOGPU) + 280' >"$d/s.txt"
+  scripts/run-mac-tests.sh --classify "$d/hung.json" "$d" >/dev/null 2>&1 || fail wedged-classifier "WindowServer's main thread in IOGPU for all samples is proven"
+  wedged_report 3 9 '' '' '' '-[IOGPUMetalResource setPurgeableState:] (in IOGPU) + 280' >"$d/s.txt"
+  scripts/run-mac-tests.sh --classify "$d/hung.json" "$d" >/dev/null 2>&1 && fail wedged-classifier "WindowServer only passing through IOGPU must not excuse a hang"
   wedged_report 9 "5 1 3" >"$d/s.txt"
   scripts/run-mac-tests.sh --classify "$d/hung.json" "$d" >/dev/null 2>&1 || fail wedged-classifier "a wait split over sample ranges that add up to all samples is proven"
   wedged_report 9 "5 1 2" >"$d/s.txt"

@@ -33,7 +33,8 @@ CUT_SHORT_RC=75
 HUNG_RC=76
 SILENCE_LIMIT=${OPENLAB_TEST_SILENCE_LIMIT:-300}
 
-# A report whose every sample has WindowServer's main thread in the paravirtual GPU driver and the
+# A report whose every sample has WindowServer's main thread in the paravirtual GPU driver (its own frames, or
+# Apple's IOGPU framework calling into it, as in `-[IOGPUMetalResource setPurgeableState:]`) and the
 # tested process's main thread waiting on WindowServer. A moment in the driver in passing is not
 # enough, and nor is a background thread: those wait on a stalled WindowServer too, so one waiting
 # says nothing about what stopped the main thread (it may be a deadlock of our own). The wait may be
@@ -61,7 +62,7 @@ wedged() {
     samples != "" {
       count = $1
       in_kernel = sub(/^\*/, "", count)
-      if (count == samples && process == "WindowServer" && thread ~ /ws_main_thread/ && /AppleParavirt/) driver = 1
+      if (count == samples && process == "WindowServer" && thread ~ /ws_main_thread/ && /AppleParavirt|-\[IOGPU/) driver = 1
       if (in_kernel && tested && thread ~ /com\.apple\.main-thread/ && /blocked by turnstile waiting for WindowServer/) waited += count
       if (trapped && in_kernel && /\(blocked by|\(suspended\)/ && !/waiting for WindowServer \[/) other_holder = 1
       if (tested && thread ~ /com\.apple\.main-thread/ && count == samples) {
@@ -163,7 +164,7 @@ windowserver_stalled() {
   awk '
     /^ +[0-9]+ Thread_/ { main = /ws_main_thread|com\.apple\.main-thread/ }
     main { if (lines++ < 60) print > "/dev/stderr" }
-    main && /AppleParavirt/ { found = 1 }
+    main && /AppleParavirt|-\[IOGPU/ { found = 1 }
     END { exit !found }
   ' "$f"
 }
