@@ -3135,6 +3135,12 @@ impl DocCx<'_> {
             let drift = (self.eng.outputs.drift(voice).round() as i64)
                 .saturating_add(self.doc.voices.carried_drift(voice));
             if let Some(p) = l.paced.as_mut().filter(|p| !p.lost) {
+                // A hand-over's new voice may play a tick before the picture takes its plan:
+                // it starts where the picture is, slips and all, so the slips counted against
+                // the old voice are not its to make (nor to owe) until then.
+                if l.hand_over.is_some() {
+                    continue;
+                }
                 let to = (plan.followed)
                     .saturating_sub(drift)
                     .saturating_sub(p.pictured);

@@ -8787,9 +8787,12 @@ fn a_pace_report_no_display_could_give_is_refused_and_a_stale_loss_dropped() {
     }
 }
 
-/// A paced movie (its display 500 ppm fast) whose slices are edited while it plays, then paused
-/// a second and resumed: its sound stays with its picture throughout, and the picture stays
-/// paced (on by the display's clock).
+/// A paced movie (its display 500 ppm fast) whose slices are edited 100 s in, when the picture
+/// is 50 ms ahead of the audio clock (more than a sound is let fall behind its picture before
+/// the picture goes back to the audio clock), then paused a second and resumed: the new plan's
+/// sound starts with the picture where it is, so it is never slipped by the lead again, nor
+/// counted as owing it; the sound stays with its picture throughout and the picture stays paced
+/// (on by the display's clock), keeping its lead.
 #[test]
 fn a_paced_movies_sound_stays_with_its_picture_over_a_slice_edit_and_a_pause() {
     use openlab_core::PlayCount;
@@ -8797,7 +8800,7 @@ fn a_paced_movies_sound_stays_with_its_picture_over_a_slice_edit_and_a_pause() {
     let movie = sound_movie!(
         dir.path(),
         "edited.mov",
-        (PACED_FPS * 20, PACED_FPS),
+        (PACED_FPS * 120, PACED_FPS),
         "pcm:2:8000"
     );
     let cue = on_clock(sounding_cue(1, &movie), VideoClock::Video);
@@ -8810,27 +8813,43 @@ fn a_paced_movies_sound_stays_with_its_picture_over_a_slice_edit_and_a_pause() {
             d.refresh(s, 2);
         }
     };
-    until(&mut s, &mut display, 4.0);
+    until(&mut s, &mut display, 100.0);
     sound_with_picture(&mut s, &display, "before the edit");
-    // A marker at 8 s: the same plan, handed over to a new one.
-    set_slices(&mut s, 1, &[(8.0, PlayCount::ONCE)], PlayCount::ONCE);
-    until(&mut s, &mut display, 5.0);
+    let lead = paced_off(&mut s, &display, at);
+    assert!(lead > 0.045, "the picture is {lead} s ahead");
+    // A marker at 105 s, the slice after it played twice: a new plan from here on, handed over
+    // to (the file position and the action's time agree up to 120 s).
+    set_slices(&mut s, 1, &[(105.0, PlayCount::ONCE)], PlayCount::from(2));
+    until(&mut s, &mut display, 101.0);
+    // Looked at before the progress is read, which takes the notices with it.
+    let lost = notices(&mut s).contains(&"video_clock_lost".to_owned());
+    assert!(
+        !lost,
+        "the picture went back to the audio clock on the edit"
+    );
     sound_with_picture(&mut s, &display, "just after the edit");
-    until(&mut s, &mut display, 8.5);
+    let kept = paced_off(&mut s, &display, at);
+    assert!(
+        (kept - lead).abs() < paced_bound(),
+        "{lead} s ahead, then {kept} s"
+    );
+    until(&mut s, &mut display, 106.0);
     sound_with_picture(&mut s, &display, "past the new marker");
+    until(&mut s, &mut display, 110.0);
+    sound_with_picture(&mut s, &display, "ten seconds after the edit");
     s.transport(TransportAction::Pause { cue: id(1) });
-    until(&mut s, &mut display, 9.5);
+    until(&mut s, &mut display, 111.0);
     expect_state(&s, 1, CueState::Paused, "paused");
     s.transport(TransportAction::Resume { cue: id(1) });
-    until(&mut s, &mut display, 10.5);
+    until(&mut s, &mut display, 112.0);
     sound_with_picture(&mut s, &display, "just after the resume");
-    until(&mut s, &mut display, 16.0);
+    until(&mut s, &mut display, 117.0);
+    let lost = notices(&mut s).contains(&"video_clock_lost".to_owned());
+    assert!(!lost, "the picture went back to the audio clock");
     let elapsed = sound_with_picture(&mut s, &display, "later");
-    // Paced still: ahead of the audio clock's count (less the second paused) by the drift
-    // since the resume at least.
+    // Paced still: ahead of the audio clock's count (less the second paused) by the drift.
     let engine = (s.rendered() - at) as f64 / f64::from(RATE) - 1.0;
-    assert!(elapsed - engine > 0.002, "{elapsed} on {engine}");
-    assert!(!notices(&mut s).contains(&"video_clock_lost".to_owned()));
+    assert!(elapsed - engine > 0.045, "{elapsed} on {engine}");
     assert_eq!(s.stalls(), 0);
 }
 
