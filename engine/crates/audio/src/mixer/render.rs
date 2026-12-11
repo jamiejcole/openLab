@@ -351,6 +351,7 @@ fn render_voice(
         input,
         in_gain,
         channels,
+        fade_shapes,
         ..
     } = v;
     for (inp, p) in input
@@ -364,7 +365,8 @@ fn render_voice(
         if let Some(g) = p.steady() {
             inp.iter_mut().take(len).for_each(|x| *x *= g);
         } else {
-            p.fill(tmp, shapes);
+            // A Fade cue may move an input level on the voice's own curve.
+            p.fill_own(tmp, shapes, fade_shapes);
             inp.iter_mut().zip(tmp.iter()).for_each(|(x, g)| *x *= g);
         }
     }
@@ -600,7 +602,7 @@ fn mix_frozen(
             let g = xp
                 .get(i * outs + o)
                 .map_or(0.0, |x| x.current_own(shapes, own))
-                * in_gain.get(i).map_or(1.0, Param::current)
+                * in_gain.get(i).map_or(1.0, |p| p.current_own(shapes, own))
                 * co;
             if g == 0.0 {
                 XGain::Skip

@@ -503,6 +503,51 @@ fn an_output_trim_and_an_input_level_move_only_their_own_signals() {
     assert!(max_step(&left) < 0.01 && max_step(&right) < 0.01);
 }
 
+/// A Fade cue's input level follows the Fade's own curve on that channel alone, on every
+/// output, with no allocation; the other channel and the trims are untouched.
+#[test]
+fn an_input_level_follows_a_fade_cues_own_curve() {
+    let (mut ctl, mut r) = setup(config(2));
+    let stereo: Vec<f32> = (0..6000).flat_map(|_| [1.0, 0.25]).collect();
+    let mut v = VoiceStart::new(VoiceId(1), source(&stereo), 2, 2);
+    for (i, o) in [(0, 0), (1, 1)] {
+        v.set_crosspoint(i, o, 1.0);
+    }
+    send_start(&mut ctl, 0, v);
+    // A bent falling side: 0.9 of the way down at half time, not a straight line.
+    let side = |a: f64, m: f64, b: f64| {
+        ShapeSide::new(ShapeKind::Linear, 1.0, &[0.0, 0.5, 1.0], &[a, m, b]).unwrap()
+    };
+    let shape = FadeShape::new(
+        ShapeDomain::Linear,
+        -60.0,
+        side(0.0, 0.1, 1.0),
+        side(1.0, 0.1, 0.0),
+    );
+    ctl.send(
+        1000,
+        CommandKind::ShapedRamp(Box::new(ShapedRamp {
+            voice: VoiceId(1),
+            gains: vec![(GainTarget::Input(0), 0.25)].into(),
+            frames: 2000,
+            shape,
+        })),
+    );
+    let mut out = vec![0.0; 2 * 4000];
+    no_alloc(|| r.render_into(&mut out, &[128]));
+    let left = channel(&out, 2, 0);
+    let right = channel(&out, 2, 1);
+    for at in [1000usize, 1500, 2000, 2500, 3000] {
+        let want = shape.value(1.0, 0.25, (at - 1000) as u64, 2000);
+        assert!((left[at] - want).abs() < 1e-4, "{at}: {} vs {want}", left[at]);
+    }
+    assert!(left[2000] < 0.4, "the curve is not a straight line: {}", left[2000]);
+    assert_eq!(left[3999], 0.25);
+    assert!(right.iter().all(|s| *s == 0.25), "input 2 is untouched");
+    assert!(max_step(&left) < 0.01);
+    assert_eq!(ctl.shapeless_ramps(), 0);
+}
+
 /// A trim for a cue output past the voice's width does not widen it (nothing plays there), and
 /// the next voice of the slot starts with that trim back at unity.
 #[test]

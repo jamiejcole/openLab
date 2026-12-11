@@ -143,7 +143,7 @@ pub enum GainTarget {
         output: u16,
     },
     /// Input channel `n`'s level, applied before every crosspoint of its row: 1.0 at a start
-    /// unless [`VoiceStart::inputs`] says otherwise.
+    /// unless [`VoiceStart::inputs`] says otherwise. A Fade cue may move it on a curve of its own.
     Input(u16),
     /// A whole-voice gain after `Master`, `Duck` and the stop fade (the cue's trim, which no
     /// Fade cue moves): 1.0 at a start unless [`VoiceStart::trim`] says otherwise.
@@ -154,9 +154,9 @@ pub enum GainTarget {
 }
 
 impl GainTarget {
-    /// An input level or a trim: never on a Fade cue curve of the voice's own.
+    /// A trim: never on a Fade cue curve of the voice's own (no Fade cue moves one).
     pub(crate) fn is_plain(self) -> bool {
-        matches!(self, Self::Input(_) | Self::Trim | Self::CueOutputTrim(_))
+        matches!(self, Self::Trim | Self::CueOutputTrim(_))
     }
 }
 
