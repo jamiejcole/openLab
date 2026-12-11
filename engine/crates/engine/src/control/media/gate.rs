@@ -46,6 +46,15 @@ impl Claims {
     }
 }
 
+/// What a reset took off the gate ([`Gate::reset_doc`]), for the caller to drop off the control
+/// thread: the claims, volumes, deferred jobs and volume events it forgot.
+pub(super) type Forgotten = (
+    HashMap<DocId, Claims>,
+    HashMap<String, Volume>,
+    Vec<(Job, bool)>,
+    Vec<(String, bool)>,
+);
+
 /// A volume with jobs in flight or a stall to remember.
 #[derive(Debug, Default)]
 pub(super) struct Volume {
@@ -339,25 +348,30 @@ impl Gate {
     }
 
     /// Another workspace: nothing known about the volumes carries over, and jobs still running
-    /// do not report into the new state.
-    fn reset(&mut self) {
+    /// do not report into the new state. What it forgot is returned for the caller to drop
+    /// (a 2,000-file doc's claims are thousands of strings).
+    fn reset(&mut self) -> Forgotten {
         self.epoch += 1;
-        self.claimed.clear();
-        self.volumes.clear();
-        self.deferred.clear();
-        self.events.clear();
+        (
+            std::mem::take(&mut self.claimed),
+            std::mem::take(&mut self.volumes),
+            std::mem::take(&mut self.deferred),
+            std::mem::take(&mut self.events),
+        )
     }
 
     /// Doc `doc` replaced its workspace, now in `show_dir`. When it is the only doc, as
     /// [`Self::reset`]; with other docs open, what is known about the volumes is theirs too
     /// and stays: only this doc's claims and waiting jobs go (its tickets keep rising, so its
-    /// jobs still running give stale answers).
-    pub(super) fn reset_doc(&mut self, doc: DocId, show_dir: Option<PathBuf>) {
-        if self.members.iter().all(|&d| d == doc) {
-            self.reset();
+    /// jobs still running give stale answers). What it forgot is returned for the caller to
+    /// drop, off the control thread and outside the gate's lock.
+    pub(super) fn reset_doc(&mut self, doc: DocId, show_dir: Option<PathBuf>) -> Forgotten {
+        let forgotten = if self.members.iter().all(|&d| d == doc) {
+            self.reset()
         } else {
-            self.forget(doc);
-        }
+            let claims = self.forget(doc).map(|c| (doc, c)).into_iter().collect();
+            (claims, HashMap::new(), Vec::new(), Vec::new())
+        };
         self.members.insert(doc);
         match show_dir {
             Some(dir) => {
@@ -367,6 +381,7 @@ impl Gate {
                 self.show_dirs.remove(&doc);
             }
         }
+        forgotten
     }
 
     /// The highest ticket a worker took of doc `doc`'s jobs for `key` (a probe, or not).
@@ -687,7 +702,10 @@ pub(super) mod tests {
                 .is_none()
         );
         assert!(gate.admit(job_of(1, "/ok/f.wav", 2), false, t0).is_some());
-        gate.reset_doc(DocId(0), None);
+        gate.claim_for_test(DocId(0), true, "/ok/g.wav".into(), 3);
+        // Doc 0's claims come off whole, handed back to be dropped elsewhere.
+        let forgotten = gate.reset_doc(DocId(0), None);
+        assert_eq!(forgotten.0[&DocId(0)].of(true).get("/ok/g.wav"), Some(&3));
         assert!(gate.stalled(DEAD), "doc 1 still needs to know");
         assert_eq!(gate.deferred.len(), 1);
         assert_eq!(gate.deferred[0].0.doc(), DocId(1));
@@ -700,7 +718,11 @@ pub(super) mod tests {
         assert!(gate.claimed.is_empty());
         assert_eq!(gate.claim(DocId(1), true, "/ok/f.wav"), None);
         assert!(gate.deferred.is_empty());
-        gate.reset_doc(DocId(0), Some(PathBuf::from("/Volumes/Show/x")));
+        gate.claim_for_test(DocId(0), true, "/ok/h.wav".into(), 4);
+        let forgotten = gate.reset_doc(DocId(0), Some(PathBuf::from("/Volumes/Show/x")));
+        assert_eq!(forgotten.0[&DocId(0)].of(true).get("/ok/h.wav"), Some(&4));
+        assert!(forgotten.1.contains_key(DEAD));
+        assert!(gate.claimed.is_empty());
         assert!(!gate.stalled(DEAD));
         assert!(gate.exempt("/Volumes/Show"));
         gate.leave(DocId(0));
