@@ -44,6 +44,8 @@ enum TransportAction: Hashable, Sendable, Codable {
     /// or loaded cue loads there, a playing or previewing one jumps there, a paused one moves there.
     case seek(cue: ModelID, position: Double)
     case reset(cue: ModelID)
+    /// Revert Fade Action: the levels a Fade cue's last run changed go back, except those changed since.
+    case revertFade(cue: ModelID)
     case triggerReleased(cue: ModelID)
     case preview(cue: ModelID)
     case stopPreview(cue: ModelID?)
@@ -77,6 +79,7 @@ enum TransportAction: Hashable, Sendable, Codable {
         case .load(let c, let at): return ("load", [("cue", c), ("at", at)])
         case .seek(let c, let p): return ("seek", [("cue", c), ("position", p)])
         case .reset(let c): return ("reset", [("cue", c)])
+        case .revertFade(let c): return ("revert_fade", [("cue", c)])
         case .triggerReleased(let c): return ("trigger_released", [("cue", c)])
         case .preview(let c): return ("preview", [("cue", c)])
         case .stopPreview(let c): return ("stop_preview", [("cue", c)])
@@ -114,6 +117,7 @@ enum TransportAction: Hashable, Sendable, Codable {
         case "load": self = .load(cue: try cue(), at: try c.decode(Double.self, forKey: "at"))
         case "seek": self = .seek(cue: try cue(), position: try c.decode(Double.self, forKey: "position"))
         case "reset": self = .reset(cue: try cue())
+        case "revert_fade": self = .revertFade(cue: try cue())
         case "trigger_released": self = .triggerReleased(cue: try cue())
         case "preview": self = .preview(cue: try cue())
         case "stop_preview": self = .stopPreview(cue: try c.decodeIfPresent(ModelID.self, forKey: "cue"))
@@ -231,15 +235,13 @@ enum Request: Hashable, Sendable, Codable {
     /// Chooses the primary output device the engine opens at its next start (nil: the system
     /// default). App-scope; the engine keeps its primary device for its whole run.
     case setOutputDevice(device: String?)
-    /// How many backups of each workspace this machine keeps. App-scope.
-    case backupKeep
-    /// Keeps this many backups of each workspace (0: none are made). App-scope.
-    case setBackupKeep(count: UInt32)
-    /// The port OSC listens on and whether it is open. App-scope.
+    /// The app preferences kept on this machine. App-scope.
+    case preferences
+    /// Changes the app preferences given (autosave interval 5 to 600 s, log level 0 to 3, duplicate
+    /// OSC window 0 to 1000 ms); one out of range refuses all. App-scope.
+    case setPreferences(autosaveInterval: UInt32?, logLevel: UInt8?, duplicateOscMs: UInt32?)
+    /// The OSC port of the workspace the connection is bound to and whether it is open. Doc-scope.
     case oscState
-    /// Listens for OSC on this port from now on (1 to 65535). The engine opens it first and closes the
-    /// old one after; one that cannot be opened is refused and the old one stays. App-scope.
-    case setOscPort(port: UInt16)
     /// The stage on the display with the menu bar stands back under the app's windows while `on`.
     case setStandBack(on: Bool)
     /// AUD-21: frames per callback asked of an output device on this machine, 16 to 1024. A
@@ -250,14 +252,22 @@ enum Request: Hashable, Sendable, Codable {
     case preshowCheck
     case logTail(max: UInt32? = nil)
     /// PB-10: Network cues still run but send nothing. Engine-wide, in memory only.
-    case setOutputOverrides(networkDisabled: Bool)
+    case setOutputOverrides(networkDisabled: Bool, timecodeDisabled: Bool = false)
     /// SM-01/SM-07: the engine keeps Show Mode per workspace and holds off sleep while one is in it.
     case setShowMode(on: Bool)
     /// Live fade preview (QLab 5 Tools menu): per workspace, runtime only; an edit of a Fade is heard on its target.
     case setLiveFadePreview(on: Bool)
+    /// Starts or ends a wait for the next OSC message to the workspace (Controls, OSC, Capture).
+    case setOscCapture(on: Bool)
     /// WS-07: sets, or with nil clears, where the workspace's patch plays on this machine. Kept in
     /// the engine's machine settings, not the show file. A clear travels as an explicit `null`.
     case setPatchMapping(patch: ModelID, mapping: PatchMapping?)
+    /// As `setPatchMapping` for a mapping brought from another machine: a device this Mac lacks is
+    /// kept, so the patch is unavailable rather than moved to another device.
+    case storePatchMapping(patch: ModelID, mapping: PatchMapping)
+    /// As `setRouteDisplay` for a display chosen on another machine: one this Mac lacks is kept, so
+    /// the route is shown on nothing and says which display is missing.
+    case storeRouteDisplay(route: ModelID, choice: RouteDisplayChoice)
     /// AUD-14: an Audio cue's file peaks over file seconds `start..<end` in `buckets` parts (1 to 8192).
     case waveform(cue: ModelID, start: Double, end: Double, buckets: UInt32)
     case snapshot
@@ -357,10 +367,13 @@ enum Request: Hashable, Sendable, Codable {
         case .setOutputDevice(let device):
             opt(&f, "device", device)
             return ("set_output_device", f)
-        case .backupKeep: return ("backup_keep", [])
-        case .setBackupKeep(let count): return ("set_backup_keep", [("count", Int(count))])
+        case .preferences: return ("preferences", [])
+        case .setPreferences(let autosave, let level, let window):
+            opt(&f, "autosave_interval", autosave.map { Int($0) })
+            opt(&f, "log_level", level.map { Int($0) })
+            opt(&f, "duplicate_osc_ms", window.map { Int($0) })
+            return ("set_preferences", f)
         case .oscState: return ("osc_state", [])
-        case .setOscPort(let port): return ("set_osc_port", [("port", Int(port))])
         case .setStandBack(let on): return ("set_stand_back", [("on", on)])
         case .listPatchMappings: return ("list_patch_mappings", [])
         case .preshowCheck: return ("preshow_check", [])
@@ -369,11 +382,17 @@ enum Request: Hashable, Sendable, Codable {
             return ("log_tail", f)
         case .setBufferSize(let device, let frames):
             return ("set_buffer_size", [("device", device), ("frames", frames)])
-        case .setOutputOverrides(let disabled): return ("set_output_overrides", [("network_disabled", disabled)])
+        case .setOutputOverrides(let network, let timecode):
+            return ("set_output_overrides", [("network_disabled", network), ("timecode_disabled", timecode)])
         case .setShowMode(let on): return ("set_show_mode", [("on", on)])
         case .setLiveFadePreview(let on): return ("set_live_fade_preview", [("on", on)])
+        case .setOscCapture(let on): return ("set_osc_capture", [("on", on)])
         case .setPatchMapping(let patch, let mapping):
             return ("set_patch_mapping", [("patch", patch), ("mapping", mapping as PatchMapping?)])
+        case .storePatchMapping(let patch, let mapping):
+            return ("store_patch_mapping", [("patch", patch), ("mapping", mapping)])
+        case .storeRouteDisplay(let route, let choice):
+            return ("store_route_display", [("route", route), ("choice", choice.json)])
         case .snapshot: return ("snapshot", [])
         case .waveform(let cue, let start, let end, let buckets):
             return ("waveform", [("cue", cue), ("start", start), ("end", end), ("buckets", buckets)])
@@ -457,10 +476,13 @@ enum Request: Hashable, Sendable, Codable {
         case "list_devices": self = .listDevices
         case "set_output_device":
             self = .setOutputDevice(device: try c.decodeIfPresent(String.self, forKey: "device"))
-        case "backup_keep": self = .backupKeep
-        case "set_backup_keep": self = .setBackupKeep(count: try c.decode(UInt32.self, forKey: "count"))
+        case "preferences": self = .preferences
+        case "set_preferences":
+            self = .setPreferences(
+                autosaveInterval: try c.decodeIfPresent(UInt32.self, forKey: "autosave_interval"),
+                logLevel: try c.decodeIfPresent(UInt8.self, forKey: "log_level"),
+                duplicateOscMs: try c.decodeIfPresent(UInt32.self, forKey: "duplicate_osc_ms"))
         case "osc_state": self = .oscState
-        case "set_osc_port": self = .setOscPort(port: try c.decode(UInt16.self, forKey: "port"))
         case "set_stand_back": self = .setStandBack(on: try c.decode(Bool.self, forKey: "on"))
         case "list_patch_mappings": self = .listPatchMappings
         case "preshow_check": self = .preshowCheck
@@ -470,13 +492,26 @@ enum Request: Hashable, Sendable, Codable {
                 device: try c.decode(String.self, forKey: "device"),
                 frames: try c.decode(UInt32.self, forKey: "frames"))
         case "set_output_overrides":
-            self = .setOutputOverrides(networkDisabled: try c.decode(Bool.self, forKey: "network_disabled"))
+            self = .setOutputOverrides(
+                networkDisabled: try c.decode(Bool.self, forKey: "network_disabled"),
+                timecodeDisabled: try c.decodeIfPresent(Bool.self, forKey: "timecode_disabled") ?? false)
         case "set_show_mode": self = .setShowMode(on: try c.decode(Bool.self, forKey: "on"))
         case "set_live_fade_preview": self = .setLiveFadePreview(on: try c.decode(Bool.self, forKey: "on"))
+        case "set_osc_capture": self = .setOscCapture(on: try c.decode(Bool.self, forKey: "on"))
         case "set_patch_mapping":
             self = .setPatchMapping(
                 patch: try c.decode(ModelID.self, forKey: "patch"),
                 mapping: try c.decodeIfPresent(PatchMapping.self, forKey: "mapping"))
+        case "store_patch_mapping":
+            self = .storePatchMapping(
+                patch: try c.decode(ModelID.self, forKey: "patch"),
+                mapping: try c.decode(PatchMapping.self, forKey: "mapping"))
+        case "store_route_display":
+            guard let choice = RouteDisplayChoice(try c.decode(JSONValue.self, forKey: "choice")) else {
+                throw DecodingError.dataCorruptedError(
+                    forKey: "choice", in: c, debugDescription: "not a display choice")
+            }
+            self = .storeRouteDisplay(route: try c.decode(ModelID.self, forKey: "route"), choice: choice)
         case "snapshot": self = .snapshot
         case "waveform":
             self = .waveform(

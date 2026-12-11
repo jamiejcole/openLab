@@ -22,6 +22,16 @@ Audio levels, and a Video cue's picture values (below, "Picture values"). A Vide
 - A Fade that sets no level has static problem `nothing_to_fade`: broken like any cue with problems (GO/Start skip it, stop-target-when-done does not fire; timing and continue run). The target need not be set for it to show (`no_target` is listed first). Setting any one level fixes it.
 - Feedback never breaks a Fade cue (no voice). Control and Fade cues read target and settings when their action starts.
 
+### Revert Fade Action (`revert.rs`)
+QLab 5 manual pp. 152, 204-205, 247; `Input::RevertFade { cue }` (transport `revert_fade`).
+- Each level a Fade run sets carries `Level::cause` (the Fade and run), kept through its pause, hold, resume and limit sweeps and after the fade lets go (`owner` cleared); anything else that changes the level replaces it (an edit removes the level, another Fade's ramp, a preview or a picture edit has another or no cause).
+- `fade_begin` notes the run's ramps (`reverts`, per Fade cue: target, target run, param, value on the ramp's first sample); a new run of the Fade replaces the record, a patch-aimed run clears it. Reset All and deleting the Fade drop it.
+- A revert takes the record (a second revert does nothing). A Fade still active is stopped first (`stop_tree`: levels held, target plays on). Each noted level still on the same target run with this cause goes back to its noted value: a gain over the edit ramp (`edit_frames`, 0 on the voice's start sample), within the limits now; a picture value at once, a turn back along its own turn, a path value as a plain value. The level is then owned by nobody, with no cause.
+- Not reverted: a target run that ended (its next start uses the model's levels anyway), levels edited or taken over since, a Fade that never ran. No warning in any case. The model is not touched; nothing goes on the undo stack.
+
+### Gangs on a Fade
+- `FadeLevels::gangs` (boxed, so `CueKind` stays small) are for editing only, as an Audio cue's: the app moves ganged outputs together. The engine fades each output to its own level; ganged outputs ramp on the same sample anyway, as all of one Fade's ramps on a voice do.
+
 ### Aimed at a patch (CT-10, CT-15)
 QLab 5 manual pp. 119-121, 198-200, 681; source `patch_fade.rs`. A Fade or Reset whose `target_type` is `Patch` acts on its `target_patch` (`CueKind::target_patch`; `target()` is then `None`, and the cue target it keeps is `cue_target()`, used again when switched back).
 - A patch-aimed Fade moves the patch's **live levels**: master, cue-output levels, crosspoints and device-output levels (`PatchParam`) set in its `patch_levels`, absolute or (`relative`) by their dB, within the workspace limits.
@@ -58,6 +68,7 @@ An edit of an Audio cue's levels (master, output levels and mutes, crosspoints a
 - Which cues: audio cue with a started voice (running, fading, paused, stopping), not broken. Idle, loaded and pre-waiting cues have no voice: the model has it and the voice starts with it. Previews are not followed (keep the levels they started with).
 - What is sent: each run keeps what its voice has been given per parameter (`Run::given`). When the engine follows edits, after the deadlines due in that call (so a fade ending in the call has already let go of its levels), each such run compares model levels with that (`level::level_edits`) and emits one linear `Ramp` per parameter whose gain or mute differs.
 - Unlisted/removed crosspoint and an output beyond the list are silent; a mute is gain 0 (level kept so unmuting restores it); ganging alone changes nothing. `at = max(now, voice start, last committed command)`.
+- Input levels and trims (`LevelParam::Input`, `Trim`, `OutputTrim`; the Levels tab's inputs, the Trim tab) are followed the same way, but an unlisted one is 0 dB (unity), not silent. No Fade cue moves them (`model_gain` is `None`), so they are never in `Run::levels` and an edit of one never ends a Fade: a trim edit during a Fade is heard on top of it.
 - Several edits between two calls are one ramp to the last. Work per call is one comparison per started audio voice plus the changed gains (at most 1 + 128 outputs + their crosspoints), whatever the edit rate. A fader drag is one short ramp per edit, each retargeted by the next from wherever the gain is.
 - Ramp length: `EDIT_RAMP_SECONDS` = 10 ms (`level.rs`, at least one frame), linear; 0 on the voice's own start sample. Twice the 5 ms de-zipper because an edit can be a full-scale step, yet short enough to feel immediate. The mixer starts every ramp from the current gain, so an edit during an edit ramp, fade or resume never jumps.
 - Paused cues: the ramp goes to the paused voice; the mixer advances no gain while paused, so the edit is heard over its ramp from the resume (under the resume declick).

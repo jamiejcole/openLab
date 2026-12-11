@@ -8,5 +8,8 @@ import AppKit
 /// end its editing first. A plain window's own cancelOperation answers Esc with macOS's "no such
 /// key" beep after every panic.
 final class PanicKeyWindow: NSWindow {
-    override func cancelOperation(_ sender: Any?) {}
+    /// What else Esc does in this window (the settings: ends a wait for an OSC message).
+    var onCancel: (() -> Void)?
+
+    override func cancelOperation(_ sender: Any?) { onCancel?() }
 }

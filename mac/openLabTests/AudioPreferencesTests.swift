@@ -385,7 +385,7 @@ final class AudioPreferencesTests: XCTestCase {
         await prefs.refreshing?.value
         XCTAssertFalse(prefs.clockPopup.isEnabled)
         XCTAssertEqual(prefs.clockPopup.titleOfSelectedItem, loc("prefs.engine.waiting"))
-        XCTAssertFalse(prefs.backupField.isEnabled)
+        XCTAssertFalse(prefs.autosaveField.isEnabled)
         XCTAssertEqual(prefs.deviceListNote.stringValue, loc("prefs.engine.starting"))
         XCTAssertTrue(prefs.audioMessage.isHidden, "starting is not an error")
         XCTAssertTrue(prefs.launchPopup.isEnabled, "the launch choice needs no engine")
@@ -394,8 +394,8 @@ final class AudioPreferencesTests: XCTestCase {
         await assertEventually("the controls fill in") { prefs.clockPopup.isEnabled && prefs.bufferPopups.count == 1 }
         await prefs.refreshing?.value
         XCTAssertTrue(prefs.deviceListNote.isHidden)
-        XCTAssertTrue(prefs.backupField.isEnabled)
-        XCTAssertFalse(prefs.backupField.stringValue.isEmpty)
+        XCTAssertTrue(prefs.autosaveField.isEnabled)
+        XCTAssertFalse(prefs.autosaveField.stringValue.isEmpty)
         client.stop()
     }
 
@@ -410,7 +410,7 @@ final class AudioPreferencesTests: XCTestCase {
         let prefs = try await open()
         XCTAssertTrue(prefs.clockPopup.isEnabled)
         XCTAssertEqual(prefs.bufferPopups.count, 1)
-        XCTAssertTrue(prefs.backupField.isEnabled)
+        XCTAssertTrue(prefs.autosaveField.isEnabled)
         try pick("1024", in: prefs.bufferPopups[0])
         await prefs.refreshing?.value
         XCTAssertEqual(prefs.bufferPopups[0].titleOfSelectedItem, "1024")

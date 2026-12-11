@@ -491,11 +491,12 @@ extension ClientMessage {
             case .new, .open, .openRecovery, .scanRecovery, .discardRecovery, .save, .saveAs, .relink, .waveform,
                 .inspectQlab, .importQlab:
                 return false
-            case .listDevices, .setOutputDevice, .oscState, .setOscPort, .setStandBack, .backupKeep, .setBackupKeep,
+            case .listDevices, .setOutputDevice, .oscState, .setStandBack, .preferences, .setPreferences,
                 .setBufferSize,
                 .listPatchMappings, .preshowCheck, .logTail,
                 .setOutputOverrides,
-                .setShowMode, .setLiveFadePreview, .setPatchMapping, .listDisplays, .listRouteDisplays,
+                .setShowMode, .setLiveFadePreview, .setOscCapture, .setPatchMapping, .storePatchMapping,
+                .storeRouteDisplay, .listDisplays, .listRouteDisplays,
                 .setRouteDisplay,
                 .setStageMonitor, .setRouteGuides, .setRegionGrids, .setGridShade, .setGridBlends, .sequenceSpan,
                 .snapshot, .copyMedia:

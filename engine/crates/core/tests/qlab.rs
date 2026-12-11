@@ -699,6 +699,18 @@ fn by_number<'a>(ws: &'a Workspace, number: &str) -> &'a Cue {
         .unwrap_or_else(|| panic!("no cue {number}"))
 }
 
+/// A QLab 5 workspace with a GoTo and a Stop cue imports as a GoTo and a Stop aimed at the same cues.
+#[test]
+#[ignore = "needs the local QLab-saved fixtures in engine/fixtures/qlab"]
+fn importing_a_qlab_workspace_with_a_goto_and_a_stop_gives_a_goto_and_a_stop_with_the_same_targets()
+{
+    let import = fixture("cue-types");
+    let ws = &import.workspace;
+    let (start, tone) = (by_number(ws, "3"), by_number(ws, "1"));
+    assert!(matches!(by_number(ws, "9").kind, CueKind::GoTo { target: Some(t) } if t == start.id));
+    assert!(matches!(by_number(ws, "4").kind, CueKind::Stop { target: Some(t) } if t == tone.id));
+}
+
 #[test]
 #[ignore = "needs the local QLab-saved fixtures in engine/fixtures/qlab"]
 fn every_cue_type_converts_and_unsupported_ones_become_placeholders() {
@@ -773,6 +785,7 @@ fn every_cue_type_converts_and_unsupported_ones_become_placeholders() {
         destination,
         address,
         args,
+        ..
     } = &by_number(ws, "15").kind
     else {
         panic!()
@@ -896,9 +909,12 @@ fn audio_levels_crosspoints_gangs_trims_slices_and_loops_map_to_db() {
     assert_eq!(levels.outputs[0].db, -3.0);
     // QLab stores no cell for -inf.
     assert_eq!(levels.outputs[1].db, SILENCE_DB);
-    // A trim of 0.5 (about -6 dB) folds into its output's level.
-    assert_eq!(levels.outputs[3].db, -6.021);
-    // Input 1's level (-1.5 dB) folds into its crosspoints.
+    // A trim of 0.5 (about -6 dB) on output 4 is that output's trim; its level stays its own.
+    assert_eq!(levels.outputs[3].db, 0.0);
+    assert_eq!(levels.output_trim_db, vec![0.0, 0.0, 0.0, -6.021]);
+    assert_eq!(levels.trim_db, 0.0);
+    // Input 1's level (-1.5 dB) is its input level; its crosspoints keep their own.
+    assert_eq!(levels.input_db, vec![-1.5]);
     let xp = |i: u32, o: u32| {
         levels
             .crosspoints
@@ -906,8 +922,8 @@ fn audio_levels_crosspoints_gangs_trims_slices_and_loops_map_to_db() {
             .find(|c| c.input == i && c.output == o)
             .map(|c| c.db)
     };
-    assert_eq!(xp(0, 0), Some(-1.5));
-    assert_eq!(xp(0, 1), Some(-13.5));
+    assert_eq!(xp(0, 0), Some(0.0));
+    assert_eq!(xp(0, 1), Some(-12.0));
     assert_eq!(xp(1, 0), None);
     assert_eq!(xp(1, 1), Some(0.0));
     assert_eq!(levels.gangs, vec![vec![0, 2]]);
@@ -918,7 +934,10 @@ fn audio_levels_crosspoints_gangs_trims_slices_and_loops_map_to_db() {
         .filter(|n| n.number == "1")
         .map(|n| n.kind)
         .collect();
-    assert!(kinds.contains(&QlabNoteKind::LevelFolded));
+    assert!(
+        !kinds.contains(&QlabNoteKind::LevelFolded),
+        "nothing is folded: {kinds:?}"
+    );
 
     let CueKind::Audio {
         start_time,
@@ -1123,7 +1142,6 @@ fn group_modes_continue_modes_and_triggers_convert() {
     assert_eq!(go.key, "g");
     assert!(go.modifiers.shift);
     assert_eq!(s.hotkeys.pause_all.as_ref().unwrap().key, "[");
-    assert_eq!(s.hotkeys.stop_all, None);
     // QLab's key map has actions openLab lacks (audition, cycling the target type): dropped
     // without a note (owner, 2026-11-26).
     assert!(
@@ -1295,6 +1313,101 @@ fn i6_a_cue_has_its_hotkey_ticked_only_when_the_qlab_cue_has_one() {
     let off = triggers("off");
     assert_eq!(off.hotkey.as_ref().map(|k| k.key.as_str()), Some("a"));
     assert!(!off.hotkey_enabled);
+}
+
+/// An Audio cue's trims (QLab 5's Trim tab, manual pp. 183-184) come in as its trims and its
+/// input levels as its input levels, apart from its levels; a trim on a crosspoint, which openLab
+/// has none of, folds into it with a note, and an input QLab stores no cell for is silent.
+#[test]
+fn an_audio_cues_trims_and_input_levels_import_as_its_own() {
+    let mut top = Archive::new();
+    let device = top.dict_str(&[("outputChannels", V::Int(4))]);
+    let pid = top.string("P");
+    let p = top.object(
+        "AudioOutputPatch",
+        &[
+            ("uniqueID", pid),
+            ("cueOutputChannels", V::Int(3)),
+            ("deviceDescription", device),
+        ],
+    );
+    let patches = top.array(&[p]);
+    let audio = top.dict_str(&[("audioOutputPatches", patches)]);
+    let settings = top.dict_str(&[("Audio", audio)]);
+    let mut a = Archive::new();
+    let knob = |a: &mut Archive, row: i64, column: i64, level: f64, trim: f64| {
+        a.object(
+            "AudioLevelKnobs",
+            &[
+                ("row", V::Int(row)),
+                ("column", V::Int(column)),
+                ("initialLevel", V::Real(level)),
+                ("trimLevel", V::Real(trim)),
+            ],
+        )
+    };
+    let knobs = [
+        knob(&mut a, 0, 0, 0.5, 0.25),
+        knob(&mut a, 0, 1, 1.0, 1.0),
+        knob(&mut a, 0, 2, 1.0, 0.5),
+        knob(&mut a, 1, 0, 0.5, 1.0),
+        knob(&mut a, 1, 1, 1.0, 1.0),
+        knob(&mut a, 2, 0, 1.0, 1.0),
+        knob(&mut a, 2, 2, 1.0, 0.5),
+        knob(&mut a, 3, 3, 1.0, 1.0),
+    ];
+    let keys: Vec<(V, V)> = knobs
+        .iter()
+        .enumerate()
+        .map(|(i, k)| (a.string(&format!("{i}")), *k))
+        .collect();
+    let entries = a.dict(&keys);
+    let matrix = a.object("AudioLevelMatrix", &[("entries", entries)]);
+    let (number, patch_id) = (a.string("1"), a.string("P"));
+    let cue = qcue(
+        &mut a,
+        "AudioCue",
+        "a1",
+        &[
+            ("number", number),
+            ("audioOutputPatchID", patch_id),
+            ("levels", matrix),
+        ],
+    );
+    let file = qlab_file("trims", top, Some(settings), a, vec![("Main", vec![cue])]);
+    let import = read(&file).unwrap();
+    let CueKind::Audio { levels, .. } = &by_number(&import.workspace, "1").kind else {
+        panic!()
+    };
+    let db = |g: f64| (20.0 * g.log10() * 1000.0).round() / 1000.0;
+    assert_eq!(levels.master_db, db(0.5));
+    assert_eq!(levels.trim_db, db(0.25));
+    let outs: Vec<f64> = levels.outputs.iter().map(|o| o.db).collect();
+    assert_eq!(outs, vec![0.0, 0.0, SILENCE_DB]);
+    assert_eq!(levels.output_trim_db, vec![0.0, db(0.5)]);
+    // Input 3 has a crosspoint but no input cell: silent, as QLab's matrix leaves it.
+    assert_eq!(levels.input_db, vec![db(0.5), 0.0, SILENCE_DB]);
+    let xp = |i: u32, o: u32| {
+        levels
+            .crosspoints
+            .iter()
+            .find(|c| c.input == i && c.output == o)
+            .map(|c| c.db)
+    };
+    assert_eq!(xp(0, 0), Some(0.0));
+    assert_eq!(xp(1, 1), Some(db(0.5)), "a crosspoint's trim folds into it");
+    assert_eq!(xp(2, 2), Some(0.0));
+    let folded = import
+        .report
+        .notes
+        .iter()
+        .filter(|n| n.number == "1" && n.kind == QlabNoteKind::LevelFolded)
+        .count();
+    assert_eq!(folded, 1);
+    let ws = load_show(&save_show(&import.workspace).unwrap())
+        .unwrap()
+        .workspace;
+    assert_eq!(ws, import.workspace, "saves and loads back unchanged");
 }
 
 #[test]
@@ -1599,4 +1712,140 @@ fn fades_and_resets_aimed_at_a_patch_import_aimed_at_it() {
         "{:?}",
         import.placeholders
     );
+}
+
+/// A Network cue as QLab saves one: the message text, the duration, the fade type, the rate,
+/// the values and whether they are floats.
+fn network_cue(a: &mut Archive, id: &str, text: &str, fields: &[(&str, V)]) -> V {
+    let number = a.string(id);
+    let osc = a.string(text);
+    let mut all = vec![("number", number), ("oscString", osc)];
+    all.extend_from_slice(fields);
+    qcue(a, "OSCCue", id, &all)
+}
+
+/// Flow: a new workspace from a QLab 5 file with a Network cue of a 5 second duration and a 1D
+/// fade (from 0, to 1, floats, 20 a second) opens with that cue showing all of it, and no note
+/// says any of it was dropped.
+#[test]
+fn a_network_cue_with_a_duration_and_a_1d_fade_imports_whole() {
+    let mut a = Archive::new();
+    let cue = network_cue(
+        &mut a,
+        "N1",
+        "/lx/level #v#",
+        &[
+            ("duration", V::Real(5.0)),
+            ("fadeType", V::Int(1)),
+            ("fps", V::Int(20)),
+            ("startValue", V::Real(0.0)),
+            ("endValue", V::Real(1.0)),
+            ("fadingFloats", V::Bool(true)),
+        ],
+    );
+    let file = qlab_file("net", Archive::new(), None, a, vec![("Main", vec![cue])]);
+    let import = read(&file).unwrap();
+    let CueKind::Network { address, send, .. } = &by_number(&import.workspace, "N1").kind else {
+        panic!("not a Network cue");
+    };
+    assert_eq!(address, "/lx/level");
+    assert_eq!(send.duration, 5.0);
+    assert_eq!(send.fade_type, NetworkFadeType::Fade1d);
+    assert_eq!((send.fade_from, send.fade_to), (0.0, 1.0));
+    assert_eq!(send.number_type, NetworkNumberType::Floats);
+    assert_eq!(send.fps, 20);
+    // The workspace-level passcode note is not the cue's.
+    let cue_notes: Vec<_> = import
+        .report
+        .notes
+        .iter()
+        .filter(|n| n.number == "N1")
+        .collect();
+    assert!(cue_notes.is_empty(), "{cue_notes:?}");
+    assert!(import.placeholders.is_empty());
+}
+
+/// Flow: integers, other values and a rate out of range: the number type and values come
+/// through, the rate and values are put at their nearest end and the note says so.
+#[test]
+fn a_network_cues_integer_values_come_through_and_an_out_of_range_rate_is_clamped_and_noted() {
+    let mut a = Archive::new();
+    let cue = network_cue(
+        &mut a,
+        "N1",
+        "/x #v#",
+        &[
+            ("duration", V::Real(2.0)),
+            ("fadeType", V::Int(1)),
+            ("fps", V::Int(500)),
+            ("startValue", V::Real(10.0)),
+            ("endValue", V::Real(-20.0)),
+            ("fadingFloats", V::Bool(false)),
+        ],
+    );
+    let file = qlab_file("net", Archive::new(), None, a, vec![("Main", vec![cue])]);
+    let import = read(&file).unwrap();
+    let CueKind::Network { send, .. } = &by_number(&import.workspace, "N1").kind else {
+        panic!("not a Network cue");
+    };
+    assert_eq!(send.number_type, NetworkNumberType::Integers);
+    assert_eq!((send.fade_from, send.fade_to), (10.0, -20.0));
+    assert_eq!(send.fps, MAX_SEND_RATE);
+    assert!(
+        import.report.notes.iter().any(|n| n.detail.contains("fps")),
+        "{:?}",
+        import.report.notes
+    );
+}
+
+/// Flow: a 2D fade, and a fade whose message has no token, import with their message and
+/// duration. The 2D fade keeps its type and X values and a note names the path left out; the
+/// fade without a token resends instead and a note says so. Both workspaces open.
+#[test]
+fn a_2d_fade_and_a_fade_without_its_token_import_with_notes() {
+    let mut a = Archive::new();
+    let two = network_cue(
+        &mut a,
+        "N2",
+        "/pos #x# #y#",
+        &[
+            ("duration", V::Real(3.0)),
+            ("fadeType", V::Int(2)),
+            ("startValue", V::Real(0.25)),
+            ("endValue", V::Real(0.75)),
+        ],
+    );
+    let bare = network_cue(
+        &mut a,
+        "N3",
+        "/lx/go",
+        &[("duration", V::Real(4.0)), ("fadeType", V::Int(1))],
+    );
+    let file = qlab_file(
+        "net",
+        Archive::new(),
+        None,
+        a,
+        vec![("Main", vec![two, bare])],
+    );
+    let import = read(&file).unwrap();
+    let ws = &import.workspace;
+    let CueKind::Network { address, send, .. } = &by_number(ws, "N2").kind else {
+        panic!("not a Network cue");
+    };
+    assert_eq!(address, "/pos");
+    assert_eq!(send.duration, 3.0);
+    assert_eq!(send.fade_type, NetworkFadeType::Fade2d);
+    assert_eq!((send.fade_from, send.fade_to), (0.25, 0.75));
+    let CueKind::Network { address, send, .. } = &by_number(ws, "N3").kind else {
+        panic!("not a Network cue");
+    };
+    assert_eq!(address, "/lx/go");
+    assert_eq!(send.duration, 4.0);
+    assert_eq!(send.fade_type, NetworkFadeType::None);
+    let noted = |n: &str| import.report.notes.iter().any(|x| x.number == n);
+    assert!(noted("N2") && noted("N3"), "{:?}", import.report.notes);
+    // The converted workspace is one the show file holds and loads back.
+    let json = serde_json::to_string(ws).unwrap();
+    assert!(serde_json::from_str::<Workspace>(&json).is_ok());
 }

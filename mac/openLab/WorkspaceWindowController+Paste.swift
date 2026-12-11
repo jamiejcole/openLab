@@ -62,6 +62,59 @@ extension WorkspaceWindowController {
         }
     }
 
+    /// Tools > Take Levels from Target and Take Geometry from Target: what the Fade's inspector buttons do.
+    var canTakeLevelsFromTarget: Bool { !isShowMode && inspector.canSetFadeLevelsFromTarget }
+    var canTakeGeometryFromTarget: Bool { !isShowMode && inspector.canSetFadeGeometryFromTarget }
+
+    func takeLevelsFromTarget() {
+        guard canTakeLevelsFromTarget else { return NSSound.beep() }
+        inspector.setFadeLevelsFromTarget()
+    }
+
+    func takeGeometryFromTarget() {
+        guard canTakeGeometryFromTarget else { return NSSound.beep() }
+        inspector.setFadeGeometryFromTarget()
+    }
+
+    /// Tools > Revert Fade Action: the selected Fade cues' last runs undone on their targets, by the
+    /// engine (it alone knows what each changed and what has changed since). Not an edit of the show,
+    /// so Show Mode keeps it; a Fade that has not run is left as it is.
+    var canRevertFade: Bool { !selectedFades.isEmpty }
+
+    private var selectedFades: [ModelID] {
+        guard let model = store.model else { return [] }
+        return cueList.selectedIDs().filter { model.cue($0)?.kindType == "fade" }
+    }
+
+    func revertFade() {
+        let fades = selectedFades
+        guard !fades.isEmpty else { return NSSound.beep() }
+        Task {
+            for fade in fades {
+                // Refused or undelivered: a beep and a show-log line, as for any transport action.
+                if case .failure(let e) = await store.transport(.revertFade(cue: fade)) {
+                    NSSound.beep()
+                    _ = store.receive(
+                        .log(.error, String(format: loc("error.transportFailed"), EngineSession.describe(e))))
+                }
+            }
+        }
+    }
+
+    /// Tools > Paste Fade Shape: the copied cue's fade shape onto the selected cues at once, without the sheet.
+    var canPasteFadeShape: Bool {
+        guard !isShowMode, let source = editor.clipboardCue, let model = store.model else { return false }
+        return cueList.selectedIDs().compactMap { model.cue($0) }.contains {
+            PasteProperty.integratedFade.applies(from: source, to: $0, media: store.mediaDurations, model: model)
+        }
+    }
+
+    func pasteFadeShape() {
+        guard canPasteFadeShape, let source = editor.clipboardCue else { return NSSound.beep() }
+        let cues = cueList.selectedIDs()
+        Task { await editor.pasteProperties([.integratedFade], from: source, onto: cues) }
+    }
+
     func pasteLevels() {
         guard canPasteLevels, let source = editor.clipboardCue else { return NSSound.beep() }
         let cues = cueList.selectedIDs()

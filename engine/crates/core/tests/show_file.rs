@@ -30,23 +30,46 @@ const V1_EXAMPLE: &str = include_str!("../../../fixtures/show/v1-example.openlab
 const V0_EXAMPLE: &str = include_str!("../../../fixtures/show/v0-example.openlab");
 
 /// The current example as an older fixture migrates to: the same show without its stages,
-/// Video cues and Target cue, with every cue output unnamed, no patch crosspoints or device-output levels
-/// and no Fade or Reset aimed at a patch, which only the current version's example has (optional
+/// Video cues and Target cue, with every cue output unnamed, no patch crosspoints or device-output levels,
+/// no cue templates, input levels or trims and no Fade or Reset aimed at a patch, which only the current version's example has (optional
 /// keys and a new cue kind; no migration adds them), and its Fade on the curve its older curve
 /// name (logarithmic) becomes.
 fn example_older() -> Workspace {
     let mut ws = load_show(EXAMPLE).unwrap().workspace;
+    // A Network cue's duration and fade are keys only the current example has (its Network
+    // cue is inside a group).
+    fn plain_network(cues: &mut [Cue]) {
+        for cue in cues {
+            match &mut cue.kind {
+                CueKind::Network { send, .. } => **send = NetworkSend::default(),
+                CueKind::Group { children, .. } => plain_network(children),
+                _ => {}
+            }
+        }
+    }
+    for list in &mut ws.cue_lists {
+        plain_network(&mut list.cues);
+    }
+    ws.settings.cue_templates.clear();
     for cue in ws.cue_lists.iter_mut().flat_map(|l| l.cues.iter_mut()) {
         if let CueKind::Fade {
             curve,
             geometry,
             path,
+            levels,
             ..
         } = &mut cue.kind
         {
+            // A Fade's gangs are an optional key only the current example has.
+            levels.gangs.clear();
             *curve = FadeCueCurve::like(FadeCurve::Logarithmic);
             **geometry = FadeGeometry::default();
             **path = FadePath::default();
+        }
+        if let Some(levels) = cue.kind.levels_mut() {
+            levels.input_db.clear();
+            levels.trim_db = 0.0;
+            levels.output_trim_db.clear();
         }
         match &mut cue.kind {
             CueKind::Fade { patch_levels, .. } => **patch_levels = PatchFadeLevels::default(),
@@ -63,6 +86,8 @@ fn example_older() -> Workspace {
     }
     ws.stages.clear();
     ws.routes.clear();
+    // Custom OSC addresses are an optional key only the current example has.
+    ws.settings.osc_controls = OscControls::default();
     for list in &mut ws.cue_lists {
         // Cue-list numbers are an optional key only the current example has.
         list.number = None;
@@ -86,6 +111,8 @@ fn example_older() -> Workspace {
     for list in &mut ws.cue_lists {
         for cue in &mut list.cues {
             cue.triggers.wall_clock = WallClockTrigger::default();
+            // Styled notes are an optional key only the current example has.
+            cue.notes_runs.clear();
         }
     }
     for patch in &mut ws.network_patches {
@@ -212,6 +239,69 @@ fn an_autosave_names_its_show_file_and_loads_as_the_same_workspace() {
     }
 }
 
+/// A show saved while a GoTo had `then_go`, a Stop had a `fade_out` and the key map had Stop All,
+/// Start Selected, Stop Selected and Reset Selected opens as the current example does, with no
+/// warning, and saving it writes none of those keys back.
+#[test]
+fn a_show_holding_the_dropped_extras_opens_clean_and_saves_without_them() {
+    let mut doc: serde_json::Value = serde_json::from_str(EXAMPLE).unwrap();
+    let mut seen = 0;
+    fn walk(v: &mut serde_json::Value, seen: &mut u32) {
+        match v {
+            serde_json::Value::Object(map) => {
+                match map.get("type").and_then(|t| t.as_str()) {
+                    Some("go_to") => {
+                        map.insert("then_go".into(), true.into());
+                        *seen += 1;
+                    }
+                    Some("stop") if map.contains_key("target") => {
+                        map.insert(
+                            "fade_out".into(),
+                            serde_json::json!({"duration": 2.0, "curve": "linear"}),
+                        );
+                        *seen += 1;
+                    }
+                    _ => {}
+                }
+                map.values_mut().for_each(|c| walk(c, seen));
+            }
+            serde_json::Value::Array(items) => items.iter_mut().for_each(|c| walk(c, seen)),
+            _ => {}
+        }
+    }
+    walk(&mut doc, &mut seen);
+    assert!(seen >= 2, "the example has a GoTo and a Stop cue");
+    let keys = doc["workspace"]["settings"]["hotkeys"]
+        .as_object_mut()
+        .unwrap();
+    for removed in [
+        "stop_all",
+        "start_selected",
+        "stop_selected",
+        "reset_selected",
+    ] {
+        keys.insert(
+            removed.into(),
+            serde_json::json!({"key": "f9", "modifiers": {
+            "shift": false, "control": false, "alt": false, "command": false}}),
+        );
+    }
+    let loaded = load_show(&doc.to_string()).unwrap();
+    assert_eq!(loaded.warnings, load_show(EXAMPLE).unwrap().warnings);
+    assert_eq!(loaded.workspace, load_show(EXAMPLE).unwrap().workspace);
+    let saved = save_show(&loaded.workspace).unwrap();
+    for gone in [
+        "then_go",
+        "stop_all",
+        "start_selected",
+        "stop_selected",
+        "reset_selected",
+    ] {
+        assert!(!saved.contains(gone), "{gone} written back");
+    }
+    assert_eq!(saved, EXAMPLE);
+}
+
 #[test]
 fn golden_fixture_is_in_canonical_form() {
     let loaded = load_show(EXAMPLE).unwrap();
@@ -225,6 +315,18 @@ fn golden_fixture_is_in_canonical_form() {
         (120, 60)
     );
     assert!(loaded.warnings.is_empty());
+    // Styled notes and a styled part of a Text cue are in it.
+    let styled = (loaded.workspace.cue_lists[0].cues.iter())
+        .find(|c| !c.notes_runs.is_empty())
+        .map(|c| (c.notes_runs.len(), c.notes_runs[1].underline));
+    assert_eq!(styled, Some((2, true)));
+    let text_runs = (loaded.workspace.cue_lists.iter())
+        .flat_map(|l| &l.cues)
+        .find_map(|c| match &c.kind {
+            CueKind::Text { style, .. } => Some(style.runs.clone()),
+            _ => None,
+        });
+    assert_eq!(text_runs.map(|r| r[0].font_size), Some(Some(36.0)));
 }
 
 /// A current-version show saved before the target-type key existed gets Option-T for it; a
@@ -289,21 +391,12 @@ fn v4_fixture_migrates_to_the_selected_cue_keys() {
     let loaded = load_show(V4_EXAMPLE).unwrap();
     assert_eq!(loaded.warnings, vec![master_removed(), delays_removed()]);
     let keys = &loaded.workspace.settings.hotkeys;
-    assert_eq!(keys.stop_all, None);
     assert_eq!(keys.go.as_ref().unwrap().key, "space");
     assert_eq!(keys.load_selected.as_ref().unwrap().key, "l");
     assert_eq!(keys.pause_resume_selected.as_ref().unwrap().key, "p");
     assert_eq!(
         keys.load_selected.as_ref().unwrap().modifiers,
         Modifiers::default()
-    );
-    assert_eq!(
-        (
-            &keys.start_selected,
-            &keys.stop_selected,
-            &keys.reset_selected
-        ),
-        (&None, &None, &None)
     );
     assert_eq!(loaded.workspace, example_older());
 }
@@ -461,10 +554,8 @@ fn v4_migration_keeps_every_key_a_cue_or_transport_key_had() {
     let mut doc: serde_json::Value = serde_json::from_str(V4_EXAMPLE).unwrap();
     let keys = &mut doc["workspace"]["settings"]["hotkeys"];
     keys["go"] = key("p", false, false);
-    keys["stop_all"] = key("escape", true, true);
     keys["playhead_next"] = key("down", false, true);
     keys["playhead_previous"] = key("up", true, false);
-    keys["start_selected"] = key("f9", false, false);
     // Thunder is a cue inside a group: the walk reaches children.
     let thunder = &mut doc["workspace"]["cue_lists"][0]["cues"][3]["kind"]["children"][0];
     assert_eq!(thunder["name"], "Thunder");
@@ -472,10 +563,8 @@ fn v4_migration_keeps_every_key_a_cue_or_transport_key_had() {
     let ws = load_show(&doc.to_string()).unwrap().workspace;
     let keys = &ws.settings.hotkeys;
     assert_eq!(keys.go.as_ref().unwrap().key, "p");
-    assert_eq!(keys.stop_all, None);
     assert_eq!(keys.load_selected, None, "L is Thunder's");
     assert_eq!(keys.pause_resume_selected, None, "P is GO's");
-    assert_eq!(keys.start_selected, None);
     // Thunder still fires from L: no workspace key took it.
     assert_eq!(
         ws.cues_with_hotkey(&Hotkey {
@@ -1214,13 +1303,21 @@ fn audio_kind() -> impl Strategy<Value = CueKind> {
         outputs,
         vec(crosspoint(), 0..3),
         vec(vec(index(), 0..3), 0..2),
+        (vec(level(), 0..3), level(), vec(level(), 0..3)),
     )
-        .prop_map(|(master_db, outputs, crosspoints, gangs)| CueLevels {
-            master_db,
-            outputs,
-            crosspoints,
-            gangs,
-        });
+        .prop_map(
+            |(master_db, outputs, crosspoints, gangs, (input_db, trim_db, output_trim_db))| {
+                CueLevels {
+                    master_db,
+                    outputs,
+                    crosspoints,
+                    gangs,
+                    input_db,
+                    trim_db,
+                    output_trim_db,
+                }
+            },
+        );
     let slices = vec(
         (time(), play_count()).prop_map(|(time, play_count)| SliceMarker { time, play_count }),
         0..4,
@@ -1258,7 +1355,7 @@ fn audio_kind() -> impl Strategy<Value = CueKind> {
                     fade_out,
                     slices,
                     last_slice_play_count: last,
-                    levels,
+                    levels: Box::new(levels),
                     preload,
                 }
             },
@@ -1277,6 +1374,7 @@ fn fade_kind() -> impl Strategy<Value = CueKind> {
         vec(crosspoint, 0..3),
     )
         .prop_map(|(master_db, output_db, crosspoints)| FadeLevels {
+            gangs: Box::default(),
             master_db,
             output_db,
             crosspoints,
@@ -1360,7 +1458,7 @@ fn leaf_kind() -> impl Strategy<Value = CueKind> {
         audio_kind(),
         fade_kind(),
         target().prop_map(|target| CueKind::Start { target }),
-        (target(), fade_spec()).prop_map(|(target, fade_out)| CueKind::Stop { target, fade_out }),
+        target().prop_map(|target| CueKind::Stop { target }),
         target().prop_map(|target| CueKind::Pause { target }),
         (target(), time()).prop_map(|(target, load_to_time)| CueKind::Load {
             target,
@@ -1383,7 +1481,7 @@ fn leaf_kind() -> impl Strategy<Value = CueKind> {
                 },
             }
         ),
-        (target(), any::<bool>()).prop_map(|(target, then_go)| CueKind::GoTo { target, then_go }),
+        target().prop_map(|target| CueKind::GoTo { target }),
         target().prop_map(|target| CueKind::Arm { target }),
         target().prop_map(|target| CueKind::Disarm { target }),
         time().prop_map(|duration| CueKind::Wait { duration }),
@@ -1392,7 +1490,8 @@ fn leaf_kind() -> impl Strategy<Value = CueKind> {
             |(destination, address, args)| CueKind::Network {
                 destination,
                 address,
-                args
+                args,
+                send: Default::default(),
             }
         ),
     ]
@@ -1605,17 +1704,13 @@ fn any_access() -> impl Strategy<Value = OscAccess> {
 }
 
 fn any_settings() -> impl Strategy<Value = WorkspaceSettings> {
-    let hotkeys = vec(option::of(hotkey()), 21).prop_map(|keys| {
+    let hotkeys = vec(option::of(hotkey()), 17).prop_map(|keys| {
         let [
             go,
-            stop_all,
             pause_all,
             resume_all,
             load_selected,
             pause_resume_selected,
-            start_selected,
-            stop_selected,
-            reset_selected,
             preview_selected,
             panic_selected,
             edit_number,
@@ -1628,17 +1723,13 @@ fn any_settings() -> impl Strategy<Value = WorkspaceSettings> {
             cycle_continue,
             toggle_flag,
             cycle_target_type,
-        ] = <[Option<Hotkey>; 21]>::try_from(keys).unwrap();
+        ] = <[Option<Hotkey>; 17]>::try_from(keys).unwrap();
         TransportHotkeys {
             go,
-            stop_all,
             pause_all,
             resume_all,
             load_selected,
             pause_resume_selected,
-            start_selected,
-            stop_selected,
-            reset_selected,
             preview_selected,
             panic_selected,
             edit_number,
@@ -1653,10 +1744,23 @@ fn any_settings() -> impl Strategy<Value = WorkspaceSettings> {
             cycle_target_type,
         }
     });
+    // Good addresses, repeats, dictionary ones and bad ones: repair drops all but the first of
+    // each good one.
+    let address = prop::option::of(prop::sample::select(vec![
+        "/my/go", "/btn/7", "/btn/8", "/go", "bad", "/a//b", "/x y", "",
+    ]));
+    let osc_controls = vec(address, 11).prop_map(|addresses| {
+        let mut controls = OscControls::default();
+        for (action, address) in OscControlAction::ALL.into_iter().zip(addresses) {
+            *controls.slot_mut(action) = address.map(str::to_owned);
+        }
+        controls
+    });
     (
-        (num(0.0..=10.0), num(0.0..=60.0), num(5.0..=3600.0)),
+        (num(0.0..=10.0), num(0.0..=60.0)),
         any_access(),
         hotkeys,
+        osc_controls,
         (
             num(0.1..=10.0),
             (
@@ -1673,9 +1777,10 @@ fn any_settings() -> impl Strategy<Value = WorkspaceSettings> {
     )
         .prop_map(
             |(
-                (min_go_interval, panic_duration, autosave_interval),
+                (min_go_interval, panic_duration),
                 osc_access,
                 hotkeys,
+                osc_controls,
                 (
                     step,
                     (
@@ -1693,26 +1798,35 @@ fn any_settings() -> impl Strategy<Value = WorkspaceSettings> {
                 WorkspaceSettings {
                     min_go_interval,
                     panic_duration,
-                    autosave_interval,
                     osc_access,
                     // The levels above are anywhere in range, so the limits are the widest default.
                     output_max_db: 12.0,
                     output_min_db: -60.0,
                     hotkeys,
+                    osc_controls,
                     auto_number_increment: step,
                     new_cues_auto_load,
                     auto_number_new_cues,
                     lock_playhead,
                     go_needs_key_up,
+                    autosave: true,
+                    backup_automatically: true,
+                    backup_before_saving: true,
+                    rotate_backups: true,
+                    osc_port: 53000,
+                    osc_text_port: 53535,
+                    active_cues_newest_top: false,
                     osc_enabled,
                     copy_media_on_add,
                     log_osc_in,
                     log_osc_out,
                     cue_list_row_size: Default::default(),
+                    toolbox_order: Vec::new(),
                     open_cue: None,
                     open_cue_on: false,
                     close_cue: None,
                     close_cue_on: false,
+                    cue_templates: Default::default(),
                 }
             },
         )
@@ -1887,7 +2001,7 @@ proptest! {
 
 /// The oracle of the v4 -> v5 step, written from its rules: reserved transport keys
 /// become none; Load Selected is L and Pause/Resume Selected P unless a cue hotkey or a kept
-/// transport key is that chord; Start, Stop and Reset Selected have none.
+/// transport key is that chord.
 fn migrate_keys_to_v5(ws: &mut Workspace) {
     let mut taken = Vec::new();
     for list in &ws.cue_lists {
@@ -1896,12 +2010,7 @@ fn migrate_keys_to_v5(ws: &mut Workspace) {
         });
     }
     let keys = &mut ws.settings.hotkeys;
-    for key in [
-        &mut keys.go,
-        &mut keys.stop_all,
-        &mut keys.pause_all,
-        &mut keys.resume_all,
-    ] {
+    for key in [&mut keys.go, &mut keys.pause_all, &mut keys.resume_all] {
         if key.as_ref().is_some_and(|k| {
             // An independent oracle of the v5 rule the v4 migration applies (not the stricter
             // rule of edits), written out so it does not share the code it checks.
@@ -1919,15 +2028,11 @@ fn migrate_keys_to_v5(ws: &mut Workspace) {
     };
     keys.load_selected = Some(plain("l")).filter(|k| !taken.contains(k));
     keys.pause_resume_selected = Some(plain("p")).filter(|k| !taken.contains(k));
-    keys.start_selected = None;
-    keys.stop_selected = None;
-    keys.reset_selected = None;
     // The v8 -> v9 step: Preview Selected V, Panic Selected S and the cue-editing keys unless a cue
     // hotkey or another key of the map is that chord.
     taken.extend(
         [
             &keys.go,
-            &keys.stop_all,
             &keys.pause_all,
             &keys.resume_all,
             &keys.load_selected,
@@ -2429,11 +2534,19 @@ fn a_file_without_the_basics_and_triggers_keys_loads_with_their_defaults() {
         "auto_number_new_cues",
         "lock_playhead",
         "go_needs_key_up",
+        "autosave",
+        "backup_automatically",
+        "backup_before_saving",
+        "rotate_backups",
+        "osc_port",
+        "osc_text_port",
+        "active_cues_newest_top",
         "osc_enabled",
         "copy_media_on_add",
         "log_osc_in",
         "log_osc_out",
         "cue_list_row_size",
+        "toolbox_order",
         "open_cue",
         "open_cue_on",
         "close_cue",
@@ -2459,9 +2572,16 @@ fn a_file_without_the_basics_and_triggers_keys_loads_with_their_defaults() {
     assert!(settings.auto_number_new_cues && settings.lock_playhead && settings.osc_enabled);
     assert!(settings.copy_media_on_add);
     assert!(!settings.go_needs_key_up);
+    // Autosave, both kinds of backup and rotation are on, OSC listens on the app-wide port and
+    // Active Cues puts the newest at the bottom in a file that never said.
+    assert!(settings.autosave && settings.backup_automatically);
+    assert!(settings.backup_before_saving && settings.rotate_backups);
+    assert_eq!((settings.osc_port, settings.osc_text_port), (53000, 53535));
+    assert!(!settings.active_cues_newest_top);
     // The show log records no OSC in or out until the operator asks (QLab starts with them off).
     assert!(!settings.log_osc_in && !settings.log_osc_out);
     assert_eq!(settings.cue_list_row_size, RowSize::Medium);
+    assert!(settings.toolbox_order.is_empty());
     assert_eq!((settings.open_cue, settings.close_cue), (None, None));
     assert!(!settings.open_cue_on && !settings.close_cue_on);
 }
@@ -2530,6 +2650,30 @@ fn the_cue_list_row_size_is_saved_with_the_show() {
         load_show(&doc.to_string()),
         Err(LoadError::Model(_))
     ));
+}
+
+/// The Toolbox order is saved with the show and comes back as set; a damaged list (a repeat, a
+/// malformed name) loads repaired with a warning, so a hand-edited file never stops the show.
+#[test]
+fn the_toolbox_order_is_saved_with_the_show_and_a_damaged_one_loads_repaired() {
+    let mut loaded = load_show(EXAMPLE).unwrap();
+    loaded.workspace.settings.toolbox_order = vec!["video".into(), "audio".into(), "go_to".into()];
+    let text = save_show(&loaded.workspace).unwrap();
+    let back = load_show(&text).unwrap();
+    assert_eq!(back.warnings, vec![]);
+    assert_eq!(
+        back.workspace.settings.toolbox_order,
+        vec!["video", "audio", "go_to"]
+    );
+    let mut doc: serde_json::Value = serde_json::from_str(EXAMPLE).unwrap();
+    doc["workspace"]["settings"]["toolbox_order"] =
+        serde_json::json!(["video", "video", "Bad Name", "audio"]);
+    let repaired = load_show(&doc.to_string()).unwrap();
+    assert_eq!(repaired.warnings.len(), 1);
+    assert_eq!(
+        repaired.workspace.settings.toolbox_order,
+        vec!["video", "audio"]
+    );
 }
 
 /// A value that is not one of the colours (or not a boolean) is refused like any wrongly typed

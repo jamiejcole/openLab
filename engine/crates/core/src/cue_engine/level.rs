@@ -28,6 +28,12 @@ pub enum LevelParam {
     Output(u32),
     /// The crosspoint from file channel `input` to cue output `output`.
     Crosspoint { input: u32, output: u32 },
+    /// File channel `n`'s level into the routing matrix (0-based). No Fade cue moves it.
+    Input(u32),
+    /// The cue's trim, after its levels and fades. No Fade cue moves it.
+    Trim,
+    /// Cue output `n`'s trim, after its level and fades. No Fade cue moves it.
+    OutputTrim(u32),
     /// A value of a Video cue's picture (VID-05): carried out on the stage host, never by the
     /// mixer. Not a gain: no limits, no de-zipper (0 frames is at once), relative by its own
     /// rule ([`PictureParam::relative`]).
@@ -40,6 +46,15 @@ impl LevelParam {
         match self {
             Self::Picture(p) => Some(p),
             _ => None,
+        }
+    }
+
+    /// What a voice plays it at when its levels do not list it: an input level or a trim at
+    /// 0 dB (unity), any other gain silent.
+    fn unlisted(self) -> Played {
+        match self {
+            Self::Input(_) | Self::Trim | Self::OutputTrim(_) => (1.0, false),
+            _ => SILENT,
         }
     }
 }
@@ -162,6 +177,21 @@ pub(super) fn played(levels: &CueLevels) -> BTreeMap<LevelParam, Played> {
             out.entry(param).or_insert(gain(c.db, c.mute));
         }
     }
+    for (i, db) in levels.input_db.iter().enumerate() {
+        if let Ok(i) = u32::try_from(i)
+            && i < MAX_CHANNELS
+        {
+            out.insert(LevelParam::Input(i), gain(*db, false));
+        }
+    }
+    out.insert(LevelParam::Trim, gain(levels.trim_db, false));
+    for (o, db) in levels.output_trim_db.iter().enumerate() {
+        if let Ok(o) = u32::try_from(o)
+            && o < MAX_CUE_OUTPUTS
+        {
+            out.insert(LevelParam::OutputTrim(o), gain(*db, false));
+        }
+    }
     out
 }
 
@@ -175,8 +205,8 @@ pub(super) fn level_edits(
     params
         .into_iter()
         .filter_map(|param| {
-            let was = given.get(&param).copied().unwrap_or(SILENT);
-            let is = now.get(&param).copied().unwrap_or(SILENT);
+            let was = given.get(&param).copied().unwrap_or(param.unlisted());
+            let is = now.get(&param).copied().unwrap_or(param.unlisted());
             (was != is).then_some(LevelEdit { param, to: is })
         })
         .collect()
@@ -293,6 +323,10 @@ pub struct LevelRamp {
 pub(super) struct Level {
     /// The Fade cue and run (`seq`) moving it, while that fade may still move it.
     pub owner: Option<(CueId, u64)>,
+    /// The Fade cue and run whose change this value is, kept after the fade lets go of it and
+    /// lost to anything else that changes it (an edit, another Fade): what Revert Fade Action
+    /// may put back (`revert.rs`).
+    pub cause: Option<(CueId, u64)>,
     pub from: f32,
     pub to: f32,
     pub start: SampleTime,
@@ -308,6 +342,7 @@ impl Level {
     pub fn held(gain: f32, at: SampleTime, owner: Option<(CueId, u64)>) -> Self {
         Self {
             owner,
+            cause: None,
             from: gain,
             to: gain,
             start: at,
@@ -387,6 +422,8 @@ pub(super) fn model_gain(levels: &CueLevels, param: LevelParam, outputs: usize) 
                 None => Some(0.0),
             }
         }
+        // Not a Fade cue's to move.
+        LevelParam::Input(_) | LevelParam::Trim | LevelParam::OutputTrim(_) => None,
         LevelParam::Picture(_) => None,
     }
 }
@@ -474,6 +511,9 @@ mod tests {
                 mute: false,
             }],
             gangs: vec![],
+            input_db: vec![],
+            trim_db: 0.0,
+            output_trim_db: vec![],
         };
         let edits = |a: &CueLevels, b: &CueLevels| level_edits(&played(a), &played(b));
         assert!(edits(&old, &old).is_empty());
@@ -514,6 +554,50 @@ mod tests {
         assert_eq!(edit_frames(1000), 10);
         assert_eq!(edit_frames(48_000), 480);
         assert_eq!(edit_frames(1), 1);
+    }
+
+    /// A trim or an input level a cue no longer lists goes back to 0 dB (unity), never to
+    /// silence; a Fade cue has none of them to move.
+    #[test]
+    fn trims_and_input_levels_edit_to_unity_when_unlisted_and_no_fade_moves_them() {
+        let old = CueLevels {
+            master_db: 0.0,
+            outputs: vec![],
+            crosspoints: vec![],
+            gangs: vec![],
+            input_db: vec![-6.0],
+            trim_db: -6.0,
+            output_trim_db: vec![0.0, -12.0],
+        };
+        let mut new = old.clone();
+        new.input_db.clear();
+        new.output_trim_db.truncate(1);
+        new.trim_db = 0.0;
+        let edits = level_edits(&played(&old), &played(&new));
+        assert_eq!(
+            edits,
+            vec![
+                LevelEdit {
+                    param: LevelParam::Input(0),
+                    to: (1.0, false)
+                },
+                LevelEdit {
+                    param: LevelParam::Trim,
+                    to: (1.0, false)
+                },
+                LevelEdit {
+                    param: LevelParam::OutputTrim(1),
+                    to: (1.0, false)
+                },
+            ]
+        );
+        for param in [
+            LevelParam::Input(0),
+            LevelParam::Trim,
+            LevelParam::OutputTrim(1),
+        ] {
+            assert_eq!(model_gain(&old, param, 2), None, "{param:?}");
+        }
     }
 
     #[test]

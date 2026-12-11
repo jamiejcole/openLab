@@ -135,6 +135,8 @@ impl Command {
                 }
             }
             Self::SetWorkspaceSetting { .. }
+            | Self::SetCueTemplate { .. }
+            | Self::SetCueTemplateProperty { .. }
             | Self::RenameWorkspace { .. }
             | Self::AddOscPasscode { .. }
             | Self::RemoveOscPasscode { .. }

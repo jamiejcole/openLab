@@ -14,6 +14,8 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
     let model: WorkspaceSettingsModel
     /// Sized before its tabs are added: a zero-sized tab view lays its tab strip out at a negative width.
     let tabs = NSTabView(frame: NSRect(x: 0, y: 0, width: 320, height: 240))
+    /// The field editor of every text field in the window.
+    let plainEditor = PlainFieldEditor.make()
     /// The categories on the left and the bar of the shown category's pages above them (`+Pages`).
     let categoryTable = NSTableView()
     let pageBar = NSSegmentedControl()
@@ -28,7 +30,20 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
     let autoNumberCheck = NSButton(
         checkboxWithTitle: loc("settings.general.autoNumber"), target: nil, action: nil)
     let autoNumberField = SettingsField(key: "autoNumber")
-    let autosaveField = SettingsField(key: "autosave")
+    let autosaveCheck = NSButton(checkboxWithTitle: loc("settings.general.autosave"), target: nil, action: nil)
+    let backupAutoCheck = NSButton(
+        checkboxWithTitle: loc("settings.general.backupAuto"), target: nil, action: nil)
+    let backupBeforeCheck = NSButton(
+        checkboxWithTitle: loc("settings.general.backupBefore"), target: nil, action: nil)
+    let rotateCheck = NSButton(checkboxWithTitle: loc("settings.general.rotate"), target: nil, action: nil)
+    let activeTopCheck = NSButton(
+        checkboxWithTitle: loc("settings.general.activeTop"), target: nil, action: nil)
+    /// Opens the workspace's folder in Finder, at its backups folder when there is one.
+    let revealBackupsButton = NSButton(
+        title: loc("settings.general.revealBackups"), target: nil, action: nil)
+    let backupsSizeLabel = NSTextField(labelWithString: "")
+    /// How the folder is shown in Finder; a test sets it.
+    var revealInFinder: @MainActor ([URL]) -> Void = { NSWorkspace.shared.activateFileViewerSelecting($0) }
     let lockPlayheadCheck = NSButton(
         checkboxWithTitle: loc("settings.general.lockPlayhead"), target: nil, action: nil)
     let copyMediaCheck = NSButton(checkboxWithTitle: loc("settings.general.copyMedia"), target: nil, action: nil)
@@ -81,6 +96,8 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
     let oscEnabledCheck = NSButton(checkboxWithTitle: loc("settings.osc.enabled"), target: nil, action: nil)
     let oscPortField = SettingsField(key: "oscPort")
     let oscPortStatus = NSTextField(wrappingLabelWithString: "")
+    let oscTextPortField = SettingsField(key: "oscTextPort")
+    let oscTextPortStatus = NSTextField(wrappingLabelWithString: "")
     let oscAddressesLabel = NSTextField(wrappingLabelWithString: "")
 
     // OSC passcode table (NET-02); built and drawn in `+Osc`.
@@ -127,10 +144,20 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
     /// The action a key was just pressed for: its field is about to be left with it.
     var keyPressed: WorkspaceKey?
 
+    // Custom OSC addresses (`+OscControls`): one field and Capture button per action.
+    var oscControlFields: [OscControlAction: SettingsField] = [:]
+    var oscCaptureButtons: [OscControlAction: NSButton] = [:]
+    /// The row waiting for the next OSC message (Capture); nil: none.
+    var oscCaptureAction: OscControlAction?
+    /// The last request switching the engine's wait for a message.
+    var oscCaptureRequest: Task<Void, Never>?
+
     /// The Video pages (stages, their routing to displays, the displays), in their own file.
     let videoPane: VideoSettingsPane
     let videoRoutingPane: VideoSettingsPane
     let videoDevicesPane: VideoSettingsPane
+    /// The Cue Templates page: the cue types and the inspector of the picked one (CUE-10).
+    let templatesPane: CueTemplatesPane
     /// Each stage's editor (one window per stage, as long as this window lives) and the one last
     /// opened; the route editor sheet while it is up (`+Video`).
     var stageEditors: [ModelID: StageEditorWindowController] = [:]
@@ -149,6 +176,18 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
     var onQuietRefusal: (String) -> Void = { _ in }
 
     let messageLabel = NSTextField(wrappingLabelWithString: "")
+    /// The footer's Import and Export buttons, and what they use (`+Transfer`).
+    let importButton = NSButton(title: loc("settings.transfer.import"), target: nil, action: nil)
+    let exportButton = NSButton(title: loc("settings.transfer.export"), target: nil, action: nil)
+    var importSheet: SettingsImportSheet?
+    /// The other open workspaces an import can read from (the app fills it in).
+    var otherWorkspaces: () -> [SettingsSource] = { [] }
+    /// The panels, and the sheet's place, are seams: a test gives its own answers.
+    var chooseImportFile: @MainActor () -> URL? = { SettingsFilePanels.chooseFile() }
+    var chooseExportFile: @MainActor (String) -> URL? = { SettingsFilePanels.chooseSaveLocation($0) }
+    var presentImportSheet: (@MainActor (NSWindow) -> Void)?
+    /// The pages that take a dropped patch (`+Transfer`).
+    var patchDrops: [PatchKind: PatchDropView] = [:]
     let doneButton = DoneButton(title: loc("settings.done"), target: nil, action: nil)
 
     var subs: [AnyCancellable] = []
@@ -169,23 +208,33 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
         videoPane = VideoSettingsPane(store: store, section: .outputs)
         videoRoutingPane = VideoSettingsPane(store: store, section: .routing)
         videoDevicesPane = VideoSettingsPane(store: store, section: .devices)
+        templatesPane = CueTemplatesPane(store: store)
         let window = PanicKeyWindow(
             // Wide enough by default for a device's whole name in the patch table, also as the
             // system output's choice names it.
-            contentRect: NSRect(x: 0, y: 0, width: 900, height: 540),
+            contentRect: NSRect(x: 0, y: 0, width: 900, height: 710),
             styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
         window.title = loc("settings.title")
         window.identifier = NSUserInterfaceItemIdentifier(AX.settingsWindow)
         window.isReleasedWhenClosed = false
         super.init(window: window)
+        // Esc (after the panic it always is) ends a wait for an OSC message.
+        window.onCancel = { [weak self] in self?.endOscCapture() }
         window.contentView = buildContent()
         window.center()
         edits.onAnswer = { [weak self] refused in self?.answered(refused: refused) }
         videoPane.onEditStage = { [weak self] stage in self?.openStageEditor(stage) }
+        templatesPane.inspector.onEditPatch = { [weak self] id in self?.openPatchEditor(id) }
+        templatesPane.inspector.onEditStage = { [weak self] id in self?.openStageEditor(id) }
+        templatesPane.inspector.onOpenVideoSettings = { [weak self] in self?.show(page: .video) }
         videoRoutingPane.onEditRoute = { [weak self] route in self?.openRouteEditor(route) }
+        for pane in [videoPane, videoRoutingPane] {
+            pane.makeGrip = { [weak self] kind, id, n in self?.makeGrip(kind: kind, id: id, number: n) ?? NSView() }
+        }
         // Published before they change: the sinks use the delivered value and render after it.
         subs.append(store.$status.sink { [weak self] _ in self?.renderSoon() })
         subs.append(store.$model.sink { [weak self] _ in self?.renderSoon() })
+        subs.append(store.oscCaptured.sink { [weak self] address in self?.oscCaptured(address) })
         // Show Mode locks the copy-media switch.
         subs.append(store.$showMode.removeDuplicates().sink { [weak self] _ in self?.renderSoon() })
         // The table is drawn from what the model last read from the engine, whoever asked for it.
@@ -209,7 +258,7 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
         // column is then 199 pt with overlay scroll bars and 182 pt with an always-shown (legacy
         // 17 pt) one; a display name wider than that is cut with an ellipsis, its whole name in the
         // tooltip (with its size, "Built-in Retina Display (3024 × 1964)" needs 235 pt).
-        window.contentMinSize = NSSize(width: 808, height: 552)
+        window.contentMinSize = NSSize(width: 808, height: 710)
         window.delegate = self
         tabs.delegate = self
         // The table takes its width only once its tab is laid out, after the lines were wrapped:
@@ -260,6 +309,7 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
     /// A refusal line is about the tab it came from.
     func tabView(_ tabView: NSTabView, didSelect tabViewItem: NSTabViewItem?) {
         endKeyCapture()
+        endOscCapture()
         syncCategories()
         // A refusal that came while the window was closed is read at its next opening, on any page.
         if !returnsOnRefusal { edits.forgetRefusals() }
@@ -269,6 +319,12 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
     }
 
     func windowDidResignKey(_ notification: Notification) { endKeyCapture() }
+
+    /// Every text field here is edited in `plainEditor`, which runs no spelling, grammar, substitution
+    /// or data checks.
+    func windowWillReturnFieldEditor(_ sender: NSWindow, to client: Any?) -> Any? {
+        client is NSTextField ? plainEditor : nil
+    }
 
     /// A problem line under a patch wraps at the table's width, which follows the window's.
     func windowDidResize(_ notification: Notification) { fitProblemLines() }
@@ -299,6 +355,7 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
     func windowWillClose(_ notification: Notification) {
         window?.makeFirstResponder(nil)
         endRouteEditor()
+        endOscCapture()
         edits.forgetRefusals()
         returnsOnRefusal = true
         model.keyRefusal = nil
@@ -343,6 +400,8 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
         for (label, view, id) in [
             (loc(SettingsPage.general.titleKey), general, "general"),
             (loc(SettingsPage.keys.titleKey), buildKeysTab(), "keys"),
+            (loc(SettingsPage.oscControls.titleKey), buildOscControlsTab(), "oscControls"),
+            (loc(SettingsPage.cueTemplates.titleKey), templatesPane.view, "cueTemplates"),
             (loc(SettingsPage.audio.titleKey), buildAudioTab(), "audio"),
             (loc(SettingsPage.osc.titleKey), buildOscTab(), "osc"),
             (loc(SettingsPage.network.titleKey), buildNetworkTab(), "network"),
@@ -352,15 +411,25 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
         ] {
             let item = NSTabViewItem(identifier: id)
             item.label = label
-            let holder = NSView()
+            let holder: NSView
+            if let kind = Self.dropKind(of: id) {
+                let drop = PatchDropView(kind: kind)
+                configureDrop(drop)
+                patchDrops[kind] = drop
+                holder = drop
+            } else {
+                holder = NSView()
+            }
             view.translatesAutoresizingMaskIntoConstraints = false
             holder.addSubview(view)
             // The tables take the pane's height.
-            if id == "osc" || id == "network" || id == "audio" || id.hasPrefix("video") {
+            if id == "osc" || id == "network" || id == "audio" || id == "cueTemplates" || id.hasPrefix("video") {
                 view.bottomAnchor.constraint(equalTo: holder.bottomAnchor, constant: -16).isActive = true
             }
             // The key map's two columns and the patch and stage tables share the pane's width, so a long name wraps or is cut in its own.
-            if id == "keys" || id == "audio" || id == "network" || id.hasPrefix("video") {
+            if id == "keys" || id == "oscControls" || id == "audio" || id == "network" || id == "cueTemplates"
+                || id.hasPrefix("video")
+            {
                 view.trailingAnchor.constraint(equalTo: holder.trailingAnchor, constant: -16).isActive = true
             }
             NSLayoutConstraint.activate([
@@ -390,7 +459,8 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
         messageLabel.lineBreakMode = .byWordWrapping
         messageLabel.cell?.wraps = true
         messageLabel.cell?.truncatesLastVisibleLine = true
-        let bottom = NSStackView(views: [messageLabel, doneButton])
+        let bottom = NSStackView(views: [importButton, exportButton, messageLabel, doneButton])
+        configureTransferButtons()
         bottom.heightAnchor.constraint(equalToConstant: 32).isActive = true
         bottom.orientation = .horizontal
         // The line takes the free width, so Done stays at the right edge with or without a message.
@@ -457,13 +527,14 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
         renderOscAccess()
         renderNetwork(state.network, forced: forced)
         renderKeys(state.keys, refusal: state.keyRefusal)
+        renderOscControls()
         renderGeneral()
         renderPatches(forced: forced)
         messageLabel.stringValue = model.message ?? ""
     }
 
     private func renderGeneral() {
-        for field in [panicField, goIntervalField, maxLimitField, minLimitField, autosaveField] {
+        for field in [panicField, goIntervalField, maxLimitField, minLimitField] {
             show(field)
             field.allow(enabled: field.engineText() != nil)
         }
@@ -507,6 +578,7 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
         for editor in patchEditors.values { editor.close() }
         for editor in stageEditors.values { editor.close() }
         endRouteEditor()
+        endOscCapture()
         super.close()
         returnsOnRefusal = false
     }
@@ -526,6 +598,7 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
         pane?.messageLabel.stringValue = ""
         // The OSC port is the machine's: another workspace's show may be run over it.
         if oscPortField.isHeld, showElsewhere() { oscPortField.dropTyped() }
+        if oscTextPortField.isHeld, showElsewhere() { oscTextPortField.dropTyped() }
         endTyping()
         await edits.answered()
         for pane in panes { await pane.pending?.value }
@@ -596,6 +669,7 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
         // Esc drops what was typed (the app has already panicked, which Esc does from any window):
         // the field shows the engine's value again and nothing is sent.
         if selector == #selector(NSResponder.cancelOperation(_:)) {
+            endOscCapture()
             if let field = control as? SettingsField {
                 field.dropTyped()
                 edits.forgetRefusal(of: field.key)

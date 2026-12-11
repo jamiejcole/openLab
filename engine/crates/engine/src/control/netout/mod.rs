@@ -230,7 +230,14 @@ pub struct NetOut {
     /// failure, so zero means every answer is already in the inbox (the offline driver waits
     /// on it).
     outstanding: Arc<AtomicUsize>,
+    /// By cue: when its last send problem was reported, and how many were not since then
+    /// ([`NetOut::report`]).
+    reported: HashMap<CueId, (SampleTime, u32)>,
 }
+
+/// Most cues [`NetOut::report`] remembers; past it the ones not reported in the last second
+/// are forgotten (and then every one, which at worst lets one more report through each).
+const MAX_REPORTED_CUES: usize = 256;
 
 impl Drop for NetOut {
     /// A closed doc's look-ups in flight keep their slots until their threads end.
@@ -285,7 +292,32 @@ impl NetOut {
             notes: Vec::new(),
             next_ticket: 0,
             outstanding: Arc::new(AtomicUsize::new(0)),
+            reported: HashMap::new(),
         }
+    }
+
+    /// Whether a send problem of `cue` at `now` is reported: at most one a second per cue, so a
+    /// Network cue that sends many messages a second to a dead destination does not flood the
+    /// log and the clients. `Some(n)`: report it, and `n` since the last report were not.
+    pub fn report(&mut self, cue: CueId, now: SampleTime) -> Option<u32> {
+        if let Some((at, skipped)) = self.reported.get_mut(&cue) {
+            if now.saturating_sub(*at) < self.rate {
+                *skipped = skipped.saturating_add(1);
+                return None;
+            }
+            *at = now;
+            return Some(std::mem::take(skipped));
+        }
+        if self.reported.len() >= MAX_REPORTED_CUES {
+            let rate = self.rate;
+            self.reported
+                .retain(|_, (at, _)| now.saturating_sub(*at) < rate);
+            if self.reported.len() >= MAX_REPORTED_CUES {
+                self.reported.clear();
+            }
+        }
+        self.reported.insert(cue, (now, 0));
+        Some(0)
     }
 
     /// Look-ups under way plus messages queued or being sent.

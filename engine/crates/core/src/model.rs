@@ -126,25 +126,34 @@ impl Workspace {
             settings: WorkspaceSettings {
                 min_go_interval: 0.0,
                 panic_duration: 1.0,
-                autosave_interval: 30.0,
                 osc_access: OscAccess::default(),
                 output_max_db: DEFAULT_OUTPUT_MAX_DB,
                 output_min_db: DEFAULT_OUTPUT_MIN_DB,
                 hotkeys: TransportHotkeys::default(),
+                osc_controls: crate::OscControls::default(),
                 auto_number_increment: 1.0,
                 new_cues_auto_load: false,
                 auto_number_new_cues: true,
                 lock_playhead: true,
                 go_needs_key_up: false,
+                autosave: true,
+                backup_automatically: true,
+                backup_before_saving: true,
+                rotate_backups: true,
+                osc_port: DEFAULT_OSC_PORT,
+                osc_text_port: DEFAULT_OSC_TEXT_PORT,
+                active_cues_newest_top: false,
                 osc_enabled: true,
                 copy_media_on_add: true,
                 log_osc_in: false,
                 log_osc_out: false,
                 cue_list_row_size: RowSize::Medium,
+                toolbox_order: Vec::new(),
                 open_cue: None,
                 open_cue_on: false,
                 close_cue: None,
                 close_cue_on: false,
+                cue_templates: Default::default(),
             },
             patches: vec![OutputPatch {
                 id: patch,
@@ -370,8 +379,6 @@ pub struct WorkspaceSettings {
     pub min_go_interval: f64,
     /// Panic fade-out time (PB-03), 0 to 60 s.
     pub panic_duration: f64,
-    /// Autosave period while dirty (NFR-05), 5 s to 1 h.
-    pub autosave_interval: f64,
     /// Who may do what over OSC (NET-02): the passcode table with each passcode's rights.
     pub osc_access: OscAccess,
     /// Highest level any fader in the workspace may hold, -30 to +12 dB (PB-11).
@@ -379,6 +386,10 @@ pub struct WorkspaceSettings {
     /// Levels at or below this are silent (-inf), -180 to -40 dB (PB-11).
     pub output_min_db: f64,
     pub hotkeys: TransportHotkeys,
+    /// Each workspace action's custom OSC address (QLab 5, Workspace Settings, Controls, OSC;
+    /// manual pp. 102-104). Absent in a file: none.
+    #[serde(default)]
+    pub osc_controls: crate::OscControls,
     /// Step between auto-numbered cues; greater than 0.
     pub auto_number_increment: f64,
     /// Cues made from now on have `auto_load` set (QLab 5, Workspace Settings, General; manual
@@ -397,6 +408,39 @@ pub struct WorkspaceSettings {
     /// (manual p. 100). Absent in a file: off. The engine only stores it; the app acts on it.
     #[serde(default)]
     pub go_needs_key_up: bool,
+    /// Whether this workspace is autosaved (QLab 5, Workspace Settings, General; manual pp.
+    /// 99-102). The interval is the app's, not the workspace's. Absent in a file: on.
+    #[serde(default = "default_true")]
+    pub autosave: bool,
+    /// Whether each autosave of a saved workspace also leaves a timestamped copy in its backups
+    /// folder (manual p. 100). Absent in a file: on.
+    #[serde(default = "default_true")]
+    pub backup_automatically: bool,
+    /// Whether a save first copies the file it replaces into the backups folder (manual p. 100).
+    /// Absent in a file: on.
+    #[serde(default = "default_true")]
+    pub backup_before_saving: bool,
+    /// Whether making a backup also thins the folder: the newest 20 of the last hour, then one
+    /// per hour for a day, then one per day (manual pp. 100-101). Off deletes nothing. Absent in
+    /// a file: on.
+    #[serde(default = "default_true")]
+    pub rotate_backups: bool,
+    /// The port this workspace listens on for OSC, UDP and TCP (QLab 5, Network; manual pp.
+    /// 111-113). 53000 is the app-wide port every workspace answers on, so only another value
+    /// opens a listener of its own. Absent in a file: 53000.
+    #[serde(default = "default_osc_port")]
+    pub osc_port: u16,
+    /// The UDP port this workspace takes plain text lines on, each read as the OSC message it
+    /// spells (QLab 5, Network; manual pp. 111-113, 382). 53535 is the app-wide plain-text port
+    /// every workspace answers on, so only another value opens a socket of its own. Never the
+    /// same as `osc_port`. Absent in a file: 53535.
+    #[serde(default = "default_osc_text_port")]
+    pub osc_text_port: u16,
+    /// Whether the Active Cues tab lists the newest cue at the top (QLab 5, Workspace Settings,
+    /// General, Display; manual p. 102). Absent in a file: off (newest at the bottom). The
+    /// engine only stores it; the app acts on it.
+    #[serde(default)]
+    pub active_cues_newest_top: bool,
     /// Whether OSC may reach this workspace at all (QLab 5, Network, OSC Access; manual p. 112).
     /// Off: every OSC message to it is refused with `denied`, whoever the peer, and peers
     /// connected before lose their rights. Absent in a file: on.
@@ -420,6 +464,12 @@ pub struct WorkspaceSettings {
     /// manual p. 102). Absent in a file: medium. The engine only stores it; the app acts on it.
     #[serde(default)]
     pub cue_list_row_size: RowSize,
+    /// The order of the app's Toolbox rows (QLab 5 manual p. 98): cue type names (`audio`,
+    /// `go_to`, ...). Empty: the default order. A type missing from the list follows the listed
+    /// ones in the default order, so a cue type added later still has a row. The engine only
+    /// stores it (names it does not know are the app's to ignore); the app draws and acts on it.
+    #[serde(default)]
+    pub toolbox_order: Vec<String>,
     /// The cue named in the open-cue row (QLab 5, Workspace Settings, General; manual p. 100);
     /// `None`: none. Kept while the row is unticked, as QLab keeps the number beside an empty box.
     /// Stored by id so renumbering keeps the link. A cue deleted since leaves its id here (an undo
@@ -438,6 +488,12 @@ pub struct WorkspaceSettings {
     /// workspace. Never on without a cue.
     #[serde(default)]
     pub close_cue_on: bool,
+    /// Cue templates (CUE-10; QLab 5, Workspace Settings, Templates, manual p. 105): by cue type
+    /// (a key of [`CUE_TYPES`](crate::cue::CUE_TYPES)), the cue a new cue of that type starts as.
+    /// A type with no entry starts as the app's built-in default. A template holds no number, no
+    /// hotkey and no children; its id is its own and never in the cue tree. Absent in a file: none.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub cue_templates: std::collections::BTreeMap<String, Cue>,
 }
 
 /// The display size of a cue list's rows: small shows the most cues, large reads best at a distance.
@@ -452,6 +508,20 @@ pub enum RowSize {
 
 fn default_true() -> bool {
     true
+}
+
+/// The app-wide OSC port, which a workspace without a port of its own answers on.
+pub const DEFAULT_OSC_PORT: u16 = 53000;
+
+fn default_osc_port() -> u16 {
+    DEFAULT_OSC_PORT
+}
+
+/// The app-wide plain-text port, which a workspace without one of its own answers on.
+pub const DEFAULT_OSC_TEXT_PORT: u16 = 53535;
+
+fn default_osc_text_port() -> u16 {
+    DEFAULT_OSC_TEXT_PORT
 }
 
 impl WorkspaceSettings {
@@ -472,17 +542,12 @@ impl WorkspaceSettings {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TransportHotkeys {
     pub go: Option<Hotkey>,
-    /// Stop All. Since format v5 no key by default: Esc is panic, outside this map.
-    pub stop_all: Option<Hotkey>,
     pub pause_all: Option<Hotkey>,
     pub resume_all: Option<Hotkey>,
     /// Load the selected cue (QLab: Load Last Selected, `L`).
     pub load_selected: Option<Hotkey>,
     /// Pause or resume the selected cues (QLab: `P`).
     pub pause_resume_selected: Option<Hotkey>,
-    pub start_selected: Option<Hotkey>,
-    pub stop_selected: Option<Hotkey>,
-    pub reset_selected: Option<Hotkey>,
     /// Preview the selected cue (QLab: Preview, `V`).
     pub preview_selected: Option<Hotkey>,
     /// Panic the selected cue (QLab: Panic Selected, `S`). Panic All (Esc) stays outside the map.
@@ -525,18 +590,14 @@ fn cycle_target_type_key() -> Option<Hotkey> {
 }
 
 impl TransportHotkeys {
-    /// Every key with its field name (`"go"`, `"stop_all"`, ...), in declaration order.
-    pub fn slots(&self) -> [(&'static str, &Option<Hotkey>); 21] {
+    /// Every key with its field name (`"go"`, `"pause_all"`, ...), in declaration order.
+    pub fn slots(&self) -> [(&'static str, &Option<Hotkey>); 17] {
         [
             ("go", &self.go),
-            ("stop_all", &self.stop_all),
             ("pause_all", &self.pause_all),
             ("resume_all", &self.resume_all),
             ("load_selected", &self.load_selected),
             ("pause_resume_selected", &self.pause_resume_selected),
-            ("start_selected", &self.start_selected),
-            ("stop_selected", &self.stop_selected),
-            ("reset_selected", &self.reset_selected),
             ("preview_selected", &self.preview_selected),
             ("panic_selected", &self.panic_selected),
             ("edit_number", &self.edit_number),
@@ -553,7 +614,7 @@ impl TransportHotkeys {
     }
 
     /// The workspace action whose key is `hotkey` (same key and modifiers), by its field name
-    /// (`"go"`, `"stop_all"`, `"load_selected"`, ...), or `None`.
+    /// (`"go"`, `"load_selected"`, ...), or `None`.
     pub fn action_of(&self, hotkey: &Hotkey) -> Option<&'static str> {
         self.slots()
             .into_iter()
@@ -566,14 +627,10 @@ impl TransportHotkeys {
 pub(crate) fn hotkey_field(name: &str) -> &'static str {
     match name {
         "go" => "settings.hotkeys.go",
-        "stop_all" => "settings.hotkeys.stop_all",
         "pause_all" => "settings.hotkeys.pause_all",
         "resume_all" => "settings.hotkeys.resume_all",
         "load_selected" => "settings.hotkeys.load_selected",
         "pause_resume_selected" => "settings.hotkeys.pause_resume_selected",
-        "start_selected" => "settings.hotkeys.start_selected",
-        "stop_selected" => "settings.hotkeys.stop_selected",
-        "reset_selected" => "settings.hotkeys.reset_selected",
         "preview_selected" => "settings.hotkeys.preview_selected",
         "panic_selected" => "settings.hotkeys.panic_selected",
         "edit_number" => "settings.hotkeys.edit_number",
@@ -597,7 +654,7 @@ pub fn is_reserved_key(hotkey: &Hotkey) -> bool {
 }
 
 impl Default for TransportHotkeys {
-    /// A new workspace's keys, QLab 5's defaults; Stop All has no key (Esc is panic).
+    /// A new workspace's keys, QLab 5's defaults.
     fn default() -> Self {
         let key = |key: &str| {
             Some(Hotkey {
@@ -607,14 +664,10 @@ impl Default for TransportHotkeys {
         };
         Self {
             go: key("space"),
-            stop_all: None,
             pause_all: key("["),
             resume_all: key("]"),
             load_selected: key("l"),
             pause_resume_selected: key("p"),
-            start_selected: None,
-            stop_selected: None,
-            reset_selected: None,
             preview_selected: key("v"),
             panic_selected: key("s"),
             edit_number: key("n"),

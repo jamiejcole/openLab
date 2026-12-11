@@ -6,7 +6,7 @@
 use std::sync::atomic::Ordering;
 
 use openlab_core::protocol::{LogKind, LogLevel, RuntimeChange};
-use openlab_core::{CueId, NetworkPatchId, OscArg};
+use openlab_core::{CueId, CueKind, NetworkPatchId, OscArg};
 
 use crate::osc::log_text_of;
 
@@ -38,6 +38,21 @@ impl Engine {
     }
 }
 
+impl Engine {
+    /// The Timecode output override, for every doc: the voices follow at the next tick.
+    pub(super) fn set_timecode_disabled(&mut self, disabled: bool) {
+        if self.timecode_disabled() != disabled {
+            self.timecode_disabled.store(disabled, Ordering::SeqCst);
+            let text = if disabled {
+                "timecode output disabled: Timecode cues send no timecode"
+            } else {
+                "timecode output enabled"
+            };
+            self.log(LogLevel::Warn, text.to_owned());
+        }
+    }
+}
+
 impl DocCx<'_> {
     /// A Network cue's turn (CT-30): encodes the message and hands it to its destination's
     /// worker. Whatever goes wrong is a warning; the cue completes regardless (QLab: a Network
@@ -63,13 +78,17 @@ impl DocCx<'_> {
             return;
         };
         if self.doc.net.disabled() {
+            let Some(more) = self.reportable(cue) else {
+                return;
+            };
             let label = self.cue_label(cue);
             self.record(
                 LogKind::Engine,
                 LogLevel::Info,
                 format!(
-                    "{label}: network output is disabled, {address} to {} not sent",
-                    patch.name
+                    "{label}: network output is disabled, {address} to {} not sent{}",
+                    patch.name,
+                    more_text(more)
                 ),
                 Some(cue),
                 None,
@@ -135,12 +154,41 @@ impl DocCx<'_> {
         }
     }
 
+    /// `Some(n)` when a send problem of `cue` is to be reported now, `n` of its problems having
+    /// gone unreported before it. A Network cue that resends or fades sends up to 120 messages
+    /// a second, so its problems are reported at most once a second; a cue that sends once has
+    /// every one reported.
+    fn reportable(&mut self, cue: CueId) -> Option<u32> {
+        let repeats =
+            self.doc.model.ws().find_cue(cue).is_some_and(
+                |c| matches!(&c.kind, CueKind::Network { send, .. } if send.is_timed()),
+            );
+        if !repeats {
+            return Some(0);
+        }
+        let now = self.now();
+        self.doc.net.report(cue, now)
+    }
+
     /// A show-time notice (`network_send_failed`) for a Network cue, logged and sent to clients.
     fn net_warning(&mut self, cue: CueId, message: String) {
+        let Some(more) = self.reportable(cue) else {
+            return;
+        };
+        let message = format!("{message}{}", more_text(more));
         let changes = vec![RuntimeChange::Warning {
             warning: notice("network_send_failed", message, Some(cue)),
         }];
         self.observe_changes(&changes);
         self.runtime(changes);
+    }
+}
+
+/// What a report adds for the ones before it that were not reported.
+fn more_text(more: u32) -> String {
+    if more == 0 {
+        String::new()
+    } else {
+        format!(" ({more} more since the last report)")
     }
 }

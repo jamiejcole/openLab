@@ -20,7 +20,7 @@ Values: levels are linear gains (1.0 is 0 dB), converted to dB to a thousandth (
 | General: backups, autosave, start/close cue numbers, row and button sizes | not read | |
 | Audio `maxVolume`, `minVolume` (dB) | `output_max_db`, `output_min_db`, clamped to their ranges | all |
 | Key Map: a dictionary of action to key (`keyCharacter`, `keyCode`, `shift`, `control`, `option`, `command`, `function`, `numericPad`, `capsLock`) | `settings.hotkeys`; a QLab map with no entry for an action gives it no key | groups-triggers (`go` set to shift-G) |
-| Key Map `go`, `stopAll`, `pauseAll`, `resumeAll`, `loadSelected`, `pauseResumeSelected`, `startSelected`, `stopSelected`, `resetSelected`, `preview` | `go`, `stop_all`, `pause_all`, `resume_all`, `load_selected`, `pause_resume_selected`, `start_selected`, `stop_selected`, `reset_selected`, `preview_selected` | default map; `stopAll`, `startSelected`, `stopSelected`, `resetSelected` assumed (not in it) |
+| Key Map `go`, `pauseAll`, `resumeAll`, `loadSelected`, `pauseResumeSelected`, `preview` | `go`, `pause_all`, `resume_all`, `load_selected`, `pause_resume_selected`, `preview_selected` | default map; QLab's other names are dropped (openLab has no Stop All, Start, Stop or Reset Selected key) |
 | Key Map `panicSelected`, `editNumber`, `editName`, `editNotes`, `editTarget`, `editPreWait`, `editAction`, `editPostWait`, `cycleContinue`, `flag`, `cycleTargetType` | `panic_selected`, `edit_number`, `edit_name`, `edit_notes`, `edit_target`, `edit_pre_wait`, `edit_duration`, `edit_post_wait`, `cycle_continue`, `toggle_flag`, `cycle_target_type` | default map |
 | Key Map `auditionGo`, `auditionPreview`, `cycleTargetType` | dropped without a note (no openLab action; owner 2026-11-26) | all |
 | OSC Access (passcodes, ports) | not imported; the workspace gets its own passcode; a note says so | all |
@@ -106,13 +106,14 @@ Modifiers: `shift`, `control`, `option` (alt), `command`; `function`, `numericPa
 | `StopCue` | Stop, no fade | cue-types 4 |
 | `LoadCue` `loadTime` | Load `load_to_time` | cue-types 6 (0.75) |
 | `DevampCue` `devampType` 1 / 2, `fireNextCueAtMomentLoopEnds`, `stopTargetWhenDone` | current slice / looping cue, `start_next_cue`, `stop_target_when_slice_ends` | cue-types 8 |
-| `GotoCue` | Go To, `then_go` off (QLab stores no such option) | cue-types 9 |
+| `GotoCue` | Go To (QLab stores no then-go option) | cue-types 9 |
 | `TargetCue` `targetCueNumber` | Target, `new_target` by cue number | cue-types 12 (empty) |
 | `WaitCue` `duration` | Wait | cue-types 13 |
 | `MemoCue` | Memo | cue-types 14 |
 | `OSCCue` (`NetworkCue` accepted) `networkPatchID`, `oscString` | Network: address and arguments split from the text (a quoted string is one argument; a whole number an int, a number with a point a float, else a string) | cue-types 15 (`/cue/1/start`) |
 | `OSCCue` with no OSC text, or on a non-OSC patch | unsupported, `network_message` | assumed |
 | `OSCCue` `allParameterValues` `com.figure53.oscmessage` `f53.custom.fadeEnabled` | dropped (parameter fades) | |
+| `OSCCue` `duration`, `fadeType` 0 / 1 / 2, `fps`, `startValue`, `endValue`, `fadingFloats`, `fade` `shapes` `upShape` | Network `duration`, `fade_type` none / 1D / 2D, `fps`, `fade_from`, `fade_to`, `number_type`, `fade_curve` (Linear or Custom; another shape: straight, noted). A 2D fade keeps its X values; its path is noted as not kept. A fade whose message lacks its token becomes a resend, noted. Ranges are clamped, noted (Q1493) | synthetic archive tests |
 | `LightCue`, `MIDICue`, `MIDIFileCue`, `TimecodeCue`, `ScriptCue`, `CameraCue`, `MicCue`, `TitlesCue` (Text), any other class | unsupported, `cue_type` | cue-types 20-27, 30 |
 
 ## Audio cue
@@ -124,7 +125,8 @@ Modifiers: `shift`, `control`, `option` (alt), `command`; `function`, `numericPa
 | `slices` (`AudioSlice`: `time`, `playCount`, `infiniteLoop`) | slice markers: `infiniteLoop` or `playCount` -1 endless, 0 skip, else that many | audio-levels 2 |
 | `lastSlice` | `last_slice_play_count` | audio-levels 2 (3), 5 (endless) |
 | `playCount`, `infiniteLoop` (the whole cue) | without slices: the last slice's count (the cue's wins if both are set, noted); with slices: dropped | audio-levels 3 (loop), 4 (2) |
-| `levels` (`AudioLevelMatrix` `entries`, keyed by number: `AudioLevelKnobs` `row`, `column`, `initialLevel`, `trimLevel`, `gang`) | row 0 column 0 `master_db`; row 0 column n `outputs[n-1]` (as many as the patch has outputs); row i column n a crosspoint from input i-1 to output n-1; row i column 0 input i's level, folded into its crosspoints (noted); `trimLevel` multiplies `initialLevel` (noted) | audio-levels 1 (−6 master, −3 out 1, −∞ out 2, trim 0.5 on out 4, input 1 at −1.5) |
+| `levels` (`AudioLevelMatrix` `entries`, keyed by number: `AudioLevelKnobs` `row`, `column`, `initialLevel`, `trimLevel`, `gang`) | row 0 column 0 `master_db`; row 0 column n `outputs[n-1]` (as many as the patch has outputs); row i column n a crosspoint from input i-1 to output n-1; row i column 0 `input_db[i-1]` (no cell: silent) | audio-levels 1 (−6 master, −3 out 1, −∞ out 2, input 1 at −1.5) |
+| `trimLevel` on the same knobs (QLab's Trim tab) | row 0 column 0 `trim_db`, row 0 column n `output_trim_db[n-1]` (trailing 0 dB left out); on an input or crosspoint it multiplies that cell's level (noted) | audio-levels 1 (0.5 on out 4); `an_audio_cues_trims_and_input_levels_import_as_its_own` |
 | `gang` on row 0 knobs (also listed in the matrix's `gangs`) | `gangs` of cue outputs; gangs of the master or crosspoints dropped | audio-levels 1 (outputs 1 and 3) |
 | `rate` not 1 | dropped | audio-levels 3 |
 | `effects`, `doFade` (integrated fade), `audioMapID`, `audioObjects`, `muteChannels`, `soloChannels` | dropped | |

@@ -29,7 +29,7 @@ enum Icon: CaseIterable {
     case transportReset, transportPause, transportResume, transportPanic
     case activeCuePause, activeCueResume, activeCuePanic
     // Footer.
-    case layoutMasthead, layoutInspector, layoutSidebar, settings
+    case layoutMasthead, layoutInspector, layoutSidebar, layoutToolbox, settings
     // Engine status levels.
     case statusWarning, statusAlarm
     // Cue list markers.
@@ -89,6 +89,7 @@ enum Icon: CaseIterable {
         case .layoutMasthead: return "layout-masthead"
         case .layoutInspector: return "layout-inspector"
         case .layoutSidebar: return "layout-sidebar"
+        case .layoutToolbox: return "layout-toolbox"
         case .settings: return "settings"
         case .statusWarning: return "status-warning"
         case .statusAlarm: return "status-alarm"

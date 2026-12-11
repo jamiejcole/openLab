@@ -10,7 +10,7 @@ A control cue is a cue like any other. At its action start `A` (after its own pr
 | Cue | Action at `A` |
 |---|---|
 | Start | Start operation on the target dated `A`: idle/loaded starts; paused resumes (whatever its option); other active: its second-trigger option; broken: `CueBroken`; disarmed target skipped as on GO |
-| Stop | Stop with the cue's `fade_out` (duration 0 = hard) |
+| Stop | Hard stop of the target at once (QLab 5 has no fade setting on it; a stop with a fade is a Fade cue that stops its target when done) |
 | Pause | Pause (a paused or idle target is left) |
 | Load | Load to `load_to_time` (active target: `LoadIgnored`; broken: `CueBroken`). Negative: that long before the target's end, its nominal span (pre-wait + action, as a playlist times it, audio from `CueLengths`); an Audio or Video cue that loops forever ends after one pass (`CuePassLengths`); further back than the start or no known end (unprobed audio, an endless group): the start (QLab 5 pp. 680-681, measured 5.6.5, Q351-Q352) |
 | Reset | Reset (clears broken) of the target and its descendants, which also become unplayed (first colour again, `panic-transport.md` "Played"). Does not undo Arm/Disarm. Aimed at a patch (`target_type` patch): that patch's saved levels again (`fade-levels.md` "Aimed at a patch") |
@@ -22,7 +22,7 @@ A running Wait takes an edited duration (`broken-and-edits.md`); its pending aut
 
 ## GoTo
 - Moves the playhead of the target's cue list (any list, not only its own) to the target, at any depth.
-- With "and GO" it then GOes on that list dated `A`: the target starts and the playhead moves past its continue chain (or into an armed enter group), as an operator GO, except double-GO protection does not block it and it does not restart the interval.
+- Nothing starts: no GO follows the move (QLab 5's GoTo has no such setting).
 
 ## Target (CT-18)
 - Its target acts on `new_target` from then on: the engine keeps it in `temp_targets` (runtime only, `temp_target(cue)`), never in the model, so the show is not edited and a reopened show has none. Every control cue reads `acts_on` = its temporary target, else its own, when its action starts; a Fade is never given one.
@@ -55,10 +55,12 @@ A running Wait takes an edited duration (`broken-and-edits.md`); its pending aut
 - Group that is not a looping playlist, or already devamped: `DevampIgnored`. Target not running (idle, loaded, pre-waiting or paused in its pre-wait, stopping, broken): `TargetNotRunning`. Other kind: `TargetWrongKind`.
 
 ## Network cue (core side)
-- Action has no duration: at action start it emits `Action::SendOsc { cue, at, destination, address, args }` and completes at once, so pre-wait, post-wait and continues behave as for a Memo. `at` is the sample the action started on (OSC is not sample accurate).
+- With no duration (`send.duration` 0) the action has none: at action start it emits `Action::SendOsc { cue, at, destination, address, args }` and completes at once, so pre-wait, post-wait and continues behave as for a Memo. `at` is the sample the action started on (OSC is not sample accurate). An untimed fade sends its end values.
+- With a duration (`Act::Resend`, `cue_engine/send.rs`): the action lasts it, like a Wait (timers, countdown, auto-follow on its end, load to time skipping the messages before the loaded point), and its run holds a `NetRun` whose next message is one of the run's deadlines (`Run::send_due`, in `next_deadline`).
+- `advance` sends each message due up to the horizon (`sends_on` / `send_next`), outside its step guard; a deadline already behind `now` is skipped unless it is the last one missed, so a late tick never sends a burst. No deadline while paused or stopping, and the `NetRun` is dropped when the action ends. Message values and timing: skill `osc` (`references/network-cue.md`). Not added to `run.duration`, so edits never retime a running one.
 - Only an armed cue with no problems emits it. Disarmed: skipped like any disarmed cue. Broken: skipped for its problems.
 - Delivery is never the cue's business: it is complete when handed over and a failed send is a warning from the binary. With network output disabled `SendOsc` is received and dropped; the cue still runs, completes and continues.
-- Send now: `Input::Preview { cue }` on a Network cue emits one `SendOsc { at: now }` and nothing else: no preview state (`is_previewing` false, no `PreviewChanged`), no cue state, playhead or continue; never `already_previewing`. With problems: `CueBroken`, nothing sent. Disarmed: `PreviewIgnored { reason: disarmed }`. Output disabled drops it.
+- Send now: `Input::Preview { cue }` on a Network cue emits one `SendOsc { at: now }` (`NetworkSend::single_message`: a timed cue's first message, an untimed fade's end values) and nothing else: no preview state (`is_previewing` false, no `PreviewChanged`), no cue state, playhead or continue; never `already_previewing`. With problems: `CueBroken`, nothing sent. Disarmed: `PreviewIgnored { reason: disarmed }`. Output disabled drops it.
 - Sending rules, limits, workers, host look-ups and "never break for an unresolved host": skill `osc`.
 
 ## Video cue (core side)

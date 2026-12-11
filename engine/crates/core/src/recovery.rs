@@ -34,12 +34,19 @@ pub fn decide_recovery(
     }
 }
 
-/// True when a dirty workspace is due an autosave: `interval` seconds have passed since the
-/// last autosave, or since it became dirty when there has been none. Times are seconds on any
-/// monotonic scale the caller keeps; a clock that goes backwards never makes this true early.
+/// The longest a dirty workspace goes unsaved while edits keep arriving, in seconds (QLab 5 waits
+/// for the workspace to be quiet, manual pp. 99-102; the ten minutes is assumed).
+pub const MAX_AUTOSAVE_WAIT_SECS: f64 = 600.0;
+
+/// True when a dirty workspace is due an autosave: no edit for `interval` seconds, or
+/// [`MAX_AUTOSAVE_WAIT_SECS`] since the last autosave (or since it became dirty when there has
+/// been none), whichever comes first. `last_edit` is when the workspace last changed (`None`:
+/// it has not since it became dirty). Times are seconds on any monotonic scale the caller
+/// keeps; a clock that goes backwards never makes this true early.
 pub fn autosave_due(
     dirty_since: Option<f64>,
     last_autosave: Option<f64>,
+    last_edit: Option<f64>,
     now: f64,
     interval: f64,
 ) -> bool {
@@ -50,8 +57,9 @@ pub fn autosave_due(
         Some(last) if last > dirty_since => last,
         _ => dirty_since,
     };
+    let edited = last_edit.map_or(dirty_since, |edit| edit.max(dirty_since));
     // Written so that NaN anywhere gives false.
-    now - reference >= interval
+    now - edited >= interval || now - reference >= MAX_AUTOSAVE_WAIT_SECS
 }
 
 /// What a recovery file name or a backup folder name says about its owner.
@@ -205,19 +213,66 @@ mod tests {
     }
 
     #[test]
-    fn autosave_timing() {
-        assert!(!autosave_due(None, None, 1000.0, 30.0), "clean never saves");
-        assert!(!autosave_due(Some(100.0), None, 129.9, 30.0));
-        assert!(autosave_due(Some(100.0), None, 130.0, 30.0));
-        // After an autosave the next is one interval later, even if still dirty from before.
-        assert!(!autosave_due(Some(100.0), Some(130.0), 150.0, 30.0));
-        assert!(autosave_due(Some(100.0), Some(130.0), 160.0, 30.0));
+    fn autosave_waits_for_quiet() {
+        assert!(
+            !autosave_due(None, None, None, 1000.0, 30.0),
+            "clean never saves"
+        );
+        assert!(!autosave_due(Some(100.0), None, None, 129.9, 30.0));
+        assert!(autosave_due(Some(100.0), None, None, 130.0, 30.0));
+        // An edit restarts the wait.
+        assert!(!autosave_due(Some(100.0), None, Some(120.0), 130.0, 30.0));
+        assert!(autosave_due(Some(100.0), None, Some(120.0), 150.0, 30.0));
+        // After an autosave the next waits for a quiet interval after the next edit.
+        assert!(!autosave_due(
+            Some(100.0),
+            Some(130.0),
+            Some(140.0),
+            150.0,
+            30.0
+        ));
+        assert!(autosave_due(
+            Some(100.0),
+            Some(130.0),
+            Some(140.0),
+            170.0,
+            30.0
+        ));
         // An autosave from a previous dirty period does not delay a new one.
-        assert!(autosave_due(Some(200.0), Some(130.0), 230.0, 30.0));
-        assert!(!autosave_due(Some(200.0), Some(130.0), 229.0, 30.0));
+        assert!(autosave_due(Some(200.0), Some(130.0), None, 230.0, 30.0));
+        assert!(!autosave_due(Some(200.0), Some(130.0), None, 229.0, 30.0));
         // Clock going backwards, NaN.
-        assert!(!autosave_due(Some(100.0), None, 50.0, 30.0));
-        assert!(!autosave_due(Some(100.0), None, f64::NAN, 30.0));
-        assert!(!autosave_due(Some(f64::NAN), None, 500.0, 30.0));
+        assert!(!autosave_due(Some(100.0), None, None, 50.0, 30.0));
+        assert!(!autosave_due(Some(100.0), None, None, f64::NAN, 30.0));
+        assert!(!autosave_due(Some(f64::NAN), None, None, 500.0, 30.0));
+    }
+
+    #[test]
+    fn edits_closer_than_the_interval_wait_at_most_ten_minutes() {
+        // An edit every 2 s keeps resetting a 5 s wait, until ten minutes pass.
+        let mut now = 0.0;
+        let mut due_at = None;
+        while now < 700.0 && due_at.is_none() {
+            now += 2.0;
+            if autosave_due(Some(0.0), None, Some(now), now, 5.0) {
+                due_at = Some(now);
+            }
+        }
+        assert_eq!(due_at, Some(600.0));
+        // After that one, the next waits ten minutes from it.
+        assert!(!autosave_due(
+            Some(0.0),
+            Some(600.0),
+            Some(900.0),
+            900.0,
+            5.0
+        ));
+        assert!(autosave_due(
+            Some(0.0),
+            Some(600.0),
+            Some(1198.0),
+            1200.0,
+            5.0
+        ));
     }
 }

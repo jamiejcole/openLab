@@ -251,7 +251,7 @@ final class VideoCuePropertyTests: XCTestCase {
         XCTAssertEqual(levels["crosspoints"]?.arrayValue?.count, LevelSet.maxInputs)
     }
 
-    /// A Video cue's tabs: Levels last, only while its probed movie has sound. A Fade's Levels tab
+    /// A Video cue's tabs: Levels then Trim last, only while its probed movie has sound. A Fade's Levels tab
     /// goes while its Video target has none; its Geometry tab stays. Several Video cues have Levels when all have sound.
     @MainActor func testTheLevelsTabFollowsTheMoviesSound() throws {
         let v: ModelID = "v"
@@ -274,7 +274,7 @@ final class VideoCuePropertyTests: XCTestCase {
                 ["basics", "triggers", "curve", "fadeGeometry"])
         }
         let heard = [v: sounding(v, tracks: [stereo])]
-        XCTAssertEqual(InspectorTabs.ids(for: cue, model: model, media: heard), video + ["levels"])
+        XCTAssertEqual(InspectorTabs.ids(for: cue, model: model, media: heard), video + ["levels", "trim"])
         XCTAssertEqual(
             InspectorTabs.ids(for: fade, model: model, media: heard),
             ["basics", "triggers", "curve", "fadeLevels", "fadeGeometry"])

@@ -944,8 +944,9 @@ impl Voices {
             r.swap_after = at.saturating_add(swap_fade.frames);
         }
         let handed_over = std::mem::take(&mut r.hands_over);
+        let muted = self.timecode_muted;
         let started = fades.and_then(|f| {
-            let started = voice_start(env, cue, prepared, id, &f, (first, hand_over))?;
+            let started = voice_start(muted, env, cue, prepared, id, &f, (first, hand_over))?;
             Some((started, f))
         });
         match started {
@@ -1507,6 +1508,42 @@ impl Voices {
                 fx.deferred.push((at, Input::ActionEnded { cue, run, at }));
                 self.drop_aliases(&r);
             }
+        }
+    }
+
+    /// Follows the Timecode output override: every Timecode voice goes silent (or sounds again)
+    /// at `at` when it changes, and voices that start later start in the state it holds.
+    pub fn set_timecode_muted(
+        &mut self,
+        ws: &Workspace,
+        muted: bool,
+        at: SampleTime,
+        fx: &mut Effects,
+    ) {
+        if self.timecode_muted == muted {
+            return;
+        }
+        self.timecode_muted = muted;
+        let runs: Vec<RunId> = self
+            .recs
+            .values()
+            .filter(|r| {
+                matches!(
+                    ws.find_cue(r.cue).map(|c| &c.kind),
+                    Some(CueKind::Timecode { .. })
+                )
+            })
+            .map(|r| r.run)
+            .collect();
+        for run in runs {
+            let gain = if muted { 0.0 } else { 1.0 };
+            let cmd = Queued::Ramp {
+                target: GainTarget::Master,
+                gain,
+                fade: Fade::NONE,
+                shape: None,
+            };
+            self.command(run, at, cmd, fx);
         }
     }
 

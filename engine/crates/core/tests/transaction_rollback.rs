@@ -491,6 +491,7 @@ fn with_loaded_port_zero() -> Workspace {
             destination: net_id(1),
             address: "/go".into(),
             args: vec![],
+            send: Default::default(),
         },
     ));
     let loaded = load_show(&save_show(&ws).unwrap()).unwrap();

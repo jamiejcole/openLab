@@ -28,6 +28,7 @@ final class ProtocolFixtureTests: XCTestCase {
         case .videoOutputs: return "video_outputs"
         case .mediaCopyProgress: return "media_copy_progress"
         case .mediaCopied: return "media_copied"
+        case .oscCaptured: return "osc_captured"
         case .waveformPartial: return "waveform_partial"
         case .unknown(_): return "?"
         }
@@ -206,6 +207,27 @@ final class ProtocolFixtureTests: XCTestCase {
         guard case .status(let lost) = try ServerMessage.decode(try Fixtures.text("server", "status_device_lost"))
         else { return XCTFail("status_device_lost") }
         XCTAssertEqual(lost.outputs.map(\.state), [.lost, .up, .closed, .failed])
+    }
+
+    func testStorePatchMappingKeepsADeviceThisMacLacks() throws {
+        let stored = try JSONDecoder().decode(
+            ClientMessage.self, from: Data(try Fixtures.text("client", "request_store_patch_mapping").utf8))
+        guard case .request(_, .storePatchMapping(let patch, let mapping)) = stored else { return XCTFail("store") }
+        XCTAssertEqual(patch, "00000000-0000-0000-0000-000000000070")
+        XCTAssertEqual(mapping, PatchMapping(device: "Studio Interface 99", channels: [0, 1]))
+        let again = try JSONDecoder().decode(ClientMessage.self, from: Data(try stored.text().utf8))
+        XCTAssertEqual(again, stored, "encodes as the fixture has it")
+    }
+
+    func testStoreRouteDisplayKeepsADisplayThisMacLacks() throws {
+        let stored = try JSONDecoder().decode(
+            ClientMessage.self, from: Data(try Fixtures.text("client", "request_store_route_display").utf8))
+        guard case .request(_, .storeRouteDisplay(let route, let choice)) = stored else { return XCTFail("store") }
+        XCTAssertEqual(route, "00000000-0000-0000-0000-000000000090")
+        XCTAssertEqual(
+            choice, RouteDisplayChoice(display: "ghost-display", name: "Projector 3", width: 1920, height: 1080))
+        let again = try JSONDecoder().decode(ClientMessage.self, from: Data(try stored.text().utf8))
+        XCTAssertEqual(again, stored, "encodes as the fixture has it")
     }
 
     func testSetPatchMappingSetsAndClears() throws {
@@ -449,6 +471,29 @@ final class ProtocolFixtureTests: XCTestCase {
         XCTAssertTrue(asked)
     }
 
+    /// The capture wait (Workspace Settings, Controls, OSC) from the engine's fixtures: the wait's
+    /// number in `document`, absent when none; the captured address; the request that starts it.
+    func testOscCaptureDecodesFromTheEngineFixturesAndTheRequestMatchesThem() throws {
+        let fixture = try Fixtures.text("server", "document_osc_capture")
+        guard case .document(let waiting) = try ServerMessage.decode(fixture) else {
+            return XCTFail("document_osc_capture")
+        }
+        XCTAssertEqual(waiting.oscCapture, 3)
+        guard case .document(let plain) = try ServerMessage.decode(try Fixtures.text("server", "document_show_mode"))
+        else { return XCTFail("document_show_mode") }
+        XCTAssertNil(plain.oscCapture)
+        guard case .oscCaptured(let address) = try ServerMessage.decode(try Fixtures.text("server", "osc_captured"))
+        else { return XCTFail("osc_captured") }
+        XCTAssertEqual(address, "/btn/7")
+        guard
+            case .request(_, .setOscCapture(let on)) = try JSONDecoder().decode(
+                ClientMessage.self, from: Data(try Fixtures.text("client", "request_set_osc_capture").utf8))
+        else { return XCTFail("set_osc_capture") }
+        XCTAssertTrue(on)
+        let edit = try JSONValue.parse(Fixtures.text("client", "command_set_workspace_setting_osc_control"))
+        XCTAssertEqual(edit?["command"], Command.setOscControl(.panicAll, "/btn/7").json)
+    }
+
     /// SM-07: the engine's Show Mode reaches the app from its own fixture; absent reads as false.
     func testDocumentShowModeDecodesFromTheEngineFixture() throws {
         guard case .document(let on) = try ServerMessage.decode(try Fixtures.text("server", "document_show_mode"))
@@ -599,5 +644,29 @@ final class ProtocolFixtureTests: XCTestCase {
         XCTAssertEqual(
             normalised(JSONValue.parse(try Command.setNewCuesAutoLoad(true).json.text())),
             normalised(try Fixtures.json("client", "command_set_workspace_setting_new_cues_auto_load")["command"]))
+        // Notes with a styled part, as the notes field reads it from its text.
+        let base = TextBase.notes(size: TextBase.notesSize)
+        let styled = NSMutableAttributedString(string: "Watch the door", attributes: base.attributes)
+        let part = NSRange(location: 6, length: 3)
+        let menlo = try XCTUnwrap(NSFont(name: "Menlo-Regular", size: 18))
+        styled.addAttributes(
+            [
+                .font: NSFontManager.shared.convert(menlo, toHaveTrait: [.boldFontMask, .italicFontMask]),
+                .foregroundColor: NSColor(srgbRed: 1, green: 0, blue: 0, alpha: 1),
+                .backgroundColor: NSColor(srgbRed: 32 / 255, green: 32 / 255, blue: 32 / 255, alpha: 1),
+                .underlineStyle: NSUnderlineStyle.single.rawValue,
+            ], range: part)
+        let runs = StyledText.runs(of: styled, base: base)
+        let fixture = try XCTUnwrap(Fixtures.json("client", "command_styled_notes")["command"])
+        let command = Command.setProperty("00000000-0000-0000-0000-00000000000a", .notes("Watch the door", runs: runs))
+        let encoded = try XCTUnwrap(normalised(JSONValue.parse(try command.json.text())))
+        // Menlo has a bold face: the bold italic font is a name of its own, which the fixture's flags restate.
+        XCTAssertEqual(encoded["property"]?["runs"]?.arrayValue?.first?["font"]?.stringValue?.hasPrefix("Menlo-"), true)
+        let laid = StyledText.attributed(
+            "Watch the door", runs: fixture["property"]?["runs"]?.arrayValue ?? [], base: base)
+        XCTAssertEqual(
+            StyledText.canonical(StyledText.runs(of: laid, base: base)), StyledText.canonical(runs),
+            "the fixture's part reads back as the same style the field writes")
+        XCTAssertEqual(encoded["property"]?["value"], fixture["property"]?["value"])
     }
 }

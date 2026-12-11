@@ -37,6 +37,7 @@ pub const SERVER_TYPES: &[&str] = &[
     "video_outputs",
     "media_copy_progress",
     "media_copied",
+    "osc_captured",
     "waveform_partial",
     "result",
     "error",
@@ -156,6 +157,12 @@ pub enum ServerMessage {
     /// Boxed: it lists failures.
     MediaCopied {
         report: Box<MediaCopyReport>,
+    },
+    /// To the connections bound to a workspace: the address of the OSC message a
+    /// `set_osc_capture` wait took (without any `/workspace/{id}` prefix, at most 256 bytes).
+    /// The wait has ended; the `document` saying so comes first.
+    OscCaptured {
+        address: String,
     },
     /// To the connection that sent a `waveform` request still waiting for its file to be read
     /// (AUD-14): the start of the answer, drawn from what is read so far. `id` is the request's;
@@ -281,9 +288,13 @@ pub enum ResultData {
     /// `runtime` change the action made has a `seq` up to this one, so a client that has applied
     /// `seq` sees everything the action did (the broadcast can reach it after this result).
     Transport { seq: u64 },
-    /// Answer to `backup_keep` and `set_backup_keep`: how many backups of each workspace are kept.
-    BackupKeep { count: u32 },
-    /// Answer to `osc_state` and `set_osc_port`: the port OSC listens on (the one in use while
+    /// Answer to `preferences` and `set_preferences`: the app preferences.
+    Preferences {
+        autosave_interval: u32,
+        log_level: u8,
+        duplicate_osc_ms: u32,
+    },
+    /// Answer to `osc_state`: the port the workspace's OSC listens on (the one in use while
     /// `open`, else the one asked for), whether its sockets are open, and why the last start or
     /// change failed (absent: no failure).
     Osc {
@@ -291,6 +302,10 @@ pub enum ResultData {
         open: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         error: Option<String>,
+        /// The workspace's plain-text port beside it; absent when the workspace is on the
+        /// app-wide plain-text port and this engine has none (a test engine).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        text: Option<OscTextState>,
     },
     /// Answer to `list_patch_mappings`: every patch of the workspace, in workspace order.
     PatchMappings { patches: Vec<PatchMappingEntry> },
@@ -371,6 +386,17 @@ pub struct StageEntry {
 
 fn is_dark(shade: &crate::stage_link::GridShade) -> bool {
     *shade == crate::stage_link::GridShade::Dark
+}
+
+/// A workspace's plain-text port as `osc` reports it: its `osc_text_port` setting (the app-wide
+/// 53535 for a workspace on that), whether it is listening there, and why not (absent: no
+/// failure).
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OscTextState {
+    pub port: u16,
+    pub open: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 /// One patch's mapping on this machine; `mapping` is absent for a patch that has none (never
@@ -612,6 +638,10 @@ pub struct SystemStatus {
     /// show this plainly while it is true.
     #[serde(default)]
     pub network_output_disabled: bool,
+    /// The timecode output override is on: Timecode cues keep running and keep their clock but
+    /// send no LTC. The UI must show this plainly while it is true.
+    #[serde(default)]
+    pub timecode_output_disabled: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -925,6 +955,11 @@ pub struct DocumentState {
     /// while it runs, not saved. Absent: `false`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub live_fade_preview: bool,
+    /// The workspace waits for one OSC message to capture its address (`set_osc_capture`):
+    /// a number that tells this wait from the next. Kept by the engine while it runs, not
+    /// saved. Absent: no wait.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub osc_capture: Option<u64>,
 }
 
 /// An entity that was added, changed or moved. A group's upsert carries its whole subtree and
@@ -1219,6 +1254,7 @@ impl ServerMessage {
             Self::VideoOutputs { .. } => "video_outputs",
             Self::MediaCopyProgress { .. } => "media_copy_progress",
             Self::MediaCopied { .. } => "media_copied",
+            Self::OscCaptured { .. } => "osc_captured",
             Self::WaveformPartial { .. } => "waveform_partial",
             Self::Result { .. } => "result",
             Self::Error { .. } => "error",

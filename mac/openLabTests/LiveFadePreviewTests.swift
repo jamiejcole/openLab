@@ -17,7 +17,7 @@ final class LiveFadePreviewTests: XCTestCase {
     private var suite = ""
 
     override func setUp() async throws {
-        engine = try await TestEngine.start()
+        engine = try await TestEngine.start(osc: true)
         suite = "openlab-live-fade-test-\(UUID().uuidString)"
         defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         let url = engine.infoURL
@@ -111,5 +111,42 @@ final class LiveFadePreviewTests: XCTestCase {
         XCTAssertEqual(item.state, .on)
         // Clicking it ran nothing.
         XCTAssertNotEqual(one.store.cueStates[TestSnapshots.fade]?.state, .running)
+    }
+
+    /// A remote with Control sends the toggle with no argument: the Tools menu item shows its check
+    /// mark and an open Fade's Preview button shows pressed. A read answers on and changes nothing;
+    /// argument 0 turns it off and both clear; 1 when already on keeps it; the operator's own switch
+    /// from the menu is what a later OSC read answers.
+    func testAnOscToggleSwitchesTheToolsMenuItemAndThePreviewButtonAndAReadFollowsTheMenu() async throws {
+        let wc = try await openDemo()
+        let (delegate, item) = try toolsItem()
+        app.keyWindow = { wc.window }
+        let port = try await wc.store.listenOnOwnOscPort()
+        let remote = try XCTUnwrap(OscTcpClient(port: port))
+        XCTAssertEqual(item.state, .off)
+        shows(on: false, wc)
+
+        remote.send("/toggleLiveFadePreview")
+        await assertEventually("the toggle turned preview on") { wc.store.document?.liveFadePreview == true }
+        XCTAssertTrue(delegate.validateMenuItem(item))
+        XCTAssertEqual(item.state, .on, "a check mark")
+        shows(on: true, wc)
+
+        remote.send("/liveFadePreview")
+        XCTAssertTrue(try XCTUnwrap(remote.reply()).contains("true"), "a read says on")
+        XCTAssertEqual(wc.store.document?.liveFadePreview, true, "a read changes nothing")
+
+        remote.send("/liveFadePreview", int: 1)
+        remote.send("/liveFadePreview", int: 0)
+        await assertEventually("argument 0 turned it off") { wc.store.document?.liveFadePreview == false }
+        XCTAssertTrue(delegate.validateMenuItem(item))
+        XCTAssertEqual(item.state, .off)
+        shows(on: false, wc)
+
+        // The operator switches it on from the menu: a read then answers on.
+        delegate.toggleLiveFadePreview(item)
+        await assertEventually("the menu turned preview on") { wc.store.document?.liveFadePreview == true }
+        remote.send("/workspace/Demo/liveFadePreview")
+        XCTAssertTrue(try XCTUnwrap(remote.reply()).contains("true"))
     }
 }

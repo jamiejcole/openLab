@@ -16,8 +16,8 @@ use openlab_core::protocol::{
     Delete, DocumentState, RuntimeChange, Snapshot, Upsert, WireCueState,
 };
 use openlab_core::{
-    Cue, CueId, CueKind, CueList, CueListId, FillStyle, OscAccess, OscRights, TargetType,
-    Workspace, WorkspaceId,
+    Cue, CueId, CueKind, CueList, CueListId, FillStyle, NetworkFadeType, NetworkNumberType,
+    OscAccess, OscRights, TargetType, Workspace, WorkspaceId,
 };
 use serde_json::{Value, json};
 
@@ -49,6 +49,8 @@ pub enum Update {
     Playhead { list: CueListId, cue: Option<CueId> },
     /// `.../dashboard`: the playhead moved, a cue started, or the cue tree changed shape.
     Dashboard,
+    /// `.../liveFadePreview`: the workspace's live fade preview was switched; ask.
+    LiveFadePreview,
 }
 
 /// How a broadcast met the copy.
@@ -350,8 +352,13 @@ impl Mirror {
     /// tells (a `document` message does not say what was opened).
     pub fn document(&mut self, document: &DocumentState) -> Applied {
         if document.path == self.document.path {
+            let preview = document.live_fade_preview != self.document.live_fade_preview;
             self.document = document.clone();
-            Applied::Updates(Vec::new())
+            Applied::Updates(if preview {
+                vec![Update::LiveFadePreview]
+            } else {
+                Vec::new()
+            })
         } else {
             Applied::Resync
         }
@@ -527,6 +534,8 @@ impl MirrorShow<'_> {
 fn action_length(cue: &Cue, lengths: &HashMap<CueId, f64>) -> Option<f64> {
     match &cue.kind {
         CueKind::Wait { duration } | CueKind::Fade { duration, .. } => Some(*duration),
+        // How long it resends or fades its message; 0 when it sends once.
+        CueKind::Network { send, .. } => Some(send.duration),
         // A Video cue's: its movie's length or its still's typed duration, as the engine
         // reports it (none while unknown, or for a still shown until stopped).
         CueKind::Audio { .. } | CueKind::Video { .. } | CueKind::Text { .. } => {
@@ -550,8 +559,7 @@ fn action_length(cue: &Cue, lengths: &HashMap<CueId, f64>) -> Option<f64> {
         | CueKind::GoTo { .. }
         | CueKind::Arm { .. }
         | CueKind::Disarm { .. }
-        | CueKind::Target { .. }
-        | CueKind::Network { .. } => Some(0.0),
+        | CueKind::Target { .. } => Some(0.0),
     }
 }
 
@@ -640,6 +648,29 @@ impl OscShow for MirrorShow<'_> {
                 };
                 json!(path.smooth)
             }
+            CueField::FadeType
+            | CueField::FadeFrom
+            | CueField::FadeTo
+            | CueField::FadeNumberType
+            | CueField::Fps => {
+                let CueKind::Network { send, .. } = &cue.kind else {
+                    return None;
+                };
+                match field {
+                    CueField::FadeType => json!(match send.fade_type {
+                        NetworkFadeType::None => 0,
+                        NetworkFadeType::Fade1d => 1,
+                        NetworkFadeType::Fade2d => 2,
+                    }),
+                    CueField::FadeFrom => json!(send.fade_from),
+                    CueField::FadeTo => json!(send.fade_to),
+                    CueField::FadeNumberType => json!(match send.number_type {
+                        NetworkNumberType::Integers => 0,
+                        NetworkNumberType::Floats => 1,
+                    }),
+                    _ => json!(send.fps),
+                }
+            }
             CueField::TargetMode => match cue.kind.target_type() {
                 _ if !matches!(cue.kind, CueKind::Fade { .. } | CueKind::Reset { .. }) => {
                     return None;
@@ -678,12 +709,27 @@ impl OscShow for MirrorShow<'_> {
         })
     }
 
+    fn live_fade_preview(&self) -> bool {
+        self.0.document.live_fade_preview
+    }
+
+    fn osc_control(&self, path: &str) -> Option<openlab_core::OscControlAction> {
+        self.0.workspace.settings.osc_controls.action_of(path)
+    }
+
+    fn osc_capture(&self) -> Option<u64> {
+        self.0.document.osc_capture
+    }
+
     fn writable(&self, id: CueId, field: CueField) -> bool {
         let Some(cue) = self.0.workspace.find_cue(id) else {
             return false;
         };
         match field {
-            CueField::Duration => matches!(cue.kind, CueKind::Wait { .. } | CueKind::Fade { .. }),
+            CueField::Duration => matches!(
+                cue.kind,
+                CueKind::Wait { .. } | CueKind::Fade { .. } | CueKind::Network { .. }
+            ),
             CueField::Opacity
             | CueField::Layer
             | CueField::FillStage
@@ -695,9 +741,29 @@ impl OscShow for MirrorShow<'_> {
             | CueField::CropLeft
             | CueField::CropRight => matches!(cue.kind, CueKind::Video { .. }),
             CueField::PathSmooth => matches!(cue.kind, CueKind::Fade { .. }),
+            // Every Network patch sends OSC, so every Network cue can fade (QLab: only a cue
+            // whose patch is an OSC message can).
+            CueField::FadeType
+            | CueField::FadeFrom
+            | CueField::FadeTo
+            | CueField::FadeNumberType
+            | CueField::Fps => matches!(cue.kind, CueKind::Network { .. }),
             CueField::TargetMode | CueField::PatchTargetId => {
                 matches!(cue.kind, CueKind::Fade { .. } | CueKind::Reset { .. })
             }
+            _ => true,
+        }
+    }
+
+    fn writes_take_effect(&self, id: CueId, field: CueField) -> bool {
+        let Some(CueKind::Network { send, .. }) = self.0.workspace.find_cue(id).map(|c| &c.kind)
+        else {
+            return true;
+        };
+        match field {
+            // The values of a 1D fade only; a 2D fade's belong to its path.
+            CueField::FadeFrom | CueField::FadeTo => send.fade_type == NetworkFadeType::Fade1d,
+            CueField::FadeNumberType => send.fade_type != NetworkFadeType::None,
             _ => true,
         }
     }
@@ -803,6 +869,7 @@ mod tests {
             number: Some(n.to_string()),
             name: format!("cue {n}"),
             notes: String::new(),
+            notes_runs: Vec::new(),
             color: CueColor::None,
             second_color: CueColor::None,
             flagged: false,
@@ -841,25 +908,34 @@ mod tests {
             settings: WorkspaceSettings {
                 min_go_interval: 0.0,
                 panic_duration: 0.1,
-                autosave_interval: 30.0,
                 osc_access: OscAccess::default(),
                 output_max_db: 12.0,
                 output_min_db: -60.0,
                 hotkeys: TransportHotkeys::default(),
+                osc_controls: Default::default(),
                 auto_number_increment: 1.0,
                 new_cues_auto_load: false,
                 auto_number_new_cues: true,
                 lock_playhead: true,
                 go_needs_key_up: false,
+                autosave: true,
+                backup_automatically: true,
+                backup_before_saving: true,
+                rotate_backups: true,
+                osc_port: 53000,
+                osc_text_port: 53535,
+                active_cues_newest_top: false,
                 osc_enabled: true,
                 copy_media_on_add: true,
                 log_osc_in: false,
                 log_osc_out: false,
                 cue_list_row_size: Default::default(),
+                toolbox_order: Vec::new(),
                 open_cue: None,
                 open_cue_on: false,
                 close_cue: None,
                 close_cue_on: false,
+                cue_templates: Default::default(),
             },
             patches: vec![],
             network_patches: vec![],
@@ -885,6 +961,7 @@ mod tests {
                 redo_name: None,
                 show_mode: false,
                 live_fade_preview: false,
+                osc_capture: None,
             },
             workspace,
             cue_states: vec![],
@@ -1167,6 +1244,7 @@ mod tests {
             redo_name: None,
             show_mode: false,
             live_fade_preview: false,
+            osc_capture: None,
         };
         assert_eq!(m.document(&doc(None, true)), Applied::Updates(vec![]));
         assert_eq!(m.document(&doc(Some("/a"), false)), Applied::Resync);
@@ -1457,6 +1535,29 @@ mod tests {
         assert!(!write(99, CueField::Name));
     }
 
+    /// A Network cue's duration is how long it resends or fades its message (0: it sends once),
+    /// and it is written like a Wait cue's.
+    #[test]
+    fn a_network_cues_duration_is_its_send_time_and_is_written() {
+        let mut m = mirror(1);
+        let send = openlab_core::NetworkSend {
+            duration: 4.5,
+            ..Default::default()
+        };
+        m.workspace.cue_lists[0].cues[0].kind = CueKind::Network {
+            destination: openlab_core::NetworkPatchId(uuid::Uuid::nil()),
+            address: "/x".into(),
+            args: vec![],
+            send: Box::new(send),
+        };
+        let show = MirrorShow(&m);
+        assert_eq!(
+            show.cue_property(cue_id(1), CueField::Duration),
+            Some(json!(4.5))
+        );
+        assert!(show.writable(cue_id(1), CueField::Duration));
+    }
+
     /// An Audio cue's duration is its action length from the media durations (snapshot, then
     /// runtime changes), as QLab answers a file's length; unknown is an error. Never writable.
     #[test]
@@ -1475,12 +1576,15 @@ mod tests {
             fade_out: no_fade,
             slices: vec![],
             last_slice_play_count: 1.into(),
-            levels: openlab_core::CueLevels {
+            levels: Box::new(openlab_core::CueLevels {
                 master_db: 0.0,
                 outputs: vec![],
                 crosspoints: vec![],
                 gangs: vec![],
-            },
+                input_db: vec![],
+                trim_db: 0.0,
+                output_trim_db: vec![],
+            }),
             preload: false,
         };
         let base = mirror(2);

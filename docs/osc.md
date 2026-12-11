@@ -15,7 +15,8 @@ Anything not listed here is not implemented: openLab answers it with an `error` 
 
 | What | Where |
 |---|---|
-| Messages to openLab | UDP or TCP port **53000** (changed on the workspace settings' OSC page), on every IPv4 network interface of the show computer |
+| Messages to openLab | UDP or TCP port **53000**, on every IPv4 network interface of the show computer, for every open workspace; a workspace given another port on its **Workspace Settings > OSC** page also listens there, with any other workspace given the same port |
+| Plain text | UDP port **53535** for every open workspace; a workspace given another plain-text port also listens there, with any other workspace given the same port; see [Plain text](#plain-text) |
 | Replies and updates over UDP | the sender's IP address, port **53001** (whatever port it sent from), unless it asked for another with `/udpReplyPort` |
 | Replies and updates over TCP | back on the same connection |
 
@@ -28,6 +29,38 @@ Anything not listed here is not implemented: openLab answers it with an `error` 
 - If port 53000 is taken by another program when openLab starts, OSC is off for that session and
   the show log says why. Quit the other program and restart openLab.
 
+### Plain text
+
+A second UDP port takes one line of text per datagram and reads it as the OSC message it spells, for
+a device that can send text but not OSC. `/cue/selected/start` starts the selected cue exactly as
+that OSC message to port 53000 would.
+
+- The address starts with `/`; arguments follow, separated by spaces. Digits are an integer,
+  digits with a point a decimal, text in double quotes a string (quotes keep spaces; `\"` and `\\`
+  are a quote and a backslash), `\T` and `\F` true and false; any other word is a string. So
+  `/cue/1/name "Door slam"` names cue 1 and `/cue/1/preWait 2.5` sets its pre-wait.
+- At most 32 arguments, strings up to 4096 bytes. An empty datagram, bytes that are not text, a
+  line without a leading `/`, or anything else that is not a line is ignored and noted in the show
+  log (the reason, never the text).
+- Everything after the reading is the OSC port's: the same passcodes and rights, so with no rights
+  `/go` is refused and `/connect "1234"` sent as text from the same sender lets its later lines
+  through (the session is per sender address; on 53535 it is shared with port 53000), and the same
+  [repeat rule](#things-to-know).
+- openLab answers nothing that arrives as plain text, as QLab does: a query sent as text does
+  nothing, and a refusal or a `/connect` gets no answer. Send queries as OSC.
+- Each workspace's plain-text port is set beside its OSC port on **Workspace Settings > OSC**,
+  applies at once and is saved with the workspace. A line sent to a port reaches every open
+  workspace listening on it as an un-prefixed message does (53535: all of them; another port: the
+  workspaces given that port), or the one named with `/workspace/{id}/` in front. A number out of
+  range or the workspace's own OSC port is refused and the previous port keeps listening; a port
+  another program holds is kept as the setting, and the page says the workspace is not listening
+  there and why, while the port it listened on before goes on listening until one that opens is
+  set (its OSC port goes on listening too), unless another workspace is given that earlier port
+  or listens on it: then the moved workspace stops listening there. The same holds for a
+  workspace's own OSC port.
+- A workspace joining or leaving a port other workspaces listen on does not interrupt them: their
+  TCP connections stay open and their `/connect` sessions stay valid.
+
 ### Passcodes and rights
 
 Each workspace has its own passcode table in **Workspace Settings > OSC**. A row is a four-digit
@@ -37,7 +70,7 @@ passcode and the rights it gives:
 |---|---|
 | View | read cue properties and the cue lists, receive updates, edit cue notes, set its reply port |
 | Edit | change cue names, numbers, waits, durations, armed and flagged, and move the selection |
-| Control | GO, stop, pause, panic, reset, move the playhead, and start, stop or load single cues |
+| Control | GO, stop, pause, panic, reset, move the playhead, switch live fade preview, and start, stop or load single cues |
 
 Edit and Control need View. The **No Passcode** row says what a remote may do before it sends a
 passcode. A new workspace has one random passcode with every right and nothing without a
@@ -163,6 +196,8 @@ float. "Right" is what a remote needs (see [Passcodes and rights](#passcodes-and
 | `/select/next` | none | Edit | the same as `/playhead/next` |
 | `/select/previous` | none | Edit | the same as `/playhead/previous` |
 | `/select/{number}` | none | Edit | the same as `/playhead/{number}` |
+| `/liveFadePreview` | none to read, or 1 or true / 0 or false to set | View to read, Control to set | the workspace's live fade preview, the same switch as the Tools menu item and a Fade cue's Preview button. A read replies `true` or `false`; setting it to what it already is changes nothing. Works in Show Mode |
+| `/toggleLiveFadePreview` | none to flip it, or 1 or true / 0 or false to set | Control | flips live fade preview, or sets it with an argument. No reply |
 
 ### Questions about the workspace
 
@@ -208,7 +243,7 @@ needs View; changing needs Edit (notes: View).
 | `/cue/{number}/number` | string, int or float | an empty string clears the number; a number in use is refused |
 | `/cue/{number}/preWait` | seconds, 0 to 86400 | |
 | `/cue/{number}/postWait` | seconds, 0 to 86400 | a Wait cue's post-wait is its duration: reading or changing one is the other |
-| `/cue/{number}/duration` | seconds, 0 to 86400 | changes only a Wait or Fade cue's duration. Reads a Wait or Fade cue's duration, an Audio cue's length (an `error` while it is not known, or when it loops until devamped), a Video cue's length (its movie's, or a still's duration; an `error` while it is not known, or for a still shown until stopped), 0 for a cue that acts at once; a Group answers `error` |
+| `/cue/{number}/duration` | seconds, 0 to 86400 | changes only a Wait, Fade or Network cue's duration (a Network cue with a duration resends or fades its message over it). Reads a Wait, Fade or Network cue's duration, an Audio cue's length (an `error` while it is not known, or when it loops until devamped), a Video cue's length (its movie's, or a still's duration; an `error` while it is not known, or for a still shown until stopped), 0 for a cue that acts at once; a Group answers `error` |
 | `/cue/{number}/armed` | 1 or 0, or true or false | |
 | `/cue/{number}/flagged` | 1 or 0, or true or false | |
 | `/cue/{number}/uniqueID` | read only | the cue's unique id, for `/cue_id/` |
@@ -229,6 +264,11 @@ needs View; changing needs Edit (notes: View).
 | `/cue/{number}/pathSmooth` | flag | A Fade cue's path: smooth (a curve through its points) or straight; Fade cues only |
 | `/cue/{number}/targetMode` | int | What a Fade or Reset cue acts on: `0` its cue target, `1` an output patch (`patchTargetID`). Another value is an error. Fade and Reset cues only |
 | `/cue/{number}/patchTargetID` | string | The unique id of the output patch a Fade or Reset cue acts on when its `targetMode` is `1` (empty: none). A patch the workspace lacks is accepted and the cue shows broken. Fade and Reset cues only |
+| `/cue/{number}/fadeType` | int | A Network cue's fade: `0` none (it sends once, or resends over its duration), `1` one value, `2` two values moving over its duration. Another value is an `error`. Network cues only (every Network patch sends OSC, so every Network cue can fade) |
+| `/cue/{number}/fadeFrom` | number, within 1e9 either way | A 1D fade's start value. A write on a cue not set to a 1D fade changes nothing (no error); a read gives the stored value. Network cues only |
+| `/cue/{number}/fadeTo` | number, within 1e9 either way | Its end value, as `fadeFrom` is the start value.
+| `/cue/{number}/fadeNumberType` | int | How a fade's values are written: `0` whole numbers, `1` floats. Another value is an `error`; a write on a cue set to no fade changes nothing. Network cues only |
+| `/cue/{number}/fps` | whole number, 1 to 120 | Messages a second a Network cue sends over its duration; another number is an `error`. Network cues only |
 
 A value of the wrong type, out of range, or a property the cue does not have (a duration on an
 Audio cue, an opacity on anything but a Video cue) gets an `error` reply and changes nothing. A
@@ -244,6 +284,42 @@ Examples:
 /cue/12/duration -1           replies {"status":"error", ...} and leaves the cue alone
 ```
 
+## Your own addresses for workspace actions
+
+A device that cannot send the addresses above (a button box with fixed messages, say) can still
+run the main workspace actions: in **Workspace Settings > Controls > OSC** give an action an
+address of your own, by typing it or by ticking **Capture** and sending one message from the
+device. A message to that address then runs the action exactly as its address above does, with
+the same right needed (Control) and the same replies:
+
+| Action | Runs as |
+|---|---|
+| GO | `/go` |
+| Preview Selected | `/cue/selected/preview` |
+| Load | `/cue/selected/load` |
+| Panic Selected | `/cue/selected/panic` |
+| Pause or Resume Selected | `/cue/selected/resume` when that cue is paused, else `/cue/selected/pause` (nothing when it is not running) |
+| Playhead Previous | `/playhead/previous` |
+| Playhead Next | `/playhead/next` |
+| Panic All | `/panic` |
+| Pause All | `/pause` |
+| Resume All | `/resume` |
+| Reset All | `/reset` |
+
+- Matching is exact and case-sensitive. The message's arguments are ignored. Like the addresses
+  above it may be sent with a `/workspace/{id}` prefix, and without one it reaches every open
+  workspace (one without that address answers `error`).
+- The workspace must allow OSC (**Workspace Settings > Network > OSC Access**), and the remote
+  needs the Control right, as for any action. A remote that has not connected has the No
+  Passcode rights, so a device that cannot send `/connect` needs Control there.
+- An address is refused when it is empty, does not start with `/`, holds a space or one of
+  `# * , ? [ ] { }`, is longer than 255 bytes, has `//` or ends with `/`, has more than 8 parts,
+  is one of the addresses above (or starts `/workspace/`), or is another action's already.
+- **Capture** takes the next message that reaches the workspace (on its own OSC or plain-text
+  port, or the shared ones) from any remote, whatever its rights, as long as the workspace allows
+  OSC; `/connect` is not taken. That message only fills the field: it does nothing else in that
+  workspace.
+
 ## Updates
 
 After `/updates 1`, openLab tells the remote when something changed, so it can ask again for
@@ -255,6 +331,7 @@ what it shows. Updates carry no values themselves (`{ws}` is the workspace id):
 | `/update/workspace/{ws}/cue_id/__root__` | the cue lists changed shape, or too many cues changed at once to name them: ask for everything again |
 | `/update/workspace/{ws}/cueList/{list}/playbackPosition` | a playhead moved; the argument is the id of the cue it is on (none when it is past the end) |
 | `/update/workspace/{ws}/dashboard` | a cue started or a playhead moved |
+| `/update/workspace/{ws}/liveFadePreview` | live fade preview was switched, from OSC, the Tools menu or a Preview button: ask `/liveFadePreview` |
 
 Updates go only to a remote with View. Over UDP they stop after 60 seconds of silence from the
 remote (see [Connecting](#passcodes-and-rights)); a remote that falls behind loses updates and

@@ -111,7 +111,7 @@ final class InspectorLevelsTests: XCTestCase {
 
     func testLevelsTabIsForAudioCuesAndFadeTabForFadeCues() {
         vc.setSelection([Self.intro])
-        XCTAssertEqual(tabs(), ["basics", "triggers", "io", "timeLoops", "levels"])
+        XCTAssertEqual(tabs(), ["basics", "triggers", "io", "timeLoops", "levels", "trim"])
         vc.setSelection([Self.fade])
         XCTAssertEqual(tabs(), ["basics", "triggers", "curve", "fadeLevels"])
         vc.setSelection([TestSnapshots.group])
@@ -915,13 +915,15 @@ final class InspectorLevelsTests: XCTestCase {
     /// Reopens the demo show with cue `index`'s `levels` changed by `edit`, and its patch given as
     /// many cue outputs as those levels name (the Levels tab shows the patch's count).
     /// `patchOutputs`: the patch is given that many cue outputs, `patchCrosspoints` its routing to
-    /// device outputs; `tone`: the cue's file is a tone that long.
+    /// device outputs; `tone`: the cue's file is a tone that long, of `channels` channels.
     private func reopenWithLevels(
         ofCue index: Int, patchOutputs: Int? = nil, patchCrosspoints: [JSONValue] = [], tone: Double? = nil,
-        _ edit: @escaping (inout JSONValue) -> Void
+        channels: Int = 2, on engine: TestEngine? = nil, _ edit: @escaping (inout JSONValue) -> Void
     ) async throws {
-        try await reopen { show in
-            if let tone { try writeWAV(show.appendingPathComponent("media/a.wav"), seconds: tone) }
+        try await reopen(on: engine) { show in
+            if let tone {
+                try writeWAV(show.appendingPathComponent("media/a.wav"), seconds: tone, channels: channels)
+            }
             try editShow(show.appendingPathComponent("Demo.openlab")) { ws in
                 guard var lists = ws["cue_lists"]?.arrayValue, var cues = lists.first?["cues"]?.arrayValue,
                     cues.indices.contains(index), var kind = cues[index]["kind"]
@@ -1196,8 +1198,10 @@ final class InspectorLevelsTests: XCTestCase {
     }
 
     /// A show whose Intro tone plays out of device output 1 only, with the demo Fade aimed at it.
-    private func reopenForLivePreview() async throws {
-        try await reopenWithLevels(ofCue: 0, patchOutputs: 128, patchCrosspoints: [Self.output100ToDevice1], tone: 6) {
+    private func reopenForLivePreview(on engine: TestEngine? = nil) async throws {
+        try await reopenWithLevels(
+            ofCue: 0, patchOutputs: 128, patchCrosspoints: [Self.output100ToDevice1], tone: 6, on: engine
+        ) {
             $0.set("outputs", Self.outputs128())
             $0.set("crosspoints", .array([Self.cross(0, 99, 0)]))
         }
@@ -1230,6 +1234,37 @@ final class InspectorLevelsTests: XCTestCase {
         showCue(Self.fade)
         vc.fadePreviewButton.performClick(nil)
         await assertEventually { self.store.document?.liveFadePreview == true }
+        let p = vc.fadeLevels
+        p.select(.master)
+        type(p, "-20")
+        await assertEventually { self.modelKind(Self.fade)?["levels"]?["master_db"] == .double(-20) }
+        showCue(Self.intro)
+        let quieter = try await heard(Self.intro, channel: 99)
+        XCTAssertEqual(Double(quieter.device / before.device), 0.1, accuracy: 0.02, "20 dB down where it is heard")
+        XCTAssertEqual(Double(quieter.meter / before.meter), 0.1, accuracy: 0.02, "and on the target's meter")
+        XCTAssertNotEqual(store.cueStates[Self.fade]?.state, .running, "the Fade did not run")
+    }
+
+    /// #938 flow "Preview on via OSC, the operator edits a Fade cue's level in the inspector": a remote
+    /// turns live fade preview on with the toggle address, the Fade's Preview button shows it on, and a
+    /// level typed in the Fade's Levels tab is heard on the playing target at once, as when the menu
+    /// turned it on; the Fade itself does not run.
+    func testPreviewOnViaOscTheOperatorEditsAFadeLevelInTheInspectorAndTheTargetPlaysTheEditLive() async throws {
+        let engine = try await TestEngine.start(osc: true)
+        defer { engine.stop() }
+        try await reopenForLivePreview(on: engine)
+        await aimFadeAtIntro()
+        showCue(Self.intro)
+        showMeters(vc.audioLevels)
+        guard case .success = await store.transport(.start(cue: Self.intro)) else { return XCTFail("start") }
+        let before = try await heard(Self.intro, channel: 99)
+        XCTAssertGreaterThan(before.device, 0.01, "the tone is heard")
+        let port = try await store.listenOnOwnOscPort()
+        let remote = try XCTUnwrap(OscTcpClient(port: port))
+        remote.send("/toggleLiveFadePreview")
+        await assertEventually("the remote turned preview on") { self.store.document?.liveFadePreview == true }
+        showCue(Self.fade)
+        XCTAssertEqual(vc.fadePreviewButton.accessibilityValue() as? String, "1", "the Preview button shows it on")
         let p = vc.fadeLevels
         p.select(.master)
         type(p, "-20")
@@ -2155,6 +2190,100 @@ final class InspectorLevelsTests: XCTestCase {
         XCTAssertEqual(levels?["output_db"], .array([.double(0), .double(0)]))
     }
 
+    private func toolsItem(_ key: String) throws -> NSMenuItem {
+        let tools = try XCTUnwrap(
+            MainMenu.make().bar.items.compactMap(\.submenu).first { $0.title == loc("menu.tools") })
+        return try XCTUnwrap(tools.items.first { $0.title == loc(key) })
+    }
+
+    /// Flow "Set audio levels from target, from the Tools menu": the item has its key; with a Fade of an
+    /// Audio cue selected the Fade's levels take the target's with no sheet; it is off for anything else
+    /// and in Show Mode's lock.
+    func testTakeLevelsFromTargetIsAToolsItemThatAppliesToAFadeOfASoundCue() async throws {
+        let item = try toolsItem("menu.tools.takeLevels")
+        XCTAssertEqual(item.keyEquivalent, "t")
+        XCTAssertEqual(item.keyEquivalentModifierMask, [.command, .shift])
+        vc.setSelection([Self.intro])
+        type(vc.audioLevels, "-4")
+        await assertEventually { self.modelKind(Self.intro)?["levels"]?["master_db"] == .double(-4) }
+        XCTAssertFalse(vc.canSetFadeLevelsFromTarget, "an Audio cue is not a Fade")
+        vc.setSelection([Self.fade])
+        XCTAssertTrue(vc.canSetFadeLevelsFromTarget)
+        let before = sent.count
+        vc.setFadeLevelsFromTarget()
+        await assertEventually { self.sent.count == before + 1 }
+        XCTAssertEqual(lastKind?["levels"]?["master_db"], .double(-4))
+        vc.isLocked = true
+        XCTAssertFalse(vc.canSetFadeLevelsFromTarget, "Show Mode locks it")
+    }
+
+    /// Flows "Routed mark on the Levels tab title" and "Routed mark is drawn in a narrow inspector": a
+    /// crosspoint raised from silence marks the title, the default diagonal at 0 dB included; putting every
+    /// one back to silence removes it; the main level alone never marks; the mark sits in the padding,
+    /// clear of the label, at the narrowest width.
+    func testRoutedMarkOnTheLevelsTabTitleAndInANarrowInspector() async throws {
+        vc.setSelection([Self.intro])
+        let tab = try XCTUnwrap(vc.tabBar.buttons.first { $0.tabID == "levels" })
+        XCTAssertFalse(tab.isMarked, "no crosspoint above silence")
+        type(vc.audioLevels, "-4")
+        await assertEventually { self.modelKind(Self.intro)?["levels"]?["master_db"] == .double(-4) }
+        XCTAssertFalse(tab.isMarked, "the main level alone never shows it")
+        vc.audioLevels.select(.cross(input: 0, output: 1))
+        type(vc.audioLevels, "-6")
+        await assertEventually("marked") { self.vc.tabBar.buttons.first { $0.tabID == "levels" }?.isMarked == true }
+        window.setContentSize(NSSize(width: 520, height: 240))
+        vc.view.layoutSubtreeIfNeeded()
+        let marked = try XCTUnwrap(vc.tabBar.buttons.first { $0.tabID == "levels" })
+        XCTAssertGreaterThanOrEqual(InspectorTabButton.padding, InspectorTabButton.markSize, "clear of the label")
+        XCTAssertLessThanOrEqual(marked.frame.maxX, vc.tabBar.scroll.documentView?.frame.width ?? 0)
+        vc.audioLevels.select(.cross(input: 0, output: 1))
+        type(vc.audioLevels, "-inf")
+        await assertEventually("unmarked") { self.vc.tabBar.buttons.first { $0.tabID == "levels" }?.isMarked == false }
+        vc.audioLevels.select(.cross(input: 0, output: 0))
+        type(vc.audioLevels, "0")
+        await assertEventually("the default routing marks it too") {
+            self.vc.tabBar.buttons.first { $0.tabID == "levels" }?.isMarked == true
+        }
+        vc.setSelection([Self.fade])
+        XCTAssertEqual(
+            vc.tabBar.buttons.first { $0.tabID == "fadeLevels" }?.isMarked, false, "a Fade's Levels tab is never marked"
+        )
+    }
+
+    /// Flow "Assign Gangs on a Fade cue's Levels tab": the gang button sits below the Fade's other buttons;
+    /// pressing it, typing one letter in two outputs' boxes and pressing it again gangs them and brings the
+    /// levels back; dragging one fader then moves the other by the same amount.
+    func testAssignGangsOnAFadeCuesLevelsTab() async throws {
+        showCue(Self.fade)
+        let p = vc.fadeLevels
+        XCTAssertFalse(p.gangsButton.isHiddenOrHasHiddenAncestor, "on the Fade's Levels tab")
+        XCTAssertTrue(p.gangsButton.isEnabled)
+        XCTAssertEqual(p.gangsButton.title, loc("levels.fadeGangs"))
+        for (o, db) in [(0, "-10"), (1, "-4")] {
+            p.select(.output(o))
+            type(p, db)
+            await assertEventually { self.modelKind(Self.fade)?["levels"]?["output_db"]?.arrayValue?.count == o + 1 }
+        }
+        for o in 0..<2 {
+            let before = sent.count
+            p.assignGang("a", to: .output(o))
+            await assertEventually { self.sent.count == before + 1 }
+        }
+        await assertEventually("the gang is stored") {
+            self.modelKind(Self.fade)?["levels"]?["gangs"] == .array([.array([.double(0), .double(1)])])
+        }
+        XCTAssertFalse(p.gangMode, "back in its normal view")
+        XCTAssertFalse(p.faders[1].isHidden, "the faders are back")
+        XCTAssertTrue(p.matrix.columnLabel(0).hasSuffix(" A"), "each output's name shows its gang")
+        XCTAssertTrue(p.matrix.columnLabel(1).hasSuffix(" A"))
+        p.select(.output(0))
+        drag(p, to: [-8, -6])
+        await assertEventually("the second output moved by the same amount") {
+            self.modelKind(Self.fade)?["levels"]?["output_db"] == .array([.double(-6), .double(0)])
+        }
+        XCTAssertEqual(p.faders[2].doubleValue, 0, "and its fader with it")
+    }
+
     func testFadeControlsLockedInShowMode() async throws {
         vc.setSelection([Self.fade])
         vc.isLocked = true
@@ -2354,6 +2483,276 @@ final class InspectorLevelsTests: XCTestCase {
         XCTAssertEqual(m.outputCount, 64)
         XCTAssertEqual(m.inputs, 64)
         XCTAssertEqual(m.slot(at: NSPoint(x: m.bounds.maxX - 1, y: m.bounds.maxY - 1)), .cross(input: 63, output: 63))
+    }
+
+    // MARK: Trim tab (#953) and input levels (#803)
+
+    /// Selects the cue and brings its Trim tab on screen.
+    private func showTrim(_ id: ModelID) {
+        vc.setSelection([id])
+        vc.tabView.selectTabViewItem(withIdentifier: "trim")
+        vc.view.layoutSubtreeIfNeeded()
+    }
+
+    private func trims(_ id: ModelID) -> (main: JSONValue?, outputs: JSONValue?) {
+        let levels = modelKind(id)?["levels"]
+        return (levels?["trim_db"], levels?["output_trim_db"])
+    }
+
+    /// Flow: an Audio cue selected → the inspector has a Trim tab after Levels, in QLab's order; it
+    /// shows a main slider and field at 0 dB and one per output of the cue's patch, and a note that
+    /// Fade cues cannot change the trim.
+    func testAnAudioCueHasATrimTabAfterLevelsWithAMainAndAPerOutputTrimAt0AndANoteThatFadesCannotChangeIt()
+        async throws
+    {
+        showTrim(Self.intro)
+        XCTAssertEqual(tabs().suffix(2), ["levels", "trim"], "after Levels")
+        XCTAssertEqual(vc.tabView.selectedTabViewItem?.label, loc("inspector.tab.trim"))
+        let p = vc.trimLevels
+        XCTAssertEqual(p.matrix.outputCount, 2, "one per cue output of the patch")
+        XCTAssertEqual(p.faders.count, 3, "the main trim's and one per output")
+        XCTAssertEqual(p.matrix.inputs, 0, "no crosspoints")
+        for slot in [LevelSet.Slot.master, .output(0), .output(1)] {
+            XCTAssertEqual(p.levels?.db(slot), 0, "\(slot) at 0 dB")
+        }
+        XCTAssertEqual(p.levelField.stringValue, "0.0")
+        XCTAssertEqual(p.faders.map(\.doubleValue), [0, 0, 0])
+        XCTAssertFalse(p.trimNote.isHidden)
+        XCTAssertEqual(p.trimNote.stringValue, loc("trim.note"))
+        XCTAssertTrue(p.editPatchButton.isEnabled)
+        try assertInsideTheTab(p)
+        let rep = try drawn(p.matrix)
+        XCTAssertGreaterThan(
+            inkedPixels(rep, p.matrix.rect(of: .output(1)).insetBy(dx: 4, dy: 4)), 0, "the field shows its value")
+    }
+
+    /// Flow: an idle cue at 0 dB → the main trim dragged to -6 → the field shows -6, the Levels tab
+    /// is unchanged, and undo restores 0.
+    func testDraggingAnIdleCuesMainTrimToMinus6ShowsMinus6LeavesItsLevelsAndUndoRestores0() async throws {
+        showTrim(Self.intro)
+        let before = try XCTUnwrap(modelKind(Self.intro)?["levels"])
+        let p = vc.trimLevels
+        p.select(.master)
+        drag(p, to: [-2, -4.3, -6])
+        await assertEventually("the engine has the trim") { self.trims(Self.intro).main == .double(-6) }
+        XCTAssertEqual(sent.count, 3, "each move of the drag is sent")
+        XCTAssertEqual(Set(sent.map(\.coalesce)).count, 1, "with one key: one undo step")
+        XCTAssertEqual(p.levelField.stringValue, "-6.0")
+        var levels = try XCTUnwrap(modelKind(Self.intro)?["levels"]?.objectValue)
+        levels["trim_db"] = nil
+        XCTAssertEqual(JSONValue.object(levels), before, "the cue's levels are as they were")
+        vc.tabView.selectTabViewItem(withIdentifier: "levels")
+        XCTAssertEqual(vc.audioLevels.levels?.db(.master), 0, "the Levels tab's main level is unchanged")
+        guard case .success = await store.undo() else { return XCTFail("undo") }
+        await assertEventually("one undo restores 0") { self.modelKind(Self.intro)?["levels"] == before }
+        XCTAssertEqual(p.levels?.db(.master), 0)
+        XCTAssertEqual(p.faders[0].doubleValue, 0)
+    }
+
+    /// Flow: a playing cue, main trim at 0 → -12 typed into an output's trim → that output's meter
+    /// drops by 12 dB within the next update and the other output's is unchanged.
+    func testMinus12TypedIntoAPlayingCuesOutputTrimDropsThatOutputsMeterBy12AndLeavesTheOther() async throws {
+        try await reopenWithLevels(ofCue: 0, tone: 6) {
+            $0.set("crosspoints", .array([Self.cross(0, 0, 0), Self.cross(0, 1, 0)]))
+        }
+        showTrim(Self.intro)
+        let p = vc.trimLevels
+        showMeters(p)
+        guard case .success = await store.transport(.start(cue: Self.intro)) else { return XCTFail("start") }
+        let first = try await heard(Self.intro, channel: 0)
+        let second = try await heard(Self.intro, channel: 1)
+        XCTAssertGreaterThan(second.meter, 0.01, "output 2's meter shows the tone")
+        typeInBox(p, .output(1), "-12")
+        await assertEventually("the engine has the trim") {
+            self.trims(Self.intro).outputs == .array([.double(0), .double(-12)])
+        }
+        XCTAssertNil(trims(Self.intro).main, "the main trim stays at 0")
+        let trimmed = try await heard(Self.intro, channel: 1)
+        XCTAssertEqual(Double(trimmed.meter / second.meter), 0.251, accuracy: 0.02, "output 2: 12 dB down")
+        let other = try await heard(Self.intro, channel: 0)
+        XCTAssertEqual(Double(other.meter / first.meter), 1, accuracy: 0.03, "output 1 unchanged")
+    }
+
+    /// Flow: the cue's patch changes to one with fewer outputs → the Trim tab lists the new outputs,
+    /// and the trim of an output that no longer exists is kept in the file and returns with it.
+    func testAPatchWithFewerOutputsListsItsOutputsOnTheTrimTabAndKeepsTheOtherTrimsUntilTheyReturn() async throws {
+        try await reopenWithLevels(ofCue: 0, patchOutputs: 3) {
+            $0.set("output_trim_db", .array([.double(-1), .double(-3), .double(-9)]))
+        }
+        showTrim(Self.intro)
+        let p = vc.trimLevels
+        XCTAssertEqual(p.matrix.outputCount, 3)
+        guard case .success = await store.send(command: .setPatchOutputCount(Self.patch, 1)) else {
+            return XCTFail("fewer outputs")
+        }
+        await assertEventually("the tab lists the patch's one output") { p.matrix.outputCount == 1 }
+        XCTAssertEqual(p.faders.count, 2)
+        p.select(.output(0))
+        type(p, "-2")
+        await assertEventually("the trims of the outputs gone are kept") {
+            self.trims(Self.intro).outputs == .array([.double(-2), .double(-3), .double(-9)])
+        }
+        guard case .success = await store.send(command: .setPatchOutputCount(Self.patch, 3)) else {
+            return XCTFail("outputs back")
+        }
+        await assertEventually("they return with the outputs") { p.matrix.outputCount == 3 }
+        XCTAssertEqual(p.levels?.db(.output(1)), -3)
+        XCTAssertEqual(p.levels?.db(.output(2)), -9)
+    }
+
+    /// Flow: +50 typed as a trim → refused with the allowed range in words, the old value kept; a
+    /// hand-edited show file with a trim out of range loads with it clamped, never a crash.
+    func testATrimTypedAbovePlus12IsRefusedWithTheRangeInWordsAndAnOutOfRangeFileLoadsClamped() async throws {
+        try await reopenWithLevels(ofCue: 0) {
+            $0.set("trim_db", .double(50))
+            $0.set("output_trim_db", .array([.double(-200), .double(13)]))
+        }
+        showTrim(Self.intro)
+        let p = vc.trimLevels
+        XCTAssertEqual(p.levels?.db(.master), 12, "loaded clamped to the maximum")
+        XCTAssertEqual(p.levels?.db(.output(0)), LevelText.silence, "below silence is silent")
+        XCTAssertEqual(p.levels?.db(.output(1)), 12)
+        typeInBox(p, .output(0), "-4")
+        await assertEventually { self.trims(Self.intro).outputs?.arrayValue?.first == .double(-4) }
+        let count = sent.count
+        typeInBox(p, .output(0), "+50")
+        await settle()
+        XCTAssertEqual(sent.count, count, "nothing is sent")
+        XCTAssertEqual(vc.messageLabel.stringValue, String(format: loc("trim.range"), "12.0"))
+        XCTAssertEqual(p.levelField.stringValue, "-4.0", "the old value stays")
+        XCTAssertEqual(trims(Self.intro).outputs?.arrayValue?.first, .double(-4))
+        XCTAssertTrue(p.levelField.isHidden, "the box closes")
+    }
+
+    /// Flow: Show Mode → the trim cannot be changed (the inspector is locked) and a cue whose trim was
+    /// set earlier plays with it.
+    func testInShowModeTheTrimIsLockedAndACueWhoseTrimWasSetEarlierPlaysWithIt() async throws {
+        try await reopenWithLevels(ofCue: 0, tone: 6) { $0.set("crosspoints", .array([Self.cross(0, 0, 0)])) }
+        showTrim(Self.intro)
+        let p = vc.trimLevels
+        showMeters(p)
+        guard case .success = await store.transport(.start(cue: Self.intro)) else { return XCTFail("start") }
+        let untrimmed = try await heard(Self.intro, channel: 0)
+        guard case .success = await store.transport(.hardStop(cue: Self.intro)) else { return XCTFail("stop") }
+        typeInBox(p, .master, "-6")
+        await assertEventually { self.trims(Self.intro).main == .double(-6) }
+        let count = sent.count
+        vc.isLocked = true
+        for c in [p.levelField, p.fader, p.clearMutesButton, p.editPatchButton] as [NSControl] {
+            XCTAssertFalse(c.isEnabled)
+        }
+        XCTAssertFalse(p.muteFromMenu(.output(0)), "no mute in Show Mode")
+        type(p, "-20")
+        drag(p, to: [-30])
+        await settle()
+        XCTAssertEqual(sent.count, count, "nothing reaches the engine in Show Mode")
+        guard case .success = await store.transport(.start(cue: Self.intro)) else { return XCTFail("start again") }
+        let trimmed = try await heard(Self.intro, channel: 0)
+        XCTAssertEqual(Double(trimmed.meter / untrimmed.meter), 0.501, accuracy: 0.03, "played 6 dB down")
+        vc.isLocked = false
+        XCTAssertTrue(p.levelField.isEnabled)
+    }
+
+    /// Flow: a narrow window → the trim sliders and fields are laid out in the width left, none
+    /// clipped, and a cue with many outputs scrolls.
+    func testANarrowWindowLaysTheTrimsOutInTheWidthLeftAndACueWithManyOutputsScrolls() async throws {
+        try await reopenWithLevels(ofCue: 0, patchOutputs: 64) { _ in }
+        window.setContentSize(NSSize(width: 420, height: 260))
+        showTrim(Self.intro)
+        let p = vc.trimLevels
+        vc.view.layoutSubtreeIfNeeded()
+        try assertInsideTheTab(p)
+        let tab = try XCTUnwrap(p.scroll.superview)
+        XCTAssertTrue(tab.bounds.contains(p.sideScroll.frame), "the note and buttons lie inside the tab")
+        XCTAssertEqual(p.matrix.outputCount, 64)
+        XCTAssertGreaterThan(p.board.frame.width, p.scroll.contentView.bounds.width, "the outputs scroll")
+        let m = p.matrix
+        XCTAssertEqual(shown(p, m.rect(of: .master), of: m).size, m.rect(of: .master).size, "the main box shows")
+        p.select(.output(63))
+        m.scrollToVisible(m.rect(of: .output(63)))
+        XCTAssertEqual(
+            shown(p, m.rect(of: .output(63)), of: m).width, m.rect(of: .output(63)).width, "scrolled to the last")
+        typeInBox(p, .output(63), "-3")
+        await assertEventually { self.trims(Self.intro).outputs?.arrayValue?.count == 64 }
+        XCTAssertEqual(trims(Self.intro).outputs?.arrayValue?.last, .double(-3))
+        try assertInsideTheTab(p)
+        _ = try renderView(vc.view)
+    }
+
+    /// Flow (#803): an Audio cue on a two-channel file, Levels tab → each input row starts with its
+    /// input level's field (the inputs column, before the crosspoints), at 0 dB on a new cue; it is
+    /// typed in and dragged as the other levels are.
+    func testATwoChannelCuesLevelsTabHasAnInputLevelPerRowAt0BeforeTheCrosspoints() async throws {
+        showCue(Self.intro)
+        let p = vc.audioLevels
+        let m = p.matrix
+        XCTAssertEqual(m.inputs, 2)
+        XCTAssertTrue(m.showsInputs)
+        for i in 0..<2 {
+            XCTAssertEqual(p.levels?.db(.input(i)), 0, "input \(i + 1) at 0 dB")
+            let box = m.rect(of: .input(i))
+            let first = m.rect(of: .cross(input: i, output: 0))
+            XCTAssertLessThanOrEqual(box.maxX, first.minX, "left of the crosspoints")
+            XCTAssertEqual(box.midY, first.midY, "on its row")
+            XCTAssertEqual(m.slot(at: NSPoint(x: box.midX, y: box.midY)), .input(i))
+        }
+        let rep = try drawn(m)
+        XCTAssertGreaterThan(inkedPixels(rep, m.rect(of: .input(1)).insetBy(dx: 4, dy: 4)), 0, "the field shows 0")
+        typeInBox(p, .input(1), "-9")
+        await assertEventually {
+            self.modelKind(Self.intro)?["levels"]?["input_db"] == .array([.double(0), .double(-9)])
+        }
+        XCTAssertEqual(p.levels?.db(.input(1)), -9)
+        XCTAssertNil(sent.last?.command["property"]?["value"]?["media"], "only the levels are sent")
+        // A drag on the box moves it; never above 0 dB.
+        m.onPress?(true)
+        m.onDrag?(.input(0), -4, true)
+        m.onDrag?(.input(0), -5, false)
+        m.onDragEnd?()
+        m.onPress?(false)
+        await assertEventually {
+            self.modelKind(Self.intro)?["levels"]?["input_db"] == .array([.double(-5), .double(-9)])
+        }
+        // Arrows walk from a crosspoint to its row's input level.
+        p.select(.cross(input: 1, output: 0))
+        window.makeFirstResponder(m)
+        let left = try XCTUnwrap(
+            NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
+                context: nil, characters: "\u{F702}", charactersIgnoringModifiers: "\u{F702}", isARepeat: false,
+                keyCode: 123))
+        m.keyDown(with: left)
+        XCTAssertEqual(p.selection, .input(1))
+        _ = await store.undo()
+        _ = await store.undo()
+        await assertEventually("undo restores none") { self.modelKind(Self.intro)?["levels"]?["input_db"] == nil }
+    }
+
+    /// Flow (#803): a narrow window and a cue with many channels → the input fields are laid out in
+    /// the width left, none clipped, and the grid scrolls as before.
+    func testANarrowWindowWithManyChannelsKeepsTheInputFieldsInViewAndTheGridScrolls() async throws {
+        try await reopenWithLevels(ofCue: 0, patchOutputs: 16, tone: 1, channels: 16) { levels in
+            levels.set("crosspoints", .array((0..<16).map { Self.cross($0, $0, 0) }))
+        }
+        window.setContentSize(NSSize(width: 420, height: 260))
+        showCue(Self.intro)
+        let p = vc.audioLevels
+        let m = p.matrix
+        vc.view.layoutSubtreeIfNeeded()
+        try assertInsideTheTab(p)
+        await assertEventually("the file's 16 channels are rows") { m.inputs == 16 }
+
+        XCTAssertGreaterThan(p.board.frame.height, p.scroll.contentView.bounds.height, "the rows scroll")
+        XCTAssertEqual(shown(p, m.rect(of: .input(0)), of: m).size, m.rect(of: .input(0)).size, "input 1 shows whole")
+        p.select(.input(15))
+        m.scrollToVisible(m.rect(of: .input(15)))
+        XCTAssertEqual(
+            shown(p, m.rect(of: .input(15)), of: m).size, m.rect(of: .input(15)).size, "scrolled to input 16")
+        typeInBox(p, .input(15), "-6")
+        await assertEventually { self.modelKind(Self.intro)?["levels"]?["input_db"]?.arrayValue?.count == 16 }
+        XCTAssertEqual(modelKind(Self.intro)?["levels"]?["input_db"]?.arrayValue?.last, .double(-6))
+        try assertInsideTheTab(p)
+        _ = try renderView(vc.view)
     }
 }
 

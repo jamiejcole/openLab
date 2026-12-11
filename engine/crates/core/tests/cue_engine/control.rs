@@ -32,17 +32,8 @@ fn start_cue(n: u128, target: u128) -> Cue {
     cue(n, CueKind::Start { target: t(target) })
 }
 
-fn stop_cue(n: u128, target: u128, fade: f64) -> Cue {
-    cue(
-        n,
-        CueKind::Stop {
-            target: t(target),
-            fade_out: FadeSpec {
-                duration: fade,
-                curve: FadeCurve::Linear,
-            },
-        },
-    )
+fn stop_cue(n: u128, target: u128) -> Cue {
+    cue(n, CueKind::Stop { target: t(target) })
 }
 
 fn pause_cue(n: u128, target: u128) -> Cue {
@@ -70,14 +61,8 @@ fn reset_cue(n: u128, target: u128) -> Cue {
     )
 }
 
-fn goto_cue(n: u128, target: u128, then_go: bool) -> Cue {
-    cue(
-        n,
-        CueKind::GoTo {
-            target: t(target),
-            then_go,
-        },
-    )
+fn goto_cue(n: u128, target: u128) -> Cue {
+    cue(n, CueKind::GoTo { target: t(target) })
 }
 
 fn devamp_cue(n: u128, target: u128, start_next: bool, stop: bool) -> Cue {
@@ -236,7 +221,7 @@ fn control_cue_with_a_missing_target_is_broken_and_keeps_its_auto_continue() {
 
 #[test]
 fn disarmed_control_cue_does_nothing_but_keeps_its_timing() {
-    let mut stop = timed(stop_cue(1, 3, 0.0), 0.0, 1.0, AC);
+    let mut stop = timed(stop_cue(1, 3), 0.0, 1.0, AC);
     stop.armed = false;
     let mut rig = Rig::new(vec![stop, memo(2), sound(3)]);
     rig.start(0, 3);
@@ -276,36 +261,23 @@ fn start_cue_on_a_child_starts_only_that_child() {
 // ----- Stop (CT-12) -----
 
 #[test]
-fn stop_cue_stops_its_target_with_its_fade() {
-    let mut rig = Rig::new(vec![stop_cue(1, 3, 2.0), memo(2), sound(3)]);
+fn stop_cue_stops_its_target_at_once() {
+    let mut rig = Rig::new(vec![stop_cue(1, 3), memo(2), sound(3)]);
     rig.start(0, 3);
     let go = rig.go(500);
-    assert_eq!(
-        voice_stops(&go),
-        vec![(
-            id(3),
-            500,
-            Some(StopFade {
-                frames: 2000,
-                curve: FadeCurve::Linear
-            })
-        )]
-    );
-    assert_eq!(rig.state(3), CueState::Stopping);
+    assert_eq!(voice_stops(&go), vec![(id(3), 500, None)]);
+    assert_eq!(rig.state(3), CueState::Idle);
     assert_eq!(rig.state(1), CueState::Idle);
-    rig.tick(2499);
-    assert_eq!(rig.state(3), CueState::Stopping);
-    assert_eq!(changes(&rig.tick(2500), 3), vec![(CueState::Idle, 2500)]);
 }
 
 #[test]
 fn stop_cue_on_idle_paused_and_broken_targets() {
-    let mut rig = Rig::new(vec![stop_cue(1, 3, 2.0), memo(2), sound(3)]);
+    let mut rig = Rig::new(vec![stop_cue(1, 3), memo(2), sound(3)]);
     // Idle: nothing.
     let go = rig.go(0);
     assert!(go.iter().all(|a| !matches!(a, Action::StopVoice { .. })));
     assert!(warnings(&go).is_empty());
-    // Paused: stopped at once (a stop with fade on a paused cue is hard).
+    // Paused: stopped at once.
     rig.start(100, 3);
     rig.pause(200, 3);
     rig.set_playhead(300, 1);
@@ -323,11 +295,7 @@ fn stop_cue_on_idle_paused_and_broken_targets() {
 #[test]
 fn stop_cue_in_the_lookahead_window_acts_on_its_own_sample() {
     let mut rig = Rig::with_lookahead(
-        vec![
-            timed(stop_cue(1, 3, 0.0), 0.05, 0.0, DNC),
-            memo(2),
-            sound(3),
-        ],
+        vec![timed(stop_cue(1, 3), 0.05, 0.0, DNC), memo(2), sound(3)],
         100,
     );
     rig.start(0, 3);
@@ -340,7 +308,7 @@ fn stop_cue_in_the_lookahead_window_acts_on_its_own_sample() {
 #[test]
 fn stop_cue_on_a_group_stops_every_descendant() {
     let mut rig = Rig::new(vec![
-        stop_cue(1, 2, 0.0),
+        stop_cue(1, 2),
         grp(2, GroupMode::Timeline, vec![sound(3), wait(4, 5.0)]),
     ]);
     rig.start(0, 2);
@@ -361,7 +329,7 @@ fn stop_cue_inside_the_group_it_stops() {
             GroupMode::StartFirstAndGoToNext,
             vec![
                 timed(sound(3), 0.0, 0.0, AC),
-                timed(stop_cue(4, 2, 0.0), 1.0, 0.0, AC),
+                timed(stop_cue(4, 2), 1.0, 0.0, AC),
                 memo(5),
             ],
         ),
@@ -1021,19 +989,6 @@ fn a_start_cue_retargeted_to_itself_in_its_pre_wait_does_not_act() {
 }
 
 #[test]
-fn goto_cycle_is_cut_within_the_call_and_never_refires() {
-    let mut rig = Rig::new(vec![goto_cue(1, 2, true), goto_cue(2, 1, true), memo(3)]);
-    let limit = CueEngine::chain_limit(&rig.ws);
-    let go = rig.go(0);
-    assert!(chain_limit_hit(&go));
-    assert!(starts(&go).len() <= limit);
-    assert!(rig.engine.next_deadline().is_none());
-    for now in [0, 10, 10_000] {
-        assert!(starts(&rig.tick(now)).is_empty());
-    }
-}
-
-#[test]
 fn start_cycle_with_time_in_it_runs_one_lap_per_period() {
     // Not a hang: each lap takes a second, so every call does a bounded amount of work.
     let mut rig = Rig::new(vec![
@@ -1122,68 +1077,26 @@ fn ignored_triggers_do_not_use_up_the_chain_budget_of_their_sample() {
 
 #[test]
 fn goto_moves_the_playhead_without_starting_anything() {
-    let mut rig = Rig::new(vec![goto_cue(1, 4, false), memo(2), memo(3), sound(4)]);
+    let mut rig = Rig::new(vec![goto_cue(1, 4), memo(2), memo(3), sound(4)]);
     let go = rig.go(0);
     assert_eq!(starts(&go), vec![(id(1), 0)]);
     assert_eq!(rig.playhead(), Some(id(4)));
-}
-
-#[test]
-fn goto_and_go_starts_the_target_and_moves_on() {
-    let mut rig = Rig::new(vec![
-        goto_cue(1, 3, true),
-        memo(2),
-        timed(sound(3), 0.0, 0.0, AF),
-        memo(4),
-        memo(5),
-    ]);
-    let go = rig.go(0);
-    assert_eq!(voice_starts(&go), vec![(id(3), 0)]);
-    // The GO skipped the target's continue chain (3 → 4).
-    assert_eq!(rig.playhead(), Some(id(5)));
-}
-
-#[test]
-fn goto_and_go_is_not_an_operator_go() {
-    // QLab: a GoTo cue's GO is not blocked by double-GO protection and does not restart it.
-    let mut rig = Rig::new(vec![
-        timed(goto_cue(1, 3, true), 0.6, 0.0, DNC),
-        memo(2),
-        memo(3),
-        memo(4),
-        memo(5),
-    ]);
-    rig.ws.settings.min_go_interval = 1.0;
-    let go = rig.go(0);
-    assert_eq!(starts(&go), vec![(id(1), 0)]);
-    // The GoTo's GO at 600 is inside the interval of the operator GO at 0: it still happens.
-    let tick = rig.tick(600);
-    assert_eq!(starts(&tick), vec![(id(3), 600)]);
-    assert_eq!(rig.playhead(), Some(id(4)));
-    // The interval still counts from the operator GO at 0, not from 600.
-    assert!(rig.go(999).contains(&Action::GoIgnored {
-        list: list(),
-        reason: GoIgnoredReason::DoubleGo
-    }));
-    assert_eq!(starts(&rig.go(1000)), vec![(id(4), 1000)]);
 }
 
 #[test]
 fn goto_into_a_group_stands_on_the_child() {
     let mut rig = Rig::new(vec![
-        goto_cue(1, 4, true),
+        goto_cue(1, 4),
         grp(2, GroupMode::Timeline, vec![sound(3), sound(4), sound(5)]),
         memo(6),
     ]);
     let go = rig.go(0);
-    assert_eq!(voice_starts(&go), vec![(id(4), 0)]);
-    // The group does not run (QLab check G4); the playhead goes to the next sibling
-    // (timeline children do not chain).
+    assert!(voice_starts(&go).is_empty());
+    // The group does not run (QLab check G4); the playhead just stands on the child.
     assert_eq!(rig.state(2), CueState::Idle);
-    assert_eq!(rig.playhead(), Some(id(5)));
-    // Without GO it just stands on the child.
+    assert_eq!(rig.playhead(), Some(id(4)));
     let mut rig = Rig::new(vec![
-        goto_cue(1, 4, false),
+        goto_cue(1, 4),
         grp(2, GroupMode::Timeline, vec![sound(3), sound(4)]),
     ]);
     rig.go(0);
@@ -1192,8 +1105,8 @@ fn goto_into_a_group_stands_on_the_child() {
 }
 
 #[test]
-fn goto_across_lists_moves_and_goes_on_the_targets_list() {
-    let mut rig = Rig::new(vec![goto_cue(1, 21, true), memo(2)]);
+fn goto_across_lists_moves_the_targets_playhead_and_starts_nothing() {
+    let mut rig = Rig::new(vec![goto_cue(1, 21), memo(2)]);
     rig.ws.cue_lists.push(CueList {
         number: None,
         id: list_id(2),
@@ -1203,14 +1116,14 @@ fn goto_across_lists_moves_and_goes_on_the_targets_list() {
     rig.tick(0);
     assert_eq!(rig.engine.playhead(list_id(2)), Some(id(20)));
     let go = rig.go(0);
-    assert_eq!(voice_starts(&go), vec![(id(21), 0)]);
-    assert_eq!(rig.engine.playhead(list_id(2)), Some(id(22)));
+    assert!(voice_starts(&go).is_empty());
+    assert_eq!(rig.engine.playhead(list_id(2)), Some(id(21)));
     assert_eq!(rig.playhead(), Some(id(2)));
 }
 
 #[test]
 fn goto_with_a_missing_target_warns() {
-    let mut rig = Rig::new(vec![goto_cue(1, 99, true), memo(2)]);
+    let mut rig = Rig::new(vec![goto_cue(1, 99), memo(2)]);
     let go = rig.go(0);
     assert_eq!(warnings(&go), vec![EngineWarning::CueBroken { cue: id(1) }]);
     assert_eq!(rig.playhead(), Some(id(2)));
@@ -1259,19 +1172,18 @@ fn arming_an_armed_cue_does_nothing() {
 
 #[test]
 fn arm_cue_on_a_group_changes_where_go_enters_it() {
-    // Arm, then a GoTo-and-GO onto the group in the same chain: GO enters it.
+    // Arm, then a Start of the group in the same chain: GO enters it.
     let mut g = grp(3, GroupMode::StartFirstAndEnter, vec![sound(4), sound(5)]);
     g.armed = false;
     let mut rig = Rig::new(vec![
         timed(arm_cue(1, 3, true), 0.0, 0.0, AC),
-        goto_cue(2, 3, true),
+        start_cue(2, 3),
         g,
         memo(6),
     ]);
     let go = rig.go(0);
     assert_eq!(set_armed(&go), vec![(id(3), true)]);
     assert_eq!(voice_starts(&go), vec![(id(4), 0)]);
-    assert_eq!(rig.playhead(), Some(id(5)));
 }
 
 #[test]

@@ -315,8 +315,9 @@ jobs:
     # about 0.7 min; the app and engine build (about 5 min) is inside the test step. Job limit = setup + step
     # limits, with headroom, so the step is cancelled first: PR lint entry (shard `unit`, no test step) well
     # inside 35; bundle entry 0.7 + about 11 for the three bundle steps (50); nightly and on
-    # demand 0.7 + core flows 18 + tests 75 = 93.7, leaving 21 of the 115 for the bundle (about 11) and rebuild.
-    timeout-minutes: ${{ matrix.shard == 'full' && 115 || (matrix.shard == 'unit' && 35 || 50) }}
+    # demand 0.7 + core flows 18 + tests 120 = 138.7, leaving 26 of the 165 for the bundle and rebuild
+    # (about 16 on the 2026-12-06 run).
+    timeout-minutes: ${{ matrix.shard == 'full' && 165 || (matrix.shard == 'unit' && 35 || 50) }}
     steps:
       - uses: actions/checkout@v7
       - name: Select Xcode
@@ -368,13 +369,14 @@ jobs:
       # A shard's step is about 5 min of building and 20-30 of tests on a slow runner (45 is a stop for a run
       # that stalls; 25 and then 35 cut off green runs with no test hung, owner decisions 2026-11-24, #808,
       # and 2026-12-01). The nightly full run took 50-52 min when green by 2026-11-29 and passed 55 with the
-      # 0.1.0 tests, so it has 75; the
+      # 0.1.0 tests; the 0.1.0 beta 3 tests (twice the Playhead and Video settings tests) and a runner 1.3 times
+      # slower than the one on 2026-12-06 (68 min whole) put it at about 100, so it has 120; the
       # engine-free run is shorter. A hung run is cancelled here and the step below still uploads its
       # results. A hung test does not get that far: the wrapper ends the run (exit 76) and no second
       # process starts (scripts/run-mac-tests.sh). Exit 75 is a proven runner stall: when it is a run's only
       # failure, rerun-stall.yml re-runs the failed jobs once (first attempt only, scripts/ci-rerun-stall.sh);
       # a stall on the re-run stays red and is investigated. On main the `alert` job has already reported it.
-      - timeout-minutes: ${{ matrix.shard == 'full' && 75 || (matrix.shard == 'unit' && 30 || 45) }}
+      - timeout-minutes: ${{ matrix.shard == 'full' && 120 || (matrix.shard == 'unit' && 30 || 45) }}
         if: ${{ !cancelled() && matrix.target != '' }}
         run: make ${{ matrix.target }}
       # A hung or crashed test run leaves its result bundle (stacks, per-test logs) here; keep it a few days.

@@ -100,7 +100,8 @@ extension CueEditor {
             let id = ModelID(UUID().uuidString.lowercased())
             guard let made = Self.cueKind(forFile: url),
                 var cue = made.cueJSON(
-                    id: id, patch: store.model?.patches.first, stage: store.model?.stages.first?.id),
+                    id: id, patch: store.model?.patches.first, stage: store.model?.stages.first?.id,
+                    model: store.model),
                 var kind = cue["kind"]
             else {
                 notify(loc("edit.error.noPatch"))
@@ -108,7 +109,7 @@ extension CueEditor {
             }
             kind.set("media", .string(Self.mediaPath(url)))
             cue.set("kind", kind)
-            // No name: the cue follows its file, so a renamed file shows at once.
+            // The template's name, if it has one; else none, so the cue follows its file and a renamed file shows at once.
             commands.append(.addCue(cue, list: list, parent: parent, index: index + n))
             ids.append(id)
         }

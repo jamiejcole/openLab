@@ -257,6 +257,17 @@ pub enum StageEvent {
     MonitorClosed {
         stage: StageId,
     },
+    /// The operator moved or resized a monitor window of the stage or ticked its Float box.
+    MonitorLayout {
+        stage: StageId,
+        layout: openlab_core::stage_link::MonitorLayout,
+    },
+    /// Test support: the stage's monitor windows as the stage host holds them.
+    #[cfg(feature = "test-support")]
+    MonitorWindows {
+        stage: StageId,
+        windows: Vec<openlab_core::stage_link::MonitorWindow>,
+    },
     /// The stage's mask is in use (`None`) or why it could not be (`FromStage::MaskStatus`).
     MaskStatus {
         stage: StageId,
@@ -835,6 +846,21 @@ impl Supervisor {
                 return;
             }
             FromStage::MonitorClosed { stage } => StageEvent::MonitorClosed { stage },
+            FromStage::MonitorLayout { stage, .. }
+                if !self
+                    .stages
+                    .as_ref()
+                    .is_some_and(|s| s.stages.iter().any(|o| o.id == stage)) =>
+            {
+                return;
+            }
+            FromStage::MonitorLayout { stage, layout } => {
+                StageEvent::MonitorLayout { stage, layout }
+            }
+            #[cfg(feature = "test-support")]
+            FromStage::MonitorWindows { stage, windows } => {
+                StageEvent::MonitorWindows { stage, windows }
+            }
             FromStage::MaskStatus { stage, .. }
                 if !self
                     .stages

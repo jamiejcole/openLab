@@ -23,9 +23,24 @@ extension InspectorViewController {
     /// joins consecutive edits with the same key into one undo step (#280).
     static let launchToken = UUID().uuidString
 
+    /// The levels of the workspace's Audio cue template, which Set Default Levels gives an Audio cue; nil for
+    /// any other cue, with no template stored, and on the template page itself (its own default is the built-in).
+    func audioTemplateLevels() -> LevelSet? {
+        guard templateKind == nil, cue?.kindType == "audio", let model = store.model,
+            let template = CueTemplates.stored("audio", in: model)
+        else { return nil }
+        return template["kind"].flatMap { LevelSet(kind: $0) }
+    }
+
     func buildLevelsTabs() {
         audioLevels.onEdit = { [weak self] set, gesture in self?.sendLevels(set, gesture: gesture) }
         audioLevels.onEditPatch = { [weak self] in self?.editPatchClicked() }
+        audioLevels.templateLevels = { [weak self] in self?.audioTemplateLevels() }
+        trimLevels.onEdit = { [weak self] set, gesture in self?.sendLevels(set, gesture: gesture) }
+        trimLevels.onEditPatch = { [weak self] in self?.editPatchClicked() }
+        trimLevels.onGestureEnd = { [weak self] in self?.render() }
+        trimLevels.onHold = { [weak self] in self?.gestureHold($0) }
+        trimLevels.onInvalid = { [weak self] message in self?.showRefusal(message) }
         fadeLevels.onEdit = { [weak self] set, gesture in self?.sendLevels(set, gesture: gesture) }
         audioLevels.onGestureEnd = { [weak self] in self?.render() }
         audioLevels.onHold = { [weak self] in self?.gestureHold($0) }
@@ -58,6 +73,11 @@ extension InspectorViewController {
         levels.label = loc("inspector.tab.levels")
         levels.view = padded(audioLevels.view)
         levelsItem = levels
+        // After Levels, as in QLab (manual p. 183).
+        let trim = NSTabViewItem(identifier: "trim")
+        trim.label = loc("inspector.tab.trim")
+        trim.view = padded(trimLevels.view)
+        trimItem = trim
 
         // The curve comes before the levels, as in QLab (Basics, Triggers, Curve, Levels).
         let curve = NSTabViewItem(identifier: "curve")
@@ -91,6 +111,7 @@ extension InspectorViewController {
         let audio = cue.sounds(store.mediaDurations[cue.id])
         let fade = cue.kindType == "fade"
         let set = LevelSet(kind: kind)
+        syncTabBar()
         audioLevels.meter.bank = store.meters
         audioLevels.meter.source = audio ? .cue(cue.id) : nil
         audioLevels.matrix.outputNames = Self.outputNames(of: cue, model: model)
@@ -99,6 +120,14 @@ extension InspectorViewController {
             audioLevels.show(
                 set, inputs: Self.inputRows(of: cue, durations: store.mediaDurations),
                 outputs: Self.shownOutputs(of: cue, set, model: model))
+        }
+        // The Trim tab: the main trim and one per cue output of the patch, with the cue's meters.
+        trimLevels.meter.bank = store.meters
+        trimLevels.meter.source = audio ? .cue(cue.id) : nil
+        trimLevels.matrix.outputNames = audioLevels.matrix.outputNames
+        trimLevels.hasPatch = audioLevels.hasPatch
+        if audio, let set, let trim = LevelSet(trim: kind) {
+            trimLevels.show(trim, inputs: 0, outputs: Self.shownOutputs(of: cue, set, model: model))
         }
         if fade {
             // Aimed at a patch, the top row's boxes are device outputs, drawn with their numbers.
@@ -141,6 +170,8 @@ extension InspectorViewController {
     func followVolumeLimits() {
         let limits = store.volumeLimits
         audioLevels.limits = limits
+        trimLevels.limits = limits
+
         let target = cue?.raw["kind"]?["target"]?.stringValue.flatMap { store.model?.cue(ModelID($0)) }
         fadeLevels.limits =
             target?.kindType == "group" ? VolumeLimits(max: LevelText.maxDb, min: limits.min) : limits
@@ -243,7 +274,8 @@ extension InspectorViewController {
     }
 
     func sendLevels(_ set: LevelSet, gesture: Int?) {
-        if isBatch { return sendBatchLevels(set, gesture: gesture) }
+        // Several cues show no Trim tab: their trims are set one cue at a time.
+        if isBatch { return set.isTrim ? () : sendBatchLevels(set, gesture: gesture) }
         let onPatch = cueForKindEdit.map(PatchTarget.isPatch) ?? false
         sendKind(
             { onPatch ? set.patchJSON(into: $0) : set.json(into: $0) }, key: "levels",
@@ -272,6 +304,14 @@ extension InspectorViewController {
                 }
                 return kind
             }, key: "fade", coalesce: gesture.map { g in { "curve:\($0):\(Self.launchToken):\(g)" } })
+    }
+
+    /// Whether Tools > Take Levels from Target applies: a Fade of a cue whose levels it can read, outside
+    /// Show Mode's lock.
+    var canSetFadeLevelsFromTarget: Bool {
+        guard !isLocked, let cue, cue.kindType == "fade", cue.raw["kind"]?["target_type"]?.stringValue != "patch"
+        else { return false }
+        return fadeLevels.canSetFromTarget
     }
 
     /// "Set Levels from Target" (QLab, manual p. 200): the Fade moves every level of its Audio target

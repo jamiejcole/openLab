@@ -1,0 +1,25 @@
+{
+  "type": "command",
+  "id": 1,
+  "command": {
+    "type": "set_cue_property",
+    "id": "00000000-0000-0000-0000-00000000000a",
+    "property": {
+      "type": "notes",
+      "value": "Watch the door",
+      "runs": [
+        {
+          "start": 6,
+          "length": 3,
+          "font": "Menlo-Regular",
+          "font_size": 18.0,
+          "bold": true,
+          "italic": true,
+          "underline": true,
+          "colour": "#ff0000",
+          "background": "#202020"
+        }
+      ]
+    }
+  }
+}

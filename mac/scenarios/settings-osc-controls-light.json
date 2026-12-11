@@ -1,0 +1,13 @@
+{
+  "about": "Workspace Settings, Controls, OSC (#955) in light appearance: the empty page, then with addresses in both groups.",
+  "show": "Demo",
+  "appearance": "light",
+  "steps": [
+    {"focus": "settings"},
+    {"tab": "oscControls"},
+    {"shot": "empty-page"},
+    {"type": "settings-osc-controls-preview_selected", "text": "/console/preview"},
+    {"type": "settings-osc-controls-reset_all", "text": "/console/reset"},
+    {"shot": "two-addresses"}
+  ]
+}

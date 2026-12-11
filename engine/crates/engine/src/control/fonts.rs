@@ -76,18 +76,19 @@ impl FontChecks {
     }
 }
 
-/// The font of `cue` if it is a Text cue whose name the link takes.
-fn text_font(cue: &Cue) -> Option<&str> {
+/// The fonts of `cue` if it is a Text cue (its own and its styled parts'), those whose names the
+/// link takes.
+fn text_fonts(cue: &Cue) -> Vec<&str> {
     match &cue.kind {
-        CueKind::Text { style, .. } if style.font.len() <= MAX_FONT_NAME_BYTES => {
-            Some(style.font.as_str())
-        }
-        _ => None,
+        CueKind::Text { style, .. } => (style.fonts().into_iter())
+            .filter(|f| f.len() <= MAX_FONT_NAME_BYTES)
+            .collect(),
+        _ => Vec::new(),
     }
 }
 
 fn collect(cue: &Cue, into: &mut BTreeSet<String>) {
-    if let Some(font) = text_font(cue) {
+    for font in text_fonts(cue) {
         into.insert(font.to_owned());
     }
     for child in cue.children() {
@@ -121,7 +122,7 @@ impl DocCx<'_> {
         let mut names = BTreeSet::new();
         if std::mem::take(&mut self.doc.fonts_scan) {
             for cue in self.doc.model.ws().cues() {
-                if let Some(font) = text_font(cue) {
+                for font in text_fonts(cue) {
                     names.insert(font.to_owned());
                 }
             }

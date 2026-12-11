@@ -43,6 +43,7 @@ fn network_cue(n: u128, destination: u128) -> Cue {
         destination: net_id(destination),
         address: "/go".into(),
         args: vec![],
+        send: Default::default(),
     };
     c
 }
@@ -116,7 +117,7 @@ fn every_setting_can_be_set_and_undone() {
         setting(WorkspaceSetting::MinGoInterval { value: 2.5 }),
         setting(WorkspaceSetting::PanicDuration { value: 0.0 }),
         setting(WorkspaceSetting::PanicDuration { value: 60.0 }),
-        setting(WorkspaceSetting::AutosaveInterval { value: 300.0 }),
+        setting(WorkspaceSetting::OscPort { value: 53010 }),
         setting(WorkspaceSetting::OutputMinDb { value: -72.0 }),
         setting(WorkspaceSetting::AutoNumberIncrement { value: 0.5 }),
         setting(WorkspaceSetting::Hotkey {
@@ -195,9 +196,6 @@ fn every_selected_cue_key_can_be_set_and_undone() {
             "f2",
             "pause_resume_selected",
         ),
-        (TransportKey::StartSelected, "f3", "start_selected"),
-        (TransportKey::StopSelected, "f4", "stop_selected"),
-        (TransportKey::ResetSelected, "f5", "reset_selected"),
         (TransportKey::PreviewSelected, "f6", "preview_selected"),
         (TransportKey::PanicSelected, "f7", "panic_selected"),
     ] {
@@ -311,7 +309,7 @@ fn the_cue_editing_keys_are_set_cleared_and_refused_like_the_other_keys() {
 fn esc_and_up_down_with_any_modifiers_are_refused_as_workspace_keys() {
     let ws = workspace(vec![]);
     for (key, value) in [
-        (TransportKey::StopAll, plain("escape")),
+        (TransportKey::EditName, plain("escape")),
         (
             TransportKey::Go,
             with_mods("escape", true, true, true, true),
@@ -336,7 +334,7 @@ fn esc_and_up_down_with_any_modifiers_are_refused_as_workspace_keys() {
             with_mods("up", false, true, false, false),
         ),
         (
-            TransportKey::StartSelected,
+            TransportKey::PreviewSelected,
             with_mods("down", true, true, true, true),
         ),
     ] {
@@ -348,11 +346,11 @@ fn esc_and_up_down_with_any_modifiers_are_refused_as_workspace_keys() {
     // Left / Right are keys like any other.
     round_trip(
         &ws,
-        set_key(TransportKey::StartSelected, Some(plain("right"))),
+        set_key(TransportKey::PreviewSelected, Some(plain("right"))),
     );
     // The whole map is judged the same way, and no default is an arrow.
     let mut bad = ws.settings.hotkeys.clone();
-    bad.stop_selected = Some(with_mods("up", false, false, false, true));
+    bad.panic_selected = Some(with_mods("up", false, false, false, true));
     refusal(
         &ws,
         setting(WorkspaceSetting::Hotkeys {
@@ -382,7 +380,7 @@ fn a_key_already_in_the_map_is_refused_naming_its_action() {
     );
     assert!(message.contains("settings.hotkeys.go"), "{message}");
     // A selected-cue key against a transport key, and the other way round.
-    let (_, reason, _) = refusal(&ws, set_key(TransportKey::StopSelected, Some(plain("["))));
+    let (_, reason, _) = refusal(&ws, set_key(TransportKey::PanicSelected, Some(plain("["))));
     assert_eq!(
         reason,
         HotkeyClash::Workspace {
@@ -413,9 +411,11 @@ fn a_cue_hotkey_is_refused_as_a_workspace_key_naming_the_cue() {
     let mut child = cue(3, audio());
     child.triggers.hotkey = Some(plain("f7"));
     let ws = workspace(vec![numbered_cue, cue(2, group(vec![child]))]);
-    let (field, reason, message) =
-        refusal(&ws, set_key(TransportKey::StartSelected, Some(plain("f6"))));
-    assert_eq!(field, "settings.hotkeys.start_selected");
+    let (field, reason, message) = refusal(
+        &ws,
+        set_key(TransportKey::PreviewSelected, Some(plain("f6"))),
+    );
+    assert_eq!(field, "settings.hotkeys.preview_selected");
     assert_eq!(
         reason,
         HotkeyClash::Cue {
@@ -438,17 +438,17 @@ fn a_cue_hotkey_is_refused_as_a_workspace_key_naming_the_cue() {
 
 #[test]
 fn a_clash_the_show_was_loaded_with_does_not_block_other_key_edits() {
-    // A hand-edited file: GO and Pause All share a key, Stop All is Esc.
+    // A hand-edited file: GO and Pause All share a key, Edit Name is Esc.
     let mut ws = workspace(vec![]);
     ws.settings.hotkeys.pause_all = Some(plain("space"));
-    ws.settings.hotkeys.stop_all = Some(plain("escape"));
+    ws.settings.hotkeys.edit_name = Some(plain("escape"));
     let ws = round_trip(&ws, set_key(TransportKey::ResumeAll, Some(plain("f8"))));
     // Fixing one side of the clash is accepted, and so is undoing the fix.
     round_trip(&ws, set_key(TransportKey::PauseAll, Some(plain("f9"))));
     // But the edit may not make a new one with the old key.
     let (_, reason, _) = refusal(
         &ws,
-        set_key(TransportKey::StartSelected, Some(plain("space"))),
+        set_key(TransportKey::PreviewSelected, Some(plain("space"))),
     );
     assert_eq!(
         reason,
@@ -482,7 +482,7 @@ fn the_whole_map_swaps_and_resets_in_one_undo_step() {
     assert_eq!(reset, ws);
     // The map is judged by the same rules.
     let mut bad = swapped.clone();
-    bad.reset_selected = Some(plain("escape"));
+    bad.edit_name = Some(plain("escape"));
     let (field, reason, _) = refusal(
         &ws,
         setting(WorkspaceSetting::Hotkeys {
@@ -491,10 +491,10 @@ fn the_whole_map_swaps_and_resets_in_one_undo_step() {
     );
     assert_eq!(
         (field, reason),
-        ("settings.hotkeys.reset_selected", HotkeyClash::Reserved)
+        ("settings.hotkeys.edit_name", HotkeyClash::Reserved)
     );
     let mut dup = swapped;
-    dup.stop_selected = Some(plain("]"));
+    dup.panic_selected = Some(plain("]"));
     let (field, reason, _) = refusal(
         &ws,
         setting(WorkspaceSetting::Hotkeys {
@@ -502,7 +502,7 @@ fn the_whole_map_swaps_and_resets_in_one_undo_step() {
         }),
     );
     // The changed key is the one refused, naming the key it clashes with.
-    assert_eq!(field, "settings.hotkeys.stop_selected");
+    assert_eq!(field, "settings.hotkeys.panic_selected");
     assert_eq!(
         reason,
         HotkeyClash::Workspace {
@@ -525,10 +525,10 @@ fn the_whole_map_swaps_and_resets_in_one_undo_step() {
 
 #[test]
 fn undo_puts_back_a_key_the_rules_would_refuse_now() {
-    // Stop All = Esc, as a v4 hand edit could leave it; clearing it and undoing restores Esc.
+    // A key set to Esc, as a hand edit could leave it; clearing it and undoing restores Esc.
     let mut ws = workspace(vec![]);
-    ws.settings.hotkeys.stop_all = Some(plain("escape"));
-    round_trip(&ws, set_key(TransportKey::StopAll, None));
+    ws.settings.hotkeys.edit_name = Some(plain("escape"));
+    round_trip(&ws, set_key(TransportKey::EditName, None));
     // A cue hotkey that became a key of the map later: clearing the key and undoing works.
     let mut c = cue(1, audio());
     c.triggers.hotkey = Some(plain("l"));
@@ -773,8 +773,7 @@ fn out_of_range_settings_are_refused_whole() {
         WorkspaceSetting::PanicDuration {
             value: f64::INFINITY,
         },
-        WorkspaceSetting::AutosaveInterval { value: 4.0 },
-        WorkspaceSetting::AutosaveInterval { value: 3601.0 },
+        WorkspaceSetting::OscPort { value: 0 },
         WorkspaceSetting::OutputMinDb { value: 30.0 },
         WorkspaceSetting::OutputMinDb { value: f64::NAN },
         WorkspaceSetting::AutoNumberIncrement { value: 0.0 },
@@ -5187,4 +5186,581 @@ fn undo_of_a_warp_on_a_perspective_route_brings_back_a_bezier_curve_exactly() {
     assert!(history.undo(&mut work).unwrap());
     assert!(history.redo(&mut work).unwrap());
     assert_eq!(warp_of(&work, 0), Some(curve));
+}
+
+#[test]
+fn a_workspace_osc_port_is_set_undone_and_refused_at_zero() {
+    let mut ws = workspace(vec![]);
+    let mut history = History::new();
+    assert_eq!(ws.settings.osc_port, DEFAULT_OSC_PORT);
+    history
+        .execute(&mut ws, setting(WorkspaceSetting::OscPort { value: 53010 }))
+        .unwrap();
+    assert_eq!(ws.settings.osc_port, 53010);
+    let before = ws.clone();
+    let error = history
+        .execute(&mut ws, setting(WorkspaceSetting::OscPort { value: 0 }))
+        .unwrap_err();
+    assert!(matches!(error, CommandError::InvalidModel(_)), "{error:?}");
+    assert_eq!(ws, before, "a refused port changes nothing");
+    assert!(history.undo(&mut ws).unwrap());
+    assert_eq!(ws.settings.osc_port, DEFAULT_OSC_PORT);
+}
+
+#[test]
+fn a_workspace_plain_text_port_is_set_undone_and_refused_at_zero_or_on_the_osc_port() {
+    let mut ws = workspace(vec![]);
+    let mut history = History::new();
+    assert_eq!(ws.settings.osc_text_port, DEFAULT_OSC_TEXT_PORT);
+    history
+        .execute(
+            &mut ws,
+            setting(WorkspaceSetting::OscTextPort { value: 53600 }),
+        )
+        .unwrap();
+    assert_eq!(ws.settings.osc_text_port, 53600);
+    let before = ws.clone();
+    for bad in [
+        WorkspaceSetting::OscTextPort { value: 0 },
+        WorkspaceSetting::OscTextPort {
+            value: ws.settings.osc_port,
+        },
+        // Nor the other way round: an OSC port on the plain-text port.
+        WorkspaceSetting::OscPort { value: 53600 },
+    ] {
+        let error = history.execute(&mut ws, setting(bad.clone())).unwrap_err();
+        assert!(
+            matches!(error, CommandError::InvalidModel(_)),
+            "{bad:?}: {error:?}"
+        );
+        assert_eq!(ws, before, "a refused port changes nothing");
+    }
+    assert!(history.undo(&mut ws).unwrap());
+    assert_eq!(ws.settings.osc_text_port, DEFAULT_OSC_TEXT_PORT);
+}
+
+/// A custom OSC address is set, refused with its reason in words (bad syntax, another action's,
+/// a dictionary address), cleared, and undone back to the one before.
+#[test]
+fn a_custom_osc_address_is_set_refused_and_undone() {
+    let mut ws = workspace(vec![]);
+    let mut history = History::new();
+    let set = |action, address: Option<&str>| {
+        setting(WorkspaceSetting::OscControl {
+            action,
+            address: address.map(str::to_owned),
+        })
+    };
+    history
+        .execute(&mut ws, set(OscControlAction::Go, Some("/my/go")))
+        .unwrap();
+    assert_eq!(
+        ws.settings.osc_controls.get(OscControlAction::Go),
+        Some("/my/go")
+    );
+    let before = ws.clone();
+    for (action, address, reason) in [
+        (OscControlAction::Go, "", "the address is empty"),
+        (
+            OscControlAction::Go,
+            "my/go",
+            "an OSC address starts with a slash (/)",
+        ),
+        (
+            OscControlAction::Go,
+            "/my go",
+            "an OSC address cannot hold a space",
+        ),
+        (
+            OscControlAction::Go,
+            "/my/*",
+            "an OSC address cannot hold the character *",
+        ),
+        (
+            OscControlAction::PanicAll,
+            "/my/go",
+            "the address is already the GO address",
+        ),
+        (
+            OscControlAction::PanicAll,
+            "/go",
+            "the address is taken by the OSC dictionary",
+        ),
+    ] {
+        let error = history
+            .execute(&mut ws, set(action, Some(address)))
+            .unwrap_err();
+        assert!(
+            matches!(error, CommandError::OscAddressRefused { .. }),
+            "{address:?}: {error:?}"
+        );
+        assert_eq!(error.to_string(), reason, "{address:?}");
+        assert_eq!(ws, before, "a refused address changes nothing");
+    }
+    let long = format!("/{}", "a".repeat(255));
+    let error = history
+        .execute(&mut ws, set(OscControlAction::Go, Some(&long)))
+        .unwrap_err();
+    assert_eq!(error.to_string(), "the address is longer than 255 bytes");
+    // A new address for the same action, then cleared; each undo puts the one before back.
+    history
+        .execute(&mut ws, set(OscControlAction::Go, Some("/my/go2")))
+        .unwrap();
+    history
+        .execute(&mut ws, set(OscControlAction::Go, None))
+        .unwrap();
+    assert_eq!(ws.settings.osc_controls.get(OscControlAction::Go), None);
+    assert!(history.undo(&mut ws).unwrap());
+    assert_eq!(
+        ws.settings.osc_controls.get(OscControlAction::Go),
+        Some("/my/go2")
+    );
+    assert!(history.undo(&mut ws).unwrap());
+    assert_eq!(
+        ws.settings.osc_controls.get(OscControlAction::Go),
+        Some("/my/go")
+    );
+    // The address the GO row gave up is free for another action.
+    history
+        .execute(&mut ws, set(OscControlAction::Go, Some("/other")))
+        .unwrap();
+    history
+        .execute(&mut ws, set(OscControlAction::PanicAll, Some("/my/go")))
+        .unwrap();
+    assert_eq!(
+        ws.settings.osc_controls.action_of("/my/go"),
+        Some(OscControlAction::PanicAll)
+    );
+}
+
+#[test]
+fn autosave_and_backup_settings_are_set_and_undone() {
+    let mut ws = workspace(vec![]);
+    let mut history = History::new();
+    for edit in [
+        WorkspaceSetting::Autosave { value: false },
+        WorkspaceSetting::BackupAutomatically { value: false },
+        WorkspaceSetting::BackupBeforeSaving { value: false },
+        WorkspaceSetting::RotateBackups { value: false },
+    ] {
+        history.execute(&mut ws, setting(edit)).unwrap();
+    }
+    let s = &ws.settings;
+    assert!(!s.autosave && !s.backup_automatically && !s.backup_before_saving && !s.rotate_backups);
+    for _ in 0..4 {
+        assert!(history.undo(&mut ws).unwrap());
+    }
+    let s = &ws.settings;
+    assert!(s.autosave && s.backup_automatically && s.backup_before_saving && s.rotate_backups);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Cue templates (CUE-10)
+
+fn template_of(kind: CueKind, n: u128) -> Cue {
+    let mut c = cue(n, kind);
+    c.triggers.hotkey_enabled = false;
+    // A template's file is an absolute path, so the cue it makes needs no rebasing.
+    if let CueKind::Audio { media, .. } | CueKind::Video { media, .. } = &mut c.kind
+        && let Some(m) = media.clone()
+    {
+        *media = Some(MediaRef::new(format!("/Volumes/Show/{}", m.as_str())));
+    }
+    c
+}
+
+fn set_template(kind: &str, template: Option<Cue>) -> Command {
+    Command::SetCueTemplate {
+        kind: kind.into(),
+        template: template.map(Box::new),
+    }
+}
+
+fn template_prop(kind: &str, property: CueProperty) -> Command {
+    Command::SetCueTemplateProperty {
+        kind: kind.into(),
+        property,
+    }
+}
+
+/// A template is set, edited, reset, undone and redone exactly, saved and loaded back as it was,
+/// and a change of it reaches clients as a settings upsert.
+#[test]
+fn a_cue_template_sets_edits_resets_and_undoes_exactly() {
+    let ws = workspace(vec![memo(2)]);
+    let mut work = round_trip(&ws, set_template("audio", Some(template_of(audio(), 900))));
+    let mut history = History::new();
+    history
+        .execute(
+            &mut work,
+            set_template("audio", Some(template_of(audio(), 900))),
+        )
+        .unwrap();
+    // The same template again is not an edit.
+    assert!(
+        !history
+            .execute(
+                &mut work,
+                set_template("audio", Some(template_of(audio(), 900)))
+            )
+            .unwrap()
+    );
+    let before_edit = work.clone();
+    let edit = template_prop("audio", CueProperty::PreWait { value: 2.5 });
+    let footprint = edit.footprint();
+    history.execute(&mut work, edit).unwrap();
+    assert_eq!(work.settings.cue_templates["audio"].pre_wait, 2.5);
+    assert_clean(&work);
+    let (upserts, _) = model_changes(&work, &footprint);
+    assert!(upserts.iter().any(|u| matches!(u, Upsert::Settings { .. })));
+    // Cues already made are not changed.
+    assert_eq!(work.cue_lists[0].cues, ws.cue_lists[0].cues);
+    history.undo(&mut work).unwrap();
+    assert_eq!(work, before_edit);
+    history.redo(&mut work).unwrap();
+    let edited = work.clone();
+    history
+        .execute(&mut work, set_template("audio", None))
+        .unwrap();
+    assert!(work.settings.cue_templates.is_empty());
+    history.undo(&mut work).unwrap();
+    assert_eq!(work, edited, "a reset gives the previous template back");
+    // Saved and loaded back with its templates.
+    let loaded = load_show(&save_show(&work).unwrap()).unwrap();
+    assert_eq!(
+        loaded.workspace.settings.cue_templates,
+        work.settings.cue_templates
+    );
+}
+
+/// A value a real cue refuses is refused in a template with the same reason, and the template
+/// keeps its previous value; a template of the wrong shape is refused whole.
+#[test]
+fn a_cue_template_refuses_what_a_cue_refuses() {
+    let mut ws = workspace(vec![]);
+    let mut history = History::new();
+    history
+        .execute(
+            &mut ws,
+            set_template(
+                "wait",
+                Some(template_of(CueKind::Wait { duration: 5.0 }, 900)),
+            ),
+        )
+        .unwrap();
+    let kept = ws.clone();
+    for property in [
+        CueProperty::PreWait { value: -1.0 },
+        CueProperty::PostWait { value: f64::NAN },
+        CueProperty::Duration { value: 100_000.0 },
+    ] {
+        let template_error = history
+            .execute(&mut ws, template_prop("wait", property.clone()))
+            .unwrap_err();
+        let mut real = workspace(vec![cue(900, CueKind::Wait { duration: 5.0 })]);
+        let cue_error = real
+            .apply(Command::SetCueProperty {
+                id: cue_id(900),
+                property,
+            })
+            .unwrap_err();
+        assert_eq!(template_error.to_string(), cue_error.to_string());
+        assert_eq!(ws, kept, "a refused edit changes nothing");
+    }
+    // Whole templates: a value out of range, the wrong type, a Group's children, a number, a hotkey.
+    let mut late = template_of(CueKind::Wait { duration: 5.0 }, 901);
+    late.pre_wait = -3.0;
+    let mut numbered = template_of(CueKind::Wait { duration: 5.0 }, 902);
+    numbered.number = Some("7".into());
+    let mut keyed = template_of(CueKind::Wait { duration: 5.0 }, 903);
+    keyed.triggers.hotkey_enabled = true;
+    let full_group = template_of(group(vec![memo(5)]), 904);
+    for (kind, template) in [
+        ("wait", late),
+        ("wait", numbered),
+        ("wait", keyed),
+        ("memo", template_of(CueKind::Wait { duration: 5.0 }, 905)),
+        ("group", full_group),
+        ("hovercraft", template_of(CueKind::Memo, 906)),
+    ] {
+        assert!(
+            history
+                .execute(&mut ws, set_template(kind, Some(template)))
+                .is_err(),
+            "{kind}"
+        );
+        assert_eq!(ws, kept);
+    }
+    // No template to edit yet, a hotkey, and a change of type.
+    assert!(
+        history
+            .execute(
+                &mut ws,
+                template_prop("fade", CueProperty::PreWait { value: 1.0 })
+            )
+            .is_err()
+    );
+    let hotkey = Triggers {
+        hotkey: Some(Hotkey {
+            key: "a".into(),
+            modifiers: Modifiers::default(),
+        }),
+        hotkey_enabled: true,
+        wall_clock: Default::default(),
+    };
+    assert!(
+        history
+            .execute(
+                &mut ws,
+                template_prop("wait", CueProperty::Triggers { value: hotkey })
+            )
+            .is_err()
+    );
+    assert!(
+        history
+            .execute(
+                &mut ws,
+                template_prop(
+                    "wait",
+                    CueProperty::Kind {
+                        value: CueKind::Memo
+                    }
+                )
+            )
+            .is_err()
+    );
+    assert_eq!(ws, kept);
+}
+
+/// A level out of range is refused, as on a cue, and lowering the maximum later
+/// brings the templates' levels down in the one step that lowers it.
+#[test]
+fn a_cue_template_keeps_its_levels_within_the_volume_limits() {
+    let mut ws = workspace(vec![]);
+    let mut loud = template_of(audio(), 900);
+    if let CueKind::Audio { levels, .. } = &mut loud.kind {
+        levels.master_db = 40.0;
+    }
+    let mut history = History::new();
+    // Past the range a level can be at all: refused, as for a cue.
+    assert!(
+        history
+            .execute(&mut ws, set_template("audio", Some(loud.clone())))
+            .is_err()
+    );
+    if let CueKind::Audio { levels, .. } = &mut loud.kind {
+        levels.master_db = 12.0;
+    }
+    history
+        .execute(&mut ws, set_template("audio", Some(loud)))
+        .unwrap();
+    let master = |ws: &Workspace| match &ws.settings.cue_templates["audio"].kind {
+        CueKind::Audio { levels, .. } => levels.master_db,
+        _ => panic!(),
+    };
+    assert_eq!(master(&ws), 12.0);
+    let mut ids = 5000;
+    let prepared = setting(WorkspaceSetting::OutputMaxDb { value: -6.0 })
+        .prepare(
+            &ws,
+            &MediaPaths {
+                show_dir: None,
+                style: PathStyle::Posix,
+            },
+            &mut || {
+                ids += 1;
+                cue_id(ids)
+            },
+        )
+        .unwrap();
+    history.execute(&mut ws, prepared).unwrap();
+    assert_eq!(master(&ws), -6.0);
+    assert_clean(&ws);
+    history.undo(&mut ws).unwrap();
+    assert_eq!(
+        master(&ws),
+        12.0,
+        "one undo brings the template and the limit back"
+    );
+}
+
+/// A show whose templates are damaged loads: a template of another type, a numbered or keyed
+/// one is mended or dropped with a warning, never refused, and an unknown type is dropped.
+#[test]
+fn a_damaged_cue_template_is_mended_on_load() {
+    let mut ws = workspace(vec![]);
+    let mut numbered = template_of(CueKind::Wait { duration: 5.0 }, 901);
+    numbered.number = Some("3".into());
+    ws.settings.cue_templates.insert("wait".into(), numbered);
+    ws.settings.cue_templates.insert(
+        "memo".into(),
+        template_of(CueKind::Wait { duration: 1.0 }, 902),
+    );
+    ws.settings
+        .cue_templates
+        .insert("hovercraft".into(), template_of(CueKind::Memo, 903));
+    let mut late = template_of(
+        CueKind::Load {
+            target: None,
+            load_to_time: 0.0,
+        },
+        904,
+    );
+    late.pre_wait = 9.0e9;
+    ws.settings.cue_templates.insert("load".into(), late);
+    let mut relative = template_of(audio(), 905);
+    if let CueKind::Audio { media, .. } = &mut relative.kind {
+        *media = Some(MediaRef::new("a.wav"));
+    }
+    ws.settings.cue_templates.insert("audio".into(), relative);
+    let issues = repair(&mut ws);
+    assert!(!issues.is_empty());
+    assert_eq!(
+        ws.settings.cue_templates.keys().collect::<Vec<_>>(),
+        ["audio", "load", "wait"]
+    );
+    assert_eq!(
+        ws.settings.cue_templates["audio"].kind.media(),
+        None,
+        "a relative file is cleared"
+    );
+    assert_eq!(ws.settings.cue_templates["wait"].number, None);
+    assert!(ws.settings.cue_templates["load"].pre_wait <= MAX_TIME);
+    assert_clean(&ws);
+}
+
+/// A drag in the template's inspector (many edits of one value, one coalesce key) is one undo step.
+#[test]
+fn a_cue_template_drag_is_one_undo_step() {
+    let mut ws = workspace(vec![]);
+    let mut history = History::new();
+    history
+        .execute(
+            &mut ws,
+            set_template(
+                "wait",
+                Some(template_of(CueKind::Wait { duration: 5.0 }, 900)),
+            ),
+        )
+        .unwrap();
+    let start = ws.clone();
+    for n in 1..=20 {
+        history
+            .execute_coalescing(
+                &mut ws,
+                template_prop(
+                    "wait",
+                    CueProperty::PreWait {
+                        value: f64::from(n),
+                    },
+                ),
+                Some("template-wait-pre-wait"),
+            )
+            .unwrap();
+    }
+    assert_eq!(ws.settings.cue_templates["wait"].pre_wait, 20.0);
+    history.undo(&mut ws).unwrap();
+    assert_eq!(ws, start);
+}
+
+#[test]
+fn a_cue_template_refuses_a_relative_file() {
+    let mut ws = workspace(vec![]);
+    let mut relative = template_of(audio(), 900);
+    if let CueKind::Audio { media, .. } = &mut relative.kind {
+        *media = Some(MediaRef::new("a.wav"));
+    }
+    assert!(
+        History::new()
+            .execute(&mut ws, set_template("audio", Some(relative)))
+            .is_err()
+    );
+    assert!(ws.settings.cue_templates.is_empty());
+}
+
+/// A template's id is not a cue id: a template with a cue's id, or another template's, is set
+/// and the show still saves and loads back whole. A cue made from a template takes a new id.
+#[test]
+fn a_cue_template_with_a_cues_id_still_saves() {
+    let mut ws = workspace(vec![memo(2)]);
+    let mut history = History::new();
+    history
+        .execute(
+            &mut ws,
+            set_template("memo", Some(template_of(CueKind::Memo, 2))),
+        )
+        .unwrap();
+    history
+        .execute(
+            &mut ws,
+            set_template(
+                "wait",
+                Some(template_of(CueKind::Wait { duration: 1.0 }, 2)),
+            ),
+        )
+        .unwrap();
+    assert_clean(&ws);
+    let loaded = load_show(&save_show(&ws).unwrap()).unwrap();
+    assert_eq!(loaded.workspace, ws);
+    assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
+}
+
+/// A cue added with the id a stored template has is a new cue like any other, and the show
+/// still saves.
+#[test]
+fn a_cue_added_with_a_templates_id_still_saves() {
+    let mut ws = workspace(vec![memo(2)]);
+    let mut history = History::new();
+    history
+        .execute(
+            &mut ws,
+            set_template("memo", Some(template_of(CueKind::Memo, 900))),
+        )
+        .unwrap();
+    history
+        .execute(
+            &mut ws,
+            Command::AddCue {
+                at: Position {
+                    list: list_id(1),
+                    parent: None,
+                    index: 1,
+                },
+                cue: memo(900),
+                auto_number: false,
+            },
+        )
+        .unwrap();
+    assert_clean(&ws);
+    let loaded = load_show(&save_show(&ws).unwrap()).unwrap();
+    assert_eq!(loaded.workspace, ws);
+}
+
+/// A template may point at a cue of the workspace (a Fade template aimed at it); the other types'
+/// templates are untouched. A cue that is gone is no refusal, as for a real cue: the app starts
+/// the new cue with no target then.
+#[test]
+fn a_cue_template_may_target_a_cue_of_the_workspace() {
+    let mut ws = workspace(vec![audio_at(1, 0.0, 0.0), memo(2)]);
+    let mut history = History::new();
+    history
+        .execute(
+            &mut ws,
+            set_template("fade", Some(template_of(fade(1), 901))),
+        )
+        .unwrap();
+    assert!(matches!(
+        &ws.settings.cue_templates["fade"].kind,
+        CueKind::Fade { target, .. } if *target == Some(cue_id(1))
+    ));
+    assert_eq!(
+        ws.settings.cue_templates.len(),
+        1,
+        "no other type has a template"
+    );
+    let loaded = load_show(&save_show(&ws).unwrap()).unwrap();
+    assert_eq!(
+        loaded.workspace.settings.cue_templates,
+        ws.settings.cue_templates
+    );
 }

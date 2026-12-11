@@ -215,6 +215,7 @@ fn kind(ws: &Workspace, p: &Pick) -> CueKind {
                 duration: time(p.c),
                 curve: FadeCueCurve::like(FadeCurve::Linear),
                 levels: FadeLevels {
+                    gangs: Box::default(),
                     master_db: Some(level(p.d)),
                     output_db: vec![],
                     crosspoints: vec![],
@@ -252,6 +253,7 @@ fn kind(ws: &Workspace, p: &Pick) -> CueKind {
             args: vec![OscArg::Float {
                 value: p.b as f32 / 7.0,
             }],
+            send: Default::default(),
         },
     }
 }
@@ -281,6 +283,7 @@ fn property(ws: &Workspace, variant: u8, p: &Pick) -> CueProperty {
         },
         1 => CueProperty::Notes {
             value: format!("notes {}", p.b),
+            runs: Vec::new(),
         },
         2 => CueProperty::Color {
             value: [
@@ -506,14 +509,10 @@ fn readd(ws: &Workspace, g: &mut Gen, p: &Pick) -> Option<Vec<Command>> {
 fn setting_value(p: &Pick) -> WorkspaceSetting {
     let key = [
         TransportKey::Go,
-        TransportKey::StopAll,
         TransportKey::PauseAll,
         TransportKey::ResumeAll,
         TransportKey::LoadSelected,
         TransportKey::PauseResumeSelected,
-        TransportKey::StartSelected,
-        TransportKey::StopSelected,
-        TransportKey::ResetSelected,
         TransportKey::PreviewSelected,
         TransportKey::PanicSelected,
         TransportKey::EditNumber,
@@ -525,14 +524,24 @@ fn setting_value(p: &Pick) -> WorkspaceSetting {
         TransportKey::EditPostWait,
         TransportKey::CycleContinue,
         TransportKey::ToggleFlag,
-    ][p.c as usize % 20];
+    ][p.c as usize % 16];
     match p.b % 7 {
         0 => WorkspaceSetting::MinGoInterval {
             value: time(p.c) / 10.0,
         },
         1 => WorkspaceSetting::PanicDuration { value: time(p.c) },
-        2 => WorkspaceSetting::AutosaveInterval {
-            value: time(p.c) * 10.0,
+        2 if p.d.is_multiple_of(2) => WorkspaceSetting::OscPort {
+            value: (p.c % 70_000) as u16,
+        },
+        2 if p.d % 3 == 1 => WorkspaceSetting::OscTextPort {
+            value: (p.c % 70_000) as u16,
+        },
+        // Good, repeated, dictionary and bad addresses: refusals and accepted edits alike.
+        2 => WorkspaceSetting::OscControl {
+            action: OscControlAction::ALL[p.c as usize % OscControlAction::ALL.len()],
+            address: ["/my/go", "/btn/7", "/go", "bad", "/a b"]
+                .get(p.d as usize % 6)
+                .map(|a| (*a).to_owned()),
         },
         3 => WorkspaceSetting::OutputMinDb {
             value: level(p.c) - 70.0,
@@ -1657,6 +1666,7 @@ fn hostile_base() -> Workspace {
             destination: net_id(3),
             address: "/go".into(),
             args: vec![],
+            send: Default::default(),
         },
     );
     net.number = Some("12".into());

@@ -53,7 +53,7 @@ Pure, deterministic core: `CueEngine::handle(&workspace, input, now) -> Vec<Acti
 ## Chain bound (single home)
 - Zero-wait chains run inside one call (an auto-continue chain of zero waits starts every cue on one sample). Trigger cycles are possible (edits create them; commands do not check references).
 - The calls at one `now` start at most `chain_limit(ws)` = cue count in the workspace (all depths) + 64 cues between them. A call at another `now` has the whole limit.
-- Every start that creates or resumes a runtime counts: children started by their group, Start cues, GoTo-and-GO, Devamp's start-next-cue, second-trigger restarts and playlist next/previous, follow-through children.
+- Every start that creates or resumes a runtime counts: children started by their group, Start cues, Devamp's start-next-cue, second-trigger restarts and playlist next/previous, follow-through children.
 - A trigger that starts nothing (`TriggerIgnored`, `CueBroken`, `UnknownCue`) costs nothing, so a stuck controller key cannot spend the budget a GO needs. A cycle still ends because each lap creates or resumes a runtime.
 - Beyond the limit a start is dropped with `ChainLimit`. An operator GO that finds the budget spent is `GoIgnored { reason: chain_limit }`: no start, no playhead move, double-GO interval not restarted.
 - A playlist stops starting children when `PLAYLIST_RESERVE` (8, `mod.rs`) starts are left, so a looping playlist of zero-length children cannot starve the cue after its group.

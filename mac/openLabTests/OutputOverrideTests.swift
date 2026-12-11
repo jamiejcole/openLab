@@ -18,6 +18,7 @@ final class OutputOverrideTests: XCTestCase {
 
     private let net: ModelID = "00000000-0000-0000-0000-0000000000a1"
     private let intro: ModelID = "00000000-0000-0000-0000-00000000000a"
+    private let tc: ModelID = "00000000-0000-0000-0000-0000000000a2"
 
     override func setUp() async throws {
         real = try await TestEngine.start()
@@ -62,6 +63,9 @@ final class OutputOverrideTests: XCTestCase {
             var lists = try XCTUnwrap(workspace["cue_lists"]?.arrayValue)
             var cues = try XCTUnwrap(lists[0]["cues"]?.arrayValue)
             cues.insert(cue, at: 0)
+            let patch = try XCTUnwrap(workspace["patches"]?.arrayValue?.first?["id"]?.stringValue)
+            let timecode = try XCTUnwrap(JSONValue.parse(Self.timecodeCue(id: self.tc, patch: patch)))
+            cues.append(timecode)
             lists[0].set("cues", .array(cues))
             workspace.set("cue_lists", .array(lists))
             file.set("workspace", workspace)
@@ -80,6 +84,15 @@ final class OutputOverrideTests: XCTestCase {
          "triggers":{"hotkey":null,"osc":null},"second_trigger":"nothing","second_trigger_on_release":false,
          "kind":{"type":"network","destination":"00000000-0000-0000-0000-000000000001","address":"/test",
                  "args":[{"type":"string","value":"hello"}]}}
+        """
+    }
+
+    private static func timecodeCue(id: ModelID, patch: String) -> String {
+        """
+        {"id":"\(id)","number":"T","name":"Code","notes":"","color":"none","flagged":false,"armed":true,
+         "pre_wait":0.0,"post_wait":0.0,"continue_mode":"do_not_continue",
+         "triggers":{"hotkey":null,"osc":null},"second_trigger":"nothing","second_trigger_on_release":false,
+         "kind":{"type":"timecode","patch":"\(patch)","channel":1,"rate":"fps_25","start_frame":0,"end_frame":null}}
         """
     }
 
@@ -178,8 +191,7 @@ final class OutputOverrideTests: XCTestCase {
         XCTAssertFalse(wc.footer.isHidden)
         XCTAssertEqual(app.overrides.networkSwitch.state, .off)
         XCTAssertNil(NSApp.modalWindow)
-        // Flow: the override puts nothing in the footer, Show Mode included; the red mark on the Network
-        // cue is what says it.
+        // The footer's own words are the shared override message (never the word "network").
         XCTAssertEqual(footerWords(wc.footer).filter { $0.localizedCaseInsensitiveContains("network") }, [])
         XCTAssertTrue(wc.footer.alarmButton.isHidden)
         // A focused selection draws its marks white, so the colour is read on a row that is not selected.
@@ -345,5 +357,59 @@ final class OutputOverrideTests: XCTestCase {
         }
         app.showOverrideControls()
         await assertEventually { self.app.overrides.networkSwitch.state == .on }
+    }
+
+    /// Flow "Overridden Timecode cue shows the overridden mark" and "Timecode output override stops LTC"
+    /// (the footer's red message): the timecode switch puts the mark on the Timecode cue and not on the
+    /// Network cue, the footer says an override is engaged, and switching it back off removes both.
+    func testTheTimecodeSwitchMarksTimecodeCuesAndTheFooterSaysAnOverrideIsOn() async throws {
+        let wc = try await openNetworkShow("Demo")
+        await statusArrives(wc)
+        app.showOverrideControls()
+        XCTAssertTrue(wc.footer.overrideLabel.isHidden)
+        app.overrides.timecodeSwitch.performClick(nil)
+        await assertEventually("the status followed the switch") {
+            try? await self.real.advance(seconds: 0.3)
+            return wc.store.status?.timecodeOutputDisabled == true
+        }
+        XCTAssertEqual(overrideMark(tc, in: wc), loc("cue.outputOverridden"))
+        XCTAssertNil(overrideMark(net, in: wc), "the network override is off")
+        XCTAssertFalse(wc.footer.overrideLabel.isHidden)
+        XCTAssertEqual(wc.footer.overrideLabel.stringValue, loc("footer.override"))
+        app.overrides.timecodeSwitch.performClick(nil)
+        await assertEventually("the override went off") {
+            try? await self.real.advance(seconds: 0.3)
+            return wc.store.status?.timecodeOutputDisabled == false
+        }
+        XCTAssertNil(overrideMark(tc, in: wc))
+        XCTAssertTrue(wc.footer.overrideLabel.isHidden)
+    }
+
+    /// Flow "Overrides are independent": with both on, switching the timecode one off leaves the network
+    /// mark and the footer message.
+    func testSwitchingOneOverrideOffLeavesTheOther() async throws {
+        let wc = try await openNetworkShow("Demo")
+        await statusArrives(wc)
+        app.showOverrideControls()
+        for box in [app.overrides.networkSwitch, app.overrides.timecodeSwitch] {
+            box.performClick(nil)
+            await assertEventually("the status followed") {
+                try? await self.real.advance(seconds: 0.3)
+                return wc.store.status != nil
+            }
+        }
+        await assertEventually("both on") {
+            try? await self.real.advance(seconds: 0.3)
+            return wc.store.status?.networkOutputDisabled == true && wc.store.status?.timecodeOutputDisabled == true
+        }
+        app.overrides.timecodeSwitch.performClick(nil)
+        await assertEventually("timecode back on") {
+            try? await self.real.advance(seconds: 0.3)
+            return wc.store.status?.timecodeOutputDisabled == false
+        }
+        XCTAssertTrue(wc.store.status?.networkOutputDisabled == true)
+        XCTAssertTrue(overrideShown(wc), "the network cue keeps its mark")
+        XCTAssertNil(overrideMark(tc, in: wc))
+        XCTAssertFalse(wc.footer.overrideLabel.isHidden, "the footer message stays")
     }
 }

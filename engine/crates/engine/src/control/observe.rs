@@ -387,6 +387,7 @@ impl Engine {
             device_state,
             outputs: outputs_fingerprint(self.outputs.iter().map(|(_, o)| o.state())),
             network_output_disabled: self.network_disabled(),
+            timecode_output_disabled: self.timecode_disabled(),
         }
     }
 
@@ -461,6 +462,7 @@ impl Engine {
             log_dropped: self.config.show_log.dropped(),
             log_seq: self.config.show_log.seq(),
             network_output_disabled: self.network_disabled(),
+            timecode_output_disabled: self.timecode_disabled(),
             device,
             outputs: self.output_statuses(),
             cpu_seconds: (self.config.cpu_probe)(),
@@ -628,6 +630,34 @@ impl DocCx<'_> {
     }
 
     /// `cue 5 "Storm"`, for log lines.
+    /// The extra lines of the machine's log level (an app preference): from level 1 every voice
+    /// start and stop, from level 2 also pauses, resumes and seeks, from level 3 also loads.
+    /// Level 0 adds nothing, so the log stays as small as it was.
+    pub(super) fn log_playback(&mut self, actions: &[openlab_core::Action]) {
+        use openlab_core::Action;
+        let level = self.eng.config.machine.log_level;
+        if level == 0 {
+            return;
+        }
+        for action in actions {
+            let (cue, what, needs) = match action {
+                Action::StartVoice { cue, at, .. } => {
+                    (*cue, format!("starts playing at sample {at}"), 1)
+                }
+                Action::StopVoice { cue, at, .. } => (*cue, format!("stops at sample {at}"), 1),
+                Action::PauseVoice { cue, at, .. } => (*cue, format!("pauses at sample {at}"), 2),
+                Action::ResumeVoice { cue, at, .. } => (*cue, format!("resumes at sample {at}"), 2),
+                Action::SeekVoice { cue, at, .. } => (*cue, format!("seeks at sample {at}"), 2),
+                Action::LoadVoice { cue, .. } => (*cue, "loads".to_owned(), 3),
+                _ => continue,
+            };
+            if level >= needs {
+                let label = self.cue_label(cue);
+                self.log(LogLevel::Debug, format!("playback: {label} {what}"));
+            }
+        }
+    }
+
     pub(super) fn cue_label(&self, id: CueId) -> String {
         match self.doc.model.ws().find_cue(id) {
             Some(cue) => cue_label_of(cue),

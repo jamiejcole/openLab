@@ -37,8 +37,9 @@ use crate::control::{Inbox, OscLogTicket, Outgoing, ReplyRx, ReplyTx, reply_chan
 use crate::osc::{
     DocShow, MAX_PACKET_BYTES, OSC_PORT, OSC_REPLY_PORT, Osc, OscInput, OscShow, OscStats,
     Outcome as OscOutcome, Peer, ServerInfo, SlipDecoder, encode_message, named_workspaces,
-    slip_encode, upper,
+    parse_text, slip_encode, upper,
 };
+use openlab_core::protocol::OscTextState;
 
 /// OSC request ids start here, well away from the small numbers clients count up from, and
 /// never reach `u64::MAX` (the WebSocket server's own id). The control loop answers each
@@ -140,10 +141,27 @@ pub struct OscConfig {
     /// An identical message from the same peer within this long of the previous one is dropped
     /// (QLab does: about 100 ms; zero drops nothing).
     pub duplicate_window: Duration,
+    /// The window in milliseconds, shared by every listener of the server so a change (the
+    /// duplicate-message preference) reaches the running ones. A listener starts with
+    /// `duplicate_window` and follows this from the first change to it.
+    pub window_ms: Arc<AtomicU64>,
+    /// Serves only these workspaces: the listener of a port workspaces set for themselves. Its
+    /// un-prefixed messages reach each of them (QLab: every workspace listening on a port acts on
+    /// a message to it), and it lists no other (`None`: the app-wide listener, which serves every
+    /// open workspace). Shared with the server, which changes it in place as workspaces join or
+    /// leave the port (see [`Running::relist`]).
+    pub only_workspaces: Option<Arc<Members>>,
     /// Refused connections are logged at most this often, with a count.
     pub refusal_log_interval: Duration,
     /// Dropped or malformed input is logged (once, with counts) this often, if there was any.
     pub stats_log_interval: Duration,
+    /// The UDP port that takes plain text lines as OSC messages; `None`: none. One that cannot
+    /// be bound leaves the OSC port serving, with the reason in [`Running::text_error`].
+    pub text_port: Option<u16>,
+    /// Whether the listener opens `port` for OSC (UDP and TCP). Off for a workspace that has a
+    /// plain-text port of its own and the app-wide OSC port: its listener has the plain-text
+    /// socket alone (and answers nothing read there).
+    pub serve_osc: bool,
 }
 
 impl Default for OscConfig {
@@ -160,9 +178,40 @@ impl Default for OscConfig {
             tcp_idle_evict: Duration::from_secs(60),
             max_input_age: Duration::from_secs(2),
             duplicate_window: crate::osc::DUPLICATE_WINDOW,
+            window_ms: Arc::new(AtomicU64::new(
+                u64::try_from(crate::osc::DUPLICATE_WINDOW.as_millis()).unwrap_or(100),
+            )),
+            only_workspaces: None,
             refusal_log_interval: Duration::from_secs(10),
             stats_log_interval: Duration::from_secs(10),
+            text_port: None,
+            serve_osc: true,
         }
+    }
+}
+
+/// The workspaces a listener of a port workspaces set for themselves serves. The server changes
+/// it in place when a workspace joins or leaves the port, so the sockets, the TCP peers and the
+/// `/connect` sessions of the workspaces that stay are kept; the actor reads it each time it
+/// decides which docs it serves.
+#[derive(Debug, Default)]
+pub struct Members(Mutex<Vec<WorkspaceId>>);
+
+impl Members {
+    pub fn new(ids: Vec<WorkspaceId>) -> Self {
+        Self(Mutex::new(ids))
+    }
+
+    pub fn contains(&self, workspace: WorkspaceId) -> bool {
+        crate::lock(&self.0).contains(&workspace)
+    }
+
+    fn get(&self) -> Vec<WorkspaceId> {
+        crate::lock(&self.0).clone()
+    }
+
+    fn set(&self, ids: Vec<WorkspaceId>) {
+        *crate::lock(&self.0) = ids;
     }
 }
 
@@ -209,11 +258,31 @@ struct Shared {
 
 /// The running OSC server, as seen from outside.
 pub struct Running {
+    /// The OSC ports (both 0 on a listener with the plain-text port alone).
     pub ports: OscPorts,
+    /// The plain-text port it reads, if it has one.
+    pub text_port: Option<u16>,
+    /// Why the plain-text port it was given could not be opened.
+    pub text_error: Option<String>,
     stats: Arc<Shared>,
+    /// The queues no socket task feeds on this listener, kept open: the actor stops when its
+    /// input queues close.
+    _idle: Vec<mpsc::Sender<Event>>,
+    /// The actor's rebuild flag and its wake, as the tap has them.
+    lagged: Arc<AtomicBool>,
+    wake: Arc<Notify>,
 }
 
 impl Running {
+    /// Makes the actor ask for the list of open docs again and rebuild its copies, as after a
+    /// tap that overflowed: after a change of [`OscConfig::only_workspaces`] it drops the docs
+    /// of workspaces that left (their sessions end) and takes in the ones that joined. Input
+    /// that may reach a doc waits meanwhile, so none is handled by the old list.
+    fn relist(&self) {
+        self.lagged.store(true, Ordering::Release);
+        self.wake.notify_one();
+    }
+
     pub fn stats(&self) -> OscListenerStats {
         let mut stats = *crate::lock(&self.stats.stats);
         stats.udp_dropped = self.stats.udp_dropped.load(Ordering::Relaxed);
@@ -225,9 +294,11 @@ impl Running {
 
 /// The bound, not yet running sockets.
 pub struct Bound {
-    udp: StdUdp,
-    tcp: StdListener,
+    udp: Option<StdUdp>,
+    tcp: Option<StdListener>,
     ports: OscPorts,
+    text: Option<StdUdp>,
+    text_error: Option<String>,
 }
 
 /// Buffer size asked for on the UDP socket. A datagram may be up to 65507 bytes, and macOS
@@ -246,17 +317,50 @@ fn bind_udp(addr: SocketAddr) -> io::Result<StdUdp> {
     Ok(socket.into())
 }
 
-/// Binds both sockets. Done before the tasks start so the caller knows whether OSC is up.
-pub fn bind(config: &OscConfig) -> io::Result<Bound> {
-    let udp = bind_udp(SocketAddr::new(config.bind, config.port))?;
-    let tcp = StdListener::bind(SocketAddr::new(config.bind, config.port))?;
-    udp.set_nonblocking(true)?;
-    tcp.set_nonblocking(true)?;
-    let ports = OscPorts {
-        udp: udp.local_addr()?.port(),
-        tcp: tcp.local_addr()?.port(),
+/// Binds the OSC sockets and the plain-text one. Done before the tasks start so the caller knows
+/// whether OSC is up. A plain-text port that cannot be bound beside an OSC port leaves the OSC
+/// port up (`text_error` says why); on a listener with the plain-text port alone it is the error.
+pub fn bind(config: &OscConfig) -> Result<Bound, String> {
+    let (udp, tcp, ports) = if config.serve_osc {
+        let addr = SocketAddr::new(config.bind, config.port);
+        let failed = |e: io::Error| {
+            format!(
+                "could not listen on {}:{}: {}",
+                config.bind,
+                config.port,
+                bind_failure(&e, cfg!(windows))
+            )
+        };
+        let udp = bind_udp(addr).map_err(failed)?;
+        let tcp = StdListener::bind(addr).map_err(failed)?;
+        udp.set_nonblocking(true).map_err(failed)?;
+        tcp.set_nonblocking(true).map_err(failed)?;
+        let ports = OscPorts {
+            udp: udp.local_addr().map_err(failed)?.port(),
+            tcp: tcp.local_addr().map_err(failed)?.port(),
+        };
+        (Some(udp), Some(tcp), ports)
+    } else {
+        (None, None, OscPorts { udp: 0, tcp: 0 })
     };
-    Ok(Bound { udp, tcp, ports })
+    let (text, text_error) = match config.text_port {
+        Some(port) => match bind_text(config, port) {
+            Ok(socket) => (Some(socket), None),
+            Err(why) if udp.is_none() => return Err(why),
+            Err(why) => (None, Some(why)),
+        },
+        None => (None, None),
+    };
+    if udp.is_none() && text.is_none() {
+        return Err("there is no port to listen on".into());
+    }
+    Ok(Bound {
+        udp,
+        tcp,
+        ports,
+        text,
+        text_error,
+    })
 }
 
 /// Starts the tasks on `runtime`. `inbox` is the control inbox. The [`Tap`] goes to the hub's
@@ -279,31 +383,52 @@ pub fn start(
         lagged: lagged.clone(),
         wake: wake.clone(),
     };
+    let relist = (lagged.clone(), wake.clone());
     let ports = bound.ports;
     let (reply_tx, reply_rx) = reply_channel();
+    let log_interval = config.refusal_log_interval;
     let config = Arc::new(config);
     let pending_total = shared.pending_total.clone();
 
-    let (udp, tcp) = {
+    let (udp, tcp, text) = {
         // `from_std` needs the runtime's context.
         let _guard = runtime.enter();
         (
-            UdpSocket::from_std(bound.udp),
-            TcpListener::from_std(bound.tcp),
+            bound.udp.map(UdpSocket::from_std).transpose(),
+            bound.tcp.map(TcpListener::from_std).transpose(),
+            bound.text.map(UdpSocket::from_std).transpose(),
         )
     };
-    let (Ok(udp), Ok(tcp)) = (udp, tcp) else {
+    let registered = match (udp, tcp, text) {
+        (Ok(udp), Ok(tcp), Ok(text)) => {
+            let (udp, text) = (udp.map(Arc::new), text.map(Arc::new));
+            // Replies and updates leave from the OSC socket, or from the plain-text one on a
+            // listener that has no OSC port (plain text itself is never answered).
+            udp.clone()
+                .or_else(|| text.clone())
+                .map(|out| (udp, tcp, text, out))
+        }
+        _ => None,
+    };
+    let Some((udp, tcp, text, out)) = registered else {
         let _ = inbox.send(Inbox::Log {
             level: LogLevel::Warn,
             message: "OSC server could not register its sockets and is off".into(),
         });
         return None;
     };
-    let udp = Arc::new(udp);
+    let text_port = text
+        .as_ref()
+        .and_then(|t| t.local_addr().ok())
+        .map(|a| a.port());
 
     let mut osc = Osc::with_info(ServerInfo {
         version: env!("CARGO_PKG_VERSION").to_owned(),
-        port: ports.udp,
+        port: if udp.is_some() {
+            ports.udp
+        } else {
+            text_port.unwrap_or(0)
+        },
         reply_port: config.reply_port,
     });
     osc.set_duplicate_window(config.duplicate_window);
@@ -315,11 +440,12 @@ pub fn start(
         shared: shared.clone(),
         config: config.clone(),
         inbox: inbox.clone(),
-        udp: udp.clone(),
+        udp: out,
         tcp: HashMap::new(),
         reply_tx,
         counter: 0,
         waits: HashMap::new(),
+        window_seen: config.window_ms.load(Ordering::Relaxed),
         held: None,
         lagged: false,
         held_input: VecDeque::new(),
@@ -344,23 +470,143 @@ pub fn start(
         lagged,
         wake,
     ));
-    runtime.spawn(udp_loop(udp, udp_tx, shared.clone()));
-    runtime.spawn(accept_loop(
-        tcp,
-        events_tx,
-        evict_tx,
-        config,
-        inbox,
-        shared.clone(),
-        pending_total,
-    ));
-    Some((
-        Running {
-            ports,
-            stats: shared,
-        },
-        tap,
-    ))
+    let mut idle = Vec::new();
+    if let Some(text) = text {
+        runtime.spawn(text_loop(text, udp_tx.clone(), inbox.clone(), log_interval));
+    }
+    if let Some(udp) = udp {
+        runtime.spawn(udp_loop(udp, udp_tx, shared.clone()));
+    } else {
+        idle.push(udp_tx);
+    }
+    if let Some(tcp) = tcp {
+        runtime.spawn(accept_loop(
+            tcp,
+            events_tx,
+            evict_tx,
+            config,
+            inbox,
+            shared.clone(),
+            pending_total,
+        ));
+    } else {
+        idle.push(events_tx);
+    }
+    let running = Running {
+        ports,
+        text_port,
+        text_error: bound.text_error,
+        stats: shared,
+        _idle: idle,
+        lagged: relist.0,
+        wake: relist.1,
+    };
+    Some((running, tap))
+}
+
+/// Reads plain text datagrams and puts each, as the OSC datagram it spells, on the queue the OSC
+/// UDP socket feeds: from there it is the same message as one sent to the OSC port. What is not
+/// a line is ignored and counted, and logged (the reason, never the text: it may carry a
+/// passcode) at most once per `interval`.
+async fn text_loop(
+    socket: Arc<UdpSocket>,
+    events: mpsc::Sender<Event>,
+    inbox: Sender<Inbox>,
+    interval: Duration,
+) {
+    let mut buf = vec![0u8; MAX_PACKET_BYTES + 1];
+    let mut ignored = IgnoredLog::new(interval);
+    loop {
+        let due = ignored.due();
+        let received = tokio::select! {
+            () = sleep_until(due.unwrap_or_else(Instant::now)), if due.is_some() => {
+                ignored.flush(&inbox);
+                continue;
+            }
+            received = socket.recv_from(&mut buf) => received,
+        };
+        match received {
+            Ok((len, from)) => {
+                let line = buf.get(..len).unwrap_or_default();
+                let bytes = parse_text(line)
+                    .map_err(|e| e.describe())
+                    .and_then(|m| encode_message(&m).map_err(|_| "a message that cannot be sent"));
+                match bytes {
+                    Ok(bytes) => {
+                        let event = Event::Datagram {
+                            ip: from.ip(),
+                            bytes,
+                            at: Instant::now(),
+                            text: true,
+                        };
+                        match events.try_send(event) {
+                            Ok(()) => {}
+                            // The actor is behind: dropped as an OSC datagram would be.
+                            Err(mpsc::error::TrySendError::Full(_)) => {
+                                ignored.ignored("the OSC queue was full", &inbox);
+                            }
+                            Err(mpsc::error::TrySendError::Closed(_)) => return,
+                        }
+                    }
+                    Err(why) => ignored.ignored(why, &inbox),
+                }
+            }
+            Err(e) if e.kind() == io::ErrorKind::ConnectionReset => {}
+            Err(_) => tokio::time::sleep(Duration::from_millis(50)).await,
+        }
+    }
+}
+
+/// Counts the datagrams the plain-text port ignored and logs them at most once per interval.
+struct IgnoredLog {
+    interval: Duration,
+    count: u64,
+    last_reason: &'static str,
+    last_log: Option<Instant>,
+}
+
+impl IgnoredLog {
+    fn new(interval: Duration) -> Self {
+        Self {
+            interval,
+            count: 0,
+            last_reason: "",
+            last_log: None,
+        }
+    }
+
+    fn ignored(&mut self, reason: &'static str, inbox: &Sender<Inbox>) {
+        self.count += 1;
+        self.last_reason = reason;
+        if self.due().is_some_and(|t| t <= Instant::now()) {
+            self.flush(inbox);
+        }
+    }
+
+    fn due(&self) -> Option<Instant> {
+        if self.count == 0 {
+            return None;
+        }
+        Some(
+            self.last_log
+                .map_or_else(Instant::now, |t| t + self.interval),
+        )
+    }
+
+    fn flush(&mut self, inbox: &Sender<Inbox>) {
+        if self.count == 0 {
+            return;
+        }
+        let _ = inbox.send(Inbox::Log {
+            level: LogLevel::Warn,
+            message: format!(
+                "OSC plain-text port ignored {} datagram(s); the last was {}",
+                self.count, self.last_reason
+            ),
+        });
+        self.count = 0;
+        self.last_log = Some(Instant::now());
+    }
 }
 
 enum Event {
@@ -368,6 +614,9 @@ enum Event {
         ip: IpAddr,
         bytes: Vec<u8>,
         at: Instant,
+        /// Read from the plain-text port: acted on as the OSC datagram, never answered (QLab sends
+        /// no replies to plain text).
+        text: bool,
     },
     TcpOpen {
         conn: u64,
@@ -431,6 +680,7 @@ async fn udp_loop(socket: Arc<UdpSocket>, events: mpsc::Sender<Event>, shared: A
                     ip: from.ip(),
                     bytes,
                     at: Instant::now(),
+                    text: false,
                 };
                 match events.try_send(event) {
                     Ok(()) => {}
@@ -976,6 +1226,8 @@ struct Actor {
     /// must not be applied before it, and one made before is dropped as stale once it is in),
     /// and so does input that may reach it. While the list is out, nothing is ready.
     waits: HashMap<RequestId, Wait>,
+    /// The shared duplicate window ([`OscConfig::window_ms`]) as last looked at.
+    window_seen: u64,
     /// The answer that came ahead of its `result` (a `snapshot` or `workspaces` message names no
     /// request; the `result` right after it on the channel does).
     held: Option<ServerMessage>,
@@ -1017,6 +1269,11 @@ impl Actor {
             return;
         }
         loop {
+            let window = self.config.window_ms.load(Ordering::Relaxed);
+            if window != self.window_seen {
+                self.window_seen = window;
+                self.osc.set_duplicate_window(Duration::from_millis(window));
+            }
             self.lagged = lagged.load(Ordering::Acquire);
             if self.waits.is_empty() && self.lagged {
                 // The copies missed broadcasts: the list, then every doc's snapshot. Cleared
@@ -1182,6 +1439,11 @@ impl Actor {
     /// control loop is gone.
     fn listed(&mut self, workspaces: &[WorkspaceInfo]) -> bool {
         self.listed = true;
+        let workspaces: Vec<WorkspaceInfo> = workspaces
+            .iter()
+            .filter(|w| self.in_scope(w))
+            .cloned()
+            .collect();
         let gone: Vec<DocId> = self
             .docs
             .iter()
@@ -1191,13 +1453,18 @@ impl Actor {
         for doc in gone {
             self.drop_doc(doc);
         }
-        for info in workspaces {
+        for info in &workspaces {
             self.add_doc(info);
             if !self.ask(Wait::Snapshot(info.doc)) {
                 return false;
             }
         }
         true
+    }
+
+    /// Whether this listener serves the workspace: all of them, or the ones it was opened for.
+    fn in_scope(&self, info: &WorkspaceInfo) -> bool {
+        serves(self.config.only_workspaces.as_deref(), info.workspace_id)
     }
 
     /// Knows the doc from now on (no copy yet), in open order; a doc it knows notes what the
@@ -1269,7 +1536,11 @@ impl Actor {
             // a doc: `closed` and our own list do. A closed doc it names again answers our
             // snapshot request with `no_workspace` and is dropped.
             if let ServerMessage::Workspaces { workspaces } = message {
-                for info in &workspaces {
+                let only = self.config.only_workspaces.clone();
+                for info in workspaces
+                    .iter()
+                    .filter(|w| serves(only.as_deref(), w.workspace_id))
+                {
                     let known = self.docs.iter().any(|d| d.doc == info.doc);
                     self.add_doc(info);
                     if !known && !self.ask(Wait::Snapshot(info.doc)) {
@@ -1565,16 +1836,24 @@ impl Actor {
             .any(|d| d.mirror.as_ref().is_some_and(Mirror::logs_osc_in));
         self.osc.set_log_received(log);
         match event {
-            Event::Datagram { ip, bytes, at } => {
+            Event::Datagram {
+                ip,
+                bytes,
+                at,
+                text,
+            } => {
                 let stale = at.elapsed() >= self.config.max_input_age;
                 let peer = Peer::Udp(ip);
                 let now = self.now();
                 let arrived = at.saturating_duration_since(self.start);
                 let shows = shows(&self.docs);
                 let docs = doc_shows(&shows);
-                let outcome = self
+                let mut outcome = self
                     .osc
                     .handle_datagram_docs(peer, now, arrived, &bytes, &docs);
+                if text {
+                    outcome.replies.clear();
+                }
                 self.carry_out(peer, outcome, stale);
             }
             Event::TcpOpen {
@@ -1715,6 +1994,7 @@ impl Actor {
             received,
             received_more,
             replies,
+            captured,
         } = outcome;
         // Before the inputs, so the show log reads message, then what it did. One inbox entry
         // per datagram or read; the control loop applies the per-source limit.
@@ -1745,6 +2025,16 @@ impl Actor {
                 level: LogLevel::Warn,
                 message,
             });
+        }
+        // Stale input is dropped, not replayed; a capture is no different.
+        if !stale {
+            for (doc, capture, address) in captured {
+                let _ = self.inbox.send(Inbox::OscCaptured {
+                    doc,
+                    capture,
+                    address,
+                });
+            }
         }
         for (doc, input) in input_docs.into_iter().zip(inputs) {
             if stale {
@@ -1984,6 +2274,10 @@ fn update_message(workspace: &str, update: &Update) -> OscMessage {
             addr: format!("{base}/dashboard"),
             args: Vec::new(),
         },
+        Update::LiveFadePreview => OscMessage {
+            addr: format!("{base}/liveFadePreview"),
+            args: Vec::new(),
+        },
     }
 }
 /// Whether moving from the table `old` to `new` can take something away from a session: a row
@@ -2021,15 +2315,73 @@ struct Inner {
     error: Option<String>,
 }
 
-/// The OSC server: starts it, and changes its port. A new port is bound first: if that fails the
-/// old sockets go on serving and the failure is reported; if it works the new server takes over
-/// the tap and the old one is stopped (its sockets close with its runtime), so no port is ever
-/// half open.
+/// The ports a workspace's settings ask for: OSC (UDP and TCP) and plain text (UDP).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct WorkspacePorts {
+    pub osc: u16,
+    pub text: u16,
+}
+
+impl WorkspacePorts {
+    pub fn of(settings: &openlab_core::WorkspaceSettings) -> Self {
+        Self {
+            osc: settings.osc_port,
+            text: settings.osc_text_port,
+        }
+    }
+
+    /// Whether either is not the app-wide one, so the workspace needs a listener of its own.
+    pub fn own_listener(self) -> bool {
+        self.osc != openlab_core::DEFAULT_OSC_PORT
+            || self.text != openlab_core::DEFAULT_OSC_TEXT_PORT
+    }
+
+    /// The ports it listens on that are not the app-wide ones.
+    fn own(self) -> impl Iterator<Item = OwnPort> {
+        let osc = (self.osc != openlab_core::DEFAULT_OSC_PORT).then_some(OwnPort::Osc(self.osc));
+        let text =
+            (self.text != openlab_core::DEFAULT_OSC_TEXT_PORT).then_some(OwnPort::Text(self.text));
+        osc.into_iter().chain(text)
+    }
+}
+
+/// A port one or more workspaces set for themselves: an OSC port (UDP and TCP) or a plain-text one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum OwnPort {
+    Osc(u16),
+    Text(u16),
+}
+
+/// Whether a listener serving `only` (`None`: every workspace) serves `workspace`.
+fn serves(only: Option<&Members>, workspace: WorkspaceId) -> bool {
+    only.is_none_or(|ids| ids.contains(workspace))
+}
+
+/// The listener of a port workspaces set for themselves: the workspaces it serves, which all hear
+/// what comes in on it (shared with its actor), and why it is not open.
+struct PortListener {
+    members: Arc<Members>,
+    live: Option<Live>,
+    error: Option<String>,
+}
+
+/// The workspaces with a port of their own, as last asked for, and the listeners of those ports.
+#[derive(Default)]
+struct Workspaces {
+    wanted: Vec<(WorkspaceId, WorkspacePorts)>,
+    each: HashMap<OwnPort, PortListener>,
+}
+
+/// The OSC server: the app-wide listener (OSC on 53000 and plain text on 53535, every workspace)
+/// and one listener for each port workspaces set for themselves, serving every workspace that set
+/// it, each on a runtime of its own so closing one stops its sockets and nothing else. A port that
+/// cannot be bound leaves its listener off with the reason kept; the others go on.
 pub struct OscServer {
     inbox: Sender<Inbox>,
     config: OscConfig,
     slot: TapSlot,
     inner: Mutex<Inner>,
+    workspaces: Mutex<Workspaces>,
 }
 
 impl std::fmt::Debug for OscServer {
@@ -2045,7 +2397,7 @@ impl OscServer {
         let first = open(&config, &inbox);
         let (live, error) = match first {
             Ok((live, tap)) => {
-                *crate::lock(&slot) = Some(tap);
+                slot.set_app(Some(tap));
                 (Some(live), None)
             }
             Err(why) => {
@@ -2065,6 +2417,7 @@ impl OscServer {
             }),
             config,
             slot,
+            workspaces: Mutex::new(Workspaces::default()),
         })
     }
 
@@ -2078,6 +2431,18 @@ impl OscServer {
             open: inner.live.is_some(),
             error: inner.error.clone(),
         }
+    }
+
+    /// The app-wide plain-text port: its port, whether it is open, and why not. `None` when this
+    /// server has none (a test engine).
+    pub fn text_state(&self) -> Option<OscTextState> {
+        let port = self.config.text_port?;
+        let inner = crate::lock(&self.inner);
+        Some(text_state_of(
+            port,
+            inner.live.as_ref(),
+            inner.error.as_ref(),
+        ))
     }
 
     pub fn ports(&self) -> Option<OscPorts> {
@@ -2094,55 +2459,275 @@ impl OscServer {
             .map(|l| l.running.stats())
     }
 
-    /// Listens on `port` from now on. The same port as now is a no-op. On failure nothing changes
-    /// but `state().error`.
-    pub fn set_port(&self, port: u16) -> Result<OscState, String> {
-        let mut inner = crate::lock(&self.inner);
-        if port == 0 {
-            return Err("an OSC port is a number from 1 to 65535".into());
-        }
-        if inner
+    /// The ports of the listener on `workspace`'s own OSC port, if it is open.
+    pub fn workspace_ports(&self, workspace: WorkspaceId) -> Option<OscPorts> {
+        crate::lock(&self.workspaces)
+            .each
+            .iter()
+            .find(|(port, l)| {
+                matches!(port, OwnPort::Osc(_)) && l.live.is_some() && l.members.contains(workspace)
+            })?
+            .1
             .live
             .as_ref()
-            .is_some_and(|l| l.running.ports.udp == port)
-        {
-            inner.error = None;
-            drop(inner);
-            return Ok(self.state());
+            .map(|l| l.running.ports)
+    }
+
+    /// What `workspace`, whose port settings are `ports`, hears OSC on: the listener of its own
+    /// OSC port (asked for by [`Self::sync_workspaces`]), else the app-wide one's for a workspace
+    /// on that port. A port asked for and not yet looked at is closed with no reason.
+    pub fn workspace_state(&self, workspace: WorkspaceId, ports: WorkspacePorts) -> OscState {
+        if ports.osc == openlab_core::DEFAULT_OSC_PORT {
+            return self.state();
         }
+        let workspaces = crate::lock(&self.workspaces);
+        match workspaces.each.get(&OwnPort::Osc(ports.osc)) {
+            Some(l) if l.members.contains(workspace) => OscState {
+                port: l
+                    .live
+                    .as_ref()
+                    .map_or(ports.osc, |live| live.running.ports.udp),
+                open: l.live.is_some(),
+                error: l.error.clone(),
+            },
+            _ => OscState {
+                port: ports.osc,
+                open: false,
+                error: None,
+            },
+        }
+    }
+
+    /// What `workspace` hears plain text on, as [`Self::workspace_state`] for OSC: the app-wide
+    /// port's state for a workspace on 53535 (`None` when this server has none), else its own.
+    pub fn workspace_text_state(
+        &self,
+        workspace: WorkspaceId,
+        ports: WorkspacePorts,
+    ) -> Option<OscTextState> {
+        if ports.text == openlab_core::DEFAULT_OSC_TEXT_PORT {
+            return self.text_state();
+        }
+        let workspaces = crate::lock(&self.workspaces);
+        Some(match workspaces.each.get(&OwnPort::Text(ports.text)) {
+            Some(l) if l.members.contains(workspace) => {
+                text_state_of(ports.text, l.live.as_ref(), l.error.as_ref())
+            }
+            _ => OscTextState {
+                port: ports.text,
+                open: false,
+                error: None,
+            },
+        })
+    }
+
+    /// Makes the listeners of the ports workspaces set for themselves match `wanted` (a workspace
+    /// and the ports it set; one on both app-wide ports is not listed). Workspaces that set the
+    /// same port share its listener and each acts on what comes in there (QLab: every workspace
+    /// listening on a port acts on a message to it).
+    ///
+    /// A listener stays open while its port is wanted: a workspace that joins or leaves it
+    /// changes its members in place, so the TCP peers and `/connect` sessions of the others are
+    /// kept (an operator closing one show must not log a console out of another). A workspace
+    /// that moved to a port that cannot be bound keeps the port it had until the new one opens,
+    /// but only while no other workspace asks for that port: a console of the one that does must
+    /// not fire a show the operator moved off it.
+    /// A listener no one wants any more is closed after the new ones are opened, except one whose
+    /// number a new listener of the other kind needs, which is closed first. A listener that
+    /// failed is tried again whenever `wanted` changes, for the port may have been freed. The
+    /// same list again is a no-op.
+    pub fn sync_workspaces(&self, wanted: &[(WorkspaceId, WorkspacePorts)]) {
+        let mut workspaces = crate::lock(&self.workspaces);
+        if workspaces.wanted == wanted {
+            return;
+        }
+        workspaces.wanted = wanted.to_vec();
+        let asked = asked_ports(wanted);
+        let asked_of = |port: OwnPort| {
+            asked
+                .iter()
+                .find(|(p, _)| *p == port)
+                .map(|(_, ids)| ids.as_slice())
+        };
+
+        // Failed listeners go, to be tried again below. A listener not asked for whose number a
+        // new one of the other kind binds (OSC's UDP socket and plain text cannot share one)
+        // closes before that one opens.
+        let first: Vec<OwnPort> = workspaces
+            .each
+            .iter()
+            .filter(|(port, l)| {
+                l.live.is_none()
+                    || (asked_of(**port).is_none()
+                        && asked.iter().any(|(p, _)| {
+                            p.number() == port.number()
+                                && workspaces.each.get(p).is_none_or(|l| l.live.is_none())
+                        }))
+            })
+            .map(|(port, _)| *port)
+            .collect();
+        for port in first {
+            self.close_listener(&mut workspaces, port);
+        }
+
+        for (port, ids) in &asked {
+            if !workspaces.each.contains_key(port) {
+                let listener = self.open_listener(*port, ids.clone());
+                workspaces.each.insert(*port, listener);
+            }
+        }
+
+        // Each open listener now serves the workspaces that ask for its port, and, while no
+        // workspace asks for it, those that left it for a port that did not open. One left with
+        // none closes.
+        let mut gone = Vec::new();
+        for (port, listener) in &workspaces.each {
+            let asked_here = asked_of(*port);
+            let mut target: Vec<WorkspaceId> = asked_here.unwrap_or_default().to_vec();
+            for id in listener.members.get() {
+                if asked_here.is_none()
+                    && !target.contains(&id)
+                    && kept_for(id, *port, wanted, &workspaces.each)
+                {
+                    target.push(id);
+                }
+            }
+            if target.is_empty() {
+                gone.push(*port);
+                continue;
+            }
+            let before = listener.members.get();
+            if before.len() != target.len() || !target.iter().all(|id| before.contains(id)) {
+                listener.members.set(target);
+                if let Some(live) = &listener.live {
+                    live.running.relist();
+                }
+            }
+        }
+        for port in gone {
+            self.close_listener(&mut workspaces, port);
+        }
+    }
+
+    /// Opens the listener of `port` for the workspaces `ids`; one that cannot be opened is kept
+    /// off with the reason, and logged.
+    fn open_listener(&self, port: OwnPort, ids: Vec<WorkspaceId>) -> PortListener {
+        let members = Arc::new(Members::new(ids));
         let mut config = self.config.clone();
-        config.port = port;
+        let what = match port {
+            OwnPort::Osc(number) => {
+                config.serve_osc = true;
+                config.port = number;
+                config.text_port = None;
+                format!("OSC for workspaces on port {number}")
+            }
+            OwnPort::Text(number) => {
+                config.serve_osc = false;
+                config.text_port = Some(number);
+                format!("OSC plain text for workspaces on port {number}")
+            }
+        };
+        config.only_workspaces = Some(members.clone());
         match open(&config, &self.inbox) {
             Ok((live, tap)) => {
-                *crate::lock(&self.slot) = Some(tap);
-                let old = inner.live.replace(live);
-                inner.port = port;
-                inner.error = None;
-                drop(inner);
-                // Its sockets close as its tasks are dropped.
-                if let Some(old) = old {
-                    old.runtime.shutdown_background();
+                self.slot.set_own(port, Some(tap));
+                PortListener {
+                    members,
+                    live: Some(live),
+                    error: None,
                 }
-                Ok(self.state())
             }
             Err(why) => {
-                inner.error = Some(why.clone());
-                if inner.live.is_none() {
-                    inner.port = port;
+                let _ = self.inbox.send(Inbox::Log {
+                    level: LogLevel::Warn,
+                    message: format!("{what} is off: {why}"),
+                });
+                PortListener {
+                    members,
+                    live: None,
+                    error: Some(why),
                 }
-                Err(why)
             }
         }
+    }
+
+    /// Closes the listener of `port`, if any, and waits for its sockets to go.
+    fn close_listener(&self, workspaces: &mut Workspaces, port: OwnPort) {
+        self.slot.set_own(port, None);
+        if let Some(live) = workspaces.each.remove(&port).and_then(|l| l.live) {
+            // Waited for: the next listener on this port, or on another a workspace has just
+            // moved to, may want it.
+            stop_and_wait(live);
+        }
+    }
+
+    /// Drops an identical message from the same peer closer than `window` to the last (zero
+    /// drops none), from the next message on, on every listener.
+    pub fn set_duplicate_window(&self, window: Duration) {
+        let ms = u64::try_from(window.as_millis()).unwrap_or(u64::MAX);
+        self.config.window_ms.store(ms, Ordering::Relaxed);
     }
 
     /// Stops the server (the engine is going down).
     pub fn stop(&self) {
         let old = crate::lock(&self.inner).live.take();
-        *crate::lock(&self.slot) = None;
+        self.slot.set_app(None);
         if let Some(old) = old {
             old.runtime.shutdown_background();
         }
+        let mut workspaces = crate::lock(&self.workspaces);
+        workspaces.wanted.clear();
+        for (port, listener) in workspaces.each.drain() {
+            self.slot.set_own(port, None);
+            if let Some(live) = listener.live {
+                live.runtime.shutdown_background();
+            }
+        }
     }
+}
+
+impl OwnPort {
+    fn number(self) -> u16 {
+        match self {
+            OwnPort::Osc(n) | OwnPort::Text(n) => n,
+        }
+    }
+}
+
+/// Each own port `wanted` asks for and the workspaces that ask for it, in the order asked.
+fn asked_ports(wanted: &[(WorkspaceId, WorkspacePorts)]) -> Vec<(OwnPort, Vec<WorkspaceId>)> {
+    let mut asked: Vec<(OwnPort, Vec<WorkspaceId>)> = Vec::new();
+    for &(id, ports) in wanted {
+        for port in ports.own() {
+            match asked.iter_mut().find(|(p, _)| *p == port) {
+                Some((_, ids)) if !ids.contains(&id) => ids.push(id),
+                Some(_) => {}
+                None => asked.push((port, vec![id])),
+            }
+        }
+    }
+    asked
+}
+
+/// Whether workspace `id`, which `port` serves and which no longer asks for it, keeps it: it is
+/// open and asks for another port of the same kind, of its own, whose listener did not open: the
+/// port it had goes on working until the new one listens, so a typo or a port another program
+/// holds does not cut a console off mid-show. The caller keeps it only while no other workspace
+/// asks for `port`.
+fn kept_for(
+    id: WorkspaceId,
+    port: OwnPort,
+    wanted: &[(WorkspaceId, WorkspacePorts)],
+    each: &HashMap<OwnPort, PortListener>,
+) -> bool {
+    let Some((_, ports)) = wanted.iter().find(|(w, _)| *w == id) else {
+        return false;
+    };
+    let now = match port {
+        OwnPort::Osc(_) => OwnPort::Osc(ports.osc),
+        OwnPort::Text(_) => OwnPort::Text(ports.text),
+    };
+    now != port && ports.own().any(|p| p == now) && each.get(&now).is_some_and(|l| l.live.is_none())
 }
 
 /// Windows' WSAEACCES: a bind refused because another socket holds the port for its exclusive use
@@ -2161,16 +2746,57 @@ fn bind_failure(e: &io::Error, windows: bool) -> String {
     }
 }
 
-/// Binds `config`'s port and starts the server on a runtime of its own.
-fn open(config: &OscConfig, inbox: &Sender<Inbox>) -> Result<(Live, Tap), String> {
-    let bound = bind(config).map_err(|e| {
+/// Binds the plain-text UDP socket on `port`, with the OSC server's address.
+fn bind_text(config: &OscConfig, port: u16) -> Result<StdUdp, String> {
+    let socket = bind_udp(SocketAddr::new(config.bind, port)).map_err(|e| {
         format!(
             "could not listen on {}:{}: {}",
             config.bind,
-            config.port,
+            port,
             bind_failure(&e, cfg!(windows))
         )
     })?;
+    socket
+        .set_nonblocking(true)
+        .map_err(|e| format!("could not listen on {}:{port}: {e}", config.bind))?;
+    Ok(socket)
+}
+
+/// How long closing a workspace's listener waits for its sockets to close.
+const STOP_WAIT: Duration = Duration::from_secs(1);
+
+/// Stops a listener and waits, up to [`STOP_WAIT`], until its tasks and so its sockets are gone,
+/// so its ports can be bound again at once (a runtime stopped in the background frees them a
+/// moment later, and a bind made meanwhile fails as in use). The wait is on a thread of its own:
+/// the caller may be inside another runtime, where a runtime cannot be waited for. A listener
+/// that takes longer is left to finish in the background.
+fn stop_and_wait(live: Live) {
+    let (done_tx, done) = std::sync::mpsc::channel();
+    let stopper = std::thread::Builder::new()
+        .name("openlab-osc-stop".into())
+        .spawn(move || {
+            live.runtime.shutdown_timeout(STOP_WAIT);
+            let _ = done_tx.send(());
+        });
+    if stopper.is_ok() {
+        let _ = done.recv_timeout(STOP_WAIT + Duration::from_millis(100));
+    }
+}
+
+/// The plain-text state of a listener given `port`: open while it reads that port; why not is the
+/// plain-text port's own failure, or the whole listener's.
+fn text_state_of(port: u16, live: Option<&Live>, error: Option<&String>) -> OscTextState {
+    let running = live.map(|l| &l.running);
+    OscTextState {
+        port: running.and_then(|r| r.text_port).unwrap_or(port),
+        open: running.is_some_and(|r| r.text_port.is_some()),
+        error: running.map_or(error, |r| r.text_error.as_ref()).cloned(),
+    }
+}
+
+/// Binds `config`'s ports and starts the server on a runtime of its own.
+fn open(config: &OscConfig, inbox: &Sender<Inbox>) -> Result<(Live, Tap), String> {
+    let bound = bind(config)?;
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
         .thread_name("openlab-osc")

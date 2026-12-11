@@ -87,6 +87,11 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
     @Published private(set) var copyOnDemandRunning = false
     /// WS-04: each copy's end, as the engine reports it (the window shows the notice).
     let mediaCopied = PassthroughSubject<MediaCopyReport, Never>()
+    /// The address of each OSC message a capture wait took (`setOscCapture`).
+    let oscCaptured = PassthroughSubject<String, Never>()
+    /// The last `setOscCapture` asked for a wait: ended before Show Mode is entered, even when the
+    /// engine's `document` saying it began has not come yet.
+    private var oscCaptureAsked = false
     /// Workspace-level notices in force (replaced by each `warnings` message).
     @Published private(set) var warnings: [WireWarning] = []
     /// Notices the app raises itself for this workspace (a key-map key that took a menu command's
@@ -411,9 +416,27 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
         }
     }
 
+    /// Starts (or ends) a wait for the next OSC message that reaches the workspace: its address
+    /// comes in `oscCaptured`, and the wait ends there.
+    @discardableResult
+    func setOscCapture(_ on: Bool) async -> Result<OkBody, EngineError> {
+        oscCaptureAsked = on
+        return await client.send { .request(id: $0, .setOscCapture(on: on)) }
+    }
+
     private func sendShowMode() async -> Result<OkBody, EngineError> {
         let on = showMode
         showModeUnsent = true
+        // A capture wait would take the next message a console sends for the show: the app asks for
+        // the wait to end before it enters Show Mode.
+        if on, oscCaptureAsked || document?.oscCapture != nil {
+            if case .failure(let e) = await setOscCapture(false) {
+                engineLog.error("The OSC capture wait was not ended: \(String(describing: e), privacy: .public)")
+            }
+            // The operator left Show Mode while the wait was ending: that newer choice sent its own
+            // "off", and this stale "on" must not land after it.
+            guard showMode else { return .success(OkBody(revision: nil, data: nil)) }
+        }
         let result = await client.send { .request(id: $0, .setShowMode(on: on)) }
         // A newer choice made meanwhile owns the flag.
         guard showMode == on else { return result }
@@ -441,15 +464,9 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
         await client.send { .request(id: $0, .listDevices) }
     }
 
-    /// The port OSC listens on and whether it is open (an app-scope request).
+    /// The port this workspace listens on for OSC and whether it is open.
     func oscState() async -> Result<OkBody, EngineError> {
         await client.send { .request(id: $0, .oscState) }
-    }
-
-    /// Listens for OSC on `port` from now on; refused, with the old port still listening, when it
-    /// cannot be opened.
-    func setOscPort(_ port: UInt16) async -> Result<OkBody, EngineError> {
-        await client.send { .request(id: $0, .setOscPort(port: port)) }
     }
 
     /// Chooses the output device for the engine's next start (nil: the system default).
@@ -470,6 +487,14 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
     /// Sets, or with nil clears, where `patch` plays on this machine.
     func setPatchMapping(_ patch: ModelID, _ mapping: PatchMapping?) async -> Result<OkBody, EngineError> {
         let result = await client.send { .request(id: $0, .setPatchMapping(patch: patch, mapping: mapping)) }
+        if case .success = result { patchMappingRevision += 1 }
+        return result
+    }
+
+    /// Sets where `patch` plays on this machine from a mapping made on another one: a device this Mac
+    /// lacks is kept (the patch is unavailable), never swapped for another.
+    func storePatchMapping(_ patch: ModelID, _ mapping: PatchMapping) async -> Result<OkBody, EngineError> {
+        let result = await client.send { .request(id: $0, .storePatchMapping(patch: patch, mapping: mapping)) }
         if case .success = result { patchMappingRevision += 1 }
         return result
     }
@@ -582,6 +607,9 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
         case .mediaCopied(let report):
             setCopying([], onDemand: false)
             mediaCopied.send(report)
+        case .oscCaptured(let address):
+            oscCaptureAsked = false
+            oscCaptured.send(address)
         case .result, .error, .appWelcome, .workspaces, .unknown, .waveformPartial:
             // These belong to the client or session.
             break

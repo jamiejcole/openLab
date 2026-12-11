@@ -344,6 +344,82 @@ fn a_stage_display_is_chosen_from_the_listed_displays() {
     assert_eq!(state(&mut s, 1), Some(RouteState::NoDisplay));
 }
 
+/// `store_route_display` keeps a display choice made on another machine whether or not this one
+/// lists it: the route is shown on nothing, naming that display, and never on another one; a
+/// listed display is shown on as usual; a choice that is not one is refused and changes nothing.
+#[test]
+fn a_display_choice_from_another_machine_is_kept_and_its_route_shows_it_missing() {
+    let mut s = stage_show(
+        with_stages(vec![], vec![stage(1)]),
+        virtual_host(),
+        Some("V1"),
+    );
+    let store = |s: &mut OfflineShow, choice: DisplayChoice| {
+        request(
+            s,
+            Request::StoreRouteDisplay {
+                route: route_id(1),
+                choice,
+            },
+        )
+    };
+    let far = DisplayChoice {
+        display: "ghost-display".into(),
+        name: "Projector 3".into(),
+        width: 1920,
+        height: 1080,
+        partial: None,
+    };
+    assert!(matches!(store(&mut s, far.clone()), Outcome::Ok(_)));
+    s.settle_stages();
+    let entry = mappings(&mut s).remove(0);
+    assert_eq!(entry.mapping, Some(far.clone()), "kept as chosen");
+    assert_eq!(
+        entry.state,
+        Some(RouteState::DisplayMissing {
+            display: "ghost-display".into()
+        }),
+        "unavailable, never moved to V1 or V2"
+    );
+    // A display this machine lists works as set_route_display would.
+    assert!(matches!(store(&mut s, mapping("V2")), Outcome::Ok(_)));
+    s.settle_stages();
+    assert_eq!(
+        state(&mut s, 1),
+        Some(RouteState::Shown {
+            display: "V2".into()
+        })
+    );
+    // Refusals change nothing: bad text, a size out of range, a part that is not one, no route.
+    let mut bad = far.clone();
+    bad.name = "line\nbreak".into();
+    let mut wide = far.clone();
+    wide.width = 0;
+    let mut part = far.clone();
+    part.partial = Some(openlab_core::Partial {
+        columns: 1,
+        rows: 1,
+        index: 0,
+    });
+    for choice in [bad, wide, part] {
+        match store(&mut s, choice) {
+            Outcome::Error(e) => assert_eq!(e.code, ErrorCode::BadRequest),
+            o => panic!("{o:?}"),
+        }
+    }
+    match request(
+        &mut s,
+        Request::StoreRouteDisplay {
+            route: route_id(9),
+            choice: far,
+        },
+    ) {
+        Outcome::Error(e) => assert_eq!(e.code, ErrorCode::NotFound),
+        o => panic!("{o:?}"),
+    }
+    assert_eq!(mappings(&mut s).remove(0).mapping, Some(mapping("V2")));
+}
+
 /// A stage with no display on this machine, or whose display is not connected, is not an
 /// error: the workspace opens, the stage says why it is not shown, and the log warns.
 #[test]
@@ -2276,4 +2352,296 @@ fn the_app_force_quit_while_a_cue_plays_takes_its_stage_down_until_the_app_is_ba
     advance(&mut app, 7, 1.1);
     assert_eq!(shows(&mut window, 8), (None, vec![BLACK]));
     assert!(child.0.try_wait().unwrap().is_none(), "the engine runs on");
+}
+
+/// A show of `ws` with a stage host, `stage 1` on V1, on this machine's `settings`.
+fn monitor_show(ws: Workspace, settings: openlab_core::MachineSettings) -> OfflineShow {
+    let mut c: ControlConfig = config(&ws);
+    c.stage_host = Some(virtual_host());
+    c.machine = settings;
+    c.machine
+        .set_route_display(ws.id, route_id(1), Some(mapping("V1")))
+        .unwrap();
+    let mut s = show_patient(ws, c);
+    s.settle_stages();
+    assert_eq!(s.stalls(), 0, "the stage host did not settle");
+    s
+}
+
+/// The operator does `action` to window `window` of stage `n`'s monitor.
+fn monitor_ui(
+    s: &mut OfflineShow,
+    n: u128,
+    window: u32,
+    action: openlab_core::stage_link::MonitorUi,
+) {
+    s.control().monitor_ui(stage_id(n), window, action);
+}
+
+/// The operator puts window `window` of stage `n`'s monitor at `x`, `y`, `width` x `height`.
+fn monitor_frame(s: &mut OfflineShow, n: u128, window: u32, [x, y, width, height]: [i32; 4]) {
+    monitor_ui(
+        s,
+        n,
+        window,
+        openlab_core::stage_link::MonitorUi::Frame {
+            x,
+            y,
+            width: u32::try_from(width).unwrap(),
+            height: u32::try_from(height).unwrap(),
+        },
+    );
+}
+
+fn monitor_float(s: &mut OfflineShow, n: u128, window: u32, on: bool) {
+    monitor_ui(
+        s,
+        n,
+        window,
+        openlab_core::stage_link::MonitorUi::Float { on },
+    );
+}
+
+/// Waits for the engine to keep stage `n`'s monitor layout as `float` and `frame`.
+#[track_caller]
+fn monitor_kept(s: &mut OfflineShow, n: u128, float: bool, [x, y, width, height]: [i32; 4]) {
+    let want = openlab_core::stage_link::MonitorLayout {
+        float,
+        x,
+        y,
+        width: u32::try_from(width).unwrap(),
+        height: u32::try_from(height).unwrap(),
+    };
+    assert!(
+        s.wait_for(|c| c.saved_monitor_layout(stage_id(n)) == Some(want)),
+        "kept {:?}, wanted {want:?}",
+        s.control().saved_monitor_layout(stage_id(n))
+    );
+}
+
+/// #757 flows: a monitor window's float option (the check box shows its state) keeps it above
+/// openLab's windows while the operator works in them, and only while openLab's app is the front
+/// application: another application's windows are never covered. Off, it is among the windows.
+#[test]
+fn a_floating_monitor_stays_above_the_app_windows_only_while_the_app_is_in_front() {
+    let mut s = monitor_show(
+        with_stages(vec![], vec![stage(1)]),
+        openlab_core::MachineSettings::default(),
+    );
+    assert!(matches!(set_monitor(&mut s, 1, true), Outcome::Ok(_)));
+    s.settle_stages();
+    let w = s.monitor_windows(stage_id(1));
+    assert_eq!(w.len(), 1);
+    assert!(!w[0].float && !w[0].above, "off: among the windows");
+    monitor_float(&mut s, 1, 0, true);
+    let w = s.monitor_windows(stage_id(1));
+    assert!(w[0].float, "the box shows it is ticked");
+    assert!(
+        w[0].above,
+        "above the app's windows while the operator works"
+    );
+    // The operator switches to another application: the monitor drops below its windows but
+    // keeps its box ticked, and returns above when openLab is front again.
+    s.control().operator_front(false);
+    let w = s.monitor_windows(stage_id(1));
+    assert!(w[0].float && !w[0].above);
+    s.control().operator_front(true);
+    assert!(s.monitor_windows(stage_id(1))[0].above);
+    monitor_float(&mut s, 1, 0, false);
+    let w = s.monitor_windows(stage_id(1));
+    assert!(!w[0].float && !w[0].above);
+    assert_eq!(s.stalls(), 0);
+}
+
+/// #757 flows: the float setting and the position and size are remembered when the monitor is
+/// closed and opened again from the menu, on the same place.
+#[test]
+fn a_monitor_reopens_floating_at_the_position_and_size_it_was_closed_at() {
+    let mut s = monitor_show(
+        with_stages(vec![], vec![stage(1)]),
+        openlab_core::MachineSettings::default(),
+    );
+    assert!(matches!(set_monitor(&mut s, 1, true), Outcome::Ok(_)));
+    s.settle_stages();
+    // Placed by the system first, then moved, resized and floated by the operator.
+    monitor_frame(&mut s, 1, 0, [50, 60, 640, 360]);
+    monitor_frame(&mut s, 1, 0, [300, 200, 500, 300]);
+    monitor_float(&mut s, 1, 0, true);
+    monitor_kept(&mut s, 1, true, [300, 200, 500, 300]);
+    // Closed (the engine hears it), then opened again from the button.
+    monitor_ui(&mut s, 1, 0, openlab_core::stage_link::MonitorUi::Close);
+    assert!(s.wait_for(|c| !c.monitor_open(stage_id(1))));
+    s.settle_stages();
+    assert!(s.monitor_windows(stage_id(1)).is_empty());
+    assert!(matches!(set_monitor(&mut s, 1, true), Outcome::Ok(_)));
+    s.settle_stages();
+    let w = s.monitor_windows(stage_id(1));
+    assert_eq!(w.len(), 1);
+    assert_eq!(w[0].frame, Some([300, 200, 500, 300]));
+    assert!(w[0].float && w[0].above);
+    // Closed by the button itself and opened again: the same.
+    assert!(matches!(set_monitor(&mut s, 1, false), Outcome::Ok(_)));
+    s.settle_stages();
+    assert!(matches!(set_monitor(&mut s, 1, true), Outcome::Ok(_)));
+    s.settle_stages();
+    assert_eq!(
+        s.monitor_windows(stage_id(1))[0].frame,
+        Some([300, 200, 500, 300])
+    );
+    assert_eq!(s.stalls(), 0);
+}
+
+/// #757 flows: the clone button opens a second monitor of the stage beside the first, drawing the
+/// same stage; closing one leaves the other running; each has its own float option and size, and
+/// moving or resizing one does not move the other.
+#[test]
+fn the_clone_button_opens_a_second_monitor_with_its_own_float_and_size() {
+    let mut s = monitor_show(
+        with_stages(vec![], vec![stage(1)]),
+        openlab_core::MachineSettings::default(),
+    );
+    test_card(&mut s, 1, 42);
+    assert!(matches!(set_monitor(&mut s, 1, true), Outcome::Ok(_)));
+    s.settle_stages();
+    monitor_frame(&mut s, 1, 0, [100, 100, 640, 360]);
+    monitor_ui(&mut s, 1, 0, openlab_core::stage_link::MonitorUi::Clone);
+    let two = s.monitor_windows(stage_id(1));
+    assert_eq!(two.len(), 2, "a second monitor of the same stage");
+    assert_eq!(two[0].frame, Some([100, 100, 640, 360]));
+    assert_eq!(two[1].frame, Some([124, 76, 640, 360]), "beside the first");
+    assert!(monitor_listed(&mut s, 1), "still one monitor of the stage");
+    // Both show the stage's frames (the one test card), as the stage's monitor does.
+    assert_eq!(
+        monitor_shows(&mut s, 1, (640, 360), &[[0.25, 0.3]]).0,
+        Some(42)
+    );
+    // The clone has its own float option and size; the first does not move.
+    monitor_float(&mut s, 1, 1, true);
+    monitor_frame(&mut s, 1, 1, [700, 300, 320, 180]);
+    let two = s.monitor_windows(stage_id(1));
+    assert_eq!(two[0].frame, Some([100, 100, 640, 360]));
+    assert!(!two[0].float && !two[0].above);
+    assert_eq!(two[1].frame, Some([700, 300, 320, 180]));
+    assert!(two[1].float && two[1].above);
+    // Closing one leaves the other running and the monitor open.
+    monitor_ui(&mut s, 1, 0, openlab_core::stage_link::MonitorUi::Close);
+    let one = s.monitor_windows(stage_id(1));
+    assert_eq!(one.len(), 1);
+    assert_eq!(one[0].frame, Some([700, 300, 320, 180]));
+    assert!(s.control().monitor_open(stage_id(1)));
+    assert_eq!(
+        monitor_shows(&mut s, 1, (640, 360), &[[0.25, 0.3]]).0,
+        Some(42)
+    );
+    // The last one closing closes the monitor.
+    monitor_ui(&mut s, 1, 0, openlab_core::stage_link::MonitorUi::Close);
+    assert!(s.wait_for(|c| !c.monitor_open(stage_id(1))));
+    assert_eq!(s.stalls(), 0);
+}
+
+/// #757 flows: a position remembered on a display that is no longer connected (or now off every
+/// screen) opens the monitor fully on a connected display.
+#[test]
+fn a_monitor_remembered_on_a_display_that_is_gone_opens_on_a_connected_one() {
+    let ws = with_stages(vec![], vec![stage(1)]);
+    let mut machine = openlab_core::MachineSettings::default();
+    // On V2 (to the right of V1), then V2 is unplugged; far off every screen too.
+    machine
+        .set_monitor_layout(
+            ws.id,
+            stage_id(1),
+            openlab_core::stage_link::MonitorLayout {
+                float: false,
+                x: 2000,
+                y: 100,
+                width: 640,
+                height: 360,
+            },
+        )
+        .unwrap();
+    let mut s = monitor_show(ws, machine);
+    assert!(matches!(set_monitor(&mut s, 1, true), Outcome::Ok(_)));
+    s.settle_stages();
+    assert_eq!(
+        s.monitor_windows(stage_id(1))[0].frame,
+        Some([2000, 100, 640, 360]),
+        "V2 is connected: where it was"
+    );
+    assert!(matches!(set_monitor(&mut s, 1, false), Outcome::Ok(_)));
+    s.settle_stages();
+    s.control_mut()
+        .set_virtual_displays(vec![virtual_display("V1", 1920, 1080)]);
+    assert!(matches!(set_monitor(&mut s, 1, true), Outcome::Ok(_)));
+    s.settle_stages();
+    let [x, y, w, h] = s.monitor_windows(stage_id(1))[0].frame.unwrap();
+    assert!(
+        x >= 0 && y >= 0 && x + w <= 1920 && y + h <= 1080,
+        "fully on V1: {x} {y} {w} {h}"
+    );
+    assert_eq!((w, h), (640, 360), "its size kept");
+    assert_eq!(s.stalls(), 0);
+}
+
+/// #757 flows: position and float are kept in this machine's settings (not the show file): a
+/// workspace reopened or the app restarted finds them, another stage has its own.
+#[test]
+fn monitor_position_and_float_come_back_after_a_restart_per_stage() {
+    let ws = with_stages(vec![], vec![stage(1), stage_sized(2, 1280, 720)]);
+    let mut s = monitor_show(ws.clone(), openlab_core::MachineSettings::default());
+    for n in [1, 2] {
+        assert!(matches!(set_monitor(&mut s, n, true), Outcome::Ok(_)));
+    }
+    s.settle_stages();
+    monitor_frame(&mut s, 1, 0, [10, 10, 640, 360]);
+    monitor_frame(&mut s, 2, 0, [10, 10, 640, 360]);
+    monitor_frame(&mut s, 1, 0, [120, 130, 600, 340]);
+    monitor_float(&mut s, 1, 0, true);
+    monitor_frame(&mut s, 2, 0, [900, 400, 320, 180]);
+    monitor_kept(&mut s, 1, true, [120, 130, 600, 340]);
+    monitor_kept(&mut s, 2, false, [900, 400, 320, 180]);
+    // What settings.json would hold, as a restart reads it.
+    let text = openlab_core::save_settings(s.control().machine_settings()).unwrap();
+    assert!(!text.contains("format_version"), "not the show file");
+    let loaded = openlab_core::load_settings(&text);
+    assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
+    drop(s);
+    let mut s = monitor_show(ws, loaded.settings);
+    for n in [1, 2] {
+        assert!(matches!(set_monitor(&mut s, n, true), Outcome::Ok(_)));
+    }
+    s.settle_stages();
+    let first = s.monitor_windows(stage_id(1))[0];
+    let second = s.monitor_windows(stage_id(2))[0];
+    assert_eq!(first.frame, Some([120, 130, 600, 340]));
+    assert!(first.float && first.above);
+    assert_eq!(second.frame, Some([900, 400, 320, 180]), "its own place");
+    assert!(!second.float);
+    assert_eq!(s.stalls(), 0);
+}
+
+/// #757 flows: in Show Mode (view windows are not edits) float and clone still work.
+#[test]
+fn float_and_clone_still_work_in_show_mode() {
+    let mut s = monitor_show(
+        with_stages(vec![], vec![stage(1)]),
+        openlab_core::MachineSettings::default(),
+    );
+    assert!(matches!(set_monitor(&mut s, 1, true), Outcome::Ok(_)));
+    s.settle_stages();
+    monitor_frame(&mut s, 1, 0, [100, 100, 640, 360]);
+    assert!(matches!(
+        request(&mut s, Request::SetShowMode { on: true }),
+        Outcome::Ok(_)
+    ));
+    monitor_float(&mut s, 1, 0, true);
+    monitor_ui(&mut s, 1, 0, openlab_core::stage_link::MonitorUi::Clone);
+    let two = s.monitor_windows(stage_id(1));
+    assert_eq!(two.len(), 2);
+    assert!(two[0].above && two[1].above);
+    // The button of an open monitor in Show Mode brings it forward, not refused.
+    assert!(matches!(set_monitor(&mut s, 1, true), Outcome::Ok(_)));
+    // A float tick and a move in Show Mode are kept for the next opening.
+    monitor_frame(&mut s, 1, 0, [150, 150, 640, 360]);
+    monitor_kept(&mut s, 1, true, [150, 150, 640, 360]);
+    assert_eq!(s.stalls(), 0);
 }

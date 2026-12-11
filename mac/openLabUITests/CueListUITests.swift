@@ -255,6 +255,8 @@ final class PlayheadClickUITests: XCTestCase {
         assertAllOn("Two", in: app)
         XCTAssertFalse(app.textFields["cue-number-editor"].exists, "a single click edits nothing")
         number.doubleClick()
+        // Typing before the field editor has focus loses the keys on a slow runner.
+        XCTAssertTrue(app.textFields["cue-number-editor"].waitForExistence(timeout: 10), "the number opens for editing")
         app.typeText("2.5\r")
         XCTAssertTrue(app.staticTexts["2.5"].waitForExistence(timeout: 10), "the cell shows 2.5")
         XCTAssertTrue(waitFor("value == '2.5'", app.textFields["inspector-number"]), "the inspector follows")
@@ -269,6 +271,8 @@ final class PlayheadClickUITests: XCTestCase {
         let app = launchDemo()
         XCTAssertTrue(app.staticTexts["fade and stop Intro"].waitForExistence(timeout: 10), "the fade follows Intro")
         app.staticTexts["Intro"].doubleClick()
+        // Typing before the field editor has focus loses the keys on a slow runner.
+        XCTAssertTrue(app.textFields["cue-name-editor"].waitForExistence(timeout: 10), "the name opens for editing")
         app.typeText("entrance\r")
         XCTAssertTrue(app.staticTexts["entrance"].waitForExistence(timeout: 10), "the cell shows entrance")
         XCTAssertTrue(

@@ -202,6 +202,11 @@ pub enum TransportAction {
     Reset {
         cue: CueId,
     },
+    /// Revert Fade Action on a Fade cue: the levels its last run changed on targets still playing
+    /// go back to what they were before it, except those changed since (`Input::RevertFade`).
+    RevertFade {
+        cue: CueId,
+    },
     /// The hotkey or MIDI key that triggered the cue went up (second trigger on release).
     TriggerReleased {
         cue: CueId,
@@ -257,6 +262,7 @@ impl TransportAction {
             | Self::PlayheadNext { .. }
             | Self::PlayheadPrevious { .. }
             | Self::TriggerReleased { .. }
+            | Self::RevertFade { .. }
             | Self::StopPreview { cue: None }
             | Self::Batch { .. } => None,
         }
@@ -393,26 +399,27 @@ pub enum Request {
         #[serde(default)]
         device: Option<String>,
     },
-    /// How many backups of each workspace this machine keeps (0: none are made): answers
-    /// `backup_keep`. App-scope.
-    BackupKeep,
-    /// Keeps this many backups of each workspace from the next save on (0 to the engine's maximum;
-    /// 0 turns backups off), in the machine settings. Answers `backup_keep`; `bad_request` above the
-    /// maximum, `io` when the choice cannot be kept; nothing changes on a refusal. App-scope.
-    SetBackupKeep {
-        count: u32,
-    },
-    /// The port OSC listens on and whether it is open: answers `osc` (`port`, `open`, `error`).
+    /// The app preferences this machine keeps (QLab 5, Preferences, General): answers
+    /// `preferences`. App-scope.
+    Preferences,
+    /// Changes the app preferences named (each absent one is left as it is), in the machine
+    /// settings: `autosave_interval` whole seconds 5 to 600, `log_level` 0 to 3,
+    /// `duplicate_osc_ms` 0 to 1000. Answers `preferences`; `bad_request` naming the range of a
+    /// value outside it, `io` when the choice cannot be kept; nothing changes on a refusal.
     /// App-scope.
-    OscState,
-    /// Listens for OSC on `port` (1 to 65535, UDP and TCP) from now on and at every start: the
-    /// new port is opened first and the old one closed only then. Answers `osc` once it is open;
-    /// `bad_request` for port 0, `io` when the new port cannot be opened (in use, say): the old one
-    /// then goes on listening and the `osc` state carries the reason; `io` too when the choice
-    /// cannot be kept. App-scope.
-    SetOscPort {
-        port: u16,
+    SetPreferences {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        autosave_interval: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        log_level: Option<u8>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        duplicate_osc_ms: Option<u32>,
     },
+    /// The OSC port the workspace this connection is bound to listens on, whether it is open and
+    /// why not: answers `osc` (`port`, `open`, `error`). A workspace on the app-wide port 53000
+    /// reports that port, open while the app-wide listener is. Doc-scope. The port itself is the
+    /// workspace's `osc_port` setting.
+    OscState,
     /// While `on`, the stage on the display with the menu bar stands back: under every app's
     /// windows (over the desktop), so a question the app asks there can be seen; nothing stops
     /// or fades. The app sets it for as long as an alert, sheet or panel of its own is up. Reset
@@ -437,6 +444,9 @@ pub enum Request {
     SetOutputOverrides {
         /// Network cues still run, complete and continue, but send nothing.
         network_disabled: bool,
+        /// Timecode cues still run and keep their clock, but send no LTC. Absent: off.
+        #[serde(default)]
+        timecode_disabled: bool,
     },
     /// Copies every file the connection's workspace's cues target that is not inside its show
     /// folder into the folder's `audio` or `video` folder, and points those cues at the copies
@@ -460,6 +470,15 @@ pub enum Request {
     SetLiveFadePreview {
         on: bool,
     },
+    /// Starts (`on`) or ends a wait for the next OSC message that reaches the connection's
+    /// workspace (Workspace Settings, Controls, OSC, Capture): its address goes to the
+    /// workspace's connections as `osc_captured` and the wait ends; that message does nothing
+    /// else in the workspace. A new wait replaces one under way. Runtime only (no undo step,
+    /// not saved); reported in `document.osc_capture`. Answers `ok` with no data.
+    /// Workspace-bound.
+    SetOscCapture {
+        on: bool,
+    },
     /// Sets (`mapping`) or clears (`mapping` null or absent) where the connection's workspace's
     /// `patch` plays on this machine (WS-07). Stored in the machine settings under this
     /// workspace's id, not in the show file. The device must be one `list_devices` names, there
@@ -472,6 +491,16 @@ pub enum Request {
         patch: PatchId,
         #[serde(default)]
         mapping: Option<PatchMapping>,
+    },
+    /// As [`Request::SetPatchMapping`] for a mapping brought from another machine (a settings
+    /// import or a dropped patch file): a device this machine does not list is accepted, and the
+    /// patch is then `device_missing` (unavailable) until it is plugged in, never moved to
+    /// another device. A device that is listed is checked as `set_patch_mapping` checks it; the
+    /// patch must have 1 to its output count channels either way. A `system` mapping is checked
+    /// as `set_patch_mapping` checks it. Workspace-bound.
+    StorePatchMapping {
+        patch: PatchId,
+        mapping: PatchMapping,
     },
     /// Where each of the connection's workspace's patches plays on this machine (WS-07), for a
     /// patch editor: answers `patch_mappings`. Workspace-bound.
@@ -496,6 +525,16 @@ pub enum Request {
         /// display (a split into fewer than two or more than four a side, or no such part).
         #[serde(default)]
         partial: Option<crate::video::Partial>,
+    },
+    /// As [`Request::SetRouteDisplay`] for a choice brought from another machine (a settings
+    /// import): the display need not be one this machine lists. It is kept as given, so the route
+    /// is `display_missing` (shown on nothing, naming that display) until it is plugged in, never
+    /// moved to another display. `choice` is checked as `set_route_display` checks a stored one
+    /// (text, sizes, part). Answers `ok`, `not_found` (route), `bad_request` or `io`.
+    /// Workspace-bound.
+    StoreRouteDisplay {
+        route: RouteId,
+        choice: crate::settings::DisplayChoice,
     },
     /// Opens (`open`) or closes the monitor window of the connection's workspace's `stage`: a
     /// live copy of the stage, scaled to fit a resizable window, drawn by the stage host whether

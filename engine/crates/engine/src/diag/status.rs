@@ -38,6 +38,7 @@ pub struct Counters {
     /// Sequence number of the newest show-log record.
     pub log_seq: u64,
     pub network_output_disabled: bool,
+    pub timecode_output_disabled: bool,
     pub device: DeviceStatus,
     /// Every open output device, the primary first.
     pub outputs: Vec<OutputStatus>,
@@ -60,6 +61,7 @@ pub struct Peek<'a> {
     /// ([`outputs_fingerprint`]).
     pub outputs: u64,
     pub network_output_disabled: bool,
+    pub timecode_output_disabled: bool,
 }
 
 /// The number of outputs and each one's state in a few bits each: two fingerprints differ when
@@ -99,6 +101,7 @@ impl<'a> Peek<'a> {
             device_state: c.device.state,
             outputs: outputs_fingerprint(c.outputs.iter().map(|o| o.state)),
             network_output_disabled: c.network_output_disabled,
+            timecode_output_disabled: c.timecode_output_disabled,
         }
     }
 }
@@ -112,6 +115,7 @@ struct Discrete {
     device: (Option<String>, DeviceState),
     outputs: u64,
     network_output_disabled: bool,
+    timecode_output_disabled: bool,
 }
 
 impl Discrete {
@@ -123,6 +127,7 @@ impl Discrete {
             device: (p.device_name.map(str::to_owned), p.device_state),
             outputs: p.outputs,
             network_output_disabled: p.network_output_disabled,
+            timecode_output_disabled: p.timecode_output_disabled,
         }
     }
 
@@ -206,6 +211,7 @@ impl StatusReporter {
             log_dropped: counters.log_dropped,
             log_seq: counters.log_seq,
             network_output_disabled: counters.network_output_disabled,
+            timecode_output_disabled: counters.timecode_output_disabled,
         })
     }
 }
@@ -230,6 +236,7 @@ mod tests {
             log_dropped: 0,
             log_seq: 0,
             network_output_disabled: false,
+            timecode_output_disabled: false,
             device: DeviceStatus {
                 name: Some("Dev".into()),
                 state: DeviceState::Ok,

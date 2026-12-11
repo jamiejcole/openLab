@@ -1,6 +1,8 @@
 # `SetWorkspaceSetting`: hotkey map and volume limits
 
-`WorkspaceSetting` variants (see `command_model.rs`): `min_go_interval`, `panic_duration`, `autosave_interval`, `output_max_db` (-30 to +12 dB), `output_min_db` (-180 to -40 dB; levels at or below it are silent), `hotkey { key, value }` (`key` is a `TransportKey`; `value` null = no key), `hotkeys { value }`, `auto_number_increment`, `new_cues_auto_load`, the switches below. Each carries the whole new value. A limit outside its range is refused.
+`WorkspaceSetting` variants (see `command_model.rs`): `min_go_interval`, `panic_duration`, `autosave`, `backup_automatically`, `backup_before_saving`, `rotate_backups`, `osc_port` (1 to 65535, otherwise `invalid_model`), `osc_text_port` (1 to 65535 and not the workspace's `osc_port`, otherwise `invalid_model`),
+`output_max_db` (-30 to +12 dB), `output_min_db` (-180 to -40 dB; levels at or below it are silent), `hotkey { key, value }` (`key` is a `TransportKey`; `value` null = no key), `hotkeys { value }`, `osc_control { action, address }` (a custom OSC address, null clears; see below), `auto_number_increment`, `new_cues_auto_load`, the switches below.
+Each carries the whole new value. A limit outside its range is refused.
 - `new_cues_auto_load` is a bool: cues made by `AddCue` afterwards auto-load; existing cues keep theirs.
 - Auto-number: `next_auto_number(at)`: the new cue is numbered from the numeric cue before it (none = 0) plus the first step that stays below the numeric cue after it (none after = any), repeated while the number is used anywhere; steps, limits and edge cases are row Q611 in skill qlab-behaviour.
 - Switches: `auto_number_new_cues`, `lock_playhead`, `go_needs_key_up`, `osc_enabled`, `copy_media_on_add`, `log_osc_in`, `log_osc_out`.
@@ -10,6 +12,7 @@
 - `open_cue` / `close_cue` (`on` bool, `cue` a cue id or null; one undo step for both): the open-cue / close-cue row, ticked or not, and the cue it names, kept while unticked. `set_setting` refuses `on` without a cue (`InvalidValue`) and a cue the workspace lacks when it is named anew or ticked (`CueNotFound`), unless it is an undo or redo; unticking a cue deleted since is allowed (it stays named, and an Undo of the delete restores it).
   A load clears an id with no cue and turns its row off, and turns off a row ticked without a cue, each with a `StartCueOff` warning. Only stored: the app acts on them (skill `mac-app`).
 - `cue_list_row_size` (`small`, `medium` default, `large`; an enum, not a switch) is only stored: the app scales the cue list's rows by it.
+- `toolbox_order` (list of cue type names, `[]` default): the app's Toolbox row order, only stored. Names are lower-case `a-z_`, 1-32 long, none twice, at most 64 (`MAX_TOOLBOX_ROWS`, `MAX_TOOLBOX_NAME`); the command refuses a bad list (`InvalidModel`), a load repairs it with a warning. Not a list of every type: the app appends missing types and ignores unknown ones.
 
 ## Hotkey map
 - The map (`TransportHotkeys`) holds the transport keys, the selected-cue keys and the cue-editing keys (`edit_number` ... `toggle_flag`, TRG-07, and `cycle_target_type`, Option-T by default, which steps a Fade or Reset between a cue and a patch target).
@@ -32,3 +35,7 @@
 - Changing a limit while levels lie outside the new one is expanded by the engine (`Command::prepare`) into a **transaction** that first puts those Audio cue, Fade cue (not aimed at a Group) and patch levels within it: one undo step. A Fade with no target counts as not aimed at a Group, here and on add and paste, so it cannot end up louder.
 - The same setting applied without that expansion is refused.
 - Result: no fader, Fade or peer can play louder than the maximum, 10 ms after it is lowered (the mixer side: skill `audio-mixer`). The stored range is `docs/file-format.md` section 4.2.
+
+## `osc_control { action, address }`
+- Sets or clears one action's custom OSC address (`settings.osc_controls`). Judged before anything else by `check_osc_control` and refused as `command_refused` with `OscAddressRefused { reason }`, whose words the app shows: empty, no leading slash, a space, control character or `# * , ? [ ] { }`, over 255 bytes or 8 parts, an empty part, an address the OSC dictionary answers, or another action's address (named). The action's own current address is not a clash.
+- Undo and redo restore without judging (as every setting). Load repair drops a bad address with an `osc_control_dropped` warning, in action order, so the first of two equal addresses stays.

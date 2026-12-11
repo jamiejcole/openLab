@@ -9,7 +9,7 @@ enum InspectorTabs {
     static func ids(forKind kind: String) -> [String] {
         let common = ["basics", "triggers"]
         switch kind {
-        case "audio": return common + ["io", "timeLoops", "levels"]
+        case "audio": return common + ["io", "timeLoops", "levels", "trim"]
         case "fade": return common + ["curve", "fadeLevels"]
         case "group": return common + ["mode"]
         case "load": return common + ["loadTime"]
@@ -23,14 +23,14 @@ enum InspectorTabs {
         }
     }
 
-    /// The tabs of `cue` as it is now. A Video cue has a Levels tab, where an Audio cue has it, only
+    /// The tabs of `cue` as it is now. A Video cue has Levels and Trim tabs, where an Audio cue has them, only
     /// while its probed movie has sound (QLab 5 manual p. 214); a Fade aimed at a Video cue has its
     /// Levels tab only while that cue has sound (p. 242), and a Geometry tab after it (p. 242).
     static func ids(for cue: Cue, model: WorkspaceModel, media: [ModelID: CueMediaDuration]) -> [String] {
         var ids = ids(forKind: cue.kindType)
         switch cue.kindType {
         case "video":
-            if cue.sounds(media[cue.id]) { ids.append("levels") }
+            if cue.sounds(media[cue.id]) { ids += ["levels", "trim"] }
         case "fade":
             // Aimed at a patch: its Curve and its patch's levels only (p. 199).
             if PatchTarget.isPatch(cue) { break }
@@ -138,7 +138,21 @@ extension InspectorViewController {
     func syncTabBar() {
         tabBar.show(
             tabView.tabViewItems.compactMap { i in (i.identifier as? String).map { ($0, i.label) } },
-            selected: tabView.selectedTabViewItem?.identifier as? String)
+            selected: tabView.selectedTabViewItem?.identifier as? String,
+            marked: routedTabs())
+    }
+
+    /// The Levels tab of an Audio or Video cue is marked while any crosspoint sends a file channel to a cue
+    /// output above silence, the default routing included; the main level does not count (QLab 5 manual
+    /// p. 182: a cue faded in from silence is still routed).
+    private func routedTabs() -> Set<String> {
+        guard let cue, ["audio", "video"].contains(cue.kindType), let set = LevelSet(kind: cue.raw["kind"] ?? .null)
+        else { return [] }
+        return Self.isRouted(set) ? ["levels"] : []
+    }
+
+    static func isRouted(_ set: LevelSet) -> Bool {
+        set.crosspoints.values.contains { !$0.mute && $0.db > LevelText.silence }
     }
 
     /// The Devamp cue's Settings tab (QLab's Devamp Settings): start the next cue, stop the target

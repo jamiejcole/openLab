@@ -1,0 +1,10 @@
+{
+  "about": "The Toolbox in the least window: it keeps its width, the cue list gives up the room, nothing is drawn outside the window and the list of cue types scrolls.",
+  "show": "Demo",
+  "window": {"width": 800, "height": 560},
+  "steps": [
+    {"advance": 2},
+    {"click": "toggle-toolbox"},
+    {"shot": "toolbox-least"}
+  ]
+}

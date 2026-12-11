@@ -96,10 +96,13 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
     /// The Levels tab of an Audio cue (AUD-06, AUD-08) and the Fade tab of a Fade cue (CT-10), each in
     /// the tab view only while such a cue is selected.
     let audioLevels = LevelsPanel(isFade: false)
+    /// The Trim tab of an Audio cue or a Video cue with sound, after its Levels tab.
+    let trimLevels = LevelsPanel(isFade: false, isTrim: true)
     let fadeLevels = LevelsPanel(isFade: true)
     let fadeSettings = FadeSettingsPanel()
     let fadeGeometry = FadeGeometryPanel()
     var levelsItem: NSTabViewItem?
+    var trimItem: NSTabViewItem?
     var curveItem: NSTabViewItem?
     var fadeLevelsItem: NSTabViewItem?
     /// Every tab by identifier; `syncTabs` puts the shown cue's into the tab view in order.
@@ -172,6 +175,12 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
     var outputPatchGone = false
     let networkMessageField = NSTextField()
     let networkSendButton = NSButton(title: loc("inspector.network.send"), target: nil, action: nil)
+    /// The Network cue's fade (none or resend, 1D, 2D), its send rate and its duration, in the patch
+    /// row as QLab's. `networkRateItems[i]` is the rate item i stands for.
+    let networkFadePopup = NSPopUpButton()
+    let networkRatePopup = NSPopUpButton()
+    let networkDurationField = NSTextField()
+    var networkRateItems: [Int] = []
     var networkPatchIDs: [ModelID?] = []
     var networkPatchNames: [String] = []
     let kindIcon = NSImageView()
@@ -253,6 +262,32 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
 
     var cue: Cue? {
         guard selection.count == 1, let id = selection.first else { return nil }
+        return modelCue(id)
+    }
+
+    /// The cue type whose template this inspector shows and edits instead of the workspace's cues (the Cue
+    /// Templates page, CUE-10), nil for the workspace window's. It reads the template as a cue under the
+    /// type's template id and sends its edits as template edits (`CueTemplates.rewrite`).
+    private(set) var templateKind: String?
+
+    /// Shows the template of the type `wireType` (nil: no template, the empty inspector).
+    func showTemplate(_ wireType: String?) {
+        templateKind = wireType
+        _ = view
+        numberField.isEnabled = false
+        numberField.placeholderString = loc("inspector.template.notApplicable")
+        setSelection(wireType.map { [CueTemplates.id(for: $0)] } ?? [])
+        // The same type again after a refusal or a model change: shown afresh.
+        render(force: Set(InspectorField.allCases))
+    }
+
+    /// The cue `id` as this inspector shows it: its template while it is the type's template id, else the
+    /// workspace's cue.
+    private func modelCue(_ id: ModelID) -> Cue? {
+        if let kind = templateKind {
+            guard id == CueTemplates.id(for: kind), let model = store.model else { return nil }
+            return CueTemplates.shown(kind, in: model)
+        }
         return store.model?.cue(id)
     }
 
@@ -279,7 +314,7 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
     /// The cue a kind edit is for: the drag's, gone if that cue has gone; else the selected one.
     var cueForKindEdit: Cue? {
         guard let gestureCue else { return cueForEdit }
-        return store.model?.cue(gestureCue).map(withPendingEdits)
+        return modelCue(gestureCue).map(withPendingEdits)
     }
 
     /// A panel's drag begins or ends.
@@ -298,6 +333,8 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         geometry.endScrubbing()
         fadeGeometry.endScrubbing()
         audioLevels.endGesture()
+        trimLevels.endGesture()
+
         fadeLevels.endGesture()
         gestureHold(false)
     }
@@ -317,6 +354,7 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         case .duckDb: return duckDbField
         case .duckTime: return duckTimeField
         case .wallClock: return wallClockField
+        case .networkDuration: return networkDurationField
         case .notes: return nil
         }
     }
@@ -336,7 +374,7 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
             (networkMessageField, "inspector-network-message"), (newTargetField, AX.inspectorNewTarget),
             (fadeOthersTimeField, "inspector-fade-others-time"),
             (duckDbField, "inspector-duck-others-db"), (duckTimeField, "inspector-duck-others-time"),
-            (wallClockField, AX.inspectorWallClockTime),
+            (wallClockField, AX.inspectorWallClockTime), (networkDurationField, "inspector-network-duration"),
         ] {
             f.setAX(id)
             f.delegate = self
@@ -345,12 +383,15 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         }
         notesView.setAX(AX.inspectorNotes)
         notesView.delegate = self
-        notesView.isRichText = false
+        // Styled, as QLab 5's notes are (manual p. 127); pictures are not kept.
+        notesView.isRichText = true
+        notesView.importsGraphics = false
         notesView.isAutomaticQuoteSubstitutionEnabled = false
         notesView.isAutomaticDashSubstitutionEnabled = false
         notesView.isVerticallyResizable = true
         notesView.autoresizingMask = .width
         notesView.font = .systemFont(ofSize: NSFont.systemFontSize)
+        notesView.typingAttributes = notesView.styleBase.attributes
         notesView.textContainerInset = NSSize(width: 2, height: 4)
         colourPopup.setAX(AX.inspectorColour)
         continuePopup.setAX(AX.inspectorContinue)
@@ -590,7 +631,8 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
             item, triggers, devamp, network, io, geometryItem, fadeGeometryItem, newTarget, textItem, videoFxItem,
             timecodeItem,
         ]
-            + [modeItem, loadTimeItem, levelsItem, curveItem, fadeLevelsItem, timeLoopsItem].compactMap({ $0 })
+            + [modeItem, loadTimeItem, levelsItem, trimItem, curveItem, fadeLevelsItem, timeLoopsItem].compactMap({ $0 }
+            )
             + [batchLoopsItem].compactMap({ $0 })
         {
             if let id = i.identifier as? String { tabItems[id] = i }
@@ -1157,7 +1199,7 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         for f in InspectorField.allCases where force.contains(f) || !isEditing(f) {
             let text = InspectorEdit.display(f, cue: cue, model: model, media: store.mediaDurations[cue.id])
             if f == .notes {
-                if notesView.string != text { notesView.string = text }
+                notesView.show(text: text, runs: cue.raw["notes_runs"]?.arrayValue ?? [])
             } else if let tf = field(f), tf.stringValue != text {
                 tf.stringValue = text
             }
@@ -1174,6 +1216,7 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         // Only Wait and Fade cues, and stills, have a duration to type; others take theirs from content
         // or have none.
         durationField.isEnabled = InspectorEdit.editsDuration(cue, media: store.mediaDurations[cue.id])
+        networkDurationField.isEnabled = kind == "network"
         syncTabs(InspectorTabs.ids(for: cue, model: model, media: store.mediaDurations), kind: kind, cue: cue.id)
         showChoice(colourPopup, Self.colourItems, [cue.raw["color"]?.stringValue ?? "none"])
         let second = cue.raw["second_color"]?.stringValue ?? "none"
@@ -1208,6 +1251,7 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         renderMode(cue)
         renderDevamp(cue)
         renderNetwork(cue, model: model)
+        renderNetworkSend([cueForKindEdit ?? cue])
         renderIO(cue, model: model)
         renderGeometry(cueForKindEdit ?? cue, model: model)
         renderText(cueForEdit ?? cue)
@@ -1223,7 +1267,8 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
     /// do not say; the safe reading is that the operator can still audition).
     func updatePreviewButton(connected: Bool? = nil) {
         let active = cue.map { store.previewing.contains($0.id) } ?? false
-        let on = connected ?? (store.connectionState == .connected)
+        // A template is no cue to play.
+        let on = (connected ?? (store.connectionState == .connected)) && templateKind == nil
         fadePreviewButton.isEnabled = cue?.kindType == "fade" && on
         fadeGeometry.previewButton.isEnabled = cue?.kindType == "fade" && on
         timeLoops.showPreview(active: active, canPreview: ["audio", "video"].contains(cue?.kindType) && on)
@@ -1267,7 +1312,8 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
             clearTargetButton, devampStartNextCheck,
             devampStopCheck,
             devampModePopup, networkPatchPopup, outputPatchPopup, editPatchButton, networkMessageField,
-            networkSendButton, videoIO.stagePopup, videoIO.clearButton, videoIO.trackPopup,
+            networkSendButton, networkFadePopup, networkRatePopup, networkDurationField, videoIO.stagePopup,
+            videoIO.clearButton, videoIO.trackPopup,
             secondTriggerPopup, onReleaseCheck, groupLoopCheck, groupShuffleCheck, colourPopup,
             continuePopup, flaggedCheck, armedCheck, secondColourCheck, secondColourPopup, autoLoadCheck, skipCheck,
             hotkeyEnableCheck, fadeOthersCheck, fadeOthersScopePopup, fadeOthersTimeField, duckCheck, duckDbField,
@@ -1285,8 +1331,11 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
             view.window?.makeFirstResponder(nil)
         }
         for c in lockedControls { c.isEnabled = !isLocked }
+        // A template has no cue number.
+        if templateKind != nil { numberField.isEnabled = false }
         notesView.isEditable = !isLocked
         audioLevels.isLocked = isLocked
+        trimLevels.isLocked = isLocked
         fadeLevels.isLocked = isLocked
         fadeSettings.isLocked = isLocked
         fadeGeometry.isLocked = isLocked
@@ -1320,7 +1369,8 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         if isBatch { return commitBatch(f, text: text, typed: wasDirty) }
         guard let cue = cueForEdit else { return true }
         switch InspectorEdit.command(
-            f, text: text, cue: cue, model: model, typed: wasDirty, media: store.mediaDurations[cue.id])
+            f, text: text, cue: cue, model: model, typed: wasDirty, media: store.mediaDurations[cue.id],
+            notesRuns: f == .notes ? notesView.styledRuns : nil)
         {
         case .failure(let r):
             show(rejection: r)
@@ -1355,6 +1405,7 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         var ok = true
         // A level typed in a Levels panel is sent like the fields below; before the lock, which would refuse it.
         audioLevels.commitTyping()
+        trimLevels.commitTyping()
         fadeLevels.commitTyping()
         for f in InspectorField.allCases where dirty.contains(f) { ok = commit(f) && ok }
         let failuresBefore = sendFailures
@@ -1406,7 +1457,11 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
                 if let sentKind, pendingKinds[cue] == sentKind { pendingKinds[cue] = nil }
                 for (id, kind) in kinds where pendingKinds[id] == kind { pendingKinds[id] = nil }
             }
-            let outcome = await store.send(command: command, coalesce: coalesce)
+            // A template's edits go as the template's own, whatever the control that made them.
+            let sent = templateKind.flatMap { kind in
+                store.model.map { CueTemplates.rewrite(command, wireType: kind, model: $0) }
+            }
+            let outcome = await store.send(command: sent ?? command, coalesce: coalesce)
             // Answered: the model holds the edit (or refused it), so the unanswered copy must not hide it
             // from the render below.
             if let sentKind, pendingKinds[cue] == sentKind {
@@ -1675,8 +1730,55 @@ final class NotesTextView: NSTextView {
     /// The hint is drawn: the view is empty and has one.
     var showsPlaceholder: Bool { string.isEmpty && placeholder != nil }
 
+    /// The size plain notes are drawn at; styled parts' sizes scale with it (the masthead's are larger).
+    var baseSize = TextBase.notesSize {
+        didSet {
+            guard baseSize != oldValue, let storage = textStorage else { return }
+            let runs = StyledText.runs(of: storage, base: .notes(size: oldValue))
+            show(text: string, runs: runs)
+        }
+    }
+
+    /// The notes' own style, which styled parts are read against.
+    var styleBase: TextBase { .notes(size: baseSize) }
+
+    /// The notes' styled parts as the engine stores them.
+    var styledRuns: [JSONValue] { textStorage.map { StyledText.runs(of: $0, base: styleBase) } ?? [] }
+
+    /// Shows `text` with its styled parts; nothing is redrawn when that is what is shown.
+    func show(text: String, runs: [JSONValue]) {
+        guard let storage = textStorage else { return }
+        let wanted = StyledText.attributed(text, runs: runs, base: styleBase)
+        if !storage.isEqual(to: wanted) {
+            // The selection stays where it was, so a second Format item acts on the same characters.
+            let selection = selectedRange()
+            storage.setAttributedString(wanted)
+            let end = storage.length
+            let start = min(selection.location, end)
+            setSelectedRange(NSRange(location: start, length: min(selection.length, end - start)))
+        }
+        if text.isEmpty { typingAttributes = styleBase.attributes }
+    }
+
+    /// Edit > Format on the notes: the selected characters, or what is typed next.
+    func format(_ format: TextFormat) {
+        guard isEditable else { return }
+        SelectionFormat.apply(format, to: self, base: styleBase)
+    }
+
+    /// The font panel's change, on the selected characters (Format > Show Fonts).
+    override func changeFont(_ sender: Any?) {
+        guard isEditable, let manager = sender as? NSFontManager else { return }
+        SelectionFormat.restyleFonts(in: self, range: selectedRange(), base: styleBase) { manager.convert($0) }
+    }
+
     override func didChangeText() {
         super.didChangeText()
+        // Styled text pasted from elsewhere keeps only what notes store (font, size, colour, underline,
+        // background): what is shown is what is saved. Never while a character is being composed.
+        if !hasMarkedText(), let storage = textStorage {
+            show(text: string, runs: StyledText.runs(of: storage, base: styleBase))
+        }
         // The first character typed hides the hint, deleting the last brings it back.
         needsDisplay = true
     }

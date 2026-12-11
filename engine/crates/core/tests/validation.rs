@@ -229,7 +229,6 @@ fn self_target_warns() {
             2,
             CueKind::GoTo {
                 target: Some(cue_id(2)),
-                then_go: true,
             },
         )]),
     )]);
@@ -238,13 +237,7 @@ fn self_target_warns() {
 
 #[test]
 fn unset_target_is_not_a_load_warning() {
-    let ws = workspace(vec![cue(
-        1,
-        CueKind::Stop {
-            target: None,
-            fade_out: no_fade(),
-        },
-    )]);
+    let ws = workspace(vec![cue(1, CueKind::Stop { target: None })]);
     assert_eq!(validate(&ws), vec![]);
 }
 
@@ -258,6 +251,7 @@ fn missing_patches_warn() {
         destination: net_id(9),
         address: "/go".into(),
         args: vec![],
+        send: Default::default(),
     };
     let ws = workspace(vec![cue(1, group(vec![cue(2, a), cue(3, net)]))]);
     assert_eq!(
@@ -592,16 +586,7 @@ fn invalid_times_are_clamped() {
                 load_to_time: -MAX_TIME - 1.0,
             },
         ),
-        cue(
-            5,
-            CueKind::Stop {
-                target: None,
-                fade_out: FadeSpec {
-                    duration: -2.0,
-                    curve: FadeCurve::Linear,
-                },
-            },
-        ),
+        cue(5, CueKind::Wait { duration: -2.0 }),
     ]);
     let time = |field| IssueKind::InvalidTime { field };
     assert_eq!(
@@ -611,7 +596,7 @@ fn invalid_times_are_clamped() {
             warning(1, time("post_wait")),
             warning(3, time("duration")),
             warning(4, time("load_to_time")),
-            warning(5, time("fade_out.duration")),
+            warning(5, time("duration")),
         ]
     );
     let memo = ws.find_cue(cue_id(1)).unwrap();
@@ -659,13 +644,87 @@ fn times_above_24_hours_are_clamped() {
     assert_eq!(ws.find_cue(cue_id(1)).unwrap().pre_wait, MAX_TIME);
 }
 
+/// One UDP port cannot take both OSC and plain text: a file whose plain-text port is its OSC port
+/// gets the default plain-text port back, or the one after it when the OSC port is the default.
+#[test]
+fn a_plain_text_port_on_the_osc_port_is_repaired_with_a_warning() {
+    for (osc, repaired) in [(53100, 53535), (53535, 53536)] {
+        let mut ws = workspace(vec![]);
+        ws.settings.osc_port = osc;
+        ws.settings.osc_text_port = osc;
+        assert_eq!(
+            repair(&mut ws),
+            vec![issue(
+                Severity::Warning,
+                None,
+                IssueKind::InvalidValue {
+                    field: "settings.osc_text_port"
+                }
+            )]
+        );
+        assert_eq!(
+            (ws.settings.osc_port, ws.settings.osc_text_port),
+            (osc, repaired)
+        );
+    }
+}
+
+/// A hand-edited file with a bad custom OSC address loads with a warning and without that
+/// address; a repeat keeps the first action's, and a dictionary address is dropped too.
+#[test]
+fn bad_custom_osc_addresses_are_dropped_with_a_warning() {
+    let mut ws = workspace(vec![]);
+    let c = &mut ws.settings.osc_controls;
+    c.go = Some("/my/go".into());
+    c.panic_all = Some("no slash".into());
+    c.pause_all = Some("/my/go".into());
+    c.resume_all = Some("/go".into());
+    c.reset_all = Some("/ok".into());
+    let issues = repair(&mut ws);
+    let dropped = |action, reason| {
+        issue(
+            Severity::Warning,
+            None,
+            IssueKind::OscControlDropped { action, reason },
+        )
+    };
+    assert_eq!(
+        issues,
+        vec![
+            dropped(
+                OscControlAction::PanicAll,
+                OscAddressProblem::NoLeadingSlash
+            ),
+            dropped(
+                OscControlAction::PauseAll,
+                OscAddressProblem::TakenBy(OscControlAction::Go)
+            ),
+            dropped(OscControlAction::ResumeAll, OscAddressProblem::Dictionary),
+        ]
+    );
+    let c = &ws.settings.osc_controls;
+    assert_eq!(
+        (c.go.as_deref(), c.reset_all.as_deref()),
+        (Some("/my/go"), Some("/ok"))
+    );
+    assert_eq!(
+        (&c.panic_all, &c.pause_all, &c.resume_all),
+        (&None, &None, &None)
+    );
+    assert_eq!(
+        issues[0].to_string(),
+        "the custom OSC address of Panic All was removed: an OSC address starts with a slash (/)"
+    );
+}
+
 #[test]
 fn settings_are_clamped_to_their_ranges() {
     let mut ws = workspace(vec![]);
     let s = &mut ws.settings;
     s.min_go_interval = 1e6;
     s.panic_duration = f64::NEG_INFINITY;
-    s.autosave_interval = 0.0001;
+    s.osc_port = 0;
+    s.osc_text_port = 0;
     s.output_max_db = 40.0;
     s.auto_number_increment = 0.0;
     let setting = |field| issue(Severity::Warning, None, IssueKind::InvalidTime { field });
@@ -675,24 +734,29 @@ fn settings_are_clamped_to_their_ranges() {
         vec![
             setting("settings.min_go_interval"),
             setting("settings.panic_duration"),
-            setting("settings.autosave_interval"),
+            value("settings.osc_port"),
+            value("settings.osc_text_port"),
             value("settings.output_max_db"),
             value("settings.auto_number_increment"),
         ]
     );
     let s = &ws.settings;
     assert_eq!(
-        (s.min_go_interval, s.panic_duration, s.autosave_interval),
-        (10.0, 0.0, 5.0)
+        (
+            s.min_go_interval,
+            s.panic_duration,
+            s.osc_port,
+            s.osc_text_port
+        ),
+        (10.0, 0.0, 53000, 53535)
     );
     assert_eq!((s.output_max_db, s.auto_number_increment), (MAX_DB, 1.0));
 
-    ws.settings.autosave_interval = 1e9;
     ws.settings.panic_duration = 61.0;
     ws.settings.auto_number_increment = f64::INFINITY;
     repair(&mut ws);
     let s = &ws.settings;
-    assert_eq!((s.autosave_interval, s.panic_duration), (3600.0, 60.0));
+    assert_eq!(s.panic_duration, 60.0);
     assert_eq!(s.auto_number_increment, MAX_AUTO_NUMBER);
 }
 
@@ -705,20 +769,10 @@ fn transport_hotkeys_have_defaults() {
         (key(&keys.pause_all), key(&keys.resume_all)),
         ("[".into(), "]".into())
     );
-    // Since v5: Esc is panic, outside the map, so Stop All has no key; L and P are QLab's
-    // selected-cue keys.
-    assert_eq!(keys.stop_all, None);
+    // L and P are QLab's selected-cue keys.
     assert_eq!(
         (key(&keys.load_selected), key(&keys.pause_resume_selected)),
         ("l".into(), "p".into())
-    );
-    assert_eq!(
-        (
-            &keys.start_selected,
-            &keys.stop_selected,
-            &keys.reset_selected
-        ),
-        (&None, &None, &None)
     );
     // No default breaks the edit rules, and none repeats another.
     let set: Vec<&Hotkey> = keys
@@ -863,7 +917,7 @@ fn audio_with(
 
 fn audio_parts(ws: &Workspace, n: u128) -> (CueLevels, Vec<SliceMarker>) {
     match &ws.find_cue(cue_id(n)).unwrap().kind {
-        CueKind::Audio { levels, slices, .. } => (levels.clone(), slices.clone()),
+        CueKind::Audio { levels, slices, .. } => ((**levels).clone(), slices.clone()),
         _ => panic!("not audio"),
     }
 }
@@ -965,6 +1019,7 @@ fn routing_beyond_128_outputs_or_64_channels_is_dropped() {
         duration: 1.0,
         curve: Default::default(),
         levels: FadeLevels {
+            gangs: Box::new(vec![vec![1, 127], vec![128]]),
             master_db: None,
             output_db: vec![Some(0.0); 130],
             crosspoints: vec![
@@ -999,12 +1054,22 @@ fn routing_beyond_128_outputs_or_64_channels_is_dropped() {
             dropped(1, "levels.gangs", 2),
             dropped(2, "levels.output_db", 2),
             dropped(2, "levels.crosspoints", 1),
+            dropped(2, "levels.gangs", 1),
         ]
     );
     let levels = audio_parts(&ws, 1).0;
     assert_eq!(levels.outputs.len(), 128);
     assert_eq!(levels.crosspoints, vec![xp(0, 0, 0.0), xp(63, 127, 0.0)]);
     assert_eq!(levels.gangs, vec![vec![0, 127]]);
+    // A Fade's gangs as an Audio cue's: the emptied gang goes too.
+    assert_eq!(*fade_levels(&ws, 2).gangs, vec![vec![1, 127]]);
+}
+
+fn fade_levels(ws: &Workspace, n: u128) -> FadeLevels {
+    match &ws.find_cue(cue_id(n)).unwrap().kind {
+        CueKind::Fade { levels, .. } => levels.clone(),
+        other => panic!("{other:?}"),
+    }
 }
 
 #[test]
@@ -1041,6 +1106,7 @@ fn repeated_crosspoints_and_gang_members_are_removed() {
         duration: 1.0,
         curve: Default::default(),
         levels: FadeLevels {
+            gangs: Box::new(vec![vec![2, 3, 2], vec![3], vec![]]),
             master_db: None,
             output_db: vec![],
             crosspoints: vec![
@@ -1072,12 +1138,14 @@ fn repeated_crosspoints_and_gang_members_are_removed() {
             repeated(1, "levels.crosspoints", 1),
             repeated(1, "levels.gangs", 2),
             repeated(2, "levels.crosspoints", 1),
+            repeated(2, "levels.gangs", 2),
         ]
     );
     let levels = audio_parts(&ws, 1).0;
     // The first entry wins.
     assert_eq!(levels.crosspoints, vec![xp(0, 0, 0.0), xp(1, 1, 0.0)]);
     assert_eq!(levels.gangs, vec![vec![0, 1]]);
+    assert_eq!(*fade_levels(&ws, 2).gangs, vec![vec![2, 3]]);
     assert_eq!(repair(&mut ws), vec![], "repair is idempotent");
 }
 
@@ -1095,7 +1163,7 @@ fn invalid_hotkey_names_warn() {
     ok.triggers.hotkey = key("f5");
     let mut ws = workspace(vec![memo, ok]);
     ws.settings.hotkeys.go = key("");
-    ws.settings.hotkeys.stop_all = key("page down");
+    ws.settings.hotkeys.pause_all = key("page down");
     let bad = |cue: Option<u128>, field| {
         issue(Severity::Warning, cue, IssueKind::InvalidHotkey { field })
     };
@@ -1103,7 +1171,7 @@ fn invalid_hotkey_names_warn() {
         validate(&ws),
         vec![
             bad(None, "settings.hotkeys.go"),
-            bad(None, "settings.hotkeys.stop_all"),
+            bad(None, "settings.hotkeys.pause_all"),
             bad(Some(1), "triggers.hotkey"),
         ]
     );
@@ -1160,6 +1228,7 @@ fn non_finite_osc_float_is_reset_so_the_show_still_saves() {
         destination: net_id(1),
         address: "/go".into(),
         args: vec![OscArg::Float { value: 1.0 }],
+        send: Default::default(),
     };
     let text =
         show_text(&workspace(vec![cue(1, net)])).replace("\"value\":1.0}", "\"value\":1e39}");
@@ -1183,18 +1252,17 @@ fn start_cycles_of_any_length_warn() {
     let start = |target| CueKind::Start {
         target: Some(cue_id(target)),
     };
-    let go_to = |target, then_go| CueKind::GoTo {
+    let go_to = |target| CueKind::GoTo {
         target: Some(cue_id(target)),
-        then_go,
     };
     let ws = workspace(vec![
         cue(1, start(2)),
         cue(2, start(1)),
         cue(3, start(4)),
-        cue(4, go_to(5, true)),
+        cue(4, start(5)),
         cue(5, group(vec![cue(6, start(3))])),
         // Not cycles: a GoTo without GO, and a chain that ends.
-        cue(7, go_to(8, false)),
+        cue(7, go_to(8)),
         cue(8, start(7)),
         cue(9, start(10)),
         cue(10, CueKind::Memo),
@@ -1211,10 +1279,6 @@ fn start_cycle_check_handles_shared_nodes_and_tails() {
     let start = |target| CueKind::Start {
         target: Some(cue_id(target)),
     };
-    let go_to = |target| CueKind::GoTo {
-        target: Some(cue_id(target)),
-        then_go: true,
-    };
     let ws = workspace(vec![
         // A tail into a cycle (1 → 2 → 3 → 2): only the cycle warns.
         cue(1, start(2)),
@@ -1222,7 +1286,7 @@ fn start_cycle_check_handles_shared_nodes_and_tails() {
         cue(3, start(2)),
         // Two cycles sharing cue 5 (a figure eight: 4 ↔ 5 ↔ 6), with a tail out of it to 8.
         cue(4, start(5)),
-        cue(5, go_to(6)),
+        cue(5, start(6)),
         cue(
             6,
             CueKind::Group {
@@ -1235,7 +1299,7 @@ fn start_cycle_check_handles_shared_nodes_and_tails() {
         // Two separate two-cycles next to each other.
         cue(10, start(11)),
         cue(11, start(10)),
-        cue(12, go_to(13)),
+        cue(12, start(13)),
         cue(13, start(12)),
     ]);
     let cycle = |n| warning(n, IssueKind::TriggerCycle);
@@ -1317,16 +1381,14 @@ fn starting_an_ancestor_group_warns() {
                 ),
                 cue(
                     4,
-                    CueKind::GoTo {
+                    CueKind::Start {
                         target: Some(cue_id(2)),
-                        then_go: true,
                     },
                 ),
                 cue(
                     5,
                     CueKind::Stop {
                         target: Some(cue_id(1)),
-                        fade_out: no_fade(),
                     },
                 ),
             ]),
@@ -1649,9 +1711,15 @@ fn a_refusal_says_what_is_wrong_and_nothing_was_kept() {
         ),
         (
             no_cue(IssueKind::InvalidValue {
-                field: "settings.autosave_interval",
+                field: "settings.osc_port",
             }),
-            "the workspace's autosave interval is not valid",
+            "the workspace's OSC port is not valid",
+        ),
+        (
+            no_cue(IssueKind::InvalidValue {
+                field: "settings.osc_text_port",
+            }),
+            "the workspace's plain-text port is not valid",
         ),
         (
             warning(3, IssueKind::InvalidLevel { field: "levels" }),
@@ -2293,6 +2361,75 @@ fn a_text_cues_bad_values_load_with_a_warning_each_and_a_stand_in() {
     let again = load_show(&save_show(&loaded.workspace).unwrap()).unwrap();
     assert!(again.warnings.is_empty());
     assert_eq!(again.workspace, loaded.workspace);
+}
+
+/// Styled parts in a hand-edited file that reach past their text, split a character, overlap,
+/// carry huge numbers or bad values, or are too many: the file opens with one warning per text,
+/// the bad parts dropped or put within their limits and the good ones kept; saved and loaded
+/// again, no warning is left.
+#[test]
+fn bad_styled_parts_of_a_text_or_notes_load_with_a_warning_and_good_ones_stay() {
+    use serde_json::json;
+    let mut ws = workspace(vec![cue(1, text()), cue(2, CueKind::Memo)]);
+    ws.stages = vec![Stage::new(stage_id(1), "Stage 1", 1920, 1080)];
+    let mut doc: serde_json::Value = serde_json::from_str(&show_text(&ws)).unwrap();
+    let cues = &mut doc["workspace"]["cue_lists"][0]["cues"];
+    cues[0]["kind"]["text"] = json!("ab\u{1F3AD}");
+    cues[0]["kind"]["runs"] = json!([
+        {"start": 0, "length": 1, "bold": true},
+        {"start": 0, "length": 2, "underline": true},
+        {"start": 2, "length": 1, "underline": true},
+        {"start": 1, "length": 1, "font_size": 1.0e9, "colour": "red"},
+        {"start": 4294967295u64, "length": 4294967295u64, "underline": true},
+    ]);
+    cues[1]["notes"] = json!("note");
+    let many: Vec<_> = (0..MAX_TEXT_RUNS + 3)
+        .map(|i| json!({"start": i, "length": 1, "italic": true}))
+        .collect();
+    cues[1]["notes"] = json!("n".repeat(MAX_TEXT_RUNS + 3));
+    cues[1]["notes_runs"] = serde_json::Value::Array(many);
+    let loaded = load_show(&doc.to_string()).unwrap();
+    assert_eq!(
+        loaded.warnings,
+        vec![
+            warning(1, IssueKind::InvalidValue { field: "runs" }),
+            warning(
+                2,
+                IssueKind::InvalidValue {
+                    field: "notes_runs"
+                }
+            ),
+        ]
+    );
+    let runs = match &loaded.workspace.find_cue(cue_id(1)).unwrap().kind {
+        CueKind::Text { style, .. } => style.runs.clone(),
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(
+        runs,
+        [
+            TextRun {
+                start: 0,
+                length: 1,
+                bold: true,
+                ..TextRun::default()
+            },
+            TextRun {
+                start: 1,
+                length: 1,
+                font_size: Some(MAX_FONT_SIZE),
+                ..TextRun::default()
+            },
+        ]
+    );
+    let notes = &loaded.workspace.find_cue(cue_id(2)).unwrap().notes_runs;
+    assert_eq!(notes.len(), MAX_TEXT_RUNS);
+    let again = load_show(&save_show(&loaded.workspace).unwrap()).unwrap();
+    assert!(again.warnings.is_empty());
+    assert_eq!(again.workspace, loaded.workspace);
+    // A file without styled parts opens as before: no key is written for them.
+    let plain = save_show(&ws).unwrap();
+    assert!(!plain.contains("runs"));
 }
 
 /// A Text cue whose stage is not in the workspace warns, as a Video cue's does, and is kept.

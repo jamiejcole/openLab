@@ -232,14 +232,3 @@ fn symlinks_are_not_followed() {
     // Two links, and the unrelated text file.
     assert_eq!(scan.warnings.len(), 3, "{:?}", scan.warnings);
 }
-
-#[test]
-fn backup_folder_names_give_the_workspace_id() {
-    let env = env();
-    let ws = example();
-    let folder = env.dirs.backups_dir(ws.id, &env.show_path());
-    let name = folder.file_name().unwrap().to_str().unwrap();
-    let parsed = openlab_core::parse_store_name(name).unwrap();
-    assert_eq!(parsed.workspace_id, ws.id);
-    assert_eq!(parsed.path_hash.as_ref().map(String::len), Some(16));
-}

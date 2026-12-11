@@ -15,6 +15,8 @@ enum PasteProperty: String, CaseIterable {
     case videoGeometry, fadeGeometry
     case textStyle
     case fadeCurve, fadeMode, fadeStopTarget
+    /// The shape and length of an Audio or Video cue's built-in fades, or a Fade cue's curve, between those kinds.
+    case integratedFade
     case groupMode
     case loadTime
     case devampMode, devampStartNext, devampStopTarget
@@ -37,7 +39,7 @@ enum PasteProperty: String, CaseIterable {
         case .levels: return .levels
         case .videoGeometry, .fadeGeometry: return .geometry
         case .textStyle: return .text
-        case .fadeCurve, .fadeMode, .fadeStopTarget: return .fade
+        case .fadeCurve, .fadeMode, .fadeStopTarget, .integratedFade: return .fade
         case .groupMode: return .mode
         case .loadTime: return .loadTime
         case .devampMode, .devampStartNext, .devampStopTarget: return .devamp
@@ -69,7 +71,14 @@ enum PasteProperty: String, CaseIterable {
             return self == .fadeGeometry
                 ? from == "fade" && to == "fade" : pictureKinds.contains(from) && pictureKinds.contains(to)
         case .text: return from == "text" && to == "text"
-        case .fade: return from == "fade" && to == "fade"
+        case .fade:
+            // A Video cue's built-in fades have lengths and curves but no shape of their own, so a Fade's
+            // shape has nothing to go to there.
+            if self == .integratedFade {
+                return Self.fadeShapeKinds.contains(from) && Self.fadeShapeKinds.contains(to)
+                    && !(from == "fade" && to == "video")
+            }
+            return from == "fade" && to == "fade"
         case .mode: return from == "group" && to == "group"
         case .loadTime: return from == "load" && to == "load"
         case .devamp: return from == "devamp" && to == "devamp"
@@ -88,11 +97,16 @@ enum PasteProperty: String, CaseIterable {
     /// question (`applies(from:to:media:)`).
     static let soundKinds: Set<String> = ["audio", "video"]
 
+    /// The kinds with a fade shape to give or take (`integratedFade`).
+    static let fadeShapeKinds: Set<String> = ["audio", "video", "fade"]
+
     /// The kinds that draw a picture on a stage: a stage and a placement go between them.
     var pictureKinds: Set<String> { ["video", "text"] }
 
     /// The fields of a Text cue's kind that are its text and style (the engine's `TextStyle`).
-    static let textKeys = ["text", "font", "font_size", "text_colour", "background", "align", "width", "line_spacing"]
+    static let textKeys = [
+        "text", "runs", "font", "font_size", "text_colour", "background", "align", "width", "line_spacing",
+    ]
 
     /// Whether `cue` can take this property from `source`: by their kinds; an output patch or levels
     /// only from and to a cue with sound (an Audio cue, a Video cue whose movie has sound: a silent
@@ -168,7 +182,7 @@ enum PasteProperty: String, CaseIterable {
         }
         switch self {
         case .name: return set(.name(source.name))
-        case .notes: return set(.notes(raw["notes"]?.stringValue ?? ""))
+        case .notes: return set(.notes(raw["notes"]?.stringValue ?? "", runs: raw["notes_runs"]?.arrayValue ?? []))
         case .preWait: return set(.preWait(raw["pre_wait"]?.doubleValue ?? 0))
         case .postWait: return set(.postWait(source.postWait))
         case .duration:
@@ -206,9 +220,11 @@ enum PasteProperty: String, CaseIterable {
                 else { return [] }
                 return set(.kindFields(["levels": levels]))
             }
-            // An Audio or Video cue keeps its own outputs: the levels are fitted to them.
-            guard let from = LevelSet(kind: kind), let to = LevelSet(kind: cue.raw["kind"] ?? .null) else { return [] }
-            guard let levels = from.pasted(onto: to).json(into: .object([:]))["levels"] else { return [] }
+            // An Audio or Video cue keeps its own outputs: the levels are fitted to them. Its trims
+            // stay its own: no change to its levels moves them.
+            let own = cue.raw["kind"] ?? .null
+            guard let from = LevelSet(kind: kind), let to = LevelSet(kind: own) else { return [] }
+            guard let levels = from.pasted(onto: to).json(into: own)["levels"] else { return [] }
             return set(.kindFields(["levels": levels]))
         case .videoGeometry: return Self.geometryKeys.flatMap { field($0) }
         // A background of none and an automatic width are values too: they go over as themselves.
@@ -218,6 +234,28 @@ enum PasteProperty: String, CaseIterable {
                     Dictionary(uniqueKeysWithValues: Self.textKeys.compactMap { key in kind[key].map { (key, $0) } })))
         case .fadeGeometry: return field("geometry") + field("path")
         case .fadeCurve: return field("curve")
+        case .integratedFade:
+            if cue.kindType == "fade" {
+                if source.kindType == "fade" { return field("curve") }
+                // A sound cue's built-in shape gives the Fade its rising and falling shapes.
+                guard let shape = kind["fade_shape"], shape != .null, var curve = cue.raw["kind"]?["curve"] else {
+                    return []
+                }
+                curve.set("rising", shape["rising"] ?? .null)
+                curve.set("falling", shape["falling"] ?? .null)
+                return set(.kindFields(["curve": curve]))
+            }
+            var fields: [String: JSONValue] = [:]
+            if source.kindType == "fade" {
+                guard let curve = kind["curve"] else { return [] }
+                fields["fade_shape"] = .object([
+                    "rising": curve["rising"] ?? .null, "falling": curve["falling"] ?? .null, "lock": .bool(false),
+                ])
+            } else {
+                for key in ["fade_in", "fade_out"] { if let v = kind[key], v != .null { fields[key] = v } }
+                if cue.kindType == "audio" { fields["fade_shape"] = kind["fade_shape"] ?? .null }
+            }
+            return fields.isEmpty ? [] : set(.kindFields(fields))
         case .fadeMode: return field("mode")
         case .fadeStopTarget: return field("stop_target_when_done")
         case .groupMode:
@@ -239,7 +277,7 @@ enum PasteProperty: String, CaseIterable {
 
 extension LevelSet {
     /// These levels as an Audio or Video cue with `dest`'s outputs takes them: the main level, each output
-    /// both have, the whole routing (a route to an output the cue's patch lacks is kept, silent, as
+    /// both have, the input levels, the whole routing (a route to an output the cue's patch lacks is kept, silent, as
     /// the engine keeps one; entries this app cannot read go too), and the gangs of its outputs. An
     /// output fader the cue lacks is left out; one these levels lack keeps the cue's own.
     func pasted(onto dest: LevelSet) -> LevelSet {
@@ -248,6 +286,7 @@ extension LevelSet {
         for o in d.outputs.indices where outputs.indices.contains(o) { d.outputs[o] = outputs[o] }
         let count = d.outputs.count
         d.crosspoints = crosspoints
+        d.inputs = inputs
         d.unread = unread
         d.gangs = gangs.map { $0.filter { $0 < count } }.filter { !$0.isEmpty }
         return d
@@ -272,7 +311,8 @@ extension LevelSet {
         case gang(output: Int, letter: String)
         case silenceAll
         case clearMutes
-        case defaults
+        /// Set Default Levels: the workspace's Audio cue template's levels, or the built-in ones (nil).
+        case defaults(template: LevelSet?)
     }
 
     /// These levels after `edit`, which left the shown levels as `shown`: the one level moved (an
@@ -289,6 +329,7 @@ extension LevelSet {
             case .master: return true
             case .output(let o): return o >= 0 && o < width
             case .cross(_, let o): return o >= 0 && o < width
+            case .input(let i): return i >= 0 && i < Self.maxInputs
             }
         }
         switch edit {
@@ -302,7 +343,7 @@ extension LevelSet {
             s.setGang(of: o, letter: letter)
         case .silenceAll: s.silenceAll()
         case .clearMutes: s.clearMutes()
-        case .defaults: s.setDefaults()
+        case .defaults(let template): s.setDefaults(template: template)
         }
         return s
     }
@@ -311,7 +352,11 @@ extension LevelSet {
     static func mixedSlots(_ sets: [LevelSet], inputs: Int, outputs: Int) -> Set<Slot> {
         guard let first = sets.first else { return [] }
         var slots: [Slot] = [.master] + (0..<max(0, outputs)).map { .output($0) }
-        for i in 0..<max(0, inputs) { for o in 0..<max(0, outputs) { slots.append(.cross(input: i, output: o)) } }
+        for i in 0..<max(0, inputs) {
+            slots.append(.input(i))
+            for o in 0..<max(0, outputs) { slots.append(.cross(input: i, output: o)) }
+        }
+
         return Set(
             slots.filter { slot in
                 sets.dropFirst().contains { $0.db(slot) != first.db(slot) || $0.isMuted(slot) != first.isMuted(slot) }

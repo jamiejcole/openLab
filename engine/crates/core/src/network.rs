@@ -41,6 +41,10 @@ pub enum MessageIssue {
     FloatNotFinite,
     /// The encoded message is over [`MAX_OSC_MESSAGE_BYTES`].
     TooLarge,
+    /// A 1D fade's message has no `#v#` token for its value.
+    NoValueToken,
+    /// A 2D fade's message lacks the `#x#` or the `#y#` token for its values.
+    NoPointTokens,
 }
 
 impl fmt::Display for MessageIssue {
@@ -56,6 +60,8 @@ impl fmt::Display for MessageIssue {
             Self::StringNul => "a string argument contains a NUL character",
             Self::FloatNotFinite => "a float argument is not a finite number",
             Self::TooLarge => "the message is too large to send",
+            Self::NoValueToken => "the message has no #v# for the faded value",
+            Self::NoPointTokens => "the message needs both #x# and #y# for the faded values",
         })
     }
 }

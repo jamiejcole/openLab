@@ -352,6 +352,7 @@ fn every_repair_on_opening_is_logged_and_a_cue_problem_is_not_listed_twice() {
             duration: 1.0,
             curve: openlab_core::FadeCueCurve::like(openlab_core::FadeCurve::Linear),
             levels: openlab_core::FadeLevels {
+                gangs: Box::default(),
                 master_db: Some(-10.0),
                 output_db: vec![],
                 crosspoints: vec![],
@@ -612,24 +613,28 @@ fn saving_keeps_backups_and_leaves_no_temporary_files() {
         rename(&mut r.s, 1, &format!("edit {n}"));
         ok_result(&request(&mut r.s, Request::Save));
     }
-    assert_eq!(names(&r.env.show_dir()), vec!["My Show.openlab".to_owned()]);
-    let backups = r
-        .env
-        .dirs
-        .backups_dir(r.s.control().workspace().id, &r.env.show_path());
-    assert_eq!(names(&backups).len(), 3);
+    assert_eq!(
+        names(&r.env.show_dir()),
+        vec!["My Show backups".to_owned(), "My Show.openlab".to_owned()]
+    );
+    let backups = openlab_engine::persist::backups_dir(&r.env.show_path()).unwrap();
+    // The clock moves a second between saves: rotation leaves the last of the minute.
+    assert_eq!(names(&backups).len(), 1);
 }
 
 #[test]
-fn the_machine_backup_count_is_honoured_by_saves() {
-    for (keep, expect) in [(2u32, 2usize), (0, 0)] {
-        let ws = memo_ws("one", &[1]);
+fn the_workspace_backup_settings_are_honoured_by_saves() {
+    // (back up before saving, rotate, backups left after four saves a second apart): one backup
+    // per minute whether or not rotation is on.
+    for (before, rotate, expect) in [(true, false, 1usize), (true, true, 1), (false, true, 0)] {
+        let mut ws = memo_ws("one", &[1]);
+        ws.settings.backup_before_saving = before;
+        ws.settings.rotate_backups = rotate;
         let env = env();
         let clock = ManualClock::new(T0);
         let mut c = config(&ws);
         c.app_dirs = Some(env.dirs.clone());
         c.clock = clock.clock();
-        c.machine.backup_keep = keep;
         let mut s = show_with(ws, c);
         let path = env.show_path();
         ok_result(&request(
@@ -643,8 +648,12 @@ fn the_machine_backup_count_is_honoured_by_saves() {
             rename(&mut s, 1, &format!("edit {n}"));
             ok_result(&request(&mut s, Request::Save));
         }
-        let backups = env.dirs.backups_dir(s.control().workspace().id, &path);
-        assert_eq!(names(&backups).len(), expect, "backup_keep {keep}");
+        let backups = openlab_engine::persist::backups_dir(&path).unwrap();
+        assert_eq!(
+            names(&backups).len(),
+            expect,
+            "before {before}, rotate {rotate}"
+        );
     }
 }
 
@@ -653,7 +662,7 @@ fn workspace_settings_travel_with_the_file_and_machine_settings_do_not() {
     let mut ws = memo_ws("one", &[1]);
     ws.settings.min_go_interval = 0.5;
     ws.settings.panic_duration = 3.0;
-    ws.settings.autosave_interval = 45.0;
+    ws.settings.osc_port = 54_321;
     ws.settings.osc_access = openlab_core::OscAccess::new_workspace(77);
     ws.settings.output_min_db = -90.0;
     let mut r = rig(ws.clone());
@@ -681,8 +690,7 @@ fn workspace_settings_travel_with_the_file_and_machine_settings_do_not() {
 
 #[test]
 fn autosave_fires_on_the_workspace_interval_and_a_save_clears_it() {
-    let mut ws = memo_ws("one", &[1]);
-    ws.settings.autosave_interval = 30.0;
+    let ws = memo_ws("one", &[1]);
     let mut r = saved_rig(ws);
     let recovery = r.env.dirs.recovery_dir();
     // Clean: nothing, however long.
@@ -731,6 +739,7 @@ fn autosave_fires_on_the_workspace_interval_and_a_save_clears_it() {
     r.s.settle_docs();
     assert_eq!(recovered_name(&r), "edited again");
     rename(&mut r.s, 1, "edited a third time");
+    r.s.settle_docs();
     r.clock.advance(29_999);
     r.s.settle_docs();
     assert_eq!(
@@ -762,8 +771,7 @@ fn recovered_at(r: &Rig, workspace: openlab_core::WorkspaceId, show: &Path) -> S
 /// so it goes, and is not offered again beside P2 (#383).
 #[test]
 fn save_as_removes_the_autosave_left_at_the_old_path() {
-    let mut ws = memo_ws("one", &[1]);
-    ws.settings.autosave_interval = 30.0;
+    let ws = memo_ws("one", &[1]);
     let mut r = saved_rig(ws);
     let workspace = r.s.control().workspace().id;
     let old = r.env.show_path();
@@ -792,8 +800,7 @@ fn save_as_removes_the_autosave_left_at_the_old_path() {
 /// the set-aside file.
 #[test]
 fn save_as_keeps_the_autosaves_set_aside_from_the_old_path() {
-    let mut ws = memo_ws("one", &[1]);
-    ws.settings.autosave_interval = 30.0;
+    let ws = memo_ws("one", &[1]);
     let mut r = saved_rig(ws);
     let workspace = r.s.control().workspace().id;
     let old = r.env.show_path();
@@ -829,8 +836,7 @@ fn save_as_keeps_the_autosaves_set_aside_from_the_old_path() {
 /// A plain Save removes this doc's own autosave and keeps the files set aside from the path.
 #[test]
 fn save_keeps_the_autosaves_set_aside_from_the_path() {
-    let mut ws = memo_ws("one", &[1]);
-    ws.settings.autosave_interval = 30.0;
+    let ws = memo_ws("one", &[1]);
     let mut r = saved_rig(ws);
     let workspace = r.s.control().workspace().id;
     let old = r.env.show_path();
@@ -869,8 +875,7 @@ fn an_autosave_left_at_the_old_path_stays_while_it_holds_edits_or_another_worksp
             let _ = release.lock().unwrap().recv();
         }
     }));
-    let mut ws = memo_ws("one", &[1]);
-    ws.settings.autosave_interval = 30.0;
+    let ws = memo_ws("one", &[1]);
     let mut r = rig_with(ws, None, Some(hook));
     let _unblock = Unblock(release_tx.clone());
     let old = r.env.show_path();
@@ -882,8 +887,8 @@ fn an_autosave_left_at_the_old_path_stays_while_it_holds_edits_or_another_worksp
     ));
     let workspace = r.s.control().workspace().id;
     let recovery = r.env.dirs.recovery_dir();
-    // Autosaved long ago, so the next edit is autosaved at once (no clock moves while the save
-    // is held: the clock also times a stalled write).
+    // Autosaved long ago; the edit made while the save is held is autosaved once the workspace
+    // has been quiet for the interval.
     rename(&mut r.s, 1, "before");
     r.s.tick();
     r.clock.advance(30_000);
@@ -925,6 +930,9 @@ fn an_autosave_left_at_the_old_path_stays_while_it_holds_edits_or_another_worksp
         reply: tx,
     });
     r.s.tick();
+    // Quiet for the autosave interval: it is due while the Save As is still held.
+    r.clock.advance(30_000);
+    r.s.tick();
     hold.store(false, std::sync::atomic::Ordering::SeqCst);
     release_tx.send(()).unwrap();
     r.s.settle_docs();
@@ -954,6 +962,7 @@ fn an_autosave_left_at_the_old_path_stays_while_it_holds_edits_or_another_worksp
         })
         .unwrap();
     rename(&mut r.s, 1, "after");
+    r.s.settle_docs();
     r.clock.advance(30_000);
     r.s.settle_docs();
     assert_eq!(recovered_at(&r, workspace, &new), "after");
@@ -966,6 +975,7 @@ fn an_autosave_left_at_the_old_path_stays_while_it_holds_edits_or_another_worksp
     // Closed again (a copy with a fresh id, so unsaved): the next autosave at P2 removes it.
     r.s.close_doc(other, true).unwrap();
     rename(&mut r.s, 1, "later");
+    r.s.settle_docs();
     r.clock.advance(30_000);
     r.s.settle_docs();
     assert_eq!(recovered_at(&r, workspace, &new), "later");
@@ -988,8 +998,7 @@ fn an_autosave_left_at_the_old_path_stays_while_it_holds_edits_or_another_worksp
 /// never wrote it (#383).
 #[test]
 fn a_recovery_file_kept_at_open_survives_a_save_as_elsewhere() {
-    let mut ws = memo_ws("one", &[1]);
-    ws.settings.autosave_interval = 30.0;
+    let ws = memo_ws("one", &[1]);
     let mut r = saved_rig(ws);
     let workspace = r.s.control().workspace().id;
     let old = r.env.show_path();
@@ -2969,6 +2978,93 @@ fn live_fade_preview_is_per_workspace_unsaved_and_off_at_open() {
     assert!(!snapshot(&replies).document.live_fade_preview);
 }
 
+/// Flow "Capture: the field fills with /btn/7, Capture ticks itself off, and a second message
+/// does not change the field" (the engine's part): a capture wait is reported in `document`; the
+/// OSC task's message for it ends it, `document` first, then `osc_captured` with the address; a
+/// message for an ended or replaced wait changes nothing; a wait ended by the app is gone too.
+/// None of it is an edit or saved.
+#[test]
+fn an_osc_capture_wait_ends_with_its_message_and_ignores_any_other() {
+    let mut r = saved_rig(memo_ws("one", &[1]));
+    let doc = r.s.control().doc_ids()[0];
+    let wait = |r: &mut Rig| {
+        ok_result(&request(&mut r.s, Request::SetOscCapture { on: true }));
+        let documents: Vec<Option<u64>> = (r.s.take_outbound().into_iter())
+            .filter_map(|m| match m {
+                ServerMessage::Document { document } => Some(document.osc_capture),
+                _ => None,
+            })
+            .collect();
+        documents.last().copied().flatten().unwrap()
+    };
+    let captured = |r: &mut Rig, capture, address: &str| {
+        r.s.deliver(Inbox::OscCaptured {
+            doc,
+            capture,
+            address: address.into(),
+        });
+        r.s.take_outbound()
+    };
+    let first = wait(&mut r);
+    // A second wait replaces the first: the message the first one took is not used.
+    let second = wait(&mut r);
+    assert_ne!(first, second);
+    assert!(captured(&mut r, first, "/old").is_empty());
+    let out = captured(&mut r, second, "/btn/7");
+    assert!(
+        matches!(
+            out.as_slice(),
+            [
+                ServerMessage::Document { document },
+                ServerMessage::OscCaptured { address },
+            ] if document.osc_capture.is_none() && address == "/btn/7"
+        ),
+        "{out:?}"
+    );
+    assert!(
+        captured(&mut r, second, "/btn/8").is_empty(),
+        "one message per wait"
+    );
+    // Ended by the app (Esc, the page closed): a late message is dropped.
+    let third = wait(&mut r);
+    ok_result(&request(&mut r.s, Request::SetOscCapture { on: false }));
+    assert!(
+        captured(&mut r, third, "/btn/9")
+            .into_iter()
+            .all(|m| !matches!(m, ServerMessage::OscCaptured { .. }))
+    );
+    assert!(!r.s.control().is_unsaved(), "a capture is not an edit");
+}
+
+/// A wait for an OSC message must not swallow a console's GO during a show: entering Show Mode
+/// ends one, and none starts in it (refused, the wait stays off); back in Edit Mode it starts.
+#[test]
+fn show_mode_ends_an_osc_capture_wait_and_none_starts_in_it() {
+    let mut r = saved_rig(memo_ws("one", &[1]));
+    // The wait as the last `document` broadcast says.
+    let mut last = None;
+    let mut waiting = |r: &mut Rig| {
+        for m in r.s.take_outbound() {
+            if let ServerMessage::Document { document } = m {
+                last = document.osc_capture;
+            }
+        }
+        last
+    };
+    ok_result(&request(&mut r.s, Request::SetOscCapture { on: true }));
+    assert!(waiting(&mut r).is_some());
+    set_show_mode(&mut r, true);
+    assert_eq!(waiting(&mut r), None, "Show Mode ended the wait");
+    let replies = request(&mut r.s, Request::SetOscCapture { on: true });
+    assert_eq!(error_code(&replies), ErrorCode::CommandRefused);
+    assert_eq!(waiting(&mut r), None);
+    // Ending a wait is always allowed.
+    ok_result(&request(&mut r.s, Request::SetOscCapture { on: false }));
+    set_show_mode(&mut r, false);
+    ok_result(&request(&mut r.s, Request::SetOscCapture { on: true }));
+    assert!(waiting(&mut r).is_some());
+}
+
 /// A Save As copy takes the mode the workspace is in at that moment; the file it was opened from
 /// is not touched by a mode change.
 #[test]
@@ -4046,4 +4142,224 @@ fn importing_a_qlab_workspace_opens_it_unsaved_with_its_media_and_device_choices
     );
     assert_eq!(machine.patch_mapping(ws.id, ws.patches[1].id), None);
     assert!(machine.patch_entry(ws.id, ws.patches[1].id).is_some());
+}
+
+fn set_autosave_interval(s: &mut OfflineShow, secs: u32) {
+    ok_result(&request(
+        s,
+        Request::SetPreferences {
+            autosave_interval: Some(secs),
+            log_level: None,
+            duplicate_osc_ms: None,
+        },
+    ));
+}
+
+fn rename_in(s: &mut OfflineShow, doc: openlab_core::protocol::DocId, n: u128, name: &str) {
+    let id = s.request_id();
+    let replies = s.send_doc(
+        doc,
+        ClientMessage::Command {
+            id,
+            command: Box::new(Command::SetCueProperty {
+                id: show::id(n),
+                property: CueProperty::Name { value: name.into() },
+            }),
+            coalesce: None,
+        },
+    );
+    ok_result(&replies);
+}
+
+/// Opens the show `ws`, written beside the rig's, as a second workspace.
+fn open_second(r: &mut Rig, ws: &Workspace) -> (openlab_core::protocol::DocId, PathBuf) {
+    let path = r.env.show_dir().join(format!("{}.openlab", ws.name));
+    write_show(&path, ws);
+    let doc =
+        r.s.open_doc(DocSource::Open {
+            path: path.clone(),
+            recovery: Some(RecoveryChoice::Ignore),
+        })
+        .unwrap();
+    (doc, path)
+}
+
+fn has_recovery(r: &Rig, name: &str, path: &Path) -> bool {
+    r.env
+        .dirs
+        .recovery_path(memo_ws(name, &[1]).id, Some(path))
+        .exists()
+}
+
+#[test]
+fn autosave_interval_is_an_app_preference() {
+    let mut r = saved_rig(memo_ws("one", &[1]));
+    let (two, two_path) = open_second(&mut r, &memo_ws("two", &[1]));
+    set_autosave_interval(&mut r.s, 5);
+    let first = r.s.control().doc_ids()[0];
+    rename_in(&mut r.s, first, 1, "edited");
+    rename_in(&mut r.s, two, 1, "edited too");
+    r.s.settle_docs();
+    r.clock.advance(4_999);
+    r.s.settle_docs();
+    assert!(
+        !has_recovery(&r, "one", &r.env.show_path()),
+        "not before 5 s"
+    );
+    assert!(!has_recovery(&r, "two", &two_path));
+    r.clock.advance(1);
+    r.s.settle_docs();
+    assert!(
+        has_recovery(&r, "one", &r.env.show_path()),
+        "5 s after the edit"
+    );
+    assert!(
+        has_recovery(&r, "two", &two_path),
+        "a second workspace follows"
+    );
+}
+
+#[test]
+fn autosave_waits_for_quiet_but_never_longer_than_ten_minutes() {
+    let mut r = saved_rig(memo_ws("one", &[1]));
+    set_autosave_interval(&mut r.s, 5);
+    let recovery = r.env.dirs.recovery_dir();
+    // An edit every 2 s, closer together than the 5 s interval.
+    for step in 1..=330_u32 {
+        rename(&mut r.s, 1, &format!("edit {step}"));
+        r.s.settle_docs();
+        r.clock.advance(2_000);
+        r.s.settle_docs();
+        if step * 2 < 600 {
+            assert!(names(&recovery).is_empty(), "autosaved at {} s", step * 2);
+        }
+    }
+    assert_eq!(names(&recovery).len(), 1, "one by the ten-minute mark");
+}
+
+#[test]
+fn autosave_on_off_stays_per_workspace() {
+    let mut off = memo_ws("one", &[1]);
+    off.settings.autosave = false;
+    let mut r = saved_rig(off);
+    let (two, two_path) = open_second(&mut r, &memo_ws("two", &[1]));
+    let first = r.s.control().doc_ids()[0];
+    rename_in(&mut r.s, first, 1, "edited");
+    rename_in(&mut r.s, two, 1, "edited too");
+    r.s.settle_docs();
+    r.clock.advance(600_000);
+    r.s.settle_docs();
+    assert!(!has_recovery(&r, "one", &r.env.show_path()));
+    assert!(has_recovery(&r, "two", &two_path));
+    // The setting is in the show file: saved, closed and opened again it is still off.
+    ok_result(&request(&mut r.s, Request::Save));
+    r.s.close_doc(first, false).unwrap();
+    let replies = request(&mut r.s, open(&r.env.show_path()));
+    ok_result(&replies);
+    assert!(!snapshot(&replies).workspace.settings.autosave);
+}
+
+#[test]
+fn backup_folder_sits_beside_the_workspace() {
+    let mut r = rig(memo_ws("Hamlet", &[1]));
+    let path = r.env.show_dir().join("Hamlet.openlab");
+    ok_result(&request(
+        &mut r.s,
+        Request::SaveAs {
+            path: path.to_string_lossy().into_owned(),
+        },
+    ));
+    rename(&mut r.s, 1, "act one");
+    r.s.settle_docs();
+    r.clock.advance(30_000);
+    r.s.settle_docs();
+    let folder = r.env.show_dir().join("Hamlet backups");
+    assert_eq!(names(&folder).len(), 1, "{:?}", names(&r.env.show_dir()));
+    let backup = load_show(&fs::read_to_string(folder.join(&names(&folder)[0])).unwrap())
+        .unwrap()
+        .workspace;
+    assert_eq!(backup.find_cue(id(1)).unwrap().name, "act one");
+    // With backups unticked the autosave still protects the workspace and makes none.
+    let mut off = memo_ws("Macbeth", &[1]);
+    off.settings.backup_automatically = false;
+    let mut r = rig(off);
+    let path = r.env.show_dir().join("Macbeth.openlab");
+    ok_result(&request(
+        &mut r.s,
+        Request::SaveAs {
+            path: path.to_string_lossy().into_owned(),
+        },
+    ));
+    rename(&mut r.s, 1, "act one");
+    r.s.settle_docs();
+    r.clock.advance(30_000);
+    r.s.settle_docs();
+    assert!(!r.env.show_dir().join("Macbeth backups").exists());
+    assert_eq!(names(&r.env.dirs.recovery_dir()).len(), 1);
+}
+
+#[test]
+fn no_automatic_backup_before_the_first_manual_save() {
+    let mut r = rig(memo_ws("Untitled", &[1]));
+    rename(&mut r.s, 1, "edited");
+    r.s.settle_docs();
+    r.clock.advance(120_000);
+    r.s.settle_docs();
+    assert_eq!(
+        names(&r.env.dirs.recovery_dir()).len(),
+        1,
+        "recovery is kept"
+    );
+    assert!(names(&r.env.show_dir()).is_empty(), "no backups folder");
+    // Saved once: the next autosave backs up.
+    let path = r.env.show_dir().join("Untitled.openlab");
+    ok_result(&request(
+        &mut r.s,
+        Request::SaveAs {
+            path: path.to_string_lossy().into_owned(),
+        },
+    ));
+    rename(&mut r.s, 1, "edited again");
+    r.s.settle_docs();
+    r.clock.advance(120_000);
+    r.s.settle_docs();
+    assert_eq!(names(&r.env.show_dir().join("Untitled backups")).len(), 1);
+}
+
+#[test]
+fn back_up_before_saving_one_per_minute() {
+    let mut r = rig(memo_ws("one", &[1]));
+    let path = r.env.show_path();
+    ok_result(&request(
+        &mut r.s,
+        Request::SaveAs {
+            path: path.to_string_lossy().into_owned(),
+        },
+    ));
+    let folder = r.env.show_dir().join("My Show backups");
+    r.clock.advance(300_000);
+    rename(&mut r.s, 1, "12:05");
+    ok_result(&request(&mut r.s, Request::Save));
+    assert_eq!(names(&folder).len(), 1);
+    let held = |name: &str| {
+        let text = fs::read_to_string(folder.join(name)).unwrap();
+        load_show(&text)
+            .unwrap()
+            .workspace
+            .find_cue(id(1))
+            .unwrap()
+            .name
+            .clone()
+    };
+    assert_eq!(
+        held(&names(&folder)[0]),
+        "cue 1",
+        "the state it was opened in"
+    );
+    r.clock.advance(30_000);
+    rename(&mut r.s, 1, "12:05:30");
+    ok_result(&request(&mut r.s, Request::Save));
+    let left = names(&folder);
+    assert_eq!(left.len(), 1, "one backup for the minute: {left:?}");
+    assert_eq!(held(&left[0]), "12:05", "the last one made in it");
 }

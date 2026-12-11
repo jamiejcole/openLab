@@ -12,6 +12,7 @@ mod dispatch;
 pub mod fuzz;
 mod pattern;
 mod session;
+mod text;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::time::Duration;
@@ -43,6 +44,7 @@ pub use session::{
     MAX_BAD_PASSCODES, MAX_KNOWN_IPS, MAX_PEERS, OPEN_REPLY_BURST_BYTES, OPEN_REPLY_BYTES_PER_SEC,
     Peer, REPLY_BURST_BYTES, REPLY_BYTES_PER_SEC, Sessions, UDP_IDLE,
 };
+pub use text::{MAX_TEXT_ARGS, MAX_TEXT_STRING_BYTES, TextError, parse_text};
 
 /// The UDP port QLab listens on, and so do we (UDP and TCP).
 pub const OSC_PORT: u16 = 53000;
@@ -132,6 +134,10 @@ pub struct Outcome {
     /// (or the port it set with `/udpReplyPort`, see [`Osc::reply_port`]),
     /// TCP SLIP-framed on the same connection.
     pub replies: Vec<OscMessage>,
+    /// Messages a doc's capture wait took ([`OscShow::osc_capture`]): the doc, the wait's
+    /// number and the address without any `/workspace/{id}` prefix. At most one per doc and
+    /// wait.
+    pub captured: Vec<(DocId, u64, String)>,
 }
 
 impl Outcome {
@@ -199,6 +205,9 @@ pub struct Osc {
     /// Whether received messages are listed in [`Outcome::received`] (an open workspace logs
     /// OSC input). Off: no text is built.
     log_received: bool,
+    /// Per doc, the capture wait that already took its message: the copy says a wait is on
+    /// until the engine's answer comes back, and a second message must not fill it again.
+    captured: HashMap<DocId, u64>,
 }
 
 impl Default for Osc {
@@ -254,6 +263,7 @@ impl Osc {
             call_reply_bytes: 0,
             call_match_budget: MATCH_BUDGET,
             log_received: false,
+            captured: HashMap::new(),
         }
     }
 
@@ -401,6 +411,7 @@ impl Osc {
     /// addresses (a doc that opens later starts afresh, as QLab's do).
     pub fn close_doc(&mut self, doc: DocId) {
         self.docs.remove(&doc);
+        self.captured.remove(&doc);
     }
 
     /// Handles one UDP datagram from `peer` (`now` is monotonic time since the engine started),
@@ -562,6 +573,8 @@ impl Osc {
         self.call_reply_bytes = 0;
         self.call_match_budget = MATCH_BUDGET;
         self.docs
+            .retain(|doc, _| docs.iter().any(|d| d.doc == *doc));
+        self.captured
             .retain(|doc, _| docs.iter().any(|d| d.doc == *doc));
     }
 
@@ -844,12 +857,39 @@ impl Osc {
             self.push_reply(&ask, &reply, out);
             return counted;
         }
-        if required_right(&parsed.address, &message.args).is_some_and(|r| !rights.allows(r)) {
+        // Capture takes the next message whatever the peer's rights (a device that cannot send
+        // `/connect` is what it is for), and only fills the field: it does nothing else here.
+        if let Some(capture) = show.osc_capture()
+            && self.captured.get(&doc) != Some(&capture)
+        {
+            self.captured.insert(doc, capture);
+            out.captured.push((doc, capture, parsed.path.clone()));
+            return false;
+        }
+        // A custom address runs its action as the dictionary address does, judged by the same
+        // right; its arguments are ignored.
+        let action = match &parsed.address {
+            Address::Other(path) => show.osc_control(path),
+            _ => None,
+        };
+        let custom;
+        let (parsed, args) = match action {
+            Some(action) => {
+                custom = Parsed {
+                    workspace: parsed.workspace.clone(),
+                    path: parsed.path.clone(),
+                    address: Address::Control(action),
+                };
+                (&custom, &[][..])
+            }
+            None => (parsed, &message.args[..]),
+        };
+        if required_right(&parsed.address, args).is_some_and(|r| !rights.allows(r)) {
             self.stats.denied += 1;
             self.push_reply(&ask, &Reply::denied(), out);
             return false;
         }
-        let resolved = resolve(show, parsed, &message.args, &mut self.call_match_budget);
+        let resolved = resolve(show, parsed, args, &mut self.call_match_budget);
         if resolved.unknown {
             self.stats.unknown_address += 1;
         }

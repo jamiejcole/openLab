@@ -196,6 +196,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         (appController.keyWindow()?.firstResponder as? NSText).flatMap { $0.isEditable ? $0 : nil }
     }
 
+    /// The styled text area being edited while the workspace can be edited (the Text tab's area, or a cue's
+    /// notes in the inspector or the masthead): what Edit > Format acts on.
+    @MainActor private var formatTarget: NSTextView? {
+        guard appController.frontController?.isShowMode != true,
+            let view = appController.keyWindow()?.firstResponder as? NSTextView, view.isEditable,
+            view is TextEditorView || view is NotesTextView
+        else { return nil }
+        return view
+    }
+
+    @MainActor @objc func formatText(_ sender: NSMenuItem) {
+        guard let raw = sender.representedObject as? String, let format = TextFormat(rawValue: raw) else { return }
+        switch formatTarget {
+        case let text as TextEditorView: text.onFormat?(format)
+        case let notes as NotesTextView: notes.format(format)
+        default: break
+        }
+    }
+
+    /// Edit > Paste and Match Style: the pasteboard's text goes in as plain text, in notes, a Text cue's text
+    /// and any field being edited.
+    @MainActor @objc func pasteMatchingStyle(_ sender: Any?) {
+        guard appController.frontController?.isShowMode != true else { return }
+        (textEditor as? NSTextView)?.pasteAsPlainText(sender)
+    }
+
     /// Any text in focus, editable or not, owns Cut, Copy and Paste.
     @MainActor private var anyText: NSText? { appController.keyWindow()?.firstResponder as? NSText }
 
@@ -263,6 +289,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         appController.frontController?.copyMediaIntoShowFolder()
     }
     @MainActor @objc func pasteLevels(_ sender: Any?) { appController.frontController?.pasteLevels() }
+    @MainActor @objc func takeLevelsFromTarget(_ sender: Any?) { appController.frontController?.takeLevelsFromTarget() }
+    @MainActor @objc func takeGeometryFromTarget(_ sender: Any?) {
+        appController.frontController?.takeGeometryFromTarget()
+    }
+    @MainActor @objc func pasteFadeShape(_ sender: Any?) { appController.frontController?.pasteFadeShape() }
+    @MainActor @objc func revertFade(_ sender: Any?) { appController.frontController?.revertFade() }
     @MainActor @objc func selectNextInspectorTab(_ sender: Any?) { appController.selectAdjacentInspectorTab(by: 1) }
     @MainActor @objc func selectPreviousInspectorTab(_ sender: Any?) {
         appController.selectAdjacentInspectorTab(by: -1)
@@ -271,7 +303,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
     @MainActor @objc func revealTargetFile(_ sender: Any?) {
         appController.frontController?.keyList.revealSelectedTarget()
     }
+    @MainActor @objc func toggleHighlightRelatedCues(_ sender: Any?) {
+        appController.frontController?.keyList.toggleHighlightRelated()
+    }
+
+    @MainActor @objc func shuffleGroupOrder(_ sender: Any?) {
+        guard let front = appController.frontController, let group = front.keyList.selectedPlaylist else { return }
+        Task { await front.editor.shuffleChildren(of: group.id) }
+    }
+
+    @MainActor @objc func openTargetFileExternally(_ sender: Any?) {
+        appController.frontController?.keyList.openSelectedTargetExternally()
+    }
+
     @MainActor @objc func jumpToTargets(_ sender: Any?) { appController.frontController?.jumpToTargets() }
+    @MainActor @objc func editCueTemplate(_ sender: Any?) { appController.frontController?.editTemplateOfSelectedCue() }
     @MainActor @objc func showAbout(_ sender: Any?) { appController.aboutWindow.showWindow(nil) }
     @MainActor @objc func showPreferences(_ sender: Any?) {
         appController.preferencesWindow.reload()
@@ -361,6 +407,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             return false
         }
         switch item.action {
+        case #selector(toggleHighlightRelatedCues(_:))?:
+            guard let front = appController.frontController else { return false }
+            item.state = front.keyList.highlightRelated ? .on : .off
+            return !front.isShowMode
+        case #selector(shuffleGroupOrder(_:))?:
+            // Shown for a Playlist group only; a group of fewer than two cues has no order to change.
+            let group = appController.frontController?.keyList.selectedPlaylist
+            item.isHidden = group == nil
+            return appController.frontController?.isShowMode != true && (group?.children.count ?? 0) > 1
+        case #selector(openTargetFileExternally(_:))?:
+            // Shown for one Audio or Video cue; off with its file missing.
+            guard let front = appController.frontController else { return false }
+            item.isHidden = !front.keyList.selectedTakesFile
+            return !front.isShowMode && front.keyList.canOpenSelectedTargetExternally
+        case #selector(formatText(_:))?:
+            guard let target = formatTarget, let raw = item.representedObject as? String,
+                let format = TextFormat(rawValue: raw)
+            else { return false }
+            // Paste Style waits for a style copied; notes have no alignment; a Text cue's own style has no
+            // underline, so Underline needs characters selected there.
+            if format == .pasteStyle { return TextStyleBoard.shared.copied != nil }
+            if target is NotesTextView { return format.align == nil }
+            return format != .underline || target.selectedRange().length > 0
+        case #selector(pasteMatchingStyle(_:))?:
+            return appController.frontController?.isShowMode != true && textEditor is NSTextView
         case #selector(clearRecents(_:))?:
             return !appController.openableRecentURLs().isEmpty
         case #selector(enterShowMode(_:))?, #selector(enterEditMode(_:))?:
@@ -388,6 +459,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         case #selector(copyMediaIntoShowFolder(_:))?: return appController.frontController?.canCopyMedia ?? false
         case #selector(pasteLevels(_:))?:
             return textEditor == nil && (appController.frontController?.canPasteLevels ?? false)
+        case #selector(takeLevelsFromTarget(_:))?:
+            return textEditor == nil && (appController.frontController?.canTakeLevelsFromTarget ?? false)
+        case #selector(takeGeometryFromTarget(_:))?:
+            return textEditor == nil && (appController.frontController?.canTakeGeometryFromTarget ?? false)
+        case #selector(pasteFadeShape(_:))?:
+            return textEditor == nil && (appController.frontController?.canPasteFadeShape ?? false)
+        case #selector(revertFade(_:))?:
+            return textEditor == nil && (appController.frontController?.canRevertFade ?? false)
         case #selector(selectNextInspectorTab(_:))?, #selector(selectPreviousInspectorTab(_:))?:
             // Cmd-Left / Right move the insertion point of a text field being edited.
             guard let front = appController.frontController else { return false }
@@ -405,6 +484,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
             item.state = store.liveFadePreview ? .on : .off
             return store.connectionState == .connected
         case #selector(findMissingFiles(_:))?: return appController.frontController?.canFindMissingFiles ?? false
+        case #selector(editCueTemplate(_:))?:
+            // Names the selected cue's type; off in Show Mode, where templates cannot be edited.
+            let kind = appController.frontController?.selectedTemplateKind
+            item.title =
+                kind.map { String(format: loc("menu.tools.editTemplate"), loc($0.titleKey)) }
+                ?? loc("menu.tools.editTemplate.none")
+            return canEditFront && kind != nil
         case #selector(closeAllWorkspaces(_:))?: return !appController.allWindows.isEmpty
         case #selector(showFind(_:))?, #selector(findNextCue(_:))?, #selector(findPreviousCue(_:))?:
             return canEditFront  // off in Show Mode, as in QLab
@@ -450,6 +536,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
                 MainMenu.fillRecent(menu, self.appController.openableRecentURLs())
             }
             MainMenu.fillRecent(menu, appController.existingRecentURLs())
+            return
+        }
+        // The new-cue items follow the front workspace's Toolbox order and its number keys.
+        if menu.title == NSLocalizedString("menu.cues", comment: "") {
+            let order = appController.frontController?.store.toolboxOrder ?? ToolboxOrder.defaultOrder
+            MainMenu.arrangeCuesMenu(menu, order: order)
             return
         }
         // Show Mode (SM-01): the editing items go dark in the front window's Show Mode.

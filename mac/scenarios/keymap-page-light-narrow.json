@@ -1,5 +1,5 @@
 {
-  "about": "The Keys page at the settings window's least size, light, with Up refused beside a field, and Cmd-S taken by Stop Selected (a menu command's key is allowed, as in QLab).",
+  "about": "The Keys page at the settings window's least size, light, with Up refused beside a field, and Cmd-S taken by Panic Selected (a menu command's key is allowed, as in QLab).",
   "show": "Demo",
   "appearance": "light",
   "steps": [
@@ -13,7 +13,7 @@
     {"click": "settings-keys-edit_name"},
     {"key": "delete"},
     {"shot": "delete-refused-in-cue-editing-column"},
-    {"click": "settings-keys-stop_selected"},
+    {"click": "settings-keys-panic_selected"},
     {"key": "s", "modifiers": ["command"]},
     {"shot": "menu-key-taken"}
   ]

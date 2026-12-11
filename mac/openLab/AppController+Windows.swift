@@ -35,6 +35,12 @@ extension AppController {
             wc.showElsewhere = { [weak self, weak wc] in
                 self?.controllers.values.contains { $0 !== wc && $0.isShowMode } ?? false
             }
+            wc.otherWorkspaces = { [weak self, weak wc] in
+                guard let self else { return [] }
+                return self.allWindows.filter { $0 !== wc }.map {
+                    SettingsSource(name: $0.workspaceName, store: $0.store)
+                }
+            }
             controllers[ObjectIdentifier(store)] = wc
             // The edited dot follows the store's own document state: the engine's workspace list can
             // publish before this window exists (a recovered autosave arrives dirty), and the list

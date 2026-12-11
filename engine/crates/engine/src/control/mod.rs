@@ -516,6 +516,9 @@ struct Engine {
     watch_batches: Vec<WatchBatch>,
     /// PB-10: Network cues of every doc send nothing (runtime state, never saved).
     net_disabled: Arc<AtomicBool>,
+    /// The Timecode output override: Timecode cues keep running but their LTC is silent
+    /// (runtime state, never saved).
+    timecode_disabled: AtomicBool,
     /// Host look-up threads alive, every doc's (at most `netout::MAX_LOOKUPS`).
     lookups: LookupThreads,
     /// Where workers answer (each new doc's network output gets a clone).
@@ -657,6 +660,11 @@ struct Doc {
     /// Since when (UTC second) the local time has been unknown, and whether the operator was
     /// told; `None` while it is known.
     wall_clock_unknown: Option<(i64, bool)>,
+    /// The OSC capture wait under way (`set_osc_capture`), by its number; never saved.
+    osc_capture: Option<u64>,
+    /// The number the last capture wait got: each new one gets the next, so the OSC task tells
+    /// a new wait from one it already filled.
+    osc_capture_serial: u64,
 }
 
 /// Counters already reported, so each increase is reported once.
@@ -871,6 +879,7 @@ impl Control {
             watch,
             watch_batches: Vec::new(),
             net_disabled: Arc::new(AtomicBool::new(false)),
+            timecode_disabled: AtomicBool::new(false),
             lookups: LookupThreads::default(),
             inbox,
             stages: stages::Stages::default(),
@@ -1132,6 +1141,11 @@ impl Engine {
         self.net_disabled.load(Ordering::SeqCst)
     }
 
+    /// Whether the Timecode output override is on.
+    fn timecode_disabled(&self) -> bool {
+        self.timecode_disabled.load(Ordering::SeqCst)
+    }
+
     /// A message for the show log and every client's `log`.
     fn log(&mut self, level: LogLevel, message: String) {
         self.log_kind(LogKind::Engine, level, message);
@@ -1369,6 +1383,8 @@ impl Doc {
             underruns: std::collections::HashMap::new(),
             wall_clock: openlab_core::WallClockWatch::new(),
             wall_clock_unknown: None,
+            osc_capture: None,
+            osc_capture_serial: 0,
         }
     }
 
@@ -1392,6 +1408,7 @@ impl Doc {
             redo_name: self.history.redo_name(),
             show_mode: self.show_mode,
             live_fade_preview: self.model.engine().live_fade_preview(),
+            osc_capture: self.osc_capture,
         }
     }
 
@@ -1608,10 +1625,9 @@ fn request_name(r: &Request) -> &'static str {
         Request::CopyMedia => "copy_media",
         Request::ListDevices => "list_devices",
         Request::SetOutputDevice { .. } => "set_output_device",
-        Request::BackupKeep => "backup_keep",
-        Request::SetBackupKeep { .. } => "set_backup_keep",
+        Request::Preferences => "preferences",
+        Request::SetPreferences { .. } => "set_preferences",
         Request::OscState => "osc_state",
-        Request::SetOscPort { .. } => "set_osc_port",
         Request::SetStandBack { .. } => "set_stand_back",
         Request::SetBufferSize { .. } => "set_buffer_size",
         Request::PreshowCheck => "preshow_check",
@@ -1619,7 +1635,9 @@ fn request_name(r: &Request) -> &'static str {
         Request::SequenceSpan { .. } => "sequence_span",
         Request::SetShowMode { .. } => "set_show_mode",
         Request::SetLiveFadePreview { .. } => "set_live_fade_preview",
+        Request::SetOscCapture { .. } => "set_osc_capture",
         Request::SetPatchMapping { .. } => "set_patch_mapping",
+        Request::StorePatchMapping { .. } => "store_patch_mapping",
         Request::LogTail { .. } => "log_tail",
         Request::SetOutputOverrides { .. } => "set_output_overrides",
         Request::Snapshot => "snapshot",
@@ -1627,6 +1645,7 @@ fn request_name(r: &Request) -> &'static str {
         Request::ListDisplays => "list_displays",
         Request::ListRouteDisplays => "list_route_displays",
         Request::SetRouteDisplay { .. } => "set_route_display",
+        Request::StoreRouteDisplay { .. } => "store_route_display",
         Request::SetStageMonitor { .. } => "set_stage_monitor",
         Request::SetRouteGuides { .. } => "set_route_guides",
         Request::SetRegionGrids { .. } => "set_region_grids",
@@ -1829,25 +1848,34 @@ mod tests {
             settings: openlab_core::WorkspaceSettings {
                 min_go_interval: 0.0,
                 panic_duration: 1.0,
-                autosave_interval: 30.0,
                 osc_access: openlab_core::OscAccess::default(),
                 output_max_db: 12.0,
                 output_min_db: -60.0,
                 hotkeys: openlab_core::TransportHotkeys::default(),
+                osc_controls: Default::default(),
                 auto_number_increment: 1.0,
                 new_cues_auto_load: false,
                 auto_number_new_cues: true,
                 lock_playhead: true,
                 go_needs_key_up: false,
+                autosave: true,
+                backup_automatically: true,
+                backup_before_saving: true,
+                rotate_backups: true,
+                osc_port: 53000,
+                osc_text_port: 53535,
+                active_cues_newest_top: false,
                 osc_enabled: true,
                 copy_media_on_add: true,
                 log_osc_in: false,
                 log_osc_out: false,
                 cue_list_row_size: Default::default(),
+                toolbox_order: Vec::new(),
                 open_cue: None,
                 open_cue_on: false,
                 close_cue: None,
                 close_cue_on: false,
+                cue_templates: Default::default(),
             },
             patches: vec![],
             network_patches: vec![],
@@ -1863,6 +1891,7 @@ mod tests {
                     number: None,
                     name: String::new(),
                     notes: String::new(),
+                    notes_runs: Vec::new(),
                     color: openlab_core::CueColor::None,
                     second_color: openlab_core::CueColor::None,
                     flagged: false,

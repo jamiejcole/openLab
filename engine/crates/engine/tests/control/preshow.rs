@@ -56,6 +56,7 @@ fn network_cue(n: u128, destination: NetworkPatchId) -> Cue {
             destination,
             address: "/go".into(),
             args: vec![],
+            send: Default::default(),
         },
     )
 }
@@ -68,6 +69,7 @@ fn fade_to(n: u128, target: u128) -> Cue {
             duration: 1.0,
             curve: openlab_core::FadeCueCurve::like(FadeCurve::Linear),
             levels: FadeLevels {
+                gangs: Box::default(),
                 master_db: Some(-6.0),
                 output_db: vec![],
                 crosspoints: vec![],

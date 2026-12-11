@@ -237,12 +237,29 @@ extension WorkspaceSettingsWindowController {
         oscPortStatus.setAX("settings-osc-port-status")
         oscPortStatus.font = .systemFont(ofSize: 11)
         oscPortStatus.preferredMaxLayoutWidth = 420
+        oscTextPortField.setAX("settings-osc-text-port", label: loc("settings.osc.textPort"))
+        oscTextPortField.alignment = .right
+        oscTextPortField.delegate = self
+        // The port in force; an engine with no app-wide plain-text port (a test engine) reports none
+        // for a workspace on it, and the setting is shown.
+        oscTextPortField.engineText = { [model] in
+            if let port = model.oscTextListening?.port { return String(port) }
+            return model.store.model?.settings["osc_text_port"]?.doubleValue.map { String(Int($0)) }
+        }
+        oscTextPortField.send = { [model] in await model.setOscTextPort($0) }
+        oscTextPortField.widthAnchor.constraint(equalToConstant: 70).isActive = true
+        oscTextPortStatus.setAX("settings-osc-text-port-status")
+        oscTextPortStatus.font = .systemFont(ofSize: 11)
+        oscTextPortStatus.preferredMaxLayoutWidth = 420
         oscAddressesLabel.setAX("settings-osc-addresses")
         oscAddressesLabel.font = .systemFont(ofSize: 11)
         oscAddressesLabel.textColor = .secondaryLabelColor
         oscAddressesLabel.preferredMaxLayoutWidth = 420
         let portRow = row(loc("settings.osc.port"), oscPortField, nil)
-        let block = NSStackView(views: [oscEnabledCheck, portRow, oscPortStatus, oscAddressesLabel])
+        let textPortRow = row(loc("settings.osc.textPort"), oscTextPortField, nil)
+        let block = NSStackView(views: [
+            oscEnabledCheck, portRow, oscPortStatus, textPortRow, oscTextPortStatus, oscAddressesLabel,
+        ])
         block.orientation = .vertical
         block.alignment = .leading
         block.spacing = 6
@@ -267,12 +284,28 @@ extension WorkspaceSettingsWindowController {
             oscPortStatus.stringValue = String(format: loc("settings.osc.open"), Int(state.port))
             oscPortStatus.textColor = .systemGreen
         case let state?:
-            let reason = state.error ?? ""
+            let reason = FailureText.osReason(state.error ?? "")
             oscPortStatus.stringValue =
                 state.open
                 ? String(format: loc("settings.osc.stayedOpen"), Int(state.port), reason)
                 : String(format: loc("settings.osc.notOpen"), Int(state.port), reason)
             oscPortStatus.textColor = .systemRed
+        }
+        let text = model.oscTextListening
+        oscTextPortField.allow(enabled: listening != nil)
+        show(oscTextPortField)
+        switch text {
+        case nil:
+            // No OSC, or an engine without the app-wide plain-text port: nothing to say.
+            oscTextPortStatus.stringValue = listening == nil ? loc("settings.osc.noOsc") : ""
+            oscTextPortStatus.textColor = .secondaryLabelColor
+        case let state? where state.open:
+            oscTextPortStatus.stringValue = String(format: loc("settings.osc.textOpen"), Int(state.port))
+            oscTextPortStatus.textColor = on == false ? .systemOrange : .systemGreen
+        case let state?:
+            let reason = FailureText.osReason(state.error ?? "")
+            oscTextPortStatus.stringValue = String(format: loc("settings.osc.textNotOpen"), Int(state.port), reason)
+            oscTextPortStatus.textColor = .systemRed
         }
         let addresses = model.addresses
         if addresses.isEmpty {

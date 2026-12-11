@@ -331,13 +331,7 @@ fn build(specs: &[Spec]) -> Vec<Cue> {
                 children: vec![],
             },
             5 => CueKind::Start { target },
-            6 => CueKind::Stop {
-                target,
-                fade_out: FadeSpec {
-                    duration: f64::from(s.pre) * 0.3,
-                    curve: FadeCurve::Linear,
-                },
-            },
+            6 => CueKind::Stop { target },
             7 => CueKind::Pause { target },
             8 => CueKind::Load {
                 target,
@@ -354,10 +348,7 @@ fn build(specs: &[Spec]) -> Vec<Cue> {
                 stop_target_when_slice_ends: s.armed,
                 devamp_mode: DevampMode::CurrentSlice,
             },
-            11 => CueKind::GoTo {
-                target,
-                then_go: s.flag,
-            },
+            11 => CueKind::GoTo { target },
             12 if s.flag => CueKind::Arm { target },
             12 => CueKind::Disarm { target },
             // A Target cue: its new target picked as the target is (CT-18).
@@ -370,6 +361,7 @@ fn build(specs: &[Spec]) -> Vec<Cue> {
                 duration: f64::from(s.post) * 0.6,
                 curve: FadeCueCurve::like(FadeCurve::SCurve),
                 levels: FadeLevels {
+                    gangs: Box::default(),
                     master_db: Some(f64::from(s.group_mode) * -10.0),
                     output_db: vec![Some(-3.0), None, Some(-6.0)],
                     crosspoints: vec![FadeCrosspoint {
@@ -418,6 +410,7 @@ fn build(specs: &[Spec]) -> Vec<Cue> {
                     duration: f64::from(s.post) * 0.3,
                     curve: FadeCueCurve::like(FadeCurve::EqualPower),
                     levels: FadeLevels {
+                        gangs: Box::default(),
                         master_db: Some(-20.0),
                         output_db: vec![],
                         crosspoints: vec![],
@@ -432,10 +425,6 @@ fn build(specs: &[Spec]) -> Vec<Cue> {
                 },
                 29 | 40 => CueKind::Stop {
                     target: Some(cue_id(sound)),
-                    fade_out: FadeSpec {
-                        duration: f64::from(s.pre) * 0.2,
-                        curve: FadeCurve::SCurve,
-                    },
                 },
                 _ => CueKind::Pause {
                     target: Some(cue_id(sound)),
@@ -3274,8 +3263,7 @@ impl Run {
             });
             let state = self.engine.state(cue);
             // A GO that double-GO protection (or the chain limit) ignored never reached the cue.
-            // Only the operator's GO: a GoTo-and-GO the trigger itself set off may be ignored too
-            // (its playhead on a skipped cue with nothing after it) after the cue did act.
+            // Only the operator's GO counts.
             // The operator's GO was ignored when its GoIgnored comes before the cue changed.
             let ignored_at = actions
                 .iter()
@@ -3752,6 +3740,7 @@ proptest! {
                 curve: FadeCueCurve::like(FadeCurve::Linear),
                 // A level to fade: one with none is broken (`nothing_to_fade`).
                 levels: FadeLevels {
+                    gangs: Box::default(),
                     master_db: Some(-6.0),
                     output_db: vec![],
                     crosspoints: vec![],

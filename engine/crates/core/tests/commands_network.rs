@@ -30,6 +30,7 @@ fn network_cue(n: u128) -> Cue {
         destination: net_id(1),
         address: "/go".into(),
         args: vec![OscArg::Int { value: 1 }],
+        send: Default::default(),
     };
     c
 }
@@ -53,6 +54,7 @@ fn network(ws: &Workspace) -> (NetworkPatchId, String, Vec<OscArg>) {
             destination,
             address,
             args,
+            ..
         } => (*destination, address.clone(), args.clone()),
         other => panic!("{other:?}"),
     }
@@ -336,4 +338,128 @@ fn paste_keeps_a_network_cue_with_no_patch_and_rehomes_one_with_a_missing_patch(
     };
     assert_eq!(dest(&copy[0]), NetworkPatchId(uuid::Uuid::nil()));
     assert_eq!(dest(&copy[1]), net_id(1));
+}
+
+// ----- Duration, fade and rate (QLab 5 manual pp. 366-368) -----
+
+fn send(ws: &Workspace) -> NetworkSend {
+    match &ws.find_cue(cue_id(1)).unwrap().kind {
+        CueKind::Network { send, .. } => (**send).clone(),
+        other => panic!("{other:?}"),
+    }
+}
+
+fn fields(v: serde_json::Value) -> CueProperty {
+    let serde_json::Value::Object(value) = v else {
+        panic!("{v}")
+    };
+    CueProperty::KindFields { value }
+}
+
+#[test]
+fn a_duration_on_a_cue_with_none_makes_it_resend_and_undoes() {
+    let mut w = ws();
+    let mut history = History::new();
+    assert!(send(&w).fade_type == NetworkFadeType::None && !send(&w).is_timed());
+    history
+        .execute(&mut w, set(1, CueProperty::Duration { value: 10.0 }))
+        .unwrap();
+    assert_eq!(send(&w).duration, 10.0);
+    assert!(send(&w).is_timed());
+    assert_eq!(send(&w).fade_type, NetworkFadeType::None);
+    history.undo(&mut w).unwrap();
+    assert_eq!(send(&w).duration, 0.0);
+}
+
+#[test]
+fn the_fade_fields_are_edited_by_kind_fields_and_undo() {
+    let mut w = ws();
+    let before = w.clone();
+    let mut history = History::new();
+    let edit = serde_json::json!({
+        "fade_type": "fade_2d", "fps": 120, "number_type": "integers",
+        "fade_from": -5.0, "fade_to": 5.0, "fade_from_y": 1.0, "fade_to_y": 2.0,
+        "fade_curve": {"type": "custom", "parameter": 1.0, "points": [{"t": 0.5, "v": 0.2}]}
+    });
+    history.execute(&mut w, set(1, fields(edit))).unwrap();
+    let s = send(&w);
+    assert_eq!(s.fade_type, NetworkFadeType::Fade2d);
+    assert_eq!((s.fps, s.number_type), (120, NetworkNumberType::Integers));
+    assert_eq!(
+        (s.fade_from, s.fade_to, s.fade_from_y, s.fade_to_y),
+        (-5.0, 5.0, 1.0, 2.0)
+    );
+    assert_eq!(s.fade_curve.points.len(), 1);
+    history.undo(&mut w).unwrap();
+    assert_eq!(w, before);
+}
+
+#[test]
+fn a_value_out_of_range_is_refused_with_its_range_and_changes_nothing() {
+    let mut w = ws();
+    let before = w.clone();
+    let bad_curve = serde_json::json!({
+        "fade_curve": {"type": "custom", "parameter": 1.0, "points": [{"t": 2.0, "v": 0.5}]}
+    });
+    for (edit, words) in [
+        (serde_json::json!({"fps": 0}), "1 to 120"),
+        (serde_json::json!({"fps": 121}), "1 to 120"),
+        (serde_json::json!({"fade_from": 2e9}), "1,000,000,000"),
+        (serde_json::json!({"fade_to_y": -2e9}), "1,000,000,000"),
+        (bad_curve, "curve"),
+    ] {
+        let refused = w.apply(set(1, fields(edit.clone())));
+        assert!(
+            matches!(&refused, Err(e) if e.to_string().contains(words)),
+            "{edit}: {refused:?}"
+        );
+        assert_eq!(w, before);
+    }
+    for value in [-1.0, f64::NAN, 24.0 * 3600.0 + 1.0] {
+        assert!(
+            w.apply(set(1, CueProperty::Duration { value })).is_err(),
+            "{value}"
+        );
+        assert_eq!(w, before);
+    }
+}
+
+#[test]
+fn a_loaded_value_out_of_range_is_put_in_range_with_a_warning_naming_it() {
+    let mut w = ws();
+    if let CueKind::Network { send, .. } = &mut w.cue_lists[0].cues[0].kind {
+        send.duration = 5.0;
+    }
+    let text = save_show(&w)
+        .unwrap()
+        .replace("\"fps\": 30", "\"fps\": 500")
+        .replace("\"fade_to\": 1.0", "\"fade_to\": 1e12")
+        .replace("\"duration\": 5.0", "\"duration\": -3.0");
+    let loaded = load_show(&text).unwrap();
+    let s = send(&loaded.workspace);
+    assert_eq!(
+        (s.fps, s.fade_to, s.duration),
+        (MAX_SEND_RATE, MAX_FADE_VALUE, 0.0)
+    );
+    let named: Vec<String> = loaded.warnings.iter().map(|w| format!("{w:?}")).collect();
+    for f in ["\"fps\"", "\"fade_to\"", "\"duration\""] {
+        assert!(named.iter().any(|w| w.contains(f)), "{f}: {named:?}");
+    }
+}
+
+#[test]
+fn duration_fade_and_curve_survive_save_and_load() {
+    let mut w = ws();
+    if let CueKind::Network { send, .. } = &mut w.cue_lists[0].cues[0].kind {
+        send.duration = 3.5;
+        send.fade_type = NetworkFadeType::Fade1d;
+        send.fps = 7;
+        send.number_type = NetworkNumberType::Integers;
+        send.fade_from = -2.0;
+        send.fade_to = 9.0;
+        send.fade_curve.points = vec![CurvePoint { t: 0.25, v: 0.75 }];
+    }
+    let loaded = load_show(&save_show(&w).unwrap()).unwrap();
+    assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
+    assert_eq!(send(&loaded.workspace), send(&w));
 }

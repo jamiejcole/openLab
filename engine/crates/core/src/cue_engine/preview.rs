@@ -89,6 +89,7 @@ impl CueEngine {
                 destination,
                 address,
                 args,
+                send,
             } => {
                 // As the cue's action would: a disarmed cue sends nothing. Only the cue's own
                 // flag counts, the same check its action makes.
@@ -98,12 +99,14 @@ impl CueEngine {
                 if self.refuses(cue, cx) {
                     return cx.warn(EngineWarning::CueBroken { cue });
                 }
+                // One message, also for a cue with a duration: its first.
+                let (address, args) = send.single_message(address, args);
                 let action = Action::SendOsc {
                     cue,
                     at: cx.now,
                     destination: *destination,
-                    address: address.clone(),
-                    args: args.clone(),
+                    address,
+                    args,
                 };
                 return cx.out.push(action);
             }

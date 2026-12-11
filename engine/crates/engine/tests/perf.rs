@@ -128,6 +128,7 @@ fn scaled_workspace(k: u128) -> openlab_core::Workspace {
                 duration: 2.0,
                 curve: openlab_core::FadeCueCurve::like(FadeCurve::EqualPower),
                 levels: FadeLevels {
+                    gangs: Box::default(),
                     master_db: Some(-12.0),
                     output_db: vec![],
                     crosspoints: vec![],
@@ -259,6 +260,7 @@ fn edits(ws: &openlab_core::Workspace) -> Vec<(&'static str, Command)> {
                 id: leaf,
                 property: CueProperty::Notes {
                     value: "edited".into(),
+                    runs: Vec::new(),
                 },
             },
         ),

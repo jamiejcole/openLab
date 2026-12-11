@@ -96,6 +96,7 @@ impl Control {
                     redo_name: None,
                     show_mode: false,
                     live_fade_preview: false,
+                    osc_capture: None,
                 },
                 workspace: self.none.ws.clone(),
                 cue_states: Vec::new(),
@@ -169,6 +170,11 @@ impl Control {
     /// PB-10: whether the network output override is on (one flag for every doc).
     pub fn network_output_disabled(&self) -> bool {
         self.eng.network_disabled()
+    }
+
+    /// Whether the Timecode output override is on.
+    pub fn timecode_output_disabled(&self) -> bool {
+        self.eng.timecode_disabled()
     }
 
     /// The first open doc's workspace.

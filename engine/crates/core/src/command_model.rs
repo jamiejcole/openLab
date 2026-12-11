@@ -58,14 +58,10 @@ pub(crate) fn no_change() -> Inverse {
 #[serde(rename_all = "snake_case")]
 pub enum TransportKey {
     Go,
-    StopAll,
     PauseAll,
     ResumeAll,
     LoadSelected,
     PauseResumeSelected,
-    StartSelected,
-    StopSelected,
-    ResetSelected,
     PreviewSelected,
     PanicSelected,
     EditNumber,
@@ -92,10 +88,6 @@ pub enum WorkspaceSetting {
     PanicDuration {
         value: f64,
     },
-    /// Autosave period (NFR-05), 5 s to 1 h.
-    AutosaveInterval {
-        value: f64,
-    },
     /// Highest level any fader may hold (PB-11), -30 to +12 dB. Applied to a client by
     /// [`Command::prepare`], which puts the levels above the new maximum at it first.
     OutputMaxDb {
@@ -115,6 +107,12 @@ pub enum WorkspaceSetting {
     Hotkeys {
         #[serde(deserialize_with = "strict_hotkeys")]
         value: Box<TransportHotkeys>,
+    },
+    /// One workspace action's custom OSC address (`null`: none). A new address must pass
+    /// [`crate::check_osc_control`].
+    OscControl {
+        action: crate::OscControlAction,
+        address: Option<String>,
     },
     AutoNumberIncrement {
         value: f64,
@@ -139,6 +137,34 @@ pub enum WorkspaceSetting {
     OscEnabled {
         value: bool,
     },
+    /// Whether this workspace is autosaved.
+    Autosave {
+        value: bool,
+    },
+    /// Whether an autosave of a saved workspace also leaves a backup.
+    BackupAutomatically {
+        value: bool,
+    },
+    /// Whether a save first backs up the file it replaces.
+    BackupBeforeSaving {
+        value: bool,
+    },
+    /// Whether making a backup thins the backups folder.
+    RotateBackups {
+        value: bool,
+    },
+    /// The port this workspace listens on for OSC, 1 to 65535.
+    OscPort {
+        value: u16,
+    },
+    /// The UDP port this workspace takes plain text on, 1 to 65535, not its OSC port.
+    OscTextPort {
+        value: u16,
+    },
+    /// Whether the Active Cues tab lists the newest cue at the top.
+    ActiveCuesNewestTop {
+        value: bool,
+    },
     /// Whether files set as cue targets are copied into the show folder.
     CopyMediaOnAdd {
         value: bool,
@@ -154,6 +180,10 @@ pub enum WorkspaceSetting {
     /// How large a cue list's rows are drawn (QLab 5, Display).
     CueListRowSize {
         value: RowSize,
+    },
+    /// The order of the app's Toolbox rows: cue type names, none twice; empty is the default order.
+    ToolboxOrder {
+        value: Vec<String>,
     },
     /// The open-cue row: whether it is ticked and the cue it names (kept while unticked). A
     /// ticked row needs a cue; a cue set or ticked here must exist.
@@ -178,8 +208,6 @@ struct StrictHotkeys {
     #[serde(deserialize_with = "required")]
     go: Option<Hotkey>,
     #[serde(deserialize_with = "required")]
-    stop_all: Option<Hotkey>,
-    #[serde(deserialize_with = "required")]
     pause_all: Option<Hotkey>,
     #[serde(deserialize_with = "required")]
     resume_all: Option<Hotkey>,
@@ -187,12 +215,6 @@ struct StrictHotkeys {
     load_selected: Option<Hotkey>,
     #[serde(deserialize_with = "required")]
     pause_resume_selected: Option<Hotkey>,
-    #[serde(deserialize_with = "required")]
-    start_selected: Option<Hotkey>,
-    #[serde(deserialize_with = "required")]
-    stop_selected: Option<Hotkey>,
-    #[serde(deserialize_with = "required")]
-    reset_selected: Option<Hotkey>,
     #[serde(deserialize_with = "required")]
     preview_selected: Option<Hotkey>,
     #[serde(deserialize_with = "required")]
@@ -231,14 +253,10 @@ fn strict_hotkeys<'de, D: serde::Deserializer<'de>>(
     let w = StrictHotkeys::deserialize(d)?;
     Ok(Box::new(TransportHotkeys {
         go: w.go,
-        stop_all: w.stop_all,
         pause_all: w.pause_all,
         resume_all: w.resume_all,
         load_selected: w.load_selected,
         pause_resume_selected: w.pause_resume_selected,
-        start_selected: w.start_selected,
-        stop_selected: w.stop_selected,
-        reset_selected: w.reset_selected,
         preview_selected: w.preview_selected,
         panic_selected: w.panic_selected,
         edit_number: w.edit_number,
@@ -264,9 +282,6 @@ impl WorkspaceSetting {
             Self::PanicDuration { .. } => Self::PanicDuration {
                 value: s.panic_duration,
             },
-            Self::AutosaveInterval { .. } => Self::AutosaveInterval {
-                value: s.autosave_interval,
-            },
             Self::OutputMaxDb { .. } => Self::OutputMaxDb {
                 value: s.output_max_db,
             },
@@ -279,6 +294,10 @@ impl WorkspaceSetting {
             },
             Self::Hotkeys { .. } => Self::Hotkeys {
                 value: Box::new(s.hotkeys.clone()),
+            },
+            Self::OscControl { action, .. } => Self::OscControl {
+                action: *action,
+                address: s.osc_controls.get(*action).map(str::to_owned),
             },
             Self::AutoNumberIncrement { .. } => Self::AutoNumberIncrement {
                 value: s.auto_number_increment,
@@ -298,6 +317,23 @@ impl WorkspaceSetting {
             Self::OscEnabled { .. } => Self::OscEnabled {
                 value: s.osc_enabled,
             },
+            Self::Autosave { .. } => Self::Autosave { value: s.autosave },
+            Self::BackupAutomatically { .. } => Self::BackupAutomatically {
+                value: s.backup_automatically,
+            },
+            Self::BackupBeforeSaving { .. } => Self::BackupBeforeSaving {
+                value: s.backup_before_saving,
+            },
+            Self::RotateBackups { .. } => Self::RotateBackups {
+                value: s.rotate_backups,
+            },
+            Self::OscPort { .. } => Self::OscPort { value: s.osc_port },
+            Self::OscTextPort { .. } => Self::OscTextPort {
+                value: s.osc_text_port,
+            },
+            Self::ActiveCuesNewestTop { .. } => Self::ActiveCuesNewestTop {
+                value: s.active_cues_newest_top,
+            },
             Self::CopyMediaOnAdd { .. } => Self::CopyMediaOnAdd {
                 value: s.copy_media_on_add,
             },
@@ -309,6 +345,9 @@ impl WorkspaceSetting {
             },
             Self::CueListRowSize { .. } => Self::CueListRowSize {
                 value: s.cue_list_row_size,
+            },
+            Self::ToolboxOrder { .. } => Self::ToolboxOrder {
+                value: s.toolbox_order.clone(),
             },
             Self::OpenCue { .. } => Self::OpenCue {
                 on: s.open_cue_on,
@@ -325,21 +364,31 @@ impl WorkspaceSetting {
         match self {
             Self::MinGoInterval { value } => s.min_go_interval = *value,
             Self::PanicDuration { value } => s.panic_duration = *value,
-            Self::AutosaveInterval { value } => s.autosave_interval = *value,
             Self::OutputMaxDb { value } => s.output_max_db = *value,
             Self::OutputMinDb { value } => s.output_min_db = *value,
             Self::Hotkey { key, value } => hotkey_slot_mut(s, *key).clone_from(value),
             Self::Hotkeys { value } => s.hotkeys.clone_from(&**value),
+            Self::OscControl { action, address } => {
+                s.osc_controls.slot_mut(*action).clone_from(address);
+            }
             Self::AutoNumberIncrement { value } => s.auto_number_increment = *value,
             Self::NewCuesAutoLoad { value } => s.new_cues_auto_load = *value,
             Self::AutoNumberNewCues { value } => s.auto_number_new_cues = *value,
             Self::LockPlayhead { value } => s.lock_playhead = *value,
             Self::GoNeedsKeyUp { value } => s.go_needs_key_up = *value,
             Self::OscEnabled { value } => s.osc_enabled = *value,
+            Self::Autosave { value } => s.autosave = *value,
+            Self::BackupAutomatically { value } => s.backup_automatically = *value,
+            Self::BackupBeforeSaving { value } => s.backup_before_saving = *value,
+            Self::RotateBackups { value } => s.rotate_backups = *value,
+            Self::OscPort { value } => s.osc_port = *value,
+            Self::OscTextPort { value } => s.osc_text_port = *value,
+            Self::ActiveCuesNewestTop { value } => s.active_cues_newest_top = *value,
             Self::CopyMediaOnAdd { value } => s.copy_media_on_add = *value,
             Self::LogOscIn { value } => s.log_osc_in = *value,
             Self::LogOscOut { value } => s.log_osc_out = *value,
             Self::CueListRowSize { value } => s.cue_list_row_size = *value,
+            Self::ToolboxOrder { value } => s.toolbox_order.clone_from(value),
             Self::OpenCue { on, cue } => (s.open_cue_on, s.open_cue) = (*on, *cue),
             Self::CloseCue { on, cue } => (s.close_cue_on, s.close_cue) = (*on, *cue),
         }
@@ -349,6 +398,7 @@ impl WorkspaceSetting {
     fn same_slot(&self, other: &Self) -> bool {
         match (self, other) {
             (Self::Hotkey { key: a, .. }, Self::Hotkey { key: b, .. }) => a == b,
+            (Self::OscControl { action: a, .. }, Self::OscControl { action: b, .. }) => a == b,
             _ => std::mem::discriminant(self) == std::mem::discriminant(other),
         }
     }
@@ -358,14 +408,10 @@ impl WorkspaceSetting {
 fn key_name(key: TransportKey) -> &'static str {
     match key {
         TransportKey::Go => "go",
-        TransportKey::StopAll => "stop_all",
         TransportKey::PauseAll => "pause_all",
         TransportKey::ResumeAll => "resume_all",
         TransportKey::LoadSelected => "load_selected",
         TransportKey::PauseResumeSelected => "pause_resume_selected",
-        TransportKey::StartSelected => "start_selected",
-        TransportKey::StopSelected => "stop_selected",
-        TransportKey::ResetSelected => "reset_selected",
         TransportKey::PreviewSelected => "preview_selected",
         TransportKey::PanicSelected => "panic_selected",
         TransportKey::EditNumber => "edit_number",
@@ -385,14 +431,10 @@ fn hotkey_slot(s: &WorkspaceSettings, key: TransportKey) -> &Option<Hotkey> {
     let keys = &s.hotkeys;
     match key {
         TransportKey::Go => &keys.go,
-        TransportKey::StopAll => &keys.stop_all,
         TransportKey::PauseAll => &keys.pause_all,
         TransportKey::ResumeAll => &keys.resume_all,
         TransportKey::LoadSelected => &keys.load_selected,
         TransportKey::PauseResumeSelected => &keys.pause_resume_selected,
-        TransportKey::StartSelected => &keys.start_selected,
-        TransportKey::StopSelected => &keys.stop_selected,
-        TransportKey::ResetSelected => &keys.reset_selected,
         TransportKey::PreviewSelected => &keys.preview_selected,
         TransportKey::PanicSelected => &keys.panic_selected,
         TransportKey::EditNumber => &keys.edit_number,
@@ -412,14 +454,10 @@ fn hotkey_slot_mut(s: &mut WorkspaceSettings, key: TransportKey) -> &mut Option<
     let keys = &mut s.hotkeys;
     match key {
         TransportKey::Go => &mut keys.go,
-        TransportKey::StopAll => &mut keys.stop_all,
         TransportKey::PauseAll => &mut keys.pause_all,
         TransportKey::ResumeAll => &mut keys.resume_all,
         TransportKey::LoadSelected => &mut keys.load_selected,
         TransportKey::PauseResumeSelected => &mut keys.pause_resume_selected,
-        TransportKey::StartSelected => &mut keys.start_selected,
-        TransportKey::StopSelected => &mut keys.stop_selected,
-        TransportKey::ResetSelected => &mut keys.reset_selected,
         TransportKey::PreviewSelected => &mut keys.preview_selected,
         TransportKey::PanicSelected => &mut keys.panic_selected,
         TransportKey::EditNumber => &mut keys.edit_number,
@@ -516,6 +554,18 @@ fn set_setting(
     setting: &WorkspaceSetting,
     restoring: bool,
 ) -> Result<Inverse, CommandError> {
+    // Judged before the load rules below, which would only say the address is removed.
+    if let (
+        false,
+        WorkspaceSetting::OscControl {
+            action,
+            address: Some(address),
+        },
+    ) = (restoring, setting)
+    {
+        crate::check_osc_control(&ws.settings.osc_controls, *action, address)
+            .map_err(|reason| CommandError::OscAddressRefused { reason })?;
+    }
     let old = setting.current(&ws.settings);
     let mut candidate = ws.settings.clone();
     setting.write(&mut candidate);
@@ -2132,6 +2182,8 @@ impl Command {
                 a == b
             }
             (Self::RenameWorkspace { .. }, Self::RenameWorkspace { .. }) => true,
+            // Each sets a whole template, so the older one alone undoes both.
+            (Self::SetCueTemplate { kind: a, .. }, Self::SetCueTemplate { kind: b, .. }) => a == b,
             (Self::MoveCue { id: a, .. }, Self::MoveCue { id: b, .. }) => a == b,
             (Self::MovePatch { id: a, .. }, Self::MovePatch { id: b, .. }) => a == b,
             (Self::MoveNetworkPatch { id: a, .. }, Self::MoveNetworkPatch { id: b, .. }) => a == b,

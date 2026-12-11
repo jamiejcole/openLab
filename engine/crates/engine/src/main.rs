@@ -25,7 +25,7 @@ const USAGE: &str = "usage: openlab-engine [--version] [--open SHOW_FILE]... \
 #[cfg(feature = "test-support")]
 const USAGE: &str = "usage: openlab-engine [--version] [--open SHOW_FILE]... \
 [--app-support DIR] [--watch-stdin] [--relaunch-app BUNDLE_ID] \
-[--virtual-device stepped|realtime] [--virtual-displays ID:WxH,...]";
+[--virtual-device stepped|realtime] [--virtual-displays ID:WxH,...] [--virtual-osc]";
 
 /// The exit status of a usage error (the convention of `getopt` tools: 2, not 1, which is a
 /// failed run).
@@ -76,6 +76,8 @@ fn mode(args: &[String]) -> Mode {
                     None => return Mode::Usage,
                 }
             }
+            #[cfg(feature = "test-support")]
+            "--virtual-osc" => options.virtual_osc = true,
             #[cfg(feature = "test-support")]
             "--virtual-displays" => match rest.next() {
                 Some(list) if !list.is_empty() && !list.starts_with('-') => {

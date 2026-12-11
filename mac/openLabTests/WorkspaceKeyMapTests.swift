@@ -17,7 +17,7 @@ final class WorkspaceKeyMapTests: XCTestCase {
     }
 
     func testOneKeyEncodesAsTheFixture() throws {
-        let command = Command.setWorkspaceKey(.stopAll, key("f1"))
+        let command = Command.setWorkspaceKey(.pauseAll, key("f1"))
         let encoded = JSONValue.parse(try command.json.text())
         let fixture = try Fixtures.json("client", "command_set_workspace_setting_hotkey")["command"]
         XCTAssertEqual(encoded, fixture ?? .null)
@@ -45,8 +45,6 @@ final class WorkspaceKeyMapTests: XCTestCase {
         XCTAssertEqual(ws.hotkey(.go)?["key"]?.stringValue, "space")
         XCTAssertEqual(ws.hotkey(.loadSelected)?["key"]?.stringValue, "l")
         XCTAssertEqual(ws.hotkey(.pauseResumeSelected)?["key"]?.stringValue, "p")
-        XCTAssertNil(ws.hotkey(.stopAll), "v5: Esc is panic, Stop All has no key")
-        XCTAssertNil(ws.hotkey(.startSelected))
         XCTAssertNil(ws.settings["hotkeys"]?["playhead_next"], "v6: no Next / Previous Cue key")
         XCTAssertNil(ws.settings["hotkeys"]?["playhead_previous"])
     }
@@ -57,7 +55,7 @@ final class WorkspaceKeyMapTests: XCTestCase {
             settings: .object(["hotkeys": .object(["go": key("space")])]), patches: [], networkPatches: [],
             cueLists: [])
         XCTAssertEqual(ws.hotkey(.go)?["key"]?.stringValue, "space")
-        XCTAssertNil(ws.hotkey(.resetSelected))
+        XCTAssertNil(ws.hotkey(.resumeAll))
         let none = WorkspaceModel(
             id: ModelID("00000000-0000-0000-0000-000000000001"), name: "Old", settings: .null, patches: [],
             networkPatches: [], cueLists: [])
@@ -258,10 +256,10 @@ final class KeyMapPageTests: XCTestCase {
     }
 
     /// Every action QLab's key map lists that openLab has (load last selected, pause/resume selected,
-    /// the edit keys, the target-type key and the rest: all of the engine's 21) has a row that can be
+    /// the edit keys, the target-type key and the rest: all of the engine's 17) has a row that can be
     /// given a key.
     func testEveryActionHasARowThatTakesAKey() async throws {
-        let free = Array("1234567890abghijkmruy")
+        let free = Array("1234567890abghijk")
         XCTAssertEqual(free.count, WorkspaceKey.allCases.count)
         for (action, ch) in zip(WorkspaceKey.allCases, free) {
             let capture = try XCTUnwrap(sc.keyCaptureButtons[action], "\(action) has a Capture button")
@@ -269,6 +267,31 @@ final class KeyMapPageTests: XCTestCase {
             capture.performClick(nil)
             try XCTUnwrap(sc.keyFields[action]).keyDown(with: try key(String(ch), code: 0))
             await assertEventually("\(action) holds \(ch)") { self.stored(action) == String(ch) }
+        }
+    }
+
+    /// Flow: Workspace Settings > Controls > Keyboard has no Stop All, Start Selected, Stop Selected or
+    /// Reset Selected row, and Panic All and Hard Stop All are still there with their keys.
+    func testFlowTheKeyboardPageHasNoRowsForTheRemovedActionsAndKeepsPanicAllAndHardStopAll() throws {
+        var words: [String] = []
+        func walk(_ view: NSView) {
+            if let t = view as? NSTextField { words.append(t.stringValue) }
+            if let b = view as? NSButton { words.append(b.title) }
+            view.subviews.forEach(walk)
+        }
+        walk(try XCTUnwrap(sc.tabs.selectedTabViewItem?.view))
+        for removed in [
+            "menu.transport.stopAll", "menu.transport.startSelected", "menu.transport.stopSelected",
+            "menu.transport.resetSelected",
+        ] {
+            XCTAssertFalse(words.contains(loc(removed)), "\(removed) has no row")
+        }
+        XCTAssertEqual(sc.keyFields.count, WorkspaceKey.allCases.count)
+        for line in [
+            ("settings.keys.escOnce", "settings.keys.panicAll"), ("settings.keys.escTwice", "settings.keys.stopAll"),
+        ] {
+            XCTAssertTrue(words.contains(loc(line.0)), "\(line.0): \(words)")
+            XCTAssertTrue(words.contains(loc(line.1)), "\(line.1)")
         }
     }
 
@@ -369,16 +392,26 @@ final class KeyMapPageTests: XCTestCase {
     }
 
     /// Widened, the Keys tab fills the window right of the category list as the General tab does,
-    /// its columns from the left.
+    /// its columns from the left. Controls has more than one page, so its page bar takes the top of
+    /// that area and the Keys page the rest.
     func testAtALargeSizeTheKeysTabFillsTheWindowLikeTheGeneralTab() throws {
         let window = try XCTUnwrap(sc.window)
         window.setContentSize(NSSize(width: 1000, height: 800))
         sc.tabs.selectTabViewItem(withIdentifier: "general")
         window.contentView?.layoutSubtreeIfNeeded()
-        let general = sc.tabs.frame
+        XCTAssertTrue(sc.pageBar.isHidden, "General has one page")
+        // In window coordinates, y up.
+        let general = sc.tabs.convert(sc.tabs.bounds, to: nil)
         sc.tabs.selectTabViewItem(withIdentifier: "keys")
         window.contentView?.layoutSubtreeIfNeeded()
-        XCTAssertEqual(sc.tabs.frame, general, "the tab view keeps its frame")
+        XCTAssertFalse(sc.pageBar.isHidden, "Controls' pages are chosen above the page")
+        let keys = sc.tabs.convert(sc.tabs.bounds, to: nil)
+        let bar = sc.pageBar.convert(sc.pageBar.bounds, to: nil)
+        XCTAssertEqual(keys.minX, general.minX, "the tab view keeps its left edge")
+        XCTAssertEqual(keys.width, general.width, "and its width")
+        XCTAssertEqual(keys.minY, general.minY, accuracy: 0.5, "and its bottom")
+        XCTAssertEqual(bar.maxY, general.maxY, accuracy: 0.5, "the page bar is at the General page's top")
+        XCTAssertEqual(bar.minY, keys.maxY + 8, accuracy: 0.5, "the Keys page right under it")
         let list = try XCTUnwrap(sc.categoryTable.enclosingScrollView)
         let listInWindow = list.convert(list.bounds, to: nil)
         let pageInWindow = sc.tabs.convert(sc.tabs.bounds, to: nil)

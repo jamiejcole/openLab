@@ -113,6 +113,10 @@ pub fn interface_problem(name: &str) -> Option<&'static str> {
 pub const MAX_GROUP_DEPTH: usize = 32;
 /// Largest auto-numbering start value and increment.
 pub const MAX_AUTO_NUMBER: f64 = 1_000_000.0;
+/// The most names `settings.toolbox_order` holds (more than there are cue types).
+pub const MAX_TOOLBOX_ROWS: usize = 64;
+/// The longest name in `settings.toolbox_order`.
+pub const MAX_TOOLBOX_NAME: usize = 32;
 /// Shortest slice of an Audio cue, seconds: between its trim points and slice markers, every
 /// slice (and so every loop) is at least this long. QLab 5 refuses a shorter slice or trim in its
 /// editor (nothing under 0.05 s), and plays a loop of exactly this length (QLab check D6).
@@ -200,7 +204,7 @@ pub enum IssueKind {
     TargetWrongKind { target: CueId },
     /// The cue targets itself.
     TargetSelf,
-    /// The Start or GoTo-and-GO cue would start itself again: through a chain of such cues, or
+    /// The Start cue would start itself again: through a chain of such cues, or
     /// by starting a group that contains it.
     TriggerCycle,
     /// The Audio cue's patch does not exist.
@@ -290,6 +294,13 @@ pub enum IssueKind {
     /// The OSC passcode in row `row` was removed (`reason`: empty, too long, a repeat, or past
     /// the table's size limit). Passcodes are never named: they are secret.
     OscPasscodeDropped { row: usize, reason: &'static str },
+    /// The custom OSC address of `action` was removed: `reason` says what was wrong with it (an
+    /// address the OSC dictionary has, or another action's, included). The address is not named:
+    /// it may be long or hold control characters.
+    OscControlDropped {
+        action: crate::OscControlAction,
+        reason: crate::OscAddressProblem,
+    },
     /// The OSC passcode in row `row` is not made of digits only (QLab's are numeric): kept, since
     /// removing it would change who can connect, but the user should replace it.
     OscPasscodeNotDigits { row: usize },
@@ -324,9 +335,22 @@ fn field_words(field: &str) -> (String, bool) {
         "levels.crosspoints" | "crosspoints" => ("crosspoint levels", true),
         "levels.crosspoints.db" | "crosspoints.db" => ("crosspoint level", false),
         "levels.gangs" => ("gangs", true),
+        "levels.input_db" => ("input levels", true),
+        "levels.input_db.db" => ("input level", false),
+        "levels.trim_db" => ("main trim", false),
+        "levels.output_trim_db" => ("output trims", true),
+        "levels.output_trim_db.db" => ("output trim", false),
         "device_outputs" => ("device output settings", true),
         "device_outputs.level_db" => ("device output level", false),
-        "curve" => ("fade curve", false),
+        "curve" | "fade_curve" => ("fade curve", false),
+        "fps" => ("send rate (1 to 120 messages a second)", false),
+        "fade_from" => ("fade start value (at most 1,000,000,000 either way)", false),
+        "fade_to" => ("fade end value (at most 1,000,000,000 either way)", false),
+        "fade_from_y" => (
+            "fade start Y value (at most 1,000,000,000 either way)",
+            false,
+        ),
+        "fade_to_y" => ("fade end Y value (at most 1,000,000,000 either way)", false),
         "fade_shape" => ("built-in fade shape", false),
         "slices.time" => ("slice markers", true),
         "triggers.hotkey" => ("hotkey", false),
@@ -335,10 +359,13 @@ fn field_words(field: &str) -> (String, bool) {
         "args" => ("message arguments", true),
         "args.value" => ("longest text argument", false),
         "notes" => ("notes", true),
+        "notes_runs" => ("styled parts of its notes", true),
+        "runs" => ("styled parts of its text", true),
         "name" => ("name", false),
         "cue" | "settings" | "patch" => ("settings", true),
         "settings.auto_number_increment" => ("step for numbering new cues", false),
-        "settings.autosave_interval" => ("autosave interval", false),
+        "settings.osc_port" => ("OSC port", false),
+        "settings.osc_text_port" => ("plain-text port", false),
         "settings.min_go_interval" => ("double-GO protection time", false),
         "settings.output_max_db" => ("maximum volume limit", false),
         "settings.output_min_db" => ("minimum volume limit", false),
@@ -803,6 +830,11 @@ impl ValidationIssue {
             IssueKind::OscPasscodeDropped { row, reason } => {
                 write!(f, "OSC passcode row {row} removed: {reason}")
             }
+            IssueKind::OscControlDropped { action, reason } => write!(
+                f,
+                "the custom OSC address of {} was removed: {reason}",
+                action.words()
+            ),
             IssueKind::OscPasscodeNotDigits { row } => write!(
                 f,
                 "OSC passcode row {row} is not made of digits only; replace it"
@@ -902,6 +934,7 @@ pub fn repair(workspace: &mut Workspace) -> Vec<ValidationIssue> {
     for patch in &mut workspace.patches {
         checker.patch(patch);
     }
+    checker.templates(&mut workspace.settings.cue_templates);
     for list in &mut workspace.cue_lists {
         checker.cues(&mut list.cues, 1);
     }
@@ -1202,6 +1235,84 @@ impl Checker {
         }
     }
 
+    /// Cue templates (CUE-10): one that names no cue type, is of another one or holds children
+    /// is dropped; a number or hotkey is cleared; the rest is repaired as a cue is.
+    fn templates(&mut self, templates: &mut std::collections::BTreeMap<String, Cue>) {
+        let keys: Vec<String> = templates.keys().cloned().collect();
+        for key in keys {
+            let Some(cue) = templates.get_mut(&key) else {
+                continue;
+            };
+            let id = Some(cue.id);
+            if cue.number.take().is_some() {
+                self.warn(
+                    id,
+                    IssueKind::InvalidValue {
+                        field: "template.number",
+                    },
+                );
+            }
+            if cue.triggers.hotkey.take().is_some()
+                || std::mem::take(&mut cue.triggers.hotkey_enabled)
+            {
+                self.warn(
+                    id,
+                    IssueKind::InvalidValue {
+                        field: "template.hotkey",
+                    },
+                );
+            }
+            if let CueKind::Audio { media, .. } | CueKind::Video { media, .. } = &mut cue.kind
+                && media
+                    .as_ref()
+                    .is_some_and(|m| !crate::command::templates::file_allowed(m.as_str()))
+            {
+                *media = None;
+                self.warn(
+                    id,
+                    IssueKind::InvalidValue {
+                        field: "template.media",
+                    },
+                );
+            }
+            if crate::command::templates::template_problem(&key, cue).is_some() {
+                self.warn(
+                    id,
+                    IssueKind::InvalidValue {
+                        field: "settings.cue_templates",
+                    },
+                );
+                templates.remove(&key);
+                continue;
+            }
+            // A template's id is not a cue id (a cue made from one takes a new id), so it is
+            // checked against no other id: one equal to a cue's or another template's is no
+            // clash that could stop the show from saving.
+            let cue_ids = std::mem::take(&mut self.cue_ids);
+            let numbers = std::mem::take(&mut self.numbers);
+            self.cues(std::slice::from_mut(cue), 1);
+            self.cue_ids = cue_ids;
+            self.numbers = numbers;
+        }
+    }
+
+    /// Custom OSC addresses: one that breaks the edit rules, or repeats an earlier action's, is
+    /// removed (the first action keeps it), so a hand-edited file never makes an address run two
+    /// actions or shadow a dictionary address.
+    fn osc_controls(&mut self, controls: &mut crate::OscControls) {
+        let mut kept = crate::OscControls::default();
+        for action in crate::OscControlAction::ALL {
+            let Some(address) = controls.slot_mut(action).take() else {
+                continue;
+            };
+            match crate::check_osc_control(&kept, action, &address) {
+                Ok(()) => *kept.slot_mut(action) = Some(address),
+                Err(reason) => self.warn(None, IssueKind::OscControlDropped { action, reason }),
+            }
+        }
+        *controls = kept;
+    }
+
     fn settings(&mut self, s: &mut WorkspaceSettings) {
         self.time_in(
             None,
@@ -1217,13 +1328,30 @@ impl Checker {
             0.0,
             60.0,
         );
-        self.time_in(
-            None,
-            "settings.autosave_interval",
-            &mut s.autosave_interval,
-            5.0,
-            3600.0,
-        );
+        if s.osc_port == 0 {
+            s.osc_port = crate::DEFAULT_OSC_PORT;
+            self.warn(
+                None,
+                IssueKind::InvalidValue {
+                    field: "settings.osc_port",
+                },
+            );
+        }
+        // One UDP port cannot take both OSC and plain text: a file that names the OSC port (or 0)
+        // gets the default plain-text port back, or the next one when the OSC port is that.
+        if s.osc_text_port == 0 || s.osc_text_port == s.osc_port {
+            s.osc_text_port = if s.osc_port == crate::DEFAULT_OSC_TEXT_PORT {
+                crate::DEFAULT_OSC_TEXT_PORT + 1
+            } else {
+                crate::DEFAULT_OSC_TEXT_PORT
+            };
+            self.warn(
+                None,
+                IssueKind::InvalidValue {
+                    field: "settings.osc_text_port",
+                },
+            );
+        }
         for (field, value, (lo, hi)) in [
             (
                 "settings.output_max_db",
@@ -1245,6 +1373,25 @@ impl Checker {
         for (name, key) in s.hotkeys.slots() {
             self.hotkey(None, hotkey_field(name), key.as_ref());
         }
+        // A name that is not a lower-case cue type name, a repeat, and anything past the limit go.
+        let before = s.toolbox_order.len();
+        let mut seen = HashSet::new();
+        s.toolbox_order.retain(|name| {
+            !name.is_empty()
+                && name.len() <= MAX_TOOLBOX_NAME
+                && name.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')
+                && seen.insert(name.clone())
+        });
+        s.toolbox_order.truncate(MAX_TOOLBOX_ROWS);
+        if s.toolbox_order.len() != before {
+            self.warn(
+                None,
+                IssueKind::InvalidValue {
+                    field: "settings.toolbox_order",
+                },
+            );
+        }
+        self.osc_controls(&mut s.osc_controls);
         if !(s.auto_number_increment > 0.0 && s.auto_number_increment <= MAX_AUTO_NUMBER) {
             s.auto_number_increment = if s.auto_number_increment > 0.0 {
                 MAX_AUTO_NUMBER
@@ -1521,6 +1668,15 @@ impl Checker {
             }
             self.too_large(id, "name", cue.name.len(), MAX_CUE_NAME_BYTES);
             self.too_large(id, "notes", cue.notes.len(), MAX_CUE_NOTES_BYTES);
+            // Styled parts beyond their limits or outside the notes: dropped or put within them.
+            if crate::video_text::repair_runs(&cue.notes, &mut cue.notes_runs) {
+                self.warn(
+                    id,
+                    IssueKind::InvalidValue {
+                        field: "notes_runs",
+                    },
+                );
+            }
             self.hotkey(id, "triggers.hotkey", cue.triggers.hotkey.as_ref());
             self.wall_clock(id, &mut cue.triggers.wall_clock);
             self.time(id, "pre_wait", &mut cue.pre_wait);
@@ -1615,9 +1771,6 @@ impl Checker {
                     self.warn(id, IssueKind::InvalidValue { field });
                 }
             }
-            CueKind::Stop { fade_out, .. } => {
-                self.time(id, "fade_out.duration", &mut fade_out.duration);
-            }
             // Negative: that long before the end of the target (QLab 5, manual pp. 680-681).
             CueKind::Load { load_to_time, .. } => {
                 self.time_in(id, "load_to_time", load_to_time, -MAX_TIME, MAX_TIME);
@@ -1673,7 +1826,17 @@ impl Checker {
                     self.warn(id, IssueKind::InvalidValue { field });
                 }
             }
-            CueKind::Network { address, args, .. } => {
+            CueKind::Network {
+                address,
+                args,
+                send,
+                ..
+            } => {
+                // Its duration, rate, fade values and curve within range, with a warning each.
+                self.time(id, "duration", &mut send.duration);
+                for field in send.repair() {
+                    self.warn(id, IssueKind::InvalidValue { field });
+                }
                 self.too_large(id, "address", address.len(), MAX_NETWORK_ADDRESS_BYTES);
                 self.too_large(id, "args", args.len(), MAX_NETWORK_ARGS);
                 let longest = args
@@ -1703,6 +1866,7 @@ impl Checker {
             CueKind::Reset { target_type, .. } => self.target_type(id, target_type),
             CueKind::Group { .. }
             | CueKind::Start { .. }
+            | CueKind::Stop { .. }
             | CueKind::Pause { .. }
             | CueKind::Devamp { .. }
             | CueKind::GoTo { .. }
@@ -1886,13 +2050,33 @@ impl Checker {
         for crosspoint in &mut levels.crosspoints {
             self.level(id, "levels.crosspoints.db", &mut crosspoint.db);
         }
+        self.gangs(id, &mut levels.gangs);
+        // Input levels and trims are levels like the rest: within the same range and limits.
+        let extra = levels.input_db.len().saturating_sub(MAX_CHANNELS as usize);
+        levels.input_db.truncate(MAX_CHANNELS as usize);
+        self.count(id, "levels.input_db", extra);
+        for db in &mut levels.input_db {
+            self.level(id, "levels.input_db.db", db);
+        }
+        self.level(id, "levels.trim_db", &mut levels.trim_db);
+        let extra = levels.output_trim_db.len().saturating_sub(max);
+        levels.output_trim_db.truncate(max);
+        self.count(id, "levels.output_trim_db", extra);
+        for db in &mut levels.output_trim_db {
+            self.level(id, "levels.output_trim_db.db", db);
+        }
+    }
+
+    /// A cue's or a Fade's gangs: cue outputs a cue can have, each in at most one gang, no gang
+    /// empty.
+    fn gangs(&mut self, id: Option<CueId>, gangs: &mut Vec<Vec<u32>>) {
         let (mut dropped, mut seen, mut duplicates) = (0, HashSet::new(), 0);
-        for gang in &mut levels.gangs {
+        for gang in gangs.iter_mut() {
             dropped += retain_counted(gang, |&i| i < MAX_CUE_OUTPUTS);
             // An output belongs to at most one gang; the first wins.
             duplicates += retain_counted(gang, |&i| seen.insert(i));
         }
-        levels.gangs.retain(|gang| !gang.is_empty());
+        gangs.retain(|gang| !gang.is_empty());
         self.count(id, "levels.gangs", dropped);
         self.duplicates(id, "levels.gangs", duplicates);
     }
@@ -1981,6 +2165,7 @@ impl Checker {
         for crosspoint in &mut levels.crosspoints {
             self.level(id, "levels.crosspoints.db", &mut crosspoint.db);
         }
+        self.gangs(id, &mut levels.gangs);
         self.limits = limits;
     }
 
@@ -2183,16 +2368,12 @@ impl Checker {
 /// The cue this cue starts when it runs, if it starts one.
 fn starts(kind: &CueKind) -> Option<CueId> {
     match kind {
-        CueKind::Start { target }
-        | CueKind::GoTo {
-            target,
-            then_go: true,
-        } => *target,
+        CueKind::Start { target } => *target,
         _ => None,
     }
 }
 
-/// What starts what: Start/GoTo-and-GO cues start their target, and a group may start any of
+/// What starts what: Start cues start their target, and a group may start any of
 /// its children (whatever the mode, to stay on the safe side). A triggering cue is in a cycle
 /// exactly when it shares a strongly connected component with its target.
 struct TriggerGraph {

@@ -251,6 +251,7 @@ fn a_cue_with_static_problems_keeps_its_waits_but_shows_no_action() {
             duration: 3.0,
             curve: FadeCueCurve::like(FadeCurve::Linear),
             levels: FadeLevels {
+                gangs: Box::default(),
                 master_db: Some(-10.0),
                 output_db: vec![],
                 crosspoints: vec![],

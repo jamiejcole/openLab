@@ -92,14 +92,6 @@ enum FailureText {
         return detail(e)
     }
 
-    /// Why an OSC port could not be opened, naming it: a port the system would not give (most
-    /// often one another program holds) with the system's reason in plain words; anything else as
-    /// `detail(_:)` says it.
-    static func oscPort(_ port: Int, _ e: EngineError) -> String? {
-        guard case .engine(.io, let why) = e else { return nil }
-        return String(format: loc("error.osc.portBusy"), port, osReason(why))
-    }
-
     /// The reason at the end of the engine's words for a failure ("could not listen on
     /// 0.0.0.0:53000: it is already in use"), less the system's error number, starting lower case
     /// so it reads inside a sentence: "it is already in use".

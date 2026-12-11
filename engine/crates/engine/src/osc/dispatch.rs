@@ -7,10 +7,11 @@
 
 use std::ops::ControlFlow;
 
-use openlab_core::protocol::{ClientMessage, DocId, RequestId, TransportAction};
+use openlab_core::protocol::{ClientMessage, DocId, Request, RequestId, TransportAction};
 use openlab_core::{
-    Command, CueId, CueListId, CueProperty, FillStyle, MAX_CROP, MAX_CUE_LAYER, MAX_TIME,
-    NumberAssignment, OscAccess, OscRight, PatchId, TargetType, WorkspaceId,
+    Command, CueId, CueListId, CueProperty, FillStyle, MAX_CROP, MAX_CUE_LAYER, MAX_FADE_VALUE,
+    MAX_SEND_RATE, MAX_TIME, MIN_SEND_RATE, NumberAssignment, OSC_DICTIONARY_SHAPES, OscAccess,
+    OscControlAction, OscRight, PatchId, TargetType, WorkspaceId,
 };
 use rosc::{OscMessage, OscType};
 use serde_json::{Map, Value, json};
@@ -49,8 +50,14 @@ pub trait OscShow {
     fn cue_exists(&self, id: CueId) -> bool;
     /// The value `/cue/{n}/{field}` reports; `None` when the cue has no such field.
     fn cue_property(&self, id: CueId, field: CueField) -> Option<Value>;
-    /// Whether `id`'s kind has `field` to write (a duration only on Wait and Fade cues).
+    /// Whether `id`'s kind has `field` to write (a duration only on Wait, Fade and Network cues).
     fn writable(&self, _id: CueId, _field: CueField) -> bool {
+        true
+    }
+    /// Whether writing `field` of `id` changes anything now. QLab answers a write that has no
+    /// effect (a 1D fade's start value on a cue not set to a 1D fade) without an error and
+    /// without a change.
+    fn writes_take_effect(&self, _id: CueId, _field: CueField) -> bool {
         true
     }
     /// The cue list that holds `cue` directly, not inside a group: a playhead only rests on such
@@ -74,6 +81,20 @@ pub trait OscShow {
     /// depth first) and its number text (empty for a list and a cue without a number), until it
     /// breaks.
     fn visit_targets(&self, _visit: &mut dyn FnMut(Target, &str) -> ControlFlow<()>) {}
+    /// Whether the workspace's live fade preview is on (what `/liveFadePreview` reads).
+    fn live_fade_preview(&self) -> bool {
+        false
+    }
+    /// The workspace action whose custom OSC address is exactly `path` (Workspace Settings,
+    /// Controls, OSC).
+    fn osc_control(&self, _path: &str) -> Option<OscControlAction> {
+        None
+    }
+    /// The capture wait under way (`document.osc_capture`): the next message that reaches the
+    /// workspace is taken for it.
+    fn osc_capture(&self) -> Option<u64> {
+        None
+    }
     /// The cue as QLab's cue objects in `/runningCues` and friends.
     fn cue_object(&self, _id: CueId) -> Option<Value> {
         None
@@ -163,6 +184,16 @@ pub enum CueField {
     TargetMode,
     /// The output patch a Fade or Reset cue aimed at a patch acts on, by unique id.
     PatchTargetId,
+    /// A Network cue's fade: none (0), one value (1) or two (2) moving over its duration (QLab 5
+    /// manual p. 555).
+    FadeType,
+    /// A 1D fade's start and end value (pp. 554-555).
+    FadeFrom,
+    FadeTo,
+    /// How a fade's values are written: whole numbers (0) or floats (1) (p. 554).
+    FadeNumberType,
+    /// Messages a second a Network cue sends over its duration, 1 to 120 (p. 555).
+    Fps,
 }
 
 /// What an accepted message asks the engine to do: the same inputs the UI sends.
@@ -170,6 +201,8 @@ pub enum CueField {
 pub enum OscInput {
     Transport(TransportAction),
     Command(Box<Command>),
+    /// A workspace setting that is no edit (live fade preview): the request the app sends.
+    Request(Request),
 }
 
 impl OscInput {
@@ -182,6 +215,7 @@ impl OscInput {
                 command,
                 coalesce: None,
             },
+            Self::Request(request) => ClientMessage::Request { id, request },
         }
     }
 }
@@ -270,6 +304,11 @@ impl CueField {
             Self::PathSmooth => "pathSmooth",
             Self::TargetMode => "targetMode",
             Self::PatchTargetId => "patchTargetID",
+            Self::FadeType => "fadeType",
+            Self::FadeFrom => "fadeFrom",
+            Self::FadeTo => "fadeTo",
+            Self::FadeNumberType => "fadeNumberType",
+            Self::Fps => "fps",
         }
     }
 }
@@ -302,6 +341,10 @@ pub enum Address {
     ResumeAll,
     /// The workspace's Reset All (QLab's `/workspace/{id}/reset`).
     ResetAll,
+    /// `/liveFadePreview`: no argument reads the setting, a flag sets it.
+    LiveFadePreview,
+    /// `/toggleLiveFadePreview`: no argument flips the setting, a flag sets it.
+    ToggleLiveFadePreview,
     Playhead(PlayheadTarget),
     Select(PlayheadTarget),
     Cue {
@@ -317,6 +360,9 @@ pub enum Address {
     Pattern(String),
     /// In the API's shape but not something this build does.
     Unsupported(&'static str),
+    /// A workspace action's custom address (never what [`parse_address`] gives: the endpoint
+    /// puts it in place of an [`Address::Other`] the doc has as a custom address).
+    Control(OscControlAction),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -445,6 +491,8 @@ pub const WORDS: &[(&str, Address)] = &[
     ("pause", Address::PauseAll),
     ("resume", Address::ResumeAll),
     ("reset", Address::ResetAll),
+    ("liveFadePreview", Address::LiveFadePreview),
+    ("toggleLiveFadePreview", Address::ToggleLiveFadePreview),
     ("runningCues", Address::Query(Query::RunningCues)),
     (
         "runningOrPausedCues",
@@ -465,7 +513,7 @@ pub const WORDS: &[(&str, Address)] = &[
 /// The addresses of more than one part, by first part and part count: `/playhead/{target}`,
 /// `/select/{target}`, `/cue/{number}/{verb}`, `/cue_id/{id}/{verb}`. `parse_rest` answers no
 /// other, so a new shape is added here, where the reference test sees it.
-pub const SHAPES: &[(&str, usize)] = &[("playhead", 2), ("select", 2), ("cue", 3), ("cue_id", 3)];
+pub const SHAPES: &[(&str, usize)] = OSC_DICTIONARY_SHAPES;
 
 /// Every verb after `/cue/{number}/` (and `/cue_id/{id}/`, `/cue/selected/` ...), by its name.
 pub const CUE_VERBS: &[Verb] = &[
@@ -504,6 +552,11 @@ pub const CUE_VERBS: &[Verb] = &[
     Verb::Field(CueField::PathSmooth),
     Verb::Field(CueField::TargetMode),
     Verb::Field(CueField::PatchTargetId),
+    Verb::Field(CueField::FadeType),
+    Verb::Field(CueField::FadeFrom),
+    Verb::Field(CueField::FadeTo),
+    Verb::Field(CueField::FadeNumberType),
+    Verb::Field(CueField::Fps),
 ];
 
 /// Application-level addresses: answered by the engine, not a workspace, so never under
@@ -538,6 +591,9 @@ pub fn required_right(address: &Address, args: &[OscType]) -> Option<OscRight> {
         }
         Address::UdpReplyPort | Address::Query(_) | Address::Unsupported(_) => OscRight::View,
         Address::Select(_) => OscRight::Edit,
+        // A read is a read; setting it is a Control action (it is a view option, not an edit).
+        Address::LiveFadePreview if args.is_empty() => OscRight::View,
+        Address::LiveFadePreview | Address::ToggleLiveFadePreview => OscRight::Control,
         Address::Go
         | Address::Stop
         | Address::HardStop
@@ -546,6 +602,7 @@ pub fn required_right(address: &Address, args: &[OscType]) -> Option<OscRight> {
         | Address::ResumeAll
         | Address::ResetAll
         | Address::Playhead(_)
+        | Address::Control(_)
         | Address::Other(_)
         | Address::Pattern(_) => OscRight::Control,
         Address::Cue { verb, .. } => match verb {
@@ -712,9 +769,67 @@ pub fn resolve(
         Address::ResumeAll => Resolved::input(TransportAction::ResumeAll),
         Address::ResetAll => Resolved::input(TransportAction::ResetAll),
         Address::Go => go(show, args),
+        Address::LiveFadePreview => live_fade_preview(show, args, false),
+        Address::ToggleLiveFadePreview => live_fade_preview(show, args, true),
         Address::Playhead(target) | Address::Select(target) => playhead(show, target),
         Address::Query(query) => query_reply(show, *query),
         Address::Cue { cue, verb } => cue_message(show, cue, *verb, args, budget),
+        Address::Control(action) => control(show, *action, budget),
+    }
+}
+
+/// A custom address's action: what its dictionary address does with no arguments (the
+/// custom message's own are ignored).
+fn control(show: &dyn OscShow, action: OscControlAction, budget: &mut u64) -> Resolved {
+    let selected = |verb, budget: &mut u64| cue_message(show, &CueRef::Selected, verb, &[], budget);
+    match action {
+        OscControlAction::Go => go(show, &[]),
+        OscControlAction::PreviewSelected => selected(Verb::Preview, budget),
+        OscControlAction::LoadSelected => selected(Verb::Load, budget),
+        OscControlAction::PanicSelected => selected(Verb::Panic, budget),
+        OscControlAction::PauseResumeSelected => {
+            let cue = show.active_list().and_then(|list| show.playhead(list));
+            let is = |field| cue.and_then(|c| show.cue_property(c, field)) == Some(json!(true));
+            // As the app's key: a paused cue (or one that broke while paused, which reads
+            // broken) resumes, a running one pauses, any other is left as it is.
+            if cue.is_none() || is(CueField::IsPaused) || is(CueField::IsBroken) {
+                selected(Verb::Resume, budget)
+            } else if is(CueField::IsRunning) {
+                selected(Verb::Pause, budget)
+            } else {
+                Resolved::default()
+            }
+        }
+        OscControlAction::PlayheadPrevious => playhead(show, &PlayheadTarget::Previous),
+        OscControlAction::PlayheadNext => playhead(show, &PlayheadTarget::Next),
+        OscControlAction::PanicAll => Resolved::input(TransportAction::Panic),
+        OscControlAction::PauseAll => Resolved::input(TransportAction::PauseAll),
+        OscControlAction::ResumeAll => Resolved::input(TransportAction::ResumeAll),
+        OscControlAction::ResetAll => Resolved::input(TransportAction::ResetAll),
+    }
+}
+
+/// `/liveFadePreview` and `/toggleLiveFadePreview`. The new state is worked out from the copy; a
+/// message already in flight when the copy is stale can be wrong, which the 100 ms dedupe bounds.
+/// Anything but one flag (or none) is an error and sends nothing.
+fn live_fade_preview(show: &dyn OscShow, args: &[OscType], toggle: bool) -> Resolved {
+    let now = show.live_fade_preview();
+    let on = match args {
+        [] if toggle => !now,
+        [] => return Resolved::reply(Reply::ok(json!(now))),
+        [arg] => match flag_arg(arg) {
+            Some(on) => on,
+            None => return Resolved::error(),
+        },
+        _ => return Resolved::error(),
+    };
+    // Setting what is already set sends nothing: the engine would only answer with a no-op.
+    if on == now {
+        return Resolved::default();
+    }
+    Resolved {
+        inputs: vec![OscInput::Request(Request::SetLiveFadePreview { on })],
+        ..Resolved::default()
     }
 }
 
@@ -991,6 +1106,7 @@ fn cue_verb(show: &dyn OscShow, cue: CueId, verb: Verb, args: &[OscType], out: &
                 return;
             }
             match set_field(cue, field, args).filter(|_| show.writable(cue, field)) {
+                Some(_) if !show.writes_take_effect(cue, field) => {}
                 Some(command) => out.inputs.push(OscInput::Command(Box::new(command))),
                 None => bad(out),
             }
@@ -1020,8 +1136,10 @@ fn set_field(cue: CueId, field: CueField, args: &[OscType]) -> Option<Command> {
         CueField::Name => set(CueProperty::Name {
             value: string_arg(arg)?,
         }),
+        // Plain words: the notes' styled parts go with the old words.
         CueField::Notes => set(CueProperty::Notes {
             value: string_arg(arg)?,
+            runs: Vec::new(),
         }),
         CueField::Number => {
             let text = match arg {
@@ -1096,6 +1214,34 @@ fn set_field(cue: CueId, field: CueField, args: &[OscType]) -> Option<Command> {
             "target_patch",
             json!(PatchId(Uuid::parse_str(&string_arg(arg)?).ok()?)),
         ),
+        // A Network cue's sending. Each is one field of the kind, so a peer's edits sent back to
+        // back each hold. A value out of range is answered here, as for the Video fields.
+        CueField::FadeType => kind_field(
+            "fade_type",
+            json!(match number_arg(arg)? {
+                0.0 => "none",
+                1.0 => "fade_1d",
+                2.0 => "fade_2d",
+                _ => return None,
+            }),
+        ),
+        CueField::FadeFrom => kind_field("fade_from", json!(fade_value_arg(arg)?)),
+        CueField::FadeTo => kind_field("fade_to", json!(fade_value_arg(arg)?)),
+        CueField::FadeNumberType => kind_field(
+            "number_type",
+            json!(match number_arg(arg)? {
+                0.0 => "integers",
+                1.0 => "floats",
+                _ => return None,
+            }),
+        ),
+        CueField::Fps => kind_field(
+            "fps",
+            json!(number_arg(arg).filter(|v| {
+                v.fract() == 0.0
+                    && (f64::from(MIN_SEND_RATE)..=f64::from(MAX_SEND_RATE)).contains(v)
+            })? as u32),
+        ),
         // Read-only.
         CueField::UniqueId
         | CueField::IsLoaded
@@ -1123,6 +1269,11 @@ fn number_arg(arg: &OscType) -> Option<f64> {
         _ => return None,
     };
     value.is_finite().then_some(value)
+}
+
+/// A fade's start or end value: any number a Network cue holds.
+fn fade_value_arg(arg: &OscType) -> Option<f64> {
+    number_arg(arg).filter(|v| v.abs() <= MAX_FADE_VALUE)
 }
 
 /// A time in seconds a cue can hold: 0 to a day.

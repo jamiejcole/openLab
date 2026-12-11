@@ -44,7 +44,7 @@ Reported state derives in order: broken > paused > stopping > fading > pre-waiti
 
 ## Timing and continue modes (CUE-02, CUE-03)
 Started at `S`, pre-wait `P`, post-wait `W`: action starts at `A = S + P`.
-- Action duration: Audio unknown to core (ends on `ActionEnded`; a forever loop never completes until stopped or devamped); Wait and Fade their `duration`; Group until no run that started in it is busy; Memo, Network and Start/Stop/Pause/Load/Reset/Devamp/GoTo/Arm/Disarm 0. A disarmed cue is 0: action skipped (no voice, control action or fade) but pre-wait, post-wait and continue still apply.
+- Action duration: Audio unknown to core (ends on `ActionEnded`; a forever loop never completes until stopped or devamped); Wait and Fade their `duration`; Network its `send.duration` (0: it sends once); Group until no run that started in it is busy; Memo and Start/Stop/Pause/Load/Reset/Devamp/GoTo/Arm/Disarm 0. A disarmed cue is 0: action skipped (no voice, control action or fade) but pre-wait, post-wait and continue still apply.
 - Do not continue: nothing triggered. Auto-continue: next cue at `A + W` (armed at action start). Auto-follow: next cue when the action completes: the `at` of `ActionEnded` (clamped to no earlier than `A`), or `A + duration` if known; post-wait ignored.
 - "Next cue" is the cue after this one in its list or group when the trigger fires; the last cue triggers nothing. Timeline and playlist groups ignore their children's continue modes; random and start-first apply them.
 - Triggering is the Start operation. A cue is idle when its action is complete and no post-wait or fade-out is pending. Stop or Reset cancels the pending post-wait and auto-follow.
@@ -125,7 +125,7 @@ The Start column is for option `Nothing`; other options replace `TriggerIgnored`
 - Stop with fade ends the cue when the fade ends, without waiting for feedback (events can be lost on queue overflow). A second stop is hard. An operation on an id not in the workspace warns `UnknownCue`.
 
 ## Second trigger
-Each cue has `second_trigger` and `second_trigger_on_release` (names: `docs/file-format.md`). The option applies to every trigger that would start an active cue: Start, GO, Start cue, GoTo-and-GO, any continue, Devamp's start-next-cue, a group starting its children, and any binary start (hotkey, OSC, protocol). Double-GO protection filters GOs first.
+Each cue has `second_trigger` and `second_trigger_on_release` (names: `docs/file-format.md`). The option applies to every trigger that would start an active cue: Start, GO, Start cue, any continue, Devamp's start-next-cue, a group starting its children, and any binary start (hotkey, OSC, protocol). Double-GO protection filters GOs first.
 
 - `Nothing` (default): ignored (`TriggerIgnored`); a paused cue resumes.
 - `Panic`: the cue's own panic (fade over `panic_duration`, 0 = at once). Not a workspace panic: other cues and `panic_end()` untouched. Counts as fading out in a panic.

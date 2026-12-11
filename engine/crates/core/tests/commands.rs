@@ -1036,6 +1036,9 @@ fn the_general_switches_are_workspace_settings_with_undo() {
         WorkspaceSetting::CueListRowSize {
             value: RowSize::Large,
         },
+        WorkspaceSetting::ToolboxOrder {
+            value: vec!["video".into(), "audio".into()],
+        },
     ] {
         history
             .execute(&mut ws, Command::SetWorkspaceSetting { setting })
@@ -1046,8 +1049,44 @@ fn the_general_switches_are_workspace_settings_with_undo() {
     assert!(!ws.settings.copy_media_on_add);
     assert!(ws.settings.log_osc_in && ws.settings.log_osc_out);
     assert_eq!(ws.settings.cue_list_row_size, RowSize::Large);
+    assert_eq!(ws.settings.toolbox_order, vec!["video", "audio"]);
     while history.undo(&mut ws).unwrap() {}
     assert_eq!(ws, before);
+}
+
+/// The Toolbox order is a list of cue type names, none twice and none malformed, so a stored
+/// order always loads back as it was set: a repeat, an empty or upper-case name, or too many
+/// names is refused and leaves the order as it was.
+#[test]
+fn the_toolbox_order_refuses_a_repeat_a_bad_name_and_too_many_names() {
+    let mut ws = workspace(vec![]);
+    let mut history = History::new();
+    let set = |ws: &mut Workspace, history: &mut History, names: Vec<String>| {
+        history.execute(
+            ws,
+            Command::SetWorkspaceSetting {
+                setting: WorkspaceSetting::ToolboxOrder { value: names },
+            },
+        )
+    };
+    let names = |list: &[&str]| list.iter().map(|n| (*n).to_owned()).collect::<Vec<_>>();
+    set(&mut ws, &mut history, names(&["video", "audio"])).unwrap();
+    for bad in [
+        names(&["audio", "audio"]),
+        names(&[""]),
+        names(&["Audio"]),
+        names(&["a b"]),
+        vec!["x".repeat(33)],
+        (0..65).map(|n| format!("t{}", "x".repeat(n % 3))).collect(),
+    ] {
+        assert!(set(&mut ws, &mut history, bad).is_err());
+        assert_eq!(ws.settings.toolbox_order, vec!["video", "audio"]);
+    }
+    // Empty is the default order, and one undo goes back a step.
+    set(&mut ws, &mut history, vec![]).unwrap();
+    assert!(ws.settings.toolbox_order.is_empty());
+    history.undo(&mut ws).unwrap();
+    assert_eq!(ws.settings.toolbox_order, vec!["video", "audio"]);
 }
 
 /// The open and close cues are stored by cue id (Workspace Settings, General; manual p. 100):
@@ -1532,6 +1571,13 @@ fn every_common_property_can_be_set_and_undone() {
         },
         CueProperty::Notes {
             value: "Check levels".into(),
+            runs: vec![TextRun {
+                start: 0,
+                length: 5,
+                bold: true,
+                font_size: Some(18.0),
+                ..TextRun::default()
+            }],
         },
         CueProperty::Color {
             value: CueColor::Red,
@@ -3357,6 +3403,152 @@ fn a_bad_duck_level_or_time_is_refused_by_a_command_and_a_paste_and_repaired_on_
             == IssueKind::InvalidLevel {
                 field: "duck_others.db"
             }));
+}
+
+/// Trims and input levels are levels: -inf to +12 dB within the workspace's limits, on every
+/// path. An edit, an add and a paste refuse one out of range; a file has it clamped with a
+/// warning naming it; a good one is kept by save, load, undo and redo.
+#[test]
+fn trims_and_input_levels_out_of_range_are_refused_by_an_edit_and_a_paste_and_clamped_on_load() {
+    let mut ws = workspace(vec![sound(1)]);
+    let with = |edit: &dyn Fn(&mut CueLevels)| {
+        let mut kind = sound(1).kind;
+        if let Some(levels) = kind.levels_mut() {
+            edit(levels);
+        }
+        kind
+    };
+    let fields = |kind: &CueKind| {
+        let mut value = serde_json::Map::new();
+        value.insert(
+            "levels".into(),
+            serde_json::to_value(kind.levels().unwrap()).unwrap(),
+        );
+        value
+    };
+    type Edit = fn(&mut CueLevels);
+    let bad: [(Edit, &str); 4] = [
+        (|l| l.trim_db = 50.0, "levels.trim_db"),
+        (
+            |l| l.output_trim_db = vec![0.0, 13.0],
+            "levels.output_trim_db.db",
+        ),
+        (|l| l.input_db = vec![12.5], "levels.input_db.db"),
+        (|l| l.input_db = vec![0.0; 65], "levels.input_db"),
+    ];
+    for (edit, field) in bad {
+        let kind = with(&edit);
+        let CommandError::InvalidCue(issues) = refused(
+            &mut ws,
+            set(
+                1,
+                CueProperty::KindFields {
+                    value: fields(&kind),
+                },
+            ),
+        ) else {
+            panic!("{field}: not refused as invalid");
+        };
+        assert!(
+            issues.iter().any(|i| match i.kind {
+                IssueKind::InvalidLevel { field: f }
+                | IssueKind::IndexOutOfRange { field: f, .. } => f == field,
+                _ => false,
+            }),
+            "{field}: {issues:?}"
+        );
+        let mut pasted = sound(2);
+        pasted.kind = kind.clone();
+        refused(
+            &mut ws,
+            Command::Paste {
+                at: pos(None, 1),
+                cues: vec![pasted.clone()],
+            },
+        );
+        refused(&mut ws, add(pos(None, 1), pasted));
+    }
+    let good = with(&|l| {
+        l.trim_db = -6.0;
+        l.output_trim_db = vec![SILENCE_DB, 12.0, 0.0];
+        l.input_db = vec![-12.0, 3.0];
+    });
+    round_trip(
+        &mut ws,
+        set(
+            1,
+            CueProperty::KindFields {
+                value: fields(&good),
+            },
+        ),
+    );
+    let loaded = load_show(&save_show(&ws).unwrap()).unwrap();
+    assert_eq!(loaded.workspace, ws);
+    assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
+    // Hand-edited out of range: clamped to the maximum with one warning each.
+    let mut hand = sound(1);
+    hand.kind = with(&|l| {
+        l.trim_db = 50.0;
+        l.output_trim_db = vec![40.0];
+        l.input_db = vec![30.0];
+    });
+    let loaded = load_show(&show_text(&workspace(vec![hand]))).unwrap();
+    let levels = loaded.workspace.cue_lists[0].cues[0].kind.levels().unwrap();
+    assert_eq!(
+        (
+            levels.trim_db,
+            levels.output_trim_db.clone(),
+            levels.input_db.clone()
+        ),
+        (MAX_DB, vec![MAX_DB], vec![MAX_DB])
+    );
+    for field in [
+        "levels.trim_db",
+        "levels.output_trim_db.db",
+        "levels.input_db.db",
+    ] {
+        assert!(
+            loaded.warnings.iter().any(|w| w.cue_id == Some(cue_id(1))
+                && w.kind == IssueKind::InvalidLevel { field }),
+            "{field}: {:?}",
+            loaded.warnings
+        );
+    }
+}
+
+/// Over the app protocol, naming a then-go on a GoTo or a fade-out on a Stop is refused as a field
+/// the kind does not have, the workspace is as it was, and the next edit still applies.
+#[test]
+fn setting_then_go_on_a_goto_or_a_fade_out_on_a_stop_is_refused_as_unknown() {
+    let mut ws = workspace(vec![
+        sound(1),
+        cue(
+            2,
+            CueKind::GoTo {
+                target: Some(cue_id(1)),
+            },
+        ),
+        cue(
+            3,
+            CueKind::Stop {
+                target: Some(cue_id(1)),
+            },
+        ),
+    ]);
+    for (id, field) in [
+        (2, serde_json::json!({"then_go": true})),
+        (
+            3,
+            serde_json::json!({"fade_out": {"duration": 2.0, "curve": "linear"}}),
+        ),
+    ] {
+        assert_eq!(
+            refused(&mut ws, set(id, fields(field))),
+            CommandError::PropertyNotApplicable(cue_id(id))
+        );
+    }
+    ws.apply(set(2, fields(serde_json::json!({"target": null}))))
+        .unwrap();
 }
 
 #[test]

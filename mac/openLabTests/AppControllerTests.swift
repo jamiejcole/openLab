@@ -604,11 +604,16 @@ final class AppControllerTests: XCTestCase {
         XCTAssertEqual(NSApp.windows.filter { $0.identifier?.rawValue == AX.aboutWindow }.count, 1)
     }
 
+    /// The app has no document Revert: a workspace is never thrown back to its saved file from a menu.
+    /// The one revert item is the Fade cue's own action in Tools, which QLab also has (manual p. 152).
     func testNoRevertInTheMenus() {
-        let titles = MainMenu.make().bar.items.flatMap {
-            $0.submenu?.items.map(\.title) ?? []
+        let reverts = MainMenu.make().bar.items.flatMap { top in
+            (top.submenu?.items ?? []).filter { $0.title.localizedCaseInsensitiveContains("revert") }
+                .map { (top.submenu?.title ?? "", $0) }
         }
-        XCTAssertFalse(titles.contains { $0.localizedCaseInsensitiveContains("revert") })
+        XCTAssertEqual(reverts.map(\.0), [loc("menu.tools")])
+        XCTAssertEqual(reverts.map(\.1.title), [loc("menu.tools.revertFade")])
+        XCTAssertEqual(reverts.first?.1.action, #selector(AppDelegate.revertFade(_:)))
         XCTAssertEqual(
             MainMenu.make().bar.items[1].submenu?.items.map(
                 \.keyEquivalent), ["n", "", "o", "", "", "", "w", "w", "s", "S", "", "", ""])
@@ -888,12 +893,178 @@ final class AppControllerTests: XCTestCase {
         XCTAssertTrue(transports(.hardStop(cue: "00000000-0000-0000-0000-00000000000a")).isEmpty, "no per-cue loop")
     }
 
-    func testStopAllKeyFromTheShowsHotkeysDispatches() async throws {
+    /// A show saved before Stop All, Start Selected, Stop Selected and Reset Selected left the key map
+    /// still holds their keys: pressing one in the cue list sends nothing and the app raises no beep.
+    func testAKeyAPreChangeShowBoundToARemovedActionDoesNothing() async throws {
+        let doc = try await openShow(
+            withHotkeys:
+                #"{"stop_all":\#(Self.hotkey("j")),"start_selected":\#(Self.hotkey("k")),"stop_selected":\#(Self.hotkey("m")),"reset_selected":\#(Self.hotkey("u"))}"#
+        )
+        keyDoc = doc
+        let wc = try XCTUnwrap(app.windows[doc])
+        let running = try XCTUnwrap(wc.cueList.roots.first?.id)
+        wc.cueList.select([running])
+        let beeps = beeps()
+        let before = engine.sent.count
+        for key in ["j", "k", "m", "u"] {
+            let event = try keyEvent(key)
+            XCTAssertTrue(app.handleKeyDown(event) === event, "\(key): bound to nothing, so it goes on")
+        }
+        let sent = engine.sent[before...].compactMap { m -> TransportAction? in
+            if case .transport(_, let a) = m { return a } else { return nil }
+        }
+        XCTAssertEqual(sent, [], "nothing starts, stops or resets")
+        XCTAssertEqual(beeps.count, 0)
+        // The removed keys are not in the model the engine now holds.
+        let map = try XCTUnwrap(app.session.stores[doc]?.model?.settings["hotkeys"])
+        for removed in ["stop_all", "start_selected", "stop_selected", "reset_selected"] {
+            XCTAssertNil(map[removed], removed)
+        }
+    }
+
+    /// Flow: the cue list focused, `>` opens every group and `<` closes every group, the selection and the
+    /// playhead where they were; Show Mode keeps both keys; a field being typed in takes the character.
+    func testFlowGreaterAndLessThanKeysOpenAndCloseEveryGroup() async throws {
+        let doc = try await openShow(withHotkeys: "{}")
+        keyDoc = doc
+        let wc = try XCTUnwrap(app.windows[doc])
+        let window = try XCTUnwrap(wc.window)
+        app.keyWindow = { window }
+        let list = wc.cueList
+        let group = try XCTUnwrap(list.roots.first { $0.isGroup })
+        let child = try XCTUnwrap(group.children.first)
+        XCTAssertTrue(window.makeFirstResponder(list.outlineView))
+        func open() -> Bool { list.outlineView.isItemExpanded(group) }
+        list.outlineView.collapseItem(group)
+        list.select([group.id])
+        let head = wc.store.engineHeads[list.listID ?? ""]
+        for mode in [false, true] {
+            wc.setShowMode(mode)
+            let greater = try keyEvent(">", .shift)
+            XCTAssertNil(app.handleKeyDown(greater), "> is taken")
+            XCTAssertTrue(open(), "> opens the group (Show Mode \(mode))")
+            XCTAssertGreaterThanOrEqual(list.outlineView.row(forItem: child), 0, "its children's rows appear")
+            XCTAssertNil(app.handleKeyDown(try keyEvent("<", .shift)))
+            XCTAssertFalse(open(), "< closes it")
+            XCTAssertLessThan(list.outlineView.row(forItem: child), 0)
+        }
+        XCTAssertEqual(list.selectedIDs(), [group.id], "the selection is where it was")
+        XCTAssertEqual(wc.store.engineHeads[list.listID ?? ""], head, "the playhead is where it was")
+        // Typing in a field: the character is the field's.
+        wc.setShowMode(false)
+        XCTAssertTrue(window.makeFirstResponder(wc.inspector.notesView))
+        let typed = try keyEvent(">", .shift)
+        XCTAssertTrue(app.handleKeyDown(typed) === typed)
+        XCTAssertFalse(open())
+        // The list's own name and number cells, with the group closed then open: the keys type.
+        for column in ["name", "number"] {
+            for opened in [false, true] {
+                if opened { list.outlineView.expandItem(group) } else { list.outlineView.collapseItem(group) }
+                XCTAssertTrue(window.makeFirstResponder(list.outlineView))
+                XCTAssertTrue(list.beginCellEdit(group.id, column: column), column)
+                let editor = try XCTUnwrap(window.firstResponder as? NSTextView, "the \(column) cell's field editor")
+                let original = editor.string
+                editor.string = ""
+                for char in [">", "<"] {
+                    let event = try keyEvent(char, .shift)
+                    XCTAssertTrue(app.handleKeyDown(event) === event, "\(char) is left for the \(column) cell")
+                    editor.keyDown(with: event)
+                }
+                XCTAssertEqual(editor.string, "><", "the \(column) cell took both characters")
+                XCTAssertEqual(open(), opened, "no group opened or closed while \(column) was typed")
+                XCTAssertGreaterThanOrEqual(list.outlineView.row(forItem: group), 0)
+                editor.string = original
+                window.makeFirstResponder(list.outlineView)  // ends the edit with nothing changed
+            }
+        }
+    }
+
+    /// Flow: the Tools menu's three group and file items follow the selection: Shuffle for one Playlist group
+    /// only, Open Target File for one Audio or Video cue (shown but off with its file missing, nothing
+    /// opens), Highlight Related Cues for any; in Show Mode all three are off.
+    func testFlowToolsGroupItemsShowAndEnableBySelectionAndShowMode() async throws {
         keyDoc = "1"
-        try await setHotkeys("1", #"{"stop_all":\#(Self.hotkey("j"))}"#)
-        XCTAssertNil(app.handleKeyDown(try keyEvent("j")))
-        await assertEventually { !transports(.stopAll).isEmpty }
-        XCTAssertEqual(transports(.stopAll), ["1"])
+        let delegate = AppDelegate()
+        delegate.appController = app
+        let wc = try XCTUnwrap(app.windows["1"])
+        let list = wc.cueList
+        let highlight = try menuItem(#selector(AppDelegate.toggleHighlightRelatedCues(_:)))
+        let shuffle = try menuItem(#selector(AppDelegate.shuffleGroupOrder(_:)))
+        let open = try menuItem(#selector(AppDelegate.openTargetFileExternally(_:)))
+        var opened: [URL] = []
+        list.opener = { opened.append($0) }
+        func problems(_ cue: ModelID, _ list: String) throws {
+            let store = wc.store
+            _ = store.receive(
+                try ServerMessage.decode(
+                    #"{"type":"runtime","seq":\#(store.runtimeSeq + 1),"changes":[{"type":"problems","cue":"\#(cue)","problems":\#(list)}]}"#
+                ))
+        }
+        func state() -> String {
+            [highlight, shuffle, open].map { item -> String in
+                let on = delegate.validateMenuItem(item)
+                return (item.isHidden ? "hidden" : on ? "on" : "off")
+            }.joined(separator: " ")
+        }
+        // A Fade: no file, no group.
+        list.select([fade])
+        XCTAssertEqual(state(), "on hidden hidden")
+        // An Audio cue whose file is there, then missing, then there again.
+        list.select([intro])
+        try problems(intro, "[]")
+        XCTAssertEqual(state(), "on hidden on")
+        delegate.openTargetFileExternally(open)
+        XCTAssertEqual(opened.count, 1, "the file goes to the system's opener")
+        try problems(intro, #"[{"type":"media_missing","media":"media/a.wav"}]"#)
+        XCTAssertEqual(state(), "on hidden off", "shown, off: its file is missing")
+        delegate.openTargetFileExternally(open)
+        XCTAssertEqual(opened.count, 1, "nothing opens for a missing file")
+        try problems(intro, "[]")
+        list.select([intro, fade])
+        XCTAssertEqual(state(), "on hidden hidden", "one cue at a time")
+        // A group: Shuffle only once it is a Playlist.
+        let group = try XCTUnwrap(list.roots.first { $0.isGroup }).id
+        list.select([group])
+        XCTAssertEqual(state(), "on hidden hidden", "a Timeline group has no shuffle")
+        wc.inspector.setSelection([group])
+        let playlist = try XCTUnwrap(
+            wc.inspector.groupModeRadios[
+                try XCTUnwrap(InspectorViewController.groupModes.firstIndex(of: "playlist"))] as NSButton?)
+        playlist.performClick(nil)
+        await assertEventually("the group is a Playlist") {
+            wc.store.model?.cue(group)?.raw["kind"]?["mode"]?["type"]?.stringValue == "playlist"
+        }
+        XCTAssertEqual(state(), "on on hidden")
+        // Show Mode: the three are off; a Playlist's and an Audio cue's items stay where they are shown.
+        wc.setShowMode(true)
+        XCTAssertEqual(state(), "off off hidden")
+        list.select([intro])
+        XCTAssertEqual(state(), "off hidden off")
+        wc.setShowMode(false)
+        XCTAssertEqual(state(), "on hidden on", "Edit Mode again: on")
+    }
+
+    /// Flow: Find's matches are drawn yellow while its bar is up, apart from the grey of related cues, and the
+    /// yellow goes when the bar closes.
+    func testFlowFindMatchesAreYellowWhileTheBarIsUpAndRelatedGreyStaysApart() async throws {
+        keyDoc = "1"
+        let wc = try XCTUnwrap(app.windows["1"])
+        let list = wc.cueList
+        func view(_ id: ModelID) throws -> CueRowView {
+            let row = list.outlineView.row(forItem: try XCTUnwrap(list.node(id)))
+            return try XCTUnwrap(list.outlineView.rowView(atRow: row, makeIfNecessary: true) as? CueRowView)
+        }
+        list.toggleHighlightRelated()
+        addTeardownBlock { if list.highlightRelated { list.toggleHighlightRelated() } }
+        list.select([fade])
+        wc.openFind()
+        wc.setFindQuery("Intro")
+        XCTAssertTrue(wc.find.matches.contains(intro))
+        XCTAssertTrue(try view(intro).isFound, "the match is yellow")
+        XCTAssertTrue(try view(intro).isRelated, "and still the Fade's target")
+        wc.closeFind()
+        XCTAssertFalse(try view(intro).isFound, "Done clears the yellow")
+        XCTAssertTrue(try view(intro).isRelated, "the grey stays")
     }
 
     func testEscStaysPanicNotStopAll() async throws {
@@ -1730,8 +1901,8 @@ final class AppControllerTests: XCTestCase {
         XCTAssertEqual(keys.chord(for: .go), KeyChord(" "))
         XCTAssertEqual(keys.chord(for: .pauseAll), KeyChord("["))
         XCTAssertEqual(keys.chord(for: .resumeAll), KeyChord("]"))
-        // Stop All has no key by default; there are no Next / Previous Cue items (format v6).
-        XCTAssertNil(keys.chord(for: .stopAll), "no Stop All key: Esc is the app-wide panic")
+        // There are no Next / Previous Cue items (format v6) and no Stop All key: Esc is the app-wide panic.
+        XCTAssertNil(keys.chord(for: .stopAll), "no Stop All key")
         XCTAssertNil(keys.chord(for: .panic), "Esc is handled app-wide")
         XCTAssertEqual(keys.chord(for: .pauseResumeSelected), KeyChord("p"))
         XCTAssertEqual(keys.chord(for: .panicSelected), KeyChord("s"))
@@ -3680,8 +3851,8 @@ final class AppControllerTests: XCTestCase {
         XCTAssertEqual(alerts.log.filter { $0 == "unsaved:Demo" }.count, asked + 1, "\(alerts.log)")
     }
 
-    /// Another workspace runs a show: closing this one brings no settings window up, and its OSC port, the
-    /// machine's, is not changed by text left in the field.
+    /// Another workspace runs a show: closing this one brings no settings window up, and its OSC port is
+    /// not changed by text left in the field.
     func testClosingAWorkspaceWhileAnotherRunsAShowTouchesNothingOfTheMachine() async throws {
         let showing = try XCTUnwrap(app.windows["1"])
         let doc = try await addWorkspace()
@@ -3690,15 +3861,16 @@ final class AppControllerTests: XCTestCase {
         await assertEventually { showing.store.document?.showMode == true }
         await wc.showSettings(page: .osc).value
         let sc = wc.settingsWindow
-        sc.model.oscListening = OscListening(port: 53000, open: true, error: nil)
+        sc.model.oscListening = OscListening(port: 53010, open: true, error: nil)
         sc.redraw()
         await assertEventually { sc.oscPortField.isEnabled }
         sc.window?.makeFirstResponder(sc.oscPortField)
         sc.oscPortField.currentEditor()?.string = "53007"
+        let editsBefore = engine.sent.filter { isCommand($0) }.count
         let closed = await app.closeWorkspace(doc)
         XCTAssertTrue(closed)
         await settle()
-        XCTAssertEqual(engine.requestCount { if case .setOscPort = $0 { return true } else { return false } }, 0)
+        XCTAssertEqual(engine.sent.filter { isCommand($0) }.count, editsBefore, "the typed port was not sent")
 
         // A refusal of a workspace that runs no show does not come in front of the one that does.
         let second = try await addWorkspace()

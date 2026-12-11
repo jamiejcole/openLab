@@ -194,12 +194,48 @@ enum MainMenu {
                 item("menu.edit.copy", #selector(AppDelegate.copyCues(_:)), "c"),
                 item("menu.edit.paste", #selector(AppDelegate.pasteCues(_:)), "v"),
                 item("menu.edit.pasteProperties", #selector(AppDelegate.pasteCueProperties(_:)), "V"),
+                pasteMatchStyleItem(),
                 deleteItem(),
                 item("menu.edit.selectAll", #selector(NSText.selectAll(_:)), "a"),
                 .separator(),
                 findItem(),
+                formatItem(),
             ]
         )
+    }
+
+    /// Edit > Paste and Match Style (Option-Shift-Cmd-V): the text on the pasteboard goes in as plain text.
+    private static func pasteMatchStyleItem() -> NSMenuItem {
+        let entry = item("menu.edit.pasteMatchStyle", #selector(AppDelegate.pasteMatchingStyle(_:)), "v")
+        entry.keyEquivalentModifierMask = [.command, .option, .shift]
+        return entry
+    }
+
+    /// Edit > Format (QLab 5's: Font and Text submenus): the Text cue's own style items. Kern, Ligatures and
+    /// Baseline are left out.
+    private static func formatItem() -> NSMenuItem {
+        func entry(_ format: TextFormat, _ key: String = "", _ mods: NSEvent.ModifierFlags = []) -> NSMenuItem {
+            let e = item(format.titleKey, #selector(AppDelegate.formatText(_:)), key)
+            e.keyEquivalentModifierMask = mods
+            e.representedObject = format.rawValue
+            return e
+        }
+        func holder(_ sub: NSMenu) -> NSMenuItem {
+            let top = NSMenuItem(title: sub.title, action: nil, keyEquivalent: "")
+            top.submenu = sub
+            return top
+        }
+        let font = menu(
+            "menu.edit.format.font",
+            [
+                entry(.showFonts, "t", [.command, .option, .shift]), entry(.bold), entry(.italic), entry(.underline),
+                .separator(), entry(.bigger, "+", [.command]), entry(.smaller, "-", [.command]), .separator(),
+                entry(.showColours, "c", [.command, .option, .shift]), .separator(),
+                entry(.copyStyle, "c", [.command, .option]), entry(.pasteStyle, "v", [.command, .option]),
+            ])
+        let text = menu(
+            "menu.edit.format.text", [entry(.alignLeft), entry(.alignCentre), entry(.alignRight)])
+        return holder(menu("menu.edit.format", [holder(font), holder(text)]))
     }
 
     /// Edit > Find (ED-09): Find (Cmd-F), Find Next (Cmd-G), Find Previous (Shift-Cmd-G).
@@ -223,36 +259,65 @@ enum MainMenu {
         return delete
     }
 
-    /// The Cues menu's kinds in QLab's order: media (Group, Audio, Video), Fade, the control cues, then
-    /// Wait and Memo. Kinds QLab has but openLab lacks are absent.
-    static let cueMenuGroups: [[NewCueKind]] = [
-        [.group, .audio, .video, .text], [.fade],
-        [.network, .timecode, .start, .stop, .pause, .load, .reset, .devamp, .goto, .target, .arm, .disarm],
-        [.wait, .memo],
-    ]
-
-    /// New cues of each kind (QLab keys: Cmd-0 Group, Cmd-1 Audio, Cmd-3 Video, Cmd-5 Text, Cmd-7 Fade, Cmd-8 Network; the
-    /// other types have none).
-    /// `representedObject` carries the kind.
+    /// New cues of each kind, in the front workspace's Toolbox order (`arrangeCuesMenu`; QLab's own keys
+    /// by default: Cmd-0 Group, Cmd-1 Audio, Cmd-3 Video, Cmd-5 Text, Cmd-7 Fade, Cmd-8 Network). The
+    /// other types have none. `representedObject` carries the kind.
     private static func cuesMenu() -> NSMenu {
-        let keys: [NewCueKind: String] = [.group: "0", .audio: "1", .video: "3", .text: "5", .fade: "7", .network: "8"]
-        var items: [NSMenuItem] = []
-        for (n, group) in cueMenuGroups.enumerated() {
-            if n > 0 { items.append(.separator()) }
-            for kind in group {
-                let entry = NSMenuItem(
-                    title: String(format: localized("menu.cues.new"), localized(kind.titleKey)),
-                    action: #selector(AppDelegate.newCue(_:)), keyEquivalent: keys[kind] ?? "")
-                entry.representedObject = kind.rawValue
-                items.append(entry)
+        let items = ToolboxOrder.defaultOrder.map { kind -> NSMenuItem in
+            let entry = NSMenuItem(
+                title: String(format: localized("menu.cues.new"), localized(kind.titleKey)),
+                action: #selector(AppDelegate.newCue(_:)), keyEquivalent: "")
+            entry.representedObject = kind.rawValue
+            return entry
+        }
+        let cues = menu("menu.cues", items)
+        arrangeCuesMenu(cues, order: ToolboxOrder.defaultOrder)
+        return cues
+    }
+
+    /// Puts the Cues menu's new-cue items in the Toolbox's `order` (a separator where the default
+    /// groups change) and gives the number keys to the first rows, as the Toolbox shows them.
+    static func arrangeCuesMenu(_ cues: NSMenu, order: [NewCueKind]) {
+        var byKind: [NewCueKind: NSMenuItem] = [:]
+        for entry in cues.items {
+            if let kind = (entry.representedObject as? String).flatMap(NewCueKind.init(rawValue:)) {
+                byKind[kind] = entry
             }
         }
-        return menu("menu.cues", items)
+        let arranged = order.compactMap { kind in byKind[kind].map { (kind, $0) } }
+        // The menu is asked about on every key press: leave it alone when it is already so.
+        var layout: [(NewCueKind?, String)] = []
+        for (row, (kind, _)) in arranged.enumerated() {
+            if let last = layout.last?.0, ToolboxOrder.group(of: last) != ToolboxOrder.group(of: kind) {
+                layout.append((nil, ""))
+            }
+            layout.append((kind, ToolboxOrder.numberKey(row: row) ?? ""))
+        }
+        let now = cues.items.map { entry in
+            ((entry.representedObject as? String).flatMap(NewCueKind.init(rawValue:)), entry.keyEquivalent)
+        }
+        guard now.count != layout.count || !zip(now, layout).allSatisfy({ $0.0 == $1.0 && $0.1 == $1.1 }) else {
+            return
+        }
+        cues.removeAllItems()
+        var previous: NewCueKind?
+        for (row, (kind, entry)) in arranged.enumerated() {
+            if let previous, ToolboxOrder.group(of: previous) != ToolboxOrder.group(of: kind) {
+                cues.addItem(.separator())
+            }
+            entry.keyEquivalent = ToolboxOrder.numberKey(row: row) ?? ""
+            entry.keyEquivalentModifierMask = [.command]
+            cues.addItem(entry)
+            previous = kind
+        }
     }
 
     /// QLab's Tools menu, the parts openLab has: Load to Time (Cmd-T), Renumber (Cmd-R), Delete
-    /// Numbers (Cmd-D), Jump to Targets (Opt-Cmd-J), Show Cue’s File in Finder, Find Missing Files (after it, as QLab
-    /// places its file search).
+    /// Numbers (Cmd-D), Jump to Targets (Opt-Cmd-J), Shuffle (a Playlist group only), Open Target File
+    /// in External Editor, Show Cue’s File in Finder, Find Missing Files (after it, as QLab places
+    /// its file search), the Fade tools (take
+    /// from target, revert a Fade's changes: Shift-Cmd-R), then Live Fade Preview with Highlight
+    /// Related Cues under it.
     private static func toolsMenu() -> NSMenu {
         menu(
             "menu.tools",
@@ -261,13 +326,34 @@ enum MainMenu {
                 item("menu.cues.renumber", #selector(AppDelegate.renumberCues(_:)), "r"),
                 item("menu.cues.deleteNumbers", #selector(AppDelegate.deleteNumbers(_:)), "d"),
                 jumpToTargetsItem(),
+                item("menu.tools.shuffleGroup", #selector(AppDelegate.shuffleGroupOrder(_:))),
                 .separator(),
+                item("menu.tools.openTargetExternally", #selector(AppDelegate.openTargetFileExternally(_:))),
                 item("menu.tools.revealTarget", #selector(AppDelegate.revealTargetFile(_:))),
                 item("menu.tools.findMissingFiles", #selector(AppDelegate.findMissingFiles(_:))),
+                item("menu.tools.editTemplate.none", #selector(AppDelegate.editCueTemplate(_:))),
                 item("menu.tools.pasteLevels", #selector(AppDelegate.pasteLevels(_:))),
+                item("menu.tools.pasteFadeShape", #selector(AppDelegate.pasteFadeShape(_:))),
+                .separator(),
+                takeFromTargetItem(
+                    "menu.tools.takeLevels", #selector(AppDelegate.takeLevelsFromTarget(_:)), "t", [.command, .shift]),
+                takeFromTargetItem(
+                    "menu.tools.takeGeometry", #selector(AppDelegate.takeGeometryFromTarget(_:)), "v",
+                    [.command, .option, .control]),
+                takeFromTargetItem(
+                    "menu.tools.revertFade", #selector(AppDelegate.revertFade(_:)), "r", [.command, .shift]),
                 .separator(),
                 liveFadePreviewItem(),
+                item("menu.tools.highlightRelated", #selector(AppDelegate.toggleHighlightRelatedCues(_:))),
             ])
+    }
+
+    private static func takeFromTargetItem(
+        _ key: String, _ action: Selector, _ keyEquivalent: String, _ mask: NSEvent.ModifierFlags
+    ) -> NSMenuItem {
+        let entry = item(key, action, keyEquivalent)
+        entry.keyEquivalentModifierMask = mask
+        return entry
     }
 
     /// Live Fade Preview (Shift-Cmd-P): a check mark says whether this workspace has it on.
@@ -309,6 +395,7 @@ enum MainMenu {
                 chord(area("menu.view.inspector", .inspector, "i"), cmd),
                 area("menu.view.toolbar", .toolbar),
                 area("menu.view.masthead", .masthead),
+                chord(area("menu.view.toolbox", .toolbox, "k"), cmd),
                 area("menu.view.sidebar", .sidebar, "l"),
                 chord(item("menu.view.sidebarTab", #selector(AppDelegate.toggleSidebarTab(_:)), "l"), shiftCmd),
                 item("menu.view.warnings", #selector(AppDelegate.showWorkspaceStatus(_:)), "b"),
@@ -342,7 +429,8 @@ enum MainMenu {
     /// The editing commands Show Mode (SM-01) locks: the one list both the Edit menu and the cue
     /// row menu read. (The editor refuses them too, `CueEditor.begin`.)
     enum LockedEdit: CaseIterable {
-        case undo, redo, delete, cut, copy, paste, pasteProperties, deleteNumbers, renumber, moveUp, moveDown
+        case undo, redo, delete, cut, copy, paste, pasteProperties, pasteMatchStyle, deleteNumbers, renumber, moveUp
+        case moveDown
 
         /// The locked edit a menu action stands for (nil: not an edit).
         init?(action: Selector?) {
@@ -359,6 +447,7 @@ enum MainMenu {
             case .copy: return #selector(AppDelegate.copyCues(_:))
             case .paste: return #selector(AppDelegate.pasteCues(_:))
             case .pasteProperties: return #selector(AppDelegate.pasteCueProperties(_:))
+            case .pasteMatchStyle: return #selector(AppDelegate.pasteMatchingStyle(_:))
             case .deleteNumbers: return #selector(AppDelegate.deleteNumbers(_:))
             case .renumber: return #selector(AppDelegate.renumberCues(_:))
             case .moveUp: return #selector(AppDelegate.moveCuesUp(_:))
@@ -389,6 +478,7 @@ enum MainMenu {
         NSWindow.allowsAutomaticWindowTabbing = false
         let menu = make()
         menu.edit.delegate = delegate
+        menu.cues.delegate = delegate
         menu.openRecent.delegate = delegate
         app.mainMenu = menu.bar
         app.windowsMenu = menu.windows

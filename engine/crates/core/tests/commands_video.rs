@@ -833,7 +833,7 @@ fn ganged_default_and_pasted_levels_are_a_video_cues_as_an_audio_cues() {
         panic!()
     };
     let undo = ws.apply(set(1, paste(&default))).unwrap();
-    assert_eq!(levels_of(&ws, 1), default);
+    assert_eq!(levels_of(&ws, 1), *default);
     ws.apply(undo).unwrap();
     assert_eq!(levels_of(&ws, 1), dragged);
     // Gangs a cue cannot hold (empty, an output no patch has, an output in two gangs) are
@@ -851,6 +851,58 @@ fn ganged_default_and_pasted_levels_are_a_video_cues_as_an_audio_cues() {
         }
     }
     assert_eq!(ws, before);
+}
+
+/// A Fade cue's gangs (QLab 5 manual p. 200) go in with its levels as an Audio cue's do: set,
+/// undone and saved with the show; gangs a cue cannot hold are refused on a Fade as on an Audio
+/// cue, changing nothing.
+#[test]
+fn a_fade_cues_gangs_are_set_undone_saved_and_refused_as_an_audio_cues() {
+    use serde_json::json;
+    let mut ws = ws();
+    ws.apply(Command::AddCue {
+        at: Position {
+            list: list_id(1),
+            parent: None,
+            index: 3,
+        },
+        cue: cue(4, fade(3)),
+        auto_number: false,
+    })
+    .unwrap();
+    let levels = |gangs: serde_json::Value| {
+        sound_fields(json!({"levels": {
+            "master_db": null, "output_db": [-6.0, -6.0], "crosspoints": [], "gangs": gangs}}))
+    };
+    let gangs_of = |ws: &Workspace| match &ws.find_cue(cue_id(4)).unwrap().kind {
+        CueKind::Fade { levels, .. } => *levels.gangs.clone(),
+        other => panic!("{other:?}"),
+    };
+    let undo = ws.apply(set(4, levels(json!([[0, 1]])))).unwrap();
+    assert_eq!(gangs_of(&ws), vec![vec![0, 1]]);
+    let saved = save_show(&ws).unwrap();
+    assert_eq!(
+        gangs_of(&load_show(&saved).unwrap().workspace),
+        vec![vec![0, 1]]
+    );
+    let ganged = ws.clone();
+    ws.apply(undo).unwrap();
+    assert_eq!(gangs_of(&ws), Vec::<Vec<u32>>::new());
+    // No gangs: none written, so a show without them saves as it did.
+    let text: serde_json::Value = serde_json::from_str(&save_show(&ws).unwrap()).unwrap();
+    let fade_levels = &text["workspace"]["cue_lists"][0]["cues"][3]["kind"]["levels"];
+    assert!(fade_levels.is_object() && fade_levels.get("gangs").is_none());
+    for bad in [
+        json!([[]]),
+        json!([[0, 4096]]),
+        json!([[0, 0]]),
+        json!([[0], [0, 1]]),
+    ] {
+        assert!(
+            ganged.clone().apply(set(4, levels(bad.clone()))).is_err(),
+            "the Fade took gangs {bad}"
+        );
+    }
 }
 
 fn fade_geometry(ws: &Workspace, n: u128) -> FadeGeometry {
@@ -1304,6 +1356,182 @@ fn every_path_that_makes_a_text_cue_refuses_a_bad_text_or_style() {
             .is_err()
     );
     assert!(ws.apply(set(1, fields(&[("align", json!(5))]))).is_err());
+    assert_eq!(ws, before);
+}
+
+/// "Restyle a range of a Text cue" flow's model half: the words and their styled parts are set
+/// together, one undo step, undone and redone; another field keeps them; new words without parts
+/// are plain (an OSC peer's), and the undo of that brings the parts back.
+#[test]
+fn a_text_cues_styled_parts_go_with_its_words_and_plain_words_drop_them() {
+    use serde_json::json;
+    let mut ws = text_ws();
+    let mut history = History::default();
+    let bold = json!([{"start": 0, "length": 4, "font": "Helvetica", "font_size": 96.0}]);
+    history
+        .execute(
+            &mut ws,
+            set(
+                1,
+                fields(&[("text", json!("Look here")), ("runs", bold.clone())]),
+            ),
+        )
+        .unwrap();
+    let s = style(&ws, 1);
+    assert_eq!(s.text, "Look here");
+    assert_eq!(
+        s.runs,
+        [TextRun {
+            start: 0,
+            length: 4,
+            font: Some("Helvetica".into()),
+            font_size: Some(96.0),
+            ..TextRun::default()
+        }]
+    );
+    // The parts alone, with the words as they are.
+    let underlined = json!([{"start": 5, "length": 4, "underline": true}]);
+    history
+        .execute(&mut ws, set(1, fields(&[("runs", underlined)])))
+        .unwrap();
+    assert!(style(&ws, 1).runs[0].underline);
+    history
+        .execute(&mut ws, set(1, fields(&[("font_size", json!(40.0))])))
+        .unwrap();
+    assert_eq!(style(&ws, 1).runs.len(), 1, "another field keeps them");
+    history
+        .execute(&mut ws, set(1, fields(&[("text", json!("Other"))])))
+        .unwrap();
+    assert!(style(&ws, 1).runs.is_empty(), "new words alone are plain");
+    assert!(history.undo(&mut ws).unwrap());
+    assert_eq!(style(&ws, 1).text, "Look here");
+    assert!(
+        style(&ws, 1).runs[0].underline,
+        "undo brings the parts back"
+    );
+    assert!(history.undo(&mut ws).unwrap());
+    assert!(history.undo(&mut ws).unwrap());
+    assert_eq!(style(&ws, 1).runs[0].font.as_deref(), Some("Helvetica"));
+    assert!(history.undo(&mut ws).unwrap());
+    assert_eq!(style(&ws, 1), TextStyle::default());
+    assert!(history.redo(&mut ws).unwrap());
+    assert_eq!(style(&ws, 1).runs[0].font_size, Some(96.0));
+    // The same words without parts is no edit: they keep theirs.
+    assert!(
+        !history
+            .execute(&mut ws, set(1, fields(&[("text", json!("Look here"))])))
+            .unwrap()
+    );
+    assert_eq!(style(&ws, 1).runs.len(), 1);
+}
+
+/// Every limit of a Text cue's styled parts applies on every path that makes or changes one:
+/// add, paste, clipboard paste, kind change and the fields alone.
+#[test]
+fn every_path_that_makes_a_text_cue_refuses_bad_styled_parts() {
+    use serde_json::json;
+    type Edit = Box<dyn Fn(&mut TextStyle)>;
+    let part = |start, length| TextRun {
+        start,
+        length,
+        underline: true,
+        ..TextRun::default()
+    };
+    let cases: Vec<Edit> = vec![
+        Box::new(move |s| s.runs = vec![part(2, 10)]),
+        Box::new(move |s| s.runs = vec![part(0, 0)]),
+        Box::new(move |s| s.runs = vec![part(0, 3), part(2, 1)]),
+        Box::new(move |s| {
+            s.text = "\u{1F3AD}".into();
+            s.runs = vec![part(0, 1)];
+        }),
+        Box::new(move |s| {
+            s.text = "x".repeat(MAX_TEXT_RUNS + 1);
+            s.runs = (0..=MAX_TEXT_RUNS as u32).map(|i| part(i, 1)).collect();
+        }),
+        Box::new(move |s| {
+            s.runs = vec![TextRun {
+                font_size: Some(0.0),
+                ..part(0, 1)
+            }]
+        }),
+        Box::new(move |s| {
+            s.runs = vec![TextRun {
+                colour: Some("blue".into()),
+                ..part(0, 1)
+            }]
+        }),
+        Box::new(move |s| {
+            s.runs = vec![TextRun {
+                font: Some("a\u{7}b".into()),
+                ..part(0, 1)
+            }]
+        }),
+        Box::new(|s| {
+            s.runs = vec![TextRun {
+                start: 0,
+                length: 1,
+                ..TextRun::default()
+            }]
+        }),
+    ];
+    let at = Position {
+        list: list_id(1),
+        parent: None,
+        index: 0,
+    };
+    let mut ws = text_ws();
+    let before = ws.clone();
+    for (i, edit) in cases.iter().enumerate() {
+        let bad = || bad_text(10, edit);
+        refused_value(
+            ws.apply(Command::AddCue {
+                at: at.clone(),
+                cue: bad(),
+                auto_number: false,
+            }),
+            "runs",
+        );
+        refused_value(
+            ws.apply(Command::Paste {
+                at: at.clone(),
+                cues: vec![cue(11, group(vec![bad()]))],
+            }),
+            "runs",
+        );
+        let pasted = Command::PasteClipboard {
+            at: at.clone(),
+            cues: vec![bad()],
+            source_dir: None,
+        }
+        .prepare(
+            &ws,
+            &MediaPaths {
+                show_dir: None,
+                style: PathStyle::Posix,
+            },
+            &mut || cue_id(500),
+        )
+        .unwrap();
+        refused_value(ws.apply(pasted), "runs");
+        refused_value(
+            ws.apply(set(1, CueProperty::Kind { value: bad().kind })),
+            "runs",
+        );
+        assert_eq!(ws, before, "case {i}");
+    }
+    // The parts alone, as the app sends them: past the words, or not a list of parts.
+    refused_value(
+        ws.apply(set(
+            1,
+            fields(&[("runs", json!([{"start": 3, "length": 9, "bold": true}]))]),
+        )),
+        "runs",
+    );
+    assert!(
+        ws.apply(set(1, fields(&[("runs", json!("bold"))])))
+            .is_err()
+    );
     assert_eq!(ws, before);
 }
 

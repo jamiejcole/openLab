@@ -843,10 +843,10 @@ fn a_cue_hotkey_used_by_the_workspace_warns_and_never_starts_the_cue() {
             Some(action)
         );
     }
-    rig.ws.settings.hotkeys.stop_selected = Some(hotkey("f2"));
+    rig.ws.settings.hotkeys.panic_selected = Some(hotkey("f2"));
     assert_eq!(
         rig.ws.settings.hotkeys.action_of(&hotkey("f2")),
-        Some("stop_selected")
+        Some("panic_selected")
     );
 }
 

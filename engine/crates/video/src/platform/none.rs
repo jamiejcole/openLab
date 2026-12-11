@@ -70,6 +70,7 @@ mod tests {
             keep_black: true,
             stack: 0,
             monitor: Some("Stage".into()),
+            monitor_layout: None,
         };
         host.handle(
             ToStage::Stages {

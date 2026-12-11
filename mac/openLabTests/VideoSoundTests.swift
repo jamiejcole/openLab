@@ -180,8 +180,9 @@ extension VideoCueTests {
 
         // The tabs, and the Levels tab as an Audio cue's.
         let inspector = try await show(id, tab: "levels")
-        XCTAssertEqual(tabs(), ["basics", "triggers", "io", "geometry", "timeLoops", "levels"])
-        XCTAssertEqual(InspectorTabs.ids(forKind: "audio").last, "levels", "where an Audio cue has it")
+        XCTAssertEqual(tabs(), ["basics", "triggers", "io", "geometry", "timeLoops", "levels", "trim"])
+        XCTAssertEqual(
+            InspectorTabs.ids(forKind: "audio").suffix(2), ["levels", "trim"], "where an Audio cue has them")
         let panel = inspector.audioLevels
         XCTAssertEqual(panel.matrix.inputs, 2, "one row per file channel")
         XCTAssertEqual(panel.matrix.outputCount, 2, "one column per cue output of Main PA")
@@ -268,6 +269,36 @@ extension VideoCueTests {
         XCTAssertFalse(inspector.editPatchButton.isEnabled)
     }
 
+    /// Input levels (#803): a Video cue with sound, Levels tab → its input rows have the Audio cue's
+    /// input level fields, at 0 dB, and a level typed there reaches the cue; its Trim tab follows.
+    func testAVideoCueWithSoundHasTheAudioCuesInputLevelFieldsOnItsLevelsTab() async throws {
+        var dropped: URL!
+        try await openVideoShow { folder in
+            dropped = folder.appendingPathComponent("media/sound.mov")
+            try writeTestMedia(dropped, seconds: 4, sound: Self.stereo)
+        }
+        let plan = try XCTUnwrap(wc.cueList.fileDropPlan([dropped], item: nil, index: 6))
+        wc.cueList.onFileDrop?(plan, CueListViewController.skipped([dropped], plan))
+        await soon("a cue was made") { self.wc.cueList.roots.count == 7 }
+        let id = try XCTUnwrap(wc.cueList.roots.last?.id)
+        await soon("its sound was probed") { self.store.mediaDurations[id]?.hasSound == true }
+        let inspector = try await show(id, tab: "levels")
+        XCTAssertEqual(tabs().suffix(2), ["levels", "trim"])
+        let panel = inspector.audioLevels
+        XCTAssertTrue(panel.matrix.showsInputs)
+        XCTAssertEqual(panel.matrix.inputs, 2)
+        for i in 0..<2 {
+            XCTAssertEqual(panel.levels?.db(.input(i)), 0)
+            XCTAssertLessThanOrEqual(
+                panel.matrix.rect(of: .input(i)).maxX, panel.matrix.rect(of: .cross(input: i, output: 0)).minX)
+        }
+        typeLevel(panel, .input(0), "-7")
+        await soon("the cue takes the input level") {
+            normalised(self.kind(id)?["levels"]?["input_db"]) == .array([.double(-7)])
+        }
+        XCTAssertEqual(panel.levels?.db(.input(0)), -7)
+    }
+
     // MARK: Flow 2
 
     /// A movie without sound and a still: no Levels tab, no sound-format or patch row, no patch
@@ -311,7 +342,7 @@ extension VideoCueTests {
         // Replaced by a file with sound, the cue still selected.
         try await show(Self.movie, tab: "io")
         await wc.editor.replaceFile(of: Self.movie, with: withSound)
-        await soon("the Levels tab appears") { self.tabs().last == "levels" }
+        await soon("the Levels and Trim tabs appear") { self.tabs().suffix(2) == ["levels", "trim"] }
         XCTAssertEqual(inspector.cue?.id, Self.movie)
         XCTAssertEqual(v.soundRow?.isHidden, false)
         XCTAssertEqual(v.patchRow?.isHidden, false)
@@ -327,7 +358,7 @@ extension VideoCueTests {
 
         // Replaced back: they go, and the levels are shown nowhere.
         await wc.editor.replaceFile(of: Self.movie, with: without)
-        await soon("the Levels tab goes") { !self.tabs().contains("levels") }
+        await soon("the Levels and Trim tabs go") { !self.tabs().contains("levels") && !self.tabs().contains("trim") }
         try await show(Self.movie, tab: "io")
         XCTAssertEqual(v.soundRow?.isHidden, true)
         XCTAssertEqual(v.patchRow?.isHidden, true)

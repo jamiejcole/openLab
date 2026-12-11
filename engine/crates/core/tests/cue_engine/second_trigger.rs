@@ -858,25 +858,6 @@ fn a_start_cue_is_a_second_trigger() {
 }
 
 #[test]
-fn go_to_and_go_is_a_second_trigger() {
-    let goto = cue(
-        2,
-        CueKind::GoTo {
-            target: Some(id(1)),
-            then_go: true,
-        },
-    );
-    let mut rig = Rig::panicking(vec![with(sound(1), ST::HardStopAndRestart), goto, memo(3)]);
-    rig.start(0, 1);
-    let run = rig.run(1);
-    let out = rig.start(100, 2);
-    assert_eq!(voice_stops(&out), vec![(id(1), run, 100, None)]);
-    assert_eq!(voice_starts(&out).len(), 1);
-    assert_ne!(rig.run(1), run);
-    assert_eq!(rig.engine.playhead(list_id(1)), Some(id(2)));
-}
-
-#[test]
 fn a_continue_is_a_second_trigger() {
     let mut rig = Rig::panicking(vec![
         continuing(memo(1), ContinueMode::AutoContinue, 0.0),

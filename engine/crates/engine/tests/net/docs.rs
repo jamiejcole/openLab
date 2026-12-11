@@ -305,6 +305,7 @@ fn two_docs_are_isolated_and_the_app_connection_follows_the_list() {
             7,
             Request::SetOutputOverrides {
                 network_disabled: true,
+                timecode_disabled: false,
             },
         );
         let (outcome, _) = call(&mut app_c, overrides).await;

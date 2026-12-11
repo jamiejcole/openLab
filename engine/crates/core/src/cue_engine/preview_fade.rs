@@ -159,6 +159,7 @@ impl CueEngine {
                 param,
                 Level {
                     owner: None,
+                    cause: None,
                     from,
                     to: gain,
                     start: at,
@@ -185,6 +186,7 @@ impl CueEngine {
                 let (from, to) = (m.from as f32, m.to as f32);
                 let level = Level {
                     owner: None,
+                    cause: None,
                     from,
                     to,
                     start: at,

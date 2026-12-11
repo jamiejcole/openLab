@@ -19,6 +19,7 @@
 mod numbers;
 mod properties;
 mod structure;
+pub(crate) mod templates;
 
 use std::collections::{HashMap, HashSet};
 
@@ -46,6 +47,7 @@ pub use numbers::next_auto_number;
 use numbers::{next_number, renumber, set_numbers};
 use properties::{batch_set, set_property};
 use structure::{Taken, insert, position_of, relocate, remove};
+use templates::{set_template, set_template_property};
 
 /// What undoes a command. Applying it gives the command that redoes the original.
 pub type Inverse = Command;
@@ -67,8 +69,11 @@ pub enum CueProperty {
     Name {
         value: String,
     },
+    /// The notes and their styled parts together; leaving `runs` out makes them plain.
     Notes {
         value: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        runs: Vec<crate::TextRun>,
     },
     Color {
         value: CueColor,
@@ -388,6 +393,21 @@ pub enum Command {
         id: CueListId,
         number: Option<String>,
     },
+    /// Sets the template of one cue type (CUE-10) to `template`, or back to the app's built-in
+    /// default (`None`). `kind` is a cue type name (`audio`, `go_to`, ...); the template is a cue of
+    /// that type with no number, no hotkey and, for a Group, no children, judged as a cue of the
+    /// type is. Cues already made are not changed. Its inverse is this command with the old one.
+    SetCueTemplate {
+        kind: String,
+        #[serde(default)]
+        template: Option<Box<Cue>>,
+    },
+    /// One property of the template of `kind`, which must be set already: the edit
+    /// `SetCueProperty` makes of a cue, judged as it is. Its inverse is a `SetCueTemplate`.
+    SetCueTemplateProperty {
+        kind: String,
+        property: CueProperty,
+    },
     /// Renames the workspace: the show title (`name` of the settings upsert), not the file.
     RenameWorkspace {
         name: String,
@@ -488,6 +508,10 @@ pub enum CommandError {
         field: &'static str,
         reason: HotkeyClash,
     },
+    /// A custom OSC address edit broke a rule ([`crate::check_osc_control`]); the reason in
+    /// words names the action that has the address already.
+    #[error("{reason}")]
+    OscAddressRefused { reason: crate::OscAddressProblem },
     #[error("the Network cue's message is invalid: {0}")]
     InvalidMessage(MessageIssue),
     #[error("values are invalid: {}", join(.0))]
@@ -781,6 +805,12 @@ fn single(ws: &mut Workspace, command: Command, restoring: bool) -> Result<Inver
             prefix,
             suffix,
         } => renumber(ws, &ids, start, increment, &prefix, &suffix),
+        Command::SetCueTemplate { kind, template } => {
+            set_template(ws, &kind, template.map(|t| *t), restoring)
+        }
+        Command::SetCueTemplateProperty { kind, property } => {
+            set_template_property(ws, &kind, property, restoring)
+        }
         Command::Transaction { .. } => Err(CommandError::NestedTransaction),
         other => apply_model(ws, &other, restoring).unwrap_or(Err(CommandError::Internal)),
     }

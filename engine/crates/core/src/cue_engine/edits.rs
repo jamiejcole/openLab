@@ -51,6 +51,7 @@ impl CueEngine {
             cue.is_some_and(|c| matches!(c.kind, CueKind::Group { .. }))
         };
         self.random_cycles.retain(|group, _| present(group));
+        self.reverts.retain(|fade, _| present(fade));
         self.continued.retain(|group| present(group));
         // Gone, or now a cue of the other sort (group or not) than the one running: a runtime
         // only fits the kind it was started as.

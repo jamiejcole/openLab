@@ -23,6 +23,7 @@ fn fade_master(n: u128, target: u128, seconds: f64, db: f64) -> Cue {
             duration: seconds,
             curve: FadeCueCurve::like(FadeCurve::Linear),
             levels: FadeLevels {
+                gangs: Box::default(),
                 master_db: Some(db),
                 output_db: vec![],
                 crosspoints: vec![],
@@ -220,6 +221,7 @@ fn two_level_fade(stop: bool) -> Vec<Cue> {
             duration: 1.0,
             curve: FadeCueCurve::like(FadeCurve::Linear),
             levels: FadeLevels {
+                gangs: Box::default(),
                 master_db: Some(-20.0),
                 output_db: vec![Some(-12.0)],
                 crosspoints: vec![],
@@ -335,6 +337,7 @@ fn an_edit_during_a_group_fade_out_and_stop_stops_no_child() {
             duration: 1.0,
             curve: FadeCueCurve::like(FadeCurve::Linear),
             levels: FadeLevels {
+                gangs: Box::default(),
                 master_db: Some(-20.0),
                 output_db: vec![],
                 crosspoints: vec![],
@@ -520,6 +523,7 @@ fn fade_output0(n: u128, target: u128, db: f64) -> Cue {
             duration: 1.0,
             curve: FadeCueCurve::like(FadeCurve::Linear),
             levels: FadeLevels {
+                gangs: Box::default(),
                 master_db: None,
                 output_db: vec![Some(db)],
                 crosspoints: vec![],

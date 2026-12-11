@@ -3,7 +3,7 @@
 ## Pipeline picture
 ```
 file -> disk thread: decode -> resample to device rate -> ring buffer (about 2 s)
-audio thread: voice reads ring -> trims/loops/slices -> integrated fades -> channel levels
+audio thread: voice reads ring -> trims/loops/slices -> integrated fades -> input levels
   -> routing matrix (file ch -> cue outputs -> patch outputs) -> Fade-cue ramps
   -> patch (level, mute, polarity) -> master -> device -> meters (atomics)
 ```
@@ -16,9 +16,9 @@ audio thread: voice reads ring -> trims/loops/slices -> integrated fades -> chan
 ## Signal path
 Per sample, voice routed through patch P, input channel i, cue output o, device output d:
 ```
-voice_gain   = boosted(master(t), duck(t)) * stop(t) * fade_env(p)
+voice_gain   = boosted(master(t), duck(t)) * stop(t) * trim(t) * fade_env(p)
 boosted(m,d) = m * d, but no more than max(duck_cap, m) while d > 1
-bus_P[o]    += sum_i input[i] * crosspoint[i][o](t) * (cue_out[o](t) * voice_gain)
+bus_P[o]    += sum_i input[i] * in[i](t) * crosspoint[i][o](t) * (cue_out[o](t) * out_trim[o](t) * voice_gain)
 dev[d]       = sum_P sum_o bus_P[o] * patch_P[o][d](t)
 out[d]       = dev[d] * global_master(t)
 ```
@@ -30,7 +30,12 @@ out[d]       = dev[d] * global_master(t)
 ## Commands
 | Command | Semantics |
 |---|---|
-| `Ramp { voice, target, gain, fade }` | ramps one voice gain (`Master`, `Duck`, `DuckCap`, `CueOutput(o)`, `Crosspoint { input, output }`) to `gain` with `fade.curve` over `fade.frames`; `Duck` and `DuckCap` below |
+| `Ramp { voice, target, gain, fade }` | ramps one voice gain (`Master`, `Duck`, `DuckCap`, `CueOutput(o)`, `Crosspoint { input, output }`, `Input(i)`, `Trim`, `CueOutputTrim(o)`) to `gain` with `fade.curve` over `fade.frames`; `Duck` and `DuckCap` below, the input levels and trims after the table |
+
+**Input levels and trims** (a cue's `input_db`, `trim_db`, `output_trim_db`)
+- `Input(i)` scales file channel `i` before every crosspoint of its row; `Trim` scales the whole voice after master, duck and stop fade; `CueOutputTrim(o)` scales output `o` after its `CueOutput` gain. Each is 1.0 at a start unless `VoiceStart::inputs`, `trim` or `output_trims` say otherwise, and at exactly 1.0 and not ramping it costs nothing.
+- No Fade cue moves them (the engine never sends one on a Fade's curve; a shaped ramp naming one moves it linearly). A paused voice's tails are heard through them at their frozen values.
+- `CueOutputTrim(o)` never widens the voice. For an output past its width it is set at once (nothing is heard there), kept for a later widening, and reset to 1.0 by the slot's next start.
 
 **Duck and DuckCap** ("duck or boost others")
 - `Duck` is a second whole-voice gain, 1.0 at every start. At exactly 1.0 and not ramping it is skipped, so a voice no cue ducks pays nothing for it. It ramps evenly in dB (`DbParam`); the ramp's curve is not read.
@@ -64,6 +69,7 @@ out[d]       = dev[d] * global_master(t)
 - Gangs exist only on the control side. `MixerController::ramp_gang(at, voice, members, delta_db, fade)` moves every member by the same dB offset, keeping relative levels.
 - A member at silence stays silent. Results are capped at +24 dB.
 - The member ramps go out as one batch, so the gang moves on one sample.
+- A Fade cue's gangs (`FadeLevels::gangs`) are for editing its levels only: when it runs, its ramps of ganged outputs go out in one `RampSet` with its other ramps on that voice, so they move on one sample.
 
 ## Gain domain and ramp definition (AUD-09, AUD-10)
 Fades interpolate linear amplitude. The perceptual shape comes from the curve, so a fade can start or end at true silence (exactly 0.0) with no minus-infinity special case.

@@ -12,7 +12,7 @@ use crate::model::{CueId, NetworkPatchId, PatchId, StageId};
 use crate::timecode::TimecodeRate;
 use crate::video_geometry::VideoGeometry;
 use crate::video_sound::VideoSound;
-use crate::video_text::TextStyle;
+use crate::video_text::{TextRun, TextStyle};
 use crate::video_timing::VideoTiming;
 
 /// Levels at or below this are silence (−∞). The file writes this value for silence.
@@ -94,6 +94,10 @@ pub struct Cue {
     pub number: Option<String>,
     pub name: String,
     pub notes: String,
+    /// Parts of the notes styled apart from the rest, in order (QLab 5 manual p. 127: notes can
+    /// be styled). Absent in a file: none, plain notes.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub notes_runs: Vec<TextRun>,
     pub color: CueColor,
     /// The colour the row shows once the cue has been started, until Reset All, a reset of the
     /// cue or the show is reopened; `none` = no second colour (QLab 5's locked second colour).
@@ -741,6 +745,37 @@ pub struct CueLevels {
     pub crosspoints: Vec<Crosspoint>,
     /// Sets of cue output indices whose levels move together.
     pub gangs: Vec<Vec<u32>>,
+    /// The level of each file channel (`input_db[i]` for channel `i`) going into the routing
+    /// matrix, before its crosspoints. At most [`MAX_CHANNELS`]; a channel not listed is at 0 dB.
+    /// A Fade cue's crosspoints leave it alone. Absent in a file: none listed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub input_db: Vec<f64>,
+    /// The cue's trim: a level applied after its levels and every Fade cue's change to them, so
+    /// no Fade, OSC or other automation moves it (QLab 5's Trim tab). Absent in a file: 0 dB.
+    #[serde(default, skip_serializing_if = "is_unity")]
+    pub trim_db: f64,
+    /// Each cue output's trim (`output_trim_db[o]` for output `o`), applied as [`Self::trim_db`]
+    /// is. At most [`MAX_CUE_OUTPUTS`]; an output not listed is at 0 dB, and entries past the
+    /// patch's outputs are kept. Absent in a file: none listed.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub output_trim_db: Vec<f64>,
+}
+
+/// A trim of 0 dB, which the file leaves out.
+fn is_unity(db: &f64) -> bool {
+    *db == 0.0
+}
+
+impl CueLevels {
+    /// Every level it holds, to change: main, outputs, crosspoints, inputs and trims.
+    pub fn each_level_mut(&mut self, mut f: impl FnMut(&mut f64)) {
+        f(&mut self.master_db);
+        self.outputs.iter_mut().for_each(|o| f(&mut o.db));
+        self.crosspoints.iter_mut().for_each(|c| f(&mut c.db));
+        self.input_db.iter_mut().for_each(&mut f);
+        f(&mut self.trim_db);
+        self.output_trim_db.iter_mut().for_each(&mut f);
+    }
 }
 
 impl CueKind {
@@ -759,9 +794,7 @@ impl CueKind {
         match self {
             Self::Audio { .. } | Self::Video { .. } => {
                 if let Some(levels) = self.levels_mut() {
-                    set(&mut levels.master_db);
-                    levels.outputs.iter_mut().for_each(|o| set(&mut o.db));
-                    levels.crosspoints.iter_mut().for_each(|c| set(&mut c.db));
+                    levels.each_level_mut(&mut set);
                 }
             }
             Self::Fade {
@@ -800,6 +833,10 @@ pub struct FadeLevels {
     pub output_db: Vec<Option<f64>>,
     /// Listed crosspoints fade to their `db`; unlisted ones are left alone.
     pub crosspoints: Vec<FadeCrosspoint>,
+    /// Sets of cue output indices whose levels move together when edited, as an Audio cue's
+    /// `gangs` (QLab 5 manual p. 200). Absent in a file: none. Boxed so a cue's kind stays small.
+    #[serde(default, skip_serializing_if = "<[Vec<u32>]>::is_empty")]
+    pub gangs: Box<Vec<Vec<u32>>>,
 }
 
 /// How a Fade cue's levels are read for an Audio target (a Group target always moves by them).
@@ -920,7 +957,7 @@ pub enum CueKind {
         slices: Vec<SliceMarker>,
         /// How the slice after the last marker plays.
         last_slice_play_count: PlayCount,
-        levels: CueLevels,
+        levels: Box<CueLevels>,
         /// Decode the whole file into memory when loaded (AUD-05).
         preload: bool,
     },
@@ -964,8 +1001,6 @@ pub enum CueKind {
     },
     Stop {
         target: Option<CueId>,
-        /// Fade the target out before stopping it (CT-12). Duration 0 = stop at once.
-        fade_out: FadeSpec,
     },
     Pause {
         target: Option<CueId>,
@@ -994,8 +1029,6 @@ pub enum CueKind {
     },
     GoTo {
         target: Option<CueId>,
-        /// GO after moving the playhead (CT-17).
-        then_go: bool,
     },
     Arm {
         target: Option<CueId>,
@@ -1016,11 +1049,15 @@ pub enum CueKind {
         duration: f64,
     },
     Memo,
-    /// Sends one OSC message (CT-30).
+    /// Sends an OSC message (CT-30): once, or with a duration again and again over it, as it is
+    /// or with values faded in it (QLab 5 manual pp. 366-368).
     Network {
         destination: NetworkPatchId,
         address: String,
         args: Vec<OscArg>,
+        /// Its duration, rate and fade, stored as fields of the kind.
+        #[serde(flatten)]
+        send: Box<crate::network_send::NetworkSend>,
     },
     /// Plays a video file or shows a still image on a stage (CT-03, VID-03; QLab 5 manual
     /// p. 209). A video's length comes from the file; a still shows until it is stopped, or for
@@ -1069,7 +1106,38 @@ pub enum CueKind {
     },
 }
 
+/// The cue types, by the `type` tag they carry in a file (the keys a workspace's cue templates may have).
+pub const CUE_TYPES: [&str; 19] = [
+    "audio", "video", "text", "timecode", "group", "memo", "wait", "fade", "start", "stop",
+    "pause", "load", "reset", "devamp", "go_to", "target", "arm", "disarm", "network",
+];
+
 impl CueKind {
+    /// This kind's `type` tag, one of [`CUE_TYPES`].
+    pub fn type_name(&self) -> &'static str {
+        match self {
+            Self::Audio { .. } => "audio",
+            Self::Video { .. } => "video",
+            Self::Text { .. } => "text",
+            Self::Timecode { .. } => "timecode",
+            Self::Group { .. } => "group",
+            Self::Memo => "memo",
+            Self::Wait { .. } => "wait",
+            Self::Fade { .. } => "fade",
+            Self::Start { .. } => "start",
+            Self::Stop { .. } => "stop",
+            Self::Pause { .. } => "pause",
+            Self::Load { .. } => "load",
+            Self::Reset { .. } => "reset",
+            Self::Devamp { .. } => "devamp",
+            Self::GoTo { .. } => "go_to",
+            Self::Target { .. } => "target",
+            Self::Arm { .. } => "arm",
+            Self::Disarm { .. } => "disarm",
+            Self::Network { .. } => "network",
+        }
+    }
+
     /// The media file of an Audio or Video cue, if it has one.
     pub fn media(&self) -> Option<&MediaRef> {
         match self {

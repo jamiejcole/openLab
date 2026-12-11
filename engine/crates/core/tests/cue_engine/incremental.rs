@@ -119,7 +119,6 @@ fn editing_a_target_refreshes_the_cue_that_points_at_it() {
     // Cue 1 fades cue 2; cue 3 stops cue 2. Neither is in any edit's footprint below.
     let stop = CueKind::Stop {
         target: Some(id(2)),
-        fade_out: no_fade(),
     };
     let mut twin = Twin::new(vec![
         cue(1, fade(2)),
@@ -511,7 +510,10 @@ fn an_edit_costs_what_it_touched() {
     let before = checks(&twin);
     twin.edit(Command::BatchSet {
         ids: vec![id(200), id(201), id(202)],
-        property: CueProperty::Notes { value: "n".into() },
+        property: CueProperty::Notes {
+            value: "n".into(),
+            runs: Vec::new(),
+        },
     });
     assert_eq!(checks(&twin), before + 3, "a batch of three: those");
 

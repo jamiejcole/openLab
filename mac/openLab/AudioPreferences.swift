@@ -21,8 +21,8 @@ final class AudioPreferencesModel {
     private(set) var loaded = false
     /// The last refusal or failure, in words; cleared by the next success.
     var message: String?
-    /// The last refusal of a backup count, in words; cleared by the next success.
-    var backupMessage: String?
+    /// The last refusal of a preference, in words; cleared by the next success.
+    var preferencesMessage: String?
 
     init(client: EngineClient) { self.client = client }
 
@@ -37,38 +37,82 @@ final class AudioPreferencesModel {
         return client.state != .connected
     }
 
-    /// How many backups of each workspace this machine keeps (nil: not read yet).
-    private(set) var backupKeep: UInt32?
-    static let backupKeepRange: ClosedRange<UInt32> = 0...1000
+    /// Seconds a workspace is left alone before it is autosaved (nil: not read yet).
+    private(set) var autosaveInterval: UInt32?
+    static let autosaveRange: ClosedRange<UInt32> = 5...600
+    /// How much the show log records (0 to 3; 0 the usual), and the window in which a repeated
+    /// OSC message is dropped, in milliseconds (nil: not read yet).
+    private(set) var logLevel: UInt8?
+    private(set) var duplicateOscMs: UInt32?
+    static let logLevels: ClosedRange<UInt8> = 0...3
+    static let duplicateRange: ClosedRange<UInt32> = 0...1000
 
-    /// Reads the backup count (with `refresh`).
-    func refreshBackups() async {
-        if case .success(let ok) = await client.send({ .request(id: $0, .backupKeep) }),
-            case .backupKeep(let count)? = ok.data
+    /// Reads the preferences (with `refresh`).
+    func refreshPreferences() async {
+        if case .success(let ok) = await client.send({ .request(id: $0, .preferences) }),
+            case .preferences(let autosave, let level, let duplicate)? = ok.data
         {
-            backupKeep = count
+            autosaveInterval = autosave
+            logLevel = level
+            duplicateOscMs = duplicate
         }
     }
 
-    /// Keeps `text` backups of each workspace: a whole number; 0 turns backups off. False, with a
-    /// message, when it is not a number in range or the engine refuses.
+    /// Sets the autosave interval to `text` seconds. False, with a message naming the range, when
+    /// it is not a whole number in range or the engine refuses; the field goes back to the
+    /// interval in force.
     @discardableResult
-    func setBackupKeep(_ text: String) async -> Bool {
+    func setAutosaveInterval(_ text: String) async -> Bool {
         let trimmed = text.trimmingCharacters(in: .whitespaces)
-        guard let count = UInt32(trimmed), Self.backupKeepRange.contains(count) else {
-            backupMessage = String(
-                format: loc("prefs.general.backups.range"), Int(Self.backupKeepRange.lowerBound),
-                Int(Self.backupKeepRange.upperBound))
+        guard let seconds = UInt32(trimmed), Self.autosaveRange.contains(seconds) else {
+            preferencesMessage = String(
+                format: loc("prefs.general.autosave.range"), Int(Self.autosaveRange.lowerBound),
+                Int(Self.autosaveRange.upperBound))
             return false
         }
-        let result = await client.send({ .request(id: $0, .setBackupKeep(count: count)) })
-        await refreshBackups()
+        let result = await client.send({
+            .request(id: $0, .setPreferences(autosaveInterval: seconds, logLevel: nil, duplicateOscMs: nil))
+        })
+        await refreshPreferences()
         switch result {
         case .success:
-            backupMessage = nil
+            preferencesMessage = nil
             return true
         case .failure(let e):
-            backupMessage = e.detailText
+            preferencesMessage = e.detailText
+            return false
+        }
+    }
+
+    /// Sets the log level (the pop-up offers only 0 to 3).
+    @discardableResult
+    func setLogLevel(_ level: UInt8) async -> Bool {
+        await sendPreference(.setPreferences(autosaveInterval: nil, logLevel: level, duplicateOscMs: nil))
+    }
+
+    /// Sets the duplicate OSC message window to `text` milliseconds; false, with a message naming the
+    /// range, when it is not a whole number in range or the engine refuses.
+    @discardableResult
+    func setDuplicateOscMs(_ text: String) async -> Bool {
+        let trimmed = text.trimmingCharacters(in: .whitespaces)
+        guard let ms = UInt32(trimmed), Self.duplicateRange.contains(ms) else {
+            preferencesMessage = String(
+                format: loc("prefs.general.duplicate.range"), Int(Self.duplicateRange.lowerBound),
+                Int(Self.duplicateRange.upperBound))
+            return false
+        }
+        return await sendPreference(.setPreferences(autosaveInterval: nil, logLevel: nil, duplicateOscMs: ms))
+    }
+
+    private func sendPreference(_ request: Request) async -> Bool {
+        let result = await client.send({ .request(id: $0, request) })
+        await refreshPreferences()
+        switch result {
+        case .success:
+            preferencesMessage = nil
+            return true
+        case .failure(let e):
+            preferencesMessage = e.detailText
             return false
         }
     }

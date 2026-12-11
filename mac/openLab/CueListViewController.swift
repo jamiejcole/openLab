@@ -25,12 +25,20 @@ final class CueNode: NSObject {
 /// triangle at the row's left edge, as tall as the row, pointing at the cue (QLab's playhead).
 final class CueRowView: NSTableRowView {
     var tint: NSColor? { didSet { if tint != oldValue { needsDisplay = true } } }
+    /// Tools > Highlight Related Cues: this cue targets, or is targeted by, a selected cue.
+    var isRelated = false { didSet { if isRelated != oldValue { needsDisplay = true } } }
+    /// Find's match (the bar is up and this cue contains the text): a yellow tint.
+    var isFound = false { didSet { if isFound != oldValue { needsDisplay = true } } }
     var isPlayhead = false { didSet { if isPlayhead != oldValue { needsDisplay = true } } }
     /// Disarmed or skipped: drawn over the colour, and over the highlight of a selected row.
     var pattern: RowPattern? { didSet { if pattern != oldValue { needsDisplay = true } } }
     /// The parts of the group boxes that cross this row's Name cell (`GroupBoxes`).
     var boxes: [GroupBoxPart] = [] { didSet { if boxes != oldValue { needsDisplay = true } } }
     static let pointerWidth: CGFloat = 10
+    /// The grey of a related cue: apart from the selection's accent and a cue colour's tint.
+    static let relatedColour = NSColor.systemGray.withAlphaComponent(0.4)
+    /// The yellow of a Find match: apart from the related grey and the selection's accent.
+    static let foundColour = NSColor.systemYellow.withAlphaComponent(0.45)
     /// The distance between a pattern's lines.
     static let patternPitch: CGFloat = 8
 
@@ -38,6 +46,11 @@ final class CueRowView: NSTableRowView {
         super.drawBackground(in: dirtyRect)
         if let tint {
             tint.withAlphaComponent(0.22).setFill()
+            bounds.fill()
+        }
+        // A cue Find matched is yellow whether or not it is also related; a selected row is neither.
+        if !isSelected, isFound || isRelated {
+            (isFound ? Self.foundColour : Self.relatedColour).setFill()
             bounds.fill()
         }
         if !isSelected {
@@ -550,13 +563,26 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
     /// The list the sidebar picked. Once set it stays, so a reorder of lists never switches the view;
     /// when that list is deleted the first list takes over.
     private var chosenList: ModelID?
-    private var nodes: [ModelID: CueNode] = [:]
+    private(set) var nodes: [ModelID: CueNode] = [:]
     /// Cues that point at a cue, so a rename refreshes their Target cell.
-    private var targeters: [ModelID: Set<ModelID>] = [:]
+    private(set) var targeters: [ModelID: Set<ModelID>] = [:]
+    /// Tools > Highlight Related Cues is on (kept per workspace, `loadHighlightRelated`), and the cues it
+    /// tints now: those the selected cues target and those targeting them.
+    var highlightRelated = false {
+        didSet {
+            if oldValue != highlightRelated { refreshRelated() }
+        }
+    }
+    var relatedIDs: Set<ModelID> = []
+    /// The cues Find matched, drawn yellow while its bar is up (`setFound`).
+    var foundIDs: Set<ModelID> = []
+    var highlightLoaded = false
     /// Internal so a test can detach it and deliver changes in a chosen order.
     var sub: AnyCancellable?
     /// The engine's network output override (PB-10): Network cues show a red circle while it is on.
     private(set) var networkOutputDisabled = false
+    /// The timecode output override: Timecode cues show the same mark.
+    private(set) var timecodeOutputDisabled = false
     private var overrideSub: AnyCancellable?
     /// While `applyModel` runs: every cue it touched (their targeters refresh), the groups it created
     /// (shown expanded, like QLab) and the existing groups that were collapsed (they stay so).
@@ -605,17 +631,19 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
         }
         (outlineView as? CueOutlineView)?.onStatusPress = { [weak self] row in self?.statusPressed(row) }
         // Published before it changes: use the delivered value.
-        overrideSub = store.$status.map { $0?.networkOutputDisabled ?? false }.removeDuplicates().sink {
-            [weak self] disabled in
-            MainActor.assumeIsolated { self?.outputOverrideChanged(disabled) }
-        }
+        overrideSub = store.$status
+            .map { [$0?.networkOutputDisabled ?? false, $0?.timecodeOutputDisabled ?? false] }
+            .removeDuplicates().sink { [weak self] flags in
+                MainActor.assumeIsolated { self?.outputOverrideChanged(network: flags[0], timecode: flags[1]) }
+            }
         rebuild()
     }
 
-    private func outputOverrideChanged(_ disabled: Bool) {
+    private func outputOverrideChanged(network disabled: Bool, timecode: Bool) {
         networkOutputDisabled = disabled
-        let network = Set(nodes.values.filter { $0.cue.kindType == "network" }.map(\.id))
-        if !network.isEmpty { refresh(network, columns: ["status"]) }
+        timecodeOutputDisabled = timecode
+        let affected = Set(nodes.values.filter { ["network", "timecode"].contains($0.cue.kindType) }.map(\.id))
+        if !affected.isEmpty { refresh(affected, columns: ["status"]) }
     }
 
     @available(*, unavailable)
@@ -964,7 +992,7 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
 
     /// Selecting a cue by hand moves the playhead to it (QLab's default); rebuilds that restore the
     /// selection must not, so they raise this flag.
-    private var restoringSelection = false
+    var restoringSelection = false
     private var sentPlayhead: ModelID?
 
     func select(_ ids: [ModelID]) {
@@ -1101,6 +1129,7 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
     private var headRemovedWhileSelected = false
 
     func outlineViewSelectionDidChange(_ notification: Notification) {
+        refreshRelated()
         // Programmatic restores (select, rebuild, batches) are not the user's choice.
         if !restoringSelection && !batching { onSelectionChange?(selectedIDs()) }
         let selected = selectedIDs()
@@ -1423,6 +1452,8 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
         }
         roots.forEach(expand)
         select(selected)
+        loadHighlightRelated()
+        refreshRelated()
         placeCellEditor()
     }
 
@@ -1656,6 +1687,8 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
         let colour = CueKindStyle.shownColour(of: node.cue, played: store.played.contains(node.id))
         view.tint = CueKindStyle.colours[colour]?.tint
         view.pattern = RowPattern.of(node.cue)
+        view.isRelated = highlightRelated && relatedIDs.contains(node.id)
+        view.isFound = foundIDs.contains(node.id)
         view.isPlayhead = isPlayheadRow(node.id)
         view.boxes = boxParts(node)
     }
@@ -2337,7 +2370,9 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
             cell.images[2].setAccessibilityIdentifier("cue-preview")
             if store.previewing.contains(node.id) {
                 cell.setImage(2, icon: .preview, label: loc("cue.previewing"), tint: .systemBlue)
-            } else if cue.kindType == "network" && networkOutputDisabled {
+            } else if (cue.kindType == "network" && networkOutputDisabled)
+                || (cue.kindType == "timecode" && timecodeOutputDisabled)
+            {
                 // A Network cue's preview holds no state, so it never takes that slot for a preview mark.
                 cell.images[2].setAccessibilityIdentifier("cue-override")
                 cell.setImage(2, icon: .outputOverridden, label: loc("cue.outputOverridden"), tint: .systemRed)

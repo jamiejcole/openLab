@@ -356,4 +356,153 @@ final class GroupBoxesTests: XCTestCase {
         XCTAssertLessThan(views.count, 200, "row views are reused, not made per row")
         XCTAssertLessThan(seconds, 20)
     }
+
+    // MARK: Related cues and shuffling
+
+    /// Flow: Highlight Related Cues on, a Fade selected: its target's row is grey and told from a selected row's
+    /// colour; moving the selection moves the grey; off clears it; the choice is kept for the workspace.
+    func testFlowHighlightRelatedCuesTintsTheTargetAndAnythingTargetingTheSelection() async throws {
+        let h = try await H()
+        let w = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 1000, height: 600), styleMask: [.titled], backing: .buffered,
+            defer: false)
+        w.isReleasedWhenClosed = false
+        w.contentView = h.vc.view
+        window = w
+        w.layoutIfNeeded()
+        let key = "highlightRelatedCues.\(try XCTUnwrap(h.store.model?.id).raw)"
+        UserDefaults.standard.removeObject(forKey: key)
+        addTeardownBlock { UserDefaults.standard.removeObject(forKey: key) }
+        func related(_ id: ModelID) -> Bool? {
+            let r = h.spy.row(forItem: h.vc.node(id))
+            return (h.spy.rowView(atRow: r, makeIfNecessary: true) as? CueRowView)?.isRelated
+        }
+        h.vc.select([H.fade])
+        XCTAssertEqual(related(H.intro), false, "off: nothing is grey")
+        h.vc.toggleHighlightRelated()
+        XCTAssertEqual(related(H.intro), true, "the Fade's target")
+        XCTAssertEqual(related(H.fade), false, "the selected cue itself is selection-coloured")
+        XCTAssertTrue(UserDefaults.standard.bool(forKey: key), "kept for the workspace")
+        h.vc.select([H.intro])
+        XCTAssertEqual(related(H.fade), true, "a cue that targets the selected one")
+        XCTAssertEqual(related(H.intro), false)
+        h.vc.select([H.door])
+        XCTAssertEqual(related(H.fade), false, "the grey moved with the selection")
+        let grey = CueRowView.relatedColour.usingColorSpace(.sRGB)
+        XCTAssertNotEqual(grey, NSColor.selectedContentBackgroundColor.usingColorSpace(.sRGB))
+        h.vc.select([H.fade])
+        h.vc.toggleHighlightRelated()
+        XCTAssertEqual(related(H.intro), false, "off clears it")
+        XCTAssertFalse(UserDefaults.standard.bool(forKey: key))
+    }
+
+    /// Flow: Highlight Related Cues with a Find match and a selected cue on screen: the selected, grey related and
+    /// yellow Find rows are three different drawings, and a target inside a closed group is not tinted until
+    /// the group opens.
+    func testFlowRelatedGreyFindYellowAndSelectionAreToldApartAndAClosedGroupsTargetIsNotTinted() async throws {
+        let h = try await H()
+        let w = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 1000, height: 600), styleMask: [.titled], backing: .buffered,
+            defer: false)
+        w.isReleasedWhenClosed = false
+        w.appearance = NSAppearance(named: .aqua)
+        w.contentView = h.vc.view
+        window = w
+        w.layoutIfNeeded()
+        let key = "highlightRelatedCues.\(try XCTUnwrap(h.store.model?.id).raw)"
+        UserDefaults.standard.removeObject(forKey: key)
+        addTeardownBlock { UserDefaults.standard.removeObject(forKey: key) }
+        func rowView(_ id: ModelID) throws -> CueRowView {
+            let r = h.spy.row(forItem: h.vc.node(id))
+            return try XCTUnwrap(h.spy.rowView(atRow: r, makeIfNecessary: true) as? CueRowView, "row of \(id)")
+        }
+        /// The row's background at its right end, where no text or box is drawn.
+        func background(_ id: ModelID) throws -> NSColor {
+            let view = try rowView(id)
+            let rep = try XCTUnwrap(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+            view.cacheDisplay(in: view.bounds, to: rep)
+            return try XCTUnwrap(rep.colorAt(x: rep.pixelsWide - 4, y: rep.pixelsHigh / 2)?.usingColorSpace(.sRGB))
+        }
+        func rgb(_ c: NSColor) -> (CGFloat, CGFloat, CGFloat) { (c.redComponent, c.greenComponent, c.blueComponent) }
+        h.vc.toggleHighlightRelated()
+        h.vc.select([H.fade])
+        h.spy.expandItem(h.vc.node(H.group))
+        // The selected Fade, its target Intro (grey) and Door slam inside the group (a Find match).
+        h.vc.setFound([H.door])
+        XCTAssertTrue(try rowView(H.intro).isRelated)
+        XCTAssertFalse(try rowView(H.intro).isFound)
+        XCTAssertTrue(try rowView(H.door).isFound)
+        XCTAssertFalse(try rowView(H.fade).isFound, "a selected row is not Find yellow")
+        let (related, found, plain) = (try background(H.intro), try background(H.door), try background(H.rain))
+        let yellow = rgb(found)
+        XCTAssertTrue(yellow.0 > 0.7 && yellow.1 > 0.7 && yellow.2 < yellow.0 - 0.15, "Find is yellow: \(yellow)")
+        let grey = rgb(related)
+        XCTAssertLessThan(abs(grey.0 - grey.1) + abs(grey.1 - grey.2), 0.08, "the related cue is grey: \(grey)")
+        XCTAssertGreaterThan(abs(grey.0 - rgb(plain).0) + abs(grey.1 - rgb(plain).1), 0.02)
+        XCTAssertNotEqual(NSColor.selectedContentBackgroundColor.usingColorSpace(.sRGB), CueRowView.foundColour)
+        XCTAssertNotEqual(CueRowView.relatedColour, CueRowView.foundColour)
+        h.vc.setFound([])
+        XCTAssertFalse(try rowView(H.door).isFound, "Find closed: no yellow")
+        // A cue that targets a cue inside the closed group: the target has no row, and nothing else is grey.
+        let aimed: ModelID = "00000000-0000-0000-0000-0000000000f1"
+        var kind = try XCTUnwrap(h.vc.node(H.fade)?.cue.raw["kind"])
+        kind.set("target", .string(H.door.raw))
+        try h.change(upserts: [try H.upsertJSON(h.cue(aimed.raw, "Aimed", kind: kind), index: 5)])
+        h.spy.collapseItem(h.vc.node(H.group))
+        h.vc.select([aimed])
+        XCTAssertLessThan(h.spy.row(forItem: h.vc.node(H.door)), 0, "the target is hidden")
+        XCTAssertTrue(h.vc.relatedIDs.contains(H.door))
+        for row in 0..<h.spy.numberOfRows {
+            let view = try XCTUnwrap(h.spy.rowView(atRow: row, makeIfNecessary: true) as? CueRowView)
+            XCTAssertFalse(view.isRelated, "row \(row): nothing visible is tinted")
+        }
+        h.spy.expandItem(h.vc.node(H.group))
+        XCTAssertTrue(try rowView(H.door).isRelated, "opening the group shows its target tinted")
+    }
+
+    /// Flow: a Playlist group selected, Shuffle Order of Cues in Group puts its children in another order, one
+    /// undo step brings the old order back; the item is there for a Playlist group and no other cue.
+    func testFlowShuffleOrderReordersAPlaylistsChildrenAndUndoRestoresThem() async throws {
+        let h = try await harness()
+        let playlist = try id(h, "3")
+        let editor = CueEditor(store: h.store, cueList: h.vc)
+        h.vc.editor = editor
+        func order() throws -> [String] { try XCTUnwrap(h.vc.node(playlist)).children.compactMap(\.cue.number) }
+        XCTAssertEqual(try order(), ["3.1", "3.2", "3.3"])
+        h.vc.select([try id(h, "2")])
+        XCTAssertNil(h.vc.selectedPlaylist, "a Timeline group has no shuffle")
+        h.vc.select([playlist])
+        XCTAssertNotNil(h.vc.selectedPlaylist)
+        editor.shuffler = { Array($0.reversed()) }
+        await editor.shuffleChildren(of: playlist)
+        await assertEventually("the children are reordered") { (try? order()) == ["3.3", "3.2", "3.1"] }
+        _ = await h.store.undo()
+        await assertEventually("undo restores the order") { (try? order()) == ["3.1", "3.2", "3.3"] }
+        // A shuffle that comes back as the same order still changes it.
+        editor.shuffler = { $0 }
+        await editor.shuffleChildren(of: playlist)
+        await assertEventually("never the same order") { (try? order()) != ["3.1", "3.2", "3.3"] }
+    }
+
+    /// Flow: Open Target File in External Editor: one Audio cue selected has it, a missing file and a cue with no
+    /// file do not, and choosing it hands the file to the system opener.
+    func testFlowOpenTargetFileInExternalEditorIsForOneCueWithAFile() async throws {
+        let h = try await H()
+        var opened: [URL] = []
+        h.vc.opener = { opened.append($0) }
+        h.vc.select([H.fade])
+        XCTAssertFalse(h.vc.selectedTakesFile, "a Fade has no file")
+        XCTAssertFalse(h.vc.openSelectedTargetExternally())
+        h.vc.select([H.intro])
+        XCTAssertTrue(h.vc.selectedTakesFile)
+        if h.vc.canOpenSelectedTargetExternally {
+            XCTAssertTrue(h.vc.openSelectedTargetExternally())
+            XCTAssertEqual(opened.count, 1)
+        } else {
+            XCTAssertFalse(h.vc.openSelectedTargetExternally())
+            XCTAssertTrue(opened.isEmpty, "a file that is missing opens nothing")
+        }
+        h.vc.select([H.intro, H.fade])
+        XCTAssertFalse(h.vc.selectedTakesFile, "one cue at a time")
+    }
 }

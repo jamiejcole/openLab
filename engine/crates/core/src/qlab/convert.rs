@@ -30,6 +30,7 @@ use crate::model::{
     OutputPatch, PatchCrosspoint, PatchId, PatchOutput, RegionId, RouteId, StageId,
     TransportHotkeys, Workspace, WorkspaceId,
 };
+use crate::network_send::{NetworkFadeType, NetworkNumberType, NetworkSend};
 use crate::osc_access::OscAccess;
 use crate::stage_link::MAX_PATH_BYTES;
 use crate::validate::{
@@ -350,14 +351,10 @@ impl Converter<'_, '_> {
         }
         let mut keys = TransportHotkeys {
             go: None,
-            stop_all: None,
             pause_all: None,
             resume_all: None,
             load_selected: None,
             pause_resume_selected: None,
-            start_selected: None,
-            stop_selected: None,
-            reset_selected: None,
             preview_selected: None,
             panic_selected: None,
             edit_number: None,
@@ -374,14 +371,10 @@ impl Converter<'_, '_> {
         for (name, value) in entries {
             let slot = match name.as_str() {
                 "go" => &mut keys.go,
-                "stopAll" => &mut keys.stop_all,
                 "pauseAll" => &mut keys.pause_all,
                 "resumeAll" => &mut keys.resume_all,
                 "loadSelected" => &mut keys.load_selected,
                 "pauseResumeSelected" => &mut keys.pause_resume_selected,
-                "startSelected" => &mut keys.start_selected,
-                "stopSelected" => &mut keys.stop_selected,
-                "resetSelected" => &mut keys.reset_selected,
                 "preview" => &mut keys.preview_selected,
                 "panicSelected" => &mut keys.panic_selected,
                 "editNumber" => &mut keys.edit_number,
@@ -1158,10 +1151,7 @@ impl Converter<'_, '_> {
                 CueKind::Group { mode, children }
             }
             "StartCue" => CueKind::Start { target: None },
-            "StopCue" => CueKind::Stop {
-                target: None,
-                fade_out: no_fade(),
-            },
+            "StopCue" => CueKind::Stop { target: None },
             "PauseCue" => CueKind::Pause { target: None },
             "LoadCue" => CueKind::Load {
                 target: None,
@@ -1188,10 +1178,7 @@ impl Converter<'_, '_> {
                     DevampMode::CurrentSlice
                 },
             },
-            "GotoCue" => CueKind::GoTo {
-                target: None,
-                then_go: false,
-            },
+            "GotoCue" => CueKind::GoTo { target: None },
             "ArmCue" => CueKind::Arm { target: None },
             "DisarmCue" => CueKind::Disarm { target: None },
             "TargetCue" => {
@@ -1363,7 +1350,7 @@ impl Converter<'_, '_> {
             fade_out: no_fade(),
             slices,
             last_slice_play_count: last,
-            levels,
+            levels: Box::new(levels),
             preload: false,
         })
     }
@@ -1418,7 +1405,9 @@ impl Converter<'_, '_> {
 
     /// An Audio cue's level matrix: row 0 column 0 is the master, row 0 column n cue output n,
     /// row i column 0 input i's level, row i column n the crosspoint from input i to output n.
-    /// A cell QLab does not store is silent. Trims and input levels fold into the levels.
+    /// A cell QLab does not store is silent. The trims of the master and the cue outputs (QLab's
+    /// Trim tab) are the cue's trims; a trim QLab keeps on an input or a crosspoint, which openLab
+    /// has none of, folds into that cell's level.
     fn levels(
         &mut self,
         f: &Fields<'_>,
@@ -1426,54 +1415,65 @@ impl Converter<'_, '_> {
         outputs: u32,
     ) -> Result<CueLevels, QlabError> {
         let matrix = Matrix::read(self.ar, f.get("levels"), MAX_CHANNELS, MAX_CUE_OUTPUTS)?;
-        if matrix.trimmed {
-            self.note(
-                Some(common),
-                QlabNoteKind::LevelFolded,
-                "Its trims were folded into its levels.",
-            );
-        }
         let outputs = outputs.min(MAX_CUE_OUTPUTS);
+        let mut output_trim_db: Vec<f64> = (1..=outputs).map(|n| matrix.trim_db(0, n)).collect();
+        while output_trim_db.last() == Some(&0.0) {
+            output_trim_db.pop();
+        }
         let mut levels = CueLevels {
-            master_db: matrix.db(0, 0),
+            master_db: matrix.level_db(0, 0),
             outputs: (1..=outputs)
                 .map(|n| CueOutput {
-                    db: matrix.db(0, n),
+                    db: matrix.level_db(0, n),
                     mute: false,
                 })
                 .collect(),
             crosspoints: Vec::new(),
             gangs: Vec::new(),
+            input_db: Vec::new(),
+            trim_db: matrix.trim_db(0, 0),
+            output_trim_db,
         };
         let mut folded = false;
+        let mut inputs = 0;
         for input in 1..=MAX_INPUT_ROWS.min(MAX_CHANNELS) {
-            let input_gain = matrix.gain(input, 0);
+            folded |= matrix.trimmed_at(input, 0);
             for output in 1..=outputs {
                 let gain = matrix.gain(input, output);
                 if gain <= 0.0 {
                     continue;
                 }
-                folded |= input_gain != 1.0 && input_gain > 0.0;
-                if input_gain > 0.0 {
-                    levels.crosspoints.push(Crosspoint {
-                        input: input - 1,
-                        output: output - 1,
-                        db: gain_db(gain * input_gain),
-                        mute: false,
-                    });
-                }
+                folded |= matrix.trimmed_at(input, output);
+                inputs = input;
+                levels.crosspoints.push(Crosspoint {
+                    input: input - 1,
+                    output: output - 1,
+                    db: gain_db(gain),
+                    mute: false,
+                });
             }
+            if matrix.stored(input, 0) {
+                inputs = inputs.max(input);
+            }
+        }
+        // Each input up to the last one that is routed or set; one QLab stores no cell for is
+        // silent, as every cell it leaves out is.
+        levels.input_db = (1..=inputs).map(|i| gain_db(matrix.gain(i, 0))).collect();
+        while levels.input_db.last() == Some(&0.0) {
+            levels.input_db.pop();
         }
         if folded {
             self.note(
                 Some(common),
                 QlabNoteKind::LevelFolded,
-                "Its input levels were folded into its crosspoints.",
+                "Its trims of inputs or crosspoints were folded into their levels.",
             );
         }
         self.ar.keep(
             levels.outputs.len() * std::mem::size_of::<CueOutput>()
-                + levels.crosspoints.len() * std::mem::size_of::<Crosspoint>(),
+                + levels.crosspoints.len() * std::mem::size_of::<Crosspoint>()
+                + (levels.input_db.len() + levels.output_trim_db.len())
+                    * std::mem::size_of::<f64>(),
         )?;
         let mut dropped_gang = false;
         for (_, cells) in matrix.gangs {
@@ -1510,6 +1510,7 @@ impl Converter<'_, '_> {
         let fade = ar.fields(f.get("fade").unwrap_or(Value::Null))?;
         let relative = num(ar, f, "mode")? == Some(1);
         let mut levels = FadeLevels {
+            gangs: Box::default(),
             master_db: None,
             output_db: Vec::new(),
             crosspoints: Vec::new(),
@@ -1752,11 +1753,92 @@ impl Converter<'_, '_> {
                 );
             }
         }
+        let send = self.network_send(f, common, &address, &args)?;
         Ok(Some(CueKind::Network {
             destination,
             address,
             args,
+            send: Box::new(send),
         }))
+    }
+
+    /// A Network cue's duration, fade, rate, values and number type (`duration`, `fadeType` 0 no
+    /// fade / 1 one value / 2 two, `fps`, `startValue`, `endValue`, `fadingFloats`, and the
+    /// `upShape` of its `fade`). A fade whose message lacks its token becomes a resend, as
+    /// openLab would show it broken; a 2D fade keeps only its X values and a straight line, QLab's
+    /// path being a drawing openLab has no place for. Values outside openLab's ranges are put at
+    /// their nearest end.
+    fn network_send(
+        &mut self,
+        f: &Fields<'_>,
+        common: &Common,
+        address: &str,
+        args: &[OscArg],
+    ) -> Result<NetworkSend, QlabError> {
+        let ar = self.ar;
+        let mut send = NetworkSend {
+            duration: time(ar.number(f.get("duration"))?),
+            ..NetworkSend::default()
+        };
+        if let Some(fps) = ar.number(f.get("fps"))?.filter(|n| n.is_finite()) {
+            send.fps = fps.round().clamp(0.0, f64::from(u32::MAX)) as u32;
+        }
+        send.fade_type = match num(ar, f, "fadeType")? {
+            Some(1) => NetworkFadeType::Fade1d,
+            Some(2) => NetworkFadeType::Fade2d,
+            _ => NetworkFadeType::None,
+        };
+        send.fade_from = ar.number(f.get("startValue"))?.unwrap_or(0.0);
+        send.fade_to = ar.number(f.get("endValue"))?.unwrap_or(1.0);
+        if !ar.boolean(f.get("fadingFloats"))?.unwrap_or(true) {
+            send.number_type = NetworkNumberType::Integers;
+        }
+        if send.fade_type != NetworkFadeType::None && send.check(address, args).is_err() {
+            let mut plain = send.clone();
+            plain.fade_type = NetworkFadeType::None;
+            if plain.check(address, args).is_ok() {
+                self.note_as(
+                    Some(common),
+                    QlabNoteKind::FadeCurve,
+                    QlabNoteSeverity::Error,
+                    "Its message has no place for the fade's value, so it resends the message over its duration instead of fading.",
+                );
+                send.fade_type = NetworkFadeType::None;
+            }
+        }
+        if send.fade_type == NetworkFadeType::Fade2d {
+            self.note(
+                Some(common),
+                QlabNoteKind::FadeCurve,
+                "Its 2D fade's path was not kept: X runs from the start to the end value and Y from 0 to 1, in straight lines.",
+            );
+        } else if send.fade_type == NetworkFadeType::Fade1d {
+            let fade = ar.fields(f.get("fade").unwrap_or(Value::Null))?;
+            let shapes = match &fade {
+                Some(fade) => ar.fields(fade.get("shapes").unwrap_or(Value::Null))?,
+                None => None,
+            };
+            if let Some(shapes) = shapes {
+                match shape(ar, &shapes, "upShape")? {
+                    Some(s) if matches!(s.kind, CurveType::Linear | CurveType::Custom) => {
+                        send.fade_curve = s;
+                    }
+                    _ => self.note(
+                        Some(common),
+                        QlabNoteKind::FadeCurve,
+                        "Its fade's curve shape is one openLab cannot hold, so it uses a straight line.",
+                    ),
+                }
+            }
+        }
+        for field in send.repair() {
+            self.note(
+                Some(common),
+                QlabNoteKind::Truncated,
+                format!("Its {field} was outside openLab's range and was set to the nearest allowed value."),
+            );
+        }
+        Ok(send)
     }
 
     fn video_cue(&mut self, f: &Fields<'_>, common: &Common) -> Result<CueKind, QlabError> {
@@ -1918,11 +2000,10 @@ impl Converter<'_, '_> {
 /// The QLab network patch type that sends OSC messages.
 const OSC_DEVICE: &str = "com.figure53.oscmessage";
 
-/// A QLab level matrix (`AudioLevelMatrix`), as linear gains times trims.
+/// A QLab level matrix (`AudioLevelMatrix`): each cell's linear level and its trim.
 struct Matrix {
-    cells: HashMap<(u32, u32), f64>,
+    cells: HashMap<(u32, u32), (f64, f64)>,
     gangs: HashMap<String, Vec<(u32, u32)>>,
-    trimmed: bool,
 }
 
 impl Matrix {
@@ -1936,7 +2017,6 @@ impl Matrix {
         let mut matrix = Self {
             cells: HashMap::new(),
             gangs: HashMap::new(),
-            trimmed: false,
         };
         let Some(fields) = ar.fields(value.unwrap_or(Value::Null))? else {
             return Ok(matrix);
@@ -1956,8 +2036,7 @@ impl Matrix {
             }
             let level = ar.number(e.get("initialLevel"))?.unwrap_or(0.0).max(0.0);
             let trim = ar.number(e.get("trimLevel"))?.unwrap_or(1.0).max(0.0);
-            matrix.trimmed |= trim != 1.0 && level > 0.0;
-            matrix.cells.insert((row, col), level * trim);
+            matrix.cells.insert((row, col), (level, trim));
             if let Some(gang) = ar.string(e.get("gang"))?.filter(|g| !g.is_empty()) {
                 matrix.gangs.entry(gang).or_default().push((row, col));
             }
@@ -1968,13 +2047,38 @@ impl Matrix {
         Ok(matrix)
     }
 
-    /// The linear gain at a cell; 0 (silent) where QLab stores none.
+    /// The linear gain at a cell, its trim applied; 0 (silent) where QLab stores none.
     fn gain(&self, row: u32, col: u32) -> f64 {
-        self.cells.get(&(row, col)).copied().unwrap_or(0.0)
+        self.cells
+            .get(&(row, col))
+            .map_or(0.0, |(level, trim)| level * trim)
     }
 
     fn db(&self, row: u32, col: u32) -> f64 {
         gain_db(self.gain(row, col))
+    }
+
+    /// The level at a cell without its trim, in dB; silent where QLab stores none.
+    fn level_db(&self, row: u32, col: u32) -> f64 {
+        gain_db(self.cells.get(&(row, col)).map_or(0.0, |(level, _)| *level))
+    }
+
+    /// The trim at a cell in dB; 0 dB where QLab stores none.
+    fn trim_db(&self, row: u32, col: u32) -> f64 {
+        self.cells
+            .get(&(row, col))
+            .map_or(0.0, |(_, trim)| gain_db(*trim))
+    }
+
+    /// Whether a sounding cell has a trim other than unity.
+    fn trimmed_at(&self, row: u32, col: u32) -> bool {
+        self.cells
+            .get(&(row, col))
+            .is_some_and(|(level, trim)| *trim != 1.0 && *level > 0.0)
+    }
+
+    fn stored(&self, row: u32, col: u32) -> bool {
+        self.cells.contains_key(&(row, col))
     }
 }
 
@@ -2060,14 +2164,10 @@ fn num(ar: &Archive<'_>, f: &Fields<'_>, key: &str) -> Result<Option<i64>, QlabE
 fn key_action(name: &str) -> String {
     let words = match name {
         "go" => "GO",
-        "stopAll" => "stopping all cues",
         "pauseAll" => "pausing all cues",
         "resumeAll" => "resuming all cues",
         "loadSelected" => "loading the selected cue",
         "pauseResumeSelected" => "pausing or resuming the selected cue",
-        "startSelected" => "starting the selected cue",
-        "stopSelected" => "stopping the selected cue",
-        "resetSelected" => "resetting the selected cue",
         "preview" => "previewing the selected cue",
         "panicSelected" => "panicking the selected cue",
         "editNumber" => "editing the cue number",
@@ -2328,6 +2428,7 @@ fn base_cue(id: CueId, common: &Common) -> Cue {
         number: (!common.number.is_empty()).then(|| common.number.clone()),
         name: common.name.clone(),
         notes: common.notes.clone(),
+        notes_runs: Vec::new(),
         color: CueColor::None,
         second_color: CueColor::None,
         flagged: false,

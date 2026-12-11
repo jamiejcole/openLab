@@ -15,13 +15,24 @@ The address space follows QLab 5's OSC dictionary so existing remotes work. Anyt
 - Rights are judged on address and argument count before any cue lookup, so a refusal reveals nothing about which cues exist.
 - A GO must not fire the wrong show: a workspace name shared by two open docs is refused, never guessed.
 - A wrong `/connect` never disconnects a connected peer or lowers its rights.
-- Identical messages within 100 ms from one peer are dropped, `/go` included (a double-tapped GO fires once).
+- Identical messages within the duplicate window (the machine's `duplicate_osc_ms` preference, 0 to 1000 ms, default 100) from one peer are dropped, `/go` included (a double-tapped GO fires once).
 - Stale input is dropped, not replayed: input held more than `max_input_age` (2 s) is discarded so a GO mash during startup is not replayed.
 - OSC answers from its own copy of each doc; it never asks the control thread a question per message.
 - A Network cue is never broken for an unresolved host name or an unreachable destination (see `network-cue` reference).
 
 ## Transport
-- UDP and TCP on port **53000** (or the machine's `osc_port`, set on the OSC settings page with `set_osc_port`), IPv4, all interfaces (as QLab; set a passcode on a network you do not control). `OscServer` (`net/osc.rs`) runs the sockets on a runtime of its own; a new port is bound first, the tap swapped, the old runtime stopped, and a port that cannot be bound leaves the old listeners serving with `state().error` set.
+- UDP and TCP on port **53000** for every workspace, IPv4, all interfaces (as QLab; set a passcode on a network you do not control). A workspace whose `osc_port` setting is another port also listens there: `OscServer` (`net/osc.rs`) runs one more listener per such port (`OwnPort::Osc`; an actor filtered to the workspaces that set it, `only_workspaces`, with its own tap in `TapSet`), kept in step by `sync_workspaces` from the control tick and from `osc_state`.
+  Workspaces that set the same port share its listener and each acts on an un-prefixed message (QLab manual p. 397). A listener stays open while its port is wanted: a workspace joining or leaving changes its `Members` in place and the actor re-lists (`Running::relist`), so the other workspaces' TCP peers and `/connect` sessions (UDP too) survive; the docs of one that left are dropped and their sessions end.
+  A port that cannot be bound (another program) leaves the workspaces on it off with its reason in `workspace_state`; nothing else is affected, and it is tried again when the list next changes. A workspace that moved there from a port of its own of the same kind stays a member of the old listener until the new one opens (`kept_for`), so the previous port keeps working.
+  - Only while no other workspace asks for the old port: once one does, the kept member is dropped and the port relisted, so that workspace's console fires only its own show.
+  Each listener runs on a runtime of its own; a port no one wants is closed after the new ones are opened (one whose number a new listener of the other kind needs, before), and closing stops it and waits (up to 1 s, on a thread of its own: `stop_and_wait`) until its sockets are closed.
+  The duplicate-message window is the machine's `duplicate_osc_ms`, read by every actor each turn (`set_duplicate_window`).
+- **Plain-text port** (UDP, **53535** for every workspace; a workspace whose `osc_text_port` setting is another port also listens there, in a listener of that port (`OwnPort::Text`) shared with any workspace that set the same one; QLab 5 manual pp. 111-113, 382):
+  one datagram holding one line is read by `osc/text.rs` (`parse_text`: address starting `/`, arguments split on white space with the Network cue's rules, max 32 arguments, strings 4096 bytes) and re-encoded as an OSC datagram put on the queue that listener's OSC UDP socket feeds, as an `Event::Datagram` from the sender's IP: passcodes, sessions, dedupe, budgets and routing to docs are the OSC port's, never a second path.
+  Its replies are dropped (`Event::Datagram::text`: QLab sends none to plain text, manual p. 113).
+  A bad datagram is dropped and logged (reason only, never the text, at most once per `refusal_log_interval`).
+  `WorkspacePorts::own`: the ports a workspace set that are not the app-wide ones, each a listener of its own (`serve_osc` for an OSC port, `text_port` alone for a text one), so a workspace's own text port has sessions apart from its own OSC port's.
+  A text port that cannot be bound leaves the OSC port listening; `workspace_text_state` reports it (the app-wide listener's `Running::text_error`, or the text listener's error). A workspace's text port may not be its OSC port (refused as an edit, repaired on load). Test engines open no app-wide text port (`OscConfig::text_port` `None`).
 - UDP is bound before TCP. A taken port's reason says it is in use on every platform; on Windows a port held for another socket's exclusive use or reserved by the system (WSAEACCES) reads "already in use or reserved by the system" (`bind_failure`).
 - UDP replies and updates go to the peer's IP on port **53001** whatever port it sent from, unless it set another with `/udpReplyPort`. A datagram is never answered on its source port.
 - TCP carries OSC 1.1 SLIP frames (END `0xC0` at both ends; `0xDB 0xDC` is a literal END, `0xDB 0xDD` a literal ESC). OSC 1.0 length-prefixed framing is not supported.
@@ -83,15 +94,18 @@ A message that succeeds gets **no reply** (actions, writes, `/updates`). A failu
 | `/cue/{number}/pause`, `/resume` | none | `transport pause` / `resume` |
 | `/cue/{number}/load` | optional seconds >= 0 | `transport load` (`at` 0 if omitted) |
 | `/cue/{number}/reset`, `/preview` | none | `transport reset` / `preview` |
+| `/liveFadePreview`, `/toggleLiveFadePreview` | none or one flag (0/1 or boolean) | `request set_live_fade_preview { on }` (`OscInput::Request`), the menu-item switch, new state from the copy's `document.live_fade_preview`. `/liveFadePreview` alone reads (`data` true/false, View); the toggle alone flips; a flag sets; setting what it is sends nothing; other arguments: `error`. Control to set, in Show Mode too (Q1300). A change sends `/update/workspace/{ws}/liveFadePreview` |
 | `/cue/{number}/name`, `/notes` | one string | `command set_cue_property` |
 | `/cue/{number}/number` | string, int or float; empty string clears | `command set_cue_numbers` |
 | `/cue/{number}/preWait`, `/postWait` | one number, 0 to 86400 (a day) | `command set_cue_property`. A Wait cue's post-wait is its duration: read as the duration, and core writes the duration (Q350) |
-| `/cue/{number}/duration` | one number, 0 to 86400 | `command set_cue_property` `duration`, Wait and Fade cues only (`error` for others). Read: a Wait or Fade cue's duration, an Audio cue's action length from the media durations the copy follows (`error` while unknown), 0 for an instant cue, `error` for a Group (Q356) |
+| `/cue/{number}/duration` | one number, 0 to 86400 | `command set_cue_property` `duration`, Wait, Fade and Network cues only (`error` for others; a positive one on a Network cue makes it resend). Read: a Wait, Fade or Network cue's duration, an Audio cue's action length from the media durations the copy follows (`error` while unknown), 0 for an instant cue, `error` for a Group (Q356) |
 | `/cue/{number}/armed`, `/flagged` | int 0/1 or OSC boolean | `command set_cue_property` |
 | `/cue/{number}/opacity`, `/layer`, `/fillStage`, `/fillStyle`, `/smooth`, `/preserveAspectRatio`, `/cropTop` ... `/cropRight` | opacity 0 to 1; layer whole 0 to 1000; fill style int 0 fit, 1 fill, 2 stretch; flags 0/1 or boolean; crop pixels 0 to 16384 | Video cues only (`error` for others): `kind_fields` with the one field (a crop edge sends `crop` with that edge alone; core merges it, so edges sent back to back all hold). Position, scale, rotation and anchor have no address yet (Q446) |
 | `/cue/{number}/pathSmooth` | flag 0/1 or boolean | Fade cues only (`error` for others): `kind_fields` `path { smooth }` (#870) |
 | `/cue/{number}/targetMode` | int 0 or 1 | Fade and Reset cues only: `kind_fields` `target_type` (`0` cue, `1` patch; QLab 5 manual p. 570); reads `0` or `1` |
 | `/cue/{number}/patchTargetID` | string (a unique id) | Fade and Reset cues only: `kind_fields` `target_patch`; reads the patch's id upper case, empty for none |
+| `/cue/{number}/fadeType`, `/fadeFrom`, `/fadeTo`, `/fadeNumberType`, `/fps` | fadeType 0/1/2 (none, 1D, 2D); from and to within 1e9; number type 0 integers, 1 floats; fps whole 1 to 120 | Network cues only (`error` for others): `kind_fields` `fade_type`, `fade_from`, `fade_to`, `number_type`, `fps` (Q1490). Out of range is `error`, refused whole |
+| (no effect) | `fadeFrom`, `fadeTo` on a cue not set to 1D; `fadeNumberType` on one not fading | accepted, nothing changes (`OscShow::writes_take_effect`, judged on the OSC copy of the show, so one sent before the copy shows the fade type is dropped; Q1491) |
 | `/cue/{number}/{property}` | none | reply with current value. Also readable, read-only: `uniqueID`, `isLoaded`, `isRunning`, `isPaused`, `isBroken` (a write is `error`) |
 | `/cue_id/{ID}/...` | as `/cue/{number}/...` | cue found by id (UUID, upper case) |
 | `/cue/selected/{verb}`, `/cue/playhead/{verb}` | as the verb | cue at the active list's playhead: reads, writes and actions (QLab 5.6.5 measured, Q359) |
@@ -103,6 +117,13 @@ Not implemented: level properties, time properties beyond pre-wait, post-wait an
 - A value out of range (or a field the cue's kind has not) is answered `error` by OSC itself, since the engine refuses a command without a word to the peer.
 - The addresses are the `WORDS`, `CUE_VERBS` and `SHAPES` tables in `osc/dispatch.rs` (`parse_rest` answers no longer address outside `SHAPES`). Each needs its own table row (first cell the address) in `docs/osc.md`, the user reference: test `every_address_osc_answers_is_in_the_user_reference` fails otherwise, and for a shape without rows in its list; a change to that page runs the engine job.
 - Update `docs/osc.md` with any address or user-visible OSC behaviour change.
+
+### Custom addresses and capture (Workspace Settings, Controls, OSC)
+- `settings.osc_controls` maps a workspace action (`OscControlAction`: GO, Preview Selected, Load, Panic Selected, Pause or Resume Selected, Playhead Previous/Next, Panic All, Pause All, Resume All, Reset All) to an address of the user's. Exact and case-sensitive; arguments ignored.
+- In `doc_message`, an `Address::Other` whose path (prefix taken off, one trailing slash dropped) equals one becomes `Address::Control(action)` with no arguments, then goes through the same rights check (Control) and `resolve` as the dictionary address: GO is `/go`, the selected verbs `/cue/selected/{verb}`, the all-workspace ones `/panic`, `/pause`, `/resume`, `/reset`. Pause or Resume Selected: a paused or broken cue resumes, a running one pauses, an idle one does nothing (Q1455).
+- Core's `check_osc_control` judges an address on every path (the `osc_control` setting edit, load repair): syntax and limits, another action's address, and the dictionary (`OSC_DICTIONARY_WORDS`/`OSC_DICTIONARY_SHAPES`, which `osc/dispatch.rs` uses as its own `SHAPES`; test `the_custom_address_rules_know_every_dictionary_address` keeps the word list equal to `WORDS`). So a custom address never shadows a dictionary one.
+- Capture: `set_osc_capture { on }` puts a serial in `document.osc_capture`. The OSC task takes the first message (not `/connect`) that reaches a doc whose copy holds a serial it has not yet captured, whatever the peer's rights, while the doc allows OSC; the message does nothing else. It goes to control as `Inbox::OscCaptured`, which acts only if the serial is still the doc's, ends the wait (`document`) and sends `osc_captured { address }`.
+- No capture wait in Show Mode: entering it ends one and `on` is `command_refused` (Q1456), so a wait cannot swallow a console's GO in a show. The OSC task judges the wait from its copy, which learns of Show Mode one `document` later, so the app ends a wait itself before it enters Show Mode.
 
 ### Patterns
 The cue-number part of `/cue/{number}/{verb}` is a pattern when it has `*`, `?`, `[...]` or `{a,b}`: `*` any run (also none), `?` one char, `[abc]`/`[a-c]` one of, `[!a-c]` none of, `{a,b}` one alternative (not nested). It is matched against every cue number in every list and inside groups, in workspace order (list, then cues, a group before its children), and acts on or answers for **every match**.
@@ -131,9 +152,9 @@ Every message except `/connect`, `/version`, `/workspaces` and `/updates` needs 
 
 | Right | Allows |
 |---|---|
-| View | every read (`/cue/{n}/{prop}` without argument, `selected|playhead|active`, `/cueLists`, `/runningCues`, `/runningOrPausedCues`, `/selectedCues`, `/playheadID`), writing `notes`, `/udpReplyPort`. A peer without View has the strict reply budget and the 4 KiB frame limit |
+| View | every read (`/liveFadePreview` without argument, `/cue/{n}/{prop}` without argument, `selected|playhead|active`, `/cueLists`, `/runningCues`, `/runningOrPausedCues`, `/selectedCues`, `/playheadID`), writing `notes`, `/udpReplyPort`. A peer without View has the strict reply budget and the 4 KiB frame limit |
 | Edit | writing `name`, `number`, `preWait`, `postWait`, `duration`, `armed`, `flagged`, a Video cue's geometry fields; `/select/...`. (A read-only property write is refused as `error` once allowed) |
-| Control | `/go`, `/stop`, `/hardStop`, `/panic`, `/pause`, `/resume`, `/reset`, `/playhead/...`, cue verbs (start, stop, hardStop, panic, pause, resume, load, reset, preview; by number, id or pattern), and any address nothing answers to |
+| Control | a custom address (Controls, OSC page), `/go`, `/stop`, `/hardStop`, `/panic`, `/pause`, `/resume`, `/reset`, `/playhead/...`, `/toggleLiveFadePreview`, setting `/liveFadePreview`, cue verbs (start, stop, hardStop, panic, pause, resume, load, reset, preview; by number, id or pattern), and any address nothing answers to |
 
 - An address nothing answers to is classed with transport and needs Control: a peer without it gets `denied`, any other peer `error`.
 - Edit or Control without View are cleared on load (warning) and ignored by the access check, so a broken table never grants more than it says.
@@ -152,7 +173,8 @@ Every message except `/connect`, `/version`, `/workspaces` and `/updates` needs 
 - Recovery: wait 30 s without a wrong guess, use another IP, or stay connected (a connected peer keeps its rights through lockouts).
 
 ## Identical messages
-A message with the same address and arguments as the peer's previous one, arriving less than **100 ms** after it, is dropped: no action, no reply (`/go` included; QLab-measured). Time is arrival, not handling time; frames from one TCP read share its arrival time. Only the last message per peer is remembered and a dropped repeat does not renew the time. Memory: one fingerprint for at most 1024 peers. A client polling the same query faster than every 100 ms sees some polls unanswered.
+A message with the same address and arguments as the peer's previous one, arriving less than the duplicate window (**100 ms** by default; the `duplicate_osc_ms` preference, 0 turns it off) after it, is dropped: no action, no reply (`/go` included; QLab-measured).
+Time is arrival, not handling time; frames from one TCP read share its arrival time. Only the last message per peer is remembered and a dropped repeat does not renew the time. Memory: one fingerprint for at most 1024 peers. A client polling the same query faster than every 100 ms sees some polls unanswered.
 
 ## Differences from QLab (deliberate; do not "fix")
 - Lockout is our stricter shared guard; QLab backs off per TCP connection, unshared. Replies are QLab's (`denied`).

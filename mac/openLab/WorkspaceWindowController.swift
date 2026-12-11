@@ -84,6 +84,8 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
     var keyWindow: () -> NSWindow? = { NSApp.keyWindow }
     let masthead = MastheadView()
     let cueToolbar = CueToolbarView()
+    /// The cue types as a list at the left of the cue list (`ToolboxView`), closed until asked for.
+    let toolbox = ToolboxView()
     let findBar = FindBarView()
     let loadBar = LoadTimeBarView()
     /// Load to Time (`WorkspaceWindowController+LoadTime`): the bar's state.
@@ -151,6 +153,8 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
     private var settingsController: WorkspaceSettingsWindowController?
     /// Another workspace's window is in Show Mode (the app says).
     var showElsewhere: () -> Bool = { false }
+    /// The other open workspaces (their names and stores), for the settings window's Import.
+    var otherWorkspaces: () -> [SettingsSource] = { [] }
     /// The settings window if it was ever made.
     var existingSettingsWindow: WorkspaceSettingsWindowController? { settingsController }
     /// The workspace settings window, made on first use. It closes with this window.
@@ -159,6 +163,8 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
         let sc = WorkspaceSettingsWindowController(store: store)
         sc.onQuietRefusal = { [weak self] in self?.quietNotice($0, error: true) }
         sc.showElsewhere = { [weak self] in self?.showElsewhere() ?? false }
+        sc.templatesPane.onChooseFile = { [weak self] kind in self?.pickFile(kind) }
+        sc.otherWorkspaces = { [weak self] in self?.otherWorkspaces() ?? [] }
         settingsController = sc
         return sc
     }
@@ -332,6 +338,17 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
             let cues = self?.cueList.selectedIDs()
             Task { await self?.editor.add(kind, after: cues) }
         }
+        // A row of the Toolbox adds as the toolbar's button does; its order is a setting of the show.
+        toolbox.onAdd = cueToolbar.onAdd
+        toolbox.onReorder = { [weak self] order in
+            guard let self else { return }
+            toolbox.show(order)
+            Task {
+                // A refused move (or a lost engine) puts the rows back to what the workspace holds.
+                if case .failure = await self.store.send(command: .setToolboxOrder(order)) { self.syncToolbox() }
+            }
+        }
+        toolbox.isHidden = true
         window.contentView = buildContent()
         // The model is already in the store: no reset will come to move the selection to the playhead's cue.
         cueList.followPlayheadAtOpen()
@@ -353,6 +370,7 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
                 case .reset, .model:
                     self?.syncFooterCount()
                     self?.syncRowSizeMinimums()
+                    self?.syncToolbox()
                 // Runtime ticks cannot change the shown list: only the standby cue moves. They do
                 // bring broken cues, problems and warnings.
                 case .runtime(let cues, _):
@@ -365,12 +383,14 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
                 }
             }
         }
+        syncToolbox()
         wireFind()
         wireLoadTime()
         masthead.onEditingEnded = { [weak self] in self?.syncMasthead() }
         masthead.onCommitNotes = { [weak self] id, text in
+            let runs = self?.mastheadRuns(for: text)
             Task {
-                _ = await self?.editor.setNotes(of: id, text: text)
+                _ = await self?.editor.setNotes(of: id, text: text, runs: runs)
                 self?.masthead.notesCommitDone(id)
                 self?.syncMasthead()
             }
@@ -415,6 +435,7 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
         // The footer's warning mark opens the status window on its Warnings page.
         footer.onWarnings = { [weak self] in self?.showStatus(.warnings) }
         setVisible(.sidebar, false)
+        setVisible(.toolbox, false)
         refreshTitle()
         startSavingLayout()
         wire(masthead.goButton, #selector(goClicked))
@@ -465,6 +486,24 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
         sc.window?.title = String(format: loc("settings.title.workspace"), workspaceName)
         if let page { sc.show(page: page) }
         return sc.present()
+    }
+
+    /// The type of the cue the keyboard's list has selected (the first of several): what Tools > Edit Template
+    /// names. Nil with nothing selected or for a type the app has no template for.
+    var selectedTemplateKind: NewCueKind? {
+        let list = keyList
+        guard let id = list.selectedIDs().first, let cue = store.model?.cue(id) else { return nil }
+        return NewCueKind(wireType: cue.kindType)
+    }
+
+    /// Tools > Edit Template: the settings window on the Cue Templates page with the selected cue's type picked.
+    /// Not in Show Mode.
+    @discardableResult
+    func editTemplateOfSelectedCue() -> Task<Void, Never>? {
+        guard !isShowMode, let kind = selectedTemplateKind else { return nil }
+        let task = showSettings(page: .cueTemplates)
+        settingsWindow.templatesPane.select(kind)
+        return task
     }
 
     /// Opens the patch editor of `patch` (the I/O and Levels tabs' buttons), with the settings window
@@ -541,17 +580,18 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
         inspector.isLocked = on
         masthead.isLocked = on
         cueToolbar.isLocked = on
+        toolbox.isLocked = on
         cueList.isEditLocked = on
         warningsController?.relinkLocked = on
         sidebar.listEditLocked = on
         footer.setShowMode(on)
-        for area in Self.hiddenInShowMode { show(area, on ? false : wanted[area] ?? true) }
+        for area in Self.hiddenInShowMode { show(area, on ? false : wanted[area] ?? area.shownByDefault) }
         refreshMasthead()
         refreshTitle()
     }
 
     /// The areas Show Mode takes away.
-    static let hiddenInShowMode: [LayoutArea] = [.toolbar, .inspector]
+    static let hiddenInShowMode: [LayoutArea] = [.toolbar, .inspector, .toolbox]
     /// What the footer toggles last asked for. In Show Mode the shown state differs from it.
     var wanted: [LayoutArea: Bool] = [:]
 
@@ -731,12 +771,20 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
     /// The footer's cue count follows the model (adds, deletes, a new snapshot).
     /// The shown list's playhead cue, with its notes; a skipped one too (a GO there moves the
     /// playhead on and starts nothing).
+    /// The styled parts of the masthead's notes when it holds `text` (they were counted in those words).
+    func mastheadRuns(for text: String) -> [JSONValue]? {
+        masthead.notesView.string == text ? masthead.notesView.styledRuns : nil
+    }
+
     func syncMasthead() {
         let id = cueList.listID.flatMap { store.playheads[$0] }
         let cue = id.flatMap { store.model?.cue($0) }
         masthead.show(standby: cue, name: cue.flatMap { store.model?.listName($0) })
         syncLoadBar()
     }
+
+    /// The Toolbox shows the order the workspace holds (this window's own move shows at once, before the echo).
+    func syncToolbox() { toolbox.show(store.toolboxOrder) }
 
     /// A larger row needs a taller least list (a medium row is what `minCueListHeight` and the least window hold).
     private func syncRowSizeMinimums() {
@@ -833,7 +881,7 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
         if let notes = masthead.pendingNotes() {
             // Refused notes raise their notice there and are not held: Close and Save go on. An
             // edit that never started (another typed edit is invalid) stops them.
-            switch await editor.setNotes(of: notes.id, text: notes.text) {
+            switch await editor.setNotes(of: notes.id, text: notes.text, runs: mastheadRuns(for: notes.text)) {
             case .saved: break
             case .notSaved: masthead.endTypingAfterRefusal()
             case .blocked:
@@ -903,6 +951,7 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
                 cueToolbar.isHidden = !visible
             }
         case .masthead: masthead.isHidden = !visible
+        case .toolbox: toolbox.isHidden = !visible
         case .inspector:
             if let popped = inspectorWindow {
                 // Popped out, the inspector's view is never hidden: Show Mode only locks it, and the
@@ -943,6 +992,7 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
             if find.isOpen { return !find.toolbarWasHidden }
             return loadTime.isOpen ? !loadTime.toolbarWasHidden : !cueToolbar.isHidden
         case .masthead: return !masthead.isHidden
+        case .toolbox: return !toolbox.isHidden
         case .inspector:
             if let popped = inspectorWindow { return popped.window?.isVisible == true }
             return !inspector.view.isHidden
@@ -955,11 +1005,21 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
         loadBar.isHidden = true
         // The GO area, toolbar and list share one column; the sidebar stands beside all of it from the
         // window's top, and the inspector under both spans the window's width (QLab's arrangement).
-        let column = NSStackView(views: [masthead, cueToolbar, findBar, loadBar, cueList.view])
+        // The Toolbox stands beside the cue list, under the toolbar; the list gives up the room it takes.
+        let listRow = NSStackView(views: [toolbox, cueList.view])
+        listRow.orientation = .horizontal
+        listRow.spacing = 0
+        listRow.distribution = .fill
+        toolbox.widthAnchor.constraint(equalToConstant: ToolboxView.width).isActive = true
+        for v in [toolbox, cueList.view] {
+            v.topAnchor.constraint(equalTo: listRow.topAnchor).isActive = true
+            v.bottomAnchor.constraint(equalTo: listRow.bottomAnchor).isActive = true
+        }
+        let column = NSStackView(views: [masthead, cueToolbar, findBar, loadBar, listRow])
         column.orientation = .vertical
         column.spacing = 0
         column.distribution = .fill
-        for v in [masthead, cueToolbar, findBar, loadBar, cueList.view] {
+        for v in [masthead, cueToolbar, findBar, loadBar, listRow] {
             v.widthAnchor.constraint(equalTo: column.widthAnchor).isActive = true
         }
         let listMin = cueList.view.heightAnchor.constraint(greaterThanOrEqualToConstant: Self.minCueListHeight)
@@ -974,6 +1034,7 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
             v.setContentCompressionResistancePriority(.required, for: .vertical)
         }
         cueList.view.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .vertical)
+        listRow.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .vertical)
         topColumn = column
 
         horizontalSplit.isVertical = true

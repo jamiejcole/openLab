@@ -3,7 +3,11 @@
 import AppKit
 
 enum LayoutArea: CaseIterable {
-    case toolbar, masthead, inspector, sidebar
+    case toolbar, masthead, inspector, sidebar, toolbox
+
+    /// Whether the area is shown in a window that has never been told: the sidebar and the toolbox
+    /// start closed.
+    var shownByDefault: Bool { self != .sidebar && self != .toolbox }
 }
 
 /// Bottom bar: Edit/Show switch (Show Mode), area toggles, status text, settings.
@@ -32,10 +36,14 @@ final class FooterBar: NSView {
     let noticeLabel = NSTextField(labelWithString: "")
     /// "12 cues in 2 lists", from the model (QLab's footer centre).
     let countLabel = NSTextField(labelWithString: "")
+    /// Red words while an output override (network or timecode) is on, so nobody runs a show with
+    /// output silently held back. Hidden otherwise.
+    let overrideLabel = NSTextField(labelWithString: loc("footer.override"))
     let settingsButton = NSButton()
     private(set) var toggles: [LayoutArea: NSButton] = [:]
 
     private static let specs: [(area: LayoutArea, id: String, icon: Icon, key: String)] = [
+        (.toolbox, AX.toggleToolbox, .layoutToolbox, "footer.toggle.toolbox"),
         (.masthead, AX.toggleMasthead, .layoutMasthead, "footer.toggle.masthead"),
         (.inspector, AX.toggleInspector, .layoutInspector, "footer.toggle.inspector"),
         (.sidebar, AX.toggleSidebar, .layoutSidebar, "footer.toggle.sidebar"),
@@ -77,6 +85,11 @@ final class FooterBar: NSView {
         countLabel.textColor = .secondaryLabelColor
         countLabel.font = .systemFont(ofSize: 12)
         showCount(cues: 0, lists: 0)
+        overrideLabel.setAX(AX.footerOverride)
+        overrideLabel.textColor = .systemRed
+        overrideLabel.font = .systemFont(ofSize: 12, weight: .semibold)
+        overrideLabel.isHidden = true
+        overrideLabel.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(2), for: .horizontal)
         noticeLabel.setAX(AX.footerNotice)
         noticeLabel.textColor = .secondaryLabelColor
         noticeLabel.lineBreakMode = .byTruncatingTail
@@ -92,7 +105,7 @@ final class FooterBar: NSView {
             b.setAX(spec.id, label: name)
             b.target = self
             b.action = #selector(toggled(_:))
-            b.state = spec.area == .sidebar ? .off : .on  // sidebar is hidden by default
+            b.state = spec.area.shownByDefault ? .on : .off
             b.tag = LayoutArea.allCases.firstIndex(of: spec.area) ?? 0
             toggles[spec.area] = b
         }
@@ -105,10 +118,10 @@ final class FooterBar: NSView {
 
         // QLab's footer: the mode switch and the one GO area toggle on the left; the count in the middle;
         // the warnings mark with the inspector, sidebar and settings buttons on the right.
-        let left = NSStackView(views: [modeSwitch] + [.masthead].compactMap { toggles[$0] })
+        let left = NSStackView(views: [modeSwitch] + [.toolbox, .masthead].compactMap { toggles[$0] })
         let right = NSStackView(
             views: [warningsButton] + [.inspector, .sidebar].compactMap { toggles[$0] } + [settingsButton])
-        let centre = NSStackView(views: [countLabel, alarmButton, noticeLabel])
+        let centre = NSStackView(views: [countLabel, alarmButton, overrideLabel, noticeLabel])
         let bar = NSStackView(views: [left, centre, right])
         bar.distribution = .equalCentering
         bar.translatesAutoresizingMaskIntoConstraints = false
@@ -197,6 +210,8 @@ final class FooterBar: NSView {
     /// Shows or clears the device alarm. Without a connection the last status is stale: nothing is
     /// shown (the engine alarm window speaks for a missing engine).
     func show(status: SystemStatus?, connected: Bool) {
+        overrideLabel.isHidden =
+            !(connected && (status?.networkOutputDisabled == true || status?.timecodeOutputDisabled == true))
         let text = connected ? Self.alarmText(status) : nil
         alarmButton.isHidden = text == nil
         guard let text else { return }

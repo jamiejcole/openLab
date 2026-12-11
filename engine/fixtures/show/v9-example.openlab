@@ -6,7 +6,6 @@
     "settings": {
       "min_go_interval": 0.5,
       "panic_duration": 3.0,
-      "autosave_interval": 30.0,
       "osc_access": {
         "no_passcode": {
           "view": false,
@@ -36,7 +35,6 @@
             "command": false
           }
         },
-        "stop_all": null,
         "pause_all": null,
         "resume_all": {
           "key": "]",
@@ -65,9 +63,6 @@
             "command": false
           }
         },
-        "start_selected": null,
-        "stop_selected": null,
-        "reset_selected": null,
         "preview_selected": {
           "key": "v",
           "modifiers": {
@@ -177,20 +172,69 @@
           }
         }
       },
+      "osc_controls": {
+        "go": "/remote/go",
+        "panic_all": "/remote/panic"
+      },
       "auto_number_increment": 0.5,
       "new_cues_auto_load": false,
       "auto_number_new_cues": true,
       "lock_playhead": true,
       "go_needs_key_up": false,
+      "autosave": true,
+      "backup_automatically": true,
+      "backup_before_saving": true,
+      "rotate_backups": true,
+      "osc_port": 53000,
+      "osc_text_port": 53535,
+      "active_cues_newest_top": false,
       "osc_enabled": true,
       "copy_media_on_add": true,
       "log_osc_in": false,
       "log_osc_out": false,
       "cue_list_row_size": "medium",
+      "toolbox_order": [],
       "open_cue": null,
       "open_cue_on": false,
       "close_cue": null,
-      "close_cue_on": false
+      "close_cue_on": false,
+      "cue_templates": {
+        "wait": {
+          "id": "0b5e0000-0000-4000-8000-0000000000f1",
+          "number": null,
+          "name": "",
+          "notes": "",
+          "color": "none",
+          "second_color": "none",
+          "flagged": false,
+          "armed": true,
+          "auto_load": false,
+          "skip_if_disarmed": false,
+          "pre_wait": 0.0,
+          "post_wait": 0.0,
+          "continue_mode": "do_not_continue",
+          "triggers": {
+            "hotkey": null,
+            "hotkey_enabled": false
+          },
+          "second_trigger": "nothing",
+          "second_trigger_on_release": false,
+          "fade_and_stop_others": {
+            "enabled": false,
+            "scope": "peers",
+            "duration": 1.0
+          },
+          "duck_others": {
+            "enabled": false,
+            "db": -12.0,
+            "duration": 1.0
+          },
+          "kind": {
+            "type": "wait",
+            "duration": 8.0
+          }
+        }
+      }
     },
     "patches": [
       {
@@ -425,6 +469,21 @@
             "number": "2",
             "name": "Preshow music",
             "notes": "Loops until the house is called.",
+            "notes_runs": [
+              {
+                "start": 0,
+                "length": 5,
+                "bold": true
+              },
+              {
+                "start": 16,
+                "length": 5,
+                "font_size": 18.0,
+                "italic": true,
+                "underline": true,
+                "colour": "#d03030"
+              }
+            ],
             "color": "green",
             "second_color": "none",
             "flagged": false,
@@ -529,6 +588,16 @@
                     0,
                     1
                   ]
+                ],
+                "input_db": [
+                  -3.0,
+                  0.0
+                ],
+                "trim_db": -6.0,
+                "output_trim_db": [
+                  0.0,
+                  -4.5,
+                  -2.0
                 ]
               },
               "preload": true
@@ -602,6 +671,12 @@
                     "output": 1,
                     "db": -20.0
                   }
+                ],
+                "gangs": [
+                  [
+                    0,
+                    1
+                  ]
                 ]
               },
               "stop_target_when_done": true,
@@ -852,7 +927,25 @@
                         "type": "bool",
                         "value": true
                       }
-                    ]
+                    ],
+                    "duration": 2.5,
+                    "fade_type": "none",
+                    "fps": 60,
+                    "number_type": "integers",
+                    "fade_from": -10.0,
+                    "fade_to": 100.0,
+                    "fade_from_y": 0.0,
+                    "fade_to_y": 1.0,
+                    "fade_curve": {
+                      "type": "custom",
+                      "parameter": 1.0,
+                      "points": [
+                        {
+                          "t": 0.5,
+                          "v": 0.8
+                        }
+                      ]
+                    }
                   }
                 },
                 {
@@ -960,11 +1053,7 @@
             },
             "kind": {
               "type": "stop",
-              "target": "00000000-0000-0000-0000-000000000002",
-              "fade_out": {
-                "duration": 1.0,
-                "curve": "exponential"
-              }
+              "target": "00000000-0000-0000-0000-000000000002"
             }
           },
           {
@@ -1145,8 +1234,7 @@
             },
             "kind": {
               "type": "go_to",
-              "target": "00000000-0000-0000-0000-000000000001",
-              "then_go": false
+              "target": "00000000-0000-0000-0000-000000000001"
             }
           },
           {
@@ -1532,7 +1620,18 @@
               "background": "#202020",
               "align": "right",
               "width": 600.0,
-              "line_spacing": 1.25
+              "line_spacing": 1.25,
+              "runs": [
+                {
+                  "start": 9,
+                  "length": 12,
+                  "font": "Helvetica",
+                  "font_size": 36.0,
+                  "underline": true,
+                  "colour": "#ffffff",
+                  "background": "#802020"
+                }
+              ]
             }
           },
           {

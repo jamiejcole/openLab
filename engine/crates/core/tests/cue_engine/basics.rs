@@ -340,6 +340,7 @@ fn network_cue_sends_completes_at_once_and_continues() {
                 destination: net_id(1),
                 address: "/go".into(),
                 args: vec![],
+                send: Default::default(),
             },
         ),
         0.0,

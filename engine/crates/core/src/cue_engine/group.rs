@@ -712,6 +712,7 @@ impl CueEngine {
                 CueKind::Wait { duration } | CueKind::Fade { duration, .. } => {
                     cx.secs(*duration, &self.config)
                 }
+                CueKind::Network { send, .. } => cx.secs(send.duration, &self.config),
                 CueKind::Timecode {
                     rate,
                     start_frame,
@@ -752,8 +753,7 @@ impl CueEngine {
                 | CueKind::GoTo { .. }
                 | CueKind::Arm { .. }
                 | CueKind::Disarm { .. }
-                | CueKind::Target { .. }
-                | CueKind::Network { .. } => 0,
+                | CueKind::Target { .. } => 0,
             }
         };
         Some(pre.saturating_add(action))

@@ -89,6 +89,7 @@ fn snapshot() -> Snapshot {
             redo_name: None,
             show_mode: false,
             live_fade_preview: false,
+            osc_capture: None,
         },
         workspace: workspace(vec![sample_cue(), cue(11, fade(10))]),
         cue_states: vec![CueStateEntry {
@@ -218,6 +219,7 @@ fn all_actions() -> Vec<(&'static str, TransportAction)> {
                 position: 3.5,
             },
         ),
+        ("revert_fade", TransportAction::RevertFade { cue: c }),
     ]
 }
 
@@ -261,6 +263,7 @@ fn all_requests() -> Vec<(&'static str, Request)> {
             "set_output_overrides",
             Request::SetOutputOverrides {
                 network_disabled: true,
+                timecode_disabled: false,
             },
         ),
         (
@@ -451,6 +454,31 @@ fn all_requests() -> Vec<(&'static str, Request)> {
             "set_live_fade_preview",
             Request::SetLiveFadePreview { on: true },
         ),
+        ("set_osc_capture", Request::SetOscCapture { on: true }),
+        (
+            "store_patch_mapping",
+            Request::StorePatchMapping {
+                patch: PatchId(uuid::Uuid::from_u128(0x70)),
+                mapping: PatchMapping {
+                    device: "Studio Interface 99".into(),
+                    channels: vec![0, 1],
+                    system: false,
+                },
+            },
+        ),
+        (
+            "store_route_display",
+            Request::StoreRouteDisplay {
+                route: RouteId(uuid::Uuid::from_u128(0x90)),
+                choice: DisplayChoice {
+                    display: "ghost-display".into(),
+                    name: "Projector 3".into(),
+                    width: 1920,
+                    height: 1080,
+                    partial: None,
+                },
+            },
+        ),
     ]
 }
 
@@ -506,10 +534,16 @@ fn request_variants() -> Vec<(&'static str, Request)> {
                 device: Some("openlab:virtual-2".into()),
             },
         ),
-        ("backup_keep", Request::BackupKeep),
-        ("set_backup_keep", Request::SetBackupKeep { count: 20 }),
+        ("preferences", Request::Preferences),
+        (
+            "set_preferences",
+            Request::SetPreferences {
+                autosave_interval: Some(5),
+                log_level: Some(2),
+                duplicate_osc_ms: Some(0),
+            },
+        ),
         ("osc_state", Request::OscState),
-        ("set_osc_port", Request::SetOscPort { port: 53100 }),
         ("set_stand_back", Request::SetStandBack { on: true }),
         (
             "drop_out",
@@ -576,6 +610,31 @@ fn fixtures() -> Vec<(String, Sample)> {
             coalesce: None,
         }),
     );
+    // Styled notes: the words and their styled parts together.
+    add(
+        "command_styled_notes",
+        client(ClientMessage::Command {
+            id: rid(1),
+            command: Box::new(Command::SetCueProperty {
+                id: cue_id(10),
+                property: CueProperty::Notes {
+                    value: "Watch the door".into(),
+                    runs: vec![TextRun {
+                        start: 6,
+                        length: 3,
+                        font: Some("Menlo-Regular".into()),
+                        font_size: Some(18.0),
+                        bold: true,
+                        italic: true,
+                        underline: true,
+                        colour: Some("#ff0000".into()),
+                        background: Some("#202020".into()),
+                    }],
+                },
+            }),
+            coalesce: None,
+        }),
+    );
     // Renumber with a prefix and a suffix: cues read "A10b", "A11b".
     add(
         "command_renumber",
@@ -596,9 +655,9 @@ fn fixtures() -> Vec<(String, Sample)> {
         client(ClientMessage::Command {
             id: rid(3),
             command: Box::new(Command::SetWorkspaceSetting {
-                setting: WorkspaceSetting::AutosaveInterval { value: 60.0 },
+                setting: WorkspaceSetting::PanicDuration { value: 60.0 },
             }),
-            coalesce: Some("autosave:1".into()),
+            coalesce: Some("panic:1".into()),
         }),
     );
     add(
@@ -665,6 +724,7 @@ fn fixtures() -> Vec<(String, Sample)> {
             destination: net_id(5),
             address: String::new(),
             args: vec![],
+            send: Default::default(),
         },
     );
     network.number = None;
@@ -1314,6 +1374,38 @@ fn fixtures() -> Vec<(String, Sample)> {
                     index: 0,
                     cue: Box::new(sample_cue()),
                 },
+                // Styled notes and a Text cue with a styled part.
+                Upsert::Cue {
+                    list: list(),
+                    parent: None,
+                    index: 1,
+                    cue: Box::new(Cue {
+                        notes: "Slow fade".into(),
+                        notes_runs: vec![TextRun {
+                            start: 0,
+                            length: 4,
+                            underline: true,
+                            ..TextRun::default()
+                        }],
+                        ..cue(
+                            12,
+                            CueKind::Text {
+                                stage: None,
+                                geometry: Default::default(),
+                                style: Box::new(TextStyle {
+                                    runs: vec![TextRun {
+                                        start: 1,
+                                        length: 2,
+                                        font_size: Some(96.0),
+                                        colour: Some("#00ff00".into()),
+                                        ..TextRun::default()
+                                    }],
+                                    ..TextStyle::default()
+                                }),
+                            },
+                        )
+                    }),
+                },
                 Upsert::CueList {
                     id: list(),
                     name: "Main".into(),
@@ -1367,6 +1459,7 @@ fn fixtures() -> Vec<(String, Sample)> {
                 redo_name: None,
                 show_mode: false,
                 live_fade_preview: false,
+                osc_capture: None,
             },
         }),
     );
@@ -1382,7 +1475,30 @@ fn fixtures() -> Vec<(String, Sample)> {
                 redo_name: None,
                 show_mode: false,
                 live_fade_preview: true,
+                osc_capture: None,
             },
+        }),
+    );
+    add(
+        "document_osc_capture",
+        server(ServerMessage::Document {
+            document: DocumentState {
+                path: None,
+                dirty: false,
+                can_undo: false,
+                can_redo: false,
+                undo_name: None,
+                redo_name: None,
+                show_mode: false,
+                live_fade_preview: false,
+                osc_capture: Some(3),
+            },
+        }),
+    );
+    add(
+        "osc_captured",
+        server(ServerMessage::OscCaptured {
+            address: "/btn/7".into(),
         }),
     );
     add(
@@ -1397,6 +1513,7 @@ fn fixtures() -> Vec<(String, Sample)> {
                 redo_name: Some(StepName::AddRegion),
                 show_mode: true,
                 live_fade_preview: false,
+                osc_capture: None,
             },
         }),
     );
@@ -1823,12 +1940,16 @@ fn fixtures() -> Vec<(String, Sample)> {
         }),
     );
     add(
-        "result_backup_keep",
+        "result_preferences",
         server(ServerMessage::Result {
             id: rid(48),
             outcome: Outcome::Ok(OkBody {
                 revision: None,
-                data: Some(ResultData::BackupKeep { count: 20 }),
+                data: Some(ResultData::Preferences {
+                    autosave_interval: 30,
+                    log_level: 0,
+                    duplicate_osc_ms: 100,
+                }),
             }),
         }),
     );
@@ -1842,6 +1963,11 @@ fn fixtures() -> Vec<(String, Sample)> {
                     port: 53000,
                     open: true,
                     error: Some("could not listen on 0.0.0.0:53100: it is already in use".into()),
+                    text: Some(openlab_core::protocol::OscTextState {
+                        port: 53600,
+                        open: true,
+                        error: None,
+                    }),
                 }),
             }),
         }),
@@ -2673,13 +2799,14 @@ fn every_message_type_and_variant_has_a_fixture() {
             | TransportAction::Seek { .. }
             | TransportAction::Reset { .. }
             | TransportAction::TriggerReleased { .. }
+            | TransportAction::RevertFade { .. }
             | TransportAction::Preview { .. }
             | TransportAction::StopPreview { .. }
             | TransportAction::Batch { .. } => {}
         }
     }
-    assert_eq!(all_actions().len(), 25);
-    assert_eq!(all_requests().len(), 40);
+    assert_eq!(all_actions().len(), 26);
+    assert_eq!(all_requests().len(), 43);
 }
 
 #[test]
@@ -4379,6 +4506,7 @@ fn status_sample() -> SystemStatus {
         log_dropped: 0,
         log_seq: 42,
         network_output_disabled: false,
+        timecode_output_disabled: false,
     }
 }
 
@@ -4649,6 +4777,31 @@ fn model_commands() -> Vec<(String, Command)> {
             },
         ),
         (
+            "set_cue_template",
+            Command::SetCueTemplate {
+                kind: "wait".into(),
+                template: Some(Box::new({
+                    let mut template = cue(40, CueKind::Wait { duration: 8.0 });
+                    template.triggers.hotkey_enabled = false;
+                    template
+                })),
+            },
+        ),
+        (
+            "set_cue_template_reset",
+            Command::SetCueTemplate {
+                kind: "audio".into(),
+                template: None,
+            },
+        ),
+        (
+            "set_cue_template_property",
+            Command::SetCueTemplateProperty {
+                kind: "wait".into(),
+                property: CueProperty::PreWait { value: 2.0 },
+            },
+        ),
+        (
             "rename_workspace",
             Command::RenameWorkspace {
                 name: "Hamlet".into(),
@@ -4700,11 +4853,21 @@ fn property_commands() -> Vec<(String, Command)> {
     let settings = [
         WorkspaceSetting::MinGoInterval { value: 2.0 },
         WorkspaceSetting::PanicDuration { value: 1.5 },
-        WorkspaceSetting::AutosaveInterval { value: 60.0 },
+        WorkspaceSetting::Autosave { value: true },
+        WorkspaceSetting::BackupAutomatically { value: true },
+        WorkspaceSetting::BackupBeforeSaving { value: false },
+        WorkspaceSetting::RotateBackups { value: true },
+        WorkspaceSetting::OscPort { value: 53010 },
+        WorkspaceSetting::OscTextPort { value: 53600 },
+        WorkspaceSetting::OscControl {
+            action: OscControlAction::PanicAll,
+            address: Some("/btn/7".into()),
+        },
+        WorkspaceSetting::ActiveCuesNewestTop { value: true },
         WorkspaceSetting::OutputMaxDb { value: 0.0 },
         WorkspaceSetting::OutputMinDb { value: -80.0 },
         WorkspaceSetting::Hotkey {
-            key: TransportKey::StopAll,
+            key: TransportKey::PauseAll,
             value: Some(Hotkey {
                 key: "f1".into(),
                 modifiers: Modifiers::default(),
@@ -4723,6 +4886,9 @@ fn property_commands() -> Vec<(String, Command)> {
         WorkspaceSetting::NewCuesAutoLoad { value: true },
         WorkspaceSetting::CueListRowSize {
             value: RowSize::Large,
+        },
+        WorkspaceSetting::ToolboxOrder {
+            value: vec!["video".into(), "audio".into()],
         },
         WorkspaceSetting::OpenCue {
             on: true,
@@ -4987,7 +5153,7 @@ fn property_commands() -> Vec<(String, Command)> {
     out
 }
 
-const MODEL_COMMAND_COUNT: usize = 29;
+const MODEL_COMMAND_COUNT: usize = 31;
 /// Index of a model command; `None` for the cue-tree commands. Exhaustive, so a new command
 /// stops compiling here until it has an index and a sample in [`model_commands`].
 fn model_command_idx(c: &Command) -> Option<usize> {
@@ -5032,6 +5198,8 @@ fn model_command_idx(c: &Command) -> Option<usize> {
         Command::RemoveRegion { .. } => 26,
         Command::SetRegionProperty { .. } => 27,
         Command::SetCueListNumber { .. } => 28,
+        Command::SetCueTemplate { .. } => 29,
+        Command::SetCueTemplateProperty { .. } => 30,
     })
 }
 
@@ -5393,6 +5561,7 @@ fn arb_action() -> impl Strategy<Value = TransportAction> {
         (arb_cue(), arb_time()).prop_map(|(cue, position)| TransportAction::Seek { cue, position }),
         arb_cue().prop_map(|cue| TransportAction::Reset { cue }),
         arb_cue().prop_map(|cue| TransportAction::TriggerReleased { cue }),
+        arb_cue().prop_map(|cue| TransportAction::RevertFade { cue }),
         arb_cue().prop_map(|cue| TransportAction::Preview { cue }),
         proptest::option::of(arb_cue()).prop_map(|cue| TransportAction::StopPreview { cue }),
         // Distinct cues: a batch naming one twice is refused by design.
@@ -5456,14 +5625,27 @@ fn arb_request() -> impl Strategy<Value = Request> {
             preview: false
         }),
         Just(Request::ListDevices),
-        any::<bool>().prop_map(|network_disabled| Request::SetOutputOverrides { network_disabled }),
+        any::<bool>().prop_map(|network_disabled| Request::SetOutputOverrides {
+            network_disabled,
+            timecode_disabled: !network_disabled,
+        }),
         Just(Request::PreshowCheck),
         Just(Request::CopyMedia),
         Just(Request::ListPatchMappings),
-        Just(Request::BackupKeep),
-        any::<u32>().prop_map(|count| Request::SetBackupKeep { count }),
+        Just(Request::Preferences),
+        (
+            proptest::option::of(any::<u32>()),
+            proptest::option::of(any::<u8>()),
+            proptest::option::of(any::<u32>())
+        )
+            .prop_map(|(autosave_interval, log_level, duplicate_osc_ms)| {
+                Request::SetPreferences {
+                    autosave_interval,
+                    log_level,
+                    duplicate_osc_ms,
+                }
+            }),
         Just(Request::OscState),
-        any::<u16>().prop_map(|port| Request::SetOscPort { port }),
         any::<bool>().prop_map(|on| Request::SetStandBack { on }),
         Just(Request::ListDisplays),
         Just(Request::ListRouteDisplays),
@@ -5489,6 +5671,7 @@ fn arb_request() -> impl Strategy<Value = Request> {
             .prop_map(|(device, frames)| Request::SetBufferSize { device, frames }),
         any::<bool>().prop_map(|on| Request::SetShowMode { on }),
         any::<bool>().prop_map(|on| Request::SetLiveFadePreview { on }),
+        any::<bool>().prop_map(|on| Request::SetOscCapture { on }),
         (
             any::<u128>(),
             proptest::option::of(("[ -~]{1,20}", proptest::collection::vec(0u32..64, 0..8))),
@@ -5704,14 +5887,10 @@ fn a_partial_or_misspelt_key_map_is_bad_request() {
     };
     let keys = [
         "go",
-        "stop_all",
         "pause_all",
         "resume_all",
         "load_selected",
         "pause_resume_selected",
-        "start_selected",
-        "stop_selected",
-        "reset_selected",
         "preview_selected",
         "panic_selected",
         "edit_number",
@@ -5745,4 +5924,20 @@ fn a_partial_or_misspelt_key_map_is_bad_request() {
     }
     assert!(frame(&all(r#","load_selcted":null"#)).is_err(), "unknown");
     assert!(frame("{}").is_err());
+    // The four key actions QLab 5 lacks are unknown over the wire, whole map or single key.
+    for removed in [
+        "stop_all",
+        "start_selected",
+        "stop_selected",
+        "reset_selected",
+    ] {
+        assert!(
+            frame(&all(&format!(r#","{removed}":null"#))).is_err(),
+            "{removed} in the map"
+        );
+        let one = format!(
+            r#"{{"type":"command","id":1,"command":{{"type":"set_workspace_setting","setting":{{"type":"hotkey","key":"{removed}","value":null}}}}}}"#
+        );
+        assert!(decode_client(&one).is_err(), "{removed} as a single key");
+    }
 }

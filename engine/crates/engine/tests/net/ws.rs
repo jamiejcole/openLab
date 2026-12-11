@@ -116,6 +116,7 @@ fn snapshot(revision: u64) -> Snapshot {
             redo_name: None,
             show_mode: false,
             live_fade_preview: false,
+            osc_capture: None,
         },
         workspace: workspace(vec![]),
         cue_states: vec![],

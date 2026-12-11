@@ -346,7 +346,20 @@ final class AppController {
         }
         if swallowsDisabledMenuChord(chord) { return nil }
         if fireCueHotkeys(chord, event: event) { return nil }
-        return listWindowKey && moveBySequenceKey(chord, event: event) ? nil : event
+        if listWindowKey, moveBySequenceKey(chord, event: event) || expandCollapseKey(chord, event: event) {
+            return nil
+        }
+        return event
+    }
+
+    /// `>` opens and `<` closes every group of the list (QLab 5 manual p. 73), with the list focused and no
+    /// text being typed; viewing only, so Show Mode keeps it.
+    private func expandCollapseKey(_ chord: KeyChord, event: NSEvent) -> Bool {
+        guard chord.key == ">" || chord.key == "<", chord.modifiers.subtracting(.shift).isEmpty, !event.isARepeat,
+            !isTextEditing(), let list = frontController?.keyList, keyWindow()?.firstResponder === list.outlineView
+        else { return false }
+        list.setAllGroups(open: chord.key == ">")
+        return true
     }
 
     /// Whether the app's menu says a Command chord is off (an item of its own, greyed by
@@ -488,15 +501,16 @@ final class AppController {
         return out
     }
 
-    /// The Save panel, with QLab 5's choice under it (manual p. 117): a new show folder holding the
-    /// show and a copy of its media, or the show file only.
+    /// The Save panel, with QLab 5's Customize ticks under it (manual pp. 117-118): a new show folder
+    /// for the show and whether a copy of its media goes in, or the show file alone.
     private static func savePanel(_ name: String, newFolder: Bool) -> SaveTarget? {
+
         let panel = NSSavePanel()
         panel.nameFieldStringValue = suggestedFileName(name)
         if let type = UTType(filenameExtension: "openlab") { panel.allowedContentTypes = [type] }
-        let choice = SaveTarget.choicePopup(newFolder: newFolder)
-        panel.accessoryView = SaveTarget.accessory(choice)
+        let customize = SaveTarget.Customize(on: newFolder)
+        panel.accessoryView = customize.view
         guard StandBack.runModal(panel) == .OK, let url = panel.url else { return nil }
-        return SaveTarget(url: url, newFolder: choice.indexOfSelectedItem == 0)
+        return customize.target(for: url)
     }
 }

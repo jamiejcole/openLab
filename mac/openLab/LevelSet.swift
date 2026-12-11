@@ -30,11 +30,16 @@ enum LevelText {
     /// that is not a number, is -inf. Above +12 is held at +12 (QLab limits it to the workspace
     /// maximum). A decimal comma is read as a point.
     static func parse(_ text: String, limits: VolumeLimits = VolumeLimits()) -> Double {
+        clamp(typedValue(text) ?? silence, limits: limits)
+    }
+
+    /// The level typed, signed as `parse` reads it, before any limit; nil for text that is not a number.
+    static func typedValue(_ text: String) -> Double? {
         var t = text.trimmingCharacters(in: .whitespaces).lowercased().replacingOccurrences(of: ",", with: ".")
         t = t.replacingOccurrences(of: "db", with: "").trimmingCharacters(in: .whitespaces)
-        guard !t.isEmpty, let v = Double(t), !v.isNaN else { return silence }
+        guard !t.isEmpty, let v = Double(t), !v.isNaN else { return nil }
         let signed = t.hasPrefix("+") || t.hasPrefix("-")
-        return clamp(signed || v == 0 ? v : -v, limits: limits)
+        return signed || v == 0 ? v : -v
     }
 
     /// Text that is only white space, what a Space pressed in a selected level box leaves.
@@ -68,11 +73,13 @@ struct LevelSet: Equatable {
         var db: Double
         var mute = false
     }
-    /// Which level of the matrix: the master, a cue output's, or a crosspoint's.
+    /// Which level of the matrix: the master, a cue output's, a crosspoint's, or a file channel's
+    /// input level (an Audio or Video cue's, before its crosspoints).
     enum Slot: Hashable {
         case master
         case output(Int)
         case cross(input: Int, output: Int)
+        case input(Int)
     }
 
     /// The most file channels (crosspoint inputs) a cue's levels name (AUD-03).
@@ -81,11 +88,18 @@ struct LevelSet: Equatable {
     static let maxCueOutputs = 128
 
     var isFade: Bool
+    /// The cue's trims (its Trim tab), not its levels: `master` is the main trim and each output's
+    /// level its trim, an output not listed being at 0 dB; mutes and gangs are the levels' own, so
+    /// either tab sets the same ones. Crosspoints are held only for their mutes (Clear Mutes).
+    private(set) var isTrim = false
     /// nil: a Fade leaves the master alone.
     var master: Double?
     var outputs: [Output]
     var crosspoints: [Point: Cross]
     var gangs: [[Int]]
+    /// Each file channel's input level (`input_db`; an Audio or Video cue's), a channel not listed
+    /// being at 0 dB.
+    var inputs: [Double] = []
     /// Crosspoints read that this set cannot hold (beyond its bounds or not well formed): written
     /// back untouched, so an edit never loses routing the app does not show. Only "set all silent"
     /// and "set defaults", which replace the whole matrix, drop them.
@@ -101,16 +115,16 @@ struct LevelSet: Equatable {
         master = levels["master_db"]?.doubleValue
         outputs = []
         crosspoints = [:]
-        gangs = []
+        gangs = (levels["gangs"]?.arrayValue ?? []).map {
+            ($0.arrayValue ?? []).compactMap { $0.doubleValue.map(Int.init) }
+        }
         if isFade {
             outputs = (levels["output_db"]?.arrayValue ?? []).map { Output(db: $0.doubleValue) }
         } else {
             outputs = (levels["outputs"]?.arrayValue ?? []).map {
                 Output(db: $0["db"]?.doubleValue ?? LevelText.silence, mute: $0["mute"] == .bool(true))
             }
-            gangs = (levels["gangs"]?.arrayValue ?? []).map {
-                ($0.arrayValue ?? []).compactMap { $0.doubleValue.map(Int.init) }
-            }
+            inputs = (levels["input_db"]?.arrayValue ?? []).prefix(Self.maxInputs).map { $0.doubleValue ?? 0 }
         }
         for x in levels["crosspoints"]?.arrayValue ?? [] {
             guard let i = x["input"]?.doubleValue, let o = x["output"]?.doubleValue, let db = x["db"]?.doubleValue,
@@ -120,6 +134,24 @@ struct LevelSet: Equatable {
                 continue
             }
             crosspoints[Point(input: Int(i), output: Int(o))] = Cross(db: db, mute: x["mute"] == .bool(true))
+        }
+    }
+
+    /// The trims of an Audio or Video cue (`kind.levels.trim_db`, `output_trim_db`), with the mutes
+    /// and gangs of its levels; nil for any other cue.
+    init?(trim kind: JSONValue) {
+        guard let base = LevelSet(kind: kind), !base.isFade else { return nil }
+        self = base
+        isTrim = true
+        inputs = []
+        unread = []
+        let levels = kind["levels"] ?? .null
+        master = levels["trim_db"]?.doubleValue ?? 0
+        let trims = Array((levels["output_trim_db"]?.arrayValue ?? []).prefix(Self.maxCueOutputs))
+        outputs = (0..<max(trims.count, base.outputs.count)).map { o in
+            Output(
+                db: trims.indices.contains(o) ? trims[o].doubleValue ?? 0 : 0,
+                mute: base.outputs.indices.contains(o) && base.outputs[o].mute)
         }
     }
 
@@ -169,9 +201,16 @@ struct LevelSet: Equatable {
 
     /// `kind` with its `levels` replaced by this set. Other fields of `levels` and of the kind stay.
     func json(into kind: JSONValue) -> JSONValue {
+        if isTrim { return trimJSON(into: kind) }
         var kind = kind
         var levels = kind["levels"] ?? .object([:])
         func num(_ d: Double) -> JSONValue { .double(d) }
+        if !isFade {
+            var given = inputs
+            while given.last == 0 { given.removeLast() }
+            // Left out when the cue never had any, so an edit elsewhere sends no key the engine drops.
+            if !given.isEmpty || levels["input_db"] != nil { levels.set("input_db", .array(given.map(num))) }
+        }
         levels.set("master_db", master.map(num) ?? (isFade ? .null : num(LevelText.silence)))
         let points = crosspoints.keys.sorted().map { p -> JSONValue in
             let c = crosspoints[p] ?? Cross(db: LevelText.silence)
@@ -190,7 +229,30 @@ struct LevelSet: Equatable {
             levels.set(
                 "outputs",
                 .array(outputs.map { .object(["db": num($0.db ?? LevelText.silence), "mute": .bool($0.mute)]) }))
+        }
+        // A Fade's file leaves the key out while it has none (as the engine writes it).
+        if !isFade || !gangs.isEmpty || levels["gangs"] != nil {
             levels.set("gangs", .array(gangs.map { .array($0.map { .int(Int64($0)) }) }))
+        }
+        kind.set("levels", levels)
+        return kind
+    }
+
+    /// A trim set (`init(trim:)`) written into `kind`: the trims, and the mutes and gangs into the
+    /// levels, which keep everything else.
+    private func trimJSON(into kind: JSONValue) -> JSONValue {
+        guard var base = LevelSet(kind: kind) else { return kind }
+        for o in outputs.indices { base.setMute(.output(o), outputs[o].mute) }
+        for (p, c) in crosspoints { base.setMute(.cross(input: p.input, output: p.output), c.mute) }
+        base.gangs = gangs
+        var kind = base.json(into: kind)
+        var levels = kind["levels"] ?? .object([:])
+        let main = master ?? 0
+        if main != 0 || levels["trim_db"] != nil { levels.set("trim_db", .double(main)) }
+        var trims = outputs.map { $0.db ?? 0 }
+        while trims.last == 0 { trims.removeLast() }
+        if !trims.isEmpty || levels["output_trim_db"] != nil {
+            levels.set("output_trim_db", .array(trims.map { .double($0) }))
         }
         kind.set("levels", levels)
         return kind
@@ -208,9 +270,13 @@ struct LevelSet: Equatable {
     func db(_ slot: Slot) -> Double? {
         switch slot {
         case .master: return master
-        case .output(let o): return outputs.indices.contains(o) ? outputs[o].db : (isFade ? nil : LevelText.silence)
+        case .output(let o):
+            return outputs.indices.contains(o) ? outputs[o].db : (isFade ? nil : isTrim ? 0 : LevelText.silence)
         case .cross(let i, let o):
             return crosspoints[Point(input: i, output: o)]?.db ?? (isFade ? nil : LevelText.silence)
+        case .input(let i):
+            if isFade || isTrim { return nil }
+            return inputs.indices.contains(i) ? inputs[i] : 0
         }
     }
 
@@ -219,11 +285,13 @@ struct LevelSet: Equatable {
         case .master: return false
         case .output(let o): return outputs.indices.contains(o) && outputs[o].mute
         case .cross(let i, let o): return crosspoints[Point(input: i, output: o)]?.mute ?? false
+        case .input: return false
         }
     }
 
-    /// Whether a Fade moves this level; an Audio cue's levels are always live.
-    func isActive(_ slot: Slot) -> Bool { isFade ? db(slot) != nil : true }
+    /// Whether a Fade moves this level; an Audio cue's levels are always live (a trim set has no
+    /// input levels).
+    func isActive(_ slot: Slot) -> Bool { isFade || isTrim ? db(slot) != nil : true }
 
     /// The gang (index into `gangs`) holding cue output `o`.
     func gang(of o: Int) -> Int? { gangs.firstIndex { $0.contains(o) } }
@@ -231,7 +299,8 @@ struct LevelSet: Equatable {
     // MARK: Editing
 
     /// Sets a level. A cue output in a gang moves its whole gang by the same amount, each member
-    /// held to the limits on its own (QLab, manual p. 181).
+    /// held to the limits on its own (QLab, manual p. 181). In a Fade a member it does not move yet
+    /// joins in at the level set (QLab 5 manual p. 200: its gangs work as an Audio cue's).
     mutating func set(_ slot: Slot, db: Double, drag: Bool = false, limits: VolumeLimits = VolumeLimits()) {
         let db = LevelText.clamp(db, limits: limits)
         switch slot {
@@ -243,9 +312,14 @@ struct LevelSet: Equatable {
             func travel(_ x: Double) -> Double { max(x, limits.min) }
             let old = travel(self.db(slot) ?? db)
             padOutputs(to: o + 1)
-            if !isFade, let g = gang(of: o), gangs[g].count > 1 {
+            if let g = gang(of: o), gangs[g].count > 1 {
                 let delta = travel(db) - old
+                if isFade { padOutputs(to: (gangs[g].max() ?? o) + 1) }
                 for m in gangs[g] where m != o && outputs.indices.contains(m) {
+                    if isFade, outputs[m].db == nil {
+                        outputs[m].db = db
+                        continue
+                    }
                     let was = outputs[m].db ?? LevelText.silence
                     var moved = travel(was) + delta
                     // A drag never takes a member past 0 dB (a member already above stays where it is).
@@ -262,6 +336,10 @@ struct LevelSet: Equatable {
             } else {
                 crosspoints[p] = Cross(db: db, mute: crosspoints[p]?.mute ?? false)
             }
+        case .input(let i):
+            guard !isFade, !isTrim, i >= 0, i < Self.maxInputs else { return }
+            while inputs.count <= i { inputs.append(0) }
+            inputs[i] = db
         }
     }
 
@@ -280,6 +358,7 @@ struct LevelSet: Equatable {
         case .cross(let i, let o):
             let p = Point(input: i, output: o)
             if crosspoints[p] != nil { crosspoints[p]?.mute = mute }
+        case .input: return
         }
     }
 
@@ -300,6 +379,7 @@ struct LevelSet: Equatable {
         case .master: master = nil
         case .output(let o): if outputs.indices.contains(o) { outputs[o].db = nil }
         case .cross(let i, let o): crosspoints[Point(input: i, output: o)] = nil
+        case .input: return
         }
     }
 
@@ -316,14 +396,31 @@ struct LevelSet: Equatable {
         }
     }
 
-    /// An Audio cue's levels as a new cue has them: main and outputs at 0 dB, unmuted, and file
+    /// An Audio cue's levels as a new cue has them: main, input levels and outputs at 0 dB, unmuted, and file
     /// channel n routed to cue output n at 0 dB (for the first 64). Gangs are kept. Nothing for a Fade.
-    mutating func setDefaults() {
+    ///
+    /// With a `template` (the workspace's Audio cue template's levels, CUE-10), the levels are the template's
+    /// instead: its main level, its input levels (none listed: all at 0 dB) and, for each cue output this set
+    /// has, its output (a later one: 0 dB) and the crosspoints between channels and outputs this set has.
+    mutating func setDefaults(template: LevelSet? = nil) {
         guard !isFade else { return }
+        if let template, !template.isFade {
+            master = template.master
+            inputs = Array(template.inputs.prefix(Self.maxInputs))
+            outputs = outputs.indices.map {
+                template.outputs.indices.contains($0) ? template.outputs[$0] : Output(db: 0)
+            }
+            crosspoints = template.crosspoints.filter {
+                $0.key.input < Self.maxInputs && outputs.indices.contains($0.key.output)
+            }
+            unread = []
+            return
+        }
         master = 0
         for o in outputs.indices { outputs[o] = Output(db: 0) }
         crosspoints = [:]
         unread = []
+        inputs = []
         // Only the channels a file can have: a route from a later one is refused by the engine,
         // and with it the whole edit.
         for n in outputs.indices.prefix(Self.maxInputs) { crosspoints[.init(input: n, output: n)] = Cross(db: 0) }
@@ -333,7 +430,8 @@ struct LevelSet: Equatable {
     /// order; a letter with no gang starts a new one), or in none for an empty `letter`. An output
     /// is in at most one gang; emptied gangs are dropped (so the letters of later gangs may move up).
     mutating func setGang(of o: Int, letter: String) {
-        guard !isFade, outputs.indices.contains(o) else { return }
+        // A Fade lists only the outputs it moves: any of a patch's can be ganged.
+        guard isFade ? (0..<Self.maxCueOutputs).contains(o) : outputs.indices.contains(o) else { return }
         let named = letter.trimmingCharacters(in: .whitespaces).uppercased().unicodeScalars.first
         let target = named.flatMap { Self.gangIndex(letter: $0) }
         gangs = gangs.map { $0.filter { $0 != o } }
@@ -358,6 +456,7 @@ struct LevelSet: Equatable {
     }
 
     private mutating func padOutputs(to n: Int) {
-        while outputs.count < n { outputs.append(Output(db: isFade ? nil : LevelText.silence)) }
+        while outputs.count < n { outputs.append(Output(db: isFade ? nil : isTrim ? 0 : LevelText.silence)) }
+
     }
 }

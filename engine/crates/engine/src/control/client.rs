@@ -13,19 +13,12 @@ use openlab_core::protocol::{
 
 use super::docs::DocSource;
 
-/// The `backup_keep` answer.
-fn backup_result(id: openlab_core::protocol::RequestId, count: u32) -> ServerMessage {
-    ServerMessage::Result {
-        id,
-        outcome: Outcome::Ok(OkBody {
-            revision: None,
-            data: Some(ResultData::BackupKeep { count }),
-        }),
-    }
-}
-
 /// The `osc` answer.
-fn osc_result(id: openlab_core::protocol::RequestId, state: crate::net::OscState) -> ServerMessage {
+fn osc_result(
+    id: openlab_core::protocol::RequestId,
+    state: crate::net::OscState,
+    text: Option<openlab_core::protocol::OscTextState>,
+) -> ServerMessage {
     ServerMessage::Result {
         id,
         outcome: Outcome::Ok(OkBody {
@@ -34,6 +27,7 @@ fn osc_result(id: openlab_core::protocol::RequestId, state: crate::net::OscState
                 port: state.port,
                 open: state.open,
                 error: state.error,
+                text,
             }),
         }),
     }
@@ -118,6 +112,15 @@ impl Control {
                 }
                 drop(ticket);
             }
+            Inbox::OscCaptured {
+                doc,
+                capture,
+                address,
+            } => {
+                if let Some(mut cx) = self.cx_of(doc) {
+                    cx.osc_captured(capture, address);
+                }
+            }
             Inbox::Stage(event) => self.stage_event(event),
             Inbox::AppConnected { pid } => self.eng.set_app(true, pid),
             Inbox::AppsGone => {
@@ -195,7 +198,13 @@ impl Control {
                     id,
                     request: Request::SetPatchMapping { patch, mapping },
                 } if self.cx_of(doc).is_some() => {
-                    self.set_patch_mapping(doc, id, patch, mapping, to)
+                    self.set_patch_mapping(doc, id, patch, mapping, true, to)
+                }
+                ClientMessage::Request {
+                    id,
+                    request: Request::StorePatchMapping { patch, mapping },
+                } if self.cx_of(doc).is_some() => {
+                    self.set_patch_mapping(doc, id, patch, Some(mapping), false, to)
                 }
                 // Routes' displays are the machine's and the stage host the engine's.
                 ClientMessage::Request {
@@ -215,6 +224,13 @@ impl Control {
                         },
                 } => {
                     self.set_route_display(doc, id, route, display, partial, to);
+                    Flow::Continue
+                }
+                ClientMessage::Request {
+                    id,
+                    request: Request::StoreRouteDisplay { route, choice },
+                } => {
+                    self.store_route_display(doc, id, route, choice, to);
                     Flow::Continue
                 }
                 ClientMessage::Request {
@@ -255,6 +271,26 @@ impl Control {
                     request: Request::SetGridBlends { stage, blends },
                 } => {
                     self.set_grid_blends(doc, id, stage, blends, to);
+                    Flow::Continue
+                }
+                ClientMessage::Request {
+                    id,
+                    request: Request::OscState,
+                } => {
+                    let state = self.workspace_osc_state(doc);
+                    reply(
+                        to,
+                        match state {
+                            Some((state, text)) => osc_result(id, state, text),
+                            None => failed(
+                                id,
+                                openlab_core::protocol::ErrorBody::new(
+                                    ErrorCode::Unsupported,
+                                    "OSC is not running",
+                                ),
+                            ),
+                        },
+                    );
                     Flow::Continue
                 }
                 #[cfg(feature = "test-support")]
@@ -352,8 +388,12 @@ impl Control {
     ) -> Result<Flow, ClientMessage> {
         match message {
             ClientMessage::Request { id, request } => match request {
-                Request::SetOutputOverrides { network_disabled } => {
+                Request::SetOutputOverrides {
+                    network_disabled,
+                    timecode_disabled,
+                } => {
                     self.set_network_disabled(network_disabled);
+                    self.eng.set_timecode_disabled(timecode_disabled);
                     reply(to, ok(id, None));
                 }
                 Request::New {} => self.open_doc(DocSource::New, id, to),
@@ -429,41 +469,34 @@ impl Control {
                         },
                     );
                 }
-                Request::BackupKeep => {
-                    reply(to, backup_result(id, self.eng.config.machine.backup_keep))
-                }
-                Request::SetBackupKeep { count } => {
-                    let outcome = self.eng.set_backup_keep(count);
+                Request::Preferences => reply(
+                    to,
+                    ServerMessage::Result {
+                        id,
+                        outcome: Outcome::Ok(OkBody {
+                            revision: None,
+                            data: Some(self.eng.preferences()),
+                        }),
+                    },
+                ),
+                Request::SetPreferences {
+                    autosave_interval,
+                    log_level,
+                    duplicate_osc_ms,
+                } => {
+                    let outcome =
+                        self.eng
+                            .set_preferences(autosave_interval, log_level, duplicate_osc_ms);
                     reply(
                         to,
                         match outcome {
-                            Ok(count) => backup_result(id, count),
-                            Err(error) => failed(id, error),
-                        },
-                    );
-                }
-                Request::OscState => {
-                    let state = self.eng.osc_state();
-                    reply(
-                        to,
-                        match state {
-                            Some(state) => osc_result(id, state),
-                            None => failed(
+                            Ok(data) => ServerMessage::Result {
                                 id,
-                                openlab_core::protocol::ErrorBody::new(
-                                    ErrorCode::Unsupported,
-                                    "OSC is not running",
-                                ),
-                            ),
-                        },
-                    );
-                }
-                Request::SetOscPort { port } => {
-                    let outcome = self.eng.set_osc_port(port);
-                    reply(
-                        to,
-                        match outcome {
-                            Ok(state) => osc_result(id, state),
+                                outcome: Outcome::Ok(OkBody {
+                                    revision: None,
+                                    data: Some(data),
+                                }),
+                            },
                             Err(error) => failed(id, error),
                         },
                     );
@@ -567,6 +600,43 @@ impl Control {
         Ok(Flow::Continue)
     }
 
+    /// The OSC and plain-text state of the workspace in `doc`, for `osc_state`. `None`: OSC is
+    /// not running.
+    pub(super) fn workspace_osc_state(
+        &mut self,
+        doc: DocId,
+    ) -> Option<(
+        crate::net::OscState,
+        Option<openlab_core::protocol::OscTextState>,
+    )> {
+        // A port changed a moment ago is opened before it is read back.
+        self.sync_osc_listeners();
+        let osc = self.eng.config.osc.as_ref()?;
+        let ws = self.docs.iter().find(|d| d.id == doc)?.model.ws();
+        let ports = crate::net::WorkspacePorts::of(&ws.settings);
+        Some((
+            osc.workspace_state(ws.id, ports),
+            osc.workspace_text_state(ws.id, ports),
+        ))
+    }
+
+    /// Keeps the workspaces' own OSC listeners in step with their `osc_port` and `osc_text_port`
+    /// settings: one for each open workspace with either on a port other than the app-wide one.
+    /// Cheap when nothing changed (one comparison of a few ports), so it runs every tick.
+    pub(super) fn sync_osc_listeners(&mut self) {
+        let Some(osc) = self.eng.config.osc.clone() else {
+            return;
+        };
+        let wanted: Vec<_> = self
+            .docs
+            .iter()
+            .map(|d| d.model.ws())
+            .map(|ws| (ws.id, crate::net::WorkspacePorts::of(&ws.settings)))
+            .filter(|(_, ports)| ports.own_listener())
+            .collect();
+        osc.sync_workspaces(&wanted);
+    }
+
     /// PB-10: Network cues of every open doc send nothing (or again).
     fn set_network_disabled(&mut self, disabled: bool) {
         self.eng.set_network_disabled(disabled);
@@ -601,6 +671,19 @@ fn no_doc(message: ClientMessage, to: &ReplyTx) -> Flow {
 }
 
 impl DocCx<'_> {
+    /// The OSC task took a message for capture wait `capture`: if that wait is still on, it ends
+    /// (the `document` saying so first) and the doc's connections get the address.
+    fn osc_captured(&mut self, capture: u64, address: String) {
+        if self.doc.osc_capture != Some(capture) {
+            return;
+        }
+        self.doc.osc_capture = None;
+        self.document();
+        self.eng
+            .out
+            .send(Some(self.doc.id), ServerMessage::OscCaptured { address });
+    }
+
     fn client(&mut self, message: ClientMessage, to: &ReplyTx) -> Flow {
         let now = self.now();
         match message {
@@ -727,9 +810,11 @@ impl DocCx<'_> {
                 Request::SetShowMode { on } => {
                     if self.doc.show_mode != on {
                         self.doc.show_mode = on;
-                        // Nothing is copied while the show runs.
+                        // Nothing is copied while the show runs, and no OSC message is taken
+                        // for a settings field: it is meant for the show.
                         if on {
                             self.eng.copies.stop_doc(self.doc.id);
+                            self.doc.osc_capture = None;
                         }
                         self.document();
                     }
@@ -740,6 +825,19 @@ impl DocCx<'_> {
                         self.doc.model.set_live_fade_preview(on);
                         self.document();
                     }
+                    reply(to, ok(id, None));
+                }
+                Request::SetOscCapture { on: true } if self.doc.show_mode => {
+                    // A wait in a running show would swallow the next GO a console sends.
+                    let message = "an OSC address cannot be captured in Show Mode";
+                    fail(to, id, ErrorCode::CommandRefused, message);
+                }
+                Request::SetOscCapture { on } => {
+                    self.doc.osc_capture = on.then(|| {
+                        self.doc.osc_capture_serial = self.doc.osc_capture_serial.wrapping_add(1);
+                        self.doc.osc_capture_serial
+                    });
+                    self.document();
                     reply(to, ok(id, None));
                 }
                 Request::ListPatchMappings => {
