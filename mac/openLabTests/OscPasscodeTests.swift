@@ -686,10 +686,13 @@ extension WorkspaceSettingsTests {
         let contentBefore = try XCTUnwrap(window.contentView?.frame.height)
         var size = try XCTUnwrap(window.contentView?.frame.size)
         size.height += 300
-        window.setContentSize(size)  // the system clamps it to the screen: measure what was applied
+        // Off screen, so the system does not clamp it to a short screen (a hosted runner's is 768
+        // high, which holds the window at its least height).
+        window.orderOut(nil)
+        window.setContentSize(size)
         for _ in 0..<3 { window.contentView?.layoutSubtreeIfNeeded() }
         let applied = try XCTUnwrap(window.contentView?.frame.height) - contentBefore
-        XCTAssertGreaterThan(applied, 50, "the screen has room for a taller window")
+        XCTAssertEqual(applied, 300, accuracy: 0.5, "the window took the height")
         XCTAssertGreaterThan(
             scroll.frame.height, before + applied - 30,
             "the table takes the height the pane gives it"
