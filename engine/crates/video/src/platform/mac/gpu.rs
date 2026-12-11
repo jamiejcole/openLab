@@ -1798,6 +1798,7 @@ mod tests {
                     last: false,
                     pass: 0,
                     opacity: 1.0,
+                    at_refresh: false,
                     geometry: *geometry,
                 })
                 .collect(),
@@ -1975,6 +1976,7 @@ mod tests {
                 last: false,
                 pass: 0,
                 opacity: 1.0,
+                at_refresh: false,
                 geometry: VideoGeometry {
                     fill_style: openlab_core::FillStyle::Stretch,
                     smooth: false,
@@ -2086,6 +2088,7 @@ mod tests {
             last: false,
             pass: 0,
             opacity: 1.0,
+            at_refresh: false,
             geometry: VideoGeometry {
                 fill_style: openlab_core::FillStyle::Stretch,
                 smooth: false,
@@ -2151,6 +2154,7 @@ mod tests {
                 last: false,
                 pass: 0,
                 opacity: 1.0,
+                at_refresh: false,
                 geometry: stretch,
             }],
             grid: None,
