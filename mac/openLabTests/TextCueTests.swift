@@ -679,6 +679,11 @@ extension VideoCueTests {
         try await openNewWorkspace()
         let id = try await addTextCue()
         let menu = formatMenu()
+        // Both panels are made once for the process; shown here, they are put away for the next test.
+        addTeardownBlock { @MainActor in
+            NSColorPanel.shared.close()
+            NSFontPanel.shared.close()
+        }
         XCTAssertTrue(try XCTUnwrap(wc.window).makeFirstResponder(textPanel.textView))
         let before = try XCTUnwrap(textKind(id))
         menu.delegate.formatText(try XCTUnwrap(menu.format[.showColours]))

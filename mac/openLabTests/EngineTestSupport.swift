@@ -483,6 +483,10 @@ final class EngineTestObserver: NSObject, XCTestObservation, @unchecked Sendable
         // Window open and close animations hold their window until they end, and in a test host
         // that is not on screen they can hold it for many tests: a closed window would look leaked.
         UserDefaults.standard.register(defaults: ["NSAutomaticWindowAnimationsEnabled": false])
+        // AppKit's font panel is made once for the process, with a size-edit panel and a combo-box
+        // list beside it, and kept to the end. Made here, before any test, it is no test's leak; made
+        // by the first test that shows fonts, its three windows would be blamed on that test.
+        MainActor.assumeIsolated { _ = NSFontPanel.shared }
         XCTestObservationCenter.shared.addTestObserver(self)
     }
 
