@@ -16,8 +16,8 @@ use openlab_core::protocol::{
     Delete, DocumentState, RuntimeChange, Snapshot, Upsert, WireCueState,
 };
 use openlab_core::{
-    Cue, CueId, CueKind, CueList, CueListId, FillStyle, OscAccess, OscRights, TargetType,
-    Workspace, WorkspaceId,
+    Cue, CueId, CueKind, CueList, CueListId, FillStyle, NetworkFadeType, NetworkNumberType,
+    OscAccess, OscRights, TargetType, Workspace, WorkspaceId,
 };
 use serde_json::{Value, json};
 
@@ -648,6 +648,29 @@ impl OscShow for MirrorShow<'_> {
                 };
                 json!(path.smooth)
             }
+            CueField::FadeType
+            | CueField::FadeFrom
+            | CueField::FadeTo
+            | CueField::FadeNumberType
+            | CueField::Fps => {
+                let CueKind::Network { send, .. } = &cue.kind else {
+                    return None;
+                };
+                match field {
+                    CueField::FadeType => json!(match send.fade_type {
+                        NetworkFadeType::None => 0,
+                        NetworkFadeType::Fade1d => 1,
+                        NetworkFadeType::Fade2d => 2,
+                    }),
+                    CueField::FadeFrom => json!(send.fade_from),
+                    CueField::FadeTo => json!(send.fade_to),
+                    CueField::FadeNumberType => json!(match send.number_type {
+                        NetworkNumberType::Integers => 0,
+                        NetworkNumberType::Floats => 1,
+                    }),
+                    _ => json!(send.fps),
+                }
+            }
             CueField::TargetMode => match cue.kind.target_type() {
                 _ if !matches!(cue.kind, CueKind::Fade { .. } | CueKind::Reset { .. }) => {
                     return None;
@@ -718,9 +741,29 @@ impl OscShow for MirrorShow<'_> {
             | CueField::CropLeft
             | CueField::CropRight => matches!(cue.kind, CueKind::Video { .. }),
             CueField::PathSmooth => matches!(cue.kind, CueKind::Fade { .. }),
+            // Every Network patch sends OSC, so every Network cue can fade (QLab: only a cue
+            // whose patch is an OSC message can).
+            CueField::FadeType
+            | CueField::FadeFrom
+            | CueField::FadeTo
+            | CueField::FadeNumberType
+            | CueField::Fps => matches!(cue.kind, CueKind::Network { .. }),
             CueField::TargetMode | CueField::PatchTargetId => {
                 matches!(cue.kind, CueKind::Fade { .. } | CueKind::Reset { .. })
             }
+            _ => true,
+        }
+    }
+
+    fn writes_take_effect(&self, id: CueId, field: CueField) -> bool {
+        let Some(CueKind::Network { send, .. }) = self.0.workspace.find_cue(id).map(|c| &c.kind)
+        else {
+            return true;
+        };
+        match field {
+            // The values of a 1D fade only; a 2D fade's belong to its path.
+            CueField::FadeFrom | CueField::FadeTo => send.fade_type == NetworkFadeType::Fade1d,
+            CueField::FadeNumberType => send.fade_type != NetworkFadeType::None,
             _ => true,
         }
     }

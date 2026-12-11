@@ -1287,6 +1287,19 @@ final class NetworkInspectorTests: XCTestCase {
         XCTAssertEqual(kind?["args"], .array([]))
     }
 
+    /// A console on the workspace's own OSC port (set as on its OSC settings page), connected with
+    /// the passcode a new workspace has, which has every right.
+    private func console() async throws -> OscTcpClient {
+        _ = try await store.send(command: .setOscPort(oscPort)).get()
+        let client = try XCTUnwrap(OscTcpClient(port: oscPort))
+        let passcode = try XCTUnwrap(OscAccessTable(settings: store.model?.settings).rows.first?.passcode)
+        client.send("/connect", string: passcode)
+        try await engine.advance(seconds: 0.02)
+        let connected = client.reply() ?? ""
+        XCTAssertTrue(connected.contains("edit"), connected)
+        return client
+    }
+
     /// Types `text` in the Settings tab's Duration field and ends the typing with Tab.
     private func typeDuration(_ text: String) throws {
         let field = inspector.networkDurationField
@@ -1335,15 +1348,7 @@ final class NetworkInspectorTests: XCTestCase {
     /// duration makes it resend over 4 s; the inspector follows: the duration, Resend and the rate on.
     func testAnOscDurationWriteMakesTheCueResendAndTheInspectorFollows() async throws {
         let number = try XCTUnwrap(store.model?.cue(net)?.number, "a new cue has a number")
-        // The console talks to the workspace's own port, as one set on its OSC settings page.
-        guard case .success = await store.send(command: .setOscPort(oscPort)) else { return XCTFail("port") }
-        let client = try XCTUnwrap(OscTcpClient(port: oscPort))
-        // A new workspace lets no one in without its passcode, which has every right.
-        let passcode = try XCTUnwrap(OscAccessTable(settings: store.model?.settings).rows.first?.passcode)
-        client.send("/connect", string: passcode)
-        try await engine.advance(seconds: 0.02)
-        let connected = client.reply() ?? ""
-        XCTAssertTrue(connected.contains("edit"), connected)
+        let client = try await console()
         client.send("/cue/\(number)/duration", float: 4)
         await assertEventually("the cue holds the duration") {
             try? await self.engine.advance(seconds: 0.02)
@@ -1354,6 +1359,29 @@ final class NetworkInspectorTests: XCTestCase {
                 && self.inspector.networkFadePopup.titleOfSelectedItem == loc("inspector.network.resend")
         }
         XCTAssertTrue(inspector.networkRatePopup.isEnabled)
+    }
+
+    /// Flow (CT-30, QLab 5 manual p. 555): a console's `/cue/{n}/fadeType 1` on a cue set to no fade
+    /// reads back 1 and the inspector shows a 1D fade; 2 shows a 2D fade and 0 shows no fade again.
+    func testAnOscFadeTypeWriteChangesTheFadeTheInspectorShows() async throws {
+        try await setMessageAndWait("/x #v# #x# #y#")
+        let number = try XCTUnwrap(store.model?.cue(net)?.number, "a new cue has a number")
+        XCTAssertEqual(inspector.networkFadePopup.titleOfSelectedItem, loc("inspector.network.noFade"))
+        let client = try await console()
+        for (value, shape, title) in [
+            (Float(1), "fade_1d", "inspector.network.fade1d"),
+            (Float(2), "fade_2d", "inspector.network.fade2d"),
+            (Float(0), "none", "inspector.network.noFade"),
+        ] {
+            client.send("/cue/\(number)/fadeType", float: value)
+            await assertEventually("the cue holds \(shape)") {
+                try? await self.engine.advance(seconds: 0.02)
+                return self.kind?["fade_type"]?.stringValue == shape
+            }
+            await assertEventually("the inspector shows \(title)") {
+                self.inspector.networkFadePopup.titleOfSelectedItem == loc(title)
+            }
+        }
     }
 
     /// The text the cue list draws in `column` of the Network cue's row.

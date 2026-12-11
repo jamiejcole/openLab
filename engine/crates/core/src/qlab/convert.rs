@@ -30,6 +30,7 @@ use crate::model::{
     OutputPatch, PatchCrosspoint, PatchId, PatchOutput, RegionId, RouteId, StageId,
     TransportHotkeys, Workspace, WorkspaceId,
 };
+use crate::network_send::{NetworkFadeType, NetworkNumberType, NetworkSend};
 use crate::osc_access::OscAccess;
 use crate::stage_link::MAX_PATH_BYTES;
 use crate::validate::{
@@ -1742,12 +1743,92 @@ impl Converter<'_, '_> {
                 );
             }
         }
+        let send = self.network_send(f, common, &address, &args)?;
         Ok(Some(CueKind::Network {
             destination,
             address,
             args,
-            send: Box::default(),
+            send: Box::new(send),
         }))
+    }
+
+    /// A Network cue's duration, fade, rate, values and number type (`duration`, `fadeType` 0 no
+    /// fade / 1 one value / 2 two, `fps`, `startValue`, `endValue`, `fadingFloats`, and the
+    /// `upShape` of its `fade`). A fade whose message lacks its token becomes a resend, as
+    /// openLab would show it broken; a 2D fade keeps only its X values and a straight line, QLab's
+    /// path being a drawing openLab has no place for. Values outside openLab's ranges are put at
+    /// their nearest end.
+    fn network_send(
+        &mut self,
+        f: &Fields<'_>,
+        common: &Common,
+        address: &str,
+        args: &[OscArg],
+    ) -> Result<NetworkSend, QlabError> {
+        let ar = self.ar;
+        let mut send = NetworkSend {
+            duration: time(ar.number(f.get("duration"))?),
+            ..NetworkSend::default()
+        };
+        if let Some(fps) = ar.number(f.get("fps"))?.filter(|n| n.is_finite()) {
+            send.fps = fps.round().clamp(0.0, f64::from(u32::MAX)) as u32;
+        }
+        send.fade_type = match num(ar, f, "fadeType")? {
+            Some(1) => NetworkFadeType::Fade1d,
+            Some(2) => NetworkFadeType::Fade2d,
+            _ => NetworkFadeType::None,
+        };
+        send.fade_from = ar.number(f.get("startValue"))?.unwrap_or(0.0);
+        send.fade_to = ar.number(f.get("endValue"))?.unwrap_or(1.0);
+        if !ar.boolean(f.get("fadingFloats"))?.unwrap_or(true) {
+            send.number_type = NetworkNumberType::Integers;
+        }
+        if send.fade_type != NetworkFadeType::None && send.check(address, args).is_err() {
+            let mut plain = send.clone();
+            plain.fade_type = NetworkFadeType::None;
+            if plain.check(address, args).is_ok() {
+                self.note_as(
+                    Some(common),
+                    QlabNoteKind::FadeCurve,
+                    QlabNoteSeverity::Error,
+                    "Its message has no place for the fade's value, so it resends the message over its duration instead of fading.",
+                );
+                send.fade_type = NetworkFadeType::None;
+            }
+        }
+        if send.fade_type == NetworkFadeType::Fade2d {
+            self.note(
+                Some(common),
+                QlabNoteKind::FadeCurve,
+                "Its 2D fade's path was not kept: X runs from the start to the end value and Y from 0 to 1, in straight lines.",
+            );
+        } else if send.fade_type == NetworkFadeType::Fade1d {
+            let fade = ar.fields(f.get("fade").unwrap_or(Value::Null))?;
+            let shapes = match &fade {
+                Some(fade) => ar.fields(fade.get("shapes").unwrap_or(Value::Null))?,
+                None => None,
+            };
+            if let Some(shapes) = shapes {
+                match shape(ar, &shapes, "upShape")? {
+                    Some(s) if matches!(s.kind, CurveType::Linear | CurveType::Custom) => {
+                        send.fade_curve = s;
+                    }
+                    _ => self.note(
+                        Some(common),
+                        QlabNoteKind::FadeCurve,
+                        "Its fade's curve shape is one openLab cannot hold, so it uses a straight line.",
+                    ),
+                }
+            }
+        }
+        for field in send.repair() {
+            self.note(
+                Some(common),
+                QlabNoteKind::Truncated,
+                format!("Its {field} was outside openLab's range and was set to the nearest allowed value."),
+            );
+        }
+        Ok(send)
     }
 
     fn video_cue(&mut self, f: &Fields<'_>, common: &Common) -> Result<CueKind, QlabError> {

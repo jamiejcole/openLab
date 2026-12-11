@@ -1600,3 +1600,139 @@ fn fades_and_resets_aimed_at_a_patch_import_aimed_at_it() {
         import.placeholders
     );
 }
+
+/// A Network cue as QLab saves one: the message text, the duration, the fade type, the rate,
+/// the values and whether they are floats.
+fn network_cue(a: &mut Archive, id: &str, text: &str, fields: &[(&str, V)]) -> V {
+    let number = a.string(id);
+    let osc = a.string(text);
+    let mut all = vec![("number", number), ("oscString", osc)];
+    all.extend_from_slice(fields);
+    qcue(a, "OSCCue", id, &all)
+}
+
+/// Flow: a new workspace from a QLab 5 file with a Network cue of a 5 second duration and a 1D
+/// fade (from 0, to 1, floats, 20 a second) opens with that cue showing all of it, and no note
+/// says any of it was dropped.
+#[test]
+fn a_network_cue_with_a_duration_and_a_1d_fade_imports_whole() {
+    let mut a = Archive::new();
+    let cue = network_cue(
+        &mut a,
+        "N1",
+        "/lx/level #v#",
+        &[
+            ("duration", V::Real(5.0)),
+            ("fadeType", V::Int(1)),
+            ("fps", V::Int(20)),
+            ("startValue", V::Real(0.0)),
+            ("endValue", V::Real(1.0)),
+            ("fadingFloats", V::Bool(true)),
+        ],
+    );
+    let file = qlab_file("net", Archive::new(), None, a, vec![("Main", vec![cue])]);
+    let import = read(&file).unwrap();
+    let CueKind::Network { address, send, .. } = &by_number(&import.workspace, "N1").kind else {
+        panic!("not a Network cue");
+    };
+    assert_eq!(address, "/lx/level");
+    assert_eq!(send.duration, 5.0);
+    assert_eq!(send.fade_type, NetworkFadeType::Fade1d);
+    assert_eq!((send.fade_from, send.fade_to), (0.0, 1.0));
+    assert_eq!(send.number_type, NetworkNumberType::Floats);
+    assert_eq!(send.fps, 20);
+    // The workspace-level passcode note is not the cue's.
+    let cue_notes: Vec<_> = import
+        .report
+        .notes
+        .iter()
+        .filter(|n| n.number == "N1")
+        .collect();
+    assert!(cue_notes.is_empty(), "{cue_notes:?}");
+    assert!(import.placeholders.is_empty());
+}
+
+/// Flow: integers, other values and a rate out of range: the number type and values come
+/// through, the rate and values are put at their nearest end and the note says so.
+#[test]
+fn a_network_cues_integer_values_come_through_and_an_out_of_range_rate_is_clamped_and_noted() {
+    let mut a = Archive::new();
+    let cue = network_cue(
+        &mut a,
+        "N1",
+        "/x #v#",
+        &[
+            ("duration", V::Real(2.0)),
+            ("fadeType", V::Int(1)),
+            ("fps", V::Int(500)),
+            ("startValue", V::Real(10.0)),
+            ("endValue", V::Real(-20.0)),
+            ("fadingFloats", V::Bool(false)),
+        ],
+    );
+    let file = qlab_file("net", Archive::new(), None, a, vec![("Main", vec![cue])]);
+    let import = read(&file).unwrap();
+    let CueKind::Network { send, .. } = &by_number(&import.workspace, "N1").kind else {
+        panic!("not a Network cue");
+    };
+    assert_eq!(send.number_type, NetworkNumberType::Integers);
+    assert_eq!((send.fade_from, send.fade_to), (10.0, -20.0));
+    assert_eq!(send.fps, MAX_SEND_RATE);
+    assert!(
+        import.report.notes.iter().any(|n| n.detail.contains("fps")),
+        "{:?}",
+        import.report.notes
+    );
+}
+
+/// Flow: a 2D fade, and a fade whose message has no token, import with their message and
+/// duration. The 2D fade keeps its type and X values and a note names the path left out; the
+/// fade without a token resends instead and a note says so. Both workspaces open.
+#[test]
+fn a_2d_fade_and_a_fade_without_its_token_import_with_notes() {
+    let mut a = Archive::new();
+    let two = network_cue(
+        &mut a,
+        "N2",
+        "/pos #x# #y#",
+        &[
+            ("duration", V::Real(3.0)),
+            ("fadeType", V::Int(2)),
+            ("startValue", V::Real(0.25)),
+            ("endValue", V::Real(0.75)),
+        ],
+    );
+    let bare = network_cue(
+        &mut a,
+        "N3",
+        "/lx/go",
+        &[("duration", V::Real(4.0)), ("fadeType", V::Int(1))],
+    );
+    let file = qlab_file(
+        "net",
+        Archive::new(),
+        None,
+        a,
+        vec![("Main", vec![two, bare])],
+    );
+    let import = read(&file).unwrap();
+    let ws = &import.workspace;
+    let CueKind::Network { address, send, .. } = &by_number(ws, "N2").kind else {
+        panic!("not a Network cue");
+    };
+    assert_eq!(address, "/pos");
+    assert_eq!(send.duration, 3.0);
+    assert_eq!(send.fade_type, NetworkFadeType::Fade2d);
+    assert_eq!((send.fade_from, send.fade_to), (0.25, 0.75));
+    let CueKind::Network { address, send, .. } = &by_number(ws, "N3").kind else {
+        panic!("not a Network cue");
+    };
+    assert_eq!(address, "/lx/go");
+    assert_eq!(send.duration, 4.0);
+    assert_eq!(send.fade_type, NetworkFadeType::None);
+    let noted = |n: &str| import.report.notes.iter().any(|x| x.number == n);
+    assert!(noted("N2") && noted("N3"), "{:?}", import.report.notes);
+    // The converted workspace is one the show file holds and loads back.
+    let json = serde_json::to_string(ws).unwrap();
+    assert!(serde_json::from_str::<Workspace>(&json).is_ok());
+}

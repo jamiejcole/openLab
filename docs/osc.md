@@ -262,6 +262,11 @@ needs View; changing needs Edit (notes: View).
 | `/cue/{number}/pathSmooth` | flag | A Fade cue's path: smooth (a curve through its points) or straight; Fade cues only |
 | `/cue/{number}/targetMode` | int | What a Fade or Reset cue acts on: `0` its cue target, `1` an output patch (`patchTargetID`). Another value is an error. Fade and Reset cues only |
 | `/cue/{number}/patchTargetID` | string | The unique id of the output patch a Fade or Reset cue acts on when its `targetMode` is `1` (empty: none). A patch the workspace lacks is accepted and the cue shows broken. Fade and Reset cues only |
+| `/cue/{number}/fadeType` | int | A Network cue's fade: `0` none (it sends once, or resends over its duration), `1` one value, `2` two values moving over its duration. Another value is an `error`. Network cues only (every Network patch sends OSC, so every Network cue can fade) |
+| `/cue/{number}/fadeFrom` | number, within 1e9 either way | A 1D fade's start value. A write on a cue not set to a 1D fade changes nothing (no error); a read gives the stored value. Network cues only |
+| `/cue/{number}/fadeTo` | number, within 1e9 either way | Its end value, as `fadeFrom` is the start value.
+| `/cue/{number}/fadeNumberType` | int | How a fade's values are written: `0` whole numbers, `1` floats. Another value is an `error`; a write on a cue set to no fade changes nothing. Network cues only |
+| `/cue/{number}/fps` | whole number, 1 to 120 | Messages a second a Network cue sends over its duration; another number is an `error`. Network cues only |
 
 A value of the wrong type, out of range, or a property the cue does not have (a duration on an
 Audio cue, an opacity on anything but a Video cue) gets an `error` reply and changes nothing. A

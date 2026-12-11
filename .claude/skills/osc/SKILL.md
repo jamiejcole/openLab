@@ -103,6 +103,8 @@ A message that succeeds gets **no reply** (actions, writes, `/updates`). A failu
 | `/cue/{number}/pathSmooth` | flag 0/1 or boolean | Fade cues only (`error` for others): `kind_fields` `path { smooth }` (#870) |
 | `/cue/{number}/targetMode` | int 0 or 1 | Fade and Reset cues only: `kind_fields` `target_type` (`0` cue, `1` patch; QLab 5 manual p. 570); reads `0` or `1` |
 | `/cue/{number}/patchTargetID` | string (a unique id) | Fade and Reset cues only: `kind_fields` `target_patch`; reads the patch's id upper case, empty for none |
+| `/cue/{number}/fadeType`, `/fadeFrom`, `/fadeTo`, `/fadeNumberType`, `/fps` | fadeType 0/1/2 (none, 1D, 2D); from and to within 1e9; number type 0 integers, 1 floats; fps whole 1 to 120 | Network cues only (`error` for others): `kind_fields` `fade_type`, `fade_from`, `fade_to`, `number_type`, `fps` (Q1490). Out of range is `error`, refused whole |
+| (no effect) | `fadeFrom`, `fadeTo` on a cue not set to 1D; `fadeNumberType` on one not fading | accepted, nothing changes (`OscShow::writes_take_effect`, judged on the OSC copy of the show, so one sent before the copy shows the fade type is dropped; Q1491) |
 | `/cue/{number}/{property}` | none | reply with current value. Also readable, read-only: `uniqueID`, `isLoaded`, `isRunning`, `isPaused`, `isBroken` (a write is `error`) |
 | `/cue_id/{ID}/...` | as `/cue/{number}/...` | cue found by id (UUID, upper case) |
 | `/cue/selected/{verb}`, `/cue/playhead/{verb}` | as the verb | cue at the active list's playhead: reads, writes and actions (QLab 5.6.5 measured, Q359) |

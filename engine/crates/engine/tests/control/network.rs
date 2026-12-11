@@ -1046,3 +1046,51 @@ fn a_resending_cue_under_the_output_override_logs_at_most_once_a_second() {
     let lines = log_lines(&mut s, "network output is disabled");
     assert!((3..=4).contains(&lines.len()), "{lines:?}");
 }
+
+/// Flow: a Network cue's rate set the way an OSC `/cue/{n}/fps` write sets it (one field of the
+/// kind), then GO with a one-second 1D fade: a message every thirtieth of a second, the first
+/// on the start and the last on the end, from the start value to the end value.
+#[test]
+fn a_rate_set_over_osc_is_the_rate_a_one_second_fade_sends_at() {
+    let fake = Arc::new(Fake::default());
+    let mut cue = osc(
+        1,
+        "/lx/level",
+        vec![OscArg::String {
+            value: "#v#".into(),
+        }],
+    );
+    if let CueKind::Network { send, .. } = &mut cue.kind {
+        send.duration = 1.0;
+        send.fps = 10;
+        send.fade_type = openlab_core::NetworkFadeType::Fade1d;
+        send.fade_from = 0.25;
+        send.fade_to = 0.75;
+    }
+    let mut s = show_of(
+        vec![cue],
+        patch("127.0.0.1", 9000, NetworkProtocol::Udp),
+        Some(Arc::clone(&fake)),
+    );
+    let mut fields = serde_json::Map::new();
+    fields.insert("fps".into(), serde_json::json!(30));
+    let rid = s.request_id();
+    s.send(ClientMessage::Command {
+        id: rid,
+        command: Box::new(openlab_core::Command::SetCueProperty {
+            id: id(1),
+            property: openlab_core::CueProperty::KindFields { value: fields },
+        }),
+        coalesce: None,
+    });
+    go(&mut s);
+    run_answered(&mut s, 2);
+    let sent = fake.sent();
+    assert_eq!(sent.len(), 31);
+    let value = |p: &[u8]| {
+        let (_, args) = p.split_at(p.len() - 4);
+        f32::from_be_bytes([args[0], args[1], args[2], args[3]])
+    };
+    assert!((value(&sent[0].1) - 0.25).abs() < 1e-6);
+    assert!((value(&sent[30].1) - 0.75).abs() < 1e-6);
+}
