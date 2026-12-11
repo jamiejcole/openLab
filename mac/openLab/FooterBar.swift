@@ -97,7 +97,7 @@ final class FooterBar: NSView {
 
         for spec in Self.specs {
             let name = loc(spec.key)
-            let b = NSButton()
+            let b = FooterToggle()
             b.setButtonType(.pushOnPushOff)
             b.bezelStyle = .texturedRounded
             b.image = spec.icon.image(name)
@@ -233,10 +233,23 @@ final class FooterBar: NSView {
     @objc private func modeChanged() { onModeChange?(modeSwitch.selectedSegment == 1) }
 
     @objc private func toggled(_ sender: NSButton) {
+        // A click changes the state through the cell, past `FooterToggle.state`'s setter.
+        (sender as? FooterToggle)?.tint()
         guard LayoutArea.allCases.indices.contains(sender.tag) else { return }
         onToggle?(LayoutArea.allCases[sender.tag], sender.state == .on)
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
+}
+
+/// A footer button that shows or hides an area: its picture is drawn in the accent colour only while the area
+/// is shown, and in the secondary label colour while it is hidden, whatever AppKit's own drawing of an on or
+/// off textured button would be.
+final class FooterToggle: NSButton {
+    override var state: NSControl.StateValue {
+        didSet { tint() }
+    }
+
+    func tint() { contentTintColor = state == .on ? .controlAccentColor : .secondaryLabelColor }
 }

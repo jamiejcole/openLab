@@ -129,6 +129,7 @@ final class ToolboxTests: XCTestCase {
         XCTAssertTrue(delegate.validateMenuItem(item))
         XCTAssertEqual(item.state, .off)
         XCTAssertEqual(button.state, .off)
+        XCTAssertEqual(button.contentTintColor, .secondaryLabelColor, "closed: its picture is not tinted")
 
         // The menu item (the key is its equivalent) opens it.
         delegate.toggleLayoutArea(item)
@@ -137,6 +138,7 @@ final class ToolboxTests: XCTestCase {
         XCTAssertTrue(delegate.validateMenuItem(item))
         XCTAssertEqual(item.state, .on, "the View item shows it is open")
         XCTAssertEqual(button.state, .on, "and so does the footer button")
+        XCTAssertEqual(button.contentTintColor, .controlAccentColor, "open: its picture is tinted")
 
         // Every cue type is a row, in the Cues menu's order, with its icon and name, and the first rows
         // with their keys (QLab's: Group 0, Audio 1, Video 3, Text 5, Fade 7, Network 8).
@@ -167,6 +169,13 @@ final class ToolboxTests: XCTestCase {
         button.performClick(nil)
         settle()
         XCTAssertTrue(wc.toolbox.isHidden)
+        XCTAssertEqual(button.contentTintColor, .secondaryLabelColor, "closed by its own click: not tinted")
+        for area in [LayoutArea.masthead, .inspector, .sidebar] {
+            let neighbour = try XCTUnwrap(wc.footer.toggles[area])
+            XCTAssertEqual(
+                neighbour.contentTintColor, neighbour.state == .on ? .controlAccentColor : .secondaryLabelColor,
+                "\(area) is tinted by its state as the toolbox button is")
+        }
         XCTAssertTrue(delegate.validateMenuItem(item))
         XCTAssertEqual(item.state, .off, "the View item follows the footer button")
         button.performClick(nil)
