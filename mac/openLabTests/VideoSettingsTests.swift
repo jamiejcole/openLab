@@ -1035,18 +1035,26 @@ final class VideoSettingsTests: XCTestCase {
         return v1 + v2
     }
 
-    /// Waits until the stage editor shows what the engine holds.
+    /// Waits until the stage editor shows what the engine holds. A failure names the call's line and
+    /// what the first region's warp was at the end (a failed wait is otherwise the same message for
+    /// every call).
     private func editorSettled(
         _ sc: WorkspaceSettingsWindowController, _ editor: StageEditorWindowController,
-        _ why: String = "the stage editor caught up", _ ok: @escaping @MainActor () -> Bool
+        _ why: String = "the stage editor caught up", line: UInt = #line, _ ok: @escaping @MainActor () -> Bool
     ) async {
-        await assertEventually(why) {
+        let settled = await eventually {
             await editor.editing?.value
             await sc.videoPane.pending?.value
             await sc.videoRoutingPane.pending?.value
             await sc.videoPane.refresh()
             editor.render()
             return ok()
+        }
+        if !settled {
+            let w = editor.regions.first.flatMap { RegionWarp(json: $0.warp) }
+            XCTFail(
+                "\(why): the first region's warp was identity \(w?.isIdentity ?? true), corner \(w?.points[3] ?? .zero)",
+                line: line)
         }
     }
 

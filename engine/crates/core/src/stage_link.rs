@@ -1666,21 +1666,9 @@ mod tests {
         assert_eq!(decode_to_stage(line.as_bytes()).unwrap(), message);
     }
 
-    /// VID-08: a region's warp crosses the link as its route draws it (the nodes for Perspective
-    /// and Linear, every point for Bézier) and reads back as the same warp; one of the wrong
-    /// shape still reads (the stage host draws that region unwarped), but more warp points
-    /// than the link carries refuse the line.
-    #[test]
-    fn a_regions_warp_crosses_the_link_and_too_many_points_are_refused() {
-        let mut warp = Warp::identity(2, 4);
-        warp.points[3] = [500_000, 100_000];
-        warp.straighten();
-        for kind in [WarpKind::Perspective, WarpKind::Linear, WarpKind::Bezier] {
-            let link = RegionWarp::of(&warp, kind);
-            assert_eq!(link.warp(), Ok(warp.clone()), "{kind:?}");
-        }
-        assert_eq!(RegionWarp::of(&warp, WarpKind::Linear).points.len(), 3 * 5);
-        let set = |warp: RegionWarp, regions: usize| ToStage::Stages {
+    /// A `stages` set of `regions` regions in one stage, each carrying `warp`.
+    fn warped_set(warp: RegionWarp, regions: usize) -> ToStage {
+        ToStage::Stages {
             stages: vec![StageOutput {
                 blend_gamma: openlab_core::stage_link::gamma_millis(
                     openlab_core::BlendGamma::default(),
@@ -1708,20 +1696,42 @@ mod tests {
                 monitor_layout: None,
             }],
             routes: vec![route_out(1, None)],
-        };
+        }
+    }
+
+    /// VID-08: a region's warp crosses the link as its route draws it (the nodes for Perspective
+    /// and Linear, every point for Bézier) and reads back as the same warp; one of the wrong
+    /// shape still reads (the stage host draws that region unwarped).
+    #[test]
+    fn a_regions_warp_crosses_the_link() {
+        let mut warp = Warp::identity(2, 4);
+        warp.points[3] = [500_000, 100_000];
+        warp.straighten();
+        for kind in [WarpKind::Perspective, WarpKind::Linear, WarpKind::Bezier] {
+            let link = RegionWarp::of(&warp, kind);
+            assert_eq!(link.warp(), Ok(warp.clone()), "{kind:?}");
+        }
+        assert_eq!(RegionWarp::of(&warp, WarpKind::Linear).points.len(), 3 * 5);
         let damaged = RegionWarp {
             columns: 3,
             ..RegionWarp::of(&warp, WarpKind::Linear)
         };
-        let line = encode(&set(damaged, 1)).unwrap();
+        let line = encode(&warped_set(damaged, 1)).unwrap();
         assert!(decode_to_stage(line.as_bytes()).is_ok());
+    }
+
+    /// VID-08: more warp points than the link carries refuse the line. Apart from the round
+    /// trip above because the size alone is too slow under Miri (see `MIRI_SKIP` in the
+    /// Makefile).
+    #[test]
+    fn too_many_warp_points_are_refused() {
         let huge = RegionWarp {
             kind: WarpKind::Bezier,
             columns: 1,
             rows: 1,
             points: vec![[0, 0]; MAX_LINK_WARP_POINTS / 2 + 1],
         };
-        let line = encode(&set(huge, 2)).unwrap();
+        let line = encode(&warped_set(huge, 2)).unwrap();
         assert!(matches!(
             decode_to_stage(line.as_bytes()),
             Err(LinkError::Invalid("too many warp points"))
