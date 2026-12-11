@@ -1966,9 +1966,9 @@ impl RealLoop {
     }
 
     /// Cue 1's name in the workspace `id`, read on the app-wide port. The read is sent again when
-    /// no answer comes: the server drops a datagram it served later than `max_input_age` after it
-    /// arrived (a slow runner while a second workspace is taken in), and a read lost that way
-    /// would otherwise be waited on for ever.
+    /// no answer comes: a peer with no passcode has a reply byte budget, which a tight read loop
+    /// on a slow runner can use up (the reply is then dropped), and a datagram can be lost, so a
+    /// read whose reply never came would otherwise be waited on for ever.
     async fn read_cue_1_name(&self, id: WorkspaceId) -> String {
         let prefix = format!("/workspace/{}", id.to_string().to_uppercase());
         loop {
