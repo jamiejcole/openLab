@@ -580,6 +580,25 @@ impl OfflineShow {
         }
     }
 
+    /// As [`Self::run_unsettled`], but each block first waits for the playing streams (as
+    /// [`Self::step`] does) and not for prepared ones: a held open of a new stream (a test of a
+    /// slow volume) goes unwaited while the voices already playing are fed in full.
+    #[track_caller]
+    pub fn run_holding_prepared(&mut self, frames: u64) {
+        let until = self.rendered() + frames;
+        while self.rendered() < until {
+            self.pump_inbox();
+            let began = std::time::Instant::now();
+            let end = self.rendered() + self.block as u64;
+            self.stalls += self.control.wait_playing_streams(end, self.settle_timeout);
+            self.note_slow("the disk workers", began);
+            self.settle_pictures();
+            self.renderer.render_into(&mut self.buf, &[self.block]);
+            self.capture.extend_from_slice(&self.buf);
+            self.control.tick();
+        }
+    }
+
     /// Renders whole blocks until at least `frames` more have been rendered.
     #[track_caller]
     pub fn run(&mut self, frames: u64) {

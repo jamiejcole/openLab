@@ -426,6 +426,18 @@ impl Control {
     /// timed out. For drivers that render faster than real time (the offline driver, the stepped
     /// virtual device), which a device never does for long.
     pub fn wait_streams(&self, end: SampleTime, timeout: std::time::Duration) -> u64 {
+        let mut stalls = self.wait_playing_streams(end, timeout);
+        for handle in self.prepared_streams() {
+            if !matches!(handle.wait_primed(timeout), Ok(true) | Err(_)) {
+                stalls += 1;
+            }
+        }
+        stalls
+    }
+
+    /// As [`Self::wait_streams`] for the playing streams alone: a prepared stream whose open is
+    /// held (a test of a slow volume) is not waited for.
+    pub fn wait_playing_streams(&self, end: SampleTime, timeout: std::time::Duration) -> u64 {
         let mut stalls = 0;
         for (handle, needed) in self.stream_needs(end) {
             // A devamp cut the voice published is seen by the disk worker on its next poll, in
@@ -434,11 +446,6 @@ impl Control {
                 stalls += 1;
             }
             if !matches!(handle.wait_fed(needed, timeout), Ok(true) | Err(_)) {
-                stalls += 1;
-            }
-        }
-        for handle in self.prepared_streams() {
-            if !matches!(handle.wait_primed(timeout), Ok(true) | Err(_)) {
                 stalls += 1;
             }
         }
