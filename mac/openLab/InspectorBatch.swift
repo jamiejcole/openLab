@@ -302,6 +302,9 @@ extension InspectorViewController {
         if files.count > 1 {
             v.showMixedFile()
         }
+        // The clock they share, or mixed; a pick sets every one of them.
+        showChoice(
+            v.clockPopup, VideoClock.allCases.map(\.rawValue), cues.map { VideoClock(kind: $0.raw["kind"]).rawValue })
         let formats = Set(cues.map { store.mediaDurations[$0.id]?.picture })
         if formats.count > 1 {
             v.formatLabel.stringValue = loc("inspector.mixed")

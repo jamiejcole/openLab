@@ -93,7 +93,8 @@
           "crosspoints": [],
           "gangs": []
         },
-        "audio_track": 0
+        "audio_track": 0,
+        "clock": "video"
       }
     },
     "auto_number": true

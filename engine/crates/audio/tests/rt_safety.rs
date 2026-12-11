@@ -77,6 +77,14 @@ fn no_allocation_across_a_busy_voice_lifecycle() {
             v.fade_out = Fade::new(700, curves[id as usize % 5]);
         }
         send_start(&mut ctl, id * 7, v);
+        // A slip each way, taken by varispeed over the segments that follow.
+        ctl.send(
+            100 + id,
+            CommandKind::SlipVoice {
+                voice: VoiceId(id),
+                frames: if id % 2 == 0 { 3 } else { -3 },
+            },
+        );
         // An end moved: ignored without a table to cut, a glide with one.
         let entry = if id % 6 == 1 { 1 } else { 0 };
         ctl.send(

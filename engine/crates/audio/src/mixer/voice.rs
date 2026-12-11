@@ -10,8 +10,8 @@ use crate::plan::{Plays, Slice, StreamLink};
 
 use super::render::deinterleave;
 use super::{
-    Event, FadeEnvelope, FaultLog, FinishReason, GainTarget, Outbox, SampleTime, VoiceId,
-    VoiceStart,
+    Event, FadeEnvelope, FaultLog, FinishReason, GainTarget, Outbox, SLIP_EVERY,
+    SLIP_LEAST_SEGMENT, SampleTime, VoiceId, VoiceStart,
 };
 
 pub(super) enum ReadOutcome {
@@ -158,7 +158,7 @@ impl Paused {
     }
 }
 
-/// Where [`Voice::peek`] copies to: `input` (stride: the block size), or nowhere (only count the
+/// Where [`Voice::peek`] copies to: `input` (stride: its `stride`), or nowhere (only count the
 /// frames).
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Target {
@@ -343,8 +343,17 @@ pub(super) struct Voice {
     /// crosspoint, no ramp) in any input row: what the next start must reset. Only these cost a
     /// start anything.
     used: usize,
-    /// Planar `[channel][frame]`, `max_block_frames` per channel.
+    /// Planar `[channel][frame]`, `stride` frames per channel.
     pub(super) input: Vec<f32>,
+    /// Frames per channel of `input`: `max_block_frames` and one more, for the frame a
+    /// segment that slips forward reads past its length.
+    pub(super) stride: usize,
+    /// Frames still to slip ([`super::CommandKind::SlipVoice`]): positive, further into the
+    /// source than its output counts.
+    pub(super) slip: i64,
+    /// Output frames of credit to slip by: those played since it last slipped, less
+    /// [`SLIP_EVERY`] for each frame slipped, kept to at most [`SLIP_EVERY`] between segments.
+    pub(super) slip_gap: u64,
     /// Not yet rendered: gain sets apply without de-zipper.
     pub(super) fresh: bool,
     pub(super) underrunning: bool,
@@ -435,7 +444,10 @@ impl Voice {
             out_trim: vec![Param::new(1.0); outputs],
             width: 0,
             used: 0,
-            input: vec![0.0; max_channels * block],
+            input: vec![0.0; max_channels * (block + super::most_slip(block))],
+            stride: block + super::most_slip(block),
+            slip: 0,
+            slip_gap: 0,
             fresh: false,
             underrunning: false,
             missed: 0,
@@ -690,6 +702,8 @@ impl Voice {
         self.duck_cap.set(MAX_GAIN);
         self.stop.set(1.0);
         self.stop_end = None;
+        self.slip = 0;
+        self.slip_gap = 0;
         // The start routes its first `width` cue outputs; the rest start silent (gain 0, no
         // crosspoint): a ramp that names one later sets what it plays at, and one never named (a
         // muted or unlisted output of the cue) is never heard. Only the outputs an
@@ -1023,8 +1037,9 @@ impl Voice {
     /// Keeps the rest of the tail `p`, which a resume cuts short, in `xbuf`, on top of what is
     /// left there of earlier tails: its frames at the declick gain and envelope they would have
     /// been heard at, so each tail fades on as it was however often the voice is paused and
-    /// resumed meanwhile. `gain` is scratch; `block` is the stride of `input`.
+    /// resumed meanwhile. `gain` is scratch, `block` frames long.
     fn keep_tail(&mut self, p: Paused, block: usize, gain: &mut [f32]) {
+        let istride = self.stride;
         let (ch, stride) = (self.channels, self.xstride);
         let (done, len) = (self.xdone, self.xlen.min(stride));
         let kept = len.saturating_sub(done);
@@ -1048,11 +1063,11 @@ impl Voice {
                 return;
             };
             let j0 = p.done.saturating_add(off as u64);
-            let got = self.peek(j0, k, Target::Input(block));
+            let got = self.peek(j0, k, Target::Input(istride));
             self.tail_gain(p, j0, got, scale, gain);
             let Voice { input, xbuf, .. } = self;
             let kept = xbuf.chunks_exact_mut(stride);
-            for (inp, b) in input.chunks(block).zip(kept).take(ch) {
+            for (inp, b) in input.chunks(istride).zip(kept).take(ch) {
                 let b = b.get_mut(off..).unwrap_or_default();
                 for ((y, x), g) in b.iter_mut().zip(inp).zip(gain.iter()).take(got) {
                     *y += x * g;
@@ -1102,7 +1117,7 @@ impl Voice {
 
     /// Resumes on sample `t` as `id` (nothing if not paused; the caller leaves a voice stopped in
     /// its tail alone). Everything timed in samples (the stop fade's end) moves by the time spent
-    /// paused. `scratch` holds a block of frames; `block` is the stride of `input`.
+    /// paused. `scratch` holds `block` frames.
     pub(super) fn resume(
         &mut self,
         t: SampleTime,
@@ -1146,6 +1161,76 @@ impl Voice {
                 voice: id,
                 at: t.saturating_add(self.left),
             });
+        }
+    }
+
+    /// How many frames this segment of `len` output frames slips (see
+    /// [`super::CommandKind::SlipVoice`]): positive further, negative less, 0 none. At most one
+    /// frame for each [`SLIP_EVERY`] of credit the segment ends with (`slip_gap` plus `len`), and
+    /// never more than asked. Only a whole segment (`live == len`, nothing cut by a stop) of at
+    /// least [`SLIP_LEAST_SEGMENT`] frames, with no kept tail sounding, reading straight from
+    /// the ring (no exit buffer, no continuation awaited) within the current play (`left`: no
+    /// boundary, so no event moves) and with the ring holding every frame it asks.
+    pub(super) fn slip_now(&self, live: usize, len: usize) -> i64 {
+        let ch = self.channels.max(1);
+        let credit = (self.slip_gap.min(SLIP_EVERY) + len as u64) / SLIP_EVERY;
+        let most = credit
+            .min(self.slip.unsigned_abs())
+            .min(super::most_slip(len) as u64);
+        let ok = most > 0
+            && live == len
+            && len >= SLIP_LEAST_SEGMENT
+            && self.xdone >= self.xlen
+            && self.exit.is_none()
+            && self.awaiting.is_none()
+            && self.deferred.is_none()
+            && self.left > len as u64 + most;
+        let Some(src) = self.start.as_ref().map(|s| &s.source).filter(|_| ok) else {
+            return 0;
+        };
+        // `most` is at most a segment's thousands plus one: it fits.
+        let k = i64::try_from(most).unwrap_or(0) * self.slip.signum();
+        let ask = (len as u64).saturating_add_signed(k);
+        let held = (src.slots() / ch) as u64;
+        if held >= ask.saturating_add(self.skip) {
+            k
+        } else {
+            0
+        }
+    }
+
+    /// Spreads the `read` frames at the start of each channel of `input` over `len` (one more
+    /// or one fewer), its first and last frames kept where they are and those between read by
+    /// straight-line interpolation: the source's position moves on evenly through the segment,
+    /// so nothing steps.
+    pub(super) fn stretch(&mut self, read: usize, len: usize) {
+        let (Some(gaps), Some(span)) = (len.checked_sub(1), read.checked_sub(1)) else {
+            return;
+        };
+        if gaps == 0 || read == len {
+            return;
+        }
+        let at = |j: usize| {
+            let num = j.saturating_mul(span);
+            (num / gaps, (num % gaps) as f32 / gaps as f32)
+        };
+        let stride = self.stride;
+        for c in self.input.chunks_mut(stride).take(self.channels) {
+            let mut one = |j: usize| {
+                let (i, f) = at(j);
+                let a = c.get(i).copied().unwrap_or(0.0);
+                let b = c.get(i + 1).copied().unwrap_or(a);
+                if let Some(y) = c.get_mut(j) {
+                    *y = if f == 0.0 { a } else { a + (b - a) * f };
+                }
+            };
+            // Squeezing reads at or ahead of where it writes, stretching at or behind: each
+            // goes the way that reads only frames not yet written.
+            if read > len {
+                (0..len).for_each(&mut one);
+            } else {
+                (0..len).rev().for_each(&mut one);
+            }
         }
     }
 
@@ -1308,16 +1393,15 @@ impl Voice {
     }
 
     /// Reads up to `live` frames into `input`, crossing loop and slice boundaries (their events
-    /// at `t0` + offset), and zero-fills it up to `len`.
+    /// at `t0` + offset), and zero-fills it up to `len` (at most its `stride`).
     pub(super) fn read(
         &mut self,
         live: usize,
         len: usize,
-        block: usize,
         t0: SampleTime,
         outbox: &mut Outbox,
     ) -> (usize, ReadOutcome, Lay) {
-        let ch = self.channels;
+        let (ch, block) = (self.channels, self.stride);
         let mut got = 0;
         let lay = self.lay();
         self.spans_from(self.file_pos());
@@ -1431,7 +1515,8 @@ impl Voice {
     }
 
     /// Copies up to `live - got` frames (and at most the current play's `left`) of the exit
-    /// buffer for entry `target`, from its frame `done`, into `input` at frame `got`. Returns the
+    /// buffer for entry `target`, from its frame `done`, into `input` (`block`: its stride) at
+    /// frame `got`. Returns the
     /// frames copied; 0 when the buffer is exhausted.
     fn read_exit(
         &mut self,

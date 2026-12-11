@@ -521,6 +521,7 @@ impl Voices {
                 shown: plan.shown,
                 delay: signed_diff(counted, plan.offset),
                 carried_drift: plan.carried_drift,
+                carried_slip: plan.carried_slip,
                 hard_swap: plan.seam,
                 moved: true,
                 relocated: true,

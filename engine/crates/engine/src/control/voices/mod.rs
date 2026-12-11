@@ -277,6 +277,13 @@ pub struct VoiceRec {
     /// table already starts after: its run's sound is this plus `drift` past the master clock
     /// (a Video cue's picture follows the sum).
     carried_drift: i64,
+    /// Master frames it was told to play further into its source than its position counts
+    /// (fewer: negative) by slipping (`CommandKind::SlipVoice`): a Video cue's sound following
+    /// its picture paced by a display.
+    slipped: i64,
+    /// The slips of the voices of its run it was moved on from, which its table already starts
+    /// after, as `carried_drift`.
+    carried_slip: i64,
     /// Its table's frames (its device's) against the master clock's.
     scale: Scale,
     /// The time and loops its table was planned from (`None`: not known, a table handed on
@@ -409,6 +416,8 @@ struct MovePlan {
     shown: u64,
     /// The drift the old voice's run carried by then (see [`VoiceRec::carried_drift`]).
     carried_drift: i64,
+    /// Likewise its slips (see [`VoiceRec::carried_slip`]).
+    carried_slip: i64,
     /// What the table was planned from: the old voice's plan, or its cue's edited plan.
     planned: Option<Box<Planned>>,
     /// It follows its cue's edited plan (`replan::replan_plan`), not the old voice's.
@@ -432,6 +441,7 @@ fn move_plan(o: &VoiceRec, swap: SampleTime) -> Option<MovePlan> {
         offset: here,
         shown: o.shown.saturating_add(played),
         carried_drift: o.carried_drift.saturating_add(o.drift),
+        carried_slip: o.carried_slip.saturating_add(o.slipped),
         planned: o.planned.clone(),
         edited: false,
         seam: false,
@@ -447,6 +457,7 @@ impl VoiceRec {
         self.shown = plan.shown;
         self.delay = signed_diff(counted, plan.offset);
         self.carried_drift = plan.carried_drift;
+        self.carried_slip = plan.carried_slip;
         self.planned = plan.planned;
         // An edited plan: a length told for the run before (a device move's, the old voice's
         // after a devamp) is not this plan's. The voice tells its own as it starts.
@@ -460,11 +471,13 @@ impl VoiceRec {
     }
 
     /// The frame of its table (its device's frames) its sound has reached once its position
-    /// is `played` master frames past its start: its device's drift on, its underruns back.
+    /// is `played` master frames past its start: its device's drift and its slips on, its
+    /// underruns back.
     /// Everything compared with its table (its devamp cuts, a move's plan, the file position,
     /// the rest after a loop) is counted so, or a move would replay (or skip) the difference.
     fn table_point(&self, played: u64) -> u64 {
-        let heard = i128::from(played) + i128::from(self.drift) - i128::from(self.late);
+        let heard = i128::from(played) + i128::from(self.drift) - i128::from(self.late)
+            + i128::from(self.slipped);
         self.scale
             .local(u64::try_from(heard.max(0)).unwrap_or(u64::MAX))
     }
@@ -708,6 +721,30 @@ impl Voices {
     /// [`VoiceRec::carried_drift`]); 0 for an unknown one.
     pub fn carried_drift(&self, voice: VoiceId) -> i64 {
         self.recs.get(&voice).map_or(0, |r| r.carried_drift)
+    }
+
+    /// How far voice `voice`'s run's sound was slipped (its own and carried, master frames;
+    /// see [`VoiceRec::slipped`]); 0 for an unknown one.
+    pub fn slipped(&self, voice: VoiceId) -> i64 {
+        self.recs
+            .get(&voice)
+            .map_or(0, |r| r.slipped.saturating_add(r.carried_slip))
+    }
+
+    /// Voice `voice` plays `frames` master frames further into its source (fewer: negative)
+    /// from `now` on, by varispeed (`CommandKind::SlipVoice`), dated no earlier than its start
+    /// or latest resume, so its commands never go back in time.
+    pub fn slip(&mut self, voice: VoiceId, frames: i64, now: SampleTime, fx: &mut Effects) {
+        let Some(r) = self.recs.get_mut(&voice) else {
+            return;
+        };
+        if frames == 0 || !matches!(r.phase, Phase::Playing) {
+            return;
+        }
+        r.slipped = r.slipped.saturating_add(frames);
+        let at = now.max(r.start_at).max(r.resumed_at.unwrap_or(0));
+        fx.commands
+            .push((at, CommandKind::SlipVoice { voice, frames }));
     }
 
     /// The voice of run `run` while it plays.
@@ -1046,6 +1083,8 @@ fn rec(cue: CueId, run: RunId, preview: bool) -> VoiceRec {
         drift: 0,
         late: 0,
         carried_drift: 0,
+        slipped: 0,
+        carried_slip: 0,
         scale: Scale::new(1, 1),
         planned: None,
         hard_swap: false,

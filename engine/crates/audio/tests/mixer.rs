@@ -1701,3 +1701,183 @@ fn a_patch_ramp_moves_its_matrix_gains_over_its_frames() {
     );
     assert_eq!(ctl.shapeless_ramps(), 0);
 }
+
+/// A mono source whose every frame holds its own number: what a voice plays tells where in the
+/// source it is, and straight-line interpolation between frames reads that exactly.
+fn numbered(frames: usize) -> rtrb::Consumer<f32> {
+    source(&(0..frames).map(|i| i as f32).collect::<Vec<_>>())
+}
+
+/// Slips `frames` (a Video cue's sound following its picture's display): the voice is that much
+/// further into its source (or behind) once done, no faster than one frame in `SLIP_EVERY` on
+/// average (two slips' spreads may share one such stretch), and between any two samples it moves on by one frame give or take what one segment's
+/// stretch allows: never a step, whatever the block pattern.
+#[test]
+fn a_slipping_voice_moves_through_its_source_evenly_by_the_frames_asked() {
+    use openlab_audio::{SLIP_EVERY, SLIP_LEAST_SEGMENT};
+    let most = 1.0 / (SLIP_LEAST_SEGMENT - 1) as f32;
+    for slip in [25i64, -25] {
+        for &blocks in &[&[256usize][..], &[64], &[100, 256, 64, 77]] {
+            let (mut ctl, mut r) = setup(config(1));
+            start(&mut ctl, 0, 1, numbered(60_000), 1);
+            ctl.send(
+                1000,
+                CommandKind::SlipVoice {
+                    voice: VoiceId(1),
+                    frames: slip,
+                },
+            );
+            let out = r.render(50_000, blocks);
+            let what = format!("slip {slip}, blocks {blocks:?}");
+            assert!(
+                out[..1000].iter().enumerate().all(|(i, x)| *x == i as f32),
+                "{what}"
+            );
+            for (i, w) in out.windows(2).enumerate() {
+                let step = w[1] - w[0];
+                assert!(
+                    (step - 1.0).abs() <= most + 4e-3,
+                    "{what}: frame {i} steps by {step}"
+                );
+            }
+            // Done well before the end at one frame in `SLIP_EVERY`.
+            let done = 1000 + (slip.unsigned_abs() + 2) as usize * (SLIP_EVERY as usize + 256);
+            assert!(done < 49_000);
+            let ahead = |i: usize| f64::from(out[i]) - i as f64;
+            assert!(
+                (ahead(49_999) - slip as f64).abs() < 1e-3,
+                "{what}: {}",
+                ahead(49_999)
+            );
+            assert!(
+                (ahead(done) - slip as f64).abs() < 1e-3,
+                "{what}: {}",
+                ahead(done)
+            );
+            // Never faster than the bound.
+            for i in (1000..40_000).step_by(500) {
+                let moved = (ahead(i + SLIP_EVERY as usize) - ahead(i)).abs();
+                assert!(
+                    moved <= 2.0 + 1e-3,
+                    "{what}: {moved} frames in {SLIP_EVERY} at {i}"
+                );
+                let moved = (ahead(i + 10 * SLIP_EVERY as usize) - ahead(i)).abs();
+                assert!(
+                    moved <= 11.0 + 1e-3,
+                    "{what}: {moved} frames in ten thousand at {i}"
+                );
+            }
+            assert_eq!(ctl.underrun_frames(), 0, "{what}");
+        }
+    }
+}
+
+/// At device blocks far over `SLIP_EVERY` (4096 and 8192 frames) a slip still keeps one frame
+/// in `SLIP_EVERY`: each segment slips as many frames as it holds thousands (a few more for
+/// the credit before it), spread evenly, so a sound following a display's clock 1000 ppm away
+/// keeps up at any buffer size, never stepping.
+#[test]
+fn a_slip_keeps_one_frame_in_a_thousand_at_large_blocks() {
+    use openlab_audio::{SLIP_EVERY, SLIP_LEAST_SEGMENT};
+    let most = 1.0 / (SLIP_LEAST_SEGMENT - 1) as f32;
+    let slip = 120i64;
+    for block in [4096usize, 8192] {
+        for frames in [slip, -slip] {
+            let mut c = config(1);
+            c.max_block_frames = 8192;
+            let (mut ctl, mut r) = setup(c);
+            start(&mut ctl, 0, 1, numbered(200_000), 1);
+            ctl.send(
+                1000,
+                CommandKind::SlipVoice {
+                    voice: VoiceId(1),
+                    frames,
+                },
+            );
+            let out = r.render(180_000, &[block]);
+            let what = format!("slip {frames}, block {block}");
+            for (i, w) in out.windows(2).enumerate() {
+                let step = w[1] - w[0];
+                assert!(
+                    (step - 1.0).abs() <= most + 4e-3,
+                    "{what}: frame {i} steps by {step}"
+                );
+            }
+            let ahead = |i: usize| f64::from(out[i]) - i as f64;
+            // At one frame in a thousand, give or take a block: done by about 121000 frames.
+            let done = 1000 + slip as usize * SLIP_EVERY as usize + 2 * block;
+            assert!(
+                (ahead(done) - frames as f64).abs() < 1e-3,
+                "{what}: {} by {done}",
+                ahead(done)
+            );
+            // And never much faster: over each 16384 frames, at most its thousands and a block's.
+            // And at that rate while it slips, never much faster: over each 16384 frames, its
+            // thousands give or take a block's.
+            let slipping = 1000 + slip as usize * SLIP_EVERY as usize - 2 * block;
+            for i in (1000..done - 16_384).step_by(4096) {
+                let moved = (ahead(i + 16_384) - ahead(i)).abs();
+                assert!(moved <= 16.384 + 10.0, "{what}: {moved} frames at {i}");
+                if i + 16_384 < slipping {
+                    assert!(moved >= 16.384 - 10.0, "{what}: only {moved} frames at {i}");
+                }
+            }
+            assert_eq!(ctl.underrun_frames(), 0, "{what}");
+        }
+    }
+}
+
+/// A slip waits for a whole segment within one play: a loop's seam is crossed frame for frame,
+/// so the loop's events stay on their samples, and the slip is taken in the plays around it.
+#[test]
+fn a_slip_never_moves_a_loops_seam() {
+    use openlab_audio::{Plays, Slice};
+    let (mut ctl, mut r) = setup(config(1));
+    // The ring holds what its stream would feed it: the pass, four times.
+    let passes: Vec<f32> = (0..4).flat_map(|_| (0..3000).map(|i| i as f32)).collect();
+    let mut v = voice(&ctl, 1, source(&passes), 1);
+    v.slices = vec![Slice {
+        index: 0,
+        start: 0,
+        frames: 3000,
+        plays: Plays::Times(4),
+    }];
+    send_start(&mut ctl, 0, v);
+    ctl.send(
+        0,
+        CommandKind::SlipVoice {
+            voice: VoiceId(1),
+            frames: 3,
+        },
+    );
+    let out = r.render(13_000, &[256]);
+    // The seams are where the voice's own position wraps: each on the pass's first frame
+    // exactly, its loop event on that sample.
+    let seams: Vec<u64> = (1..11_990)
+        .filter(|&i| out[i] < out[i - 1])
+        .map(|i| i as u64)
+        .collect();
+    assert_eq!(seams.len(), 3);
+    for &i in &seams {
+        assert_eq!(out[i as usize], 0.0, "seam at {i}");
+        assert_eq!(
+            out[i as usize - 1],
+            2999.0,
+            "the pass before ends on its last frame"
+        );
+    }
+    let evs = events(&mut ctl);
+    let looped: Vec<u64> = evs
+        .iter()
+        .filter_map(|e| match e {
+            Event::LoopReached { at, .. } => Some(*at),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(looped, seams);
+    // Three frames ahead by the end: it ends three samples early.
+    assert!(
+        evs.contains(&finished(1, 11_997, FinishReason::OutPoint)),
+        "{evs:?}"
+    );
+}

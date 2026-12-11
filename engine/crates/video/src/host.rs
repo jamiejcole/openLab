@@ -9,8 +9,9 @@ use std::io::{BufRead, Write};
 use std::time::Instant;
 
 use openlab_core::stage_link::{
-    Display, FromStage, GridShade, LINK_VERSION, Line, LinkLevel, MonitorLayout, RouteOutput,
-    RouteState, StageOutput, TextPicture, ToStage, decode_to_stage, encode, read_line,
+    Display, FromStage, GridShade, LINK_VERSION, Line, LinkLevel, MonitorLayout, PACE_MOST_DRIFT,
+    PACE_SLACK, RouteOutput, RouteState, StageOutput, TextPicture, ToStage, decode_to_stage,
+    encode, read_line,
 };
 use std::sync::Arc;
 
@@ -537,13 +538,80 @@ struct Pic {
     /// The geometry values Fade cues move (VID-05), drawn over `geometry`'s: per value, its
     /// ramps by start sample, each in force from its sample until the next one's.
     ramps: BTreeMap<PictureParam, Vec<PictureRamp>>,
+    /// On the video clock while playing (its last play `paced`).
+    pace: Option<Pace>,
 }
 
 /// Most ramps of one value kept at once: the one in force and those dated ahead of the clock
 /// (a lookahead holds one or two; a hostile engine cannot grow the list past this).
 const MAX_RAMPS: usize = 8;
 
+/// A paced play from sample `at`: it keeps the display it was paced by, and its anchor when the
+/// play is from the same sample (a plan sent again) or from the sample it last told the engine
+/// (the engine following it), so the picture moves on unbroken; any other play is anchored
+/// where the engine's clock reaches it.
+fn repace(was: Option<Pace>, at: u64) -> Pace {
+    let Some(was) = was else {
+        return Pace::default();
+    };
+    let anchor = match (was.anchor, was.told) {
+        (Some((a, d)), _) if a == at => Some((a, d)),
+        (_, Some((t, d))) if t == at => Some((t, d)),
+        _ => None,
+    };
+    Pace {
+        display: was.display,
+        anchor,
+        told: None,
+        told_off: 0.0,
+        off: 0.0,
+        seen: if anchor.is_some() { was.seen } else { None },
+    }
+}
+
 impl Pic {
+    /// Puts picture `id`'s paced run (its play dated `played`) on the engine's clock from
+    /// sample `clock`, where its display's clock had taken it, and says so for `reason`.
+    fn lose_pace(
+        &mut self,
+        id: u64,
+        played: u64,
+        (clock, rate): (u64, u32),
+        reason: &str,
+    ) -> FromStage {
+        self.unpace(clock, rate);
+        let (at, into) = match self.run {
+            Run::Playing { at, into, .. } => (at, into),
+            _ => (clock, 0.0),
+        };
+        FromStage::PaceLost {
+            picture: id,
+            from: played,
+            at,
+            into: into.clamp(0.0, openlab_core::MAX_TIME),
+            reason: reason.to_owned(),
+        }
+    }
+
+    /// Puts a paced playing run on the engine's clock from sample `clock`, where its display's
+    /// clock had taken it.
+    fn unpace(&mut self, clock: u64, rate: u32) {
+        let own = (self.pace.take()).and_then(|p| p.own(clock, rate));
+        if let (
+            Some(own),
+            Run::Playing {
+                at, action, into, ..
+            },
+        ) = (own, &mut self.run)
+            && clock >= *at
+        {
+            let ran = own.saturating_sub(*at) as f64 / f64::from(rate.max(1));
+            *into += ran;
+            *action += ran;
+            *at = clock;
+        }
+    }
+
     /// Takes `ramp` for `param` from its sample on: a ramp dated at or after it is replaced,
     /// and ramps the clock (`clock`) has left behind for a later one are dropped.
     fn ramp(&mut self, param: PictureParam, ramp: PictureRamp, clock: u64) {
@@ -605,9 +673,11 @@ impl Pic {
                 plan,
                 into,
             } => {
-                let elapsed = clock.saturating_sub(*at) as f64 / f64::from(rate.max(1));
-                let action = action + elapsed;
-                match plan_point(plan, into + elapsed) {
+                // Signed: a picture on the video clock may be behind its play's sample (its
+                // display's clock behind the engine's when it was told where it was).
+                let elapsed = (clock as f64 - *at as f64) / f64::from(rate.max(1));
+                let action = (action + elapsed).max(0.0);
+                match plan_point(plan, (into + elapsed).max(0.0)) {
                     Some(p) => Place {
                         position: p.position,
                         left: p.left,
@@ -652,7 +722,13 @@ impl Pic {
             }
             None => 1.0,
         };
-        let place = Self::place(run, clock, rate);
+        // A paced run's plan moves on by its display's clock; a run before a change dated
+        // ahead is on the engine's.
+        let own = match &self.pace {
+            Some(p) if due => p.own(clock, rate).unwrap_or(clock),
+            _ => clock,
+        };
+        let place = Self::place(run, own, rate);
         let faded = fade_factor(&self.fades, place.action, place.position) as f32;
         Some(CuePicture {
             picture,
@@ -675,6 +751,66 @@ pub enum Presented {
     /// The window is up but could not take this frame (the system gave no drawable for it in
     /// time, as under heavy GPU load): it keeps showing what it showed.
     Skipped,
+}
+
+/// A display's clock as a picture on the video clock is paced by (`Platform::display_clock`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Refresh {
+    /// Its own clock now, in seconds from any start: it moves on one refresh at a time, at the
+    /// display's rate, which drifts from the audio device's.
+    At(f64),
+    /// It gives no refresh clock: a picture paced by it follows the engine's clock, said once.
+    None,
+    /// Its clock has yet to be read (just plugged in): a picture paced by it waits on the
+    /// engine's clock, nothing said.
+    Pending,
+    /// Not known on this platform (offscreen with no hand-moved display clock): a paced picture
+    /// keeps to the engine's clock as if its display did, and nothing is said.
+    Engine,
+}
+
+/// How far (seconds) a paced picture's display may take it from where the engine's clock would
+/// before the engine is told (`FromStage::Paced`): under a frame, and over what a display's
+/// clock is read to.
+pub const PACE_STEP: f64 = 0.0005;
+
+/// How slowly (seconds of the display's clock) the told distance from the engine's clock follows
+/// the measured one: the engine's clock is known here only to a few milliseconds (between its
+/// messages, or a block of its samples), and the engine should follow the display's drift, not
+/// that.
+pub const PACE_SMOOTHING: f64 = 2.0;
+
+/// A picture on the video clock: its plan moves on by its stage's display's clock.
+#[derive(Clone, Debug, Default)]
+struct Pace {
+    /// The display it is paced by, once one of its stage's regions is shown on one.
+    display: Option<String>,
+    /// Its run's `at` and the display's clock then: its plan moves on by the display's clock
+    /// from there.
+    anchor: Option<(u64, f64)>,
+    /// A position told the engine: its sample and the display's clock that puts the told
+    /// position there, for the play the engine sends back from that sample.
+    told: Option<(u64, f64)>,
+    /// How far (seconds) the picture was from the engine's clock when last told (`PACE_STEP`).
+    told_off: f64,
+    /// That distance as followed (smoothed on a real display, `PACE_SMOOTHING`).
+    off: f64,
+    /// The display's clock at its latest refresh, and the engine's sample when that refresh
+    /// was first seen: between refreshes the plan runs on by the engine's clock from there.
+    seen: Option<(u64, f64)>,
+}
+
+impl Pace {
+    /// The sample of the engine's clock its run's plan is at on sample `clock` (by the display's
+    /// clock as last seen); `None` before it is anchored.
+    fn own(&self, clock: u64, rate: u32) -> Option<u64> {
+        let (at, d0) = self.anchor?;
+        let (seen, d) = self.seen?;
+        // `as` saturates; a display's clock this far off has lost its pace long before.
+        let ran = ((d - d0) * f64::from(rate)).round() as i64;
+        let since = i64::try_from(clock.saturating_sub(seen)).unwrap_or(i64::MAX);
+        Some(at.saturating_add_signed(ran.saturating_add(since)))
+    }
 }
 
 /// The windows and the drawing of one platform.
@@ -712,6 +848,14 @@ pub trait Platform {
     /// Test support: moves the media clock on (`--media-clock-by-hand`).
     #[cfg(feature = "test-support")]
     fn advance_media_clock(&mut self, _ms: u64) {}
+    /// How `display`'s own clock reads now, for pictures on the video clock.
+    fn display_clock(&mut self, _display: &str) -> Refresh {
+        Refresh::Engine
+    }
+    /// Test support: every virtual display with a refresh rate refreshes `refreshes` more
+    /// times (`--display-clock-by-hand`).
+    #[cfg(feature = "test-support")]
+    fn advance_display_clock(&mut self, _refreshes: u32) {}
     /// Test support: replaces virtual displays; `false` where the displays are real.
     #[cfg(feature = "test-support")]
     fn set_virtual_displays(&mut self, _displays: Vec<Display>) -> bool {
@@ -1114,6 +1258,7 @@ impl<P: Platform> Host<P> {
                                     geometry,
                                     fades: PictureFades::NONE,
                                     ramps: BTreeMap::new(),
+                                    pace: None,
                                 },
                             );
                         }
@@ -1132,10 +1277,12 @@ impl<P: Platform> Host<P> {
                 plan,
                 into,
                 fades,
+                paced,
             } => {
                 self.plays += 1;
                 let plays = self.plays;
                 if let Some(p) = self.pics.get_mut(&picture) {
+                    p.pace = paced.then(|| repace(p.pace.take(), at));
                     let run = Run::Playing {
                         at,
                         offset,
@@ -1163,7 +1310,11 @@ impl<P: Platform> Host<P> {
                 if let Some(p) = self.pics.get_mut(&picture) {
                     // The pass it pauses in, so its decoder holds the frame shown rather than
                     // reading again as at a loop's seam.
-                    let pass = Pic::place(&p.run, at, rate).pass;
+                    let own = (p.pace.as_ref())
+                        .and_then(|c| c.own(at, rate))
+                        .unwrap_or(at);
+                    let pass = Pic::place(&p.run, own, rate).pass;
+                    p.pace = None;
                     let paused = Run::Paused {
                         at,
                         offset,
@@ -1558,6 +1709,141 @@ impl<P: Platform> Host<P> {
         }
     }
 
+    /// Paces each playing picture on the video clock by its stage's display at engine sample
+    /// `clock`: anchors a run that has reached its play, tells the engine where the display's
+    /// clock has taken one once that is [`PACE_STEP`] from where the engine's clock would, and
+    /// puts one whose display is gone, or gives no refresh clock, back on the engine's clock
+    /// from where it is, saying so (QLab 5 manual p. 211). A stage on no connected display
+    /// plays on the engine's clock and says nothing.
+    fn pace(&mut self, (clock, rate): (u64, u32), out: &mut Vec<FromStage>) {
+        let paced: Vec<u64> = (self.pics.iter())
+            .filter(|(_, p)| p.pace.is_some())
+            .map(|(id, _)| *id)
+            .collect();
+        for id in paced {
+            let stage = match self.pics.get(&id) {
+                Some(p) => p.stage,
+                None => continue,
+            };
+            let had = (self.pics.get(&id))
+                .and_then(|p| p.pace.as_ref())
+                .and_then(|c| c.display.clone());
+            let display = had.clone().or_else(|| self.pacing_display(stage));
+            let reading = display.as_deref().map(|d| {
+                let connected = self.displays.iter().any(|x| x.id == d);
+                (connected, self.platform.display_clock(d))
+            });
+            let Some(p) = self.pics.get_mut(&id) else {
+                continue;
+            };
+            let Run::Playing { at, into, .. } = p.run else {
+                continue;
+            };
+            let played = at;
+            let Some(pace) = p.pace.as_mut() else {
+                continue;
+            };
+            let d = match reading {
+                // No display yet, or its clock not read yet: on the engine's clock, nothing
+                // said.
+                None | Some((true, Refresh::Pending)) => {
+                    pace.anchor = None;
+                    continue;
+                }
+                Some((true, Refresh::At(d))) => d,
+                Some((true, Refresh::Engine)) => clock as f64 / f64::from(rate.max(1)),
+                Some((connected, _)) => {
+                    let reason = if connected {
+                        "its display gives no refresh clock"
+                    } else {
+                        "its display is gone"
+                    };
+                    out.push(p.lose_pace(id, played, (clock, rate), reason));
+                    continue;
+                }
+            };
+            pace.display = display;
+            if clock < at {
+                continue;
+            }
+            let rate_f = f64::from(rate.max(1));
+            let fresh = pace.seen.is_some_and(|(_, was)| was != d);
+            let dt = pace.seen.map_or(0.0, |(_, was)| (d - was).max(0.0));
+            let before = pace.seen;
+            if pace.seen.is_none_or(|(_, was)| was != d) {
+                pace.seen = Some((clock, d));
+            }
+            let seen = pace.seen.map_or(clock, |(seen, _)| seen);
+            // Anchored at the first refresh seen after the play, from the engine's place on the
+            // sample it was seen: one already there when the play began may be a whole refresh
+            // old, which would put the picture that far behind the engine for the whole run.
+            // Until then it is on the engine's clock.
+            if pace.anchor.is_none() && fresh {
+                let since = (seen as f64 - at as f64) / rate_f;
+                pace.anchor = Some((at, d - since));
+            }
+            let own = pace.own(clock, rate);
+            let off = own.map_or(0.0, |own| (own as f64 - clock as f64) / rate_f);
+            // A display that stopped refreshing, or whose clock jumped or runs far from the
+            // audio clock, no longer paces it: on from the last refresh that was in bounds.
+            let span = clock.saturating_sub(at) as f64 / rate_f;
+            if off.abs() > PACE_SLACK + PACE_MOST_DRIFT * span {
+                pace.seen = before;
+                let reason = "its display's clock jumped or ran too far from the audio clock";
+                out.push(p.lose_pace(id, played, (clock, rate), reason));
+                continue;
+            }
+            if clock.saturating_sub(seen) as f64 / rate_f > PACE_SLACK {
+                let reason = "its display stopped refreshing";
+                out.push(p.lose_pace(id, played, (clock, rate), reason));
+                continue;
+            }
+            let Some(own) = own else {
+                continue;
+            };
+            pace.off += (off - pace.off) * (dt / PACE_SMOOTHING).min(1.0);
+            if (pace.off - pace.told_off).abs() < PACE_STEP {
+                continue;
+            }
+            pace.told_off = pace.off;
+            // Told where its smoothed distance puts it; the display clock that puts it there
+            // is kept for the play the engine sends back, so the picture moves on unbroken.
+            let told = into + (clock.saturating_sub(at) as f64) / rate_f + pace.off;
+            let actual = into + (own as f64 - at as f64) / rate_f;
+            let since = clock.saturating_sub(seen) as f64 / rate_f;
+            pace.told = Some((clock, d - (actual - told) + since));
+            if told.is_finite() && told >= 0.0 {
+                out.push(FromStage::Paced {
+                    picture: id,
+                    from: at,
+                    at: clock,
+                    into: told.min(openlab_core::MAX_TIME),
+                });
+            }
+        }
+    }
+
+    /// The display a picture on `stage` is paced by: of the connected displays its regions'
+    /// routes are shown on, the one with the highest refresh rate, the first region's on a tie
+    /// (QLab 5 manual p. 166).
+    fn pacing_display(&self, stage: StageId) -> Option<String> {
+        let s = self.stages.iter().find(|s| s.id == stage)?;
+        let mut best: Option<&Display> = None;
+        for r in &s.regions {
+            let Some(d) = (self.routes.iter())
+                .find(|o| o.id == r.route)
+                .and_then(|o| o.display.as_ref())
+                .and_then(|d| self.displays.iter().find(|x| &x.id == d))
+            else {
+                continue;
+            };
+            if best.is_none_or(|b| d.fps > b.fps) {
+                best = Some(d);
+            }
+        }
+        best.map(|d| d.id.clone())
+    }
+
     fn drop_picture(&mut self, picture: u64) {
         if self.pics.remove(&picture).is_some() {
             self.platform.close_picture(picture);
@@ -1842,6 +2128,13 @@ impl<P: Platform> Host<P> {
                 self.report_failures(out);
             }
             #[cfg(feature = "test-support")]
+            ToStage::AdvanceDisplayClock { refreshes } => {
+                self.platform.advance_display_clock(refreshes);
+                // Drawn at the new refresh, as a display would: paced pictures say where
+                // it took them.
+                self.redraw(out);
+            }
+            #[cfg(feature = "test-support")]
             ToStage::SetDisplays { displays } => {
                 if self.platform.set_virtual_displays(displays) {
                     self.displays_changed(out);
@@ -2024,6 +2317,7 @@ impl<P: Platform> Host<P> {
         self.redraw_due = false;
         let now = self.now();
         self.prune(now);
+        self.pace(now, out);
         let Plan {
             mut states,
             mut on,
@@ -2697,9 +2991,17 @@ pub(crate) mod tests {
         operator: Option<u32>,
         /// Polls that asked the platform to keep the keys with the operator's app.
         keeps: u32,
+        /// Each display's clock as the platform reads it ([`Refresh::Engine`] when not set).
+        refresh: HashMap<String, Refresh>,
     }
 
     impl Platform for Fake {
+        fn display_clock(&mut self, display: &str) -> Refresh {
+            self.refresh
+                .get(display)
+                .copied()
+                .unwrap_or(Refresh::Engine)
+        }
         fn video(&self) -> bool {
             true
         }
@@ -2867,6 +3169,7 @@ pub(crate) mod tests {
             }],
             into: 0.0,
             fades: PictureFades::NONE,
+            paced: false,
         }
     }
 
@@ -2904,6 +3207,188 @@ pub(crate) mod tests {
 
     fn play(host: &mut Host<Fake>, picture: u64, at: u64) {
         send(host, plain_play(picture, at, 0.0));
+    }
+
+    /// A play of picture `picture` on the video clock from sample `at`, `into` seconds into
+    /// its one long pass.
+    fn paced_play(picture: u64, at: u64, into: f64) -> ToStage {
+        ToStage::Play {
+            picture,
+            at,
+            offset: into,
+            action: into,
+            plan: vec![PlanPass {
+                from: 0.0,
+                length: 3600.0,
+                plays: 1,
+            }],
+            into,
+            fades: PictureFades::NONE,
+            paced: true,
+        }
+    }
+
+    /// A host with display D (its clock at 50 s) and stage 1 on `display`, picture 7 playing on
+    /// it on the video clock from sample 1000.
+    fn paced_host(display: Option<&str>) -> Host<Fake> {
+        let mut h = host(&["D"]);
+        h.platform.refresh.insert("D".into(), Refresh::At(50.0));
+        let version = LINK_VERSION;
+        send(&mut h, ToStage::Hello { version });
+        send(&mut h, stages_msg(vec![stage(1, display, false)]));
+        clock(&mut h, 1000);
+        load(&mut h, 7, 1);
+        send(&mut h, paced_play(7, 1000, 0.0));
+        h
+    }
+
+    /// Display `d`'s clock reads `seconds`; the clock is `sample` (1000 a second); a frame is
+    /// drawn. What the stage host said, and where picture 7 is.
+    fn refresh(h: &mut Host<Fake>, d: &str, seconds: f64, sample: u64) -> (Vec<FromStage>, f64) {
+        h.platform.refresh.insert(d.into(), Refresh::At(seconds));
+        clock(h, sample);
+        let mut out = Vec::new();
+        h.redraw(&mut out);
+        let at = drawn(h, 1).first().map_or(f64::NAN, |c| c.position);
+        (out, at)
+    }
+
+    fn paced_news(out: &[FromStage]) -> Vec<FromStage> {
+        out.iter()
+            .filter(|m| matches!(m, FromStage::Paced { .. } | FromStage::PaceLost { .. }))
+            .cloned()
+            .collect()
+    }
+
+    /// A movie on the video clock (QLab 5 manual p. 211) moves on by its display's clock from
+    /// where the engine's clock had it at the first refresh after the play, at each refresh; once that is half a
+    /// millisecond from the engine's clock (followed over `PACE_SMOOTHING` of the display's
+    /// clock: a step that long is taken whole) the engine is told where it is (and of which
+    /// play), and the play the engine sends back from that report goes on unbroken.
+    #[test]
+    fn a_paced_picture_moves_on_by_its_displays_clock_and_tells_the_engine_where() {
+        let mut h = paced_host(Some("D"));
+        let (out, at) = refresh(&mut h, "D", 50.0, 1000);
+        assert_eq!((paced_news(&out), at), (vec![], 0.0));
+        // In step with the engine's clock: nothing told.
+        let (out, at) = refresh(&mut h, "D", 52.0, 3000);
+        assert_eq!(paced_news(&out), vec![]);
+        assert!((at - 2.0).abs() < 1e-9, "{at}");
+        // Between refreshes on by the engine's clock from the last one.
+        let (_, at) = refresh(&mut h, "D", 52.0, 3005);
+        assert!((at - 2.005).abs() < 1e-9, "{at}");
+        // The display a little fast, two milliseconds ahead: told.
+        let (out, at) = refresh(&mut h, "D", 54.0, 4998);
+        assert!((at - 4.0).abs() < 1e-9, "{at}");
+        assert_eq!(
+            paced_news(&out),
+            vec![FromStage::Paced {
+                picture: 7,
+                from: 1000,
+                at: 4998,
+                into: 4.0
+            }]
+        );
+        // The engine follows from the reported sample: the picture does not move.
+        send(&mut h, paced_play(7, 4998, 4.0));
+        let (out, at) = refresh(&mut h, "D", 54.0, 5003);
+        assert_eq!(paced_news(&out), vec![]);
+        assert!((at - 4.005).abs() < 1e-9, "{at}");
+        let (out, at) = refresh(&mut h, "D", 56.0, 6998);
+        assert_eq!(paced_news(&out), vec![]);
+        assert!((at - 6.0).abs() < 1e-9, "{at}");
+        // A step shorter than the smoothing is followed in part: half of a 2 ms step over
+        // half of it.
+        let (out, at) = refresh(&mut h, "D", 57.0, 7996);
+        assert!((at - 7.0).abs() < 1e-9, "{at}");
+        assert!(
+            matches!(paced_news(&out).as_slice(), [FromStage::Paced { from: 4998, at: 7996, into, .. }]
+                if (into - 6.999).abs() < 1e-9),
+            "{out:?}"
+        );
+        // A play from elsewhere (a seek) starts again from the engine's place on its sample.
+        send(&mut h, paced_play(7, 8100, 10.0));
+        let (_, at) = refresh(&mut h, "D", 57.1, 8100);
+        assert!((at - 10.0).abs() < 1e-9, "{at}");
+        let (_, at) = refresh(&mut h, "D", 59.1, 10100);
+        assert!((at - 12.0).abs() < 1e-9, "{at}");
+    }
+
+    /// A paced picture whose display gives no refresh clock, or is unplugged, or stops
+    /// refreshing, or whose clock jumps, goes on by the engine's clock from where it is, said once with why; a stage
+    /// on no display, or a play not paced, plays by the engine's clock and says nothing.
+    #[test]
+    fn a_paced_picture_that_loses_its_displays_clock_follows_the_engines_and_says_so_once() {
+        for how in ["no clock", "unplugged", "stopped", "jumped"] {
+            let mut h = paced_host(Some("D"));
+            refresh(&mut h, "D", 50.0, 1000);
+            // Anchored at the first refresh after the play, on the engine's clock.
+            refresh(&mut h, "D", 50.1, 1100);
+            refresh(&mut h, "D", 50.2, 1199);
+            let mut out = Vec::new();
+            match how {
+                "no clock" => {
+                    h.platform.refresh.insert("D".into(), Refresh::None);
+                    clock(&mut h, 1250);
+                }
+                "unplugged" => {
+                    h.platform.displays.clear();
+                    h.displays_changed(&mut out);
+                    clock(&mut h, 1250);
+                }
+                "jumped" => {
+                    // Five seconds on in one refresh: never taken, the picture on by the
+                    // engine's clock from the refresh before.
+                    h.platform.refresh.insert("D".into(), Refresh::At(55.2));
+                    clock(&mut h, 1250);
+                }
+                _ => {
+                    // Stuck on the refresh of 50.2 s while the engine's clock runs on.
+                    clock(&mut h, 1350);
+                }
+            }
+            h.redraw(&mut out);
+            let lost = paced_news(&out);
+            let reason = match how {
+                "no clock" => "its display gives no refresh clock",
+                "unplugged" => "its display is gone",
+                "jumped" => "its display's clock jumped or ran too far from the audio clock",
+                _ => "its display stopped refreshing",
+            };
+            // Where its display's clock had it: 0.2 s at the refresh of sample 1199, and on by
+            // the engine's clock since (the unplugged one at once, as the display goes).
+            let (at, into) = match how {
+                "no clock" | "jumped" => (1250, 0.251),
+                "unplugged" => (1199, 0.2),
+                _ => (1350, 0.351),
+            };
+            assert_eq!(
+                lost,
+                vec![FromStage::PaceLost {
+                    picture: 7,
+                    from: 1000,
+                    at,
+                    into,
+                    reason: reason.into()
+                }],
+                "{how}"
+            );
+            // From there on the engine's clock, said once.
+            clock(&mut h, at + 500);
+            let mut out = Vec::new();
+            h.redraw(&mut out);
+            assert_eq!(paced_news(&out), vec![], "{how}");
+            let now = drawn(&mut h, 1)[0].position;
+            assert!((now - (into + 0.5)).abs() < 1e-9, "{how}: {now}");
+        }
+        // No display for the stage: the engine's clock, nothing said.
+        let mut h = paced_host(None);
+        h.platform.refresh.insert("D".into(), Refresh::At(50.0));
+        clock(&mut h, 1700);
+        let mut out = Vec::new();
+        h.redraw(&mut out);
+        assert_eq!(paced_news(&out), vec![]);
+        assert!((drawn(&mut h, 1)[0].position - 0.7).abs() < 1e-9);
     }
 
     fn logs(out: &[FromStage]) -> Vec<(LinkLevel, String)> {
@@ -3132,6 +3617,7 @@ pub(crate) mod tests {
                     end: Some(4.0),
                     file: None,
                 },
+                paced: false,
             },
         );
         let at = |h: &mut Host<Fake>, sample| {
@@ -3205,6 +3691,7 @@ pub(crate) mod tests {
                 }],
                 into: 2.5,
                 fades: PictureFades::NONE,
+                paced: false,
             },
         );
         clock(&mut h, 3200);
@@ -4086,6 +4573,7 @@ pub(crate) mod tests {
             fail_monitors: false,
             operator: None,
             keeps: 0,
+            refresh: HashMap::new(),
         })
     }
 

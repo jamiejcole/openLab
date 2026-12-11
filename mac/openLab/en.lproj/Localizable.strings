@@ -1285,6 +1285,10 @@
 "inspector.io.outputs.many" = "%d outputs";
 "inspector.io.format" = "Video format";
 "inspector.io.formatUnknown" = "Not read";
+"inspector.io.clock" = "Clock";
+"inspector.io.clock.video" = "Video clock";
+"inspector.io.clock.audio" = "Audio clock";
+"inspector.io.clock.tip" = "The clock this cue plays by: the display’s, for the smoothest picture, or the audio device of its patch, to stay in step with the other cues there";
 "inspector.io.stage" = "Stage";
 "inspector.io.stageNone" = "No stage";
 "inspector.io.stageSize" = "Stage size";
@@ -1754,6 +1758,7 @@
 "warning.notice.recovery_untitled" = "It was restored as an untitled workspace. Save it to keep it.";
 "warning.notice.recovery_other_copies" = "Autosaves from other copies of this workspace exist. File > Recover Autosaves lists them.";
 "warning.notice.recovery_unusable" = "An autosave could not be used and was skipped. The workspace opened as last saved.";
+"warning.notice.video_clock_lost" = "Its display stopped giving the video clock, so the cue follows the audio clock from there. It plays on.";
 "warning.notice.video_decode_failed" = "Its picture could not be decoded, so the cue stopped. Try a different copy of the file.";
 "warning.notice.video_unplayable" = "openLab cannot show this file. Try a different copy of it.";
 "cuelist.empty" = "This cue list is empty. Add a cue from the toolbar, or drop audio or video files here.";

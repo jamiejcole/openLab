@@ -2,9 +2,10 @@
 
 import AppKit
 
-/// The I/O tab's Video cue rows (QLab 5, manual pp. 211-212): the file, the format its probe read,
-/// the format of its sound (a pop-up of the audio tracks when the movie has several), the stage
-/// pop-up (with "none"), a button opening the stage's monitor window and the stage's pixel size.
+/// The I/O tab's Video cue rows (QLab 5, manual pp. 211-212): the file, the format its probe read
+/// with the clock pop-up at the row's right, the format of its sound (a pop-up of the audio tracks
+/// when the movie has several), the stage pop-up (with "none"), a button opening the stage's
+/// monitor window and the stage's pixel size.
 /// Held by the inspector. An Audio cue's I/O tab uses its file and sound-format rows and the patch.
 @MainActor
 final class VideoIOControls {
@@ -26,6 +27,8 @@ final class VideoIOControls {
     /// The grid holding the patch and output-format rows (hidden with the divider for a cue with no sound).
     var outputSection: NSView?
     let formatLabel = NSTextField(labelWithString: "")
+    /// At the right of the format row: the clock that paces the cue, one item per `VideoClock` case.
+    let clockPopup = NSPopUpButton()
     let stagePopup = NSPopUpButton()
     let stageSizeLabel = NSTextField(labelWithString: "")
     /// Opens the cue's stage's monitor window (QLab 5 manual p. 157); off with no stage.
@@ -108,6 +111,12 @@ final class VideoIOControls {
         formatLabel.lineBreakMode = .byTruncatingTail
         formatLabel.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(1), for: .horizontal)
         formatLabel.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .horizontal)
+        clockPopup.setAX("inspector-io-clock", label: loc("inspector.io.clock"))
+        Self.makeSmall(clockPopup)
+        clockPopup.addItems(withTitles: VideoClock.allCases.map { loc("inspector.io.clock.\($0.rawValue)") })
+        clockPopup.toolTip = loc("inspector.io.clock.tip")
+        clockPopup.setContentHuggingPriority(.required, for: .horizontal)
+        clockPopup.setContentCompressionResistancePriority(.required, for: .horizontal)
         stagePopup.setAX("inspector-io-stage", label: loc("inspector.io.stage"))
         Self.makeSmall(stagePopup)
         Self.makeSmall(trackPopup)
@@ -241,6 +250,8 @@ extension InspectorViewController {
         v.editStageButton.action = #selector(editStageClicked)
         v.trackPopup.target = self
         v.trackPopup.action = #selector(audioTrackChosen)
+        v.clockPopup.target = self
+        v.clockPopup.action = #selector(clockChosen)
         func label(_ key: String) -> NSTextField {
             let l = NSTextField(labelWithString: loc(key))
             l.font = VideoIOControls.valueFont
@@ -287,7 +298,7 @@ extension InspectorViewController {
         // The file, then its format: the Basics tab's path field with its clear and show-in-Finder buttons.
         let fileGrid = grid([
             [labels[0], line([v.filePath.box, v.fileProblem, v.clearButton, v.revealButton])],
-            [labels[1], v.formatLabel],
+            [labels[1], line([v.formatLabel, v.clockPopup])],
             [labels[2], line([v.soundLabel, v.trackPopup, v.trackNote])],
             [labels[3], line([v.stagePopup, v.monitorButton, v.stageSizeLabel, v.editStageButton])],
         ])
@@ -556,6 +567,10 @@ extension InspectorViewController {
             picture.map(VideoIOControls.formatText) ?? (media.isEmpty ? "" : loc("inspector.io.formatUnknown"))
         renderSoundFormat(cue)
         renderStageRow(cue, model: model)
+        // A still's too: it has no timeline, but the row is the same for every file.
+        let clock = VideoClock.allCases.firstIndex(of: VideoClock(kind: cue.raw["kind"])) ?? 0
+        if v.clockPopup.indexOfSelectedItem != clock { v.clockPopup.selectItem(at: clock) }
+        v.clockPopup.isEnabled = !isLocked
     }
 
     /// The stage pop-up with its size, Monitor and Edit buttons: a Video or Text cue's output row.
@@ -731,6 +746,17 @@ extension InspectorViewController {
                 return nil
             }
             return .setProperty(cue.id, .kindFields(["audio_track": .int(Int64(i))]))
+        }
+    }
+
+    /// A clock chosen for the shown Video cues (stored as `clock`).
+    @objc func clockChosen() {
+        let i = videoIO.clockPopup.indexOfSelectedItem
+        guard VideoClock.allCases.indices.contains(i) else { return render() }
+        let clock = VideoClock.allCases[i]
+        sendEach(key: "clock") { cue in
+            guard cue.kindType == "video", VideoClock(kind: cue.raw["kind"]) != clock else { return nil }
+            return .setProperty(cue.id, .kindFields(["clock": .string(clock.rawValue)]))
         }
     }
 

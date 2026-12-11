@@ -253,6 +253,22 @@ pub enum StageEvent {
         picture: u64,
         reason: String,
     },
+    /// A picture on the video clock is `into` seconds into its plan (the play dated `from`) on
+    /// sample `at`, by its display's clock.
+    Paced {
+        picture: u64,
+        from: u64,
+        at: u64,
+        into: f64,
+    },
+    /// A picture on the video clock follows the engine's clock from there, for `reason`.
+    PaceLost {
+        picture: u64,
+        from: u64,
+        at: u64,
+        into: f64,
+        reason: String,
+    },
     /// The operator closed the stage's monitor window (or it could not be drawn).
     MonitorClosed {
         stage: StageId,
@@ -882,6 +898,30 @@ impl Supervisor {
             FromStage::PictureFailed { picture, reason } => {
                 StageEvent::PictureFailed { picture, reason }
             }
+            FromStage::Paced {
+                picture,
+                from,
+                at,
+                into,
+            } => StageEvent::Paced {
+                picture,
+                from,
+                at,
+                into,
+            },
+            FromStage::PaceLost {
+                picture,
+                from,
+                at,
+                into,
+                reason,
+            } => StageEvent::PaceLost {
+                picture,
+                from,
+                at,
+                into,
+                reason,
+            },
             FromStage::Fonts { checked, missing } => StageEvent::Fonts { checked, missing },
             FromStage::Log { .. } if r.logs >= MAX_LOGS_PER_SECOND => return,
             FromStage::Log { level, message } => {

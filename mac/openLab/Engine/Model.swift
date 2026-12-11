@@ -174,6 +174,14 @@ struct Cue: Hashable, Sendable, Decodable {
     }
 }
 
+/// Which clock paces a Video cue (QLab 5 manual p. 211), as its kind's `clock` stores it; a kind
+/// without the key follows the video clock.
+enum VideoClock: String, CaseIterable, Sendable {
+    case video, audio
+
+    init(kind: JSONValue?) { self = kind?["clock"]?.stringValue.flatMap(VideoClock.init(rawValue:)) ?? .video }
+}
+
 /// An audio cue's media lengths in seconds (`media_duration`): each nil when not known (not
 /// probed, missing, unplayable; `trimmed` and `duration` also when its slices cannot play).
 /// `duration` counts the slices' play counts and is nil when one loops until devamped. Runtime data

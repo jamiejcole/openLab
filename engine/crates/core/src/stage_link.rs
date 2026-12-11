@@ -30,7 +30,7 @@ use crate::video_warp::{
 };
 
 /// The link version both ends speak; a stage host answering another version is not used.
-pub const LINK_VERSION: u32 = 21;
+pub const LINK_VERSION: u32 = 22;
 /// Longest line either end accepts, newline excluded: enough for a `stages` set of
 /// [`MAX_LINK_STAGES`] stages of [`MAX_REGIONS`] regions each whose monitor titles are all
 /// [`MAX_TEXT_BYTES`] long, and [`MAX_LINK_ROUTES`] routes whose display ids and guide names are
@@ -131,7 +131,10 @@ pub enum ToStage {
     /// from the top of its action), `into` seconds into the plan on `at`, held just before the
     /// end of the plan's last pass once it is over; a movie with no plan holds at `offset` (it
     /// never runs on past its range). A still ignores both. `action` is how far into its cue's
-    /// action it is on `at`, which the integrated `fades` are counted in.
+    /// action it is on `at`, which the integrated `fades` are counted in. `paced`: a movie on
+    /// the video clock (QLab 5 manual p. 211): its plan moves on by its stage's display's clock,
+    /// one refresh at a time, from where the engine's clock has it on `at`, and the stage host
+    /// tells the engine where that takes it (`paced`, `pace_lost`).
     Play {
         picture: u64,
         at: u64,
@@ -140,6 +143,8 @@ pub enum ToStage {
         plan: Vec<PlanPass>,
         into: f64,
         fades: PictureFades,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        paced: bool,
     },
     /// The picture holds the frame at `offset` seconds from sample `at`, `action` seconds into
     /// its cue's action (its fades held there).
@@ -221,7 +226,29 @@ pub enum ToStage {
     /// and frames.
     #[cfg(feature = "test-support")]
     AdvanceMediaClock { ms: u64 },
+    /// Test support: every virtual display with a refresh rate refreshes `refreshes` more times
+    /// (a stage host started with `--display-clock-by-hand`; at most
+    /// [`MAX_DISPLAY_REFRESHES`] at a time), standing in for the displays' own clocks: the test
+    /// moves the engine's clock by as long as it says a refresh lasts, so a display runs fast
+    /// or slow against the audio device.
+    #[cfg(feature = "test-support")]
+    AdvanceDisplayClock { refreshes: u32 },
 }
+
+/// The most a display's clock may take a paced picture from the engine's clock within one
+/// `play` (parts of one): a stage host goes back to the engine's clock beyond this plus
+/// [`PACE_SLACK`], and the engine refuses a `paced` report further from where it has the
+/// picture. Far beyond a working display's drift; a jump in its clock passes it.
+pub const PACE_MOST_DRIFT: f64 = 0.002;
+
+/// How far (seconds) a paced picture may be from the engine's clock beyond
+/// [`PACE_MOST_DRIFT`], or go without a refresh of its display, before it goes back to the
+/// engine's clock: a display that stops refreshing (asleep, unplugged unnoticed) loses its
+/// picture's pace after this long.
+pub const PACE_SLACK: f64 = 0.1;
+
+/// Most refreshes one `advance_display_clock` moves on (test support).
+pub const MAX_DISPLAY_REFRESHES: u32 = 100_000;
 
 /// A Text cue's picture as the stage host draws it (CT-05): the text in one font and size, its
 /// colours, alignment, width and line spacing. The picture is as wide as `width`, or as the text;
@@ -574,6 +601,25 @@ pub enum FromStage {
     Fonts {
         checked: Vec<String>,
         missing: Vec<String>,
+    },
+    /// A paced picture (`play` with `paced`) is `into` seconds into its plan on the engine's
+    /// sample `at`, by its display's clock, playing the `play` dated `from`: sent when that has
+    /// moved half a millisecond or more from where the engine's clock alone would put it since
+    /// that `play`.
+    Paced {
+        picture: u64,
+        from: u64,
+        at: u64,
+        into: f64,
+    },
+    /// A paced picture's display is gone or gives no refresh clock: from `into` seconds into its
+    /// plan (the `play` dated `from`) on sample `at` it follows the engine's clock, and says so.
+    PaceLost {
+        picture: u64,
+        from: u64,
+        at: u64,
+        into: f64,
+        reason: String,
     },
     /// A picture could not be opened, decoded or drawn: it is gone from its stage.
     PictureFailed {
@@ -967,6 +1013,10 @@ fn check_to_stage(message: &ToStage) -> Result<(), LinkError> {
             Err(LinkError::Invalid("media clock step out of range"))
         }
         #[cfg(feature = "test-support")]
+        ToStage::AdvanceDisplayClock { refreshes } if *refreshes > MAX_DISPLAY_REFRESHES => {
+            Err(LinkError::Invalid("display clock step out of range"))
+        }
+        #[cfg(feature = "test-support")]
         ToStage::ProbeDisplay { display, points } => {
             if !text_ok(display) {
                 return Err(LinkError::Invalid("bad display id"));
@@ -1103,6 +1153,12 @@ fn check_from_stage(message: &FromStage) -> Result<(), LinkError> {
         }
         FromStage::PictureFailed { reason, .. } if !text_ok(reason) => {
             Err(LinkError::Invalid("bad picture failure reason"))
+        }
+        FromStage::Paced { into, .. } if !offset_ok(*into) => {
+            Err(LinkError::Invalid("paced picture position out of range"))
+        }
+        FromStage::PaceLost { into, reason, .. } if !offset_ok(*into) || !text_ok(reason) => {
+            Err(LinkError::Invalid("bad lost pace"))
         }
         #[cfg(feature = "test-support")]
         FromStage::Probed { colours, .. } if colours.len() > MAX_PROBE_POINTS => {
@@ -1928,6 +1984,7 @@ mod tests {
                 end,
                 file: None,
             },
+            paced: false,
         };
         let pass = |from, length, plays| PlanPass {
             from,
@@ -1991,6 +2048,7 @@ mod tests {
                 plan: vec![pass(0.0, 1.0, 1)],
                 into: -1.0,
                 fades: PictureFades::NONE,
+                paced: false,
             },
             in_file(-0.1),
             in_file(1e12),
@@ -2424,6 +2482,107 @@ mod tests {
         for bad in [monitor(0, vec![[0.5, 0.5]]), monitor(400, vec![[2.0, 0.5]])] {
             assert!(decode_to_stage(encode(&bad).unwrap().as_bytes()).is_err());
         }
+    }
+
+    /// A paced play, a picture's paced position and a lost pace read back; a position out of
+    /// range, an empty or control-laden reason are refused.
+    #[test]
+    fn paced_plays_and_their_reports_read_back_and_bad_ones_are_refused() {
+        let play = ToStage::Play {
+            picture: 4,
+            at: 100,
+            offset: 1.0,
+            action: 1.0,
+            plan: Vec::new(),
+            into: 1.0,
+            fades: PictureFades::NONE,
+            paced: true,
+        };
+        let line = encode(&play).unwrap();
+        assert!(line.contains("\"paced\":true"), "{line}");
+        assert_eq!(decode_to_stage(line.as_bytes()).unwrap(), play);
+        let mut plain = play.clone();
+        if let ToStage::Play { paced, .. } = &mut plain {
+            *paced = false;
+        }
+        assert!(!encode(&plain).unwrap().contains("paced"));
+        let good = [
+            FromStage::Paced {
+                picture: 4,
+                from: 100,
+                at: 480,
+                into: 0.25,
+            },
+            FromStage::PaceLost {
+                picture: 4,
+                from: 100,
+                at: 480,
+                into: 0.25,
+                reason: "its display was unplugged".into(),
+            },
+        ];
+        for m in good {
+            assert_eq!(
+                decode_from_stage(encode(&m).unwrap().as_bytes()).unwrap(),
+                m
+            );
+        }
+        let bad = [
+            FromStage::Paced {
+                picture: 4,
+                from: 100,
+                at: 480,
+                into: -1.0,
+            },
+            FromStage::Paced {
+                picture: 4,
+                from: 100,
+                at: 480,
+                into: crate::MAX_TIME * 2.0,
+            },
+            FromStage::PaceLost {
+                picture: 4,
+                from: 0,
+                at: 0,
+                into: 0.0,
+                reason: String::new(),
+            },
+            FromStage::PaceLost {
+                picture: 4,
+                from: 0,
+                at: 0,
+                into: 0.0,
+                reason: "a\u{7}b".into(),
+            },
+        ];
+        for m in bad {
+            assert!(
+                decode_from_stage(encode(&m).unwrap().as_bytes()).is_err(),
+                "{m:?}"
+            );
+        }
+        for line in [
+            r#"{"type":"paced","picture":1,"from":0,"at":2,"into":"x"}"#,
+            r#"{"type":"paced","picture":1,"from":0,"at":-2,"into":1.0}"#,
+            r#"{"type":"paced","picture":1,"at":2,"into":1.0}"#,
+        ] {
+            assert!(decode_from_stage(line.as_bytes()).is_err(), "{line}");
+        }
+    }
+
+    /// Test support: a display clock step reads back; one past the limit is refused.
+    #[cfg(feature = "test-support")]
+    #[test]
+    fn a_display_clock_step_is_bounded() {
+        let step = ToStage::AdvanceDisplayClock { refreshes: 60 };
+        assert_eq!(
+            decode_to_stage(encode(&step).unwrap().as_bytes()).unwrap(),
+            step
+        );
+        let far = ToStage::AdvanceDisplayClock {
+            refreshes: MAX_DISPLAY_REFRESHES + 1,
+        };
+        assert!(decode_to_stage(encode(&far).unwrap().as_bytes()).is_err());
     }
 
     /// Test support: a media clock step reads back; one over a day is refused.

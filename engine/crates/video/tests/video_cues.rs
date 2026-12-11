@@ -24,7 +24,8 @@ use openlab_core::stage_link::{RouteState, ToStage};
 use openlab_core::video_probe::{ProbeReport, StillFormat, VideoCodec};
 use openlab_core::{
     Crosspoint, Cue, CueKind, CueLevels, CueOutput, CueProblem, CueState, DisplayChoice, MediaRef,
-    OutputRoute, PatchId, Region, RegionId, RouteId, Stage, StageId, VideoGeometry, Workspace,
+    OutputRoute, PatchId, Region, RegionId, RouteId, Stage, StageId, VideoClock, VideoGeometry,
+    Workspace,
 };
 use openlab_engine::control::ControlConfig;
 use openlab_engine::control::offline::OfflineShow;
@@ -8232,6 +8233,626 @@ fn picture_and_sound_stay_within_one_frame_of_each_other() {
     ]);
 }
 
+/// `c`, a Video cue, set to follow `clock`.
+fn on_clock(mut c: Cue, clock: VideoClock) -> Cue {
+    if let CueKind::Video { sound, .. } = &mut c.kind {
+        sound.clock = clock;
+    }
+    c
+}
+
+/// Clock flow 4 (QLab 5 manual p. 211): a Video cue with sound on the audio clock, started by
+/// one GO with an Audio cue on the same patch (the Video cue auto-continues into it), offline:
+/// the frame on the stage is the one the Audio cue's sound has reached, within one frame, from
+/// the first second to the last, and the movie's sound is heard beside it. The movie's position
+/// ramp plays on output 0; the Audio cue's file is a ramp of its own sample numbers on output 1.
+#[test]
+fn a_video_cue_with_sound_on_the_audio_clock_stays_within_one_frame_of_an_audio_cue_on_its_patch() {
+    let dir = tempfile::tempdir().unwrap();
+    let (fps, length) = (25u16, 20u16);
+    let movie = sound_movie!(dir.path(), "clocked.mov", (fps * length, fps), "pcm:2:8000");
+    let mut v = on_clock(sounding_cue(1, &movie), VideoClock::Audio);
+    if let CueKind::Video { sound, .. } = &mut v.kind {
+        sound.levels.crosspoints.retain(|c| c.output == 0);
+    }
+    v.continue_mode = openlab_core::ContinueMode::AutoContinue;
+    let seconds = f64::from(length);
+    let track = wav(&ramp(usize::try_from(samples(seconds)).unwrap()));
+    let mut s = video_show(vec![v, audio(2, &track, 1)]);
+    let at = go(&mut s);
+    let fps_f = f64::from(fps);
+    for t in (0..length).map(|t| f64::from(t) + 0.5) {
+        run_to(&mut s, at + samples(t));
+        let what = format!("{t} s");
+        let heard = s.rendered() - 1;
+        let (movie_sound, audio_cue) = outputs_at(&s, heard);
+        assert!(movie_sound > 0.0, "{what}: the movie's sound is heard");
+        // Where the Audio cue's file is on the sample the stage shows now.
+        let ahead = (s.now() - heard) as f64 / f64::from(RATE);
+        let audio_at = (f64::from(audio_cue) * 1_048_576.0 - 1.0) / f64::from(RATE) + ahead;
+        let frame = f64::from(on_stage(&mut s, &what));
+        let apart = audio_at - frame / fps_f;
+        assert!(
+            (-0.001..1.0 / fps_f + 0.001).contains(&apart),
+            "{what}: frame {frame} with the Audio cue at {audio_at} s ({apart} s apart)"
+        );
+    }
+    run_to(&mut s, at + samples(seconds) + 2 * BLOCK);
+    expect_state(&s, 1, CueState::Idle, "the movie's end");
+    expect_state(&s, 2, CueState::Idle, "the Audio cue's end");
+    assert_eq!(s.stalls(), 0);
+}
+
+/// Clock flow 6: a Video cue on the video clock whose stage has no display plays against the
+/// engine's clock as one on the audio clock does (each frame when the clock reaches it, ending
+/// at its last frame) with no problem on the cue and no workspace notice.
+#[test]
+fn a_video_cue_on_the_video_clock_whose_stage_has_no_display_plays_on_the_engine_clock_with_no_warning()
+ {
+    let dir = tempfile::tempdir().unwrap();
+    let movie = movie!(dir.path(), "clip.mov", (50, 25));
+    let mut s = video_show(vec![on_clock(
+        video_cue(1, Some(&movie)),
+        VideoClock::Video,
+    )]);
+    assert_eq!(stage_state(&mut s, stage_id()), Some(RouteState::NoDisplay));
+    let at = go(&mut s);
+    for want in [0u16, 12, 30, 49] {
+        run_to(&mut s, at + samples(f64::from(want) / 25.0) + samples(0.01));
+        let expected = frame_at((s.now() - at) as f64 / f64::from(RATE));
+        assert_eq!(shown(&mut s), Some(expected), "\n{}", seen(&s));
+    }
+    run_to(&mut s, at + samples(2.0) + BLOCK);
+    expect_state(&s, 1, CueState::Idle, "ends at its last frame");
+    assert_eq!(problems(&s, 1), vec![]);
+    let doc = s.control().doc_ids()[0];
+    let warnings = s.control().doc(doc).unwrap().warnings().to_vec();
+    assert!(warnings.is_empty(), "{warnings:?}");
+}
+
+/// The display the paced tests show stage 1 on refreshes this often, and so many frames a
+/// second have their movies: one frame a refresh.
+const PACED_FPS: u16 = 50;
+
+/// A running show of `cues` with stage 1 shown on V1 (refreshing [`PACED_FPS`] times a second,
+/// `fps` set to override it), whose clock only the test moves ([`DisplayClock`]).
+fn paced_show(cues: Vec<Cue>, fps: u16) -> OfflineShow {
+    let mut ws = workspace(cues);
+    ws.routes = vec![output_route(1, 1920, 1080)];
+    ws.stages = vec![regioned_stage(1920, &[(0, 1920, Some(1))])];
+    let display = format!("V1:1920x1080@{fps}");
+    routed_show_args(
+        ws,
+        &display,
+        &[(1, "V1")],
+        &["--display-clock-by-hand"],
+        |_| {},
+    )
+}
+
+/// V1's clock, running `ppm` parts per million fast (negative: slow) against the offline audio
+/// device: the test moves both on together, refresh by refresh.
+struct DisplayClock {
+    ppm: f64,
+    /// The engine's sample at its refresh 0: half a frame after the test starts it, so each
+    /// refresh lands mid-frame and a sample's rounding never puts a picture on a frame's edge.
+    from: u64,
+    refreshes: u64,
+}
+
+impl DisplayClock {
+    fn starting_now(s: &OfflineShow, ppm: f64) -> Self {
+        DisplayClock {
+            ppm,
+            from: s.now() + samples(0.5 / f64::from(PACED_FPS)),
+            refreshes: 0,
+        }
+    }
+
+    /// The engine's sample of refresh `n`.
+    fn sample_of(&self, n: u64) -> u64 {
+        let seconds = n as f64 / f64::from(PACED_FPS) / (1.0 + self.ppm * 1e-6);
+        self.from + samples(seconds)
+    }
+
+    /// Runs the show to the next `n` refreshes and refreshes the display that many times; the
+    /// stage host's reports are in before the frame the stage shows is returned.
+    fn refresh(&mut self, s: &mut OfflineShow, n: u32) -> Option<u16> {
+        self.refreshes += u64::from(n);
+        run_to(s, self.sample_of(self.refreshes));
+        s.control_mut().advance_display_clock(n);
+        shown(s)
+    }
+
+    /// Cue 1's elapsed time as its next progress says, with the sample it was counted at: the
+    /// show run block by block (a few, well inside a refresh's slack) until one comes.
+    fn cue_elapsed(&self, s: &mut OfflineShow) -> (u64, f64) {
+        s.take_outbound();
+        for _ in 0..8 {
+            s.step();
+            if let Some((elapsed, ..)) = progress_of(s, 1) {
+                return (s.rendered(), elapsed);
+            }
+        }
+        panic!("no progress\n{}", seen(s));
+    }
+
+    /// Where the picture is on engine sample `at` (seconds into the movie, started on `go`):
+    /// as far as the display's clock ran since.
+    fn picture_at(&self, go: u64, at: u64) -> f64 {
+        (at as f64 - go as f64) / f64::from(RATE) * (1.0 + self.ppm * 1e-6)
+    }
+}
+
+/// How far the sound of a paced movie may be from its picture: the half millisecond the engine
+/// lets a picture's distance from the engine's clock move before it is told and the sound
+/// slipped, again as much while the told distance is smoothed, and a block of the offline device
+/// at which the clock is told.
+fn paced_bound() -> f64 {
+    0.001 + BLOCK as f64 / f64::from(RATE)
+}
+
+/// The sound of the rendered stretch `from..to` never jumps: each sample's file position is
+/// one sample on from the last, give or take how finely the test track's 16-bit ramp gives it
+/// (half a sample) and the varispeed of a slip, skipping eight samples either side of each of
+/// the track's seconds (where the ramp starts again, which a slip's interpolation blurs). A
+/// slip that jumped by even two samples would show.
+fn sound_never_steps(s: &OfflineShow, from: u64, to: u64, what: &str) {
+    let heard: Vec<Option<f64>> = (from..to).map(|at| sound_at(s, at)).collect();
+    let second = |p: Option<f64>| p.map(|p| p.floor() as i64);
+    let pairs: Vec<(usize, Option<f64>, Option<f64>)> = (heard.windows(2).enumerate())
+        .map(|(i, w)| {
+            (
+                i + 1,
+                w.first().copied().flatten(),
+                w.get(1).copied().flatten(),
+            )
+        })
+        .collect();
+    let seams: Vec<usize> = (pairs.iter())
+        .filter(|(_, was, p)| second(*was) != second(*p))
+        .map(|(i, ..)| *i)
+        .collect();
+    let mut seam = seams.iter().peekable();
+    for &(i, was, p) in &pairs {
+        while seam.peek().is_some_and(|&&k| k + 8 < i) {
+            seam.next();
+        }
+        if seam.peek().is_some_and(|&&k| k <= i + 8) {
+            continue;
+        }
+        let (Some(was), Some(p)) = (was, p) else {
+            continue;
+        };
+        let step = (p - was) * f64::from(RATE);
+        assert!(
+            (step - 1.0).abs() <= 0.75,
+            "{what}: the sound stepped {step} samples at sample {} ({was} s to {p} s)",
+            from + i as u64
+        );
+    }
+}
+
+/// Clock flow 5 (QLab 5 manual p. 211): a Video cue with sound on the video clock, playing on a
+/// display whose clock runs 500 ppm fast, then one 500 ppm slow (offline, the display's clock
+/// moved by hand against the offline device, `--display-clock-by-hand`). The picture moves on
+/// one frame at each refresh, never repeating or skipping one; the cue's elapsed time follows
+/// the picture, not the audio clock, and it ends, its auto-follow firing, where the picture
+/// ends (a minute in, 30 ms from where the audio clock would end it); its sound follows the
+/// picture within the bound, never stepping.
+#[test]
+fn a_video_cue_with_sound_on_the_video_clock_moves_a_frame_a_refresh_and_its_time_and_end_follow_the_picture()
+ {
+    let dir = tempfile::tempdir().unwrap();
+    let length = 60u16;
+    let movie = sound_movie!(
+        dir.path(),
+        "paced.mov",
+        (PACED_FPS * length, PACED_FPS),
+        "pcm:2:8000"
+    );
+    let seconds = f64::from(length);
+    let track = wav(&ramp(usize::try_from(samples(1.0)).unwrap()));
+    for ppm in [500.0, -500.0] {
+        let mut v = on_clock(sounding_cue(1, &movie), VideoClock::Video);
+        v.continue_mode = openlab_core::ContinueMode::AutoFollow;
+        let mut s = paced_show(vec![v, audio(2, &track, 1)], PACED_FPS);
+        let at = go(&mut s);
+        let mut display = DisplayClock::starting_now(&s, ppm);
+        let first = u64::from(display.refresh(&mut s, 1).expect("the picture is up"));
+        let what = |n: u64| format!("{ppm} ppm, refresh {n}");
+        // A frame a refresh: one by one for the first two seconds and the last three, every
+        // fourth refresh between (the display's clock is never still for a tenth of a second).
+        let end_frames = u64::from(PACED_FPS) * u64::from(length);
+        while display.refreshes + u64::from(PACED_FPS) < end_frames {
+            let n = display.refreshes;
+            let step = if n < 100 || n + 150 > end_frames {
+                1
+            } else {
+                4
+            };
+            let shown = display.refresh(&mut s, step).map(u64::from);
+            let n = display.refreshes;
+            assert_eq!(shown, Some(first + n - 1), "{}\n{}", what(n), seen(&s));
+            if n.is_multiple_of(100) {
+                // The sound is where the picture is, on the sample the stage shows now.
+                let sound = sound_now(&s, RATE).expect("its sound plays");
+                let picture = display.picture_at(at, s.now());
+                assert!(
+                    (sound - picture).abs() <= paced_bound(),
+                    "{}: the sound at {sound} s, the picture at {picture} s",
+                    what(n)
+                );
+            }
+            if n.is_multiple_of(1000) {
+                // The cue's elapsed time is where its picture is.
+                let (rendered, elapsed) = display.cue_elapsed(&mut s);
+                let picture = display.picture_at(at, rendered);
+                assert!(
+                    (elapsed - picture).abs() <= paced_bound(),
+                    "{}: {elapsed} s elapsed, the picture at {picture} s",
+                    what(n)
+                );
+            }
+        }
+        // By now the picture is ppm * 57 s (28.5 ms) from the audio clock, and the cue's time
+        // and sound with it.
+        let (rendered, elapsed) = display.cue_elapsed(&mut s);
+        let engine = (rendered - at) as f64 / f64::from(RATE);
+        assert!(
+            (elapsed - engine) * ppm.signum() >= 0.02,
+            "{ppm} ppm: {elapsed} s elapsed on the audio clock's {engine} s"
+        );
+        let sound = sound_now(&s, RATE).expect("its sound plays");
+        let engine = (s.now() - at) as f64 / f64::from(RATE);
+        assert!(
+            (sound - engine) * ppm.signum() >= 0.02,
+            "{ppm} ppm: the sound at {sound} s on the audio clock's {engine} s"
+        );
+        sound_never_steps(&s, at + samples(0.1), s.rendered(), &format!("{ppm} ppm"));
+        // To the end: the cue ends where its picture does, its auto-follow firing then, two
+        // blocks either side of it (the audio clock's end is 30 ms away).
+        let ends = at + samples(seconds / (1.0 + ppm * 1e-6));
+        while display.sample_of(display.refreshes + 1) < ends - 2 * BLOCK {
+            display.refresh(&mut s, 1);
+        }
+        run_to(&mut s, ends - 2 * BLOCK);
+        expect_state(&s, 1, CueState::Running, "just before its picture's end");
+        expect_state(&s, 2, CueState::Idle, "its auto-follow not yet");
+        run_to(&mut s, ends + 2 * BLOCK);
+        expect_state(&s, 1, CueState::Idle, "just after its picture's end");
+        expect_state(&s, 2, CueState::Running, "its auto-follow fired");
+        assert_eq!(problems(&s, 1), vec![]);
+        assert!(!notices(&mut s).contains(&"video_clock_lost".to_owned()));
+        assert_eq!(s.stalls(), 0);
+    }
+}
+
+/// A Video cue on the video clock whose display is unplugged mid-cue, or gives no refresh clock
+/// at all (`@0`), goes on by the audio clock from where its picture is: a warning on the cue
+/// (`video_clock_lost`, and a log line), the cue playing on with its picture and sound in step,
+/// ending at its length counted from where the display's clock left it.
+#[test]
+fn a_video_cue_whose_display_clock_is_lost_follows_the_audio_clock_with_a_warning_and_plays_on() {
+    let dir = tempfile::tempdir().unwrap();
+    let movie = sound_movie!(
+        dir.path(),
+        "lost.mov",
+        (PACED_FPS * 4, PACED_FPS),
+        "pcm:2:8000"
+    );
+    for how in ["unplugged", "no refresh clock"] {
+        let fps = if how == "unplugged" { PACED_FPS } else { 0 };
+        let cue = on_clock(sounding_cue(1, &movie), VideoClock::Video);
+        let mut s = paced_show(vec![cue], fps);
+        s.take_outbound();
+        let from = log_len(&s);
+        let at = go(&mut s);
+        let mut display = DisplayClock::starting_now(&s, 900.0);
+        for _ in 0..50 {
+            display.refresh(&mut s, 1);
+        }
+        if how == "unplugged" {
+            let v2 = openlab_core::stage_link::Display {
+                id: "V2".into(),
+                name: "Virtual V2".into(),
+                width: 1280,
+                height: 720,
+                fps: 60,
+                main: false,
+            };
+            s.control_mut().set_virtual_displays(vec![v2]);
+            let missing = RouteState::DisplayMissing {
+                display: "V1".into(),
+            };
+            assert!(s.wait_for(|c| c.route_state(route_n(1)) == Some(&missing)));
+        }
+        run_to(&mut s, at + samples(1.5));
+        let texts = notice_texts(&mut s);
+        assert!(
+            texts
+                .iter()
+                .any(|(c, t)| c == "video_clock_lost" && t.contains("audio clock")),
+            "{how}: {texts:?}"
+        );
+        assert!(
+            s.control().show_log().tail(10_000)[from..]
+                .iter()
+                .any(|e| e.message.contains("follows the audio clock")),
+            "{how}: a log line"
+        );
+        expect_state(&s, 1, CueState::Running, how);
+        assert!(problems(&s, 1).is_empty(), "{how}: not broken");
+        // Picture and sound in step on the audio clock from where the display's left them.
+        let sound = in_step(&mut s, RATE, f64::from(PACED_FPS), how);
+        if how == "no refresh clock" {
+            // Never paced: on the audio clock from the start.
+            assert!(
+                (sound - (s.now() - at) as f64 / f64::from(RATE)).abs() < 0.001,
+                "{sound}"
+            );
+        }
+        run_to(&mut s, at + samples(3.0));
+        in_step(&mut s, RATE, f64::from(PACED_FPS), how);
+        run_to(&mut s, at + samples(4.2));
+        expect_state(&s, 1, CueState::Idle, "it ends");
+        assert_eq!(s.stalls(), 0);
+    }
+}
+
+/// Clock flow 7: in Show Mode a cue on the video clock plays as in Edit Mode: the same frame at
+/// each refresh of a display running 500 ppm fast, and its sound as far on (within a
+/// millisecond).
+#[test]
+fn in_show_mode_a_video_cue_on_the_video_clock_plays_as_in_edit_mode() {
+    let dir = tempfile::tempdir().unwrap();
+    let movie = sound_movie!(
+        dir.path(),
+        "show.mov",
+        (PACED_FPS * 6, PACED_FPS),
+        "pcm:2:8000"
+    );
+    let played = |show_mode: bool| {
+        let cue = on_clock(sounding_cue(1, &movie), VideoClock::Video);
+        let mut s = paced_show(vec![cue], PACED_FPS);
+        let id = s.request_id();
+        let replies = s.send(ClientMessage::Request {
+            id,
+            request: Request::SetShowMode { on: show_mode },
+        });
+        assert!(
+            replies.iter().any(|m| matches!(
+                m,
+                ServerMessage::Result {
+                    outcome: Outcome::Ok(_),
+                    ..
+                }
+            )),
+            "{replies:?}"
+        );
+        let at = go(&mut s);
+        let mut display = DisplayClock::starting_now(&s, 500.0);
+        let mut seen = Vec::new();
+        for n in 0..250 {
+            let frame = display.refresh(&mut s, 1);
+            let sound = (n % 25 == 0).then(|| sound_now(&s, RATE).expect("its sound plays"));
+            seen.push((frame, sound));
+        }
+        let (rendered, elapsed) = display.cue_elapsed(&mut s);
+        assert!(
+            (elapsed - display.picture_at(at, rendered)).abs() <= paced_bound(),
+            "{elapsed}"
+        );
+        assert_eq!(s.stalls(), 0);
+        seen
+    };
+    let edit = played(false);
+    let show = played(true);
+    // The same frame at every refresh; the sound as far on, give or take the block in which
+    // the engine hears of each of the stage host's reports (they come between its ticks).
+    let frames = |p: &[(Option<u16>, Option<f64>)]| p.iter().map(|x| x.0).collect::<Vec<_>>();
+    assert_eq!(frames(&show), frames(&edit), "Show Mode shows as Edit Mode");
+    for ((_, a), (_, b)) in show.iter().zip(&edit) {
+        if let (Some(a), Some(b)) = (a, b) {
+            assert!(
+                (a - b).abs() < 0.001,
+                "Show Mode's sound at {a} s, Edit Mode's at {b} s"
+            );
+        }
+    }
+}
+
+/// Cue 1's sound is where its picture is (its elapsed time, which follows the picture), within
+/// the bound, on the sample its next progress is counted at.
+fn sound_with_picture(s: &mut OfflineShow, display: &DisplayClock, what: &str) -> f64 {
+    let (rendered, elapsed) = display.cue_elapsed(s);
+    let sound = sound_at(s, rendered - 1).expect("its sound plays") + 1.0 / f64::from(RATE);
+    assert!(
+        (sound - elapsed).abs() <= paced_bound(),
+        "{what}: the sound at {sound} s, the picture at {elapsed} s"
+    );
+    elapsed
+}
+
+/// How far cue 1's picture (its elapsed time) is from the audio clock's count since `at`, and
+/// whether cue 1 was told to have lost its display's clock since the last look.
+fn paced_off(s: &mut OfflineShow, display: &DisplayClock, at: u64) -> f64 {
+    let (rendered, elapsed) = display.cue_elapsed(s);
+    elapsed - (rendered - at) as f64 / f64::from(RATE)
+}
+
+/// A display whose clock runs 5000 ppm from the audio clock, further than varispeed can take
+/// the sound (1000 ppm): the picture goes back to the audio clock, with a warning, once its
+/// sound would be 40 ms behind it, never more; from there both play on by the audio clock.
+#[test]
+fn a_display_clock_further_from_the_audio_clock_than_its_sound_can_follow_goes_back_to_the_audio_clock()
+ {
+    let dir = tempfile::tempdir().unwrap();
+    let movie = sound_movie!(
+        dir.path(),
+        "far.mov",
+        (PACED_FPS * 30, PACED_FPS),
+        "pcm:2:8000"
+    );
+    let cue = on_clock(sounding_cue(1, &movie), VideoClock::Video);
+    let mut s = paced_show(vec![cue], PACED_FPS);
+    s.take_outbound();
+    let at = go(&mut s);
+    let mut display = DisplayClock::starting_now(&s, 5000.0);
+    let mut lost = None;
+    while lost.is_none() && display.refreshes < 25 * u64::from(PACED_FPS) {
+        display.refresh(&mut s, 2);
+        let texts = notice_texts(&mut s);
+        if let Some((_, text)) = texts.iter().find(|(c, _)| c == "video_clock_lost") {
+            assert!(text.contains("than its sound can follow"), "{text}");
+            lost = Some(s.now());
+        }
+    }
+    let lost = lost.expect("the picture went back to the audio clock");
+    // 40 ms at 4000 ppm more than the sound follows: about ten seconds in.
+    let after = (lost - at) as f64 / f64::from(RATE);
+    assert!((8.0..14.0).contains(&after), "lost {after} s in");
+    expect_state(&s, 1, CueState::Running, "on the audio clock");
+    assert!(problems(&s, 1).is_empty());
+    let sound = sound_now(&s, RATE).expect("its sound plays");
+    let (_, picture) = display.cue_elapsed(&mut s);
+    assert!(
+        (sound - picture).abs() <= 0.04 + paced_bound(),
+        "the sound at {sound} s, the picture at {picture} s"
+    );
+    // From there the picture is on the audio clock however its display runs.
+    let was = paced_off(&mut s, &display, at);
+    for _ in 0..100 {
+        display.refresh(&mut s, 1);
+    }
+    let now = paced_off(&mut s, &display, at);
+    assert!((now - was).abs() < 0.002, "{was} then {now}");
+    assert_eq!(s.stalls(), 0);
+}
+
+/// A report no display's clock could give (a broken or hostile stage host puts the picture an
+/// hour on) is not taken: the cue goes back to the audio clock from where the engine has it,
+/// with a warning, picture and sound together, and ends at its length; a stale loss (of a play
+/// since replaced) is dropped, the picture staying paced.
+#[test]
+fn a_pace_report_no_display_could_give_is_refused_and_a_stale_loss_dropped() {
+    let dir = tempfile::tempdir().unwrap();
+    let movie = sound_movie!(
+        dir.path(),
+        "bad.mov",
+        (PACED_FPS * 12, PACED_FPS),
+        "pcm:2:8000"
+    );
+    for how in ["far off", "stale loss"] {
+        let cue = on_clock(sounding_cue(1, &movie), VideoClock::Video);
+        let mut s = paced_show(vec![cue], PACED_FPS);
+        s.take_outbound();
+        let at = go(&mut s);
+        let mut display = DisplayClock::starting_now(&s, 2000.0);
+        for _ in 0..50 {
+            display.refresh(&mut s, 2);
+        }
+        if how == "far off" {
+            s.control_mut()
+                .fake_pace_report(id(1), 3600.0, false, false);
+        } else {
+            s.control_mut().fake_pace_report(id(1), 0.0, true, true);
+        }
+        for _ in 0..50 {
+            display.refresh(&mut s, 2);
+        }
+        let texts = notice_texts(&mut s);
+        let lost = texts
+            .iter()
+            .any(|(c, t)| c == "video_clock_lost" && t.contains("no display"));
+        assert_eq!(lost, how == "far off", "{how}: {texts:?}");
+        expect_state(&s, 1, CueState::Running, how);
+        let off = paced_off(&mut s, &display, at);
+        if how == "far off" {
+            // Where the engine had it: a second of 2000 ppm, not an hour.
+            assert!(off.abs() < 0.01, "{how}: {off}");
+            in_step(&mut s, RATE, f64::from(PACED_FPS), how);
+        } else {
+            // Still paced: on by the display's clock.
+            for _ in 0..100 {
+                display.refresh(&mut s, 2);
+            }
+            let off = paced_off(&mut s, &display, at);
+            assert!(off > 0.004, "{how}: {off}");
+            sound_with_picture(&mut s, &display, how);
+        }
+        run_to(&mut s, at + samples(12.2));
+        expect_state(&s, 1, CueState::Idle, "it ends");
+        assert_eq!(s.stalls(), 0);
+    }
+}
+
+/// A paced movie (its display 500 ppm fast) whose slices are edited 100 s in, when the picture
+/// is 50 ms ahead of the audio clock (more than a sound is let fall behind its picture before
+/// the picture goes back to the audio clock), then paused a second and resumed: the new plan's
+/// sound starts with the picture where it is, so it is never slipped by the lead again, nor
+/// counted as owing it; the sound stays with its picture throughout and the picture stays paced
+/// (on by the display's clock), keeping its lead.
+#[test]
+fn a_paced_movies_sound_stays_with_its_picture_over_a_slice_edit_and_a_pause() {
+    use openlab_core::PlayCount;
+    let dir = tempfile::tempdir().unwrap();
+    let movie = sound_movie!(
+        dir.path(),
+        "edited.mov",
+        (PACED_FPS * 120, PACED_FPS),
+        "pcm:2:8000"
+    );
+    let cue = on_clock(sounding_cue(1, &movie), VideoClock::Video);
+    let mut s = paced_show(vec![cue], PACED_FPS);
+    s.take_outbound();
+    let at = go(&mut s);
+    let mut display = DisplayClock::starting_now(&s, 500.0);
+    let until = |s: &mut OfflineShow, d: &mut DisplayClock, t: f64| {
+        while d.sample_of(d.refreshes + 2) < at + samples(t) {
+            d.refresh(s, 2);
+        }
+    };
+    until(&mut s, &mut display, 100.0);
+    sound_with_picture(&mut s, &display, "before the edit");
+    let lead = paced_off(&mut s, &display, at);
+    assert!(lead > 0.045, "the picture is {lead} s ahead");
+    // A marker at 105 s, the slice after it played twice: a new plan from here on, handed over
+    // to (the file position and the action's time agree up to 120 s).
+    set_slices(&mut s, 1, &[(105.0, PlayCount::ONCE)], PlayCount::from(2));
+    until(&mut s, &mut display, 101.0);
+    // Looked at before the progress is read, which takes the notices with it.
+    let lost = notices(&mut s).contains(&"video_clock_lost".to_owned());
+    assert!(
+        !lost,
+        "the picture went back to the audio clock on the edit"
+    );
+    sound_with_picture(&mut s, &display, "just after the edit");
+    let kept = paced_off(&mut s, &display, at);
+    assert!(
+        (kept - lead).abs() < paced_bound(),
+        "{lead} s ahead, then {kept} s"
+    );
+    until(&mut s, &mut display, 106.0);
+    sound_with_picture(&mut s, &display, "past the new marker");
+    until(&mut s, &mut display, 110.0);
+    sound_with_picture(&mut s, &display, "ten seconds after the edit");
+    s.transport(TransportAction::Pause { cue: id(1) });
+    until(&mut s, &mut display, 111.0);
+    expect_state(&s, 1, CueState::Paused, "paused");
+    s.transport(TransportAction::Resume { cue: id(1) });
+    until(&mut s, &mut display, 112.0);
+    sound_with_picture(&mut s, &display, "just after the resume");
+    until(&mut s, &mut display, 117.0);
+    let lost = notices(&mut s).contains(&"video_clock_lost".to_owned());
+    assert!(!lost, "the picture went back to the audio clock");
+    let elapsed = sound_with_picture(&mut s, &display, "later");
+    // Paced still: ahead of the audio clock's count (less the second paused) by the drift.
+    let engine = (s.rendered() - at) as f64 / f64::from(RATE) - 1.0;
+    assert!(elapsed - engine > 0.045, "{elapsed} on {engine}");
+    assert_eq!(s.stalls(), 0);
+}
+
 /// A show of `ws` on stand-in audio devices (the first is the primary) with the real stage
 /// host on a virtual display, each device `(id, name, rate)`; `mappings` name each patch's
 /// device.
@@ -8253,6 +8874,16 @@ fn device_video_show_with(
     let mut stage = Stage::new(stage_id(), "Stage 1", 1920, 1080);
     stage.keep_black = true;
     set_stages(&mut ws, vec![stage]);
+    device_show_of(ws, devices, mappings, tweak)
+}
+
+/// As [`device_video_show_with`], with `ws`'s own stages.
+fn device_show_of(
+    ws: Workspace,
+    devices: &[(&str, &str, u32)],
+    mappings: &[(PatchId, &str)],
+    tweak: impl FnOnce(&mut ControlConfig),
+) -> show::device::DeviceShow {
     let mut c = ControlConfig::new(RATE, BLOCK);
     c.seed = 7;
     c.watch.mode = openlab_engine::control::watch::WatchMode::Manual;
@@ -8571,20 +9202,150 @@ fn device_shown(s: &mut show::device::DeviceShow) -> Option<u16> {
 /// reached on the sample the stage shows (a block ahead of the last one heard), as [`in_step`]
 /// reads it for the offline driver.
 fn device_in_step(s: &mut show::device::DeviceShow, name: &str, id: &str, fps: f64, what: &str) {
-    let heard = s.control().output_mixer(name).unwrap().samples_rendered() - 1;
-    let j = usize::try_from(heard).unwrap();
-    let at = |channel| *s.device_channel(id, channel).get(j).unwrap();
-    let (rise, second) = (at(0), at(1));
-    let second = (f64::from(second) * 2048.0).round() - 1.0;
-    assert!(second >= 0.0, "{what}: no sound");
-    let ahead = (s.now() - s.control().rendered() + 1) as f64 / f64::from(RATE);
-    let sound = second + f64::from(rise) * 2.0 + ahead;
+    let ahead = (s.now() - s.control().rendered()) as f64 / f64::from(RATE);
+    let sound = device_sound(s, name, id, what) + ahead;
     let frame = device_shown(s).unwrap_or_else(|| panic!("{what}: no picture"));
     let apart = sound - f64::from(frame) / fps;
     assert!(
         (-0.001..1.0 / fps + 0.001).contains(&apart),
         "{what}: frame {frame} with the sound at {sound} s ({apart} s apart)"
     );
+}
+
+/// Where the test track heard on the stand-in device `id` (output `name`) is on the sample
+/// after its last one heard, in seconds.
+fn device_sound(s: &show::device::DeviceShow, name: &str, id: &str, what: &str) -> f64 {
+    let heard = s.control().output_mixer(name).unwrap().samples_rendered() - 1;
+    let j = usize::try_from(heard).unwrap();
+    let at = |channel| *s.device_channel(id, channel).get(j).unwrap();
+    let (rise, second) = (at(0), at(1));
+    let second = (f64::from(second) * 2048.0).round() - 1.0;
+    assert!(second >= 0.0, "{what}: no sound");
+    second + f64::from(rise) * 2.0 + 1.0 / f64::from(RATE)
+}
+
+/// A paced movie (its display 500 ppm fast) whose sound moves to another device while it plays
+/// (its patch put there): the moved sound goes on where the slips had taken it, and stays with
+/// its picture (the cue's elapsed time) within the bound, on both devices; the picture stays
+/// paced.
+#[test]
+fn a_paced_movies_sound_moved_to_another_device_stays_with_its_picture() {
+    let dir = tempfile::tempdir().unwrap();
+    let movie = sound_movie!(
+        dir.path(),
+        "moved.mov",
+        (PACED_FPS * 20, PACED_FPS),
+        "pcm:2:8000"
+    );
+    let mut ws = workspace(vec![on_clock(sounding_cue(1, &movie), VideoClock::Video)]);
+    ws.patches[0].name = "Main".into();
+    ws.routes = vec![output_route(1, 1920, 1080)];
+    ws.stages = vec![regioned_stage(1920, &[(0, 1920, Some(1))])];
+    let ws_id = ws.id;
+    let two = [("fake:1", "Fake 1", RATE), ("fake:2", "Fake 2", RATE)];
+    let mut s = device_show_of(ws, &two, &[(patch_id(), "Fake 2")], |c| {
+        let choice = DisplayChoice {
+            display: "V1".into(),
+            name: "Virtual V1".into(),
+            width: 1920,
+            height: 1080,
+            partial: None,
+        };
+        c.machine
+            .set_route_display(ws_id, route_n(1), Some(choice))
+            .unwrap();
+        let display = format!("V1:1920x1080@{PACED_FPS}");
+        c.stage_host = Some(test_stage_host_on(&display, &["--display-clock-by-hand"]));
+    });
+    s.wait_output("Fake 2");
+    s.take_outbound();
+    s.transport(TransportAction::Start { cue: id(1) });
+    let at = s.control().rendered();
+    let from = s.now() + samples(0.5 / f64::from(PACED_FPS));
+    let ppm = 500.0;
+    let mut refreshes = 0u64;
+    let mut until = |s: &mut show::device::DeviceShow, t: f64| {
+        loop {
+            let next =
+                from + samples((refreshes + 1) as f64 / f64::from(PACED_FPS) / (1.0 + ppm * 1e-6));
+            if next > at + samples(t) {
+                break;
+            }
+            while s.now() < next {
+                s.step();
+            }
+            refreshes += 1;
+            s.control_mut().advance_display_clock(1);
+        }
+    };
+    // The sound on `name` against the cue's elapsed time on the sample its progress is next
+    // counted at; returns the picture's distance from the audio clock.
+    let with_picture = |s: &mut show::device::DeviceShow, name: &str, dev: &str, what: &str| {
+        s.take_outbound();
+        for _ in 0..8 {
+            s.step();
+            let mut progress: Vec<_> = s
+                .take_outbound()
+                .into_iter()
+                .filter_map(|m| match m {
+                    ServerMessage::Progress { items, .. } => {
+                        items.into_iter().find(|i| i.cue == id(1))
+                    }
+                    _ => None,
+                })
+                .collect();
+            if let Some(p) = progress.pop() {
+                let sound = device_sound(s, name, dev, what);
+                assert!(
+                    (sound - p.elapsed).abs() <= paced_bound(),
+                    "{what}: the sound at {sound} s, the picture at {} s",
+                    p.elapsed
+                );
+                return p.elapsed - (s.control().rendered() - at) as f64 / f64::from(RATE);
+            }
+        }
+        panic!("{what}: no progress");
+    };
+    until(&mut s, 5.0);
+    let was = with_picture(&mut s, "Fake 2", "fake:2", "5 s, on the second device");
+    let rid = s.request_id();
+    let replies = s.send(ClientMessage::Request {
+        id: rid,
+        request: Request::SetPatchMapping {
+            patch: patch_id(),
+            mapping: Some(openlab_core::PatchMapping {
+                device: "Fake 1".into(),
+                channels: vec![0, 1],
+                system: false,
+            }),
+        },
+    });
+    assert!(
+        replies.iter().any(|m| matches!(
+            m,
+            ServerMessage::Result {
+                outcome: Outcome::Ok(_),
+                ..
+            }
+        )),
+        "{replies:?}"
+    );
+    for t in [6.5, 10.0, 15.0] {
+        until(&mut s, t);
+        let off = with_picture(
+            &mut s,
+            "Fake 1",
+            "fake:1",
+            &format!("{t} s, on the primary"),
+        );
+        if t == 15.0 {
+            // Still paced: on by the display's clock, 5 ms in the ten seconds.
+            assert!(off - was > 0.003, "still paced: {was} then {off}");
+        }
+    }
+    let texts = s.take_outbound();
+    assert!(!format!("{texts:?}").contains("video_clock_lost"));
+    assert_eq!(s.control().engine().state(id(1)), CueState::Running);
 }
 
 /// Flow 7 for a cue whose patch is on a second device that is not the clock device, that
@@ -10171,6 +10932,17 @@ fn routed_show_with(
     on: &[(u128, &str)],
     tweak: impl FnOnce(&mut ControlConfig),
 ) -> OfflineShow {
+    routed_show_args(ws, displays, on, &[], tweak)
+}
+
+/// As [`routed_show_with`], the stage host given `extra` arguments too.
+fn routed_show_args(
+    ws: Workspace,
+    displays: &str,
+    on: &[(u128, &str)],
+    extra: &[&str],
+    tweak: impl FnOnce(&mut ControlConfig),
+) -> OfflineShow {
     let mut c: ControlConfig = config_at(&ws, RATE, BLOCK);
     slow_media_ok(&mut c);
     tweak(&mut c);
@@ -10186,7 +10958,7 @@ fn routed_show_with(
             .set_route_display(ws.id, route_n(n), Some(choice))
             .unwrap();
     }
-    c.stage_host = Some(test_stage_host_on(displays, &[]));
+    c.stage_host = Some(test_stage_host_on(displays, extra));
     let mut s = OfflineShow::new(ws, mixer_config_at(RATE, BLOCK), c).unwrap();
     s.set_settle_timeout(SETTLE);
     s.settle_stages();

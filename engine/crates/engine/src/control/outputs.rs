@@ -504,6 +504,7 @@ impl Outputs {
                 | CommandKind::RampSet { voice, .. }
                 | CommandKind::MoveVoice { voice, .. }
                 | CommandKind::Devamp { voice, .. }
+                | CommandKind::SlipVoice { voice, .. }
                 | CommandKind::EndAt { voice, .. } => self.output_of(*voice),
                 CommandKind::ShapedRamp(r) => self.output_of(r.voice),
                 CommandKind::SetPatchRouting { patch, .. } | CommandKind::SnapPatch { patch } => {
@@ -679,6 +680,9 @@ fn at_rate(kind: &mut CommandKind, from: u32, to: u32) {
                 r.frames = frames(r.frames).max(1);
             }
         }
+        CommandKind::SlipVoice { frames: f, .. } => {
+            *f = i64::try_from(rescale_signed(i128::from(*f), from, to)).unwrap_or(*f);
+        }
         CommandKind::SetPatchRouting { .. }
         | CommandKind::SnapPatch { .. }
         | CommandKind::MoveVoice { .. }
@@ -699,6 +703,7 @@ fn command_voice(kind: &CommandKind) -> Option<VoiceId> {
         | CommandKind::RampSet { voice, .. }
         | CommandKind::MoveVoice { voice, .. }
         | CommandKind::Devamp { voice, .. }
+        | CommandKind::SlipVoice { voice, .. }
         | CommandKind::EndAt { voice, .. }
         | CommandKind::PauseVoice { voice } => Some(*voice),
         CommandKind::ShapedRamp(r) => Some(r.voice),

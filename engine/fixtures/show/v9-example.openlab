@@ -1463,7 +1463,8 @@
                 ],
                 "gangs": []
               },
-              "audio_track": 1
+              "audio_track": 1,
+              "clock": "audio"
             }
           },
           {
@@ -1551,7 +1552,8 @@
                 "crosspoints": [],
                 "gangs": []
               },
-              "audio_track": 0
+              "audio_track": 0,
+              "clock": "video"
             }
           },
           {

@@ -709,6 +709,108 @@ fn a_video_cues_patch_levels_and_audio_track_are_edited_and_checked_on_every_pat
     assert_eq!(ws, before);
 }
 
+/// Flows 2 and 3 of the clock (QLab 5 manual p. 211): a new Video cue follows the video clock;
+/// the audio clock is set by its field, undone, saved and reopened, copied and pasted (as a
+/// paste and as a clipboard paste) unchanged; a file without the key opens on the video clock;
+/// a value that is neither is refused by the field, a client message and a file alike.
+#[test]
+fn a_video_cues_clock_is_set_undone_saved_reopened_and_pasted_and_a_file_without_it_loads_the_default()
+ {
+    let mut ws = ws();
+    let mut history = History::default();
+    assert_eq!(sound_of(&ws, 1).clock, VideoClock::Video, "a new cue");
+    let audio = sound_fields(serde_json::json!({"clock": "audio"}));
+    assert!(history.execute(&mut ws, set(1, audio)).unwrap());
+    assert_eq!(sound_of(&ws, 1).clock, VideoClock::Audio);
+    assert_eq!(sound_of(&ws, 2).clock, VideoClock::Video, "only that cue");
+    assert!(history.undo(&mut ws).unwrap());
+    assert_eq!(sound_of(&ws, 1).clock, VideoClock::Video, "undo");
+    assert!(history.redo(&mut ws).unwrap());
+    assert_eq!(sound_of(&ws, 1).clock, VideoClock::Audio, "redo");
+
+    // Saved as `"clock": "audio"` and reopened.
+    let saved = save_show(&ws).unwrap();
+    assert!(saved.contains("\"clock\": \"audio\""), "{saved}");
+    let reopened = load_show(&saved).unwrap();
+    assert!(reopened.warnings.is_empty(), "{:?}", reopened.warnings);
+    assert_eq!(sound_of(&reopened.workspace, 1).clock, VideoClock::Audio);
+
+    // Copied and pasted, both ways a copy is pasted.
+    let copy = ws.find_cue(cue_id(1)).unwrap().clone();
+    let at = Position {
+        list: list_id(1),
+        parent: None,
+        index: 0,
+    };
+    let mut pasted = copy.clone();
+    pasted.id = cue_id(40);
+    ws.apply(Command::Paste {
+        at: at.clone(),
+        cues: vec![pasted],
+    })
+    .unwrap();
+    assert_eq!(sound_of(&ws, 40).clock, VideoClock::Audio, "paste");
+    let clipboard = Command::PasteClipboard {
+        at: at.clone(),
+        cues: vec![copy],
+        source_dir: None,
+    }
+    .prepare(
+        &ws,
+        &MediaPaths {
+            show_dir: None,
+            style: PathStyle::Posix,
+        },
+        &mut || cue_id(41),
+    )
+    .unwrap();
+    ws.apply(clipboard).unwrap();
+    assert_eq!(
+        sound_of(&ws, 41).clock,
+        VideoClock::Audio,
+        "clipboard paste"
+    );
+
+    // A file that has no key: the video clock, with no warning.
+    let mut doc: serde_json::Value = serde_json::from_str(&saved).unwrap();
+    let kind = doc
+        .pointer_mut("/workspace/cue_lists/0/cues/0/kind")
+        .unwrap();
+    assert_eq!(kind["clock"], "audio");
+    kind.as_object_mut().unwrap().remove("clock");
+    let without = load_show(&doc.to_string()).unwrap();
+    assert!(without.warnings.is_empty(), "{:?}", without.warnings);
+    assert_eq!(sound_of(&without.workspace, 1).clock, VideoClock::Video);
+
+    // Neither clock: refused by the field, in a new cue sent by a client, and in a file.
+    let before = ws.clone();
+    for bad in [
+        serde_json::json!("display"),
+        serde_json::json!(1),
+        serde_json::Value::Null,
+    ] {
+        let r = ws.apply(set(1, sound_fields(serde_json::json!({ "clock": bad }))));
+        assert!(
+            matches!(r, Err(CommandError::InvalidValue(_))),
+            "{bad}: {r:?}"
+        );
+        let mut file = doc.clone();
+        file.pointer_mut("/workspace/cue_lists/0/cues/0/kind")
+            .unwrap()
+            .as_object_mut()
+            .unwrap()
+            .insert("clock".into(), bad.clone());
+        assert!(load_show(&file.to_string()).is_err(), "{bad}: a file");
+        let mut kind = serde_json::to_value(video()).unwrap();
+        kind["clock"] = bad.clone();
+        assert!(
+            serde_json::from_value::<CueKind>(kind).is_err(),
+            "{bad}: a kind a client sends"
+        );
+    }
+    assert_eq!(ws, before);
+}
+
 /// A Video cue's patch counts as a use of it: the patch cannot be removed while the cue names
 /// it, and a cue pasted from a workspace with other patches takes this one's first ("none"
 /// stays none).

@@ -382,6 +382,11 @@ impl Mixer {
                     v.end_at(entry, frames);
                 }
             }
+            CommandKind::SlipVoice { voice, frames } => {
+                if let Some(v) = self.voice_mut(voice) {
+                    v.slip = v.slip.saturating_add(frames);
+                }
+            }
             CommandKind::PauseVoice { voice } => {
                 if let Some(v) = self.voice_mut(voice) {
                     v.pause(t, usize::try_from(dezip).unwrap_or(usize::MAX));

@@ -133,6 +133,7 @@ impl Stage {
             | CommandKind::RampSet { voice, .. }
             | CommandKind::Devamp { voice, .. }
             | CommandKind::EndAt { voice, .. }
+            | CommandKind::SlipVoice { voice, .. }
             | CommandKind::MoveVoice { voice, .. }
             | CommandKind::PauseVoice { voice } => on(*voice, *voice, false),
             CommandKind::ShapedRamp(r) => on(r.voice, r.voice, false),
