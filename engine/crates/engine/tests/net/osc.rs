@@ -5020,3 +5020,83 @@ async fn a_flooding_peers_held_input_is_capped_and_a_connect_is_not_behind_all_o
         flooder.abort();
     }
 }
+
+/// A read dropped from a TCP connection's held input leaves a gap in its byte stream, and what
+/// follows the gap could join what came before it into a message the peer never sent. So the
+/// connection is closed: the input held before the gap is handled, nothing after it is.
+#[tokio::test]
+async fn a_tcp_connection_that_loses_a_held_read_is_closed_and_nothing_after_the_gap_is_carried_out()
+ {
+    let f = fixture_held(test_workspace(), true, |c| {
+        c.max_input_age = Duration::from_secs(3600);
+    })
+    .await;
+    f.control
+        .wait_for("the first snapshot request", |c| c.snapshot_requests() == 1)
+        .await;
+    let start =
+        |n: u8| slip_encode(&encode_message(&msg(&format!("/cue/{n}/start"), vec![])).unwrap());
+    let filler = slip_encode(&encode_message(&msg("/cue/1/name", vec![])).unwrap());
+    let mut tcp = f.tcp().await;
+    // A start, then filler in reads of about 4000 bytes, each waited for, until one is dropped.
+    let mut chunk = start(2);
+    while chunk.len() + filler.len() <= 4000 {
+        chunk.extend_from_slice(&filler);
+    }
+    let mut sent = 0;
+    while f.stats().inputs_dropped == 0 {
+        let before = f.stats().held_inputs;
+        tcp.write(&chunk).await;
+        f.wait_stats("the read to be held or dropped", |s| {
+            s.held_inputs > before || s.inputs_dropped > 0
+        })
+        .await;
+        chunk = filler
+            .iter()
+            .copied()
+            .cycle()
+            .take(filler.len() * (4000 / filler.len()))
+            .collect();
+        sent += 1;
+        assert!(sent < 100, "{:?}", f.stats());
+    }
+    f.control.release();
+    f.wait_stats("the held input to be gone", |s| s.held_inputs == 0)
+        .await;
+    // After the gap: a start the peer sent that must not be carried out.
+    let _ = tcp.try_write_all(&start(3)).await;
+    while tcp.recv().await.is_some() {}
+    let starts: Vec<_> = f
+        .control
+        .seen
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|m| {
+            matches!(
+                m,
+                ClientMessage::Transport {
+                    action: TransportAction::Start { .. },
+                    ..
+                }
+            )
+        })
+        .cloned()
+        .collect();
+    assert_eq!(
+        blank_ids(starts),
+        vec![ClientMessage::Transport {
+            id: RequestId(0),
+            action: TransportAction::Start { cue: id(2) },
+        }]
+    );
+    assert!(
+        f.control
+            .logs
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|l| l.contains("closed a TCP connection from 127.0.0.1")),
+        "the close is logged"
+    );
+}

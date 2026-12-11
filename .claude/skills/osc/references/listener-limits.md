@@ -17,6 +17,7 @@ Constants live in code (`osc/codec.rs`, `osc/dispatch.rs`, `osc/session.rs`, `os
 | SLIP frame | 1 MiB from a peer that may ask; 4 KiB from one that may not yet (passcode set, not connected) | skipped to the next END unbuffered, `oversize_frames` |
 | Bundle nesting / messages per packet / array nesting | 4 / 128 / 4 | packet or message dropped, malformed |
 | Address | 256 bytes, 8 parts, no empty part (one trailing `/` ok) | `bad_address` |
+| Input held for one TCP connection while a doc's copy is not ready | 64 KiB after its first held item (that item may be a whole 1 MiB frame) | the read is dropped (`inputs_dropped`), the connection closed with one log line naming its IP, input held before the gap is handled, nothing after it is decoded |
 | Replies per read, all docs | 1024 | rest dropped, `replies_dropped` |
 | Reply bytes per read, all docs | 2 MiB | rest dropped, `replies_dropped` |
 | Inputs per read, all docs | 1024 | rest not produced, `inputs_capped` |

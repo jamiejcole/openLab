@@ -456,6 +456,7 @@ pub fn start(
         lagged: false,
         held_input: VecDeque::new(),
         held_input_bytes: 0,
+        cut: HashSet::new(),
         held_tap: VecDeque::new(),
         release_due: false,
         inflight: HashSet::new(),
@@ -1243,6 +1244,10 @@ struct Actor {
     /// Input that waits for a copy, in arrival order (see [`Actor::take`]).
     held_input: VecDeque<HeldInput>,
     held_input_bytes: usize,
+    /// TCP connections closed because a read of theirs was dropped while input waited: what
+    /// follows the gap in their byte stream is never decoded (it would join the frames on either
+    /// side of it into one the peer did not send). Until the close is handled in `event`.
+    cut: HashSet<u64>,
     /// Broadcasts for a doc whose copy is not ready (or the list, while ours is out), in order.
     held_tap: VecDeque<Outgoing>,
     /// A request of ours was answered since held work was last looked at.
@@ -1703,6 +1708,11 @@ impl Actor {
     /// Input from the queues: handled now, or held while it may reach a doc whose copy is not
     /// ready (only then is a packet looked at before it is handled).
     fn take(&mut self, event: Event) {
+        if let Event::TcpData { conn, .. } | Event::TcpFrames { conn, .. } = &event
+            && self.cut.contains(conn)
+        {
+            return;
+        }
         if !self.any_pending() && self.held_input.is_empty() {
             return self.event(event);
         }
@@ -1777,6 +1787,7 @@ impl Actor {
                     .sum();
                 if held > 0 && held.saturating_add(bytes) > MAX_HELD_BYTES_PER_PEER {
                     self.listener.inputs_dropped += 1;
+                    self.cut_off(peer);
                     self.publish();
                     return;
                 }
@@ -1792,6 +1803,25 @@ impl Actor {
         } else {
             self.event(event);
         }
+    }
+
+    /// Closes the TCP connection of `peer`, whose read was just dropped: its input held before
+    /// the gap stays and is handled, nothing after it is.
+    fn cut_off(&mut self, peer: Peer) {
+        let Peer::Tcp { conn, ip } = peer else { return };
+        if !self.cut.insert(conn) {
+            return;
+        }
+        if let Some(c) = self.tcp.get(&conn) {
+            c.close.notify_one();
+        }
+        let _ = self.inbox.send(Inbox::Log {
+            level: LogLevel::Warn,
+            message: format!(
+                "OSC server closed a TCP connection from {ip}: it sent more than {} KiB while a workspace was opening, and the rest was dropped",
+                MAX_HELD_BYTES_PER_PEER / 1024
+            ),
+        });
     }
 
     /// Whether a broadcast about `doc` (`None`: the list) must wait for a copy.
@@ -1937,6 +1967,7 @@ impl Actor {
                 self.carry_out(peer, outcome, stale);
             }
             Event::TcpClosed { conn } => {
+                self.cut.remove(&conn);
                 if let Some(connection) = self.tcp.remove(&conn) {
                     self.osc.disconnect(Peer::Tcp {
                         conn,
