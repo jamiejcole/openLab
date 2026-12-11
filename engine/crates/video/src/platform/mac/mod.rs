@@ -305,10 +305,10 @@ impl Platform for Mac {
         }
     }
 
-    fn pace_by(&mut self, displays: &[&str]) {
+    fn pace_by(&mut self, displays: &[&str], drives: bool) {
         // Offscreen there are no links: the frames are drawn as the tests ask.
         if self.windows.is_some() {
-            self.clocks.pace_by(displays);
+            self.clocks.pace_by(displays, drives);
         }
     }
 

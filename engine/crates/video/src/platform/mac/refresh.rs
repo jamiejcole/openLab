@@ -199,13 +199,14 @@ impl DisplayClocks {
         )
     }
 
-    /// Only the links of `displays` (the displays pictures are paced by now) run; the first's
-    /// wakes the main thread at each of its refreshes. Every other link stops.
-    pub fn pace_by(&mut self, displays: &[&str]) {
+    /// Only the links of `displays` (the displays pictures are paced by now) run; with
+    /// `drives`, the first's wakes the main thread at each of its refreshes. Every other link
+    /// stops.
+    pub fn pace_by(&mut self, displays: &[&str], drives: bool) {
         for (id, link) in &mut self.links {
             let Some(link) = link else { continue };
             match displays.iter().position(|d| d == id) {
-                Some(i) => link.shared.drive.store(i == 0, Ordering::Release),
+                Some(i) => link.shared.drive.store(drives && i == 0, Ordering::Release),
                 None => link.stop(),
             }
         }
@@ -400,18 +401,23 @@ mod tests {
     }
 
     /// A read never sees one refresh's video time with another's host time, however the
-    /// callback's writes fall against it.
+    /// callback's writes fall against it. The writer runs until the reader has seen enough
+    /// whole reads, so a reader the system leaves waiting still gets its reads.
     #[test]
     fn a_refresh_is_read_whole_while_it_is_written() {
         let shared: &'static Shared = Box::leak(Box::new(Shared::new(|| {})));
         assert!(shared.load().is_some_and(|(t, _)| t.is_nan()));
+        let stop: &'static AtomicBool = Box::leak(Box::new(AtomicBool::new(false)));
         let writer = std::thread::spawn(move || {
-            for i in 1..200_000u64 {
+            let mut i = 0u64;
+            while !stop.load(Ordering::Relaxed) {
+                i += 1;
                 shared.publish(i as f64, i);
             }
+            i
         });
         let mut whole = 0;
-        while !writer.is_finished() {
+        while whole < 10_000 {
             if let Some((time, host)) = shared.load()
                 && time.is_finite()
             {
@@ -419,9 +425,9 @@ mod tests {
                 whole += 1;
             }
         }
-        writer.join().unwrap();
-        assert!(whole > 0);
-        assert_eq!(shared.load(), Some((199_999.0, 199_999)));
+        stop.store(true, Ordering::Relaxed);
+        let last = writer.join().unwrap();
+        assert_eq!(shared.load(), Some((last as f64, last)));
     }
 
     static WOKEN: AtomicU32 = AtomicU32::new(0);
@@ -456,7 +462,7 @@ mod tests {
         // The refresh a frame drawn now is shown at: ahead of now, by a few refreshes at most.
         assert!((-0.05..0.1).contains(&lead), "{lead}");
         assert!(!clocks.driving(), "read, not yet driving");
-        clocks.pace_by(&["main"]);
+        clocks.pace_by(&["main"], true);
         assert!(clocks.driving());
         let from = WOKEN.load(Ordering::Relaxed);
         std::thread::sleep(Duration::from_millis(200));
@@ -468,7 +474,7 @@ mod tests {
         // About one wake a refresh: 200 ms at 24 to 240 Hz.
         assert!((3..=60).contains(&woke), "{woke} wakes in 200 ms");
         // Nothing paced by it: stopped, and no more wakes.
-        clocks.pace_by(&[]);
+        clocks.pace_by(&[], false);
         assert!(!clocks.driving());
         let link = clocks.links.get("main").and_then(Option::as_ref).unwrap();
         assert!(link.started.is_none() && !link.link.is_running());
