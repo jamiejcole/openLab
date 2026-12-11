@@ -108,7 +108,8 @@ final class SettingsImportSheet: NSObject, NSTableViewDataSource, NSTableViewDel
 
         var views: [NSView] = [title, hint, scroll]
         if !warnings.isEmpty {
-            let warn = NSTextField(wrappingLabelWithString: loc("settings.transfer.warnTitle") + "\n" + warnings.joined(separator: "\n"))
+            let warn = NSTextField(
+                wrappingLabelWithString: loc("settings.transfer.warnTitle") + "\n" + warnings.joined(separator: "\n"))
             warn.font = .systemFont(ofSize: 11)
             warn.textColor = .systemOrange
             warn.maximumNumberOfLines = 6

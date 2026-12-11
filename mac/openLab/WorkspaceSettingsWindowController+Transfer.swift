@@ -82,7 +82,9 @@ extension WorkspaceSettingsWindowController {
             none.isEnabled = false
             menu.addItem(none)
         }
-        for other in others { add(String(format: loc("settings.transfer.workspaceItem"), other.name), .workspace(other)) }
+        for other in others {
+            add(String(format: loc("settings.transfer.workspaceItem"), other.name), .workspace(other))
+        }
         menu.addItem(.separator())
         add(loc("settings.transfer.fromDefaults"), .defaults)
         return menu
@@ -385,7 +387,7 @@ final class PatchDropView: NSView {
         } else {
             let urls =
                 (pasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true])
-                as? [URL]) ?? []
+                    as? [URL]) ?? []
             guard let url = urls.first(where: { $0.pathExtension == SettingsFile.patchExtension }) else {
                 return false
             }

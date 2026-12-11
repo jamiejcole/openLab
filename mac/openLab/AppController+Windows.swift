@@ -37,7 +37,9 @@ extension AppController {
             }
             wc.otherWorkspaces = { [weak self, weak wc] in
                 guard let self else { return [] }
-                return self.allWindows.filter { $0 !== wc }.map { SettingsSource(name: $0.workspaceName, store: $0.store) }
+                return self.allWindows.filter { $0 !== wc }.map {
+                    SettingsSource(name: $0.workspaceName, store: $0.store)
+                }
             }
             controllers[ObjectIdentifier(store)] = wc
             // The edited dot follows the store's own document state: the engine's workspace list can

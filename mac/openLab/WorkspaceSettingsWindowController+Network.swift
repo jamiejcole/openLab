@@ -31,9 +31,10 @@ extension WorkspaceSettingsWindowController {
         networkGrid.columnSpacing = 6
         // Each cell is centred on its row, so the remove button sits on the fields' middle.
         networkGrid.yPlacement = .center
-        for (c, width) in [Self.networkNameMin, 64, Self.networkInterfaceWidth, Self.networkHostMin, 52, 24 + Self.gripWidth + 2]
-            .enumerated()
-        {
+        for (c, width) in [
+            Self.networkNameMin, 64, Self.networkInterfaceWidth, Self.networkHostMin, 52, 24 + Self.gripWidth + 2,
+        ]
+        .enumerated() {
             networkGrid.column(at: c).width = width
         }
 
@@ -97,7 +98,8 @@ extension WorkspaceSettingsWindowController {
     /// whole at the least window.
     func fitNetworkColumns() {
         guard let scroll = networkScroll else { return }
-        let room = scroll.contentView.bounds.width - 16 - (52 + 64 + 24 + Self.gripWidth + 2) - 5 * networkGrid.columnSpacing
+        let room =
+            scroll.contentView.bounds.width - 16 - (52 + 64 + 24 + Self.gripWidth + 2) - 5 * networkGrid.columnSpacing
         let interface = min(
             Self.networkInterfaceMost,
             max(Self.networkInterfaceWidth, (room - Self.networkNameMin - Self.networkHostMin).rounded(.down)))

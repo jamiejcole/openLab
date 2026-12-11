@@ -294,7 +294,11 @@ struct SettingsFile: Equatable {
             case "panic_duration": keepNumber(key, value, 0...60)
             case "min_go_interval": keepNumber(key, value, 0...10)
             case "auto_number_increment":
-                if let d = Self.finite(value, in: 0...1_000_000), d > 0 { settings[key] = .double(d) } else { drop(key) }
+                if let d = Self.finite(value, in: 0...1_000_000), d > 0 {
+                    settings[key] = .double(d)
+                } else {
+                    drop(key)
+                }
             case "output_max_db": keepNumber(key, value, VolumeLimits.maxRange)
             case "output_min_db": keepNumber(key, value, VolumeLimits.minRange)
             case "new_cues_auto_load", "auto_number_new_cues", "lock_playhead", "go_needs_key_up",
@@ -485,7 +489,8 @@ struct SettingsFile: Equatable {
     /// Whether `colour` is `#` and six hex digits, as a route's guide colour is stored.
     static func isGuideColour(_ colour: String) -> Bool {
         let u = Array(colour.utf8)
-        return u.count == 7 && u[0] == 0x23 && u.dropFirst().allSatisfy { ($0 >= 0x30 && $0 <= 0x39) || ($0 | 0x20 >= 0x61 && $0 | 0x20 <= 0x66) }
+        return u.count == 7 && u[0] == 0x23
+            && u.dropFirst().allSatisfy { ($0 >= 0x30 && $0 <= 0x39) || ($0 | 0x20 >= 0x61 && $0 | 0x20 <= 0x66) }
     }
 
     /// One route as the show file holds it, or nil when a value is out of its range (the engine
@@ -494,7 +499,9 @@ struct SettingsFile: Equatable {
         guard name(route["name"]) != nil, whole(route["width"], 1...maxRoutePixels) != nil,
             whole(route["height"], 1...maxRoutePixels) != nil
         else { return false }
-        if let r = route["rotation"], whole(r, 0...270).map({ [0, 90, 180, 270].contains($0) }) != true { return false }
+        if let r = route["rotation"], whole(r, 0...270).map({ [0, 90, 180, 270].contains($0) }) != true {
+            return false
+        }
         if let s = route["scaling"], s.stringValue.map(scalings.contains) != true { return false }
         if let w = route["warp"], w.stringValue.map(warpKinds.contains) != true { return false }
         if let b = route["rear_projection"], case .bool = b {} else if route["rear_projection"] != nil { return false }
@@ -553,7 +560,8 @@ struct SettingsFile: Equatable {
                     guard good.count < Self.maxRegions, let rid = Self.name(region["id"]), !rid.isEmpty,
                         regionIds.insert(rid).inserted,
                         let x = Self.whole(region["x"], 0...width), let y = Self.whole(region["y"], 0...height),
-                        let w = Self.whole(region["width"], 1...width), let h = Self.whole(region["height"], 1...height),
+                        let w = Self.whole(region["width"], 1...width),
+                        let h = Self.whole(region["height"], 1...height),
                         x + w <= width, y + h <= height
                     else {
                         drop("stages[\(i)].regions[\(r)]")
@@ -577,7 +585,10 @@ struct SettingsFile: Equatable {
     }
 
     private static func stageValuesOK(_ stage: JSONValue) -> Bool {
-        if stage["keep_black"] != nil, case .bool? = stage["keep_black"] {} else if stage["keep_black"] != nil { return false }
+        if stage["keep_black"] != nil, case .bool? = stage["keep_black"] {
+        } else if stage["keep_black"] != nil {
+            return false
+        }
         if let l = stage["layer"], whole(l, 0...1000) == nil { return false }
         if let g = stage["blend_gamma"], finite(g, in: 0.1...5) == nil { return false }
         return true

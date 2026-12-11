@@ -147,7 +147,9 @@ extension WorkspaceSettingsModel {
         func differs(_ key: String, _ fallback: JSONValue) -> Bool {
             new[key] != nil && (new[key] ?? fallback) != (old[key] ?? fallback)
         }
-        if differs("name", .null), let v = new["name"] { out.append(.setRoute(rid, .object(["type": .string("name"), "value": v]))) }
+        if differs("name", .null), let v = new["name"] {
+            out.append(.setRoute(rid, .object(["type": .string("name"), "value": v])))
+        }
         if differs("width", .null) || differs("height", .null), let w = new["width"], let h = new["height"] {
             out.append(.setRoute(rid, .object(["type": .string("size"), "width": w, "height": h])))
         }
@@ -177,7 +179,9 @@ extension WorkspaceSettingsModel {
         func differs(_ key: String, _ fallback: JSONValue) -> Bool {
             new[key] != nil && (new[key] ?? fallback) != (old[key] ?? fallback)
         }
-        if differs("name", .null), let v = new["name"] { out.append(.setStage(sid, .object(["type": .string("name"), "value": v]))) }
+        if differs("name", .null), let v = new["name"] {
+            out.append(.setStage(sid, .object(["type": .string("name"), "value": v])))
+        }
         if differs("keep_black", .bool(true)), let v = new["keep_black"] {
             out.append(.setStage(sid, .object(["type": .string("keep_black"), "value": v])))
         }
@@ -188,7 +192,8 @@ extension WorkspaceSettingsModel {
             out.append(.setStage(sid, .object(["type": .string("blend_gamma"), "value": v])))
         }
         // The size and the regions go together, the regions exactly as the file has them.
-        if differs("width", .null) || differs("height", .null) || (new["regions"] ?? .array([])) != (old["regions"] ?? .array([])),
+        if differs("width", .null) || differs("height", .null)
+            || (new["regions"] ?? .array([])) != (old["regions"] ?? .array([])),
             let w = new["width"], let h = new["height"]
         {
             out.append(
@@ -222,7 +227,8 @@ extension WorkspaceSettingsModel {
         if let stages = file.stages {
             // A region id is unique in the workspace: a stage added here takes new ones for any the
             // workspace already has.
-            var taken = Set(model.stages.flatMap { $0.raw["regions"]?.arrayValue ?? [] }.compactMap { $0["id"]?.stringValue })
+            var taken = Set(
+                model.stages.flatMap { $0.raw["regions"]?.arrayValue ?? [] }.compactMap { $0["id"]?.stringValue })
             let existing = Set(model.stages.map(\.id.raw))
             let given: [JSONValue] = stages.map { stage in
                 guard let id = stage["id"]?.stringValue, !existing.contains(id) else { return stage }
@@ -255,7 +261,9 @@ extension WorkspaceSettingsModel {
         let wanted = OscAccessTable(settings: .object(["osc_access": access]))
         var out: [Command] = [.setOscRights(nil, wanted.noPasscode)]
         for row in now.rows { out.append(.removeOscPasscode(row.passcode)) }
-        for (i, row) in wanted.rows.enumerated() { out.append(.addOscPasscode(row.passcode, rights: row.rights, at: i)) }
+        for (i, row) in wanted.rows.enumerated() {
+            out.append(.addOscPasscode(row.passcode, rights: row.rights, at: i))
+        }
         return out
     }
 

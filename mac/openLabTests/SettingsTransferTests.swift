@@ -85,7 +85,9 @@ extension WorkspaceSettingsTests {
     }
 
     /// Exports `from`, then imports only `group` of it into `into` through the checklist.
-    private func importOnly(_ group: SettingsGroup, from wcA: WorkspaceWindowController, into wcB: WorkspaceWindowController)
+    private func importOnly(
+        _ group: SettingsGroup, from wcA: WorkspaceWindowController, into wcB: WorkspaceWindowController
+    )
         async throws
     {
         let url = try await export(wcA)
@@ -140,7 +142,9 @@ extension WorkspaceSettingsTests {
         let (b, wcB) = try await newWorkspace()
         await set(a, "panic_duration", 7)
         await set(a, "min_go_interval", 2)
-        guard case .success = await a.store.send(command: .setNetworkPatch(a.store.model!.networkPatches[0].id, "name", .string("Console")))
+        guard
+            case .success = await a.store.send(
+                command: .setNetworkPatch(a.store.model!.networkPatches[0].id, "name", .string("Console")))
         else { return XCTFail("rename") }
         let url = try await export(wcA)
         let sc = wcB.settingsWindow
@@ -167,7 +171,9 @@ extension WorkspaceSettingsTests {
         let (a, wcA) = try await newWorkspace()
         let (b, wcB) = try await newWorkspace()
         await set(a, "panic_duration", 7)
-        guard case .success = await a.store.send(command: .setNetworkPatch(a.store.model!.networkPatches[0].id, "name", .string("Console")))
+        guard
+            case .success = await a.store.send(
+                command: .setNetworkPatch(a.store.model!.networkPatches[0].id, "name", .string("Console")))
         else { return XCTFail("rename") }
         let url = try await export(wcA)
         let sc = wcB.settingsWindow
@@ -202,7 +208,8 @@ extension WorkspaceSettingsTests {
         let sc = wcB.settingsWindow
         sc.otherWorkspaces = wcB.otherWorkspaces
         let titles = sc.importMenu().items.map(\.title)
-        XCTAssertTrue(titles.contains(String(format: loc("settings.transfer.workspaceItem"), "Main Stage")), "\(titles)")
+        XCTAssertTrue(
+            titles.contains(String(format: loc("settings.transfer.workspaceItem"), "Main Stage")), "\(titles)")
         let before = a.store.model?.settings
         await sc.beginImport(.workspace(SettingsSource(name: "Main Stage", store: wcA.store))).value
         let sheet = try XCTUnwrap(sc.importSheet)
@@ -217,7 +224,9 @@ extension WorkspaceSettingsTests {
         let (rig, wc) = try await newWorkspace()
         let sc = wc.settingsWindow
         await set(rig, "panic_duration", 9)
-        guard case .success = await rig.store.send(command: .setSwitch(.lockPlayhead, false)) else { return XCTFail("switch") }
+        guard case .success = await rig.store.send(command: .setSwitch(.lockPlayhead, false)) else {
+            return XCTFail("switch")
+        }
         guard case .success = await rig.store.send(command: .setWorkspaceNumber("output_max_db", 6)) else {
             return XCTFail("limit")
         }
@@ -236,7 +245,9 @@ extension WorkspaceSettingsTests {
         let (a, wcA) = try await newWorkspace()
         let (b, wcB) = try await newWorkspace()
         await set(a, "panic_duration", 7)
-        guard case .success = await a.store.send(command: .setNetworkPatch(a.store.model!.networkPatches[0].id, "name", .string("Console")))
+        guard
+            case .success = await a.store.send(
+                command: .setNetworkPatch(a.store.model!.networkPatches[0].id, "name", .string("Console")))
         else { return XCTFail("rename") }
         let url = try await export(wcA)
         let sc = wcB.settingsWindow
@@ -273,9 +284,10 @@ extension WorkspaceSettingsTests {
         try Data(#"{"openlab_settings": 1, "settings": {"panic_duration": 999, "min_go_interval": 3}}"#.utf8)
             .write(to: url)
         let sheet = try await importFile(url, into: sc)
-        XCTAssertTrue(sheet.window.contentView?.subviews.flatMap(\.subviews).contains {
-            ($0 as? NSTextField)?.stringValue.contains("panic_duration") == true
-        } == true, "the warning names the value")
+        XCTAssertTrue(
+            sheet.window.contentView?.subviews.flatMap(\.subviews).contains {
+                ($0 as? NSTextField)?.stringValue.contains("panic_duration") == true
+            } == true, "the warning names the value")
         sheet.setAll(true)
         sheet.importButton.performClick(nil)
         await sc.edits.answered()
@@ -305,7 +317,8 @@ extension WorkspaceSettingsTests {
         // The exporting Mac had its patch on a device this one lacks.
         let url = tempURL("far.openlabsettings")
         let file = SettingsFile.of(
-            try XCTUnwrap(a.store.model), mappings: [patch.raw: PatchMapping(device: "Studio Interface 99", channels: [0, 1])])
+            try XCTUnwrap(a.store.model),
+            mappings: [patch.raw: PatchMapping(device: "Studio Interface 99", channels: [0, 1])])
         try file.encoded().write(to: url)
         let sc = wcB.settingsWindow
         let sheet = try await importFile(url, into: sc)
@@ -322,12 +335,15 @@ extension WorkspaceSettingsTests {
         await sc.model.refresh()
         let row = try XCTUnwrap(sc.model.patchRows.first { $0.id == patch })
         XCTAssertEqual(row.mapping?.device, "Studio Interface 99")
-        XCTAssertEqual(sc.model.problem(of: row), .deviceMissing("Studio Interface 99"), "unavailable, never another device")
+        XCTAssertEqual(
+            sc.model.problem(of: row), .deviceMissing("Studio Interface 99"), "unavailable, never another device")
         XCTAssertEqual(sc.model.message, String(format: loc("settings.transfer.unavailable"), 1))
         _ = (a, b)
     }
 
-    func testAPatchRowDraggedToAFolderIsAFileAndDroppedOnAnotherWorkspacesPageAddsItTwiceWithDistinctNames() async throws {
+    func testAPatchRowDraggedToAFolderIsAFileAndDroppedOnAnotherWorkspacesPageAddsItTwiceWithDistinctNames()
+        async throws
+    {
         let (a, wcA) = try await newWorkspace()
         let (b, wcB) = try await newWorkspace()
         let scA = wcA.settingsWindow
@@ -405,7 +421,8 @@ extension WorkspaceSettingsTests {
         let sc = wcB.settingsWindow
         sc.tabs.selectTabViewItem(withIdentifier: "audio")
         await assertEventually("rows drawn") { !sc.patchEditButtons.isEmpty }
-        let grip = try XCTUnwrap(descendants(of: wcA.settingsWindow.patchGrid).first ?? descendants(of: sc.patchGrid).first)
+        let grip = try XCTUnwrap(
+            descendants(of: wcA.settingsWindow.patchGrid).first ?? descendants(of: sc.patchGrid).first)
         let board = NSPasteboard(name: NSPasteboard.Name("openlab-test-" + UUID().uuidString))
         board.clearContents()
         board.writeObjects([try XCTUnwrap(grip.pasteboardItem())])
@@ -460,7 +477,8 @@ extension WorkspaceSettingsTests {
             for button in [sheet.importButton, sheet.cancelButton] {
                 XCTAssertTrue(bounds.contains(button.convert(button.bounds, to: sheet.window.contentView)))
             }
-            XCTAssertGreaterThanOrEqual(sheet.table.frame.height, CGFloat(sheet.groups.count) * sheet.table.rowHeight - 1)
+            XCTAssertGreaterThanOrEqual(
+                sheet.table.frame.height, CGFloat(sheet.groups.count) * sheet.table.rowHeight - 1)
         }
     }
 
@@ -474,9 +492,13 @@ extension WorkspaceSettingsTests {
         return e
     }
 
-    private func routeNames(_ rig: Rig) -> [String] { (rig.store.model?.routes ?? []).map { $0.raw["name"]?.stringValue ?? "" } }
+    private func routeNames(_ rig: Rig) -> [String] {
+        (rig.store.model?.routes ?? []).map { $0.raw["name"]?.stringValue ?? "" }
+    }
 
-    private func stageNames(_ rig: Rig) -> [String] { (rig.store.model?.stages ?? []).map { $0.raw["name"]?.stringValue ?? "" } }
+    private func stageNames(_ rig: Rig) -> [String] {
+        (rig.store.model?.stages ?? []).map { $0.raw["name"]?.stringValue ?? "" }
+    }
 
     private func uuid() -> String { UUID().uuidString.lowercased() }
 
@@ -498,18 +520,24 @@ extension WorkspaceSettingsTests {
             guard case .success = await a.store.send(command: command) else { return XCTFail(what) }
         }
         if a.store.model?.routes.count == 1 {
-            await ok(.addRoute(id: ModelID(uuid()), name: "Output 2", width: 1280, height: 720, index: 1), "second route")
+            await ok(
+                .addRoute(id: ModelID(uuid()), name: "Output 2", width: 1280, height: 720, index: 1), "second route")
         }
         let first = try XCTUnwrap(a.store.model?.routes.first?.id)
         let second = try XCTUnwrap(a.store.model?.routes.last?.id)
         let stage = try XCTUnwrap(a.store.model?.stages.first?.id)
         for (route, display) in [(first, "V1"), (second, "V2")] {
-            guard case .success = await a.store.setRouteDisplay(route, display: display) else { return XCTFail("display") }
+            guard case .success = await a.store.setRouteDisplay(route, display: display) else {
+                return XCTFail("display")
+            }
         }
         await ok(.setRoute(second, .object(["type": .string("name"), "value": .string("Back wall")])), "rename")
         await ok(.setRoute(second, .object(["type": .string("rotation"), "value": .int(90)])), "turn")
         await ok(.setStage(stage, .object(["type": .string("name"), "value": .string("Main stage")])), "stage name")
-        await ok(.addStage(id: ModelID(uuid()), name: "Side", width: 1280, height: 720, index: 1, route: second, region: ModelID(uuid())), "add stage")
+        await ok(
+            .addStage(
+                id: ModelID(uuid()), name: "Side", width: 1280, height: 720, index: 1, route: second,
+                region: ModelID(uuid())), "add stage")
         let url = try await export(wcA, as: "Video.openlabsettings")
         let text = try String(contentsOf: url, encoding: .utf8)
         let json = try XCTUnwrap(JSONValue.parse(text))
@@ -573,16 +601,27 @@ extension WorkspaceSettingsTests {
             ])
         }
         let stages: [JSONValue] = [
-            .object(["id": .string(uuid()), "name": .string("Fine"), "width": .int(800), "height": .int(600), "regions": .array(regions)]),
+            .object([
+                "id": .string(uuid()), "name": .string("Fine"), "width": .int(800), "height": .int(600),
+                "regions": .array(regions),
+            ]),
             .object(["id": .string(uuid()), "name": .string("Huge"), "width": .int(20000), "height": .int(600)]),
         ]
         let body: JSONValue = .object([
-            "openlab_settings": .int(1), "settings": .object([:]), "routes": .array(routes + [
-                .object(["id": .string(uuid()), "name": .string("Wide"), "width": .int(40000), "height": .int(100)]),
-                .object(["id": .string(uuid()), "name": .string("Turned"), "width": .int(100), "height": .int(100), "rotation": .int(45)]),
-            ]),
+            "openlab_settings": .int(1), "settings": .object([:]),
+            "routes": .array(
+                routes + [
+                    .object(["id": .string(uuid()), "name": .string("Wide"), "width": .int(40000), "height": .int(100)]
+                    ),
+                    .object([
+                        "id": .string(uuid()), "name": .string("Turned"), "width": .int(100), "height": .int(100),
+                        "rotation": .int(45),
+                    ]),
+                ]),
             "stages": .array(stages),
-            "route_displays": .object([goodId: .object(["display": .string("x"), "name": .string(""), "width": .int(10), "height": .int(10)])]),
+            "route_displays": .object([
+                goodId: .object(["display": .string("x"), "name": .string(""), "width": .int(10), "height": .int(10)])
+            ]),
         ])
         try JSONEncoder().encode(body).write(to: bad)
         guard case .success(let file) = SettingsFile.read(try Data(contentsOf: bad)) else { return XCTFail("read") }
@@ -593,7 +632,10 @@ extension WorkspaceSettingsTests {
         XCTAssertFalse(kept.contains { $0["width"]?.doubleValue == 5000 }, "a region outside its stage is dropped")
         XCTAssertEqual(kept.filter { $0["route"] == nil }.count, 1, "a route the file lacks is cleared")
         XCTAssertTrue(file.routeDisplays.isEmpty, "a display choice that is not one is not taken")
-        XCTAssertTrue(file.warnings.contains { $0.contains("rotation") || $0.contains("routes[70]") || $0.contains("routes[71]") }, "\(file.warnings)")
+        XCTAssertTrue(
+            file.warnings.contains {
+                $0.contains("rotation") || $0.contains("routes[70]") || $0.contains("routes[71]")
+            }, "\(file.warnings)")
         // What did come in is accepted by the engine as it is, whole or not at all.
         let sheet2 = try await importFile(bad, into: sc)
         sheet2.toggle(row: try XCTUnwrap(sheet2.groups.firstIndex(of: .video)))
@@ -657,7 +699,9 @@ extension WorkspaceSettingsTests {
         let dropped = try XCTUnwrap(b.store.model?.stages.last?.raw["regions"]?.arrayValue)
         XCTAssertFalse(dropped.isEmpty)
         XCTAssertTrue(dropped.allSatisfy { $0["route"] == nil })
-        let ids = (b.store.model?.stages ?? []).flatMap { $0.raw["regions"]?.arrayValue ?? [] }.compactMap { $0["id"]?.stringValue }
+        let ids = (b.store.model?.stages ?? []).flatMap { $0.raw["regions"]?.arrayValue ?? [] }.compactMap {
+            $0["id"]?.stringValue
+        }
         XCTAssertEqual(Set(ids).count, ids.count, "region ids stay unique")
         XCTAssertEqual(stageNames(a).count, 1)
         // Each page takes only its own kind, and Show Mode refuses the drop.
