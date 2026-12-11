@@ -234,6 +234,35 @@ final class SettingsOscControlsTests: XCTestCase {
         XCTAssertNil(sc.model.oscControl(.go))
     }
 
+    /// A wait is on, the operator enters Show Mode and at once leaves it: the "on" held back while the
+    /// wait ends is not sent after the "off", so the engine and the window end in Edit Mode.
+    func testAWaitIsOnTheOperatorEntersAndAtOnceLeavesShowModeAndEndsInEditMode() async throws {
+        let rig = try await Rig.open("Demo", on: engine)
+        let wc = WorkspaceWindowController(store: rig.store)
+        await wc.showSettings().value
+        let sc = wc.settingsWindow
+        addTeardownBlock { @MainActor in
+            sc.close()
+            wc.close()
+        }
+        sc.show(page: .osc)
+        try await commit(String(port), in: sc.oscPortField, sc)
+        sc.show(page: .oscControls)
+        try capture(.go, sc).performClick(nil)
+        await assertEventually("the engine waits") { rig.store.document?.oscCapture != nil }
+        let entering = rig.store.setShowMode(true)
+        // Let the entering send reach its wait for the capture to end, then leave.
+        for _ in 0..<5 { await Task.yield() }
+        let leaving = rig.store.setShowMode(false)
+        _ = await entering.value
+        _ = await leaving.value
+        await rig.sync()
+        try await rig.advance(0.1)
+        await assertEventually("the engine is in Edit Mode") { rig.store.document?.showMode == false }
+        XCTAssertFalse(rig.store.showMode)
+        XCTAssertFalse(wc.isShowMode, "the window is in Edit Mode")
+    }
+
     /// Checklist 4: the address of another action is refused naming that action; the first keeps it.
     func testAnAddressAnotherActionHasIsRefusedNamingThatAction() async throws {
         let (_, sc) = try await open()

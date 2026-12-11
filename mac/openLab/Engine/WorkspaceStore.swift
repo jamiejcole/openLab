@@ -427,13 +427,15 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
     private func sendShowMode() async -> Result<OkBody, EngineError> {
         let on = showMode
         showModeUnsent = true
-        // A capture wait would take the next message a console sends for the show. The engine ends it
-        // as Show Mode begins, but its OSC side learns that a moment later; ended first, it is gone
-        // from the OSC side before the show runs.
+        // A capture wait would take the next message a console sends for the show: the app asks for
+        // the wait to end before it enters Show Mode.
         if on, oscCaptureAsked || document?.oscCapture != nil {
             if case .failure(let e) = await setOscCapture(false) {
                 engineLog.error("The OSC capture wait was not ended: \(String(describing: e), privacy: .public)")
             }
+            // The operator left Show Mode while the wait was ending: that newer choice sent its own
+            // "off", and this stale "on" must not land after it.
+            guard showMode else { return .success(OkBody(revision: nil, data: nil)) }
         }
         let result = await client.send { .request(id: $0, .setShowMode(on: on)) }
         // A newer choice made meanwhile owns the flag.
