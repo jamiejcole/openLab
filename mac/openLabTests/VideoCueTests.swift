@@ -821,8 +821,8 @@ final class VideoCueTests: XCTestCase {
         let copy = engine.folder.appendingPathComponent("reopened-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.copyItem(at: folder, to: copy)
         app.closeAllWindows()
-        guard case .success(let opened) = await app.session.open(path: copy.appendingPathComponent("Video.openlab").path)
-        else { return XCTFail("reopen") }
+        let reopenPath = copy.appendingPathComponent("Video.openlab").path
+        guard case .success(let opened) = await app.session.open(path: reopenPath) else { return XCTFail("reopen") }
         doc = opened
         try await windowUp()
         v = try await ioTab(Self.movie)
