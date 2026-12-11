@@ -98,7 +98,7 @@ struct SaveTarget: Equatable {
     static func markShowFolder(_ folder: URL, icon: CGImage) {
         let image = NSImage(cgImage: icon, size: NSSize(width: icon.width / 2, height: icon.height / 2))
         if !NSWorkspace.shared.setIcon(image, forFile: folder.path, options: []) {
-            Logger(subsystem: "dev.openlab.openLab", category: "save").notice(
+            Logger(subsystem: Bundle.main.bundleIdentifier ?? "openLab", category: "save").notice(
                 "the show folder's icon was not set: \(folder.path, privacy: .private)")
         }
     }
