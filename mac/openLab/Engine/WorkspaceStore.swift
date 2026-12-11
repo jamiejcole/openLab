@@ -89,6 +89,9 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
     let mediaCopied = PassthroughSubject<MediaCopyReport, Never>()
     /// The address of each OSC message a capture wait took (`setOscCapture`).
     let oscCaptured = PassthroughSubject<String, Never>()
+    /// The last `setOscCapture` asked for a wait: ended before Show Mode is entered, even when the
+    /// engine's `document` saying it began has not come yet.
+    private var oscCaptureAsked = false
     /// Workspace-level notices in force (replaced by each `warnings` message).
     @Published private(set) var warnings: [WireWarning] = []
     /// Notices the app raises itself for this workspace (a key-map key that took a menu command's
@@ -417,12 +420,21 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
     /// comes in `oscCaptured`, and the wait ends there.
     @discardableResult
     func setOscCapture(_ on: Bool) async -> Result<OkBody, EngineError> {
-        await client.send { .request(id: $0, .setOscCapture(on: on)) }
+        oscCaptureAsked = on
+        return await client.send { .request(id: $0, .setOscCapture(on: on)) }
     }
 
     private func sendShowMode() async -> Result<OkBody, EngineError> {
         let on = showMode
         showModeUnsent = true
+        // A capture wait would take the next message a console sends for the show. The engine ends it
+        // as Show Mode begins, but its OSC side learns that a moment later; ended first, it is gone
+        // from the OSC side before the show runs.
+        if on, oscCaptureAsked || document?.oscCapture != nil {
+            if case .failure(let e) = await setOscCapture(false) {
+                engineLog.error("The OSC capture wait was not ended: \(String(describing: e), privacy: .public)")
+            }
+        }
         let result = await client.send { .request(id: $0, .setShowMode(on: on)) }
         // A newer choice made meanwhile owns the flag.
         guard showMode == on else { return result }
@@ -594,6 +606,7 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
             setCopying([], onDemand: false)
             mediaCopied.send(report)
         case .oscCaptured(let address):
+            oscCaptureAsked = false
             oscCaptured.send(address)
         case .result, .error, .appWelcome, .workspaces, .unknown, .waveformPartial:
             // These belong to the client or session.

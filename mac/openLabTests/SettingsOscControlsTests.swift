@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+import Combine
 import Darwin
 import XCTest
 
@@ -193,6 +194,44 @@ final class SettingsOscControlsTests: XCTestCase {
         sc.show(page: .oscControls)
         XCTAssertEqual(panic.stringValue, "/btn/7", "after leaving the page the field is unchanged")
         XCTAssertEqual(sc.model.oscControl(.panicAll), "/btn/7")
+    }
+
+    /// A capture wait is on and the operator enters Show Mode, then a console sends GO: the GO fires
+    /// and the field is unchanged. The app ends the wait before it enters Show Mode, so the engine's
+    /// OSC side has dropped the wait before the show runs.
+    func testAWaitIsOnTheOperatorEntersShowModeThenAnOscGoFiresAndTheFieldIsUnchanged() async throws {
+        let rig = try await Rig.open("Demo", on: engine)
+        let wc = WorkspaceWindowController(store: rig.store)
+        await wc.showSettings().value
+        let sc = wc.settingsWindow
+        addTeardownBlock { @MainActor in
+            sc.close()
+            wc.close()
+        }
+        sc.show(page: .osc)
+        try await commit(String(port), in: sc.oscPortField, sc)
+        sc.show(page: .oscControls)
+        let go = try field(.go, sc)
+        let button = try capture(.go, sc)
+        let client = try XCTUnwrap(OscTcpClient(port: port))
+        button.performClick(nil)
+        await assertEventually("the engine waits") { rig.store.document?.oscCapture != nil }
+        // Whether the engine had the wait ended while still in Edit Mode.
+        var endedFirst = false
+        let watch = rig.store.$document.sink { doc in
+            if let doc, doc.oscCapture == nil, !doc.showMode { endedFirst = true }
+        }
+        defer { watch.cancel() }
+        await wc.requestShowMode(true)
+        await assertEventually("the engine is in Show Mode") {
+            try? await rig.advance(0.02)
+            return rig.store.document?.showMode == true
+        }
+        XCTAssertTrue(endedFirst, "the wait ended before Show Mode began")
+        XCTAssertEqual(button.state, .off)
+        await assertFiresGo("/go", client, rig, "the GO fired")
+        XCTAssertEqual(go.stringValue, "", "the field is unchanged")
+        XCTAssertNil(sc.model.oscControl(.go))
     }
 
     /// Checklist 4: the address of another action is refused naming that action; the first keeps it.
