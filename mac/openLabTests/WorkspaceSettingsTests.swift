@@ -2754,7 +2754,23 @@ final class WorkspaceSettingsTests: XCTestCase {
                 "the category list shows every category")
             XCTAssertTrue(window.contentView?.bounds.contains(list.convert(list.bounds, to: nil)) == true)
             if !sc.pageBar.isHidden { assertNothingClippedOrOverlapping(in: sc.pageBar, "the page bar") }
+            // The page keeps inside the window's right margin, and so does Done.
+            let right = try XCTUnwrap(window.contentView?.bounds.maxX) - 12
+            XCTAssertLessThanOrEqual(
+                sc.tabs.convert(sc.tabs.bounds, to: nil).maxX, right + 0.5, "the \(page) page is inside the window")
+            XCTAssertEqual(
+                sc.doneButton.convert(sc.doneButton.bounds, to: nil).maxX, right, accuracy: 1,
+                "Done at the right margin on the \(page) page")
         }
+        // On General each unit sits just after its box, as QLab 5 lays the page out.
+        sc.show(page: .general)
+        window.contentView?.layoutSubtreeIfNeeded()
+        let field = sc.panicField.convert(sc.panicField.bounds, to: nil)
+        let unit = try XCTUnwrap(
+            sc.panicField.superview?.subviews.compactMap { $0 as? NSTextField }.first {
+                $0.stringValue == loc("settings.seconds") && abs($0.convert($0.bounds, to: nil).midY - field.midY) < 8
+            })
+        XCTAssertLessThan(unit.convert(unit.bounds, to: nil).minX - field.maxX, 20, "the unit beside the panic box")
     }
 
     /// A Video page laid out wide (its columns take the width they are given) does not hold the
