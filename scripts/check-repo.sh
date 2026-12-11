@@ -491,6 +491,15 @@ wedged_report() { # samples in the driver; samples waiting on WindowServer: seve
   fi
   printf 'Process: WindowServer [2]\nNum samples: 9 (1-9)\n  Thread 0x3 Thread name "ws_main_thread"\n  *%s %s 1-9\n' "$1" "${6:-AppleParavirtDevice::createObjectInternal}"
 }
+stalled_sample_check() { # the live sample: IOGPU counts only in every sample of the main thread
+  local d
+  d=$(mktemp -d)
+  printf '    1803 Thread_1: ws_main_thread\n    + 1803 start\n    +   1803 -[IOGPUMetalResource setPurgeableState:]  (in IOGPU)\n' >"$d/all.txt"
+  scripts/run-mac-tests.sh --stalled-sample "$d/all.txt" || fail stalled-sample "IOGPU in every sample is a stall"
+  printf '    1803 Thread_1: ws_main_thread\n    + 1803 start\n    +   2 -[IOGPUMetalResource setPurgeableState:]  (in IOGPU)\n' >"$d/few.txt"
+  scripts/run-mac-tests.sh --stalled-sample "$d/few.txt" && fail stalled-sample "IOGPU in 2 of 1803 samples is not a stall"
+  rm -rf "$d"
+}
 wedged_classifier() {
   local d out timeout other
   d=$(mktemp -d)
@@ -989,6 +998,7 @@ stand_back_gate
 prepush_no_stamp
 soak_classifier
 rerun_stall
+stalled_sample_check
 wedged_classifier
 wedged_run
 test_list_cases

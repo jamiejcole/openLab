@@ -12,6 +12,7 @@
 # would most likely hang to the step's limit): it fails, saying the runner stalled and the job needs a re-run.
 #
 #   scripts/run-mac-tests.sh XCODEBUILD... -- [SELECTION...]    run `XCODEBUILD... SELECTION... test`
+#   scripts/run-mac-tests.sh --stalled-sample FILE              exit 0 if a `sample WindowServer` file shows the GPU driver stall
 #   scripts/run-mac-tests.sh --classify SUMMARY ATTACHMENTS     print -only-testing arguments and exit 0
 #                                                               if the run was only wedged, else exit 1
 #                                                               (`--cut-short` when the wedge also ended the run: no retry)
@@ -99,6 +100,22 @@ classify() {
   printf '%s\n' "${args[@]}" | sort -u
 }
 
+# Whether a sample of the window server has its main thread in the GPU driver: in `AppleParavirt` frames, or in
+# Apple's IOGPU framework for every sample (a healthy window server calls it in passing). Prints the main thread.
+stalled_sample() {
+  awk '
+    /^ +[0-9]+ Thread_/ { main = /ws_main_thread|com\.apple\.main-thread/; total = $1 }
+    main { if (lines++ < 60) print > "/dev/stderr" }
+    main && /AppleParavirt/ { found = 1 }
+    main && /-\[IOGPU/ { match($0, /[0-9]+/); if (substr($0, RSTART, RLENGTH) == total) found = 1 }
+    END { exit !found }
+  ' "$1"
+}
+
+if [ "${1:-}" = "--stalled-sample" ]; then
+  stalled_sample "$2" 2>/dev/null
+  exit $?
+fi
 if [ "${1:-}" = "--classify" ]; then
   classify "$2" "$3"
   exit $?
@@ -161,12 +178,7 @@ run_watched() {
 windowserver_stalled() {
   local f="$work/windowserver-sample.txt"
   sudo -n sample WindowServer 2 -file "$f" >/dev/null 2>&1 || return 1
-  awk '
-    /^ +[0-9]+ Thread_/ { main = /ws_main_thread|com\.apple\.main-thread/ }
-    main { if (lines++ < 60) print > "/dev/stderr" }
-    main && /AppleParavirt|-\[IOGPU/ { found = 1 }
-    END { exit !found }
-  ' "$f"
+  stalled_sample "$f"
 }
 
 # What the machine's display and power state is, for the job's log: it is not known what stalls the
