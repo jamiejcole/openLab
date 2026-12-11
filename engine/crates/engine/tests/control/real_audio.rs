@@ -704,6 +704,125 @@ fn a_playing_cue_with_input_1_lowered_to_minus_12_drops_its_contribution_to_ever
     );
 }
 
+/// A stereo 24-bit WAV at 48 kHz, left constant 0.5 and right constant 0.25, `frames` long:
+/// output 1 is input 1's gain envelope times 0.5, output 2 input 2's times 0.25.
+fn dc_stereo_wav(name: &str, frames: usize) -> PathBuf {
+    let samples: Vec<f32> = (0..frames).flat_map(|_| [0.5, 0.25]).collect();
+    media::temp_file(name, &media::wav(&samples, 2, R48, Pcm::I24))
+}
+
+/// A Fade of cue `target` over `secs` on `curve` with no level set yet, its input levels
+/// typed as the app sends them (`kind_fields` with the whole `levels`).
+fn input_fade(s: &mut OfflineShow, fade: u128, input_db: &str) {
+    command(
+        s,
+        &format!(
+            r#"{{"type":"set_cue_property","id":"{}","property":{{"type":"kind_fields","value":{{"levels":{{"master_db":null,"output_db":[],"crosspoints":[],"input_db":{input_db}}}}}}}}}"#,
+            uuid(fade)
+        ),
+    );
+}
+
+fn no_levels_fade(n: u128, target: u128, secs: f64, curve: FadeCueCurve) -> Cue {
+    let mut f = fade_on(n, target, secs, curve, 0.0);
+    if let CueKind::Fade { levels, .. } = &mut f.kind {
+        levels.master_db = None;
+    }
+    f
+}
+
+/// Flow "A typed input level fades" (#958): -12 typed in the Fade's input 1 box; GO the
+/// stereo Audio cue, then the 3 s Fade. Input 1 is heard moving from 0 dB to -12 dB on the
+/// Fade's curve (the default, a shape of the Fade's own), sample by sample; input 2 is
+/// untouched; the Audio cue's stored input levels stay as they were.
+#[test]
+fn a_typed_input_level_fades() {
+    let path = dc_stereo_wav("input-fade.wav", 6 * R48 as usize);
+    let curve = FadeCueCurve::default();
+    let cues = [
+        stereo(1, &path),
+        no_levels_fade(2, 1, 3.0, curve.clone()),
+    ];
+    let mut s = app_show(&cues, R48);
+    input_fade(&mut s, 2, "[-12.0,null]");
+    go_app(&mut s);
+    s.run(4800);
+    let tf = go_app(&mut s);
+    s.run(4 * u64::from(R48));
+    let (l, r) = (s.channel(0), s.channel(1));
+    let to = f64::from(db_to_gain(-12.0));
+    assert_fade_envelope(&l, tf, 3 * R48 as usize, (1.0, to), &curve, 4800);
+    assert!(
+        r[tf - 4800..].iter().all(|v| (f64::from(*v) - 0.25).abs() < 1e-6),
+        "input 2 is left alone"
+    );
+    assert!(model_levels(&s, 1).input_db.is_empty(), "the cue's own levels stay");
+    assert_eq!(state(&s, 1), CueState::Running);
+}
+
+/// Flow "Relative fade" (#958): the target's input 1 at -3 dB, a relative Fade with input 1 at
+/// -6: the input is heard at -9 dB once the Fade is done.
+#[test]
+fn relative_fade() {
+    let path = dc_stereo_wav("input-relative.wav", 4 * R48 as usize);
+    let mut c = stereo(1, &path);
+    levels(&mut c).input_db = vec![-3.0];
+    let mut f = no_levels_fade(2, 1, 1.0, FadeCueCurve::like(FadeCurve::Linear));
+    if let CueKind::Fade { mode, .. } = &mut f.kind {
+        *mode = openlab_core::FadeMode::Relative;
+    }
+    let mut s = app_show(&[c, f], R48);
+    input_fade(&mut s, 2, "[-6.0]");
+    let at = go_app(&mut s);
+    s.run(4800);
+    close(
+        db(f64::from(s.channel(0)[at + 2400]) / 0.5),
+        -3.0,
+        0.001,
+        "before",
+    );
+    let tf = go_app(&mut s);
+    s.run(2 * u64::from(R48));
+    close(
+        db(f64::from(s.channel(0)[tf + R48 as usize + 4800]) / 0.5),
+        -9.0,
+        0.001,
+        "moved by -6 dB",
+    );
+    assert_eq!(model_levels(&s, 1).input_db, vec![-3.0]);
+}
+
+/// Flow "A looping target" (#958): the target loops a 0.25 s file and the Fade's input fade
+/// (1 s) crosses several loop seams: the level keeps moving on its curve with no jump at a seam.
+#[test]
+fn a_looping_target() {
+    let path = dc_stereo_wav("input-loop.wav", Q);
+    let mut c = stereo(1, &path);
+    if let CueKind::Audio {
+        last_slice_play_count,
+        ..
+    } = &mut c.kind
+    {
+        *last_slice_play_count = PlayCount::Endless;
+    }
+    let curve = FadeCueCurve::like(FadeCurve::Linear);
+    let mut s = app_show(&[c, no_levels_fade(2, 1, 1.0, curve.clone())], R48);
+    input_fade(&mut s, 2, "[-20.0]");
+    go_app(&mut s);
+    s.run(Q as u64 / 2);
+    let tf = go_app(&mut s);
+    s.run(2 * u64::from(R48));
+    let l = s.channel(0);
+    let to = f64::from(db_to_gain(-20.0));
+    assert_fade_envelope(&l, tf, R48 as usize, (1.0, to), &curve, 4800);
+    let steps = l[tf..tf + R48 as usize]
+        .windows(2)
+        .map(|w| (w[1] - w[0]).abs())
+        .fold(0.0f32, f32::max);
+    assert!(steps < 1e-3, "a jump of {steps}");
+    assert_eq!(state(&s, 1), CueState::Running, "still looping");
+}
+
 /// The documented curve `f(t)`, written out here independently.
 fn shape(curve: FadeCurve, t: f64) -> f64 {
     let t = t.clamp(0.0, 1.0);
