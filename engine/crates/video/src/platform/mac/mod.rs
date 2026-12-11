@@ -343,9 +343,24 @@ impl Platform for Mac {
         let (media, failed) = (&mut self.media, &mut self.failed);
         // Offscreen, a probe shows the frame at the clock exactly: it waits (within the
         // limits) for each picture's decode thread. Never on real displays.
-        gpu.probe(size, layers, guides, points, &mut |c| {
+        let began = std::time::Instant::now();
+        let drawn = gpu.probe(size, layers, guides, points, &mut |c| {
             frame_of(&device, media, failed, c, 0.0, true)
-        })
+        });
+        // The main thread answers no ping while a probe draws, so a long one can get this
+        // process stopped as hung before its answer is sent: said on the error output at once,
+        // which the engine logs as it reads it.
+        let took = began.elapsed();
+        if drawn.is_err() || took >= SLOW_PROBE {
+            use std::io::Write;
+            let how = drawn.as_ref().err().map_or("drawn", String::as_str);
+            let _ = writeln!(
+                std::io::stderr().lock(),
+                "probe took {} ms: {how}",
+                took.as_millis()
+            );
+        }
+        drawn
     }
 
     fn open_picture(
@@ -1162,6 +1177,11 @@ fn read_engine() {
         }
     }
 }
+
+/// Test support: a probe drawn for at least this long (a fifth of the engine's answer time for
+/// a ping) is said on the error output with how long it took.
+#[cfg(feature = "test-support")]
+const SLOW_PROBE: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// How often playing pictures are drawn again when no display's refreshes draw them.
 const FRAME_EVERY: std::time::Duration = std::time::Duration::from_millis(16);

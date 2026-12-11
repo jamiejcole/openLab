@@ -2283,7 +2283,8 @@ fn the_app_force_quit_while_a_cue_plays_takes_its_stage_down_until_the_app_is_ba
             Some(ResultData::StageProbe { frame, colours }) => (frame, colours),
             other => panic!("{other:?}"),
         },
-        Outcome::Error(e) => panic!("{e:?}"),
+        // The engine's log says why: a stage host stopped is logged with its reason.
+        Outcome::Error(e) => panic!("{e:?}; the engine's log:\n{}", engine_log(ws, id + 500)),
     };
     // The app: its app connection and the workspace's. GO, and the card is up.
     let (mut app, _) = connect(port, &token, None);
@@ -2352,6 +2353,25 @@ fn the_app_force_quit_while_a_cue_plays_takes_its_stage_down_until_the_app_is_ba
     advance(&mut app, 7, 1.1);
     assert_eq!(shows(&mut window, 8), (None, vec![BLACK]));
     assert!(child.0.try_wait().unwrap().is_none(), "the engine runs on");
+}
+
+/// The engine's newest show-log records (show time, level, message), asked on `ws` as
+/// request `id`: a stage host that stops is logged with why before its probe is answered.
+fn engine_log(ws: &mut Socket, id: u64) -> String {
+    let outcome = call(ws, id, |id| ClientMessage::Request {
+        id,
+        request: Request::LogTail { max: Some(40) },
+    });
+    let Outcome::Ok(body) = outcome else {
+        return format!("{outcome:?}");
+    };
+    let Some(ResultData::LogTail { entries, .. }) = body.data else {
+        return format!("{:?}", body.data);
+    };
+    (entries.iter())
+        .map(|e| format!("{:?} {:?} {}", e.show_time, e.level, e.message))
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// A show of `ws` with a stage host, `stage 1` on V1, on this machine's `settings`.
