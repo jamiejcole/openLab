@@ -71,6 +71,14 @@ enum FailureText {
         return common(kind(e))
     }
 
+    /// Why an edit was not made, to follow "That change was not made:": a refused edit's reason as the engine
+    /// states it, else the common words for the error. A frame the engine could not read (`bad_request`,
+    /// `unknown_message`) is the app's own fault; its parser text goes to the log, never to the operator.
+    static func editReason(_ e: EngineError) -> String {
+        if case .engine(.commandRefused, let message) = e, !message.isEmpty { return message }
+        return detail(e)
+    }
+
     /// A refusal's reason as the engine states it, less the lead-in and the ids it names the cue by:
     /// the operator is told what is wrong with the edit, not which record.
     static func refusalReason(_ message: String) -> String {

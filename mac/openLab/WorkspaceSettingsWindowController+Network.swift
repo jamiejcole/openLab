@@ -21,8 +21,8 @@ extension WorkspaceSettingsWindowController {
         top.orientation = .horizontal
         top.spacing = 12
 
-        let headers = ["name", "protocol", "interface", "host", "port", "delete"].map { key -> NSView in
-            let label = NSTextField(labelWithString: loc("settings.network.col.\(key)"))
+        let headers = ["grip", "name", "protocol", "interface", "host", "port", "delete"].map { key -> NSView in
+            let label = NSTextField(labelWithString: key == "grip" ? "" : loc("settings.network.col.\(key)"))
             label.font = .systemFont(ofSize: 12, weight: .semibold)
             return label
         }
@@ -32,7 +32,7 @@ extension WorkspaceSettingsWindowController {
         // Each cell is centred on its row, so the remove button sits on the fields' middle.
         networkGrid.yPlacement = .center
         for (c, width) in [
-            Self.networkNameMin, 64, Self.networkInterfaceWidth, Self.networkHostMin, 52, 24 + Self.gripWidth + 2,
+            Self.gripWidth, Self.networkNameMin, 64, Self.networkInterfaceWidth, Self.networkHostMin, 52, 24,
         ]
         .enumerated() {
             networkGrid.column(at: c).width = width
@@ -99,7 +99,7 @@ extension WorkspaceSettingsWindowController {
     func fitNetworkColumns() {
         guard let scroll = networkScroll else { return }
         let room =
-            scroll.contentView.bounds.width - 16 - (52 + 64 + 24 + Self.gripWidth + 2) - 5 * networkGrid.columnSpacing
+            scroll.contentView.bounds.width - 16 - (Self.gripWidth + 52 + 64 + 24) - 6 * networkGrid.columnSpacing
         let interface = min(
             Self.networkInterfaceMost,
             max(Self.networkInterfaceWidth, (room - Self.networkNameMin - Self.networkHostMin).rounded(.down)))
@@ -109,9 +109,9 @@ extension WorkspaceSettingsWindowController {
         for c in networkNameWidths { c.constant = name }
         for c in networkHostWidths { c.constant = host }
         for c in networkInterfaceWidths { c.constant = interface }
-        networkGrid.column(at: 0).width = name
-        networkGrid.column(at: 3).width = host
-        networkGrid.column(at: 2).width = interface
+        networkGrid.column(at: 1).width = name
+        networkGrid.column(at: 4).width = host
+        networkGrid.column(at: 3).width = interface
     }
 
     /// Draws the table: the rows built again when they changed, else drawn in place (`keepsRows`).
@@ -221,6 +221,7 @@ extension WorkspaceSettingsWindowController {
             delete.setAX("\(AX.settingsNetwork)-delete-\(n)", label: "")
             for control in [popup, interface, delete] { control.identifier = NSUserInterfaceItemIdentifier(id.raw) }
             networkGrid.addRow(with: [
+                makeGrip(kind: .network, id: id, number: n),
                 field("name", width: Self.networkNameMin, text: \.name) { [model] in
                     await model.setNetworkPatchName(id, $0)
                 },
@@ -231,11 +232,7 @@ extension WorkspaceSettingsWindowController {
                 field("port", width: 52, text: { String($0.port) }) { [model] in
                     await model.setNetworkPatchPort(id, $0)
                 },
-                {
-                    let last = NSStackView(views: [makeGrip(kind: .network, id: id, number: n), delete])
-                    last.spacing = 2
-                    return last
-                }(),
+                delete,
             ])
             networkTransportPopups.append(popup)
             networkInterfacePopups.append(interface)

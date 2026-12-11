@@ -370,6 +370,7 @@ extension InspectorViewController {
         for f in [InspectorField.number, .preWait, .postWait, .duration, .loadTime] {
             field(f)?.placeholderString = nil
         }
+        markTemplateNumber()
     }
 
     // MARK: Editing several cues

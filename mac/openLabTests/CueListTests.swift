@@ -4565,6 +4565,19 @@ final class PlayheadFlowTests: XCTestCase {
             store.logEntries.contains { $0.message.contains("not saved") && $0.message.contains("typed text") })
     }
 
+    /// Notes the engine could not read (not a refusal it explains) → the notice is in plain words, never the
+    /// engine's parser text.
+    func testNotesTheEngineCouldNotReadAreToldInPlainWords() async throws {
+        try await threeCues()
+        var notices: [NotesNotice] = []
+        wc.editor.notesNotSaved = { notices.append($0) }
+        await wc.editor.reportNotesNotSaved(
+            of: cues[0], text: "typed", .engine(code: .badRequest, message: "not valid protocol JSON: missing field"))
+        let message = try XCTUnwrap(notices.first?.message)
+        XCTAssertTrue(message.contains(loc("error.common.other")), message)
+        XCTAssertFalse(message.contains("protocol"), message)
+    }
+
     /// Save with notes the engine refuses still being typed: the sheet, the typing ends and the field
     /// shows what the cue holds; a Return after it raises no second notice.
     func testSaveWithMastheadNotesTheEngineRefusesEndsTheTypingAfterOneNotice() async throws {

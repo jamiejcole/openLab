@@ -827,8 +827,8 @@ final class SidebarViewController: NSViewController, NSTableViewDataSource, NSTa
 
     private func report(_ result: Result<OkBody, EngineError>) {
         guard case .failure(let error) = result else { return }
-        if case .engine(_, let message) = error {
-            onNotice?(String(format: loc("edit.error.refused"), message))
+        if case .engine = error {
+            onNotice?(String(format: loc("edit.error.refused"), FailureText.editReason(error)))
         } else {
             onNotice?(loc("edit.error.notConnected"))
         }

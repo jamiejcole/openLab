@@ -29,6 +29,12 @@ enum CueTemplates {
     /// the type starts as, under the type's template id. Nil for a type the app does not make, and for one that
     /// cannot be built yet (an Audio cue needs a patch).
     static func shown(_ wireType: String, in model: WorkspaceModel) -> Cue? {
+        shownJSON(wireType, in: model).flatMap { try? Cue(json: $0) }
+    }
+
+    /// `shown` as the whole cue the engine reads: a decoded `Cue` keeps a Group's `children` apart from its
+    /// `raw`, and the engine refuses a Group kind without them.
+    static func shownJSON(_ wireType: String, in model: WorkspaceModel) -> JSONValue? {
         var json: JSONValue
         if let template = stored(wireType, in: model) {
             json = template
@@ -41,7 +47,7 @@ enum CueTemplates {
             json = built
         }
         json.set("id", .string(id(for: wireType).raw))
-        return try? Cue(json: json)
+        return json
     }
 
     /// The whole cue `kind` starts as when the workspace holds a template for it: the template with a new id, no
@@ -97,7 +103,9 @@ enum CueTemplates {
     /// What an edit of the shown template is sent as: an edit of the cue the inspector shows (`set_cue_property`
     /// on the template's id) becomes the template's own, and a template not stored yet is first set to the
     /// built-in default the inspector shows, in the same undo step. Anything else goes unchanged.
-    static func rewrite(_ command: Command, wireType: String, model: WorkspaceModel) -> Command {
+    /// `setUp` false leaves that first step out: an earlier edit still unanswered already carries it, and a second
+    /// copy sent behind it would put the type back to the default over that edit.
+    static func rewrite(_ command: Command, wireType: String, model: WorkspaceModel, setUp: Bool = true) -> Command {
         let own = id(for: wireType).raw
         func property(_ json: JSONValue) -> Bool {
             json["type"]?.stringValue == "set_cue_property" && json["id"]?.stringValue == own
@@ -124,10 +132,10 @@ enum CueTemplates {
                     }))
         }
         guard edited else { return command }
-        guard stored(wireType, in: model) == nil, let first = shown(wireType, in: model) else {
+        guard setUp, stored(wireType, in: model) == nil, let first = shownJSON(wireType, in: model) else {
             return Command(json)
         }
-        let setup = setCommand(wireType, first.raw).json
+        let setup = setCommand(wireType, first).json
         let steps = json["type"]?.stringValue == "transaction" ? (json["commands"]?.arrayValue ?? []) : [json]
         return Command(.object(["type": .string("transaction"), "commands": .array([setup] + steps)]))
     }

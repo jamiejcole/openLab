@@ -118,7 +118,7 @@ extension WorkspaceSettingsWindowController {
     /// A vertical scroller's width (and the border), always kept free beside the rows.
     static var scrollerReserve: CGFloat { NSScroller.scrollerWidth(for: .regular, scrollerStyle: .legacy) + 2 }
     /// The width of the table's columns other than the device's, with the spacing and insets.
-    static var fixedColumns: CGFloat { 16 + patchNameWidth + editWidth + removeWidth + gripWidth + 2 + 3 * 8 }
+    static var fixedColumns: CGFloat { 16 + gripWidth + patchNameWidth + editWidth + removeWidth + 4 * 8 }
 
     /// A new, empty table with its column titles in place of the old one. The table is made again
     /// when its rows change: a row whose cells are merged (the problem lines) cannot be removed from a
@@ -127,7 +127,7 @@ extension WorkspaceSettingsWindowController {
         patchGrid.removeFromSuperview()
         let grid = NSGridView()
         let headers = [
-            loc("settings.audio.patchName"), loc("settings.audio.patchDevice"), "", "",
+            "", loc("settings.audio.patchName"), loc("settings.audio.patchDevice"), "", "",
         ].map { text -> NSView in
             let label = NSTextField(labelWithString: text)
             label.font = .systemFont(ofSize: 12, weight: .semibold)
@@ -137,9 +137,10 @@ extension WorkspaceSettingsWindowController {
         grid.rowSpacing = 6
         grid.columnSpacing = 8
         grid.yPlacement = .center
-        grid.column(at: 0).width = Self.patchNameWidth
-        grid.column(at: 2).xPlacement = .center
-        grid.column(at: 3).xPlacement = .center
+        // The grip heads each row, as on every settings page with one.
+        grid.column(at: 0).width = Self.gripWidth
+        grid.column(at: 1).width = Self.patchNameWidth
+        for c in [0, 3, 4] { grid.column(at: c).xPlacement = .center }
         grid.translatesAutoresizingMaskIntoConstraints = false
         let holder = patchGridHolder
         holder.addSubview(grid)
@@ -235,10 +236,7 @@ extension WorkspaceSettingsWindowController {
             remove.toolTip = loc("settings.audio.removeHelp")
             remove.setAX("\(AX.settingsPatch)-remove-\(n)", label: "")
             for control in [popup, edit, remove] { control.identifier = NSUserInterfaceItemIdentifier(id.raw) }
-            let grip = makeGrip(kind: .audio, id: id, number: n)
-            let last = NSStackView(views: [grip, remove])
-            last.spacing = 2
-            patchGrid.addRow(with: [name, popup, edit, last])
+            patchGrid.addRow(with: [makeGrip(kind: .audio, id: id, number: n), name, popup, edit, remove])
             // The device column takes the width the table has to spare (QLab's table gives it most).
             // Made once the pop-up is in the table: a constraint to a view outside its window's
             // tree throws.
@@ -260,7 +258,7 @@ extension WorkspaceSettingsWindowController {
             let problemRow = patchGrid.addRow(with: [problem])
             patchGrid.cell(atColumnIndex: 0, rowIndex: patchGrid.numberOfRows - 1).xPlacement = .fill
             patchGrid.mergeCells(
-                inHorizontalRange: NSRange(location: 0, length: 4),
+                inHorizontalRange: NSRange(location: 0, length: 5),
                 verticalRange: NSRange(location: patchGrid.numberOfRows - 1, length: 1))
             problemRow.topPadding = -4
 

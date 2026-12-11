@@ -1177,8 +1177,14 @@ final class ScenarioRunner {
             try await rig.advance(0)
             note("device \(change.rawValue): \(TestEngine.deviceNames[output - 1])")
         case .resize(let size):
-            window.setContentSize(size)
-            note("resize \(Int(size.width))x\(Int(size.height))")
+            // Held at the window's least size, as a drag of its corner is: a shot of a size the operator cannot
+            // reach shows faults no one meets.
+            let least = window.contentMinSize
+            let held = NSSize(width: max(size.width, least.width), height: max(size.height, least.height))
+            window.setContentSize(held)
+            note(
+                "resize \(Int(held.width))x\(Int(held.height))"
+                    + (held == size ? "" : " (asked \(Int(size.width))x\(Int(size.height)); the window's least)"))
         case .focus(let which, let look):
             if which == "launcher", let look {
                 // The launcher, drawn off screen with recents of its own.
@@ -2381,6 +2387,23 @@ final class ScenarioShotTests: XCTestCase {
         XCTAssertTrue(first.contains("(alarm: none)"), String(first))
         XCTAssertTrue(log.hasSuffix("done: 2 shot(s) in \(out.path)\n"), log)
         if let pid = runner.enginePid { XCTAssertEqual(kill(pid, 0), -1, "the engine ended") }
+    }
+
+    /// A resize below a window's least size stops at it, as a drag of the window's corner does: the
+    /// settings window asked for 808x552 is drawn at its least, 808x710.
+    func testAResizeBelowTheWindowsLeastSizeStopsThere() async throws {
+        let runner = ScenarioRunner(
+            scenario: try scenario(
+                """
+                {"show": "Demo", "steps": [{"focus": "settings"}, {"resize": [808, 552]}, {"shot": "least"}]}
+                """), out: out)
+        try await runner.run()
+        let rep = try XCTUnwrap(NSBitmapImageRep(data: try Data(contentsOf: try XCTUnwrap(runner.written.first))))
+        let frame = NSWindow.frameRect(
+            forContentRect: NSRect(x: 0, y: 0, width: 808, height: 710), styleMask: [.titled, .closable, .resizable])
+        XCTAssertEqual(rep.pixelsHigh, Int(frame.height * 2), "drawn at the least height")
+        let log = try String(contentsOf: out.appendingPathComponent("steps.log"), encoding: .utf8)
+        XCTAssertTrue(log.contains("resize 808x710 (asked 808x552; the window's least)"), log)
     }
 
     /// Reproduce (the scenario window's off-screen layout): 1000x700, cue 1 (30 s) played, the

@@ -172,14 +172,9 @@ final class LevelMatrixView: NSView {
         guard inputs > 0 else { return }
         let captions = NSRect(x: 0, y: Self.captionTop, width: bounds.width, height: Self.captionH)
         if dirty.intersects(captions) {
-            centred(
-                loc("levels.inputs"), in: NSRect(x: 0, y: captions.minY, width: Self.headW, height: Self.captionH),
-                attributes: label)
-            centred(
-                loc("levels.crosspoints"),
-                in: NSRect(
-                    x: Self.headW, y: captions.minY, width: CGFloat(outputCount) * Self.cellW, height: Self.captionH),
-                attributes: label)
+            for (text, at) in Self.captionPlaces(outputCount: outputCount) {
+                NSAttributedString(string: text, attributes: label).draw(at: at)
+            }
         }
         let firstRow = max(0, Int((dirty.minY - Self.crossTop) / Self.cellH))
         let lastRow = min(inputs - 1, Int((dirty.maxY - Self.crossTop) / Self.cellH))
@@ -285,6 +280,25 @@ final class LevelMatrixView: NSView {
             keep -= 1
         }
         return "…"
+    }
+
+    /// Where the two captions' text starts: "inputs" centred over the row heads, "crosspoints" centred over the
+    /// output columns, kept inside them and clear of "inputs" (one column is narrower than the word), and left
+    /// out with no column to name (a Fade with no target yet), so neither is drawn over the other.
+    static func captionPlaces(outputCount: Int) -> [(text: String, at: NSPoint)] {
+        let attributes: [NSAttributedString.Key: Any] = [.font: labelFont]
+        func size(_ text: String) -> NSSize { NSAttributedString(string: text, attributes: attributes).size() }
+        let y = captionTop + captionH / 2
+        let inputs = loc("levels.inputs")
+        let inputsSize = size(inputs)
+        let inputsAt = NSPoint(x: (headW - inputsSize.width) / 2, y: y - inputsSize.height / 2)
+        guard outputCount > 0 else { return [(inputs, inputsAt)] }
+        let cross = loc("levels.crosspoints")
+        let crossSize = size(cross)
+        let columns = NSRect(x: headW, y: captionTop, width: CGFloat(outputCount) * cellW, height: captionH)
+        let centred = min(columns.midX - crossSize.width / 2, columns.maxX - crossSize.width)
+        let x = max(inputsAt.x + inputsSize.width + 3, centred)
+        return [(inputs, inputsAt), (cross, NSPoint(x: x, y: y - crossSize.height / 2))]
     }
 
     private func centred(_ text: String, in r: NSRect, attributes: [NSAttributedString.Key: Any]) {

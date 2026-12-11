@@ -37,7 +37,7 @@ final class CueTemplatesTests: XCTestCase {
 
     /// Sets the template of `type` to the one the inspector shows, changed by `edit`, as one command.
     private func setTemplate(_ h: H, _ type: String, _ edit: (inout JSONValue) -> Void) async throws {
-        var template = try XCTUnwrap(CueTemplates.shown(type, in: h.store.model!)?.raw)
+        var template = try XCTUnwrap(CueTemplates.shownJSON(type, in: h.store.model!))
         edit(&template)
         guard case .success = await h.store.send(command: CueTemplates.setCommand(type, template)) else {
             return XCTFail("set the \(type) template")
@@ -139,6 +139,88 @@ final class CueTemplatesTests: XCTestCase {
         h.vc.select([H.intro])
         let added = await editor.add(.wait)
         XCTAssertNotEqual(duration(h, try XCTUnwrap(added)), 8)
+    }
+
+    /// Every type's template on the page → the operator types a name and a pre-wait into its inspector → each
+    /// type keeps both edits and no refusal is shown (a Group's template used to be refused whole).
+    func testEveryTypesTemplateKeepsANameAndAPreWaitTypedIntoIt() async throws {
+        let (h, _, pane) = try await open()
+        for kind in CueTemplates.order {
+            pane.select(kind)
+            XCTAssertEqual(pane.inspector.cue?.kindType, kind.wireType, "the \(kind) template is shown")
+            type(pane, .name, "T \(kind.rawValue)")
+            await assertEventually("\(kind) name stored") {
+                self.stored(h, kind.wireType, "name") == .string("T \(kind.rawValue)")
+            }
+            type(pane, .preWait, "2")
+            await assertEventually("\(kind) pre-wait stored") {
+                self.num(self.stored(h, kind.wireType, "pre_wait")) == 2
+            }
+            XCTAssertEqual(pane.inspector.messageLabel.stringValue, "", "no refusal for the \(kind) template")
+            XCTAssertEqual(pane.inspector.field(.name)?.stringValue, "T \(kind.rawValue)", "the \(kind) edit is shown")
+        }
+    }
+
+    /// The Group template named and given a pre-wait, the second typed before the first is answered → a new
+    /// Group cue starts with both.
+    func testANewGroupCueStartsAsTheGroupTemplate() async throws {
+        let (h, editor, pane) = try await open()
+        pane.select(.group)
+        type(pane, .name, "Scene")
+        type(pane, .preWait, "1.5")
+        await assertEventually("stored") { self.num(self.stored(h, "group", "pre_wait")) == 1.5 }
+        XCTAssertEqual(stored(h, "group", "name"), .string("Scene"))
+        h.vc.select([H.intro])
+        let group = try got(await editor.add(.group))
+        XCTAssertEqual(raw(h, group, "name"), .string("Scene"))
+        XCTAssertEqual(num(raw(h, group, "pre_wait")), 1.5)
+    }
+
+    /// Any type's template shown, edited and shown again → its Number field is off and reads not applicable
+    /// (a template has no number), and the inspector there has no pop-out button.
+    func testATemplatesNumberReadsNotApplicableAndItsInspectorDoesNotPopOut() async throws {
+        let (h, _, pane) = try await open()
+        func check(_ why: String) {
+            let number = pane.inspector.numberField
+            XCTAssertFalse(number.isEnabled, "\(why): off")
+            XCTAssertEqual(number.stringValue, "", why)
+            XCTAssertEqual(number.placeholderString, loc("inspector.template.notApplicable"), "\(why): not applicable")
+            pane.view.layoutSubtreeIfNeeded()
+            let words = NSAttributedString(
+                string: number.placeholderString ?? "", attributes: [.font: number.font ?? .systemFont(ofSize: 13)])
+            let room = number.cell?.drawingRect(forBounds: number.bounds).width ?? 0
+            XCTAssertLessThanOrEqual(words.size().width, room, "\(why): the words fit the field whole")
+            XCTAssertTrue(pane.inspector.popButton.isHidden, "\(why): no pop-out")
+        }
+        pane.select(.group)
+        check("group shown")
+        type(pane, .name, "Scene")
+        await assertEventually("stored") { self.stored(h, "group", "name") == .string("Scene") }
+        pane.inspector.render(force: Set(InspectorField.allCases))
+        check("after an edit")
+        pane.select(.audio)
+        check("audio shown")
+    }
+
+    /// An edit the engine cannot read (here a Group kind sent without its children) is never worded to the
+    /// operator in the engine's parser terms: the line says the change was not made, in plain words.
+    func testAnEditTheEngineCannotReadIsToldInPlainWords() async throws {
+        let (h, _, _) = try await open()
+        var group = try XCTUnwrap(CueTemplates.shownJSON("group", in: h.store.model!))
+        guard case .object(var kind)? = group["kind"] else { return XCTFail("a Group template has a kind") }
+        kind["children"] = nil
+        group.set("kind", .object(kind))
+        guard case .failure(let error) = await h.store.send(command: CueTemplates.setCommand("group", group)) else {
+            return XCTFail("the engine took a Group kind with no children")
+        }
+        let line = String(format: loc("inspector.refused"), FailureText.editReason(error))
+        for word in ["protocol", "JSON", "children", "`"] {
+            XCTAssertFalse(line.contains(word), "no wire wording (\(word)) in: \(line)")
+        }
+        XCTAssertEqual(FailureText.editReason(error), loc("error.common.other"))
+        // A refused edit keeps the engine's reason, which names what is wrong with it.
+        let refused = EngineError.engine(code: .commandRefused, message: "pre-wait must be 0 or more")
+        XCTAssertEqual(FailureText.editReason(refused), "pre-wait must be 0 or more")
     }
 
     // MARK: New cues

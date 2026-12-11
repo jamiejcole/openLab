@@ -59,7 +59,7 @@ final class VideoSettingsPane: NSObject, NSTextFieldDelegate {
 
     /// A column of a section's table.
     enum Col: Equatable {
-        case handle, name, size, display, layout, guides, devices, edit, monitor, remove, grip, device, resolution, rate
+        case handle, name, size, display, layout, guides, devices, edit, monitor, remove, device, resolution, rate
 
         /// The key of its title (`settings.video.col.<key>`).
         var key: String {
@@ -74,7 +74,6 @@ final class VideoSettingsPane: NSObject, NSTextFieldDelegate {
             case .edit: return "edit"
             case .monitor: return "monitor"
             case .remove: return "remove"
-            case .grip: return "grip"
             case .device: return "device"
             case .resolution: return "resolution"
             case .rate: return "rate"
@@ -83,7 +82,7 @@ final class VideoSettingsPane: NSObject, NSTextFieldDelegate {
 
         var width: CGFloat {
             switch self {
-            case .handle: return 12
+            case .handle: return WorkspaceSettingsWindowController.gripWidth
             case .name: return 90
             case .size: return 72
             case .display: return VideoSettingsPane.leastDisplayWidth
@@ -93,7 +92,6 @@ final class VideoSettingsPane: NSObject, NSTextFieldDelegate {
             case .edit: return 34
             case .monitor: return VideoSettingsPane.monitorWidth
             case .remove: return 16
-            case .grip: return WorkspaceSettingsWindowController.gripWidth
             case .device: return 70
             case .resolution: return 100
             case .rate: return 80
@@ -159,7 +157,7 @@ final class VideoSettingsPane: NSObject, NSTextFieldDelegate {
     /// sends a colour for each step of a drag, and only the newest goes to the engine.
     private var colourWanted: (ModelID, String)?
     private var colourSending = false
-    private(set) var handles: [RowHandle] = []
+    private(set) var handles: [PatchGripView] = []
     private(set) var editButtons: [NSButton] = []
     private(set) var monitorButtons: [NSButton] = []
     private(set) var removeButtons: [NSButton] = []
@@ -179,9 +177,9 @@ final class VideoSettingsPane: NSObject, NSTextFieldDelegate {
     /// Opens a stage's or a route's editor (the settings window owns them).
     var onEditStage: ((ModelID) -> Void)?
     var onEditRoute: ((ModelID) -> Void)?
-    /// Makes the handle a row is dragged out by (the settings window gives it, so a stage or route
-    /// goes to a Finder folder or another workspace as a patch does); nil: no handle.
-    var makeGrip: ((PatchKind, ModelID, Int) -> NSView)?
+    /// Makes the grip at the head of a row (the settings window gives it, so a stage or route also goes to a
+    /// Finder folder or another workspace as a patch does); nil: a grip that only moves the row.
+    var makeGrip: ((PatchKind, ModelID, Int) -> PatchGripView)?
     /// Opens a URL outside the app (the Displays settings); tests give their own.
     var openURL: (URL) -> Void = { NSWorkspace.shared.open($0) }
     /// Opens the add pop-up's menu, as Command-N on the page does (tests give their own: a menu
@@ -195,8 +193,8 @@ final class VideoSettingsPane: NSObject, NSTextFieldDelegate {
     /// The columns of `section`'s table, left to right.
     static func columns(of section: Section) -> [Col] {
         switch section {
-        case .outputs: return [.handle, .name, .size, .devices, .edit, .monitor, .remove, .grip]
-        case .routing: return [.handle, .name, .size, .display, .layout, .guides, .edit, .remove, .grip]
+        case .outputs: return [.handle, .name, .size, .devices, .edit, .monitor, .remove]
+        case .routing: return [.handle, .name, .size, .display, .layout, .guides, .edit, .remove]
         case .devices: return [.device, .name, .resolution, .rate]
         }
     }
@@ -378,7 +376,7 @@ final class VideoSettingsPane: NSObject, NSTextFieldDelegate {
         grid.columnSpacing = columnSpacing
         for (c, col) in cols.enumerated() {
             grid.column(at: c).width = col.width
-            if [.edit, .monitor, .remove, .handle, .grip].contains(col) { grid.column(at: c).xPlacement = .center }
+            if [.edit, .monitor, .remove, .handle].contains(col) { grid.column(at: c).xPlacement = .center }
         }
         grid.yPlacement = .center
         return grid
@@ -661,13 +659,17 @@ final class VideoSettingsPane: NSObject, NSTextFieldDelegate {
             remove.isEnabled = enabled
             remove.setAX("\(Self.id)-remove-\(n)", label: "\(loc("settings.video.remove")) \(row.name)")
             removeButtons.append(remove)
-            let handle = RowHandle()
+            // One grip per row: a drag inside the window moves the row, one out of it copies it.
+            let kind: PatchKind = section == .routing ? .route : .stage
+            let handle = makeGrip?(kind, row.id, n) ?? PatchGripView(kind: kind)
+            if makeGrip == nil { handle.setAX("\(Self.id)-handle-\(n)") }
+            handle.setAccessibilityLabel(String(format: loc("settings.video.handle.ax"), row.name))
             handle.tag = i
             handle.identifier = NSUserInterfaceItemIdentifier(row.id.raw)
             handle.isEnabled = enabled
-            handle.setAX("\(Self.id)-handle-\(n)", label: String(format: loc("settings.video.handle.ax"), row.name))
             handle.onDrag = { [weak self] handle, point in self?.dragged(handle, to: point) }
             handle.onDrop = { [weak self] handle, point in self?.dropped(handle, at: point) }
+            handle.onLeave = { [weak self] in self?.dropLine.isHidden = true }
             handles.append(handle)
             let icon = NSImageView(
                 image: section == .routing
@@ -688,7 +690,7 @@ final class VideoSettingsPane: NSObject, NSTextFieldDelegate {
                 layout.setAX("\(Self.id)-layout-\(n)", label: "\(row.name), \(loc("settings.video.col.layout"))")
                 layoutPopups.append(layout)
                 let guides = guidesCell(row, tag: i, enabled: enabled)
-                grid.addRow(with: [handle, cell, size, popup, layout, guides, edit, remove, grip(.route, row.id, n)])
+                grid.addRow(with: [handle, cell, size, popup, layout, guides, edit, remove])
             } else {
                 let devices = Self.cellLabel(
                     row.devices.isEmpty ? loc("settings.video.noDestinations") : row.devices.joined(separator: ", "),
@@ -701,7 +703,7 @@ final class VideoSettingsPane: NSObject, NSTextFieldDelegate {
                 monitor.toolTip = loc("settings.video.monitor.tip")
                 monitor.setAX("\(Self.id)-monitor-\(n)", label: "\(row.name), \(loc("settings.video.monitor.ax"))")
                 monitorButtons.append(monitor)
-                grid.addRow(with: [handle, cell, size, devices, edit, monitor, remove, grip(.stage, row.id, n)])
+                grid.addRow(with: [handle, cell, size, devices, edit, monitor, remove])
             }
             nameFields.append(name)
             addWarning(row, n)
@@ -713,10 +715,6 @@ final class VideoSettingsPane: NSObject, NSTextFieldDelegate {
         grid.layoutSubtreeIfNeeded()
         drawSelection()
         if let resume { self.resume(resume) }
-    }
-
-    private func grip(_ kind: PatchKind, _ id: ModelID, _ n: Int) -> NSView {
-        makeGrip?(kind, id, n) ?? NSView()
     }
 
     /// The add pop-up's items: an empty stage and a stage on each route (Video Outputs), or a
@@ -1174,13 +1172,13 @@ final class VideoSettingsPane: NSObject, NSTextFieldDelegate {
         return f.maxY + grid.rowSpacing / 2 - 1
     }
 
-    private func dragged(_ handle: RowHandle, to point: NSPoint) {
+    private func dragged(_ handle: PatchGripView, to point: NSPoint) {
         let y = lineY(gap(at: point))
         dropLine.frame = NSRect(x: Self.inset, y: y, width: max(0, holder.bounds.width - 2 * Self.inset), height: 2)
         dropLine.isHidden = false
     }
 
-    private func dropped(_ handle: RowHandle, at point: NSPoint) {
+    private func dropped(_ handle: PatchGripView, at point: NSPoint) {
         dropLine.isHidden = true
         // The row the handle was drawn for, found where it is now: the rows may have changed
         // during the drag, and the handle's tag then names another row (or none).
@@ -1633,61 +1631,5 @@ final class PageStack: NSStackView {
             return true
         }
         return super.performKeyEquivalent(with: event)
-    }
-}
-
-/// A row's drag handle (three lines): a press and drag moves the row to where it is let go.
-@MainActor
-final class RowHandle: NSView {
-    /// The row it drags, as the other controls' tags say.
-    private var row = 0
-    override var tag: Int {
-        get { row }
-        set { row = newValue }
-    }
-    var isEnabled = true
-    /// The pointer moved while pressed, and where it was let go (window coordinates).
-    var onDrag: ((RowHandle, NSPoint) -> Void)?
-    var onDrop: ((RowHandle, NSPoint) -> Void)?
-    private var pressed = false
-    private var moved = false
-
-    override var intrinsicContentSize: NSSize { NSSize(width: 14, height: 14) }
-    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-
-    override func isAccessibilityElement() -> Bool { true }
-    override func accessibilityRole() -> NSAccessibility.Role? { .handle }
-
-    override func resetCursorRects() {
-        if isEnabled { addCursorRect(bounds, cursor: .openHand) }
-    }
-
-    override func draw(_ dirtyRect: NSRect) {
-        NSBezierPath.clip(bounds)
-        (isEnabled ? NSColor.secondaryLabelColor : NSColor.tertiaryLabelColor).setFill()
-        let w = min(bounds.width, 12)
-        let x = (bounds.width - w) / 2
-        for i in 0..<3 {
-            let y = bounds.midY - 4 + CGFloat(i) * 3.5
-            NSRect(x: x, y: y, width: w, height: 1.2).fill()
-        }
-    }
-
-    override func mouseDown(with event: NSEvent) {
-        guard isEnabled else { return }
-        pressed = true
-        moved = false
-    }
-
-    override func mouseDragged(with event: NSEvent) {
-        guard pressed else { return }
-        moved = true
-        onDrag?(self, event.locationInWindow)
-    }
-
-    override func mouseUp(with event: NSEvent) {
-        guard pressed else { return }
-        pressed = false
-        if moved { onDrop?(self, event.locationInWindow) }
     }
 }

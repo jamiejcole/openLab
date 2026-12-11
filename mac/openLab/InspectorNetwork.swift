@@ -73,7 +73,11 @@ extension InspectorViewController {
         patchRow.alignment = .firstBaseline
         patchRow.distribution = .fill
         networkPatchPopup.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .horizontal)
-        let content = column([patchRow, networkMessageField], nil)
+        networkTokenHint.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        networkTokenHint.textColor = .secondaryLabelColor
+        networkTokenHint.setAX("inspector-network-token-hint")
+        networkTokenHint.isHidden = true
+        let content = column([patchRow, networkMessageField, networkTokenHint], nil)
         content.edgeInsets = NSEdgeInsets(top: 8, left: 12, bottom: 8, right: 12)
         for v in content.arrangedSubviews {
             v.widthAnchor.constraint(equalTo: content.widthAnchor, constant: -24).isActive = true
@@ -152,6 +156,25 @@ extension InspectorViewController {
         }
         showChoice(networkRatePopup, items.map(String.init), rates.map(String.init))
         networkRatePopup.isEnabled = timed && !isLocked
+        let hint = Self.networkTokenHint(kinds)
+        networkTokenHint.stringValue = hint ?? ""
+        networkTokenHint.isHidden = hint == nil
+    }
+
+    /// The help line for cues whose fade has nowhere to put its values: a 1D fade needs `#v#` in the message,
+    /// a 2D fade `#x#` and `#y#` (QLab 5, manual pp. 366-367). Nil when every cue's message has its tokens.
+    static func networkTokenHint(_ kinds: [JSONValue]) -> String? {
+        let lacking = kinds.compactMap { kind -> String? in
+            let message = NetworkMessage.format(
+                address: kind["address"]?.stringValue ?? "", args: kind["args"]?.arrayValue ?? [])
+            switch kind["fade_type"]?.stringValue {
+            case "fade_1d": return message.contains("#v#") ? nil : "inspector.network.tokenHint1d"
+            case "fade_2d":
+                return message.contains("#x#") && message.contains("#y#") ? nil : "inspector.network.tokenHint2d"
+            default: return nil
+            }
+        }
+        return lacking.first.map { loc($0) }
     }
 
     @objc func networkFadeChosen() {

@@ -218,12 +218,15 @@ extension WorkspaceSettingsWindowController {
         drop.onRefuse = { [weak self] text in self?.model.message = text }
     }
 
-    /// The handle at the end of a patch row that the row is dragged by.
+    /// The handle at the head of a patch row that the row is dragged by.
     func makeGrip(kind: PatchKind, id: ModelID, number: Int) -> PatchGripView {
         let grip = PatchGripView(kind: kind)
         grip.patch = { [model] in model.draggable(id, kind: kind) }
-        grip.setAX("\(AX.settingsPatchGrip)-\(kind.rawValue)-\(number)", label: loc("settings.transfer.dragTip"))
-        grip.toolTip = loc("settings.transfer.dragTip")
+        // A Video grip also moves its row within the window.
+        let moves = kind == .stage || kind == .route
+        let tip = loc(moves ? "settings.transfer.moveOrDragTip" : "settings.transfer.dragTip")
+        grip.setAX("\(AX.settingsPatchGrip)-\(kind.rawValue)-\(number)", label: tip)
+        grip.toolTip = tip
         return grip
     }
 }
@@ -260,13 +263,33 @@ extension NSPasteboard.PasteboardType {
     static let openLabPatch = NSPasteboard.PasteboardType("app.openlab.settings-patch")
 }
 
-/// The handle of a patch row. Dragging it carries the patch as a file (a Finder folder takes it) and
-/// as data a settings window takes directly; it is always a copy, so the source keeps the patch.
+/// The handle of a patch row, the one grip at the head of each Audio, Network, Video Outputs and Output Routing
+/// row. Dragged out of its window it carries the patch as a file (a Finder folder takes it) and as data a
+/// settings window takes directly; it is always a copy, so the source keeps the patch. On a page whose rows
+/// can be reordered (`onDrop` set) a drag inside the window moves the row instead, and leaving the window
+/// turns it into the copy.
 @MainActor
 final class PatchGripView: NSView, NSDraggingSource {
     let kind: PatchKind
     var patch: () -> DroppedPatch? = { nil }
     private var written: URL?
+    /// The row it moves, as the other controls' tags say.
+    private var row = 0
+    override var tag: Int {
+        get { row }
+        set { row = newValue }
+    }
+    /// Whether a drag inside the window may move the row (off: a drag only copies it out).
+    var isEnabled = true {
+        didSet { needsDisplay = true }
+    }
+    /// The pointer moved inside the window while pressed, and where it was let go (window coordinates).
+    var onDrag: ((PatchGripView, NSPoint) -> Void)?
+    var onDrop: ((PatchGripView, NSPoint) -> Void)?
+    /// The move ended without a drop: the pointer left the window and the drag became a copy.
+    var onLeave: (() -> Void)?
+    private var pressed = false
+    private var moved = false
 
     init(kind: PatchKind) {
         self.kind = kind
@@ -285,7 +308,7 @@ final class PatchGripView: NSView, NSDraggingSource {
 
     override func draw(_ dirty: NSRect) {
         let image = NSImage(systemSymbolName: "line.3.horizontal", accessibilityDescription: nil)
-        let tint = NSColor.secondaryLabelColor
+        let tint = isEnabled || onDrop == nil ? NSColor.secondaryLabelColor : NSColor.tertiaryLabelColor
         let side = min(bounds.width, 12)
         let rect = NSRect(x: (bounds.width - side) / 2, y: (bounds.height - side) / 2, width: side, height: side)
         image?.withSymbolConfiguration(.init(pointSize: 10, weight: .regular))?.tinted(tint).draw(in: rect)
@@ -324,9 +347,38 @@ final class PatchGripView: NSView, NSDraggingSource {
         return String(text.prefix(100)).isEmpty ? "Patch" : String(text.prefix(100))
     }
 
-    override func mouseDown(with event: NSEvent) {}
+    override func mouseDown(with event: NSEvent) {
+        pressed = true
+        moved = false
+    }
 
     override func mouseDragged(with event: NSEvent) {
+        guard pressed else { return }
+        if movesRows, let content = window?.contentView,
+            content.bounds.contains(content.convert(event.locationInWindow, from: nil))
+        {
+            moved = true
+            onDrag?(self, event.locationInWindow)
+            return
+        }
+        pressed = false
+        if moved { onLeave?() }
+        moved = false
+        copyOut(with: event)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        guard pressed else { return }
+        pressed = false
+        if moved { onDrop?(self, event.locationInWindow) }
+        moved = false
+    }
+
+    /// A drag inside the window moves the row: the page reorders and the grip may move it now.
+    var movesRows: Bool { onDrop != nil && isEnabled }
+
+    /// Hands the drag to AppKit as a copy of the patch, for a Finder folder or another workspace.
+    private func copyOut(with event: NSEvent) {
         guard let item = pasteboardItem() else { return }
         let dragging = NSDraggingItem(pasteboardWriter: item)
         dragging.setDraggingFrame(bounds, contents: NSImage(size: bounds.size, flipped: false) { _ in true })
@@ -372,10 +424,29 @@ final class PatchDropView: NSView {
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("init(coder:) is not used") }
 
-    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation { .copy }
-    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation { .copy }
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        takes(from: sender.draggingSource) ? .copy : []
+    }
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        takes(from: sender.draggingSource) ? .copy : []
+    }
 
-    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool { accept(sender.draggingPasteboard) }
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        accept(sender.draggingPasteboard, from: sender.draggingSource)
+    }
+
+    /// A row's grip of this same window is never a copy here: a row dragged to reorder that strays out of the
+    /// window and comes back is let go with nothing added.
+    func takes(from source: Any?) -> Bool {
+        guard let grip = source as? PatchGripView else { return true }
+        return grip.window == nil || grip.window !== window
+    }
+
+    /// Takes the patch on `pasteboard` dragged from `source`; false for a grip of this same window.
+    @discardableResult
+    func accept(_ pasteboard: NSPasteboard, from source: Any?) -> Bool {
+        takes(from: source) && accept(pasteboard)
+    }
 
     /// Takes the patch on `pasteboard`; false when there is none, or it is not a readable patch of
     /// this page's kind (the reason goes to `onRefuse`).

@@ -155,8 +155,8 @@ final class CueTemplatesPane: NSObject, NSTableViewDataSource, NSTableViewDelega
             resetting = false
             syncReset()
             if case .failure(let error) = outcome {
-                if case .engine(_, let message) = error {
-                    resetMessage.stringValue = String(format: loc("inspector.refused"), message)
+                if case .engine = error {
+                    resetMessage.stringValue = String(format: loc("inspector.refused"), FailureText.editReason(error))
                 } else {
                     resetMessage.stringValue = loc("inspector.failed")
                 }

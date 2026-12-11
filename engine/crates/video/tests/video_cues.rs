@@ -6518,8 +6518,9 @@ fn a_slice_edit_whose_sound_cannot_follow_leaves_picture_and_sound_on_their_old_
             s.run(samples(0.1));
             heard_as(&s, at, (0.0, 2.35), old_plan, what);
         } else {
-            // Past the hand-over's wait (and the loop's seam at 2 s) before it opens.
-            s.run_unsettled(samples(0.45));
+            // Past the hand-over's wait (and the loop's seam at 2 s) before it opens. The old
+            // sound's own loop is waited for, so a slow machine cannot starve it.
+            s.run_holding_prepared(samples(0.45));
             release(&movie);
             s.run(samples(0.1));
             heard_as(&s, at, (0.0, 2.05), old_plan, what);

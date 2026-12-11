@@ -389,6 +389,91 @@ extension WorkspaceSettingsTests {
         XCTAssertEqual(networkNames(a), ["Network 1"])
     }
 
+    /// Audio, Network, Video Outputs and Output Routing → each row has one grip, at its head, left of every
+    /// other control of the row, as QLab's settings tables have. On Output Routing that one grip moves a row
+    /// within the window, and once the drag leaves the window it is a copy out: the drop line goes and the
+    /// release moves nothing.
+    func testEveryPatchRowHasOneGripAtItsHeadAndLeavingTheWindowTurnsAMoveIntoACopy() async throws {
+        let e = try await displayEngine()
+        let (rig, wc) = try await newWorkspace(on: e)
+        let sc = wc.settingsWindow
+        await sc.model.addNetworkPatch()
+        await assertEventually("a route") { !(rig.store.model?.routes.isEmpty ?? true) }
+        if rig.store.model?.routes.count == 1 {
+            let second = Command.addRoute(id: ModelID(uuid()), name: "Output 2", width: 1280, height: 720, index: 1)
+            guard case .success = await rig.store.send(command: second) else { return XCTFail("second route") }
+        }
+        let window = try XCTUnwrap(sc.window)
+        func x(_ view: NSView) -> CGFloat { view.convert(view.bounds, to: nil).minX }
+        func check(_ page: String, grid: NSView, rows: [[NSView]], line: UInt = #line) {
+            sc.tabs.selectTabViewItem(withIdentifier: page)
+            window.contentView?.layoutSubtreeIfNeeded()
+            let grips = descendants(of: grid)
+            XCTAssertEqual(grips.count, rows.count, "one grip per row on \(page)", line: line)
+            for (grip, row) in zip(grips, rows) {
+                for view in row {
+                    XCTAssertLessThan(x(grip), x(view), "the grip heads the row on \(page): \(view)", line: line)
+                }
+            }
+        }
+        await assertEventually("rows drawn") {
+            !sc.patchEditButtons.isEmpty && !sc.networkFields.isEmpty
+                && sc.videoRoutingPane.removeButtons.count == rig.store.model?.routes.count
+                && sc.videoPane.removeButtons.count == rig.store.model?.stages.count
+        }
+        check("audio", grid: sc.patchGrid, rows: sc.patchNameFields.indices.map { [sc.patchNameFields[$0]] })
+        check("network", grid: sc.networkGrid, rows: sc.networkDeleteButtons.map { [$0] })
+        let stages = sc.videoPane
+        check("video", grid: stages.grid, rows: stages.nameFields.indices.map { [stages.nameFields[$0]] })
+        let routing = sc.videoRoutingPane
+        check("videoRouting", grid: routing.grid, rows: routing.nameFields.indices.map { [routing.nameFields[$0]] })
+        XCTAssertEqual(routing.handles, descendants(of: routing.grid), "the grip is the row's one handle")
+        guard routing.handles.count >= 2 else { return XCTFail("two routes: \(routing.handles.count)") }
+        let order = routeNames(rig)
+        let grip = routing.handles[1]
+        // No patch to carry, so leaving the window starts no real drag session in the test.
+        grip.patch = { nil }
+        func event(_ type: NSEvent.EventType, _ at: NSPoint) throws -> NSEvent {
+            try XCTUnwrap(
+                NSEvent.mouseEvent(
+                    with: type, location: at, modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
+                    context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+        }
+        let from = grip.convert(NSPoint(x: grip.bounds.midX, y: grip.bounds.midY), to: nil)
+        let top = routing.nameFields[0].convert(routing.nameFields[0].bounds, to: routing.holder)
+        let above = routing.holder.convert(NSPoint(x: 40, y: top.minY + 1), to: nil)
+        grip.mouseDown(with: try event(.leftMouseDown, from))
+        grip.mouseDragged(with: try event(.leftMouseDragged, above))
+        XCTAssertFalse(routing.dropLine.isHidden, "inside the window the drag moves the row")
+        let outside = NSPoint(x: -40, y: above.y)
+        grip.mouseDragged(with: try event(.leftMouseDragged, outside))
+        XCTAssertTrue(routing.dropLine.isHidden, "out of the window it is a copy, not a move")
+        grip.mouseUp(with: try event(.leftMouseUp, above))
+        await sc.edits.answered()
+        XCTAssertEqual(routeNames(rig), order, "nothing moved")
+
+        // That copy let go back on its own page adds nothing; from elsewhere (a Finder file) it is taken.
+        let own = routing.handles[0]
+        XCTAssertTrue(own.window === window)
+        let item = try XCTUnwrap(own.pasteboardItem())
+        let board = NSPasteboard(name: NSPasteboard.Name("openlab-test-" + UUID().uuidString))
+        board.clearContents()
+        board.writeObjects([item])
+        let drop = try XCTUnwrap(sc.patchDrops[.route])
+        XCTAssertFalse(drop.takes(from: own), "no copy cursor over its own window")
+        XCTAssertFalse(drop.accept(board, from: own))
+        await sc.edits.answered()
+        XCTAssertEqual(routeNames(rig), order, "no duplicate route")
+        XCTAssertTrue(drop.takes(from: nil), "a drag from outside openLab is taken")
+        XCTAssertTrue(drop.takes(from: PatchGripView(kind: .route)), "a grip of another window is taken")
+
+        // The Video grips say they move the row too; the Audio and Network ones only copy.
+        XCTAssertEqual(own.toolTip, loc("settings.transfer.moveOrDragTip"))
+        XCTAssertEqual(stages.handles.first?.toolTip, loc("settings.transfer.moveOrDragTip"))
+        XCTAssertEqual(descendants(of: sc.patchGrid).first?.toolTip, loc("settings.transfer.dragTip"))
+        XCTAssertEqual(descendants(of: sc.networkGrid).first?.toolTip, loc("settings.transfer.dragTip"))
+    }
+
     private func descendants(of view: NSView) -> [PatchGripView] {
         view.subviews.flatMap { sub -> [PatchGripView] in
             (sub as? PatchGripView).map { [$0] } ?? descendants(of: sub)
@@ -752,7 +837,7 @@ extension WorkspaceSettingsTests {
         let (a, wcA) = try await newWorkspace()
         let (b, wcB) = try await newWorkspace()
         func template(_ rig: Rig, _ type: String, name: String) throws -> JSONValue {
-            var t = try XCTUnwrap(CueTemplates.shown(type, in: rig.store.model!)?.raw)
+            var t = try XCTUnwrap(CueTemplates.shownJSON(type, in: rig.store.model!))
             t.set("name", .string(name))
             return t
         }

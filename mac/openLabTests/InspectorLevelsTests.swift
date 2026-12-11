@@ -893,6 +893,30 @@ final class InspectorLevelsTests: XCTestCase {
         XCTAssertEqual(points.first?["db"], .double(-3))
     }
 
+    /// A Fade with no target (no output columns) or a cue of one, two or eight outputs: the "inputs" and
+    /// "crosspoints" captions each lie over their own columns and never over each other.
+    func testTheInputsAndCrosspointsCaptionsNeverOverlap() {
+        let font: [NSAttributedString.Key: Any] = [.font: LevelMatrixView.labelFont]
+        for outputs in [0, 1, 2, 8] {
+            let places = LevelMatrixView.captionPlaces(outputCount: outputs)
+            let frames = places.map {
+                NSRect(origin: $0.at, size: NSAttributedString(string: $0.text, attributes: font).size())
+            }
+            XCTAssertEqual(places.first?.text, loc("levels.inputs"))
+            XCTAssertLessThanOrEqual(
+                frames[0].maxX, LevelMatrixView.headW, "inputs over the row heads, \(outputs) outputs")
+            if outputs == 0 {
+                XCTAssertEqual(places.count, 1, "no crosspoints caption with no column to name")
+                continue
+            }
+            XCTAssertEqual(places.count, 2)
+            XCTAssertLessThan(frames[0].maxX, frames[1].minX, "apart with \(outputs) outputs: \(frames)")
+            XCTAssertLessThanOrEqual(
+                frames[1].maxX, LevelMatrixView.headW + CGFloat(outputs) * LevelMatrixView.cellW + 0.5,
+                "crosspoints inside its columns with \(outputs) outputs")
+        }
+    }
+
     /// Long names that differ only at the end stay apart under the faders: cut in the middle, each
     /// within its column.
     func testLongOutputNamesAreCutInTheMiddleAndStayApart() {
@@ -2547,6 +2571,29 @@ final class InspectorLevelsTests: XCTestCase {
         await assertEventually("one undo restores 0") { self.modelKind(Self.intro)?["levels"] == before }
         XCTAssertEqual(p.levels?.db(.master), 0)
         XCTAssertEqual(p.faders[0].doubleValue, 0)
+    }
+
+    /// A playing cue's Trim tab with an output's box selected → its main fader pressed and moved, as a mouse
+    /// drag drives it (gesture begun by the press, the slider's action per move, ended on release) → the
+    /// main trim follows the fader, its box shows it and it is selected; the levels are not touched.
+    func testPressingAndMovingAPlayingCuesMainTrimFaderSetsTheMainTrim() async throws {
+        showTrim(Self.intro)
+        let p = vc.trimLevels
+        guard case .success = await store.transport(.start(cue: Self.intro)) else { return XCTFail("start") }
+        p.select(.output(0))
+        let main = p.faders[0]
+        XCTAssertEqual(main.maxValue, 12, "up to +12 dB")
+        main.onGestureBegin?()
+        for v in [3.0, 5.5, 7.25] {
+            main.doubleValue = v
+            fire(main)
+        }
+        main.onGestureEnd?()
+        await assertEventually("the engine has the main trim") { self.trims(Self.intro).main == .double(7.3) }
+        XCTAssertEqual(p.selection, .master, "the pressed fader's box is selected")
+        XCTAssertEqual(p.levelField.stringValue, "7.3")
+        XCTAssertEqual(main.doubleValue, 7.3, accuracy: 0.001)
+        XCTAssertNil(trims(Self.intro).outputs, "no output trim moved")
     }
 
     /// Flow: a playing cue, main trim at 0 → -12 typed into an output's trim → that output's meter

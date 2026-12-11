@@ -229,7 +229,9 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
         templatesPane.inspector.onOpenVideoSettings = { [weak self] in self?.show(page: .video) }
         videoRoutingPane.onEditRoute = { [weak self] route in self?.openRouteEditor(route) }
         for pane in [videoPane, videoRoutingPane] {
-            pane.makeGrip = { [weak self] kind, id, n in self?.makeGrip(kind: kind, id: id, number: n) ?? NSView() }
+            pane.makeGrip = { [weak self] kind, id, n in
+                self?.makeGrip(kind: kind, id: id, number: n) ?? PatchGripView(kind: kind)
+            }
         }
         // Published before they change: the sinks use the delivered value and render after it.
         subs.append(store.$status.sink { [weak self] _ in self?.renderSoon() })

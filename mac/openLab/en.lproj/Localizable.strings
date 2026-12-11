@@ -872,7 +872,7 @@
 "settings.templates.intro" = "A new cue starts with the settings of its type's template below. Cues already made are not changed.";
 "settings.templates.reset" = "Reset Template";
 "settings.templates.reset.tip" = "Give this type its built-in settings again.";
-"inspector.template.notApplicable" = "(not applicable)";
+"inspector.template.notApplicable" = "n/a";
 "menu.tools.editTemplate" = "Edit Template for %@ Cues…";
 "menu.tools.editTemplate.none" = "Edit Cue Template…";
 "settings.page.oscControls" = "OSC";
@@ -1475,6 +1475,8 @@
 "inspector.network.fade2d" = "2D fade";
 "inspector.network.at" = "at";
 "inspector.network.rate" = "%d fps";
+"inspector.network.tokenHint1d" = "A 1D fade sends its value in place of #v#: put #v# in the address or an argument where the value goes.";
+"inspector.network.tokenHint2d" = "A 2D fade sends its values in place of #x# and #y#: put both in the address or the arguments where they go.";
 "inspector.devamp.startNext" = "Start next cue";
 "inspector.devamp.stopTarget" = "Stop target when its slice ends";
 "inspector.devampMode" = "Leaves";
@@ -1957,6 +1959,7 @@
 "settings.transfer.showMode" = "Settings cannot be changed while the workspace is in Show Mode.";
 "settings.transfer.dropWrongPage" = "That patch belongs on another page.";
 "settings.transfer.dragTip" = "Drag to a folder to save this patch as a file, or to another workspace's settings to copy it.";
+"settings.transfer.moveOrDragTip" = "Drag within this window to move the row; drag out of it to a folder to save it as a file, or to another workspace's settings to copy it.";
 "settings.transfer.exportName" = "%@ Settings";
 "settings.transfer.group.video" = "Video outputs";
 "settings.transfer.includes.video" = "Includes the stages, the output routes and the display each route is shown on this Mac.";
@@ -1964,5 +1967,4 @@
 "settings.transfer.kept.route" = "Output routes were kept (%ld).";
 "settings.transfer.kept.stage" = "Stages a cue plays on were kept (%ld).";
 "settings.transfer.unavailable.display" = "Output routes shown on a display this Mac does not have are unavailable until one is chosen (%ld).";
-"settings.video.col.grip" = "";
 "settings.transfer.unavailable" = "Patches that play on a device this Mac does not have are unavailable until one is chosen (%ld).";

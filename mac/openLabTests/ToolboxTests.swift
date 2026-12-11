@@ -129,6 +129,8 @@ final class ToolboxTests: XCTestCase {
         XCTAssertTrue(delegate.validateMenuItem(item))
         XCTAssertEqual(item.state, .off)
         XCTAssertEqual(button.state, .off)
+        XCTAssertEqual(button.contentTintColor, .secondaryLabelColor, "closed: its picture is not tinted")
+        XCTAssertEqual(try accentPixels(button), 0, "closed: no accent colour drawn")
 
         // The menu item (the key is its equivalent) opens it.
         delegate.toggleLayoutArea(item)
@@ -137,6 +139,8 @@ final class ToolboxTests: XCTestCase {
         XCTAssertTrue(delegate.validateMenuItem(item))
         XCTAssertEqual(item.state, .on, "the View item shows it is open")
         XCTAssertEqual(button.state, .on, "and so does the footer button")
+        XCTAssertEqual(button.contentTintColor, .controlAccentColor, "open: its picture is tinted")
+        XCTAssertGreaterThan(try accentPixels(button), 10, "open: the picture is drawn in the accent colour")
 
         // Every cue type is a row, in the Cues menu's order, with its icon and name, and the first rows
         // with their keys (QLab's: Group 0, Audio 1, Video 3, Text 5, Fade 7, Network 8).
@@ -167,6 +171,13 @@ final class ToolboxTests: XCTestCase {
         button.performClick(nil)
         settle()
         XCTAssertTrue(wc.toolbox.isHidden)
+        XCTAssertEqual(button.contentTintColor, .secondaryLabelColor, "closed by its own click: not tinted")
+        for area in [LayoutArea.masthead, .inspector, .sidebar] {
+            let neighbour = try XCTUnwrap(wc.footer.toggles[area])
+            XCTAssertEqual(
+                neighbour.contentTintColor, neighbour.state == .on ? .controlAccentColor : .secondaryLabelColor,
+                "\(area) is tinted by its state as the toolbox button is")
+        }
         XCTAssertTrue(delegate.validateMenuItem(item))
         XCTAssertEqual(item.state, .off, "the View item follows the footer button")
         button.performClick(nil)
@@ -174,6 +185,21 @@ final class ToolboxTests: XCTestCase {
         delegate.toggleLayoutArea(item)
         XCTAssertTrue(wc.toolbox.isHidden, "the same key closes it")
         XCTAssertEqual(button.state, .off)
+    }
+
+    /// How many of the pixels `button` draws are bluish, as the accent colour is (read from its own drawing).
+    private func accentPixels(_ button: NSButton) throws -> Int {
+        button.layoutSubtreeIfNeeded()
+        let rep = try XCTUnwrap(button.bitmapImageRepForCachingDisplay(in: button.bounds))
+        button.cacheDisplay(in: button.bounds, to: rep)
+        var count = 0
+        for x in 0..<rep.pixelsWide {
+            for y in 0..<rep.pixelsHigh {
+                guard let c = rep.colorAt(x: x, y: y)?.usingColorSpace(.sRGB), c.alphaComponent > 0.3 else { continue }
+                if c.blueComponent > c.redComponent + 0.25 && c.blueComponent > c.greenComponent + 0.1 { count += 1 }
+            }
+        }
+        return count
     }
 
     /// Toolbox open, a cue selected; a double-click on Audio adds an Audio cue as the toolbar does (after

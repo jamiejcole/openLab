@@ -491,8 +491,14 @@ impl OfflineShow {
     /// waits for the disk workers, not the tick). For the render budget gates.
     #[track_caller]
     pub fn step_timed(&mut self) -> Duration {
+        self.step_settling(true)
+    }
+
+    /// [`Self::step_timed`], waiting for prepared streams too only if `prepared`.
+    #[track_caller]
+    fn step_settling(&mut self, prepared: bool) -> Duration {
         self.pump_inbox();
-        self.settle_streams();
+        self.settle_streams(prepared);
         self.settle_pictures();
         let t = std::time::Instant::now();
         self.renderer.render_into(&mut self.buf, &[self.block]);
@@ -559,7 +565,7 @@ impl OfflineShow {
     pub fn render_only(&mut self, frames: u64) {
         let until = self.rendered() + frames;
         while self.rendered() < until {
-            self.settle_streams();
+            self.settle_streams(true);
             self.renderer.render_into(&mut self.buf, &[self.block]);
             self.capture.extend_from_slice(&self.buf);
         }
@@ -577,6 +583,17 @@ impl OfflineShow {
             self.renderer.render_into(&mut self.buf, &[self.block]);
             self.capture.extend_from_slice(&self.buf);
             self.control.tick();
+        }
+    }
+
+    /// As [`Self::run`], but each block waits for the playing streams alone, not for prepared
+    /// ones: a held open of a new stream (a test of a slow volume) goes unwaited while the
+    /// voices already playing are fed in full.
+    #[track_caller]
+    pub fn run_holding_prepared(&mut self, frames: u64) {
+        let until = self.rendered() + frames;
+        while self.rendered() < until {
+            let _ = self.step_settling(false);
         }
     }
 
@@ -607,10 +624,14 @@ impl OfflineShow {
     }
 
     #[track_caller]
-    fn settle_streams(&mut self) {
+    fn settle_streams(&mut self, prepared: bool) {
         let began = std::time::Instant::now();
         let end = self.rendered() + self.block as u64;
-        self.stalls += self.control.wait_streams(end, self.settle_timeout);
+        self.stalls += if prepared {
+            self.control.wait_streams(end, self.settle_timeout)
+        } else {
+            self.control.wait_playing_streams(end, self.settle_timeout)
+        };
         self.note_slow("the disk workers", began);
     }
 
