@@ -152,11 +152,13 @@ final class CueTemplatesTests: XCTestCase {
             template.set("notes", .string("Door bell"))
             template.set("pre_wait", .double(1.5))
             template.set("continue_mode", .string("auto_continue"))
-            self.setKind(&template, "levels", {
-                var levels = template["kind"]?["levels"] ?? .object([:])
-                levels.set("master_db", .double(-6))
-                return levels
-            }())
+            self.setKind(
+                &template, "levels",
+                {
+                    var levels = template["kind"]?["levels"] ?? .object([:])
+                    levels.set("master_db", .double(-6))
+                    return levels
+                }())
         }
         // The menu: after the selected cue.
         h.vc.select([H.intro])
@@ -194,7 +196,8 @@ final class CueTemplatesTests: XCTestCase {
         XCTAssertEqual(h.store.model?.cue(named)?.displayName, "Spot")
         XCTAssertEqual(num(raw(h, named, "pre_wait")), 2)
         XCTAssertEqual(
-            h.store.model?.cue(named)?.raw["kind"]?["media"], .string(CueEditor.mediaPath(file)), "the file is its target")
+            h.store.model?.cue(named)?.raw["kind"]?["media"], .string(CueEditor.mediaPath(file)),
+            "the file is its target")
         try await setTemplate(h, "audio") { $0.set("name", .string("")) }
         let unnamed = try got(await editor.addFiles([file], parent: nil, index: 0).first)
         XCTAssertEqual(h.store.model?.cue(unnamed)?.displayName, "Door.wav", "an empty name falls back to the file's")
@@ -359,12 +362,14 @@ final class CueTemplatesTests: XCTestCase {
         else { return XCTFail("levels") }
         await assertEventually("the cue is at -10, its input 1 at -12") {
             let levels = h.store.model?.cue(H.intro)?.raw["kind"]?["levels"]
-            return levels?["master_db"]?.doubleValue == -10 && levels?["input_db"]?.arrayValue?.compactMap(\.doubleValue) == [-12]
+            return levels?["master_db"]?.doubleValue == -10
+                && levels?["input_db"]?.arrayValue?.compactMap(\.doubleValue) == [-12]
         }
         inspector.audioLevels.defaultButton.performClick(nil)
         await assertEventually("the template's levels, its input levels too") {
             let levels = h.store.model?.cue(H.intro)?.raw["kind"]?["levels"]
-            return levels?["master_db"]?.doubleValue == -6 && levels?["input_db"]?.arrayValue?.compactMap(\.doubleValue) == [0, -3]
+            return levels?["master_db"]?.doubleValue == -6
+                && levels?["input_db"]?.arrayValue?.compactMap(\.doubleValue) == [0, -3]
         }
         // A template that lists no input levels puts every input back to 0 dB.
         var trimmed = try XCTUnwrap(LevelSet(kind: try XCTUnwrap(h.store.model?.cue(H.intro)?.raw["kind"])))
@@ -411,7 +416,8 @@ final class CueTemplatesTests: XCTestCase {
         XCTAssertNil(CueTemplates.stored("audio", in: fresh.store.model!), "another workspace has its own")
         XCTAssertEqual(
             num(CueTemplates.shown("wait", in: fresh.store.model!)?.raw["kind"]?["duration"]),
-            num(NewCueKind.wait.cueJSON(id: "x", patch: nil)?["kind"]?["duration"]), "and starts with the built-in defaults")
+            num(NewCueKind.wait.cueJSON(id: "x", patch: nil)?["kind"]?["duration"]),
+            "and starts with the built-in defaults")
     }
 
     /// The operator resets a template (the button on the page) → the type returns to the built-in values;
@@ -479,7 +485,8 @@ final class CueTemplatesTests: XCTestCase {
                 assertNothingClippedOrOverlapping(in: page, "the \(kind) template in \(appearance.rawValue)")
                 let list = try XCTUnwrap(pane.table.enclosingScrollView)
                 let content = try XCTUnwrap(window.contentView)
-                XCTAssertTrue(content.bounds.contains(content.convert(list.bounds, from: list)), "the list is inside the window")
+                XCTAssertTrue(
+                    content.bounds.contains(content.convert(list.bounds, from: list)), "the list is inside the window")
             }
         }
         // No hard-coded colour: every text colour on the page is a system one.
@@ -487,11 +494,14 @@ final class CueTemplatesTests: XCTestCase {
             ((v as? NSTextField).map { [$0] } ?? []) + v.subviews.flatMap(allTexts)
         }
         for field in allTexts(pane.view) {
-            if let colour = field.textColor { XCTAssertEqual(colour.type, .catalog, "\(field.accessibilityIdentifier())") }
+            if let colour = field.textColor {
+                XCTAssertEqual(colour.type, .catalog, "\(field.accessibilityIdentifier())")
+            }
         }
         // The page's text follows the appearance: the same label resolves to a light colour in dark mode and a
         // dark one in light mode.
-        let intro = try XCTUnwrap(allTexts(pane.view).first { $0.accessibilityIdentifier() == AX.settingsTemplateIntro })
+        let intro = try XCTUnwrap(
+            allTexts(pane.view).first { $0.accessibilityIdentifier() == AX.settingsTemplateIntro })
         func resolved(_ name: NSAppearance.Name) -> CGFloat {
             var white: CGFloat = -1
             NSAppearance(named: name)?.performAsCurrentDrawingAppearance {
