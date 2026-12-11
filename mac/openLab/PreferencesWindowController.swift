@@ -31,6 +31,7 @@ final class PreferencesWindowController: NSWindowController, NSTabViewDelegate, 
     let logLevelPopup = NSPopUpButton(frame: .zero, pullsDown: false)
     /// Milliseconds within which a repeated OSC message is dropped.
     let duplicateField = NSTextField()
+    let duplicateLabel = NSTextField(labelWithString: loc("prefs.general.duplicate"))
     /// Ask before a workspace's open cue runs (QLab 5 keeps it in its General preferences).
     let askOpenCueCheck = NSButton(checkboxWithTitle: loc("prefs.general.askOpenCue"), target: nil, action: nil)
     let generalMessage = PreferencesWindowController.help("")
@@ -205,8 +206,9 @@ final class PreferencesWindowController: NSWindowController, NSTabViewDelegate, 
         duplicateField.target = self
         duplicateField.action = #selector(duplicateCommitted)
         duplicateField.widthAnchor.constraint(equalToConstant: 60).isActive = true
+        // The label leads its field in the control column, as QLab's does: the label column is too narrow for it.
         let duplicateRow = NSStackView(views: [
-            duplicateField, NSTextField(labelWithString: loc("settings.milliseconds")),
+            duplicateLabel, duplicateField, NSTextField(labelWithString: loc("settings.milliseconds")),
         ])
         duplicateRow.orientation = .horizontal
         duplicateRow.spacing = 8
@@ -225,10 +227,7 @@ final class PreferencesWindowController: NSWindowController, NSTabViewDelegate, 
                 loc("prefs.general.autosave"),
                 Self.cell(autosaveRow, [Self.help(loc("prefs.general.autosave.note")), generalMessage])
             ),
-            (
-                loc("prefs.general.duplicate"),
-                Self.cell(duplicateRow, [Self.help(loc("prefs.general.duplicate.note"))])
-            ),
+            ("", Self.cell(duplicateRow, [Self.help(loc("prefs.general.duplicate.note"))])),
             (
                 loc("prefs.general.logLevel"),
                 Self.cell(logLevelPopup, [Self.help(loc("prefs.general.logLevel.note"))])

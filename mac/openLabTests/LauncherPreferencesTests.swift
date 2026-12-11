@@ -258,4 +258,24 @@ final class LauncherPreferencesTests: XCTestCase {
         else { return XCTFail("preferences") }
         XCTAssertEqual(ms, 500)
     }
+
+    /// Preferences open at the least size → the General tab's repeated-OSC label reads whole, and every row,
+    /// the log level's at the foot included, lies inside the window.
+    func testTheGeneralTabShowsEveryLabelWholeAndEveryRowAtTheLeastSize() async throws {
+        let engine = try await TestEngine.start()
+        self.engine = engine
+        let prefs = try await preferences(engine)
+        let window = try XCTUnwrap(prefs.window)
+        let content = try XCTUnwrap(window.contentView)
+        window.setContentSize(window.contentMinSize)
+        content.layoutSubtreeIfNeeded()
+        let label = prefs.duplicateLabel
+        XCTAssertEqual(label.stringValue, loc("prefs.general.duplicate"))
+        XCTAssertGreaterThanOrEqual(
+            label.frame.width + 0.5, label.intrinsicContentSize.width, "the label is not cut: \(label.frame)")
+        for view in [label, prefs.duplicateField, prefs.autosaveField, prefs.launchPopup, prefs.logLevelPopup] {
+            let r = content.convert(view.bounds, from: view)
+            XCTAssertTrue(content.bounds.contains(r), "\(view) at the least size: \(r) in \(content.bounds)")
+        }
+    }
 }
