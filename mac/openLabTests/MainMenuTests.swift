@@ -61,6 +61,14 @@ final class MainMenuTests: XCTestCase {
             ])
         // Highlight Related Cues sits right under Live Fade Preview.
         let tools = menus.tools.items.map(\.title)
+        // The file tools: open externally, show in Finder, then the missing-file search.
+        let external = try XCTUnwrap(tools.firstIndex(of: loc("menu.tools.openTargetExternally")))
+        XCTAssertEqual(
+            Array(tools[external...].prefix(3)),
+            [
+                loc("menu.tools.openTargetExternally"), loc("menu.tools.revealTarget"),
+                loc("menu.tools.findMissingFiles"),
+            ])
         let live = try XCTUnwrap(tools.firstIndex(of: loc("menu.tools.liveFadePreview")))
         XCTAssertEqual(tools[live + 1], loc("menu.tools.highlightRelated"))
         let app = try XCTUnwrap(menus.bar.items[0].submenu)

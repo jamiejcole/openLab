@@ -313,8 +313,9 @@ enum MainMenu {
     }
 
     /// QLab's Tools menu, the parts openLab has: Load to Time (Cmd-T), Renumber (Cmd-R), Delete
-    /// Numbers (Cmd-D), Jump to Targets (Opt-Cmd-J), Shuffle (a Playlist group only), Show Cue’s File
-    /// in Finder, Find Missing Files (after it, as QLab places its file search), the Fade tools (take
+    /// Numbers (Cmd-D), Jump to Targets (Opt-Cmd-J), Shuffle (a Playlist group only), Open Target File
+    /// in External Editor, Show Cue’s File in Finder, Find Missing Files (after it, as QLab places
+    /// its file search), the Fade tools (take
     /// from target, revert a Fade's changes: Shift-Cmd-R), then Live Fade Preview with Highlight
     /// Related Cues under it.
     private static func toolsMenu() -> NSMenu {
@@ -327,8 +328,8 @@ enum MainMenu {
                 jumpToTargetsItem(),
                 item("menu.tools.shuffleGroup", #selector(AppDelegate.shuffleGroupOrder(_:))),
                 .separator(),
-                item("menu.tools.revealTarget", #selector(AppDelegate.revealTargetFile(_:))),
                 item("menu.tools.openTargetExternally", #selector(AppDelegate.openTargetFileExternally(_:))),
+                item("menu.tools.revealTarget", #selector(AppDelegate.revealTargetFile(_:))),
                 item("menu.tools.findMissingFiles", #selector(AppDelegate.findMissingFiles(_:))),
                 item("menu.tools.editTemplate.none", #selector(AppDelegate.editCueTemplate(_:))),
                 item("menu.tools.pasteLevels", #selector(AppDelegate.pasteLevels(_:))),

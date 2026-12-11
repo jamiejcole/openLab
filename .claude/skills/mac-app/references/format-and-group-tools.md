@@ -12,7 +12,7 @@ Rows Q1242-Q1249 and Q1281-Q1290 in skill `qlab-behaviour`.
 - `>` and `<` (`CueListViewController+Groups.swift`, `AppController.expandCollapseKey`) open or close every group with the list focused and no field being edited, also in Show Mode (viewing).
 - Tools > Highlight Related Cues: per workspace in `UserDefaults`, drawn as the grey `CueRowView.isRelated`. Find's matches are the yellow `isFound` (`setFound`, from `recomputeFind`; cleared by `closeFind`), which wins over grey on one row; a selected row keeps its selection colour. A target inside a closed group has no row, so nothing is tinted until it opens.
 - Tools > Shuffle Order of Cues in Group: `CueEditor.shuffleChildren`, one transaction of `move_cue`, shown for one Playlist group only.
-- Tools > Open Target File in External Editor: one Audio or Video cue whose file is present, opened as the row menu does.
+- Tools > Open Target File in External Editor: one Audio or Video cue whose file is present, opened as the row menu does. It sits above Show Cue’s File in Finder, with Find Missing Files under that, in QLab's order.
 - Tools menu: Take Levels from Target, Take Geometry from Target and Paste Fade Shape act on the selection as the Fade inspector buttons and the paste sheet row do (`WorkspaceWindowController+Paste.swift`; a Video cue takes a fade's lengths and curves only, having no shape of its own).
   - Revert Fade Changes (shift-cmd-R) sends `revert_fade` for each selected Fade, Show Mode included; a refusal beeps and logs.
 - The Levels tab title of an Audio or Video cue carries a grey dog-ear (`InspectorTabButton.isMarked`) while any unmuted crosspoint is above silence, the default diagonal included; a Fade's never.
