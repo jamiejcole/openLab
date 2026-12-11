@@ -244,12 +244,27 @@ final class FooterBar: NSView {
 }
 
 /// A footer button that shows or hides an area: its picture is drawn in the accent colour only while the area
-/// is shown, and in the secondary label colour while it is hidden, whatever AppKit's own drawing of an on or
-/// off textured button would be.
+/// is shown, and in the secondary label colour while it is hidden. AppKit draws a textured button's template
+/// picture in the accent colour in either state and ignores `contentTintColor`, so the cell draws it tinted.
 final class FooterToggle: NSButton {
+    override class var cellClass: AnyClass? {
+        get { FooterToggleCell.self }
+        set {}
+    }
+
     override var state: NSControl.StateValue {
         didSet { tint() }
     }
 
-    func tint() { contentTintColor = state == .on ? .controlAccentColor : .secondaryLabelColor }
+    func tint() {
+        contentTintColor = state == .on ? .controlAccentColor : .secondaryLabelColor
+        needsDisplay = true
+    }
+}
+
+final class FooterToggleCell: NSButtonCell {
+    override func drawImage(_ image: NSImage, withFrame frame: NSRect, in controlView: NSView) {
+        let tint = (controlView as? NSButton)?.contentTintColor ?? .secondaryLabelColor
+        super.drawImage(TimeHeaderCell.tinted(image, tint, size: frame.size), withFrame: frame, in: controlView)
+    }
 }
