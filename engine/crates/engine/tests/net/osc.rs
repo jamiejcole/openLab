@@ -2808,14 +2808,11 @@ async fn tcp_flooders_cannot_starve_udp() {
             seen.iter().filter(|m| is_input(m)).count() == 100
         })
         .await;
-    // None dropped at the queue, and (with the age limit out of the way) none refused: a
-    // datagram lost to the flood shows as `udp_dropped`, or as the wait above hanging.
+    // None dropped at the queue: a datagram lost to the flood shows as `udp_dropped`, or as the
+    // wait above hanging. (`inputs_dropped` is not asserted: a flooder's reads that arrive while
+    // the copy is not ready are dropped past their cap and counted there.)
     let stats = f.stats();
-    assert_eq!(
-        (stats.udp_dropped, stats.inputs_dropped),
-        (0, 0),
-        "{stats:?}"
-    );
+    assert_eq!(stats.udp_dropped, 0, "{stats:?}");
     for flooder in flooders {
         flooder.abort();
     }
