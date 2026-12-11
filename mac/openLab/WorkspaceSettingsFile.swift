@@ -5,7 +5,7 @@ import Foundation
 /// The groups of workspace settings an import brings in, as the checklist offers them (QLab 5
 /// manual p. 99): one box each.
 enum SettingsGroup: String, CaseIterable, Hashable {
-    case general, keys, audio, network, video, osc
+    case general, keys, oscControls, templates, audio, network, video, osc
 
     var titleKey: String { "settings.transfer.group.\(rawValue)" }
     /// The line under the group that says what machine-bound items it includes (nil: none).
@@ -23,12 +23,15 @@ enum SettingsGroup: String, CaseIterable, Hashable {
             return [
                 "panic_duration", "min_go_interval", "auto_number_increment",
                 "new_cues_auto_load", "auto_number_new_cues", "lock_playhead", "go_needs_key_up",
-                "copy_media_on_add", "cue_list_row_size",
+                "copy_media_on_add", "cue_list_row_size", "autosave", "backup_automatically", "backup_before_saving",
+                "rotate_backups", "active_cues_newest_top",
             ]
         case .keys: return ["hotkeys"]
+        case .oscControls: return ["osc_controls"]
+        case .templates: return ["cue_templates"]
         case .audio: return ["output_max_db", "output_min_db"]
         case .network, .video: return []
-        case .osc: return ["osc_enabled", "osc_access"]
+        case .osc: return ["osc_enabled", "osc_port", "osc_text_port", "osc_access"]
         }
     }
 }
@@ -114,8 +117,11 @@ struct SettingsFile: Equatable {
         for key in all {
             if let value = model.settings[key] { file.settings[key] = value }
         }
-        // The key map is written whole, so a file never depends on the defaults of the reader.
+        // The key map is written whole, so a file never depends on the defaults of the reader; the
+        // custom addresses and templates are written even when there are none, so an import replaces.
         file.settings["hotkeys"] = Self.wholeKeyMap(model.settings["hotkeys"])
+        file.settings["osc_controls"] = model.settings["osc_controls"] ?? .object([:])
+        file.settings["cue_templates"] = model.settings["cue_templates"] ?? .object([:])
         file.patches = model.patches.map(\.raw)
         file.networkPatches = model.networkPatches.map(\.raw)
         let ids = Set(model.patches.map(\.id.raw))
@@ -142,7 +148,10 @@ struct SettingsFile: Equatable {
             "panic_duration": .double(1), "min_go_interval": .double(0),
             "auto_number_increment": .double(1), "new_cues_auto_load": .bool(false),
             "auto_number_new_cues": .bool(true), "lock_playhead": .bool(true), "go_needs_key_up": .bool(false),
-            "copy_media_on_add": .bool(true), "cue_list_row_size": .string("medium"),
+            "copy_media_on_add": .bool(true), "cue_list_row_size": .string("medium"), "autosave": .bool(true),
+            "backup_automatically": .bool(true), "backup_before_saving": .bool(true), "rotate_backups": .bool(true),
+            "active_cues_newest_top": .bool(false), "osc_port": .int(53000), "osc_text_port": .int(53535),
+            "osc_controls": .object([:]), "cue_templates": .object([:]),
             "output_max_db": .double(VolumeLimits().max), "output_min_db": .double(VolumeLimits().min),
             "osc_enabled": .bool(true),
             "osc_access": .object([
@@ -289,15 +298,83 @@ struct SettingsFile: Equatable {
             case "output_max_db": keepNumber(key, value, VolumeLimits.maxRange)
             case "output_min_db": keepNumber(key, value, VolumeLimits.minRange)
             case "new_cues_auto_load", "auto_number_new_cues", "lock_playhead", "go_needs_key_up",
-                "copy_media_on_add", "osc_enabled":
+                "copy_media_on_add", "osc_enabled", "autosave", "backup_automatically", "backup_before_saving",
+                "rotate_backups", "active_cues_newest_top":
                 if case .bool = value { settings[key] = value } else { drop(key) }
             case "cue_list_row_size":
                 if let s = value.stringValue, RowSize(rawValue: s) != nil { settings[key] = value } else { drop(key) }
             case "hotkeys": keepKeys(value)
             case "osc_access": keepAccess(value)
+            case "osc_port", "osc_text_port":
+                if let d = Self.finite(value, in: 1...65535), d == d.rounded() {
+                    settings[key] = .int(Int64(d))
+                } else {
+                    drop(key)
+                }
+            case "osc_controls": keepOscControls(value)
+            case "cue_templates": keepTemplates(value)
             default: drop(key)
             }
         }
+        // One UDP port cannot take both OSC and plain text.
+        if let text = settings["osc_text_port"], text == settings["osc_port"] {
+            settings["osc_text_port"] = nil
+            drop("osc_text_port")
+        }
+    }
+
+    /// The custom OSC addresses: an action openLab has, an address of the form the engine takes
+    /// (`oscAddressFits`), and no two actions the same (the first keeps it). Whether an address is
+    /// one of the OSC dictionary's is the engine's to judge, which refuses the whole import.
+    private mutating func keepOscControls(_ value: JSONValue) {
+        guard let object = value.objectValue else { return drop("osc_controls") }
+        var kept: [String: JSONValue] = [:]
+        for action in OscControlAction.allCases {
+            guard let entry = object[action.rawValue] else { continue }
+            if let address = entry.stringValue, Self.oscAddressFits(address), !kept.values.contains(entry) {
+                kept[action.rawValue] = entry
+            } else {
+                drop("osc_controls.\(action.rawValue)")
+            }
+        }
+        for extra in object.keys.sorted() where OscControlAction(rawValue: extra) == nil {
+            drop("osc_controls.\(extra)")
+        }
+        settings["osc_controls"] = .object(kept)
+    }
+
+    /// The form of a custom OSC address (docs/file-format.md 4.2 `osc_controls`): 1 to 255 bytes,
+    /// a leading `/`, no space, control character or pattern character, no empty part, at most 8
+    /// parts.
+    static func oscAddressFits(_ address: String) -> Bool {
+        let banned = Set("#*,?[]{} ")
+        guard address.hasPrefix("/"), address.utf8.count <= 255,
+            !address.contains(where: { banned.contains($0) }),
+            !address.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) })
+        else { return false }
+        let parts = address.dropFirst().split(separator: "/", omittingEmptySubsequences: false)
+        return parts.count <= 8 && parts.allSatisfy { !$0.isEmpty }
+    }
+
+    /// The cue templates: a cue type the Cue Templates page lists, holding a cue of that type with
+    /// an id, no number and no hotkey, a Group holding no cues, and a file (Audio, Video) named by an
+    /// absolute path or none. The rest of a template is judged by the engine as a cue's is.
+    private mutating func keepTemplates(_ value: JSONValue) {
+        guard let object = value.objectValue else { return drop("cue_templates") }
+        let types = Set(CueTemplates.order.map(\.wireType))
+        var kept: [String: JSONValue] = [:]
+        for (type, template) in object.sorted(by: { $0.key < $1.key }) {
+            let kind = template["kind"]
+            let media = kind?["media"]?.stringValue ?? ""
+            let hotkey = template["triggers"]?["hotkey"] ?? .null
+            let fits =
+                types.contains(type) && template.objectValue != nil && kind?["type"]?.stringValue == type
+                && template["id"]?.stringValue != nil && (template["number"] ?? .null) == .null
+                && hotkey == .null && template["triggers"]?["hotkey_enabled"] != .bool(true)
+                && (kind?["children"]?.arrayValue ?? []).isEmpty && (media.isEmpty || media.hasPrefix("/"))
+            if fits { kept[type] = template } else { drop("cue_templates.\(type)") }
+        }
+        settings["cue_templates"] = .object(kept)
     }
 
     private mutating func keepNumber(_ key: String, _ value: JSONValue, _ range: ClosedRange<Double>) {

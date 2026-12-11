@@ -1936,12 +1936,14 @@
 "settings.transfer.defaultsName" = "the app's defaults";
 "settings.transfer.group.general" = "General";
 "settings.transfer.group.keys" = "Keys";
+"settings.transfer.group.oscControls" = "OSC addresses for actions";
+"settings.transfer.group.templates" = "Cue templates";
 "settings.transfer.group.audio" = "Audio";
 "settings.transfer.group.network" = "Network destinations";
 "settings.transfer.group.osc" = "OSC access";
 "settings.transfer.includes.audio" = "Includes the output patches and the devices they play on this Mac.";
 "settings.transfer.includes.network" = "Includes each destination's address and the network interface it sends from.";
-"settings.transfer.includes.osc" = "Includes the passcode table and each passcode's rights.";
+"settings.transfer.includes.osc" = "Includes the OSC and plain-text ports, the passcode table and each passcode's rights.";
 "settings.transfer.error.tooLarge" = "That settings file is too large to read.";
 "settings.transfer.error.damaged" = "That is not a readable settings file.";
 "settings.transfer.error.newer" = "That settings file was made by a newer version of openLab.";

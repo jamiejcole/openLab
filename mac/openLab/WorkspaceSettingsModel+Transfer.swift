@@ -79,10 +79,14 @@ extension WorkspaceSettingsModel {
                 case "hotkeys": plan.commands.append(.setKeyMap(value))
                 case "osc_access":
                     plan.commands += Self.oscCommands(value, now: OscAccessTable(settings: model.settings))
+                case "osc_port", "osc_text_port": break
+                case "osc_controls": plan.commands += Self.oscControlCommands(value, now: model.settings)
+                case "cue_templates": plan.commands += Self.templateCommands(value, now: model.settings)
                 default: plan.commands.append(Self.setting(key, value))
                 }
             }
         }
+        if groups.contains(.osc) { plan.commands += Self.portCommands(file.settings, now: model.settings) }
         let used = Self.idsInUse(model)
         if groups.contains(.audio), let patches = file.patches {
             Self.tablePlan(
@@ -253,6 +257,42 @@ extension WorkspaceSettingsModel {
         for row in now.rows { out.append(.removeOscPasscode(row.passcode)) }
         for (i, row) in wanted.rows.enumerated() { out.append(.addOscPasscode(row.passcode, rights: row.rights, at: i)) }
         return out
+    }
+
+    /// The OSC and plain-text ports, the plain-text one first when the new OSC port is the one it
+    /// has now (a port takes one of the two at a time, so the other order would be refused).
+    private static func portCommands(_ file: [String: JSONValue], now: JSONValue) -> [Command] {
+        var osc: [Command] = []
+        var text: [Command] = []
+        if let p = file["osc_port"]?.doubleValue, let port = UInt16(exactly: p) { osc = [.setOscPort(port)] }
+        if let p = file["osc_text_port"]?.doubleValue, let port = UInt16(exactly: p) { text = [.setOscTextPort(port)] }
+        let textNow = now["osc_text_port"]?.doubleValue
+        return file["osc_port"]?.doubleValue == textNow ? text + osc : osc + text
+    }
+
+    /// The custom OSC addresses become the file's: every address that changes is cleared first, so
+    /// two actions trading addresses are never refused as a repeat on the way.
+    private static func oscControlCommands(_ wanted: JSONValue, now: JSONValue) -> [Command] {
+        var clear: [Command] = []
+        var set: [Command] = []
+        for action in OscControlAction.allCases {
+            let new = wanted[action.rawValue]?.stringValue
+            let old = now["osc_controls"]?[action.rawValue]?.stringValue
+            guard new != old else { continue }
+            if old != nil { clear.append(.setOscControl(action, nil)) }
+            if let new { set.append(.setOscControl(action, new)) }
+        }
+        return clear + set
+    }
+
+    /// The cue templates become the file's: a type it holds takes its template, a type it lacks goes
+    /// back to the built-in default.
+    private static func templateCommands(_ wanted: JSONValue, now: JSONValue) -> [Command] {
+        CueTemplates.order.map(\.wireType).compactMap { type in
+            let new = wanted[type]
+            let old = now["cue_templates"]?[type]
+            return new == old ? nil : CueTemplates.setCommand(type, new)
+        }
     }
 
     /// Updates, additions, removals then moves, in that order: the table is never empty on the way

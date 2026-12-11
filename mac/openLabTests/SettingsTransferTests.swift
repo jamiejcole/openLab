@@ -84,6 +84,25 @@ extension WorkspaceSettingsTests {
         (rig.store.model?.patches ?? []).map { $0.raw["name"]?.stringValue ?? "" }
     }
 
+    /// Exports `from`, then imports only `group` of it into `into` through the checklist.
+    private func importOnly(_ group: SettingsGroup, from wcA: WorkspaceWindowController, into wcB: WorkspaceWindowController)
+        async throws
+    {
+        let url = try await export(wcA)
+        let sc = wcB.settingsWindow
+        let sheet = try await importFile(url, into: sc)
+        sheet.toggle(row: try XCTUnwrap(sheet.groups.firstIndex(of: group), "the file holds \(group)"))
+        XCTAssertEqual(sheet.ticked, [group])
+        sheet.importButton.performClick(nil)
+        await sc.edits.answered()
+        XCTAssertNil(sc.model.message, "not refused")
+    }
+
+    /// Sends `command`; a refusal fails the test with the engine's reason.
+    private func send(_ rig: Rig, _ command: Command) async throws {
+        _ = try await rig.store.send(command: command).get()
+    }
+
     // MARK: Flows
 
     func testSettingsWindowFooterShowsImportAndExportAndExportSavesSettingsNotCues() async throws {
@@ -126,7 +145,7 @@ extension WorkspaceSettingsTests {
         let url = try await export(wcA)
         let sc = wcB.settingsWindow
         let sheet = try await importFile(url, into: sc)
-        XCTAssertEqual(sheet.groups, [.general, .keys, .audio, .network, .video, .osc])
+        XCTAssertEqual(sheet.groups, [.general, .keys, .oscControls, .templates, .audio, .network, .video, .osc])
         XCTAssertFalse(sheet.importButton.isEnabled, "nothing is replaced until it is ticked")
         key("a", in: sheet.table)
         XCTAssertEqual(sheet.ticked, Set(SettingsGroup.allCases))
@@ -649,5 +668,115 @@ extension WorkspaceSettingsTests {
         await scB.edits.answered()
         XCTAssertEqual(routeNames(b).count, names.count, "refused in Show Mode")
         XCTAssertEqual(scB.model.message, loc("settings.transfer.showMode"))
+    }
+
+    // MARK: Groups added after the first version of the file
+
+    /// General carries the autosave and backup switches and where new active cues show.
+    func testGeneralCarriesTheAutosaveAndBackupSwitchesAndActiveCuesOrder() async throws {
+        let (a, wcA) = try await newWorkspace()
+        let (b, wcB) = try await newWorkspace()
+        try await send(a, .setSwitch(.autosave, false))
+        try await send(a, .setSwitch(.rotateBackups, false))
+        try await send(a, .setSwitch(.activeCuesNewestTop, true))
+        try await importOnly(.general, from: wcA, into: wcB)
+        let settings = b.store.model?.settings
+        XCTAssertEqual(settings?["autosave"], .bool(false))
+        XCTAssertEqual(settings?["rotate_backups"], .bool(false))
+        XCTAssertEqual(settings?["active_cues_newest_top"], .bool(true))
+        XCTAssertEqual(settings?["backup_automatically"], .bool(true), "unchanged where the file has the same")
+    }
+
+    /// The custom OSC addresses (Controls) come in as the file has them: an address the file moves to
+    /// another action is taken off the old one first, and one the file lacks is cleared.
+    func testControlsOscAddressesReplaceTheWorkspacesOwnIncludingOnesThatTradePlaces() async throws {
+        let (a, wcA) = try await newWorkspace()
+        let (b, wcB) = try await newWorkspace()
+        try await send(a, .setOscControl(.go, "/desk/go"))
+        try await send(b, .setOscControl(.pauseAll, "/desk/go"))
+        try await send(b, .setOscControl(.panicAll, "/desk/panic"))
+        try await importOnly(.oscControls, from: wcA, into: wcB)
+        let model = WorkspaceSettingsModel(store: b.store)
+        XCTAssertEqual(model.oscControls, [.go: "/desk/go"])
+        guard case .success = await b.store.undo() else { return XCTFail("undo") }
+        XCTAssertEqual(model.oscControls, [.pauseAll: "/desk/go", .panicAll: "/desk/panic"], "one undo step")
+    }
+
+    /// The cue templates come in as the file has them; a type the file has none of goes back to the
+    /// built-in default.
+    func testCueTemplatesComeInAndATypeTheFileLacksGoesBackToTheBuiltInDefault() async throws {
+        let (a, wcA) = try await newWorkspace()
+        let (b, wcB) = try await newWorkspace()
+        func template(_ rig: Rig, _ type: String, name: String) throws -> JSONValue {
+            var t = try XCTUnwrap(CueTemplates.shown(type, in: rig.store.model!)?.raw)
+            t.set("name", .string(name))
+            return t
+        }
+        try await send(a, CueTemplates.setCommand("memo", try template(a, "memo", name: "Note")))
+        try await send(b, CueTemplates.setCommand("wait", try template(b, "wait", name: "Hold")))
+        try await importOnly(.templates, from: wcA, into: wcB)
+        let model = try XCTUnwrap(b.store.model)
+        XCTAssertEqual(CueTemplates.stored("memo", in: model)?["name"], .string("Note"))
+        XCTAssertNil(CueTemplates.stored("wait", in: model), "back to the built-in default")
+    }
+
+    /// The OSC group carries the workspace's OSC and plain-text ports; the page shows them and the
+    /// workspace answers there.
+    func testTheOscGroupCarriesTheWorkspacesOscAndPlainTextPorts() async throws {
+        let e = try await TestEngine.start(osc: true)
+        addTeardownBlock { @MainActor in e.stop() }
+        let (a, wcA) = try await newWorkspace(on: e)
+        let (b, wcB) = try await newWorkspace(on: e)
+        let osc = freeOscPort()
+        let text = freeOscPort()
+        try await send(a, .setOscPort(osc))
+        try await send(a, .setOscTextPort(text))
+        try await importOnly(.osc, from: wcA, into: wcB)
+        XCTAssertEqual(b.store.model?.settings["osc_port"]?.doubleValue, Double(osc))
+        XCTAssertEqual(b.store.model?.settings["osc_text_port"]?.doubleValue, Double(text))
+        let sc = wcB.settingsWindow
+        sc.show(page: .osc)
+        sc.redraw()
+        XCTAssertEqual(sc.oscPortField.stringValue, String(osc))
+        XCTAssertEqual(sc.oscTextPortField.stringValue, String(text))
+        // A moves off the port, so B is the one that answers there.
+        try await send(a, .setOscPort(freeOscPort()))
+        await assertEventually("the workspace answers on the imported port") {
+            try? await b.advance(0.02)
+            return OscTcpClient(port: osc) != nil
+        }
+    }
+
+    /// Reading checks the new keys before the engine does: a port out of range, a plain-text port the
+    /// same as the OSC port, an address of the wrong form or repeated, an unknown action, and a template
+    /// that is not a cue of its type or has a number are each left out and named.
+    func testReadingDropsBadPortsAddressesAndTemplatesWithAWarning() throws {
+        let body = #"""
+            {"openlab_settings": 1, "settings": {
+              "osc_port": 0, "osc_text_port": 70000,
+              "osc_controls": {"go": "/a/go", "pause_all": "/a/go", "panic_all": "no slash",
+                               "reset_all": "/a b", "fly": "/fly", "load_selected": "/a//b"},
+              "cue_templates": {"memo": {"id": "x", "name": "M", "kind": {"type": "memo"}},
+                                "wait": {"id": "y", "number": "4", "kind": {"type": "wait"}},
+                                "fade": {"id": "z", "kind": {"type": "memo"}},
+                                "dance": {"id": "w", "kind": {"type": "dance"}}}}}
+            """#
+        guard case .success(let file) = SettingsFile.read(Data(body.utf8)) else { return XCTFail("read") }
+        XCTAssertNil(file.settings["osc_port"])
+        XCTAssertNil(file.settings["osc_text_port"])
+        XCTAssertEqual(file.settings["osc_controls"], .object(["go": .string("/a/go")]))
+        XCTAssertEqual(file.settings["cue_templates"]?.objectValue?.keys.sorted(), ["memo"])
+        for name in [
+            "osc_port", "osc_text_port", "osc_controls.pause_all", "osc_controls.panic_all", "osc_controls.reset_all",
+            "osc_controls.fly", "osc_controls.load_selected", "cue_templates.wait", "cue_templates.fade",
+            "cue_templates.dance",
+        ] {
+            XCTAssertTrue(file.warnings.contains { $0.contains(name) }, "\(name) named: \(file.warnings)")
+        }
+        XCTAssertEqual(file.groups, [.oscControls, .templates])
+        let same = #"{"openlab_settings": 1, "settings": {"osc_port": 53100, "osc_text_port": 53100}}"#
+        guard case .success(let clash) = SettingsFile.read(Data(same.utf8)) else { return XCTFail("read") }
+        XCTAssertEqual(clash.settings["osc_port"], .int(53100))
+        XCTAssertNil(clash.settings["osc_text_port"], "one port cannot take both")
     }
 }
