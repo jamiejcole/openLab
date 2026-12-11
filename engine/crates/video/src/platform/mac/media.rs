@@ -2271,6 +2271,7 @@ mod tests {
                 last: p.last,
                 pass: p.pass,
                 opacity: 1.0,
+                at_refresh: false,
                 geometry: Default::default(),
             }
         };

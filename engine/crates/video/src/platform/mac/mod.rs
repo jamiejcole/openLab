@@ -136,6 +136,8 @@ pub struct Mac {
     standing_back: Option<String>,
     /// Each display's own clock, for pictures on the video clock.
     clocks: refresh::DisplayClocks,
+    /// When a display's refresh last asked for a frame.
+    refreshed_at: Option<std::time::Instant>,
     /// Test support: the virtual displays' refreshes so far, which only the test moves on
     /// (`--display-clock-by-hand`); `None`: the virtual displays keep to the engine's clock.
     #[cfg(feature = "test-support")]
@@ -176,6 +178,7 @@ impl Platform for Mac {
             return v.clone();
         }
         let mtm = self.windows.as_ref().map(|w| w.mtm);
+        let was = std::mem::take(&mut self.found);
         self.found = displays::active(|cg| {
             mtm.and_then(|mtm| screen_of(mtm, cg)).map(|s| {
                 (
@@ -184,12 +187,13 @@ impl Platform for Mac {
                 )
             })
         });
-        let ids: Vec<&str> = self.found.iter().map(|f| f.display.id.as_str()).collect();
-        self.clocks.keep(&ids);
-        // Each display's clock runs from now, so a picture paced by it has its refreshes.
-        for f in &self.found {
-            self.clocks.watch(&f.display.id, f.cg);
-        }
+        // A display gone or changed (another mode, or another CoreGraphics id) loses its link;
+        // one is made for it when a picture is next paced by it.
+        let same: Vec<&str> = (self.found.iter())
+            .filter(|f| was.iter().any(|w| w.cg == f.cg && w.display == f.display))
+            .map(|f| f.display.id.as_str())
+            .collect();
+        self.clocks.keep(&same);
         self.found.iter().map(|f| f.display.clone()).collect()
     }
 
@@ -289,12 +293,22 @@ impl Platform for Mac {
             return match self.hand_refreshes {
                 None => Refresh::Engine,
                 Some(_) if fps == 0 => Refresh::None,
-                Some(n) => Refresh::At(n as f64 / f64::from(fps)),
+                Some(n) => Refresh::At {
+                    time: n as f64 / f64::from(fps),
+                    lead: 0.0,
+                },
             };
         }
         match self.found.iter().find(|f| f.display.id == display) {
             Some(f) => self.clocks.read(display, f.cg),
             None => Refresh::None,
+        }
+    }
+
+    fn pace_by(&mut self, displays: &[&str], drives: bool) {
+        // Offscreen there are no links: the frames are drawn as the tests ask.
+        if self.windows.is_some() {
+            self.clocks.pace_by(displays, drives);
         }
     }
 
@@ -611,7 +625,8 @@ impl Mac {
     }
 }
 
-/// A cue picture's texture at its position (plus `ahead` seconds), from `media`, if a frame is
+/// A cue picture's texture at its position (plus `ahead` seconds, unless its position is
+/// already the one at the refresh it is shown at), from `media`, if a frame is
 /// ready; a failure is noted in `failed` (the host reports it and drops the picture) and
 /// nothing is drawn for it. With `wait`, waits for the frame (offscreen probes).
 fn frame_of(
@@ -623,6 +638,8 @@ fn frame_of(
     wait: bool,
 ) -> Option<(gpu::Texture, (u32, u32), gpu::Colour)> {
     let source = media.get_mut(&cue.picture)?;
+    // Already where it is when shown: nothing more ahead.
+    let ahead = if cue.at_refresh { 0.0 } else { ahead };
     match source.frame(
         device,
         cue.position_after(ahead),
@@ -776,6 +793,7 @@ fn presented_on_main(mtm: MainThreadMarker) -> Option<Presentation> {
         found: Vec::new(),
         standing_back: None,
         clocks: refresh::DisplayClocks::default(),
+        refreshed_at: None,
         #[cfg(feature = "test-support")]
         hand_refreshes: None,
         virtual_displays: None,
@@ -1086,7 +1104,9 @@ fn windowed() -> ExitCode {
         good_limits: media::LIMITS,
         found: Vec::new(),
         standing_back: None,
-        clocks: refresh::DisplayClocks::default(),
+        // The display whose refreshes draw the frames asks for each.
+        clocks: refresh::DisplayClocks::waking(refreshed),
+        refreshed_at: None,
         #[cfg(feature = "test-support")]
         hand_refreshes: None,
         #[cfg(feature = "test-support")]
@@ -1143,35 +1163,74 @@ fn read_engine() {
     }
 }
 
-/// How often playing pictures are drawn again.
+/// How often playing pictures are drawn again when no display's refreshes draw them.
 const FRAME_EVERY: std::time::Duration = std::time::Duration::from_millis(16);
+
+/// How long without a frame asked by a display's refresh before the timer draws again while a
+/// display drives the frames (its display asleep or gone: the picture plays on until its pace
+/// is lost).
+const REFRESH_GRACE: std::time::Duration = std::time::Duration::from_millis(50);
 
 /// One redraw queued on the main thread at a time.
 static REDRAW_QUEUED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// The frame loop: asks the main thread to report what became of pictures' files and to draw
-/// playing pictures again, about 60 times a second, never queueing a draw behind one not yet
-/// done (a slow draw skips frames).
+/// A display's refresh asked for a frame since the main thread last took one.
+static REFRESHED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The timer: asks the main thread to report what became of pictures' files and to draw playing
+/// pictures again, about 60 times a second.
 fn frames() {
-    use std::sync::atomic::Ordering;
     loop {
         std::thread::sleep(FRAME_EVERY);
-        if !REDRAW_QUEUED.swap(true, Ordering::AcqRel) {
-            DispatchQueue::main().exec_async(|| {
-                REDRAW_QUEUED.store(false, Ordering::Release);
-                let mut out = Vec::new();
-                HOST.with(|h| {
-                    if let Some(host) = h.borrow_mut().as_mut()
-                        && !host.poll(&mut out)
-                        && host.playing()
-                    {
-                        host.redraw(&mut out);
-                    }
-                });
-                send(out);
-            });
-        }
+        queue_frame();
     }
+}
+
+/// On the display link's thread, at each refresh of the display whose refreshes draw the
+/// frames (pictures on the video clock are paced by it): asks for the frame shown at the next
+/// refresh. Never waits.
+fn refreshed() {
+    REFRESHED.store(true, std::sync::atomic::Ordering::Release);
+    queue_frame();
+}
+
+/// Queues a frame on the main thread, never behind one not yet done (a slow draw skips frames).
+fn queue_frame() {
+    use std::sync::atomic::Ordering;
+    if !REDRAW_QUEUED.swap(true, Ordering::AcqRel) {
+        DispatchQueue::main().exec_async(frame_on_main);
+    }
+}
+
+fn frame_on_main() {
+    use std::sync::atomic::Ordering;
+    REDRAW_QUEUED.store(false, Ordering::Release);
+    let by_refresh = REFRESHED.swap(false, Ordering::AcqRel);
+    let mut out = Vec::new();
+    HOST.with(|h| {
+        if let Some(host) = h.borrow_mut().as_mut() {
+            let drew = host.poll(&mut out);
+            let mac = host.platform_mut();
+            let now = std::time::Instant::now();
+            if by_refresh {
+                mac.refreshed_at = Some(now);
+            }
+            let since = mac.refreshed_at.map(|t| now.saturating_duration_since(t));
+            let due = frame_due(by_refresh, mac.clocks.driving(), since);
+            if !drew && host.playing() && due {
+                host.redraw(&mut out);
+            }
+        }
+    });
+    send(out);
+}
+
+/// Whether a frame queued now (`by_refresh`: by a display's refresh, else by the timer) is
+/// drawn: while a display's refreshes drive the frames (`driving`) and one asked for a frame
+/// within [`REFRESH_GRACE`] (the last `since_refresh` ago), only theirs are, so the cadence is
+/// the display's; otherwise the timer's.
+fn frame_due(by_refresh: bool, driving: bool, since_refresh: Option<std::time::Duration>) -> bool {
+    by_refresh || !driving || since_refresh.is_none_or(|t| t >= REFRESH_GRACE)
 }
 
 /// Lines read and not yet handled on the main thread.
@@ -1402,6 +1461,7 @@ fn offscreen(displays: Vec<Display>, options: Offscreen) -> ExitCode {
         found: Vec::new(),
         standing_back: None,
         clocks: refresh::DisplayClocks::default(),
+        refreshed_at: None,
         hand_refreshes: options.display_clock.then_some(0),
         virtual_displays: Some(displays),
         virtual_menu_bar: options.menu_bar,
@@ -1420,6 +1480,20 @@ fn offscreen(displays: Vec<Display>, options: Offscreen) -> ExitCode {
 #[cfg(all(test, feature = "test-support"))]
 mod tests {
     use super::*;
+
+    /// While a display's refreshes drive the frames, the timer draws none, so the cadence is
+    /// the display's; once they stop asking (a display asleep or gone) the timer draws again
+    /// within the grace, so the picture never freezes; with no driving display, the timer's.
+    #[test]
+    fn a_driving_displays_refreshes_draw_the_frames_and_the_timer_only_once_they_stop() {
+        let ms = |ms| Some(std::time::Duration::from_millis(ms));
+        assert!(frame_due(true, true, ms(0)));
+        assert!(!frame_due(false, true, ms(16)));
+        assert!(!frame_due(false, true, ms(49)));
+        assert!(frame_due(false, true, ms(50)));
+        assert!(frame_due(false, true, None));
+        assert!(frame_due(false, false, ms(1)));
+    }
 
     #[test]
     fn a_virtual_display_marked_with_a_star_has_the_menu_bar() {
@@ -1472,6 +1546,7 @@ mod tests {
             found: Vec::new(),
             standing_back: None,
             clocks: refresh::DisplayClocks::default(),
+            refreshed_at: None,
             hand_refreshes: None,
             virtual_displays: None,
             virtual_menu_bar: None,
