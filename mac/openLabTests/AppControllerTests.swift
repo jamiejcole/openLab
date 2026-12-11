@@ -604,11 +604,16 @@ final class AppControllerTests: XCTestCase {
         XCTAssertEqual(NSApp.windows.filter { $0.identifier?.rawValue == AX.aboutWindow }.count, 1)
     }
 
+    /// The app has no document Revert: a workspace is never thrown back to its saved file from a menu.
+    /// The one revert item is the Fade cue's own action in Tools, which QLab also has (manual p. 152).
     func testNoRevertInTheMenus() {
-        let titles = MainMenu.make().bar.items.flatMap {
-            $0.submenu?.items.map(\.title) ?? []
+        let reverts = MainMenu.make().bar.items.flatMap { top in
+            (top.submenu?.items ?? []).filter { $0.title.localizedCaseInsensitiveContains("revert") }
+                .map { (top.submenu?.title ?? "", $0) }
         }
-        XCTAssertFalse(titles.contains { $0.localizedCaseInsensitiveContains("revert") })
+        XCTAssertEqual(reverts.map(\.0), [loc("menu.tools")])
+        XCTAssertEqual(reverts.map(\.1.title), [loc("menu.tools.revertFade")])
+        XCTAssertEqual(reverts.first?.1.action, #selector(AppDelegate.revertFade(_:)))
         XCTAssertEqual(
             MainMenu.make().bar.items[1].submenu?.items.map(
                 \.keyEquivalent), ["n", "", "o", "", "", "", "w", "w", "s", "S", "", "", ""])

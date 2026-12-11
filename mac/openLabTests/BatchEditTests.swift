@@ -768,21 +768,22 @@ extension PlayheadFlowTests {
         await selectAll([cues[1], fade])
         try await chooseFromEditMenu()
         XCTAssertEqual(
-            Set(try XCTUnwrap(sheet).categoryChecks.keys), [.basics, .triggers, .levels],
-            "the Fade cannot take an output patch, so a selection with it is not offered Output")
+            Set(try XCTUnwrap(sheet).categoryChecks.keys), [.basics, .triggers, .levels, .fade],
+            "the Fade has no output patch, so a selection with it is not offered Output; both take a fade shape")
+        XCTAssertNotNil(sheet?.propertyChecks[.integratedFade], "the Audio cue's fade shape")
         XCTAssertNotNil(sheet?.propertyChecks[.name])
         XCTAssertNil(sheet?.propertyChecks[.duration], "an Audio cue's duration is not pasted")
         XCTAssertTrue(
             sheet?.titleLabel.stringValue.contains("1 \u{00B7} intro") == true, sheet?.titleLabel.stringValue ?? "")
         sheet?.cancel()
         await assertEventually { self.wc.window?.attachedSheet == nil }
-        // From the row menu, onto the Fade alone: its levels but no output patch are listed.
+        // From the row menu, onto the Fade alone: its levels and fade shape but no output patch are listed.
         await selectAll([fade])
         let row = try rowMenuItem(on: fade)
         XCTAssertTrue(row.isEnabled)
         _ = row.target?.perform(row.action, with: row)
         await assertEventually("the sheet is up") { self.wc.window?.attachedSheet != nil }
-        XCTAssertEqual(Set(try XCTUnwrap(sheet).categoryChecks.keys), [.basics, .triggers, .levels])
+        XCTAssertEqual(Set(try XCTUnwrap(sheet).categoryChecks.keys), [.basics, .triggers, .levels, .fade])
         sheet?.cancel()
     }
 

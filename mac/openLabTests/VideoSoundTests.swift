@@ -342,7 +342,7 @@ extension VideoCueTests {
         // Replaced by a file with sound, the cue still selected.
         try await show(Self.movie, tab: "io")
         await wc.editor.replaceFile(of: Self.movie, with: withSound)
-        await soon("the Levels tab appears") { self.tabs().last == "levels" }
+        await soon("the Levels and Trim tabs appear") { self.tabs().suffix(2) == ["levels", "trim"] }
         XCTAssertEqual(inspector.cue?.id, Self.movie)
         XCTAssertEqual(v.soundRow?.isHidden, false)
         XCTAssertEqual(v.patchRow?.isHidden, false)
@@ -358,7 +358,7 @@ extension VideoCueTests {
 
         // Replaced back: they go, and the levels are shown nowhere.
         await wc.editor.replaceFile(of: Self.movie, with: without)
-        await soon("the Levels tab goes") { !self.tabs().contains("levels") }
+        await soon("the Levels and Trim tabs go") { !self.tabs().contains("levels") && !self.tabs().contains("trim") }
         try await show(Self.movie, tab: "io")
         XCTAssertEqual(v.soundRow?.isHidden, true)
         XCTAssertEqual(v.patchRow?.isHidden, true)

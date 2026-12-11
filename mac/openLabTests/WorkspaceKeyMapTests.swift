@@ -256,10 +256,10 @@ final class KeyMapPageTests: XCTestCase {
     }
 
     /// Every action QLab's key map lists that openLab has (load last selected, pause/resume selected,
-    /// the edit keys, the target-type key and the rest: all of the engine's 21) has a row that can be
+    /// the edit keys, the target-type key and the rest: all of the engine's 17) has a row that can be
     /// given a key.
     func testEveryActionHasARowThatTakesAKey() async throws {
-        let free = Array("1234567890abghijkmruy")
+        let free = Array("1234567890abghijk")
         XCTAssertEqual(free.count, WorkspaceKey.allCases.count)
         for (action, ch) in zip(WorkspaceKey.allCases, free) {
             let capture = try XCTUnwrap(sc.keyCaptureButtons[action], "\(action) has a Capture button")
@@ -392,16 +392,26 @@ final class KeyMapPageTests: XCTestCase {
     }
 
     /// Widened, the Keys tab fills the window right of the category list as the General tab does,
-    /// its columns from the left.
+    /// its columns from the left. Controls has more than one page, so its page bar takes the top of
+    /// that area and the Keys page the rest.
     func testAtALargeSizeTheKeysTabFillsTheWindowLikeTheGeneralTab() throws {
         let window = try XCTUnwrap(sc.window)
         window.setContentSize(NSSize(width: 1000, height: 800))
         sc.tabs.selectTabViewItem(withIdentifier: "general")
         window.contentView?.layoutSubtreeIfNeeded()
-        let general = sc.tabs.frame
+        XCTAssertTrue(sc.pageBar.isHidden, "General has one page")
+        // In window coordinates, y up.
+        let general = sc.tabs.convert(sc.tabs.bounds, to: nil)
         sc.tabs.selectTabViewItem(withIdentifier: "keys")
         window.contentView?.layoutSubtreeIfNeeded()
-        XCTAssertEqual(sc.tabs.frame, general, "the tab view keeps its frame")
+        XCTAssertFalse(sc.pageBar.isHidden, "Controls' pages are chosen above the page")
+        let keys = sc.tabs.convert(sc.tabs.bounds, to: nil)
+        let bar = sc.pageBar.convert(sc.pageBar.bounds, to: nil)
+        XCTAssertEqual(keys.minX, general.minX, "the tab view keeps its left edge")
+        XCTAssertEqual(keys.width, general.width, "and its width")
+        XCTAssertEqual(keys.minY, general.minY, accuracy: 0.5, "and its bottom")
+        XCTAssertEqual(bar.maxY, general.maxY, accuracy: 0.5, "the page bar is at the General page's top")
+        XCTAssertEqual(bar.minY, keys.maxY + 8, accuracy: 0.5, "the Keys page right under it")
         let list = try XCTUnwrap(sc.categoryTable.enclosingScrollView)
         let listInWindow = list.convert(list.bounds, to: nil)
         let pageInWindow = sc.tabs.convert(sc.tabs.bounds, to: nil)
