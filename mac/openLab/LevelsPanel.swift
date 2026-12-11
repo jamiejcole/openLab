@@ -227,6 +227,8 @@ final class LevelsPanel: NSObject, NSTextFieldDelegate {
             if on { self?.beginGesture() } else { self?.endGesture() }
         }
         matrix.onType = { [weak self] slot in self?.beginTyping(slot) }
+        // A Fade's chosen level is turned on or off by a click on its box (QLab 5 manual p. 200).
+        if isFade { matrix.onClickChosen = { [weak self] slot in self?.toggleActive(slot) } }
 
         board.addSubview(matrix)
         board.addSubview(levelField)
@@ -602,11 +604,18 @@ final class LevelsPanel: NSObject, NSTextFieldDelegate {
         refreshStrip()
     }
 
-    @objc private func activeToggled() {
-        let slot = selection
-        if activeCheck.state == .on {
-            // Activating takes the level it shows; a silent default is -inf, as in QLab. A Fade aimed
-            // at a patch starts from where the patch has that level now.
+    @objc private func activeToggled() { setActive(selection, activeCheck.state == .on) }
+
+    /// A click on a Fade's chosen level box: it is turned off if the Fade moves it, else on.
+    func toggleActive(_ slot: LevelSet.Slot) {
+        guard isFade, !isLocked, !gangMode, isValid(slot), let levels else { return }
+        setActive(slot, !levels.isActive(slot))
+    }
+
+    private func setActive(_ slot: LevelSet.Slot, _ on: Bool) {
+        if on {
+            // Activating takes the level it shows; a silent default is -inf, as in QLab, and an input
+            // level 0 dB. A Fade aimed at a patch starts from where the patch has that level now.
             let limits = limits
             let start = startLevel
             edit(as: nil) { $0.set(slot, db: $0.db(slot) ?? start?(slot) ?? LevelText.silence, limits: limits) }

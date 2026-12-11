@@ -181,17 +181,29 @@ extension InspectorViewController {
         if kind["target_type"]?.stringValue == "patch" {
             return showPatchFadeLevels(kind: kind, model: model, onlyIfRowsChange: onlyIfRowsChange)
         }
-        fadeLevels.startLevel = nil
+        // An input level not yet turned on starts at 0 dB, where a cue's input is unless it says otherwise.
+        fadeLevels.startLevel = { slot in
+            if case .input = slot { return 0 }
+            return LevelText.silence
+        }
         let set = LevelSet(kind: kind)
         let target = kind["target"]?.stringValue.flatMap { model.cue(ModelID($0)) }
         let extent =
             target.map { Self.levelExtent(of: $0, durations: store.mediaDurations, model: model) }
             ?? (inputs: 0, outputs: 0)
-        fadeLevels.canSetFromTarget = target.flatMap { Self.levels(of: $0, durations: store.mediaDurations) } != nil
+        let sound = target.flatMap { Self.levels(of: $0, durations: store.mediaDurations) } != nil
+        fadeLevels.canSetFromTarget = sound
+        // A cue with sound has input levels to fade; with no target yet the boxes are there to set
+        // beforehand. A Group's Fade moves none.
+        fadeLevels.matrix.showsInputs = target == nil || sound
         if let set {
-            let rows = max(set.inputExtent, extent.inputs, extent.inputs == 0 ? Self.defaultInputs : 0)
+            // With no target: the main level, outputs 1 and 2 and every input a cue can have.
+            let rows =
+                target == nil
+                ? LevelSet.maxInputs : max(set.inputExtent, extent.inputs, extent.inputs == 0 ? Self.defaultInputs : 0)
+            let outputs = max(set.outputExtent, extent.outputs, target == nil ? Self.defaultInputs : 0)
             if onlyIfRowsChange && rows == fadeLevels.matrix.inputs { return }
-            fadeLevels.show(set, inputs: rows, outputs: max(set.outputExtent, extent.outputs))
+            fadeLevels.show(set, inputs: rows, outputs: outputs)
         } else {
             fadeLevels.show(nil, inputs: 0, outputs: 0)
         }
@@ -211,6 +223,8 @@ extension InspectorViewController {
             return PatchLive.level(of: PatchLive.overlay(patch.raw, self.store.livePatchLevels[patch.id] ?? []), slot)
         }
         let routing = patch.map { PatchRouting(patch: $0, mapping: nil) }
+        // A patch's routing has no input levels.
+        fadeLevels.matrix.showsInputs = false
         let cueOutputs = patch?["outputs"]?.arrayValue?.count ?? 0
         let rows = max(set.inputExtent, cueOutputs)
         if onlyIfRowsChange && rows == fadeLevels.matrix.inputs { return }
@@ -326,6 +340,11 @@ extension InspectorViewController {
         set.outputs = source.outputs.map { LevelSet.Output(db: $0.db) }
         set.crosspoints = source.crosspoints.filter { $0.value.db > LevelText.silence }
             .mapValues { LevelSet.Cross(db: $0.db) }
+        // Every input of the target, each at the level it has (at most 0 dB, as a Fade's input box).
+        set.fadeInputs = []
+        for i in 0..<min(Self.inputRows(of: target, durations: store.mediaDurations), LevelSet.maxInputs) {
+            set.set(.input(i), db: source.db(.input(i)) ?? 0, limits: fadeLevels.limits)
+        }
         fadeLevels.replace(with: set)
     }
 }

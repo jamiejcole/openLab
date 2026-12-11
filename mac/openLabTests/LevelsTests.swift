@@ -237,6 +237,32 @@ final class LevelSetTests: XCTestCase {
         XCTAssertTrue(s.crosspoints.isEmpty)
     }
 
+    /// A Fade's input levels (#958): read with nulls, each active only when set, never above 0 dB
+    /// whatever the limits, written with nulls and trailing ones trimmed, gone on Set All Silent;
+    /// pasted from an Audio cue they are its input levels, at most 0 dB.
+    func testAFadesInputLevelsAreActiveOnlyWhenSetAndNeverAbove0dB() throws {
+        let k = try kind("fade")
+        var s = try XCTUnwrap(LevelSet(kind: k))
+        XCTAssertEqual(s.fadeInputs, [nil, -6], "the fixture's input levels")
+        XCTAssertFalse(s.isActive(.input(0)))
+        XCTAssertEqual(s.db(.input(1)), -6)
+        XCTAssertEqual(s.inputExtent, 2, "the rows reach the last input level set")
+        s.set(.input(3), db: 6, limits: VolumeLimits(max: 12, min: -60))
+        XCTAssertEqual(s.db(.input(3)), 0, "+6 reads 0 dB")
+        XCTAssertEqual(
+            s.json(into: k)["levels"]?["input_db"], .array([.null, .double(-6), .null, .double(0)]))
+        s.deactivate(.input(3))
+        XCTAssertEqual(s.json(into: k)["levels"]?["input_db"], .array([.null, .double(-6)]), "trailing nulls go")
+        s.set(.input(LevelSet.maxInputs), db: -3)
+        XCTAssertNil(s.db(.input(LevelSet.maxInputs)), "no input past the 64th")
+        s.silenceAll()
+        XCTAssertEqual(s.json(into: k)["levels"]?["input_db"], .array([]), "Set All Silent turns them off")
+        var audio = audio()
+        audio.inputs = [-3, 4]
+        let onFade = audio.pastedOntoFade(s)
+        XCTAssertEqual(onFade.fadeInputs, [-3, 0])
+    }
+
     /// A Fade's gangs are read and written with its levels (left out while it has none); ganged outputs
     /// move together, and a member the Fade does not move yet joins in at the level set.
     func testAFadesGangsMoveTogetherAndAMemberItDoesNotMoveJoinsIn() throws {

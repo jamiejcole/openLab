@@ -356,8 +356,8 @@
                   "output_db": [],
                   "crosspoints": [],
                   "input_db": [
-                    -6.0,
-                    null
+                    null,
+                    -6.0
                   ]
                 },
                 "stop_target_when_done": true,

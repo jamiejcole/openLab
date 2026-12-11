@@ -293,13 +293,15 @@ extension LevelSet {
     }
 
     /// These levels of an Audio or Video cue as the levels a Fade with `dest`'s settings fades to: the
-    /// main level, every output's level and each routed crosspoint (mutes are not a fade's to set, and a
-    /// silent crosspoint stays unlisted, as Set Levels from Target does).
+    /// main level, every output's level, each routed crosspoint and each input level the cue lists (at
+    /// most 0 dB; mutes are not a fade's to set, and a silent crosspoint stays unlisted, as Set Levels
+    /// from Target does).
     func pastedOntoFade(_ dest: LevelSet) -> LevelSet {
         var d = dest
         d.master = master
         d.outputs = outputs.map { Output(db: $0.db) }
         d.crosspoints = crosspoints.filter { $0.value.db > LevelText.silence }.mapValues { Cross(db: $0.db) }
+        d.fadeInputs = inputs.map { min($0, 0) }
         return d
     }
 

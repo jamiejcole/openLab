@@ -1165,6 +1165,8 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         }
         // Another cue shown (not an announcement of the one already there) leaves the cue list.
         shownCueList = nil
+        // A click on a Fade's level box waiting out the double-click time belongs to the cue it was on.
+        fadeLevels.matrix.cancelPendingClick()
         selection = ids
         secondColourUnlocked = false
         if !(byFollow && refusalOutlivesFollow) { messageLabel.stringValue = "" }

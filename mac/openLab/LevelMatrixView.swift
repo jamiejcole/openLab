@@ -53,7 +53,8 @@ final class LevelMatrixView: NSView {
     }
     var isLocked = false
     /// Each crosspoint row starts with its file channel's input level box, as QLab's Levels tab has
-    /// in its inputs column (an Audio or Video cue's levels; a Fade's rows have only their numbers).
+    /// in its inputs column (an Audio or Video cue's levels, and a Fade's of a cue with sound or of no
+    /// cue yet; a Fade of a Group or a patch has only the row numbers).
     var showsInputs = false {
         didSet { if showsInputs != oldValue { needsDisplay = true } }
     }
@@ -75,6 +76,14 @@ final class LevelMatrixView: NSView {
     var onPress: ((Bool) -> Void)?
     /// A level was double-clicked, or Return pressed on the chosen one: type in it.
     var onType: ((LevelSet.Slot) -> Void)?
+    /// A single click on the level already chosen (a Fade's: turn it on or off). Told once the
+    /// double-click time has passed with no second click, so a double-click only types.
+    var onClickChosen: ((LevelSet.Slot) -> Void)?
+    /// How long a click on the chosen level waits for a second click; the system's double-click time.
+    var clickWait: TimeInterval = NSEvent.doubleClickInterval
+    private var pendingClick: DispatchWorkItem?
+    /// The press began on the level that was already chosen.
+    private var pressOnChosen = false
 
     private var dragStartY: CGFloat = 0
     private var dragStartDb = 0.0
@@ -315,7 +324,10 @@ final class LevelMatrixView: NSView {
         let p = convert(event.locationInWindow, from: nil)
         dragSlot = slot(at: p)
         dragging = false
+        pendingClick?.cancel()
+        pendingClick = nil
         guard let s = dragSlot else { return }
+        pressOnChosen = s == selection && event.clickCount == 1
         selection = s
         onSelect?(s)
         if event.clickCount == 2, !isLocked {
@@ -324,8 +336,11 @@ final class LevelMatrixView: NSView {
             return onType?(s) ?? ()
         }
         dragStartY = p.y
-        // From -inf a drag starts at the bottom of the fader's travel.
-        dragStartDb = max(levels?.db(s) ?? limits.min, limits.min)
+        // From -inf a drag starts at the bottom of the fader's travel; a Fade's input level not yet
+        // on starts where the input is unless the cue says otherwise, 0 dB.
+        var unset = limits.min
+        if case .input = s { unset = 0 }
+        dragStartDb = max(levels?.db(s) ?? unset, limits.min)
     }
 
     override func mouseDragged(with event: NSEvent) {
@@ -367,8 +382,23 @@ final class LevelMatrixView: NSView {
         if let box = item.representedObject as? SlotBox { onMute?(box.slot) }
     }
 
+    /// Forgets a click on the chosen level that is waiting out the double-click time.
+    func cancelPendingClick() {
+        pendingClick?.cancel()
+        pendingClick = nil
+    }
+
     override func mouseUp(with event: NSEvent) {
         if dragging { onDragEnd?() }
+        if !dragging, pressOnChosen, !isLocked, !gangMode, let s = dragSlot, let onClick = onClickChosen {
+            let work = DispatchWorkItem { [weak self] in
+                self?.pendingClick = nil
+                onClick(s)
+            }
+            pendingClick = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + clickWait, execute: work)
+        }
+        pressOnChosen = false
         dragging = false
         dragSlot = nil
         onPress?(false)

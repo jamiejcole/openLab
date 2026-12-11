@@ -95,7 +95,7 @@ fn snapshot() -> Snapshot {
             // A Fade that moves its target's first input level, the second left alone.
             let mut kind = fade(10);
             if let CueKind::Fade { levels, .. } = &mut kind {
-                levels.input_db = vec![Some(-6.0), None];
+                levels.input_db = vec![None, Some(-6.0)];
             }
             cue(11, kind)
         }]),
