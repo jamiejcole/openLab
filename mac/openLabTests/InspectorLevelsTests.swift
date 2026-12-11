@@ -2981,7 +2981,9 @@ final class InspectorLevelsTests: XCTestCase {
     func testSetLevelsFromTarget() async throws {
         showCue(Self.intro)
         typeInBox(vc.audioLevels, .input(1), "-6")
-        await assertEventually { self.modelKind(Self.intro)?["levels"]?["input_db"] == .array([.double(0), .double(-6)]) }
+        await assertEventually {
+            self.modelKind(Self.intro)?["levels"]?["input_db"] == .array([.double(0), .double(-6)])
+        }
         showCue(Self.fade)
         let p = vc.fadeLevels
         fire(p.fromTargetButton)
@@ -3013,7 +3015,9 @@ final class InspectorLevelsTests: XCTestCase {
     /// running it leaves input 1 at -9 dB, 6 dB down from where it was.
     func testRelativeFade() async throws {
         try await reopenForInputFade { $0.set("input_db", .array([.double(-3)])) }
-        guard case .success = await store.send(command: .setProperty(Self.fade, .kindFields(["mode": .string("relative")])))
+        guard
+            case .success = await store.send(
+                command: .setProperty(Self.fade, .kindFields(["mode": .string("relative")])))
         else { return XCTFail("relative") }
         showCue(Self.fade)
         typeInBox(vc.fadeLevels, .input(0), "-6")

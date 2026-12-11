@@ -1376,7 +1376,7 @@ fn fade_kind() -> impl Strategy<Value = CueKind> {
     )
         .prop_map(|(master_db, output_db, crosspoints)| FadeLevels {
             gangs: Box::default(),
-            input_db: Vec::new(),
+            input_db: Box::default(),
             master_db,
             output_db,
             crosspoints,

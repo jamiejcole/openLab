@@ -539,9 +539,17 @@ fn an_input_level_follows_a_fade_cues_own_curve() {
     let right = channel(&out, 2, 1);
     for at in [1000usize, 1500, 2000, 2500, 3000] {
         let want = shape.value(1.0, 0.25, (at - 1000) as u64, 2000);
-        assert!((left[at] - want).abs() < 1e-4, "{at}: {} vs {want}", left[at]);
+        assert!(
+            (left[at] - want).abs() < 1e-4,
+            "{at}: {} vs {want}",
+            left[at]
+        );
     }
-    assert!(left[2000] < 0.4, "the curve is not a straight line: {}", left[2000]);
+    assert!(
+        left[2000] < 0.4,
+        "the curve is not a straight line: {}",
+        left[2000]
+    );
     assert_eq!(left[3999], 0.25);
     assert!(right.iter().all(|s| *s == 0.25), "input 2 is untouched");
     assert!(max_step(&left) < 0.01);

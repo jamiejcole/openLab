@@ -22,7 +22,7 @@ fn master_fade(n: u128, target: u128, seconds: f64, db: f64) -> Cue {
             curve: FadeCueCurve::like(FadeCurve::Linear),
             levels: FadeLevels {
                 gangs: Box::default(),
-                input_db: Vec::new(),
+                input_db: Box::default(),
                 master_db: Some(db),
                 output_db: vec![],
                 crosspoints: vec![],

@@ -289,7 +289,7 @@ pub fn build() -> Built {
                 curve: openlab_core::FadeCueCurve::like(FadeCurve::EqualPower),
                 levels: FadeLevels {
                     gangs: Box::default(),
-                    input_db: Vec::new(),
+                    input_db: Box::default(),
                     master_db: Some(-12.0),
                     output_db: vec![],
                     crosspoints: vec![],

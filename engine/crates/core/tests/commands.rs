@@ -3730,7 +3730,7 @@ fn a_fades_input_levels_are_edited_saved_and_checked_on_every_path() {
             .unwrap()
     );
     let input_db = |ws: &Workspace| match kind_of(ws, 2) {
-        CueKind::Fade { levels, .. } => levels.input_db,
+        CueKind::Fade { levels, .. } => *levels.input_db,
         other => panic!("{other:?}"),
     };
     assert_eq!(input_db(&ws), vec![Some(-12.0), None]);
@@ -3755,7 +3755,7 @@ fn a_fades_input_levels_are_edited_saved_and_checked_on_every_path() {
     }
     let mut loud = fade(1);
     if let CueKind::Fade { levels, .. } = &mut loud {
-        levels.input_db = vec![Some(6.0)];
+        *levels.input_db = vec![Some(6.0)];
     }
     let at = Position {
         list: list_id(1),
@@ -3763,7 +3763,15 @@ fn a_fades_input_levels_are_edited_saved_and_checked_on_every_path() {
         index: 0,
     };
     assert!(matches!(
-        refused(&mut ws, set(2, CueProperty::Kind { value: loud.clone() })),
+        refused(
+            &mut ws,
+            set(
+                2,
+                CueProperty::Kind {
+                    value: loud.clone()
+                }
+            )
+        ),
         CommandError::InvalidCue(_)
     ));
     assert!(matches!(

@@ -1511,7 +1511,7 @@ impl Converter<'_, '_> {
         let relative = num(ar, f, "mode")? == Some(1);
         let mut levels = FadeLevels {
             gangs: Box::default(),
-            input_db: Vec::new(),
+            input_db: Box::default(),
             master_db: None,
             output_db: Vec::new(),
             crosspoints: Vec::new(),

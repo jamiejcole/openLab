@@ -216,7 +216,7 @@ fn kind(ws: &Workspace, p: &Pick) -> CueKind {
                 curve: FadeCueCurve::like(FadeCurve::Linear),
                 levels: FadeLevels {
                     gangs: Box::default(),
-                    input_db: Vec::new(),
+                    input_db: Box::default(),
                     master_db: Some(level(p.d)),
                     output_db: vec![],
                     crosspoints: vec![],

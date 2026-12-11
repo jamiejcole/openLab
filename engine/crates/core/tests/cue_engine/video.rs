@@ -397,7 +397,7 @@ fn a_fade_cue_ramps_a_playing_video_cues_levels() {
             curve: FadeCueCurve::like(FadeCurve::Linear),
             levels: FadeLevels {
                 gangs: Box::default(),
-                input_db: Vec::new(),
+                input_db: Box::default(),
                 master_db: Some(-20.0),
                 output_db: vec![],
                 crosspoints: vec![],
@@ -448,7 +448,7 @@ fn picture_fade(
             curve: FadeCueCurve::like(curve),
             levels: FadeLevels {
                 gangs: Box::default(),
-                input_db: Vec::new(),
+                input_db: Box::default(),
                 master_db: None,
                 output_db: vec![],
                 crosspoints: vec![],

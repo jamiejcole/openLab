@@ -188,7 +188,7 @@ fn master_fade(n: u128, target: u128, frames: u64, db: f64) -> openlab_core::Cue
             curve: openlab_core::FadeCueCurve::like(FadeCurve::Linear),
             levels: FadeLevels {
                 gangs: Box::default(),
-                input_db: Vec::new(),
+                input_db: Box::default(),
                 master_db: Some(db),
                 output_db: vec![],
                 crosspoints: vec![],
@@ -944,7 +944,7 @@ fn a_faded_output_keeps_the_fade_level_when_its_patch_adds_it() {
             curve: openlab_core::FadeCueCurve::like(FadeCurve::Linear),
             levels: FadeLevels {
                 gangs: Box::default(),
-                input_db: Vec::new(),
+                input_db: Box::default(),
                 master_db: None,
                 output_db: vec![None, Some(-6.0)],
                 crosspoints: vec![],
@@ -987,7 +987,7 @@ fn a_fade_brings_up_an_output_of_the_patch_the_cues_levels_do_not_list() {
             curve: openlab_core::FadeCueCurve::like(FadeCurve::Linear),
             levels: FadeLevels {
                 gangs: Box::default(),
-                input_db: Vec::new(),
+                input_db: Box::default(),
                 master_db: None,
                 output_db: vec![None, Some(-6.0)],
                 crosspoints: vec![],
@@ -1277,7 +1277,7 @@ fn a_boost_never_takes_a_rendered_sample_past_the_workspace_maximum_nor_steps() 
             curve: openlab_core::FadeCueCurve::like(FadeCurve::Linear),
             levels: FadeLevels {
                 gangs: Box::default(),
-                input_db: Vec::new(),
+                input_db: Box::default(),
                 master_db: Some(12.0),
                 output_db: vec![],
                 crosspoints: vec![],

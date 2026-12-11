@@ -1739,7 +1739,12 @@ fn a_fades_input_levels_import_at_most_0_db() {
         let entries = a.dict(&keys);
         let fade = a.object("FadeFunction", &[("entries", entries)]);
         let number = a.string("F1");
-        vec![qcue(a, "FadeCue", "f1", &[("number", number), ("fade", fade)])]
+        vec![qcue(
+            a,
+            "FadeCue",
+            "f1",
+            &[("number", number), ("fade", fade)],
+        )]
     });
     let import = read(&file).unwrap();
     let CueKind::Fade { levels, .. } = &by_number(&import.workspace, "F1").kind else {

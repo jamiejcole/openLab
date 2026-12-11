@@ -92,7 +92,7 @@ fn fade(n: u128, target: u128, secs: f64, curve: FadeCurve, master_db: f64, stop
             curve: openlab_core::FadeCueCurve::like(curve),
             levels: FadeLevels {
                 gangs: Box::default(),
-                input_db: Vec::new(),
+                input_db: Box::default(),
                 master_db: Some(master_db),
                 output_db: vec![],
                 crosspoints: vec![],
@@ -739,10 +739,7 @@ fn no_levels_fade(n: u128, target: u128, secs: f64, curve: FadeCueCurve) -> Cue 
 fn a_typed_input_level_fades() {
     let path = dc_stereo_wav("input-fade.wav", 6 * R48 as usize);
     let curve = FadeCueCurve::default();
-    let cues = [
-        stereo(1, &path),
-        no_levels_fade(2, 1, 3.0, curve.clone()),
-    ];
+    let cues = [stereo(1, &path), no_levels_fade(2, 1, 3.0, curve.clone())];
     let mut s = app_show(&cues, R48);
     input_fade(&mut s, 2, "[-12.0,null]");
     go_app(&mut s);
@@ -753,10 +750,15 @@ fn a_typed_input_level_fades() {
     let to = f64::from(db_to_gain(-12.0));
     assert_fade_envelope(&l, tf, 3 * R48 as usize, (1.0, to), &curve, 4800);
     assert!(
-        r[tf - 4800..].iter().all(|v| (f64::from(*v) - 0.25).abs() < 1e-6),
+        r[tf - 4800..]
+            .iter()
+            .all(|v| (f64::from(*v) - 0.25).abs() < 1e-6),
         "input 2 is left alone"
     );
-    assert!(model_levels(&s, 1).input_db.is_empty(), "the cue's own levels stay");
+    assert!(
+        model_levels(&s, 1).input_db.is_empty(),
+        "the cue's own levels stay"
+    );
     assert_eq!(state(&s, 1), CueState::Running);
 }
 

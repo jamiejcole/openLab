@@ -353,7 +353,7 @@ fn every_repair_on_opening_is_logged_and_a_cue_problem_is_not_listed_twice() {
             curve: openlab_core::FadeCueCurve::like(openlab_core::FadeCurve::Linear),
             levels: openlab_core::FadeLevels {
                 gangs: Box::default(),
-                input_db: Vec::new(),
+                input_db: Box::default(),
                 master_db: Some(-10.0),
                 output_db: vec![],
                 crosspoints: vec![],

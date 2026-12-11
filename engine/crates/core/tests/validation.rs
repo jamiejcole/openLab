@@ -1020,7 +1020,7 @@ fn routing_beyond_128_outputs_or_64_channels_is_dropped() {
         curve: Default::default(),
         levels: FadeLevels {
             gangs: Box::new(vec![vec![1, 127], vec![128]]),
-            input_db: vec![Some(0.0); 66],
+            input_db: Box::new(vec![Some(0.0); 66]),
             master_db: None,
             output_db: vec![Some(0.0); 130],
             crosspoints: vec![
@@ -1076,7 +1076,7 @@ fn a_fades_input_levels_load_at_most_0_db_and_within_the_limits() {
         let mut kind = fade(1);
         if let CueKind::Fade { levels, .. } = &mut kind {
             levels.master_db = None;
-            levels.input_db = input_db;
+            *levels.input_db = input_db;
         }
         kind
     };
@@ -1101,7 +1101,7 @@ fn a_fades_input_levels_load_at_most_0_db_and_within_the_limits() {
     let mut ws = workspace(vec![cue(1, audio()), cue(2, fade(vec![Some(-3.0)]))]);
     ws.settings.output_max_db = -6.0;
     repair(&mut ws);
-    assert_eq!(fade_levels(&ws, 2).input_db, vec![Some(-6.0)]);
+    assert_eq!(*fade_levels(&ws, 2).input_db, vec![Some(-6.0)]);
 }
 
 fn fade_levels(ws: &Workspace, n: u128) -> FadeLevels {
@@ -1146,7 +1146,7 @@ fn repeated_crosspoints_and_gang_members_are_removed() {
         curve: Default::default(),
         levels: FadeLevels {
             gangs: Box::new(vec![vec![2, 3, 2], vec![3], vec![]]),
-            input_db: Vec::new(),
+            input_db: Box::default(),
             master_db: None,
             output_db: vec![],
             crosspoints: vec![

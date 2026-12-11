@@ -841,9 +841,9 @@ pub struct FadeLevels {
     /// The input level of each of the target's file channels (`input_db[i]` for channel `i`),
     /// indexed as an Audio cue's `input_db`; `None` leaves that input alone. At most
     /// [`MAX_CHANNELS`], each at most 0 dB. Moved only on the Fade's own target, never on the
-    /// cues inside a Group. Absent in a file: none.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub input_db: Vec<Option<f64>>,
+    /// cues inside a Group. Absent in a file: none. Boxed, as `gangs`.
+    #[serde(default, skip_serializing_if = "<[Option<f64>]>::is_empty")]
+    pub input_db: Box<Vec<Option<f64>>>,
 }
 
 /// How a Fade cue's levels are read for an Audio target (a Group target always moves by them).

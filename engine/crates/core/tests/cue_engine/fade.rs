@@ -39,7 +39,7 @@ fn fade_to(
 fn master(db: f64) -> FadeLevels {
     FadeLevels {
         gangs: Box::default(),
-        input_db: Vec::new(),
+        input_db: Box::default(),
         master_db: Some(db),
         output_db: vec![],
         crosspoints: vec![],
@@ -103,7 +103,7 @@ const M: LevelParam = LevelParam::Master;
 fn fade_ramps_the_targets_levels_with_its_curve_and_duration() {
     let levels = FadeLevels {
         gangs: Box::default(),
-        input_db: Vec::new(),
+        input_db: Box::default(),
         master_db: Some(SILENCE_DB),
         // Output 2 is beyond the target's two outputs: ignored.
         output_db: vec![Some(-6.0), None, Some(-3.0)],
@@ -568,7 +568,7 @@ fn a_fade_on_a_group_fades_its_playing_audio_cues() {
     }
     let fade = FadeLevels {
         gangs: Box::default(),
-        input_db: Vec::new(),
+        input_db: Box::default(),
         master_db: Some(-6.0),
         output_db: vec![None, Some(-12.0)],
         crosspoints: vec![],
@@ -743,7 +743,7 @@ fn muted_outputs_and_crosspoints_are_not_faded() {
     }
     let fade = FadeLevels {
         gangs: Box::default(),
-        input_db: Vec::new(),
+        input_db: Box::default(),
         master_db: None,
         output_db: vec![Some(-6.0), Some(-6.0)],
         crosspoints: vec![FadeCrosspoint {
@@ -1051,7 +1051,7 @@ fn a_fade_moves_an_output_of_the_targets_patch_its_levels_do_not_list() {
         output_db.push(None);
         FadeLevels {
             gangs: Box::default(),
-            input_db: Vec::new(),
+            input_db: Box::default(),
             master_db: None,
             output_db,
             crosspoints: vec![
@@ -1113,7 +1113,7 @@ fn patch_fade(n: u128, seconds: f64, levels: PatchFadeLevels) -> Cue {
             curve: FadeCueCurve::like(FadeCurve::Linear),
             levels: FadeLevels {
                 gangs: Box::default(),
-                input_db: Vec::new(),
+                input_db: Box::default(),
                 master_db: None,
                 output_db: vec![],
                 crosspoints: vec![],
@@ -1453,7 +1453,7 @@ fn revert_rig() -> Rig {
     }
     let levels = FadeLevels {
         gangs: Box::default(),
-        input_db: Vec::new(),
+        input_db: Box::default(),
         master_db: Some(-20.0),
         output_db: vec![Some(-3.0), Some(-10.0)],
         crosspoints: vec![],
@@ -1633,7 +1633,7 @@ fn a_fades_ganged_outputs_fade_together() {
 fn inputs(db: &[Option<f64>]) -> FadeLevels {
     FadeLevels {
         gangs: Box::default(),
-        input_db: db.to_vec(),
+        input_db: Box::new(db.to_vec()),
         master_db: None,
         output_db: vec![],
         crosspoints: vec![],
@@ -1671,7 +1671,10 @@ fn a_fade_moves_the_input_levels_it_sets_and_leaves_the_others() {
     let mid = at(2500).unwrap();
     assert!(mid < 1.0 && mid > db_to_gain(-12.0), "{mid}");
     assert_eq!(at(4000), Some(db_to_gain(-12.0)));
-    assert_eq!(rig.engine.fade_level(id(1), LevelParam::Input(1), 4000), None);
+    assert_eq!(
+        rig.engine.fade_level(id(1), LevelParam::Input(1), 4000),
+        None
+    );
     let CueKind::Audio { levels, .. } = &rig.ws.cue_lists[0].cues[0].kind else {
         panic!()
     };
@@ -1745,14 +1748,7 @@ fn a_group_fade_moves_no_input_level() {
 fn an_edit_of_an_input_level_a_fade_is_moving_ends_the_fade() {
     let mut rig = Rig::new(vec![
         sound(1),
-        fade_to(
-            2,
-            1,
-            1.0,
-            FadeCurve::Linear,
-            inputs(&[Some(-12.0)]),
-            false,
-        ),
+        fade_to(2, 1, 1.0, FadeCurve::Linear, inputs(&[Some(-12.0)]), false),
     ]);
     rig.start(0, 1);
     rig.start(100, 2);
@@ -1768,5 +1764,8 @@ fn an_edit_of_an_input_level_a_fade_is_moving_ends_the_fade() {
         (edit[0].param, edit[0].gain),
         (LevelParam::Input(0), db_to_gain(-3.0))
     );
-    assert_eq!(rig.engine.fade_level(id(1), LevelParam::Input(0), 600), None);
+    assert_eq!(
+        rig.engine.fade_level(id(1), LevelParam::Input(0), 600),
+        None
+    );
 }
