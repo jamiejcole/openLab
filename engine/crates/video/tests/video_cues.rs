@@ -8601,8 +8601,10 @@ fn a_video_cue_whose_display_clock_is_lost_follows_the_audio_clock_with_a_warnin
 }
 
 /// Clock flow 7: in Show Mode a cue on the video clock plays as in Edit Mode: the same frame at
-/// each refresh of a display running 500 ppm fast, and its sound as far on (within a
-/// millisecond).
+/// each refresh of a display running 500 ppm fast, and in each mode its sound with its own
+/// picture (within the bound) and never stepping. The two modes' sounds are not compared with
+/// each other: when the engine hears each of the stage host's reports (between its ticks)
+/// depends on how busy the machine is, so where each slip lands differs within the bound.
 #[test]
 fn in_show_mode_a_video_cue_on_the_video_clock_plays_as_in_edit_mode() {
     let dir = tempfile::tempdir().unwrap();
@@ -8613,6 +8615,7 @@ fn in_show_mode_a_video_cue_on_the_video_clock_plays_as_in_edit_mode() {
         "pcm:2:8000"
     );
     let played = |show_mode: bool| {
+        let what = if show_mode { "Show Mode" } else { "Edit Mode" };
         let cue = on_clock(sounding_cue(1, &movie), VideoClock::Video);
         let mut s = paced_show(vec![cue], PACED_FPS);
         let id = s.request_id();
@@ -8632,34 +8635,32 @@ fn in_show_mode_a_video_cue_on_the_video_clock_plays_as_in_edit_mode() {
         );
         let at = go(&mut s);
         let mut display = DisplayClock::starting_now(&s, 500.0);
-        let mut seen = Vec::new();
+        let mut frames = Vec::new();
         for n in 0..250 {
-            let frame = display.refresh(&mut s, 1);
-            let sound = (n % 25 == 0).then(|| sound_now(&s, RATE).expect("its sound plays"));
-            seen.push((frame, sound));
+            frames.push(display.refresh(&mut s, 1));
+            if n % 25 == 24 {
+                // The sound is where the picture is, on the sample the stage shows now.
+                let sound = sound_now(&s, RATE).expect("its sound plays");
+                let picture = display.picture_at(at, s.now());
+                assert!(
+                    (sound - picture).abs() <= paced_bound(),
+                    "{what}, refresh {n}: the sound at {sound} s, the picture at {picture} s"
+                );
+            }
         }
-        let (rendered, elapsed) = display.cue_elapsed(&mut s);
-        assert!(
-            (elapsed - display.picture_at(at, rendered)).abs() <= paced_bound(),
-            "{elapsed}"
-        );
+        sound_with_picture(&mut s, &display, what);
+        sound_never_steps(&s, at + samples(0.1), s.rendered(), what);
+        assert!(!notices(&mut s).contains(&"video_clock_lost".to_owned()));
         assert_eq!(s.stalls(), 0);
-        seen
+        frames
     };
     let edit = played(false);
     let show = played(true);
-    // The same frame at every refresh; the sound as far on, give or take the block in which
-    // the engine hears of each of the stage host's reports (they come between its ticks).
-    let frames = |p: &[(Option<u16>, Option<f64>)]| p.iter().map(|x| x.0).collect::<Vec<_>>();
-    assert_eq!(frames(&show), frames(&edit), "Show Mode shows as Edit Mode");
-    for ((_, a), (_, b)) in show.iter().zip(&edit) {
-        if let (Some(a), Some(b)) = (a, b) {
-            assert!(
-                (a - b).abs() < 0.001,
-                "Show Mode's sound at {a} s, Edit Mode's at {b} s"
-            );
-        }
-    }
+    assert!(edit.iter().all(Option::is_some), "a frame at every refresh");
+    assert_eq!(
+        show, edit,
+        "Show Mode shows the same frame at every refresh"
+    );
 }
 
 /// Cue 1's sound is where its picture is (its elapsed time, which follows the picture), within
