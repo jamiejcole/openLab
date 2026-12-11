@@ -2495,6 +2495,32 @@ final class PlayheadFlowTests: XCTestCase {
         XCTAssertEqual(goes(), 0, "Return fired no GO")
     }
 
+    /// VoiceOver and the UI tests reach the open field beside the list, and the list's rows stay as
+    /// they are while it is open and after it closes.
+    func testTheOpenCellFieldIsReportedBesideTheListAndGoesWhenItCloses() async throws {
+        try await editWorkspace()
+        let ov = wc.cueList.outlineView
+        let scroll = try XCTUnwrap(ov.enclosingScrollView)
+        func beside() -> [AnyObject] { (scroll.accessibilityChildren() ?? []).map { $0 as AnyObject } }
+        func listed() -> [AnyObject] { (ov.accessibilityChildren() ?? []).map { $0 as AnyObject } }
+        let list = listed()
+        XCTAssertGreaterThanOrEqual(ov.accessibilityRows()?.count ?? 0, 3, "the rows are reported")
+        let alone = beside()
+        for _ in 0..<2 {
+            try doubleClick(cues[1], "number")
+            await assertEventually("the number opens") { self.wc.cueList.editingCell?.column == "number" }
+            XCTAssertEqual(beside().count, alone.count + 1, "the open field is reported beside the list")
+            let field = try XCTUnwrap(beside().last as? NSAccessibilityProtocol)
+            XCTAssertTrue(field === wc.cueList.cellEditor.cell, "the element is the open field's")
+            XCTAssertEqual(field.accessibilityRole(), .textField)
+            XCTAssertEqual(listed().count, list.count, "the list's own children are unchanged")
+            try press("\u{1B}", code: 53)
+            assertNotEditing()
+            XCTAssertEqual(beside().count, alone.count, "the field is gone")
+            XCTAssertEqual(listed().count, list.count, "the rows are still reported")
+        }
+    }
+
     /// What the table's double action does for a double-click on `id`'s `column` cell. The table's own
     /// mouse tracking needs the window to be key, which a test run cannot count on; the real presses
     /// are in `CueListUITests` (double-click Number, Name and Target, then Return).
