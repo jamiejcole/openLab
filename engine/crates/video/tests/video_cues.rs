@@ -8314,13 +8314,35 @@ fn a_video_cue_on_the_video_clock_whose_stage_has_no_display_plays_on_the_engine
 /// second have their movies: one frame a refresh.
 const PACED_FPS: u16 = 50;
 
+/// The size of a paced test's stage, its route and display V1: the test card's own size, a
+/// little over. A clock test reads only the frame number, and a refresh by hand draws the stage
+/// each time: a full-size stage would cost a slow machine's GPU thousands of 1920 x 1080 draws.
+const PACED_SIZE: (u32, u32) = (320, 180);
+
+/// Stage 1 of `ws` all one region on Output 1, both [`PACED_SIZE`].
+fn paced_stage(ws: &mut Workspace) {
+    let (w, h) = PACED_SIZE;
+    ws.routes = vec![output_route(1, w, h)];
+    let mut stage = regioned_stage(w, &[(0, w, Some(1))]);
+    stage.height = h;
+    for r in &mut stage.regions {
+        r.height = h;
+    }
+    ws.stages = vec![stage];
+}
+
+/// Display V1 at [`PACED_SIZE`], refreshing `fps` times a second.
+fn paced_display(fps: u16) -> String {
+    let (w, h) = PACED_SIZE;
+    format!("V1:{w}x{h}@{fps}")
+}
+
 /// A running show of `cues` with stage 1 shown on V1 (refreshing [`PACED_FPS`] times a second,
 /// `fps` set to override it), whose clock only the test moves ([`DisplayClock`]).
 fn paced_show(cues: Vec<Cue>, fps: u16) -> OfflineShow {
     let mut ws = workspace(cues);
-    ws.routes = vec![output_route(1, 1920, 1080)];
-    ws.stages = vec![regioned_stage(1920, &[(0, 1920, Some(1))])];
-    let display = format!("V1:1920x1080@{fps}");
+    paced_stage(&mut ws);
+    let display = paced_display(fps);
     routed_show_args(
         ws,
         &display,
@@ -8809,9 +8831,11 @@ fn a_paced_movies_sound_stays_with_its_picture_over_a_slice_edit_and_a_pause() {
     s.take_outbound();
     let at = go(&mut s);
     let mut display = DisplayClock::starting_now(&s, 500.0);
+    // Four refreshes at a time (80 ms): the display's clock is never still for a tenth of a
+    // second, and the stage is read a quarter as often as at each refresh.
     let until = |s: &mut OfflineShow, d: &mut DisplayClock, t: f64| {
-        while d.sample_of(d.refreshes + 2) < at + samples(t) {
-            d.refresh(s, 2);
+        while d.sample_of(d.refreshes + 4) < at + samples(t) {
+            d.refresh(s, 4);
         }
     };
     until(&mut s, &mut display, 100.0);
@@ -9240,22 +9264,21 @@ fn a_paced_movies_sound_moved_to_another_device_stays_with_its_picture() {
     );
     let mut ws = workspace(vec![on_clock(sounding_cue(1, &movie), VideoClock::Video)]);
     ws.patches[0].name = "Main".into();
-    ws.routes = vec![output_route(1, 1920, 1080)];
-    ws.stages = vec![regioned_stage(1920, &[(0, 1920, Some(1))])];
+    paced_stage(&mut ws);
     let ws_id = ws.id;
     let two = [("fake:1", "Fake 1", RATE), ("fake:2", "Fake 2", RATE)];
     let mut s = device_show_of(ws, &two, &[(patch_id(), "Fake 2")], |c| {
         let choice = DisplayChoice {
             display: "V1".into(),
             name: "Virtual V1".into(),
-            width: 1920,
-            height: 1080,
+            width: PACED_SIZE.0,
+            height: PACED_SIZE.1,
             partial: None,
         };
         c.machine
             .set_route_display(ws_id, route_n(1), Some(choice))
             .unwrap();
-        let display = format!("V1:1920x1080@{PACED_FPS}");
+        let display = paced_display(PACED_FPS);
         c.stage_host = Some(test_stage_host_on(&display, &["--display-clock-by-hand"]));
     });
     s.wait_output("Fake 2");
