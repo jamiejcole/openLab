@@ -7,6 +7,7 @@ Settings window page Templates > Cue Templates (`CueTemplatesPane`): the type li
   - Only the first edit sent while the type has no template carries that step (`templateSetups`, cleared when it is answered); a second copy behind it would reset the first edit.
 - A refusal is worded by `FailureText.editReason`: a `command_refused` keeps the engine's reason, any other code (a frame the engine could not read) the common words, its text going to the log.
 - Every new-cue path (`CueEditor.add`, `addFiles`) builds through `NewCueKind.cueJSON(model:)`, which starts from the stored template with a fresh id, no number or hotkey, and a patch, destination, stage or target the workspace lacks replaced.
+- A template has no number and no window of its own: the Number field is off, empty, and reads not applicable (`markTemplateNumber`, after every render and the lock), and the pop-out button is hidden.
 - Tools > Edit Template for the selected cue's type opens the page.
 - Set Default Levels on an Audio cue takes the Audio template's levels, its input levels included (none listed on the template: all at 0 dB).
 - Show Mode locks the page.

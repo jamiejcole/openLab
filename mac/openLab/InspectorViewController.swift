@@ -276,11 +276,20 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
     func showTemplate(_ wireType: String?) {
         templateKind = wireType
         _ = view
-        numberField.isEnabled = false
-        numberField.placeholderString = loc("inspector.template.notApplicable")
+        // A template is no cue on the list: it has no number and no window of its own.
+        popButton.isHidden = true
+        markTemplateNumber()
         setSelection(wireType.map { [CueTemplates.id(for: $0)] } ?? [])
         // The same type again after a refusal or a model change: shown afresh.
         render(force: Set(InspectorField.allCases))
+    }
+
+    /// A template's Number field reads that it does not apply, off, whatever a render or the lock last did to it.
+    func markTemplateNumber() {
+        guard templateKind != nil else { return }
+        numberField.isEnabled = false
+        numberField.stringValue = ""
+        numberField.placeholderString = loc("inspector.template.notApplicable")
     }
 
     /// The cue `id` as this inspector shows it: its template while it is the type's template id, else the
@@ -1333,8 +1342,7 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
             view.window?.makeFirstResponder(nil)
         }
         for c in lockedControls { c.isEnabled = !isLocked }
-        // A template has no cue number.
-        if templateKind != nil { numberField.isEnabled = false }
+        markTemplateNumber()
         notesView.isEditable = !isLocked
         audioLevels.isLocked = isLocked
         trimLevels.isLocked = isLocked
@@ -1461,9 +1469,11 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
             }
             // A template's edits go as the template's own, whatever the control that made them. Only the first
             // of several edits sent before the engine stores the template sets it up.
-            let setsUp = templateKind.map { kind in
-                !templateSetups.contains(kind) && store.model.map { CueTemplates.stored(kind, in: $0) == nil } == true
-            } ?? false
+            let setsUp =
+                templateKind.map { kind in
+                    !templateSetups.contains(kind)
+                        && store.model.map { CueTemplates.stored(kind, in: $0) == nil } == true
+                } ?? false
             let sent = templateKind.flatMap { kind in
                 store.model.map { CueTemplates.rewrite(command, wireType: kind, model: $0, setUp: setsUp) }
             }

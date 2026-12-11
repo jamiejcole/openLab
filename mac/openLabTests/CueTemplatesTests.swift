@@ -153,7 +153,9 @@ final class CueTemplatesTests: XCTestCase {
                 self.stored(h, kind.wireType, "name") == .string("T \(kind.rawValue)")
             }
             type(pane, .preWait, "2")
-            await assertEventually("\(kind) pre-wait stored") { self.num(self.stored(h, kind.wireType, "pre_wait")) == 2 }
+            await assertEventually("\(kind) pre-wait stored") {
+                self.num(self.stored(h, kind.wireType, "pre_wait")) == 2
+            }
             XCTAssertEqual(pane.inspector.messageLabel.stringValue, "", "no refusal for the \(kind) template")
             XCTAssertEqual(pane.inspector.field(.name)?.stringValue, "T \(kind.rawValue)", "the \(kind) edit is shown")
         }
@@ -172,6 +174,27 @@ final class CueTemplatesTests: XCTestCase {
         let group = try got(await editor.add(.group))
         XCTAssertEqual(raw(h, group, "name"), .string("Scene"))
         XCTAssertEqual(num(raw(h, group, "pre_wait")), 1.5)
+    }
+
+    /// Any type's template shown, edited and shown again → its Number field is off and reads not applicable
+    /// (a template has no number), and the inspector there has no pop-out button.
+    func testATemplatesNumberReadsNotApplicableAndItsInspectorDoesNotPopOut() async throws {
+        let (h, _, pane) = try await open()
+        func check(_ why: String) {
+            let number = pane.inspector.numberField
+            XCTAssertFalse(number.isEnabled, "\(why): off")
+            XCTAssertEqual(number.stringValue, "", why)
+            XCTAssertEqual(number.placeholderString, loc("inspector.template.notApplicable"), "\(why): not applicable")
+            XCTAssertTrue(pane.inspector.popButton.isHidden, "\(why): no pop-out")
+        }
+        pane.select(.group)
+        check("group shown")
+        type(pane, .name, "Scene")
+        await assertEventually("stored") { self.stored(h, "group", "name") == .string("Scene") }
+        pane.inspector.render(force: Set(InspectorField.allCases))
+        check("after an edit")
+        pane.select(.audio)
+        check("audio shown")
     }
 
     /// An edit the engine cannot read (here a Group kind sent without its children) is never worded to the
