@@ -270,6 +270,31 @@ final class KeyMapPageTests: XCTestCase {
         }
     }
 
+    /// Flow: Workspace Settings > Controls > Keyboard has no Stop All, Start Selected, Stop Selected or
+    /// Reset Selected row, and Panic All and Hard Stop All are still there with their keys.
+    func testFlowTheKeyboardPageHasNoRowsForTheRemovedActionsAndKeepsPanicAllAndHardStopAll() throws {
+        var words: [String] = []
+        func walk(_ view: NSView) {
+            if let t = view as? NSTextField { words.append(t.stringValue) }
+            if let b = view as? NSButton { words.append(b.title) }
+            view.subviews.forEach(walk)
+        }
+        walk(try XCTUnwrap(sc.tabs.selectedTabViewItem?.view))
+        for removed in [
+            "menu.transport.stopAll", "menu.transport.startSelected", "menu.transport.stopSelected",
+            "menu.transport.resetSelected",
+        ] {
+            XCTAssertFalse(words.contains(loc(removed)), "\(removed) has no row")
+        }
+        XCTAssertEqual(sc.keyFields.count, WorkspaceKey.allCases.count)
+        for line in [
+            ("settings.keys.escOnce", "settings.keys.panicAll"), ("settings.keys.escTwice", "settings.keys.stopAll"),
+        ] {
+            XCTAssertTrue(words.contains(loc(line.0)), "\(line.0): \(words)")
+            XCTAssertTrue(words.contains(loc(line.1)), "\(line.1)")
+        }
+    }
+
     /// At the window's least size, with a cue's long name in a refusal beside a wrapped action name,
     /// every field, button, name and the fixed Esc lines lie inside the pane; the reason keeps to two
     /// The settings window at the least size, with a cue whose hotkey is X and whose name is very long.

@@ -3516,6 +3516,41 @@ fn trims_and_input_levels_out_of_range_are_refused_by_an_edit_and_a_paste_and_cl
     }
 }
 
+/// Over the app protocol, naming a then-go on a GoTo or a fade-out on a Stop is refused as a field
+/// the kind does not have, the workspace is as it was, and the next edit still applies.
+#[test]
+fn setting_then_go_on_a_goto_or_a_fade_out_on_a_stop_is_refused_as_unknown() {
+    let mut ws = workspace(vec![
+        sound(1),
+        cue(
+            2,
+            CueKind::GoTo {
+                target: Some(cue_id(1)),
+            },
+        ),
+        cue(
+            3,
+            CueKind::Stop {
+                target: Some(cue_id(1)),
+            },
+        ),
+    ]);
+    for (id, field) in [
+        (2, serde_json::json!({"then_go": true})),
+        (
+            3,
+            serde_json::json!({"fade_out": {"duration": 2.0, "curve": "linear"}}),
+        ),
+    ] {
+        assert_eq!(
+            refused(&mut ws, set(id, fields(field))),
+            CommandError::PropertyNotApplicable(cue_id(id))
+        );
+    }
+    ws.apply(set(2, fields(serde_json::json!({"target": null}))))
+        .unwrap();
+}
+
 #[test]
 fn a_fade_curve_it_may_not_hold_is_refused_by_an_edit_an_add_and_a_paste() {
     let mut ws = workspace(vec![sound(1), cue(2, fade(1))]);

@@ -617,6 +617,40 @@ fn unknown_cues_and_missing_list_are_error_replies() {
     }
 }
 
+/// Over OSC there is no address for a GoTo's then-go, a Stop's fade-out or the four key actions
+/// QLab 5 lacks: each is an error reply and no input, and the next message is still served.
+#[test]
+fn osc_has_no_then_go_stop_fade_out_or_removed_key_action_and_keeps_serving() {
+    let show = Show::open();
+    let mut osc = quiet_osc();
+    for addr in [
+        "/cue/1/thenGo",
+        "/cue/1/fadeOut",
+        "/stopAll",
+        "/startSelected",
+        "/stopSelected",
+        "/resetSelected",
+    ] {
+        let out = send(
+            &mut osc,
+            &show,
+            udp(),
+            T0,
+            &msg(addr, vec![OscType::Int(1)]),
+        );
+        assert!(out.inputs.is_empty(), "{addr}");
+        let [reply] = out.replies.as_slice() else {
+            panic!("{addr}: {out:?}")
+        };
+        assert_eq!(reply_json(reply)["status"], "error", "{addr}");
+    }
+    assert_eq!(osc.stats().unknown_address, 6);
+    assert_eq!(
+        one_input(&mut osc, &show, "/go", vec![]),
+        transport(TransportAction::Go { list: LIST })
+    );
+}
+
 #[test]
 fn unknown_addresses_get_an_error_reply_and_unusable_ones_are_dropped_and_counted() {
     let show = Show::open();

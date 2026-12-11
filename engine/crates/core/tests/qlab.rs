@@ -699,6 +699,18 @@ fn by_number<'a>(ws: &'a Workspace, number: &str) -> &'a Cue {
         .unwrap_or_else(|| panic!("no cue {number}"))
 }
 
+/// A QLab 5 workspace with a GoTo and a Stop cue imports as a GoTo and a Stop aimed at the same cues.
+#[test]
+#[ignore = "needs the local QLab-saved fixtures in engine/fixtures/qlab"]
+fn importing_a_qlab_workspace_with_a_goto_and_a_stop_gives_a_goto_and_a_stop_with_the_same_targets()
+{
+    let import = fixture("cue-types");
+    let ws = &import.workspace;
+    let (start, tone) = (by_number(ws, "3"), by_number(ws, "1"));
+    assert!(matches!(by_number(ws, "9").kind, CueKind::GoTo { target: Some(t) } if t == start.id));
+    assert!(matches!(by_number(ws, "4").kind, CueKind::Stop { target: Some(t) } if t == tone.id));
+}
+
 #[test]
 #[ignore = "needs the local QLab-saved fixtures in engine/fixtures/qlab"]
 fn every_cue_type_converts_and_unsupported_ones_become_placeholders() {

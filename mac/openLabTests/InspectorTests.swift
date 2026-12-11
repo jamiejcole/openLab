@@ -2229,6 +2229,72 @@ final class UserTestFlowTests: XCTestCase {
         await assertEventually { (self.rig.store.problems[Self.fade] ?? []).isEmpty }
     }
 
+    /// Every word a drawn control of the inspector shows: titles, texts, placeholders and menu items.
+    private func inspectorWords() -> [String] {
+        var words: [String] = []
+        func walk(_ view: NSView) {
+            if view.isHiddenOrHasHiddenAncestor { return }
+            if let b = view as? NSButton { words.append(b.title) }
+            if let p = view as? NSPopUpButton { words += p.itemTitles }
+            if let t = view as? NSTextField { words += [t.stringValue, t.placeholderString ?? ""] }
+            view.subviews.forEach(walk)
+        }
+        walk(inspector.view)
+        return words.map { $0.lowercased() }.filter { !$0.isEmpty }
+    }
+
+    private func kindKeys(_ id: ModelID) -> Set<String> {
+        Set(rig.store.model?.cue(id)?.raw["kind"]?.objectValue?.keys.map { $0 } ?? [])
+    }
+
+    /// Flow: inspector of a GoTo cue shows only the target, with no "then GO" box; running the cue
+    /// moves the playhead to the target and fires nothing.
+    func testFlowInspectorOfAGoToCueShowsOnlyTheTargetAndRunningItMovesThePlayheadAndFiresNothing() async throws {
+        let made = await wc.editor.add(.goto)
+        let goto = try XCTUnwrap(made)
+        await assertEventually { self.wc.cueList.node(goto) != nil }
+        await wc.editor.setTarget(of: [goto], to: Self.memo)
+        await assertEventually { self.target(goto) == Self.memo.raw }
+        await select(goto)
+        wc.window?.layoutIfNeeded()
+        XCTAssertFalse(inspector.targetField.isHiddenOrHasHiddenAncestor, "the target is shown")
+        XCTAssertEqual(kindKeys(goto), ["type", "target"], "the cue holds a target and nothing else")
+        let words = inspectorWords()
+        XCTAssertFalse(words.contains { $0.contains("then") || $0.contains("fade") }, "\(words)")
+        XCTAssertEqual(rig.store.playheads[list], goto, "the playhead stands on the GoTo")
+        guard case .success = await rig.store.transport(.start(cue: goto)) else { return XCTFail("start") }
+        try await rig.advance(0.3)
+        await assertEventually("the playhead moved to the target") { self.rig.store.playheads[self.list] == Self.memo }
+        for id in [Self.intro, Self.fade, Self.memo] {
+            XCTAssertFalse(
+                [.running, .fading].contains(rig.store.cueStates[id]?.state), "nothing fired: \(id)")
+        }
+    }
+
+    /// Flow: inspector of a Stop cue shows only the target, with no fade-out time or curve; running it
+    /// stops the playing target at once.
+    func testFlowInspectorOfAStopCueShowsOnlyTheTargetAndRunningItStopsThePlayingTargetAtOnce() async throws {
+        let made = await wc.editor.add(.stop)
+        let stop = try XCTUnwrap(made)
+        await assertEventually { self.wc.cueList.node(stop) != nil }
+        await wc.editor.setTarget(of: [stop], to: Self.intro)
+        await assertEventually { self.target(stop) == Self.intro.raw }
+        await select(stop)
+        wc.window?.layoutIfNeeded()
+        XCTAssertFalse(inspector.targetField.isHiddenOrHasHiddenAncestor, "the target is shown")
+        XCTAssertEqual(kindKeys(stop), ["type", "target"], "the cue holds a target and nothing else")
+        let words = inspectorWords()
+        XCTAssertFalse(words.contains { $0.contains("fade") || $0.contains("curve") }, "\(words)")
+        try await start(Self.intro)
+        await assertEventually { self.rig.store.cueStates[Self.intro]?.state == .running }
+        guard case .success = await rig.store.transport(.start(cue: stop)) else { return XCTFail("start") }
+        try await rig.advance(0.05)
+        await assertEventually("the target stopped at once") {
+            self.rig.store.cueStates[Self.intro]?.state != .running
+        }
+        XCTAssertNotEqual(rig.store.cueStates[Self.intro]?.state, .fading)
+    }
+
     func testANewFadeMadeWithAnAudioCueSelectedTargetsItAndOneMadeOnAMemoHasNone() async throws {
         await select(Self.intro)
         let made = await wc.editor.add(.fade)
