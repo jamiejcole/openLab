@@ -497,8 +497,8 @@ final class CueEditor {
         switch result {
         case .success: return true
         case .failure(let error):
-            if case .engine(_, let message) = error {
-                notify(String(format: loc("edit.error.refused"), message))
+            if case .engine = error {
+                notify(String(format: loc("edit.error.refused"), FailureText.editReason(error)))
             } else {
                 notify(loc("edit.error.notConnected"))
             }

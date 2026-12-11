@@ -269,6 +269,8 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
     /// Templates page, CUE-10), nil for the workspace window's. It reads the template as a cue under the
     /// type's template id and sends its edits as template edits (`CueTemplates.rewrite`).
     private(set) var templateKind: String?
+    /// Template types whose first edit, which also stores the template, is sent and not yet answered.
+    private var templateSetups = Set<String>()
 
     /// Shows the template of the type `wireType` (nil: no template, the empty inspector).
     func showTemplate(_ wireType: String?) {
@@ -1457,11 +1459,17 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
                 if let sentKind, pendingKinds[cue] == sentKind { pendingKinds[cue] = nil }
                 for (id, kind) in kinds where pendingKinds[id] == kind { pendingKinds[id] = nil }
             }
-            // A template's edits go as the template's own, whatever the control that made them.
+            // A template's edits go as the template's own, whatever the control that made them. Only the first
+            // of several edits sent before the engine stores the template sets it up.
+            let setsUp = templateKind.map { kind in
+                !templateSetups.contains(kind) && store.model.map { CueTemplates.stored(kind, in: $0) == nil } == true
+            } ?? false
             let sent = templateKind.flatMap { kind in
-                store.model.map { CueTemplates.rewrite(command, wireType: kind, model: $0) }
+                store.model.map { CueTemplates.rewrite(command, wireType: kind, model: $0, setUp: setsUp) }
             }
+            if setsUp, let kind = templateKind { templateSetups.insert(kind) }
             let outcome = await store.send(command: sent ?? command, coalesce: coalesce)
+            if setsUp, let kind = templateKind { templateSetups.remove(kind) }
             // Answered: the model holds the edit (or refused it), so the unanswered copy must not hide it
             // from the render below.
             if let sentKind, pendingKinds[cue] == sentKind {
@@ -1487,8 +1495,8 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
                 sendFailures += 1
                 if case .engine = error, let refusedAs {
                     showRefusal(refusedAs)
-                } else if case .engine(_, let message) = error {
-                    showRefusal(String(format: loc("inspector.refused"), message))
+                } else if case .engine = error {
+                    showRefusal(String(format: loc("inspector.refused"), FailureText.editReason(error)))
                 } else {
                     showRefusal(loc("inspector.failed"))
                 }

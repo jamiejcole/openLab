@@ -19,8 +19,8 @@ extension InspectorViewController {
         guard !isLocked else { return }
         Task { @MainActor in
             if case .failure(let error) = await store.send(command: command) {
-                if case .engine(_, let message) = error {
-                    showRefusal(String(format: loc("edit.error.refused"), message))
+                if case .engine = error {
+                    showRefusal(String(format: loc("edit.error.refused"), FailureText.editReason(error)))
                 } else {
                     showRefusal(loc("edit.error.notConnected"))
                 }

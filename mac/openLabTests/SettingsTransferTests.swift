@@ -752,7 +752,7 @@ extension WorkspaceSettingsTests {
         let (a, wcA) = try await newWorkspace()
         let (b, wcB) = try await newWorkspace()
         func template(_ rig: Rig, _ type: String, name: String) throws -> JSONValue {
-            var t = try XCTUnwrap(CueTemplates.shown(type, in: rig.store.model!)?.raw)
+            var t = try XCTUnwrap(CueTemplates.shownJSON(type, in: rig.store.model!))
             t.set("name", .string(name))
             return t
         }
