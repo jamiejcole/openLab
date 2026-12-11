@@ -729,8 +729,8 @@ impl Pic {
         // refresh its frame is shown at when that is known; a run before a change dated ahead
         // is on the engine's.
         let (own, at_refresh) = match &self.pace {
-            Some(p) if due => match p.shown_after(clock).and_then(|s| p.own(s, rate)) {
-                Some(own) => (own, true),
+            Some(p) if due => match p.shown_after(clock) {
+                Some(s) => (p.own(s, rate).unwrap_or(s), true),
                 None => (p.own(clock, rate).unwrap_or(clock), false),
             },
             _ => (clock, false),
@@ -822,9 +822,9 @@ impl Pace {
     }
 
     /// The engine's sample at the refresh a frame drawn on sample `clock` is shown at, when the
-    /// display's clock has said it and it is still ahead; `None` before it is anchored.
+    /// display's clock has said it and it is still ahead (anchored or not: before the anchor the
+    /// picture is on the engine's clock there, as the anchor then puts it).
     fn shown_after(&self, clock: u64) -> Option<u64> {
-        self.anchor?;
         let (seen, _) = self.seen?;
         (seen > clock).then_some(seen)
     }
@@ -3533,12 +3533,11 @@ pub(crate) mod tests {
             let refresh = (50.0 + 0.02 * f64::from(k), f64::from(ahead) / 1000.0);
             let (out, drawn) = refresh_ahead(&mut h, "D", refresh, shown - u64::from(ahead));
             assert_eq!(paced_news(&out), vec![], "{k}");
-            // Anchored at the second refresh after the play.
-            if k >= 2 {
-                assert!(drawn.at_refresh, "{k}");
-                let at = 0.02 * f64::from(k);
-                assert!((drawn.position - at).abs() < 1e-9, "{k}: {drawn:?}");
-            }
+            // Anchored at the second refresh after the play, and before that on the engine's
+            // clock at the refresh: no step at the anchor.
+            assert!(drawn.at_refresh, "{k}");
+            let at = 0.02 * f64::from(k);
+            assert!((drawn.position - at).abs() < 1e-9, "{k}: {drawn:?}");
         }
     }
 

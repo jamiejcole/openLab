@@ -34,6 +34,10 @@ use crate::host::Refresh;
 /// taken to give no refresh clock.
 const FIRST_REFRESH_WITHIN: Duration = Duration::from_secs(1);
 
+/// The furthest ahead a refresh a frame drawn now is shown at can be: Core Video says a refresh
+/// or two; one said further ahead is no clock to draw by.
+const MOST_LEAD: f64 = 1.0;
+
 /// How many times a read torn by the callback's write is tried again before the last whole one
 /// is used instead.
 const READ_TRIES: u32 = 4;
@@ -293,7 +297,7 @@ fn reading(
         && frequency > 0.0
     {
         let lead = (i128::from(host) - i128::from(now)) as f64 / frequency;
-        if lead.is_finite() {
+        if lead.is_finite() && lead <= MOST_LEAD {
             return Refresh::At { time, lead };
         }
     }
@@ -357,8 +361,8 @@ mod tests {
     }
 
     /// A refresh read since the link started is its clock, with how far ahead of now it is
-    /// shown (behind: negative); one from before the start, or none, is pending for a second
-    /// and then no clock.
+    /// shown (behind: negative); one from before the start, more than a second ahead, or none,
+    /// is pending for a second and then no clock.
     #[test]
     fn a_links_reading_is_its_refresh_and_how_far_ahead_it_is_shown() {
         let soon = Duration::from_millis(10);
@@ -379,7 +383,13 @@ mod tests {
             }
         );
         let late = FIRST_REFRESH_WITHIN;
-        for last in [None, Some((2.5, 3_999)), Some((f64::NAN, 5_016))] {
+        let too_far = 5_000 + 1_001;
+        for last in [
+            None,
+            Some((2.5, 3_999)),
+            Some((f64::NAN, 5_016)),
+            Some((2.5, too_far)),
+        ] {
             assert_eq!(reading(last, 4_000, clock, soon), Refresh::Pending);
             assert_eq!(reading(last, 4_000, clock, late), Refresh::None);
         }
