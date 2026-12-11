@@ -352,7 +352,11 @@
                 "levels": {
                   "master_db": -120.0,
                   "output_db": [],
-                  "crosspoints": []
+                  "crosspoints": [],
+                  "input_db": [
+                    -6.0,
+                    null
+                  ]
                 },
                 "stop_target_when_done": true,
                 "mode": "absolute",

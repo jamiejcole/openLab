@@ -1511,6 +1511,7 @@ impl Converter<'_, '_> {
         let relative = num(ar, f, "mode")? == Some(1);
         let mut levels = FadeLevels {
             gangs: Box::default(),
+            input_db: Vec::new(),
             master_db: None,
             output_db: Vec::new(),
             crosspoints: Vec::new(),
@@ -1560,6 +1561,16 @@ impl Converter<'_, '_> {
                             *slot = Some(db);
                         }
                     }
+                    // An input level: at most 0 dB, for the inputs a cue can have.
+                    (Some(r), Some(0)) if (1..=MAX_CHANNELS).contains(&r) => {
+                        let at = (r - 1) as usize;
+                        if levels.input_db.len() <= at {
+                            levels.input_db.resize(at + 1, None);
+                        }
+                        if let Some(slot) = levels.input_db.get_mut(at) {
+                            *slot = Some(db.min(0.0));
+                        }
+                    }
                     (Some(r), Some(0)) if r >= 1 => input_levels = true,
                     (Some(r), Some(c))
                         if (1..=MAX_CHANNELS).contains(&r)
@@ -1578,7 +1589,7 @@ impl Converter<'_, '_> {
                 self.note(
                     Some(common),
                     QlabNoteKind::LevelDropped,
-                    "The input levels it fades were not kept.",
+                    "The input levels it fades past the 64th input were not kept.",
                 );
             }
             curve = self.curve(fade, f, common)?;
@@ -1596,7 +1607,7 @@ impl Converter<'_, '_> {
                 + patch_levels.crosspoints.len() * std::mem::size_of::<PatchCrosspoint>(),
         )?;
         ar.keep(
-            levels.output_db.len() * std::mem::size_of::<Option<f64>>()
+            (levels.output_db.len() + levels.input_db.len()) * std::mem::size_of::<Option<f64>>()
                 + levels.crosspoints.len() * std::mem::size_of::<FadeCrosspoint>(),
         )?;
         // QLab's rotation types: 0 a 3D orientation, 1 to 3 one axis (OSC, manual p. 552). A 3D

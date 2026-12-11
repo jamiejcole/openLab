@@ -91,7 +91,14 @@ fn snapshot() -> Snapshot {
             live_fade_preview: false,
             osc_capture: None,
         },
-        workspace: workspace(vec![sample_cue(), cue(11, fade(10))]),
+        workspace: workspace(vec![sample_cue(), {
+            // A Fade that moves its target's first input level, the second left alone.
+            let mut kind = fade(10);
+            if let CueKind::Fade { levels, .. } = &mut kind {
+                levels.input_db = vec![Some(-6.0), None];
+            }
+            cue(11, kind)
+        }]),
         cue_states: vec![CueStateEntry {
             cue: cue_id(10),
             state: WireCueState::Running,

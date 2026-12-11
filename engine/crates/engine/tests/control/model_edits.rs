@@ -729,6 +729,7 @@ fn fade_of_steady(
             curve: openlab_core::FadeCueCurve::like(openlab_core::FadeCurve::Linear),
             levels: openlab_core::FadeLevels {
                 gangs: Box::default(),
+                input_db: Vec::new(),
                 master_db: Some(db),
                 output_db: vec![],
                 crosspoints: vec![],

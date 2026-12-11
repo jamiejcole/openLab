@@ -1489,12 +1489,20 @@ fn facts_of<'w>(
     };
     // A path to follow is something to fade too; in Path mode one with fewer than two points
     // cannot be followed (QLab 5 shows such a Fade broken).
+    // An input level is something to fade unless the target is a Group, whose Fade moves no
+    // input of the cues inside it.
+    let inputs_moved = |target: &Option<CueId>| {
+        !target
+            .and_then(&cue_of)
+            .is_some_and(|t| matches!(t.kind, CueKind::Group { .. }))
+    };
     let nothing_to_fade = match &cue.kind {
         CueKind::Fade { patch_levels, .. } if aimed_at_patch => patch_levels.is_empty(),
         _ => matches!(&cue.kind, CueKind::Fade { levels, geometry, target, path, .. }
         if levels.master_db.is_none()
             && levels.output_db.iter().all(Option::is_none)
             && levels.crosspoints.is_empty()
+            && !(levels.input_db.iter().any(Option::is_some) && inputs_moved(target))
             && !((geometry.any() || path.on) && pictured(target))),
     };
     let path_too_short = !aimed_at_patch

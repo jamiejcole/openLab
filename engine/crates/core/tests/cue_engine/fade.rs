@@ -39,6 +39,7 @@ fn fade_to(
 fn master(db: f64) -> FadeLevels {
     FadeLevels {
         gangs: Box::default(),
+        input_db: Vec::new(),
         master_db: Some(db),
         output_db: vec![],
         crosspoints: vec![],
@@ -102,6 +103,7 @@ const M: LevelParam = LevelParam::Master;
 fn fade_ramps_the_targets_levels_with_its_curve_and_duration() {
     let levels = FadeLevels {
         gangs: Box::default(),
+        input_db: Vec::new(),
         master_db: Some(SILENCE_DB),
         // Output 2 is beyond the target's two outputs: ignored.
         output_db: vec![Some(-6.0), None, Some(-3.0)],
@@ -566,6 +568,7 @@ fn a_fade_on_a_group_fades_its_playing_audio_cues() {
     }
     let fade = FadeLevels {
         gangs: Box::default(),
+        input_db: Vec::new(),
         master_db: Some(-6.0),
         output_db: vec![None, Some(-12.0)],
         crosspoints: vec![],
@@ -740,6 +743,7 @@ fn muted_outputs_and_crosspoints_are_not_faded() {
     }
     let fade = FadeLevels {
         gangs: Box::default(),
+        input_db: Vec::new(),
         master_db: None,
         output_db: vec![Some(-6.0), Some(-6.0)],
         crosspoints: vec![FadeCrosspoint {
@@ -1047,6 +1051,7 @@ fn a_fade_moves_an_output_of_the_targets_patch_its_levels_do_not_list() {
         output_db.push(None);
         FadeLevels {
             gangs: Box::default(),
+            input_db: Vec::new(),
             master_db: None,
             output_db,
             crosspoints: vec![
@@ -1108,6 +1113,7 @@ fn patch_fade(n: u128, seconds: f64, levels: PatchFadeLevels) -> Cue {
             curve: FadeCueCurve::like(FadeCurve::Linear),
             levels: FadeLevels {
                 gangs: Box::default(),
+                input_db: Vec::new(),
                 master_db: None,
                 output_db: vec![],
                 crosspoints: vec![],
@@ -1447,6 +1453,7 @@ fn revert_rig() -> Rig {
     }
     let levels = FadeLevels {
         gangs: Box::default(),
+        input_db: Vec::new(),
         master_db: Some(-20.0),
         output_db: vec![Some(-3.0), Some(-10.0)],
         crosspoints: vec![],
@@ -1620,4 +1627,146 @@ fn a_fades_ganged_outputs_fade_together() {
         rig.level(1, LevelParam::Output(1), 1100),
         Some(db_to_gain(-6.0))
     );
+}
+
+/// The levels of a Fade that moves only input levels.
+fn inputs(db: &[Option<f64>]) -> FadeLevels {
+    FadeLevels {
+        gangs: Box::default(),
+        input_db: db.to_vec(),
+        master_db: None,
+        output_db: vec![],
+        crosspoints: vec![],
+    }
+}
+
+/// Flow "A typed input level fades": input 1 of the playing cue moves from 0 dB to -12 dB over
+/// the Fade's 3 s on its curve, input 2 (not set) is left alone, and the model's input levels
+/// are untouched. Deactivated (no value), it moves nothing.
+#[test]
+fn a_fade_moves_the_input_levels_it_sets_and_leaves_the_others() {
+    let mut rig = Rig::new(vec![
+        sound(1),
+        fade_to(
+            2,
+            1,
+            3.0,
+            FadeCurve::SCurve,
+            inputs(&[Some(-12.0), None]),
+            false,
+        ),
+    ]);
+    rig.start(0, 1);
+    let go = rig.start(1000, 2);
+    assert_eq!(
+        ramps(&go),
+        vec![R {
+            curve: RampCurve::from(FadeCurve::SCurve),
+            ..ramp(1, 1000, LevelParam::Input(0), db_to_gain(-12.0), 3000)
+        }]
+    );
+    assert_eq!(rig.state(1), CueState::Fading);
+    let at = |t| rig.engine.fade_level(id(1), LevelParam::Input(0), t);
+    assert_eq!(at(1000), Some(1.0));
+    let mid = at(2500).unwrap();
+    assert!(mid < 1.0 && mid > db_to_gain(-12.0), "{mid}");
+    assert_eq!(at(4000), Some(db_to_gain(-12.0)));
+    assert_eq!(rig.engine.fade_level(id(1), LevelParam::Input(1), 4000), None);
+    let CueKind::Audio { levels, .. } = &rig.ws.cue_lists[0].cues[0].kind else {
+        panic!()
+    };
+    assert!(levels.input_db.is_empty(), "the cue's own levels stay");
+
+    let mut rig = Rig::new(vec![
+        sound(1),
+        fade_to(2, 1, 3.0, FadeCurve::Linear, inputs(&[None, None]), false),
+    ]);
+    assert_eq!(rig.problems(2), vec![CueProblem::NothingToFade]);
+    rig.start(0, 1);
+    assert!(ramps(&rig.start(1000, 2)).is_empty());
+}
+
+/// Flow "Relative fade": the target's input 1 is at -3 dB and the relative Fade's at -6: it ends
+/// at -9 dB.
+#[test]
+fn a_relative_fade_moves_an_input_level_by_its_db() {
+    let mut target = sound(1);
+    if let CueKind::Audio { levels, .. } = &mut target.kind {
+        levels.input_db = vec![-3.0];
+    }
+    let mut fade = fade_to(2, 1, 1.0, FadeCurve::Linear, inputs(&[Some(-6.0)]), false);
+    if let CueKind::Fade { mode, .. } = &mut fade.kind {
+        *mode = FadeMode::Relative;
+    }
+    let mut rig = Rig::new(vec![target, fade]);
+    rig.start(0, 1);
+    let go = rig.start(1000, 2);
+    let want = db_to_gain(-3.0) * db_to_gain(-6.0);
+    assert_eq!(
+        ramps(&go),
+        vec![ramp(1, 1000, LevelParam::Input(0), want, 1000)]
+    );
+    assert!((20.0 * f64::from(want).log10() + 9.0).abs() < 1e-4);
+}
+
+/// Flow "A Group or patch target": a Fade aimed at a Group moves no input level of the cues
+/// inside it, and one that sets only input levels has nothing to fade there.
+#[test]
+fn a_group_fade_moves_no_input_level() {
+    let mut levels = inputs(&[Some(-12.0)]);
+    levels.master_db = Some(-6.0);
+    let group = || {
+        cue(
+            1,
+            CueKind::Group {
+                mode: GroupMode::Timeline,
+                children: vec![sound(2)],
+            },
+        )
+    };
+    let mut rig = Rig::new(vec![
+        group(),
+        fade_to(3, 1, 1.0, FadeCurve::Linear, levels, false),
+    ]);
+    rig.start(0, 1);
+    let params: Vec<LevelParam> = ramps(&rig.start(100, 3)).iter().map(|r| r.param).collect();
+    assert_eq!(params, vec![M]);
+
+    let rig = Rig::new(vec![
+        group(),
+        fade_to(3, 1, 1.0, FadeCurve::Linear, inputs(&[Some(-12.0)]), false),
+    ]);
+    assert_eq!(rig.problems(3), vec![CueProblem::NothingToFade]);
+}
+
+/// An edit of an input level a running Fade is moving takes it over, as any level edit does: the
+/// Fade completes at once and the input goes to the edited level.
+#[test]
+fn an_edit_of_an_input_level_a_fade_is_moving_ends_the_fade() {
+    let mut rig = Rig::new(vec![
+        sound(1),
+        fade_to(
+            2,
+            1,
+            1.0,
+            FadeCurve::Linear,
+            inputs(&[Some(-12.0)]),
+            false,
+        ),
+    ]);
+    rig.start(0, 1);
+    rig.start(100, 2);
+    let cue = &mut rig.ws.cue_lists[0].cues[0];
+    if let CueKind::Audio { levels, .. } = &mut cue.kind {
+        levels.input_db = vec![-3.0];
+    }
+    let out = rig.tick(500);
+    assert_eq!(changes(&out, 2), vec![(CueState::Idle, 500)]);
+    let edit = ramps(&out);
+    assert_eq!(edit.len(), 1);
+    assert_eq!(
+        (edit[0].param, edit[0].gain),
+        (LevelParam::Input(0), db_to_gain(-3.0))
+    );
+    assert_eq!(rig.engine.fade_level(id(1), LevelParam::Input(0), 600), None);
 }

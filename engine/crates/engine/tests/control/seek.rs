@@ -333,6 +333,7 @@ fn a_fade_on_the_cue_carries_on_on_the_moved_voice() {
             curve: openlab_core::FadeCueCurve::like(FadeCurve::Linear),
             levels: openlab_core::FadeLevels {
                 gangs: Box::default(),
+                input_db: Vec::new(),
                 master_db: Some(-40.0),
                 output_db: vec![],
                 crosspoints: vec![],
@@ -592,6 +593,7 @@ fn fade_and_stop(secs: f64) -> openlab_core::Cue {
             curve: openlab_core::FadeCueCurve::like(FadeCurve::Linear),
             levels: openlab_core::FadeLevels {
                 gangs: Box::default(),
+                input_db: Vec::new(),
                 master_db: Some(-40.0),
                 output_db: vec![],
                 crosspoints: vec![],

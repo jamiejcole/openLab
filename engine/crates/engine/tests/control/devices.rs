@@ -843,6 +843,7 @@ fn a_cue_its_lost_device_stopped_gets_no_meter_until_it_sounds_again() {
                 curve: openlab_core::FadeCueCurve::like(openlab_core::FadeCurve::Linear),
                 levels: openlab_core::FadeLevels {
                     gangs: Box::default(),
+                    input_db: Vec::new(),
                     master_db: Some(-40.0),
                     output_db: vec![],
                     crosspoints: vec![],
@@ -951,6 +952,7 @@ fn each_state_on_a_lost_device_shows_as_qlab_shows_it() {
             curve: openlab_core::FadeCueCurve::like(openlab_core::FadeCurve::Linear),
             levels: openlab_core::FadeLevels {
                 gangs: Box::default(),
+                input_db: Vec::new(),
                 master_db: Some(-40.0),
                 output_db: vec![],
                 crosspoints: vec![],
@@ -4769,6 +4771,7 @@ fn the_same_while_the_cue_is_fading_the_fade_carries_on_on_the_new_device() {
             curve: openlab_core::FadeCueCurve::like(openlab_core::FadeCurve::Linear),
             levels: openlab_core::FadeLevels {
                 gangs: Box::default(),
+                input_db: Vec::new(),
                 master_db: Some(-40.0),
                 output_db: vec![],
                 crosspoints: vec![],
@@ -7303,6 +7306,7 @@ fn a_patch_fade_under_way_when_its_device_goes_fails_alone_and_runs_again_once_b
             curve: openlab_core::FadeCueCurve::like(openlab_core::FadeCurve::Linear),
             levels: openlab_core::FadeLevels {
                 gangs: Box::default(),
+                input_db: Vec::new(),
                 master_db: None,
                 output_db: vec![],
                 crosspoints: vec![],

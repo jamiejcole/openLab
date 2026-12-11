@@ -38,6 +38,7 @@ fn fade_on_idle(n: u128, target: u128, seconds: f64) -> openlab_core::Cue {
             curve: openlab_core::FadeCueCurve::like(openlab_core::FadeCurve::Linear),
             levels: openlab_core::FadeLevels {
                 gangs: Box::default(),
+                input_db: Vec::new(),
                 master_db: Some(-6.0),
                 output_db: vec![],
                 crosspoints: vec![],

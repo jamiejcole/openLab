@@ -320,6 +320,7 @@ fn a_fade_cue_ramps_a_running_voice() {
             curve: openlab_core::FadeCueCurve::like(FadeCurve::Linear),
             levels: FadeLevels {
                 gangs: Box::default(),
+                input_db: Vec::new(),
                 master_db: Some(20.0 * 0.5f64.log10()),
                 output_db: vec![],
                 crosspoints: vec![],

@@ -156,6 +156,7 @@ fn a_fade_cue_whose_target_changed_unsignalled_only_warns() {
         curve: crate::FadeCueCurve::like(FadeCurve::Linear),
         levels: FadeLevels {
             gangs: Box::default(),
+            input_db: Vec::new(),
             master_db: Some(0.0),
             output_db: vec![],
             crosspoints: vec![],
