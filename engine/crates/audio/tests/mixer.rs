@@ -1709,8 +1709,8 @@ fn numbered(frames: usize) -> rtrb::Consumer<f32> {
 }
 
 /// Slips `frames` (a Video cue's sound following its picture's display): the voice is that much
-/// further into its source (or behind) once done, no faster than one frame in `SLIP_EVERY`,
-/// and between any two samples it moves on by one frame give or take what one segment's
+/// further into its source (or behind) once done, no faster than one frame in `SLIP_EVERY` on
+/// average (two slips' spreads may share one such stretch), and between any two samples it moves on by one frame give or take what one segment's
 /// stretch allows: never a step, whatever the block pattern.
 #[test]
 fn a_slipping_voice_moves_through_its_source_evenly_by_the_frames_asked() {
@@ -1755,12 +1755,69 @@ fn a_slipping_voice_moves_through_its_source_evenly_by_the_frames_asked() {
                 ahead(done)
             );
             // Never faster than the bound.
-            for i in (1000..49_000).step_by(500) {
+            for i in (1000..40_000).step_by(500) {
                 let moved = (ahead(i + SLIP_EVERY as usize) - ahead(i)).abs();
                 assert!(
-                    moved <= 1.0 + 1e-3,
+                    moved <= 2.0 + 1e-3,
                     "{what}: {moved} frames in {SLIP_EVERY} at {i}"
                 );
+                let moved = (ahead(i + 10 * SLIP_EVERY as usize) - ahead(i)).abs();
+                assert!(moved <= 11.0 + 1e-3, "{what}: {moved} frames in ten thousand at {i}");
+            }
+            assert_eq!(ctl.underrun_frames(), 0, "{what}");
+        }
+    }
+}
+
+/// At device blocks far over `SLIP_EVERY` (4096 and 8192 frames) a slip still keeps one frame
+/// in `SLIP_EVERY`: each segment slips as many frames as it holds thousands (a few more for
+/// the credit before it), spread evenly, so a sound following a display's clock 1000 ppm away
+/// keeps up at any buffer size, never stepping.
+#[test]
+fn a_slip_keeps_one_frame_in_a_thousand_at_large_blocks() {
+    use openlab_audio::{SLIP_EVERY, SLIP_LEAST_SEGMENT};
+    let most = 1.0 / (SLIP_LEAST_SEGMENT - 1) as f32;
+    let slip = 120i64;
+    for block in [4096usize, 8192] {
+        for frames in [slip, -slip] {
+            let mut c = config(1);
+            c.max_block_frames = 8192;
+            let (mut ctl, mut r) = setup(c);
+            start(&mut ctl, 0, 1, numbered(200_000), 1);
+            ctl.send(
+                1000,
+                CommandKind::SlipVoice {
+                    voice: VoiceId(1),
+                    frames,
+                },
+            );
+            let out = r.render(180_000, &[block]);
+            let what = format!("slip {frames}, block {block}");
+            for (i, w) in out.windows(2).enumerate() {
+                let step = w[1] - w[0];
+                assert!(
+                    (step - 1.0).abs() <= most + 4e-3,
+                    "{what}: frame {i} steps by {step}"
+                );
+            }
+            let ahead = |i: usize| f64::from(out[i]) - i as f64;
+            // At one frame in a thousand, give or take a block: done by about 121000 frames.
+            let done = 1000 + slip as usize * SLIP_EVERY as usize + 2 * block;
+            assert!(
+                (ahead(done) - frames as f64).abs() < 1e-3,
+                "{what}: {} by {done}",
+                ahead(done)
+            );
+            // And never much faster: over each 16384 frames, at most its thousands and a block's.
+            // And at that rate while it slips, never much faster: over each 16384 frames, its
+            // thousands give or take a block's.
+            let slipping = 1000 + slip as usize * SLIP_EVERY as usize - 2 * block;
+            for i in (1000..done - 16_384).step_by(4096) {
+                let moved = (ahead(i + 16_384) - ahead(i)).abs();
+                assert!(moved <= 16.384 + 10.0, "{what}: {moved} frames at {i}");
+                if i + 16_384 < slipping {
+                    assert!(moved >= 16.384 - 10.0, "{what}: only {moved} frames at {i}");
+                }
             }
             assert_eq!(ctl.underrun_frames(), 0, "{what}");
         }

@@ -235,6 +235,18 @@ pub enum ToStage {
     AdvanceDisplayClock { refreshes: u32 },
 }
 
+/// The most a display's clock may take a paced picture from the engine's clock within one
+/// `play` (parts of one): a stage host goes back to the engine's clock beyond this plus
+/// [`PACE_SLACK`], and the engine refuses a `paced` report further from where it has the
+/// picture. Far beyond a working display's drift; a jump in its clock passes it.
+pub const PACE_MOST_DRIFT: f64 = 0.002;
+
+/// How far (seconds) a paced picture may be from the engine's clock beyond
+/// [`PACE_MOST_DRIFT`], or go without a refresh of its display, before it goes back to the
+/// engine's clock: a display that stops refreshing (asleep, unplugged unnoticed) loses its
+/// picture's pace after this long.
+pub const PACE_SLACK: f64 = 0.1;
+
 /// Most refreshes one `advance_display_clock` moves on (test support).
 pub const MAX_DISPLAY_REFRESHES: u32 = 100_000;
 

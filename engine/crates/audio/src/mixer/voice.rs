@@ -351,7 +351,8 @@ pub(super) struct Voice {
     /// Frames still to slip ([`super::CommandKind::SlipVoice`]): positive, further into the
     /// source than its output counts.
     pub(super) slip: i64,
-    /// Output frames since it last slipped one.
+    /// Output frames of credit to slip by: those played since it last slipped, less
+    /// [`SLIP_EVERY`] for each frame slipped, kept to at most [`SLIP_EVERY`] between segments.
     pub(super) slip_gap: u64,
     /// Not yet rendered: gain sets apply without de-zipper.
     pub(super) fresh: bool,
@@ -443,8 +444,8 @@ impl Voice {
             out_trim: vec![Param::new(1.0); outputs],
             width: 0,
             used: 0,
-            input: vec![0.0; max_channels * (block + 1)],
-            stride: block + 1,
+            input: vec![0.0; max_channels * (block + super::most_slip(block))],
+            stride: block + super::most_slip(block),
             slip: 0,
             slip_gap: 0,
             fresh: false,
@@ -1163,28 +1164,30 @@ impl Voice {
         }
     }
 
-    /// Which way this segment of `len` output frames slips (see
-    /// [`super::CommandKind::SlipVoice`]): one frame further (1), one frame less (-1) or none.
-    /// Only a whole segment (`live == len`, nothing cut by a stop) of at least
-    /// [`SLIP_LEAST_SEGMENT`] frames, [`SLIP_EVERY`] frames after the last slip, with no kept
-    /// tail sounding, reading straight from the ring (no exit buffer, no continuation awaited)
-    /// within the current play (`left`: no boundary, so no event moves) and with the ring holding
-    /// every frame it asks.
+    /// How many frames this segment of `len` output frames slips (see
+    /// [`super::CommandKind::SlipVoice`]): positive further, negative less, 0 none. At most one
+    /// frame for each [`SLIP_EVERY`] of credit the segment ends with (`slip_gap` plus `len`), and
+    /// never more than asked. Only a whole segment (`live == len`, nothing cut by a stop) of at
+    /// least [`SLIP_LEAST_SEGMENT`] frames, with no kept tail sounding, reading straight from
+    /// the ring (no exit buffer, no continuation awaited) within the current play (`left`: no
+    /// boundary, so no event moves) and with the ring holding every frame it asks.
     pub(super) fn slip_now(&self, live: usize, len: usize) -> i64 {
         let ch = self.channels.max(1);
-        let ok = self.slip != 0
+        let credit = (self.slip_gap.min(SLIP_EVERY) + len as u64) / SLIP_EVERY;
+        let most = credit.min(self.slip.unsigned_abs()).min(super::most_slip(len) as u64);
+        let ok = most > 0
             && live == len
             && len >= SLIP_LEAST_SEGMENT
-            && self.slip_gap >= SLIP_EVERY
             && self.xdone >= self.xlen
             && self.exit.is_none()
             && self.awaiting.is_none()
             && self.deferred.is_none()
-            && self.left > len as u64 + 1;
+            && self.left > len as u64 + most;
         let Some(src) = self.start.as_ref().map(|s| &s.source).filter(|_| ok) else {
             return 0;
         };
-        let k = self.slip.signum();
+        // `most` is at most a segment's thousands plus one: it fits.
+        let k = i64::try_from(most).unwrap_or(0) * self.slip.signum();
         let ask = (len as u64).saturating_add_signed(k);
         let held = (src.slots() / ch) as u64;
         if held >= ask.saturating_add(self.skip) {

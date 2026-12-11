@@ -9,7 +9,7 @@ use crate::gain::Param;
 use crate::meter::track_all;
 
 use super::voice::{Move, ReadOutcome, Target, Voice};
-use super::{Event, FinishReason, Mixer, Outbox, Patch, SampleTime, Scratch, Stage};
+use super::{Event, FinishReason, Mixer, Outbox, Patch, SLIP_EVERY, SampleTime, Scratch, Stage};
 
 impl Mixer {
     /// Renders frames `a..a + len` of the chunk: voices → patch buses → patch matrices →
@@ -259,23 +259,19 @@ fn render_voice(
             .min(len)
     });
     let pos0 = v.pos;
-    // A slipping voice reads a frame more (or less) than it plays here and spreads what it read
-    // over the segment; the guard leaves the read full and within one play, so nothing else in
-    // it (events, underruns, the end) moves.
+    // A slipping voice reads a few frames more (or less) than it plays here and spreads what it
+    // read over the segment; the guard leaves the read full and within one play, so nothing
+    // else in it (events, underruns, the end) moves.
     let k = v.slip_now(live, len);
-    let ask = match k {
-        1 => live + 1,
-        -1 => live - 1,
-        _ => live,
-    };
+    let ask = live.saturating_add_signed(isize::try_from(k).unwrap_or(0));
     let (mut got, outcome, rem) = v.read(ask, ask.max(len), t0, outbox);
+    v.slip_gap = v.slip_gap.min(SLIP_EVERY).saturating_add(len as u64);
     if k != 0 && got == ask {
         v.stretch(ask, len);
         v.slip -= k;
-        v.slip_gap = 0;
+        v.slip_gap = (v.slip_gap).saturating_sub(k.unsigned_abs().saturating_mul(SLIP_EVERY));
         got = len;
     }
-    v.slip_gap = v.slip_gap.saturating_add(len as u64);
     // The voice has moved on: a fault from here on must not make it play these frames again.
     v.upto = t0.saturating_add(len as u64);
     let (Some(vg), Some(og), Some(tmp), Some(acc)) = (

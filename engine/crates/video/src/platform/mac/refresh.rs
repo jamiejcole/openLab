@@ -71,9 +71,10 @@ unsafe extern "C-unwind" fn on_refresh(
 impl DisplayClocks {
     /// Display `id` (CoreGraphics `cg`) has a running link from now on, if it can.
     pub fn watch(&mut self, id: &str, cg: CGDirectDisplayID) {
-        self.links
-            .entry(id.to_owned())
-            .or_insert_with(|| make_link(cg));
+        // Looked up first: this runs on every read, and a new key is a new string.
+        if !self.links.contains_key(id) {
+            self.links.insert(id.to_owned(), make_link(cg));
+        }
     }
 
     /// Display `id`'s (CoreGraphics `cg`) clock now: its video time at its last refresh, in
@@ -209,8 +210,10 @@ mod tests {
         assert_eq!(video_time(-6660, &stamp(ok, 600, 125, 10)), Refresh::None);
     }
 
-    /// The main display's link runs and its clock moves on with its refreshes (a machine with
-    /// no display fails here: the drawing tests need one too).
+    /// The main display's link runs and its clock moves on with its refreshes. A machine whose
+    /// main display gives no refresh clock (a runner with no display) records a skip in the
+    /// file `OPENLAB_TEST_SKIPS` names (`scripts/rust-checks.sh`), and fails where skips are
+    /// not recorded.
     #[test]
     fn the_main_displays_clock_reads_and_moves_on() {
         let main = objc2_core_graphics::CGMainDisplayID();
@@ -223,7 +226,7 @@ mod tests {
             first = clocks.read("main", main);
         }
         let Refresh::At(a) = first else {
-            panic!("the main display gives no refresh clock: {first:?}");
+            return skipped(&format!("the main display gives no refresh clock: {first:?}"));
         };
         std::thread::sleep(std::time::Duration::from_millis(100));
         let Refresh::At(b) = clocks.read("main", main) else {
@@ -232,5 +235,23 @@ mod tests {
         assert!(b > a, "{a} then {b}");
         clocks.keep(&[]);
         assert!(clocks.links.is_empty());
+    }
+
+    /// Records a skip of the running test and why in the file `OPENLAB_TEST_SKIPS` names, or
+    /// fails without one: a skip happens only where it is reported.
+    fn skipped(why: &str) {
+        use std::io::Write;
+        let test = std::thread::current().name().unwrap_or("a refresh test").to_owned();
+        let Some(file) = std::env::var_os("OPENLAB_TEST_SKIPS") else {
+            panic!("{why} (set OPENLAB_TEST_SKIPS to record this as a skip)");
+        };
+        let mut out = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&file)
+            .unwrap();
+        // One write per line: tests running at once never mix their lines.
+        out.write_all(format!("skip {test}: {why}\n").as_bytes())
+            .unwrap();
     }
 }

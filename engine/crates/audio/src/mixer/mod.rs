@@ -50,9 +50,17 @@ pub const MAX_RAMP_SET: usize = 1 + MAX_CUE_OUTPUTS + MAX_VOICE_CHANNELS * MAX_C
 pub const PENDING_CAPACITY: usize = 4096;
 const EVENT_CAPACITY: usize = 1024;
 /// A slipping voice ([`CommandKind::SlipVoice`]) slips at most one frame in this many output
-/// frames: 1000 parts per million, ten times the drift of the crystals a display's and an audio
-/// device's clocks run on, so a sound following a display's clock keeps up with it.
+/// frames, on average and at any block size: 1000 parts per million, ten times the drift of the
+/// crystals a display's and an audio device's clocks run on, so a sound following a display's
+/// clock keeps up with it. A segment longer than this slips as many frames as it holds
+/// thousands, plus one, spread evenly over it.
 pub const SLIP_EVERY: u64 = 1000;
+
+/// The most frames one segment of `block` frames slips: what [`SLIP_EVERY`] allows over it
+/// with a whole [`SLIP_EVERY`] of credit before it.
+pub(crate) const fn most_slip(block: usize) -> usize {
+    block / SLIP_EVERY as usize + 1
+}
 /// The shortest segment a frame is slipped over: its pitch moves by at most one part in this
 /// less one, for that segment only (64 frames at 48 kHz: 1.3 ms at 1.6 %, too short to hear
 /// as pitch).

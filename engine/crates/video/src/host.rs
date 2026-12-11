@@ -10,7 +10,8 @@ use std::time::Instant;
 
 use openlab_core::stage_link::{
     Display, FromStage, GridShade, LINK_VERSION, Line, LinkLevel, MonitorLayout, RouteOutput,
-    RouteState, StageOutput, TextPicture, ToStage, decode_to_stage, encode, read_line,
+    PACE_MOST_DRIFT, PACE_SLACK, RouteState, StageOutput, TextPicture, ToStage, decode_to_stage,
+    encode, read_line,
 };
 use std::sync::Arc;
 
@@ -778,17 +779,6 @@ pub const PACE_STEP: f64 = 0.0005;
 /// messages, or a block of its samples), and the engine should follow the display's drift, not
 /// that.
 pub const PACE_SMOOTHING: f64 = 2.0;
-
-/// The most a display's clock may run from the engine's (parts of one) before a picture paced
-/// by it goes back to the engine's clock: twice what its sound can follow by varispeed
-/// (`SLIP_EVERY` in the mixer), and far beyond the drift of a working display's clock.
-pub const PACE_MOST_DRIFT: f64 = 0.002;
-
-/// How far (seconds) a paced picture may be from the engine's clock beyond
-/// [`PACE_MOST_DRIFT`], or go without a refresh of its display, before it goes back to the
-/// engine's clock: a display that stops refreshing (asleep, unplugged unnoticed) loses its
-/// picture's pace after this long.
-pub const PACE_SLACK: f64 = 0.1;
 
 /// A picture on the video clock: its plan moves on by its stage's display's clock.
 #[derive(Clone, Debug, Default)]
@@ -1779,6 +1769,7 @@ impl<P: Platform> Host<P> {
             let rate_f = f64::from(rate.max(1));
             let fresh = pace.seen.is_some_and(|(_, was)| was != d);
             let dt = pace.seen.map_or(0.0, |(_, was)| (d - was).max(0.0));
+            let before = pace.seen;
             if pace.seen.is_none_or(|(_, was)| was != d) {
                 pace.seen = Some((clock, d));
             }
@@ -1793,14 +1784,17 @@ impl<P: Platform> Host<P> {
             }
             let own = pace.own(clock, rate);
             let off = own.map_or(0.0, |own| (own as f64 - clock as f64) / rate_f);
-            // A display that stopped refreshing, or runs further from the audio clock than its
-            // sound can follow, no longer paces it.
+            // A display that stopped refreshing, or whose clock jumped or runs far from the
+            // audio clock, no longer paces it: on from the last refresh that was in bounds.
             let span = clock.saturating_sub(at) as f64 / rate_f;
-            let unrefreshed = clock.saturating_sub(seen);
-            if off.abs() > PACE_SLACK + PACE_MOST_DRIFT * span
-                || unrefreshed as f64 / rate_f > PACE_SLACK
-            {
-                let reason = "its display's clock stopped or runs too far from the audio clock";
+            if off.abs() > PACE_SLACK + PACE_MOST_DRIFT * span {
+                pace.seen = before;
+                let reason = "its display's clock jumped or ran too far from the audio clock";
+                out.push(p.lose_pace(id, played, (clock, rate), reason));
+                continue;
+            }
+            if clock.saturating_sub(seen) as f64 / rate_f > PACE_SLACK {
+                let reason = "its display stopped refreshing";
                 out.push(p.lose_pace(id, played, (clock, rate), reason));
                 continue;
             }
@@ -3321,11 +3315,11 @@ pub(crate) mod tests {
     }
 
     /// A paced picture whose display gives no refresh clock, or is unplugged, or stops
-    /// refreshing, goes on by the engine's clock from where it is, said once with why; a stage
+    /// refreshing, or whose clock jumps, goes on by the engine's clock from where it is, said once with why; a stage
     /// on no display, or a play not paced, plays by the engine's clock and says nothing.
     #[test]
     fn a_paced_picture_that_loses_its_displays_clock_follows_the_engines_and_says_so_once() {
-        for how in ["no clock", "unplugged", "stopped"] {
+        for how in ["no clock", "unplugged", "stopped", "jumped"] {
             let mut h = paced_host(Some("D"));
             refresh(&mut h, "D", 50.0, 1000);
             // Anchored at the first refresh after the play, on the engine's clock.
@@ -3342,6 +3336,12 @@ pub(crate) mod tests {
                     h.displays_changed(&mut out);
                     clock(&mut h, 1250);
                 }
+                "jumped" => {
+                    // Five seconds on in one refresh: never taken, the picture on by the
+                    // engine's clock from the refresh before.
+                    h.platform.refresh.insert("D".into(), Refresh::At(55.2));
+                    clock(&mut h, 1250);
+                }
                 _ => {
                     // Stuck on the refresh of 50.2 s while the engine's clock runs on.
                     clock(&mut h, 1350);
@@ -3352,12 +3352,13 @@ pub(crate) mod tests {
             let reason = match how {
                 "no clock" => "its display gives no refresh clock",
                 "unplugged" => "its display is gone",
-                _ => "its display's clock stopped or runs too far from the audio clock",
+                "jumped" => "its display's clock jumped or ran too far from the audio clock",
+                _ => "its display stopped refreshing",
             };
             // Where its display's clock had it: 0.2 s at the refresh of sample 1199, and on by
             // the engine's clock since (the unplugged one at once, as the display goes).
             let (at, into) = match how {
-                "no clock" => (1250, 0.251),
+                "no clock" | "jumped" => (1250, 0.251),
                 "unplugged" => (1199, 0.2),
                 _ => (1350, 0.351),
             };

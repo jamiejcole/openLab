@@ -43,11 +43,11 @@ mod sequence;
 use std::collections::BTreeMap;
 
 use openlab_core::protocol::LogLevel;
-use openlab_core::stage_link::{TextPicture, ToStage};
+use openlab_core::stage_link::{PACE_MOST_DRIFT, PACE_SLACK, TextPicture, ToStage};
 use openlab_core::video_probe::ProbeReport;
 
 use super::media::Probe;
-use openlab_audio::{MediaInfo, Plays as Passes, Slice, total_frames};
+use openlab_audio::{MediaInfo, Plays as Passes, Slice, VoiceId, total_frames};
 use openlab_core::{
     Action, BrokenReason, CueId, CueKind, CueState, FileFades, Input, LevelParam, MAX_PLAN_PASSES,
     PREVIEW_RUN_BASE, PictureFades, PictureParam, PictureRamp, PlanPass, RampCurve, RunId,
@@ -70,6 +70,12 @@ const CLOCK_EVERY_MS: u64 = 10;
 /// before the picture is moved to follow it (microseconds): far under a frame, and over what the
 /// smoothed reading of that device's clock wanders.
 const DRIFT_STEP_US: u64 = 500;
+
+/// How far a paced picture's sound may be left behind it (microseconds) by slips the mixer has
+/// not yet made at its rate (one frame in [`openlab_audio::SLIP_EVERY`]) before the picture
+/// goes back to the audio clock: about a frame, so a display whose clock runs further from the
+/// sound's than varispeed follows never takes the picture out of lip sync by more.
+const PACE_LAG_US: u64 = 40_000;
 
 /// The most a start waits for its picture's open (sample time) before its cue breaks: past the
 /// stage host's own open limit (10 s), which breaks it first with its reason, so this only
@@ -156,6 +162,10 @@ struct Paced {
     pictured: i64,
     /// The latest the stage host said, for its doc's next tick; a loss is never replaced.
     news: Option<PaceNews>,
+    /// The slips asked of its sound's voice that the mixer has not had time to make (master
+    /// frames, signed), as of a sample: the mixer makes at most one in
+    /// [`openlab_audio::SLIP_EVERY`].
+    owed: Option<(VoiceId, SampleTime, f64)>,
 }
 
 /// What the stage host said of a picture on the video clock.
@@ -839,8 +849,6 @@ impl Engine {
         (self.pictures.live.values()).any(|l| l.held_back || l.trial.is_some())
     }
 
-    /// The stage host could not decode or draw `picture`: its cue breaks at its doc's next
-    /// tick.
     /// What the stage host said of a picture on the video clock, kept for its doc's next tick:
     /// only the latest (a loss is never replaced), so a flood of reports holds nothing more.
     pub(super) fn picture_paced(&mut self, picture: u64, news: PaceNews) {
@@ -852,6 +860,8 @@ impl Engine {
         }
     }
 
+    /// The stage host could not decode or draw `picture`: its cue breaks at its doc's next
+    /// tick.
     pub(super) fn picture_failed(&mut self, picture: u64, reason: String) {
         if let Some(l) = self.pictures.live.remove(&picture) {
             let waited = l.wait.is_some();
@@ -1192,8 +1202,6 @@ impl DocCx<'_> {
             )
     }
 
-    /// `cue` in the workspace, found through the media catalog's cue index (not a walk of
-    /// every cue: this runs for every voice action).
     /// Whether `cue` is a Video cue on the video clock (QLab 5 manual p. 211).
     fn on_video_clock(&self, cue: CueId) -> bool {
         matches!(
@@ -1202,6 +1210,8 @@ impl DocCx<'_> {
         )
     }
 
+    /// `cue` in the workspace, found through the media catalog's cue index (not a walk of
+    /// every cue: this runs for every voice action).
     fn cue(&self, cue: CueId) -> Option<&openlab_core::Cue> {
         let ws = self.doc.model.ws();
         let index = self.doc.media.index();
@@ -3068,8 +3078,12 @@ impl DocCx<'_> {
     /// clocks it follows, so the sound stays within about that step of its picture.
     pub(super) fn follow_sound_clocks(&mut self, now: SampleTime, fx: &mut Effects) {
         let step = (u64::from(self.eng.rate.get()) * DRIFT_STEP_US / 1_000_000).max(1);
+        let lag = f64::from(self.eng.rate.get()) * PACE_LAG_US as f64 / 1e6;
+        let lag_gap = u64::from(self.eng.rate.get()) / 10;
+        let slip_every = openlab_audio::SLIP_EVERY as f64;
         let doc = self.doc.id;
         let mut slips = Vec::new();
+        let mut behind = Vec::new();
         for l in self.eng.pictures.live.values_mut() {
             if l.doc != doc || l.ends.is_some() || !matches!(l.motion, Some((Some(_), _))) {
                 continue;
@@ -3081,13 +3095,32 @@ impl DocCx<'_> {
             // Saturating: no clock drifts this far, and the step stays far below the limit.
             let drift = (self.eng.outputs.drift(voice).round() as i64)
                 .saturating_add(self.doc.voices.carried_drift(voice));
-            if let Some(p) = l.paced.as_ref().filter(|p| !p.lost) {
+            if let Some(p) = l.paced.as_mut().filter(|p| !p.lost) {
                 let to = (plan.followed)
                     .saturating_sub(drift)
                     .saturating_sub(p.pictured);
                 let by = to.saturating_sub(self.doc.voices.slipped(voice));
-                if by.unsigned_abs() >= step {
+                // What the mixer still owes, drained at its rate since the last tick (a gap
+                // of over a tenth of a second is a pause or a stall: nothing slipped in it); a
+                // new voice owes nothing, its start placed where the slips asked put it.
+                let owed = match p.owed {
+                    Some((v, last, owed)) if v == voice => {
+                        let gap = now.saturating_sub(last);
+                        let made = if gap > lag_gap { 0.0 } else { gap as f64 / slip_every };
+                        owed.signum() * (owed.abs() - made).max(0.0)
+                    }
+                    _ => 0.0,
+                };
+                let asked = if by.unsigned_abs() >= step {
                     slips.push((voice, by));
+                    by as f64
+                } else {
+                    0.0
+                };
+                let owed = owed + asked;
+                p.owed = Some((voice, now, owed));
+                if owed.abs() > lag {
+                    behind.push((l.cue, l.run));
                 }
                 continue;
             }
@@ -3101,19 +3134,48 @@ impl DocCx<'_> {
         for (voice, by) in slips {
             self.doc.voices.slip(voice, by, now, fx);
         }
+        for (cue, run) in behind {
+            let reason = "its display's clock runs further from the audio clock than its sound can follow";
+            self.lose_pace_now(cue, run, reason, now, fx);
+        }
+    }
+
+    /// Run `run`'s picture goes back to the audio clock from `now` though the stage host still
+    /// paces it: its plan stays where the engine has it, and a play sent at once tells the
+    /// stage host so.
+    fn lose_pace_now(
+        &mut self,
+        cue: CueId,
+        run: RunId,
+        reason: &str,
+        now: SampleTime,
+        fx: &mut Effects,
+    ) {
+        let doc = self.doc.id;
+        if let Some(id) = self.eng.pictures.find(doc, run)
+            && let Some(p) = (self.eng.pictures.live.get_mut(&id)).and_then(|l| l.paced.as_mut())
+        {
+            p.lost = true;
+        }
+        self.pace_lost(cue, run, reason, fx);
+        fx.late.push((run, now, 0));
     }
 
     /// What the stage host said of this doc's pictures on the video clock since the last tick.
     /// A position on the play the engine last sent moves the picture's plan there from its
     /// sample (as a late sound does, `picture_late`: the cue's elapsed time and end follow), and
     /// counts it for its sound to follow (`follow_sound_clocks`); one of an earlier play is
-    /// stale and dropped. A loss puts the run on the audio clock from there for good: logged,
-    /// and told the operator (a warning, the show plays on), its sound followed by its
-    /// device's drift from where it and the picture are.
+    /// stale and dropped, a loss too (the stage host paces the play sent since afresh). A loss
+    /// puts the run on the audio clock from there for good: logged, and told the operator (a
+    /// warning, the show plays on), its sound followed by its device's drift from where it and
+    /// the picture are. A position further from the engine's than any display's clock takes
+    /// it (`PACE_SLACK` and `PACE_MOST_DRIFT` of the play) is not taken: the run goes back to
+    /// the audio clock from where the engine has it, and the stage host is told at once.
     pub(super) fn follow_paces(&mut self, now: SampleTime, fx: &mut Effects) {
         let doc = self.doc.id;
         let rate = self.eng.rate;
         let mut lost = Vec::new();
+        let mut refused = Vec::new();
         for l in self.eng.pictures.live.values_mut() {
             if l.doc != doc {
                 continue;
@@ -3124,14 +3186,15 @@ impl DocCx<'_> {
             let Some(news) = p.news.take() else {
                 continue;
             };
-            let (from, at, into) = match &news {
-                PaceNews::At { from, at, into } => (*from, *at, *into),
-                PaceNews::Lost { from, at, into, .. } => (*from, *at, *into),
+            let (from, at, into, reason) = match news {
+                PaceNews::At { from, at, into } => (from, at, into, None),
+                PaceNews::Lost {
+                    from,
+                    at,
+                    into,
+                    reason,
+                } => (from, at, into, Some(reason)),
             };
-            if let PaceNews::Lost { reason, .. } = news {
-                p.lost = true;
-                lost.push((l.cue, l.run, reason));
-            }
             let sent = match &l.now {
                 Some(ToStage::Play { at, .. }) => Some(*at),
                 _ => None,
@@ -3139,7 +3202,8 @@ impl DocCx<'_> {
             let Some(plan) = l.plan.as_ref() else {
                 continue;
             };
-            if sent != Some(from)
+            if p.lost
+                || sent != Some(from)
                 || at < plan.at
                 || at > now
                 || l.ends.is_some()
@@ -3149,14 +3213,28 @@ impl DocCx<'_> {
             }
             let expected = i128::from(plan.into) + i128::from(at - plan.at);
             let reported = i128::from(seconds_to_samples(into, rate));
+            let span = (at - plan.at) as f64 / f64::from(rate.get());
+            let most = (PACE_SLACK + PACE_MOST_DRIFT * span) * f64::from(rate.get());
+            if (expected - reported).unsigned_abs() as f64 > most {
+                refused.push((l.cue, l.run));
+                continue;
+            }
             let frames = i64::try_from(expected - reported).unwrap_or(0);
             if frames != 0 {
                 p.pictured = p.pictured.saturating_add(frames);
                 fx.late.push((l.run, at, frames));
             }
+            if let Some(reason) = reason {
+                p.lost = true;
+                lost.push((l.cue, l.run, reason));
+            }
         }
         for (cue, run, reason) in lost {
             self.pace_lost(cue, run, &reason, fx);
+        }
+        for (cue, run) in refused {
+            let reason = "its stage host gave a place no display's clock could";
+            self.lose_pace_now(cue, run, reason, now, fx);
         }
     }
 
