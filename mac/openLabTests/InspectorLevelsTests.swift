@@ -893,6 +893,30 @@ final class InspectorLevelsTests: XCTestCase {
         XCTAssertEqual(points.first?["db"], .double(-3))
     }
 
+    /// A Fade with no target (no output columns) or a cue of one, two or eight outputs: the "inputs" and
+    /// "crosspoints" captions each lie over their own columns and never over each other.
+    func testTheInputsAndCrosspointsCaptionsNeverOverlap() {
+        let font: [NSAttributedString.Key: Any] = [.font: LevelMatrixView.labelFont]
+        for outputs in [0, 1, 2, 8] {
+            let places = LevelMatrixView.captionPlaces(outputCount: outputs)
+            let frames = places.map {
+                NSRect(origin: $0.at, size: NSAttributedString(string: $0.text, attributes: font).size())
+            }
+            XCTAssertEqual(places.first?.text, loc("levels.inputs"))
+            XCTAssertLessThanOrEqual(
+                frames[0].maxX, LevelMatrixView.headW, "inputs over the row heads, \(outputs) outputs")
+            if outputs == 0 {
+                XCTAssertEqual(places.count, 1, "no crosspoints caption with no column to name")
+                continue
+            }
+            XCTAssertEqual(places.count, 2)
+            XCTAssertLessThan(frames[0].maxX, frames[1].minX, "apart with \(outputs) outputs: \(frames)")
+            XCTAssertLessThanOrEqual(
+                frames[1].maxX, LevelMatrixView.headW + CGFloat(outputs) * LevelMatrixView.cellW + 0.5,
+                "crosspoints inside its columns with \(outputs) outputs")
+        }
+    }
+
     /// Long names that differ only at the end stay apart under the faders: cut in the middle, each
     /// within its column.
     func testLongOutputNamesAreCutInTheMiddleAndStayApart() {
