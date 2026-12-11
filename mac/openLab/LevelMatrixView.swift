@@ -79,8 +79,8 @@ final class LevelMatrixView: NSView {
     /// A single click on the level already chosen (a Fade's: turn it on or off). Told once the
     /// double-click time has passed with no second click, so a double-click only types.
     var onClickChosen: ((LevelSet.Slot) -> Void)?
-    /// How long a click on the chosen level waits for a second click; the system's double-click time.
-    var clickWait: TimeInterval = NSEvent.doubleClickInterval
+    /// How long a click on the chosen level waits for a second click: the system's double-click time.
+    static var clickWait: () -> TimeInterval = { NSEvent.doubleClickInterval }
     private var pendingClick: DispatchWorkItem?
     /// The press began on the level that was already chosen.
     private var pressOnChosen = false
@@ -396,7 +396,7 @@ final class LevelMatrixView: NSView {
                 onClick(s)
             }
             pendingClick = work
-            DispatchQueue.main.asyncAfter(deadline: .now() + clickWait, execute: work)
+            DispatchQueue.main.asyncAfter(deadline: .now() + Self.clickWait(), execute: work)
         }
         pressOnChosen = false
         dragging = false

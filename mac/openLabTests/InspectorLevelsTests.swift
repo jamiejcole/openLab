@@ -2931,7 +2931,9 @@ final class InspectorLevelsTests: XCTestCase {
         showCue(Self.fade)
         let p = vc.fadeLevels
         let m = p.matrix
-        m.clickWait = 0
+        let shipped = LevelMatrixView.clickWait
+        LevelMatrixView.clickWait = { 0 }
+        addTeardownBlock { @MainActor in LevelMatrixView.clickWait = shipped }
         typeInBox(p, .input(0), "-12")
         await assertEventually { self.fadeInputs() == .array([.double(-12)]) }
         p.select(.input(0))
