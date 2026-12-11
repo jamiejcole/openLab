@@ -483,17 +483,31 @@ final class EngineTestObserver: NSObject, XCTestObservation, @unchecked Sendable
         // Window open and close animations hold their window until they end, and in a test host
         // that is not on screen they can hold it for many tests: a closed window would look leaked.
         UserDefaults.standard.register(defaults: ["NSAutomaticWindowAnimationsEnabled": false])
-        // AppKit's font panel is made once for the process, with a size-edit panel and a combo-box
-        // list beside it, and kept to the end. Made here, before any test, it is no test's leak; made
-        // by the first test that shows fonts, its three windows would be blamed on that test.
-        MainActor.assumeIsolated { _ = NSFontPanel.shared }
         XCTestObservationCenter.shared.addTestObserver(self)
+    }
+
+    /// Whether the font panel has been shown once, before the first test.
+    private var fontPanelMade = false
+
+    /// AppKit's font panel is made once for the process, with a size-edit panel and a combo-box list
+    /// beside it, and kept to the end. Some systems make those two only when the panel is first shown,
+    /// not when it is made, so it is shown and closed here, before the first test: made by the first
+    /// test that shows fonts, its windows would be blamed on that test as a leak.
+    @MainActor private func makeFontPanel() {
+        guard !fontPanelMade else { return }
+        fontPanelMade = true
+        let panel = NSFontPanel.shared
+        panel.orderFront(nil)
+        panel.displayIfNeeded()
+        for _ in 0..<3 { RunLoop.current.run(mode: .default, before: Date()) }
+        panel.close()
     }
 
     func testCaseWillStart(_ testCase: XCTestCase) {
         for leak in leaks { testCase.record(XCTIssue(type: .assertionFailure, compactDescription: leak)) }
         leaks = []
         MainActor.assumeIsolated {
+            makeFontPanel()
             windowsBefore = Set(NSApp.windows.map(ObjectIdentifier.init))
             // A modal dialog run by a test would wait for input that never comes: tests drive the
             // video settings' dialogs off screen.

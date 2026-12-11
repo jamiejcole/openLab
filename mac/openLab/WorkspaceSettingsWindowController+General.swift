@@ -8,6 +8,9 @@ import AppKit
 /// its setting to the engine and the page is drawn from what the engine then holds. The only
 /// descriptive note is the one under the copy-media box.
 extension WorkspaceSettingsWindowController {
+    /// The General page's number boxes, and the column that holds them.
+    static let generalBoxWidth: CGFloat = 70
+
     func buildGeneralTab() -> NSView {
         panicField.setAX(AX.settingsPanicField, label: loc("settings.general.panic"))
         goIntervalField.setAX(AX.settingsGoIntervalField, label: loc("settings.general.goInterval"))
@@ -15,7 +18,7 @@ extension WorkspaceSettingsWindowController {
         for field in [panicField, goIntervalField, autoNumberField] {
             field.alignment = .right
             field.delegate = self
-            field.widthAnchor.constraint(equalToConstant: 70).isActive = true
+            field.widthAnchor.constraint(equalToConstant: Self.generalBoxWidth).isActive = true
         }
         panicField.engineText = { [model] in model.panicDuration.map(Self.format) }
         panicField.send = { [model] in await model.setPanicDuration($0) }
@@ -84,7 +87,7 @@ extension WorkspaceSettingsWindowController {
         revealBackupsButton.action = #selector(revealBackupsClicked)
         backupsSizeLabel.setAX("settings-backups-size")
         backupsSizeLabel.textColor = .secondaryLabelColor
-        grid.addRow(with: [revealBackupsButton, backupsSizeLabel])
+        let backupsRow = grid.addRow(with: [revealBackupsButton, backupsSizeLabel])
         grid.addRow(with: [backupBeforeCheck])
         grid.addRow(with: [rotateCheck])
         let rotateNote = grid.addRow(with: [note("settings.general.rotate.note")])
@@ -107,13 +110,18 @@ extension WorkspaceSettingsWindowController {
             button.target = self
             button.action = #selector(rowSizeClicked(_:))
         }
-        grid.addRow(with: [label("settings.general.rowSize"), sizes])
+        let sizeRow = grid.addRow(with: [label("settings.general.rowSize"), sizes])
         grid.addRow(with: [activeTopCheck])
         // A rule and the note run the whole width: their cells are merged once every column exists.
         let notes = [backupAutoNote, rotateNote]
         for row in rules + notes + [noteRow, openNote, openLine, closeLine] {
             row.mergeCells(in: NSRange(location: 0, length: grid.numberOfColumns))
         }
+        // The row sizes and the backups' size take the box and unit columns together, and the box column
+        // is the boxes' width: the sizes in the box column alone widened it, which put the units far from
+        // their boxes and made the page wider than the least window.
+        for row in [sizeRow, backupsRow] { row.mergeCells(in: NSRange(location: 1, length: grid.numberOfColumns - 1)) }
+        grid.column(at: 1).width = Self.generalBoxWidth
         return grid
     }
 
@@ -203,7 +211,7 @@ extension WorkspaceSettingsWindowController {
             field.setAX("settings-\(which == .open ? "open" : "close")-cue-field", label: check.title)
             field.alignment = .right
             field.delegate = self
-            field.widthAnchor.constraint(equalToConstant: 70).isActive = true
+            field.widthAnchor.constraint(equalToConstant: Self.generalBoxWidth).isActive = true
             // The number is kept while the row is unticked, as QLab keeps it beside an empty box.
             field.engineText = { [store = model.store] in store.startCueNumber(which) }
             field.send = { [model] in await model.setStartCue(which, number: $0) }

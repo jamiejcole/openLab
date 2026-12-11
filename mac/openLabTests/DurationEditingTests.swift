@@ -550,19 +550,41 @@ final class CueListDurationTests: XCTestCase {
         XCTAssertEqual(h.vc.cellEditor.frame, h.spy.frameOfCell(atColumn: column, row: row))
     }
 
-    /// #355: the open field is an accessibility child of the outline, with a localized label.
+    /// #355: the open field is reported to accessibility beside the list (by the list's scroll view, its
+    /// parent), with a localized label; the list's own children (its rows) stay as they are while it is
+    /// open and after it closes, by Esc or by a commit.
     func testOpenEditorIsExposedToAccessibility() async throws {
         let (h, _, _, window) = try await harness()
         defer { window.orderOut(nil) }
-        XCTAssertFalse(
-            (h.spy.accessibilityChildren() ?? []).contains { $0 as AnyObject === h.vc.cellEditor },
-            "closed: not listed")
+        let scroll = try XCTUnwrap(h.spy.enclosingScrollView)
+        func beside() -> [AnyObject] { (scroll.accessibilityChildren() ?? []).map { $0 as AnyObject } }
+        func listed() -> [AnyObject] { (h.spy.accessibilityChildren() ?? []).map { $0 as AnyObject } }
+        let alone = beside().count
+        let list = listed().count
+        XCTAssertGreaterThanOrEqual(h.spy.accessibilityRows()?.count ?? 0, 3, "the rows are reported")
+        func assertOpen(_ why: String) throws {
+            XCTAssertEqual(beside().count, alone + 1, "\(why): the field is reported beside the list")
+            let field = try XCTUnwrap(beside().last as? NSAccessibilityProtocol)
+            XCTAssertTrue(field === h.vc.cellEditor.cell, "\(why): the element is the open field's")
+            XCTAssertEqual(field.accessibilityRole(), .textField)
+            XCTAssertTrue(h.vc.cellEditor.accessibilityParent() as AnyObject === scroll, why)
+            XCTAssertEqual(listed().count, list, "\(why): the list's own children are unchanged")
+        }
+        func assertClosed(_ why: String) {
+            XCTAssertEqual(beside().count, alone, "\(why): the field is gone")
+            XCTAssertEqual(listed().count, list, "\(why): the rows are still reported")
+        }
         XCTAssertTrue(h.vc.beginCellEdit(DurationEditingTests.wait))
         XCTAssertEqual(h.vc.cellEditor.accessibilityLabel(), loc("cuelist.durationEditor.label"))
-        XCTAssertTrue((h.spy.accessibilityChildren() ?? []).contains { $0 as AnyObject === h.vc.cellEditor })
-        XCTAssertTrue(h.vc.cellEditor.accessibilityParent() as AnyObject === h.spy)
+        try assertOpen("opened")
         h.vc.cancelCellEdit()
-        XCTAssertFalse((h.spy.accessibilityChildren() ?? []).contains { $0 as AnyObject === h.vc.cellEditor })
+        assertClosed("after Esc")
+        XCTAssertTrue(h.vc.beginCellEdit(DurationEditingTests.wait))
+        try assertOpen("opened again")
+        h.vc.cellEditor.stringValue = "4"
+        endEditing(h.vc)
+        await assertEventually("the committed field leaves its cell") { h.vc.cellEditor.superview == nil }
+        assertClosed("after a commit")
     }
 
     /// #357: collapsing the group above, or resizing the column, moves the field with its cell; a cue

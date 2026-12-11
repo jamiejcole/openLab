@@ -4250,14 +4250,20 @@ extension VideoSettingsTests {
         tab.controlTextDidEndEditing(
             Notification(name: NSControl.textDidEndEditingNotification, object: tab.pointXField))
         await editorSettled(sc, editor) { abs(self.warp(editor, 0).points[3].x - 1760.0 / 1920) < 1e-6 }
-        // Snapping: near the 3/4 guideline (1440) it lands on it; with Command held it does not.
-        dragWarp(editor, from: (1760, 300), to: (1446, 300), snapping: true)
-        await editorSettled(sc, editor) { self.warp(editor, 0).points[3].x == 0.75 }
-        dragWarp(editor, from: (1440, 300), to: (1446, 300), snapping: false)
-        await editorSettled(sc, editor) { abs(self.warp(editor, 0).points[3].x - 1446.0 / 1920) < 1e-4 }
+        // Snapping: near the 3/4 guideline across (1440) and the 1/4 one down (270) it lands on both; with
+        // Command held it does not. The snap reach is in screen points, so the drop is a few pixels from
+        // the guidelines: a drop 30 pixels off one snapped or not by the canvas's size on the screen.
+        func at(_ x: Double, _ y: Double) -> Bool {
+            let p = self.warp(editor, 0).points[3]
+            return abs(p.x - x / 1920) < 1e-6 && abs(p.y - y / 1080) < 1e-6
+        }
+        dragWarp(editor, from: (1760, 300), to: (1446, 274), snapping: true)
+        await editorSettled(sc, editor) { at(1440, 270) }
+        dragWarp(editor, from: (1440, 270), to: (1446, 274), snapping: false)
+        await editorSettled(sc, editor) { at(1446, 274) }
         // Shift: a 100-pixel drag moves the point 10.
-        dragWarp(editor, from: (1446, 300), to: (1346, 300), fine: true)
-        await editorSettled(sc, editor) { abs(self.warp(editor, 0).points[3].x - 1436.0 / 1920) < 1e-4 }
+        dragWarp(editor, from: (1446, 274), to: (1346, 274), fine: true)
+        await editorSettled(sc, editor) { at(1436, 274) }
     }
 
     /// Move and edge drags on a region pinned inside its route: inside moves it whole and the

@@ -166,6 +166,20 @@ final class TargetDropOutline: NSView {
     }
 }
 
+/// The list's scroll view. While a cell's field is open over the list for typing, it is reported to
+/// accessibility beside the list. The list itself cannot report it: a table's children are its rows,
+/// columns and header, and one more child there leaves a UI test's view of the list empty.
+final class CueListScrollView: NSScrollView {
+    weak var openCellEditor: NSView?
+
+    override func accessibilityChildren() -> [Any]? {
+        let own = super.accessibilityChildren()
+        guard let editor = openCellEditor, editor.superview === documentView else { return own }
+        // A text field is not an element itself (its cell is): the element is what a client is given.
+        return (own ?? []) + NSAccessibility.unignoredChildren(from: [editor])
+    }
+}
+
 /// The list's clip view: a press on the filler AppKit draws under a short table (outside the table's own
 /// frame) deselects as one on the table's empty rows does.
 final class BlankDeselectingClipView: NSClipView {
@@ -961,7 +975,7 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
         cellEditor.usesSingleLineMode = true
         cellEditor.cell?.isScrollable = true
         cellEditor.font = rowSize.font
-        let scroll = NSScrollView()
+        let scroll = CueListScrollView()
         scroll.contentView = BlankDeselectingClipView()
         scroll.documentView = outlineView
         scroll.hasVerticalScroller = true
@@ -2189,16 +2203,15 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
         // `editingCell` is already nil, so the end-of-editing this causes sends nothing.
         if cellEditor.currentEditor() != nil { view.window?.makeFirstResponder(outlineView) }
         cellEditor.removeFromSuperview()
-        outlineView.setAccessibilityChildren(nil)  // back to the rows alone
+        (outlineView.enclosingScrollView as? CueListScrollView)?.openCellEditor = nil
     }
 
-    /// The outline reports only its rows to accessibility; the open field is added to them (and made
-    /// to name the outline as its parent) so VoiceOver and UI tests can reach it (#355).
+    /// The open field is reported beside the list (and names the list's scroll view as its parent) so
+    /// VoiceOver and UI tests can reach it (#355).
     private func exposeCellEditor() {
-        outlineView.setAccessibilityChildren(nil)
-        let rows = outlineView.accessibilityChildren() ?? []
-        cellEditor.setAccessibilityParent(outlineView)
-        outlineView.setAccessibilityChildren(rows + [cellEditor])
+        guard let scroll = outlineView.enclosingScrollView as? CueListScrollView else { return }
+        cellEditor.setAccessibilityParent(scroll)
+        scroll.openCellEditor = cellEditor
     }
 
     func outlineViewItemDidCollapse(_ notification: Notification) {

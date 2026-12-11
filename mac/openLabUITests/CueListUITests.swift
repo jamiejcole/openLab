@@ -255,8 +255,9 @@ final class PlayheadClickUITests: XCTestCase {
         assertAllOn("Two", in: app)
         XCTAssertFalse(app.textFields["cue-number-editor"].exists, "a single click edits nothing")
         number.doubleClick()
-        // Typing before the field editor has focus loses the keys on a slow runner.
-        XCTAssertTrue(app.textFields["cue-number-editor"].waitForExistence(timeout: 10), "the number opens for editing")
+        // Typing before the field has the keys loses them on a slow runner.
+        XCTAssertTrue(
+            waitFor("hasKeyboardFocus == true", app.textFields["cue-number-editor"]), "the number opens for editing")
         app.typeText("2.5\r")
         XCTAssertTrue(app.staticTexts["2.5"].waitForExistence(timeout: 10), "the cell shows 2.5")
         XCTAssertTrue(waitFor("value == '2.5'", app.textFields["inspector-number"]), "the inspector follows")
@@ -271,8 +272,9 @@ final class PlayheadClickUITests: XCTestCase {
         let app = launchDemo()
         XCTAssertTrue(app.staticTexts["fade and stop Intro"].waitForExistence(timeout: 10), "the fade follows Intro")
         app.staticTexts["Intro"].doubleClick()
-        // Typing before the field editor has focus loses the keys on a slow runner.
-        XCTAssertTrue(app.textFields["cue-name-editor"].waitForExistence(timeout: 10), "the name opens for editing")
+        // Typing before the field has the keys loses them on a slow runner.
+        XCTAssertTrue(
+            waitFor("hasKeyboardFocus == true", app.textFields["cue-name-editor"]), "the name opens for editing")
         app.typeText("entrance\r")
         XCTAssertTrue(app.staticTexts["entrance"].waitForExistence(timeout: 10), "the cell shows entrance")
         XCTAssertTrue(
@@ -291,7 +293,8 @@ final class PlayheadClickUITests: XCTestCase {
         let cell = fade.staticTexts["1"].firstMatch
         XCTAssertTrue(cell.waitForExistence(timeout: 10), "the Target cell shows 1")
         cell.doubleClick()
-        // As the other cell editors, the field is reached by keyboard focus, not by an accessibility query.
+        XCTAssertTrue(
+            waitFor("hasKeyboardFocus == true", app.textFields["cue-target-editor"]), "the target opens for editing")
         app.typeText("2.1\r")
         XCTAssertTrue(
             waitFor("value == '2.1'", app.textFields["inspector-target"]), "the inspector shows the new target")
