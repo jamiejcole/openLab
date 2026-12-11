@@ -1959,6 +1959,7 @@
 "settings.transfer.showMode" = "Settings cannot be changed while the workspace is in Show Mode.";
 "settings.transfer.dropWrongPage" = "That patch belongs on another page.";
 "settings.transfer.dragTip" = "Drag to a folder to save this patch as a file, or to another workspace's settings to copy it.";
+"settings.transfer.moveOrDragTip" = "Drag within this window to move the row; drag out of it to a folder to save it as a file, or to another workspace's settings to copy it.";
 "settings.transfer.exportName" = "%@ Settings";
 "settings.transfer.group.video" = "Video outputs";
 "settings.transfer.includes.video" = "Includes the stages, the output routes and the display each route is shown on this Mac.";

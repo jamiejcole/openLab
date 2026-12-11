@@ -218,12 +218,15 @@ extension WorkspaceSettingsWindowController {
         drop.onRefuse = { [weak self] text in self?.model.message = text }
     }
 
-    /// The handle at the end of a patch row that the row is dragged by.
+    /// The handle at the head of a patch row that the row is dragged by.
     func makeGrip(kind: PatchKind, id: ModelID, number: Int) -> PatchGripView {
         let grip = PatchGripView(kind: kind)
         grip.patch = { [model] in model.draggable(id, kind: kind) }
-        grip.setAX("\(AX.settingsPatchGrip)-\(kind.rawValue)-\(number)", label: loc("settings.transfer.dragTip"))
-        grip.toolTip = loc("settings.transfer.dragTip")
+        // A Video grip also moves its row within the window.
+        let moves = kind == .stage || kind == .route
+        let tip = loc(moves ? "settings.transfer.moveOrDragTip" : "settings.transfer.dragTip")
+        grip.setAX("\(AX.settingsPatchGrip)-\(kind.rawValue)-\(number)", label: tip)
+        grip.toolTip = tip
         return grip
     }
 }
