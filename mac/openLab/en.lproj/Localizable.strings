@@ -1964,5 +1964,4 @@
 "settings.transfer.kept.route" = "Output routes were kept (%ld).";
 "settings.transfer.kept.stage" = "Stages a cue plays on were kept (%ld).";
 "settings.transfer.unavailable.display" = "Output routes shown on a display this Mac does not have are unavailable until one is chosen (%ld).";
-"settings.video.col.grip" = "";
 "settings.transfer.unavailable" = "Patches that play on a device this Mac does not have are unavailable until one is chosen (%ld).";

@@ -2849,7 +2849,7 @@ final class WorkspaceSettingsTests: XCTestCase {
         let titles = (0..<sc.networkGrid.numberOfColumns).compactMap {
             (sc.networkGrid.cell(atColumnIndex: $0, rowIndex: 0).contentView as? NSTextField)?.stringValue
         }
-        XCTAssertEqual(titles, ["Name", "Network", "Interface", "Address", "Port", ""])
+        XCTAssertEqual(titles, ["", "Name", "Network", "Interface", "Address", "Port", ""], "the grip's column first")
     }
 
     /// A stored interface this Mac lacks reads whole in the closed pop-up: its name and that it is missing.
