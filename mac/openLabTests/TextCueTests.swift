@@ -788,7 +788,9 @@ extension VideoCueTests {
     }
 
     /// A Text cue's styled parts, every number a double.
-    private func textRuns(_ id: ModelID) -> [JSONValue] { StyledText.canonical(textKind(id)?["runs"]?.arrayValue ?? []) }
+    private func textRuns(_ id: ModelID) -> [JSONValue] {
+        StyledText.canonical(textKind(id)?["runs"]?.arrayValue ?? [])
+    }
 
     /// Types `text` as a cue's notes in the inspector's Basics tab and ends the edit, so the cue holds them;
     /// the notes are left with the keys.
@@ -818,7 +820,8 @@ extension VideoCueTests {
             XCTAssertTrue(menu.delegate.validateMenuItem(try XCTUnwrap(menu.format[format])), "\(format) in notes")
         }
         for format in [TextFormat.alignLeft, .alignCentre, .alignRight] {
-            XCTAssertFalse(menu.delegate.validateMenuItem(try XCTUnwrap(menu.format[format])), "notes have no \(format)")
+            XCTAssertFalse(
+                menu.delegate.validateMenuItem(try XCTUnwrap(menu.format[format])), "notes have no \(format)")
         }
         let plain = try XCTUnwrap(drawnFont(notes, 0)).pointSize
         menu.delegate.formatText(try XCTUnwrap(menu.format[.bigger]))

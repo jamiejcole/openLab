@@ -58,7 +58,9 @@ final class ToolboxTests: XCTestCase {
     }
 
     private var menuItems: [NSMenuItem] {
-        func all(_ items: [NSMenuItem]) -> [NSMenuItem] { items + items.compactMap(\.submenu).flatMap { all($0.items) } }
+        func all(_ items: [NSMenuItem]) -> [NSMenuItem] {
+            items + items.compactMap(\.submenu).flatMap { all($0.items) }
+        }
         return all(menus.bar.items.compactMap(\.submenu).flatMap(\.items))
     }
     private lazy var menus = MainMenu.make()
@@ -315,7 +317,8 @@ final class ToolboxTests: XCTestCase {
         let last = wc.toolbox.table.numberOfRows - 1
         wc.toolbox.table.scrollRowToVisible(last)
         settle()
-        XCTAssertTrue(scroll.contentView.bounds.intersects(wc.toolbox.table.rect(ofRow: last)), "scrolled to the last row")
+        XCTAssertTrue(
+            scroll.contentView.bounds.intersects(wc.toolbox.table.rect(ofRow: last)), "scrolled to the last row")
         XCTAssertGreaterThan(scroll.contentView.bounds.origin.y, 0)
         XCTAssertGreaterThan(outline.visibleRect.minY, 0, "the cue list keeps its own scroll")
     }

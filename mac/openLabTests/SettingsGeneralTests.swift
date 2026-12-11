@@ -190,7 +190,8 @@ final class SettingsGeneralTests: XCTestCase {
         await sc.model.refreshBackupsSize()
         sc.redraw()
         XCTAssertEqual(sc.model.backupsSize, 3000)
-        XCTAssertNotEqual(sc.backupsSizeLabel.stringValue, String(format: loc("settings.general.backupsSize"), "0 bytes"))
+        XCTAssertNotEqual(
+            sc.backupsSizeLabel.stringValue, String(format: loc("settings.general.backupsSize"), "0 bytes"))
         sc.revealBackupsButton.performClick(nil)
         XCTAssertEqual(revealed.last, [folder])
         _ = rig
@@ -348,7 +349,8 @@ final class SettingsGeneralTests: XCTestCase {
     /// A settings field being typed in is edited without spelling, grammar, substitution or data checks
     /// (a field of numbers gains nothing from them), and the app's other text keeps its own editor.
     func testASettingsFieldIsEditedWithNoSpellingSubstitutionOrDataChecks() async throws {
-        let other = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 200, height: 100), styleMask: [.titled],
+        let other = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 200, height: 100), styleMask: [.titled],
             backing: .buffered, defer: false)
         other.isReleasedWhenClosed = false
         let stock = try XCTUnwrap(other.fieldEditor(true, for: nil) as? NSTextView)

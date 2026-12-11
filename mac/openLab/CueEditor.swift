@@ -297,7 +297,9 @@ final class CueEditor {
         let ids = node.children.map(\.id)
         guard ids.count > 1 else { return }
         var order = shuffler(ids)
-        if Set(order) != Set(ids) || order.count != ids.count || order == ids { order = Array(ids.dropFirst()) + [ids[0]] }
+        if Set(order) != Set(ids) || order.count != ids.count || order == ids {
+            order = Array(ids.dropFirst()) + [ids[0]]
+        }
         var current = ids
         var commands: [Command] = []
         for (i, id) in order.enumerated() where current[i] != id {

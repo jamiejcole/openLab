@@ -179,7 +179,8 @@ enum InspectorEdit {
         media: CueMediaDuration? = nil, notesRuns: [JSONValue]? = nil
     ) -> Result<Command?, Rejection> {
         if field == .notes, let runs = notesRuns {
-            let same = text == display(.notes, cue: cue, model: model)
+            let same =
+                text == display(.notes, cue: cue, model: model)
                 && StyledText.canonical(runs) == StyledText.canonical(cue.raw["notes_runs"]?.arrayValue ?? [])
             return .success(same ? nil : .setProperty(cue.id, .notes(text, runs: runs)))
         }

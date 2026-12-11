@@ -487,7 +487,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation, 
         case #selector(editCueTemplate(_:))?:
             // Names the selected cue's type; off in Show Mode, where templates cannot be edited.
             let kind = appController.frontController?.selectedTemplateKind
-            item.title = kind.map { String(format: loc("menu.tools.editTemplate"), loc($0.titleKey)) }
+            item.title =
+                kind.map { String(format: loc("menu.tools.editTemplate"), loc($0.titleKey)) }
                 ?? loc("menu.tools.editTemplate.none")
             return canEditFront && kind != nil
         case #selector(closeAllWorkspaces(_:))?: return !appController.allWindows.isEmpty

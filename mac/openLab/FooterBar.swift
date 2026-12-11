@@ -210,7 +210,8 @@ final class FooterBar: NSView {
     /// Shows or clears the device alarm. Without a connection the last status is stale: nothing is
     /// shown (the engine alarm window speaks for a missing engine).
     func show(status: SystemStatus?, connected: Bool) {
-        overrideLabel.isHidden = !(connected && (status?.networkOutputDisabled == true || status?.timecodeOutputDisabled == true))
+        overrideLabel.isHidden =
+            !(connected && (status?.networkOutputDisabled == true || status?.timecodeOutputDisabled == true))
         let text = connected ? Self.alarmText(status) : nil
         alarmButton.isHidden = text == nil
         guard let text else { return }

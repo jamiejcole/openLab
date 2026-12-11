@@ -41,8 +41,12 @@ final class OscTcpClient {
 
     /// Sends `address`, with one int, float or string argument when one is given, as one SLIP frame.
     func send(_ address: String, int: Int32? = nil, float: Float? = nil, string: String? = nil) {
-        var message = padded(address) + padded("," + (int == nil ? "" : "i") + (float == nil ? "" : "f") + (string == nil ? "" : "s"))
-        if let int { message += (0..<4).map { UInt8(truncatingIfNeeded: UInt32(bitPattern: int) >> (24 - 8 * UInt32($0))) } }
+        var message =
+            padded(address)
+            + padded("," + (int == nil ? "" : "i") + (float == nil ? "" : "f") + (string == nil ? "" : "s"))
+        if let int {
+            message += (0..<4).map { UInt8(truncatingIfNeeded: UInt32(bitPattern: int) >> (24 - 8 * UInt32($0))) }
+        }
         if let float { withUnsafeBytes(of: float.bitPattern.bigEndian) { message += $0 } }
         if let string { message += padded(string) }
         var frame: [UInt8] = [0xC0]

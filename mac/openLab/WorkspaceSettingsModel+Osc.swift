@@ -168,7 +168,8 @@ extension WorkspaceSettingsModel {
     func refreshOsc() async {
         let found = localAddresses()
         if addresses != found { addresses = found }
-        if case .success(let ok) = await store.oscState(), case .osc(let port, let open, let error, let text)? = ok.data {
+        if case .success(let ok) = await store.oscState(), case .osc(let port, let open, let error, let text)? = ok.data
+        {
             let now = OscListening(port: port, open: open, error: error)
             if oscListening != now { oscListening = now }
             if oscTextListening != text { oscTextListening = text }

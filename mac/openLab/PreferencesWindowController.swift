@@ -202,7 +202,9 @@ final class PreferencesWindowController: NSWindowController, NSTabViewDelegate, 
         duplicateField.target = self
         duplicateField.action = #selector(duplicateCommitted)
         duplicateField.widthAnchor.constraint(equalToConstant: 60).isActive = true
-        let duplicateRow = NSStackView(views: [duplicateField, NSTextField(labelWithString: loc("settings.milliseconds"))])
+        let duplicateRow = NSStackView(views: [
+            duplicateField, NSTextField(labelWithString: loc("settings.milliseconds")),
+        ])
         duplicateRow.orientation = .horizontal
         duplicateRow.spacing = 8
         duplicateRow.alignment = .firstBaseline

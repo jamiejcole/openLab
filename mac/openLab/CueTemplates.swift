@@ -90,7 +90,8 @@ enum CueTemplates {
 
     /// `SetCueTemplate`: the type's template becomes `template`, or the built-in default again (nil).
     static func setCommand(_ wireType: String, _ template: JSONValue?) -> Command {
-        Command(.object(["type": .string("set_cue_template"), "kind": .string(wireType), "template": template ?? .null]))
+        Command(
+            .object(["type": .string("set_cue_template"), "kind": .string(wireType), "template": template ?? .null]))
     }
 
     /// What an edit of the shown template is sent as: an edit of the cue the inspector shows (`set_cue_property`

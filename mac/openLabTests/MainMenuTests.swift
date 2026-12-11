@@ -160,7 +160,8 @@ final class MainMenuTests: XCTestCase {
         }
         // The layout toggles: one item per footer toggle, Inspector Cmd-I, Toolbox Cmd-K and Sidebar Cmd-L.
         let toggles = view.items.filter { $0.action == #selector(AppDelegate.toggleLayoutArea(_:)) }
-        XCTAssertEqual(toggles.compactMap { MainMenu.layoutArea(of: $0) }, [.inspector, .toolbar, .masthead, .toolbox, .sidebar])
+        XCTAssertEqual(
+            toggles.compactMap { MainMenu.layoutArea(of: $0) }, [.inspector, .toolbar, .masthead, .toolbox, .sidebar])
         XCTAssertEqual(toggles.map(\.keyEquivalent), ["i", "", "", "k", "l"])
     }
 
