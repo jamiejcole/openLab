@@ -149,9 +149,13 @@ final class InspectorTests: XCTestCase {
             store = rig.store
         }
         vc = InspectorViewController(store: store)
+        // Deferred: no window-server window exists until one is ordered in, and these tests never
+        // order it in (they use the window as the owner of the first responder). A window made at
+        // once waits on the window server in setUp, and on a runner whose display driver has
+        // stalled that wait never ends.
         window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 900, height: 300), styleMask: [.titled], backing: .buffered,
-            defer: false)
+            defer: true)
         window.isReleasedWhenClosed = false
         window.contentView = vc.view
     }
