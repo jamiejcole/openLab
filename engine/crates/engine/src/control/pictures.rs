@@ -860,6 +860,45 @@ impl Engine {
         }
     }
 
+    /// Test support: as [`super::Control::fake_pace_report`], on sample `at`.
+    #[cfg(feature = "test-support")]
+    pub(super) fn fake_pace_report(
+        &mut self,
+        cue: CueId,
+        at: SampleTime,
+        off: f64,
+        stale: bool,
+        lost: bool,
+    ) {
+        let rate = self.rate.get();
+        let found = self
+            .pictures
+            .live
+            .iter()
+            .find_map(|(id, l)| match (&l.now, &l.plan) {
+                (Some(ToStage::Play { at: from, .. }), Some(plan)) if l.cue == cue => {
+                    let into = seconds(plan.into + at.saturating_sub(plan.at), rate) + off;
+                    Some((*id, *from, into))
+                }
+                _ => None,
+            });
+        let Some((id, from, into)) = found else {
+            return;
+        };
+        let from = if stale { from.saturating_sub(1) } else { from };
+        let news = if lost {
+            PaceNews::Lost {
+                from,
+                at,
+                into,
+                reason: "a test said so".into(),
+            }
+        } else {
+            PaceNews::At { from, at, into }
+        };
+        self.picture_paced(id, news);
+    }
+
     /// The stage host could not decode or draw `picture`: its cue breaks at its doc's next
     /// tick.
     pub(super) fn picture_failed(&mut self, picture: u64, reason: String) {
@@ -3106,7 +3145,11 @@ impl DocCx<'_> {
                 let owed = match p.owed {
                     Some((v, last, owed)) if v == voice => {
                         let gap = now.saturating_sub(last);
-                        let made = if gap > lag_gap { 0.0 } else { gap as f64 / slip_every };
+                        let made = if gap > lag_gap {
+                            0.0
+                        } else {
+                            gap as f64 / slip_every
+                        };
                         owed.signum() * (owed.abs() - made).max(0.0)
                     }
                     _ => 0.0,
@@ -3135,7 +3178,8 @@ impl DocCx<'_> {
             self.doc.voices.slip(voice, by, now, fx);
         }
         for (cue, run) in behind {
-            let reason = "its display's clock runs further from the audio clock than its sound can follow";
+            let reason =
+                "its display's clock runs further from the audio clock than its sound can follow";
             self.lose_pace_now(cue, run, reason, now, fx);
         }
     }

@@ -1838,6 +1838,21 @@ impl Control {
         }
     }
 
+    /// Test support: a report as from a broken or hostile stage host on cue `cue`'s paced
+    /// picture: on the sample rendered last, `off` seconds from where the engine has it, of
+    /// the play the engine sent (`stale`: of the one before it), a loss if `lost`.
+    #[cfg(feature = "test-support")]
+    pub fn fake_pace_report(
+        &mut self,
+        cue: openlab_core::CueId,
+        off: f64,
+        stale: bool,
+        lost: bool,
+    ) {
+        let at = self.eng.rendered();
+        self.eng.fake_pace_report(cue, at, off, stale, lost);
+    }
+
     /// Test support: the stage host supervisor looks at its clock again (a test moved it by
     /// hand).
     #[cfg(feature = "test-support")]

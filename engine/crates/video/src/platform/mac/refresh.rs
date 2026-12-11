@@ -226,7 +226,9 @@ mod tests {
             first = clocks.read("main", main);
         }
         let Refresh::At(a) = first else {
-            return skipped(&format!("the main display gives no refresh clock: {first:?}"));
+            return skipped(&format!(
+                "the main display gives no refresh clock: {first:?}"
+            ));
         };
         std::thread::sleep(std::time::Duration::from_millis(100));
         let Refresh::At(b) = clocks.read("main", main) else {
@@ -241,7 +243,10 @@ mod tests {
     /// fails without one: a skip happens only where it is reported.
     fn skipped(why: &str) {
         use std::io::Write;
-        let test = std::thread::current().name().unwrap_or("a refresh test").to_owned();
+        let test = std::thread::current()
+            .name()
+            .unwrap_or("a refresh test")
+            .to_owned();
         let Some(file) = std::env::var_os("OPENLAB_TEST_SKIPS") else {
             panic!("{why} (set OPENLAB_TEST_SKIPS to record this as a skip)");
         };

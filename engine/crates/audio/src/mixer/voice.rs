@@ -1174,7 +1174,9 @@ impl Voice {
     pub(super) fn slip_now(&self, live: usize, len: usize) -> i64 {
         let ch = self.channels.max(1);
         let credit = (self.slip_gap.min(SLIP_EVERY) + len as u64) / SLIP_EVERY;
-        let most = credit.min(self.slip.unsigned_abs()).min(super::most_slip(len) as u64);
+        let most = credit
+            .min(self.slip.unsigned_abs())
+            .min(super::most_slip(len) as u64);
         let ok = most > 0
             && live == len
             && len >= SLIP_LEAST_SEGMENT

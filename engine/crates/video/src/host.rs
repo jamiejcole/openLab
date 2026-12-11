@@ -9,8 +9,8 @@ use std::io::{BufRead, Write};
 use std::time::Instant;
 
 use openlab_core::stage_link::{
-    Display, FromStage, GridShade, LINK_VERSION, Line, LinkLevel, MonitorLayout, RouteOutput,
-    PACE_MOST_DRIFT, PACE_SLACK, RouteState, StageOutput, TextPicture, ToStage, decode_to_stage,
+    Display, FromStage, GridShade, LINK_VERSION, Line, LinkLevel, MonitorLayout, PACE_MOST_DRIFT,
+    PACE_SLACK, RouteOutput, RouteState, StageOutput, TextPicture, ToStage, decode_to_stage,
     encode, read_line,
 };
 use std::sync::Arc;

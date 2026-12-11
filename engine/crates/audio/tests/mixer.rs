@@ -1762,7 +1762,10 @@ fn a_slipping_voice_moves_through_its_source_evenly_by_the_frames_asked() {
                     "{what}: {moved} frames in {SLIP_EVERY} at {i}"
                 );
                 let moved = (ahead(i + 10 * SLIP_EVERY as usize) - ahead(i)).abs();
-                assert!(moved <= 11.0 + 1e-3, "{what}: {moved} frames in ten thousand at {i}");
+                assert!(
+                    moved <= 11.0 + 1e-3,
+                    "{what}: {moved} frames in ten thousand at {i}"
+                );
             }
             assert_eq!(ctl.underrun_frames(), 0, "{what}");
         }
