@@ -35,11 +35,12 @@ final class PastePropertiesRuleTests: XCTestCase {
     func testCategoriesThatNotEveryCueTakesAreLeftOut() throws {
         let source = try audio("a")
         XCTAssertEqual(
-            PasteProperty.offered(from: source, to: [try fade("f")]).map(\.category), [.basics, .triggers, .levels],
-            "an Audio cue's levels are what a Fade fades to; its output patch is nothing a Fade has")
+            PasteProperty.offered(from: source, to: [try fade("f")]).map(\.category),
+            [.basics, .triggers, .levels, .fade],
+            "an Audio cue's levels and fade shape go to a Fade; its output patch is nothing a Fade has")
         let both = PasteProperty.offered(from: source, to: [try fade("f"), try audio("b")])
         XCTAssertEqual(
-            both.map(\.category), [.basics, .triggers, .levels],
+            both.map(\.category), [.basics, .triggers, .levels, .fade],
             "Levels are offered when both take them; Output only when every cue has a patch")
         XCTAssertFalse(both[0].properties.contains(.duration), "an Audio cue's duration is its file's")
         let fades = PasteProperty.offered(from: try fade("f"), to: [try fade("g")])
@@ -132,6 +133,27 @@ final class PastePropertiesRuleTests: XCTestCase {
             Set(pasted.crosspoints.keys), [.init(input: 0, output: 1), .init(input: 0, output: 3)],
             "the whole routing, a route to an output the cue lacks too")
         XCTAssertEqual(pasted.gangs, [[1]])
+    }
+
+    /// Trims sit outside every change to a cue's levels (QLab 5 manual pp. 183-184): pasted levels
+    /// bring the copied cue's levels and input levels and leave the cue's own trims as they were.
+    func testPastedLevelsLeaveTheCuesOwnTrims() throws {
+        var source = try audio("a", master: -3).raw["kind"] ?? .null
+        var levels = source["levels"] ?? .object([:])
+        levels.set("input_db", .array([.double(-2)]))
+        levels.set("trim_db", .double(-8))
+        source.set("levels", levels)
+        var target = try audio("b").raw["kind"] ?? .null
+        var own = target["levels"] ?? .object([:])
+        own.set("trim_db", .double(-4))
+        own.set("output_trim_db", .array([.double(0), .double(-2)]))
+        target.set("levels", own)
+        let commands = PasteProperty.levels.commands(from: try cue("a", source), to: try cue("b", target))
+        let sent = try XCTUnwrap(commands.first?.json["property"]?["value"]?["levels"])
+        XCTAssertEqual(sent["master_db"]?.doubleValue, -3)
+        XCTAssertEqual(sent["input_db"]?.arrayValue?.compactMap(\.doubleValue), [-2])
+        XCTAssertEqual(sent["trim_db"]?.doubleValue, -4, "the cue keeps its own main trim")
+        XCTAssertEqual(sent["output_trim_db"]?.arrayValue?.compactMap(\.doubleValue), [0, -2])
     }
 
     /// Routing this app cannot hold travels with a paste; a level moved on several cues leaves each

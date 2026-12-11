@@ -218,9 +218,11 @@ enum PasteProperty: String, CaseIterable {
                 else { return [] }
                 return set(.kindFields(["levels": levels]))
             }
-            // An Audio or Video cue keeps its own outputs: the levels are fitted to them.
-            guard let from = LevelSet(kind: kind), let to = LevelSet(kind: cue.raw["kind"] ?? .null) else { return [] }
-            guard let levels = from.pasted(onto: to).json(into: .object([:]))["levels"] else { return [] }
+            // An Audio or Video cue keeps its own outputs: the levels are fitted to them. Its trims
+            // stay its own: no change to its levels moves them.
+            let own = cue.raw["kind"] ?? .null
+            guard let from = LevelSet(kind: kind), let to = LevelSet(kind: own) else { return [] }
+            guard let levels = from.pasted(onto: to).json(into: own)["levels"] else { return [] }
             return set(.kindFields(["levels": levels]))
         case .videoGeometry: return Self.geometryKeys.flatMap { field($0) }
         // A background of none and an automatic width are values too: they go over as themselves.
