@@ -1972,7 +1972,8 @@ impl RealLoop {
     async fn read_cue_1_name(&self, id: WorkspaceId) -> String {
         let prefix = format!("/workspace/{}", id.to_string().to_uppercase());
         loop {
-            self.send(msg(&format!("{prefix}/cue/1/name"), vec![])).await;
+            self.send(msg(&format!("{prefix}/cue/1/name"), vec![]))
+                .await;
             let reply = tokio::time::timeout(
                 Duration::from_secs(1),
                 self.recv_at(&format!("/reply{prefix}/cue/1/name")),
