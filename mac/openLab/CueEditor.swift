@@ -461,8 +461,8 @@ final class CueEditor {
             .joined(separator: " \u{00B7} ")
         let label = String(format: loc("notes.cueLabel"), name.isEmpty ? CueKindStyle.kindLabel(cue.kindType) : name)
         let message: String
-        if case .engine(_, let reason) = error {
-            message = String(format: loc("notes.notSaved.refused"), label, reason)
+        if case .engine = error {
+            message = String(format: loc("notes.notSaved.refused"), label, FailureText.editReason(error))
         } else {
             message = String(format: loc("notes.notSaved.notDelivered"), label)
         }
