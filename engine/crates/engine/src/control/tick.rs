@@ -396,6 +396,7 @@ impl DocCx<'_> {
         self.start_seeks(now, &mut fx);
         let outputs = &self.eng.outputs;
         self.doc.voices.note_drifts(|v| outputs.drift(v));
+        self.follow_paces(now, &mut fx);
         self.follow_sound_clocks(now, &mut fx);
         self.follow(fx, now);
         self.flush_underruns();

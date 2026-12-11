@@ -51,7 +51,7 @@ use openlab_audio::{MediaInfo, Plays as Passes, Slice, total_frames};
 use openlab_core::{
     Action, BrokenReason, CueId, CueKind, CueState, FileFades, Input, LevelParam, MAX_PLAN_PASSES,
     PREVIEW_RUN_BASE, PictureFades, PictureParam, PictureRamp, PlanPass, RampCurve, RunId,
-    SampleTime, StageId, VideoGeometry, VideoTiming, plan_point, seconds_to_samples,
+    SampleTime, StageId, VideoClock, VideoGeometry, VideoTiming, plan_point, seconds_to_samples,
 };
 
 use super::plan::{PlanSpec, cue_slices, picture_info};
@@ -141,6 +141,39 @@ struct Live {
     wait: Option<Wait>,
     /// Its cue's edited slices, waiting for its sound to take them over.
     hand_over: Option<Box<HandOverPlan>>,
+    /// A movie on the video clock (QLab 5 manual p. 211): paced by its stage's display.
+    paced: Option<Paced>,
+}
+
+/// A movie run on the video clock: its picture moves on by its stage's display's clock, which
+/// the stage host reports, and its sound follows the picture by varispeed (`Voices::slip`).
+#[derive(Default)]
+struct Paced {
+    /// Its display is gone or gave no refresh clock: it follows the audio clock from then on.
+    lost: bool,
+    /// Master frames the display's clock has put the picture back (negative: on) from where the
+    /// engine's clock would since its sound last started on the picture's plan.
+    pictured: i64,
+    /// The latest the stage host said, for its doc's next tick; a loss is never replaced.
+    news: Option<PaceNews>,
+}
+
+/// What the stage host said of a picture on the video clock.
+pub(super) enum PaceNews {
+    /// `into` seconds into its plan on sample `at`, playing the play dated `from`.
+    At { from: u64, at: u64, into: f64 },
+    /// Likewise, and from there it follows the engine's clock, for `reason`.
+    Lost {
+        from: u64,
+        at: u64,
+        into: f64,
+        reason: String,
+    },
+}
+
+/// Whether a picture's plays are sent paced (on the video clock, its display not lost).
+fn on_display_clock(paced: &Option<Paced>) -> bool {
+    paced.as_ref().is_some_and(|p| !p.lost)
 }
 
 /// A slice edit a playing movie run's picture takes once its sound has (`follow_run_plan`):
@@ -808,6 +841,17 @@ impl Engine {
 
     /// The stage host could not decode or draw `picture`: its cue breaks at its doc's next
     /// tick.
+    /// What the stage host said of a picture on the video clock, kept for its doc's next tick:
+    /// only the latest (a loss is never replaced), so a flood of reports holds nothing more.
+    pub(super) fn picture_paced(&mut self, picture: u64, news: PaceNews) {
+        if let Some(p) = (self.pictures.live.get_mut(&picture)).and_then(|l| l.paced.as_mut())
+            && !p.lost
+            && !matches!(p.news, Some(PaceNews::Lost { .. }))
+        {
+            p.news = Some(news);
+        }
+    }
+
     pub(super) fn picture_failed(&mut self, picture: u64, reason: String) {
         if let Some(l) = self.pictures.live.remove(&picture) {
             let waited = l.wait.is_some();
@@ -1150,6 +1194,14 @@ impl DocCx<'_> {
 
     /// `cue` in the workspace, found through the media catalog's cue index (not a walk of
     /// every cue: this runs for every voice action).
+    /// Whether `cue` is a Video cue on the video clock (QLab 5 manual p. 211).
+    fn on_video_clock(&self, cue: CueId) -> bool {
+        matches!(
+            self.cue(cue).map(|c| &c.kind),
+            Some(CueKind::Video { sound, .. }) if sound.clock == VideoClock::Video
+        )
+    }
+
     fn cue(&self, cue: CueId) -> Option<&openlab_core::Cue> {
         let ws = self.doc.model.ws();
         let index = self.doc.media.index();
@@ -1536,6 +1588,9 @@ impl DocCx<'_> {
         if let Some(p) = live.plan.as_mut() {
             p.late = 0;
             p.followed = 0;
+        }
+        if let Some(p) = live.paced.as_mut() {
+            p.pictured = 0;
         }
         live.still_late = 0;
         let own = seconds(position, rate);
@@ -1994,6 +2049,7 @@ impl DocCx<'_> {
                 still,
                 still_late: 0,
                 plan: None,
+                paced: (!still && self.on_video_clock(cue)).then(Paced::default),
             },
         );
         // A file suspected of a crash while it was opened ahead stays suspected in the run.
@@ -2253,6 +2309,7 @@ impl DocCx<'_> {
         };
         // The picture's own time at `at` (a still has no plan: its action time less its delay).
         let into = plan.as_ref().map_or(still_own, |p| seconds(p.into, rate));
+        let paced = (self.eng.pictures.live.get(&id)).is_some_and(|l| on_display_clock(&l.paced));
         let message = ToStage::Play {
             picture: id,
             at,
@@ -2261,6 +2318,7 @@ impl DocCx<'_> {
             plan: plan.as_ref().map(|p| p.passes.clone()).unwrap_or_default(),
             into: into.min(openlab_core::MAX_TIME),
             fades,
+            paced,
         };
         let late = plan
             .as_ref()
@@ -2381,6 +2439,7 @@ impl DocCx<'_> {
             plan: plan.passes.clone(),
             into,
             fades,
+            paced: on_display_clock(&l.paced),
         };
         let ends = stop || !hold;
         l.length = total.map(|t| seconds(t, rate)).filter(|_| ends);
@@ -2492,6 +2551,7 @@ impl DocCx<'_> {
                 plan: plan.passes.clone(),
                 into,
                 fades: plan.fades,
+                paced: on_display_clock(&l.paced),
             };
             l.now = Some(message.clone());
             if l.first
@@ -2716,8 +2776,11 @@ impl DocCx<'_> {
         // Its fades stay where they are in the file, as its sound's do.
         plan.fades = fades_for(&plan.fades, &plan.table, rate.get());
         if sound {
-            // The moved sound's drift is counted afresh from its start.
+            // The moved sound's drift is counted afresh from its start, and its slips.
             plan.followed = 0;
+            if let Some(p) = l.paced.as_mut() {
+                p.pictured = 0;
+            }
         }
         let (at, passes, fades) = (plan.at, plan.passes.clone(), plan.fades);
         l.length = total.map(|t| seconds(t, rate.get())).filter(|_| ends);
@@ -2737,6 +2800,7 @@ impl DocCx<'_> {
                 plan: passes,
                 into,
                 fades,
+                paced: on_display_clock(&l.paced),
             };
             l.now = Some(message.clone());
             if (l.first.as_ref())
@@ -2875,8 +2939,11 @@ impl DocCx<'_> {
         plan.top = h.top;
         plan.table = h.table;
         plan.planned = Some(h.planned);
-        // The moved sound's drift is counted afresh from its start.
+        // The moved sound's drift is counted afresh from its start, and its slips.
         plan.followed = 0;
+        if let Some(p) = l.paced.as_mut() {
+            p.pictured = 0;
+        }
         let own = seconds(h.played, rate).min(openlab_core::MAX_TIME);
         plan.fades = fades_for(&plan.fades, &plan.table, rate);
         let message = ToStage::Play {
@@ -2887,6 +2954,7 @@ impl DocCx<'_> {
             plan: plan.passes.clone(),
             into: own,
             fades: plan.fades,
+            paced: on_display_clock(&l.paced),
         };
         let late = plan.late;
         l.length = total.map(|t| seconds(t, rate)).filter(|_| h.ends);
@@ -2968,6 +3036,7 @@ impl DocCx<'_> {
             plan: plan.passes.clone(),
             into: own,
             fades,
+            paced: on_display_clock(&l.paced),
         };
         let total = total_frames(&plan.table).map(|t| plus_late(t, plan.late));
         let ends = l.length.is_some();
@@ -2991,9 +3060,16 @@ impl DocCx<'_> {
     /// device since follows that one from where the first one's drift had taken it (the moved
     /// sound goes on from there). Dated
     /// `now` (a lookahead ahead): an underrun reported in the block after is counted back from it.
+    ///
+    /// A picture on the video clock is the clock instead (QLab 5 manual p. 211): its sound is
+    /// slipped by varispeed to where its display's clock has taken the picture, less its own
+    /// device's drift, once that is [`DRIFT_STEP_US`] from where it was slipped to. The slip
+    /// moves at most one frame in [`openlab_audio::SLIP_EVERY`], ten times the drift of the
+    /// clocks it follows, so the sound stays within about that step of its picture.
     pub(super) fn follow_sound_clocks(&mut self, now: SampleTime, fx: &mut Effects) {
         let step = (u64::from(self.eng.rate.get()) * DRIFT_STEP_US / 1_000_000).max(1);
         let doc = self.doc.id;
+        let mut slips = Vec::new();
         for l in self.eng.pictures.live.values_mut() {
             if l.doc != doc || l.ends.is_some() || !matches!(l.motion, Some((Some(_), _))) {
                 continue;
@@ -3005,6 +3081,16 @@ impl DocCx<'_> {
             // Saturating: no clock drifts this far, and the step stays far below the limit.
             let drift = (self.eng.outputs.drift(voice).round() as i64)
                 .saturating_add(self.doc.voices.carried_drift(voice));
+            if let Some(p) = l.paced.as_ref().filter(|p| !p.lost) {
+                let to = (plan.followed)
+                    .saturating_sub(drift)
+                    .saturating_sub(p.pictured);
+                let by = to.saturating_sub(self.doc.voices.slipped(voice));
+                if by.unsigned_abs() >= step {
+                    slips.push((voice, by));
+                }
+                continue;
+            }
             let ahead = drift.saturating_sub(plan.followed);
             if ahead.unsigned_abs() < step {
                 continue;
@@ -3012,6 +3098,91 @@ impl DocCx<'_> {
             plan.followed = drift;
             fx.late.push((l.run, now, ahead.saturating_neg()));
         }
+        for (voice, by) in slips {
+            self.doc.voices.slip(voice, by, now, fx);
+        }
+    }
+
+    /// What the stage host said of this doc's pictures on the video clock since the last tick.
+    /// A position on the play the engine last sent moves the picture's plan there from its
+    /// sample (as a late sound does, `picture_late`: the cue's elapsed time and end follow), and
+    /// counts it for its sound to follow (`follow_sound_clocks`); one of an earlier play is
+    /// stale and dropped. A loss puts the run on the audio clock from there for good: logged,
+    /// and told the operator (a warning, the show plays on), its sound followed by its
+    /// device's drift from where it and the picture are.
+    pub(super) fn follow_paces(&mut self, now: SampleTime, fx: &mut Effects) {
+        let doc = self.doc.id;
+        let rate = self.eng.rate;
+        let mut lost = Vec::new();
+        for l in self.eng.pictures.live.values_mut() {
+            if l.doc != doc {
+                continue;
+            }
+            let Some(p) = l.paced.as_mut() else {
+                continue;
+            };
+            let Some(news) = p.news.take() else {
+                continue;
+            };
+            let (from, at, into) = match &news {
+                PaceNews::At { from, at, into } => (*from, *at, *into),
+                PaceNews::Lost { from, at, into, .. } => (*from, *at, *into),
+            };
+            if let PaceNews::Lost { reason, .. } = news {
+                p.lost = true;
+                lost.push((l.cue, l.run, reason));
+            }
+            let sent = match &l.now {
+                Some(ToStage::Play { at, .. }) => Some(*at),
+                _ => None,
+            };
+            let Some(plan) = l.plan.as_ref() else {
+                continue;
+            };
+            if sent != Some(from)
+                || at < plan.at
+                || at > now
+                || l.ends.is_some()
+                || !matches!(l.motion, Some((Some(_), _)))
+            {
+                continue;
+            }
+            let expected = i128::from(plan.into) + i128::from(at - plan.at);
+            let reported = i128::from(seconds_to_samples(into, rate));
+            let frames = i64::try_from(expected - reported).unwrap_or(0);
+            if frames != 0 {
+                p.pictured = p.pictured.saturating_add(frames);
+                fx.late.push((l.run, at, frames));
+            }
+        }
+        for (cue, run, reason) in lost {
+            self.pace_lost(cue, run, &reason, fx);
+        }
+    }
+
+    /// Run `run`'s picture lost its display's clock: from here its plan follows its sound's
+    /// device's drift (`follow_sound_clocks`), counted from where the slips left the sound and
+    /// the picture together.
+    fn pace_lost(&mut self, cue: CueId, run: RunId, reason: &str, fx: &mut Effects) {
+        let doc = self.doc.id;
+        if let Some(id) = self.eng.pictures.find(doc, run)
+            && let Some(l) = self.eng.pictures.live.get_mut(&id)
+            && let (Some(plan), Some(p)) = (l.plan.as_mut(), l.paced.as_ref())
+        {
+            let slipped = (self.doc.voices.playing(run)).map_or(0, |v| self.doc.voices.slipped(v));
+            plan.followed = (plan.followed)
+                .saturating_sub(p.pictured)
+                .saturating_sub(slipped);
+        }
+        self.log(
+            LogLevel::Warn,
+            format!("a Video cue on the video clock follows the audio clock: {reason}"),
+        );
+        fx.notices.push((
+            "video_clock_lost",
+            format!("the Video cue follows the audio clock from here: {reason}"),
+            Some(cue),
+        ));
     }
 
     /// The run `from` of a Video cue goes on as `run`: its sound moved to the device its patch

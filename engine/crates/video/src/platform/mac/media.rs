@@ -2151,6 +2151,7 @@ mod tests {
             }],
             into: 0.0,
             fades: openlab_core::PictureFades::NONE,
+            paced: false,
         };
         let pause = ToStage::Pause {
             picture: 1,

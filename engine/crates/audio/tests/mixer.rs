@@ -1729,7 +1729,10 @@ fn a_slipping_voice_moves_through_its_source_evenly_by_the_frames_asked() {
             );
             let out = r.render(50_000, blocks);
             let what = format!("slip {slip}, blocks {blocks:?}");
-            assert!(out[..1000].iter().enumerate().all(|(i, x)| *x == i as f32), "{what}");
+            assert!(
+                out[..1000].iter().enumerate().all(|(i, x)| *x == i as f32),
+                "{what}"
+            );
             for (i, w) in out.windows(2).enumerate() {
                 let step = w[1] - w[0];
                 assert!(
@@ -1741,12 +1744,23 @@ fn a_slipping_voice_moves_through_its_source_evenly_by_the_frames_asked() {
             let done = 1000 + (slip.unsigned_abs() + 2) as usize * (SLIP_EVERY as usize + 256);
             assert!(done < 49_000);
             let ahead = |i: usize| f64::from(out[i]) - i as f64;
-            assert!((ahead(49_999) - slip as f64).abs() < 1e-3, "{what}: {}", ahead(49_999));
-            assert!((ahead(done) - slip as f64).abs() < 1e-3, "{what}: {}", ahead(done));
+            assert!(
+                (ahead(49_999) - slip as f64).abs() < 1e-3,
+                "{what}: {}",
+                ahead(49_999)
+            );
+            assert!(
+                (ahead(done) - slip as f64).abs() < 1e-3,
+                "{what}: {}",
+                ahead(done)
+            );
             // Never faster than the bound.
             for i in (1000..49_000).step_by(500) {
                 let moved = (ahead(i + SLIP_EVERY as usize) - ahead(i)).abs();
-                assert!(moved <= 1.0 + 1e-3, "{what}: {moved} frames in {SLIP_EVERY} at {i}");
+                assert!(
+                    moved <= 1.0 + 1e-3,
+                    "{what}: {moved} frames in {SLIP_EVERY} at {i}"
+                );
             }
             assert_eq!(ctl.underrun_frames(), 0, "{what}");
         }
@@ -1779,11 +1793,18 @@ fn a_slip_never_moves_a_loops_seam() {
     let out = r.render(13_000, &[256]);
     // The seams are where the voice's own position wraps: each on the pass's first frame
     // exactly, its loop event on that sample.
-    let seams: Vec<u64> = (1..11_990).filter(|&i| out[i] < out[i - 1]).map(|i| i as u64).collect();
+    let seams: Vec<u64> = (1..11_990)
+        .filter(|&i| out[i] < out[i - 1])
+        .map(|i| i as u64)
+        .collect();
     assert_eq!(seams.len(), 3);
     for &i in &seams {
         assert_eq!(out[i as usize], 0.0, "seam at {i}");
-        assert_eq!(out[i as usize - 1], 2999.0, "the pass before ends on its last frame");
+        assert_eq!(
+            out[i as usize - 1],
+            2999.0,
+            "the pass before ends on its last frame"
+        );
     }
     let evs = events(&mut ctl);
     let looped: Vec<u64> = evs
@@ -1795,5 +1816,8 @@ fn a_slip_never_moves_a_loops_seam() {
         .collect();
     assert_eq!(looped, seams);
     // Three frames ahead by the end: it ends three samples early.
-    assert!(evs.contains(&finished(1, 11_997, FinishReason::OutPoint)), "{evs:?}");
+    assert!(
+        evs.contains(&finished(1, 11_997, FinishReason::OutPoint)),
+        "{evs:?}"
+    );
 }

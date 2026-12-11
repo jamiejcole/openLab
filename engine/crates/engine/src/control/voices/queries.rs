@@ -374,11 +374,12 @@ impl Voices {
                 return None;
             }
             let h = r.stream.as_ref()?;
-            // What it missed in underruns it reads later.
+            // What it missed in underruns it reads later, what it slipped on sooner.
             let played = r
                 .position(t)?
                 .saturating_sub(r.offset)
-                .saturating_sub(r.late);
+                .saturating_sub(r.late)
+                .saturating_add_signed(r.slipped);
             let needed = if r.scale.is_same() {
                 played
             } else {

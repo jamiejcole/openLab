@@ -19,6 +19,7 @@ use openlab_core::stage_link::{
 use openlab_core::{Command, CommandError, CueKind, CueState, RouteId, StageId};
 
 use super::inbox::reply;
+use super::pictures::PaceNews;
 use super::{Control, DocCx, DocId, Engine, Inbox, ReplyTx, failed, ok};
 use crate::stage::{StageEvent, StageHost, StageSet};
 
@@ -941,6 +942,29 @@ impl Control {
                 }
             }
             StageEvent::Fonts { checked, missing } => self.fonts_answered(&checked, &missing),
+            StageEvent::Paced {
+                picture,
+                from,
+                at,
+                into,
+            } => self
+                .eng
+                .picture_paced(picture, PaceNews::At { from, at, into }),
+            StageEvent::PaceLost {
+                picture,
+                from,
+                at,
+                into,
+                reason,
+            } => self.eng.picture_paced(
+                picture,
+                PaceNews::Lost {
+                    from,
+                    at,
+                    into,
+                    reason,
+                },
+            ),
             StageEvent::PictureFailed { picture, reason } => {
                 if self.eng.prime_failed(picture) {
                     self.reprime();
@@ -1800,6 +1824,17 @@ impl Control {
     pub fn advance_stage_media_clock(&self, ms: u64) {
         if let Some(host) = &self.eng.stages.host {
             host.send(openlab_core::stage_link::ToStage::AdvanceMediaClock { ms });
+        }
+    }
+
+    /// Test support: the stage host is told the clock now, then its virtual displays refresh
+    /// `refreshes` more times (one started with `--display-clock-by-hand`): the display clocks
+    /// a test moves against the engine's.
+    #[cfg(feature = "test-support")]
+    pub fn advance_display_clock(&mut self, refreshes: u32) {
+        self.eng.picture_clock_now();
+        if let Some(host) = &self.eng.stages.host {
+            host.send(openlab_core::stage_link::ToStage::AdvanceDisplayClock { refreshes });
         }
     }
 

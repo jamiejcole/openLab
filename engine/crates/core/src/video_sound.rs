@@ -28,8 +28,7 @@ pub struct VideoSound {
     /// plays the first track.
     pub audio_track: u32,
     /// The clock that paces the cue: the display's (QLab's default) or the audio device of its
-    /// patch. Stored and edited only: every Video cue still follows the audio clock of its patch
-    /// until display pacing is built (#954).
+    /// patch. Taken when a run's picture loads; a still is never paced.
     pub clock: VideoClock,
 }
 

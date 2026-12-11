@@ -28,6 +28,7 @@ mod monitor;
 #[cfg(feature = "test-support")]
 pub use monitor::ControlsReport;
 mod probe;
+mod refresh;
 mod stage_view;
 #[cfg(feature = "test-support")]
 mod testmedia;
@@ -60,7 +61,7 @@ use self::displays::Found;
 use self::gpu::Gpu;
 use crate::host::{
     Flow, Guide, Host, Layer, MonitorEvent, MonitorKey, MonitorOpen, PictureEvent, Platform,
-    Presented, write_all,
+    Presented, Refresh, write_all,
 };
 use crate::monitor_layout::Frame;
 use openlab_core::stage_link::{Line, read_line};
@@ -133,6 +134,12 @@ pub struct Mac {
     found: Vec<Found>,
     /// The display whose window stands back under the app's windows (`Platform::stand_back`).
     standing_back: Option<String>,
+    /// Each display's own clock, for pictures on the video clock.
+    clocks: refresh::DisplayClocks,
+    /// Test support: the virtual displays' refreshes so far, which only the test moves on
+    /// (`--display-clock-by-hand`); `None`: the virtual displays keep to the engine's clock.
+    #[cfg(feature = "test-support")]
+    hand_refreshes: Option<u64>,
     /// Test support: displays that stand in for real ones, drawn offscreen only.
     #[cfg(feature = "test-support")]
     virtual_displays: Option<Vec<Display>>,
@@ -177,6 +184,12 @@ impl Platform for Mac {
                 )
             })
         });
+        let ids: Vec<&str> = self.found.iter().map(|f| f.display.id.as_str()).collect();
+        self.clocks.keep(&ids);
+        // Each display's clock runs from now, so a picture paced by it has its refreshes.
+        for f in &self.found {
+            self.clocks.watch(&f.display.id, f.cg);
+        }
         self.found.iter().map(|f| f.display.clone()).collect()
     }
 
@@ -267,6 +280,29 @@ impl Platform for Mac {
     #[cfg(feature = "test-support")]
     fn advance_media_clock(&mut self, ms: u64) {
         media::fault::advance(ms);
+    }
+
+    fn display_clock(&mut self, display: &str) -> Refresh {
+        #[cfg(feature = "test-support")]
+        if let Some(v) = &self.virtual_displays {
+            let fps = v.iter().find(|d| d.id == display).map_or(0, |d| d.fps);
+            return match self.hand_refreshes {
+                None => Refresh::Engine,
+                Some(_) if fps == 0 => Refresh::None,
+                Some(n) => Refresh::At(n as f64 / f64::from(fps)),
+            };
+        }
+        match self.found.iter().find(|f| f.display.id == display) {
+            Some(f) => self.clocks.read(display, f.cg),
+            None => Refresh::None,
+        }
+    }
+
+    #[cfg(feature = "test-support")]
+    fn advance_display_clock(&mut self, refreshes: u32) {
+        if let Some(n) = &mut self.hand_refreshes {
+            *n = n.saturating_add(u64::from(refreshes));
+        }
     }
 
     #[cfg(feature = "test-support")]
@@ -739,6 +775,9 @@ fn presented_on_main(mtm: MainThreadMarker) -> Option<Presentation> {
         good_limits: media::LIMITS,
         found: Vec::new(),
         standing_back: None,
+        clocks: refresh::DisplayClocks::default(),
+        #[cfg(feature = "test-support")]
+        hand_refreshes: None,
         virtual_displays: None,
         virtual_menu_bar: None,
     };
@@ -1047,6 +1086,9 @@ fn windowed() -> ExitCode {
         good_limits: media::LIMITS,
         found: Vec::new(),
         standing_back: None,
+        clocks: refresh::DisplayClocks::default(),
+        #[cfg(feature = "test-support")]
+        hand_refreshes: None,
         #[cfg(feature = "test-support")]
         virtual_displays: None,
         #[cfg(feature = "test-support")]
@@ -1214,19 +1256,29 @@ fn read_displays_again() {
     send(out);
 }
 
-/// Test support: `ID:WxH,ID:WxH...` displays drawn offscreen, no windows.
+/// Test support: `ID:WxH,ID:WxH...` displays drawn offscreen, no windows, each refreshing 60
+/// times a second or as `@FPS` after its size says (`V1:1920x1080@50`; 0: no refresh rate).
 #[cfg(feature = "test-support")]
 fn virtual_displays(list: &str) -> Option<Vec<Display>> {
     list.split(',')
         .map(|item| {
             let (id, size) = item.split_once(':')?;
+            let (size, fps) = match size.split_once('@') {
+                Some((size, fps)) => (
+                    size,
+                    fps.parse()
+                        .ok()
+                        .filter(|f| *f <= openlab_core::stage_link::MAX_DISPLAY_FPS)?,
+                ),
+                None => (size, 60),
+            };
             let (w, h) = size.split_once('x')?;
             Some(Display {
                 id: id.to_owned(),
                 name: format!("Virtual {id}"),
                 width: w.parse().ok()?,
                 height: h.parse().ok()?,
-                fps: 60,
+                fps,
                 main: false,
             })
         })
@@ -1275,6 +1327,8 @@ struct Offscreen {
     good_limits: media::Limits,
     /// `--media-clock-by-hand`: the limits run on a media clock only the test moves.
     hand_clock: bool,
+    /// `--display-clock-by-hand`: the virtual displays refresh only when the test says.
+    display_clock: bool,
     /// `--menu-bar-display ID`: the virtual display that stands for the one with the menu bar.
     menu_bar: Option<String>,
     /// `--engine-silence-ms MS`: how long the engine may be silent (shipped `ENGINE_SILENCE`).
@@ -1285,7 +1339,7 @@ struct Offscreen {
 /// Without an option its shipped value stays.
 #[cfg(feature = "test-support")]
 fn offscreen_options(mut args: &[String]) -> Option<Offscreen> {
-    let (mut fault, mut good, mut hand_clock) = (None, None, false);
+    let (mut fault, mut good, mut hand_clock, mut display_clock) = (None, None, false, false);
     let (mut menu_bar, mut engine_silence) = (None, None);
     loop {
         args = match args {
@@ -1294,6 +1348,7 @@ fn offscreen_options(mut args: &[String]) -> Option<Offscreen> {
                     fault_limits: fault.unwrap_or(media::LIMITS),
                     good_limits: good.unwrap_or(media::LIMITS),
                     hand_clock,
+                    display_clock,
                     menu_bar,
                     engine_silence,
                 });
@@ -1324,6 +1379,10 @@ fn offscreen_options(mut args: &[String]) -> Option<Offscreen> {
                 hand_clock = true;
                 rest
             }
+            [flag, rest @ ..] if flag == "--display-clock-by-hand" && !display_clock => {
+                display_clock = true;
+                rest
+            }
             _ => return None,
         };
     }
@@ -1342,6 +1401,8 @@ fn offscreen(displays: Vec<Display>, options: Offscreen) -> ExitCode {
         good_limits: options.good_limits,
         found: Vec::new(),
         standing_back: None,
+        clocks: refresh::DisplayClocks::default(),
+        hand_refreshes: options.display_clock.then_some(0),
         virtual_displays: Some(displays),
         virtual_menu_bar: options.menu_bar,
     });
@@ -1374,7 +1435,19 @@ mod tests {
         let d = virtual_displays("A:1920x1080,B:640x480").unwrap();
         assert_eq!(d.len(), 2);
         assert_eq!((d[1].id.as_str(), d[1].width, d[1].height), ("B", 640, 480));
-        for bad in ["", "A", "A:1920", "A:x1080", "A:1920x"] {
+        assert_eq!(d[1].fps, 60);
+        let d = virtual_displays("A:64x36@50,B:64x36@0").unwrap();
+        assert_eq!((d[0].fps, d[1].fps), (50, 0));
+        for bad in [
+            "",
+            "A",
+            "A:1920",
+            "A:x1080",
+            "A:1920x",
+            "A:64x36@",
+            "A:64x36@x",
+            "A:64x36@1001",
+        ] {
             assert!(virtual_displays(bad).is_none(), "{bad}");
         }
     }
@@ -1398,6 +1471,8 @@ mod tests {
             },
             found: Vec::new(),
             standing_back: None,
+            clocks: refresh::DisplayClocks::default(),
+            hand_refreshes: None,
             virtual_displays: None,
             virtual_menu_bar: None,
         };
@@ -1417,12 +1492,14 @@ mod tests {
         assert_eq!(none.fault_limits.open, media::LIMITS.open);
         assert_eq!(none.good_limits.frame, media::LIMITS.frame);
         assert!(!none.hand_clock);
+        assert!(!none.display_clock);
         let all = options(&[
             "--good-media-limits",
             "60000,30000",
             "--media-clock-by-hand",
             "--media-limits",
             "400,500",
+            "--display-clock-by-hand",
         ])
         .unwrap();
         assert_eq!(all.good_limits.open.as_millis(), 60_000);
@@ -1430,6 +1507,7 @@ mod tests {
         assert_eq!(all.fault_limits.open.as_millis(), 400);
         assert_eq!(all.fault_limits.frame.as_millis(), 500);
         assert!(all.hand_clock);
+        assert!(all.display_clock);
         for bad in [
             &["--media-limits"][..],
             &["--media-limits", "400"],
@@ -1437,6 +1515,7 @@ mod tests {
             &["--good-media-limits", "3600001,1"],
             &["--media-limits", "1,1", "--media-limits", "2,2"],
             &["--media-clock-by-hand", "--media-clock-by-hand"],
+            &["--display-clock-by-hand", "--display-clock-by-hand"],
             &["--other"],
         ] {
             assert!(options(bad).is_none(), "{bad:?}");
