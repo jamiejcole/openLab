@@ -1,0 +1,653 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+import XCTest
+
+@testable import openLab
+
+/// Workspace settings import and export, and patches dragged between workspaces: driven as the
+/// operator drives them (the footer's buttons, the checklist's keys, a patch row's handle and a drop
+/// on a page) against the real engine, and read from the model and the controls. Each flow of the
+/// feature has a test named after it. Shares the engine of `WorkspaceSettingsTests`.
+extension WorkspaceSettingsTests {
+    private func newWorkspace(named name: String? = nil, on custom: TestEngine? = nil) async throws
+        -> (Rig, WorkspaceWindowController)
+    {
+        let engine: TestEngine = custom ?? self.engine
+        let app = try await Rig.open(nil, on: engine)
+        guard case .success(let ok) = await app.client.send({ .request(id: $0, .new) }),
+            case .opened(let doc)? = ok.data
+        else {
+            XCTFail("new")
+            throw TestEngineError.notConnected
+        }
+        let rig = Rig(engine: engine, workspace: doc)
+        guard await rig.connect() else { throw TestEngineError.notConnected }
+        await assertEventually("the new workspace loaded") { rig.store.model != nil }
+        let wc = WorkspaceWindowController(store: rig.store)
+        await wc.showSettings().value
+        let sc = wc.settingsWindow
+        // The sheet is not put on screen; the test reads and drives it.
+        sc.presentImportSheet = { _ in }
+        addTeardownBlock { @MainActor in sc.close() }
+        sc.window?.makeFirstResponder(nil)
+        owners.append(wc)
+        return (rig, wc)
+    }
+
+    private func tempURL(_ name: String) -> URL {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(
+            "openlab-transfer-" + UUID().uuidString, isDirectory: true)
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        addTeardownBlock { try? FileManager.default.removeItem(at: folder) }
+        return folder.appendingPathComponent(name)
+    }
+
+    private func number(_ rig: Rig, _ key: String) -> Double? { rig.store.model?.settings[key]?.doubleValue }
+
+    private func set(_ rig: Rig, _ type: String, _ value: Double) async {
+        guard case .success = await rig.store.send(command: .setWorkspaceNumber(type, value)) else {
+            return XCTFail("set \(type)")
+        }
+    }
+
+    /// Exports the workspace through the Export button and returns the file written.
+    private func export(_ wc: WorkspaceWindowController, as name: String = "Rig.openlabsettings") async throws -> URL {
+        let url = tempURL(name)
+        let sc = wc.settingsWindow
+        sc.chooseExportFile = { _ in url }
+        sc.exportButton.performClick(nil)
+        await assertEventually("the file was written") { FileManager.default.fileExists(atPath: url.path) }
+        return url
+    }
+
+    /// Chooses Import > file, with `url` picked, and waits for the checklist.
+    private func importFile(_ url: URL, into sc: WorkspaceSettingsWindowController) async throws
+        -> SettingsImportSheet
+    {
+        sc.chooseImportFile = { url }
+        await sc.beginImport(.file(url)).value
+        return try XCTUnwrap(sc.importSheet, "the checklist appeared: \(sc.model.message ?? "no message")")
+    }
+
+    private func key(_ chars: String, in table: NSTableView) {
+        let event = NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: [], timestamp: 0, windowNumber: 0, context: nil,
+            characters: chars, charactersIgnoringModifiers: chars, isARepeat: false, keyCode: 0)
+        if let event { table.keyDown(with: event) }
+    }
+
+    private func networkNames(_ rig: Rig) -> [String] {
+        (rig.store.model?.networkPatches ?? []).map { $0.raw["name"]?.stringValue ?? "" }
+    }
+
+    private func patchNames(_ rig: Rig) -> [String] {
+        (rig.store.model?.patches ?? []).map { $0.raw["name"]?.stringValue ?? "" }
+    }
+
+    // MARK: Flows
+
+    func testSettingsWindowFooterShowsImportAndExportAndExportSavesSettingsNotCues() async throws {
+        let rig = try await Rig.open("Demo", on: engine)
+        let wc = WorkspaceWindowController(store: rig.store)
+        await wc.showSettings().value
+        let sc = wc.settingsWindow
+        addTeardownBlock { @MainActor in sc.close() }
+        owners.append(wc)
+        XCTAssertGreaterThan(rig.store.model?.cueCount ?? 0, 0, "the show has cues")
+        await set(rig, "panic_duration", 7)
+        for page in SettingsPage.allCases {
+            sc.tabs.selectTabViewItem(withIdentifier: page.rawValue)
+            sc.window?.contentView?.layoutSubtreeIfNeeded()
+            for button in [sc.importButton, sc.exportButton] {
+                XCTAssertTrue(button.isDescendant(of: sc.window?.contentView ?? NSView()), "\(page)")
+                XCTAssertFalse(button.isHidden)
+                XCTAssertTrue(button.isEnabled)
+            }
+        }
+        // A cue and its media do not travel: the file is the settings.
+        let url = try await export(wc, as: "My Rig.openlabsettings")
+        XCTAssertEqual(url.pathExtension, SettingsFile.fileExtension)
+        let text = try String(contentsOf: url, encoding: .utf8)
+        let json = try XCTUnwrap(JSONValue.parse(text))
+        XCTAssertEqual(json["settings"]?["panic_duration"]?.doubleValue, 7)
+        XCTAssertNotNil(json["patches"])
+        XCTAssertNil(json["cue_lists"])
+        XCTAssertFalse(text.contains("\"media\""))
+        XCTAssertFalse(text.contains("\"cues\""))
+    }
+
+    func testImportFromAFileAsksForGroupsAndReplacesTheCurrentValuesAtOnce() async throws {
+        let (a, wcA) = try await newWorkspace()
+        let (b, wcB) = try await newWorkspace()
+        await set(a, "panic_duration", 7)
+        await set(a, "min_go_interval", 2)
+        guard case .success = await a.store.send(command: .setNetworkPatch(a.store.model!.networkPatches[0].id, "name", .string("Console")))
+        else { return XCTFail("rename") }
+        let url = try await export(wcA)
+        let sc = wcB.settingsWindow
+        let sheet = try await importFile(url, into: sc)
+        XCTAssertEqual(sheet.groups, [.general, .keys, .audio, .network, .video, .osc])
+        XCTAssertFalse(sheet.importButton.isEnabled, "nothing is replaced until it is ticked")
+        key("a", in: sheet.table)
+        XCTAssertEqual(sheet.ticked, Set(SettingsGroup.allCases))
+        XCTAssertTrue(sheet.importButton.isEnabled)
+        sheet.importButton.performClick(nil)
+        await sc.edits.answered()
+        XCTAssertNil(sc.importSheet)
+        XCTAssertEqual(number(b, "panic_duration"), 7)
+        XCTAssertEqual(number(b, "min_go_interval"), 2)
+        XCTAssertEqual(networkNames(b), ["Console"])
+        // The pages show them.
+        sc.tabs.selectTabViewItem(withIdentifier: "general")
+        sc.redraw()
+        XCTAssertEqual(sc.panicField.stringValue, "7")
+        XCTAssertEqual(b.store.document?.dirty, true)
+    }
+
+    func testChecklistKeysMoveTickAllAndNoneAndOnlyTickedGroupsChange() async throws {
+        let (a, wcA) = try await newWorkspace()
+        let (b, wcB) = try await newWorkspace()
+        await set(a, "panic_duration", 7)
+        guard case .success = await a.store.send(command: .setNetworkPatch(a.store.model!.networkPatches[0].id, "name", .string("Console")))
+        else { return XCTFail("rename") }
+        let url = try await export(wcA)
+        let sc = wcB.settingsWindow
+        let sheet = try await importFile(url, into: sc)
+        XCTAssertEqual(sheet.table.selectedRow, 0)
+        key(String(UnicodeScalar(NSDownArrowFunctionKey)!), in: sheet.table)
+        XCTAssertEqual(sheet.table.selectedRow, 1)
+        key(String(UnicodeScalar(NSUpArrowFunctionKey)!), in: sheet.table)
+        XCTAssertEqual(sheet.table.selectedRow, 0)
+        key(" ", in: sheet.table)
+        XCTAssertEqual(sheet.ticked, [.general])
+        key(" ", in: sheet.table)
+        XCTAssertEqual(sheet.ticked, [])
+        key("a", in: sheet.table)
+        XCTAssertEqual(sheet.ticked.count, SettingsGroup.allCases.count)
+        key("n", in: sheet.table)
+        XCTAssertEqual(sheet.ticked, [])
+        XCTAssertFalse(sheet.importButton.isEnabled)
+        key(" ", in: sheet.table)  // General only
+        sheet.importButton.performClick(nil)
+        await sc.edits.answered()
+        XCTAssertEqual(number(b, "panic_duration"), 7)
+        XCTAssertEqual(networkNames(b), ["Network 1"], "the unticked group stays as it was")
+    }
+
+    func testImportFromAnotherOpenWorkspaceListsItByNameAndLeavesItUnchanged() async throws {
+        let (a, wcA) = try await newWorkspace()
+        let (b, wcB) = try await newWorkspace()
+        wcA.workspaceName = "Main Stage"
+        await set(a, "panic_duration", 9)
+        wcB.otherWorkspaces = { [wcA] in [SettingsSource(name: wcA.workspaceName, store: wcA.store)] }
+        let sc = wcB.settingsWindow
+        sc.otherWorkspaces = wcB.otherWorkspaces
+        let titles = sc.importMenu().items.map(\.title)
+        XCTAssertTrue(titles.contains(String(format: loc("settings.transfer.workspaceItem"), "Main Stage")), "\(titles)")
+        let before = a.store.model?.settings
+        await sc.beginImport(.workspace(SettingsSource(name: "Main Stage", store: wcA.store))).value
+        let sheet = try XCTUnwrap(sc.importSheet)
+        sheet.setAll(true)
+        sheet.importButton.performClick(nil)
+        await sc.edits.answered()
+        XCTAssertEqual(number(b, "panic_duration"), 9)
+        XCTAssertEqual(a.store.model?.settings, before, "the source is not changed")
+    }
+
+    func testImportFromTheAppsDefaultsResetsJustTheTickedGroups() async throws {
+        let (rig, wc) = try await newWorkspace()
+        let sc = wc.settingsWindow
+        await set(rig, "panic_duration", 9)
+        guard case .success = await rig.store.send(command: .setSwitch(.lockPlayhead, false)) else { return XCTFail("switch") }
+        guard case .success = await rig.store.send(command: .setWorkspaceNumber("output_max_db", 6)) else {
+            return XCTFail("limit")
+        }
+        await sc.beginImport(.defaults).value
+        let sheet = try XCTUnwrap(sc.importSheet)
+        XCTAssertFalse(sheet.groups.contains(.network), "no built-in destinations")
+        key(" ", in: sheet.table)  // General
+        sheet.importButton.performClick(nil)
+        await sc.edits.answered()
+        XCTAssertEqual(number(rig, "panic_duration"), 1)
+        XCTAssertEqual(rig.store.model?.settings["lock_playhead"], .bool(true))
+        XCTAssertEqual(number(rig, "output_max_db"), 6, "Audio was not ticked")
+    }
+
+    func testAnImportThenUndoBringsThePreviousSettingsBackInOneStep() async throws {
+        let (a, wcA) = try await newWorkspace()
+        let (b, wcB) = try await newWorkspace()
+        await set(a, "panic_duration", 7)
+        guard case .success = await a.store.send(command: .setNetworkPatch(a.store.model!.networkPatches[0].id, "name", .string("Console")))
+        else { return XCTFail("rename") }
+        let url = try await export(wcA)
+        let sc = wcB.settingsWindow
+        let sheet = try await importFile(url, into: sc)
+        sheet.setAll(true)
+        sheet.importButton.performClick(nil)
+        await sc.edits.answered()
+        XCTAssertEqual(number(b, "panic_duration"), 7)
+        guard case .success = await b.store.undo() else { return XCTFail("undo") }
+        XCTAssertEqual(number(b, "panic_duration"), 1)
+        XCTAssertEqual(networkNames(b), ["Network 1"], "both groups came back with the one undo")
+        XCTAssertEqual(b.store.document?.canUndo, false)
+        XCTAssertEqual(b.store.document?.dirty, true, "an undone import still marks the workspace as edited")
+    }
+
+    func testDamagedTooLargeNewerAndOutOfRangeFilesAreRefusedOrDroppedWithAWarning() async throws {
+        let (rig, wc) = try await newWorkspace()
+        let sc = wc.settingsWindow
+        func refused(_ data: Data, _ key: String, _ file: String = "bad.openlabsettings") async throws {
+            let url = tempURL(file)
+            try data.write(to: url)
+            sc.model.message = nil
+            await sc.beginImport(.file(url)).value
+            XCTAssertNil(sc.importSheet, key)
+            XCTAssertEqual(sc.model.message, loc(key))
+        }
+        try await refused(Data("not json at all {".utf8), "settings.transfer.error.damaged")
+        try await refused(Data(repeating: 0x20, count: SettingsFile.maxBytes + 1), "settings.transfer.error.tooLarge")
+        try await refused(
+            Data(#"{"openlab_settings": 2, "settings": {"panic_duration": 3}}"#.utf8), "settings.transfer.error.newer")
+        try await refused(Data(#"{"openlab_settings": 1, "settings": {}}"#.utf8), "settings.transfer.error.empty")
+        // An out-of-range value is left out, named; the rest comes in.
+        let url = tempURL("range.openlabsettings")
+        try Data(#"{"openlab_settings": 1, "settings": {"panic_duration": 999, "min_go_interval": 3}}"#.utf8)
+            .write(to: url)
+        let sheet = try await importFile(url, into: sc)
+        XCTAssertTrue(sheet.window.contentView?.subviews.flatMap(\.subviews).contains {
+            ($0 as? NSTextField)?.stringValue.contains("panic_duration") == true
+        } == true, "the warning names the value")
+        sheet.setAll(true)
+        sheet.importButton.performClick(nil)
+        await sc.edits.answered()
+        XCTAssertEqual(number(rig, "min_go_interval"), 3)
+        XCTAssertEqual(number(rig, "panic_duration"), 1)
+        // A value the engine refuses refuses the whole import: nothing is half-applied.
+        let clash = tempURL("clash.openlabsettings")
+        var keys = SettingsFile.wholeKeyMap(nil)
+        keys.set("pause_all", keys["go"] ?? .null)
+        let body: JSONValue = .object([
+            "openlab_settings": .int(1),
+            "settings": .object(["panic_duration": .double(5), "hotkeys": keys]),
+        ])
+        try JSONEncoder().encode(body).write(to: clash)
+        let second = try await importFile(clash, into: sc)
+        second.setAll(true)
+        second.importButton.performClick(nil)
+        await sc.edits.answered()
+        XCTAssertEqual(number(rig, "panic_duration"), 1, "the refused import changed nothing")
+        XCTAssertNotNil(sc.model.message)
+    }
+
+    func testMachineBoundItemsAreNamedAndAPatchToAMissingDeviceShowsAsUnavailable() async throws {
+        let (a, wcA) = try await newWorkspace()
+        let (b, wcB) = try await newWorkspace()
+        let patch = try XCTUnwrap(a.store.model?.patches.first?.id)
+        // The exporting Mac had its patch on a device this one lacks.
+        let url = tempURL("far.openlabsettings")
+        let file = SettingsFile.of(
+            try XCTUnwrap(a.store.model), mappings: [patch.raw: PatchMapping(device: "Studio Interface 99", channels: [0, 1])])
+        try file.encoded().write(to: url)
+        let sc = wcB.settingsWindow
+        let sheet = try await importFile(url, into: sc)
+        let notes = sheet.table.numberOfRows
+        XCTAssertEqual(notes, SettingsGroup.allCases.count)
+        let text = (0..<notes).compactMap { sheet.table.view(atColumn: 0, row: $0, makeIfNecessary: true) }
+            .flatMap { ($0 as? NSStackView)?.arrangedSubviews ?? [] }.compactMap { ($0 as? NSTextField)?.stringValue }
+        XCTAssertTrue(text.contains(loc("settings.transfer.includes.audio")), "\(text)")
+        XCTAssertTrue(text.contains(loc("settings.transfer.includes.osc")))
+        XCTAssertTrue(text.contains(loc("settings.transfer.includes.network")))
+        sheet.setAll(true)
+        sheet.importButton.performClick(nil)
+        await sc.edits.answered()
+        await sc.model.refresh()
+        let row = try XCTUnwrap(sc.model.patchRows.first { $0.id == patch })
+        XCTAssertEqual(row.mapping?.device, "Studio Interface 99")
+        XCTAssertEqual(sc.model.problem(of: row), .deviceMissing("Studio Interface 99"), "unavailable, never another device")
+        XCTAssertEqual(sc.model.message, String(format: loc("settings.transfer.unavailable"), 1))
+        _ = (a, b)
+    }
+
+    func testAPatchRowDraggedToAFolderIsAFileAndDroppedOnAnotherWorkspacesPageAddsItTwiceWithDistinctNames() async throws {
+        let (a, wcA) = try await newWorkspace()
+        let (b, wcB) = try await newWorkspace()
+        let scA = wcA.settingsWindow
+        let scB = wcB.settingsWindow
+        scA.tabs.selectTabViewItem(withIdentifier: "audio")
+        await assertEventually("rows drawn") { !scA.patchEditButtons.isEmpty }
+        let patchA = try XCTUnwrap(a.store.model?.patches.first)
+        let grips = scA.patchGrid.subviews.compactMap { $0 as? PatchGripView } + descendants(of: scA.patchGrid)
+        let grip = try XCTUnwrap(grips.first)
+        // The drag writes a file a Finder folder takes.
+        let item = try XCTUnwrap(grip.pasteboardItem())
+        let fileURL = try XCTUnwrap(item.string(forType: .fileURL).flatMap(URL.init(string:)))
+        XCTAssertEqual(fileURL.pathExtension, SettingsFile.patchExtension)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: fileURL.path))
+        let board = NSPasteboard(name: NSPasteboard.Name("openlab-test-" + UUID().uuidString))
+        board.clearContents()
+        board.writeObjects([fileURL as NSURL])
+        let dropB = try XCTUnwrap(scB.patchDrops[.audio])
+        let before = patchNames(b)
+        XCTAssertTrue(dropB.accept(board))
+        await scB.edits.answered()
+        XCTAssertEqual(patchNames(b).count, before.count + 1)
+        XCTAssertTrue(dropB.accept(board))
+        await scB.edits.answered()
+        let names = patchNames(b)
+        XCTAssertEqual(names.count, before.count + 2)
+        XCTAssertEqual(Set(names).count, names.count, "distinct names: \(names)")
+        XCTAssertEqual(patchNames(a), [patchA.raw["name"]?.stringValue ?? ""], "the source keeps it")
+        // The drop onto the page of another kind is refused.
+        XCTAssertFalse(try XCTUnwrap(scB.patchDrops[.network]).accept(board))
+        XCTAssertEqual(scB.model.message, loc("settings.transfer.dropWrongPage"))
+        // A network row works the same.
+        scA.tabs.selectTabViewItem(withIdentifier: "network")
+        await assertEventually("network rows") { !scA.networkFields.isEmpty }
+        let netGrip = try XCTUnwrap(descendants(of: scA.networkGrid).first)
+        let netItem = try XCTUnwrap(netGrip.pasteboardItem())
+        let netBoard = NSPasteboard(name: NSPasteboard.Name("openlab-test-" + UUID().uuidString))
+        netBoard.clearContents()
+        netBoard.writeObjects([netItem])
+        XCTAssertTrue(try XCTUnwrap(scB.patchDrops[.network]).accept(netBoard))
+        await scB.edits.answered()
+        XCTAssertEqual(networkNames(b), ["Network 1", "Network 1 2"])
+        XCTAssertEqual(networkNames(a), ["Network 1"])
+    }
+
+    private func descendants(of view: NSView) -> [PatchGripView] {
+        view.subviews.flatMap { sub -> [PatchGripView] in
+            (sub as? PatchGripView).map { [$0] } ?? descendants(of: sub)
+        }
+    }
+
+    func testAPatchDraggedFromOneOpenWorkspaceOntoAnotherIsCopiedNotMoved() async throws {
+        let (a, wcA) = try await newWorkspace()
+        let (b, wcB) = try await newWorkspace()
+        let scA = wcA.settingsWindow
+        scA.tabs.selectTabViewItem(withIdentifier: "audio")
+        await assertEventually("rows drawn") { !scA.patchEditButtons.isEmpty }
+        let grip = try XCTUnwrap(descendants(of: scA.patchGrid).first)
+        let board = NSPasteboard(name: NSPasteboard.Name("openlab-test-" + UUID().uuidString))
+        board.clearContents()
+        board.writeObjects([try XCTUnwrap(grip.pasteboardItem())])
+        XCTAssertNotNil(board.data(forType: .openLabPatch), "carried directly between the windows")
+        let before = patchNames(b).count
+        XCTAssertTrue(try XCTUnwrap(wcB.settingsWindow.patchDrops[.audio]).accept(board))
+        await wcB.settingsWindow.edits.answered()
+        XCTAssertEqual(patchNames(b).count, before + 1)
+        XCTAssertEqual(patchNames(a).count, 1, "the source keeps it")
+        XCTAssertEqual(a.store.document?.dirty, false)
+    }
+
+    func testShowModeRefusesImportAndThePatchDropButExportStillWorks() async throws {
+        let (a, wcA) = try await newWorkspace()
+        let (b, wcB) = try await newWorkspace()
+        let url = try await export(wcA)
+        let sc = wcB.settingsWindow
+        sc.tabs.selectTabViewItem(withIdentifier: "audio")
+        await assertEventually("rows drawn") { !sc.patchEditButtons.isEmpty }
+        let grip = try XCTUnwrap(descendants(of: wcA.settingsWindow.patchGrid).first ?? descendants(of: sc.patchGrid).first)
+        let board = NSPasteboard(name: NSPasteboard.Name("openlab-test-" + UUID().uuidString))
+        board.clearContents()
+        board.writeObjects([try XCTUnwrap(grip.pasteboardItem())])
+        guard case .success = await b.store.setShowMode(true).value else { return XCTFail("show mode") }
+        let patches = patchNames(b).count
+        sc.chooseImportFile = { url }
+        sc.importButton.performClick(nil)
+        XCTAssertEqual(sc.model.message, loc("settings.transfer.showMode"))
+        XCTAssertNil(sc.importSheet)
+        await sc.beginImport(.file(url)).value
+        XCTAssertNil(sc.importSheet)
+        XCTAssertTrue(try XCTUnwrap(sc.patchDrops[.audio]).accept(board))
+        await sc.edits.answered()
+        XCTAssertEqual(patchNames(b).count, patches, "the drop was refused")
+        XCTAssertEqual(sc.model.message, loc("settings.transfer.showMode"))
+        // Export changes nothing, so it still works.
+        let out = tempURL("show.openlabsettings")
+        sc.chooseExportFile = { _ in out }
+        sc.exportButton.performClick(nil)
+        await assertEventually("exported in Show Mode") { FileManager.default.fileExists(atPath: out.path) }
+        _ = a
+    }
+
+    func testNarrowWindowInLightAndDarkModeShowsTheFooterButtonsAndTheSheetWithoutClipping() async throws {
+        let (_, wc) = try await newWorkspace()
+        let sc = wc.settingsWindow
+        let window = try XCTUnwrap(sc.window)
+        window.setContentSize(window.contentMinSize)
+        for name in [NSAppearance.Name.aqua, .darkAqua] {
+            window.appearance = NSAppearance(named: name)
+            window.contentView?.layoutSubtreeIfNeeded()
+            let bounds = try XCTUnwrap(window.contentView?.bounds)
+            let done = sc.doneButton.convert(sc.doneButton.bounds, to: window.contentView)
+            for button in [sc.importButton, sc.exportButton] {
+                let frame = button.convert(button.bounds, to: window.contentView)
+                XCTAssertTrue(bounds.contains(frame), "\(name.rawValue): \(frame) in \(bounds)")
+                XCTAssertGreaterThanOrEqual(button.frame.width, button.intrinsicContentSize.width - 1)
+                XCTAssertFalse(frame.intersects(done))
+            }
+            let exportFrame = sc.exportButton.convert(sc.exportButton.bounds, to: window.contentView)
+            let importFrame = sc.importButton.convert(sc.importButton.bounds, to: window.contentView)
+            XCTAssertFalse(exportFrame.intersects(importFrame))
+        }
+        // The checklist sheet lays its rows out whole.
+        sc.chooseImportFile = { nil }
+        await sc.beginImport(.defaults).value
+        let sheet = try XCTUnwrap(sc.importSheet)
+        for name in [NSAppearance.Name.aqua, .darkAqua] {
+            sheet.window.appearance = NSAppearance(named: name)
+            sheet.window.contentView?.layoutSubtreeIfNeeded()
+            let bounds = try XCTUnwrap(sheet.window.contentView?.bounds)
+            for button in [sheet.importButton, sheet.cancelButton] {
+                XCTAssertTrue(bounds.contains(button.convert(button.bounds, to: sheet.window.contentView)))
+            }
+            XCTAssertGreaterThanOrEqual(sheet.table.frame.height, CGFloat(sheet.groups.count) * sheet.table.rowHeight - 1)
+        }
+    }
+
+    // MARK: Video outputs
+
+    /// An engine with two virtual displays, so a new workspace has an output route on each and a
+    /// stage on the first.
+    private func displayEngine() async throws -> TestEngine {
+        let e = try await TestEngine.start(displays: "V1:1920x1080,V2:1280x720")
+        addTeardownBlock { @MainActor in e.stop() }
+        return e
+    }
+
+    private func routeNames(_ rig: Rig) -> [String] { (rig.store.model?.routes ?? []).map { $0.raw["name"]?.stringValue ?? "" } }
+
+    private func stageNames(_ rig: Rig) -> [String] { (rig.store.model?.stages ?? []).map { $0.raw["name"]?.stringValue ?? "" } }
+
+    private func uuid() -> String { UUID().uuidString.lowercased() }
+
+    /// Video stages and output routes join the settings file with the show file's own limits: a file with
+    /// too many, a size or turn out of range, a region outside its stage or a display choice that is not
+    /// one is cut down with a warning and the rest comes in; a display this Mac lacks is kept as chosen and
+    /// the route is shown as unavailable, never moved to another display (QLab 5 manual p. 99).
+    func testVideoOutputsAndTheirDisplaysAreExportedAndImportedWithTheSameChecksAndAMissingDisplayStaysUnavailable()
+        async throws
+    {
+        let e = try await displayEngine()
+        let (a, wcA) = try await newWorkspace(on: e)
+        let (b, wcB) = try await newWorkspace(on: e)
+        await assertEventually("a route and a stage in each") {
+            !(a.store.model?.routes.isEmpty ?? true) && !(b.store.model?.routes.isEmpty ?? true)
+                && !(a.store.model?.stages.isEmpty ?? true)
+        }
+        func ok(_ command: Command, _ what: String) async {
+            guard case .success = await a.store.send(command: command) else { return XCTFail(what) }
+        }
+        if a.store.model?.routes.count == 1 {
+            await ok(.addRoute(id: ModelID(uuid()), name: "Output 2", width: 1280, height: 720, index: 1), "second route")
+        }
+        let first = try XCTUnwrap(a.store.model?.routes.first?.id)
+        let second = try XCTUnwrap(a.store.model?.routes.last?.id)
+        let stage = try XCTUnwrap(a.store.model?.stages.first?.id)
+        for (route, display) in [(first, "V1"), (second, "V2")] {
+            guard case .success = await a.store.setRouteDisplay(route, display: display) else { return XCTFail("display") }
+        }
+        await ok(.setRoute(second, .object(["type": .string("name"), "value": .string("Back wall")])), "rename")
+        await ok(.setRoute(second, .object(["type": .string("rotation"), "value": .int(90)])), "turn")
+        await ok(.setStage(stage, .object(["type": .string("name"), "value": .string("Main stage")])), "stage name")
+        await ok(.addStage(id: ModelID(uuid()), name: "Side", width: 1280, height: 720, index: 1, route: second, region: ModelID(uuid())), "add stage")
+        let url = try await export(wcA, as: "Video.openlabsettings")
+        let text = try String(contentsOf: url, encoding: .utf8)
+        let json = try XCTUnwrap(JSONValue.parse(text))
+        XCTAssertEqual(json["routes"]?.arrayValue?.count, 2)
+        XCTAssertEqual(json["stages"]?.arrayValue?.count, 2)
+        XCTAssertEqual(json["route_displays"]?.objectValue?.count, 2, "each route's display on this Mac travels")
+        XCTAssertFalse(text.contains("\"mask\""), "a mask is media: it stays")
+        XCTAssertFalse(text.contains("\"cues\""))
+        // The Mac that exported it had the second route on a display this one lacks.
+        var root = try XCTUnwrap(JSONSerialization.jsonObject(with: Data(contentsOf: url)) as? [String: Any])
+        var displays = try XCTUnwrap(root["route_displays"] as? [String: Any])
+        displays[second.raw] = ["display": "ghost-display", "name": "Projector 3", "width": 1920, "height": 1080]
+        root["route_displays"] = displays
+        let far = tempURL("far-video.openlabsettings")
+        try JSONSerialization.data(withJSONObject: root).write(to: far)
+        let sc = wcB.settingsWindow
+        let sheet = try await importFile(far, into: sc)
+        XCTAssertTrue(sheet.groups.contains(.video))
+        let row = try XCTUnwrap(sheet.groups.firstIndex(of: .video))
+        sheet.toggle(row: row)
+        XCTAssertEqual(sheet.ticked, [.video], "only the video group is ticked")
+        sheet.importButton.performClick(nil)
+        await sc.edits.answered()
+        XCTAssertEqual(routeNames(b), routeNames(a))
+        XCTAssertEqual(stageNames(b), ["Main stage", "Side"])
+        XCTAssertEqual(b.store.model?.routes.last?.raw["rotation"]?.doubleValue, 90)
+        XCTAssertEqual(b.store.model?.stages.last?.raw["regions"]?.arrayValue?.first?["route"]?.stringValue, second.raw)
+        // The pages show them, and the route on the missing display is unavailable.
+        XCTAssertEqual(sc.model.message, String(format: loc("settings.transfer.unavailable.display"), 1))
+        await assertEventually("the missing display is kept") {
+            b.store.videoOutputs.route(second)?.mapping?.display == "ghost-display"
+        }
+        // Nothing has played yet, so nothing draws on it: hidden, never shown on another display.
+        await assertEventually("the route is not shown anywhere") {
+            await b.store.refreshVideoOutputs()
+            let state = b.store.videoOutputs.route(second)?.state?.state
+            return state != nil && state != "shown"
+        }
+        XCTAssertEqual(b.store.videoOutputs.route(second)?.mapping?.name, "Projector 3")
+        XCTAssertNotEqual(b.store.videoOutputs.route(first)?.state?.state, "display_missing")
+        XCTAssertEqual(sc.model.message, String(format: loc("settings.transfer.unavailable.display"), 1))
+        sc.tabs.selectTabViewItem(withIdentifier: "videoRouting")
+        await assertEventually("the routing page names the display it lacks") {
+            sc.videoRoutingPane.displayPopups.last?.titleOfSelectedItem?.contains("Projector 3") == true
+        }
+        // One undo step takes the whole import back.
+        guard case .success = await b.store.undo() else { return XCTFail("undo") }
+        XCTAssertEqual(stageNames(b).count, 1)
+        // Read checks: the caps, the ranges and the shapes the show file holds.
+        let bad = tempURL("bad-video.openlabsettings")
+        let routes: [JSONValue] = (0..<70).map { n in
+            .object(["id": .string(uuid()), "name": .string("R\(n)"), "width": .int(100), "height": .int(100)])
+        }
+        let goodRoute = try XCTUnwrap(routes.first)
+        let goodId = try XCTUnwrap(goodRoute["id"]?.stringValue)
+        let ghost = uuid()
+        let regions: [JSONValue] = (0..<20).map { n in
+            .object([
+                "id": .string(uuid()), "route": .string(n == 1 ? ghost : goodId), "x": .int(0), "y": .int(0),
+                "width": .int(n == 2 ? 5000 : 100), "height": .int(100),
+            ])
+        }
+        let stages: [JSONValue] = [
+            .object(["id": .string(uuid()), "name": .string("Fine"), "width": .int(800), "height": .int(600), "regions": .array(regions)]),
+            .object(["id": .string(uuid()), "name": .string("Huge"), "width": .int(20000), "height": .int(600)]),
+        ]
+        let body: JSONValue = .object([
+            "openlab_settings": .int(1), "settings": .object([:]), "routes": .array(routes + [
+                .object(["id": .string(uuid()), "name": .string("Wide"), "width": .int(40000), "height": .int(100)]),
+                .object(["id": .string(uuid()), "name": .string("Turned"), "width": .int(100), "height": .int(100), "rotation": .int(45)]),
+            ]),
+            "stages": .array(stages),
+            "route_displays": .object([goodId: .object(["display": .string("x"), "name": .string(""), "width": .int(10), "height": .int(10)])]),
+        ])
+        try JSONEncoder().encode(body).write(to: bad)
+        guard case .success(let file) = SettingsFile.read(try Data(contentsOf: bad)) else { return XCTFail("read") }
+        XCTAssertEqual(file.routes?.count, SettingsFile.maxRoutes, "at most 64 routes")
+        XCTAssertEqual(file.stages?.count, 1, "the stage of 20000 pixels is out of range")
+        XCTAssertEqual(file.stages?.first?["regions"]?.arrayValue?.count, SettingsFile.maxRegions, "16 at most")
+        let kept = file.stages?.first?["regions"]?.arrayValue ?? []
+        XCTAssertFalse(kept.contains { $0["width"]?.doubleValue == 5000 }, "a region outside its stage is dropped")
+        XCTAssertEqual(kept.filter { $0["route"] == nil }.count, 1, "a route the file lacks is cleared")
+        XCTAssertTrue(file.routeDisplays.isEmpty, "a display choice that is not one is not taken")
+        XCTAssertTrue(file.warnings.contains { $0.contains("rotation") || $0.contains("routes[70]") || $0.contains("routes[71]") }, "\(file.warnings)")
+        // What did come in is accepted by the engine as it is, whole or not at all.
+        let sheet2 = try await importFile(bad, into: sc)
+        sheet2.toggle(row: try XCTUnwrap(sheet2.groups.firstIndex(of: .video)))
+        sheet2.importButton.performClick(nil)
+        await sc.edits.answered()
+        XCTAssertEqual(sc.model.message, nil, "the engine took the whole import")
+        XCTAssertEqual(b.store.model?.routes.count, 64)
+        XCTAssertEqual(stageNames(b), ["Fine"])
+    }
+
+    /// A stage or output route row dragged to a Finder folder is a patch file; dropped on another workspace's
+    /// matching Video page it adds the row there (twice: a second row with a distinct name); a stage's regions
+    /// come without routes, a route's display comes with it, and the source keeps its row.
+    func testAVideoOutputRowDraggedToAFolderIsAFileAndDroppedOnAnotherWorkspacesPageAddsItTwiceWithDistinctNames()
+        async throws
+    {
+        let e = try await displayEngine()
+        let (a, wcA) = try await newWorkspace(on: e)
+        let (b, wcB) = try await newWorkspace(on: e)
+        let scA = wcA.settingsWindow
+        let scB = wcB.settingsWindow
+        await assertEventually("rows drawn") {
+            let routes = a.store.model?.routes.count ?? 0
+            return routes > 0 && scA.videoRoutingPane.removeButtons.count == routes
+                && scA.videoPane.removeButtons.count == a.store.model?.stages.count
+        }
+        func grips(_ pane: VideoSettingsPane) -> [PatchGripView] { descendants(of: pane.grid) }
+        func board(_ grip: PatchGripView) throws -> NSPasteboard {
+            let item = try XCTUnwrap(grip.pasteboardItem())
+            let url = try XCTUnwrap(item.string(forType: .fileURL).flatMap(URL.init(string:)))
+            XCTAssertEqual(url.pathExtension, SettingsFile.patchExtension)
+            XCTAssertTrue(FileManager.default.fileExists(atPath: url.path))
+            let board = NSPasteboard(name: NSPasteboard.Name("openlab-test-" + UUID().uuidString))
+            board.clearContents()
+            board.writeObjects([url as NSURL])
+            return board
+        }
+        // A route, with the display it is shown on here.
+        let routeGrip = try XCTUnwrap(grips(scA.videoRoutingPane).last)
+        let routeBoard = try board(routeGrip)
+        let routeDrop = try XCTUnwrap(scB.patchDrops[.route])
+        let before = routeNames(b)
+        let source = routeNames(a)
+        XCTAssertTrue(routeDrop.accept(routeBoard))
+        await scB.edits.answered()
+        XCTAssertTrue(routeDrop.accept(routeBoard))
+        await scB.edits.answered()
+        let names = routeNames(b)
+        XCTAssertEqual(names.count, before.count + 2)
+        XCTAssertEqual(Set(names).count, names.count, "distinct names: \(names)")
+        let added = try XCTUnwrap(b.store.model?.routes.last?.id)
+        await assertEventually("the dropped route is shown on the display it was on") {
+            b.store.videoOutputs.route(added)?.mapping?.display == a.store.videoOutputs.routes.last?.mapping?.display
+        }
+        XCTAssertEqual(routeNames(a), source, "the source keeps its routes")
+        // A stage arrives with its regions on routes of no workspace's: none.
+        let stageBoard = try board(try XCTUnwrap(grips(scA.videoPane).first))
+        XCTAssertTrue(try XCTUnwrap(scB.patchDrops[.stage]).accept(stageBoard))
+        await scB.edits.answered()
+        XCTAssertEqual(stageNames(b).count, 2)
+        let dropped = try XCTUnwrap(b.store.model?.stages.last?.raw["regions"]?.arrayValue)
+        XCTAssertFalse(dropped.isEmpty)
+        XCTAssertTrue(dropped.allSatisfy { $0["route"] == nil })
+        let ids = (b.store.model?.stages ?? []).flatMap { $0.raw["regions"]?.arrayValue ?? [] }.compactMap { $0["id"]?.stringValue }
+        XCTAssertEqual(Set(ids).count, ids.count, "region ids stay unique")
+        XCTAssertEqual(stageNames(a).count, 1)
+        // Each page takes only its own kind, and Show Mode refuses the drop.
+        XCTAssertFalse(try XCTUnwrap(scB.patchDrops[.audio]).accept(routeBoard))
+        XCTAssertEqual(scB.model.message, loc("settings.transfer.dropWrongPage"))
+        guard case .success = await b.store.setShowMode(true).value else { return XCTFail("show mode") }
+        XCTAssertTrue(routeDrop.accept(routeBoard))
+        await scB.edits.answered()
+        XCTAssertEqual(routeNames(b).count, names.count, "refused in Show Mode")
+        XCTAssertEqual(scB.model.message, loc("settings.transfer.showMode"))
+    }
+}

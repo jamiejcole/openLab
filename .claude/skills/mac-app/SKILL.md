@@ -29,7 +29,7 @@ Stack rules (Swift 6, AppKit, macOS 12.0, no SwiftUI/Observation/third-party pac
   - Pause All and Resume All, Stop All and the selected Pause or Resume, Stop and Panic items follow the cues' states as the sidebar's buttons do (`WorkspaceStore.anyPlaying`, `anyPaused`, `anyActive`).
   - The Panic item is on while any workspace window is open (the Esc key never waits on a menu state).
   - A Command key of a greyed item of the app's own is taken by the key monitor (`isDisabledMenuChord`, `swallowsDisabledMenuChord`), so the press does nothing and the system does not beep; not with a panel or sheet key, nor while text is edited.
-- The app menu's settings item reads "openLab Preferences…".
+- The app menu's settings item reads "openLab Preferences…". The workspace settings' Import, Export and patch drag: references/settings-transfer.md.
 - Closing a workspace while cues play asks first. Closing the last one shows a launcher window.
 - No `NSDocument` subclass. UI is built in code: no storyboards or XIBs, main menu included.
 - Main window (UI-07): `topColumn` (GO area, cue toolbar, Find and Load bars, cue list) and the sidebar sit in `horizontalSplit`, which with the inspector forms `verticalSplit`: the sidebar starts at the window's top and ends above the inspector, which spans the width.

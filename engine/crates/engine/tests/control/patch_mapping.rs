@@ -77,6 +77,26 @@ fn set(
     }
 }
 
+/// Sends `store_patch_mapping`; the error code if it was refused.
+fn store(s: &mut OfflineShow, patch: PatchId, mapping: PatchMapping) -> Result<(), ErrorCode> {
+    let id = s.request_id();
+    let replies = s.send(ClientMessage::Request {
+        id,
+        request: Request::StorePatchMapping { patch, mapping },
+    });
+    let outcome = replies
+        .iter()
+        .find_map(|m| match m {
+            ServerMessage::Result { outcome, .. } => Some(outcome.clone()),
+            _ => None,
+        })
+        .expect("no result");
+    match outcome {
+        Outcome::Ok(_) => Ok(()),
+        Outcome::Error(e) => Err(e.code),
+    }
+}
+
 fn preshow(s: &mut OfflineShow) -> PreshowReport {
     let id = s.request_id();
     let replies = s.send(ClientMessage::Request {
@@ -1174,4 +1194,70 @@ fn a_show_saved_with_per_patch_devices_reopens_with_the_same_mapping() {
         [on(patch_id()), on(patch_b)],
         [one("Fake 1"), one("Fake 2")]
     );
+}
+
+#[test]
+fn a_stored_mapping_to_a_device_this_machine_lacks_makes_the_patch_unavailable() {
+    let env = env();
+    let ws = workspace(vec![]);
+    let c = from_disk(&env, vec![device("Offline", 4)]);
+    let mut s = start_show(ws.clone(), c);
+    // `set_patch_mapping` refuses a device that is not listed; `store_patch_mapping` keeps it.
+    assert_eq!(
+        set(&mut s, patch_id(), Some(mapping("Studio 99", &[0, 1]))),
+        Err(ErrorCode::NotFound)
+    );
+    assert_eq!(
+        store(&mut s, patch_id(), mapping("Studio 99", &[0, 1])),
+        Ok(())
+    );
+    assert_eq!(stored(&s, &ws), Some(mapping("Studio 99", &[0, 1])));
+    let p = preshow(&mut s)
+        .patches
+        .into_iter()
+        .find(|p| p.patch == patch_id())
+        .unwrap();
+    assert_eq!(
+        p.resolution,
+        Some(WireResolution::DeviceMissing {
+            device: "Studio 99".into(),
+            reason: None
+        }),
+        "unavailable, never on another device"
+    );
+}
+
+#[test]
+fn a_stored_mapping_is_still_refused_for_a_bad_channel_list_or_patch_and_changes_nothing() {
+    let env = env();
+    let ws = workspace(vec![]);
+    let mut c = from_disk(&env, vec![device("Offline", 4)]);
+    c.machine
+        .set_patch_mapping(ws.id, patch_id(), mapping("Offline", &[0, 1]))
+        .unwrap();
+    let mut s = start_show(ws.clone(), c);
+    let before = stored(&s, &ws);
+    let other_patch = PatchId(uuid::Uuid::from_u128(0xdead));
+    // A listed device is judged as `set_patch_mapping` judges it; a missing one by channel count.
+    assert_eq!(
+        store(&mut s, patch_id(), mapping("Offline", &[0, 9])),
+        Err(ErrorCode::BadRequest)
+    );
+    assert_eq!(
+        store(&mut s, patch_id(), mapping("Studio 99", &[])),
+        Err(ErrorCode::BadRequest)
+    );
+    assert_eq!(
+        store(&mut s, patch_id(), mapping("Studio 99", &[0, 1, 2])),
+        Err(ErrorCode::BadRequest)
+    );
+    assert_eq!(
+        store(&mut s, patch_id(), mapping("", &[0, 1])),
+        Err(ErrorCode::NotFound)
+    );
+    assert_eq!(
+        store(&mut s, other_patch, mapping("Studio 99", &[0, 1])),
+        Err(ErrorCode::NotFound)
+    );
+    assert_eq!(stored(&s, &ws), before);
 }

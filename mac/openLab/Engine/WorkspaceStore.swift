@@ -477,6 +477,14 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
         return result
     }
 
+    /// Sets where `patch` plays on this machine from a mapping made on another one: a device this Mac
+    /// lacks is kept (the patch is unavailable), never swapped for another.
+    func storePatchMapping(_ patch: ModelID, _ mapping: PatchMapping) async -> Result<OkBody, EngineError> {
+        let result = await client.send { .request(id: $0, .storePatchMapping(patch: patch, mapping: mapping)) }
+        if case .success = result { patchMappingRevision += 1 }
+        return result
+    }
+
     // MARK: Applying server messages
 
     func setAppNotices(_ texts: [String]) {

@@ -492,6 +492,16 @@ pub enum Request {
         #[serde(default)]
         mapping: Option<PatchMapping>,
     },
+    /// As [`Request::SetPatchMapping`] for a mapping brought from another machine (a settings
+    /// import or a dropped patch file): a device this machine does not list is accepted, and the
+    /// patch is then `device_missing` (unavailable) until it is plugged in, never moved to
+    /// another device. A device that is listed is checked as `set_patch_mapping` checks it; the
+    /// patch must have 1 to its output count channels either way. A `system` mapping is checked
+    /// as `set_patch_mapping` checks it. Workspace-bound.
+    StorePatchMapping {
+        patch: PatchId,
+        mapping: PatchMapping,
+    },
     /// Where each of the connection's workspace's patches plays on this machine (WS-07), for a
     /// patch editor: answers `patch_mappings`. Workspace-bound.
     ListPatchMappings,
@@ -515,6 +525,16 @@ pub enum Request {
         /// display (a split into fewer than two or more than four a side, or no such part).
         #[serde(default)]
         partial: Option<crate::video::Partial>,
+    },
+    /// As [`Request::SetRouteDisplay`] for a choice brought from another machine (a settings
+    /// import): the display need not be one this machine lists. It is kept as given, so the route
+    /// is `display_missing` (shown on nothing, naming that display) until it is plugged in, never
+    /// moved to another display. `choice` is checked as `set_route_display` checks a stored one
+    /// (text, sizes, part). Answers `ok`, `not_found` (route), `bad_request` or `io`.
+    /// Workspace-bound.
+    StoreRouteDisplay {
+        route: RouteId,
+        choice: crate::settings::DisplayChoice,
     },
     /// Opens (`open`) or closes the monitor window of the connection's workspace's `stage`: a
     /// live copy of the stage, scaled to fit a resizable window, drawn by the stage host whether

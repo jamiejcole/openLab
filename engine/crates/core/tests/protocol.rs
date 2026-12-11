@@ -455,6 +455,30 @@ fn all_requests() -> Vec<(&'static str, Request)> {
             Request::SetLiveFadePreview { on: true },
         ),
         ("set_osc_capture", Request::SetOscCapture { on: true }),
+        (
+            "store_patch_mapping",
+            Request::StorePatchMapping {
+                patch: PatchId(uuid::Uuid::from_u128(0x70)),
+                mapping: PatchMapping {
+                    device: "Studio Interface 99".into(),
+                    channels: vec![0, 1],
+                    system: false,
+                },
+            },
+        ),
+        (
+            "store_route_display",
+            Request::StoreRouteDisplay {
+                route: RouteId(uuid::Uuid::from_u128(0x90)),
+                choice: DisplayChoice {
+                    display: "ghost-display".into(),
+                    name: "Projector 3".into(),
+                    width: 1920,
+                    height: 1080,
+                    partial: None,
+                },
+            },
+        ),
     ]
 }
 
@@ -2782,7 +2806,7 @@ fn every_message_type_and_variant_has_a_fixture() {
         }
     }
     assert_eq!(all_actions().len(), 26);
-    assert_eq!(all_requests().len(), 41);
+    assert_eq!(all_requests().len(), 43);
 }
 
 #[test]

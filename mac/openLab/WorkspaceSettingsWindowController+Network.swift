@@ -31,7 +31,7 @@ extension WorkspaceSettingsWindowController {
         networkGrid.columnSpacing = 6
         // Each cell is centred on its row, so the remove button sits on the fields' middle.
         networkGrid.yPlacement = .center
-        for (c, width) in [Self.networkNameMin, 64, Self.networkInterfaceWidth, Self.networkHostMin, 52, 24]
+        for (c, width) in [Self.networkNameMin, 64, Self.networkInterfaceWidth, Self.networkHostMin, 52, 24 + Self.gripWidth + 2]
             .enumerated()
         {
             networkGrid.column(at: c).width = width
@@ -97,7 +97,7 @@ extension WorkspaceSettingsWindowController {
     /// whole at the least window.
     func fitNetworkColumns() {
         guard let scroll = networkScroll else { return }
-        let room = scroll.contentView.bounds.width - 16 - (52 + 64 + 24) - 5 * networkGrid.columnSpacing
+        let room = scroll.contentView.bounds.width - 16 - (52 + 64 + 24 + Self.gripWidth + 2) - 5 * networkGrid.columnSpacing
         let interface = min(
             Self.networkInterfaceMost,
             max(Self.networkInterfaceWidth, (room - Self.networkNameMin - Self.networkHostMin).rounded(.down)))
@@ -229,7 +229,11 @@ extension WorkspaceSettingsWindowController {
                 field("port", width: 52, text: { String($0.port) }) { [model] in
                     await model.setNetworkPatchPort(id, $0)
                 },
-                delete,
+                {
+                    let last = NSStackView(views: [makeGrip(kind: .network, id: id, number: n), delete])
+                    last.spacing = 2
+                    return last
+                }(),
             ])
             networkTransportPopups.append(popup)
             networkInterfacePopups.append(interface)

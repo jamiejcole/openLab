@@ -92,8 +92,9 @@ final class VideoSettingsTests: XCTestCase {
         XCTAssertEqual(SettingsCategory.video.pages, [.video, .videoRouting, .videoDevices])
         await settled(sc) { sc.videoPane.nameFields.count == 1 }
         XCTAssertFalse(sc.videoPane.cols.contains(.display), "the stages page chooses no display")
-        XCTAssertEqual(sc.videoRoutingPane.cols, [.handle, .name, .size, .display, .layout, .guides, .edit, .remove])
-        XCTAssertEqual(sc.videoPane.cols, [.handle, .name, .size, .devices, .edit, .monitor, .remove])
+        XCTAssertEqual(
+            sc.videoRoutingPane.cols, [.handle, .name, .size, .display, .layout, .guides, .edit, .remove, .grip])
+        XCTAssertEqual(sc.videoPane.cols, [.handle, .name, .size, .devices, .edit, .monitor, .remove, .grip])
         XCTAssertEqual(sc.videoDevicesPane.cols, [.device, .name, .resolution, .rate])
         sc.pageBar.selectedSegment = 1
         _ = sc.pageBar.target?.perform(sc.pageBar.action, with: sc.pageBar)
@@ -300,15 +301,15 @@ final class VideoSettingsTests: XCTestCase {
             let controls: [NSView] =
                 pane.handles + pane.sizeLabels + pane.deviceCells + pane.editButtons + pane.monitorButtons
                 + pane.removeButtons
-            // Per row its seven cells (the name with its icon is one; the titles are not in the
-            // rows' grid), and a line per warning.
-            XCTAssertEqual(pane.grid.subviews.count, 7 * rows.count + stagesWarned, why)
+            // Per row its eight cells (the name with its icon is one, the drag grip last; the titles
+            // are not in the rows' grid), and a line per warning.
+            XCTAssertEqual(pane.grid.subviews.count, 8 * rows.count + stagesWarned, why)
             XCTAssertTrue(controls.allSatisfy { $0.superview === pane.grid }, why)
             XCTAssertEqual(pane.nameFields.map(\.stringValue), rows.map(\.name), why)
-            // The routing page: its row's eight cells, and a line for each warning.
+            // The routing page: its row's nine cells (the grip last), and a line for each warning.
             XCTAssertEqual(routing.holder.subviews.filter { $0 is NSGridView }, [routing.grid], "\(why): one table")
             XCTAssertEqual(routing.grid.numberOfRows, routes.count + warned, why)
-            XCTAssertEqual(routing.grid.subviews.count, 8 * routes.count + warned, why)
+            XCTAssertEqual(routing.grid.subviews.count, 9 * routes.count + warned, why)
             XCTAssertTrue(routing.displayPopups.allSatisfy { $0.superview === routing.grid }, why)
         }
         for round in 1...2 {
@@ -2336,10 +2337,10 @@ extension VideoSettingsTests {
         let window = try XCTUnwrap(sc.window)
         sc.tabs.selectTabViewItem(withIdentifier: "video")
         window.contentView?.layoutSubtreeIfNeeded()
-        XCTAssertEqual(pane.cols, [.handle, .name, .size, .devices, .edit, .monitor, .remove])
+        XCTAssertEqual(pane.cols, [.handle, .name, .size, .devices, .edit, .monitor, .remove, .grip])
         XCTAssertEqual(
             pane.cols.map { loc("settings.video.col.\($0.key)") },
-            ["", "Name", "Resolution", "Destinations", "", "", ""])
+            ["", "Name", "Resolution", "Destinations", "", "", "", ""])
         XCTAssertEqual(pane.handles.count, 3)
         XCTAssertEqual(pane.nameFields.map(\.stringValue), ["Stage 1", "Stage 2", "Stage 3"])
         XCTAssertTrue(pane.nameFields.allSatisfy(\.isEditable))

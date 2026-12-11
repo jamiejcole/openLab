@@ -1477,6 +1477,52 @@ impl Control {
                 })
             }
         };
+        self.store_choice(workspace, route, &name, choice)
+    }
+
+    /// `store_route_display`: a display choice made on another machine, kept whether or not this
+    /// machine lists the display (the route is then `display_missing`).
+    pub(super) fn store_route_display(
+        &mut self,
+        doc: DocId,
+        id: RequestId,
+        route: RouteId,
+        choice: openlab_core::DisplayChoice,
+        to: &ReplyTx,
+    ) {
+        let outcome = (|| {
+            let ws = self
+                .docs
+                .iter()
+                .find(|d| d.id == doc)
+                .ok_or_else(|| ErrorBody::new(ErrorCode::NoWorkspace, "no such workspace"))?
+                .model
+                .ws();
+            let workspace = ws.id;
+            let name = ws
+                .routes
+                .iter()
+                .find(|r| r.id == route)
+                .map(|r| r.name.clone())
+                .ok_or_else(|| ErrorBody::new(ErrorCode::NotFound, "no such output route"))?;
+            self.store_choice(workspace, route, &name, Some(choice))
+        })();
+        reply(
+            to,
+            match outcome {
+                Ok(()) => ok(id, None),
+                Err(error) => failed(id, error),
+            },
+        );
+    }
+
+    fn store_choice(
+        &mut self,
+        workspace: openlab_core::WorkspaceId,
+        route: RouteId,
+        name: &str,
+        choice: Option<openlab_core::DisplayChoice>,
+    ) -> Result<(), ErrorBody> {
         self.eng.require_saveable()?;
         let message = match &choice {
             Some(m) if m.partial.is_some() => format!(
