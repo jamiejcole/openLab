@@ -525,7 +525,7 @@ fn show_mode_locks_editing_and_opens_no_dialog() {
     let before = s.row_names();
     s.click_at(s.row("1 \u{b7} cue 1").center(), NONE);
     s.key(NONE, Key::Delete);
-    s.key(CTRL, Key::Num2);
+    s.key(CTRL, Key::Num1);
     s.key(CTRL, Key::Z);
     s.key(CTRL, Key::R);
     s.drop_files(&files);

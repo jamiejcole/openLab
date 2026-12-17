@@ -35,6 +35,7 @@ Must not break: GO and Esc never depend on what has the focus; nothing the app d
 - A little window over the list (warnings, log, settings): `window::little`, which keeps it off GO.
 - A question: a `Kind` in `ui/questions.rs`, its answer in `ui/perform.rs`. Questions are for what the operator asked for; what happens by itself is said in the footer or the alarm band.
 - A command: an `Action` in `ui/actions.rs` with its name in `strings.rs`, its key in `CHORDS`, and `is_edit` if Show Mode locks it.
+- New cue keys: Ctrl+0, 1, 3, 5, 7, 8 and 9 add the first seven types in the toolbox's order, by place, as Cmd and that digit do on the Mac (`actions::DIGITS`); 2, 4 and 6 add nothing, and the types after the seventh have no key.
 
 ## MIDI
 - The store keeps the engine's device list (`midi_devices`, asked once per window by `ui/midi.rs`; the engine also pushes changes) and the last captured message. A Capture (a trigger's, or a controls row's) is one `Window.midi_wait`; `ui/midi.rs` arms it, takes the message, and ends it when its place leaves the screen (another cue selected, the page closed, the Triggers tab left), on Esc and in Show Mode.

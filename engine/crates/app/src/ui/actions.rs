@@ -138,18 +138,17 @@ const CHORDS: &[(Action, Modifiers, Key)] = &[
     (Action::ShowMode, CTRL_SHIFT, Key::CloseBracket),
 ];
 
-/// The keys of the first ten cue types in the toolbox's order.
-const DIGITS: [Key; 10] = [
+/// The keys of the first seven cue types in the toolbox's order, by place: QLab's digits for the
+/// types openLab has (the types it lacks hold 2, 4 and 6), so a default workspace has QLab's keys
+/// and each digit adds what it adds on the Mac.
+const DIGITS: [Key; 7] = [
+    Key::Num0,
     Key::Num1,
-    Key::Num2,
     Key::Num3,
-    Key::Num4,
     Key::Num5,
-    Key::Num6,
     Key::Num7,
     Key::Num8,
     Key::Num9,
-    Key::Num0,
 ];
 
 /// The order cue types are offered in: the workspace's own, what it leaves out after it.

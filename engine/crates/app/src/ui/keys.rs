@@ -391,6 +391,33 @@ mod tests {
     }
 
     #[test]
+    fn ctrl_and_a_digit_adds_the_cue_type_command_and_that_digit_adds_on_the_mac() {
+        let toolbox = actions::toolbox(&[]);
+        let add = |key| actions::of_key(Modifiers::COMMAND, key, None, &toolbox);
+        let keys = [
+            (Key::Num0, Some("group")),
+            (Key::Num1, Some("audio")),
+            (Key::Num2, None),
+            (Key::Num3, Some("video")),
+            (Key::Num4, None),
+            (Key::Num5, Some("text")),
+            (Key::Num6, None),
+            (Key::Num7, Some("fade")),
+            (Key::Num8, Some("network")),
+            (Key::Num9, Some("midi")),
+        ];
+        for (key, kind) in keys {
+            assert_eq!(add(key), kind.map(Action::Add), "{key:?}");
+        }
+        assert_eq!(actions::chord_text(Action::Add("midi"), &toolbox), "Ctrl+9");
+        assert_eq!(actions::chord_text(Action::Add("timecode"), &toolbox), "");
+        // A kind moved to the top takes the key of its place.
+        let moved = actions::toolbox(&["memo".to_owned()]);
+        let memo = actions::of_key(Modifiers::COMMAND, Key::Num0, None, &moved);
+        assert_eq!(memo, Some(Action::Add("memo")));
+    }
+
+    #[test]
     fn keys_have_the_names_shows_store() {
         let name = |key, modifiers| hotkey(key, modifiers).map(|h| h.key);
         assert_eq!(name(Key::Space, Modifiers::NONE).as_deref(), Some("space"));
