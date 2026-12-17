@@ -24,7 +24,7 @@ GH_SKIPPED=0
 ISSUE_CACHE=""
 # On a pull request only the issues on allowlist lines the PR adds or changes are asked about (BASE set):
 # closing an issue elsewhere must not turn unrelated PRs red. The full sweep (BASE empty) runs on main
-# and weekly, where a red run raises the ci-red alert. CHECK_REPO_BASE=<ref> forces the PR mode locally.
+# and nightly, where a red run raises the ci-red alert. CHECK_REPO_BASE=<ref> forces the PR mode locally.
 BASE="${CHECK_REPO_BASE:-}"
 if [ -z "$BASE" ] && [ "${GITHUB_EVENT_NAME:-}" = pull_request ]; then BASE="origin/${GITHUB_BASE_REF:-main}"; fi
 CHANGED_ISSUES=""

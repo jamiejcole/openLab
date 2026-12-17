@@ -1,5 +1,5 @@
 # The everyday QLab-user flows on the real engine (`make test-mac-core-flows`): run first in the
-# weekly run so a failure names the flow, and on demand after a big feature change. A superset of
+# nightly run so a failure names the flow, and on demand after a big feature change. A superset of
 # scripts/ui-smoke.txt in spirit, not in content: these are the flows, the smoke set is the fast gate.
 # Entries are xcodebuild -only-testing identifiers: <openLabTests|openLabUITests>/<Class>/<test>.
 # scripts/check-repo.sh fails if an entry names a test that does not exist. A new everyday flow

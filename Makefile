@@ -75,7 +75,7 @@ fuzz:
 	cd engine && $(CAPPED)cargo +$(FUZZ_TOOLCHAIN) fuzz run qlab fuzz/corpus/qlab fuzz/qlab-seeds \
 		-- -max_total_time=$(FUZZ_TIME) -max_len=1048576 -timeout=10
 
-# Weekly CI and local: engine tests under ASan and TSan, then Miri on openlab-core (QA-09).
+# Nightly CI and local: engine tests under ASan and TSan, then Miri on openlab-core (QA-09).
 # Needs: rustup toolchain install $(SAN_TOOLCHAIN) --profile minimal -c rust-src -c miri
 # Rust has no -Zsanitizer=undefined; Miri is the undefined-behaviour check, and runs on core only (no I/O, no FFI).
 # --lib --tests skips doctests (rustdoc does not support -Zsanitizer reliably). Ignored tests (real-time, perf,
@@ -159,14 +159,14 @@ else
 	$(MAC_TESTS_WITH_LIMIT) -- $(foreach c,$(SHARD1_CLASSES),-only-testing:openLabTests/$(c))
 endif
 
-# The everyday QLab-user flows on the real engine (scripts/core-flows.txt): weekly before the full suite,
+# The everyday QLab-user flows on the real engine (scripts/core-flows.txt): nightly before the full suite,
 # and on demand after a big feature change. It waits for any other mac test run on this machine (the lock
 # `make prepush` and `make ui-shots` take).
 test-mac-core-flows: project
 	@test -n "$(CORE_FLOWS)" || { echo "scripts/core-flows.txt lists no tests"; exit 1; }
 	lockf -k /tmp/openlab-xcuitest.lock $(MAC_TESTS_WITH_LIMIT) -- $(CORE_FLOWS)
 
-# Every unit test and the whole UI suite: what the weekly run does. On CI (CI set) it skips the tests in
+# Every unit test and the whole UI suite: what the nightly run does. On CI (CI set) it skips the tests in
 # scripts/ui-local-only.txt, which `make test-mac-local-only` runs on a Mac.
 test-mac-ui-full: project
 	$(if $(CI),@printf 'test-mac-ui-full: skipped on CI (scripts/ui-local-only.txt): %s\n' $(UI_LOCAL_ONLY_LIST))
@@ -193,7 +193,7 @@ mac: project
 verify-bundle:
 	mac/scripts/verify-bundle.sh build/Build/Products/Release/openLab.app
 
-# Engine-only rebuild still gives a validly signed bundle (slow: Release builds; run in CI weekly).
+# Engine-only rebuild still gives a validly signed bundle (slow: Release builds; run in CI nightly).
 test-bundle-rebuild:
 	mac/scripts/check-incremental-bundle.sh
 

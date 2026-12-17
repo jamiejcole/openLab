@@ -22,7 +22,7 @@
 //! cargo test --release -p openlab-engine --test soak_rt -- --ignored --nocapture
 //! ```
 //!
-//! `OPENLAB_SOAK_RT_SECS=<n>` sets the duration (default 120; CI's weekly run uses 180;
+//! `OPENLAB_SOAK_RT_SECS=<n>` sets the duration (default 120; CI's nightly run uses 180;
 //! add the final checkpoint's ten seconds or so), `OPENLAB_SOAK_SEED=<n>` the operator.
 //!
 //! Each run first measures the host: a host whose one-block sleeps overshoot by more than a
