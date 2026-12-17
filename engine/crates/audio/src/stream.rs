@@ -450,7 +450,7 @@ pub(crate) struct Reservation {
 }
 
 impl Budget {
-    fn new(limit: usize) -> Self {
+    pub(crate) fn new(limit: usize) -> Self {
         Budget {
             used: AtomicUsize::new(0),
             limit,

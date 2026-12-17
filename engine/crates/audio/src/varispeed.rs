@@ -40,6 +40,26 @@ const PER_CROSSING: usize = 512;
 const CUTOFF: f64 = 0.91;
 /// Shape of the filter's Kaiser window: about 90 dB down in the stop band.
 const KAISER_BETA: f64 = 9.0;
+/// The rate above which the filter grows no longer. Faster, a filter of all its crossings would
+/// grow with the rate, and so would its cost per played frame (at 33 it took eight times the
+/// work it takes at 4: enough for one or two voices to make every stream on a slow Mac's disk
+/// worker underrun). Above it the filter keeps the same window over fewer crossings: its
+/// transition from pass to stop band widens with the rate, and its cutoff comes down to keep
+/// the stop band where it was (90 dB down from the played band's top), but never below
+/// [`LEAST_CUTOFF`].
+const LONGEST_AT: f64 = 4.0;
+/// Lowest cutoff, as a share of the played band, at rates far above [`LONGEST_AT`] (from about
+/// 15): there the stop band moves up past the band's top instead, so what folds back into the
+/// top of the band is less far down. At 33 (48 kHz played) the sound is 2.3 dB down at 12 kHz
+/// and 6 dB at 16 kHz, and what folds back to 15 kHz or below is 88 dB down or more (17 kHz:
+/// 67 dB). Up to 4 nothing changes; at 8 it is 0.6 dB down at 18 kHz and all of the fold-back
+/// is 90 dB down.
+const LEAST_CUTOFF: f64 = 2.0 / 3.0;
+/// Where the filter's stop band begins, as a share of the played band.
+const STOP: f64 = 0.99;
+/// Half the width of the filter's transition band, in cycles per frame, times its half length
+/// in frames: with all its crossings it is `STOP - CUTOFF` of the played band.
+const TRANSITION: f64 = (STOP - CUTOFF) * 0.5 * CROSSINGS as f64 / CUTOFF;
 
 /// Added to what is stretched (-140 dB): the stretcher treats exact silence specially and, when
 /// it plays faster than 2, would hold back the end of the sound before it.
@@ -609,48 +629,94 @@ impl Feed {
     }
 }
 
-/// Frames of input each side of a played one the resampler's filter takes at `rate`.
+/// Frames of input each side of a played one the resampler's filter takes at `rate`: all its
+/// crossings up to [`LONGEST_AT`], as many as there then.
 fn half(rate: f64) -> usize {
-    (CROSSINGS as f64 / cutoff(rate)).ceil() as usize
+    let full = |rate: f64| (CROSSINGS as f64 * rate.max(1.0) / CUTOFF).ceil() as usize;
+    full(rate.min(LONGEST_AT))
 }
 
+/// The filter's cutoff at `rate`, as a share of the input's band.
 fn cutoff(rate: f64) -> f64 {
-    CUTOFF / rate.max(1.0)
+    let rate = rate.max(1.0);
+    if rate <= LONGEST_AT {
+        return CUTOFF / rate;
+    }
+    let band = STOP - TRANSITION / half(rate) as f64 * 2.0 * rate;
+    band.clamp(LEAST_CUTOFF, CUTOFF) / rate
 }
 
-/// The resampler's filter for `n` input frames, the first `x` frames from the played one.
+/// The resampler's filter for `n` input frames, the first `x` frames from the played one, with
+/// cutoff `cut`. When `n` frames hold fewer than all its crossings (above [`LONGEST_AT`]), its
+/// window is as long as they are.
 fn fill_weights(weights: &mut Vec<f32>, n: usize, x: f64, cut: f64) {
-    let table = kernel();
-    weights.clear();
-    weights.extend((0..n).map(|j| {
-        let t = (x + j as f64).abs() * cut * PER_CROSSING as f64;
+    let lerp = |table: &[f32], t: f64| {
         let k = t as usize;
         let f = (t - k as f64) as f32;
         let a = table.get(k).copied().unwrap_or(0.0);
         let b = table.get(k + 1).copied().unwrap_or(0.0);
-        (a + (b - a) * f) * cut as f32
-    }));
+        a + (b - a) * f
+    };
+    let side = n as f64 / 2.0;
+    weights.clear();
+    if side * cut >= CROSSINGS as f64 {
+        let table = kernel();
+        weights.extend((0..n).map(|j| {
+            let t = (x + j as f64).abs() * cut * PER_CROSSING as f64;
+            lerp(table, t) * cut as f32
+        }));
+    } else {
+        let (sinc, window) = (sinc(), window());
+        let to_window = (CROSSINGS * PER_CROSSING) as f64 / side;
+        weights.extend((0..n).map(|j| {
+            let d = (x + j as f64).abs();
+            let t = d * cut * PER_CROSSING as f64;
+            lerp(sinc, t) * lerp(window, d * to_window) * cut as f32
+        }));
+    }
 }
 
 /// One side of the filter at full band: a sinc under a Kaiser window.
 fn kernel() -> &'static [f32] {
     static KERNEL: OnceLock<Vec<f32>> = OnceLock::new();
     KERNEL.get_or_init(|| {
-        let edge = bessel_i0(KAISER_BETA);
         (0..=CROSSINGS * PER_CROSSING)
             .map(|k| {
                 let t = k as f64 / PER_CROSSING as f64;
-                let r = t / CROSSINGS as f64;
-                let window = bessel_i0(KAISER_BETA * (1.0 - r * r).max(0.0).sqrt()) / edge;
-                let sinc = if k == 0 {
-                    1.0
-                } else {
-                    (PI * t).sin() / (PI * t)
-                };
-                (sinc * window) as f32
+                (sinc_at(t) * window_at(t / CROSSINGS as f64)) as f32
             })
             .collect()
     })
+}
+
+/// The sinc alone, over as many crossings as the kernel, as finely.
+fn sinc() -> &'static [f32] {
+    static SINC: OnceLock<Vec<f32>> = OnceLock::new();
+    SINC.get_or_init(|| {
+        (0..=CROSSINGS * PER_CROSSING)
+            .map(|k| sinc_at(k as f64 / PER_CROSSING as f64) as f32)
+            .collect()
+    })
+}
+
+/// One side of the Kaiser window alone, from its middle to its edge, as finely as the kernel.
+fn window() -> &'static [f32] {
+    static WINDOW: OnceLock<Vec<f32>> = OnceLock::new();
+    WINDOW.get_or_init(|| {
+        let points = CROSSINGS * PER_CROSSING;
+        (0..=points)
+            .map(|k| window_at(k as f64 / points as f64) as f32)
+            .collect()
+    })
+}
+
+fn sinc_at(t: f64) -> f64 {
+    if t == 0.0 { 1.0 } else { (PI * t).sin() / (PI * t) }
+}
+
+/// The Kaiser window `r` of the way from its middle to its edge.
+fn window_at(r: f64) -> f64 {
+    bessel_i0(KAISER_BETA * (1.0 - r * r).max(0.0).sqrt()) / bessel_i0(KAISER_BETA)
 }
 
 /// The modified Bessel function of the first kind, order 0, by its series.
@@ -663,4 +729,75 @@ fn bessel_i0(x: f64) -> f64 {
         sum += term;
     }
     sum
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::indexing_slicing)]
+
+    use super::*;
+    use crate::decode::{Media, Preloaded, Seeking, open_source};
+
+    const SR: u32 = 48_000;
+
+    /// `frames` played frames of a 0.5 tone at `hz` played at `rate`, pitch following, and the
+    /// most filter taps (multiply-adds per channel) one of them took.
+    fn resampled(rate: f64, hz: f64, frames: usize) -> (Vec<f32>, usize) {
+        let len = (frames as f64 * rate) as u64 + 48_000;
+        let tone = (0..len)
+            .map(|i| (0.5 * (2.0 * PI * hz * i as f64 / f64::from(SR)).sin()) as f32)
+            .collect();
+        let pre = Preloaded::from_samples(1, SR, tone);
+        let src = open_source(Media::Preloaded(pre), Seeking::Direct).unwrap();
+        let mut pipe = Pipeline::new(src, len, SR).unwrap();
+        let speed = Speed::new(rate, false);
+        let played = (len as f64 / speed.rate()).round() as u64;
+        let slices = crate::plan(0..played, &[], &[], 0).unwrap();
+        let mut feed = Feed::new(&slices, (0, 0, 0), 0, speed, None, &pipe, SR);
+        let budget = Arc::new(Budget::new(0));
+        let (mut out, mut taps) = (Vec::new(), 0);
+        while out.len() < frames {
+            feed.step(&mut Source {
+                pipe: &mut pipe,
+                slices: &slices,
+                step_frames: 1 << 20,
+                budget: &budget,
+                cache_cap: 0,
+            })
+            .unwrap();
+            let mut buf = vec![0.0; feed.ready()];
+            feed.take(&mut buf);
+            out.extend(buf);
+            if let Engine::Resample { weights, .. } = &feed.engine {
+                taps = taps.max(weights.len());
+            }
+        }
+        out.truncate(frames);
+        (out, taps)
+    }
+
+    fn rms(x: &[f32]) -> f64 {
+        (x.iter().map(|&v| f64::from(v).powi(2)).sum::<f64>() / x.len() as f64).sqrt()
+    }
+
+    /// Review M1: the filter's work per played frame stops growing at 4, so at 33 a voice
+    /// costs the disk worker no more than at 4; and what it then keeps: a tone heard at 10 kHz
+    /// is nearly whole, one above the played band that would fold back to 12 kHz is gone.
+    #[test]
+    fn the_resampler_does_no_more_work_at_33_than_at_4() {
+        let (_, at_4) = resampled(4.0, 440.0, 4_800);
+        assert_eq!(at_4, 2 * half(4.0));
+        for rate in [8.0, 33.0] {
+            let (_, taps) = resampled(rate, 440.0, 4_800);
+            assert_eq!(taps, at_4, "{rate}");
+        }
+        // 300 Hz at 33 is 9.9 kHz.
+        let (kept, _) = resampled(33.0, 300.0, 9_600);
+        let level = rms(&kept[2_400..]) / (0.5 / 2f64.sqrt());
+        assert!(level > 0.8, "{level}");
+        // 1100 Hz at 33 is 36.3 kHz, which would fold back to 11.7 kHz.
+        let (folded, _) = resampled(33.0, 1_100.0, 9_600);
+        let level = rms(&folded[2_400..]) / (0.5 / 2f64.sqrt());
+        assert!(level < 1e-4, "{level}");
+    }
 }
