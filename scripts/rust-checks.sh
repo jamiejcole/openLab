@@ -26,8 +26,8 @@ cd "$(dirname "${BASH_SOURCE[0]}")/../engine"
 
 lints() { cargo clippy --workspace "$@" --locked -- -D warnings; }
 
-# The engine and stage host binaries as shipped (`cargo build --release --bin openlab-engine` and
-# `--bin openlab-stage`: no dev-dependencies) must not enable a test-only feature on any crate, for any
+# The engine, stage host and Windows app binaries as shipped (`cargo build --release --bin openlab-engine`,
+# `--bin openlab-stage` and `--bin openlab-app`: no dev-dependencies) must not enable a test-only feature on any crate, for any
 # target. The tree is inverted on each workspace crate (-i): a plain tree does not list the root package's
 # own features, so a `default = ["test-support"]` in a package's Cargo.toml would slip through.
 shipped_features() {
@@ -36,9 +36,11 @@ shipped_features() {
     -i openlab-engine -i openlab-audio -i openlab-core)
   tree+=$'\n'$(cargo tree --locked --target all -p openlab-video -e normal,build,features --prefix none \
     -i openlab-video -i openlab-core)
+  tree+=$'\n'$(cargo tree --locked --target all -p openlab-app -e normal,build,features --prefix none \
+    -i openlab-app -i openlab-core)
   hits=$(printf '%s\n' "$tree" | grep -E 'feature "(test-support|fault-injection)"' | sort -u || true)
   if [ -n "$hits" ]; then
-    echo "test-only features in the shipped engine or stage host build:" >&2
+    echo "test-only features in the shipped engine, stage host or Windows app build:" >&2
     echo "$hits" >&2
     return 1
   fi

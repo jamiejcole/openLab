@@ -63,7 +63,7 @@ Variants are in `command.rs` / `command_model.rs`; only non-obvious rules here.
 | `SetWorkspaceSetting`, `AddOscPasscode`, `RemoveOscPasscode`, `SetOscRights` | `references/settings-hotkeys-volume.md` (settings) and below (passcodes). |
 | Patch, network patch, cue list commands | Below. |
 
-A run of `AddCue`/`Paste` in a `Transaction` is checked against one index of the show's ids and numbers (`Taken`), collected once and kept up to date by the adds (any other command drops it); an auto number reads only the cues near its place. So a drop of many files costs its size, not its size times the show's.
+A run of `AddCue`/`Paste` in a `Transaction` is checked against one index of the show's ids and numbers (`Taken`), collected once and kept up to date by the adds (any other command drops it); an auto number reads only the cues near its place. Adds side by side in one container are held back and spliced in together (`Run`); any other command puts them in first. So a drop of many files costs its size, not its size times the show's.
 
 `Position { list, parent, index }`: `parent` is `None` for the top level. `index` counts the cues already there (after taking out the moved cue, when moving).
 
