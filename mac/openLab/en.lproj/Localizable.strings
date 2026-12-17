@@ -1431,7 +1431,7 @@
 "inspector.midi.sysexNote" = "Hex bytes, spaces between them optional. Leave out F0 and F7: they are added.";
 "inspector.midi.numberRefused" = "Type a whole number from %d to %d.";
 "inspector.midi.refused" = "The MIDI cue was not changed";
-"inspector.midiTrigger" = "MIDI";
+"inspector.midiTrigger" = "MIDI:";
 "inspector.midiTrigger.enabled" = "Start this cue by a MIDI message";
 "inspector.midiTrigger.command" = "MIDI trigger message";
 "inspector.midiTrigger.byte1" = "MIDI trigger first byte";

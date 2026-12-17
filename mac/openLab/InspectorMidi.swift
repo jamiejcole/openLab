@@ -82,9 +82,9 @@ final class MidiTriggerRow: NSObject, NSTextFieldDelegate {
         return WrappingRow(
             head: [
                 label, check, commandPopup, stacked(byte1Field, byte1Label), stacked(byte2Field, byte2Label),
-                captureButton,
             ],
-            tail: [channelPopup], indent: indent)
+            // In a narrow inspector Capture goes down with the channel, so the row is no wider than the others.
+            tail: [captureButton, channelPopup], indent: indent)
     }
 
     func render(_ spec: MidiTriggerSpec, workspaceChannel: Int?, mixedEnabled: [Bool]? = nil) {

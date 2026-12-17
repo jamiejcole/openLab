@@ -29,7 +29,7 @@
     {"shot": "midi-trigger"},
     {"click": "inspector-midi-trigger-capture"},
     {"shot": "midi-trigger-capturing"},
-    {"midi": "play", "name": "Keys", "bytes": [145, 64, 100]},
+    {"midi": "play", "name": "Keys", "bytes": [146, 62, 100]},
     {"advance": 0.3},
     {"shot": "midi-trigger-captured"},
     {"open_menu": "inspector-midi-trigger-channel"},
