@@ -5,7 +5,7 @@
 //! output at) and its device outputs (level, mute and solo). Every value is the engine's; an
 //! edit goes to it, which puts a level within the workspace's limits.
 
-use eframe::egui::{self, Color32, Grid, RichText, ScrollArea, Sense, Ui, vec2};
+use eframe::egui::{self, Grid, RichText, ScrollArea, Sense, Ui, vec2};
 use openlab_core::{
     Command, MAX_CUE_OUTPUTS, MAX_DEVICE_OUTPUTS, OutputPatch, PatchId, PatchProperty, SILENCE_DB,
 };
@@ -332,15 +332,9 @@ pub fn meter(ui: &mut Ui, look: Look, peak: Option<f32>) {
     let Some(peak) = peak.filter(|p| p.is_finite() && *p > 0.0) else {
         return;
     };
-    let db = 20.0 * f64::from(peak).log10();
-    let part = ((db + 60.0) / 60.0).clamp(0.0, 1.0) as f32;
-    let colour: Color32 = if db >= -0.5 {
-        look.red
-    } else if db >= -12.0 {
-        look.yellow
-    } else {
-        look.green
-    };
+    let db = 20.0 * peak.log10();
+    let part = crate::ui::matrix::meter_fill(db);
+    let colour = crate::ui::matrix::meter_colour(&look, db);
     let mut bar = rect;
     bar.set_width(rect.width() * part);
     painter.rect_filled(bar, 2.0, colour);

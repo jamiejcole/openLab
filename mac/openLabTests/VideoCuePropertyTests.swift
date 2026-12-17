@@ -271,13 +271,13 @@ final class VideoCuePropertyTests: XCTestCase {
             XCTAssertEqual(InspectorTabs.ids(for: cue, model: model, media: silent), video)
             XCTAssertEqual(
                 InspectorTabs.ids(for: fade, model: model, media: silent),
-                ["basics", "triggers", "curve", "fadeGeometry"])
+                ["basics", "triggers", "curve", "fadeGeometry", "fadeAudioFx"])
         }
         let heard = [v: sounding(v, tracks: [stereo])]
         XCTAssertEqual(InspectorTabs.ids(for: cue, model: model, media: heard), video + ["levels", "trim"])
         XCTAssertEqual(
             InspectorTabs.ids(for: fade, model: model, media: heard),
-            ["basics", "triggers", "curve", "fadeLevels", "fadeGeometry"])
+            ["basics", "triggers", "curve", "fadeLevels", "fadeGeometry", "fadeAudioFx"])
         XCTAssertEqual(
             InspectorViewController.batchTabs(forKinds: ["video"]), ["basics", "triggers", "io", "timeLoopsBatch"])
         XCTAssertEqual(
@@ -286,6 +286,37 @@ final class VideoCuePropertyTests: XCTestCase {
         XCTAssertEqual(
             InspectorViewController.batchTabs(forKinds: ["video", "audio"], allSound: true),
             ["basics", "triggers", "timeLoopsBatch"])
+    }
+
+    /// Flow "Save, reopen, copy": an Audio cue's rate and keep-pitch setting paste onto a Video cue and back,
+    /// a Video cue with no sound and a still included; a cue with no rate stored gives 1 and pitch off.
+    func testPastePropertiesTakesTheRateAndPitchBetweenAudioAndVideoCues() throws {
+        let a: ModelID = "a"
+        let v: ModelID = "v"
+        var audioKind = TestSnapshots.audioKind("a.wav")
+        audioKind.set("rate", .double(1.5))
+        audioKind.set("preserve_pitch", .bool(true))
+        let audio = try Cue(json: TestSnapshots.cueJSON(id: a.raw, number: nil, name: "", kind: audioKind))
+        let movie = try video(v, duration: nil)
+        let media = [v: media(v, "video")]
+        func offered(_ from: Cue, _ to: Cue) -> [PasteProperty] {
+            PasteProperty.offered(from: from, to: [to], media: media).first { $0.category == .timeLoops }?.properties
+                ?? []
+        }
+        XCTAssertEqual(offered(audio, movie), [.rate, .preservePitch])
+        XCTAssertEqual(offered(movie, audio), [.rate, .preservePitch])
+        XCTAssertEqual(
+            PasteProperty.commands([.rate, .preservePitch], from: audio, to: [movie], media: media).map(\.json),
+            [
+                Command.setProperty(v, .kindFields(["rate": .double(1.5)])).json,
+                Command.setProperty(v, .kindFields(["preserve_pitch": .bool(true)])).json,
+            ])
+        XCTAssertEqual(
+            PasteProperty.commands([.rate, .preservePitch], from: movie, to: [audio], media: media).map(\.json),
+            [
+                Command.setProperty(a, .kindFields(["rate": .double(1)])).json,
+                Command.setProperty(a, .kindFields(["preserve_pitch": .bool(false)])).json,
+            ], "none stored: 1, the pitch moving with it")
     }
 
     /// Paste Properties: levels and the output patch go between Audio cues and Video cues with

@@ -179,7 +179,7 @@ pub(super) fn replan_to(
 ) -> Option<MovePlan> {
     let local = o.scale.local_rate();
     let top = edited.top(master).filter(|t| !t.is_empty())?;
-    let top = openlab_audio::rescale(&top, master.get(), local, edited.info().frames_at(local));
+    let top = openlab_audio::rescale(&top, master.get(), local, edited.frames_at(local));
     let pos = o.position(swap.max(o.start_at)).unwrap_or(o.offset);
     let played = pos.saturating_sub(o.offset);
     let at = here(&o.table, &o.cuts, o.devamp_stop, o.table_point(played))?;
@@ -194,6 +194,9 @@ pub(super) fn replan_to(
         planned: Some(Box::new(edited)),
         edited: true,
         seam,
+        speed: o.speed,
+        line: None,
+        leaves: None,
     })
 }
 
@@ -209,7 +212,7 @@ fn replan_at(
 ) -> Option<(Vec<Slice>, bool)> {
     let old = planned.and_then(|p| {
         let top = p.top(master)?;
-        let total = p.info().frames_at(local);
+        let total = p.frames_at(local);
         let top = openlab_audio::rescale(&top, master.get(), local, total);
         top.into_iter().find(|e| e.index == at.index)
     });
@@ -246,7 +249,7 @@ fn replan_rest(r: &VoiceRec, env: &Env<'_>) -> Option<MovePlan> {
     let local = *local;
     let master = env.rate;
     let top = edited.top(master).filter(|t| !t.is_empty())?;
-    let top = openlab_audio::rescale(&top, master.get(), local, edited.info().frames_at(local));
+    let top = openlab_audio::rescale(&top, master.get(), local, edited.frames_at(local));
     let at = here(rest, &[], false, 0)?;
     let (table, seam) = replan_at(&at, r.planned.as_deref(), &top, master, local)?;
     Some(MovePlan {
@@ -259,6 +262,9 @@ fn replan_rest(r: &VoiceRec, env: &Env<'_>) -> Option<MovePlan> {
         planned: Some(Box::new(edited)),
         edited: true,
         seam,
+        speed: r.speed,
+        line: r.line.clone(),
+        leaves: None,
     })
 }
 
@@ -282,6 +288,23 @@ fn edited_plan(o: &VoiceRec, env: &Env<'_>) -> Option<Planned> {
     let edited = planned.edited(&spec);
     edited.top(env.rate).filter(|t| !t.is_empty())?;
     Some(edited)
+}
+
+/// Whether `r` is loaded, not started, and its stream made at another speed than its cue now
+/// has (of the file its cue still names).
+fn loaded_at_old_speed(r: &VoiceRec, env: &Env<'_>) -> bool {
+    let Phase::Waiting {
+        prepared: Some(p),
+        start: None,
+        ..
+    } = &r.phase
+    else {
+        return false;
+    };
+    let now = cue_of(env, r.cue).and_then(|c| plan_spec(&c.kind));
+    r.speed.is_none()
+        && now.is_some_and(|s| s.speed != p.speed)
+        && cue_media(env.ws, r.cue).as_deref() == r.media.as_deref()
 }
 
 /// The sample a move of playing voice `o` following its cue's edited plan swaps on, planned for
@@ -311,9 +334,7 @@ pub(super) fn clear_of_seams(
     else {
         return swap;
     };
-    let to_end = (o.scale)
-        .master(point.saturating_add(left))
-        .saturating_sub(o.scale.master(point));
+    let to_end = o.between(point, point.saturating_add(left));
     if to_end <= crossfade {
         swap.saturating_add(to_end)
     } else {
@@ -322,9 +343,11 @@ pub(super) fn clear_of_seams(
 }
 
 /// The plan of a move of voice `o` on sample `swap`: its cue's edited plan when there is one
-/// to follow ([`replan_plan`]), else what `o` still has to play ([`move_plan`]).
+/// to follow ([`replan_plan`]), else what `o` still has to play ([`move_plan`]); at the rate a
+/// Fade cue has its run at by then.
 pub(super) fn plan_move(o: &VoiceRec, swap: SampleTime, env: &Env<'_>) -> Option<MovePlan> {
-    replan_plan(o, swap, env).or_else(|| move_plan(o, swap))
+    let plan = replan_plan(o, swap, env).or_else(|| move_plan(o, swap))?;
+    Some(plan.at_its_rate(o, swap))
 }
 
 impl Voices {
@@ -336,10 +359,10 @@ impl Voices {
             return;
         };
         let (cue, from) = (r.cue, r.plan_of());
-        let (own, kept) = r.reads();
+        let reads = r.reads();
         // Its notices would name a failure the cue does not have.
         let quiet = &mut Effects::default();
-        let Ok(made) = self.prepare(cue, from, own.as_deref(), kept.as_deref(), env, quiet) else {
+        let Ok(made) = self.prepare(cue, from, &reads, env, quiet) else {
             return;
         };
         if let Some(r) = self.recs.get_mut(&id)
@@ -380,7 +403,14 @@ impl Voices {
             let Some(r) = self.recs.get(&id) else {
                 continue;
             };
-            if !runs(r.cue, r.run) || edited_plan(r, env).is_none() {
+            if !runs(r.cue, r.run) {
+                continue;
+            }
+            if edited_plan(r, env).is_none() {
+                // A cue loaded and not started yet plays at its new rate.
+                if loaded_at_old_speed(r, env) {
+                    self.prepare_again(id, env);
+                }
                 continue;
             }
             match &r.phase {

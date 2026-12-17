@@ -744,6 +744,38 @@ extension PlayheadFlowTests {
         XCTAssertNil(wc.window?.attachedSheet)
     }
 
+    /// Flow "Save, reopen, copy" (copy): Paste Cue Properties carries an Audio cue's rate and keep-pitch
+    /// setting under Timing & Loops onto another Audio cue, one undo step; neither is offered for a Fade.
+    func testPastePropertiesCarriesTheRateAndPitchWithTheTimeProperties() async throws {
+        try await pasteWorkspace()
+        await send(.setProperty(cues[0], .kindFields(["rate": .double(1.5), "preserve_pitch": .bool(true)])))
+        await sync()
+        _ = await wc.editor.copySelection(of: [cues[0]])
+        await selectAll([cues[1]])
+        try await chooseFromEditMenu()
+        let s = try XCTUnwrap(sheet)
+        let category = try XCTUnwrap(s.categoryChecks[.timeLoops], "a Timing & Loops category")
+        category.scrollToVisible(category.bounds)  // below the categories in view
+        try userClick(category)
+        XCTAssertEqual(s.ticked, [.rate, .preservePitch])
+        try userClick(s.applyButton)
+        await assertEventually("both pasted") {
+            self.raw(self.cues[1], "kind")?["rate"]?.doubleValue == 1.5
+                && self.raw(self.cues[1], "kind")?["preserve_pitch"] == .bool(true)
+        }
+        await wc.editor.undo()
+        await assertEventually("one undo takes both back") {
+            PlaybackRate.of(self.raw(self.cues[1], "kind")?["rate"]) == 1
+                && self.raw(self.cues[1], "kind")?["preserve_pitch"] != .bool(true)
+        }
+        _ = await wc.editor.copySelection(of: [cues[0]])
+        await selectAll([fade])
+        try await chooseFromEditMenu()
+        let onFade = try XCTUnwrap(sheet)
+        XCTAssertNil(onFade.categoryChecks[.timeLoops], "a Fade has no rate of its own")
+        try userClick(onFade.cancelButton)
+    }
+
     /// QLab 5, manual p. 123: an edit made with the mouse in the list sets that cue alone.
     func testWithSeveralCuesSelectedAValueEditedByMouseInOneRowOfTheListChangesOnlyThatCue() async throws {
         try await pasteWorkspace()

@@ -974,22 +974,16 @@ fn audio_levels_crosspoints_gangs_trims_slices_and_loops_map_to_db() {
             .db,
         -4.0
     );
-    // A loop of the whole cue, without slices, loops its one slice; rate is reported.
+    // A loop of the whole cue, without slices, loops its one slice; its rate is kept.
     assert!(matches!(
         by_number(ws, "3").kind,
         CueKind::Audio {
             last_slice_play_count: PlayCount::Endless,
             end_time: None,
+            rate,
             ..
-        }
+        } if rate != 1.0
     ));
-    assert!(
-        import
-            .report
-            .notes
-            .iter()
-            .any(|n| n.number == "3" && n.kind == QlabNoteKind::Rate)
-    );
     assert!(matches!(
         by_number(ws, "4").kind,
         CueKind::Audio { last_slice_play_count: c, .. } if c == PlayCount::from_stored(2)
@@ -1436,6 +1430,50 @@ fn a_play_count_of_minus_one_imports_as_the_endless_loop() {
     assert_eq!(plays("endless"), PlayCount::Endless);
     assert_eq!(plays("three"), PlayCount::from_stored(3));
     assert_eq!(plays("odd"), PlayCount::ONCE, "no other negative is a loop");
+}
+
+#[test]
+fn a_playback_rate_preserve_pitch_and_a_rate_fade_import() {
+    let file = one_list(|a| {
+        let on = V::Bool(true);
+        vec![
+            qcue(
+                a,
+                "AudioCue",
+                "a",
+                &[("rate", V::Real(1.5)), ("doPitchShift", on)],
+            ),
+            qcue(a, "VideoCue", "v", &[("rate", V::Real(99.0))]),
+            qcue(a, "FadeCue", "f", &[("doRate", on), ("rate", V::Real(2.0))]),
+        ]
+    });
+    let import = read(&file).unwrap();
+    let kind = |q: &str| {
+        let (_, id) = import.cues.iter().find(|(c, _)| c == q).unwrap();
+        import.workspace.find_cue(*id).unwrap().kind.clone()
+    };
+    assert!(matches!(
+        kind("a"),
+        CueKind::Audio {
+            rate: 1.5,
+            preserve_pitch: true,
+            ..
+        }
+    ));
+    assert!(matches!(
+        kind("v"),
+        CueKind::Video { timing, .. } if timing.rate == 33.0 && !timing.preserve_pitch
+    ));
+    assert!(matches!(kind("f"), CueKind::Fade { rate, .. } if rate.on && rate.to == 2.0));
+    let noted: Vec<_> = (import.report.notes.iter())
+        .filter(|n| n.kind == QlabNoteKind::Rate)
+        .map(|n| n.qlab_id.clone())
+        .collect();
+    assert_eq!(
+        noted,
+        vec![Some("v".to_owned())],
+        "only the one put in range"
+    );
 }
 
 #[test]

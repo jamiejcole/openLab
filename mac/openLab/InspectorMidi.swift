@@ -743,7 +743,7 @@ extension InspectorViewController {
                 .setProperty(cue.id, .kindFields(["patch": .string(raw)])),
             ])
         else { return }
-        send(command, cue: cue.id, key: "midi.patch", revert: [], refusedAs: loc("inspector.midi.refused"))
+        send(command, cue: cue.id, key: "midiPatch", revert: [], refusedAs: loc("inspector.midi.refused"))
     }
 
     // MARK: MIDI trigger

@@ -11,6 +11,8 @@ enum PasteProperty: String, CaseIterable {
     case skipIfDisarmed
     case fadeAndStopOthers, duckOthers, secondTrigger, secondTriggerOnRelease, wallClock
     case outputPatch, stage
+    /// An Audio or Video cue's playback rate and preserve pitch, between those kinds either way.
+    case rate, preservePitch
     case levels
     case videoGeometry, fadeGeometry
     case textStyle
@@ -23,7 +25,7 @@ enum PasteProperty: String, CaseIterable {
     case networkDestination, networkMessage
 
     enum Category: String, CaseIterable {
-        case basics, triggers, io, levels, geometry, text, fade, mode, loadTime, devamp, network
+        case basics, triggers, io, timeLoops, levels, geometry, text, fade, mode, loadTime, devamp, network
 
         var titleKey: String { "paste.category.\(rawValue)" }
         var properties: [PasteProperty] { PasteProperty.allCases.filter { $0.category == self } }
@@ -36,6 +38,7 @@ enum PasteProperty: String, CaseIterable {
             return .basics
         case .fadeAndStopOthers, .duckOthers, .secondTrigger, .secondTriggerOnRelease, .wallClock: return .triggers
         case .outputPatch, .stage: return .io
+        case .rate, .preservePitch: return .timeLoops
         case .levels: return .levels
         case .videoGeometry, .fadeGeometry: return .geometry
         case .textStyle: return .text
@@ -59,6 +62,7 @@ enum PasteProperty: String, CaseIterable {
             return InspectorEdit.durationKinds.contains(from) && InspectorEdit.durationKinds.contains(to)
                 || from == "video" && to == "video"
         case .triggers: return true
+        case .timeLoops: return Self.soundKinds.contains(from) && Self.soundKinds.contains(to)
         case .io:
             if self == .stage { return pictureKinds.contains(from) && pictureKinds.contains(to) }
             return Self.soundKinds.contains(from) && Self.soundKinds.contains(to)
@@ -210,6 +214,9 @@ enum PasteProperty: String, CaseIterable {
             return [InspectorEdit.setTriggers(cue, wallClock: WallClockTrigger(json: raw["triggers"]?["wall_clock"]))]
         case .outputPatch: return set(.kindFields(["patch": kind["patch"] ?? .null]))
         case .stage: return set(.stage(kind["stage"]?.stringValue.map { ModelID($0) }))
+        // A cue with none plays at 1 and moves its pitch with the rate: that is what goes over.
+        case .rate: return set(.kindFields(["rate": .double(PlaybackRate.of(kind["rate"]))]))
+        case .preservePitch: return set(.kindFields(["preserve_pitch": .bool(kind["preserve_pitch"] == .bool(true))]))
         case .levels:
             if cue.kindType == "fade" {
                 // A Fade's patch levels go with its cue levels, for a Fade aimed at a patch.

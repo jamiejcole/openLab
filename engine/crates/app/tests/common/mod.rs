@@ -20,7 +20,7 @@ use std::time::Duration;
 use eframe::egui::{self, Event, Key, Modifiers, OutputCommand, PointerButton, Pos2, Theme};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
-use openlab_app::client::{Answer, Call, Client, ClientEvent, DocKey};
+use openlab_app::client::{Answer, Call, Client, ClientEvent, DocKey, Failure};
 use openlab_app::cues::Field;
 use openlab_app::prefs::Prefs;
 use openlab_app::processes::EngineLaunch;
@@ -203,6 +203,9 @@ pub struct Screen {
     handed: mpsc::Sender<Vec<PathBuf>>,
     /// The clipboard, as the system keeps it.
     pub clipboard: String,
+    /// Frames of device time asked for by every advance so far: a stepped engine renders only
+    /// those, so its show time must have reached them.
+    asked: u64,
 }
 
 pub struct Look {
@@ -278,6 +281,7 @@ impl Screen {
             woken,
             handed,
             clipboard: String::new(),
+            asked: 0,
         };
         screen.until("the engine answers", |s| s.h.state().client.is_connected());
         screen
@@ -400,17 +404,92 @@ impl Screen {
             self.settle();
         }
         let frames = (seconds * RATE as f64) as u64;
+        self.asked += frames;
         let client = &mut self.h.state_mut().client;
         let call = client.app_request(Request::Advance { frames });
+        let mut timed_out = false;
         self.until("device time moves", |_| match call.take() {
+            Some(Err(Failure::Timeout)) => {
+                timed_out = true;
+                true
+            }
             Some(answer) => {
                 answer.unwrap();
                 true
             }
             None => false,
         });
+        if timed_out {
+            self.slow_advance_done();
+            self.assert_device_reached_asked();
+        }
         // Runtime changes sent with the answer are behind it on their own connection.
         self.settle();
+    }
+
+    /// The app's client counts real time, and a slow machine can take it past its answer
+    /// deadline while the engine is still rendering the advance: that is the machine, not a
+    /// fault. The engine refuses a second advance until the first is done, so a zero advance it
+    /// accepts means the first has finished.
+    fn slow_advance_done(&mut self) {
+        let mut done = false;
+        let mut call: Option<Call> = None;
+        self.until("the slow advance finishes", |s| {
+            if let Some(c) = &call {
+                match c.take() {
+                    None => return false,
+                    Some(Ok(_)) => done = true,
+                    Some(Err(_)) => {}
+                }
+            }
+            if !done {
+                let frames = 0;
+                call = Some(
+                    s.h.state_mut()
+                        .client
+                        .app_request(Request::Advance { frames }),
+                );
+            }
+            done
+        });
+    }
+
+    /// The late answer to a timed-out advance is dropped by the client, so a failure of it (a
+    /// stalled disk stream answered after 30 s) would go unseen: device time, read from the
+    /// show time of a show-log record made now, must have reached every frame asked.
+    fn assert_device_reached_asked(&mut self) {
+        // A trigger is logged with the show time at that moment.
+        let hotkey = openlab_core::Hotkey {
+            key: "f19".into(),
+            modifiers: Default::default(),
+        };
+        self.h
+            .state_mut()
+            .client
+            .hotkey(&hotkey, openlab_core::protocol::HotkeyPhase::Down);
+        let call = self
+            .h
+            .state_mut()
+            .client
+            .app_request(Request::LogTail { max: Some(1) });
+        let mut shown = None;
+        self.until("the show log's newest record", |_| match call.take() {
+            Some(answer) => {
+                shown = Some(answer.unwrap());
+                true
+            }
+            None => false,
+        });
+        let time = match shown.and_then(|b| b.data) {
+            Some(ResultData::LogTail { entries, .. }) => entries.last().and_then(|e| e.show_time),
+            _ => None,
+        };
+        let reached = time.map(|t| (t * RATE as f64).round() as u64);
+        assert!(
+            reached.is_some_and(|r| r >= self.asked),
+            "the slow advance did not finish its frames: device time reached {reached:?} of {} asked",
+            self.asked
+        );
     }
 
     /// Until the engine has answered everything asked so far, and it is drawn.

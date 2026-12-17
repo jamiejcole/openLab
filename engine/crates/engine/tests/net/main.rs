@@ -9,5 +9,7 @@ mod show;
 
 mod docs;
 mod osc;
+#[cfg(windows)]
+mod relaunch;
 mod session;
 mod ws;

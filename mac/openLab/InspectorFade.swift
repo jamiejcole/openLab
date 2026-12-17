@@ -252,6 +252,8 @@ final class FadeSettingsPanel: NSObject, NSTextFieldDelegate {
         case curve(JSONValue, gesture: Int?)
         case stopTarget(Bool)
         case mode(String)
+        /// The rate fade: the box (`on`) or the rate to fade to (`to`); nil keeps what the cue has.
+        case rate(on: Bool?, to: Double?)
     }
 
     /// core's `FadeMode`, in the order of the menu.
@@ -271,6 +273,8 @@ final class FadeSettingsPanel: NSObject, NSTextFieldDelegate {
     /// The same setting on the Levels tab, above the mode pop-up, as QLab shows it on every tab of
     /// a Fade but Basics and Triggers (manual p. 199). The inspector places it.
     let levelsStopCheck = NSButton(checkboxWithTitle: loc("fade.stopTarget"), target: nil, action: nil)
+    /// And on the Audio FX tab, at the foot of its column.
+    let fxStopCheck = NSButton(checkboxWithTitle: loc("fade.stopTarget"), target: nil, action: nil)
     let risingView = FadeCurveView(rising: true)
     let fallingView = FadeCurveView(rising: false)
     /// On: an edit of either graph's points is made to the other too, mirrored.
@@ -302,6 +306,7 @@ final class FadeSettingsPanel: NSObject, NSTextFieldDelegate {
         lockButton.setAX("fade-curve-lock", label: loc("fade.curve.lock"))
         stopCheck.setAX("fade-stop-target")
         levelsStopCheck.setAX("fade-levels-stop-target")
+        fxStopCheck.setAX("fade-fx-stop-target")
         durationField.delegate = self
         intensityField.delegate = self
         durationField.widthAnchor.constraint(equalToConstant: 90).isActive = true
@@ -323,7 +328,9 @@ final class FadeSettingsPanel: NSObject, NSTextFieldDelegate {
             p.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
         }
         modePopup.action = #selector(modeChanged)
-        for c in [curvePopup as NSControl, domainPopup, stopCheck, levelsStopCheck, modePopup, resetButton] {
+        for c in [
+            curvePopup as NSControl, domainPopup, stopCheck, levelsStopCheck, fxStopCheck, modePopup, resetButton,
+        ] {
             c.target = self
         }
         curvePopup.action = #selector(curveChanged)
@@ -331,6 +338,7 @@ final class FadeSettingsPanel: NSObject, NSTextFieldDelegate {
         resetButton.action = #selector(resetClicked)
         stopCheck.action = #selector(stopChanged)
         levelsStopCheck.action = #selector(stopChanged)
+        fxStopCheck.action = #selector(stopChanged)
         risingView.setAccessibilityIdentifier("fade-curve-rising")
         fallingView.setAccessibilityIdentifier("fade-curve-falling")
         for v in [risingView, fallingView] {
@@ -364,7 +372,7 @@ final class FadeSettingsPanel: NSObject, NSTextFieldDelegate {
         domainRow.spacing = 6
         let durationRow = NSStackView(views: [label("fade.duration"), durationField])
         durationRow.spacing = 6
-        for c in [stopCheck, levelsStopCheck] {
+        for c in [stopCheck, levelsStopCheck, fxStopCheck] {
             c.controlSize = .small
             c.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
         }
@@ -417,6 +425,7 @@ final class FadeSettingsPanel: NSObject, NSTextFieldDelegate {
         let stops: NSControl.StateValue = kind["stop_target_when_done"] == .bool(true) ? .on : .off
         stopCheck.state = stops
         levelsStopCheck.state = stops
+        fxStopCheck.state = stops
         modePopup.selectItem(at: Self.modes.firstIndex(of: kind["mode"]?.stringValue ?? "") ?? 0)
         showCurve()
     }
@@ -443,7 +452,7 @@ final class FadeSettingsPanel: NSObject, NSTextFieldDelegate {
     private func applyLock() {
         for c in [
             durationField, curvePopup, domainPopup, intensityField, resetButton, stopCheck, levelsStopCheck,
-            modePopup, lockButton,
+            fxStopCheck, modePopup, lockButton,
         ]
             as [NSControl]
         {

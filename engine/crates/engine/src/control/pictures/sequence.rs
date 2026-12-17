@@ -166,9 +166,9 @@ impl DocCx<'_> {
         let opens = self.eng.opens_pictures();
         let mut members: Vec<(u64, Wait, CueId, RunId)> = Vec::new();
         for (id, l) in &self.eng.pictures.live {
-            let Some(w) = l
-                .wait
+            let Some(w) = (l.wait.as_ref())
                 .filter(|w| l.doc == doc && w.group == Some(group) && !w.paused)
+                .cloned()
             else {
                 continue;
             };
@@ -193,7 +193,7 @@ impl DocCx<'_> {
                 l.wait = None;
             }
             let on = w.at.saturating_add(shift);
-            self.play_from(cue, run, (w.at, w.offset), w.from, on, w.devamp, fx);
+            self.play_from(cue, run, w, on, fx);
         }
         self.open_sounds(group, shift, fx);
         self.send_stops(group, shift, fx);
@@ -239,7 +239,7 @@ impl DocCx<'_> {
         let pictures = &self.eng.pictures;
         let opening = (pictures.live.values())
             .filter(|l| l.doc == doc && l.stage() == Some(stage))
-            .filter_map(|l| l.wait.filter(|w| !w.paused)?.group);
+            .filter_map(|l| l.wait.as_ref().filter(|w| !w.paused)?.group);
         let ws = self.doc.model.ws();
         let probing = (pictures.held.iter())
             .filter(|h| h.doc == doc && h.start.is_some() && !h.paused)
@@ -287,7 +287,10 @@ impl DocCx<'_> {
         groups.dedup();
         for group in groups {
             let waits = (self.eng.pictures.live.values()).any(|l| {
-                l.doc == doc && l.wait.is_some_and(|w| w.group == Some(group) && !w.paused)
+                l.doc == doc
+                    && l.wait
+                        .as_ref()
+                        .is_some_and(|w| w.group == Some(group) && !w.paused)
             }) || self.probing_in(group);
             if !waits {
                 self.start_sequence_if_open(group, fx);

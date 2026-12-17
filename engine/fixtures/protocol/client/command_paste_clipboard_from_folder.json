@@ -71,7 +71,9 @@
             "crosspoints": [],
             "gangs": []
           },
-          "preload": false
+          "preload": false,
+          "rate": 1.0,
+          "preserve_pitch": false
         }
       }
     ],

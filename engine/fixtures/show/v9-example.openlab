@@ -634,7 +634,9 @@
                   -2.0
                 ]
               },
-              "preload": true
+              "preload": true,
+              "rate": 1.5,
+              "preserve_pitch": true
             }
           },
           {
@@ -784,6 +786,10 @@
                 "device_output_db": [
                   -2.0
                 ]
+              },
+              "rate": {
+                "on": true,
+                "to": 2.0
               }
             }
           },
@@ -911,7 +917,9 @@
                       "crosspoints": [],
                       "gangs": []
                     },
-                    "preload": false
+                    "preload": false,
+                    "rate": 1.0,
+                    "preserve_pitch": false
                   }
                 },
                 {
@@ -1531,6 +1539,8 @@
               ],
               "last_slice_play_count": 1,
               "hold_at_end": true,
+              "rate": 1.0,
+              "preserve_pitch": false,
               "patch": "00000000-0000-0000-0000-000000000001",
               "levels": {
                 "master_db": -3.0,
@@ -1642,6 +1652,8 @@
               "slices": [],
               "last_slice_play_count": 1,
               "hold_at_end": false,
+              "rate": 1.0,
+              "preserve_pitch": false,
               "patch": null,
               "levels": {
                 "master_db": 0.0,
@@ -1882,7 +1894,9 @@
                       "crosspoints": [],
                       "gangs": []
                     },
-                    "preload": false
+                    "preload": false,
+                    "rate": 1.0,
+                    "preserve_pitch": false
                   }
                 },
                 {
@@ -1947,7 +1961,9 @@
                       "crosspoints": [],
                       "gangs": []
                     },
-                    "preload": false
+                    "preload": false,
+                    "rate": 1.0,
+                    "preserve_pitch": false
                   }
                 }
               ]
@@ -2051,7 +2067,9 @@
                       "crosspoints": [],
                       "gangs": []
                     },
-                    "preload": false
+                    "preload": false,
+                    "rate": 1.0,
+                    "preserve_pitch": false
                   }
                 }
               ]
