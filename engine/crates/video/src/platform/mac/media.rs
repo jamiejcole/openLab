@@ -2145,6 +2145,7 @@ mod tests {
             offset: 0.4,
             action: 0.0,
             plan: vec![openlab_core::PlanPass {
+                speed: 1.0,
                 from: 0.4,
                 length: 0.8,
                 plays: 2,
@@ -2256,6 +2257,7 @@ mod tests {
         let mut m = Movie::open(&file).unwrap();
         // File 0.4 to 1.2 s once: frames 10 to 29.
         let plan = [openlab_core::PlanPass {
+            speed: 1.0,
             from: 0.4,
             length: 0.8,
             plays: 1,
@@ -2266,6 +2268,7 @@ mod tests {
                 picture: 1,
                 position: p.position,
                 left: p.left,
+                speed: p.speed,
                 next: p.next,
                 held: p.ended,
                 last: p.last,

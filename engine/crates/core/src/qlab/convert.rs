@@ -32,6 +32,7 @@ use crate::model::{
 };
 use crate::network_send::{NetworkFadeType, NetworkNumberType, NetworkSend};
 use crate::osc_access::OscAccess;
+use crate::playback_rate::FadeRate;
 use crate::stage_link::MAX_PATH_BYTES;
 use crate::validate::{
     MAX_CUE_NAME_BYTES, MAX_CUE_NOTES_BYTES, MAX_GROUP_DEPTH, MAX_NAME_SCALARS, MAX_NETWORK_ARGS,
@@ -1352,19 +1353,27 @@ impl Converter<'_, '_> {
             last_slice_play_count: last,
             levels: Box::new(levels),
             preload: false,
+            rate: self.rate(f, common, "rate")?,
+            preserve_pitch: ar.boolean(f.get("doPitchShift"))?.unwrap_or(false),
         })
+    }
+
+    /// A cue's playback rate under `key` (none: 1), within the range a cue may have.
+    fn rate(&mut self, f: &Fields<'_>, common: &Common, key: &str) -> Result<f64, QlabError> {
+        let mut rate = self.ar.number(f.get(key))?.unwrap_or(1.0);
+        if crate::playback_rate::repair_rate(&mut rate) {
+            self.note(
+                Some(common),
+                QlabNoteKind::Rate,
+                "Its playback rate was out of range and was put within it.",
+            );
+        }
+        Ok(rate)
     }
 
     /// What an Audio cue (or a Video cue's sound) has that openLab drops.
     fn audio_notes(&mut self, f: &Fields<'_>, common: &Common) -> Result<(), QlabError> {
         let ar = self.ar;
-        if ar.number(f.get("rate"))?.is_some_and(|r| r != 1.0) {
-            self.note(
-                Some(common),
-                QlabNoteKind::Rate,
-                "Its playback rate was not kept.",
-            );
-        }
         if !ar.array(f.get("effects"))?.is_empty() {
             self.note(
                 Some(common),
@@ -1650,13 +1659,10 @@ impl Converter<'_, '_> {
             orientation: Orientation::UPRIGHT,
             rotation: ar.number(f.get("rotation"))?.unwrap_or(0.0),
         };
-        if ar.boolean(f.get("doRate"))?.unwrap_or(false) {
-            self.note(
-                Some(common),
-                QlabNoteKind::Rate,
-                "Its rate fade was not kept.",
-            );
-        }
+        let rate = Box::new(FadeRate {
+            on: ar.boolean(f.get("doRate"))?.unwrap_or(false),
+            to: self.rate(f, common, "rate")?,
+        });
         Ok(CueKind::Fade {
             target: None,
             duration: time(ar.number(f.get("duration"))?),
@@ -1673,6 +1679,7 @@ impl Converter<'_, '_> {
             target_type: TargetType::Cue,
             target_patch: None,
             patch_levels: Box::new(patch_levels),
+            rate,
         })
     }
 
@@ -1928,19 +1935,18 @@ impl Converter<'_, '_> {
                 "Its video effects were not kept.",
             );
         }
-        if ar.number(f.get("rate"))?.is_some_and(|r| r != 1.0) {
-            self.note(
-                Some(common),
-                QlabNoteKind::Rate,
-                "Its playback rate was not kept.",
-            );
-        }
+        let rate = self.rate(f, common, "rate")?;
+        let mut preserve_pitch = ar.boolean(f.get("doPitchShift"))?;
         let mut sound = VideoSound::default();
         if let Some(audio) = ar.fields(f.get("audioCue").unwrap_or(Value::Null))? {
             let (patch, outputs) = self.patch_for(ar.string(audio.get("audioOutputPatchID"))?);
             sound.patch = Some(patch);
             sound.levels = self.levels(&audio, common, outputs)?;
             self.audio_notes(&audio, common)?;
+            // The switch may sit on the cue or on the sound inside it.
+            if preserve_pitch.is_none() {
+                preserve_pitch = ar.boolean(audio.get("doPitchShift"))?;
+            }
         }
         let duration = ar
             .number(f.get("duration"))?
@@ -1959,6 +1965,8 @@ impl Converter<'_, '_> {
                 slices,
                 last_slice_play_count: last,
                 hold_at_end: ar.boolean(f.get("holdLastFrame"))?.unwrap_or(false),
+                rate,
+                preserve_pitch: preserve_pitch.unwrap_or(false),
             }),
             sound: Box::new(sound),
         })

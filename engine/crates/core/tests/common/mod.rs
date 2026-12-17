@@ -95,6 +95,8 @@ pub fn audio() -> CueKind {
             output_trim_db: vec![],
         }),
         preload: false,
+        rate: 1.0,
+        preserve_pitch: false,
     }
 }
 
@@ -151,6 +153,7 @@ pub fn fade(target: u128) -> CueKind {
         geometry: Default::default(),
         path: Default::default(),
         patch_levels: Default::default(),
+        rate: Default::default(),
         target_patch: None,
         target_type: Default::default(),
     }

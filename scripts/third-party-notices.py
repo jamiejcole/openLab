@@ -26,6 +26,10 @@ TARGETS = ["aarch64-apple-darwin", "x86_64-apple-darwin"]
 # (LICENSE-MIT) and .md or .txt. Never a source file such as src/copying.rs.
 LICENCE_NAME = re.compile(r"^(licen[cs]e|copying|notice|unlicense)([-_][A-Za-z0-9_-]+)?(\.(md|txt))?$", re.I)
 TABLE = os.path.join(ROOT, "scripts", "third-party-licences")
+# Licence files of sources a crate carries inside it (a C++ library it wraps), by crate.
+BUNDLED = {
+    "signalsmith-stretch": ["signalsmith-stretch/LICENSE.txt", "signalsmith-linear/LICENSE.txt"],
+}
 NEEDS = "== Needs upstream licence text =="
 MARK = "== Crates =="
 
@@ -93,6 +97,8 @@ def generate():
         label = f"{name} {ver}"
         lines.append(f"{label} - {lic}")
         files = licence_files(p) or table_file(name)
+        # A file missing here (a new version laid out otherwise) stops the run: its notice is owed.
+        files += [os.path.join(os.path.dirname(p["manifest_path"]), f) for f in BUNDLED.get(name, [])]
         if not files and "Apache-2.0" not in (p.get("license") or ""):
             needs.append(label)
         for f in files:

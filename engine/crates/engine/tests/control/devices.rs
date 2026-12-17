@@ -853,6 +853,7 @@ fn a_cue_its_lost_device_stopped_gets_no_meter_until_it_sounds_again() {
                 geometry: Default::default(),
                 path: Default::default(),
                 patch_levels: Default::default(),
+                rate: Default::default(),
                 target_patch: None,
                 target_type: Default::default(),
             },
@@ -962,6 +963,7 @@ fn each_state_on_a_lost_device_shows_as_qlab_shows_it() {
             geometry: Default::default(),
             path: Default::default(),
             patch_levels: Default::default(),
+            rate: Default::default(),
             target_patch: None,
             target_type: Default::default(),
         },
@@ -4781,6 +4783,7 @@ fn the_same_while_the_cue_is_fading_the_fade_carries_on_on_the_new_device() {
             geometry: Default::default(),
             path: Default::default(),
             patch_levels: Default::default(),
+            rate: Default::default(),
             target_patch: None,
             target_type: Default::default(),
         },
@@ -7315,6 +7318,7 @@ fn a_patch_fade_under_way_when_its_device_goes_fails_alone_and_runs_again_once_b
             mode: Default::default(),
             geometry: Default::default(),
             path: Default::default(),
+            rate: Default::default(),
             patch_levels: Box::new(openlab_core::PatchFadeLevels {
                 master_db: Some(-20.0),
                 ..Default::default()

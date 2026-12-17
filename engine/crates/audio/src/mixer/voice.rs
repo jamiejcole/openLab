@@ -44,6 +44,18 @@ struct Deferred {
     passed: bool,
 }
 
+/// The loop going on past where a devamp left it, faded out of into the exit buffer
+/// ([`StreamLink::blend`]).
+#[derive(Clone, Copy, Debug)]
+struct Blend {
+    /// The exit buffer (its entry, the frame in it) the loop was played from.
+    from: Option<(usize, usize)>,
+    /// The ring's next frames go on with it, after what `from` holds.
+    ring: bool,
+    done: usize,
+    len: usize,
+}
+
 /// What happened at the end of a play.
 enum Step {
     /// Next play or slice (a devamp's jump included): the file position may jump.
@@ -309,6 +321,8 @@ pub(super) struct Voice {
     /// Playing the start of a loop exit's continuation from its exit buffer (see
     /// [`StreamLink`]): entry it was made for, and frames of it played.
     exit: Option<(usize, usize)>,
+    /// See [`Blend`]; only while `exit` is.
+    blend: Option<Blend>,
     fade_in: Fade,
     fade_out: Fade,
     envelope: FadeEnvelope,
@@ -425,6 +439,7 @@ impl Voice {
             glide: None,
             dezip: dezip as u64,
             exit: None,
+            blend: None,
             fade_in: Fade::NONE,
             fade_out: Fade::NONE,
             envelope: FadeEnvelope::default(),
@@ -693,6 +708,7 @@ impl Voice {
         self.glide = None;
         self.nspans = 0;
         self.exit = None;
+        self.blend = None;
         self.fade_in = s.fade_in;
         self.fade_out = s.fade_out;
         self.envelope = s.envelope;
@@ -1348,6 +1364,15 @@ impl Voice {
                     return Step::End;
                 };
                 if cut {
+                    let len = self.link().map_or(0, StreamLink::blend);
+                    // The ring goes on with the loop unless it waits for an earlier cut.
+                    let ring = self.deferred.is_none() && self.skip == 0;
+                    self.blend = (exit && len > 0).then_some(Blend {
+                        from: self.exit,
+                        ring,
+                        done: 0,
+                        len,
+                    });
                     match self.deferred.as_mut() {
                         Some(d) => d.passed = true,
                         None => self.awaiting = Some(self.pos),
@@ -1406,7 +1431,10 @@ impl Voice {
         let lay = self.lay();
         self.spans_from(self.file_pos());
         let outcome = loop {
+            // Stale ring frames are skipped once none of them is faded out of.
+            let fading = self.blend.is_some_and(|b| b.ring);
             if let Some(c) = self.awaiting
+                && !fading
                 && let Some(r) = self.link().and_then(|l| l.resumed(c))
             {
                 // Every ring frame before the continuation is stale.
@@ -1437,7 +1465,7 @@ impl Voice {
                 break ReadOutcome::Ended(FinishReason::Stopped);
             };
             let mut avail = src.slots() / ch;
-            if self.skip > 0 {
+            if self.skip > 0 && !fading {
                 let s = avail.min(usize::try_from(self.skip).unwrap_or(usize::MAX));
                 if let Ok(chunk) = src.read_chunk(s * ch) {
                     chunk.commit_all();
@@ -1451,13 +1479,14 @@ impl Voice {
             }
             if let Some((target, done)) = self.exit {
                 let n = self.read_exit(target, done, got, live, block);
+                self.fade_loop_out(got, n, block);
                 got += n;
                 self.pos += n as u64;
                 self.left -= n as u64;
                 match self.exit.as_mut() {
                     Some(e) if n > 0 => e.1 += n,
                     // Exhausted (or missing): the ring has the rest.
-                    _ => self.exit = None,
+                    _ => (self.exit, self.blend) = (None, None),
                 }
                 if self.left == 0 {
                     match self.boundary(t0 + got as u64, outbox) {
@@ -1542,6 +1571,62 @@ impl Voice {
         };
         deinterleave(src, &[], ch, input, block, got);
         n
+    }
+
+    /// Crossfades the `n` frames just read from an exit buffer, at frame `got` of `input`, from
+    /// the loop they left, while that is to be done ([`Blend`]).
+    fn fade_loop_out(&mut self, got: usize, n: usize, block: usize) {
+        let ch = self.channels;
+        let Voice {
+            start,
+            input,
+            blend,
+            ring_pos,
+            ..
+        } = self;
+        let (Some(b), Some(start)) = (blend.as_mut(), start.as_mut()) else {
+            return;
+        };
+        let want = n.min(b.len.saturating_sub(b.done));
+        let (first, len) = (b.done, b.len);
+        let mut mix = |j: usize, frames: &[f32]| {
+            for (k, frame) in frames.chunks_exact(ch).enumerate() {
+                let at = (first + j + k + 1) as f32 / (len + 1) as f32;
+                let (new, old) = (at * std::f32::consts::FRAC_PI_2).sin_cos();
+                for (c, x) in frame.iter().enumerate() {
+                    if let Some(y) = input.get_mut(c * block + got + j + k) {
+                        *y = *y * new + x * old;
+                    }
+                }
+            }
+        };
+        let mut m = 0;
+        if let Some((target, at)) = b.from {
+            let exit = start.link.as_deref().and_then(|l| l.exit(target));
+            let left = exit.map_or(0, |e| e.frames.saturating_sub(at));
+            let n = left.min(want);
+            if let Some(x) = exit.and_then(|e| e.samples.get(at * ch..(at + n) * ch)) {
+                mix(0, x);
+                m = n;
+            }
+            b.from = (left > n).then_some((target, at + n));
+        }
+        if m < want && b.ring {
+            let n = (want - m).min(start.source.slots() / ch);
+            if let Ok(chunk) = start.source.read_chunk(n * ch) {
+                // A ring of whole frames: each part holds whole frames too.
+                let (x, y) = chunk.as_slices();
+                mix(m, x);
+                mix(m + x.len() / ch, y);
+                chunk.commit_all();
+                *ring_pos += n as u64;
+                m += n;
+            }
+        }
+        b.done += m;
+        if m < want || b.done >= b.len {
+            *blend = None;
+        }
     }
 
     /// Multiplies the integrated fade envelope into `gain` for the `got` frames read from `pos0`

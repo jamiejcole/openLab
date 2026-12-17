@@ -178,6 +178,7 @@ fn a_64_channel_file_streams_into_a_64_output_mixer_with_exact_seeks() {
                 media: Media::Path(path),
                 info,
                 seeking: Seeking::Direct,
+                speed: openlab_audio::Speed::ONE,
                 slices: slices.clone(),
             })
             .unwrap();

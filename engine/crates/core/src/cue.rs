@@ -9,6 +9,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::media_path::file_name;
 use crate::model::{CueId, NetworkPatchId, PatchId, StageId};
+use crate::playback_rate::FadeRate;
 use crate::timecode::TimecodeRate;
 use crate::video_geometry::VideoGeometry;
 use crate::video_sound::VideoSound;
@@ -967,6 +968,15 @@ pub enum CueKind {
         levels: Box<CueLevels>,
         /// Decode the whole file into memory when loaded (AUD-05).
         preload: bool,
+        /// How fast the file plays (AUD-13), [`MIN_PLAYBACK_RATE`](crate::MIN_PLAYBACK_RATE) to
+        /// [`MAX_PLAYBACK_RATE`](crate::MAX_PLAYBACK_RATE). The trims, markers and fades stay in
+        /// the file's time. Absent in a file: 1.
+        #[serde(default = "crate::playback_rate::one")]
+        rate: f64,
+        /// The pitch stays as recorded at any rate; off, it follows the rate. Absent in a file:
+        /// off.
+        #[serde(default)]
+        preserve_pitch: bool,
     },
     /// Fades a target's levels (CT-10).
     Fade {
@@ -998,6 +1008,9 @@ pub enum CueKind {
         /// The levels it moves a patch target to.
         #[serde(default, skip_serializing_if = "PatchFadeLevels::is_empty")]
         patch_levels: Box<PatchFadeLevels>,
+        /// What it does to an Audio or Video target's playback rate. Absent in a file: nothing.
+        #[serde(default, skip_serializing_if = "FadeRate::is_default")]
+        rate: Box<FadeRate>,
     },
     Group {
         mode: GroupMode,

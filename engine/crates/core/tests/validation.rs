@@ -1041,6 +1041,7 @@ fn routing_beyond_128_outputs_or_64_channels_is_dropped() {
         geometry: Default::default(),
         path: Default::default(),
         patch_levels: Default::default(),
+        rate: Default::default(),
         target_patch: None,
         target_type: Default::default(),
     };
@@ -1167,6 +1168,7 @@ fn repeated_crosspoints_and_gang_members_are_removed() {
         geometry: Default::default(),
         path: Default::default(),
         patch_levels: Default::default(),
+        rate: Default::default(),
         target_patch: None,
         target_type: Default::default(),
     };
@@ -2258,6 +2260,59 @@ fn a_bad_fade_curve_in_a_file_loads_as_a_warning_with_the_default_curve() {
         load_show(&doc.to_string()).unwrap().warnings,
         vec![warning(2, IssueKind::InvalidValue { field: "curve" })]
     );
+}
+
+/// A rate out of range in a file is put at the nearest end of the range, with a warning, on
+/// every kind that has one.
+#[test]
+fn a_rate_out_of_range_in_a_file_is_clamped_with_a_warning() {
+    let ws = workspace(vec![
+        sound(1),
+        cue(2, common::video()),
+        cue(3, common::fade(1)),
+    ]);
+    let mut doc: serde_json::Value = serde_json::from_str(&show_text(&ws)).unwrap();
+    for (n, rate) in [(0, 0.001), (1, 1e9), (2, -4.0)] {
+        let kind = doc
+            .pointer_mut(&format!("/workspace/cue_lists/0/cues/{n}/kind"))
+            .unwrap();
+        kind["rate"] = match n {
+            2 => serde_json::json!({"on": true, "to": rate}),
+            _ => serde_json::json!(rate),
+        };
+    }
+    let loaded = load_show(&doc.to_string()).unwrap();
+    let field = |field| IssueKind::InvalidValue { field };
+    assert_eq!(
+        loaded.warnings,
+        vec![
+            warning(1, field("rate")),
+            warning(2, field("rate")),
+            warning(3, field("rate.to")),
+        ]
+    );
+    let kind = |n| &loaded.workspace.find_cue(cue_id(n)).unwrap().kind;
+    assert!(matches!(
+        kind(1),
+        CueKind::Audio {
+            rate: 0.03,
+            preserve_pitch: false,
+            ..
+        }
+    ));
+    assert!(matches!(kind(2), CueKind::Video { timing, .. } if timing.rate == 33.0));
+    assert!(matches!(kind(3), CueKind::Fade { rate, .. } if rate.on && rate.to == 0.03));
+    // Absent, as in a file from before rates: 1, the pitch following, no warning.
+    for n in 0..3 {
+        let kind = doc
+            .pointer_mut(&format!("/workspace/cue_lists/0/cues/{n}/kind"))
+            .unwrap();
+        kind.as_object_mut().unwrap().remove("rate");
+        kind.as_object_mut().unwrap().remove("preserve_pitch");
+    }
+    let loaded = load_show(&doc.to_string()).unwrap();
+    assert_eq!(loaded.warnings, vec![]);
+    assert_eq!(loaded.workspace, ws);
 }
 
 #[test]

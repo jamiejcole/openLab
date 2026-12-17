@@ -4794,6 +4794,71 @@ fn sound_is(s: &OfflineShow, at: u64, want: f64, what: &str) {
     );
 }
 
+/// Flow "Video cues: picture and sound together at the rate": at 2 and at 0.5 both are at the same
+/// place in the file, the length told and the cue's end are the range's over the rate, a pause
+/// holds the frame and both resume from it, and hold at end stands on the last frame.
+#[test]
+fn a_video_cue_at_a_rate_keeps_picture_and_sound_together_to_its_end() {
+    let dir = tempfile::tempdir().unwrap();
+    let movie = sound_movie!(dir.path(), "clip.mov", (100, 25), "pcm:2:48000");
+    for rate in [2.0, 0.5] {
+        let cue = |n, hold| {
+            timed_sounding_cue(n, &movie, |t| {
+                (t.start_time, t.end_time) = (0.4, Some(2.8));
+                (t.rate, t.hold_at_end) = (rate, hold);
+            })
+        };
+        let mut s = video_show(vec![cue(1, false), cue(2, true)]);
+        let long = 2.4 / rate;
+        assert_eq!(told_lengths(&s, 1), (Some(long), Some(long)));
+        let at = start(&mut s, 1);
+        // `played` seconds into the action: the sound there, the picture within a frame of it
+        // (a block of the engine's is `rate` blocks of the file).
+        let together = |s: &mut OfflineShow, played: f64, what: &str| {
+            let what = format!("rate {rate}, {what}");
+            let heard = s.rendered() - 1;
+            let sound = sound_at(s, heard).unwrap_or_else(|| panic!("{what}: silence"));
+            let ahead = (s.now() - heard) as f64 / f64::from(RATE) * rate;
+            let want = 0.4 + played * rate - ahead;
+            assert!((sound - want).abs() < 0.01, "{what}: {sound} s, not {want}");
+            let frame = on_stage(s, &what);
+            let apart = sound + ahead - f64::from(frame) / 25.0;
+            assert!((-0.005..0.045).contains(&apart), "{what}: {apart} s apart");
+        };
+        run_to(&mut s, at + samples(long / 4.0));
+        let played = (s.now() - at) as f64 / f64::from(RATE);
+        together(&mut s, played, "playing");
+        s.transport(TransportAction::Pause { cue: id(1) });
+        let paused = s.now();
+        s.run(samples(0.5));
+        let held = on_stage(&mut s, "the frame held");
+        let want = frame_at(0.4 + (paused - at) as f64 / f64::from(RATE) * rate);
+        assert!(held.abs_diff(want) <= 1, "{held} held, not {want}");
+        s.transport(TransportAction::Resume { cue: id(1) });
+        let resumed = s.now();
+        run_to(&mut s, resumed + samples(long / 3.0));
+        let played = (s.now() - at - (resumed - paused)) as f64 / f64::from(RATE);
+        together(&mut s, played, "resumed");
+        let end = at + samples(long) + (resumed - paused);
+        run_to(&mut s, end - samples(0.05));
+        expect_state(&s, 1, CueState::Running, "before its end");
+        run_to(&mut s, end + 2 * BLOCK);
+        expect_state(&s, 1, CueState::Idle, "at its end");
+        assert_eq!(shown(&mut s), None);
+
+        let at = start(&mut s, 2);
+        run_to(&mut s, at + samples(long + 1.0));
+        expect_state(&s, 2, CueState::Running, "held at its end");
+        assert_eq!(
+            shown(&mut s),
+            Some(69),
+            "the last frame before the end trim"
+        );
+        assert!(silent(&s, at + samples(long) + 2, s.rendered()));
+        assert_eq!(s.stalls(), 0);
+    }
+}
+
 /// Flow: the re-opened movie fails again → only that cue breaks with its notice; other cues on
 /// the stage and the sound keep playing. Cue 2's movie fails at 1 s and, opened again, at the
 /// next frame drawn; cue 1, a movie with sound on the same stage, is seen and heard throughout.
@@ -7511,6 +7576,7 @@ fn a_fade_cue_fades_a_video_cues_sound() {
                 geometry: Default::default(),
                 path: Default::default(),
                 patch_levels: Default::default(),
+                rate: Default::default(),
                 target_patch: None,
                 target_type: Default::default(),
             },
@@ -9995,6 +10061,7 @@ fn picture_fade(
             geometry: Box::new(geometry),
             path: Default::default(),
             patch_levels: Default::default(),
+            rate: Default::default(),
             target_patch: None,
             target_type: Default::default(),
         },

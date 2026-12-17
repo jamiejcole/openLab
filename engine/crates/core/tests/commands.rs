@@ -3644,6 +3644,72 @@ fn a_built_in_fade_shape_it_may_not_hold_is_refused_by_an_edit_an_add_and_a_past
     }
 }
 
+/// "A bad rate is refused": a typed rate beyond the range is held at its end, one that is not
+/// above 0 or no number is refused and the old one stays, on an Audio, a Video and a Fade cue.
+/// A whole cue with a bad rate is refused on every path that makes one. Undo brings the rate
+/// and the pitch switch back together.
+#[test]
+fn a_rate_is_held_to_its_range_when_typed_and_refused_when_it_is_no_rate() {
+    let mut ws = workspace(vec![
+        cue(1, audio()),
+        cue(2, common::video()),
+        cue(3, fade(1)),
+    ]);
+    let rate = |ws: &Workspace, n| match &ws.find_cue(cue_id(n)).unwrap().kind {
+        CueKind::Audio { rate, .. } => *rate,
+        CueKind::Video { timing, .. } => timing.rate,
+        CueKind::Fade { rate, .. } => rate.to,
+        other => panic!("{other:?}"),
+    };
+    let edit = |n, v: serde_json::Value| {
+        let v = if n == 3 {
+            serde_json::json!({ "to": v })
+        } else {
+            v
+        };
+        set(n, fields(serde_json::json!({ "rate": v })))
+    };
+    for n in 1..=3 {
+        for (typed, held) in [(1.5, 1.5), (0.001, 0.03), (500.0, 33.0)] {
+            round_trip(&mut ws, edit(n, serde_json::json!(typed)));
+            assert_eq!(rate(&ws, n), held, "cue {n}");
+        }
+        for bad in [
+            serde_json::json!(0),
+            serde_json::json!(-1.0),
+            serde_json::json!("fast"),
+            serde_json::Value::Null,
+        ] {
+            refused(&mut ws, edit(n, bad));
+            assert_eq!(rate(&ws, n), 33.0, "cue {n}");
+        }
+    }
+    round_trip(
+        &mut ws,
+        set(
+            1,
+            fields(serde_json::json!({ "rate": 2, "preserve_pitch": true })),
+        ),
+    );
+    let CueKind::Fade { rate, .. } = &ws.find_cue(cue_id(3)).unwrap().kind else {
+        panic!("not a fade");
+    };
+    assert!(!rate.on, "a typed rate does not tick the fade");
+    let mut bad = audio();
+    if let CueKind::Audio { rate, .. } = &mut bad {
+        *rate = 34.0;
+    }
+    refused(&mut ws, set(1, CueProperty::Kind { value: bad.clone() }));
+    refused(&mut ws, add(pos(None, 1), cue(9, bad.clone())));
+    refused(
+        &mut ws,
+        Command::Paste {
+            at: pos(None, 1),
+            cues: vec![cue(9, bad)],
+        },
+    );
+}
+
 /// What the inspector's target-type pop-up, Option-T and the patch menu send (CT-10, CT-15):
 /// a Fade and a Reset are aimed at a patch and back by their kind fields, in one transaction
 /// undone in one step; the cue target is kept meanwhile. A type the format does not have, or

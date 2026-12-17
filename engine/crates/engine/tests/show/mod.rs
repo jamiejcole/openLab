@@ -120,6 +120,8 @@ pub fn audio(n: u128, path: &Path, out: u32) -> Cue {
                 output_trim_db: vec![],
             }),
             preload: false,
+            rate: 1.0,
+            preserve_pitch: false,
         },
     )
 }

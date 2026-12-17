@@ -1,0 +1,15 @@
+{
+  "type": "command",
+  "id": 3,
+  "command": {
+    "type": "set_cue_property",
+    "id": "00000000-0000-0000-0000-00000000000a",
+    "property": {
+      "type": "kind_fields",
+      "value": {
+        "preserve_pitch": true,
+        "rate": 1.5
+      }
+    }
+  }
+}

@@ -165,7 +165,7 @@ impl Voices {
         if r.file.is_some() {
             self.close_seek_gate(cue, env);
         }
-        match self.prepare(cue, from, None, None, env, fx) {
+        match self.prepare(cue, from, &Reads::default(), env, fx) {
             Ok(made) => {
                 if let Some(r) = self.recs.get_mut(&id)
                     && let Phase::Waiting { prepared, .. } = &mut r.phase
@@ -238,6 +238,10 @@ impl Voices {
         let cue_file = cue_media(env.ws, cue);
         let (mut media, mut source, mut keeps_plan) = (cue_file.clone(), None, false);
         let mut fades = None;
+        let mut speed = match to {
+            SeekTo::Plan { speed, .. } => Some(speed),
+            SeekTo::File(_) => None,
+        };
         if let Some(&old) = self.by_run.get(&from) {
             let stop_at = self.stop_date(old, at, env.floor);
             let mut drop_old = false;
@@ -247,9 +251,14 @@ impl Voices {
                 // in and not started yet plays none of the fade-in.
                 fades = match &r.fades {
                     Some(f) => Some(f.clone()),
-                    None if !r.moved && r.shown != 0 => Fades::of(env, cue, false).map(Box::new),
+                    None if !r.moved && r.shown != 0 => {
+                        let speed = r.speed_now().unwrap_or(Speed::ONE);
+                        Fades::of(env, cue, false, speed).map(Box::new)
+                    }
                     None => None,
                 };
+                // A run keeps the speed it started at.
+                speed = speed.or_else(|| r.speed_now());
                 // A table handed on (a Video cue's seek) is the old voice's plan going on; one
                 // planned at a point of the file is planned from the cue when it is prepared.
                 if handed_on && planned.is_none() {
@@ -343,6 +352,7 @@ impl Voices {
                 swap_limit: hand_over.unwrap_or(0),
                 gave_up: if hand_over.is_some() { gave_up } else { 0 },
                 fades,
+                speed,
                 ..rec(cue, run, preview)
             },
         );
@@ -465,6 +475,7 @@ impl Voices {
         // started with.
         let (media, source) = (r.media.clone(), r.source.clone());
         let fades = r.fades.clone();
+        let speed = r.speed_now();
         // A move following its cue's edited plan plays that plan.
         let replanning = plan.edited;
         let planned = plan.planned.take();
@@ -535,6 +546,7 @@ impl Voices {
                 source,
                 planned,
                 fades,
+                speed,
                 ..rec(cue, run, false)
             },
         );
@@ -572,16 +584,9 @@ impl Voices {
             // A failure is reported when it resumes (`try_start` prepares again then).
             let cue = r.cue;
             let from = r.plan_of();
-            let (own, kept) = r.reads();
+            let reads = r.reads();
             self.close_seek_gate(cue, env);
-            let made = self.prepare(
-                cue,
-                from,
-                own.as_deref(),
-                kept.as_deref(),
-                env,
-                &mut Effects::default(),
-            );
+            let made = self.prepare(cue, from, &reads, env, &mut Effects::default());
             if let (Ok(made), Some(r)) = (made, self.recs.get_mut(&id))
                 && let Phase::Waiting { prepared, .. } = &mut r.phase
             {
@@ -755,7 +760,7 @@ impl Voices {
         let Some(r) = self.recs.get(&id) else { return };
         let (cue, run, offset) = (r.cue, r.run, r.offset);
         let from = r.plan_of();
-        let (own, kept) = r.reads();
+        let reads = r.reads();
         let Phase::Waiting {
             prepared,
             start: Some(start),
@@ -774,7 +779,7 @@ impl Voices {
                 }
                 self.close_seek_gate(cue, env);
             }
-            match self.prepare(cue, from, own.as_deref(), kept.as_deref(), env, fx) {
+            match self.prepare(cue, from, &reads, env, fx) {
                 Ok(made) => {
                     if let Some(r) = self.recs.get_mut(&id)
                         && let Phase::Waiting { prepared, .. } = &mut r.phase
@@ -785,7 +790,7 @@ impl Voices {
                         }
                         // The file read now, which a relink since the record was made may
                         // have changed: a failure probes this one. A move reads its voice's.
-                        if own.is_none() {
+                        if reads.own.is_none() {
                             r.media = cue_media(env.ws, cue);
                         }
                     }
@@ -915,6 +920,7 @@ impl Voices {
             stream: prepared,
             total,
             scale,
+            speed,
             planned,
             source,
         } = ready;
@@ -937,7 +943,7 @@ impl Voices {
         let first = table.first().map_or(0, |s| scale.master(s.start));
         let fades = match r.fades.as_deref() {
             Some(f) => Some(*f),
-            None => Fades::of(env, cue, r.moved || r.shown == 0),
+            None => Fades::of(env, cue, r.moved || r.shown == 0, speed),
         };
         let replaces = r.replaces.take();
         r.moved_from = None;
@@ -972,6 +978,7 @@ impl Voices {
                 r.total = total;
                 r.table = table;
                 r.scale = scale;
+                r.speed = Some(speed);
                 if planned.is_some() {
                     r.planned = planned;
                 }

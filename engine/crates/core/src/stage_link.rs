@@ -30,7 +30,7 @@ use crate::video_warp::{
 };
 
 /// The link version both ends speak; a stage host answering another version is not used.
-pub const LINK_VERSION: u32 = 22;
+pub const LINK_VERSION: u32 = 23;
 /// Longest line either end accepts, newline excluded: enough for a `stages` set of
 /// [`MAX_LINK_STAGES`] stages of [`MAX_REGIONS`] regions each whose monitor titles are all
 /// [`MAX_TEXT_BYTES`] long, and [`MAX_LINK_ROUTES`] routes whose display ids and guide names are
@@ -1990,6 +1990,7 @@ mod tests {
             from,
             length,
             plays,
+            speed: 1.0,
         };
         let good = play(vec![pass(1.0, 2.0, 0), pass(3.0, 1.0, 1)], 0.25, None);
         let line = encode(&good).unwrap();

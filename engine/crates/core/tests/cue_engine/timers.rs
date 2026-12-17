@@ -262,6 +262,7 @@ fn a_cue_with_static_problems_keeps_its_waits_but_shows_no_action() {
             geometry: Default::default(),
             path: Default::default(),
             patch_levels: Default::default(),
+            rate: Default::default(),
             target_patch: None,
             target_type: Default::default(),
         },

@@ -2559,6 +2559,7 @@ async fn an_osc_client_sets_and_reads_a_duration_by_number() {
         geometry: Default::default(),
         path: Default::default(),
         patch_levels: Default::default(),
+        rate: Default::default(),
         target_patch: None,
         target_type: Default::default(),
     };
@@ -4423,6 +4424,7 @@ async fn an_osc_client_sets_and_reads_a_fades_path_smoothing() {
         geometry: Default::default(),
         path: Default::default(),
         patch_levels: Default::default(),
+        rate: Default::default(),
         target_patch: None,
         target_type: Default::default(),
     };

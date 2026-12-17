@@ -569,6 +569,7 @@ fn prepare(
             media,
             info,
             seeking: Seeking::Direct,
+            speed: openlab_audio::Speed::ONE,
             slices,
         })
         .unwrap();

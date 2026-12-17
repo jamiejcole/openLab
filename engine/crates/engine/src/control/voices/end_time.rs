@@ -20,6 +20,8 @@ pub struct Planned {
     slices: Vec<SliceMarker>,
     last: PlayCount,
     info: openlab_audio::MediaInfo,
+    /// The speed it plays at: a rate edited since is for the cue's next start.
+    speed: Speed,
     /// An end edited since dropped entries a stream may already have written: the last entry
     /// can no longer grow.
     sealed: bool,
@@ -33,6 +35,7 @@ impl Planned {
             slices: spec.slices.to_vec(),
             last: spec.last_slice_play_count,
             info,
+            speed: spec.speed,
             sealed: false,
         }
     }
@@ -50,6 +53,7 @@ impl Planned {
             end_time: end,
             slices: &self.slices,
             last_slice_play_count: self.last,
+            speed: self.speed,
         };
         cue_slices(&spec, &self.info, rate, 0).ok()?.last().copied()
     }
@@ -57,20 +61,21 @@ impl Planned {
     /// `last` (planned at `from`) in frames at `to`, inside the file, as a table planned at
     /// `from` is rescaled for a voice at `to`.
     pub fn at_rate(&self, last: Slice, from: u32, to: u32) -> Option<Slice> {
-        openlab_audio::rescale(&[last], from, to, self.info.frames_at(to))
+        openlab_audio::rescale(&[last], from, to, self.frames_at(to))
             .first()
             .copied()
     }
 
     /// Whether `spec` cuts the file into the slices this was planned with and plays them as
-    /// this did (the trims are not compared: an end time edited is followed on its own, and a
-    /// start time edited is heard from the next start).
+    /// this did (the trims and the speed are not compared: an end time edited is followed on
+    /// its own, and a start time or a rate edited is heard from the next start).
     pub fn same_slices(&self, spec: &PlanSpec<'_>) -> bool {
         self.slices == spec.slices && self.last == spec.last_slice_play_count
     }
 
     /// What a table re-planned from `spec` (the cue's slices and counts, and its end time,
-    /// edited while it plays) is planned from: the start time this was planned with stays.
+    /// edited while it plays) is planned from: the start time and the speed this was planned
+    /// with stay.
     pub fn edited(&self, spec: &PlanSpec<'_>) -> Planned {
         Planned {
             start_time: self.start_time,
@@ -78,6 +83,7 @@ impl Planned {
             slices: spec.slices.to_vec(),
             last: spec.last_slice_play_count,
             info: self.info,
+            speed: self.speed,
             sealed: false,
         }
     }
@@ -94,12 +100,13 @@ impl Planned {
             end_time: self.end_time,
             slices: &self.slices,
             last_slice_play_count: self.last,
+            speed: self.speed,
         }
     }
 
-    /// The probe the table was planned against.
-    pub fn info(&self) -> &openlab_audio::MediaInfo {
-        &self.info
+    /// The file's length at its speed, in frames at `rate`: what its table's entries lie in.
+    pub fn frames_at(&self, rate: u32) -> u64 {
+        self.info.frames_at_speed(rate, self.speed)
     }
 
     /// Whether a table planned from this may grow its last entry.

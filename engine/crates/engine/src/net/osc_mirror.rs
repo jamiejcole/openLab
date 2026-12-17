@@ -1586,6 +1586,8 @@ mod tests {
                 output_trim_db: vec![],
             }),
             preload: false,
+            rate: 1.0,
+            preserve_pitch: false,
         };
         let base = mirror(2);
         let mut workspace = base.workspace.clone();

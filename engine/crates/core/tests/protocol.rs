@@ -997,6 +997,33 @@ fn fixtures() -> Vec<(String, Sample)> {
             coalesce: Some("fade_shape:10:2".into()),
         }),
     );
+    // An Audio or Video cue's playback rate and pitch switch, and a Fade cue's "fade rate to".
+    for (name, cue, fields) in [
+        (
+            "command_set_playback_rate",
+            10,
+            serde_json::json!({ "rate": 1.5, "preserve_pitch": true }),
+        ),
+        (
+            "command_set_fade_rate",
+            11,
+            serde_json::json!({ "rate": { "on": true, "to": 2.0 } }),
+        ),
+    ] {
+        add(
+            name,
+            client(ClientMessage::Command {
+                id: rid(3),
+                command: Box::new(Command::SetCueProperty {
+                    id: cue_id(cue),
+                    property: CueProperty::KindFields {
+                        value: fields.as_object().cloned().unwrap_or_default(),
+                    },
+                }),
+                coalesce: None,
+            }),
+        );
+    }
     // An Audio cue's file alone, and a raw clipboard to paste.
     add(
         "command_set_cue_media",

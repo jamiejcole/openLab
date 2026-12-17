@@ -338,6 +338,7 @@ fn a_40_ms_slice_is_refused_and_a_50_ms_loop_plays() {
             ],
             0,
             rate,
+            openlab_audio::Speed::ONE,
         );
         assert!(plan.is_ok(), "{rate} Hz: {plan:?}");
     }

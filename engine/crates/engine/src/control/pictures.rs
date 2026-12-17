@@ -47,7 +47,7 @@ use openlab_core::stage_link::{PACE_MOST_DRIFT, PACE_SLACK, TextPicture, ToStage
 use openlab_core::video_probe::ProbeReport;
 
 use super::media::Probe;
-use openlab_audio::{MediaInfo, Plays as Passes, Slice, VoiceId, total_frames};
+use openlab_audio::{MediaInfo, Plays as Passes, Slice, Speed, VoiceId, total_frames};
 use openlab_core::{
     Action, BrokenReason, CueId, CueKind, CueState, FileFades, Input, LevelParam, MAX_PLAN_PASSES,
     PREVIEW_RUN_BASE, PictureFades, PictureParam, PictureRamp, PlanPass, RampCurve, RunId,
@@ -219,6 +219,8 @@ struct RunPlan {
     late: i64,
     followed: i64,
     passes: Vec<PlanPass>,
+    /// The speed its movie plays at: the tables count played frames.
+    speed: Speed,
     /// The fades its last play was sent with.
     fades: PictureFades,
     /// The last devamp of it: its stop, and the sample it leaves the loop on. Pending until
@@ -416,6 +418,11 @@ fn movie_table(
     Ok((top, total))
 }
 
+/// The speed a movie plays at.
+fn speed_of(timing: &VideoTiming) -> Speed {
+    Speed::new(timing.rate, timing.preserve_pitch)
+}
+
 /// What a movie's plan is planned from.
 fn movie_spec(timing: &VideoTiming) -> PlanSpec<'_> {
     PlanSpec {
@@ -423,16 +430,18 @@ fn movie_spec(timing: &VideoTiming) -> PlanSpec<'_> {
         end_time: timing.end_time,
         slices: &timing.slices,
         last_slice_play_count: timing.last_slice_play_count,
+        speed: speed_of(timing),
     }
 }
 
-/// The passes the stage host follows for `table`.
-fn passes(table: &[Slice], rate: u32) -> Vec<PlanPass> {
+/// The passes the stage host follows for `table`, whose movie plays at `speed`.
+fn passes(table: &[Slice], speed: Speed, rate: u32) -> Vec<PlanPass> {
     table
         .iter()
         .map(|s| PlanPass {
-            from: seconds(s.start, rate),
-            length: seconds(s.frames, rate),
+            from: speed.in_file(seconds(s.start, rate)),
+            length: speed.in_file(seconds(s.frames, rate)),
+            speed: speed.rate(),
             plays: match s.plays {
                 Passes::Times(n) => n,
                 Passes::Infinite => 0,
@@ -460,10 +469,10 @@ fn action_at(passes: &[PlanPass], at: f64) -> f64 {
             return elapsed;
         }
         if at < p.from + p.length || p.plays == 0 {
-            return elapsed + (at - p.from).clamp(0.0, p.length);
+            return elapsed + (at - p.from).clamp(0.0, p.length) / p.speed;
         }
-        end_trim = elapsed + p.length;
-        elapsed += p.length * f64::from(p.plays);
+        end_trim = elapsed + p.lasts();
+        elapsed += p.lasts() * f64::from(p.plays);
     }
     end_trim
 }
@@ -1099,15 +1108,16 @@ fn plus_late(x: SampleTime, late: i64) -> SampleTime {
     }
 }
 
-/// A movie's `fades` once it plays `table` (file frames at `rate`): its action ends with the
+/// A movie's `fades` once it plays `table` (frames at `rate`, its file at `speed`): its action ends with the
 /// table, and its fade out falls to the end of the table's last entry in the file (the end
 /// time, or where a moved end put it). Where its fades lie never depends on how often a slice
 /// plays, so a loop or a slice played again replays them, as its sound does.
-fn fades_for(fades: &PictureFades, table: &[Slice], rate: u32) -> PictureFades {
+fn fades_for(fades: &PictureFades, table: &[Slice], speed: Speed, rate: u32) -> PictureFades {
     let end = total_frames(table).map(|t| seconds(t, rate).min(openlab_core::MAX_TIME));
     let to = table
         .last()
-        .map(|s| seconds(s.start.saturating_add(s.frames), rate).min(openlab_core::MAX_TIME));
+        .map(|s| speed.in_file(seconds(s.start.saturating_add(s.frames), rate)))
+        .map(|t| t.min(openlab_core::MAX_TIME));
     PictureFades {
         end,
         file: fades.file.map(|f| FileFades {
@@ -1594,7 +1604,10 @@ impl DocCx<'_> {
         }
         let (info, timing) = self.plays(cue).ok()?.movie?;
         let (top, _) = movie_table(&info, &timing, self.eng.rate).ok()?;
-        Some(action_at(&passes(&top, self.eng.rate.get()), file.max(0.0)))
+        Some(action_at(
+            &passes(&top, speed_of(&timing), self.eng.rate.get()),
+            file.max(0.0),
+        ))
     }
 
     /// A Video cue's run moved to `position` samples into its action (`Action::SeekVoice`) and
@@ -1671,15 +1684,16 @@ impl DocCx<'_> {
                 } else {
                     (p.table.as_slice(), p.into)
                 };
-                rest_of_table(table, &[], false, into)
-            })
-            .unwrap_or_default();
+                Some((rest_of_table(table, &[], false, into)?, p.speed))
+            });
+        let (rest, speed) = rest.unwrap_or((Vec::new(), Speed::ONE));
         let to = SeekTo::Plan {
             table: rest,
             rate,
             offset: position,
             paused,
             planned: None,
+            speed,
             hand_over: None,
         };
         self.sound_seek(cue, (run, from), at, to, fx);
@@ -2043,7 +2057,7 @@ impl DocCx<'_> {
         let at_file = match &plays.movie {
             Some((file, timing)) => {
                 let (top, _) = movie_table(file, timing, self.eng.rate).map_err(Refused::Failed)?;
-                position_in(&passes(&top, rate), seconds(offset, rate))
+                position_in(&passes(&top, speed_of(timing), rate), seconds(offset, rate))
             }
             None => seconds(offset, rate),
         };
@@ -2295,12 +2309,14 @@ impl DocCx<'_> {
                 };
                 // A resume keeps a devamp already carried out; one still pending is dropped,
                 // for the cue engine to ask again.
-                let (top, late, followed, planned) = match kept {
+                let (top, late, followed, planned, speed) = match kept {
                     Some(p) => (
                         p.settled(less_late(offset, p.late)).to_vec(),
                         p.late,
                         p.followed,
                         p.planned.clone(),
+                        // A run keeps the speed it started at.
+                        p.speed,
                     ),
                     None => match movie_table(file, timing, self.eng.rate) {
                         Ok((top, _)) => (
@@ -2308,6 +2324,7 @@ impl DocCx<'_> {
                             i64::try_from(late).unwrap_or(i64::MAX),
                             0,
                             Some(Planned::of(&movie_spec(timing), *file)),
+                            speed_of(timing),
                         ),
                         Err(why) => return self.picture_refused(cue, run, why, fresh, fx),
                     },
@@ -2320,7 +2337,7 @@ impl DocCx<'_> {
                 } else {
                     less_late(offset, late)
                 };
-                let sent = passes(&top, rate);
+                let sent = passes(&top, speed, rate);
                 let position = position_in(&sent, seconds(into, rate));
                 let end = total.map(|t| seconds(t, rate));
                 // The fades lie in the file, as its sound's: from the start time to the end of
@@ -2337,6 +2354,7 @@ impl DocCx<'_> {
                         file: Some(file),
                     },
                     &top,
+                    speed,
                     rate,
                 );
                 let plan = RunPlan {
@@ -2347,6 +2365,7 @@ impl DocCx<'_> {
                     late,
                     followed,
                     passes: sent,
+                    speed,
                     fades,
                     devamp: None,
                     planned,
@@ -2462,7 +2481,7 @@ impl DocCx<'_> {
         };
         let leaves_at = plan.at.saturating_add(leaves.saturating_sub(plan.into));
         plan.devamp = Some((stop, leaves_at));
-        plan.passes = passes(&table, rate);
+        plan.passes = passes(&table, plan.speed, rate);
         // The picture's end, in its own time and in the action's (a late start counted in).
         let end = total_frames(&table);
         let total = end.map(|t| plus_late(t, plan.late));
@@ -2478,7 +2497,7 @@ impl DocCx<'_> {
             return fx.picture_says(ignored);
         };
         // The fades stay where they are in the file; the action ends with the new table.
-        let fades = fades_for(&fades, &plan.table, rate);
+        let fades = fades_for(&fades, &plan.table, plan.speed, rate);
         plan.fades = fades;
         let message = ToStage::Play {
             picture: id,
@@ -2570,13 +2589,13 @@ impl DocCx<'_> {
             if let Some(top_cut) = new_end(&plan.top, last, grow) {
                 top_cut.cut(&mut plan.top);
             }
-            plan.passes = passes(&plan.table, rate.get());
+            plan.passes = passes(&plan.table, plan.speed, rate.get());
             let total = total_frames(&plan.table);
             let playing = matches!(l.motion, Some((Some(_), _)));
             // Where the picture is in its own time now, and in the action's.
             let elapsed = plan.into.saturating_add(now.saturating_sub(plan.at));
             // Its fade out falls to the new end in the file, as its sound's does.
-            plan.fades = fades_for(&plan.fades, &plan.table, rate.get());
+            plan.fades = fades_for(&plan.fades, &plan.table, plan.speed, rate.get());
             let length = total.map(|t| plus_late(t, plan.late));
             let reached = plus_late(elapsed, plan.late);
             l.length = length.map(|t| seconds(t, rate.get())).filter(|_| !hold);
@@ -2786,7 +2805,7 @@ impl DocCx<'_> {
             _ => None,
         };
         let ends = !timing.hold_at_end || pending.is_some_and(|(stop, _)| stop);
-        let late = plan.late;
+        let (late, speed) = (plan.late, plan.speed);
         if hands_over && !paused {
             let fresh_limit = swap.saturating_add(seconds_to_samples(SEEK_PRIME_WAIT, rate));
             let limit = match (fresh, earlier) {
@@ -2811,6 +2830,7 @@ impl DocCx<'_> {
                     offset: plus_late(played, late),
                     paused,
                     planned: Some(edited),
+                    speed,
                     hand_over: Some(limit),
                 };
                 self.sound_seek(cue, (run, run), swap, to, fx);
@@ -2818,12 +2838,12 @@ impl DocCx<'_> {
             return;
         }
         let total = total_frames(&table);
-        plan.passes = passes(&table, rate.get());
+        plan.passes = passes(&table, plan.speed, rate.get());
         plan.top = top;
         plan.table = table;
         plan.planned = Some(edited.clone());
         // Its fades stay where they are in the file, as its sound's do.
-        plan.fades = fades_for(&plan.fades, &plan.table, rate.get());
+        plan.fades = fades_for(&plan.fades, &plan.table, plan.speed, rate.get());
         if sound {
             // The moved sound's drift is counted afresh from its start, and its slips.
             plan.followed = 0;
@@ -2871,6 +2891,7 @@ impl DocCx<'_> {
                 offset: plus_late(played, late),
                 paused,
                 planned: Some(edited),
+                speed,
                 hand_over: None,
             };
             self.sound_seek(cue, (run, run), swap, to, fx);
@@ -2984,7 +3005,7 @@ impl DocCx<'_> {
         let stands = plan.shift(at, 0);
         plan.shift(at, signed(stands, h.played));
         let total = total_frames(&h.table);
-        plan.passes = passes(&h.table, rate);
+        plan.passes = passes(&h.table, plan.speed, rate);
         plan.top = h.top;
         plan.table = h.table;
         plan.planned = Some(h.planned);
@@ -2994,7 +3015,7 @@ impl DocCx<'_> {
             p.pictured = 0;
         }
         let own = seconds(h.played, rate).min(openlab_core::MAX_TIME);
-        plan.fades = fades_for(&plan.fades, &plan.table, rate);
+        plan.fades = fades_for(&plan.fades, &plan.table, plan.speed, rate);
         let message = ToStage::Play {
             picture: id,
             at,
@@ -3516,6 +3537,7 @@ mod tests {
             late: 0,
             followed: 0,
             passes: Vec::new(),
+            speed: Speed::ONE,
             fades: PictureFades::NONE,
             devamp: None,
             planned: None,
@@ -3549,6 +3571,7 @@ mod tests {
             from,
             length,
             plays,
+            speed: 1.0,
         };
         // 1..3 twice, a gap, 5..6 once.
         let plan = [pass(1.0, 2.0, 2), pass(5.0, 1.0, 1)];

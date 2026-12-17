@@ -35,6 +35,10 @@ pub struct VideoTiming {
     /// At its last frame the picture stays up and the cue stays active until stopped; off, the
     /// cue ends there and its picture leaves the stage.
     pub hold_at_end: bool,
+    /// How fast it plays, picture and sound, as an Audio cue's `rate`.
+    pub rate: f64,
+    /// As an Audio cue's: its sound's pitch.
+    pub preserve_pitch: bool,
 }
 
 impl Default for VideoTiming {
@@ -51,6 +55,8 @@ impl Default for VideoTiming {
             slices: Vec::new(),
             last_slice_play_count: PlayCount::ONCE,
             hold_at_end: false,
+            rate: 1.0,
+            preserve_pitch: false,
         }
     }
 }
@@ -59,22 +65,36 @@ impl Default for VideoTiming {
 pub const MAX_PLAN_PASSES: usize = 256;
 
 /// One entry of a picture's plan: file seconds `from..from + length` played `plays` times in a
-/// row (0: until devamped).
+/// row (0: until devamped), `speed` seconds of the file to each second of the clock.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct PlanPass {
     pub from: f64,
     pub length: f64,
     pub plays: u32,
+    #[serde(default = "crate::playback_rate::one", skip_serializing_if = "is_one")]
+    pub speed: f64,
 }
 
 impl PlanPass {
     fn ok(&self) -> bool {
-        time_ok(self.from) && time_ok(self.length) && self.length > 0.0
+        time_ok(self.from)
+            && time_ok(self.length)
+            && self.length > 0.0
+            && crate::playback_rate::rate_ok(self.speed)
+    }
+
+    /// Seconds of the clock one play of it lasts.
+    pub fn lasts(&self) -> f64 {
+        self.length / self.speed
     }
 
     fn end(&self) -> f64 {
         self.from + self.length
     }
+}
+
+fn is_one(speed: &f64) -> bool {
+    *speed == 1.0
 }
 
 /// A position or length in seconds: finite, 0 to 24 h.
@@ -93,6 +113,8 @@ pub struct PlanPoint {
     pub position: f64,
     /// Seconds until the pass under way ends (0 once the plan has ended).
     pub left: f64,
+    /// Seconds of the file the position moves on by each second.
+    pub speed: f64,
     /// Where the picture goes when this pass ends, when that is not straight on (the start of
     /// the loop again, or the slice after a loop): the jump a decoder can get ready for.
     pub next: Option<f64>,
@@ -118,11 +140,12 @@ pub fn plan_point(plan: &[PlanPass], elapsed: f64) -> Option<PlanPoint> {
         let after = plan.get(i + 1).map(|p| p.from);
         let whole = match pass.plays {
             0 => f64::INFINITY,
-            n => pass.length * f64::from(n),
+            n => pass.lasts() * f64::from(n),
         };
         if left < whole {
-            let pass_no = (left / pass.length).floor();
-            let within = (left - pass_no * pass.length).clamp(0.0, pass.length);
+            let lasts = pass.lasts();
+            let pass_no = (left / lasts).floor();
+            let within = (left - pass_no * lasts).clamp(0.0, lasts);
             let more = pass.plays == 0 || pass_no + 1.0 < f64::from(pass.plays);
             let next = if more {
                 Some(pass.from)
@@ -130,8 +153,9 @@ pub fn plan_point(plan: &[PlanPass], elapsed: f64) -> Option<PlanPoint> {
                 after.filter(|&a| (a - pass.end()).abs() > HOLD_BEFORE_END)
             };
             return Some(PlanPoint {
-                position: pass.from + within,
-                left: pass.length - within,
+                position: pass.from + (within * pass.speed).min(pass.length),
+                left: lasts - within,
+                speed: pass.speed,
                 next,
                 ended: false,
                 last: !more && after.is_none(),
@@ -145,6 +169,7 @@ pub fn plan_point(plan: &[PlanPass], elapsed: f64) -> Option<PlanPoint> {
     Some(PlanPoint {
         position: (last.end() - HOLD_BEFORE_END).max(last.from),
         left: 0.0,
+        speed: last.speed,
         next: None,
         ended: true,
         last: true,
@@ -156,7 +181,7 @@ pub fn plan_point(plan: &[PlanPass], elapsed: f64) -> Option<PlanPoint> {
 pub fn plan_length(plan: &[PlanPass]) -> Option<f64> {
     plan.iter().try_fold(0.0, |acc, p| match p.plays {
         0 => None,
-        n => Some(acc + p.length * f64::from(n)),
+        n => Some(acc + p.lasts() * f64::from(n)),
     })
 }
 
@@ -250,6 +275,7 @@ mod tests {
             from,
             length,
             plays,
+            speed: 1.0,
         }
     }
 
@@ -297,6 +323,29 @@ mod tests {
         assert_eq!(last, [false, false, true, true], "only the last pass is");
         assert!(at(&plan, 6.0).ended);
         assert_eq!(plan_length(&plan), Some(6.0));
+    }
+
+    #[test]
+    fn a_pass_at_another_speed_moves_through_the_file_that_much_faster_or_slower() {
+        let at_speed = |speed, p: PlanPass| PlanPass { speed, ..p };
+        // 2 s of the file twice at double speed, then 1 s at half speed.
+        let plan = [
+            at_speed(2.0, pass(1.0, 2.0, 2)),
+            at_speed(0.5, pass(3.0, 1.0, 1)),
+        ];
+        let p = at(&plan, 0.25);
+        assert_eq!((p.position, p.left, p.speed), (1.5, 0.75, 2.0));
+        assert_eq!((p.next, p.pass), (Some(1.0), 0));
+        assert_eq!((at(&plan, 1.0).position, at(&plan, 1.0).pass), (1.0, 1));
+        let p = at(&plan, 3.0);
+        assert_eq!((p.position, p.left, p.speed), (3.5, 1.0, 0.5));
+        assert_eq!(plan_length(&plan), Some(4.0));
+        let end = at(&plan, 4.0);
+        assert!(end.ended && end.position < 4.0 && end.position > 3.999);
+        for speed in [0.0, -1.0, f64::NAN, 34.0] {
+            let bad = [at_speed(speed, pass(0.0, 1.0, 1))];
+            assert!(!picture_run_ok(&bad, 0.0, &PictureFades::NONE), "{speed}");
+        }
     }
 
     #[test]

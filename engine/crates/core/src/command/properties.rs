@@ -6,6 +6,7 @@
 use crate::cue::{ContinueMode, Cue, CueColor, CueKind, MAX_TIME, OscArg, SecondTrigger, Triggers};
 use crate::model::{CueId, Workspace};
 use crate::network::MessageIssue;
+use crate::playback_rate::{FadeRate, hold_rate};
 use crate::tree::{cue_at, cue_at_mut, find_path};
 use crate::validate::{
     IssueKind, MAX_NETWORK_ADDRESS_BYTES, MAX_NETWORK_ARGS, MAX_NETWORK_STRING_BYTES,
@@ -276,11 +277,20 @@ fn blank_cue(id: CueId) -> Cue {
 }
 
 /// Kind fields whose value is an object a `KindFields` edit may give only some parts of.
-const PARTIAL_FIELDS: [&str; 6] = ["translation", "scale", "anchor", "crop", "geometry", "path"];
+const PARTIAL_FIELDS: [&str; 7] = [
+    "translation",
+    "scale",
+    "anchor",
+    "crop",
+    "geometry",
+    "path",
+    "rate",
+];
 
 /// Kind fields, by kind, a file leaves out at their default (so they are missing from the kind
 /// as it is now) that a `KindFields` edit may still name.
-const OMITTED_FIELDS: [(&str, &str); 6] = [
+const OMITTED_FIELDS: [(&str, &str); 7] = [
+    ("fade", "rate"),
     ("fade", "target_type"),
     ("fade", "target_patch"),
     ("fade", "patch_levels"),
@@ -309,7 +319,11 @@ fn merge_kind_fields(
             .and_then(|t| t.as_str())
             .unwrap_or_default();
         if !merged.contains_key(key) && OMITTED_FIELDS.contains(&(kind_type, key.as_str())) {
-            merged.insert(key.clone(), serde_json::Value::Null);
+            let unset = match key.as_str() {
+                "rate" => serde_json::to_value(FadeRate::default()).unwrap_or_default(),
+                _ => serde_json::Value::Null,
+            };
+            merged.insert(key.clone(), unset);
         }
         let Some(slot) = merged.get_mut(key) else {
             return Err(CommandError::PropertyNotApplicable(id));
@@ -336,8 +350,17 @@ fn merge_kind_fields(
     {
         merged.remove("runs");
     }
-    serde_json::from_value(serde_json::Value::Object(merged))
-        .map_err(|_| CommandError::InvalidValue("a kind field has a value of the wrong type"))
+    let mut kind = serde_json::from_value(serde_json::Value::Object(merged))
+        .map_err(|_| CommandError::InvalidValue("a kind field has a value of the wrong type"))?;
+    if fields.contains_key("rate") {
+        match &mut kind {
+            CueKind::Audio { rate, .. } => hold_rate(rate),
+            CueKind::Video { timing, .. } => hold_rate(&mut timing.rate),
+            CueKind::Fade { rate, .. } => hold_rate(&mut rate.to),
+            _ => {}
+        }
+    }
+    Ok(kind)
 }
 
 /// Sets each of `parts` in `now`, an object part by its own parts; a part `now` lacks is refused.

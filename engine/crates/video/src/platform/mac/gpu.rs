@@ -1790,6 +1790,7 @@ mod tests {
                 .iter()
                 .enumerate()
                 .map(|(i, (_, _, geometry))| CuePicture {
+                    speed: 1.0,
                     picture: i as u64,
                     position: 0.0,
                     left: f64::INFINITY,
@@ -1968,6 +1969,7 @@ mod tests {
             place: Placement::whole(64, 64),
             picture: Picture::Black,
             cues: vec![CuePicture {
+                speed: 1.0,
                 picture: 0,
                 position: 0.0,
                 left: f64::INFINITY,
@@ -2080,6 +2082,7 @@ mod tests {
         let mut block = [0x00, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF];
         replace(&hap, (4, 4), &mut block, Variant::Hap.row_bytes(4)).unwrap();
         let cue = |picture| CuePicture {
+            speed: 1.0,
             picture,
             position: 0.0,
             left: f64::INFINITY,
@@ -2146,6 +2149,7 @@ mod tests {
             place: Placement::whole(stage.0, stage.1),
             picture: Picture::Black,
             cues: vec![CuePicture {
+                speed: 1.0,
                 picture,
                 position: 0.0,
                 left: f64::INFINITY,

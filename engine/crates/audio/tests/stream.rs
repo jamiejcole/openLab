@@ -81,6 +81,7 @@ fn start_warned(
             media,
             info,
             seeking,
+            speed: openlab_audio::Speed::ONE,
             slices,
         })
         .unwrap();
@@ -528,6 +529,7 @@ fn a_hung_open_never_starves_another_stream_on_its_worker() {
                 duration: Duration::from_secs_f64(1000.0 / f64::from(SR)),
             },
             seeking: Seeking::Direct,
+            speed: openlab_audio::Speed::ONE,
             slices: plan(0..1000, &[], &[], 0).unwrap(),
         })
         .unwrap();
@@ -584,6 +586,7 @@ fn opens_hung_on_one_volume_never_take_every_opener() {
                 media,
                 info,
                 seeking: Seeking::Direct,
+                speed: openlab_audio::Speed::ONE,
                 slices: one(1000),
             })
             .unwrap()
@@ -595,6 +598,7 @@ fn opens_hung_on_one_volume_never_take_every_opener() {
             media,
             info,
             seeking: Seeking::Direct,
+            speed: openlab_audio::Speed::ONE,
             slices: one(1000),
         })
         .unwrap();
@@ -655,6 +659,7 @@ fn prepare_file(d: &mut DiskStreamer, name: &str) -> openlab_audio::PreparedStre
         media,
         info,
         seeking: Seeking::Direct,
+        speed: openlab_audio::Speed::ONE,
         slices: plan(0..1000, &[], &[], 0).unwrap(),
     })
     .unwrap()
@@ -844,6 +849,7 @@ fn a_stream_prepared_for_another_rate_plays_the_rescaled_plan_at_the_right_pitch
                 media: Media::Path(path),
                 info,
                 seeking: Seeking::Direct,
+                speed: openlab_audio::Speed::ONE,
                 slices,
             },
             to,
@@ -864,6 +870,7 @@ fn a_stream_prepared_for_another_rate_plays_the_rescaled_plan_at_the_right_pitch
         media,
         info,
         seeking: Seeking::Direct,
+        speed: openlab_audio::Speed::ONE,
         slices: plan(0..100, &[], &[], 0).unwrap(),
     };
     assert!(matches!(d.prepare_at(req, 0), Err(MediaError::Worker)));
@@ -928,6 +935,7 @@ fn unplayable_streams_fail_with_a_typed_error() {
             media: Media::Path("/nonexistent/openlab.wav".into()),
             info,
             seeking: Seeking::Direct,
+            speed: openlab_audio::Speed::ONE,
             slices: one(1000),
         })
         .unwrap();
@@ -944,6 +952,7 @@ fn unplayable_streams_fail_with_a_typed_error() {
             media,
             info,
             seeking: Seeking::Direct,
+            speed: openlab_audio::Speed::ONE,
             slices: one(1000),
         })
         .unwrap();
@@ -1042,6 +1051,7 @@ fn decoder_panic_mid_stream_is_contained() {
             media,
             info,
             seeking: Seeking::Direct,
+            speed: openlab_audio::Speed::ONE,
             slices: plan(0..1000, &[], &[], 0).unwrap(),
         })
         .unwrap();
@@ -1226,6 +1236,7 @@ fn fade_out_stays_continuous_when_a_devamp_shortens_the_end() {
                 media: Media::Path(path.clone()),
                 info,
                 seeking: Seeking::Direct,
+                speed: openlab_audio::Speed::ONE,
                 slices,
             })
             .unwrap();
@@ -1452,6 +1463,7 @@ fn flac_lpc_overflow_panic_fails_the_stream_and_the_worker_lives() {
             media,
             info,
             seeking: Seeking::Direct,
+            speed: openlab_audio::Speed::ONE,
             slices: plan(0..info.frames_at(SR), &[], &[], 0).unwrap(),
         })
         .unwrap();
@@ -1465,6 +1477,7 @@ fn flac_lpc_overflow_panic_fails_the_stream_and_the_worker_lives() {
             media,
             info,
             seeking: Seeking::Direct,
+            speed: openlab_audio::Speed::ONE,
             slices: plan(0..1000, &[], &[], 0).unwrap(),
         })
         .unwrap();

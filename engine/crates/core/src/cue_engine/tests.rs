@@ -166,6 +166,7 @@ fn a_fade_cue_whose_target_changed_unsignalled_only_warns() {
         geometry: Default::default(),
         path: Default::default(),
         patch_levels: Default::default(),
+        rate: Default::default(),
         target_patch: None,
         target_type: Default::default(),
     };

@@ -28,8 +28,11 @@ impl Voices {
                 self.try_start(id, env, fx);
                 continue;
             }
-            let own = r.source.clone();
-            match self.prepare(cue, from, own.as_deref(), None, env, fx) {
+            let reads = Reads {
+                kept: None,
+                ..r.reads()
+            };
+            match self.prepare(cue, from, &reads, env, fx) {
                 Ok(made) => {
                     if let Some(r) = self.recs.get_mut(&id)
                         && let Phase::Waiting { prepared, .. } = &mut r.phase
@@ -56,30 +59,34 @@ impl Voices {
 
     /// Prepares the stream of `cue` from `from` (no I/O: the disk worker opens the file), at
     /// the rate of its patch's device: planned in frames of the master clock, the table is
-    /// rescaled to that rate for the stream and the voice. It reads file `own` if given (a
+    /// rescaled to that rate for the stream and the voice. It reads file `reads.own` if given (a
     /// move or a seek goes on in the file its voice plays, whatever the cue names now), else
-    /// the cue's; planned from `kept` if given (the plan that file has played with since the
-    /// cue was relinked), else from the cue's trims and slices.
+    /// the cue's; planned from `reads.kept` if given (the plan that file has played with since the
+    /// cue was relinked), else from the cue's trims and slices; at speed `reads.speed` if
+    /// given (the one its run started at), else the plan's.
     pub(super) fn prepare(
         &self,
         cue: CueId,
         from: StartAt,
-        own: Option<&Source>,
-        kept: Option<&Planned>,
+        reads: &Reads,
         env: &mut Env<'_>,
         fx: &mut Effects,
     ) -> Result<Made, PrepError> {
         let Some(c) = super::cue_of(env, cue) else {
             return Err(PrepError::Failed);
         };
-        let (ready, source) = match own.and_then(Source::open) {
+        let (ready, source) = match reads.own.as_deref().and_then(Source::open) {
             Some(found) => found,
             None => cue_file(c, env)?,
         };
-        let spec = match kept {
+        let mut spec = match &reads.kept {
             Some(p) => p.spec(),
             None => plan_spec(&c.kind).ok_or(PrepError::Failed)?,
         };
+        if let Some(speed) = reads.speed {
+            spec.speed = speed;
+        }
+        let speed = spec.speed;
         let info = &ready.probed.info;
         let master = env.rate.get();
         let mut planned_at = master;
@@ -89,7 +96,9 @@ impl Voices {
             StartAt::Offset(offset) => {
                 cue_slices(&spec, info, env.rate, offset).map(|s| (s, offset))
             }
-            StartAt::File(frame) => cue_slices_from(&spec, info, env.rate, frame),
+            StartAt::File(frame) => {
+                cue_slices_from(&spec, info, env.rate, speed.played_frame(frame))
+            }
             StartAt::Table(table, rate) => {
                 planned_at = rate;
                 Ok((table, 0))
@@ -111,13 +120,15 @@ impl Voices {
         }
         let rate = rate_for(env, cue);
         // The table the voice plays, at its device's rate; the core's length is that table's.
-        let slices = openlab_audio::rescale(&slices, planned_at, rate, info.frames_at(rate));
+        let slices =
+            openlab_audio::rescale(&slices, planned_at, rate, info.frames_at_speed(rate, speed));
         let total = total_frames(&slices).map(|t| Scale::new(master, rate).master(t));
         let own = Source::of(&ready, &source);
         let req = StreamRequest {
             media: source,
             info: ready.probed.info,
             seeking: ready.probed.seeking.clone(),
+            speed,
             slices,
         };
         match env.streamer.prepare_at(req, rate) {
@@ -126,6 +137,7 @@ impl Voices {
                     stream,
                     total,
                     scale: Scale::new(master, rate),
+                    speed,
                     planned: from_cue.then(|| Box::new(Planned::of(&spec, ready.probed.info))),
                     source: own,
                 },
@@ -215,7 +227,7 @@ impl Voices {
             // A prime that cannot be made now (probe pending or failed) is tried again later.
             let mut quiet = Effects::default();
             if let Ok(Made { ready, .. }) =
-                self.prepare(cue, StartAt::Offset(0), None, None, env, &mut quiet)
+                self.prepare(cue, StartAt::Offset(0), &Reads::default(), env, &mut quiet)
             {
                 made += 1;
                 self.primes.insert(cue, Prime { ready, sig });

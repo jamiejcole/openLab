@@ -385,6 +385,7 @@ fn build(specs: &[Spec]) -> Vec<Cue> {
                 }),
                 path: Default::default(),
                 patch_levels: Default::default(),
+                rate: Default::default(),
                 target_patch: None,
                 target_type: Default::default(),
             },
@@ -422,6 +423,7 @@ fn build(specs: &[Spec]) -> Vec<Cue> {
                     geometry: Default::default(),
                     path: Default::default(),
                     patch_levels: Default::default(),
+                    rate: Default::default(),
                     target_patch: None,
                     target_type: Default::default(),
                 },
@@ -3751,7 +3753,7 @@ proptest! {
                 stop_target_when_done: false,
                 mode: Default::default(),
                 geometry: Default::default(),
-                path: Default::default(), patch_levels: Default::default(), target_patch: None, target_type: Default::default(),
+                path: Default::default(), patch_levels: Default::default(), rate: Default::default(), target_patch: None, target_type: Default::default(),
             },
         };
         let timed = matches!(kind, CueKind::Wait { .. } | CueKind::Fade { .. });

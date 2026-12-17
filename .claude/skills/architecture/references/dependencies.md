@@ -7,6 +7,7 @@ All dependencies must be GPLv3-compatible (`cargo deny` enforces licences). Ever
 | cpal | audio device I/O (CoreAudio, WASAPI) | Apache-2.0 |
 | symphonia | decoding WAV/AIFF/FLAC/MP3/AAC/OGG | MPL-2.0 |
 | rubato | resampling | MIT |
+| signalsmith-stretch | playing a cue at a rate with its pitch kept: the stretcher, a small C++ library the crate builds and wraps (its own two licence files are in the notices) | MIT |
 | rtrb | lock-free SPSC queues | MIT/Apache-2.0 |
 | crossbeam-channel | control-thread inbox | MIT/Apache-2.0 |
 | assert_no_alloc | RT allocation guard in debug/test (a normal dependency of openlab-audio for the callback guard and of openlab-engine for the debug global allocator) | BSD-1-Clause |

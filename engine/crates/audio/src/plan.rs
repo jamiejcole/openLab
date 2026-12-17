@@ -9,6 +9,7 @@ use std::ops::Range;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use crate::speed::Speed;
 use crate::stream::Reservation;
 
 /// Longest slice table a voice accepts. Bounds the per-boundary work on the audio thread.
@@ -157,10 +158,24 @@ pub fn min_loop_frames(device_rate: u32) -> u64 {
         .max(1)
 }
 
+/// The same for a file played at `speed`: the floor is on the file's time, so a loop the cue may
+/// have is never refused for playing fast.
+fn min_loop_frames_at(device_rate: u32, speed: Speed) -> u64 {
+    let floor = min_loop_frames(device_rate);
+    if speed.is_one() {
+        return floor;
+    }
+    (speed.played(floor as f64) as u64).saturating_sub(1).max(1)
+}
+
 /// Checks that every entry that plays a slice again (more than one play, or the rest of a slice
-/// split by a start offset) is at least [`min_loop_frames`] long.
-pub fn check_loop_lengths(slices: &[Slice], device_rate: u32) -> Result<(), PlanError> {
-    let min = min_loop_frames(device_rate);
+/// split by a start offset) is at least [`min_loop_frames`] long in the file.
+pub fn check_loop_lengths(
+    slices: &[Slice],
+    device_rate: u32,
+    speed: Speed,
+) -> Result<(), PlanError> {
+    let min = min_loop_frames_at(device_rate, speed);
     let mut prev: Option<u32> = None;
     for s in slices {
         let repeats = s.plays != Plays::Times(1) || prev == Some(s.index);
@@ -176,7 +191,7 @@ pub fn check_loop_lengths(slices: &[Slice], device_rate: u32) -> Result<(), Plan
     Ok(())
 }
 
-/// [`plan`] for a voice at `device_rate`, also refusing loops shorter than [`MIN_LOOP_MS`]
+/// [`plan`] for a voice at `device_rate` playing at `speed` (everything in played frames), also refusing loops shorter than [`MIN_LOOP_MS`]
 /// ([`PlanError::LoopTooShort`]). The engine builds its tables with this.
 pub fn plan_at_rate(
     range: Range<u64>,
@@ -184,9 +199,10 @@ pub fn plan_at_rate(
     plays: &[Plays],
     start: u64,
     device_rate: u32,
+    speed: Speed,
 ) -> Result<Vec<Slice>, PlanError> {
     let slices = plan(range, marks, plays, start)?;
-    check_loop_lengths(&slices, device_rate)?;
+    check_loop_lengths(&slices, device_rate, speed)?;
     Ok(slices)
 }
 
@@ -255,6 +271,10 @@ pub struct StreamLink {
     resume_at: AtomicU64,
     /// The cut `resume_at` answers; written after it.
     resumed_for: AtomicU64,
+    /// Frames at a loop exit over which the voice fades the ring's stale frames (the loop going
+    /// on) into the exit buffer's first ones: the two do not join by themselves where a file's
+    /// pitch is kept at another rate.
+    blend: usize,
     /// One slot per slice-table entry: the exit buffer for leaving a loop into that entry.
     exits: Box<[OnceLock<Exit>]>,
 }
@@ -271,17 +291,18 @@ pub(crate) struct Exit {
 
 impl Default for StreamLink {
     fn default() -> Self {
-        Self::with_entries(0)
+        Self::with_entries(0, 0)
     }
 }
 
 impl StreamLink {
     /// A link with exit slots for a table of `entries` entries.
-    pub(crate) fn with_entries(entries: usize) -> Self {
+    pub(crate) fn with_entries(entries: usize, blend: usize) -> Self {
         StreamLink {
             cut_at: AtomicU64::new(NONE),
             resume_at: AtomicU64::new(NONE),
             resumed_for: AtomicU64::new(NONE),
+            blend,
             exits: (0..entries).map(|_| OnceLock::new()).collect(),
         }
     }
@@ -309,6 +330,11 @@ impl StreamLink {
     pub(crate) fn resumed(&self, cut: u64) -> Option<u64> {
         (self.resumed_for.load(Ordering::Acquire) == cut)
             .then(|| self.resume_at.load(Ordering::Acquire))
+    }
+
+    /// See `StreamLink::blend`.
+    pub(crate) fn blend(&self) -> usize {
+        self.blend
     }
 
     /// Publishes the exit buffer for leaving into entry `target`, once.
@@ -490,9 +516,9 @@ mod tests {
         assert_eq!(min_loop_frames(1), 1);
         let plays = [Plays::Times(1), Plays::Infinite, Plays::Times(1)];
         // Exactly the minimum loops; one frame less is refused, as a typed error.
-        assert!(plan_at_rate(0..6_000, &[100, 2_499], &plays, 0, 48_000).is_ok());
+        assert!(plan_at_rate(0..6_000, &[100, 2_499], &plays, 0, 48_000, Speed::ONE).is_ok());
         assert_eq!(
-            plan_at_rate(0..6_000, &[100, 2_498], &plays, 0, 48_000),
+            plan_at_rate(0..6_000, &[100, 2_498], &plays, 0, 48_000, Speed::ONE),
             Err(PlanError::LoopTooShort {
                 slice: 1,
                 frames: 2_398,
@@ -500,24 +526,25 @@ mod tests {
             })
         );
         // A 50 ms loop whose two ends rounded to frames came out a frame short still plays.
-        assert!(plan_at_rate(0..6_000, &[100, 2_304], &plays, 0, 44_100).is_ok());
+        assert!(plan_at_rate(0..6_000, &[100, 2_304], &plays, 0, 44_100, Speed::ONE).is_ok());
         // Slices that play once may be as short as one frame.
         let once = [Plays::Times(1), Plays::Times(1), Plays::Times(1)];
-        assert!(plan_at_rate(0..2_000, &[1, 2], &once, 0, 48_000).is_ok());
+        assert!(plan_at_rate(0..2_000, &[1, 2], &once, 0, 48_000, Speed::ONE).is_ok());
         assert!(
             plan_at_rate(
                 0..2_000,
                 &[1, 2],
                 &[Plays::Times(1), Plays::Times(2), Plays::Times(1)],
                 0,
-                48_000
+                48_000,
+                Speed::ONE
             )
             .is_err()
         );
         // A start offset inside a short slice played twice: its second play is a loop.
         let twice = [Plays::Times(2), Plays::Times(1)];
         assert_eq!(
-            plan_at_rate(0..6_000, &[100], &twice, 50, 48_000),
+            plan_at_rate(0..6_000, &[100], &twice, 50, 48_000, Speed::ONE),
             Err(PlanError::LoopTooShort {
                 slice: 0,
                 frames: 100,
@@ -534,6 +561,6 @@ mod tests {
             )
             .is_ok()
         );
-        assert!(check_loop_lengths(&[], 48_000).is_ok());
+        assert!(check_loop_lengths(&[], 48_000, Speed::ONE).is_ok());
     }
 }

@@ -40,6 +40,8 @@ pub struct CuePicture {
     pub position: f64,
     /// Seconds until the pass of its plan under way ends (infinite without one).
     pub left: f64,
+    /// Seconds of the file it moves on by each second.
+    pub speed: f64,
     /// Where it goes when that pass ends, when not straight on (a loop's start): the decoder
     /// gets that frame ready while the pass ends ([`PRIME_AHEAD`] before).
     pub next: Option<f64>,
@@ -74,12 +76,14 @@ impl CuePicture {
             return self.position;
         }
         match self.next {
-            Some(next) if ahead >= self.left => next + (ahead - self.left),
+            Some(next) if ahead >= self.left => next + (ahead - self.left) * self.speed,
             None if self.last => {
-                let end = self.position + self.left - HOLD_BEFORE_END;
-                (self.position + ahead).min(end).max(self.position)
+                let end = self.position + self.left * self.speed - HOLD_BEFORE_END;
+                (self.position + ahead * self.speed)
+                    .min(end)
+                    .max(self.position)
             }
-            _ => self.position + ahead,
+            _ => self.position + ahead * self.speed,
         }
     }
 
@@ -513,6 +517,7 @@ enum Run {
 struct Place {
     position: f64,
     left: f64,
+    speed: f64,
     next: Option<f64>,
     held: bool,
     last: bool,
@@ -684,6 +689,7 @@ impl Pic {
         let still = |offset, action, pass| Place {
             position: offset,
             left: f64::INFINITY,
+            speed: 1.0,
             next: None,
             held: true,
             last: false,
@@ -713,6 +719,7 @@ impl Pic {
                     Some(p) => Place {
                         position: p.position,
                         left: p.left,
+                        speed: p.speed,
                         next: p.next,
                         held: p.ended,
                         last: p.last,
@@ -770,6 +777,7 @@ impl Pic {
             picture,
             position: place.position,
             left: place.left,
+            speed: place.speed,
             next: place.next,
             held: place.held,
             last: place.last,
@@ -3336,6 +3344,7 @@ pub(crate) mod tests {
             action: offset,
             // One long pass from the offset: it runs on as the clock moves.
             plan: vec![PlanPass {
+                speed: 1.0,
                 from: offset,
                 length: 3600.0,
                 plays: 1,
@@ -3391,6 +3400,7 @@ pub(crate) mod tests {
             offset: into,
             action: into,
             plan: vec![PlanPass {
+                speed: 1.0,
                 from: 0.0,
                 length: 3600.0,
                 plays: 1,
@@ -3987,6 +3997,7 @@ pub(crate) mod tests {
                 offset: 1.0,
                 action: 0.0,
                 plan: vec![PlanPass {
+                    speed: 1.0,
                     from: 1.0,
                     length: 2.0,
                     plays: 2,
@@ -4066,6 +4077,7 @@ pub(crate) mod tests {
                 offset: 1.5,
                 action: 2.5,
                 plan: vec![PlanPass {
+                    speed: 1.0,
                     from: 1.0,
                     length: 1.0,
                     plays: 3,

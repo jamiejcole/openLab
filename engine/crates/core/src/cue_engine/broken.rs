@@ -128,25 +128,35 @@ struct PlanKey {
     end: Option<u64>,
     marks: Vec<(u64, PlayCount)>,
     last: PlayCount,
+    rate: u64,
 }
 
 impl PlanKey {
     fn of(kind: &CueKind) -> Option<Self> {
-        let (media, start_time, end_time, slices, last_slice_play_count) = match kind {
+        let (media, start_time, end_time, slices, last_slice_play_count, rate) = match kind {
             CueKind::Audio {
                 media,
                 start_time,
                 end_time,
                 slices,
                 last_slice_play_count,
+                rate,
                 ..
-            } => (media, start_time, end_time, slices, last_slice_play_count),
+            } => (
+                media,
+                start_time,
+                end_time,
+                slices,
+                last_slice_play_count,
+                rate,
+            ),
             CueKind::Video { media, timing, .. } => (
                 media,
                 &timing.start_time,
                 &timing.end_time,
                 &timing.slices,
                 &timing.last_slice_play_count,
+                &timing.rate,
             ),
             _ => return None,
         };
@@ -159,6 +169,7 @@ impl PlanKey {
                 .map(|m| (m.time.to_bits(), m.play_count))
                 .collect(),
             last: *last_slice_play_count,
+            rate: rate.to_bits(),
         })
     }
 }
