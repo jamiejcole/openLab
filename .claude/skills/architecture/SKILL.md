@@ -1,6 +1,6 @@
 ---
 name: architecture
-description: "Load when a change crosses threads, processes or crates, or touches the engine/UI split, doc multiplexing, sample-clock scheduling, Show Mode errors or Windows portability (engine/crates/*). Also for adding a dependency. Start/stop is skill engine-lifecycle; the mac app is skill mac-app."
+description: "Load when a change crosses threads, processes or crates, or touches the engine/UI split, doc multiplexing, sample-clock scheduling, Show Mode errors or Windows portability (engine/crates/*). Also for adding a dependency. Start/stop is skill engine-lifecycle; apps: mac-app, windows-app."
 ---
 
 # openLab architecture
@@ -37,10 +37,11 @@ engine process
 - `crates/audio`: device layer, decode/resample, disk streaming, real-time mixer, offline render driver.
 - `crates/engine` (binary): control thread, wiring core to audio, WebSocket server, OSC, persistence I/O, logging, lifecycle.
 - Other dirs: `fuzz/` (fuzz targets), `engine/fixtures/` (golden JSON), `mac/` (app, XcodeGen), `mac/TestShows/`.
-- `crates/video` (`openlab-video`): the stage host binary `openlab-stage`, the only crate that links a GUI framework or (later) a video decoder. The engine does not depend on it; core holds the link's message types (`stage_link`) and the stage model.
-- Keep the crate count at four (the fourth, `crates/video`, and the stage host process: user decision 2026-11-13). Add a module before a crate.
+- `crates/video` (`openlab-video`): the stage host binary `openlab-stage`, the only one that draws the show's pictures or links a video decoder. The engine does not depend on it; core holds the link's message types (`stage_link`) and the stage model.
+- `crates/app` (`openlab-app`): the Windows app, a thin client over the same WebSocket as the macOS app. It depends on core only; nothing depends on it. Skill `windows-app`.
+- Keep the crate count at five (the fourth, `crates/video`, and the stage host process: user decision 2026-11-13; the fifth is the Windows app). Add a module before a crate.
 - OS-specific code lives in a `platform` module per crate behind `cfg` (paths, sleep prevention, relaunch, RT priority).
-- Show-file paths are relative with forward slashes or absolute; compare them case-insensitively on Windows (NFR-31/32). The protocol is UI-agnostic, so a Windows UI does not touch the engine.
+- Show-file paths are relative with forward slashes or absolute; compare them case-insensitively on Windows (NFR-31/32). The protocol is UI-agnostic, so the Windows app does not touch the engine.
 - **The engine stays windowless** (user decision 2026-11-13, replacing "the engine will own output windows"): output windows live in the stage host, a child process the engine spawns and supervises, so the stages come down while no app is connected (and return when it reconnects; the app's own black after an engine crash stays until Esc) and a stage host crash or hang never stops sound. Skill `video`.
 - **Pictures never travel to the app.** A stage's monitor window (a live copy of the stage for the operator) is a window of the stage host's own, drawn with the stage's frames; the app only asks the engine to open or close it (`set_stage_monitor`). No frames cross a process boundary. Skill `video`, "Monitor windows".
 

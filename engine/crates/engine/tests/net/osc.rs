@@ -31,8 +31,8 @@ use openlab_engine::control::{
     outbound_channel, runner,
 };
 use openlab_engine::net::{
-    MAX_HELD_INPUTS, MAX_OSC_LOG_BATCHES_WAITING, OscConfig, OscListenerStats, ServerConfig,
-    TAP_QUEUE, WorkspacePorts, WsServer,
+    HELD_FRAME_COST, MAX_HELD_BYTES_PER_PEER, MAX_HELD_INPUTS, MAX_OSC_LOG_BATCHES_WAITING,
+    OscConfig, OscListenerStats, ServerConfig, TAP_QUEUE, WorkspacePorts, WsServer,
 };
 use openlab_engine::osc::{SlipDecoder, SlipEvent, decode_packet, encode_message, slip_encode};
 use rosc::{OscMessage, OscType};
@@ -2810,14 +2810,11 @@ async fn tcp_flooders_cannot_starve_udp() {
             seen.iter().filter(|m| is_input(m)).count() == 100
         })
         .await;
-    // None dropped at the queue, and (with the age limit out of the way) none refused: a
-    // datagram lost to the flood shows as `udp_dropped`, or as the wait above hanging.
+    // None dropped at the queue: a datagram lost to the flood shows as `udp_dropped`, or as the
+    // wait above hanging. (`inputs_dropped` is not asserted: a flooder's reads that arrive while
+    // the copy is not ready are dropped past their cap and counted there.)
     let stats = f.stats();
-    assert_eq!(
-        (stats.udp_dropped, stats.inputs_dropped),
-        (0, 0),
-        "{stats:?}"
-    );
+    assert_eq!(stats.udp_dropped, 0, "{stats:?}");
     for flooder in flooders {
         flooder.abort();
     }
@@ -4968,4 +4965,293 @@ async fn osc_sets_a_network_cues_rate_and_refuses_one_out_of_range() {
     }
     assert_eq!(real.read("1", "fps").await["data"], json!(60));
     real.stop();
+}
+
+/// While a copy is not ready, input is held and handled in order once it is in. A TCP peer that
+/// floods in that time must not hold tens of thousands of its messages ahead of a console's
+/// datagram: its held reads are capped, and the rest dropped and counted.
+#[tokio::test]
+async fn a_flooding_peers_held_input_is_capped_and_a_connect_is_not_behind_all_of_it() {
+    let f = fixture_held(with_passcode("sesame"), true, |c| {
+        c.max_input_age = Duration::from_secs(3600);
+    })
+    .await;
+    f.control
+        .wait_for("the first snapshot request", |c| c.snapshot_requests() == 1)
+        .await;
+    let frame = slip_encode(&encode_message(&msg("/cue/1/name", vec![])).unwrap());
+    let burst: Vec<u8> = frame
+        .iter()
+        .copied()
+        .cycle()
+        .take(frame.len() * 50)
+        .collect();
+    let mut flooders = Vec::new();
+    for _ in 0..4 {
+        let t = f.tcp().await;
+        let burst = burst.clone();
+        flooders.push(tokio::spawn(async move {
+            loop {
+                let mut rest = burst.as_slice();
+                while !rest.is_empty() {
+                    if t.stream.writable().await.is_err() {
+                        return;
+                    }
+                    match t.stream.try_write(rest) {
+                        Ok(n) => rest = &rest[n..],
+                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+                        Err(_) => return,
+                    }
+                }
+            }
+        }));
+    }
+    // Either the cap bites or the held list fills: the second is the fault.
+    f.wait_stats("the flood to be capped or fill the held list", |s| {
+        s.inputs_dropped > 0 || s.held_inputs >= MAX_HELD_INPUTS
+    })
+    .await;
+    let stats = f.stats();
+    assert!(
+        stats.inputs_dropped > 0 && stats.held_inputs < MAX_HELD_INPUTS,
+        "{stats:?}"
+    );
+    f.udp_send(&msg("/connect", vec![text("sesame")])).await;
+    f.control.release();
+    assert_eq!(body(&f.udp_recv().await)["status"], "ok");
+    for flooder in flooders {
+        flooder.abort();
+    }
+}
+
+/// Frames dropped from a TCP connection's held input close the connection, so the peer learns
+/// of the loss: the input held before them is handled, nothing after them is.
+#[tokio::test]
+async fn a_tcp_connection_whose_held_frames_are_capped_is_closed_and_nothing_after_them_is_carried_out()
+ {
+    let f = fixture_held(test_workspace(), true, |c| {
+        c.max_input_age = Duration::from_secs(3600);
+    })
+    .await;
+    f.control
+        .wait_for("the first snapshot request", |c| c.snapshot_requests() == 1)
+        .await;
+    let start =
+        |n: u8| slip_encode(&encode_message(&msg(&format!("/cue/{n}/start"), vec![])).unwrap());
+    let filler = slip_encode(&encode_message(&msg("/cue/1/name", vec![])).unwrap());
+    let mut tcp = f.tcp().await;
+    // A start, then filler in reads of about 4000 bytes, each waited for, until one is dropped.
+    let mut chunk = start(2);
+    while chunk.len() + filler.len() <= 4000 {
+        chunk.extend_from_slice(&filler);
+    }
+    let mut sent = 0;
+    while f.stats().inputs_dropped == 0 {
+        let before = f.stats().held_inputs;
+        tcp.write(&chunk).await;
+        f.wait_stats("the read to be held or dropped", |s| {
+            s.held_inputs > before || s.inputs_dropped > 0
+        })
+        .await;
+        chunk = filler
+            .iter()
+            .copied()
+            .cycle()
+            .take(filler.len() * (4000 / filler.len()))
+            .collect();
+        sent += 1;
+        assert!(sent < 100, "{:?}", f.stats());
+    }
+    f.control.release();
+    f.wait_stats("the held input to be gone", |s| s.held_inputs == 0)
+        .await;
+    // After the gap: a start the peer sent that must not be carried out.
+    let _ = tcp.try_write_all(&start(3)).await;
+    while tcp.recv().await.is_some() {}
+    let starts: Vec<_> = f
+        .control
+        .seen
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|m| {
+            matches!(
+                m,
+                ClientMessage::Transport {
+                    action: TransportAction::Start { .. },
+                    ..
+                }
+            )
+        })
+        .cloned()
+        .collect();
+    assert_eq!(
+        blank_ids(starts),
+        vec![ClientMessage::Transport {
+            id: RequestId(0),
+            action: TransportAction::Start { cue: id(2) },
+        }]
+    );
+    assert!(
+        f.control
+            .logs
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|l| l.contains("closed a TCP connection from 127.0.0.1")),
+        "the close is logged"
+    );
+}
+
+/// Frames that wait for a copy are read at the full frame limit; one larger than a peer that
+/// may not ask yet may send is still dropped when it is handled, and what follows is handled.
+#[tokio::test]
+async fn a_large_frame_from_a_stranger_held_while_a_workspace_is_read_is_dropped_when_handled() {
+    let f = fixture_held(with_passcode("sesame"), true, |c| {
+        c.max_input_age = Duration::from_secs(3600);
+    })
+    .await;
+    f.control
+        .wait_for("the first snapshot request", |c| c.snapshot_requests() == 1)
+        .await;
+    let mut t = f.tcp().await;
+    let note = msg("/cue/1/notes", vec![text(&"x".repeat(8 * 1024))]);
+    let connect = msg("/connect", vec![text("sesame")]);
+    let sent = encode_message(&note).unwrap().len() + encode_message(&connect).unwrap().len();
+    t.send(&note).await;
+    t.send(&connect).await;
+    f.wait_stats("both to be held", |s| s.held_input_bytes >= sent)
+        .await;
+    f.control.release();
+    let reply = t.recv().await.unwrap();
+    assert_eq!(reply.addr, "/reply/connect");
+    assert_eq!(body(&reply)["status"], "ok");
+    let stats = f.stats();
+    assert_eq!(stats.osc.oversize_frames, 1, "{stats:?}");
+    assert!(!f.control.seen.lock().unwrap().iter().any(is_input));
+}
+
+/// Every held frame is its own allocation: a peer sending thousands of one-byte frames while a
+/// copy is read is cut off by their count times their cost, not after 64 KiB of payload.
+#[tokio::test]
+async fn a_peer_sending_many_tiny_frames_while_a_workspace_is_read_is_cut_off_at_their_cost() {
+    let f = fixture_held(test_workspace(), true, |c| {
+        c.max_input_age = Duration::from_secs(3600);
+    })
+    .await;
+    f.control
+        .wait_for("the first snapshot request", |c| c.snapshot_requests() == 1)
+        .await;
+    let mut t = f.tcp().await;
+    // 10,000 one-byte frames: 10 KB of payload, far under 64 KiB, but 10,000 allocations.
+    let wire: Vec<u8> = [0xC0u8, b'a'].repeat(10_000);
+    t.write(&wire).await;
+    t.write(&[0xC0]).await;
+    f.wait_stats("the flood to be cut off", |s| s.inputs_dropped > 0)
+        .await;
+    let held = f.stats().held_input_bytes;
+    assert!(
+        held <= MAX_HELD_BYTES_PER_PEER + HELD_FRAME_COST + 1,
+        "{held} held for one connection"
+    );
+    assert!(
+        held >= MAX_HELD_BYTES_PER_PEER - 2 * HELD_FRAME_COST,
+        "{held}"
+    );
+    while t.recv().await.is_some() {}
+}
+
+/// A frame a stranger begins while input is held is decoded at the full limit; finished live
+/// after the copy is in, it still meets the limit of a peer that may not ask yet.
+#[tokio::test]
+async fn a_strangers_large_frame_begun_while_held_and_finished_live_is_dropped() {
+    let f = fixture_held(with_passcode("sesame"), true, |c| {
+        c.max_input_age = Duration::from_secs(3600);
+    })
+    .await;
+    f.control
+        .wait_for("the first snapshot request", |c| c.snapshot_requests() == 1)
+        .await;
+    let mut t = f.tcp().await;
+    let note = msg("/cue/1/notes", vec![text(&"x".repeat(8 * 1024))]);
+    let mut begun = slip_encode(&encode_message(&note).unwrap());
+    let end = begun.pop().unwrap();
+    t.write(&begun).await;
+    // A second connection's held frame is the mark that the first one's bytes were read too.
+    let probe = f.tcp().await;
+    let connect = msg("/connect", vec![text("sesame")]);
+    let probe_bytes = encode_message(&connect).unwrap().len();
+    probe.send(&connect).await;
+    f.wait_stats("the probe to be held", |s| {
+        s.held_input_bytes >= probe_bytes
+    })
+    .await;
+    f.control.release();
+    f.wait_stats("the held input to be gone", |s| s.held_inputs == 0)
+        .await;
+    t.write(&[end]).await;
+    t.send(&connect).await;
+    let reply = t.recv().await.unwrap();
+    assert_eq!(reply.addr, "/reply/connect", "{reply:?}");
+    assert_eq!(f.stats().osc.oversize_frames, 1, "{:?}", f.stats());
+    assert!(!f.control.seen.lock().unwrap().iter().any(is_input));
+}
+
+/// The held-input cap of one TCP connection falls between frames and leaves out its largest
+/// frame: a message up to the frame limit sent while a copy is read is held whole, and so is
+/// the start the peer sends after it.
+#[tokio::test]
+async fn a_nearly_megabyte_tcp_message_sent_while_a_workspace_is_read_is_held_whole_with_what_follows()
+ {
+    let f = fixture_held(test_workspace(), true, |c| {
+        c.max_input_age = Duration::from_secs(3600);
+    })
+    .await;
+    f.control
+        .wait_for("the first snapshot request", |c| c.snapshot_requests() == 1)
+        .await;
+    let t = f.tcp().await;
+    let notes = "x".repeat(900 * 1024);
+    let note = msg("/cue/1/notes", vec![text(&notes)]);
+    let start = msg("/cue/2/start", vec![]);
+    let sent = encode_message(&note).unwrap().len() + encode_message(&start).unwrap().len();
+    t.send(&note).await;
+    t.send(&start).await;
+    f.wait_stats("both to be held, or a read dropped", |s| {
+        s.held_input_bytes >= sent || s.inputs_dropped > 0
+    })
+    .await;
+    assert_eq!(f.stats().inputs_dropped, 0, "{:?}", f.stats());
+    f.control.release();
+    f.control
+        .wait_seen("the note and the start", |seen| {
+            seen.iter().filter(|m| is_input(m)).count() == 2
+        })
+        .await;
+    let inputs = f.control.inputs();
+    let [
+        ClientMessage::Command { command, .. },
+        ClientMessage::Transport {
+            action: TransportAction::Start { cue },
+            ..
+        },
+    ] = inputs.as_slice()
+    else {
+        panic!("{inputs:?}")
+    };
+    let openlab_core::Command::SetCueProperty {
+        property: openlab_core::CueProperty::Notes { value, .. },
+        ..
+    } = command.as_ref()
+    else {
+        panic!("{command:?}")
+    };
+    assert_eq!(value.len(), notes.len());
+    assert_eq!(*cue, id(2));
+    let stats = f.stats();
+    assert_eq!(
+        (stats.inputs_dropped, stats.osc.oversize_frames),
+        (0, 0),
+        "{stats:?}"
+    );
 }

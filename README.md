@@ -9,7 +9,14 @@ GitHub issues and milestones.
 
 ## Installing
 
-### First open
+### Windows
+
+Windows 10 and 11 (x64): run `openLab-<version>-windows-x64-setup.exe` (installs for you alone, no administrator)
+or unzip `openLab-<version>-windows-x64.zip` and run `openLab.exe`. See [Getting started: On
+Windows](docs/getting-started.md#on-windows). The packages are built by `windows/build.ps1` (Rust, the Visual Studio
+C++ build tools, the Windows SDK and Inno Setup 6), and CI's `windows-package` job builds them for every release tag.
+
+### First open (macOS)
 
 openLab is not signed or notarized: that needs a paid Apple developer account, which this project does not have. macOS therefore blocks it the first time you open it. Before you override that, check that the disk image came from this project's release page on GitHub; if you got it anywhere else, do not open it.
 

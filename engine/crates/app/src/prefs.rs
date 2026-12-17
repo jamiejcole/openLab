@@ -1,0 +1,146 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! What this app remembers on this computer: recent files and how each workspace's window was laid
+//! out. Never in the show file, and never worth failing for: an unreadable file is a fresh start.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+
+use crate::applog;
+
+pub const MAX_RECENT: usize = 10;
+/// Layouts kept, the oldest given up first.
+const MAX_LAYOUTS: usize = 200;
+const MAX_FILE: u64 = 4 * 1024 * 1024;
+
+/// How a workspace's window is laid out.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Layout {
+    pub inspector: bool,
+    pub toolbar: bool,
+    pub sidebar: bool,
+    /// The window's inner size in points.
+    pub size: Option<[f32; 2]>,
+    /// When it was last used, in the order of use.
+    used: u64,
+}
+
+impl Default for Layout {
+    fn default() -> Self {
+        Self {
+            inspector: true,
+            toolbar: true,
+            sidebar: true,
+            size: None,
+            used: 0,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+struct Stored {
+    recent: Vec<String>,
+    layouts: BTreeMap<String, Layout>,
+}
+
+#[derive(Debug)]
+pub struct Prefs {
+    file: PathBuf,
+    stored: Stored,
+}
+
+impl Prefs {
+    pub fn load(app_support: &Path) -> Self {
+        let file = app_support.join("openLab").join("windows-app.json");
+        let stored = std::fs::metadata(&file)
+            .ok()
+            .filter(|m| m.len() <= MAX_FILE)
+            .and_then(|_| std::fs::read(&file).ok())
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default();
+        Self { file, stored }
+    }
+
+    /// Recent show files, newest first.
+    pub fn recent(&self) -> &[String] {
+        &self.stored.recent
+    }
+
+    pub fn opened(&mut self, path: &str) {
+        self.stored.recent.retain(|p| p != path);
+        self.stored.recent.insert(0, path.to_owned());
+        self.stored.recent.truncate(MAX_RECENT);
+        self.save();
+    }
+
+    pub fn clear_recent(&mut self) {
+        self.stored.recent.clear();
+        self.save();
+    }
+
+    pub fn layout(&self, path: Option<&str>) -> Layout {
+        path.and_then(|p| self.stored.layouts.get(p).cloned())
+            .unwrap_or_default()
+    }
+
+    pub fn set_layout(&mut self, path: &str, mut layout: Layout) {
+        let newest = self.stored.layouts.values().map(|l| l.used).max();
+        layout.used = newest.unwrap_or(0).saturating_add(1);
+        self.stored.layouts.insert(path.to_owned(), layout);
+        while self.stored.layouts.len() > MAX_LAYOUTS {
+            let oldest = self.stored.layouts.iter().min_by_key(|(_, l)| l.used);
+            let Some(oldest) = oldest.map(|(path, _)| path.clone()) else {
+                break;
+            };
+            self.stored.layouts.remove(&oldest);
+        }
+        self.save();
+    }
+
+    fn save(&self) {
+        let write = || -> std::io::Result<()> {
+            if let Some(dir) = self.file.parent() {
+                std::fs::create_dir_all(dir)?;
+            }
+            let temp = self.file.with_extension("tmp");
+            std::fs::write(&temp, serde_json::to_vec_pretty(&self.stored)?)?;
+            std::fs::rename(&temp, &self.file)
+        };
+        if let Err(e) = write() {
+            applog::log(&format!("the app's own settings were not saved: {e}"));
+        }
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn recents_and_layouts_are_kept_and_a_damaged_file_is_a_fresh_start() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut prefs = Prefs::load(dir.path());
+        for i in 0..12 {
+            prefs.opened(&format!("C:\\Shows\\{i}.openlab"));
+        }
+        prefs.opened("C:\\Shows\\5.openlab");
+        let layout = Layout {
+            sidebar: false,
+            ..Layout::default()
+        };
+        prefs.set_layout("C:\\Shows\\5.openlab", layout);
+        let again = Prefs::load(dir.path());
+        assert_eq!(again.recent().len(), MAX_RECENT);
+        assert_eq!(again.recent().first().unwrap(), "C:\\Shows\\5.openlab");
+        assert!(!again.layout(Some("C:\\Shows\\5.openlab")).sidebar);
+        assert!(again.layout(None).sidebar);
+
+        std::fs::write(dir.path().join("openLab/windows-app.json"), b"{\"rec").unwrap();
+        assert!(Prefs::load(dir.path()).recent().is_empty());
+    }
+}

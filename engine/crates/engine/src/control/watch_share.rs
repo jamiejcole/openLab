@@ -10,16 +10,17 @@
 //! With one doc open this is the watch as it was: a doc's reset is the watch's reset (a new
 //! generation, so batches of the old one are dropped).
 //!
-//! Every key change is taken in the wake it comes: a doc's key joins its file's entry at once
-//! (made then if no doc had it), so it is counted for every event of the file from then on (its
-//! probe was sent before) and no order of other docs' changes can leave it out. Only telling the
-//! watch thread of new files, and letting go of a closed doc's keys, is paced: at most
-//! [`CHANGES_PER_WAKE`] a wake, the rest in the wakes after, so a doc opening or closing beside
-//! another costs no wake most of an audio block; the watch thread learns of new files a few
-//! wakes later, which only delays its first pass over them. The maps are keyed by text with a
-//! hash worked out where the change was made ([`KeyHashes`]), so joining a file hashes no text
-//! on the control thread (a key spelled other than its file's path, a relative one, is copied
-//! once).
+//! A doc's key changes are taken in the order it made them, at most [`CHANGES_PER_WAKE`] a
+//! wake: a doc's key joins its file's entry (made then if no doc had it) in its turn, and a doc
+//! with changes waiting has every later change of its own queued behind them. A batch of the
+//! watch thread with events, while any doc still has changes waiting, first takes them all, so
+//! every key a doc gave before the batch is counted for its events whatever was paced. Telling
+//! the watch thread of new files, and letting go of a closed doc's keys, are paced the same way,
+//! so a doc opening or closing beside another costs no wake most of an audio block; the watch
+//! thread learns of new files a few wakes later, which only delays its first pass over them. The
+//! maps are keyed by text with a hash worked out where the change was made ([`KeyHashes`]), so
+//! joining a file hashes no text on the control thread (a key spelled other than its file's
+//! path, a relative one, is copied once).
 
 use std::borrow::Borrow;
 use std::collections::hash_map::{self, Entry};
@@ -32,9 +33,10 @@ use super::DocId;
 use super::media::{KeyChange, KeyHashes, text_hash};
 use super::watch::{MediaWatch, WatchBatch, WatchEvent};
 
-/// New files the watch thread is told of, and closed docs' keys let go of, in one control wake.
-/// Each costs about a microsecond on the slowest runner, so this stays well inside an audio
-/// block; 2,000 new files take eight wakes.
+/// Key changes taken, new files the watch thread is told of, and closed docs' keys let go of, in
+/// one control wake (each its own count). Each costs about a microsecond on the slowest runner,
+/// so this stays well inside an audio block; a doc opening with 2,000 files has them taken over
+/// eight wakes.
 pub const CHANGES_PER_WAKE: usize = 256;
 
 /// Text with its hash ([`text_hash`]), as the share's maps key it.
@@ -282,8 +284,12 @@ pub struct WatchShare {
     untold: VecDeque<(Text, u64)>,
     /// Closed docs' keys not let go of yet (a closed doc's events find no doc meanwhile).
     leaving: VecDeque<(DocId, hash_map::IntoIter<Text, Text>)>,
-    /// What this wake may still do.
+    /// Each doc's key changes not taken yet, in the order it made them.
+    joining: Vec<(DocId, VecDeque<KeyChange>)>,
+    /// What this wake may still do: telling and letting go of keys.
     budget: usize,
+    /// Key changes this wake may still take.
+    join_budget: usize,
     gone: Gone,
     next_id: u64,
 }
@@ -297,7 +303,9 @@ impl WatchShare {
             keys: HashMap::new(),
             untold: VecDeque::new(),
             leaving: VecDeque::new(),
+            joining: Vec::new(),
             budget: CHANGES_PER_WAKE,
+            join_budget: CHANGES_PER_WAKE,
             gone: Gone::default(),
             next_id: 0,
         }
@@ -314,29 +322,71 @@ impl WatchShare {
     /// The control wake is over: the next one may do up to [`CHANGES_PER_WAKE`] again.
     pub fn end_wake(&mut self) {
         self.budget = CHANGES_PER_WAKE;
+        self.join_budget = CHANGES_PER_WAKE;
     }
 
-    /// Doc `doc`'s catalog changes ([`super::media::MediaCatalog::take_key_changes`]), all
-    /// taken now: the watch thread hears of new files within this wake's budget and the next
-    /// wakes'.
+    /// Doc `doc`'s catalog changes ([`super::media::MediaCatalog::take_key_changes`]), queued
+    /// behind any of its own still waiting and taken within this wake's budget and the next
+    /// wakes'; the watch thread hears of new files in its turn after that.
     pub fn apply(&mut self, doc: DocId, changes: Vec<KeyChange>) {
         if changes.is_empty() {
             return;
         }
-        // A doc opening asks for thousands at once: room is made once.
+        // A doc opening asks for thousands at once: room is made once, not as they are taken.
         let watches = changes
             .iter()
             .filter(|c| matches!(c, KeyChange::Watch { .. }))
             .count();
         self.files.reserve(watches);
-        let mut keys = self.keys.remove(&doc).unwrap_or_default();
-        keys.reserve(watches);
+        self.keys.entry(doc).or_default().reserve(watches);
+        match self.joining.iter_mut().find(|(d, _)| *d == doc) {
+            Some((_, waiting)) => waiting.extend(changes),
+            None => self.joining.push((doc, changes.into())),
+        }
+        self.join();
+        self.pump();
+    }
+
+    /// Takes the docs' waiting key changes, in order, until this wake's budget for them is spent.
+    fn join(&mut self) {
         let mut out = Vec::new();
+        let mut i = 0;
+        while self.join_budget > 0 {
+            let Some((doc, waiting)) = self.joining.get_mut(i) else {
+                break;
+            };
+            let doc = *doc;
+            let n = waiting.len().min(self.join_budget);
+            let part: Vec<KeyChange> = waiting.drain(..n).collect();
+            if waiting.is_empty() {
+                let (_, done) = self.joining.remove(i);
+                self.gone.bulk.push(Box::new(done));
+            } else {
+                i += 1;
+            }
+            self.join_budget -= n;
+            self.take(doc, part, &mut out);
+        }
+        self.watch.apply(out);
+    }
+
+    /// Every doc's waiting key changes, taken now whatever the budget: an event about to be
+    /// passed on finds every key a doc gave before it.
+    fn join_all(&mut self) {
+        self.join_budget = usize::MAX;
+        self.join();
+        // This wake has paid for them: the next one goes on as before.
+        self.join_budget = 0;
+    }
+
+    /// Doc `doc`'s key changes `changes`, taken now in order.
+    fn take(&mut self, doc: DocId, changes: Vec<KeyChange>, out: &mut Vec<KeyChange>) {
+        let mut keys = self.keys.remove(&doc).unwrap_or_default();
         for change in changes {
             match change {
                 KeyChange::Reset => {
                     self.keys.insert(doc, keys);
-                    self.reset_doc(doc, &mut out);
+                    self.reset_doc(doc, out);
                     keys = self.keys.remove(&doc).unwrap_or_default();
                 }
                 KeyChange::Watch {
@@ -344,25 +394,28 @@ impl WatchShare {
                     path,
                     id,
                     hashes,
-                } => self.subscribe(&mut keys, doc, key, path, id, hashes, &mut out),
+                } => self.subscribe(&mut keys, doc, key, path, id, hashes, out),
                 KeyChange::Unwatch { key } => {
                     let hash = text_hash(&key);
-                    self.unsubscribe(&mut keys, doc, hash, &key, &mut out);
+                    self.unsubscribe(&mut keys, doc, hash, &key, out);
                 }
                 KeyChange::ProbeFailed { key, id, missing } => {
-                    self.probe_failed(&keys, doc, &key, id, missing, &mut out);
+                    self.probe_failed(&keys, doc, &key, id, missing, out);
                 }
             }
         }
         self.keys.insert(doc, keys);
-        self.watch.apply(out);
-        self.pump();
     }
 
     /// Everything doc `doc` watched is let go (the doc closed): its keys are let go of by
     /// [`Self::pump`] in the wakes after (at once when no other doc watches anything). What
     /// comes off the maps is handed out by [`Self::take_gone`].
     pub fn leave(&mut self, doc: DocId) {
+        // What it had not given yet is never taken.
+        if let Some(i) = self.joining.iter().position(|(d, _)| *d == doc) {
+            let (_, waiting) = self.joining.remove(i);
+            self.gone.bulk.push(Box::new(waiting));
+        }
         let mut out = Vec::new();
         if !self.reset_all(doc, &mut out) {
             let keys = self.keys.remove(&doc).unwrap_or_default();
@@ -377,14 +430,20 @@ impl WatchShare {
         (!self.gone.is_empty()).then(|| Box::new(std::mem::take(&mut self.gone)) as Box<dyn Send>)
     }
 
-    /// New files not told to the watch thread yet and closed docs' keys not let go of yet.
+    /// Key changes not taken yet, new files not told to the watch thread yet and closed docs'
+    /// keys not let go of yet.
     pub fn waiting(&self) -> usize {
-        self.untold.len() + self.leaving.iter().map(|(_, k)| k.len()).sum::<usize>()
+        self.joining.iter().map(|(_, c)| c.len()).sum::<usize>()
+            + self.untold.len()
+            + self.leaving.iter().map(|(_, k)| k.len()).sum::<usize>()
     }
 
-    /// Lets go of closed docs' keys, then tells the watch thread of new files, until this
-    /// wake's budget is spent.
+    /// Takes the docs' waiting key changes, lets go of closed docs' keys, then tells the watch
+    /// thread of new files, each until this wake's budget for it is spent.
     pub fn pump(&mut self) {
+        if !self.joining.is_empty() && self.join_budget > 0 {
+            self.join();
+        }
         if self.budget == 0 {
             return;
         }
@@ -631,6 +690,9 @@ impl WatchShare {
     /// watches their file, under the doc's own key and id. Events of a file no doc watches any
     /// more, or of an earlier watch of it, are dropped.
     pub fn accept(&mut self, batch: WatchBatch) -> Vec<(DocId, WatchEvent)> {
+        if !batch.events.is_empty() && !self.joining.is_empty() {
+            self.join_all();
+        }
         let Some(events) = self.watch.accept(batch) else {
             return Vec::new();
         };
@@ -1059,10 +1121,61 @@ mod tests {
         );
     }
 
-    /// A doc's keys for files the watch has already are taken up in the wake they come, however
-    /// many: only keys for new files wait their turn.
+    /// A doc's keys for files the watch has already are taken a few hundred a wake, its later
+    /// changes behind them; an event of the watch thread while some still wait reaches the doc
+    /// all the same (they are all taken before it is passed on).
     #[test]
-    fn keys_for_files_already_watched_are_taken_up_at_once() {
+    fn keys_for_files_already_watched_are_taken_over_a_few_wakes_and_hear_every_event() {
+        let (mut s, fs) = share();
+        for i in 0..2_000 {
+            fs.put(format!("/show/{i}.wav"), 1);
+        }
+        fs.put("/show/new.wav", 1);
+        s.apply(A, many(0, 2_000));
+        while s.waiting() > 0 {
+            wake(&mut s);
+        }
+        wake(&mut s);
+        // B names every one of A's files and one of its own, then lets go of one of them.
+        let mut b = many(0, 2_000);
+        b.push(watch("new.wav", "/show/new.wav", 1));
+        s.apply(B, b);
+        s.apply(
+            B,
+            vec![KeyChange::Unwatch {
+                key: "5.wav".into(),
+            }],
+        );
+        let waiting = s.waiting();
+        assert!(
+            waiting >= 2_002 - CHANGES_PER_WAKE,
+            "{waiting} still to take after the first wake"
+        );
+        wake(&mut s);
+        assert!(s.waiting() > 0);
+        // The last of B's files goes before B's key for it was taken.
+        pass(&mut s);
+        fs.remove("/show/1999.wav");
+        let mut docs: Vec<_> = pass(&mut s).into_iter().map(|(d, _)| d).collect();
+        docs.sort();
+        assert_eq!(docs, vec![A, B]);
+        while s.waiting() > 0 {
+            wake(&mut s);
+        }
+        assert_eq!(s.watched_files(), 2_001);
+        // B's later change was taken after its keys: 5.wav is A's alone.
+        assert!(pass(&mut s).is_empty());
+        fs.remove("/show/5.wav");
+        let heard: Vec<_> = pass(&mut s)
+            .into_iter()
+            .map(|(d, e)| (d, e.key().to_owned()))
+            .collect();
+        assert_eq!(heard, vec![(A, "5.wav".to_owned())]);
+    }
+
+    /// Each wake takes at most `CHANGES_PER_WAKE` of a doc's key changes however many it gave.
+    #[test]
+    fn a_wake_takes_at_most_its_share_of_key_changes() {
         let (mut s, fs) = share();
         for i in 0..2_000 {
             fs.put(format!("/show/{i}.wav"), 1);
@@ -1071,17 +1184,24 @@ mod tests {
         while s.waiting() > 0 {
             wake(&mut s);
         }
-        wake(&mut s);
-        // B names every one of A's files and one of its own.
-        let mut b = many(0, 2_000);
-        b.push(watch("new.wav", "/show/new.wav", 1));
-        s.apply(B, b);
-        assert_eq!(s.waiting(), 0);
-        assert_eq!(s.watched_files(), 2_001);
-        pass(&mut s);
-        fs.remove("/show/0.wav");
-        let docs: Vec<_> = pass(&mut s).into_iter().map(|(d, _)| d).collect();
-        assert_eq!(docs, vec![A, B]);
+        // A new wake, as `Control::tick`'s follows the last one's end.
+        s.end_wake();
+        SUB_STEPS.with(|c| c.set(0));
+        s.apply(B, many(0, 2_000));
+        let mut wakes = 1;
+        let mut steps = vec![SUB_STEPS.with(std::cell::Cell::get)];
+        while s.waiting() > 0 {
+            SUB_STEPS.with(|c| c.set(0));
+            wake(&mut s);
+            wakes += 1;
+            steps.push(SUB_STEPS.with(std::cell::Cell::get));
+        }
+        assert_eq!(wakes, 2_000usize.div_ceil(CHANGES_PER_WAKE));
+        // Each key taken joins a file A has: a lookup of its one sub and the insert.
+        assert!(
+            steps.iter().all(|n| *n <= CHANGES_PER_WAKE * 2),
+            "{steps:?}"
+        );
     }
 
     /// A file whose only key is let go of before the watch thread was told of it is never

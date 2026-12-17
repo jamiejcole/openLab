@@ -1,0 +1,613 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! One workspace as its snapshot and the engine's changes build it (docs/protocol.md section 4).
+//! No UI, sockets or clock. The UI only reads it: every edit goes to the engine and comes back
+//! here as a change.
+
+use std::collections::{HashMap, HashSet, VecDeque};
+
+use openlab_core::protocol::{
+    CueMediaDuration, CueMeter, Delete, DocumentState, LogEntry, MediaCopyReport, OutputMeter,
+    PatchLiveLevel, ProgressItem, RouteEntry, RuntimeChange, ServerMessage, Snapshot, StageEntry,
+    SystemStatus, Upsert, WaitProgress, WireBrokenReason, WireCueState, WireGoIgnored, WireProblem,
+    WireWait, WireWarning,
+};
+use openlab_core::{
+    Cue, CueContainer, CueId, CueIndex, CueKind, CueList, CueListId, PatchId, Workspace,
+};
+
+/// Warnings kept for the window; older ones are in the show log.
+const MAX_RUNTIME_WARNINGS: usize = 100;
+/// Live show-log entries kept; a log window reads further back with `log_tail`.
+const MAX_LOG_ENTRIES: usize = 1000;
+
+/// What came of a message.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Applied {
+    Yes,
+    /// Old news, or a message that is not the store's.
+    Ignored,
+    /// A change was missed, or does not fit: the whole state has to be asked for again.
+    Gap,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RunState {
+    pub state: WireCueState,
+    pub reason: Option<WireBrokenReason>,
+}
+
+/// A cue's two countdowns.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Waits {
+    pub pre: Option<WaitProgress>,
+    pub post: Option<WaitProgress>,
+}
+
+/// The last meter message, and how many have come (a view lets old peaks fall on its own clock).
+#[derive(Clone, Debug, Default)]
+pub struct Meters {
+    pub outputs: Vec<OutputMeter>,
+    pub cues: Vec<CueMeter>,
+    pub count: u64,
+}
+
+/// The cues whose files are being copied into the show folder.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Copying {
+    pub cues: HashSet<CueId>,
+    pub on_demand: bool,
+}
+
+#[derive(Debug)]
+pub struct Store {
+    workspace: Workspace,
+    index: CueIndex,
+    /// Rises with every change of which cues there are or where.
+    structure: u64,
+    /// Rises with every change of the model.
+    edits: u64,
+    revision: u64,
+    runtime_seq: u64,
+    pub document: DocumentState,
+    states: HashMap<CueId, RunState>,
+    problems: HashMap<CueId, Vec<WireProblem>>,
+    group_warnings: HashSet<CueId>,
+    playheads: HashMap<CueListId, CueId>,
+    pub previewing: HashSet<CueId>,
+    pub played: HashSet<CueId>,
+    pub playlist_next: HashMap<CueId, CueId>,
+    pub progress: HashMap<CueId, ProgressItem>,
+    pub waits: HashMap<CueId, Waits>,
+    pub patch_levels: HashMap<PatchId, Vec<PatchLiveLevel>>,
+    pub durations: HashMap<CueId, CueMediaDuration>,
+    /// Workspace notices in force.
+    pub warnings: Vec<WireWarning>,
+    /// What went wrong while running, oldest first.
+    pub runtime_warnings: VecDeque<WireWarning>,
+    pub go_protected: bool,
+    /// How many GOs the double-GO protection has refused: the GO button flashes on each.
+    pub go_blocked: u64,
+    pub status: Option<SystemStatus>,
+    pub log: VecDeque<(u64, LogEntry)>,
+    /// The number of the engine's newest log record known of.
+    log_seq: u64,
+    /// Records were missed: a log window reads `log_tail` again.
+    pub log_gap: bool,
+    pub meters: Meters,
+    pub copying: Copying,
+    /// The end of a copy, for the window to take and tell.
+    pub copied: Option<MediaCopyReport>,
+    /// The address a `set_osc_capture` wait took, for the settings page to take.
+    pub osc_captured: Option<String>,
+    pub routes: Vec<RouteEntry>,
+    pub stages: Vec<StageEntry>,
+}
+
+/// Whether the cue has a run the engine reports progress for.
+pub fn is_running(state: WireCueState) -> bool {
+    matches!(
+        state,
+        WireCueState::Running
+            | WireCueState::Fading
+            | WireCueState::Paused
+            | WireCueState::Stopping
+    )
+}
+
+/// Whether the cue is doing anything: a run or one of its waits.
+pub fn is_active(state: WireCueState) -> bool {
+    is_running(state) || matches!(state, WireCueState::PreWaiting | WireCueState::PostWaiting)
+}
+
+impl Store {
+    pub fn new(snapshot: Snapshot) -> Self {
+        let index = CueIndex::build(&snapshot.workspace);
+        let mut store = Self {
+            index,
+            workspace: snapshot.workspace,
+            structure: 0,
+            edits: 0,
+            revision: snapshot.revision,
+            runtime_seq: snapshot.runtime_seq,
+            document: snapshot.document,
+            states: HashMap::new(),
+            problems: HashMap::new(),
+            group_warnings: HashSet::new(),
+            playheads: HashMap::new(),
+            previewing: HashSet::new(),
+            played: HashSet::new(),
+            playlist_next: HashMap::new(),
+            progress: HashMap::new(),
+            waits: HashMap::new(),
+            patch_levels: HashMap::new(),
+            durations: HashMap::new(),
+            warnings: snapshot.warnings,
+            runtime_warnings: VecDeque::new(),
+            go_protected: false,
+            go_blocked: 0,
+            status: None,
+            log: VecDeque::new(),
+            log_seq: 0,
+            log_gap: false,
+            meters: Meters::default(),
+            copying: Copying::default(),
+            copied: None,
+            osc_captured: None,
+            routes: Vec::new(),
+            stages: Vec::new(),
+        };
+        store.states = snapshot
+            .cue_states
+            .into_iter()
+            .map(|e| {
+                let (state, reason) = (e.state, e.reason);
+                (e.cue, RunState { state, reason })
+            })
+            .collect();
+        store.problems = snapshot
+            .problems
+            .into_iter()
+            .map(|p| (p.cue, p.problems))
+            .collect();
+        store.group_warnings = snapshot.group_warnings.into_iter().collect();
+        store.playheads = snapshot
+            .playheads
+            .into_iter()
+            .filter_map(|p| Some((p.list, p.cue?)))
+            .collect();
+        store.previewing = snapshot.previewing.into_iter().collect();
+        store.played = snapshot.played.into_iter().collect();
+        store.playlist_next = snapshot
+            .playlist_next
+            .into_iter()
+            .map(|e| (e.group, e.cue))
+            .collect();
+        store.durations = snapshot
+            .media_durations
+            .into_iter()
+            .map(|d| (d.cue, d))
+            .collect();
+        store
+    }
+
+    /// Takes a new whole state; what a snapshot does not carry and is still true stays.
+    fn replace(&mut self, snapshot: Snapshot) {
+        let mut new = Self::new(snapshot);
+        new.structure = self.structure + 1;
+        new.edits = self.edits + 1;
+        new.go_blocked = self.go_blocked;
+        new.status = self.status.take();
+        new.log = std::mem::take(&mut self.log);
+        new.log_seq = self.log_seq;
+        new.log_gap = self.log_gap;
+        new.meters.count = self.meters.count + 1;
+        new.copying = std::mem::take(&mut self.copying);
+        new.copied = self.copied.take();
+        new.osc_captured = self.osc_captured.take();
+        new.routes = std::mem::take(&mut self.routes);
+        new.stages = std::mem::take(&mut self.stages);
+        *self = new;
+    }
+
+    // Reading
+
+    pub fn workspace(&self) -> &Workspace {
+        &self.workspace
+    }
+
+    pub fn index(&self) -> &CueIndex {
+        &self.index
+    }
+
+    pub fn structure(&self) -> u64 {
+        self.structure
+    }
+
+    pub fn edits(&self) -> u64 {
+        self.edits
+    }
+
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    pub fn runtime_seq(&self) -> u64 {
+        self.runtime_seq
+    }
+
+    pub fn cue(&self, id: CueId) -> Option<&Cue> {
+        self.index.locate(&self.workspace, id)
+    }
+
+    pub fn list(&self, id: CueListId) -> Option<&CueList> {
+        self.workspace.cue_lists.iter().find(|l| l.id == id)
+    }
+
+    pub fn playhead(&self, list: CueListId) -> Option<CueId> {
+        self.playheads.get(&list).copied()
+    }
+
+    /// A cue's problems that keep it from playing.
+    pub fn problems(&self, cue: CueId) -> &[WireProblem] {
+        self.problems.get(&cue).map_or(&[], Vec::as_slice)
+    }
+
+    /// The cues with problems, in no order.
+    pub fn broken(&self) -> impl Iterator<Item = (CueId, &[WireProblem])> {
+        self.problems.iter().map(|(id, p)| (*id, p.as_slice()))
+    }
+
+    pub fn has_broken_child(&self, group: CueId) -> bool {
+        self.group_warnings.contains(&group)
+    }
+
+    /// The state a cue shows: its run's, else broken when it has problems.
+    pub fn state(&self, cue: CueId) -> RunState {
+        self.states.get(&cue).copied().unwrap_or(RunState {
+            state: if self.problems.contains_key(&cue) {
+                WireCueState::Broken
+            } else {
+                WireCueState::Idle
+            },
+            reason: None,
+        })
+    }
+
+    /// The cues doing something, in no order.
+    pub fn active(&self) -> impl Iterator<Item = (CueId, RunState)> {
+        self.states
+            .iter()
+            .filter(|(_, run)| is_active(run.state))
+            .map(|(id, run)| (*id, *run))
+    }
+
+    pub fn is_playing(&self) -> bool {
+        self.active().next().is_some() || !self.previewing.is_empty()
+    }
+
+    // Applying
+
+    pub fn apply(&mut self, message: ServerMessage) -> Applied {
+        match message {
+            ServerMessage::Welcome { snapshot, .. } => {
+                let Some(snapshot) = snapshot else {
+                    return Applied::Ignored;
+                };
+                self.replace(*snapshot);
+                // A new connection's health is not known yet, and the engine run may be another,
+                // counting its records from 1.
+                self.status = None;
+                self.log_seq = 0;
+                self.log_gap = true;
+                self.copying = Copying::default();
+            }
+            ServerMessage::Snapshot { snapshot } => self.replace(*snapshot),
+            ServerMessage::ModelChanged {
+                revision,
+                upserts,
+                deletes,
+            } => return self.model_changed(revision, &upserts, &deletes),
+            ServerMessage::Runtime { seq, changes } => return self.runtime(seq, changes),
+            ServerMessage::Document { document } => self.document = document,
+            ServerMessage::Progress {
+                items,
+                waits,
+                patches,
+            } => self.progressed(items, waits, patches),
+            ServerMessage::Meters { outputs, cues } => {
+                self.meters = Meters {
+                    outputs,
+                    cues,
+                    count: self.meters.count + 1,
+                };
+            }
+            ServerMessage::Warnings { warnings } => self.warnings = warnings,
+            ServerMessage::Status { status } => {
+                // A push dropped for a slow client shows only here.
+                self.log_gap |= status.log_seq > self.log_seq && self.log_seq > 0;
+                self.status = Some(*status);
+            }
+            ServerMessage::LogEntry { seq, entry } => {
+                if seq <= self.log_seq {
+                    return Applied::Ignored;
+                }
+                self.log_gap |= self.log_seq > 0 && seq - self.log_seq > 1;
+                self.log_seq = seq;
+                self.log.push_back((seq, entry));
+                if self.log.len() > MAX_LOG_ENTRIES {
+                    self.log.pop_front();
+                }
+            }
+            ServerMessage::VideoOutputs { routes, stages, .. } => {
+                self.routes = routes;
+                self.stages = stages;
+            }
+            ServerMessage::MediaCopyProgress {
+                cues, on_demand, ..
+            } => {
+                self.copying = Copying {
+                    cues: cues.into_iter().collect(),
+                    on_demand,
+                };
+            }
+            ServerMessage::MediaCopied { report } => {
+                self.copying = Copying::default();
+                self.copied = Some(*report);
+            }
+            ServerMessage::OscCaptured { address } => self.osc_captured = Some(address),
+            // The client's own.
+            ServerMessage::Log { .. }
+            | ServerMessage::Workspaces { .. }
+            | ServerMessage::Closed { .. }
+            | ServerMessage::WaveformPartial { .. }
+            | ServerMessage::Result { .. }
+            | ServerMessage::Error { .. } => return Applied::Ignored,
+        }
+        Applied::Yes
+    }
+
+    /// The answer to a `log_tail`: it takes the place of the live entries.
+    pub fn set_log(&mut self, entries: Vec<LogEntry>, seq: u64) {
+        let first = seq.saturating_sub(u64::try_from(entries.len()).unwrap_or(0));
+        let newer: Vec<_> = self.log.drain(..).filter(|(s, _)| *s > seq).collect();
+        self.log = entries
+            .into_iter()
+            .enumerate()
+            .map(|(i, e)| (first + u64::try_from(i).unwrap_or(0) + 1, e))
+            .chain(newer)
+            .collect();
+        self.log_seq = self.log_seq.max(seq);
+        self.log_gap = false;
+    }
+
+    /// The engine is gone: nothing plays any more.
+    pub fn clear_runtime(&mut self) {
+        self.states.retain(|_, run| !is_active(run.state));
+        self.previewing.clear();
+        self.progress.clear();
+        self.waits.clear();
+        self.patch_levels.clear();
+        self.go_protected = false;
+        self.copying = Copying::default();
+        self.status = None;
+        self.meters = Meters {
+            count: self.meters.count + 1,
+            ..Meters::default()
+        };
+    }
+
+    fn model_changed(&mut self, revision: u64, upserts: &[Upsert], deletes: &[Delete]) -> Applied {
+        if revision <= self.revision {
+            return Applied::Ignored;
+        }
+        // The engine's `document` follows the change, and can come after the edit's `result`: a
+        // close looking in between must not find the workspace saved.
+        self.document.dirty = true;
+        if revision != self.revision + 1 {
+            return Applied::Gap;
+        }
+        let in_place = deletes.is_empty() && upserts.iter().all(|u| self.fits_in_place(u));
+        if in_place {
+            for upsert in upserts {
+                self.put_in_place(upsert);
+            }
+        } else {
+            if self.workspace.apply_changes(upserts, deletes).is_err() {
+                return Applied::Gap;
+            }
+            self.index = CueIndex::build(&self.workspace);
+            self.structure += 1;
+        }
+        self.revision = revision;
+        self.edits += 1;
+        Applied::Yes
+    }
+
+    /// Whether `upsert` only gives new values to what stands where it says: a cue's edit, which
+    /// then costs the cue and not the show. A group brings its children, so it never does.
+    fn fits_in_place(&self, upsert: &Upsert) -> bool {
+        match upsert {
+            Upsert::Cue {
+                list,
+                parent,
+                index,
+                cue,
+            } => {
+                let container = parent.map_or(CueContainer::List(*list), CueContainer::Group);
+                !matches!(cue.kind, CueKind::Group { .. })
+                    && self.index.container(cue.id) == Some(container)
+                    && self.index.position(cue.id) == usize::try_from(*index).ok()
+                    && self
+                        .cue(cue.id)
+                        .is_some_and(|held| !matches!(held.kind, CueKind::Group { .. }))
+            }
+            Upsert::Settings { .. } => true,
+            _ => false,
+        }
+    }
+
+    fn put_in_place(&mut self, upsert: &Upsert) {
+        match upsert {
+            Upsert::Cue { cue, .. } => {
+                let path = self.index.path(cue.id);
+                if let Some(held) = path.and_then(|path| cue_mut(&mut self.workspace, &path)) {
+                    *held = (**cue).clone();
+                }
+            }
+            Upsert::Settings { name, settings } => {
+                self.workspace.name.clone_from(name);
+                self.workspace.settings = (**settings).clone();
+            }
+            _ => {}
+        }
+    }
+
+    fn runtime(&mut self, seq: u64, changes: Vec<RuntimeChange>) -> Applied {
+        if seq <= self.runtime_seq {
+            return Applied::Ignored;
+        }
+        if seq != self.runtime_seq + 1 {
+            return Applied::Gap;
+        }
+        self.runtime_seq = seq;
+        for change in changes {
+            self.change(change);
+        }
+        Applied::Yes
+    }
+
+    fn change(&mut self, change: RuntimeChange) {
+        match change {
+            RuntimeChange::CueState { cue, state, reason } => {
+                if state == WireCueState::Idle {
+                    self.states.remove(&cue);
+                } else {
+                    self.states.insert(cue, RunState { state, reason });
+                }
+                if !is_running(state) && state != WireCueState::Loaded {
+                    self.progress.remove(&cue);
+                }
+                if !is_active(state) {
+                    self.waits.remove(&cue);
+                }
+                self.forget_refusals(cue);
+            }
+            RuntimeChange::Problems { cue, problems } => {
+                if problems.is_empty() {
+                    self.problems.remove(&cue);
+                    self.forget_refusals(cue);
+                } else {
+                    self.problems.insert(cue, problems);
+                }
+            }
+            RuntimeChange::GroupWarning { group, warning } => {
+                set(&mut self.group_warnings, group, warning);
+            }
+            RuntimeChange::Playhead { list, cue } => match cue {
+                Some(cue) => {
+                    self.playheads.insert(list, cue);
+                }
+                None => {
+                    self.playheads.remove(&list);
+                }
+            },
+            RuntimeChange::Preview { cue, active } => {
+                set(&mut self.previewing, cue, active);
+                if !active && !is_running(self.state(cue).state) {
+                    self.progress.remove(&cue);
+                }
+            }
+            RuntimeChange::Played { cue, played } => set(&mut self.played, cue, played),
+            RuntimeChange::PlaylistNext { group, cue } => match cue {
+                Some(cue) => {
+                    self.playlist_next.insert(group, cue);
+                }
+                None => {
+                    self.playlist_next.remove(&group);
+                }
+            },
+            RuntimeChange::GoProtection { active } => self.go_protected = active,
+            RuntimeChange::Warning { warning } => self.warned(warning),
+            RuntimeChange::MediaDuration(duration) => {
+                self.durations.insert(duration.cue, duration);
+            }
+        }
+    }
+
+    fn warned(&mut self, warning: WireWarning) {
+        match &warning {
+            // The protection doing its work, not a fault.
+            WireWarning::GoIgnored {
+                reason: WireGoIgnored::DoubleGo,
+                ..
+            } => {
+                self.go_blocked += 1;
+                return;
+            }
+            // Nothing went wrong: no cue stood by, a key was pressed twice, a fade had nothing to
+            // fade. The show log has them.
+            WireWarning::GoIgnored {
+                reason: WireGoIgnored::NoCue,
+                ..
+            }
+            | WireWarning::TriggerIgnored { .. }
+            | WireWarning::TargetNotRunning { .. } => return,
+            _ => {}
+        }
+        self.runtime_warnings.push_back(warning);
+        if self.runtime_warnings.len() > MAX_RUNTIME_WARNINGS {
+            self.runtime_warnings.pop_front();
+        }
+    }
+
+    /// A refusal to start a broken cue is past once the cue can play again.
+    fn forget_refusals(&mut self, cue: CueId) {
+        let playable = !self.problems.contains_key(&cue)
+            && self.states.get(&cue).is_none_or(|run| run.reason.is_none());
+        if playable {
+            self.runtime_warnings
+                .retain(|w| !matches!(w, WireWarning::CueBroken { cue: c } if *c == cue));
+        }
+    }
+
+    fn progressed(
+        &mut self,
+        items: Vec<ProgressItem>,
+        waits: Vec<WaitProgress>,
+        patches: Vec<openlab_core::protocol::PatchLiveLevels>,
+    ) {
+        self.progress = items.into_iter().map(|item| (item.cue, item)).collect();
+        self.waits.clear();
+        for wait in waits {
+            let both = self.waits.entry(wait.cue).or_default();
+            match wait.wait {
+                WireWait::PreWait => both.pre = Some(wait),
+                WireWait::PostWait => both.post = Some(wait),
+            }
+        }
+        self.patch_levels = patches.into_iter().map(|p| (p.patch, p.levels)).collect();
+    }
+}
+
+fn set(ids: &mut HashSet<CueId>, id: CueId, on: bool) {
+    if on {
+        ids.insert(id);
+    } else {
+        ids.remove(&id);
+    }
+}
+
+/// The cue at an index path: its list, then its place at each level.
+fn cue_mut<'w>(workspace: &'w mut Workspace, path: &[usize]) -> Option<&'w mut Cue> {
+    let (list, rest) = path.split_first()?;
+    let (last, groups) = rest.split_last()?;
+    let mut cues = &mut workspace.cue_lists.get_mut(*list)?.cues;
+    for at in groups {
+        match &mut cues.get_mut(*at)?.kind {
+            CueKind::Group { children, .. } => cues = children,
+            _ => return None,
+        }
+    }
+    cues.get_mut(*last)
+}
