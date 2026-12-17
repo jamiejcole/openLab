@@ -116,7 +116,7 @@ extension VideoCueTests {
         // Beside Network, as in QLab 5's toolbar.
         let group = try XCTUnwrap(CueToolbarView.kinds.firstIndex { $0.contains(.timecode) }, "a Timecode button")
         let segment = try XCTUnwrap(CueToolbarView.kinds[group].firstIndex(of: .timecode))
-        XCTAssertEqual(CueToolbarView.kinds[group], [.network, .timecode])
+        XCTAssertEqual(CueToolbarView.kinds[group], [.network, .midi, .timecode])
         let before = wc.cueList.roots.count
         wc.cueToolbar.add(group: group, segment: segment)
         await soon("a cue was added and selected") {

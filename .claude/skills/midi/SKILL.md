@@ -8,7 +8,7 @@ description: "Load when changing or reviewing MIDI: devices and the MIDI thread 
 MIDI in openLab follows QLab 5's manual pp. 102-104 (workspace MIDI controls, MSC receive), 129 (cue MIDI triggers), 162 (override controls), 353-355 and 373-375 (MIDI cue).
 
 Wire shapes: `docs/protocol.md` (`list_midi_devices`, `set_midi_capture`, `midi_captured`, `midi_devices`, `set_output_overrides` `midi`, `midi_in`/`midi_out` log records).
-File shapes: `docs/file-format.md` (§4.10 MIDI patches, `settings.midi_controls`, `log_midi_in`/`log_midi_out`, `triggers.midi`, the `midi` cue kind). Assumed behaviour: skill `qlab-behaviour` rows Q1520 to Q1530.
+File shapes: `docs/file-format.md` (§4.10 MIDI patches, `settings.midi_controls`, `log_midi_in`/`log_midi_out`, `triggers.midi`, the `midi` cue kind). Assumed behaviour: skill `qlab-behaviour` rows Q1520 to Q1532 and Q1560 to Q1565.
 
 ## Must not break
 - MIDI never blocks the control thread. Device listing, opening, receiving and sending run on the MIDI thread (`openlab-midi`, `control/midi/io.rs`); the system's input callbacks (CoreMIDI's, midir's elsewhere) only parse and queue. The control thread only `try_send`s.
@@ -30,7 +30,8 @@ File shapes: `docs/file-format.md` (§4.10 MIDI patches, `settings.midi_controls
 - Engine (`control/midi/`): `io.rs` the MIDI thread and its `Backend` trait; `virtual_midi.rs` (test-support only) devices a test plugs, unplugs, plays into and reads; `mod.rs` the control side. An input opens every port of its name.
   - `mac.rs` the CoreMIDI backend: one client, an input port per source, one output port, SysEx split over packets held up to 4 KiB; `Backend::pump` runs the run loop, `replaced` names devices that changed under the same name.
   - `system.rs` the midir backend for Windows (WinMM) and Linux (ALSA): a new midir handle per look, which holds nothing past the call.
-- `MidiConfig`: `Off` (the offline driver, unless a test sets one), `System` (the real host), `Virtual` (a test-support engine on its virtual device; app tests drive it over the protocol with `midi_plug`, `midi_unplug`, `midi_play` and `midi_sent`, handled in `control/virtual_device.rs`, each answered once the control loop has the change). The only test on this machine's MIDI is the macOS hot-plug one in `tests/control/midi.rs`, with a CoreMIDI source in a child process (one made in the engine's own process is listed without the run loop, so it would prove nothing); a machine that refuses one says skipped.
+- `MidiConfig`: `Off` (the offline driver, unless a test sets one), `System` (the real host), `Virtual` (a test-support engine on its virtual device; app tests drive it over the protocol with `midi_plug`, `midi_unplug`, `midi_play` and `midi_sent`, handled in `control/virtual_device.rs`, each answered once the control loop has the change).
+  - The only test on this machine's MIDI is the macOS hot-plug one in `tests/control/midi.rs`, with a CoreMIDI source in a child process (one made in the engine's own process is listed without the run loop, so it would prove nothing); a machine that refuses one says skipped.
 
 ## Received messages (control side, `Control::midi_news`)
 Each event goes to every open doc, in open order (`DocCx::midi_event`):
@@ -48,6 +49,14 @@ The patch's device by name, through the MIDI thread, which opens the output on f
 ## Devices
 The MIDI thread lists every second (and when a virtual device is plugged); a changed list goes to the control thread, which logs each device that came or went (`device` records, a gone one `warn`), sends `midi_devices` to every connection and `Input::MidiOutputs` to each doc. A new workspace gets one patch per output listed, named after it (`docs.rs` `fresh_workspace`).
 
+## The mac app
+- Wire-level specs in `MidiSpec.swift`: `MidiByteMatch` (a byte field: blank or "any", 0 to 127, `>n`, `<n`), `MidiTriggerSpec`, `MidiControlsSpec`, `MidiCueSpec`, `MscCommand`, `MscFormat`; defaults match core's. `WorkspaceStore` keeps `midiDevices` (from `list_midi_devices` and every `midi_devices` push), `setMidiCapture` and the `midiCaptured` stream; Show Mode ends a capture first.
+- Settings: MIDI > MIDI Outputs (`MidiSettingsPane` `.outputs`): New Patch (Command-N) names the patch after the first output not yet patched; each row a handle (`MidiPatchGrip`: drag moves, Option at let-go copies, Q1560), name, device pop-up (no device, the outputs listed, a kept device that is not present, Q1561) and the red missing mark.
+- Settings, Controls > MIDI (`.controls`): channel, MSC with its device ID (0 to 126), the musical box and one row per control action (command, byte 1, byte 2, Capture). Edits made before the engine answers the last build on it (`sentControls`).
+- Inspector: the MIDI cue's Settings tab (`MidiCuePanel`, InspectorMidi.swift: patch pop-up with Edit Patches and a new patch for a listed device, message type, Send Now through `preview`, the voice, MSC and SysEx fields, the engine's problem for the cue under them) and the Triggers tab's MIDI row (`MidiTriggerRow`, sent with the other triggers, since `triggers` is replaced whole). A refused number leaves the field as the cue holds it and says why.
+- Override controls: six MIDI switches (voice, MSC, SysEx; in and out) sent with the network and timecode ones; an overridden MIDI cue kind carries the red mark in the list, and the footer says so for an output or an input override. The log window's MIDI in and out ticks are the `log_midi_in`/`log_midi_out` switches.
+
 ## Tests
 - Core: `tests/midi.rs` (bytes, matching, framing, SysEx, validation per path, save and load) and `tests/cue_engine/midi.rs` (sends, broken cues, device loss, fade timing on the virtual clock).
 - Engine: `tests/control/midi.rs` drives the real control loop with `VirtualMidi`: one test per issue flow the engine owns, the flood bound, unplug and replug of inputs and outputs.
+- App: `MidiTests.swift` (real engine, virtual devices through the protocol), one test per app flow, and `MidiSpecTests` for the specs. Scenarios `mac/scenarios/midi-*.json` (the runner's `midi` step plugs, unplugs and plays).

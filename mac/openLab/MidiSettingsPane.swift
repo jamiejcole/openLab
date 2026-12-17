@@ -310,14 +310,14 @@ final class MidiSettingsPane: NSObject, NSTextFieldDelegate {
     }
 
     /// `name`, or with a number after it when another patch has it.
-    static func distinct(_ name: String, among names: [String]) -> String {
+    nonisolated static func distinct(_ name: String, among names: [String]) -> String {
         guard names.contains(name) else { return name }
         var n = 2
         while names.contains("\(name) \(n)") { n += 1 }
         return "\(name) \(n)"
     }
 
-    static func patchJSON(name: String, device: String?) -> JSONValue {
+    nonisolated static func patchJSON(name: String, device: String?) -> JSONValue {
         .object([
             "id": .string(UUID().uuidString.lowercased()), "name": .string(name),
             "device": device.map(JSONValue.string) ?? .null,
@@ -363,26 +363,20 @@ final class MidiSettingsPane: NSObject, NSTextFieldDelegate {
 
     /// The row a grip let go at `point` (window coordinates) lands before: 0 to the row count.
     private func insertionIndex(at point: NSPoint) -> Int {
-        let local = grid.convert(point, from: nil)
-        let count = grid.numberOfRows - 1
-        for r in 0..<count {
-            guard let field = grid.cell(atColumnIndex: 1, rowIndex: r + 1).contentView else { continue }
-            if local.y < field.frame.midY { return r }
+        for (r, field) in nameFields.enumerated() {
+            if point.y > field.convert(NSPoint(x: 0, y: field.bounds.midY), to: nil).y { return r }
         }
-        return count
+        return nameFields.count
     }
 
+    /// A line between the rows where the dragged one would land.
     private func dragged(_ grip: MidiPatchGrip, to point: NSPoint) {
-        guard !locked, let holder = grid.superview else { return }
+        guard !locked, let holder = grid.superview, let last = nameFields.last else { return }
         let index = insertionIndex(at: point)
-        let y: CGFloat
-        if index < grid.numberOfRows - 1, let field = grid.cell(atColumnIndex: 1, rowIndex: index + 1).contentView {
-            y = grid.convert(NSPoint(x: 0, y: field.frame.minY - 3), to: holder).y
-        } else if let field = grid.cell(atColumnIndex: 1, rowIndex: grid.numberOfRows - 1).contentView {
-            y = grid.convert(NSPoint(x: 0, y: field.frame.maxY + 3), to: holder).y
-        } else {
-            return
-        }
+        let field = index < nameFields.count ? nameFields[index] : last
+        let rect = field.convert(field.bounds, to: holder)
+        let y = index < nameFields.count ? (holder.isFlipped ? rect.minY - 3 : rect.maxY + 3)
+            : (holder.isFlipped ? rect.maxY + 3 : rect.minY - 3)
         insertionLine.frame = NSRect(x: grid.frame.minX, y: y - 1, width: grid.frame.width, height: 2)
         insertionLine.isHidden = false
     }
@@ -411,7 +405,11 @@ final class MidiSettingsPane: NSObject, NSTextFieldDelegate {
 
     // MARK: Controls, MIDI
 
-    var controls: MidiControlsSpec { MidiControlsSpec(json: store.model?.settings["midi_controls"]) }
+    /// What the page shows and edits from: the last controls sent while the engine has not answered yet, so a
+    /// second edit made before the first is in the model builds on it instead of undoing it.
+    var controls: MidiControlsSpec { sentControls ?? MidiControlsSpec(json: store.model?.settings["midi_controls"]) }
+    private var sentControls: MidiControlsSpec?
+    private var controlsSends = 0
 
     private func buildControls() {
         let intro = Self.small(loc("settings.midiControls.intro"))
@@ -583,7 +581,21 @@ final class MidiSettingsPane: NSObject, NSTextFieldDelegate {
         var new = old
         change(&new)
         guard new != old else { return render() }
-        send(.setMidiControls(new))
+        sentControls = new
+        controlsSends += 1
+        let mine = controlsSends
+        let previous = pending
+        pending = Task { [weak self] in
+            await previous?.value
+            guard let self else { return }
+            let ok = await self.sendCommand(.setMidiControls(new))
+            // The answer follows the model change; a failure shows the model again.
+            if !ok || mine == self.controlsSends {
+                self.sentControls = nil
+                self.renderControls(force: !ok)
+            }
+        }
+        renderControls()
     }
 
     @objc private func channelChosen() {

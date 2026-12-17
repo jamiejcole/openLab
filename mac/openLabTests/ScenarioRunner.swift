@@ -96,6 +96,10 @@ final class ScenarioRunner {
         /// made the system's output. `output` is 1 (the default: the one listed from the start) or 2
         /// (the second, listed only once restored).
         case device(DeviceChange, output: Int)
+        /// `{"midi": "plug", "name": "Desk", "output": true}`: a virtual MIDI device plugged in (`output` false, the
+        /// default: an input); `"unplug"`: every device of the name taken away; `"play"` with `bytes`: the input
+        /// device of the name sends them.
+        case midi(String, name: String, output: Bool, bytes: [UInt8])
         /// `{"resize": [width, height]}`: the window's content size in points.
         case resize(CGSize)
         /// `{"tab": "timeLoops"}`: the inspector tab with that identifier.
@@ -453,6 +457,17 @@ final class ScenarioRunner {
             let output = o["output"] == nil ? 1 : try number("output")
             guard output == 1 || output == 2 else { throw Failure("\"output\" must be 1 or 2") }
             return .device(change, output: Int(output))
+        case "midi":
+            let what = try string("midi")
+            guard ["plug", "unplug", "play"].contains(what) else {
+                throw Failure("\"midi\" must be \"plug\", \"unplug\" or \"play\"")
+            }
+            let bytes = (o["bytes"] as? [Int]) ?? []
+            guard bytes.allSatisfy({ (0...255).contains($0) }), what != "play" || !bytes.isEmpty else {
+                throw Failure("\"bytes\" must be numbers from 0 to 255, at least one to play")
+            }
+            return .midi(
+                what, name: try string("name"), output: (o["output"] as? Bool) ?? false, bytes: bytes.map(UInt8.init))
         case "resize":
             guard let a = o["resize"] as? [Double], a.count == 2 else {
                 throw Failure("\"resize\" must be [width, height]")
@@ -1183,6 +1198,20 @@ final class ScenarioRunner {
             }
             try await rig.advance(0)
             note("device \(change.rawValue): \(TestEngine.deviceNames[output - 1])")
+        case .midi(let what, let name, let output, let bytes):
+            guard let engine else { throw Failure("no engine") }
+            let request: Request
+            switch what {
+            case "plug": request = .midiPlug(name: name, output: output)
+            case "unplug": request = .midiUnplug(name: name)
+            default: request = .midiPlay(device: name, bytes: bytes)
+            }
+            guard case .success = await engine.request(request) else {
+                throw Failure("the engine refused midi \(what) \(name)")
+            }
+            // The device list reaches the app as a push; MIDI input runs off the control thread's tick.
+            try await rig.advance(0.1)
+            note("midi \(what): \(name)")
         case .resize(let size):
             // Held at the window's least size, as a drag of its corner is: a shot of a size the operator cannot
             // reach shows faults no one meets.
@@ -2236,6 +2265,7 @@ final class ScenarioRunner {
         case .magnify(let id, _, _): return "magnify \(id)"
         case .advance(let s): return "advance \(s)"
         case .device(let change, let output): return "device \(change.rawValue) \(output)"
+        case .midi(let what, let name, _, _): return "midi \(what) \(name)"
         case .resize(let s): return "resize \(Int(s.width))x\(Int(s.height))"
         case .tab(let t): return "tab \(t)"
         case .focus(let w, _): return "focus \(w)"
