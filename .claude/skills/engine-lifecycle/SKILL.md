@@ -5,7 +5,8 @@ description: "Load when changing or reviewing engine start/shutdown, engine.json
 
 # Engine process lifecycle
 
-`host::run(Options)`: `openlab-engine [--open SHOW_FILE]... [--app-support DIR] [--watch-stdin] [--relaunch-app BUNDLE_ID]`. `--version` prints the version and exits 0. Any other argument, a flag without its value, or an invalid bundle id is a usage error: usage line on stderr, exit 2, before anything starts. The engine starts with **no workspace open**; the client decides (recovery check, last workspaces, none) with `new` / `open` / `open_recovery`.
+`host::run(Options)`: `openlab-engine [--open SHOW_FILE]... [--app-support DIR] [--watch-stdin] [--relaunch-app APP]`. `--version` prints the version and exits 0. Any other argument, a flag without its value, or an invalid app is a usage error: usage line on stderr, exit 2, before anything starts.
+The app is `platform::relaunch::valid_app`: a bundle id on macOS, a whole program path ending `.exe` on Windows. The engine starts with **no workspace open**; the client decides (recovery check, last workspaces, none) with `new` / `open` / `open_recovery`.
 
 ## Must not break
 
@@ -73,20 +74,20 @@ Triggers: `goodbye { shutdown: true }` from any client, `SIGTERM`, `SIGINT`, `SI
 
 ## App relaunch (engine side; `net/relaunch.rs`, `platform/relaunch.rs`)
 
-`--relaunch-app BUNDLE_ID` is given by the app that starts the engine. Without it (dev, tests) an app connection ending is only logged. For an **app connection** that ends without `goodbye` (UI crash or dead connection; logged `warn`, playback goes on):
+`--relaunch-app APP` is given by the app that starts the engine (macOS: its bundle id; Windows: the app's own program path, `processes::EngineLaunch::system`). Without it (dev, tests) an app connection ending is only logged. For an **app connection** that ends without `goodbye` (UI crash or dead connection; logged `warn`, playback goes on):
 - A task waits `Relaunch::delay` (1 s), then relaunches unless an app connection is registered again (`Hub::app_connections`) or the engine is stopping or the server has stopped.
-- Relaunch runs on a blocking thread (`open -b <id>` on macOS; it brings the app to front, which an app relaunched after a crash needs on macOS 14+ for keyboard GO to reach it). **At most 3 in any 60 s** (`net::relaunch::Budget`; beyond it an `error` log and no relaunch). One waiter at a time.
-- **An app that still runs is not relaunched:** the app connection's `hello` `pid` is noted with the process name (`platform::relaunch::process_name`, libproc `proc_name`; the latest app connection's wins; no `pid`, or no such process, notes nothing).
+- Relaunch runs on a blocking thread (`open -b <id>` on macOS; it brings the app to front, which an app relaunched after a crash needs on macOS 14+ for keyboard GO to reach it. Windows: the program started directly with null stdio and not waited for; only the process in front may give the front away, so the app comes up behind and its window calls for attention). **At most 3 in any 60 s** (`net::relaunch::Budget`; beyond it an `error` log and no relaunch). One waiter at a time.
+- **An app that still runs is not relaunched:** the app connection's `hello` `pid` is noted with the process name (`platform::relaunch::process_name`: libproc `proc_name` on macOS, the program's file name from `QueryFullProcessImageNameW` of a process whose exit code is still `STILL_ACTIVE` on Windows; the latest app connection's wins; no `pid`, or no such process, notes nothing).
   While a process with that pid and name lives (reconnecting slowly, or hung) the check waits another delay, again and again (logged once, `warn`), until a connection is back, the server stops, or the process is gone (then relaunch through the budget). 
   `open -b` on a running app would only pull it to the front mid-show.
 - The name check keeps a pid reused by another program from counting as the app.
-- Off macOS no name is known and the app counts as gone (relaunching is not available there yet).
+- Off macOS and Windows no name is known and the app counts as gone (relaunching is not available there yet).
 - Never relaunches: a connection bound to a doc (a window); a `goodbye` with or without `shutdown`; an app connection ending once the engine is stopping (an `info` record, also when a waiting relaunch gives up), so the app is never started onto an engine about to exit.
 
 ## Sleep prevention (`platform::power`)
 
-Each wake the loop works out whether any doc is in Show Mode or has an active cue (`CueEngine::has_active_cues`) and, when that changes, says so on `ControlConfig::awake`. The `openlab-power` thread holds an IOKit `PreventUserIdleDisplaySleep` assertion while it is true (no idle system sleep, display sleep or screen saver), logging each change and a failure once.
-Shutdown lets it go; the OS drops it if the process dies. Not on Windows yet (a log warning when it would be needed). Test engines on the virtual device never hold it.
+Each wake the loop works out whether any doc is in Show Mode or has an active cue (`CueEngine::has_active_cues`) and, when that changes, says so on `ControlConfig::awake`. The `openlab-power` thread holds an IOKit `PreventUserIdleDisplaySleep` assertion while it is true (no idle system sleep, display sleep or screen saver), logging each change and a failure once. On Windows it holds a power request (`PowerCreateRequest`, set system- and display-required; `powercfg /requests` lists its reason).
+Shutdown lets it go; the OS drops it if the process dies. Elsewhere none is held (a log warning when it would be needed). Test engines on the virtual device never hold it.
 
 ## Tests
 

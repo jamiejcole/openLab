@@ -3,8 +3,8 @@
 
 openLab plays the sound cues of a live show. You build a list of cues, then press GO to run them one at a time.
 It follows QLab 5's way of working, so most of what you know from there carries over.
-This guide covers a first show on macOS 12 or later. Every command named here is in the menu bar, and the menus
-show the key for each one.
+This guide covers a first show on macOS 12 or later, and on Windows 10 or 11 (x64; see
+[On Windows](#on-windows)). Every command named here is in the menu bar, and the menus show the key for each one.
 
 ## 1. Make a workspace
 
@@ -96,3 +96,34 @@ and where it differs from QLab 5.
 
 - The show file is a `.openlab` JSON file; its format is in [`file-format.md`](file-format.md).
 - **Help > Show Crash Reports in Finder** opens the folder to attach when reporting a problem.
+
+## On Windows
+
+### Installing
+
+Each release has two packages for Windows 10 and 11 (x64):
+
+- `openLab-<version>-windows-x64-setup.exe`, the installer. It installs openLab for you alone, in
+  `%LOCALAPPDATA%\Programs\openLab`, without asking for an administrator. It adds openLab to the Start menu and
+  makes `.openlab` show files open in openLab; uninstall it from Settings > Apps.
+- `openLab-<version>-windows-x64.zip`, the portable copy. Unzip the `openLab` folder anywhere and run
+  `openLab.exe`; nothing is installed and show files are not associated with it.
+
+openLab is not signed: Windows SmartScreen may say it protected your computer the first time. Check the file came
+from this project's release page, then choose More info and Run anyway. Nothing else needs to be installed.
+
+The first time openLab listens for OSC, Windows Defender Firewall asks whether `openlab-engine.exe` may use the
+network. Allow it on the networks your control surfaces use (usually Private); if you choose Cancel, OSC from other
+computers does not reach openLab until you allow it in the firewall's settings.
+
+### What differs
+
+- **Ctrl** stands where the guide says Command, and the menus are in the window, not at the top of the screen.
+- Video cues have no video output on Windows yet: they say so and are marked broken.
+- Sleep: while a workspace is in Show Mode or a cue plays, the computer, its display and the screen stay awake
+  (`powercfg /requests` lists openLab while it holds them).
+- If the app ends unexpectedly while the engine keeps playing, the engine starts it again. Windows lets only the
+  app in front bring a window forward, so the new window may come up behind others and flash in the taskbar:
+  click it before using the keyboard.
+- Logs and settings are in `%APPDATA%\openLab`; uninstalling leaves them.
+

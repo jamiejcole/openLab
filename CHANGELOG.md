@@ -4,6 +4,13 @@
 Each release lists what an operator would notice. Versions follow `MAJOR.MINOR.PATCH`; until 1.0.0 the show-file
 format may change between releases, and openLab is not yet meant for production shows.
 
+## Unreleased
+
+- Windows packages: an installer for the current user (Start menu entry, `.openlab` show files open in openLab, an
+  uninstaller; no administrator) and a portable zip. Neither needs anything else installed.
+- On Windows the computer and display stay awake in Show Mode and while cues play, and the engine starts the app
+  again if it ends unexpectedly during a show.
+
 ## 0.1.0 (beta 3, 2026-12-08)
 
 - Fade and Reset cues can act on an output patch: fade a patch's levels while cues play through it, and reset

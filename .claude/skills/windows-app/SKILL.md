@@ -1,6 +1,6 @@
 ---
 name: windows-app
-description: "Load when changing or reviewing the Windows app in engine/crates/app (openlab-app): session, client, store, engine supervisor, windows, cue list, inspector tabs, settings pages, keys, alarm, its tests or how to look at it. The macOS app is skill mac-app; the messages are skill wire-protocol."
+description: "Load when changing or reviewing the Windows app (engine/crates/app): session, client, store, supervisor, windows, cue list, inspector, settings, keys, alarm, tests, self-check, or the Windows packages (windows/). The macOS app is skill mac-app; the messages are skill wire-protocol."
 ---
 # Windows app structure
 
@@ -59,6 +59,7 @@ Must not break: GO and Esc never depend on what has the focus; nothing the app d
 - File > Close of the last workspace shows the launcher; closing the last window ends the app. Both ask first while cues play, then about unsaved changes (`ui/leave.rs`).
 - The app ends with a goodbye that stops the engine. Killed, it says none, and the engine plays on for the next start.
 - The engine is the program beside the app's own, as cargo builds it too; tests name theirs in `EngineLaunch`.
+- On Windows the shipping engine is started with `--relaunch-app <this program>`, so it starts the app again after a crash while it plays on.
 
 ## Looking at it and testing it
 - `make app-shots OUT=<folder>` draws the window in both appearances at two sizes to PNGs, with no screen (`examples/shots.rs`), then each settings page and tool window. Read them after any change to what is drawn. `cargo run -p openlab-app --example shots -- <folder> settings` draws only the settings ones.
@@ -67,3 +68,12 @@ Must not break: GO and Esc never depend on what has the focus; nothing the app d
 - `tests/flows.rs` holds the operator's flows, `tests/settings.rs` those of the settings pages, tool windows and Find, `tests/store.rs` the store and the pure rules, `tests/engine_link.rs` the link and a killed engine.
 - The tests start the engine beside them, built with its `test-support` feature: after changing the engine, `cargo build -p openlab-engine --features test-support`.
 - `Ctrl` in a test is `command` and `ctrl`, or `command` and `mac_cmd` on a Mac, as the system reports it.
+
+## Packaging (`windows/`)
+- `build.ps1` (PowerShell, by hand or in CI) builds the three programs in release for `x86_64-pc-windows-msvc` with the C runtime linked in (`+crt-static`; a clean Windows 10 needs no runtime), each with resources made by `rc.exe`: version, the manifest (`openLab.manifest`: asInvoker, per-monitor DPI, long paths, UTF-8) and, for the app, `openLab.ico` (the Mac icon's artwork). `cargo rustc` links them to the program alone.
+- It stages `openLab.exe` (the app, renamed), `openlab-engine.exe`, `openlab-stage.exe`, `LICENSE.txt` and `THIRD-PARTY-NOTICES.txt`, runs `verify.ps1`, then writes the portable zip and the installer (`openLab.iss`, Inno Setup 6).
+- `verify.ps1`: no test-only names in any program, the engine and stage host refuse the test-only options (exit 2), one version (engine `--version`, every version resource, the workspace's), manifests and the app's icon embedded, no C runtime DLL imported (`dumpbin`), notices complete (`scripts/third-party-notices.py check`).
+- The installer is per user (`PrivilegesRequired=lowest`, `%LOCALAPPDATA%\Programs\openLab`): a Start menu entry, the `.openlab` type in `HKCU\Software\Classes` (`openLab.Workspace`, opened with `"openLab.exe" "%1"`, which a running app is handed), an uninstaller that first ends openLab's programs from its folder and removes all of it but `%APPDATA%\openLab`. Its `AppId` never changes.
+- The self-check (`ui/self_check.rs`, `openLab.exe --self-check <folder>`): a release build drives its own app as the operator would (new workspace, a written WAV dropped in, GO, the cue's time moves, a picture of its window, Stop All, Save, Quit) and writes `self-check.txt` (`PASS`/`FAIL` and why). With no output device GO is refused, as for any operator; that passes and is said. A question or the alarm fails it; a time limit ends the process. It shows no dialog.
+- `check-installed.ps1` installs silently, checks the files, shortcut and registry, runs the self-check, pictures the screen while the cue plays, checks nothing of openLab runs after the quit, uninstalls and checks only user data is left. CI's `windows-package` job runs build and this on `windows-2025` (pull requests touching `engine/` or `windows/`, main, tags, on demand, Sunday nightly) and keeps the packages and pictures as artifacts.
+
