@@ -433,6 +433,62 @@ mod tests {
         }
     }
 
+    fn store_with(status: Option<&str>) -> Store {
+        use openlab_core::protocol::{DocumentState, ServerMessage, Snapshot};
+        use openlab_core::{CueListId, NetworkPatchId, PatchId, Workspace, WorkspaceId};
+        let id = uuid::Uuid::from_u128;
+        let workspace = Workspace::new_empty(
+            WorkspaceId(id(1)),
+            CueListId(id(2)),
+            PatchId(id(3)),
+            NetworkPatchId(id(4)),
+        );
+        let mut store = Store::new(Snapshot {
+            revision: 1,
+            runtime_seq: 0,
+            document: DocumentState::default(),
+            workspace,
+            cue_states: Vec::new(),
+            problems: Vec::new(),
+            group_warnings: Vec::new(),
+            playheads: Vec::new(),
+            previewing: Vec::new(),
+            played: Vec::new(),
+            playlist_next: Vec::new(),
+            warnings: Vec::new(),
+            media_durations: Vec::new(),
+        });
+        if let Some(json) = status {
+            let message: ServerMessage = serde_json::from_str(json).unwrap();
+            store.apply(message);
+        }
+        store
+    }
+
+    /// A GO that plays nothing is a failure where a device plays, and what any operator meets
+    /// where none does: said, after a moment, not failed.
+    #[test]
+    fn a_go_with_no_device_is_seen_refused_and_one_with_a_device_must_play() {
+        let cue = CueId(uuid::Uuid::from_u128(9));
+        let lost = include_str!("../../../../fixtures/protocol/server/status_device_lost.json");
+        let ok = include_str!("../../../../fixtures/protocol/server/status.json");
+
+        let none = store_with(Some(lost));
+        assert!(matches!(went(&none, cue, 0.5), Went::Waiting));
+        let Went::Seen(seen) = went(&none, cue, REFUSED_WAIT + 0.1) else {
+            panic!("not seen")
+        };
+        assert!(seen.starts_with("no output device"), "{seen}");
+
+        for store in [store_with(Some(ok)), store_with(None)] {
+            assert!(matches!(
+                went(&store, cue, REFUSED_WAIT + 0.1),
+                Went::Waiting
+            ));
+            assert!(matches!(went(&store, cue, GO_WAIT + 0.1), Went::Failed(_)));
+        }
+    }
+
     /// The picture is written as the window looked: its size and its colours, unpremultiplied.
     #[test]
     fn the_picture_is_a_png_of_the_window() {
