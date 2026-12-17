@@ -116,13 +116,18 @@ fn only_audible_damage_is_listed_as_a_warning() {
             _ => None,
         })
         .collect();
-    let name = |p: &std::path::Path| p.file_name().unwrap().to_string_lossy().into_owned();
     assert_eq!(listed.len(), 2, "{listed:?}");
-    assert!(listed[0].contains(&name(&damaged)), "{listed:?}");
-    assert!(
-        listed[1].contains(&name(&lost)),
-        "a block lost mid-file: {listed:?}"
-    );
+    // Listed by path, and the fresh paths' numbers do not sort as numbers ("10" < "9").
+    let names = |p: &std::path::Path| {
+        (listed.iter()).any(|l| {
+            l.split(" is damaged")
+                .next()
+                .and_then(|f| std::path::Path::new(f).file_name())
+                == p.file_name()
+        })
+    };
+    assert!(names(&damaged), "{listed:?}");
+    assert!(names(&lost), "a block lost mid-file: {listed:?}");
     let at = go(&mut s) as usize;
     s.run(3000);
     assert_eq!(
@@ -452,7 +457,7 @@ fn a_cue_stopped_before_the_cut_its_stream_met_is_told_and_listed_damaged() {
     assert!(
         notices
             .iter()
-            .any(|(c, m)| *c == "stream_failed" && m.contains(&name)),
+            .any(|(c, m)| *c == "stream_failed_ahead" && m.contains(&name)),
         "{notices:?}"
     );
     assert!(

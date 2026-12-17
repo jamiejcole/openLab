@@ -384,6 +384,9 @@ pub const MOVE_RETRY: f64 = SEEK_PRIME_WAIT;
 
 /// The notice code of a cue whose voice ran out of audio from the disk.
 pub const UNDERRUN: &str = "underrun";
+/// Code of the notice of a voice that ended as asked (stopped, or at its out point) after its
+/// stream failed and before the damage played: the cue did not break, so the operator is told.
+pub const STREAM_FAILED_AHEAD: &str = "stream_failed_ahead";
 /// Its English text (the same every time, so a client counts the repeats as one entry).
 pub const UNDERRUN_TEXT: &str = "the disk could not keep up with a cue; it plays late from here";
 
@@ -2301,7 +2304,7 @@ mod tests {
             );
             assert!(
                 matches!(fx.notices.as_slice(),
-                    [("stream_failed", m, Some(c))] if m.contains("a.wav") && *c == cue),
+                    [(STREAM_FAILED_AHEAD, m, Some(c))] if m.contains("a.wav") && *c == cue),
                 "{:?}",
                 fx.notices
             );

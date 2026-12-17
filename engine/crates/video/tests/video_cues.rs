@@ -8304,6 +8304,13 @@ fn damage_met_mid_play_breaks_that_cue_and_the_others_play_on() {
     );
     s.run(samples(0.2));
     expect_state(&s, 2, CueState::Running, "the other cue plays on");
+    // Broken by its picture, its sound's stream having met the damage too: the break told why,
+    // so its sound's end adds no notice of damage ahead.
+    let texts = notice_texts(&mut s);
+    assert!(
+        texts.iter().all(|(code, _)| code != "stream_failed_ahead"),
+        "{texts:?}"
+    );
     assert_eq!(
         s.control().pictures_live(),
         1,

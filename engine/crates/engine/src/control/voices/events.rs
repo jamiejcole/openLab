@@ -235,11 +235,12 @@ impl Voices {
         }
         let ran_out = reason == FinishReason::EndOfStream && errored;
         // Stopped (or ended at its out point) before the damage its stream met played: its cue
-        // ends as asked, so the operator is told here, once for the run.
+        // ends as asked, so the operator is told here, once for the run (unless the cue broke
+        // meanwhile, its picture having failed: the tick drops the notice then).
         if errored && !faulted && !ran_out && !r.stream_failed {
             let file = r.media.as_deref().unwrap_or("its file");
             fx.notices.push((
-                "stream_failed",
+                STREAM_FAILED_AHEAD,
                 format!(
                     "the cue's audio file {file} could not be read past a point (it changed or \
                      is damaged); the cue ended before it got there"
