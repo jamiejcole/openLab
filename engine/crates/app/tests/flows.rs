@@ -1,0 +1,601 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing,
+    clippy::float_cmp
+)]
+
+//! What the operator does and then sees: the app's window, drawn without a screen, over the real
+//! engine.
+
+mod common;
+
+use std::path::PathBuf;
+
+use common::{Look, Screen, cue_id, wav};
+use eframe::egui::{Event, Key, Modifiers, PointerButton, Role, pos2};
+use egui_kittest::kittest::Queryable;
+use openlab_app::cues::Field;
+use openlab_app::processes::{Processes as _, SystemProcesses, read_info};
+use openlab_app::strings;
+use openlab_core::protocol::WireCueState;
+use openlab_core::{Command, ContinueMode, CueKind};
+
+const NONE: Modifiers = Modifiers::NONE;
+/// Ctrl, as the system reports it; Command where the tests run on a Mac.
+const CTRL: Modifiers = Modifiers {
+    ctrl: cfg!(not(target_os = "macos")),
+    mac_cmd: cfg!(target_os = "macos"),
+    ..Modifiers::COMMAND
+};
+const SHIFT: Modifiers = Modifiers::SHIFT;
+
+fn sounds(s: &Screen, names: &[&str], seconds: f64) -> Vec<PathBuf> {
+    let files: Vec<PathBuf> = names
+        .iter()
+        .map(|n| s.dir.path().join(format!("{n}.wav")))
+        .collect();
+    for file in &files {
+        wav(file, seconds);
+    }
+    files
+}
+
+#[test]
+fn starting_offers_new_open_and_recents_and_new_gives_an_empty_untitled_workspace() {
+    let mut s = Screen::new();
+    for offered in [strings::LAUNCH_NEW, strings::LAUNCH_OPEN, strings::RECENT] {
+        assert!(s.shows(offered), "{offered}");
+    }
+    s.click(strings::LAUNCH_NEW);
+    s.until("the window", |s| !s.h.state().windows().is_empty());
+    assert!(s.shows(strings::LIST_EMPTY));
+    assert!(s.shows(strings::NOTHING_STANDING_BY));
+    assert_eq!(s.store().document.path, None);
+    assert!(s.h.state().question().is_none());
+
+    // Saved, closed by its menu: the launcher is back, with the workspace to open again.
+    let file = s.dir.path().join("Zauberflöte 魔笛.openlab");
+    s.picks.borrow_mut().push_back(file.clone());
+    s.key(CTRL, Key::S);
+    s.until("it is saved", |s| s.store().document.path.is_some());
+    s.key(CTRL, Key::W);
+    s.until("the launcher", |s| s.h.state().windows().is_empty());
+    assert!(file.exists());
+    s.click("Zauberflöte 魔笛.openlab");
+    s.until("it is open again", |s| !s.h.state().windows().is_empty());
+}
+
+#[test]
+fn dropped_and_added_audio_is_listed_in_order_with_its_length_and_a_broken_file_says_why() {
+    let mut s = Screen::workspace();
+    let files = sounds(&s, &["b", "a", "ünï"], 2.0);
+    s.drop_files(&files);
+    s.until("the lengths", |s| s.store().durations.len() == 3);
+    assert_eq!(
+        s.row_names(),
+        ["1 \u{b7} b.wav", "2 \u{b7} a.wav", "3 \u{b7} ünï.wav"]
+    );
+    let first = s.window().rows.all()[0].cue;
+    let cue = s.store().cue(first).unwrap();
+    assert_eq!(Field::Duration.text(s.store(), cue), "00:02.000");
+
+    let bad = s.dir.path().join("bad.wav");
+    std::fs::write(&bad, b"this is no sound").unwrap();
+    s.drop_files(&[bad]);
+    s.until("it is broken", |s| s.shows("bad.wav, broken"));
+    let broken = s.window().rows.all()[3].cue;
+    assert_eq!(s.store().state(broken).state, WireCueState::Broken);
+    s.key(CTRL, Key::B);
+    let reason = strings::problem(&s.store().problems(broken)[0], &|_| String::new());
+    assert!(s.shows(&reason), "{reason}");
+
+    // From the menu: an Audio cue after the selected one, broken until it has a file.
+    s.menu(strings::MENU_CUES, "Audio");
+    assert_eq!(s.row_names().len(), 5);
+    assert_eq!(s.selected(), ["5 \u{b7} Audio"]);
+}
+
+#[test]
+fn space_plays_the_cue_standing_by_and_esc_fades_out_then_stops() {
+    let mut s = Screen::workspace();
+    let files = sounds(&s, &["a", "b", "c"], 30.0);
+    s.drop_files(&files);
+    s.until("the lengths", |s| s.store().durations.len() == 3);
+    let cues: Vec<_> = s.window().rows.all().iter().map(|r| r.cue).collect();
+    let first = s.row("1 \u{b7} a.wav").center();
+    s.click_at(first, NONE);
+    s.settle();
+    assert_eq!(s.standby().as_deref(), Some("1 \u{b7} a.wav"));
+
+    // The key held down is one GO.
+    s.key_down(NONE, Key::Space, false);
+    s.key_down(NONE, Key::Space, true);
+    s.h.key_up(Key::Space);
+    s.advance(1.0);
+    assert_eq!(s.store().state(cues[0]).state, WireCueState::Running);
+    assert_eq!(s.standby().as_deref(), Some("2 \u{b7} b.wav"));
+    assert!(s.store().progress[&cues[0]].elapsed > 0.5);
+    assert!(s.shows("1 \u{b7} a.wav, playing"));
+    s.click("GO");
+    s.settle();
+    assert_eq!(s.store().state(cues[1]).state, WireCueState::Running);
+
+    // Double-GO protection: a GO too soon after the last does nothing.
+    let key = s.window().key;
+    s.h.state_mut().client.edit_settings(
+        key,
+        Command::SetWorkspaceSetting {
+            setting: openlab_core::WorkspaceSetting::MinGoInterval { value: 2.0 },
+        },
+        None,
+    );
+    s.settle();
+    s.advance(0.5);
+    s.key(NONE, Key::Space);
+    assert_eq!(s.store().state(cues[2]).state, WireCueState::Idle);
+    assert_eq!(s.standby().as_deref(), Some("3 \u{b7} c.wav"));
+
+    s.key(NONE, Key::Escape);
+    s.advance(0.1);
+    assert_eq!(s.store().state(cues[0]).state, WireCueState::Stopping);
+    s.key(NONE, Key::Escape);
+    s.advance(0.1);
+    assert_eq!(s.store().state(cues[0]).state, WireCueState::Idle);
+    assert!(!s.store().is_playing());
+}
+
+/// GO and panic do not depend on what has the focus; a letter typed in a field is the field's.
+#[test]
+fn go_and_panic_work_wherever_the_focus_is_but_a_space_typed_is_text() {
+    let mut s = Screen::workspace();
+    s.add_waits(&[30.0, 30.0]);
+    s.click(strings::action(openlab_app::ui::actions::Action::ShowMode));
+    s.key(NONE, Key::Space);
+    assert_eq!(s.store().state(cue_id(1)).state, WireCueState::Running);
+    s.key(NONE, Key::Escape);
+    s.advance(3.0);
+    s.click(strings::action(openlab_app::ui::actions::Action::EditMode));
+    s.settle();
+
+    let first = s.row("1 \u{b7} cue 1").center();
+    s.click_at(first, NONE);
+    s.settle();
+    s.key(NONE, Key::Q);
+    s.key_down(NONE, Key::Space, false);
+    s.type_text(" two words");
+    s.settle();
+    assert_eq!(s.window().editing.as_ref().unwrap().text, " two words");
+    assert_eq!(s.store().state(cue_id(1)).state, WireCueState::Idle);
+}
+
+#[test]
+fn a_choice_changed_back_before_the_engine_answers_stands_by() {
+    let mut s = Screen::workspace();
+    s.add_waits(&[30.0, 30.0]);
+    let (one, two) = (s.row("1 \u{b7} cue 1"), s.row("2 \u{b7} cue 2"));
+    s.click_at(one.center(), NONE);
+    s.settle();
+    // Faster than the engine answers.
+    for at in [two.center(), one.center()] {
+        for pressed in [true, false] {
+            let events = &mut s.h.input_mut().events;
+            events.push(Event::PointerMoved(at));
+            events.push(Event::PointerButton {
+                pos: at,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: NONE,
+            });
+            s.h.step();
+        }
+    }
+    s.key(NONE, Key::Space);
+    assert_eq!(s.store().state(cue_id(1)).state, WireCueState::Running);
+    assert_eq!(s.store().state(cue_id(2)).state, WireCueState::Idle);
+}
+
+#[test]
+fn cues_are_selected_moved_deleted_copied_and_undone() {
+    let mut s = Screen::workspace();
+    s.add_waits(&[1.0, 2.0, 3.0, 4.0]);
+    let name = |n: usize| format!("{n} \u{b7} cue {n}");
+    s.click_at(s.row(&name(1)).center(), NONE);
+    s.settle();
+    s.key(NONE, Key::ArrowDown);
+    assert_eq!(s.selected(), [name(2)]);
+    s.key(NONE, Key::ArrowUp);
+    assert_eq!(s.selected(), [name(1)]);
+    s.click_at(s.row(&name(3)).center(), SHIFT);
+    assert_eq!(s.selected(), [name(1), name(2), name(3)]);
+    s.click_at(s.row(&name(2)).center(), CTRL);
+    assert_eq!(s.selected(), [name(1), name(3)]);
+
+    // Copied and pasted after the last selected cue.
+    s.copy();
+    s.click_at(s.row(&name(4)).center(), NONE);
+    s.settle();
+    s.paste();
+    let names = |s: &Screen| -> Vec<String> {
+        let rows = s.window().rows.all().iter();
+        rows.map(|r| s.store().cue(r.cue).unwrap().name.clone())
+            .collect()
+    };
+    s.until("pasted", |s| names(s).len() == 6);
+    assert_eq!(names(&s)[4..], ["cue 1", "cue 3"]);
+    s.key(CTRL, Key::Z);
+    assert_eq!(names(&s).len(), 4);
+    s.key(CTRL | SHIFT, Key::Z);
+    assert_eq!(names(&s).len(), 6);
+    s.menu(strings::MENU_EDIT, "Undo");
+    assert_eq!(names(&s).len(), 4);
+
+    s.click_at(s.row(&name(2)).center(), NONE);
+    s.key(NONE, Key::Delete);
+    assert_eq!(names(&s), ["cue 1", "cue 3", "cue 4"]);
+    s.key(CTRL, Key::Z);
+    assert_eq!(names(&s), ["cue 1", "cue 2", "cue 3", "cue 4"]);
+    s.menu(strings::MENU_EDIT, "Delete");
+    assert_eq!(names(&s).len(), 3);
+    s.key(CTRL, Key::Z);
+}
+
+#[test]
+fn cues_are_dragged_up_and_down_and_into_and_out_of_groups() {
+    let mut s = Screen::workspace();
+    s.add_waits(&[1.0, 2.0, 3.0]);
+    let name = |n: usize| format!("{n} \u{b7} cue {n}");
+    let order = |s: &Screen| -> Vec<(String, u16)> {
+        let rows = s.window().rows.all().iter();
+        rows.map(|r| {
+            let cue = s.store().cue(r.cue).unwrap();
+            (cue.number.clone().unwrap_or_default(), r.depth)
+        })
+        .collect()
+    };
+    let is = |want: &[(&str, u16)]| -> Vec<(String, u16)> {
+        want.iter().map(|(n, d)| ((*n).to_owned(), *d)).collect()
+    };
+    // The first one below the last.
+    let to = s.row(&name(3)).center_bottom() - eframe::egui::vec2(0.0, 2.0);
+    s.drag(s.row(&name(1)).center(), to);
+    assert_eq!(order(&s), is(&[("2", 0), ("3", 0), ("1", 0)]));
+    s.key(CTRL, Key::Z);
+    assert_eq!(order(&s), is(&[("1", 0), ("2", 0), ("3", 0)]));
+
+    // A group made of nothing, then a cue dropped on it goes in; dragged out it is the list's.
+    s.click_at(s.row(&name(3)).center(), NONE);
+    s.settle();
+    s.menu(strings::MENU_CUES, "Group");
+    assert_eq!(order(&s).len(), 4);
+    s.key(NONE, Key::Escape);
+    let group = s.selected()[0].clone();
+    let into = s.row(&group).center();
+    s.drag(s.row(&name(1)).center(), into);
+    assert!(order(&s).contains(&("1".to_owned(), 1)), "{:?}", order(&s));
+    let above = s.row(&name(2)).center_top() + eframe::egui::vec2(0.0, 2.0);
+    s.drag(s.row(&name(1)).center(), above);
+    assert_eq!(order(&s)[0], ("1".to_owned(), 0), "{:?}", order(&s));
+}
+
+#[test]
+fn every_cell_is_edited_in_the_list() {
+    let mut s = Screen::workspace();
+    s.add_waits(&[1.0, 2.0]);
+    let start = openlab_app::ui::actions::Action::Add("start");
+    s.click_at(s.row("2 \u{b7} cue 2").center(), NONE);
+    s.settle();
+    s.menu(strings::MENU_CUES, strings::action(start));
+    let made = s.window().selection.one().unwrap();
+    s.key(CTRL, Key::I);
+
+    let typed = |s: &mut Screen, title: &str, field: Field, text: &str| {
+        let at = s.cell(title, field);
+        s.double_click_at(at);
+        assert!(s.window().editing.is_some(), "{field:?} opened no field");
+        s.key_down(CTRL, Key::A, false);
+        s.type_text(text);
+        s.key(NONE, Key::Enter);
+        assert!(s.window().editing.is_none());
+        s.settle();
+    };
+    typed(&mut s, "1 \u{b7} cue 1", Field::Number, "10");
+    typed(
+        &mut s,
+        "10 \u{b7} cue 1",
+        Field::Name,
+        "Vorspiel, ganz langsam",
+    );
+    let title = "10 \u{b7} Vorspiel, ganz langsam";
+    typed(&mut s, title, Field::PreWait, "1:02.5");
+    typed(&mut s, title, Field::Duration, "4");
+    let first = s.store().cue(cue_id(1)).unwrap();
+    assert_eq!(first.number.as_deref(), Some("10"));
+    assert_eq!(first.pre_wait, 62.5);
+    assert!(matches!(first.kind, CueKind::Wait { duration } if duration == 4.0));
+
+    let start = openlab_app::cues::title(s.store(), s.store().cue(made).unwrap());
+    typed(&mut s, &start, Field::Target, "10");
+    let start = openlab_app::cues::title(s.store(), s.store().cue(made).unwrap());
+    typed(&mut s, &start, Field::PostWait, "3");
+    let cue = s.store().cue(made).unwrap();
+    assert_eq!(cue.post_wait, 3.0);
+    assert_eq!(Field::Target.text(s.store(), cue), "10");
+
+    // Nonsense is refused in words and changes nothing.
+    typed(&mut s, title, Field::PreWait, "soon");
+    assert!(s.shows(strings::BAD_TIME));
+    assert_eq!(s.store().cue(cue_id(1)).unwrap().pre_wait, 62.5);
+
+    // The continue mode's cell, and its key, step through the modes.
+    s.click_at(s.row(title).center(), NONE);
+    s.key(NONE, Key::C);
+    let mode = s.store().cue(cue_id(1)).unwrap().continue_mode;
+    assert_ne!(mode, ContinueMode::DoNotContinue);
+    let row = s.row(title);
+    s.click_at(pos2(row.right() - 17.0, row.center().y), NONE);
+    s.settle();
+    assert_ne!(s.store().cue(cue_id(1)).unwrap().continue_mode, mode);
+}
+
+#[test]
+fn two_thousand_cues_are_listed_and_only_those_in_view_are_drawn() {
+    let mut s = Screen::workspace();
+    for _ in 0..10 {
+        s.add_waits(&[1.0; 200]);
+    }
+    assert_eq!(s.window().rows.all().len(), 2_000);
+    let drawn = |s: &Screen| s.h.query_all_by_label_contains(" \u{b7} cue ").count();
+    assert!((5..60).contains(&drawn(&s)), "{}", drawn(&s));
+    // To the far end by finding it: the list shows it.
+    s.key(CTRL, Key::J);
+    s.type_text("1990");
+    s.key(NONE, Key::Enter);
+    assert_eq!(s.selected(), ["1990 \u{b7} cue 1990"]);
+    let list = s.window().below_go;
+    assert!(list.contains(s.row("1990 \u{b7} cue 1990").center()));
+    assert!((5..60).contains(&drawn(&s)), "{}", drawn(&s));
+}
+
+#[test]
+fn the_inspector_edits_basics_triggers_and_an_audio_cues_file_and_times() {
+    let mut s = Screen::workspace();
+    let files = sounds(&s, &["a", "b"], 10.0);
+    s.drop_files(&files[..1]);
+    s.until("the length", |s| s.store().durations.len() == 1);
+    let id = s.window().rows.all()[0].cue;
+    s.click_at(s.row("1 \u{b7} a.wav").center(), NONE);
+    s.settle();
+    let typed = |s: &mut Screen, field: &str, text: &str| {
+        let at = s.h.get_by_role_and_label(Role::TextInput, field).rect();
+        s.click_at(at.center(), NONE);
+        s.key_down(CTRL, Key::A, false);
+        s.type_text(text);
+        s.key(NONE, Key::Enter);
+        s.settle();
+    };
+    typed(&mut s, strings::PRE_WAIT, "2.5");
+    assert_eq!(s.store().cue(id).unwrap().pre_wait, 2.5);
+    s.click(strings::FLAGGED);
+    s.settle();
+    assert!(s.store().cue(id).unwrap().flagged);
+
+    // A hotkey is set by pressing it, then plays its cue from anywhere.
+    s.click("Triggers");
+    s.click(strings::HOTKEY_SET);
+    assert!(s.shows(strings::HOTKEY_PRESS));
+    s.key(NONE, Key::F5);
+    s.settle();
+    let set = s.store().cue(id).unwrap().triggers.hotkey.clone().unwrap();
+    assert_eq!(set.key, "f5");
+    s.key(NONE, Key::F5);
+    s.advance(0.1);
+    assert_eq!(s.store().state(id).state, WireCueState::PreWaiting);
+    s.key(NONE, Key::Escape);
+    s.key(NONE, Key::Escape);
+
+    s.click("I/O");
+    s.picks.borrow_mut().push_back(files[1].clone());
+    s.click(strings::CHOOSE);
+    s.settle();
+    let media = |s: &Screen| {
+        let cue = s.store().cue(id).unwrap();
+        cue.kind.media().unwrap().as_str().to_owned()
+    };
+    s.until("the other file", |s| media(s).ends_with("b.wav"));
+
+    s.click("Time & Loops");
+    typed(&mut s, strings::START_TIME, "1.5");
+    typed(&mut s, strings::END_TIME, "4");
+    let cue = s.store().cue(id).unwrap();
+    assert!(matches!(
+        cue.kind,
+        CueKind::Audio { start_time, end_time: Some(end), .. } if start_time == 1.5 && end == 4.0
+    ));
+}
+
+#[test]
+fn a_workspace_is_saved_as_opened_handed_over_and_asked_about_before_it_closes() {
+    let mut s = Screen::workspace();
+    s.add_waits(&[1.0]);
+    // Closed with changes: asked, and Cancel keeps it.
+    s.key(CTRL, Key::W);
+    assert!(s.shows(strings::UNSAVED_TEXT));
+    s.click(strings::CANCEL);
+    assert_eq!(s.h.state().windows().len(), 1);
+    // Saved from the question, with no file yet: where is asked, then it closes.
+    let file = s.dir.path().join("show.openlab");
+    s.picks.borrow_mut().push_back(file.clone());
+    s.key(CTRL, Key::W);
+    s.click(strings::SAVE);
+    s.until("the launcher", |s| s.h.state().windows().is_empty());
+    assert!(file.exists());
+
+    // Opened by a second instance the system started for the file.
+    s.hand_over(vec![file.clone()]);
+    s.until("it is open", |s| !s.h.state().windows().is_empty());
+    assert_eq!(s.row_names(), ["1 \u{b7} cue 1"]);
+    let other = s.dir.path().join("other.openlab");
+    s.picks.borrow_mut().push_back(other.clone());
+    s.key(CTRL | SHIFT, Key::S);
+    s.until("the copy", |s| {
+        let path = s.store().document.path.clone();
+        path.is_some_and(|p| p.ends_with("other.openlab"))
+    });
+    assert!(other.exists());
+
+    // Changed and closed without saving: the file is as it was.
+    s.add_waits(&[2.0]);
+    s.key(CTRL, Key::W);
+    s.click(strings::DONT_SAVE);
+    s.until("the launcher", |s| s.h.state().windows().is_empty());
+    s.picks.borrow_mut().push_back(other);
+    s.key(CTRL, Key::O);
+    s.until("it is open", |s| !s.h.state().windows().is_empty());
+    assert_eq!(s.row_names(), ["1 \u{b7} cue 1"]);
+}
+
+#[test]
+fn show_mode_locks_editing_and_opens_no_dialog() {
+    let mut s = Screen::workspace();
+    let files = sounds(&s, &["a"], 2.0);
+    s.add_waits(&[30.0, 30.0]);
+    s.key(CTRL | SHIFT, Key::CloseBracket);
+    assert!(s.h.state().client.docs()[0].show_mode());
+    let before = s.row_names();
+    s.click_at(s.row("1 \u{b7} cue 1").center(), NONE);
+    s.key(NONE, Key::Delete);
+    s.key(CTRL, Key::Num2);
+    s.key(CTRL, Key::Z);
+    s.key(CTRL, Key::R);
+    s.drop_files(&files);
+    s.key(NONE, Key::Q);
+    let cell = s.cell("1 \u{b7} cue 1", Field::Name);
+    s.double_click_at(cell);
+    s.settle();
+    assert_eq!(s.row_names(), before);
+    assert!(s.window().editing.is_none());
+    assert!(s.h.state().question().is_none());
+
+    // A file handed over that is no workspace is told in the window, not asked about.
+    let bad = s.dir.path().join("bad.openlab");
+    std::fs::write(&bad, "not a show").unwrap();
+    s.hand_over(vec![bad]);
+    for _ in 0..5 {
+        s.settle();
+        s.advance(0.0);
+    }
+    assert!(s.h.state().question().is_none());
+    s.key(NONE, Key::Space);
+    assert!(s.store().is_playing());
+}
+
+#[test]
+fn a_killed_engine_is_an_alarm_that_takes_no_keys_and_the_show_is_taken_up_again() {
+    let mut s = Screen::workspace();
+    s.add_waits(&[30.0, 30.0]);
+    let file = s.dir.path().join("show.openlab");
+    s.picks.borrow_mut().push_back(file);
+    s.key(CTRL, Key::S);
+    s.until("it is saved", |s| !s.store().document.dirty);
+    s.key(NONE, Key::Space);
+    assert!(s.store().is_playing());
+
+    let launch = common::launch(s.dir.path());
+    let info = read_info(&launch.info_path()).unwrap();
+    SystemProcesses::new(launch).end(info.pid);
+    let (headline, _) =
+        strings::alarm(&openlab_app::supervisor::Alarm::EngineStopped { crashed: true });
+    let mut seen = false;
+    s.until("a new engine with the show", |s| {
+        seen |= s.shows(headline);
+        let app = s.h.state();
+        let key = app.windows()[0].key;
+        seen && app.client.is_connected() && app.client.is_bound(key)
+    });
+    assert!(s.h.state().question().is_none(), "the alarm is no dialog");
+    s.until("it says what came back", |s| s.shows(strings::RESTARTED));
+    // With the alarm still there GO plays.
+    assert!(!s.store().is_playing());
+    let first = s.row("1 \u{b7} cue 1").center();
+    s.click_at(first, NONE);
+    s.settle();
+    s.key(NONE, Key::Space);
+    assert!(s.store().is_playing());
+    s.click(strings::DISMISS);
+    assert!(!s.shows(strings::RESTARTED));
+}
+
+#[test]
+fn a_killed_app_leaves_the_show_playing_and_the_next_one_takes_it_up() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut launch = common::launch(dir.path());
+    launch.ends_with_app = false;
+    let mut s = Screen::starting(launch.clone(), Look::default(), dir);
+    s.click(strings::LAUNCH_NEW);
+    s.until("the window", |s| !s.h.state().windows().is_empty());
+    s.add_waits(&[30.0]);
+    s.key(NONE, Key::Space);
+    s.advance(1.0);
+    assert!(s.store().is_playing());
+    let pid = read_info(&launch.info_path()).unwrap().pid;
+    let dir = s.killed();
+
+    let mut s = Screen::starting(launch.clone(), Look::default(), dir);
+    s.until("the show", |s| !s.h.state().windows().is_empty());
+    assert_eq!(read_info(&launch.info_path()).unwrap().pid, pid);
+    s.advance(1.0);
+    assert!(s.store().is_playing());
+    assert!(s.store().progress[&cue_id(1)].elapsed > 1.5);
+    assert!(s.shows("cue 1, playing"));
+}
+
+#[test]
+fn closing_the_app_asks_while_cues_play_and_about_unsaved_changes() {
+    let mut s = Screen::workspace();
+    s.add_waits(&[30.0]);
+    s.key(NONE, Key::Space);
+    s.key(CTRL, Key::Q);
+    assert!(s.shows(strings::QUIT_PLAYING));
+    s.click(strings::CANCEL);
+    assert!(s.store().is_playing());
+    assert!(!s.h.state().has_ended());
+    s.key(CTRL, Key::Q);
+    s.click(strings::STOP_AND_CLOSE);
+    s.until("asked about the changes", |s| {
+        s.shows(strings::UNSAVED_TEXT)
+    });
+    s.click(strings::DONT_SAVE);
+    s.until("the app has ended", |s| s.h.state().has_ended());
+}
+
+#[test]
+fn active_cues_warnings_the_log_and_the_lists_are_shown() {
+    let mut s = Screen::workspace();
+    s.add_waits(&[30.0]);
+    s.key(NONE, Key::Space);
+    s.advance(1.0);
+    s.click(&strings::active_tab(1));
+    assert!(s.shows(strings::PANIC_CUE));
+    s.click(&format!("{}: 1 \u{b7} cue 1", strings::PAUSE));
+    s.settle();
+    assert_eq!(s.store().state(cue_id(1)).state, WireCueState::Paused);
+    s.click(&format!("{}: 1 \u{b7} cue 1", strings::PANIC_CUE));
+    s.advance(10.0);
+    assert!(!s.store().is_playing());
+    s.until("none is left", |s| s.shows(strings::NO_ACTIVE));
+
+    s.click(&strings::active_tab(0).replace("Active Cues", "Cue Lists"));
+    s.click(strings::NEW_LIST);
+    s.settle();
+    s.until("a second list", |s| {
+        s.store().workspace().cue_lists.len() == 2
+    });
+    assert!(s.window().list != s.store().workspace().cue_lists[0].id);
+    s.menu(strings::MENU_VIEW, "Log");
+    s.until("the log", |s| s.window().log_open);
+    s.settle();
+    assert!(!s.shows(strings::LOG_EMPTY));
+}

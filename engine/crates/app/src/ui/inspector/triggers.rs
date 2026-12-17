@@ -73,7 +73,12 @@ fn hotkey(ui: &mut Ui, view: &mut View<'_>, cue: &Cue) {
         let button = egui::Button::new(text).min_size(vec2(116.0, 22.0));
         let response = ui.add(button);
         response.widget_info(|| {
-            egui::WidgetInfo::labeled(egui::Role::Button, true, strings::HOTKEY_SET)
+            let said = if recording {
+                strings::HOTKEY_PRESS
+            } else {
+                strings::HOTKEY_SET
+            };
+            egui::WidgetInfo::labeled(egui::Role::Button, true, said)
         });
         if response.clicked() {
             // No widget keeps the caret, or the key would be typed there too.

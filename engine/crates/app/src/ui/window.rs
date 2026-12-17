@@ -106,7 +106,7 @@ pub struct Window {
     /// The playhead the selection was last brought to.
     followed: Option<CueId>,
     /// A playhead move asked for: until it is answered the selection waits for it.
-    pub playhead_asked: Option<Call>,
+    pub playhead_asked: Option<(CueId, Call)>,
     /// GOs refused by the double-GO protection when last looked, and until when the button shows it.
     blocked_seen: u64,
     pub flash_until: f64,
@@ -156,10 +156,10 @@ impl Window {
         }
     }
 
-    /// Brings the window's own state in line with the workspace's. `typing`: text is being edited,
-    /// so the selection stays where it is. True when it selected cues the operator just made: the
+    /// Brings the window's own state in line with the workspace's. `held`: the selected cues are
+    /// being worked on, so the selection stays where it is. True when it selected cues the operator just made: the
     /// playhead goes with them.
-    pub fn sync(&mut self, doc: &Doc, typing: bool, now: f64) -> bool {
+    pub fn sync(&mut self, doc: &Doc, held: bool, now: f64) -> bool {
         let mut chose = false;
         let store = &doc.store;
         if let Some(made) = self
@@ -211,17 +211,14 @@ impl Window {
             }
         }
 
-        if let Some(call) = self.playhead_asked.take()
-            && call.take().is_none()
-        {
-            self.playhead_asked = Some(call);
-        }
+        self.playhead_asked
+            .take_if(|(_, call)| call.take().is_some());
         let playhead = store.playhead(self.list);
         let locked = store.workspace().settings.lock_playhead;
         if !self.placed {
             self.placed = true;
             self.follow(doc, playhead);
-        } else if self.playhead_asked.is_none() && !typing && playhead != self.followed {
+        } else if self.playhead_asked.is_none() && !held && playhead != self.followed {
             if locked {
                 self.follow(doc, playhead);
             } else {

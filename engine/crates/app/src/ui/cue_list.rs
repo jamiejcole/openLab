@@ -85,6 +85,12 @@ impl Columns {
     }
 }
 
+/// Where a column's cell is in a row.
+pub fn column(row: Rect, field: Field) -> Rect {
+    let (left, right) = Columns::new(row).of(field);
+    Rect::from_x_y_ranges(left..=right, row.y_range())
+}
+
 fn row_height(size: RowSize) -> f32 {
     match size {
         RowSize::Small => 20.0,
@@ -785,15 +791,15 @@ fn press(
     if pressed && !on_disclosure && !on_file {
         let secondary = ui.input(|i| i.pointer.secondary_pressed());
         let selected = view.win.selection.contains(cue.id);
+        let Window {
+            selection, rows, ..
+        } = &mut *view.win;
         if modifiers.shift {
-            let Window {
-                selection, rows, ..
-            } = &mut *view.win;
             selection.extend_to(rows, cue.id);
         } else if modifiers.command {
-            view.win.selection.toggle(cue.id);
-        } else if !selected || (!secondary && view.win.selection.len() == 1) {
-            view.win.selection.set(cue.id);
+            selection.toggle(rows, cue.id);
+        } else if !selected || (!secondary && selection.len() == 1) {
+            selection.set(cue.id);
         }
         view.out.push(Do::Choose);
     } else if response.clicked()

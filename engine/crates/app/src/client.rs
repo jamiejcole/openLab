@@ -281,6 +281,11 @@ impl Client {
             .is_some_and(|c| c.connected)
     }
 
+    /// How many messages the engine has not answered yet. What an answer tells of was told first.
+    pub fn waiting(&self) -> usize {
+        self.pending.len()
+    }
+
     /// What the app has to act on since the last call.
     pub fn take_events(&mut self) -> Vec<ClientEvent> {
         std::mem::take(&mut self.events)

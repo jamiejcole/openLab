@@ -187,21 +187,17 @@ fn restyle(runs: &[TextRun], old: &str, new: &str) -> Vec<TextRun> {
     let tail = same(&mut old.iter().rev().zip(new.iter().rev()))
         .min(old.len() - head)
         .min(new.len() - head);
-    // A place in the old text, in the new one.
-    let moved = |at: usize| {
-        if at <= head {
-            at
-        } else if at >= old.len() - tail {
-            new.len() - (old.len() - at.min(old.len()))
-        } else {
-            head
-        }
-    };
+    // A place in the old text, in the new one. What is put in just before a styled part is not in
+    // it: its start goes with what follows, its end stays with what is before.
+    let kept = |at: usize| (at <= head).then_some(at);
+    let pushed =
+        |at: usize| (at >= old.len() - tail).then(|| new.len() - (old.len() - at.min(old.len())));
     runs.iter()
         .filter_map(|run| {
             let from = usize::try_from(run.start).ok()?;
             let to = from.checked_add(usize::try_from(run.length).ok()?)?;
-            let (from, to) = (moved(from), moved(to));
+            let from = pushed(from).or_else(|| kept(from)).unwrap_or(head);
+            let to = kept(to).or_else(|| pushed(to)).unwrap_or(head);
             (to > from).then_some(())?;
             Some(TextRun {
                 start: u32::try_from(from).ok()?,
