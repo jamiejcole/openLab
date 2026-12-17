@@ -322,6 +322,11 @@ impl Screen {
 
     /// Moves device time on, and takes in what came of it.
     pub fn advance(&mut self, seconds: f64) {
+        // A zero advance `until` sent while waiting may still be under way, and the engine
+        // refuses a second advance meanwhile: on a slow machine it is.
+        if self.h.state().client.waiting() > 0 {
+            self.settle();
+        }
         let frames = (seconds * RATE as f64) as u64;
         let client = &mut self.h.state_mut().client;
         let call = client.app_request(Request::Advance { frames });
