@@ -23,7 +23,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::num::NonZeroU32;
 use std::sync::Arc;
 
-use openlab_audio::total_frames;
+use openlab_audio::{Speed, total_frames};
 use openlab_core::protocol::{AudioFileFormat, AudioTrackFormat, CueMediaDuration};
 use openlab_core::{
     Cue, CueId, CueKind, MAX_CHANNELS, PlayCount, SampleTime, SliceMarker, SliceProblem,
@@ -102,6 +102,7 @@ impl Picture {
                     end_time: t.end_time,
                     slices: &t.slices,
                     last_slice_play_count: t.last_slice_play_count,
+                    speed: Speed::new(t.rate, t.preserve_pitch),
                 };
                 let table = cue_slices(&spec, &picture_info(*duration, rate), rate, 0)
                     .map_err(|e| e.problem())?;
@@ -127,6 +128,7 @@ struct Entry {
     end: Option<u64>,
     marks: Vec<(u64, PlayCount)>,
     last: PlayCount,
+    speed: Speed,
     error: Option<SliceProblem>,
     /// The action's length from the top; `None` if it loops forever or has no plan.
     length: Option<u64>,
@@ -140,6 +142,7 @@ impl Entry {
             && self.start == spec.start_time.to_bits()
             && self.end == spec.end_time.map(f64::to_bits)
             && self.last == spec.last_slice_play_count
+            && self.speed == spec.speed
             && self.marks.len() == spec.slices.len()
             && self
                 .marks
@@ -353,6 +356,7 @@ impl PlanChecks {
                     end: spec.end_time.map(f64::to_bits),
                     marks: marks(spec.slices),
                     last: spec.last_slice_play_count,
+                    speed: spec.speed,
                     error: error.clone(),
                     length,
                     trimmed,
@@ -638,6 +642,8 @@ fn audio_spec(c: &Cue) -> Option<(&str, PlanSpec<'_>)> {
         end_time,
         slices,
         last_slice_play_count,
+        rate,
+        preserve_pitch,
         ..
     } = &c.kind
     else {
@@ -650,6 +656,7 @@ fn audio_spec(c: &Cue) -> Option<(&str, PlanSpec<'_>)> {
             end_time: *end_time,
             slices,
             last_slice_play_count: *last_slice_play_count,
+            speed: Speed::new(*rate, *preserve_pitch),
         },
     ))
 }

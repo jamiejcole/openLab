@@ -1066,6 +1066,7 @@ mod tests {
             picture,
             position,
             left: f64::INFINITY,
+            speed: 1.0,
             next: None,
             held: false,
             last: false,

@@ -245,6 +245,9 @@ pub(super) struct Given {
     pub model: CueLevels,
     /// Per parameter, the gain and mute the voice was given (missing: silent).
     pub played: BTreeMap<LevelParam, Played>,
+    /// The rate its file plays at from the start (no Fade has moved it yet); an edit of the
+    /// cue's is heard from its next start.
+    pub rate: Option<f32>,
 }
 
 /// What a playlist child that broke while paused still owes its playlist on the resume.

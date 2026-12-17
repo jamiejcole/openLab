@@ -117,6 +117,11 @@ impl Pipeline {
         self.ch
     }
 
+    /// Exact length in device frames.
+    pub(crate) fn total(&self) -> u64 {
+        self.total
+    }
+
     pub(crate) fn position(&self) -> u64 {
         self.pos
     }

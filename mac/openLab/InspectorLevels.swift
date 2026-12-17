@@ -134,6 +134,7 @@ extension InspectorViewController {
             fadeLevels.matrix.outputNames = PatchTarget.isPatch(cue) ? [] : Self.outputNames(of: cue, model: model)
             fadeSettings.show(kind: kind)
             showFadeLevels(kind: kind, model: model)
+            renderFadeRate(cue, model: model)
         }
     }
 
@@ -315,6 +316,11 @@ extension InspectorViewController {
                 case .curve(let curve, _): kind.set("curve", curve)
                 case .stopTarget(let stop): kind.set("stop_target_when_done", .bool(stop))
                 case .mode(let mode): kind.set("mode", .string(mode))
+                case .rate(let on, let to):
+                    var rate = kind["rate"] ?? .object(["on": .bool(false), "to": .double(1)])
+                    if let on { rate.set("on", .bool(on)) }
+                    if let to { rate.set("to", .double(PlaybackRate.held(to))) }
+                    kind.set("rate", rate)
                 }
                 return kind
             }, key: "fade", coalesce: gesture.map { g in { "curve:\($0):\(Self.launchToken):\(g)" } })

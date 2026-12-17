@@ -86,8 +86,11 @@ enum CueTime {
 /// Where a looping cue is in its pass: the cue list's Duration cell and Active Cues count the same time.
 enum LoopPass {
     /// For a cue with no end whose voice is inside a slice: how far into the slice it is, and the
-    /// slice's length.
-    static func of(_ cue: Cue, _ p: ProgressItem, fileDuration: Double?) -> (gone: Double, length: Double)? {
+    /// slice's length, in seconds as they pass: the file's seconds over `rate`, the rate the cue plays
+    /// at (`RateGauge`).
+    static func of(
+        _ cue: Cue, _ p: ProgressItem, fileDuration: Double?, rate: Double = 1
+    ) -> (gone: Double, length: Double)? {
         guard p.remaining == nil, let position = p.position else { return nil }
         let kind = cue.raw["kind"] ?? .null
         switch cue.kindType {
@@ -111,10 +114,52 @@ enum LoopPass {
         if cue.kindType == "video", kind["hold_at_end"] == .bool(true), to - position < heldWithin {
             return nil
         }
-        return (min(max(0, position - from), to - from), to - from)
+        let r = rate.isFinite && rate > 0 ? rate : 1
+        return (min(max(0, position - from), to - from) / r, (to - from) / r)
     }
 
     /// How near a pass's end a Video cue's position must be to count as held there (the engine's is
     /// a microsecond short of it).
     private static let heldWithin = 1e-4
+}
+
+/// The rate a playing cue's file goes at, read from its progress: the file seconds its position moved
+/// over the seconds its elapsed time moved between two reports. The engine reports both for the same
+/// sample, so at a steady rate (an edit while it plays changes nothing heard) the reading is exact,
+/// and while a Fade cue glides the rate it follows the glide a report behind. A reading is taken only
+/// when it agrees with the one before (a seek, a skipped slice or a loop's seam moves the position by
+/// itself); until then the rate the cue had when its run was first seen holds.
+struct RateGauge {
+    /// The rate taken, or the cue's rate when its run was first seen.
+    private(set) var rate: Double
+    private var last: (elapsed: Double, position: Double)?
+    private var reading: Double?
+
+    init(seed: Double) { rate = seed }
+
+    /// The elapsed time of the last report taken.
+    var elapsed: Double? { last?.elapsed }
+
+    /// Two readings this near (as a share) agree.
+    static let agreement = 0.05
+
+    mutating func take(elapsed: Double, position: Double?) {
+        guard let position, elapsed.isFinite, position.isFinite else { return }
+        defer { last = (elapsed, position) }
+        guard let last else { return }
+        let gone = elapsed - last.elapsed
+        let moved = position - last.position
+        // Paused, or moved back to a loop's start: no reading.
+        guard gone > 0.001, moved > 0 else {
+            reading = nil
+            return
+        }
+        let r = moved / gone
+        guard PlaybackRate.range.contains(r) else {
+            reading = nil
+            return
+        }
+        if let before = reading, abs(r / before - 1) < Self.agreement { rate = r }
+        reading = r
+    }
 }

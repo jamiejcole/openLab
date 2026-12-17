@@ -35,7 +35,8 @@ enum NewCueKind: String, CaseIterable, Sendable {
                 "media": .null, "patch": .string(patch.id.raw), "start_time": .double(0), "end_time": .null,
                 "fade_in": fade, "fade_out": fade, "fade_shape": .null, "slices": .array([]),
                 "last_slice_play_count": .int(1),
-                "levels": Self.defaultLevels(patch: patch), "preload": .bool(false),
+                "levels": Self.defaultLevels(patch: patch), "preload": .bool(false), "rate": .double(1),
+                "preserve_pitch": .bool(false),
             ]) { a, _ in a }
         case .video:
             fields.merge([

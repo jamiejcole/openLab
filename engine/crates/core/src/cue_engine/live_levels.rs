@@ -223,7 +223,7 @@ impl CueEngine {
                 }
                 for ramp in &mut fade.ramps {
                     // A picture's value is not a level: no limit applies.
-                    if ramp.param.picture().is_none() {
+                    if ramp.param.is_gain() {
                         ramp.gain = level::limit_gain(limits, ramp.gain);
                     }
                 }
@@ -239,7 +239,7 @@ impl CueEngine {
             let frames = if at <= first { 0 } else { edit };
             let mut last = at;
             for (param, held) in &mut run.levels {
-                if param.picture().is_some() {
+                if !param.is_gain() {
                     continue;
                 }
                 let now = held.value(at);

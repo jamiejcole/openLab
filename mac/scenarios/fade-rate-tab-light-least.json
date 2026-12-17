@@ -1,0 +1,15 @@
+{
+  "about": "A Fade's Audio FX tab in a light window at the least size (#892): the rate row, stop box and preview whole in the left column, the effects area beside them.",
+  "show": "Demo",
+  "media": {"media/a.wav": 30},
+  "window": {"width": 800, "height": 500},
+  "appearance": "light",
+  "steps": [
+    {"select": "1"},
+    {"key": "down"},
+    {"tab": "fadeAudioFx"},
+    {"click": "fade-rate"},
+    {"advance": 0.3},
+    {"shot": "fade-audio-fx-least"}
+  ]
+}

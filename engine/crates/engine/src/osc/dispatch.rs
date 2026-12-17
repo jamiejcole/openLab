@@ -10,8 +10,8 @@ use std::ops::ControlFlow;
 use openlab_core::protocol::{ClientMessage, DocId, Request, RequestId, TransportAction};
 use openlab_core::{
     Command, CueId, CueListId, CueProperty, FillStyle, MAX_CROP, MAX_CUE_LAYER, MAX_FADE_VALUE,
-    MAX_SEND_RATE, MAX_TIME, MIN_SEND_RATE, NumberAssignment, OSC_DICTIONARY_SHAPES, OscAccess,
-    OscControlAction, OscRight, PatchId, TargetType, WorkspaceId,
+    MAX_PLAYBACK_RATE, MAX_SEND_RATE, MAX_TIME, MIN_PLAYBACK_RATE, MIN_SEND_RATE, NumberAssignment,
+    OSC_DICTIONARY_SHAPES, OscAccess, OscControlAction, OscRight, PatchId, TargetType, WorkspaceId,
 };
 use rosc::{OscMessage, OscType};
 use serde_json::{Map, Value, json};
@@ -194,6 +194,10 @@ pub enum CueField {
     FadeNumberType,
     /// Messages a second a Network cue sends over its duration, 1 to 120 (p. 555).
     Fps,
+    /// An Audio or Video cue's rate, 0.03 to 33, and whether its pitch is kept (AUD-13; QLab 5
+    /// manual p. 512). A rate above 0 out of range is held at the nearest end.
+    Rate,
+    PreservePitch,
 }
 
 /// What an accepted message asks the engine to do: the same inputs the UI sends.
@@ -309,6 +313,8 @@ impl CueField {
             Self::FadeTo => "fadeTo",
             Self::FadeNumberType => "fadeNumberType",
             Self::Fps => "fps",
+            Self::Rate => "rate",
+            Self::PreservePitch => "preservePitch",
         }
     }
 }
@@ -557,6 +563,8 @@ pub const CUE_VERBS: &[Verb] = &[
     Verb::Field(CueField::FadeTo),
     Verb::Field(CueField::FadeNumberType),
     Verb::Field(CueField::Fps),
+    Verb::Field(CueField::Rate),
+    Verb::Field(CueField::PreservePitch),
 ];
 
 /// Application-level addresses: answered by the engine, not a workspace, so never under
@@ -1242,6 +1250,15 @@ fn set_field(cue: CueId, field: CueField, args: &[OscType]) -> Option<Command> {
                     && (f64::from(MIN_SEND_RATE)..=f64::from(MAX_SEND_RATE)).contains(v)
             })? as u32),
         ),
+        CueField::Rate => kind_field(
+            "rate",
+            json!(
+                number_arg(arg)
+                    .filter(|v| *v > 0.0 && v.is_finite())?
+                    .clamp(MIN_PLAYBACK_RATE, MAX_PLAYBACK_RATE)
+            ),
+        ),
+        CueField::PreservePitch => kind_field("preserve_pitch", json!(flag_arg(arg)?)),
         // Read-only.
         CueField::UniqueId
         | CueField::IsLoaded

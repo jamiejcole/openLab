@@ -113,7 +113,7 @@ final class InspectorLevelsTests: XCTestCase {
         vc.setSelection([Self.intro])
         XCTAssertEqual(tabs(), ["basics", "triggers", "io", "timeLoops", "levels", "trim"])
         vc.setSelection([Self.fade])
-        XCTAssertEqual(tabs(), ["basics", "triggers", "curve", "fadeLevels"])
+        XCTAssertEqual(tabs(), ["basics", "triggers", "curve", "fadeLevels", "fadeAudioFx"], "aimed at an Audio cue")
         vc.setSelection([TestSnapshots.group])
         XCTAssertEqual(tabs(), ["basics", "triggers", "mode"])
     }
@@ -2112,6 +2112,79 @@ final class InspectorLevelsTests: XCTestCase {
         XCTAssertTrue(levelsBox.isEnabled)
     }
 
+    /// Flow "Fade cues fade the rate" (the app's part): a Fade aimed at an Audio cue has an Audio FX tab with a
+    /// rate box and its value, off and 1 at first, and the stop box at its foot; ticking it and typing 2 sends
+    /// the rate the fade goes to; a GO fades the playing cue's rate from 1 up to 2, which the app reads from
+    /// its progress; a bad value is refused; Show Mode locks the row.
+    func testFadeCuesFadeTheRate() async throws {
+        vc.setSelection([Self.fade])
+        vc.tabView.selectTabViewItem(withIdentifier: "fadeAudioFx")
+        let p = vc.fadeRate
+        XCTAssertFalse(p.rateCheck.isHiddenOrHasHiddenAncestor, "the rate row is on the tab")
+        XCTAssertEqual(p.rateCheck.state, .off)
+        XCTAssertEqual(p.rateField.stringValue, "1")
+        XCTAssertTrue(p.rateField.isEnabled, "the value can be set before the box is ticked")
+        XCTAssertFalse(vc.fadeSettings.fxStopCheck.isHiddenOrHasHiddenAncestor, "the stop box at the foot")
+        XCTAssertEqual(vc.fadeSettings.fxStopCheck.state, vc.fadeSettings.stopCheck.state)
+
+        p.rateCheck.state = .on
+        fire(p.rateCheck)
+        XCTAssertEqual(p.rateCheck.state, .on, "ticked as clicked, before the engine answers")
+        await assertEventually("the box in the engine") { self.modelKind(Self.fade)?["rate"]?["on"] == .bool(true) }
+        XCTAssertEqual(p.rateCheck.state, .on, "and after")
+        p.rateField.stringValue = "2"
+        endEditing(p.rateField, p)
+        await assertEventually("the rate to fade to") { self.modelKind(Self.fade)?["rate"]?["to"]?.doubleValue == 2 }
+        XCTAssertEqual(modelKind(Self.fade)?["rate"]?["on"], .bool(true), "the box kept")
+        let sentBefore = sent.count
+        for bad in ["0", "-1", "abc"] {
+            vc.messageLabel.stringValue = ""
+            p.rateField.stringValue = bad
+            endEditing(p.rateField, p)
+            XCTAssertEqual(vc.messageLabel.stringValue, loc("timeLoops.invalid.rate"), bad)
+            XCTAssertEqual(p.rateField.stringValue, "2", "put back after '\(bad)'")
+        }
+        XCTAssertEqual(sent.count, sentBefore, "nothing sent for them")
+
+        // The Fade (5 s) speeds the playing cue up; the app reads the rising rate from its progress.
+        guard case .success = await store.transport(.start(cue: Self.intro)) else { return XCTFail("start") }
+        try await rig.advance(0.5)
+        await assertEventually("read at 1") { abs(self.store.playRate(Self.intro) - 1) < 0.01 }
+        guard case .success = await store.transport(.start(cue: Self.fade)) else { return XCTFail("fade") }
+        var seen: [Double] = []
+        for _ in 0..<12 {
+            try await rig.advance(0.5)
+            seen.append(store.playRate(Self.intro))
+        }
+        XCTAssertEqual(seen.last ?? 0, 2, accuracy: 0.02, "at 2 once the fade ends: \(seen)")
+        XCTAssertTrue(seen.contains { $0 > 1.1 && $0 < 1.9 }, "it rose through the values between: \(seen)")
+        XCTAssertEqual(seen, seen.sorted(), "it only rose: \(seen)")
+
+        vc.isLocked = true
+        XCTAssertFalse(p.rateCheck.isEnabled, "Show Mode locks the box")
+        XCTAssertFalse(p.rateField.isEnabled)
+        XCTAssertFalse(vc.fadeSettings.fxStopCheck.isEnabled)
+        vc.isLocked = false
+        XCTAssertTrue(p.rateField.isEnabled)
+    }
+
+    /// A Fade aimed at no cue yet has the Audio FX tab with no rate row (only its target says it plays at a
+    /// rate); aimed at an Audio cue again, the row is back. A Video target's row is in VideoSoundTests.
+    func testAFadesAudioFxTabNamesNoRateUntilItHasATarget() async throws {
+        guard case .success = await store.send(command: .setProperty(Self.fade, .target(nil)))
+        else { return XCTFail("untarget") }
+        vc.setSelection([Self.fade])
+        await assertEventually { self.tabs().contains("fadeAudioFx") && self.tabs().contains("fadeGeometry") }
+        vc.tabView.selectTabViewItem(withIdentifier: "fadeAudioFx")
+        XCTAssertTrue(vc.fadeRate.rateCheck.isHiddenOrHasHiddenAncestor, "no rate without a target")
+        XCTAssertFalse(vc.fadeRate.note.isHiddenOrHasHiddenAncestor)
+        guard case .success = await store.send(command: .setProperty(Self.fade, .target(Self.intro)))
+        else { return XCTFail("retarget") }
+        await assertEventually("the rate row for an Audio target") {
+            !self.vc.fadeRate.rateCheck.isHiddenOrHasHiddenAncestor
+        }
+    }
+
     /// An edit made before the engine answered the one before it keeps that one (the answer, arriving
     /// late, also must not undo it on screen).
     func testQuickEditsOfOneKindKeepEachOther() async throws {
@@ -3257,7 +3330,8 @@ final class InspectorTabOrderTests: XCTestCase {
     /// Every kind's tabs are Basics and Triggers, then its own, in the table's order.
     func testTabsFollowTheTableForEveryKind() {
         for kind in CueKindStyle.kinds.keys.sorted() {
-            let expected = InspectorTabs.ids(forKind: kind)
+            // A Fade aimed at an Audio cue adds the Audio FX tab its target gives it.
+            let expected = InspectorTabs.ids(forKind: kind) + (kind == "fade" ? ["fadeAudioFx"] : [])
             XCTAssertEqual(Array(expected.prefix(2)), ["basics", "triggers"], kind)
             let cue = rig.store.model?.cueLists.flatMap { $0.cues }.first { $0.kindType == kind }
             guard let cue else { continue }

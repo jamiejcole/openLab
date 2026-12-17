@@ -2,7 +2,7 @@
 
 import AppKit
 
-/// The timing and loops tab of an Audio cue (AUD-10, AUD-11, AUD-12, AUD-14), after Basics and
+/// The timing and loops tab of an Audio cue (AUD-10, AUD-11, AUD-12, AUD-13, AUD-14), after Basics and
 /// Triggers as in QLab. Trims, play counts, slices and the built-in fades are fields of the cue's
 /// `kind`, so an edit sends only those fields (core's `CueProperty::KindFields`, as the Levels tab does).
 extension InspectorViewController {
@@ -186,11 +186,14 @@ extension InspectorViewController {
     /// (`cueForEdit`), then shows that at once, so the next edit and the waveform build on it.
     func sendTimeLoops(_ change: TimeLoopsPanel.Change) {
         // Every step of one drag of a fade's point shares a coalesce key: the drag is one undo step.
-        var gesture: Int?
-        if case .fadePoints(_, _, let g) = change { gesture = g }
-        sendKind(
-            { TimeLoopsPanel.apply(change, to: $0) }, key: "timeLoops",
-            coalesce: gesture.map { g in { "fade_shape:\($0):\(Self.launchToken):\(g)" } })
+        // So does every step of one drag on the rate field.
+        var coalesce: ((ModelID) -> String)?
+        switch change {
+        case .fadePoints(_, _, let g?): coalesce = { "fade_shape:\($0):\(Self.launchToken):\(g)" }
+        case .rate(_, let g?): coalesce = { "rate:\($0):\(Self.launchToken):\(g)" }
+        default: break
+        }
+        sendKind({ TimeLoopsPanel.apply(change, to: $0) }, key: "timeLoops", coalesce: coalesce)
         if let cue = cueForEdit, Self.timeLoopsKinds.contains(cue.kindType) { renderTimeLoops(cue) }
     }
 }
