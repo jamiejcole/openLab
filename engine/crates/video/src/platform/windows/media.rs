@@ -27,9 +27,9 @@ use windows::Win32::Graphics::Dxgi::IDXGIDevice;
 use windows::Win32::Media::MediaFoundation::{
     IMF2DBuffer2, IMFAttributes, IMFByteStream, IMFDXGIDeviceManager, IMFMediaType, IMFSample,
     IMFSourceReader, MF_ACCESSMODE_READ, MF_BYTESTREAM_CONTENT_TYPE, MF_FILE_ACCESSMODE,
-    MF_FILE_FLAGS, MF_FILE_OPENMODE, MF_FILEFLAGS_NONE, MF_MT_DEFAULT_STRIDE, MF_MT_FRAME_RATE,
-    MF_MT_FRAME_SIZE, MF_MT_MAJOR_TYPE, MF_MT_MINIMUM_DISPLAY_APERTURE, MF_MT_SUBTYPE,
-    MF_MT_VIDEO_ROTATION, MF_OPENMODE_FAIL_IF_NOT_EXIST, MF_PD_DURATION,
+    MF_FILE_FLAGS, MF_FILE_OPENMODE, MF_FILEFLAGS_ALLOW_WRITE_SHARING, MF_MT_DEFAULT_STRIDE,
+    MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE, MF_MT_MAJOR_TYPE, MF_MT_MINIMUM_DISPLAY_APERTURE,
+    MF_MT_SUBTYPE, MF_MT_VIDEO_ROTATION, MF_OPENMODE_FAIL_IF_NOT_EXIST, MF_PD_DURATION,
     MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, MF_SOURCE_READER_ALL_STREAMS,
     MF_SOURCE_READER_D3D_MANAGER, MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING,
     MF_SOURCE_READER_FIRST_VIDEO_STREAM, MF_SOURCE_READER_MEDIASOURCE,
@@ -157,7 +157,9 @@ impl Mf {
                 (self.file)(
                     MF_ACCESSMODE_READ,
                     MF_OPENMODE_FAIL_IF_NOT_EXIST,
-                    MF_FILEFLAGS_NONE,
+                    // Others may write it meanwhile, as they may a file the engine reads: a
+                    // file replaced under a show is found by its media watch, not refused.
+                    MF_FILEFLAGS_ALLOW_WRITE_SHARING,
                     PCWSTR(path.as_ptr()),
                     out,
                 )

@@ -90,6 +90,19 @@ pub fn jpeg_ends(path: &Path) -> bool {
         .is_some_and(|rest| rest.windows(2).any(|w| w == [0xFF, 0xD9]))
 }
 
+/// Whether the PNG at `path` has its end chunk after its data: a file cut short has none (the
+/// Windows reader fills a cut-short PNG in without an error).
+#[cfg(windows)]
+pub fn png_ends(path: &Path) -> bool {
+    std::fs::read(path).is_ok_and(|bytes| {
+        let data = bytes.windows(4).rposition(|w| w == b"IDAT");
+        let end = bytes
+            .windows(8)
+            .rposition(|w| w == [0, 0, 0, 0, b'I', b'E', b'N', b'D']);
+        data.zip(end).is_some_and(|(data, end)| end > data)
+    })
+}
+
 /// The codec a movie track's four-character code names, if openLab plays it.
 pub fn codec_of(code: u32) -> Option<VideoCodec> {
     match &code.to_be_bytes() {

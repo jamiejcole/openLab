@@ -247,6 +247,22 @@ fn play_codec() -> Option<&'static str> {
     (kinds.iter().copied()).find(|kind| decodes_reliably(kind))
 }
 
+/// `made!(dir, name, kind, frames_fps)` is [`make`], except that where Windows cannot make the
+/// file (no ProRes or HEVC encoder, no AAC test tracks) the test records a skip and ends.
+macro_rules! made {
+    ($dir:expr, $name:expr, $kind:expr, $frames_fps:expr) => {
+        match try_fixture($kind, $frames_fps) {
+            Ok(file) => {
+                let path = $dir.join($name);
+                std::fs::copy(file, &path).unwrap();
+                path
+            }
+            Err(why) if cfg!(windows) => return skipped(&format!("{}: {why}", $kind)),
+            Err(why) => panic!("{}: {why}", $kind),
+        }
+    };
+}
+
 /// `movie!(dir, name, (frames, fps))` makes a movie for a test to play in [`play_codec`];
 /// `movie!(dir, name, (frames, fps), kind)` in codec `kind`. When no such codec decodes
 /// reliably here, the test records a skip and ends ([`skipped`]), or fails where skips are
@@ -323,7 +339,16 @@ fn h264_hevc_and_prores_movies_and_png_jpeg_and_tiff_stills_are_read() {
         ("hevc", VideoCodec::Hevc),
         ("prores", VideoCodec::ProRes),
     ] {
-        let file = make(dir.path(), &format!("{kind}.mov"), kind, Some((50, 25)));
+        let file = match try_fixture(kind, Some((50, 25))) {
+            Ok(file) => file,
+            // Windows encodes neither (HEVC only with Microsoft's extension): their probes are
+            // proved where they are made.
+            Err(why) if cfg!(windows) => {
+                skipped(&format!("{kind}: {why}"));
+                continue;
+            }
+            Err(why) => panic!("{kind}: {why}"),
+        };
         assert_eq!(
             probe(&file).unwrap(),
             ProbeReport::Video {
@@ -747,7 +772,7 @@ fn a_video_cues_file_is_probed_and_a_bad_or_missing_one_breaks_it_with_a_reason(
     assert_eq!(problems(&s, 1), vec![]);
     let (_, report) = s
         .control()
-        .picture_probe(good.to_str().unwrap())
+        .picture_probe(MediaRef::new(good.to_str().unwrap()).as_str())
         .expect("probed");
     assert!(matches!(
         report,
@@ -2337,7 +2362,7 @@ fn a_stage_host_killed_mid_play_shows_the_picture_again_when_relaunched() {
 #[test]
 fn clients_are_told_a_video_cues_length_and_format() {
     let dir = tempfile::tempdir().unwrap();
-    let movie = make(dir.path(), "clip.mov", "prores", Some((50, 25)));
+    let movie = made!(dir.path(), "clip.mov", "prores", Some((50, 25)));
     let png = make(dir.path(), "card.png", "png", None);
     let gone = dir.path().join("gone.mov");
     let mut s = video_show(vec![
@@ -4677,7 +4702,7 @@ fn a_movies_sound_tracks_are_probed_with_their_format() {
     let silent = make(dir.path(), "silent.mov", "h264", Some((25, 25)));
     assert!(openlab_audio::probe_movie(&silent).unwrap().is_empty());
     let kind = "h264+aac:2:44100+pcm:6:48000";
-    let two = make(dir.path(), "two.mov", kind, Some((50, 25)));
+    let two = made!(dir.path(), "two.mov", kind, Some((50, 25)));
     let tracks = openlab_audio::probe_movie(&two).unwrap();
     let found: Vec<(&str, u16, u32)> = tracks
         .iter()
@@ -8046,7 +8071,7 @@ fn after_a_video_cue_ends_normally_nothing_of_it_stays_on_the_display() {
 fn mutated_movies_with_sound_give_the_audio_probe_an_answer() {
     let dir = tempfile::tempdir().unwrap();
     let kind = "h264+aac:2:44100+pcm:2:48000";
-    let good = std::fs::read(make(dir.path(), "good.mov", kind, Some((25, 25)))).unwrap();
+    let good = std::fs::read(made!(dir.path(), "good.mov", kind, Some((25, 25)))).unwrap();
     let mut seed: u64 = 0x50d5;
     let mut next = || {
         seed ^= seed << 13;

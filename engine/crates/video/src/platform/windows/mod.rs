@@ -78,10 +78,10 @@ pub use gpu::{Device, Texture};
 pub use media::Movie as Reads;
 #[cfg(test)]
 pub use text::{label, missing_fonts, render};
-/// The kind of test movie the shared tests play: one openLab reads itself, since a Windows
-/// without its media playback (a bare server) still runs them.
+/// The kind of test movie the shared tests play (a Windows with no media playback, a bare
+/// server without its feature, fails them: the tests' runners have it).
 #[cfg(test)]
-pub const MOVIE_KIND: &str = "hap";
+pub const MOVIE_KIND: &str = "h264";
 
 /// COM is ready in this process, for every thread that uses it and for as long as it runs.
 pub fn com() -> Result<(), String> {
@@ -1016,7 +1016,7 @@ mod tests {
             .first()
             .expect("no display on this machine")
             .clone();
-        assert!(d.main, "{displays:?}");
+        assert_eq!(win.menu_bar_display(), Some(d.id.clone()), "{displays:?}");
         assert!(win.screen_areas()[0][2] > 0);
         // SAFETY: a plain query.
         let keys = unsafe { GetForegroundWindow() };

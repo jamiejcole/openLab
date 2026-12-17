@@ -3,8 +3,8 @@
 //! Windows: the first look at a video file or still image (`openlab-stage --probe <file>`).
 //!
 //! Stills go through the Windows Imaging Component, every pixel decoded (a damaged file fails
-//! here, not on stage); a JPEG must also end its last scan with the end-of-image marker, since
-//! a cut-short one decodes to grey without an error. A movie's codec, rate and length come from
+//! here, not on stage); a JPEG must also end its last scan with the end-of-image marker and a
+//! PNG have its end chunk, since a cut-short one decodes without an error. A movie's codec, rate and length come from
 //! its own index (`mov`), and its first frame is decoded with Media Foundation, or read and
 //! unwrapped for HAP, so a codec this Windows has no decoder for is a reason now, not at GO.
 //!
@@ -21,7 +21,7 @@ use super::media::Movie;
 use super::still::{Image, Refused};
 use crate::platform::pictures::{Source, hap_variant};
 use crate::platform::probing::{
-    codec_of, fourcc_text, jpeg_ends, look, plays, too_big, unsupported,
+    codec_of, fourcc_text, jpeg_ends, look, plays, png_ends, too_big, unsupported,
 };
 
 /// What the file at `path` is.
@@ -56,10 +56,20 @@ fn still(path: &str) -> Option<ProbeReport> {
             "the image is damaged: it cannot be decoded whole ({why})"
         )));
     }
-    if format == StillFormat::Jpeg && !jpeg_ends(Path::new(path)) {
-        return Some(unsupported(
-            "the image is damaged: the JPEG is cut short".into(),
-        ));
+    let cut = match format {
+        StillFormat::Jpeg => !jpeg_ends(Path::new(path)),
+        StillFormat::Png => !png_ends(Path::new(path)),
+        StillFormat::Tiff => false,
+    };
+    if cut {
+        return Some(unsupported(format!(
+            "the image is damaged: the {} is cut short",
+            if format == StillFormat::Png {
+                "PNG"
+            } else {
+                "JPEG"
+            }
+        )));
     }
     Some(ProbeReport::Still {
         format,

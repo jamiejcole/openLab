@@ -503,16 +503,25 @@ pub mod write {
         boxed(&code.to_be_bytes(), &[&body])
     }
 
-    /// A 16-bit little-endian PCM sound track's sample description.
+    /// A 16-bit little-endian PCM sound track's sample description: QuickTime's version 2
+    /// `lpcm`, as AVFoundation writes it, which holds any number of channels at any rate.
     pub fn pcm_entry(channels: u16, rate: u32) -> Vec<u8> {
         let mut body = vec![0, 0, 0, 0, 0, 0, 0, 1];
-        body.extend_from_slice(&[0; 8]);
-        body.extend_from_slice(&channels.to_be_bytes());
-        body.extend_from_slice(&16u16.to_be_bytes());
-        body.extend_from_slice(&[0; 4]);
-        // The rate as 16.16, which holds up to 65535 of them a second.
-        body.extend_from_slice(&(rate.min(0xFFFF) << 16).to_be_bytes());
-        boxed(b"sowt", &[&body])
+        // Version 2, no revision or vendor; then the fields it keeps at fixed values.
+        body.extend_from_slice(&words(&[
+            0x0002_0000,
+            0,
+            0x0003_0010,
+            0xFFFE_0000,
+            0x0001_0000,
+        ]));
+        // The description's own size, the rate, then the channels.
+        body.extend_from_slice(&words(&[72]));
+        body.extend_from_slice(&f64::from(rate).to_bits().to_be_bytes());
+        body.extend_from_slice(&words(&[u32::from(channels), 0x7F00_0000, 16]));
+        // Signed and packed (little-endian: no big-endian flag), one frame a packet.
+        body.extend_from_slice(&words(&[0x4 | 0x8, u32::from(channels) * 2, 1]));
+        boxed(b"lpcm", &[&body])
     }
 
     const MATRIX: [u32; 9] = [0x10000, 0, 0, 0, 0x10000, 0, 0, 0, 0x4000_0000];

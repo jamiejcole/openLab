@@ -1080,7 +1080,9 @@ fn exit_status(child: &mut Child) -> Option<ExitStatus> {
 /// Whether a stage host that exited with `status` crashed: a fault signal (a bad memory
 /// access, an abort, an illegal instruction, an arithmetic or trap fault) or a failing exit
 /// status (a panic). A kill from outside (SIGKILL, SIGTERM: an operator, the system freeing
-/// memory) is not a crash of its own.
+/// memory) is not a crash of its own. On Windows a kill from outside ends the process with a
+/// status of 1, so only a panic's status (101) and a fault's (an exception code, from
+/// 0xC0000000) are crashes there.
 fn crashed(status: ExitStatus) -> bool {
     #[cfg(unix)]
     {
@@ -1096,7 +1098,11 @@ fn crashed(status: ExitStatus) -> bool {
             return [4, 5, 6, 8, 11].contains(&signal) || bus_sys.contains(&signal);
         }
     }
-    status.code().is_some_and(|c| c != 0)
+    if cfg!(windows) {
+        (status.code()).is_some_and(|c| c == 101 || c.cast_unsigned() >= 0xC000_0000)
+    } else {
+        status.code().is_some_and(|c| c != 0)
+    }
 }
 
 /// Waits for `child` on a thread of its own (a process stuck in the kernel must not hold the
@@ -1271,6 +1277,19 @@ mod tests {
             ping_deadline(Some(now), overdue, false, answer),
             Some(now + answer)
         );
+    }
+
+    /// A fault or a panic is a crash; a kill from outside or a clean exit is not.
+    #[cfg(windows)]
+    #[test]
+    fn only_a_fault_or_a_panic_is_a_crash() {
+        use std::os::windows::process::ExitStatusExt;
+        for code in [0xC000_0005u32, 0xC000_0409, 0xC000_001D, 101] {
+            assert!(crashed(ExitStatus::from_raw(code)), "{code:#x}");
+        }
+        for code in [0, 1] {
+            assert!(!crashed(ExitStatus::from_raw(code)), "{code}");
+        }
     }
 
     /// A fault signal or a failing exit is a crash; a kill from outside or a clean exit is not.
