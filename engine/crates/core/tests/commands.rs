@@ -3646,8 +3646,8 @@ fn a_built_in_fade_shape_it_may_not_hold_is_refused_by_an_edit_an_add_and_a_past
 
 /// "A bad rate is refused": a typed rate beyond the range is held at its end, one that is not
 /// above 0 or no number is refused and the old one stays, on an Audio, a Video and a Fade cue.
-/// A whole cue with a bad rate is refused on every path that makes one. Undo brings the rate
-/// and the pitch switch back together.
+/// A whole cue with a bad rate is refused on every path that makes one; a duplicate keeps them.
+/// Undo brings the rate and the pitch switch back together.
 #[test]
 fn a_rate_is_held_to_its_range_when_typed_and_refused_when_it_is_no_rate() {
     let mut ws = workspace(vec![
@@ -3695,6 +3695,28 @@ fn a_rate_is_held_to_its_range_when_typed_and_refused_when_it_is_no_rate() {
         panic!("not a fade");
     };
     assert!(!rate.on, "a typed rate does not tick the fade");
+    // A duplicate (copy and paste) keeps the rate and the pitch switch.
+    let copy = prepare_paste(
+        &ws,
+        &[ws.find_cue(cue_id(1)).unwrap().clone()],
+        fresh_ids(50),
+    );
+    round_trip(
+        &mut ws,
+        Command::Paste {
+            at: pos(None, 3),
+            cues: copy.unwrap(),
+        },
+    );
+    let pasted = &ws.find_cue(cue_id(51)).unwrap().kind;
+    assert!(matches!(
+        pasted,
+        CueKind::Audio {
+            rate: 2.0,
+            preserve_pitch: true,
+            ..
+        }
+    ));
     let mut bad = audio();
     if let CueKind::Audio { rate, .. } = &mut bad {
         *rate = 34.0;

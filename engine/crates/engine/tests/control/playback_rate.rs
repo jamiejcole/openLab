@@ -502,3 +502,52 @@ fn a_pause_and_a_seek_while_the_rate_fades_go_on_at_its_rate() {
     assert!((v - 3.0).abs() < 0.02, "{v}");
     assert!(frame(ch[ch.len() - 1]) > 95_000.0);
 }
+
+/// Flow "devamp", with the Devamp set to end the whole cue: at a rate, and while the rate fades,
+/// the cue stops at the end of the loop's pass under way, nothing after it played.
+#[test]
+fn a_devamp_that_stops_the_cue_ends_it_with_the_pass_at_a_rate_and_while_it_fades() {
+    let path = wav(&ramp(2 * RATE as usize));
+    for gliding in [false, true] {
+        // 0–1 s until devamped, then 1–2 s once.
+        let looped = with_counts(
+            audio(1, &path, 0),
+            &[(1.0, openlab_core::PlayCount::Endless)],
+            openlab_core::PlayCount::ONCE,
+        );
+        let devamp = cue(
+            3,
+            CueKind::Devamp {
+                target: Some(id(1)),
+                start_next_cue: false,
+                stop_target_when_slice_ends: true,
+                devamp_mode: DevampMode::CurrentSlice,
+            },
+        );
+        let looped = if gliding {
+            looped
+        } else {
+            rated(looped, 2.0, false)
+        };
+        let mut s = show(workspace(vec![
+            looped,
+            rate_fade(2, 2.0, 1.0, false),
+            devamp,
+        ]));
+        start(&mut s, 1);
+        if gliding {
+            s.run(SEC / 4);
+            start(&mut s, 2);
+            s.run(SEC / 2);
+        } else {
+            s.run(SEC * 3 / 4);
+        }
+        start(&mut s, 3);
+        s.run(3 * SEC);
+        let ch = s.channel(0);
+        let over = ch.iter().rposition(|&v| v != 0.0).unwrap();
+        let last = frame(ch[over - 40]);
+        assert!(last > 7800.0 && last < 8000.0, "gliding {gliding}: {last}");
+        assert_eq!(state(&s, 1), CueState::Idle, "gliding {gliding}");
+    }
+}
