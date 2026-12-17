@@ -44,7 +44,7 @@ jobs:
       - name: Audio device
         env:
           SCREAM_URL: https://github.com/duncanthrax/scream/releases/download/3.6/Scream3.6.zip
-          SCREAM_SHA256: unpinned
+          SCREAM_SHA256: 25EA5E778B4E6995A98D448B9B5F6D321F681663F1AEEEC69D8E63183D008B19
         run: |
           $zip = Join-Path $env:RUNNER_TEMP "Scream3.6.zip"
           Invoke-WebRequest $env:SCREAM_URL -OutFile $zip
