@@ -153,6 +153,11 @@ pub enum Input {
     PlayheadPrevious {
         list: CueListId,
     },
+    /// Move the playhead one cue sequence down (`down`) or up (`CueEngine::sequence_step`).
+    PlayheadSequence {
+        list: CueListId,
+        down: bool,
+    },
     /// Put the playhead on a cue of the list (at any depth); `None` moves it past the end.
     SetPlayhead {
         list: CueListId,

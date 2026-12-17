@@ -197,7 +197,8 @@ struct HeldSysEx {
 impl HeldSysEx {
     /// One packet's bytes: hands on what is whole (`deliver`), and holds a SysEx the packet
     /// starts and does not end. A status byte other than its end (or real time) abandons a held
-    /// SysEx, as MIDI says.
+    /// SysEx, as MIDI says: what was held is handed on unfinished (the reader drops it, or
+    /// reports MSC cut short), then the rest.
     fn feed(&mut self, packet: &[u8], mut deliver: impl FnMut(&[u8])) {
         let mut rest = packet;
         if self.holding {
@@ -213,7 +214,12 @@ impl HeldSysEx {
                     }
                     rest = tail;
                 }
-                Some(_) => rest = after,
+                Some(_) => {
+                    if !self.overflow {
+                        deliver(&self.bytes);
+                    }
+                    rest = after;
+                }
             }
             self.holding = false;
             self.overflow = false;
@@ -281,8 +287,8 @@ mod tests {
     #[test]
     fn a_status_byte_abandons_a_held_sysex_and_an_endless_one_is_dropped() {
         assert_eq!(
-            fed(&[&[0xF0, 0x7F], &[0x90, 1, 127]]),
-            vec![vec![0x90, 1, 127]]
+            fed(&[&[0xF0, 0x7F, 0x05], &[0x02, 0x90, 1, 127]]),
+            vec![vec![0xF0, 0x7F, 0x05, 0x02], vec![0x90, 1, 127]]
         );
         let long = vec![0x01; MAX_HELD_SYSEX];
         assert_eq!(

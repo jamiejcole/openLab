@@ -68,6 +68,7 @@ final class MidiTriggerRow: NSObject, NSTextFieldDelegate {
         captureButton.target = self
         captureButton.action = #selector(captureClicked)
         captureButton.setAX("inspector-midi-trigger-capture", label: loc("inspector.midiTrigger.capture"))
+        captureButton.holdWidth(for: [loc("settings.oscControls.capture"), loc("settings.oscControls.waiting")])
     }
 
     /// The row: label, box, message, bytes (each over its name) and Capture; the channel on the line below
@@ -822,5 +823,20 @@ extension InspectorViewController {
             send(command, cue: first.id, key: "midiTrigger", revert: [])
         }
         render()
+    }
+}
+
+extension NSButton {
+    /// Holds the button at the width of its widest title, so a Capture button that reads Waiting… while it
+    /// waits does not move what follows it.
+    func holdWidth(for titles: [String]) {
+        let current = title
+        var widest: CGFloat = 0
+        for t in titles {
+            title = t
+            widest = max(widest, intrinsicContentSize.width)
+        }
+        title = current
+        widthAnchor.constraint(equalToConstant: ceil(widest)).isActive = true
     }
 }

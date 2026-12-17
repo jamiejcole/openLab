@@ -266,12 +266,15 @@ fn describe(bytes: &[u8]) -> String {
     match events.first() {
         Some(MidiEvent::Voice(m)) => m.to_string(),
         Some(MidiEvent::Msc(m)) => m.to_string(),
-        _ => {
-            let shown: Vec<String> = bytes.iter().take(16).map(|b| format!("{b:02X}")).collect();
-            let more = if bytes.len() > 16 { " ..." } else { "" };
-            format!("SysEx {}{more}", shown.join(" "))
-        }
+        _ => format!("SysEx {}", hex(bytes)),
     }
+}
+
+/// The first 16 of `bytes` in hex, for a log row.
+fn hex(bytes: &[u8]) -> String {
+    let shown: Vec<String> = bytes.iter().take(16).map(|b| format!("{b:02X}")).collect();
+    let more = if bytes.len() > 16 { " ..." } else { "" };
+    format!("{}{more}", shown.join(" "))
 }
 
 impl DocCx<'_> {
@@ -322,13 +325,17 @@ impl DocCx<'_> {
                     self.msc(message, &source);
                 }
             }
-            MidiEvent::SysEx { malformed_msc } => {
+            MidiEvent::SysEx {
+                malformed_msc,
+                bytes,
+            } => {
                 let ours = malformed_msc.is_some_and(|id| controls.answers_msc_device(id));
                 if ours && !overrides.msc_input_disabled {
-                    let text = "a malformed MSC message was ignored".to_owned();
+                    let text = format!("a malformed MSC message was ignored: {}", hex(bytes));
                     self.msc_warning(text, &source);
                 } else if logging {
-                    let text = format!("SysEx{}", note(overrides.sysex_input_disabled, "SysEx"));
+                    let off = note(overrides.sysex_input_disabled, "SysEx");
+                    let text = format!("SysEx {}{off}", hex(bytes));
                     self.eng.observe_midi(LogKind::MidiIn, source, text);
                 }
             }
@@ -344,7 +351,9 @@ impl DocCx<'_> {
         source: String,
     ) {
         let channel = controls.channel;
-        if self.doc.midi_capture.is_some() && channel.is_none_or(|c| c == message.channel) {
+        // Any channel: a cue's trigger keeps the channel captured, and the controls page says
+        // when the message is not on the channel the workspace listens on.
+        if self.doc.midi_capture.is_some() {
             self.doc.midi_capture = None;
             self.document();
             self.eng.out.send(
@@ -411,6 +420,12 @@ impl DocCx<'_> {
             }
             OscControlAction::PlayheadNext => {
                 list.map(|list| TransportAction::PlayheadNext { list })
+            }
+            OscControlAction::PlayheadPreviousSequence => {
+                list.map(|list| TransportAction::PlayheadPreviousSequence { list })
+            }
+            OscControlAction::PlayheadNextSequence => {
+                list.map(|list| TransportAction::PlayheadNextSequence { list })
             }
             OscControlAction::PanicAll => Some(TransportAction::Panic),
             OscControlAction::PauseAll => Some(TransportAction::PauseAll),
@@ -485,11 +500,12 @@ impl DocCx<'_> {
             (MscCommand::StandbyMinus, _) => {
                 list.map(|list| TransportAction::PlayheadPrevious { list })
             }
-            (MscCommand::SequencePlus | MscCommand::SequenceMinus, _) => list.and_then(|list| {
-                let down = message.command == MscCommand::SequencePlus;
-                let cue = self.doc.model.engine().sequence_step(ws, list, down)?;
-                Some(TransportAction::SetPlayhead { list, cue })
-            }),
+            (MscCommand::SequencePlus, _) => {
+                list.map(|list| TransportAction::PlayheadNextSequence { list })
+            }
+            (MscCommand::SequenceMinus, _) => {
+                list.map(|list| TransportAction::PlayheadPreviousSequence { list })
+            }
         };
         if let Some(transport) = transport {
             let now = self.now();

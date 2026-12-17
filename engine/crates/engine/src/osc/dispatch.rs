@@ -802,6 +802,14 @@ fn control(show: &dyn OscShow, action: OscControlAction, budget: &mut u64) -> Re
         }
         OscControlAction::PlayheadPrevious => playhead(show, &PlayheadTarget::Previous),
         OscControlAction::PlayheadNext => playhead(show, &PlayheadTarget::Next),
+        OscControlAction::PlayheadPreviousSequence => match show.active_list() {
+            Some(list) => Resolved::input(TransportAction::PlayheadPreviousSequence { list }),
+            None => Resolved::error(),
+        },
+        OscControlAction::PlayheadNextSequence => match show.active_list() {
+            Some(list) => Resolved::input(TransportAction::PlayheadNextSequence { list }),
+            None => Resolved::error(),
+        },
         OscControlAction::PanicAll => Resolved::input(TransportAction::Panic),
         OscControlAction::PauseAll => Resolved::input(TransportAction::PauseAll),
         OscControlAction::ResumeAll => Resolved::input(TransportAction::ResumeAll),

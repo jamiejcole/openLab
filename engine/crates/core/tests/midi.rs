@@ -55,27 +55,66 @@ fn device_bytes_read_with_running_status_real_time_and_msc() {
             path: None,
         })]
     );
-    // MSC framing with a command openLab does not know (0x06 SET): not for openLab, not
-    // malformed. A known command whose fields do not read is malformed, with its device ID.
+    let malformed = |bytes: &[u8]| match read(bytes).as_slice() {
+        [
+            MidiEvent::SysEx {
+                malformed_msc,
+                bytes: kept,
+            },
+        ] => {
+            assert_eq!(kept.first(), Some(&0xF0), "{kept:?}");
+            *malformed_msc
+        }
+        other => panic!("{other:?}"),
+    };
+    // MSC framing with a command MSC defines and openLab does not answer (0x06 SET): not for
+    // openLab, not malformed. A command MSC does not define (0x63), or a known command whose
+    // fields do not read, is malformed, with its device ID.
+    let set = [
+        0xF0, 0x7F, 0x05, 0x02, 0x01, 0x06, 0x01, 0x00, 0x7F, 0x00, 0xF7,
+    ];
+    assert_eq!(malformed(&set), None);
+    assert_eq!(
+        read(&set),
+        vec![MidiEvent::SysEx {
+            malformed_msc: None,
+            bytes: set.to_vec()
+        }]
+    );
+    assert_eq!(
+        malformed(&[0xF0, 0x7F, 0x05, 0x02, 0x01, 0x63, 0xF7]),
+        Some(5)
+    );
+    assert_eq!(
+        malformed(&[0xF0, 0x7F, 0x05, 0x02, 0x01, 0x01, 0x31, 0x2E, 0x7F, 0xF7]),
+        Some(5)
+    );
+    assert_eq!(malformed(&[0xF0, 0x7F, 0x09, 0x02, 0xF7]), Some(9));
+    // Cut short after the device ID, or in MSC's body: malformed MSC to that ID. Another
+    // SysEx cut short is dropped.
+    assert_eq!(malformed(&[0xF0, 0x7F, 0x05]), Some(5));
+    assert_eq!(malformed(&[0xF0, 0x7F, 0x05, 0x02, 0x01]), Some(5));
+    assert_eq!(read(&[0xF0, 0x43, 0x10]), vec![]);
+    assert_eq!(read(&[0xF0, 0x7F, 0x05, 0x06]), vec![]);
+}
+
+#[test]
+fn a_status_byte_ends_a_sysex_and_is_read_next() {
     assert_eq!(
         read(&[
-            0xF0, 0x7F, 0x05, 0x02, 0x01, 0x06, 0x01, 0x00, 0x7F, 0x00, 0xF7
+            0xF0, 0x7F, 0x05, 0x02, 0x90, 0x3C, 0x7F, 0xF0, 0x43, 0xF8, 0xF7
         ]),
-        vec![MidiEvent::SysEx {
-            malformed_msc: None
-        }]
-    );
-    assert_eq!(
-        read(&[0xF0, 0x7F, 0x05, 0x02, 0x01, 0x01, 0x31, 0x2E, 0x7F, 0xF7]),
-        vec![MidiEvent::SysEx {
-            malformed_msc: Some(5)
-        }]
-    );
-    assert_eq!(
-        read(&[0xF0, 0x7F, 0x09, 0x02, 0xF7]),
-        vec![MidiEvent::SysEx {
-            malformed_msc: Some(9)
-        }]
+        vec![
+            MidiEvent::SysEx {
+                malformed_msc: Some(5),
+                bytes: vec![0xF0, 0x7F, 0x05, 0x02]
+            },
+            MidiEvent::Voice(voice(MidiCommand::NoteOn, 1, 60, 127)),
+            MidiEvent::SysEx {
+                malformed_msc: None,
+                bytes: vec![0xF0, 0x43, 0xF7]
+            },
+        ]
     );
 }
 
@@ -94,7 +133,7 @@ fn garbage_bytes_never_panic_and_a_flood_is_bounded() {
     // Cut-short messages and a SysEx with no end are dropped, never read past the end.
     out.clear();
     assert_eq!(parse_midi(&[0x90, 0x3C], &mut out, 8), 0);
-    assert_eq!(parse_midi(&[0xF0, 0x7F, 0x05], &mut out, 8), 0);
+    assert_eq!(parse_midi(&[0xF0, 0x43, 0x05], &mut out, 8), 0);
     assert!(out.is_empty());
     let flood: Vec<u8> = (0..1000).flat_map(|_| [0x90, 0x3C, 0x40]).collect();
     assert_eq!(parse_midi(&flood, &mut out, 10), 990);

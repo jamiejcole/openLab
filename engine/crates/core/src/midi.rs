@@ -406,29 +406,53 @@ pub enum MidiEvent {
     Voice(VoiceMessage),
     Msc(MscMessage),
     /// A SysEx message that is not MSC openLab reads. `malformed_msc`: the device ID of one with
-    /// MSC's framing (`F0 7F <id> 02`) that does not read as a message; `None` for any other
-    /// SysEx, and for well-formed MSC with a command openLab does not answer (SET, for one).
+    /// MSC's framing (`F0 7F <id> 02`) that does not read as a message, a command MSC does not
+    /// define included, or of one cut short after `F0 7F <id>`; `None` for any other SysEx, and
+    /// for well-formed MSC with a command openLab does not answer (SET, for one). `bytes`: as
+    /// received, `F0` first (real-time bytes left out), for the log.
     SysEx {
         malformed_msc: Option<u8>,
+        bytes: Vec<u8>,
     },
 }
 
-/// See [`MidiEvent::SysEx`]: the device ID of a SysEx `raw` with MSC's framing that
-/// [`MscMessage::parse`] refused, unless its command is one openLab does not know.
+/// Whether `code` is a command the MSC standard defines (1.0 and its two-phase commands), so a
+/// message with it is well formed even when openLab does not answer it.
+fn msc_command_defined(code: u8) -> bool {
+    matches!(code, 0x01..=0x0B | 0x10..=0x1E | 0x20..=0x26)
+}
+
+/// See [`MidiEvent::SysEx`]: the device ID of a whole SysEx `raw` with MSC's framing that
+/// [`MscMessage::parse`] refused, unless its command is one MSC defines and openLab does not
+/// answer.
 fn malformed_msc(raw: &[u8]) -> Option<u8> {
     let [0xF0, 0x7F, device_id, 0x02, rest @ ..] = raw else {
         return None;
     };
     match rest {
-        [_format, code, ..] if *code != 0xF7 && MscCommand::of_code(*code).is_none() => None,
+        [_format, code, ..]
+            if MscCommand::of_code(*code).is_none() && msc_command_defined(*code) =>
+        {
+            None
+        }
         _ => Some(*device_id),
+    }
+}
+
+/// See [`MidiEvent::SysEx`]: the device ID of a SysEx `raw` cut short (no `F7`) that has MSC's
+/// framing as far as it goes.
+fn cut_off_msc(raw: &[u8]) -> Option<u8> {
+    match raw {
+        [0xF0, 0x7F, device_id] | [0xF0, 0x7F, device_id, 0x02, ..] => Some(*device_id),
+        _ => None,
     }
 }
 
 /// Reads the messages in `bytes` (one packet from a device: whole messages, running status
 /// allowed) into `out`, at most `max` of them; returns how many were left out. Real-time bytes
-/// are skipped wherever they are; system common messages, stray data bytes and an unfinished
-/// SysEx are dropped. Never panics, whatever the bytes.
+/// are skipped wherever they are; system common messages and stray data bytes are dropped. A
+/// SysEx ends at `F7`; another status byte or the packet's end cuts it short, and it is dropped
+/// (one with MSC's framing so far is read as malformed MSC). Never panics, whatever the bytes.
 pub fn parse_midi(bytes: &[u8], out: &mut Vec<MidiEvent>, max: usize) -> usize {
     let mut skipped = 0usize;
     let mut push = |out: &mut Vec<MidiEvent>, event| {
@@ -448,25 +472,45 @@ pub fn parse_midi(bytes: &[u8], out: &mut Vec<MidiEvent>, max: usize) -> usize {
         }
         if b == 0xF0 {
             running = None;
-            // A SysEx runs to F7; real-time bytes inside it are dropped from its body.
+            // A SysEx runs to F7; real-time bytes inside it are dropped from its body. Any other
+            // status byte ends it unfinished, as MIDI says, and is read next.
             let rest = bytes.get(i..).unwrap_or_default();
-            let Some(end) = rest.iter().position(|x| *x == 0xF7) else {
-                break;
+            let stop = rest
+                .iter()
+                .skip(1)
+                .position(|x| (0x80..0xF8).contains(x))
+                .map(|p| p + 1);
+            let finished = stop.is_some_and(|e| rest.get(e) == Some(&0xF7));
+            let len = match stop {
+                Some(e) if finished => e + 1,
+                Some(e) => e,
+                None => rest.len(),
             };
             let raw: Vec<u8> = rest
                 .iter()
-                .take(end + 1)
+                .take(len)
                 .copied()
                 .filter(|x| *x < 0xF8)
                 .collect();
-            let event = match MscMessage::parse(&raw) {
-                Some(m) => MidiEvent::Msc(m),
-                None => MidiEvent::SysEx {
-                    malformed_msc: malformed_msc(&raw),
-                },
-            };
-            push(out, event);
-            i += end + 1;
+            if finished {
+                let event = match MscMessage::parse(&raw) {
+                    Some(m) => MidiEvent::Msc(m),
+                    None => MidiEvent::SysEx {
+                        malformed_msc: malformed_msc(&raw),
+                        bytes: raw,
+                    },
+                };
+                push(out, event);
+            } else if let Some(id) = cut_off_msc(&raw) {
+                push(
+                    out,
+                    MidiEvent::SysEx {
+                        malformed_msc: Some(id),
+                        bytes: raw,
+                    },
+                );
+            }
+            i += len;
             continue;
         }
         if b >= 0xF1 {

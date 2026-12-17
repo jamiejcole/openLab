@@ -44,8 +44,8 @@ pub const OSC_DICTIONARY_WORDS: &[&str] = &[
 pub const OSC_DICTIONARY_SHAPES: &[(&str, usize)] =
     &[("playhead", 2), ("select", 2), ("cue", 3), ("cue_id", 3)];
 
-/// A workspace action a custom OSC address can run. Those openLab has of QLab's list; the
-/// Audition and Sequence rows are not built.
+/// A workspace action a custom OSC address or a workspace MIDI control can run. Those openLab
+/// has of QLab's list; the Audition rows are not built.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum OscControlAction {
@@ -57,6 +57,10 @@ pub enum OscControlAction {
     PauseResumeSelected,
     PlayheadPrevious,
     PlayheadNext,
+    /// The playhead one cue sequence up, as MSC SEQUENCE-.
+    PlayheadPreviousSequence,
+    /// The playhead one cue sequence down, as MSC SEQUENCE+.
+    PlayheadNextSequence,
     PanicAll,
     PauseAll,
     ResumeAll,
@@ -65,7 +69,7 @@ pub enum OscControlAction {
 
 impl OscControlAction {
     /// Every action, in the order the settings page lists them.
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 13] = [
         Self::Go,
         Self::PreviewSelected,
         Self::LoadSelected,
@@ -73,6 +77,8 @@ impl OscControlAction {
         Self::PauseResumeSelected,
         Self::PlayheadPrevious,
         Self::PlayheadNext,
+        Self::PlayheadPreviousSequence,
+        Self::PlayheadNextSequence,
         Self::PanicAll,
         Self::PauseAll,
         Self::ResumeAll,
@@ -89,6 +95,8 @@ impl OscControlAction {
             Self::PauseResumeSelected => "settings.osc_controls.pause_resume_selected",
             Self::PlayheadPrevious => "settings.osc_controls.playhead_previous",
             Self::PlayheadNext => "settings.osc_controls.playhead_next",
+            Self::PlayheadPreviousSequence => "settings.osc_controls.playhead_previous_sequence",
+            Self::PlayheadNextSequence => "settings.osc_controls.playhead_next_sequence",
             Self::PanicAll => "settings.osc_controls.panic_all",
             Self::PauseAll => "settings.osc_controls.pause_all",
             Self::ResumeAll => "settings.osc_controls.resume_all",
@@ -106,6 +114,8 @@ impl OscControlAction {
             Self::PauseResumeSelected => "Pause or Resume Selected",
             Self::PlayheadPrevious => "Playhead Previous",
             Self::PlayheadNext => "Playhead Next",
+            Self::PlayheadPreviousSequence => "Playhead Previous Sequence",
+            Self::PlayheadNextSequence => "Playhead Next Sequence",
             Self::PanicAll => "Panic All",
             Self::PauseAll => "Pause All",
             Self::ResumeAll => "Resume All",
@@ -133,6 +143,10 @@ pub struct OscControls {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub playhead_next: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub playhead_previous_sequence: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub playhead_next_sequence: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub panic_all: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pause_all: Option<String>,
@@ -157,6 +171,8 @@ impl OscControls {
             OscControlAction::PauseResumeSelected => &self.pause_resume_selected,
             OscControlAction::PlayheadPrevious => &self.playhead_previous,
             OscControlAction::PlayheadNext => &self.playhead_next,
+            OscControlAction::PlayheadPreviousSequence => &self.playhead_previous_sequence,
+            OscControlAction::PlayheadNextSequence => &self.playhead_next_sequence,
             OscControlAction::PanicAll => &self.panic_all,
             OscControlAction::PauseAll => &self.pause_all,
             OscControlAction::ResumeAll => &self.resume_all,
@@ -174,6 +190,8 @@ impl OscControls {
             OscControlAction::PauseResumeSelected => &mut self.pause_resume_selected,
             OscControlAction::PlayheadPrevious => &mut self.playhead_previous,
             OscControlAction::PlayheadNext => &mut self.playhead_next,
+            OscControlAction::PlayheadPreviousSequence => &mut self.playhead_previous_sequence,
+            OscControlAction::PlayheadNextSequence => &mut self.playhead_next_sequence,
             OscControlAction::PanicAll => &mut self.panic_all,
             OscControlAction::PauseAll => &mut self.pause_all,
             OscControlAction::ResumeAll => &mut self.resume_all,

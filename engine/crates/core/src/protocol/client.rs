@@ -170,6 +170,15 @@ pub enum TransportAction {
     PlayheadPrevious {
         list: CueListId,
     },
+    /// The playhead one cue sequence down: where a GO on its cue would put it (QLab 5 manual
+    /// p. 103: a sequence is a cue and the cues its auto-continue and auto-follow chain starts).
+    PlayheadNextSequence {
+        list: CueListId,
+    },
+    /// The playhead on the first cue of the sequence before its cue's.
+    PlayheadPreviousSequence {
+        list: CueListId,
+    },
     /// Starts the cue without moving the playhead.
     Start {
         cue: CueId,
@@ -265,6 +274,8 @@ impl TransportAction {
             | Self::SetPlayheadByNumber { .. }
             | Self::PlayheadNext { .. }
             | Self::PlayheadPrevious { .. }
+            | Self::PlayheadNextSequence { .. }
+            | Self::PlayheadPreviousSequence { .. }
             | Self::TriggerReleased { .. }
             | Self::RevertFade { .. }
             | Self::StopPreview { cue: None }
@@ -491,8 +502,8 @@ pub enum Request {
     SetOscCapture {
         on: bool,
     },
-    /// Starts (`on`) or ends a wait for the next MIDI voice message on the workspace's MIDI
-    /// channel, from any input device (a cue's MIDI trigger, a workspace MIDI control: Capture):
+    /// Starts (`on`) or ends a wait for the next MIDI voice message on any channel, from any
+    /// input device (a cue's MIDI trigger, a workspace MIDI control: Capture):
     /// it goes to the workspace's connections as `midi_captured` and the wait ends; that message
     /// does nothing else in the workspace. Refused (`command_refused`) in Show Mode. Runtime
     /// only; reported in `document.midi_capture`. Answers `ok` with no data. Workspace-bound.
@@ -875,6 +886,18 @@ impl ClientMessage {
             } if name.is_empty() || name.len() > 255 || name.chars().any(char::is_control) => {
                 Err(ProtocolError::OutOfRange {
                     field: "request.name",
+                })
+            }
+            #[cfg(feature = "test-support")]
+            Self::Request {
+                request: Request::MidiPlay { device, .. },
+                ..
+            } if device.is_empty()
+                || device.len() > 255
+                || device.chars().any(char::is_control) =>
+            {
+                Err(ProtocolError::OutOfRange {
+                    field: "request.device",
                 })
             }
             #[cfg(feature = "test-support")]

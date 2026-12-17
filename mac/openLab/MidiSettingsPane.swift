@@ -571,6 +571,7 @@ final class MidiSettingsPane: NSObject, NSTextFieldDelegate {
             label: String(format: loc("settings.oscControls.captureFor"), title))
         capture.setContentHuggingPriority(.required, for: .horizontal)
         capture.setContentCompressionResistancePriority(.required, for: .horizontal)
+        capture.holdWidth(for: [loc("settings.oscControls.capture"), loc("settings.oscControls.waiting")])
         captureButtons[action] = capture
         return [
             name, popup, byte1Fields[action] ?? NSView(), byte2Fields[action] ?? NSView(), capture,
@@ -716,6 +717,14 @@ final class MidiSettingsPane: NSObject, NSTextFieldDelegate {
 
     private func captured(_ message: MidiVoiceMessage) {
         guard let action = captureAction else { return }
+        // The controls listen on the workspace's channel only: a message on another could never run the
+        // row, so the row keeps waiting and the page says why.
+        if let channel = controls.channel, Int(message.channel) != channel {
+            messageLabel.stringValue = String(
+                format: loc("settings.midiControls.captureOtherChannel"), Int(message.channel), channel)
+            askCapture(true)
+            return
+        }
         captureAction = nil
         guard let command = MidiCommand(rawValue: message.command), Self.controlCommands.contains(command) else {
             messageLabel.stringValue = loc("settings.midiControls.captureUnusable")

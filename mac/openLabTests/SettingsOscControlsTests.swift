@@ -89,7 +89,10 @@ final class SettingsOscControlsTests: XCTestCase {
         sc.show(page: .keys)
         XCTAssertEqual(
             (0..<sc.pageBar.segmentCount).compactMap { sc.pageBar.label(forSegment: $0) },
-            [loc(SettingsPage.keys.titleKey), loc(SettingsPage.oscControls.titleKey)])
+            [
+                loc(SettingsPage.keys.titleKey), loc(SettingsPage.oscControls.titleKey),
+                loc(SettingsPage.midiControls.titleKey),
+            ])
         sc.pageBar.selectedSegment = 1
         _ = sc.pageBar.target?.perform(sc.pageBar.action, with: sc.pageBar)
         XCTAssertEqual(sc.shownPage, .oscControls)

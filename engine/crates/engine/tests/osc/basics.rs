@@ -4790,7 +4790,8 @@ fn setting_live_fade_preview_needs_control_and_a_read_needs_view() {
 
 // ---- custom addresses for workspace actions (Workspace Settings, Controls, OSC)
 
-/// The dictionary address each action runs as, with no arguments.
+/// The dictionary address each action runs as, with no arguments (the sequence actions have
+/// none: `a_custom_sequence_address_moves_the_playhead_one_cue_sequence`).
 const DICTIONARY_OF: [(OscControlAction, &str); 11] = [
     (OscControlAction::Go, "/go"),
     (OscControlAction::PreviewSelected, "/cue/selected/preview"),
@@ -4821,8 +4822,11 @@ fn show_with_controls() -> Show {
 fn a_custom_address_runs_its_action_as_the_dictionary_address_does() {
     let mut show = show_with_controls();
     show.running.push(CUE_1);
-    for (n, (action, dictionary)) in DICTIONARY_OF.into_iter().enumerate() {
-        assert_eq!(OscControlAction::ALL[n], action);
+    for (action, dictionary) in DICTIONARY_OF {
+        let n = OscControlAction::ALL
+            .iter()
+            .position(|a| *a == action)
+            .unwrap();
         let mut osc = quiet_osc();
         let builtin = send(&mut osc, &show, udp(), T0, &msg(dictionary, vec![]));
         let custom = send(
@@ -4835,6 +4839,27 @@ fn a_custom_address_runs_its_action_as_the_dictionary_address_does() {
         assert_eq!(custom.inputs, builtin.inputs, "{action:?}");
         assert!(!custom.inputs.is_empty(), "{action:?}");
         assert_eq!(custom.replies.len(), builtin.replies.len(), "{action:?}");
+    }
+}
+
+/// Playhead Previous Sequence and Playhead Next Sequence by custom address move the active
+/// list's playhead one cue sequence, as MSC SEQUENCE- and + do.
+#[test]
+fn a_custom_sequence_address_moves_the_playhead_one_cue_sequence() {
+    let show = show_with_controls();
+    for (action, expected) in [
+        (
+            OscControlAction::PlayheadNextSequence,
+            TransportAction::PlayheadNextSequence { list: LIST },
+        ),
+        (
+            OscControlAction::PlayheadPreviousSequence,
+            TransportAction::PlayheadPreviousSequence { list: LIST },
+        ),
+    ] {
+        let address = show.controls.get(action).unwrap().to_owned();
+        let out = send(&mut quiet_osc(), &show, udp(), T0, &msg(&address, vec![]));
+        assert_eq!(out.inputs, vec![transport(expected)], "{action:?}");
     }
 }
 

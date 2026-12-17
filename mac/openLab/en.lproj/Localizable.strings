@@ -603,6 +603,8 @@
 "settings.oscControls.action.pause_resume_selected" = "Pause or Resume Selected";
 "settings.oscControls.action.playhead_previous" = "Playhead Previous";
 "settings.oscControls.action.playhead_next" = "Playhead Next";
+"settings.oscControls.action.playhead_previous_sequence" = "Playhead Previous Sequence";
+"settings.oscControls.action.playhead_next_sequence" = "Playhead Next Sequence";
 "settings.oscControls.action.panic_all" = "Panic All";
 "settings.oscControls.action.pause_all" = "Pause All";
 "settings.oscControls.action.resume_all" = "Resume All";
@@ -926,6 +928,7 @@
 "settings.midiControls.none" = "None";
 "settings.midiControls.badDevice" = "Type a device number from 0 to 126.";
 "settings.midiControls.captureUnusable" = "That message cannot run an action: send a note, controller or program change.";
+"settings.midiControls.captureOtherChannel" = "That message came on channel %d; the workspace listens on channel %d. Still waiting for one on its channel.";
 "menu.file.workspaceSettings.window" = "Settings Window…";
 "prefs.general.autosave" = "Autosave after:";
 "prefs.general.autosave.ax" = "Autosave interval in seconds";

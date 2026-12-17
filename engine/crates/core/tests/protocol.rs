@@ -228,6 +228,14 @@ fn all_actions() -> Vec<(&'static str, TransportAction)> {
             },
         ),
         ("revert_fade", TransportAction::RevertFade { cue: c }),
+        (
+            "playhead_next_sequence",
+            TransportAction::PlayheadNextSequence { list: list() },
+        ),
+        (
+            "playhead_previous_sequence",
+            TransportAction::PlayheadPreviousSequence { list: list() },
+        ),
     ]
 }
 
@@ -2877,6 +2885,8 @@ fn every_message_type_and_variant_has_a_fixture() {
             | TransportAction::SetPlayheadByNumber { .. }
             | TransportAction::PlayheadNext { .. }
             | TransportAction::PlayheadPrevious { .. }
+            | TransportAction::PlayheadNextSequence { .. }
+            | TransportAction::PlayheadPreviousSequence { .. }
             | TransportAction::Start { .. }
             | TransportAction::Stop { .. }
             | TransportAction::HardStop { .. }
@@ -2892,7 +2902,7 @@ fn every_message_type_and_variant_has_a_fixture() {
             | TransportAction::Batch { .. } => {}
         }
     }
-    assert_eq!(all_actions().len(), 26);
+    assert_eq!(all_actions().len(), 28);
     assert_eq!(all_requests().len(), 49);
 }
 
@@ -3253,7 +3263,16 @@ fn a_virtual_midi_request_out_of_range_is_bad_request() {
             }),
             name
         );
-        assert_eq!(decode(Request::MidiUnplug { name: bad }), name);
+        assert_eq!(decode(Request::MidiUnplug { name: bad.clone() }), name);
+        assert_eq!(
+            decode(Request::MidiPlay {
+                device: bad,
+                bytes: vec![0x90, 1, 2]
+            }),
+            Err(ProtocolError::OutOfRange {
+                field: "request.device"
+            })
+        );
     }
     let bytes = Err(ProtocolError::OutOfRange {
         field: "request.bytes",
@@ -5779,6 +5798,8 @@ fn arb_action() -> impl Strategy<Value = TransportAction> {
         (arb_list(), arb_text())
             .prop_map(|(list, number)| TransportAction::SetPlayheadByNumber { list, number }),
         arb_list().prop_map(|list| TransportAction::PlayheadNext { list }),
+        arb_list().prop_map(|list| TransportAction::PlayheadNextSequence { list }),
+        arb_list().prop_map(|list| TransportAction::PlayheadPreviousSequence { list }),
         arb_list().prop_map(|list| TransportAction::PlayheadPrevious { list }),
         arb_cue().prop_map(|cue| TransportAction::Start { cue }),
         (arb_cue(), proptest::option::of(arb_time())).prop_map(|(cue, d)| TransportAction::Stop {

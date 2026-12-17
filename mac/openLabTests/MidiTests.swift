@@ -506,7 +506,13 @@ final class MidiTests: XCTestCase {
         await show(cue, tab: "triggers")
         trigger.check.performClick(nil)
         await soon("on") { self.store.model?.cue(cue)?.raw["triggers"]?["midi"]?["enabled"] == .bool(true) }
+        wc.window?.layoutIfNeeded()
+        let channelAt = trigger.channelPopup.convert(trigger.channelPopup.bounds, to: nil)
         trigger.captureButton.performClick(nil)
+        wc.window?.layoutIfNeeded()
+        XCTAssertEqual(
+            trigger.channelPopup.convert(trigger.channelPopup.bounds, to: nil), channelAt,
+            "Waiting… moves nothing after it")
         XCTAssertEqual(trigger.byte1Field.stringValue, loc("midi.capture.waiting"))
         XCTAssertEqual(trigger.byte2Field.stringValue, loc("midi.capture.waiting"))
         await soon("the engine waits") { self.store.document?.midiCapture != nil }
@@ -534,6 +540,29 @@ final class MidiTests: XCTestCase {
         await soon("the row filled") { pane.byte1Fields[.go]?.stringValue == "7" }
         XCTAssertEqual(pane.commandPopups[.go]?.titleOfSelectedItem, loc("midi.command.control_change"))
         XCTAssertEqual(pane.byte2Fields[.go]?.stringValue, "127")
+        // With the workspace on channel 3, a message on another channel leaves the row waiting and says why.
+        choose(pane.channelPopup, String(format: loc("settings.midiControls.channelN"), 3))
+        await soon("channel 3") { pane.controls.channel == 3 }
+        try XCTUnwrap(pane.captureButtons[.panicAll]).performClick(nil)
+        await soon("the engine waits") { self.store.document?.midiCapture != nil }
+        await receive([0xB1, 21, 80])
+        await soon("the reason is given") {
+            pane.messageLabel.stringValue == String(format: loc("settings.midiControls.captureOtherChannel"), 2, 3)
+        }
+        XCTAssertEqual(pane.byte1Fields[.panicAll]?.stringValue, loc("midi.capture.waiting"))
+        await soon("still waiting in the engine") { self.store.document?.midiCapture != nil }
+        await receive([0xB2, 22, 81])
+        await soon("filled from the message on channel 3") { pane.byte1Fields[.panicAll]?.stringValue == "22" }
+        XCTAssertEqual(pane.messageLabel.stringValue, "")
+        // A cue's trigger takes the channel the message came on, whatever the workspace listens on.
+        sc.close()
+        await show(cue, tab: "triggers")
+        trigger.captureButton.performClick(nil)
+        await soon("the engine waits") { self.store.document?.midiCapture != nil }
+        await receive([0x94, 50, 60])
+        await soon("the trigger filled") { self.trigger.byte1Field.stringValue == "50" }
+        XCTAssertEqual(
+            trigger.channelPopup.titleOfSelectedItem, String(format: loc("settings.midiControls.channelN"), 5))
     }
 
     /// A capture started on one cue ends when another cue is shown: the next message sets neither cue, and
@@ -652,6 +681,16 @@ final class MidiTests: XCTestCase {
         XCTAssertFalse(running(first), "channel 4 is not the workspace's")
         await receive([0x92, 60, 20])
         await soon("channel 3 is") { self.running(first) }
+        // The sequence rows: Playhead Previous Sequence by program change 9.
+        choose(try XCTUnwrap(pane.commandPopups[.playheadPreviousSequence]), loc("midi.command.program_change"))
+        try type("9", in: try XCTUnwrap(pane.byte1Fields[.playheadPreviousSequence]), window: window)
+        await soon("a sequence row") {
+            MidiControlsSpec(json: self.store.model?.settings["midi_controls"]).controls[.playheadPreviousSequence]
+                == MidiControlSpec(command: .programChange, byte1: .value(9), byte2: .any)
+        }
+        await soon("standing by on cue 2") { self.playhead == second }
+        await receive([0xC2, 9])
+        await soon("back one sequence") { self.playhead == first }
     }
 
     // MARK: F12 workspace controls survive a narrow window

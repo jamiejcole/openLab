@@ -400,6 +400,19 @@ fn capture_takes_the_next_message_and_is_refused_in_show_mode() {
             command: MidiCommand::NoteOn, channel: 1, data1: 1, data2: 127
         }
     )));
+    // Any channel is taken, whatever the workspace listens on: the client judges it.
+    let keys = devices();
+    let mut other = midi_show(vec![memo(1)], &keys, |ws| {
+        ws.settings.midi_controls.channel = Some(3);
+    });
+    request(&mut other, Request::SetMidiCapture { on: true });
+    other.take_outbound();
+    play(&mut other, &keys, &[0x94, 9, 10]);
+    assert!(other.take_outbound().iter().any(|m| matches!(
+        m,
+        ServerMessage::MidiCaptured { message } if message.channel == 5 && message.data1 == 9
+    )));
+    drop(other);
     // Taken by the capture: the trigger did not fire. The wait is over: the next one fires.
     assert_eq!(state(&s, 2), CueState::Idle);
     play(&mut s, &midi, &[0x90, 1, 127]);
@@ -556,9 +569,27 @@ fn msc_go_stop_resume_and_the_playhead_answer_their_device_id() {
     s.run(u64::from(RATE) * 6);
     assert_eq!(state(&s, 2), CueState::Idle);
     play(&mut s, &midi, &msc(5, 0x01, &[&[0x01]]));
-    assert!(log(&s).iter().any(|e| e.level == LogLevel::Warn
-        && e.kind == LogKind::MidiIn
-        && e.message.contains("malformed MSC")));
+    let warnings = |s: &OfflineShow| {
+        log(s)
+            .iter()
+            .filter(|e| {
+                e.level == LogLevel::Warn
+                    && e.kind == LogKind::MidiIn
+                    && e.message.contains("malformed MSC")
+            })
+            .count()
+    };
+    assert_eq!(warnings(&s), 1);
+    // A command MSC does not define, and a message cut short after the device ID: each a
+    // warning row naming its bytes.
+    play(&mut s, &midi, &[0xF0, 0x7F, 0x05, 0x02, 0x01, 0x63, 0xF7]);
+    assert_eq!(warnings(&s), 2);
+    play(&mut s, &midi, &[0xF0, 0x7F, 0x05]);
+    assert_eq!(warnings(&s), 3);
+    assert!(log(&s).iter().any(|e| e.message.ends_with("F0 7F 05")));
+    // SET (defined, not answered) gives none.
+    play(&mut s, &midi, &msc(5, 0x06, &[&[0x01, 0x00, 0x7F, 0x00]]));
+    assert_eq!(warnings(&s), 3);
 }
 
 /// QLab 5 manual p. 103: SEQUENCE+ and - move the playhead one cue sequence (a cue and the cues
@@ -582,6 +613,36 @@ fn msc_sequence_moves_the_playhead_one_cue_sequence() {
     assert_eq!(playhead(&s), Some(id(1)));
     // At the first sequence it stays; nothing was started.
     play(&mut s, &midi, &msc(0, 0x14, &[]));
+    assert_eq!(playhead(&s), Some(id(1)));
+    assert_eq!(state(&s, 1), CueState::Idle);
+}
+
+/// The workspace controls' Playhead Next Sequence and Playhead Previous Sequence rows move the
+/// playhead as MSC SEQUENCE+ and - do.
+#[test]
+fn workspace_sequence_controls_move_the_playhead_one_cue_sequence() {
+    let midi = devices();
+    let mut first = wait(1);
+    first.continue_mode = openlab_core::ContinueMode::AutoContinue;
+    let mut s = midi_show(vec![first, wait(2), wait(3)], &midi, |ws| {
+        let c = &mut ws.settings.midi_controls;
+        c.musical = true;
+        c.controls = vec![
+            control(
+                OscControlAction::PlayheadNextSequence,
+                MidiCommand::NoteOn,
+                10,
+            ),
+            control(
+                OscControlAction::PlayheadPreviousSequence,
+                MidiCommand::NoteOn,
+                11,
+            ),
+        ];
+    });
+    play(&mut s, &midi, &[0x90, 10, 64]);
+    assert_eq!(playhead(&s), Some(id(3)));
+    play(&mut s, &midi, &[0x90, 11, 64]);
     assert_eq!(playhead(&s), Some(id(1)));
     assert_eq!(state(&s, 1), CueState::Idle);
 }
