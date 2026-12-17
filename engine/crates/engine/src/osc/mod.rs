@@ -561,7 +561,14 @@ impl Osc {
     ) -> Outcome {
         let mut out = Outcome::default();
         self.start_call(docs);
+        // Frames that waited for a copy were taken at the full limit; a peer that may not ask
+        // gets small ones only, as from `read_frames`.
+        let may_ask = self.may_ask_any(peer, docs);
         for frame in frames {
+            if !may_ask && frame.len() > MAX_UNAUTH_FRAME_BYTES {
+                self.stats.oversize_frames += 1;
+                continue;
+            }
             self.handle_packet(peer, now, arrived, frame, docs, &mut out);
         }
         out

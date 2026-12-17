@@ -5021,11 +5021,10 @@ async fn a_flooding_peers_held_input_is_capped_and_a_connect_is_not_behind_all_o
     }
 }
 
-/// A read dropped from a TCP connection's held input leaves a gap in its byte stream, and what
-/// follows the gap could join what came before it into a message the peer never sent. So the
-/// connection is closed: the input held before the gap is handled, nothing after it is.
+/// Frames dropped from a TCP connection's held input close the connection, so the peer learns
+/// of the loss: the input held before them is handled, nothing after them is.
 #[tokio::test]
-async fn a_tcp_connection_that_loses_a_held_read_is_closed_and_nothing_after_the_gap_is_carried_out()
+async fn a_tcp_connection_whose_held_frames_are_capped_is_closed_and_nothing_after_them_is_carried_out()
  {
     let f = fixture_held(test_workspace(), true, |c| {
         c.max_input_age = Duration::from_secs(3600);
@@ -5098,5 +5097,92 @@ async fn a_tcp_connection_that_loses_a_held_read_is_closed_and_nothing_after_the
             .iter()
             .any(|l| l.contains("closed a TCP connection from 127.0.0.1")),
         "the close is logged"
+    );
+}
+
+/// Frames that wait for a copy are read at the full frame limit; one larger than a peer that
+/// may not ask yet may send is still dropped when it is handled, and what follows is handled.
+#[tokio::test]
+async fn a_large_frame_from_a_stranger_held_while_a_workspace_is_read_is_dropped_when_handled() {
+    let f = fixture_held(with_passcode("sesame"), true, |c| {
+        c.max_input_age = Duration::from_secs(3600);
+    })
+    .await;
+    f.control
+        .wait_for("the first snapshot request", |c| c.snapshot_requests() == 1)
+        .await;
+    let mut t = f.tcp().await;
+    let note = msg("/cue/1/notes", vec![text(&"x".repeat(8 * 1024))]);
+    let connect = msg("/connect", vec![text("sesame")]);
+    let sent = encode_message(&note).unwrap().len() + encode_message(&connect).unwrap().len();
+    t.send(&note).await;
+    t.send(&connect).await;
+    f.wait_stats("both to be held", |s| s.held_input_bytes >= sent)
+        .await;
+    f.control.release();
+    let reply = t.recv().await.unwrap();
+    assert_eq!(reply.addr, "/reply/connect");
+    assert_eq!(body(&reply)["status"], "ok");
+    let stats = f.stats();
+    assert_eq!(stats.osc.oversize_frames, 1, "{stats:?}");
+    assert!(!f.control.seen.lock().unwrap().iter().any(is_input));
+}
+
+/// The held-input cap of one TCP connection falls between frames and leaves out its largest
+/// frame: a message up to the frame limit sent while a copy is read is held whole, and so is
+/// the start the peer sends after it.
+#[tokio::test]
+async fn a_nearly_megabyte_tcp_message_sent_while_a_workspace_is_read_is_held_whole_with_what_follows()
+ {
+    let f = fixture_held(test_workspace(), true, |c| {
+        c.max_input_age = Duration::from_secs(3600);
+    })
+    .await;
+    f.control
+        .wait_for("the first snapshot request", |c| c.snapshot_requests() == 1)
+        .await;
+    let t = f.tcp().await;
+    let notes = "x".repeat(900 * 1024);
+    let note = msg("/cue/1/notes", vec![text(&notes)]);
+    let start = msg("/cue/2/start", vec![]);
+    let sent = encode_message(&note).unwrap().len() + encode_message(&start).unwrap().len();
+    t.send(&note).await;
+    t.send(&start).await;
+    f.wait_stats("both to be held, or a read dropped", |s| {
+        s.held_input_bytes >= sent || s.inputs_dropped > 0
+    })
+    .await;
+    assert_eq!(f.stats().inputs_dropped, 0, "{:?}", f.stats());
+    f.control.release();
+    f.control
+        .wait_seen("the note and the start", |seen| {
+            seen.iter().filter(|m| is_input(m)).count() == 2
+        })
+        .await;
+    let inputs = f.control.inputs();
+    let [
+        ClientMessage::Command { command, .. },
+        ClientMessage::Transport {
+            action: TransportAction::Start { cue },
+            ..
+        },
+    ] = inputs.as_slice()
+    else {
+        panic!("{inputs:?}")
+    };
+    let openlab_core::Command::SetCueProperty {
+        property: openlab_core::CueProperty::Notes { value, .. },
+        ..
+    } = command.as_ref()
+    else {
+        panic!("{command:?}")
+    };
+    assert_eq!(value.len(), notes.len());
+    assert_eq!(*cue, id(2));
+    let stats = f.stats();
+    assert_eq!(
+        (stats.inputs_dropped, stats.osc.oversize_frames),
+        (0, 0),
+        "{stats:?}"
     );
 }

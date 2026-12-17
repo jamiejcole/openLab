@@ -72,11 +72,11 @@ pub const TAP_QUEUE: usize = 1024;
 /// Public so a test can fill it whatever its size.
 pub const MAX_HELD_INPUTS: usize = UDP_QUEUE + EVENT_QUEUE;
 const MAX_HELD_INPUT_BYTES: usize = 16 * 1024 * 1024;
-/// Bytes of input the actor holds for one TCP connection while a copy is not ready; a connection's
-/// reads past it are dropped and counted as `inputs_dropped`. Held input is handled in order
-/// once the copy is in, so a peer that floods while it waits would otherwise put every console's
-/// datagram behind tens of thousands of its messages. A connection's first held item is always
-/// kept, whatever its size (one frame may be 1 MiB).
+/// Bytes of frames the actor holds for one TCP connection while a copy is not ready, not
+/// counting its largest frame (which may be a whole 1 MiB message); the frames past it are
+/// dropped, counted as `inputs_dropped`, and the connection closed. Held input is handled in
+/// order once the copy is in, so a peer that floods while it waits would otherwise put every
+/// console's datagram behind tens of thousands of its messages.
 const MAX_HELD_BYTES_PER_PEER: usize = 64 * 1024;
 /// Broadcasts the actor holds for docs whose copy is not ready; more is a lag, as a full tap.
 const MAX_HELD_BROADCASTS: usize = TAP_QUEUE;
@@ -253,6 +253,8 @@ pub struct OscListenerStats {
     pub tcp_pending_bytes: usize,
     /// Input waiting for a doc's copy (taken from the queues, not handled yet).
     pub held_inputs: usize,
+    /// The bytes of that input.
+    pub held_input_bytes: usize,
 }
 
 #[derive(Default)]
@@ -641,7 +643,7 @@ enum Event {
         bytes: Vec<u8>,
         at: Instant,
     },
-    /// The frames the actor decoded from one `TcpData` that had to wait (never queued).
+    /// The frames the actor decoded from one `TcpData` (never queued).
     TcpFrames {
         conn: u64,
         frames: Vec<Vec<u8>>,
@@ -1398,6 +1400,7 @@ impl Actor {
         self.listener.osc = *self.osc.stats();
         self.listener.tcp_connections = self.tcp.len();
         self.listener.held_inputs = self.held_input.len();
+        self.listener.held_input_bytes = self.held_input_bytes;
         *crate::lock(&self.shared.stats) = self.listener;
     }
 
@@ -1749,61 +1752,66 @@ impl Actor {
                     conn,
                     ip: connection.ip,
                 };
-                // Decoded now only when the peer's frame limit depends on no copy that is not
-                // ready (it may ask in a ready one: the full limit), and nothing of the peer's
-                // waits (its decoder takes its reads in order). Otherwise the read waits whole.
+                // Decoded now, in arrival order (the decoder takes its reads in order), so that
+                // what waits is whole frames and the per-connection cap falls between them. At
+                // the full frame limit: the smaller one of a peer that may not ask yet is
+                // applied as the frames are handled, with the copies of that moment. The reach
+                // is read from the frames only when nothing of the peer's waits and it may ask
+                // in a ready copy; otherwise they wait for every copy.
                 let early = !self.held_input.iter().any(|h| h.peer == peer) && {
                     let ready = self.ready_shows();
                     self.osc.may_ask_any(peer, &doc_shows(&ready))
                 };
-                let decoder = self.tcp.get_mut(&conn).map(|c| &mut c.decoder);
-                match decoder {
-                    Some(decoder) if early => {
-                        let frames = self.osc.read_frames(decoder, &bytes, true);
-                        let mut reach = Reach::Docs(Vec::new());
-                        for frame in &frames {
-                            match (self.reach_of(frame), &mut reach) {
-                                (Reach::All, _) => {
-                                    reach = Reach::All;
-                                    break;
+                let Some(connection) = self.tcp.get_mut(&conn) else {
+                    return;
+                };
+                let frames = self.osc.read_frames(&mut connection.decoder, &bytes, true);
+                let mut reach = if early {
+                    Reach::Docs(Vec::new())
+                } else {
+                    Reach::All
+                };
+                for frame in &frames {
+                    match (self.reach_of(frame), &mut reach) {
+                        (_, Reach::All) | (Reach::All, _) => {
+                            reach = Reach::All;
+                            break;
+                        }
+                        (Reach::Docs(more), Reach::Docs(docs)) => {
+                            for doc in more {
+                                if !docs.contains(&doc) {
+                                    docs.push(doc);
                                 }
-                                (Reach::Docs(more), Reach::Docs(docs)) => {
-                                    for doc in more {
-                                        if !docs.contains(&doc) {
-                                            docs.push(doc);
-                                        }
-                                    }
-                                }
-                                (Reach::Docs(_), Reach::All) => {}
                             }
                         }
-                        (peer, reach, Event::TcpFrames { conn, frames, at })
                     }
-                    _ => (peer, Reach::All, Event::TcpData { conn, bytes, at }),
                 }
+                (peer, reach, Event::TcpFrames { conn, frames, at })
             }
         };
         if self.must_wait(peer, &reach, self.held_input.iter()) {
+            let mut event = event;
+            if let Event::TcpFrames { frames, .. } = &mut event {
+                // A read that ended no frame changes nothing when handled.
+                if frames.is_empty() {
+                    return;
+                }
+                let kept = self.frames_within_cap(peer, frames);
+                if kept < frames.len() {
+                    frames.truncate(kept);
+                    self.listener.inputs_dropped += 1;
+                    self.cut_off(peer);
+                    if frames.is_empty() {
+                        self.publish();
+                        return;
+                    }
+                }
+            }
             let bytes = match &event {
                 Event::Datagram { bytes, .. } | Event::TcpData { bytes, .. } => bytes.len(),
                 Event::TcpFrames { frames, .. } => frames.iter().map(Vec::len).sum(),
                 Event::TcpOpen { .. } | Event::TcpClosed { .. } => 0,
             };
-            if matches!(peer, Peer::Tcp { .. }) && bytes > 0 {
-                let held: usize = self
-                    .held_input
-                    .iter()
-                    .filter(|h| h.peer == peer)
-                    .map(|h| h.bytes)
-                    .sum();
-                // Counted in all; a first item larger than the cap is still held alone.
-                if held > 0 && held.saturating_add(bytes) > MAX_HELD_BYTES_PER_PEER {
-                    self.listener.inputs_dropped += 1;
-                    self.cut_off(peer);
-                    self.publish();
-                    return;
-                }
-            }
             self.held_input_bytes = self.held_input_bytes.saturating_add(bytes);
             self.held_input.push_back(HeldInput {
                 peer,
@@ -1817,8 +1825,34 @@ impl Actor {
         }
     }
 
-    /// Closes the TCP connection of `peer`, whose read was just dropped: its input held before
-    /// the gap stays and is handled, nothing after it is.
+    /// How many of `frames`, read from `peer`'s TCP connection, may join what it has waiting:
+    /// its waiting frames, all but the largest, stay within [`MAX_HELD_BYTES_PER_PEER`]. So one
+    /// message up to the frame limit is held whole, and what the peer sends after it too, while
+    /// a peer that floods holds at most that many bytes of small ones.
+    fn frames_within_cap(&self, peer: Peer, frames: &[Vec<u8>]) -> usize {
+        let mut total = 0usize;
+        let mut largest = 0usize;
+        for held in self.held_input.iter().filter(|h| h.peer == peer) {
+            if let Event::TcpFrames { frames, .. } = &held.event {
+                for frame in frames {
+                    total = total.saturating_add(frame.len());
+                    largest = largest.max(frame.len());
+                }
+            }
+        }
+        for (i, frame) in frames.iter().enumerate() {
+            total = total.saturating_add(frame.len());
+            largest = largest.max(frame.len());
+            if total.saturating_sub(largest) > MAX_HELD_BYTES_PER_PEER {
+                return i;
+            }
+        }
+        frames.len()
+    }
+
+    /// Closes the TCP connection of `peer`, whose frames were just dropped: its input held
+    /// before them stays and is handled, nothing after them is, so the peer learns of the loss
+    /// from the close instead of missing messages on a stream it trusts.
     fn cut_off(&mut self, peer: Peer) {
         let Peer::Tcp { conn, ip } = peer else { return };
         if !self.cut.insert(conn) {
@@ -1830,7 +1864,7 @@ impl Actor {
         let _ = self.inbox.send(Inbox::Log {
             level: LogLevel::Warn,
             message: format!(
-                "OSC server closed a TCP connection from {ip}: it sent more than {} KiB while a workspace's state was being read, and the rest was dropped",
+                "OSC server closed a TCP connection from {ip}: besides its largest message it sent more than {} KiB while a workspace's state was being read, and the rest was dropped",
                 MAX_HELD_BYTES_PER_PEER / 1024
             ),
         });
