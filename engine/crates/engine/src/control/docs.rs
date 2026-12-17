@@ -2430,6 +2430,7 @@ impl Engine {
             seed,
         );
         self.add_default_outputs(&mut ws);
+        ws.midi_patches = super::midi::default_patches(self.midi.outputs());
         ws
     }
 }

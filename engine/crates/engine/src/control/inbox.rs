@@ -125,6 +125,9 @@ pub enum Inbox {
         capture: u64,
         address: String,
     },
+    /// The MIDI thread's report: device lists, received messages, failed sends (TRG-02,
+    /// CT-31).
+    Midi(super::midi::MidiNews),
     /// The stage host supervisor's report (video output).
     Stage(crate::stage::StageEvent),
     /// An app connection (one bound to no workspace) said `hello`, naming its process `pid` if it

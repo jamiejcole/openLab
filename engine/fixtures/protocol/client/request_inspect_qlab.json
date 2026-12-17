@@ -1,6 +1,6 @@
 {
   "type": "request",
-  "id": 77,
+  "id": 79,
   "request": {
     "type": "inspect_qlab",
     "path": "/Users/sam/Shows/Hamlet.qlab5"

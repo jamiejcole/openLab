@@ -175,6 +175,7 @@ fn snapshot(ws: &Workspace, revision: u64) -> Snapshot {
         revision,
         runtime_seq: 0,
         document: DocumentState {
+            midi_capture: None,
             path: None,
             dirty: false,
             can_undo: false,
@@ -2712,6 +2713,7 @@ async fn a_document_with_another_path_asks_for_a_new_snapshot() {
         .await;
     let document = |path: Option<&str>| ServerMessage::Document {
         document: DocumentState {
+            midi_capture: None,
             path: path.map(Into::into),
             dirty: false,
             can_undo: false,
@@ -3648,6 +3650,7 @@ async fn the_active_list_survives_a_resync_and_a_snapshot_so_go_fires_the_same_l
     f.out
         .send(ServerMessage::Document {
             document: DocumentState {
+                midi_capture: None,
                 path: Some("/shows/saved.openlab".into()),
                 dirty: false,
                 can_undo: false,

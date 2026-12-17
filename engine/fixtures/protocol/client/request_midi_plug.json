@@ -1,0 +1,9 @@
+{
+  "type": "request",
+  "id": 85,
+  "request": {
+    "type": "midi_plug",
+    "name": "Keys",
+    "output": false
+  }
+}

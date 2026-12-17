@@ -494,7 +494,7 @@ extension ClientMessage {
             case .listDevices, .setOutputDevice, .oscState, .setStandBack, .preferences, .setPreferences,
                 .setBufferSize,
                 .listPatchMappings, .preshowCheck, .logTail,
-                .setOutputOverrides,
+                .setOutputOverrides, .listMidiDevices, .setMidiCapture,
                 .setShowMode, .setLiveFadePreview, .setOscCapture, .setPatchMapping, .storePatchMapping,
                 .storeRouteDisplay, .listDisplays, .listRouteDisplays,
                 .setRouteDisplay,
@@ -507,6 +507,8 @@ extension ClientMessage {
                 case .restoreDevice, .setDefaultDevice, .dropOut, .stageTestCard: return true
                 // Answered when the stage host has drawn and read back the stage.
                 case .stageProbe, .displayProbe, .monitorProbe: return false
+                // Answered once the engine's MIDI thread has the change (it works in real time).
+                case .midiPlug, .midiUnplug, .midiPlay, .midiSent: return false
             #endif
             }
         }

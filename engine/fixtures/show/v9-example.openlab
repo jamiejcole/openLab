@@ -234,7 +234,29 @@
             "duration": 8.0
           }
         }
-      }
+      },
+      "midi_controls": {
+        "channel": null,
+        "musical": true,
+        "controls": [
+          {
+            "action": "go",
+            "command": "note_on",
+            "byte1": "60",
+            "byte2": ">0"
+          },
+          {
+            "action": "panic_all",
+            "command": "control_change",
+            "byte1": "7",
+            "byte2": "127"
+          }
+        ],
+        "msc": true,
+        "msc_device_id": 5
+      },
+      "log_midi_in": false,
+      "log_midi_out": false
     },
     "patches": [
       {
@@ -294,6 +316,18 @@
         "port": 53000,
         "protocol": "udp",
         "interface": "en0"
+      }
+    ],
+    "midi_patches": [
+      {
+        "id": "00000000-0000-0000-0000-000000000001",
+        "name": "Desk",
+        "device": "IAC Driver Bus 1"
+      },
+      {
+        "id": "00000000-0000-0000-0000-000000000002",
+        "name": "Spare",
+        "device": null
       }
     ],
     "routes": [
@@ -904,7 +938,14 @@
                   "continue_mode": "do_not_continue",
                   "triggers": {
                     "hotkey": null,
-                    "hotkey_enabled": true
+                    "hotkey_enabled": true,
+                    "midi": {
+                      "enabled": true,
+                      "command": "note_on",
+                      "channel": "any",
+                      "byte1": "1",
+                      "byte2": "127"
+                    }
                   },
                   "second_trigger": "nothing",
                   "second_trigger_on_release": false,
@@ -958,6 +999,62 @@
                         }
                       ]
                     }
+                  }
+                },
+                {
+                  "id": "00000000-0000-0000-0000-000000000022",
+                  "number": "4.3",
+                  "name": "Desk fader",
+                  "notes": "",
+                  "color": "none",
+                  "second_color": "none",
+                  "flagged": false,
+                  "armed": true,
+                  "auto_load": false,
+                  "skip_if_disarmed": false,
+                  "pre_wait": 0.0,
+                  "post_wait": 0.0,
+                  "continue_mode": "do_not_continue",
+                  "triggers": {
+                    "hotkey": null,
+                    "hotkey_enabled": true
+                  },
+                  "second_trigger": "nothing",
+                  "second_trigger_on_release": false,
+                  "fade_and_stop_others": {
+                    "enabled": false,
+                    "scope": "peers",
+                    "duration": 1.0
+                  },
+                  "duck_others": {
+                    "enabled": false,
+                    "db": -12.0,
+                    "duration": 1.0
+                  },
+                  "kind": {
+                    "type": "midi",
+                    "patch": "00000000-0000-0000-0000-000000000001",
+                    "message_type": "voice",
+                    "command": "control_change",
+                    "channel": 3,
+                    "byte1": 7,
+                    "byte2": 0,
+                    "bend": 8192,
+                    "fade": true,
+                    "duration": 2.0,
+                    "fade_to": 100,
+                    "fade_curve": {
+                      "type": "linear",
+                      "parameter": 1.0,
+                      "points": []
+                    },
+                    "msc_format": 1,
+                    "msc_command": "go",
+                    "msc_device_id": 3,
+                    "q_number": "12",
+                    "q_list": "2",
+                    "q_path": "",
+                    "sysex": "43 10 3E 0D"
                   }
                 },
                 {

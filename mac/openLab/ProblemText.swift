@@ -33,6 +33,9 @@ enum ProblemText {
         if p.type == "network_patch_missing", p.json["patch"]?.stringValue == ModelID.unpatched.raw {
             specific = "none"
         }
+        // A SysEx text's reason, and a MIDI patch with no device at all, have words of their own.
+        if p.type == "midi_sysex_invalid" { specific = p.json["problem"]?.stringValue }
+        if p.type == "midi_device_missing", (p.json["device"] ?? .null) == .null { specific = "none" }
         // A Timecode cue's patch is chosen on its Settings tab, not the I/O tab.
         if p.type == "patch_missing", kind == "timecode" { specific = "timecode" }
         // A Fade or Reset cue's patch is its target, chosen on the Basics tab.
@@ -497,7 +500,7 @@ enum WarningRows {
     static func labeler(_ model: WorkspaceModel?) -> ProblemText.Label {
         { id in
             if let model, let cue = model.cue(id) { return cueLabel(cue, name: model.listName(cue)) }
-            let patches = (model?.patches ?? []) + (model?.networkPatches ?? [])
+            let patches = (model?.patches ?? []) + (model?.networkPatches ?? []) + (model?.midiPatches ?? [])
             if let name = patches.first(where: { $0.id == id })?.raw["name"]?.stringValue { return name }
             if let list = model?.cueLists.first(where: { $0.id == id }) { return list.name }
             if let stage = model?.stages.first(where: { $0.id == id })?.raw["name"]?.stringValue { return stage }

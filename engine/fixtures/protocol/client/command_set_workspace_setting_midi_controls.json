@@ -1,0 +1,24 @@
+{
+  "type": "command",
+  "id": 4,
+  "command": {
+    "type": "set_workspace_setting",
+    "setting": {
+      "type": "midi_controls",
+      "value": {
+        "channel": 3,
+        "musical": true,
+        "controls": [
+          {
+            "action": "go",
+            "command": "note_on",
+            "byte1": "60",
+            "byte2": ">0"
+          }
+        ],
+        "msc": true,
+        "msc_device_id": 5
+      }
+    }
+  }
+}

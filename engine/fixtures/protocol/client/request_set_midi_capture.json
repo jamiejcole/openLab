@@ -1,0 +1,8 @@
+{
+  "type": "request",
+  "id": 52,
+  "request": {
+    "type": "set_midi_capture",
+    "on": true
+  }
+}

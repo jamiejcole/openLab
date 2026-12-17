@@ -90,6 +90,7 @@ impl CueEngine {
             | CueKind::Wait { .. }
             | CueKind::Memo
             | CueKind::Network { .. }
+            | CueKind::Midi { .. }
             | CueKind::Video { .. }
             | CueKind::Text { .. }
             | CueKind::Timecode { .. } => {}

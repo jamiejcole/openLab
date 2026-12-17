@@ -71,9 +71,13 @@ fn pid() -> PatchId {
 
 fn ws_with(outputs: Vec<PatchOutput>) -> Workspace {
     Workspace {
+        midi_patches: Vec::new(),
         id: WorkspaceId(Uuid::from_u128(1)),
         name: String::new(),
         settings: WorkspaceSettings {
+            midi_controls: Default::default(),
+            log_midi_in: false,
+            log_midi_out: false,
             min_go_interval: 0.0,
             panic_duration: 1.0,
             osc_access: openlab_core::OscAccess::default(),

@@ -8,8 +8,8 @@ import Combine
 /// again) or another client's change is followed, and a relaunched app starts with it on.
 extension AppController {
     func showOverrideControls() {
-        overrides.onChange = { [weak self] network, timecode in
-            Task { await self?.setOutputOverrides(network: network, timecode: timecode) }
+        overrides.onChange = { [weak self] network, timecode, midi in
+            Task { await self?.setOutputOverrides(network: network, timecode: timecode, midi: midi) }
         }
         syncOverridePanel()
         overrides.show()
@@ -19,7 +19,7 @@ extension AppController {
     func watchOverride(of store: WorkspaceStore) {
         // `$status` publishes before it changes: hop one turn so the stores hold the new value.
         statusSubs[ObjectIdentifier(store)] = store.$status
-            .map { [$0?.networkOutputDisabled, $0?.timecodeOutputDisabled] }
+            .map { OverrideState(status: $0) }
             .removeDuplicates()
             .receive(on: DispatchQueue.main)
             .sink { [weak self] _ in MainActor.assumeIsolated { self?.syncOverridePanel() } }
@@ -36,19 +36,40 @@ extension AppController {
         return flags.isEmpty ? nil : flags.contains(true)
     }
 
-    func syncOverridePanel() {
-        overrides.sync(networkDisabled: networkOutputDisabled, timecodeDisabled: timecodeOutputDisabled)
+    /// The MIDI overrides as the stores last heard them; nil with no status to go by. Engine-wide, so any
+    /// workspace's status says them.
+    var midiOverrides: MidiOverrides? {
+        session.orderedStores.compactMap { $0.store.status?.midiOverrides }.first
     }
 
-    /// The panel sends the pair it shows, so a click on one switch leaves the other as it is.
-    func setOutputOverrides(network: Bool, timecode: Bool) async {
+    func syncOverridePanel() {
+        overrides.sync(
+            networkDisabled: networkOutputDisabled, timecodeDisabled: timecodeOutputDisabled, midi: midiOverrides)
+    }
+
+    /// The panel sends every value it shows (the engine sets them all with each request), so a click on
+    /// one switch leaves the others as they are.
+    func setOutputOverrides(network: Bool, timecode: Bool, midi: MidiOverrides = MidiOverrides()) async {
         if case .failure(let e) = await session.setOutputOverrides(
-            networkDisabled: network, timecodeDisabled: timecode)
+            networkDisabled: network, timecodeDisabled: timecode, midi: midi)
         {
             beep()
             for (_, store) in session.orderedStores { log(e, on: store) }
             // The engine did not take it: the switch goes back to what the engine says.
             syncOverridePanel()
         }
+    }
+}
+
+/// What the override panel draws from one workspace's `status`.
+struct OverrideState: Equatable {
+    var network: Bool?
+    var timecode: Bool?
+    var midi: MidiOverrides?
+
+    init(status: SystemStatus?) {
+        network = status?.networkOutputDisabled
+        timecode = status?.timecodeOutputDisabled
+        midi = status?.midiOverrides
     }
 }

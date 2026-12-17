@@ -158,6 +158,10 @@ pub enum IssueKind {
     /// Error.
     DuplicateNetworkPatchId { id: NetworkPatchId },
     /// Error.
+    DuplicateMidiPatchId { id: crate::model::MidiPatchId },
+    /// More than [`MAX_MIDI_PATCHES`](crate::MAX_MIDI_PATCHES) MIDI patches: the rest were removed.
+    TooManyMidiPatches,
+    /// Error.
     DuplicateStageId { id: StageId },
     /// The stage's size was outside 1 to [`MAX_STAGE_PIXELS`] a side; it was clamped.
     StageSize { stage: StageId },
@@ -356,6 +360,17 @@ fn field_words(field: &str) -> (String, bool) {
         "slices.time" => ("slice markers", true),
         "triggers.hotkey" => ("hotkey", false),
         "triggers.wall_clock" => ("time-of-day trigger", false),
+        "triggers.midi" => ("MIDI trigger", false),
+        "settings.midi_controls" => ("MIDI controls", true),
+        "channel" => ("MIDI channel", false),
+        "byte1" | "byte2" => ("MIDI data byte", false),
+        "bend" => ("pitch bend", false),
+        "msc_format" => ("MSC command format", false),
+        "msc_device_id" => ("MSC device ID", false),
+        "q_number" => ("MSC cue number", false),
+        "q_list" => ("MSC cue list", false),
+        "q_path" => ("MSC cue path", false),
+        "sysex" => ("SysEx message", false),
         "address" => ("message address", false),
         "args" => ("message arguments", true),
         "args.value" => ("longest text argument", false),
@@ -401,6 +416,8 @@ fn subject(field: &str, of_cue: bool) -> (String, bool) {
         "network_patches.name" => owned("a network destination's name"),
         "network_patches.host" => owned("a network destination's address"),
         "network_patches.interface" => owned("a network destination's network interface"),
+        "midi_patches.name" => owned("a MIDI patch's name"),
+        "midi_patches.device" => owned("a MIDI patch's device name"),
         "stages.name" => owned("a stage's name"),
         "routes.name" => owned("an output route's name"),
         _ => {
@@ -579,6 +596,14 @@ impl ValidationIssue {
             IssueKind::DuplicateNetworkPatchId { id } => {
                 write!(f, "duplicate network patch id {}", id.0)
             }
+            IssueKind::DuplicateMidiPatchId { id } => {
+                write!(f, "duplicate MIDI patch id {}", id.0)
+            }
+            IssueKind::TooManyMidiPatches => write!(
+                f,
+                "more than {} MIDI patches, so the rest were removed",
+                crate::MAX_MIDI_PATCHES
+            ),
             IssueKind::NestingTooDeep => {
                 write!(f, "nested deeper than {MAX_GROUP_DEPTH} levels")
             }
@@ -925,6 +950,13 @@ pub fn repair(workspace: &mut Workspace) -> Vec<ValidationIssue> {
     }
     for id in duplicates(workspace.network_patches.iter().map(|p| p.id)) {
         checker.error(None, IssueKind::DuplicateNetworkPatchId { id });
+    }
+    if workspace.midi_patches.len() > crate::MAX_MIDI_PATCHES {
+        workspace.midi_patches.truncate(crate::MAX_MIDI_PATCHES);
+        checker.warn(None, IssueKind::TooManyMidiPatches);
+    }
+    for id in duplicates(workspace.midi_patches.iter().map(|p| p.id)) {
+        checker.error(None, IssueKind::DuplicateMidiPatchId { id });
     }
     checker.list_numbers(&mut workspace.cue_lists);
     checker.routes(&mut workspace.routes);
@@ -1393,6 +1425,14 @@ impl Checker {
             );
         }
         self.osc_controls(&mut s.osc_controls);
+        if !crate::midi::repair_controls(&mut s.midi_controls).is_empty() {
+            self.warn(
+                None,
+                IssueKind::InvalidValue {
+                    field: "settings.midi_controls",
+                },
+            );
+        }
         if !(s.auto_number_increment > 0.0 && s.auto_number_increment <= MAX_AUTO_NUMBER) {
             s.auto_number_increment = if s.auto_number_increment > 0.0 {
                 MAX_AUTO_NUMBER
@@ -1680,6 +1720,14 @@ impl Checker {
             }
             self.hotkey(id, "triggers.hotkey", cue.triggers.hotkey.as_ref());
             self.wall_clock(id, &mut cue.triggers.wall_clock);
+            if !crate::midi::repair_trigger(&mut cue.triggers.midi).is_empty() {
+                self.warn(
+                    id,
+                    IssueKind::InvalidValue {
+                        field: "triggers.midi",
+                    },
+                );
+            }
             self.time(id, "pre_wait", &mut cue.pre_wait);
             self.time(id, "post_wait", &mut cue.post_wait);
             self.time(
@@ -1867,6 +1915,13 @@ impl Checker {
                             },
                         );
                     }
+                }
+            }
+            // Every value within range, with a warning each; a SysEx text that does not parse
+            // is kept (the cue shows broken), one over its stored length is cut.
+            CueKind::Midi { message, .. } => {
+                for field in message.repair() {
+                    self.warn(id, IssueKind::InvalidValue { field });
                 }
             }
             CueKind::Reset { target_type, .. } => self.target_type(id, target_type),
@@ -2227,6 +2282,19 @@ impl Checker {
             (
                 "network_patches.name",
                 bad(workspace.network_patches.iter().map(|p| p.name.as_str())),
+            ),
+            (
+                "midi_patches.name",
+                bad(workspace.midi_patches.iter().map(|p| p.name.as_str())),
+            ),
+            (
+                "midi_patches.device",
+                workspace.midi_patches.iter().any(|p| {
+                    p.device
+                        .as_deref()
+                        .and_then(crate::midi_device_problem)
+                        .is_some()
+                }),
             ),
             (
                 "stages.name",

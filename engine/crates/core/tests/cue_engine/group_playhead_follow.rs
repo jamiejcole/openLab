@@ -377,6 +377,7 @@ fn two_cues_with_the_same_hotkey_both_start_with_no_warning() {
     };
     let keyed = |c: Cue| Cue {
         triggers: Triggers {
+            midi: Default::default(),
             hotkey: Some(w.clone()),
             hotkey_enabled: true,
             wall_clock: Default::default(),

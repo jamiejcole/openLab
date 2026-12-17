@@ -81,6 +81,7 @@ fn snapshot() -> Snapshot {
         revision: 7,
         runtime_seq: 42,
         document: DocumentState {
+            midi_capture: None,
             path: Some("/Users/sam/Shows/Hamlet.openlab".into()),
             dirty: true,
             can_undo: true,
@@ -227,6 +228,14 @@ fn all_actions() -> Vec<(&'static str, TransportAction)> {
             },
         ),
         ("revert_fade", TransportAction::RevertFade { cue: c }),
+        (
+            "playhead_next_sequence",
+            TransportAction::PlayheadNextSequence { list: list() },
+        ),
+        (
+            "playhead_previous_sequence",
+            TransportAction::PlayheadPreviousSequence { list: list() },
+        ),
     ]
 }
 
@@ -269,10 +278,17 @@ fn all_requests() -> Vec<(&'static str, Request)> {
         (
             "set_output_overrides",
             Request::SetOutputOverrides {
+                midi: openlab_core::MidiOverrides {
+                    voice_input_disabled: true,
+                    msc_output_disabled: true,
+                    ..Default::default()
+                },
                 network_disabled: true,
                 timecode_disabled: false,
             },
         ),
+        ("list_midi_devices", Request::ListMidiDevices),
+        ("set_midi_capture", Request::SetMidiCapture { on: true }),
         (
             "set_output_device",
             Request::SetOutputDevice {
@@ -486,6 +502,27 @@ fn all_requests() -> Vec<(&'static str, Request)> {
                 },
             },
         ),
+        (
+            "midi_plug",
+            Request::MidiPlug {
+                name: "Keys".into(),
+                output: false,
+            },
+        ),
+        (
+            "midi_unplug",
+            Request::MidiUnplug {
+                name: "Desk".into(),
+            },
+        ),
+        (
+            "midi_play",
+            Request::MidiPlay {
+                device: "Keys".into(),
+                bytes: vec![0x90, 60, 127],
+            },
+        ),
+        ("midi_sent", Request::MidiSent),
     ]
 }
 
@@ -1077,6 +1114,7 @@ fn fixtures() -> Vec<(String, Sample)> {
             "triggers",
             CueProperty::Triggers {
                 value: Triggers {
+                    midi: Default::default(),
                     hotkey: Some(Hotkey {
                         key: "j".into(),
                         modifiers: Modifiers::default(),
@@ -1485,6 +1523,7 @@ fn fixtures() -> Vec<(String, Sample)> {
         "document",
         server(ServerMessage::Document {
             document: DocumentState {
+                midi_capture: None,
                 path: None,
                 dirty: false,
                 can_undo: false,
@@ -1501,6 +1540,7 @@ fn fixtures() -> Vec<(String, Sample)> {
         "document_live_fade_preview",
         server(ServerMessage::Document {
             document: DocumentState {
+                midi_capture: None,
                 path: None,
                 dirty: false,
                 can_undo: false,
@@ -1517,6 +1557,7 @@ fn fixtures() -> Vec<(String, Sample)> {
         "document_osc_capture",
         server(ServerMessage::Document {
             document: DocumentState {
+                midi_capture: None,
                 path: None,
                 dirty: false,
                 can_undo: false,
@@ -1536,9 +1577,41 @@ fn fixtures() -> Vec<(String, Sample)> {
         }),
     );
     add(
+        "midi_captured",
+        server(ServerMessage::MidiCaptured {
+            message: openlab_core::VoiceMessage {
+                command: openlab_core::MidiCommand::NoteOn,
+                channel: 1,
+                data1: 60,
+                data2: 127,
+            },
+        }),
+    );
+    add(
+        "midi_devices",
+        server(ServerMessage::MidiDevices {
+            inputs: vec!["Keys".into()],
+            outputs: vec!["Desk".into(), "IAC Driver Bus 1".into()],
+        }),
+    );
+    add(
+        "result_midi_devices",
+        server(ServerMessage::Result {
+            id: rid(48),
+            outcome: Outcome::Ok(OkBody {
+                revision: None,
+                data: Some(ResultData::MidiDevices {
+                    inputs: vec!["Keys".into()],
+                    outputs: Vec::new(),
+                }),
+            }),
+        }),
+    );
+    add(
         "document_show_mode",
         server(ServerMessage::Document {
             document: DocumentState {
+                midi_capture: None,
                 path: Some("/Users/sam/Shows/Hamlet.openlab".into()),
                 dirty: false,
                 can_undo: true,
@@ -2273,6 +2346,21 @@ fn fixtures() -> Vec<(String, Sample)> {
         }),
     );
     add(
+        "result_midi_sent",
+        server(ServerMessage::Result {
+            id: rid(64),
+            outcome: Outcome::Ok(OkBody {
+                revision: None,
+                data: Some(ResultData::MidiSent {
+                    messages: vec![openlab_core::protocol::MidiSentEntry {
+                        device: "Desk".into(),
+                        bytes: vec![0x90, 60, 64],
+                    }],
+                }),
+            }),
+        }),
+    );
+    add(
         "result_stage_probe",
         server(ServerMessage::Result {
             id: rid(63),
@@ -2824,6 +2912,8 @@ fn every_message_type_and_variant_has_a_fixture() {
             | TransportAction::SetPlayheadByNumber { .. }
             | TransportAction::PlayheadNext { .. }
             | TransportAction::PlayheadPrevious { .. }
+            | TransportAction::PlayheadNextSequence { .. }
+            | TransportAction::PlayheadPreviousSequence { .. }
             | TransportAction::Start { .. }
             | TransportAction::Stop { .. }
             | TransportAction::HardStop { .. }
@@ -2839,8 +2929,8 @@ fn every_message_type_and_variant_has_a_fixture() {
             | TransportAction::Batch { .. } => {}
         }
     }
-    assert_eq!(all_actions().len(), 26);
-    assert_eq!(all_requests().len(), 43);
+    assert_eq!(all_actions().len(), 28);
+    assert_eq!(all_requests().len(), 49);
 }
 
 #[test]
@@ -3175,6 +3265,61 @@ fn a_drop_out_count_outside_the_limit_is_bad_request() {
     assert_eq!(drop_out(MAX_DROP_OUTS + 1), refused);
     assert!(drop_out(1).is_ok());
     assert!(drop_out(MAX_DROP_OUTS).is_ok());
+}
+
+/// Test support: a virtual MIDI request with an empty, over-long or control-character name, or
+/// a packet of no bytes or more than `MAX_MIDI_PLAY_BYTES`, is refused at decode.
+#[test]
+fn a_virtual_midi_request_out_of_range_is_bad_request() {
+    let decode = |request: Request| {
+        let text = serde_json::to_string(&ClientMessage::Request {
+            id: rid(1),
+            request,
+        })
+        .unwrap();
+        decode_client(&text)
+    };
+    let name = Err(ProtocolError::OutOfRange {
+        field: "request.name",
+    });
+    for bad in [String::new(), "x".repeat(256), "a\nb".into()] {
+        assert_eq!(
+            decode(Request::MidiPlug {
+                name: bad.clone(),
+                output: true
+            }),
+            name
+        );
+        assert_eq!(decode(Request::MidiUnplug { name: bad.clone() }), name);
+        assert_eq!(
+            decode(Request::MidiPlay {
+                device: bad,
+                bytes: vec![0x90, 1, 2]
+            }),
+            Err(ProtocolError::OutOfRange {
+                field: "request.device"
+            })
+        );
+    }
+    let bytes = Err(ProtocolError::OutOfRange {
+        field: "request.bytes",
+    });
+    let play = |n: usize| {
+        decode(Request::MidiPlay {
+            device: "Keys".into(),
+            bytes: vec![0xF8; n],
+        })
+    };
+    assert_eq!(play(0), bytes);
+    assert_eq!(play(MAX_MIDI_PLAY_BYTES + 1), bytes);
+    assert!(play(MAX_MIDI_PLAY_BYTES).is_ok());
+    assert!(
+        decode(Request::MidiPlug {
+            name: "x".repeat(255),
+            output: false
+        })
+        .is_ok()
+    );
 }
 
 #[test]
@@ -3788,7 +3933,7 @@ fn wire_warning_idx(w: &WireWarning) -> usize {
     }
 }
 
-const ENGINE_PROBLEM_COUNT: usize = 28;
+const ENGINE_PROBLEM_COUNT: usize = 32;
 fn engine_problem_idx(p: &CueProblem) -> usize {
     match p {
         CueProblem::NoTarget => 0,
@@ -3819,6 +3964,10 @@ fn engine_problem_idx(p: &CueProblem) -> usize {
         CueProblem::InvalidSize => 25,
         CueProblem::NoChannel => 26,
         CueProblem::ChannelMissing { .. } => 27,
+        CueProblem::MidiPatchUnset => 28,
+        CueProblem::MidiPatchMissing { .. } => 29,
+        CueProblem::MidiDeviceMissing { .. } => 30,
+        CueProblem::MidiSysexInvalid { .. } => 31,
     }
 }
 
@@ -3852,6 +4001,10 @@ fn wire_problem_idx(p: &WireProblem) -> usize {
         WireProblem::InvalidSize => 25,
         WireProblem::NoChannel => 26,
         WireProblem::ChannelMissing { .. } => 27,
+        WireProblem::MidiPatchUnset => 28,
+        WireProblem::MidiPatchMissing { .. } => 29,
+        WireProblem::MidiDeviceMissing { .. } => 30,
+        WireProblem::MidiSysexInvalid { .. } => 31,
     }
 }
 
@@ -4154,6 +4307,33 @@ fn problem_table() -> Vec<(CueProblem, WireProblem)> {
             },
         ),
         (CueProblem::InvalidSize, WireProblem::InvalidSize),
+        (CueProblem::MidiPatchUnset, WireProblem::MidiPatchUnset),
+        (
+            CueProblem::MidiPatchMissing {
+                patch: openlab_core::MidiPatchId(uuid::Uuid::from_u128(9)),
+            },
+            WireProblem::MidiPatchMissing {
+                patch: openlab_core::MidiPatchId(uuid::Uuid::from_u128(9)),
+            },
+        ),
+        (
+            CueProblem::MidiDeviceMissing {
+                patch: openlab_core::MidiPatchId(uuid::Uuid::from_u128(9)),
+                device: Some("Desk".into()),
+            },
+            WireProblem::MidiDeviceMissing {
+                patch: openlab_core::MidiPatchId(uuid::Uuid::from_u128(9)),
+                device: Some("Desk".into()),
+            },
+        ),
+        (
+            CueProblem::MidiSysexInvalid {
+                problem: openlab_core::SysExProblem::OddDigits,
+            },
+            WireProblem::MidiSysexInvalid {
+                problem: openlab_core::SysExProblem::OddDigits,
+            },
+        ),
         (CueProblem::NoChannel, WireProblem::NoChannel),
         (
             CueProblem::ChannelMissing {
@@ -4324,8 +4504,10 @@ fn all_error_codes() -> Vec<ErrorCode> {
     ]
 }
 
-fn all_log_kinds() -> [LogKind; 11] {
+fn all_log_kinds() -> [LogKind; 13] {
     [
+        LogKind::MidiIn,
+        LogKind::MidiOut,
         LogKind::Go,
         LogKind::Transport,
         LogKind::Trigger,
@@ -4340,7 +4522,7 @@ fn all_log_kinds() -> [LogKind; 11] {
     ]
 }
 
-const LOG_KIND_COUNT: usize = 11;
+const LOG_KIND_COUNT: usize = 13;
 fn log_kind_idx(k: LogKind) -> usize {
     match k {
         LogKind::Go => 0,
@@ -4354,6 +4536,8 @@ fn log_kind_idx(k: LogKind) -> usize {
         LogKind::Engine => 8,
         LogKind::OscIn => 9,
         LogKind::OscOut => 10,
+        LogKind::MidiIn => 11,
+        LogKind::MidiOut => 12,
     }
 }
 
@@ -4494,6 +4678,8 @@ fn log_entry_sample(kind: LogKind) -> LogEntry {
         source: match kind {
             LogKind::Trigger | LogKind::OscIn => Some("osc 192.0.2.7".to_owned()),
             LogKind::OscOut => Some("network: Desk".to_owned()),
+            LogKind::MidiIn => Some("midi Keys".to_owned()),
+            LogKind::MidiOut => Some("midi: Desk".to_owned()),
             _ => None,
         },
     }
@@ -4501,6 +4687,10 @@ fn log_entry_sample(kind: LogKind) -> LogEntry {
 
 fn status_sample() -> SystemStatus {
     SystemStatus {
+        midi_overrides: openlab_core::MidiOverrides {
+            sysex_output_disabled: true,
+            ..Default::default()
+        },
         cpu_percent: Some(7.5),
         engine_load: Some(0.12),
         xruns: 1,
@@ -4932,6 +5122,22 @@ fn property_commands() -> Vec<(String, Command)> {
             on: false,
             cue: None,
         },
+        WorkspaceSetting::MidiControls {
+            value: Box::new(openlab_core::MidiControls {
+                channel: Some(3),
+                musical: true,
+                controls: vec![openlab_core::MidiControl {
+                    action: OscControlAction::Go,
+                    command: openlab_core::MidiCommand::NoteOn,
+                    byte1: openlab_core::ByteMatch::Is(60),
+                    byte2: openlab_core::ByteMatch::Above(0),
+                }],
+                msc: true,
+                msc_device_id: 5,
+            }),
+        },
+        WorkspaceSetting::LogMidiIn { value: true },
+        WorkspaceSetting::LogMidiOut { value: true },
     ];
     let properties = [
         PatchProperty::Name {
@@ -5034,6 +5240,46 @@ fn property_commands() -> Vec<(String, Command)> {
             format!("set_network_patch_property_{}", tag(&property)),
             Command::SetNetworkPatchProperty {
                 id: net_id(4),
+                property,
+            },
+        ));
+    }
+    let midi_patch = openlab_core::MidiPatch {
+        id: openlab_core::MidiPatchId(uuid::Uuid::from_u128(0x51)),
+        name: "Desk".into(),
+        device: Some("IAC Driver Bus 1".into()),
+    };
+    out.push((
+        "add_midi_patch".into(),
+        Command::AddMidiPatch {
+            index: 0,
+            patch: midi_patch.clone(),
+        },
+    ));
+    out.push((
+        "remove_midi_patch".into(),
+        Command::RemoveMidiPatch {
+            id: midi_patch.id,
+            even_if_used: false,
+        },
+    ));
+    out.push((
+        "move_midi_patch".into(),
+        Command::MoveMidiPatch {
+            id: midi_patch.id,
+            index: 1,
+        },
+    ));
+    for property in [
+        openlab_core::MidiPatchProperty::Name {
+            value: "Desk 2".into(),
+        },
+        openlab_core::MidiPatchProperty::Device { value: None },
+    ] {
+        out.push((
+            format!("set_midi_patch_property_{}", tag(&property)),
+            Command::SetMidiPatchProperty {
+                id: midi_patch.id,
                 property,
             },
         ));
@@ -5187,7 +5433,7 @@ fn property_commands() -> Vec<(String, Command)> {
     out
 }
 
-const MODEL_COMMAND_COUNT: usize = 31;
+const MODEL_COMMAND_COUNT: usize = 35;
 /// Index of a model command; `None` for the cue-tree commands. Exhaustive, so a new command
 /// stops compiling here until it has an index and a sample in [`model_commands`].
 fn model_command_idx(c: &Command) -> Option<usize> {
@@ -5234,6 +5480,10 @@ fn model_command_idx(c: &Command) -> Option<usize> {
         Command::SetCueListNumber { .. } => 28,
         Command::SetCueTemplate { .. } => 29,
         Command::SetCueTemplateProperty { .. } => 30,
+        Command::AddMidiPatch { .. } => 31,
+        Command::RemoveMidiPatch { .. } => 32,
+        Command::MoveMidiPatch { .. } => 33,
+        Command::SetMidiPatchProperty { .. } => 34,
     })
 }
 
@@ -5575,6 +5825,8 @@ fn arb_action() -> impl Strategy<Value = TransportAction> {
         (arb_list(), arb_text())
             .prop_map(|(list, number)| TransportAction::SetPlayheadByNumber { list, number }),
         arb_list().prop_map(|list| TransportAction::PlayheadNext { list }),
+        arb_list().prop_map(|list| TransportAction::PlayheadNextSequence { list }),
+        arb_list().prop_map(|list| TransportAction::PlayheadPreviousSequence { list }),
         arb_list().prop_map(|list| TransportAction::PlayheadPrevious { list }),
         arb_cue().prop_map(|cue| TransportAction::Start { cue }),
         (arb_cue(), proptest::option::of(arb_time())).prop_map(|(cue, d)| TransportAction::Stop {
@@ -5659,7 +5911,10 @@ fn arb_request() -> impl Strategy<Value = Request> {
             preview: false
         }),
         Just(Request::ListDevices),
+        Just(Request::ListMidiDevices),
+        any::<bool>().prop_map(|on| Request::SetMidiCapture { on }),
         any::<bool>().prop_map(|network_disabled| Request::SetOutputOverrides {
+            midi: Default::default(),
             network_disabled,
             timecode_disabled: !network_disabled,
         }),

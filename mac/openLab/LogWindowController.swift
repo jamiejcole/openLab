@@ -61,6 +61,9 @@ final class LogWindowController: NSWindowController, NSTableViewDataSource, NSTa
     let cueTriggersCheck = NSButton(checkboxWithTitle: loc("log.tick.cue"), target: nil, action: nil)
     let oscInputCheck = NSButton(checkboxWithTitle: loc("log.tick.oscIn"), target: nil, action: nil)
     let oscOutputCheck = NSButton(checkboxWithTitle: loc("log.tick.oscOut"), target: nil, action: nil)
+    /// The workspace's `log_midi_in` and `log_midi_out` settings, as the OSC ticks.
+    let midiInputCheck = NSButton(checkboxWithTitle: loc("log.tick.midiIn"), target: nil, action: nil)
+    let midiOutputCheck = NSButton(checkboxWithTitle: loc("log.tick.midiOut"), target: nil, action: nil)
     let searchField = NSSearchField()
     let clearButton = NSButton(title: loc("log.clear"), target: nil, action: nil)
     /// The sentence over a log with nothing to show: no records yet, or none the filter lets through.
@@ -363,6 +366,8 @@ final class LogWindowController: NSWindowController, NSTableViewDataSource, NSTa
             (cueTriggersCheck, AX.logCueTick, "log.tick.cue.help"),
             (oscInputCheck, AX.logOscInTick, "log.tick.oscIn.help"),
             (oscOutputCheck, AX.logOscOutTick, "log.tick.oscOut.help"),
+            (midiInputCheck, AX.logMidiInTick, "log.tick.midiIn.help"),
+            (midiOutputCheck, AX.logMidiOutTick, "log.tick.midiOut.help"),
         ] {
             check.target = self
             check.action = check === cueTriggersCheck ? #selector(filterChanged) : #selector(oscTickClicked)
@@ -381,7 +386,9 @@ final class LogWindowController: NSWindowController, NSTableViewDataSource, NSTa
         clearButton.target = self
         clearButton.action = #selector(clearClicked)
         clearButton.setAX(AX.logClear, label: loc("log.clear"))
-        let ticks = NSStackView(views: [cueTriggersCheck, oscInputCheck, oscOutputCheck])
+        let ticks = NSStackView(views: [
+            cueTriggersCheck, oscInputCheck, oscOutputCheck, midiInputCheck, midiOutputCheck,
+        ])
         ticks.spacing = 12
         let spacer = NSView()
         spacer.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .horizontal)
@@ -426,12 +433,17 @@ final class LogWindowController: NSWindowController, NSTableViewDataSource, NSTa
     @objc func filterChanged() { rebuild() }
 
     private func check(for item: WorkspaceSwitch) -> NSButton {
-        item == .logOscOut ? oscOutputCheck : oscInputCheck
+        switch item {
+        case .logOscOut: return oscOutputCheck
+        case .logMidiIn: return midiInputCheck
+        case .logMidiOut: return midiOutputCheck
+        default: return oscInputCheck
+        }
     }
 
     /// The OSC ticks show the workspace's settings, except one clicked and not answered yet.
     private func renderOscTicks(_ model: WorkspaceModel?) {
-        for item in [WorkspaceSwitch.logOscIn, .logOscOut] {
+        for item in [WorkspaceSwitch.logOscIn, .logOscOut, .logMidiIn, .logMidiOut] {
             let box = check(for: item)
             box.isEnabled = model != nil
             if ticksWaiting[item, default: 0] == 0 { box.state = item.isOn(in: model) == true ? .on : .off }
@@ -441,7 +453,9 @@ final class LogWindowController: NSWindowController, NSTableViewDataSource, NSTa
     /// An OSC tick turns the engine's recording of those messages on or off for this workspace
     /// (an edit of the show, as any workspace setting); a refused edit puts the tick back.
     @objc func oscTickClicked(_ sender: NSButton) {
-        let item: WorkspaceSwitch = sender === oscOutputCheck ? .logOscOut : .logOscIn
+        let item =
+            [WorkspaceSwitch.logOscIn, .logOscOut, .logMidiIn, .logMidiOut].first { check(for: $0) === sender }
+            ?? .logOscIn
         let on = sender.state == .on
         ticksWaiting[item, default: 0] += 1
         Task {

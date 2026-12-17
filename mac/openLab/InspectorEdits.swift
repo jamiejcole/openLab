@@ -83,6 +83,8 @@ enum InspectorEdit {
         case "audio": return media?.shownDuration
         case "video": return videoDuration(cue, media: media)
         case "timecode": return TimecodeSpec(kind: cue.raw["kind"])?.duration
+        // A MIDI cue has a duration only while it fades a value (QLab 5 manual p. 373).
+        case "midi": return MidiCueSpec(kind: cue.raw["kind"]).flatMap { $0.fades ? $0.duration : nil }
         default: return nil
         }
     }
@@ -93,6 +95,7 @@ enum InspectorEdit {
     /// duration is kept for when it is one, and the engine ignores it for a movie.
     static func editsDuration(_ cue: Cue, media: CueMediaDuration?) -> Bool {
         if durationKinds.contains(cue.kindType) || cue.kindType == "timecode" { return true }
+        if cue.kindType == "midi" { return MidiCueSpec(kind: cue.raw["kind"])?.fades == true }
         return cue.kindType == "video" && media?.picture?.type != "video"
     }
 
@@ -138,6 +141,7 @@ enum InspectorEdit {
                     ?? ""
             }
             if cue.kindType == "timecode" { return shown(TimecodeSpec(kind: cue.raw["kind"])?.duration ?? 0) }
+            if cue.kindType == "midi" { return shown(restingDuration(cue, media: nil) ?? 0) }
             // A kind with no duration of its own reads zero (off), as the list's column and QLab's field do.
             guard durationKinds.contains(cue.kindType) else { return shown(0) }
             return shown(cue.raw["kind"]?["duration"]?.doubleValue ?? 0)
@@ -339,6 +343,9 @@ extension InspectorEdit {
                 return .success(abs(had - seconds) < 0.0005 ? nil : .setProperty(cue.id, .duration(seconds)))
             }
             if seconds == (cue.raw["kind"]?["duration"]?.doubleValue ?? 0) { return .success(nil) }
+            if cue.kindType == "midi" {
+                return .success(.setProperty(cue.id, .kindFields(["duration": .double(seconds)])))
+            }
             return .success(.setProperty(cue.id, .duration(seconds)))
         }
     }
@@ -366,14 +373,25 @@ extension InspectorEdit {
     /// `triggers` with the hotkey replaced (`.some(nil)` clears it) and/or the hotkey trigger
     /// switched, whatever is not named kept as the cue has it (a show without the switch has it on).
     static func setTriggers(
-        _ cue: Cue, hotkey: JSONValue?? = nil, enabled: Bool? = nil, wallClock: WallClockTrigger? = nil
+        _ cue: Cue, hotkey: JSONValue?? = nil, enabled: Bool? = nil, wallClock: WallClockTrigger? = nil,
+        midi: MidiTriggerSpec? = nil
     ) -> Command {
         let current = cue.raw["triggers"]
         let kept: JSONValue? = current?["hotkey"].flatMap { $0 == .null ? nil : $0 }
         let on = enabled ?? (current?["hotkey_enabled"] != .bool(false))
         // The wall-clock trigger rides along unchanged unless this edit is of it.
         let clock = wallClock.map(\.json) ?? current?["wall_clock"].flatMap { $0 == .null ? nil : $0 }
-        return .setProperty(cue.id, .triggers(hotkey: hotkey ?? kept, enabled: on, wallClock: clock))
+        // So does the MIDI trigger.
+        let note = midi.map(\.json) ?? current?["midi"].flatMap { $0 == .null ? nil : $0 }
+        return .setProperty(cue.id, .triggers(hotkey: hotkey ?? kept, enabled: on, wallClock: clock, midi: note))
+    }
+
+    /// The cue's MIDI trigger changed by `change`; nil when that changes nothing.
+    static func setMidiTrigger(_ cue: Cue, _ change: (inout MidiTriggerSpec) -> Void) -> Command? {
+        let old = MidiTriggerSpec(json: cue.raw["triggers"]?["midi"])
+        var new = old
+        change(&new)
+        return new == old ? nil : setTriggers(cue, midi: new)
     }
 
     /// A time typed in the wall-clock field, read on the cue's own clock (12-hour: its AM or PM

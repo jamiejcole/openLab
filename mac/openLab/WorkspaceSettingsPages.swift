@@ -6,13 +6,16 @@ import Foundation
 /// they are listed under, as in QLab 5's settings window: a list of categories on the left and the
 /// pages of the chosen one on the right (UI map `settings.*`).
 enum SettingsPage: String, CaseIterable {
-    case general, keys, oscControls, cueTemplates, audio, video, videoRouting, videoDevices, network, osc
+    case general, keys, oscControls, midiControls, cueTemplates, audio, video, videoRouting, videoDevices, midi, network
+    case osc
 
     var titleKey: String {
         switch self {
         case .general: return "settings.page.general"
         case .keys: return "settings.page.keys"
         case .oscControls: return "settings.page.oscControls"
+        case .midiControls: return "settings.page.midiControls"
+        case .midi: return "settings.page.midi"
         case .cueTemplates: return "settings.page.cueTemplates"
         case .audio: return "settings.page.audio"
         case .video: return "settings.page.video"
@@ -26,7 +29,8 @@ enum SettingsPage: String, CaseIterable {
     var category: SettingsCategory {
         switch self {
         case .general: return .general
-        case .keys, .oscControls: return .controls
+        case .keys, .midiControls, .oscControls: return .controls
+        case .midi: return .midi
         case .cueTemplates: return .templates
         case .audio: return .audio
         case .video, .videoRouting, .videoDevices: return .video
@@ -36,7 +40,7 @@ enum SettingsPage: String, CaseIterable {
 }
 
 enum SettingsCategory: String, CaseIterable {
-    case general, controls, templates, audio, video, network
+    case general, controls, templates, audio, video, midi, network
 
     var titleKey: String { "settings.category.\(rawValue)" }
 

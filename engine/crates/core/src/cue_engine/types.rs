@@ -153,6 +153,11 @@ pub enum Input {
     PlayheadPrevious {
         list: CueListId,
     },
+    /// Move the playhead one cue sequence down (`down`) or up (`CueEngine::sequence_step`).
+    PlayheadSequence {
+        list: CueListId,
+        down: bool,
+    },
     /// Put the playhead on a cue of the list (at any depth); `None` moves it past the end.
     SetPlayhead {
         list: CueListId,
@@ -332,6 +337,11 @@ pub enum Input {
     FontStatus {
         fonts: Vec<(String, bool)>,
     },
+    /// The names of the MIDI output devices on this machine now (every one, each time it
+    /// changes). Until the first report every device is taken as there.
+    MidiOutputs {
+        devices: Vec<String>,
+    },
     /// Where an output patch can play now (`resolve_patch` against the devices present, M1-C).
     /// Every resolution but `Mapped` breaks the Audio cues on that patch.
     PatchStatus {
@@ -453,6 +463,23 @@ pub enum CueProblem {
     NetworkMessageInvalid {
         reason: String,
     },
+    /// A MIDI cue with no MIDI patch (QLab 5 manual p. 374, "No MIDI patch").
+    MidiPatchUnset,
+    /// A MIDI cue's patch is not in the workspace.
+    MidiPatchMissing {
+        patch: crate::model::MidiPatchId,
+    },
+    /// A MIDI cue's patch has no device chosen, or its device is not on this machine now
+    /// (manual p. 374, "Incomplete MIDI patch"); `device` is the name it keeps (`None`: none
+    /// chosen). Clears by itself when the device appears.
+    MidiDeviceMissing {
+        patch: crate::model::MidiPatchId,
+        device: Option<String>,
+    },
+    /// A MIDI cue's SysEx message cannot be sent (manual p. 375).
+    MidiSysexInvalid {
+        problem: crate::midi::SysExProblem,
+    },
     /// An Audio cue's trims, slice markers and play counts cannot be played with its file (a
     /// looping slice too short, markers that do not fit): `Input::SliceProblems`. `reason` is
     /// English, for the log.
@@ -562,6 +589,20 @@ impl fmt::Display for CueProblem {
                 write!(f, "network patch {patch}: {reason}")
             }
             Self::NetworkMessageInvalid { reason } => write!(f, "{reason}"),
+            Self::MidiPatchUnset => write!(f, "it has no MIDI patch"),
+            Self::MidiPatchMissing { patch } => write!(f, "MIDI patch {patch} does not exist"),
+            Self::MidiDeviceMissing {
+                patch,
+                device: Some(device),
+            } => write!(
+                f,
+                "MIDI patch {patch}: MIDI device \"{device}\" is not connected"
+            ),
+            Self::MidiDeviceMissing {
+                patch,
+                device: None,
+            } => write!(f, "MIDI patch {patch} has no MIDI device chosen"),
+            Self::MidiSysexInvalid { problem } => write!(f, "{problem}"),
             Self::SlicesUnplayable { reason } => {
                 write!(f, "its slices cannot be played: {reason}")
             }
@@ -631,6 +672,16 @@ pub enum Action {
         destination: NetworkPatchId,
         address: String,
         args: Vec<OscArg>,
+    },
+    /// Send the MIDI cue's message (`bytes`, one whole message) through MIDI patch `patch`, on
+    /// sample `at` (MIDI is sent as OSC is: when the action enters the lookahead window, or at
+    /// once if it is late, never from the audio thread). Only a cue that is armed and has no
+    /// problems sends.
+    SendMidi {
+        cue: CueId,
+        at: SampleTime,
+        patch: crate::model::MidiPatchId,
+        bytes: Vec<u8>,
     },
     /// Prepare the run's stream so it can start at `offset`.
     LoadVoice {

@@ -26,7 +26,8 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use crate::changes::Footprint;
 use crate::cue::{Cue, CueKind, MediaRef, PlayCount, TargetType};
 use crate::cue_index::{CueContainer, CueIndex, IndexChange, IndexDelta};
-use crate::model::{CueId, NetworkPatch, NetworkPatchId, PatchId, StageId, Workspace};
+use crate::midi::MidiPatch;
+use crate::model::{CueId, MidiPatchId, NetworkPatch, NetworkPatchId, PatchId, StageId, Workspace};
 use crate::network::{HostKind, check_endpoint};
 use crate::settings::PatchResolution;
 use crate::validate::{Retarget, can_target, retarget_problem};
@@ -50,6 +51,8 @@ struct Facts {
     audio: Option<AudioFacts>,
     /// Network cues: what is wrong with the destination and the message.
     network: Option<NetworkFacts>,
+    /// MIDI cues: what is wrong with the patch and the message, and the device it sends to.
+    midi: Option<MidiFacts>,
     /// Video cues: the media reference and stage, and whether the stage exists.
     video: Option<VideoFacts>,
     /// Text cues: the stage, the font and whether the picture's size is invalid.
@@ -77,6 +80,15 @@ struct NetworkFacts {
     /// Problems the model alone shows: a missing patch, an address that cannot be used, a
     /// malformed message. Whether anyone is at the destination is never a problem (QLab 5).
     fixed: Vec<CueProblem>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct MidiFacts {
+    /// Problems the model alone shows: no patch, a patch not in the workspace or with no
+    /// device, a SysEx that cannot be sent.
+    fixed: Vec<CueProblem>,
+    /// The patch and the device it names, judged against the devices present.
+    device: Option<(MidiPatchId, String)>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -192,6 +204,8 @@ struct ModelFacts {
     patch_ids: Vec<(PatchId, usize)>,
     /// The network patches `facts` were computed against (any change rebuilds everything).
     network_patches: Vec<NetworkPatch>,
+    /// The MIDI patches `facts` were computed against (any change rebuilds everything).
+    midi_patches: Vec<MidiPatch>,
     /// The stage ids `facts` were computed against (a change rebuilds everything).
     stage_ids: Vec<StageId>,
 }
@@ -225,6 +239,9 @@ pub(super) struct Problems {
     sound: BTreeSet<String>,
     /// The fonts the stage host reported missing (`Input::FontStatus`).
     missing_fonts: BTreeSet<String>,
+    /// The MIDI output devices present (`Input::MidiOutputs`); `None` until the first report,
+    /// while every device is taken as there.
+    midi_outputs: Option<BTreeSet<String>>,
     /// Audio and Video cues whose slices the binary reported unplayable, with why (`Input::SliceProblems`),
     /// and the plan inputs the cue had when it was reported ([`PlanKey`]): the report counts
     /// only while the cue still has them. Kept by cue id as reported, like `media`: the binary
@@ -257,6 +274,7 @@ impl Default for Problems {
             patches: BTreeMap::new(),
             sound: BTreeSet::new(),
             missing_fonts: BTreeSet::new(),
+            midi_outputs: None,
             slices: BTreeMap::new(),
             current: BTreeMap::new(),
             started_broken: BTreeSet::new(),
@@ -482,6 +500,7 @@ impl CueEngine {
                             .map(|x| x.outputs.len())
                     },
                     |n| ws.network_patches.iter().find(|x| x.id == n),
+                    |m| ws.midi_patches.iter().find(|x| x.id == m),
                     |s| ws.stages.iter().any(|x| x.id == s),
                 )
             })
@@ -555,6 +574,7 @@ impl CueEngine {
             .map(|p| (p.id, p.outputs.len()))
             .eq(model.patch_ids.iter().copied())
             && ws.network_patches == model.network_patches
+            && ws.midi_patches == model.midi_patches
             && ws
                 .stages
                 .iter()
@@ -595,6 +615,7 @@ impl CueEngine {
                         .map(|x| x.outputs.len())
                 },
                 |n| ws.network_patches.iter().find(|x| x.id == n),
+                |m| ws.midi_patches.iter().find(|x| x.id == m),
                 |s| ws.stages.iter().any(|x| x.id == s),
             );
             computed.push((*id, facts, own_refs(cue)));
@@ -786,6 +807,7 @@ impl CueEngine {
                 "network_patches",
                 fresh.network_patches == m.network_patches,
             ),
+            ("midi_patches", fresh.midi_patches == m.midi_patches),
         ]
         .into_iter()
         .find(|(_, same)| !same);
@@ -901,6 +923,31 @@ impl CueEngine {
             .iter()
             .filter(|(_, f)| {
                 (f.text.as_ref()).is_some_and(|t| t.fonts.iter().any(|font| changed.contains(font)))
+            })
+            .map(|(cue, _)| *cue)
+            .collect();
+        self.refresh(cues, cx);
+    }
+
+    /// Records which MIDI output devices are present, and recomputes the problems of the MIDI
+    /// cues on a patch whose device came or went only.
+    pub(super) fn midi_outputs(&mut self, devices: Vec<String>, cx: &mut Ctx) {
+        let p = &mut self.problems;
+        let now: BTreeSet<String> = devices.into_iter().collect();
+        let before = p.midi_outputs.replace(now.clone());
+        let heard =
+            |name: &str, set: Option<&BTreeSet<String>>| set.is_none_or(|s| s.contains(name));
+        let cues: BTreeSet<CueId> = p
+            .model
+            .facts
+            .iter()
+            .filter(|(_, f)| {
+                f.midi
+                    .as_ref()
+                    .and_then(|m| m.device.as_ref())
+                    .is_some_and(|(_, name)| {
+                        heard(name, before.as_ref()) != heard(name, Some(&now))
+                    })
             })
             .map(|(cue, _)| *cue)
             .collect();
@@ -1107,6 +1154,19 @@ fn combine(cue: CueId, f: &Facts, p: &Problems) -> Vec<CueProblem> {
     if let Some(n) = &f.network {
         found.extend(n.fixed.iter().cloned());
     }
+    if let Some(m) = &f.midi {
+        found.extend(m.fixed.iter().cloned());
+        if let Some((patch, name)) = &m.device
+            && p.midi_outputs
+                .as_ref()
+                .is_some_and(|present| !present.contains(name))
+        {
+            found.push(CueProblem::MidiDeviceMissing {
+                patch: *patch,
+                device: Some(name.clone()),
+            });
+        }
+    }
     if let Some(v) = &f.video {
         match media_problem(v.media.as_ref(), media) {
             Some(problem) => found.push(problem),
@@ -1209,6 +1269,7 @@ fn model_facts(ws: &Workspace) -> ModelFacts {
         tree,
         patch_ids: ws.patches.iter().map(|p| (p.id, p.outputs.len())).collect(),
         network_patches: ws.network_patches.clone(),
+        midi_patches: ws.midi_patches.clone(),
         stage_ids: ws.stages.iter().map(|s| s.id).collect(),
         ..ModelFacts::default()
     };
@@ -1218,6 +1279,7 @@ fn model_facts(ws: &Workspace) -> ModelFacts {
             |t| by_id.get(&t).copied(),
             |p| patches.get(&p).copied(),
             |n| network.get(&n).copied(),
+            |m| ws.midi_patches.iter().find(|x| x.id == m),
             |s| stages.contains(&s),
         );
         out.set(cue.id, facts, own_refs(cue));
@@ -1353,6 +1415,7 @@ fn facts_of<'w>(
     cue_of: impl Fn(CueId) -> Option<&'w Cue>,
     patch_outputs: impl Fn(PatchId) -> Option<usize>,
     network_patch: impl Fn(NetworkPatchId) -> Option<&'w NetworkPatch>,
+    midi_patch: impl Fn(MidiPatchId) -> Option<&'w MidiPatch>,
     stage_exists: impl Fn(StageId) -> bool,
 ) -> Option<Facts> {
     let patch_exists = |p: PatchId| patch_outputs(p).is_some();
@@ -1446,6 +1509,28 @@ fn facts_of<'w>(
         }
         _ => None,
     };
+    let midi = match &cue.kind {
+        CueKind::Midi { patch, message } => {
+            let mut fixed = Vec::new();
+            let mut device = None;
+            match patch.map(|id| (id, midi_patch(id))) {
+                None => fixed.push(CueProblem::MidiPatchUnset),
+                Some((patch, None)) => fixed.push(CueProblem::MidiPatchMissing { patch }),
+                Some((patch, Some(p))) => match &p.device {
+                    None => fixed.push(CueProblem::MidiDeviceMissing {
+                        patch,
+                        device: None,
+                    }),
+                    Some(name) => device = Some((patch, name.clone())),
+                },
+            }
+            if let Some(crate::midi::MidiCueProblem::SysEx(problem)) = message.problem() {
+                fixed.push(CueProblem::MidiSysexInvalid { problem });
+            }
+            Some(MidiFacts { fixed, device })
+        }
+        _ => None,
+    };
     let video = match &cue.kind {
         CueKind::Video {
             media,
@@ -1529,6 +1614,7 @@ fn facts_of<'w>(
         || new_target.is_some()
         || audio.is_some()
         || network.is_some()
+        || midi.is_some()
         || video.is_some()
         || text.is_some()
         || timecode.is_some()
@@ -1540,6 +1626,7 @@ fn facts_of<'w>(
             new_target,
             audio,
             network,
+            midi,
             video,
             text,
             timecode,

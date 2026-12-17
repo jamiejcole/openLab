@@ -63,6 +63,10 @@ A running Wait takes an edited duration (`broken-and-edits.md`); its pending aut
 - Send now: `Input::Preview { cue }` on a Network cue emits one `SendOsc { at: now }` (`NetworkSend::single_message`: a timed cue's first message, an untimed fade's end values) and nothing else: no preview state (`is_previewing` false, no `PreviewChanged`), no cue state, playhead or continue; never `already_previewing`. With problems: `CueBroken`, nothing sent. Disarmed: `PreviewIgnored { reason: disarmed }`. Output disabled drops it.
 - Sending rules, limits, workers, host look-ups and "never break for an unresolved host": skill `osc`.
 
+## MIDI cue (core side, CT-31)
+- An untimed MIDI cue emits one `Action::SendMidi { cue, at, patch, bytes }` (`MidiCue::single_message`) at action start and completes as an untimed Network cue does; a voice fade over a duration runs as a timed Network cue (`Act::Resend`, `Payload::Midi`), sending a value only when it changed and always the last. Preview sends its single message the same way, with no preview state.
+- Problems: `midi_patch_unset`, `midi_patch_missing`, `midi_device_missing` (the binary's `Input::MidiOutputs`, none before the first) and `midi_sysex_invalid`. Device, matching and overrides: skill `midi`.
+
 ## Video cue (core side)
 - Its picture is a voice: GO, load, load to time, pause, resume, stop, panic and the second-trigger options emit the same voice actions as for an Audio cue (`LoadVoice`, `StartVoice`, `PauseVoice`, `ResumeVoice`, `StopVoice` with the panic fade).
 - The binary plays a Video cue's voice on the stage host, not the mixer; level actions for it (`Ramp`, `DuckVoice`) act on the sound of its movie's audio track, when it has one (skill `video`, Sound; the levels are its `sound.levels`, read through `CueKind::levels()`).

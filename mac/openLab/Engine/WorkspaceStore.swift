@@ -95,6 +95,12 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
     /// The last `setOscCapture` asked for a wait: ended before Show Mode is entered, even when the
     /// engine's `document` saying it began has not come yet.
     private var oscCaptureAsked = false
+    /// Each MIDI voice message a capture wait took (`setMidiCapture`).
+    let midiCaptured = PassthroughSubject<MidiVoiceMessage, Never>()
+    private var midiCaptureAsked = false
+    /// The MIDI devices this machine has (TRG-02), by name, as the engine last listed them; nil until the
+    /// first list, so a patch's device is not called missing before the engine has looked.
+    @Published private(set) var midiDevices: (inputs: [String], outputs: [String])?
     /// Workspace-level notices in force (replaced by each `warnings` message).
     @Published private(set) var warnings: [WireWarning] = []
     /// Notices the app raises itself for this workspace (a key-map key that took a menu command's
@@ -447,6 +453,27 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
         return await client.send { .request(id: $0, .setOscCapture(on: on)) }
     }
 
+    /// Starts (or ends) a wait for the next MIDI voice message from any input: it comes in
+    /// `midiCaptured`, and the wait ends there.
+    @discardableResult
+    func setMidiCapture(_ on: Bool) async -> Result<OkBody, EngineError> {
+        midiCaptureAsked = on
+        return await client.send { .request(id: $0, .setMidiCapture(on: on)) }
+    }
+
+    /// Asks the engine for its MIDI device lists; later changes come by themselves.
+    func refreshMidiDevices() async {
+        if case .success(let ok) = await client.send({ .request(id: $0, .listMidiDevices) }),
+            case .midiDevices(let inputs, let outputs)? = ok.data
+        {
+            setMidiDevices(inputs: inputs, outputs: outputs)
+        }
+    }
+
+    private func setMidiDevices(inputs: [String], outputs: [String]) {
+        if midiDevices?.inputs != inputs || midiDevices?.outputs != outputs { midiDevices = (inputs, outputs) }
+    }
+
     private func sendShowMode() async -> Result<OkBody, EngineError> {
         let on = showMode
         showModeUnsent = true
@@ -458,6 +485,12 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
             }
             // The operator left Show Mode while the wait was ending: that newer choice sent its own
             // "off", and this stale "on" must not land after it.
+            guard showMode else { return .success(OkBody(revision: nil, data: nil)) }
+        }
+        if on, midiCaptureAsked || document?.midiCapture != nil {
+            if case .failure(let e) = await setMidiCapture(false) {
+                engineLog.error("The MIDI capture wait was not ended: \(String(describing: e), privacy: .public)")
+            }
             guard showMode else { return .success(OkBody(revision: nil, data: nil)) }
         }
         let result = await client.send { .request(id: $0, .setShowMode(on: on)) }
@@ -634,6 +667,11 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
         case .oscCaptured(let address):
             oscCaptureAsked = false
             oscCaptured.send(address)
+        case .midiCaptured(let message):
+            midiCaptureAsked = false
+            midiCaptured.send(message)
+        case .midiDevices(let inputs, let outputs):
+            setMidiDevices(inputs: inputs, outputs: outputs)
         case .result, .error, .appWelcome, .workspaces, .unknown, .waveformPartial:
             // These belong to the client or session.
             break
@@ -688,6 +726,7 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
             case .cueList(let id): m.cueLists.removeAll { $0.id == id }
             case .patch(let id): m.patches.removeAll { $0.id == id }
             case .networkPatch(let id): m.networkPatches.removeAll { $0.id == id }
+            case .midiPatch(let id): m.midiPatches.removeAll { $0.id == id }
             case .stage(let id):
                 if let name = m.stages.first(where: { $0.id == id })?.raw["name"]?.stringValue {
                     m.formerStageNames[id] = name
@@ -721,6 +760,9 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
             case .networkPatch(let index, let patch):
                 m.networkPatches.removeAll { $0.id == patch.id }
                 m.networkPatches.insert(patch, at: min(max(index, 0), m.networkPatches.count))
+            case .midiPatch(let index, let patch):
+                m.midiPatches.removeAll { $0.id == patch.id }
+                m.midiPatches.insert(patch, at: min(max(index, 0), m.midiPatches.count))
             case .stage(let index, let stage):
                 m.stages.removeAll { $0.id == stage.id }
                 m.stages.insert(stage, at: min(max(index, 0), m.stages.count))

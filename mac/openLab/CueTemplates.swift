@@ -8,7 +8,7 @@ import Foundation
 enum CueTemplates {
     /// The cue types the Cue Templates page lists, in the order it lists them.
     static let order: [NewCueKind] = [
-        .group, .audio, .video, .text, .fade, .network, .timecode, .start, .stop, .pause, .load, .reset, .devamp,
+        .group, .audio, .video, .text, .fade, .network, .midi, .timecode, .start, .stop, .pause, .load, .reset, .devamp,
         .goto, .target, .arm, .disarm, .memo, .wait,
     ]
 

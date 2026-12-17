@@ -1,6 +1,6 @@
 {
   "type": "request",
-  "id": 60,
+  "id": 62,
   "request": {
     "type": "discard_recovery",
     "workspace_id": "00000000-0000-0000-0000-000000000007",

@@ -9,7 +9,7 @@ enum ToolboxOrder {
     /// then Wait and Memo. The Cues menu puts a separator between these groups.
     static let groups: [[NewCueKind]] = [
         [.group, .audio, .video, .text], [.fade],
-        [.network, .timecode, .start, .stop, .pause, .load, .reset, .devamp, .goto, .target, .arm, .disarm],
+        [.network, .midi, .timecode, .start, .stop, .pause, .load, .reset, .devamp, .goto, .target, .arm, .disarm],
         [.wait, .memo],
     ]
     static let defaultOrder: [NewCueKind] = groups.flatMap { $0 }
@@ -17,10 +17,10 @@ enum ToolboxOrder {
     /// The default group a kind sits in.
     static func group(of kind: NewCueKind) -> Int { groups.firstIndex { $0.contains(kind) } ?? 0 }
 
-    /// The Cmd-number keys, held by the first rows in this order: QLab's 0, 1, 3, 5, 7 and 8 for the
-    /// kinds openLab has (its Mic, Camera, Light and MIDI rows take the others), so a default workspace
+    /// The Cmd-number keys, held by the first rows in this order: QLab's 0, 1, 3, 5, 7, 8 and 9 for the
+    /// kinds openLab has (its Mic, Camera and Light rows take the others), so a default workspace
     /// keeps QLab's keys. A kind moved into one of the first rows takes the key of its place.
-    static let numberKeys = ["0", "1", "3", "5", "7", "8"]
+    static let numberKeys = ["0", "1", "3", "5", "7", "8", "9"]
 
     static func numberKey(row: Int) -> String? { numberKeys.indices.contains(row) ? numberKeys[row] : nil }
 

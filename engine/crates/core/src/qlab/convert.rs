@@ -2461,6 +2461,7 @@ fn base_cue(id: CueId, common: &Common) -> Cue {
             hotkey: None,
             hotkey_enabled: false,
             wall_clock: WallClockTrigger::default(),
+            midi: Default::default(),
         },
         second_trigger: SecondTrigger::Nothing,
         second_trigger_on_release: false,

@@ -210,8 +210,13 @@ final class FooterBar: NSView {
     /// Shows or clears the device alarm. Without a connection the last status is stale: nothing is
     /// shown (the engine alarm window speaks for a missing engine).
     func show(status: SystemStatus?, connected: Bool) {
-        overrideLabel.isHidden =
-            !(connected && (status?.networkOutputDisabled == true || status?.timecodeOutputDisabled == true))
+        let midi = status?.midiOverrides ?? MidiOverrides()
+        let output =
+            status?.networkOutputDisabled == true || status?.timecodeOutputDisabled == true || midi.anyOutputDisabled
+        // An input override has its own words: the show's MIDI triggers and controls do nothing.
+        overrideLabel.isHidden = !(connected && (output || midi.anyInputDisabled))
+        let words = [output ? loc("footer.override") : nil, midi.anyInputDisabled ? loc("footer.overrideInput") : nil]
+        overrideLabel.stringValue = words.compactMap { $0 }.joined(separator: " · ")
         let text = connected ? Self.alarmText(status) : nil
         alarmButton.isHidden = text == nil
         guard let text else { return }

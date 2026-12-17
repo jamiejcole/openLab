@@ -459,6 +459,7 @@ mod tests {
                 revision: 9,
                 runtime_seq: 4,
                 document: DocumentState {
+                    midi_capture: None,
                     path: None,
                     dirty: false,
                     can_undo: false,
@@ -570,6 +571,7 @@ mod tap_tests {
             revision: 9,
             runtime_seq: 4,
             document: DocumentState {
+                midi_capture: None,
                 path: None,
                 dirty: false,
                 can_undo: false,
@@ -621,6 +623,7 @@ mod tap_tests {
             DocId(0),
             ServerMessage::Document {
                 document: DocumentState {
+                    midi_capture: None,
                     path: None,
                     dirty: false,
                     can_undo: false,

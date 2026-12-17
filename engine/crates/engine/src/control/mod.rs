@@ -33,6 +33,7 @@ mod inbox;
 mod inspect;
 mod mapping;
 mod media;
+pub mod midi;
 mod model;
 mod netout;
 mod network;
@@ -310,6 +311,8 @@ pub struct ControlConfig {
     /// test-only `advance`, `lose_device`, `restore_device`, `set_default_device` and `drop_out` requests.
     #[cfg(feature = "test-support")]
     pub virtual_device: Option<virtual_device::VirtualDevice>,
+    /// Which MIDI devices the loop uses: none unless set.
+    pub midi: midi::MidiConfig,
 }
 
 impl ControlConfig {
@@ -364,6 +367,7 @@ impl ControlConfig {
             output_latency: None,
             #[cfg(feature = "test-support")]
             virtual_device: None,
+            midi: midi::MidiConfig::Off,
         }
     }
 }
@@ -519,6 +523,8 @@ struct Engine {
     /// The Timecode output override: Timecode cues keep running but their LTC is silent
     /// (runtime state, never saved).
     timecode_disabled: AtomicBool,
+    /// MIDI devices, input and output, and the MIDI overrides.
+    midi: midi::Midi,
     /// Host look-up threads alive, every doc's (at most `netout::MAX_LOOKUPS`).
     lookups: LookupThreads,
     /// Where workers answer (each new doc's network output gets a clone).
@@ -665,6 +671,13 @@ struct Doc {
     /// The number the last capture wait got: each new one gets the next, so the OSC task tells
     /// a new wait from one it already filled.
     osc_capture_serial: u64,
+    /// The MIDI capture wait under way (`set_midi_capture`), by its number; never saved.
+    midi_capture: Option<u64>,
+    midi_capture_serial: u64,
+    /// The list whose playhead moved last: what a MIDI GO or playhead control acts on.
+    active_list: Option<openlab_core::CueListId>,
+    /// MIDI cues' send warnings, paced per cue.
+    midi_reports: midi::MidiReports,
 }
 
 /// Counters already reported, so each increase is reported once.
@@ -758,6 +771,7 @@ impl Control {
         outbound: OutboundTx,
     ) -> Result<Self, ControlError> {
         let block = config.block_frames.max(1);
+        let midi_config = config.midi.clone();
         let engine_config = EngineConfig::new(config.sample_rate, block, config.seed)?;
         let rate = engine_config.sample_rate();
         // Stream opens are told apart by the probe gate's volumes, so opens hung on one volume
@@ -880,6 +894,7 @@ impl Control {
             watch_batches: Vec::new(),
             net_disabled: Arc::new(AtomicBool::new(false)),
             timecode_disabled: AtomicBool::new(false),
+            midi: midi::Midi::start(&midi_config, inbox.clone()),
             lookups: LookupThreads::default(),
             inbox,
             stages: stages::Stages::default(),
@@ -1385,6 +1400,10 @@ impl Doc {
             wall_clock_unknown: None,
             osc_capture: None,
             osc_capture_serial: 0,
+            midi_capture: None,
+            midi_capture_serial: 0,
+            active_list: None,
+            midi_reports: midi::MidiReports::default(),
         }
     }
 
@@ -1409,6 +1428,7 @@ impl Doc {
             show_mode: self.show_mode,
             live_fade_preview: self.model.engine().live_fade_preview(),
             osc_capture: self.osc_capture,
+            midi_capture: self.midi_capture,
         }
     }
 
@@ -1636,6 +1656,8 @@ fn request_name(r: &Request) -> &'static str {
         Request::SetShowMode { .. } => "set_show_mode",
         Request::SetLiveFadePreview { .. } => "set_live_fade_preview",
         Request::SetOscCapture { .. } => "set_osc_capture",
+        Request::SetMidiCapture { .. } => "set_midi_capture",
+        Request::ListMidiDevices => "list_midi_devices",
         Request::SetPatchMapping { .. } => "set_patch_mapping",
         Request::StorePatchMapping { .. } => "store_patch_mapping",
         Request::LogTail { .. } => "log_tail",
@@ -1669,6 +1691,14 @@ fn request_name(r: &Request) -> &'static str {
         Request::DropOut { .. } => "drop_out",
         #[cfg(feature = "test-support")]
         Request::SetDefaultDevice { .. } => "set_default_device",
+        #[cfg(feature = "test-support")]
+        Request::MidiPlug { .. } => "midi_plug",
+        #[cfg(feature = "test-support")]
+        Request::MidiUnplug { .. } => "midi_unplug",
+        #[cfg(feature = "test-support")]
+        Request::MidiPlay { .. } => "midi_play",
+        #[cfg(feature = "test-support")]
+        Request::MidiSent => "midi_sent",
     }
 }
 
@@ -1843,9 +1873,13 @@ mod tests {
 
     pub(super) fn memo_workspace(pre_wait: f64) -> Workspace {
         Workspace {
+            midi_patches: Vec::new(),
             id: openlab_core::WorkspaceId(uuid_zero()),
             name: String::new(),
             settings: openlab_core::WorkspaceSettings {
+                midi_controls: Default::default(),
+                log_midi_in: false,
+                log_midi_out: false,
                 min_go_interval: 0.0,
                 panic_duration: 1.0,
                 osc_access: openlab_core::OscAccess::default(),
@@ -1902,6 +1936,7 @@ mod tests {
                     post_wait: 0.0,
                     continue_mode: openlab_core::ContinueMode::DoNotContinue,
                     triggers: openlab_core::Triggers {
+                        midi: Default::default(),
                         hotkey: None,
                         hotkey_enabled: true,
                         wall_clock: Default::default(),

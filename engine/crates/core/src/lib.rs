@@ -20,6 +20,7 @@ mod history;
 mod limits;
 mod media_copy;
 mod media_path;
+mod midi;
 mod model;
 mod network;
 mod network_send;
@@ -52,8 +53,8 @@ pub use backup::*;
 pub use changes::*;
 pub use command::*;
 pub use command_model::{
-    HotkeyClash, NetworkPatchProperty, OscRightsTarget, PatchProperty, TransportKey,
-    WorkspaceSetting,
+    HotkeyClash, MidiPatchProperty, NetworkPatchProperty, OscRightsTarget, PatchProperty,
+    TransportKey, WorkspaceSetting,
 };
 pub use command_prepare::MediaPaths;
 pub use cue::*;
@@ -64,6 +65,7 @@ pub use fade_path::*;
 pub use history::*;
 pub use media_copy::*;
 pub use media_path::*;
+pub use midi::*;
 pub use model::*;
 pub use network::*;
 pub use network_send::*;

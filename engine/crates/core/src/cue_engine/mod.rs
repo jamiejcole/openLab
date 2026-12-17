@@ -713,6 +713,11 @@ impl CueEngine {
             }
             Input::PlayheadNext { list } => self.navigate(list, cx, Playhead::next),
             Input::PlayheadPrevious { list } => self.navigate(list, cx, Playhead::previous),
+            Input::PlayheadSequence { list, down } => {
+                if let Some(cue) = self.sequence_step(cx.ws, list, down) {
+                    self.set_playhead(list, cue, cx);
+                }
+            }
             Input::SetPlayhead { list, cue } => self.set_playhead(list, cue, cx),
             Input::SetPlayheadByNumber { list, number } => {
                 self.set_playhead_by_number(list, number, cx)
@@ -784,6 +789,7 @@ impl CueEngine {
             }
             Input::MediaSound { media } => self.media_sound(media, cx),
             Input::FontStatus { fonts } => self.font_status(fonts, cx),
+            Input::MidiOutputs { devices } => self.midi_outputs(devices, cx),
             Input::DeviceLost => self.device_lost(cx),
         }
     }

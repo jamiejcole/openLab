@@ -42,6 +42,7 @@ extension InspectorViewController {
             window.makeFirstResponder(nil)
         }
         endGestures()
+        endMidiCapture()
         shownCueList = id
         cueListRefusal = nil
         messageLabel.stringValue = ""

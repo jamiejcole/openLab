@@ -97,6 +97,7 @@ impl Control {
                     show_mode: false,
                     live_fade_preview: false,
                     osc_capture: None,
+                    midi_capture: None,
                 },
                 workspace: self.none.ws.clone(),
                 cue_states: Vec::new(),
@@ -165,6 +166,30 @@ impl Control {
     /// driver waits for zero).
     pub fn net_busy(&self) -> usize {
         self.docs.iter().map(|d| d.net.busy()).sum()
+    }
+
+    /// MIDI messages handed to the MIDI thread and not yet sent (tests wait for zero).
+    pub fn midi_busy(&self) -> usize {
+        self.eng.midi.busy()
+    }
+
+    /// The MIDI devices the MIDI thread last listed: inputs, then outputs (none listed yet:
+    /// `None`).
+    pub fn midi_listed(&self) -> Option<(Vec<String>, Vec<String>)> {
+        self.eng
+            .midi
+            .listed_outputs()
+            .map(|outputs| (self.eng.midi.inputs().to_vec(), outputs))
+    }
+
+    /// Whether received MIDI waits for the control loop's next turn.
+    pub fn midi_input_waiting(&self) -> bool {
+        self.midi_waiting()
+    }
+
+    /// The MIDI overrides on now.
+    pub fn midi_overrides(&self) -> openlab_core::MidiOverrides {
+        self.eng.midi.overrides
     }
 
     /// PB-10: whether the network output override is on (one flag for every doc).

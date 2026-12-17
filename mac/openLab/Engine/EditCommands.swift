@@ -19,11 +19,11 @@ enum CueProperty: Hashable, Sendable {
     case postWait(Double)
     case continueMode(String)
     case target(ModelID?)
-    /// `triggers { hotkey, hotkey_enabled, wall_clock }`; the hotkey is a show-file hotkey object
+    /// `triggers { hotkey, hotkey_enabled, wall_clock, midi }`; the hotkey is a show-file hotkey object
     /// (`KeyChord.hotkeyJSON`). With `enabled` false the key is kept but starts nothing. The triggers
-    /// are replaced whole: `wallClock` nil sends none, which is a new cue's (off), so an edit of the
-    /// hotkey passes the cue's own on (`InspectorEdit.setTriggers`).
-    case triggers(hotkey: JSONValue?, enabled: Bool, wallClock: JSONValue? = nil)
+    /// are replaced whole: `wallClock` or `midi` nil sends none, which is a new cue's (off), so an edit of
+    /// one trigger passes the cue's own others on (`InspectorEdit.setTriggers`).
+    case triggers(hotkey: JSONValue?, enabled: Bool, wallClock: JSONValue? = nil, midi: JSONValue? = nil)
     case secondTrigger(String)
     case secondTriggerOnRelease(Bool)
     /// "Fade and stop others": on, `scope` (`peers`, `list`, `all`) and the fade time in seconds
@@ -75,9 +75,10 @@ enum CueProperty: Hashable, Sendable {
         case .postWait(let v): return p("post_wait", .double(v))
         case .continueMode(let v): return p("continue_mode", .string(v))
         case .target(let v): return p("target", v.map { .string($0.raw) } ?? .null)
-        case .triggers(let hotkey, let enabled, let wallClock):
+        case .triggers(let hotkey, let enabled, let wallClock, let midi):
             var value: [String: JSONValue] = ["hotkey": hotkey ?? .null, "hotkey_enabled": .bool(enabled)]
             if let wallClock { value["wall_clock"] = wallClock }
+            if let midi { value["midi"] = midi }
             return p("triggers", .object(value))
         case .secondTrigger(let v): return p("second_trigger", .string(v))
         case .secondTriggerOnRelease(let v): return p("second_trigger_on_release", .bool(v))
@@ -142,6 +143,9 @@ enum WorkspaceSwitch: String, CaseIterable, Sendable {
     /// workspace's Network cues send (the Logs page's ticks; off until asked, as in QLab).
     case logOscIn = "log_osc_in"
     case logOscOut = "log_osc_out"
+    /// The same for MIDI arriving from input devices and sent by this workspace's MIDI cues.
+    case logMidiIn = "log_midi_in"
+    case logMidiOut = "log_midi_out"
     /// Whether the engine writes a recovery copy of the workspace after changes (the interval
     /// is an app preference).
     case autosave
@@ -153,7 +157,9 @@ enum WorkspaceSwitch: String, CaseIterable, Sendable {
     /// Active Cues lists the newest cue at the top (off: at the bottom, as the cues started).
     case activeCuesNewestTop = "active_cues_newest_top"
 
-    var fallback: Bool { ![.goNeedsKeyUp, .logOscIn, .logOscOut, .activeCuesNewestTop].contains(self) }
+    var fallback: Bool {
+        ![.goNeedsKeyUp, .logOscIn, .logOscOut, .logMidiIn, .logMidiOut, .activeCuesNewestTop].contains(self)
+    }
 
     /// The switch in `model`, or its default while the show has no word on it; nil without a show.
     func isOn(in model: WorkspaceModel?) -> Bool? {

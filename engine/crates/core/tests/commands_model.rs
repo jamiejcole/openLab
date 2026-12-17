@@ -3974,6 +3974,7 @@ fn a_new_invalid_transport_hotkey_is_refused_but_an_undo_may_restore_one() {
 #[test]
 fn undo_is_not_stuck_on_a_cue_trigger_warning_the_show_was_loaded_with() {
     let hotkey = |key: &str| Triggers {
+        midi: Default::default(),
         hotkey: Some(Hotkey {
             key: key.into(),
             modifiers: Modifiers::default(),
@@ -5501,6 +5502,7 @@ fn a_cue_template_refuses_what_a_cue_refuses() {
             .is_err()
     );
     let hotkey = Triggers {
+        midi: Default::default(),
         hotkey: Some(Hotkey {
             key: "a".into(),
             modifiers: Modifiers::default(),
