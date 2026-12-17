@@ -8,3 +8,5 @@ Q1312 | File > Close of the last workspace shows the launcher; closing the last 
 Q1313 | Redo is Ctrl-Shift-Z, as on the Mac, and Ctrl-Y, as Windows apps have it | assumed 2026-12-17
 Q1314 | The continue cell steps through the three modes at a click (the Mac app opens a menu of them); the key and the inspector's menu are the same on both | assumed 2026-12-17
 Q1315 | A workspace file opened from Explorer while the app runs opens in the running app, which comes to the front; a second app never runs beside it | assumed 2026-12-17
+Q1370 | In the Time & Loops picture the wheel with Ctrl (or a pinch) zooms about the pointer and the wheel alone pans, as Windows editors do; Shift-I and Shift-O set the start and end at the insertion point and M adds a slice there, while the picture has focus | assumed 2026-12-17
+Q1371 | Before a cue's file length is known (no file, or not yet read) a typed start is kept to before the end trim only; a start past the file's end then shows as the cue's problem, as any start beyond a replaced file does | assumed 2026-12-17
