@@ -12,7 +12,10 @@ File shapes: `docs/file-format.md` (§4.10 MIDI patches, `settings.midi_controls
 
 ## Must not break
 - MIDI never blocks the control thread. Device listing, opening, receiving and sending run on the MIDI thread (`openlab-midi`, `control/midi/io.rs`); midir's own input callbacks only parse and queue. The control thread only `try_send`s.
-- Everything is bounded: at most 512 received packets wait for the control thread (`MAX_MIDI_WAITING`, a ticket per packet; more are dropped and counted, logged at most once a second), 64 events read from one packet, 64 devices a list, 1024 sends waiting (`MAX_SENDS_WAITING`; more fail as a `midi_send_failed` notice). Garbage bytes never panic (`parse_midi` is total: running status, real-time bytes inside messages, cut-off and over-long SysEx all handled).
+- Everything is bounded.
+  - Input: at most 512 received packets wait for the control thread in their own queue (`MAX_MIDI_WAITING`; more are dropped and counted, logged at most once a second) with one inbox wake while any wait, and a turn of the control loop acts on at most 64 messages (`MIDI_EVENTS_PER_TURN`; the rest at the next tick),
+  - 64 events read from one packet, 64 devices a list, 1024 sends waiting (`MAX_SENDS_WAITING`; more fail as a `midi_send_failed` notice).
+  - Garbage bytes never panic (`parse_midi` is total: running status, real-time bytes inside messages, cut-off and over-long SysEx all handled).
 - A device that leaves breaks only the MIDI cues on its patch (`midi_device_missing`, the device named), never anything else; the show goes on. Its return clears the mark at the next list (every second). An input that returns is reopened by the MIDI thread; nothing in the workspace changes.
 - A failed send is a warning (`midi_send_failed`, paced per cue), never a broken cue: the cue completes as if it had sent, as a Network cue does.
 - An override is engine memory only (never saved, not an edit, no dirty mark); it holds a kind of input or output back, and an overridden cue still runs and completes.

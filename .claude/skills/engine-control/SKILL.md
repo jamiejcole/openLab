@@ -57,7 +57,7 @@ While a waveform read runs the reader sends `Inbox::WaveformPartial`; `Waveforms
 - Requests: `snapshot` answers `snapshot` then `result`; `list_devices` answers from the last list read (no device call); `relink` and document requests see `persistence`/`media-files`.
 - `Inbox::Shutdown` or `goodbye { shutdown: true }` ends the loop, which hard-stops the show (two Panics).
 - `Inbox::Trigger { source, detail }` precedes each client/OSC transport action; the loop logs at most 5 per source per 10 s and summarises the rest.
-- `Inbox::Midi(MidiNews)` is the MIDI thread's: device lists, received messages (each held by a ticket so at most 512 wait), failed sends. `Action::SendMidi` goes to it with `try_send`. Skill `midi`.
+- `Inbox::Midi(MidiNews)` is the MIDI thread's: device lists, failed sends, and one `Input` wake while received packets wait in their own bounded queue (512). A turn (that wake, then each tick while any wait) acts on at most 64 received messages, so a flood never holds back the tick. `Action::SendMidi` goes to it with `try_send`. Skill `midi`.
 
 ## Model changes
 - A doc's workspace and cue engine live in `DocModel` (`control/model.rs`) with private fields. The workspace is written only through `DocModel::edit()`, a guard whose drop calls `engine.model_changed()`; `touched(footprint)` / `ended(footprint, result)` end it with `model_changed_cues(footprint)` instead.

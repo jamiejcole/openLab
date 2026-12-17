@@ -24,7 +24,8 @@ use super::{Control, DocCx, Engine, notice};
 use crate::diag::health::Throttle;
 
 pub use io::{
-    MAX_EVENTS_PER_PACKET, MAX_MIDI_DEVICES, MAX_MIDI_WAITING, MAX_SENDS_WAITING, MidiIo, MidiNews,
+    MAX_EVENTS_PER_PACKET, MAX_MIDI_DEVICES, MAX_MIDI_WAITING, MAX_SENDS_WAITING,
+    MIDI_EVENTS_PER_TURN, MidiIo, MidiNews, Packet,
 };
 #[cfg(feature = "test-support")]
 pub use virtual_midi::VirtualMidi;
@@ -136,15 +137,7 @@ impl Control {
     pub(super) fn midi_news(&mut self, news: MidiNews) {
         match news {
             MidiNews::Devices { inputs, outputs } => self.midi_devices(inputs, outputs),
-            MidiNews::Input {
-                device,
-                events,
-                skipped,
-                ticket,
-            } => {
-                self.midi_input(&device, &events, skipped);
-                drop(ticket);
-            }
+            MidiNews::Input => self.midi_input(),
             MidiNews::SendFailed {
                 doc,
                 cue,
@@ -203,10 +196,13 @@ impl Control {
         self.eng.outputs.pump();
     }
 
-    /// Messages from an input device, for every open workspace.
-    fn midi_input(&mut self, device: &str, events: &[MidiEvent], skipped: usize) {
+    /// One turn's received messages, for every open workspace (a wake, and each tick while
+    /// some wait), and the count of those dropped.
+    pub(super) fn midi_input(&mut self) {
+        let packets = self.eng.midi.io.take_input();
+        let skipped: u64 = packets.iter().map(|p| p.skipped as u64).sum();
         let dropped = self.eng.midi.io.dropped();
-        let lost = dropped.saturating_sub(self.eng.midi.dropped_seen) + skipped as u64;
+        let lost = dropped.saturating_sub(self.eng.midi.dropped_seen) + skipped;
         self.eng.midi.dropped_seen = dropped;
         let now_ms = self.eng.config.clock.now_ms();
         if let Some(n) = self.eng.midi.drops.hit(now_ms, lost) {
@@ -215,10 +211,19 @@ impl Control {
                 format!("{n} MIDI message(s) dropped: input arrives faster than the show takes it"),
             );
         }
-        for event in events {
-            self.each_doc(|cx| cx.midi_event(device, event));
+        for packet in &packets {
+            for event in &packet.events {
+                self.each_doc(|cx| cx.midi_event(&packet.device, event));
+            }
         }
-        self.eng.outputs.pump();
+        if !packets.is_empty() {
+            self.eng.outputs.pump();
+        }
+    }
+
+    /// Whether received MIDI waits for a turn.
+    pub(super) fn midi_waiting(&self) -> bool {
+        self.eng.midi.io.input_waiting()
     }
 }
 

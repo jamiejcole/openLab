@@ -182,6 +182,11 @@ impl Control {
             .map(|outputs| (self.eng.midi.inputs().to_vec(), outputs))
     }
 
+    /// Whether received MIDI waits for the control loop's next turn.
+    pub fn midi_input_waiting(&self) -> bool {
+        self.midi_waiting()
+    }
+
     /// The MIDI overrides on now.
     pub fn midi_overrides(&self) -> openlab_core::MidiOverrides {
         self.eng.midi.overrides

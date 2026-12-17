@@ -16,7 +16,10 @@ use openlab_core::{
     MidiControls, MidiCue, MidiMessageType, MidiOverrides, MidiPatch, MidiPatchId, MidiTrigger,
     MscCommand, OscControlAction, TriggerChannel, VoiceMessage, Workspace,
 };
-use openlab_engine::control::midi::{MAX_MIDI_WAITING, MidiConfig, VirtualMidi};
+use openlab_engine::control::Inbox;
+use openlab_engine::control::midi::{
+    MAX_MIDI_WAITING, MIDI_EVENTS_PER_TURN, MidiConfig, MidiNews, VirtualMidi,
+};
 use openlab_engine::control::offline::OfflineShow;
 use uuid::Uuid;
 
@@ -592,11 +595,22 @@ fn a_flood_of_midi_input_is_cut_off_counted_and_the_show_goes_on() {
     s.tick();
     assert!(log(&s).iter().any(|e| e.level == LogLevel::Warn
         && e.message.contains("MIDI message(s) dropped")));
-    // Room again: the trigger fires.
+    // One turn takes a bounded share, so the tick that runs the show comes between turns; the
+    // backlog is worked off over the next ticks and the trigger behind it still fires.
+    for _ in 0..MAX_MIDI_WAITING {
+        midi.receive("Keys", &[0x90, 9, 9]);
+    }
+    s.deliver(Inbox::Midi(MidiNews::Input));
+    assert!(s.control().midi_input_waiting(), "one turn takes a bounded share");
     play(&mut s, &midi, &[0x90, 1, 127]);
-    assert!(
-        log(&s)
+    let started = |s: &OfflineShow| {
+        log(s)
             .iter()
             .any(|e| e.kind == LogKind::CueStart && e.cue == Some(id(2)))
-    );
+    };
+    for _ in 0..MAX_MIDI_WAITING / MIDI_EVENTS_PER_TURN {
+        s.tick();
+    }
+    assert!(started(&s));
+    assert!(!s.control().midi_input_waiting());
 }
