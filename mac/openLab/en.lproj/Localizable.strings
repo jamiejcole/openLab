@@ -346,6 +346,7 @@
 "paste.category.basics" = "Basics";
 "paste.category.triggers" = "Triggers";
 "paste.category.io" = "Output";
+"paste.category.timeLoops" = "Timing & Loops";
 "paste.category.levels" = "Levels";
 "paste.category.geometry" = "Video geometry";
 "paste.category.text" = "Text";
@@ -373,6 +374,8 @@
 "paste.property.wallClock" = "Time-of-day trigger";
 "paste.property.outputPatch" = "Output patch";
 "paste.property.stage" = "Stage";
+"paste.property.rate" = "Playback rate";
+"paste.property.preservePitch" = "Keep pitch";
 "paste.property.levels" = "Main, output and routing levels";
 "paste.property.videoGeometry" = "Placement, size, turn, crop and opacity";
 "paste.property.textStyle" = "Text, font, colours, alignment, width and line spacing";
@@ -1343,6 +1346,7 @@
 /* A Text cue's Text and Video FX tabs (CT-05) */
 "inspector.tab.text" = "Text";
 "inspector.tab.videoFx" = "Video FX";
+"inspector.tab.audioFx" = "Audio FX";
 /* A Timecode cue's Settings tab (CT-33) */
 "inspector.tab.timecode" = "Settings";
 "inspector.timecode.type" = "Type:";
@@ -1367,6 +1371,7 @@
 "inspector.timecode.endBeforeStart" = "The end time cannot come before the start time.";
 "inspector.timecode.refused" = "The timecode setting was not accepted.";
 "inspector.videoFx.none" = "There are no video effects to set yet.";
+"inspector.audioFx.none" = "There are no sound effects to fade.";
 "inspector.text.editor" = "Text";
 "inspector.text.font" = "Font, size and style";
 "inspector.text.fontMissing" = "%@ is not installed; shown in another font";
@@ -1522,6 +1527,8 @@
 "fade.duration" = "Duration";
 "fade.curve" = "Curve";
 "fade.stopTarget" = "Stop target when done";
+"fade.rate" = "Change rate to:";
+"fade.rate.label" = "Rate to fade to";
 "fade.curve.s_curve" = "S-curve";
 "fade.curve.linear" = "Linear";
 "fade.curve.equal_power" = "Equal power";
@@ -1568,6 +1575,11 @@
 "timeLoops.fades" = "Built-in fades";
 "timeLoops.fadeLock" = "Keep Fades to Start and End";
 "timeLoops.holdAtEnd" = "Keep last frame";
+"timeLoops.rate" = "Rate:";
+"timeLoops.rate.label" = "Playback rate";
+"timeLoops.preservePitch" = "Keep pitch";
+"timeLoops.preservePitch.tip" = "Keep the sound at its own pitch when the rate is not 1";
+"timeLoops.invalid.rate" = "Enter a rate above 0: from 0.03 (slowest) to 33 (fastest); 1 plays the file as it is.";
 "timeLoops.fadeIn" = "Fade in";
 "timeLoops.fadeOut" = "Fade out";
 "timeLoops.still" = "A still image has no timeline";
