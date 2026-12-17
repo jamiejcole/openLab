@@ -533,6 +533,46 @@ fn copy_media_says_why_a_never_saved_workspace_cannot() {
 }
 
 #[test]
+fn copy_media_brings_a_file_from_outside_the_show_folder_in_and_points_the_cue_at_it() {
+    let mut s = Screen::workspace();
+    let outside = s.dir.path().join("elsewhere");
+    std::fs::create_dir(&outside).unwrap();
+    let file = outside.join("storm.wav");
+    wav(&file, 2.0);
+    s.drop_files(&[file.clone()]);
+    s.until("the length", |s| s.store().durations.len() == 1);
+    let media = |s: &Screen| {
+        let cue = &s.store().workspace().cue_lists[0].cues[0];
+        cue.kind.media().expect("an audio cue's file").clone()
+    };
+    assert!(std::path::Path::new(media(&s).as_str()).is_absolute());
+
+    // Saved into a folder of its own, the file is outside it.
+    let show = s.dir.path().join("show");
+    std::fs::create_dir(&show).unwrap();
+    s.picks.borrow_mut().push_back(show.join("show.openlab"));
+    s.key(CTRL | Modifiers::SHIFT, Key::S);
+    s.until("the save", |s| s.store().document.path.is_some());
+
+    s.menu(words::MENU_TOOLS, strings::action(Action::CopyMedia));
+    s.until("the report", |s| {
+        s.store().copied.as_ref().is_some_and(|r| r.copied == 1)
+    });
+    assert!(s.shows(&words::copy_report(1, 0, 0)));
+    assert!(s.window().settings.problem.is_none());
+    // The cue now names a file inside the folder, whose bytes are the original's.
+    let now = media(&s);
+    assert!(!std::path::Path::new(now.as_str()).is_absolute(), "{now:?}");
+    let inside = show.join(now.as_str());
+    assert!(inside.starts_with(&show) && inside.is_file(), "{inside:?}");
+    assert_eq!(
+        std::fs::read(&inside).unwrap(),
+        std::fs::read(&file).unwrap()
+    );
+    assert!(file.is_file(), "the original stays where it was");
+}
+
+#[test]
 fn find_steps_through_the_cues_that_hold_the_text_and_selects_them_all() {
     let mut s = Screen::workspace();
     let files: Vec<PathBuf> = ["rain", "thunder", "more rain"]
