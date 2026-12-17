@@ -211,24 +211,47 @@ impl Board<'_> {
         let (low, high) = (self.limits.min_db, self.limits.max_db);
         let span = (high - low).max(1.0);
         let inner = track.shrink2(vec2(0.0, 6.0));
-        if let Some(pointer) = response.interact_pointer_pos()
-            && (response.drag_started() || response.dragged() || response.clicked())
-        {
-            let up = f64::from((inner.bottom() - pointer.y) / inner.height().max(1.0));
-            let db = if up <= 0.0 {
+        let per_point = span / f64::from(inner.height().max(1.0));
+        let start = id.with("start");
+        let round = |db: f64| {
+            if db <= low {
                 SILENCE_DB
             } else {
-                (low + up.min(1.0) * span) * 10.0
-            };
-            let db = if db <= SILENCE_DB {
-                db
-            } else {
-                db.round() / 10.0
-            };
-            let first = response.drag_started() || response.clicked();
-            if value != Some(Some(db)) || first {
-                events.push(Event::Set { slot, db, first });
+                (db.min(high) * 10.0).round() / 10.0
             }
+        };
+        if let Some(pointer) = response.interact_pointer_pos() {
+            if response.clicked() {
+                // A click puts the level where it was clicked.
+                let up = f64::from(inner.bottom() - pointer.y) * per_point;
+                let db = round(low + up);
+                events.push(Event::Set {
+                    slot,
+                    db,
+                    first: true,
+                });
+            } else if response.drag_started() {
+                let from = value.flatten().unwrap_or(SILENCE_DB).max(low);
+                ui.data_mut(|d| d.insert_temp(start, (from, pointer.y)));
+            } else if response.dragged()
+                && let Some((from, y)) = ui.data(|d| d.get_temp::<(f64, f32)>(start))
+            {
+                // A drag moves it from where it was, as far as the pointer goes.
+                let db = round(from + f64::from(y - pointer.y) * per_point);
+                let first = ui
+                    .data(|d| d.get_temp::<bool>(start.with("moved")))
+                    .is_none();
+                if first || value != Some(Some(db)) {
+                    ui.data_mut(|d| d.insert_temp(start.with("moved"), true));
+                    events.push(Event::Set { slot, db, first });
+                }
+            }
+        }
+        if response.drag_stopped() {
+            ui.data_mut(|d| {
+                d.remove::<(f64, f32)>(start);
+                d.remove::<bool>(start.with("moved"));
+            });
         }
         let painter = ui.painter();
         let groove = Rect::from_center_size(track.center(), vec2(4.0, inner.height()));
@@ -257,6 +280,12 @@ impl Board<'_> {
                 .map(|g| levels::gang_letter(g).to_string())
                 .unwrap_or_default(),
             (true, _) => String::new(),
+            // A route that is not there is left empty.
+            (false, Slot::Cross(..)) if !self.shown.iter().any(Levels::is_fade) => value
+                .flatten()
+                .filter(|db| *db > SILENCE_DB)
+                .map(levels::text)
+                .unwrap_or_default(),
             (false, _) => value.flatten().map(levels::text).unwrap_or_default(),
         };
         response.widget_info(|| {
@@ -312,7 +341,8 @@ impl Board<'_> {
         }
         let pending = self.id.with("pending click");
         let now = ui.input(|i| i.time);
-        if response.double_clicked() {
+        // A click just before, even elsewhere, makes the second of two a third.
+        if response.double_clicked() || response.triple_clicked() {
             ui.data_mut(|d| d.remove::<(Slot, f64)>(pending));
             events.push(Event::Type(slot));
             return;

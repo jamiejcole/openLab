@@ -249,3 +249,123 @@ fn an_edit_with_several_cues_selected_is_made_to_each_and_undone_at_once() {
         ("Both", "Both")
     );
 }
+
+/// An Audio cue of a 2-second stereo file, selected.
+fn audio_cue(s: &mut Screen) {
+    let file = s.dir.path().join("tone.wav");
+    common::wav(&file, 2.0);
+    s.drop_files(&[file]);
+    s.until("its length", |s| !s.store().durations.is_empty());
+    let first = s.row_names()[0].clone();
+    let at = s.row(&first).center();
+    s.click_at(at, PLAIN);
+}
+
+fn levels(s: &Screen) -> openlab_core::CueLevels {
+    cue(s).kind.levels().cloned().expect("a cue with levels")
+}
+
+/// Types in a level's box.
+fn type_level(s: &mut Screen, name: &str, text: &str) {
+    let at = widget(s, Role::SpinButton, name).center();
+    s.double_click_at(at);
+    s.key(CONTROL, Key::A);
+    s.type_text(text);
+    s.key(PLAIN, Key::Enter);
+    s.settle();
+}
+
+fn level_box(s: &Screen, name: &str) -> String {
+    let node = s.h.get_by_role_and_label(Role::SpinButton, name);
+    node.accesskit_node().value().unwrap_or_default().to_owned()
+}
+
+#[test]
+fn an_audio_cues_levels_are_typed_ganged_dragged_and_undone() {
+    let mut s = Screen::workspace();
+    audio_cue(&mut s);
+    press(&mut s, Role::Button, "Levels");
+    assert_eq!(level_box(&s, "Main level"), "0.0");
+    // A number with no sign is below 0 dB.
+    type_level(&mut s, "Output 1 level", "6");
+    assert_eq!(levels(&s).outputs[0].db, -6.0);
+    assert_eq!(level_box(&s, "Output 1 level"), "-6.0");
+    type_level(&mut s, "Channel 2 to output 1", "+3");
+    assert!(
+        levels(&s)
+            .crosspoints
+            .iter()
+            .any(|c| (c.input, c.output, c.db) == (1, 0, 3.0))
+    );
+
+    press(&mut s, Role::Button, "Gangs");
+    type_level(&mut s, "Output 1 level", "a");
+    type_level(&mut s, "Output 2 level", "A");
+    assert_eq!(levels(&s).gangs, [vec![0, 1]]);
+    assert_eq!(level_box(&s, "Output 2 level"), "A");
+    press(&mut s, Role::Button, "Gangs");
+
+    // A drag on a fader is one undo step, and moves its gang by as much.
+    let fader = widget(&s, Role::Slider, "Output 2 level fader");
+    let from = fader.center();
+    s.drag(from, from + egui::vec2(0.0, 30.0));
+    let moved = levels(&s);
+    let fall = moved.outputs[1].db;
+    assert!(fall < 0.0, "{fall}");
+    assert!(
+        (moved.outputs[0].db - (-6.0 + fall)).abs() < 1e-9,
+        "{moved:?}"
+    );
+    undo(&mut s);
+    assert_eq!(level_box(&s, "Output 2 level"), "0.0");
+    assert_eq!(level_box(&s, "Output 1 level"), "-6.0");
+
+    press(&mut s, Role::Button, "Set All Silent");
+    assert_eq!(level_box(&s, "Main level"), "-inf");
+    press(&mut s, Role::Button, "Set Default Levels");
+    assert_eq!(level_box(&s, "Channel 2 to output 2"), "0.0");
+    assert_eq!(level_box(&s, "Channel 2 to output 1"), "");
+}
+
+#[test]
+fn a_cues_trim_is_typed_within_the_highest_level() {
+    let mut s = Screen::workspace();
+    audio_cue(&mut s);
+    press(&mut s, Role::Button, "Trim");
+    type_level(&mut s, "Main level", "+4");
+    assert_eq!(levels(&s).trim_db, 4.0);
+    type_level(&mut s, "Output 2 level", "+40");
+    assert!(s.shows("A trim cannot be above"));
+    assert_eq!(level_box(&s, "Output 2 level"), "0.0");
+    undo(&mut s);
+    assert_eq!(level_box(&s, "Main level"), "0.0");
+}
+
+#[test]
+fn a_fade_takes_its_targets_levels_and_a_click_turns_one_off() {
+    let mut s = Screen::workspace();
+    audio_cue(&mut s);
+    press(&mut s, Role::Button, "Levels");
+    type_level(&mut s, "Main level", "10");
+    press(&mut s, Role::Button, "Fade");
+    s.settle();
+    press(&mut s, Role::Button, "Levels");
+    // A new Fade aims at the cue selected before it.
+    let fade = |s: &Screen| match &cue(s).kind {
+        CueKind::Fade { levels, .. } => levels.clone(),
+        _ => panic!("not a fade"),
+    };
+    assert_eq!(level_box(&s, "Main level"), "");
+    press(&mut s, Role::Button, "Take Levels from Target");
+    assert_eq!(fade(&s).master_db, Some(-10.0));
+    assert_eq!(level_box(&s, "Channel 1 to output 1"), "0.0");
+    // One click, and no second: the Fade leaves that level alone.
+    let at = widget(&s, Role::SpinButton, "Channel 1 to output 1").center();
+    s.click_at(at, PLAIN);
+    s.until("the click to count", |s| fade(s).crosspoints.len() == 1);
+    assert_eq!(level_box(&s, "Channel 1 to output 1"), "");
+    undo(&mut s);
+    assert_eq!(fade(&s).crosspoints.len(), 2);
+    undo(&mut s);
+    assert_eq!(fade(&s).master_db, None);
+}

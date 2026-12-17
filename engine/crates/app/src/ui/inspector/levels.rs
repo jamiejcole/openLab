@@ -310,6 +310,11 @@ fn field(
                 .gang(o)
                 .map(|g| levels::gang_letter(g).to_string())
                 .unwrap_or_default(),
+            (_, Slot::Cross(..)) if !levels.is_fade() => levels
+                .db(slot)
+                .filter(|db| *db > SILENCE_DB)
+                .map(levels::text)
+                .unwrap_or_default(),
             _ => levels.db(slot).map(levels::text).unwrap_or_default(),
         }
     };
