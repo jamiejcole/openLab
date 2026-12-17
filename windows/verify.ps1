@@ -9,7 +9,7 @@ Checks a staged openLab for Windows folder before it is packaged (build.ps1 runs
 The three programs are there and are release builds: no test-only code (the virtual audio device,
 the test requests, test displays), and the engine and stage host refuse the test-only options. Each
 carries the release's version and the manifest; the app has its icon. None needs a runtime a clean
-Windows 10 lacks (no Visual C++ or universal C runtime DLL). The licence and the third-party notices
+Windows 10 lacks: every DLL it imports is on a list of system ones. The licence and the third-party notices
 are there, and the notices name every crate the programs link.
 #>
 param(
@@ -104,7 +104,14 @@ foreach ($p in $programs) {
 }
 if (-not [OpenLabResources]::Has($app, 14, 1)) { Bad "$app has no icon" }
 
-# What each program loads: only DLLs every Windows 10 has, never a C runtime to install.
+# What each program loads: only DLLs every Windows 10 has, never a C runtime to install. The list is
+# what the release programs import now; a new import fails here until it is checked and added.
+$systemDlls = @(
+    "advapi32.dll", "api-ms-win-core-synch-l1-2-0.dll", "api-ms-win-core-winrt-error-l1-1-0.dll",
+    "bcryptprimitives.dll", "combase.dll", "dwmapi.dll", "dxgi.dll", "gdi32.dll", "imm32.dll",
+    "kernel32.dll", "mmdevapi.dll", "ntdll.dll", "ole32.dll", "oleaut32.dll", "opengl32.dll",
+    "setupapi.dll", "shell32.dll", "uiautomationcore.dll", "user32.dll", "uxtheme.dll", "ws2_32.dll"
+)
 $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
 $dumpbin = $null
 if (Test-Path $vswhere) {
@@ -116,8 +123,10 @@ if (-not $dumpbin) {
     foreach ($p in $programs) {
         $deps = & $dumpbin /nologo /dependents $p | Where-Object { $_ -match '^\s+\S+\.dll\s*$' } | ForEach-Object { $_.Trim() }
         Write-Host "verify: $(Split-Path -Leaf $p) loads: $($deps -join ', ')"
+        if ($deps.Count -eq 0) { Bad "dumpbin listed no DLLs for $p" }
         foreach ($d in $deps) {
-            if ($d -match '^(vcruntime|msvcp|msvcr|ucrtbase|api-ms-win-crt-)') { Bad "$p needs the C runtime DLL $d" }
+            # -notcontains compares without case, as Windows names DLLs.
+            if ($systemDlls -notcontains $d) { Bad "$p loads $d, which is not a DLL every Windows 10 has" }
         }
     }
 }
