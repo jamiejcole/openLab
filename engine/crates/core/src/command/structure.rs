@@ -3,6 +3,7 @@
 //! Cue tree structure commands (ED-03, ED-05): add and paste, `RemoveCue`, `MoveCue` and
 //! `ReparentCue`, and the positions they name. Same rules as every command (see `command.rs`).
 
+use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
 
 use crate::cue::{Cue, CueKind};
@@ -122,8 +123,9 @@ struct Held {
     at: Position,
     dest: Container,
     /// The numeric neighbours of `at` before the run: the cues after it stay after the run.
-    before: Option<f64>,
-    after: Option<f64>,
+    /// Looked up by the first add that asks for a number, as it may walk the whole list (an
+    /// undo or a paste never asks).
+    around: OnceCell<(Option<f64>, Option<f64>)>,
     cues: Vec<Cue>,
     /// The adds whose cues are held back.
     steps: usize,
@@ -150,7 +152,10 @@ impl Run {
     /// `at` continues the run (otherwise the run must have been flushed).
     pub(super) fn neighbours(&self, ws: &Workspace, at: &Position) -> (Option<f64>, Option<f64>) {
         match &self.held {
-            Some(h) if self.continues_at(at) => (last_numbered(&h.cues).or(h.before), h.after),
+            Some(h) if self.continues_at(at) => {
+                let &(before, after) = h.around.get_or_init(|| neighbours(ws, &h.at));
+                (last_numbered(&h.cues).or(before), after)
+            }
             _ => neighbours(ws, at),
         }
     }
@@ -213,12 +218,10 @@ pub(super) fn insert(
         return Err(CommandError::NestingTooDeep);
     }
     let fresh = check_new_cues(ws, &cues, depth, restoring, taken)?;
-    let (before, after) = neighbours(ws, at);
     run.held = Some(Held {
         at: at.clone(),
         dest,
-        before,
-        after,
+        around: OnceCell::new(),
         cues,
         steps: 1,
     });

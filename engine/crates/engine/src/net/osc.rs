@@ -95,6 +95,8 @@ const MAX_TCP_PENDING_BYTES: usize = 4 * 1024 * 1024;
 const MAX_TCP_PENDING_TOTAL: usize = 64 * 1024 * 1024;
 /// Bytes read from a TCP connection at a time.
 const READ_CHUNK: usize = 4096;
+/// Reads thrown away when a TCP connection is closed (4 MiB at most).
+const CLOSE_READS: usize = 1024;
 
 /// Where and how the OSC server listens. The defaults are QLab's ports on every interface;
 /// tests use port 0 and the loopback address.
@@ -1025,6 +1027,15 @@ async fn tcp_connection(
     // The actor drops the queue's sender on `TcpClosed`, which ends the writer once what it
     // was given is written.
     let _ = timeout(write_timeout, writer).await;
+    // The end is said, and what came after the last read is thrown away, before the socket is
+    // dropped: on macOS a socket closed with unread input in it can leave the peer with a
+    // connection that looks open until it next writes. Bounded, as a peer may go on sending.
+    let _ = socket2::SockRef::from(&*stream).shutdown(std::net::Shutdown::Write);
+    for _ in 0..CLOSE_READS {
+        if !matches!(stream.try_read(&mut buf), Ok(n) if n > 0) {
+            break;
+        }
+    }
 }
 
 async fn tcp_writer(
@@ -1779,13 +1790,12 @@ impl Actor {
                 Event::TcpOpen { .. } | Event::TcpClosed { .. } => 0,
             };
             if matches!(peer, Peer::Tcp { .. }) && bytes > 0 {
-                let held: usize = self
-                    .held_input
-                    .iter()
-                    .filter(|h| h.peer == peer)
-                    .map(|h| h.bytes)
-                    .sum();
-                if held > 0 && held.saturating_add(bytes) > MAX_HELD_BYTES_PER_PEER {
+                let mut held = self.held_input.iter().filter(|h| h.peer == peer);
+                // The first item is left out: it may be one whole frame larger than the cap.
+                if held.next().is_some()
+                    && held.fold(bytes, |sum, h| sum.saturating_add(h.bytes))
+                        > MAX_HELD_BYTES_PER_PEER
+                {
                     self.listener.inputs_dropped += 1;
                     self.cut_off(peer);
                     self.publish();
@@ -1818,7 +1828,7 @@ impl Actor {
         let _ = self.inbox.send(Inbox::Log {
             level: LogLevel::Warn,
             message: format!(
-                "OSC server closed a TCP connection from {ip}: it sent more than {} KiB while a workspace was opening, and the rest was dropped",
+                "OSC server closed a TCP connection from {ip}: it sent more than {} KiB while a workspace's state was being read, and the rest was dropped",
                 MAX_HELD_BYTES_PER_PEER / 1024
             ),
         });
