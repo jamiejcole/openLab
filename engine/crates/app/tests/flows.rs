@@ -645,3 +645,62 @@ fn active_cues_warnings_the_log_and_the_lists_are_shown() {
     s.settle();
     assert!(!s.shows(strings::LOG_EMPTY));
 }
+
+/// Runs a self-check beside the app until it ends, device time moving on as a device's would.
+/// The harness takes the window's picture the check asks for, as the system does.
+fn self_check(s: &mut Screen, folder: &std::path::Path) -> Result<String, String> {
+    use openlab_app::ui::self_check::{Outcome, SelfCheck};
+    let outcome: Outcome = std::sync::Arc::default();
+    let mut check = SelfCheck::new(folder.to_owned(), outcome);
+    s.until("the self-check ends", |s| {
+        let ctx = s.h.ctx.clone();
+        check.step(s.h.state_mut(), &ctx);
+        s.frame();
+        if s.h.state().client.is_connected() && !s.h.state().has_ended() {
+            s.advance(0.1);
+        }
+        check.outcome().is_some()
+    });
+    check.outcome().unwrap()
+}
+
+#[test]
+fn the_installed_app_checks_itself_makes_a_workspace_plays_a_sound_pictures_its_window_and_quits() {
+    use openlab_app::ui::self_check::{PICTURE, REPORT, SCREEN, SOUND, WORKSPACE};
+    let mut s = Screen::new();
+    let folder = s.dir.path().join("check ünï");
+    std::fs::create_dir(&folder).unwrap();
+    // The screen's picture is taken: the window need not wait for it.
+    std::fs::write(folder.join(SCREEN), b"").unwrap();
+    // What the self-check's own dialogs answer (`self_check::picker`).
+    s.picks.borrow_mut().push_back(folder.join(WORKSPACE));
+
+    let seen = self_check(&mut s, &folder).unwrap();
+    assert!(seen.starts_with("played"), "{seen}");
+    s.until("the app has ended", |s| s.h.state().has_ended());
+    assert!(folder.join(SOUND).is_file());
+    assert!(folder.join(WORKSPACE).is_file(), "it was saved");
+    let report = std::fs::read_to_string(folder.join(REPORT)).unwrap();
+    assert!(report.starts_with("PASS played"), "{report}");
+    let picture = png::Decoder::new(std::io::BufReader::new(
+        std::fs::File::open(folder.join(PICTURE)).unwrap(),
+    ))
+    .read_info()
+    .unwrap();
+    assert_eq!((picture.info().width, picture.info().height), (1280, 800));
+}
+
+#[test]
+fn a_question_fails_the_self_check_and_ends_the_app() {
+    use openlab_app::ui::self_check::REPORT;
+    let mut s = Screen::new();
+    let folder = s.dir.path().join("check");
+    std::fs::create_dir(&folder).unwrap();
+    // A workspace that is not there: its failure is a question, which no self-check expects.
+    s.hand_over(vec![s.dir.path().join("gone.openlab")]);
+    let why = self_check(&mut s, &folder).unwrap_err();
+    assert!(why.contains("question"), "{why}");
+    assert!(s.h.state().has_ended());
+    let report = std::fs::read_to_string(folder.join(REPORT)).unwrap();
+    assert!(report.starts_with("FAIL a question was asked"), "{report}");
+}

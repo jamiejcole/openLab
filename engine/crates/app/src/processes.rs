@@ -62,22 +62,34 @@ pub struct EngineLaunch {
 
 impl EngineLaunch {
     /// The shipping engine: the program beside this one, in the user's application folder.
-    /// `None` when the system names neither.
+    /// On Windows it is told this program, to start it again if it ends without a goodbye
+    /// while the engine plays on. `None` when the system names neither.
     pub fn system() -> Option<Self> {
         let name = format!("openlab-engine{}", std::env::consts::EXE_SUFFIX);
-        let beside = std::env::current_exe()
-            .ok()
+        let exe = std::env::current_exe().ok();
+        let beside = exe
+            .as_ref()
             .and_then(|exe| exe.parent().map(|dir| dir.join(&name)));
         Some(Self {
             program: beside?,
             app_support: dirs::data_dir()?,
-            arguments: Vec::new(),
+            arguments: relaunch_arguments(exe.as_deref()),
             ends_with_app: false,
         })
     }
 
     pub fn info_path(&self) -> PathBuf {
         self.app_support.join("openLab").join("engine.json")
+    }
+}
+
+/// `--relaunch-app` and this program, on Windows. Elsewhere none: on macOS the app named by its
+/// bundle is the Swift app's, and this one is only developed there. A path the engine could
+/// not take whole (not Unicode) is left out, so the engine still starts.
+fn relaunch_arguments(exe: Option<&Path>) -> Vec<String> {
+    match exe.and_then(Path::to_str) {
+        Some(exe) if cfg!(windows) => vec!["--relaunch-app".to_owned(), exe.to_owned()],
+        _ => Vec::new(),
     }
 }
 
@@ -211,6 +223,24 @@ fn is_locked(path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// On Windows the shipping engine is told to start this very program again after a crash;
+    /// elsewhere it is told nothing.
+    #[test]
+    fn the_shipping_engine_relaunches_this_program_on_windows() {
+        let launch = EngineLaunch::system().unwrap();
+        let exe = std::env::current_exe().unwrap();
+        if cfg!(windows) {
+            assert_eq!(launch.arguments, ["--relaunch-app", exe.to_str().unwrap()]);
+        } else {
+            assert!(launch.arguments.is_empty(), "{:?}", launch.arguments);
+        }
+        assert!(
+            launch
+                .program
+                .ends_with(format!("openlab-engine{}", std::env::consts::EXE_SUFFIX))
+        );
+    }
 
     #[test]
     fn an_engine_file_is_read_and_junk_is_refused() {

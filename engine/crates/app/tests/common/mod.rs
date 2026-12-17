@@ -615,27 +615,7 @@ pub fn cue(n: u128, kind: CueKind) -> Cue {
     }
 }
 
-/// A 48 kHz stereo WAV file of a quiet steady level.
+/// A 48 kHz stereo WAV file of a quiet steady level (the self-check's own).
 pub fn wav(path: &Path, seconds: f64) {
-    let frames = (seconds * RATE as f64) as u32;
-    let bytes = frames * 4;
-    let mut out = Vec::with_capacity(44 + bytes as usize);
-    out.extend(b"RIFF");
-    out.extend((36 + bytes).to_le_bytes());
-    out.extend(b"WAVEfmt ");
-    out.extend(16u32.to_le_bytes());
-    out.extend(1u16.to_le_bytes());
-    out.extend(2u16.to_le_bytes());
-    out.extend((RATE as u32).to_le_bytes());
-    out.extend((RATE as u32 * 4).to_le_bytes());
-    out.extend(4u16.to_le_bytes());
-    out.extend(16u16.to_le_bytes());
-    out.extend(b"data");
-    out.extend(bytes.to_le_bytes());
-    for i in 0..frames {
-        let v: i16 = if i % 96 < 48 { 8000 } else { -8000 };
-        out.extend(v.to_le_bytes());
-        out.extend(v.to_le_bytes());
-    }
-    std::fs::write(path, out).unwrap();
+    openlab_app::ui::self_check::wav(path, seconds).unwrap();
 }

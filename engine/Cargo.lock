@@ -2492,6 +2492,7 @@ dependencies = [
  "futures-util",
  "openlab-core",
  "openlab-engine",
+ "png",
  "rfd",
  "serde",
  "serde_json",
