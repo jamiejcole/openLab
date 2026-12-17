@@ -32,4 +32,5 @@ Read with the skill's platform-neutral parts: `host.rs`, `platform/paint.rs` (wh
 ## Tests
 - `stages.rs`, `video_cues.rs` and the shared unit tests run on Windows as on macOS. Media is made by the stage host: stills, HAP, and H.264 or HEVC where this Windows has the encoder. No AAC track and no ProRes is made: those tests record a skip.
 - `output_window.rs` is macOS only (it reads AppKit's own window); what it proves is in `mod.rs` `a_stage_covers_its_display_and_never_takes_the_keys` and `monitor.rs`.
+- On a hosted runner (no graphics card, so the software renderer, and no HEVC encoder) the tests that need ProRes, HEVC or AAC record a skip: eleven of `video_cues.rs`, each named in the skip file with its reason. `media.rs` tests that frames keep their own times and that a movie being read leaves its file open to writers; `stream.rs` the stream itself.
 - Only a real machine shows: a graphics card's decoder, refresh pacing on a real display, several displays, HEVC, and a window over another app's.
