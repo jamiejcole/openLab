@@ -300,15 +300,9 @@ fn a_file_cut_short_under_a_playing_cue_plays_to_the_cut_then_breaks() {
     let mut s = show(workspace(vec![audio(1, &path, 0)]));
     go(&mut s);
     s.run(rate / 4);
-    // The stream has read well ahead of the voice; the cut is past all it can have read, so
-    // its next reads meet it seconds before the voice does.
     let now = s.now();
-    s.control()
-        .wait_playing_streams(now + rate * 3 / 2, std::time::Duration::from_secs(10));
     let cut = rate * 7 / 2;
-    let file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
-    file.set_len(44 + cut * 4).unwrap();
-    drop(file);
+    cut_once_read(&mut s, &path, cut);
     while s.control().engine().state(id(1)) == CueState::Running && s.now() < now + 5 * rate {
         s.run(BLOCK);
     }
@@ -324,6 +318,150 @@ fn a_file_cut_short_under_a_playing_cue_plays_to_the_cut_then_breaks() {
         states(&s.take_outbound(), id(1)).last(),
         Some(&(WireCueState::Broken, Some(WireBrokenReason::StreamFailed)))
     );
+}
+
+/// Cuts `path` (a one-channel [`wav`]) to `frames` once the playing streams have read 1.5 s
+/// ahead: the cut is past all they can have read, so their next reads meet it seconds before
+/// the voice does.
+#[allow(clippy::unwrap_used)]
+fn cut_once_read(s: &mut OfflineShow, path: &std::path::Path, frames: u64) {
+    let ahead = s.now() + u64::from(RATE) * 3 / 2;
+    s.control()
+        .wait_playing_streams(ahead, std::time::Duration::from_secs(10));
+    let file = std::fs::OpenOptions::new().write(true).open(path).unwrap();
+    file.set_len(44 + frames * 4).unwrap();
+}
+
+/// As above at a rate other than 1, its pitch kept (stretched) or not (resampled): the cue
+/// plays up to the cut's played frame, what was read before it, then breaks.
+#[test]
+fn a_file_cut_short_under_a_cue_at_a_rate_plays_to_the_cut_then_breaks() {
+    let rate = u64::from(RATE);
+    for (speed, keep) in [(1.5, true), (0.7, false)] {
+        let path = wav(&dc(10 * RATE as usize, 0.5));
+        let mut c = audio(1, &path, 0);
+        if let CueKind::Audio {
+            rate: r,
+            preserve_pitch: p,
+            ..
+        } = &mut c.kind
+        {
+            (*r, *p) = (speed, keep);
+        }
+        let mut s = show(workspace(vec![c]));
+        let t0 = go(&mut s);
+        s.run(rate / 4);
+        let cut = rate * 6;
+        cut_once_read(&mut s, &path, cut);
+        while s.control().engine().state(id(1)) == CueState::Running && s.now() < t0 + 12 * rate {
+            s.run(BLOCK);
+        }
+        let heard = last_nonzero(&s.channel(0)).unwrap() as u64 + 1 - t0;
+        let to = (cut as f64 / speed) as u64;
+        let broke = s.now() - t0;
+        assert!(heard.abs_diff(to) <= 4, "{speed}: heard {heard} of {to}");
+        assert!(
+            broke >= heard && broke <= heard + 2 * BLOCK,
+            "{speed}: broke at {broke}, heard to {heard}"
+        );
+        assert_eq!(
+            states(&s.take_outbound(), id(1)).last(),
+            Some(&(WireCueState::Broken, Some(WireBrokenReason::StreamFailed))),
+            "{speed}"
+        );
+    }
+}
+
+/// A file cut short under a playing cue whose voice runs dry before a pause and a resume asked
+/// just after apply (the resume re-keyed the voice while the mixer's report of its end was on
+/// its way): the cue still breaks, under its fresh run.
+#[test]
+fn a_cut_voice_ending_before_a_resume_applies_still_breaks_its_cue() {
+    let rate = u64::from(RATE);
+    let path = wav(&dc(5 * RATE as usize, 0.5));
+    let mut s = show(workspace(vec![audio(1, &path, 0)]));
+    let t0 = go(&mut s);
+    s.run(rate / 4);
+    let cut = rate * 7 / 2;
+    cut_once_read(&mut s, &path, cut);
+    // Ticked up to the block the voice runs dry in; that block and the next are rendered with no
+    // tick, so the end waits in the mixer's events while the pause and resume are handled.
+    while s.rendered() + BLOCK <= t0 + cut {
+        s.run(BLOCK);
+    }
+    s.render_only(BLOCK * 2);
+    s.transport(TransportAction::Pause { cue: id(1) });
+    s.transport(TransportAction::Resume { cue: id(1) });
+    s.run(BLOCK * 4);
+    assert_eq!(last_nonzero(&s.channel(0)), Some((t0 + cut - 1) as usize));
+    assert_eq!(s.control().engine().state(id(1)), CueState::Broken);
+    assert_eq!(
+        states(&s.take_outbound(), id(1)).last(),
+        Some(&(WireCueState::Broken, Some(WireBrokenReason::StreamFailed)))
+    );
+    assert_eq!(s.control().live_voices(), 0);
+}
+
+/// A cue stopped after its stream met a cut and before the cut plays ends as stopped, not
+/// broken: the operator is told with a notice naming the file, and its probe again lists it as
+/// damaged.
+#[test]
+fn a_cue_stopped_before_the_cut_its_stream_met_is_told_and_listed_damaged() {
+    let rate = u64::from(RATE);
+    let path = wav(&dc(5 * RATE as usize, 0.5));
+    let mut s = show(workspace(vec![audio(1, &path, 0)]));
+    let t0 = go(&mut s);
+    s.run(rate / 4);
+    let before = s.control().media_tickets();
+    cut_once_read(&mut s, &path, rate * 7 / 2);
+    // The stream meets the cut: the tick's poll asks for the file to be probed again.
+    while s.control().media_tickets() == before && s.now() < t0 + 3 * rate {
+        s.run(BLOCK);
+    }
+    assert_eq!(s.control().media_tickets(), before + 1);
+    assert_eq!(s.control().engine().state(id(1)), CueState::Running);
+    s.take_outbound();
+    s.transport(TransportAction::Stop {
+        cue: id(1),
+        fade_out: None,
+    });
+    s.run(BLOCK * 4);
+    assert_eq!(s.control().engine().state(id(1)), CueState::Idle);
+    s.settle_media();
+    s.run(BLOCK);
+    let msgs = s.take_outbound();
+    let name = path.file_name().unwrap().to_string_lossy().into_owned();
+    let notices: Vec<(&str, &str)> = msgs
+        .iter()
+        .flat_map(|m| match m {
+            ServerMessage::Warnings { warnings } => warnings.iter().collect::<Vec<_>>(),
+            ServerMessage::Runtime { changes, .. } => changes
+                .iter()
+                .filter_map(|c| match c {
+                    RuntimeChange::Warning { warning } => Some(warning),
+                    _ => None,
+                })
+                .collect(),
+            _ => Vec::new(),
+        })
+        .filter_map(|w| match w {
+            WireWarning::Notice { code, message, .. } => Some((code.as_str(), message.as_str())),
+            _ => None,
+        })
+        .collect();
+    assert!(
+        notices
+            .iter()
+            .any(|(c, m)| *c == "stream_failed" && m.contains(&name)),
+        "{notices:?}"
+    );
+    assert!(
+        notices
+            .iter()
+            .any(|(c, m)| *c == "damaged_media" && m.contains(&name)),
+        "{notices:?}"
+    );
+    assert_eq!(s.control().media_tickets(), before + 1, "probed once");
 }
 
 /// The disk worker is held between publishing a stream's failure and letting go of its ring.
