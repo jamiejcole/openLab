@@ -130,13 +130,14 @@ fn middle(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
         ui.horizontal(|ui| {
             let mut on = chosen.same(|c| which.on(&values(c))) == Some(true);
             let name = strings::fade_value(which);
-            let tick = ui.add_sized(
-                [TICKS, 18.0],
-                egui::Checkbox::new(
-                    &mut on,
-                    RichText::new(strings::fade_value_short(which)).size(11.5),
-                ),
-            );
+            let left = egui::Layout::left_to_right(egui::Align::Center);
+            let tick = ui
+                .allocate_ui_with_layout(vec2(TICKS, 18.0), left, |ui| {
+                    ui.set_min_width(TICKS);
+                    let text = RichText::new(strings::fade_value_short(which)).size(11.5);
+                    ui.checkbox(&mut on, text)
+                })
+                .inner;
             tick.widget_info(|| WidgetInfo::selected(Role::CheckBox, true, on, &name));
             if tick.changed() {
                 edit(view, chosen, None, move |f| which.set_on(f, on));
@@ -170,7 +171,8 @@ fn middle(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
                     Some(axis) => field(ui, view, chosen, Field::Turn(axis), BOX * 2.0),
                     None => {
                         for axis in [Axis::X, Axis::Y, Axis::Z] {
-                            field(ui, view, chosen, Field::Turn(axis), 42.0);
+                            ui.label(RichText::new(strings::axis(axis)).size(10.5));
+                            field(ui, view, chosen, Field::Turn(axis), 36.0);
                         }
                     }
                 },

@@ -125,22 +125,26 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
     let custom = chosen.same(|c| shape(c).fill_stage) == Some(false);
     let height = ui.available_height();
     ui.horizontal_top(|ui| {
-        egui::ScrollArea::both()
-            .id_salt("geometry-fields")
-            .max_width(LEFT + MIDDLE + 12.0)
-            .show(ui, |ui| {
-                ui.horizontal_top(|ui| {
-                    ui.vertical(|ui| {
-                        ui.set_width(LEFT);
-                        ui.add_enabled_ui(free, |ui| left(ui, view, chosen, custom));
-                    });
-                    ui.separator();
-                    ui.vertical(|ui| {
-                        ui.set_width(MIDDLE);
-                        ui.add_enabled_ui(free, |ui| middle(ui, view, chosen, custom));
+        // The columns keep their width; too short for them, they scroll.
+        let columns = vec2(LEFT + MIDDLE + 24.0, height);
+        ui.allocate_ui_with_layout(columns, egui::Layout::top_down(egui::Align::Min), |ui| {
+            egui::ScrollArea::vertical()
+                .id_salt("geometry-fields")
+                .max_height(height)
+                .show(ui, |ui| {
+                    ui.horizontal_top(|ui| {
+                        ui.vertical(|ui| {
+                            ui.set_width(LEFT);
+                            ui.add_enabled_ui(free, |ui| left(ui, view, chosen, custom));
+                        });
+                        ui.separator();
+                        ui.vertical(|ui| {
+                            ui.set_width(MIDDLE);
+                            ui.add_enabled_ui(free, |ui| middle(ui, view, chosen, custom));
+                        });
                     });
                 });
-            });
+        });
         ui.separator();
         let size = vec2(ui.available_width(), height);
         if size.x > 60.0 {
@@ -264,7 +268,8 @@ fn middle(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, custom: bool) {
     ui.horizontal(|ui| {
         label(ui, LABELS, strings::ROTATION);
         for axis in [Axis::X, Axis::Y, Axis::Z] {
-            field(ui, view, chosen, Field::Turn(axis), 46.0);
+            ui.label(RichText::new(strings::axis(axis)).size(10.5));
+            field(ui, view, chosen, Field::Turn(axis), 40.0);
         }
         reset_button(ui, view, chosen, Reset::Rotation);
     });

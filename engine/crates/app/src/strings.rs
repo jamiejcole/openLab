@@ -609,7 +609,6 @@ pub fn curve_readout(percent: f64, at: &str) -> String {
 }
 
 // Time & Loops
-pub const LENGTH_UNKNOWN: &str = "The file's length is not known yet.";
 pub const TRIM_ORDER: &str = "The start must be at least 0.05 s before the end.";
 pub const TRIM_SLICES: &str = "The trims must be at least 0.05 s outside the slices.";
 pub const SLICE_PLACE: &str = "A slice needs at least 0.05 s on each side, inside the trims.";
@@ -624,7 +623,7 @@ pub const NEW_SLICE: &str = "New Slice";
 pub const BUILT_IN_FADES: &str = "Fade in and out";
 pub const FADE_SHAPE: &str = "Fade shape";
 pub const STORED_CURVE: &str = "As stored";
-pub const FADES_TO_TRIMS: &str = "Keep to the trims";
+pub const FADES_TO_TRIMS: &str = "Fades keep to the trims";
 pub const STOP_PREVIEW: &str = "Stop";
 pub const ZOOM_IN: &str = "+";
 pub const ZOOM_OUT: &str = "\u{2212}";
@@ -689,6 +688,14 @@ pub fn geometry_field(field: crate::geometry::Field) -> String {
             format!("Crop from the {side}, pixels")
         }
         Field::Turn(axis) => format!("Angle about {axis:?}"),
+    }
+}
+
+pub fn axis(axis: openlab_core::Axis) -> &'static str {
+    match axis {
+        openlab_core::Axis::X => "X",
+        openlab_core::Axis::Y => "Y",
+        openlab_core::Axis::Z => "Z",
     }
 }
 

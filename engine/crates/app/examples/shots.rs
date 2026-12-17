@@ -16,6 +16,7 @@ use std::path::{Path, PathBuf};
 
 use common::{Look, Screen, wav};
 use eframe::egui::{Key, Modifiers, Theme};
+use egui_kittest::kittest::{NodeT as _, Queryable as _};
 use openlab_app::processes::{Processes as _, SystemProcesses, read_info};
 
 fn main() {
@@ -119,7 +120,15 @@ fn inspector(folder: &Path, name: &str, size: [f32; 2], theme: Theme) {
     let first = s.row("1 \u{b7} Storm.wav").center();
     s.click_at(first, Modifiers::NONE);
     let tabs: &[(&str, &[(&str, &str)])] = &[
-        ("", &[("Levels", "audio-levels"), ("Trim", "audio-trim")]),
+        (
+            "",
+            &[
+                ("I/O", "audio-io"),
+                ("Time & Loops", "audio-time-loops"),
+                ("Levels", "audio-levels"),
+                ("Trim", "audio-trim"),
+            ],
+        ),
         (
             "Fade",
             &[("Curve", "fade-curve"), ("Levels", "fade-levels")],
@@ -130,6 +139,23 @@ fn inspector(folder: &Path, name: &str, size: [f32; 2], theme: Theme) {
         ("Devamp", &[("Settings", "devamp")]),
         ("Network", &[("Settings", "network")]),
         ("Timecode", &[("Settings", "timecode")]),
+        (
+            "Video",
+            &[
+                ("I/O", "video-io"),
+                ("Geometry", "video-geometry"),
+                ("Time & Loops", "video-time-loops"),
+            ],
+        ),
+        (
+            "Text",
+            &[
+                ("I/O", "text-io"),
+                ("Geometry", "text-geometry"),
+                ("Text Style", "text-style"),
+            ],
+        ),
+        ("Fade", &[("Geometry", "fade-geometry")]),
     ];
     for (add, tabs) in tabs {
         if !add.is_empty() {
@@ -141,4 +167,19 @@ fn inspector(folder: &Path, name: &str, size: [f32; 2], theme: Theme) {
             shot(&mut s, scene);
         }
     }
+    // A Text cue in custom placement, and the properties of one pasted onto a Fade's.
+    let text = s.row_names()[s.row_names().len() - 2].clone();
+    let at = s.row(&text).center();
+    s.click_at(at, Modifiers::NONE);
+    s.click("Geometry");
+    let placement =
+        s.h.get_by_role_and_label(eframe::egui::Role::ComboBox, "Placement")
+            .rect();
+    s.click_at(placement.center(), Modifiers::NONE);
+    s.click("Custom");
+    shot(&mut s, "text-geometry-custom");
+    s.copy();
+    s.menu("Edit", "Paste Properties\u{2026}");
+    s.paste();
+    shot(&mut s, "paste-properties");
 }

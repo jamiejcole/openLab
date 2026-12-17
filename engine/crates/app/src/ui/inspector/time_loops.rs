@@ -217,6 +217,18 @@ fn left(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, now: &Seen) {
             }
         });
     }
+    // Where an Audio cue's built-in fades lie: at the trims, or at the file's ends.
+    if let Some(shape) = &now.shape {
+        let locked = shape.as_ref().is_none_or(|s| s.lock);
+        let mut on = locked;
+        let tick = egui::Checkbox::new(&mut on, RichText::new(strings::FADES_TO_TRIMS).size(11.5));
+        if ui
+            .add_enabled(now.has_fades() && !chosen.many(), tick)
+            .changed()
+        {
+            edit(view, chosen, Change::FadeLock(on));
+        }
+    }
     if now.hold.is_some() {
         let holds = |c: &Cue| seen(c).and_then(|s| s.hold) == Some(true);
         if let Some(on) = tick(ui, chosen, strings::HOLD_AT_END, holds) {
@@ -429,7 +441,7 @@ fn bar(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, now: &Seen, mut eve
                 curve: None,
             }));
         }
-        fade_shape(ui, now, &mut events);
+        ui.add_enabled_ui(has, |ui| fade_shape(ui, now, &mut events));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let previewing = view.doc.store.previewing.contains(&cue.id);
             let preview = if previewing {
@@ -516,13 +528,5 @@ fn fade_shape(ui: &mut Ui, now: &Seen, events: &mut Vec<Event>) {
             Some(k) => events.push(Event::Change(Change::FadeKind(k))),
             None => {}
         }
-    }
-    let locked = shape.as_ref().is_none_or(|s| s.lock);
-    let mut on = locked;
-    if ui
-        .checkbox(&mut on, RichText::new(strings::FADES_TO_TRIMS).size(11.5))
-        .changed()
-    {
-        events.push(Event::Change(Change::FadeLock(on)));
     }
 }

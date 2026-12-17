@@ -270,10 +270,9 @@ impl Seen {
 
     /// Why the start trim cannot be at `at`.
     pub fn start_refusal(&self, at: f64, file: Option<f64>) -> Option<&'static str> {
-        // Until the file's length is known a start past its end cannot be told from one inside.
-        let Some(end) = self.end_or(file) else {
-            return Some(strings::LENGTH_UNKNOWN);
-        };
+        // Until the file's length is known only an end trim bounds the start; the engine reads a
+        // start past the file's end as a problem of the cue.
+        let end = self.end_or(file).unwrap_or(f64::INFINITY);
         if at > end - MIN_LENGTH + SLACK || at < 0.0 {
             return Some(strings::TRIM_ORDER);
         }

@@ -556,7 +556,7 @@ fn a_text_cues_words_size_and_alignment_are_typed_and_undone() {
 }
 
 #[test]
-fn a_video_cues_clock_stage_and_hold_are_chosen_and_its_trims_wait_for_its_file() {
+fn a_video_cues_clock_stage_and_hold_are_chosen_and_its_trims_kept_in_order() {
     let mut s = Screen::workspace();
     with_cue(&mut s, "Video", "I/O");
     assert_eq!(popup(&s, "Stage"), "Stage 1");
@@ -571,10 +571,12 @@ fn a_video_cues_clock_stage_and_hold_are_chosen_and_its_trims_wait_for_its_file(
 
     press(&mut s, Role::Button, "Time & Loops");
     assert!(s.shows("No file"));
-    // With no file there is no length to keep the start inside.
+    // With no file only the end trim bounds the start.
     fill(&mut s, "Start time", "1");
-    assert!(s.shows("The file's length is not known yet."));
-    assert_eq!(timing(&s).start, 0.0);
+    assert_eq!(timing(&s).start, 1.0);
+    fill(&mut s, "End time", "1.02");
+    assert!(s.shows("The start must be at least 0.05 s before the end."));
+    assert_eq!(timing(&s).end, None);
     press(&mut s, Role::CheckBox, "Hold the last frame");
     assert_eq!(timing(&s).hold, Some(true));
     press(&mut s, Role::Button, "Geometry");

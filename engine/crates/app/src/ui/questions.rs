@@ -121,7 +121,9 @@ fn title(kind: &Kind) -> String {
         Kind::SelectCue => strings::SELECT_TITLE.to_owned(),
         Kind::RenameList { .. } => strings::RENAME_TITLE.to_owned(),
         Kind::DeleteList { name, .. } => strings::delete_list_title(name),
-        Kind::PasteProperties { source, count, .. } => strings::paste_title(&source.name, *count),
+        Kind::PasteProperties { source, count, .. } => {
+            strings::paste_title(&source.display_name(), *count)
+        }
     }
 }
 
