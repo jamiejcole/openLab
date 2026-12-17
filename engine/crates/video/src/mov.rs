@@ -171,6 +171,17 @@ pub fn read(input: &mut (impl Read + Seek), samples: fn(u32) -> bool) -> Result<
     track(&index, *b"vide", samples)
 }
 
+/// Test support: a movie's first sound track, read as [`read`] reads its first video track
+/// (its size means nothing).
+#[cfg(any(test, feature = "test-support"))]
+pub fn read_sound(
+    input: &mut (impl Read + Seek),
+    samples: fn(u32) -> bool,
+) -> Result<Track, String> {
+    let index = index(input)?;
+    track(&index, *b"soun", samples)
+}
+
 /// A track of the kind `handler` names in a movie's index.
 fn track(index: &[u8], handler: [u8; 4], samples: fn(u32) -> bool) -> Result<Track, String> {
     let (movie_ticks, movie_length) = find(index, b"mvhd").and_then(clock).ok_or_else(damaged)?;

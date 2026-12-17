@@ -8263,27 +8263,44 @@ fn damage_met_mid_play_breaks_that_cue_and_the_others_play_on() {
     run_to(&mut s, at + samples(0.5));
     in_step(&mut s, RATE, 25.0, "before the damage");
     let length = std::fs::metadata(&cut).unwrap().len();
-    // The first frame shown whose data is not all left in the file: where the damage is met.
-    let index = openlab_video::mov::read(&mut std::fs::File::open(&cut).unwrap(), |_| true);
-    let damage = (index.unwrap().samples.iter())
-        .filter(|f| f.offset + u64::from(f.len) > length / 2)
-        .map(|f| f.time)
-        .fold(f64::INFINITY, f64::min);
+    // The first frame shown, or sound played, whose data is not all left in the file: where
+    // the damage is met. The sound's reader reads the picture's data too, in time order, so the
+    // cue breaks there from either side.
+    let missing = |track: Result<openlab_video::mov::Track, String>| {
+        (track.unwrap().samples.iter())
+            .filter(|f| f.offset + u64::from(f.len) > length / 2)
+            .map(|f| f.time)
+            .fold(f64::INFINITY, f64::min)
+    };
+    let picture = missing(openlab_video::mov::read(
+        &mut std::fs::File::open(&cut).unwrap(),
+        |_| true,
+    ));
+    let sound = missing(openlab_video::mov::read_sound(
+        &mut std::fs::File::open(&cut).unwrap(),
+        |_| true,
+    ));
+    let damage = picture.min(sound);
     assert!(damage > 2.0, "the damage is well ahead: at {damage} s");
     let file = std::fs::OpenOptions::new().write(true).open(&cut).unwrap();
     file.set_len(length / 2).unwrap();
     drop(file);
     let other = start(&mut s, 2);
-    // It plays on to the damage (the movie is ten seconds long), then breaks: never while
-    // the damage is still more than a second ahead, however far the decoder reads ahead.
+    // It plays on to the damage (the movie is ten seconds long), then breaks, however far
+    // its picture's decoder or its sound's stream read ahead: no earlier than the frame read
+    // ahead of the one shown, or the sound short of the damage by its resampler's last chunk.
     while state(&s, 1) != CueState::Broken && s.now() < at + samples(10.0) {
         s.run(samples(0.1));
     }
     expect_state(&s, 1, CueState::Broken, "the cut movie's cue breaks");
     let broke = (s.now() - at) as f64 / f64::from(RATE);
+    // Which side broke it: the sound's stream (`StreamFailed`) or the picture (`DecodeFailed`).
+    let reason = s.control().engine().broken_reason(id(1));
     assert!(
-        broke > damage - 1.0 && broke < damage + 1.0,
-        "it played to the damage at {damage} s first, and broke then: broke at {broke} s"
+        broke > damage - 0.2 && broke < damage + 1.0,
+        "it played to the damage at {damage} s (picture {picture} s, sound {sound} s) first, \
+         and broke then: broke at {broke} s, {reason:?}\n{}",
+        seen(&s)
     );
     s.run(samples(0.2));
     expect_state(&s, 2, CueState::Running, "the other cue plays on");
