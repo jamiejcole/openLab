@@ -223,15 +223,6 @@ impl Voices {
         // The mixer dropped the voice because its render kept panicking: the cue breaks, also
         // when a resume that re-keyed it is still on its way.
         let faulted = reason == FinishReason::Faulted;
-        if !current && !faulted {
-            // The voice ended before the resume that re-keyed it applied, so the mixer ignored
-            // the resume: report the end with the fresh run (M2-E (a)), after the resume.
-            if let Some(r) = self.remove(id) {
-                let at = at.max(r.resumed_at.unwrap_or(at));
-                fx.deferred.push((at, Input::ActionEnded { cue, run, at }));
-            }
-            return;
-        }
         // A playing voice whose stream failed ends here, having played out what its stream
         // read before failing: its run fails now. The file is probed again once per failure
         // (`poll_streams` asks when it sees one first, before the end or not).
@@ -242,7 +233,26 @@ impl Voices {
         {
             fx.reprobe.push(m);
         }
-        let failed = faulted || r.stream_failed || (reason == FinishReason::EndOfStream && errored);
+        let ran_out = reason == FinishReason::EndOfStream && errored;
+        if !current && !faulted {
+            // The voice ended before the resume that re-keyed it applied, so the mixer ignored
+            // the resume: report the end with the fresh run (M2-E (a)), after the resume.
+            if let Some(r) = self.remove(id) {
+                let at = at.max(r.resumed_at.unwrap_or(at));
+                let input = if ran_out {
+                    Input::ActionFailed {
+                        cue,
+                        run,
+                        reason: BrokenReason::StreamFailed,
+                    }
+                } else {
+                    Input::ActionEnded { cue, run, at }
+                };
+                fx.deferred.push((at, input));
+            }
+            return;
+        }
+        let failed = faulted || r.stream_failed || ran_out;
         // Ended after a pending pause: the engine ignores the report (a paused voice cannot
         // end), so keep the record for the resume to report the end afresh. An end on the pause
         // sample left nothing to pause: the engine takes it as the end and resumes
