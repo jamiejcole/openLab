@@ -10,7 +10,7 @@
 //! code), pixel size and nominal frame rate, and the asset's length. A movie in a codec the
 //! platform decodes has its first frame decoded too, for the same reason. HAP, HAP Alpha and
 //! HAP Q have no platform decoder: their first frame is read and unwrapped as the stage host
-//! reads it (`media::hap_first_frame`). HAP's other flavours are reported unsupported.
+//! reads it (`pictures::first_hap_frame`). HAP's other flavours are reported unsupported.
 //!
 //! The process does nothing else and exits after its one line: a decoder that crashes or hangs
 //! on a hostile file takes only this process with it, and the engine kills one that does not
@@ -20,6 +20,7 @@ use std::path::Path;
 
 use super::media;
 use crate::hap::Variant;
+use crate::platform::pictures;
 use objc2::rc::Retained;
 use objc2_av_foundation::{AVAssetImageGenerator, AVMediaTypeVideo, AVURLAsset};
 use objc2_core_foundation::{CFRetained, CFURL};
@@ -180,7 +181,7 @@ fn movie(path: &str) -> ProbeReport {
     let Some(code) = media::codec_code(&track) else {
         return unsupported("its video track has no format".into());
     };
-    if let Err(why) = media::hap_variant(code) {
+    if let Err(why) = pictures::hap_variant(code) {
         return unsupported(why);
     }
     let Some(codec) = codec_of(code) else {
@@ -220,7 +221,7 @@ fn movie(path: &str) -> ProbeReport {
         return unsupported("its length cannot be read".into());
     }
     if Variant::of_code(code).is_some() {
-        if let Err(why) = media::hap_first_frame(path) {
+        if let Err(why) = pictures::first_hap_frame::<media::Movie>(path) {
             return unsupported(format!("its first frame cannot be read: {why}"));
         }
     } else if !first_frame_decodes(&asset) {

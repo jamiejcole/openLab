@@ -7,6 +7,14 @@ use std::process::ExitCode;
 
 #[cfg(target_os = "macos")]
 mod mac;
+#[cfg(all(target_os = "macos", test))]
+use mac as native;
+#[cfg(all(any(target_os = "macos", windows), feature = "test-support"))]
+mod offscreen;
+#[cfg(any(target_os = "macos", windows))]
+mod paint;
+#[cfg(any(target_os = "macos", windows))]
+mod pictures;
 #[cfg(all(target_os = "macos", feature = "test-support"))]
 pub use mac::{ControlsReport, MonitorReport, Presentation, WindowReport, window_report};
 #[cfg(any(not(target_os = "macos"), test))]
