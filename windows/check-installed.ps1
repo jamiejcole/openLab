@@ -105,6 +105,26 @@ if (-not (Wait-Until 30 { (Running $dir).Count -eq 0 })) {
     Running $dir | Stop-Process -Force
 }
 
+# A failed check: what the installed engine says when started alone (its stderr is not kept when
+# the app starts it), for the run's record.
+if ($failures.Count -gt 0) {
+    $support = Join-Path $Out "engine-alone"
+    New-Item -ItemType Directory -Force -Path $support | Out-Null
+    $empty = Join-Path $support "stdin.txt"
+    Set-Content -Path $empty -Value $null
+    $alone = Start-Process -FilePath (Join-Path $dir "openlab-engine.exe") -PassThru -NoNewWindow `
+        -ArgumentList @("--app-support", "`"$support`"") -RedirectStandardInput $empty `
+        -RedirectStandardOutput (Join-Path $support "stdout.txt") -RedirectStandardError (Join-Path $support "stderr.txt")
+    if ($alone.WaitForExit(15000)) {
+        Write-Host "check-installed: the engine alone ended with $($alone.ExitCode)"
+    } else {
+        Write-Host "check-installed: the engine alone was still running after 15 s"
+        $alone.Kill()
+    }
+    Get-Content (Join-Path $support "stderr.txt") -ErrorAction SilentlyContinue | Select-Object -First 20 |
+        ForEach-Object { Write-Host "check-installed: engine: $_" }
+}
+
 # The user's data: kept, and copied out for the run's record.
 $data = Join-Path $env:APPDATA "openLab"
 if (Test-Path $data) {

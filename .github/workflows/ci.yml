@@ -413,8 +413,8 @@ jobs:
   # The Windows packages (windows/build.ps1): the portable zip and the installer, built in release and
   # checked (windows/verify.ps1); then the installer is run silently, the installed app checks itself
   # (a workspace, a sound, GO, a picture of its window, quit), the screen is pictured meanwhile, and it
-  # is uninstalled (windows/check-installed.ps1). The runner has no audio device, so GO is refused as on
-  # any computer with none; the self-check says which it saw. The packages and pictures are kept.
+  # is uninstalled (windows/check-installed.ps1). The runner has no audio device, and the engine does not
+  # start without one, so the job first gives it a virtual one (below). The packages and pictures are kept.
   windows-package:
     name: Windows packages
     needs: changes
@@ -442,6 +442,40 @@ jobs:
             choco install innosetup --no-progress -y
             if ($LASTEXITCODE -ne 0) { exit 1 }
           }
+      # A virtual output device for the installed run, CI only: nothing of it is shipped, and neither the
+      # installer nor the app refers to it. The Scream driver (licence MS-PL), the usual way to give a
+      # Windows runner audio, at a fixed release whose zip must have the hash below before anything is
+      # extracted. Its publisher is trusted so the signed driver installs without a prompt, and the audio
+      # service is started.
+      - name: Audio device
+        env:
+          SCREAM_URL: https://github.com/duncanthrax/scream/releases/download/3.6/Scream3.6.zip
+          SCREAM_SHA256: unpinned
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP "Scream3.6.zip"
+          Invoke-WebRequest $env:SCREAM_URL -OutFile $zip
+          $hash = (Get-FileHash -Algorithm SHA256 $zip).Hash
+          if ($hash -ne $env:SCREAM_SHA256) {
+            Write-Host "Scream3.6.zip has SHA-256 $hash, expected $env:SCREAM_SHA256"
+            exit 1
+          }
+          Set-Service -Name Audiosrv -StartupType Automatic
+          Start-Service -Name Audiosrv
+          $scream = Join-Path $env:RUNNER_TEMP "Scream"
+          Expand-Archive -Path $zip -DestinationPath $scream -Force
+          $sys = Get-ChildItem -Recurse $scream -Filter Scream.sys | Where-Object { $_.FullName -match 'x64' } | Select-Object -First 1
+          if (-not $sys) { $sys = Get-ChildItem -Recurse $scream -Filter Scream.sys | Select-Object -First 1 }
+          $cert = (Get-AuthenticodeSignature $sys.FullName).SignerCertificate
+          $store = [System.Security.Cryptography.X509Certificates.X509Store]::new("TrustedPublisher", "LocalMachine")
+          $store.Open("ReadWrite")
+          $store.Add($cert)
+          $store.Close()
+          $devcon = Get-ChildItem -Recurse $scream -Filter "devcon*.exe" | Where-Object { $_.Name -match 'x64' -or $_.FullName -match 'x64' } | Select-Object -First 1
+          if (-not $devcon) { $devcon = Get-ChildItem -Recurse $scream -Filter "devcon*.exe" | Select-Object -First 1 }
+          Push-Location $sys.DirectoryName
+          & $devcon.FullName install Scream.inf "*Scream"
+          Pop-Location
+          Get-CimInstance Win32_SoundDevice | Format-Table Name, Status
       - name: Build and check the packages
         timeout-minutes: 40
         run: ./windows/build.ps1 -Out "${{ runner.temp }}/package"
