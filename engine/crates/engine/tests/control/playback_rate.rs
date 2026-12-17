@@ -494,7 +494,10 @@ fn a_cue_moved_to_another_device_while_its_rate_fades_goes_on_along_the_fade() {
     // In step, the two devices add up to the file's sample through the move's crossfade.
     let ch: Vec<f32> = both.iter().map(|(a, b)| a + b).collect();
     assert!(both[moved + 2_000..].iter().all(|&(a, _)| a == 0.0), "left");
-    assert!(both[moved + 2_000..].iter().any(|&(_, b)| b != 0.0), "moved");
+    assert!(
+        both[moved + 2_000..].iter().any(|&(_, b)| b != 0.0),
+        "moved"
+    );
     // 0.5 s at 1, 2 s rising (1.5 a second in the mean), then 6.5 s of file at 2.
     let end = at + (0.5 * 8000.0 + 2.0 * 8000.0 + 6.5 * 4000.0) as usize;
     let mut last = speed_at(&ch, at + 100);

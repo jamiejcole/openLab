@@ -711,7 +711,11 @@ fn window() -> &'static [f32] {
 }
 
 fn sinc_at(t: f64) -> f64 {
-    if t == 0.0 { 1.0 } else { (PI * t).sin() / (PI * t) }
+    if t == 0.0 {
+        1.0
+    } else {
+        (PI * t).sin() / (PI * t)
+    }
 }
 
 /// The Kaiser window `r` of the way from its middle to its edge.

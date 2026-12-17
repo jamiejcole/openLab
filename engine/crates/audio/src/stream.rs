@@ -2727,12 +2727,21 @@ mod tests {
         let tone = (0..96_000)
             .map(|i| {
                 let phase = std::f64::consts::TAU * 440.0 * f64::from(i) / 48_000.0;
-                let turn = if (48_000..72_000).contains(&i) { 1.0 } else { 0.0 };
+                let turn = if (48_000..72_000).contains(&i) {
+                    1.0
+                } else {
+                    0.0
+                };
                 (0.5 * (phase + turn * std::f64::consts::FRAC_PI_2).sin()) as f32
             })
             .collect();
         let pre = crate::decode::Preloaded::from_samples(1, 48_000, tone);
-        let plays = [Plays::Times(3), Plays::Infinite, Plays::Infinite, Plays::Times(1)];
+        let plays = [
+            Plays::Times(3),
+            Plays::Infinite,
+            Plays::Infinite,
+            Plays::Times(1),
+        ];
         let slices = crate::plan(0..48_000, &[12_000, 24_000, 36_000], &plays, 0).unwrap();
         let speed = Speed::new(2.0, true);
         let bend = |x: &[f32]| {
