@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The numbers of a Video or Text cue's Geometry tab: what each field shows, what it takes and
-//! what typing in it changes.
+//! The numbers of a Video or Text cue's Geometry tab, and of a Fade cue's that moves one: what each
+//! field shows, what it takes and what typing in it changes.
 
 use openlab_core::{
-    Axis, CueKind, MAX_CROP, MAX_CUE_LAYER, MAX_ROTATION, MAX_SCALE, MAX_TRANSLATION, Orientation,
-    VideoGeometry,
+    Axis, CueKind, FadeGeometry, MAX_CROP, MAX_CUE_LAYER, MAX_ROTATION, MAX_SCALE, MAX_TRANSLATION,
+    Orientation, RotationType, VideoGeometry,
 };
 
 use crate::strings;
@@ -275,6 +275,174 @@ pub fn reset(g: &mut VideoGeometry, what: Reset) {
     }
 }
 
+/// A value a Fade cue moves its target's picture to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fade {
+    Opacity,
+    Position,
+    Scale,
+    Rotation,
+}
+
+impl Fade {
+    pub const ALL: [Self; 4] = [Self::Opacity, Self::Position, Self::Scale, Self::Rotation];
+
+    pub fn on(self, f: &FadeGeometry) -> bool {
+        match self {
+            Self::Opacity => f.fade_opacity,
+            Self::Position => f.fade_translation,
+            Self::Scale => f.fade_scale,
+            Self::Rotation => f.fade_rotation,
+        }
+    }
+
+    pub fn set_on(self, f: &mut FadeGeometry, on: bool) {
+        match self {
+            Self::Opacity => f.fade_opacity = on,
+            Self::Position => f.fade_translation = on,
+            Self::Scale => f.fade_scale = on,
+            Self::Rotation => f.fade_rotation = on,
+        }
+    }
+
+    pub fn reset(self, f: &mut FadeGeometry) {
+        let start = FadeGeometry::default();
+        match self {
+            Self::Opacity => f.opacity = start.opacity,
+            Self::Position => f.translation = start.translation,
+            Self::Scale => f.scale = start.scale,
+            Self::Rotation => {
+                f.orientation = start.orientation;
+                f.rotation = start.rotation;
+            }
+        }
+    }
+}
+
+/// A Fade's values as a picture's, for the fields they share with the Geometry tab.
+fn as_picture(f: &FadeGeometry) -> VideoGeometry {
+    VideoGeometry {
+        opacity: f.opacity,
+        translation: f.translation,
+        scale: f.scale,
+        scale_locked: f.scale_locked,
+        orientation: f.orientation,
+        ..VideoGeometry::default()
+    }
+}
+
+/// What a Fade's field shows: those it shares with a picture's as there; `Turn` of a single-axis
+/// turn is its degrees, as typed.
+pub fn fade_text(field: Field, f: &FadeGeometry) -> String {
+    match (field, f.rotation_type.axis()) {
+        (Field::Turn(_), Some(_)) => number(f.rotation),
+        _ => field.text(&as_picture(f)),
+    }
+}
+
+/// A Fade's values with `text` typed in `field`, or why it is refused.
+pub fn fade_typed(
+    field: Field,
+    f: &FadeGeometry,
+    text: &str,
+) -> Result<Option<FadeGeometry>, &'static str> {
+    if let (Field::Turn(_), Some(_)) = (field, f.rotation_type.axis()) {
+        let t = text.trim();
+        if t.is_empty() {
+            return Ok(None);
+        }
+        let v: f64 = t
+            .replace(',', ".")
+            .parse()
+            .map_err(|_| strings::NOT_A_NUMBER)?;
+        if !v.is_finite() || v.abs() > MAX_ROTATION {
+            return Err(strings::RANGE_ROTATION);
+        }
+        let mut new = f.clone();
+        new.rotation = v;
+        return Ok((new != *f).then_some(new));
+    }
+    let Some(picture) = field.typed(&as_picture(f), text)? else {
+        return Ok(None);
+    };
+    let mut new = f.clone();
+    new.opacity = picture.opacity;
+    new.translation = picture.translation;
+    new.scale = picture.scale;
+    new.orientation = picture.orientation;
+    Ok((new != *f).then_some(new))
+}
+
+/// Takes the target's own values, so the fade starts from where its picture is.
+pub fn take(f: &mut FadeGeometry, from: &VideoGeometry) {
+    f.opacity = from.opacity;
+    f.translation = from.translation;
+    f.scale = from.scale;
+    f.scale_locked = from.scale_locked;
+    f.orientation = from.orientation;
+}
+
+/// The target's picture as the Fade leaves it: its ticked values moved to (or, relative, by)
+/// the Fade's.
+pub fn applied(f: &FadeGeometry, from: &VideoGeometry, relative: bool) -> VideoGeometry {
+    let times = |a: f64, b: f64, high: f64| {
+        if a == 0.0 {
+            0.0
+        } else {
+            (a * b).clamp(-high, high)
+        }
+    };
+    let mut g = from.clone();
+    if f.fade_opacity {
+        g.opacity = if relative {
+            times(from.opacity, f.opacity, 1.0).max(0.0)
+        } else {
+            f.opacity
+        };
+    }
+    if f.fade_translation {
+        g.translation = if relative {
+            openlab_core::Pair {
+                x: (from.translation.x + f.translation.x).clamp(-MAX_TRANSLATION, MAX_TRANSLATION),
+                y: (from.translation.y + f.translation.y).clamp(-MAX_TRANSLATION, MAX_TRANSLATION),
+            }
+        } else {
+            f.translation
+        };
+    }
+    if f.fade_scale {
+        g.scale = if relative {
+            openlab_core::Pair {
+                x: times(from.scale.x, f.scale.x, MAX_SCALE),
+                y: times(from.scale.y, f.scale.y, MAX_SCALE),
+            }
+        } else {
+            f.scale
+        };
+    }
+    // A target filling its stage is drawn with the Fade's own placement.
+    if from.fill_stage && (f.fade_translation || f.fade_scale || f.fade_rotation) {
+        g.fill_stage = false;
+    }
+    if f.fade_rotation {
+        g.orientation = match f.rotation_type.axis() {
+            Some(axis) => from
+                .orientation
+                .then(Orientation::about_axis(axis, f.rotation)),
+            None if relative => from.orientation.then(f.orientation),
+            None => f.orientation,
+        };
+    }
+    g
+}
+
+pub const ROTATION_TYPES: [RotationType; 4] = [
+    RotationType::Orientation,
+    RotationType::X,
+    RotationType::Y,
+    RotationType::Z,
+];
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used)]
@@ -306,5 +474,31 @@ mod tests {
             ("60".into(), "40".into())
         );
         assert_eq!(number(-0.0001), "0");
+    }
+
+    #[test]
+    fn a_fade_moves_only_its_ticked_values_and_a_single_axis_turn_takes_any_degrees() {
+        let mut f = FadeGeometry::default();
+        f.rotation_type = RotationType::Z;
+        let f = fade_typed(Field::Turn(Axis::Z), &f, "720")
+            .unwrap()
+            .unwrap();
+        assert_eq!(fade_text(Field::Turn(Axis::Z), &f), "720");
+        let mut f = fade_typed(Field::Opacity, &f, "50").unwrap().unwrap();
+        let from = VideoGeometry::default();
+        assert_eq!(applied(&f, &from, false).opacity, 1.0);
+        f.fade_opacity = true;
+        assert_eq!(applied(&f, &from, false).opacity, 0.5);
+        f.translation.x = 10.0;
+        f.fade_translation = true;
+        let moved = applied(
+            &f,
+            &VideoGeometry {
+                translation: openlab_core::Pair { x: 5.0, y: 0.0 },
+                ..from
+            },
+            true,
+        );
+        assert_eq!((moved.translation.x, moved.fill_stage), (15.0, false));
     }
 }

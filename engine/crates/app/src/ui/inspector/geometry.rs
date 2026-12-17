@@ -31,7 +31,7 @@ fn shape(cue: &Cue) -> VideoGeometry {
 }
 
 /// The stage's pixel size, if the cue is on one the workspace has.
-fn stage_size(store: &Store, cue: &Cue) -> Option<(u32, u32)> {
+pub fn stage_size(store: &Store, cue: &Cue) -> Option<(u32, u32)> {
     let id = match &cue.kind {
         CueKind::Video { stage, .. } | CueKind::Text { stage, .. } => (*stage)?,
         _ => return None,
@@ -42,7 +42,7 @@ fn stage_size(store: &Store, cue: &Cue) -> Option<(u32, u32)> {
 
 /// The picture's pixel size: a file's as its probe read it; a Text cue's from its font size and
 /// lines (the stage host lays the text out itself).
-fn picture_size(store: &Store, cue: &Cue) -> Option<(u32, u32)> {
+pub fn picture_size(store: &Store, cue: &Cue) -> Option<(u32, u32)> {
     match &cue.kind {
         CueKind::Video { .. } => match store.durations.get(&cue.id)?.picture.as_ref()? {
             ProbeReport::Video { width, height, .. } | ProbeReport::Still { width, height, .. } => {
@@ -354,7 +354,20 @@ fn preview(
             });
         }
     }
-    let store = &view.doc.store;
+    let picture = picture_size(&view.doc.store, cue);
+    draw(&painter, area, fit, stage, picture, &shown);
+}
+
+/// Where a stage would show the picture: the stage's outline fitted in `area` at `fit` points a
+/// pixel, the picture's outline at its opacity, and in custom placement its anchor.
+pub fn draw(
+    painter: &egui::Painter,
+    area: Rect,
+    fit: f32,
+    stage: (u32, u32),
+    picture: Option<(u32, u32)>,
+    shown: &VideoGeometry,
+) {
     painter.rect_filled(area, 0, Color32::BLACK);
     painter.rect_stroke(
         area,
@@ -362,14 +375,13 @@ fn preview(
         Stroke::new(1.5, Color32::from_gray(220)),
         egui::StrokeKind::Outside,
     );
-    let picture = picture_size(store, cue);
     let at = |p: [f64; 2]| {
         pos2(
             area.left() + p[0] as f32 * fit,
             area.top() + p[1] as f32 * fit,
         )
     };
-    match picture.and_then(|p| quad(&shown, p, stage)) {
+    match picture.and_then(|p| quad(shown, p, stage)) {
         Some(q) => {
             let [tl, tr, bl, br] = q.corners.map(at);
             let fill = Color32::from_rgba_unmultiplied(

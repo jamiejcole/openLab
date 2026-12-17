@@ -764,6 +764,39 @@ pub fn picture_format(report: &openlab_core::video_probe::ProbeReport) -> String
     }
 }
 
+// A Fade's geometry
+pub const TAKE_GEOMETRY: &str = "Take Geometry from Target";
+pub const FADE_PREVIEW: &str = "The target's picture on its stage as the fade leaves it";
+pub const TURN_DEGREES: &str = "Degrees to turn about the axis";
+pub const ROTATION_TYPE: &str = "How the rotation turns the picture";
+
+pub fn fade_value(which: crate::geometry::Fade) -> String {
+    format!("Fade the {}", fade_value_short(which).to_lowercase())
+}
+
+pub fn fade_value_short(which: crate::geometry::Fade) -> &'static str {
+    use crate::geometry::Fade;
+    match which {
+        Fade::Opacity => OPACITY,
+        Fade::Position => POSITION,
+        Fade::Scale => SCALE,
+        Fade::Rotation => ROTATION,
+    }
+}
+
+pub fn fade_reset(which: crate::geometry::Fade) -> String {
+    format!("Reset the {}", fade_value_short(which).to_lowercase())
+}
+
+pub fn rotation_type(t: openlab_core::RotationType) -> &'static str {
+    match t {
+        openlab_core::RotationType::Orientation => "3D turn",
+        openlab_core::RotationType::X => "Turn about X",
+        openlab_core::RotationType::Y => "Turn about Y",
+        openlab_core::RotationType::Z => "Turn about Z",
+    }
+}
+
 pub fn slice_plays(slice: usize) -> String {
     format!("Slice {slice} plays")
 }
@@ -852,6 +885,7 @@ pub fn tab(tab: Tab) -> &'static str {
         Tab::Curve => "Curve",
         Tab::Geometry => GEOMETRY,
         Tab::Text => TEXT_TAB,
+        Tab::FadeGeometry => GEOMETRY,
         Tab::Devamp | Tab::Network | Tab::Timecode => "Settings",
     }
 }

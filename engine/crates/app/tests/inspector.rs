@@ -581,3 +581,39 @@ fn a_video_cues_clock_stage_and_hold_are_chosen_and_its_trims_wait_for_its_file(
     choose(&mut s, "Style", "Stretch");
     assert_eq!(picture(&s).fill_style, openlab_core::FillStyle::Stretch);
 }
+
+#[test]
+fn a_fade_takes_its_targets_picture_and_moves_only_what_is_ticked() {
+    let mut s = Screen::workspace();
+    with_cue(&mut s, "Text", "Geometry");
+    choose(&mut s, "Placement", "Custom");
+    fill(&mut s, "Position across, pixels", "200");
+    press(&mut s, Role::Button, "Fade");
+    s.settle();
+    // Aimed at a cue with a picture and no sound: no levels, a Geometry tab.
+    assert!(
+        s.h.query_by_role_and_label(Role::Button, "Levels")
+            .is_none()
+    );
+    press(&mut s, Role::Button, "Geometry");
+    let values = |s: &Screen| match &cue(s).kind {
+        CueKind::Fade { geometry, .. } => (**geometry).clone(),
+        _ => panic!("not a fade"),
+    };
+    press(&mut s, Role::Button, "Take Geometry from Target");
+    assert_eq!(values(&s).translation.x, 200.0);
+    assert_eq!(field(&s, "Position across, pixels"), "200");
+    press(&mut s, Role::CheckBox, "Fade the opacity");
+    fill(&mut s, "Opacity, percent", "40");
+    let now = values(&s);
+    assert!(now.fade_opacity && !now.fade_translation);
+    assert_eq!(now.opacity, 0.4);
+    // A single-axis turn takes more than a whole turn.
+    choose(&mut s, "How the rotation turns the picture", "Turn about Z");
+    fill(&mut s, "Degrees to turn about the axis", "720");
+    assert_eq!(values(&s).rotation, 720.0);
+    undo(&mut s);
+    assert_eq!(values(&s).rotation, 0.0);
+    press(&mut s, Role::Button, "Reset the position");
+    assert_eq!(values(&s).translation.x, 0.0);
+}

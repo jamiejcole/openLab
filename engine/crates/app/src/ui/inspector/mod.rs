@@ -8,6 +8,7 @@
 pub mod basics;
 mod controls;
 mod fade;
+mod fade_geometry;
 mod geometry;
 mod io;
 mod levels;
@@ -40,6 +41,7 @@ pub enum Tab {
     TimeLoops,
     Geometry,
     Text,
+    FadeGeometry,
     Mode,
     LoadTime,
     NewTarget,
@@ -64,6 +66,7 @@ impl Tab {
                 | Self::TimeLoops
                 | Self::Geometry
                 | Self::Text
+                | Self::FadeGeometry
         )
     }
 }
@@ -136,8 +139,10 @@ pub fn tabs(store: &Store, chosen: Chosen<'_>) -> Vec<Tab> {
             let sounds = |c: &Cue| match c.kind {
                 CueKind::Fade {
                     target: Some(id), ..
-                } => store.cue(id).is_none_or(|t| {
-                    !matches!(t.kind, CueKind::Video { .. }) || levels::sounds(store, t)
+                } => store.cue(id).is_none_or(|t| match t.kind {
+                    CueKind::Video { .. } => levels::sounds(store, t),
+                    CueKind::Text { .. } => false,
+                    _ => true,
                 }),
                 _ => true,
             };
@@ -146,6 +151,9 @@ pub fn tabs(store: &Store, chosen: Chosen<'_>) -> Vec<Tab> {
             }
             if sides.is_some() && chosen.iter().all(sounds) {
                 tabs.push(Tab::FadeLevels);
+            }
+            if chosen.iter().all(|c| fade_geometry::shown(store, c)) {
+                tabs.push(Tab::FadeGeometry);
             }
         }
         CueKind::Video { .. } => {
@@ -527,6 +535,7 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
                     Tab::TimeLoops => time_loops::show(ui, view, chosen),
                     Tab::Geometry => geometry::show(ui, view, chosen),
                     Tab::Text => text::show(ui, view, chosen),
+                    Tab::FadeGeometry => fade_geometry::show(ui, view, chosen),
                     _ => {
                         let side = levels::fade_side(chosen.first());
                         levels::show(ui, view, chosen, side);
@@ -555,7 +564,8 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
             | Tab::Curve
             | Tab::TimeLoops
             | Tab::Geometry
-            | Tab::Text => {}
+            | Tab::Text
+            | Tab::FadeGeometry => {}
         });
 }
 
