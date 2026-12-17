@@ -17,7 +17,7 @@ Constants live in code (`osc/codec.rs`, `osc/dispatch.rs`, `osc/session.rs`, `os
 | SLIP frame | 1 MiB from a peer that may ask; 4 KiB from one that may not yet (passcode set, not connected); frames that wait for a copy are read at 1 MiB and the 4 KiB limit applied as they are handled | skipped to the next END unbuffered (one that waited: dropped when handled), `oversize_frames` |
 | Bundle nesting / messages per packet / array nesting | 4 / 128 / 4 | packet or message dropped, malformed |
 | Address | 256 bytes, 8 parts, no empty part (one trailing `/` ok) | `bad_address` |
-| Frames held for one TCP connection while a doc's copy is not ready | 64 KiB besides its largest frame (so at most 64 KiB + 1 MiB, plus the decoder's frame under way, 1 MiB); counted between frames, so no frame within the 1 MiB limit is cut | the frames past it are dropped whole (`inputs_dropped`), the connection closed with one log line naming its IP; frames held before them are handled, nothing after them is |
+| Frames held for one TCP connection while a doc's copy is not ready | 64 KiB besides its largest frame, each frame counted as its length plus a fixed per-frame cost (so at most 64 KiB + 1 MiB, plus the decoder's frame under way, 1 MiB); counted between frames, so no frame within the 1 MiB limit is cut | the frames past it are dropped whole (`inputs_dropped`), the connection closed with one log line naming its IP; frames held before them are handled, nothing after them is |
 | Replies per read, all docs | 1024 | rest dropped, `replies_dropped` |
 | Reply bytes per read, all docs | 2 MiB | rest dropped, `replies_dropped` |
 | Inputs per read, all docs | 1024 | rest not produced, `inputs_capped` |

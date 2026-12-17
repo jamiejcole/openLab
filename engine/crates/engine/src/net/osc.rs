@@ -72,12 +72,17 @@ pub const TAP_QUEUE: usize = 1024;
 /// Public so a test can fill it whatever its size.
 pub const MAX_HELD_INPUTS: usize = UDP_QUEUE + EVENT_QUEUE;
 const MAX_HELD_INPUT_BYTES: usize = 16 * 1024 * 1024;
-/// Bytes of frames the actor holds for one TCP connection while a copy is not ready, not
+/// Bytes of frames (each with its [`HELD_FRAME_COST`]) the actor holds for one TCP connection while a copy is not ready, not
 /// counting its largest frame (which may be a whole 1 MiB message); the frames past it are
 /// dropped, counted as `inputs_dropped`, and the connection closed. Held input is handled in
 /// order once the copy is in, so a peer that floods while it waits would otherwise put every
 /// console's datagram behind tens of thousands of its messages.
-const MAX_HELD_BYTES_PER_PEER: usize = 64 * 1024;
+pub const MAX_HELD_BYTES_PER_PEER: usize = 64 * 1024;
+/// What a held frame costs besides its bytes: it is its own allocation (a `Vec` header and the
+/// allocator's rounding), so counting payload alone would let 65,536 one-byte frames hold
+/// megabytes against a counted 64 KiB. Charged to every frame in the per-connection cap and in
+/// the 16 MiB total, so both bounds hold for memory.
+pub const HELD_FRAME_COST: usize = 48;
 /// Broadcasts the actor holds for docs whose copy is not ready; more is a lag, as a full tap.
 const MAX_HELD_BROADCASTS: usize = TAP_QUEUE;
 /// Messages waiting to be written to one TCP connection.
@@ -1205,6 +1210,11 @@ impl Reach {
     }
 }
 
+/// What a held frame is charged: its bytes and [`HELD_FRAME_COST`].
+fn held_cost(frame: &[u8]) -> usize {
+    frame.len().saturating_add(HELD_FRAME_COST)
+}
+
 /// Input taken from the queues that waits for a doc's copy (see [`Actor::take`]); handled as
 /// if just taken once it may go.
 struct HeldInput {
@@ -1809,7 +1819,7 @@ impl Actor {
             }
             let bytes = match &event {
                 Event::Datagram { bytes, .. } | Event::TcpData { bytes, .. } => bytes.len(),
-                Event::TcpFrames { frames, .. } => frames.iter().map(Vec::len).sum(),
+                Event::TcpFrames { frames, .. } => frames.iter().map(|f| held_cost(f)).sum(),
                 Event::TcpOpen { .. } | Event::TcpClosed { .. } => 0,
             };
             self.held_input_bytes = self.held_input_bytes.saturating_add(bytes);
@@ -1835,14 +1845,14 @@ impl Actor {
         for held in self.held_input.iter().filter(|h| h.peer == peer) {
             if let Event::TcpFrames { frames, .. } = &held.event {
                 for frame in frames {
-                    total = total.saturating_add(frame.len());
-                    largest = largest.max(frame.len());
+                    total = total.saturating_add(held_cost(frame));
+                    largest = largest.max(held_cost(frame));
                 }
             }
         }
         for (i, frame) in frames.iter().enumerate() {
-            total = total.saturating_add(frame.len());
-            largest = largest.max(frame.len());
+            total = total.saturating_add(held_cost(frame));
+            largest = largest.max(held_cost(frame));
             if total.saturating_sub(largest) > MAX_HELD_BYTES_PER_PEER {
                 return i;
             }
