@@ -9,12 +9,12 @@ use eframe::egui::{self, Align2, ComboBox, FontId, Grid, Sense, Stroke, Ui, vec2
 use openlab_core::protocol::Request;
 use openlab_core::{
     BlendGamma, Command, EdgeBlend, MAX_REGIONS, MediaRef, Region, RegionId, RegionProperty, Stage,
-    StageProperty, WARP_UNIT, Warp, mesh_side,
+    StageId, StageProperty, WARP_UNIT, Warp, mesh_side,
 };
 
 use super::{heading, note, set, tell};
 use crate::strings::settings as words;
-use crate::ui::window::{View, little};
+use crate::ui::window::{Do, View, little};
 
 pub fn window(ctx: &egui::Context, view: &mut View<'_>) {
     let Some(id) = view.win.settings.stage else {
@@ -171,6 +171,20 @@ fn regions(ui: &mut Ui, view: &mut View<'_>, stage: &Stage) {
     }
 }
 
+/// The region's blend as the last edit sent this frame left it. A click that ends typing makes two
+/// edits in one frame, both before the engine answers: the later starts from the earlier, or
+/// sending the whole blend again would undo it.
+fn blend_sent(view: &View<'_>, stage: StageId, region: RegionId) -> Option<EdgeBlend> {
+    view.out.iter().rev().find_map(|one| match one {
+        Do::Settings(Command::SetRegionProperty {
+            stage: s,
+            id,
+            property: RegionProperty::Blend { value },
+        }) if *s == stage && *id == region => Some(*value),
+        _ => None,
+    })
+}
+
 fn region_form(ui: &mut Ui, view: &mut View<'_>, stage: &Stage, region: &Region) {
     let (stage_id, id) = (stage.id, region.id);
     let put = |view: &mut View<'_>, property| {
@@ -241,12 +255,11 @@ fn region_form(ui: &mut Ui, view: &mut View<'_>, stage: &Stage, region: &Region)
     let blend = region.blend;
     let mut auto = blend.auto;
     if ui.checkbox(&mut auto, words::BLEND_AUTO).changed() {
-        put(
-            view,
-            RegionProperty::Blend {
-                value: EdgeBlend { auto, ..blend },
-            },
-        );
+        let value = EdgeBlend {
+            auto,
+            ..blend_sent(view, stage_id, id).unwrap_or(blend)
+        };
+        put(view, RegionProperty::Blend { value });
     }
     if !blend.auto {
         Grid::new("blend").num_columns(8).show(ui, |ui| {
@@ -263,7 +276,7 @@ fn region_form(ui: &mut Ui, view: &mut View<'_>, stage: &Stage, region: &Region)
                 if let Some(value) =
                     super::number(ui, view, &field, f64::from(now), 0.0..=max, 50.0)
                 {
-                    let mut new = blend;
+                    let mut new = blend_sent(view, stage_id, id).unwrap_or(blend);
                     let value = value as u32;
                     match which {
                         0 => new.left = value,

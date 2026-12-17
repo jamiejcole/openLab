@@ -1100,6 +1100,39 @@ fn midi_cue_trigger_fires_once() {
     assert_eq!(starts, 1);
 }
 
+/// Types over what a field holds and leaves it typed, as an operator does before clicking away.
+fn type_over(s: &mut Screen, name: &str, text: &str) {
+    let at = widget(s, Role::TextInput, name).center();
+    s.click_at(at, PLAIN);
+    s.key(CONTROL, Key::A);
+    s.type_text(text);
+}
+
+#[test]
+fn midi_trigger_byte_typed_then_the_on_box_clicked_keeps_both() {
+    let mut s = Screen::workspace();
+    s.add_waits(&[30.0]);
+    show_triggers(&mut s, "1 \u{b7} cue 1");
+    // The click on the box ends the typing in the same frame: both edits hold.
+    type_over(&mut s, strings::MIDI_TRIGGER_BYTE_1, "5");
+    press(&mut s, Role::CheckBox, strings::MIDI_TRIGGER_ON);
+    let t = trigger(&s, 1);
+    assert_eq!(t.byte1, ByteMatch::Is(5));
+    assert!(t.enabled);
+}
+
+#[test]
+fn duck_level_typed_then_the_duck_box_clicked_keeps_both() {
+    let mut s = Screen::workspace();
+    s.add_waits(&[30.0]);
+    show_triggers(&mut s, "1 \u{b7} cue 1");
+    type_over(&mut s, strings::DUCK_LEVEL, "-12");
+    press(&mut s, Role::CheckBox, strings::DUCK_OTHERS);
+    let duck = s.store().cue(common::cue_id(1)).unwrap().duck_others;
+    assert_eq!(duck.db, -12.0);
+    assert!(duck.enabled);
+}
+
 #[test]
 fn midi_capture_a_trigger() {
     let mut s = Screen::workspace();

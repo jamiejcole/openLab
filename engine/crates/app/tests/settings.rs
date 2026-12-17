@@ -336,6 +336,20 @@ fn a_stage_gets_a_region_on_an_output_in_the_stage_editor() {
     typed(&mut s, &words::region_field(words::COL_WIDTH), "960");
     assert_eq!(new(&s).width, 960);
 
+    // A blend width typed, then the automatic blend ticked: the click ends the typing in the same
+    // frame and both edits hold.
+    s.click(words::BLEND_AUTO);
+    s.settle();
+    assert!(!new(&s).blend.auto);
+    let left = words::blend_field(words::LEFT);
+    let at = s.h.get_by_role_and_label(Role::TextInput, &left).rect();
+    s.click_at(at.center(), NONE);
+    s.key_down(CTRL, Key::A, false);
+    s.type_text("10");
+    s.click(words::BLEND_AUTO);
+    s.settle();
+    assert_eq!((new(&s).blend.auto, new(&s).blend.left), (true, 10));
+
     // Moving a corner warps the region; a value off the output is refused; Flatten undoes it.
     assert!(new(&s).warp.is_none());
     typed(&mut s, &words::node_axis(1, 0, 0), "90");
@@ -857,6 +871,23 @@ fn midi_msc_go_stop_resume_with_device_id() {
     s.play(KEYS, &[0xF0, 0x7F, 5, 0x02, 0xF7]);
     quiet(&mut s);
     assert_eq!(state_of(&s, 1), WireCueState::Running);
+}
+
+#[test]
+fn midi_msc_device_typed_then_the_msc_box_clicked_keeps_both() {
+    let mut s = settings_after_plug(&[], words::PAGE_MIDI_CONTROLS);
+    // The click on the box ends the typing in the same frame: both edits hold.
+    let at =
+        s.h.get_by_role_and_label(Role::TextInput, words::MIDI_MSC_DEVICE)
+            .rect();
+    s.click_at(at.center(), NONE);
+    s.key_down(CTRL, Key::A, false);
+    s.type_text("5");
+    s.click(words::MIDI_MSC);
+    s.settle();
+    let controls = midi_controls(&s);
+    assert_eq!(controls.msc_device_id, 5);
+    assert!(controls.msc);
 }
 
 #[test]

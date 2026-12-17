@@ -10,7 +10,7 @@ use openlab_core::{
     VoiceMessage, WallClockTrigger, Weekday, Weekdays,
 };
 
-use super::{Chosen, label, pick, set, short, tick, typed};
+use super::{Chosen, as_sent, label, pick, set, short, tick, typed};
 use crate::store::Store;
 use crate::ui::actions;
 use crate::ui::icons::{self, Icon};
@@ -68,7 +68,8 @@ fn hotkey(ui: &mut Ui, view: &mut View<'_>, cue: &Cue) {
         label(ui, LABELS, strings::HOTKEY);
         let mut on = cue.triggers.hotkey_enabled;
         if named_check(ui, &mut on, strings::HOTKEY_ON) {
-            view.edit(set_triggers(cue, |t| t.hotkey_enabled = on));
+            let command = set_triggers(&as_sent(view.out, cue), |t| t.hotkey_enabled = on);
+            view.edit(command);
         }
         let recording = view.win.inspector.recording == Some(cue.id);
         let text = if recording {
@@ -107,10 +108,11 @@ fn hotkey(ui: &mut Ui, view: &mut View<'_>, cue: &Cue) {
             )
             .clicked()
         {
-            view.edit(set_triggers(cue, |t| {
+            let command = set_triggers(&as_sent(view.out, cue), |t| {
                 t.hotkey = None;
                 t.hotkey_enabled = false;
-            }));
+            });
+            view.edit(command);
         }
     });
 }
