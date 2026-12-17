@@ -313,7 +313,10 @@ impl MscMessage {
             Vec::new()
         };
         // Trailing empty fields are left out; an empty one before a set one is kept (its 00).
-        let used = fields.iter().rposition(|f| !f.is_empty()).map_or(0, |i| i + 1);
+        let used = fields
+            .iter()
+            .rposition(|f| !f.is_empty())
+            .map_or(0, |i| i + 1);
         for (i, field) in fields.iter().take(used).enumerate() {
             if i > 0 {
                 out.push(0x00);
@@ -339,7 +342,9 @@ impl MscMessage {
             match parts.next() {
                 None => Some(None),
                 Some([]) => Some(None),
-                Some(p) if p.len() <= MAX_MSC_FIELD && p.iter().all(|b| (0x20..0x7F).contains(b)) => {
+                Some(p)
+                    if p.len() <= MAX_MSC_FIELD && p.iter().all(|b| (0x20..0x7F).contains(b)) =>
+                {
                     Some(Some(String::from_utf8_lossy(p).into_owned()))
                 }
                 Some(_) => None,
@@ -385,7 +390,9 @@ pub fn msc_field_problem(field: &str) -> Option<&'static str> {
         return Some("an MSC cue number, list or path holds at most 32 characters");
     }
     if !field.bytes().all(|b| (0x20..0x7F).contains(&b)) {
-        return Some("an MSC cue number, list or path holds only plain ASCII letters, digits and signs");
+        return Some(
+            "an MSC cue number, list or path holds only plain ASCII letters, digits and signs",
+        );
     }
     None
 }
@@ -400,7 +407,9 @@ pub enum MidiEvent {
     Msc(MscMessage),
     /// A SysEx message that is not MSC openLab answers; `valid`: well-formed MSC framing was not
     /// found but it started like MSC (`F0 7F`), so it is reported as a malformed MSC message.
-    SysEx { malformed_msc: bool },
+    SysEx {
+        malformed_msc: bool,
+    },
 }
 
 /// Reads the messages in `bytes` (one packet from a device: whole messages, running status
@@ -582,7 +591,9 @@ impl FromStr for ByteMatch {
         let value = if digits.len() > 3 {
             u8::MAX
         } else {
-            digits.parse::<u16>().map_or(u8::MAX, |v| u8::try_from(v).unwrap_or(u8::MAX))
+            digits
+                .parse::<u16>()
+                .map_or(u8::MAX, |v| u8::try_from(v).unwrap_or(u8::MAX))
         };
         Ok(make(value))
     }
@@ -900,7 +911,10 @@ impl fmt::Display for SysExProblem {
 /// The bytes a SysEx cue's text names, between F0 and F7: hex digits, two to a byte, spaces
 /// (any white space) between bytes or not at all (manual p. 374).
 pub fn parse_sysex(text: &str) -> Result<Vec<u8>, SysExProblem> {
-    if text.chars().any(|c| !c.is_ascii_hexdigit() && !c.is_whitespace()) {
+    if text
+        .chars()
+        .any(|c| !c.is_ascii_hexdigit() && !c.is_whitespace())
+    {
         return Err(SysExProblem::InvalidCharacters);
     }
     let digits: Vec<u8> = text
@@ -916,9 +930,7 @@ pub fn parse_sysex(text: &str) -> Result<Vec<u8>, SysExProblem> {
         return Err(SysExProblem::Empty);
     }
     // A byte's two digits may not be split by a space: "4 3" is two bytes, so it is odd.
-    let words_odd = text
-        .split_whitespace()
-        .any(|w| !w.len().is_multiple_of(2));
+    let words_odd = text.split_whitespace().any(|w| !w.len().is_multiple_of(2));
     if !digits.len().is_multiple_of(2) || words_odd {
         return Err(SysExProblem::OddDigits);
     }
@@ -1279,9 +1291,9 @@ pub fn midi_cue_problem(cue: &MidiCue) -> Option<&'static str> {
         Some(&"fade_curve") => Some("the fade curve is not valid"),
         Some(&"msc_format") => Some("an MSC command format is 1 to 127"),
         Some(&"msc_device_id") => Some("an MSC device ID is 0 to 127"),
-        Some(&("q_number" | "q_list" | "q_path")) => Some(
-            "an MSC cue number, list or path holds at most 32 plain ASCII characters",
-        ),
+        Some(&("q_number" | "q_list" | "q_path")) => {
+            Some("an MSC cue number, list or path holds at most 32 plain ASCII characters")
+        }
         Some(_) => Some("the SysEx message is too long"),
     }
 }

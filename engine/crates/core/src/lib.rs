@@ -51,8 +51,8 @@ pub use backup::*;
 pub use changes::*;
 pub use command::*;
 pub use command_model::{
-    HotkeyClash, MidiPatchProperty, NetworkPatchProperty, OscRightsTarget, PatchProperty, TransportKey,
-    WorkspaceSetting,
+    HotkeyClash, MidiPatchProperty, NetworkPatchProperty, OscRightsTarget, PatchProperty,
+    TransportKey, WorkspaceSetting,
 };
 pub use command_prepare::MediaPaths;
 pub use cue::*;

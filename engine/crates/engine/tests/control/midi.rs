@@ -63,7 +63,11 @@ fn wait(n: u128) -> Cue {
 
 /// A show of `cues` with the MIDI patch "Desk" on the output "Desk", on `midi`'s devices, after
 /// `setup`; the MIDI thread's first lists are in.
-fn midi_show(cues: Vec<Cue>, midi: &VirtualMidi, setup: impl FnOnce(&mut Workspace)) -> OfflineShow {
+fn midi_show(
+    cues: Vec<Cue>,
+    midi: &VirtualMidi,
+    setup: impl FnOnce(&mut Workspace),
+) -> OfflineShow {
     let mut ws = workspace(cues);
     ws.midi_patches = vec![MidiPatch {
         id: desk(),
@@ -139,9 +143,10 @@ fn midi_devices_are_listed_and_a_change_is_told_to_every_client() {
         } if *inputs == ["Keys"] && *outputs == ["Desk"]
     )));
     midi.plug_output("Synth");
-    assert!(s.wait_for(|c| c
-        .midi_listed()
-        .is_some_and(|(_, o)| o.contains(&"Synth".to_owned()))));
+    assert!(s.wait_for(|c| {
+        c.midi_listed()
+            .is_some_and(|(_, o)| o.contains(&"Synth".to_owned()))
+    }));
     assert!(s.take_outbound().iter().any(|m| matches!(
         m,
         ServerMessage::MidiDevices { outputs, .. } if *outputs == ["Desk", "Synth"]
@@ -152,16 +157,17 @@ fn midi_devices_are_listed_and_a_change_is_told_to_every_client() {
 fn a_new_workspace_gets_one_midi_patch_per_output() {
     let midi = VirtualMidi::with(&[], &["Desk", "IAC Bus 1"]);
     let mut s = midi_show(vec![], &midi, |_| {});
-    let doc = s
-        .open_doc(openlab_engine::control::DocSource::New)
-        .unwrap();
+    let doc = s.open_doc(openlab_engine::control::DocSource::New).unwrap();
     let ws = s.control().doc(doc).unwrap().workspace();
     let patches: Vec<(&str, Option<&str>)> = ws
         .midi_patches
         .iter()
         .map(|p| (p.name.as_str(), p.device.as_deref()))
         .collect();
-    assert_eq!(patches, [("Desk", Some("Desk")), ("IAC Bus 1", Some("IAC Bus 1"))]);
+    assert_eq!(
+        patches,
+        [("Desk", Some("Desk")), ("IAC Bus 1", Some("IAC Bus 1"))]
+    );
 }
 
 #[test]
@@ -169,11 +175,17 @@ fn go_sends_the_exact_bytes_once_and_send_message_leaves_the_playhead() {
     let midi = devices();
     let mut s = midi_show(vec![midi_cue(1, note_on()), memo(2)], &midi, |_| {});
     s.transport(TransportAction::Preview { cue: id(1) });
-    assert_eq!(sent(&mut s, &midi), [("Desk".to_owned(), vec![0x90, 60, 64])]);
+    assert_eq!(
+        sent(&mut s, &midi),
+        [("Desk".to_owned(), vec![0x90, 60, 64])]
+    );
     assert_eq!(playhead(&s), Some(id(1)));
     go(&mut s);
     s.run(BLOCK);
-    assert_eq!(sent(&mut s, &midi), [("Desk".to_owned(), vec![0x90, 60, 64])]);
+    assert_eq!(
+        sent(&mut s, &midi),
+        [("Desk".to_owned(), vec![0x90, 60, 64])]
+    );
     assert_eq!(playhead(&s), Some(id(2)));
 }
 
@@ -197,9 +209,9 @@ fn an_output_unplugged_mid_show_breaks_its_cues_until_it_comes_back() {
         }]
     );
     assert!(
-        log(&s)
-            .iter()
-            .any(|e| e.level == LogLevel::Warn && e.message.contains("MIDI output \"Desk\" is gone"))
+        log(&s).iter().any(
+            |e| e.level == LogLevel::Warn && e.message.contains("MIDI output \"Desk\" is gone")
+        )
     );
     // The show goes on: the Wait still runs, GO on the broken cue sends nothing.
     assert_eq!(state(&s, 1), CueState::Running);
@@ -210,7 +222,10 @@ fn an_output_unplugged_mid_show_breaks_its_cues_until_it_comes_back() {
     assert!(s.wait_for(|c| c.engine().problems(id(3)).is_empty()));
     s.transport(TransportAction::Start { cue: id(3) });
     s.run(BLOCK);
-    assert_eq!(sent(&mut s, &midi), [("Desk".to_owned(), vec![0x90, 60, 64])]);
+    assert_eq!(
+        sent(&mut s, &midi),
+        [("Desk".to_owned(), vec![0x90, 60, 64])]
+    );
 }
 
 #[test]
@@ -248,6 +263,105 @@ fn an_input_that_comes_back_fires_its_trigger_again_without_a_reopen() {
     assert_eq!(starts, 1);
 }
 
+fn trigger(mut c: Cue, command: MidiCommand, channel: TriggerChannel, b1: &str, b2: &str) -> Cue {
+    c.triggers.midi = MidiTrigger {
+        enabled: true,
+        command,
+        channel,
+        byte1: b1.parse().unwrap(),
+        byte2: b2.parse().unwrap(),
+    };
+    c
+}
+
+#[test]
+fn trigger_match_rules_above_below_any_and_the_velocity_zero_double_trigger() {
+    let midi = devices();
+    let mut any_velocity = trigger(
+        wait(2),
+        MidiCommand::NoteOn,
+        TriggerChannel::Any,
+        "1",
+        "any",
+    );
+    any_velocity.second_trigger = openlab_core::SecondTrigger::HardStop;
+    let mut above_zero = trigger(wait(3), MidiCommand::NoteOn, TriggerChannel::Any, "2", ">0");
+    above_zero.second_trigger = openlab_core::SecondTrigger::HardStop;
+    above_zero.second_trigger_on_release = true;
+    let below = trigger(
+        wait(4),
+        MidiCommand::ControlChange,
+        TriggerChannel::Any,
+        "<10",
+        "any",
+    );
+    let mut s = midi_show(
+        vec![memo(1), any_velocity, above_zero, below],
+        &midi,
+        |_| {},
+    );
+    // Velocity any: the key's velocity-0 note on is a second trigger, as QLab warns.
+    play(&mut s, &midi, &[0x90, 1, 100]);
+    assert_eq!(state(&s, 2), CueState::Running);
+    play(&mut s, &midi, &[0x90, 1, 0]);
+    s.run(BLOCK);
+    assert_eq!(state(&s, 2), CueState::Idle);
+    // Above 0: velocity 0 does not fire it; it is the key's release.
+    play(&mut s, &midi, &[0x90, 2, 0]);
+    assert_eq!(state(&s, 3), CueState::Idle);
+    play(&mut s, &midi, &[0x90, 2, 1]);
+    assert_eq!(state(&s, 3), CueState::Running);
+    play(&mut s, &midi, &[0x90, 2, 0]);
+    s.run(BLOCK);
+    assert_eq!(
+        state(&s, 3),
+        CueState::Idle,
+        "released: second trigger on release"
+    );
+    // Below 10: controller 10 does not, 9 does.
+    play(&mut s, &midi, &[0xB0, 10, 5]);
+    assert_eq!(state(&s, 4), CueState::Idle);
+    play(&mut s, &midi, &[0xB0, 9, 5]);
+    assert_eq!(state(&s, 4), CueState::Running);
+}
+
+#[test]
+fn trigger_types_program_pressure_and_a_set_channel() {
+    let midi = devices();
+    let program = trigger(
+        wait(2),
+        MidiCommand::ProgramChange,
+        TriggerChannel::Channel(5),
+        "7",
+        "any",
+    );
+    let pressure = trigger(
+        wait(3),
+        MidiCommand::ChannelPressure,
+        TriggerChannel::Any,
+        ">100",
+        "any",
+    );
+    let note_off = trigger(
+        wait(4),
+        MidiCommand::NoteOff,
+        TriggerChannel::Any,
+        "60",
+        "any",
+    );
+    let mut s = midi_show(vec![memo(1), program, pressure, note_off], &midi, |_| {});
+    play(&mut s, &midi, &[0xC5, 7]); // channel 6
+    assert_eq!(state(&s, 2), CueState::Idle);
+    play(&mut s, &midi, &[0xC4, 7]); // channel 5
+    assert_eq!(state(&s, 2), CueState::Running);
+    play(&mut s, &midi, &[0xD0, 100]);
+    assert_eq!(state(&s, 3), CueState::Idle);
+    play(&mut s, &midi, &[0xD0, 101]);
+    assert_eq!(state(&s, 3), CueState::Running);
+    play(&mut s, &midi, &[0x80, 60, 0]);
+    assert_eq!(state(&s, 4), CueState::Running);
+}
+
 #[test]
 fn a_trigger_on_the_workspace_channel_hears_that_channel_only() {
     let midi = devices();
@@ -263,7 +377,11 @@ fn a_trigger_on_the_workspace_channel_hears_that_channel_only() {
         ws.settings.midi_controls.channel = Some(2);
     });
     play(&mut s, &midi, &[0xB2, 7, 100]);
-    assert_eq!(state(&s, 2), CueState::Idle, "channel 3 is not the workspace's");
+    assert_eq!(
+        state(&s, 2),
+        CueState::Idle,
+        "channel 3 is not the workspace's"
+    );
     play(&mut s, &midi, &[0xB1, 7, 100]);
     assert_eq!(state(&s, 2), CueState::Running);
 }
@@ -330,7 +448,11 @@ fn workspace_controls_run_by_note_controller_and_program_on_their_channel() {
             musical: true,
             controls: vec![
                 control(OscControlAction::Go, MidiCommand::NoteOn, 60),
-                control(OscControlAction::PlayheadNext, MidiCommand::ControlChange, 20),
+                control(
+                    OscControlAction::PlayheadNext,
+                    MidiCommand::ControlChange,
+                    20,
+                ),
                 control(OscControlAction::PanicAll, MidiCommand::ProgramChange, 9),
                 control(OscControlAction::PauseAll, MidiCommand::NoteOff, 61),
                 control(OscControlAction::ResumeAll, MidiCommand::NoteOff, 62),
@@ -406,12 +528,21 @@ fn msc_go_stop_resume_and_the_playhead_answer_their_device_id() {
     assert_eq!(playhead(&s), Some(id(1)));
     // "1" is not "1.0".
     play(&mut s, &midi, &msc(127, 0x01, &[b"1.0"]));
-    assert_eq!((state(&s, 1), state(&s, 3)), (CueState::Idle, CueState::Running));
+    assert_eq!(
+        (state(&s, 1), state(&s, 3)),
+        (CueState::Idle, CueState::Running)
+    );
     // STOP with no number pauses all; RESUME "2" resumes that one.
     play(&mut s, &midi, &msc(5, 0x02, &[]));
-    assert_eq!((state(&s, 2), state(&s, 3)), (CueState::Paused, CueState::Paused));
+    assert_eq!(
+        (state(&s, 2), state(&s, 3)),
+        (CueState::Paused, CueState::Paused)
+    );
     play(&mut s, &midi, &msc(5, 0x03, &[b"2"]));
-    assert_eq!((state(&s, 2), state(&s, 3)), (CueState::Running, CueState::Paused));
+    assert_eq!(
+        (state(&s, 2), state(&s, 3)),
+        (CueState::Running, CueState::Paused)
+    );
     // GO: the playhead's cue.
     play(&mut s, &midi, &msc(5, 0x01, &[]));
     assert_eq!(state(&s, 1), CueState::Running);
@@ -447,10 +578,16 @@ fn msc_with_a_cue_list_finds_the_cue_there_and_an_unknown_number_warns() {
         });
     });
     play(&mut s, &midi, &msc(0, 0x01, &[b"5", b"2"]));
-    assert_eq!((state(&s, 1), state(&s, 2)), (CueState::Idle, CueState::Running));
+    assert_eq!(
+        (state(&s, 1), state(&s, 2)),
+        (CueState::Idle, CueState::Running)
+    );
     play(&mut s, &midi, &msc(0, 0x01, &[b"9"]));
-    assert!(log(&s).iter().any(|e| e.level == LogLevel::Warn
-        && e.message.contains("no cue is numbered \"9\"")));
+    assert!(
+        log(&s)
+            .iter()
+            .any(|e| e.level == LogLevel::Warn && e.message.contains("no cue is numbered \"9\""))
+    );
 }
 
 #[test]
@@ -507,7 +644,9 @@ fn msc_and_sysex_cues_reach_the_device_framed_and_a_bad_sysex_is_broken() {
     assert_eq!(
         bytes,
         [
-            vec![0xF0, 0x7F, 3, 0x02, 0x01, 0x01, b'1', b'2', 0x00, b'2', 0xF7],
+            vec![
+                0xF0, 0x7F, 3, 0x02, 0x01, 0x01, b'1', b'2', 0x00, b'2', 0xF7
+            ],
             vec![0xF0, 0x43, 0x10, 0x3E, 0x0D, 0xF7],
         ]
     );
@@ -523,7 +662,11 @@ fn the_midi_overrides_hold_back_each_kind_and_the_file_is_unchanged() {
         ..MidiCue::default()
     };
     let mut s = midi_show(
-        vec![midi_cue(1, note_on()), midi_cue(2, sysex), triggered(wait(3), 1)],
+        vec![
+            midi_cue(1, note_on()),
+            midi_cue(2, sysex),
+            triggered(wait(3), 1),
+        ],
         &midi,
         |_| {},
     );
@@ -541,7 +684,10 @@ fn the_midi_overrides_hold_back_each_kind_and_the_file_is_unchanged() {
     go(&mut s);
     s.run(BLOCK);
     // Voice held back, SysEx sent: each kind on its own.
-    assert_eq!(sent(&mut s, &midi), [("Desk".to_owned(), vec![0xF0, 0x01, 0xF7])]);
+    assert_eq!(
+        sent(&mut s, &midi),
+        [("Desk".to_owned(), vec![0xF0, 0x01, 0xF7])]
+    );
     assert_eq!(state(&s, 1), CueState::Idle, "the cue still ran");
     play(&mut s, &midi, &[0x90, 1, 127]);
     assert_eq!(state(&s, 3), CueState::Idle, "voice input is off");
@@ -593,15 +739,21 @@ fn a_flood_of_midi_input_is_cut_off_counted_and_the_show_goes_on() {
         midi.receive("Keys", &[0x90, 9, 9]);
     }
     s.tick();
-    assert!(log(&s).iter().any(|e| e.level == LogLevel::Warn
-        && e.message.contains("MIDI message(s) dropped")));
+    assert!(
+        log(&s)
+            .iter()
+            .any(|e| e.level == LogLevel::Warn && e.message.contains("MIDI message(s) dropped"))
+    );
     // One turn takes a bounded share, so the tick that runs the show comes between turns; the
     // backlog is worked off over the next ticks and the trigger behind it still fires.
     for _ in 0..MAX_MIDI_WAITING {
         midi.receive("Keys", &[0x90, 9, 9]);
     }
     s.deliver(Inbox::Midi(MidiNews::Input));
-    assert!(s.control().midi_input_waiting(), "one turn takes a bounded share");
+    assert!(
+        s.control().midi_input_waiting(),
+        "one turn takes a bounded share"
+    );
     play(&mut s, &midi, &[0x90, 1, 127]);
     let started = |s: &OfflineShow| {
         log(s)

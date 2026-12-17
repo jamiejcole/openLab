@@ -67,10 +67,8 @@ impl Midi {
             #[cfg(feature = "test-support")]
             MidiConfig::Virtual(midi) => {
                 let backend = midi.clone();
-                let io = MidiIo::start(
-                    move || Ok(Box::new(backend) as Box<dyn io::Backend>),
-                    inbox,
-                );
+                let io =
+                    MidiIo::start(move || Ok(Box::new(backend) as Box<dyn io::Backend>), inbox);
                 if let Some(rescanner) = io.rescanner() {
                     midi.attach(rescanner);
                 }
@@ -125,7 +123,11 @@ impl Engine {
                 (overrides.msc_output_disabled, "MSC output"),
                 (overrides.sysex_output_disabled, "SysEx output"),
             ];
-            let off: Vec<&str> = names.iter().filter(|(on, _)| *on).map(|(_, n)| *n).collect();
+            let off: Vec<&str> = names
+                .iter()
+                .filter(|(on, _)| *on)
+                .map(|(_, n)| *n)
+                .collect();
             format!("MIDI {} disabled", off.join(", "))
         };
         self.log(LogLevel::Warn, text);
@@ -157,17 +159,20 @@ impl Control {
     fn midi_devices(&mut self, inputs: Vec<String>, outputs: Vec<String>) {
         let known = self.eng.midi.outputs.is_some();
         let old_inputs = std::mem::replace(&mut self.eng.midi.inputs, inputs.clone());
-        let old_outputs = self.eng.midi.outputs.replace(outputs.clone()).unwrap_or_default();
+        let old_outputs = self
+            .eng
+            .midi
+            .outputs
+            .replace(outputs.clone())
+            .unwrap_or_default();
         if known {
             for (old, new, what) in [
                 (&old_inputs, &inputs, "input"),
                 (&old_outputs, &outputs, "output"),
             ] {
                 for gone in old.iter().filter(|n| !new.contains(n)) {
-                    self.eng.log_device(
-                        LogLevel::Warn,
-                        format!("MIDI {what} \"{gone}\" is gone"),
-                    );
+                    self.eng
+                        .log_device(LogLevel::Warn, format!("MIDI {what} \"{gone}\" is gone"));
                 }
                 for came in new.iter().filter(|n| !old.contains(n)) {
                     self.eng.log_device(
@@ -295,7 +300,8 @@ impl DocCx<'_> {
                     self.eng.observe_midi(LogKind::MidiIn, source.clone(), text);
                 }
                 if !off && controls.hears_msc(message) {
-                    self.eng.observe_trigger(source.clone(), message.to_string());
+                    self.eng
+                        .observe_trigger(source.clone(), message.to_string());
                     self.msc(message, &source);
                 }
             }
@@ -371,11 +377,15 @@ impl DocCx<'_> {
         let playhead = list.and_then(|l| engine.playhead(l));
         let transport = match action {
             OscControlAction::Go => list.map(|list| TransportAction::Go { list }),
-            OscControlAction::PreviewSelected => playhead.map(|cue| TransportAction::Preview { cue }),
+            OscControlAction::PreviewSelected => {
+                playhead.map(|cue| TransportAction::Preview { cue })
+            }
             OscControlAction::LoadSelected => {
                 playhead.map(|cue| TransportAction::Load { cue, at: 0.0 })
             }
-            OscControlAction::PanicSelected => playhead.map(|cue| TransportAction::PanicCue { cue }),
+            OscControlAction::PanicSelected => {
+                playhead.map(|cue| TransportAction::PanicCue { cue })
+            }
             OscControlAction::PauseResumeSelected => {
                 playhead.and_then(|cue| match engine.state(cue) {
                     CueState::Paused | CueState::Broken => Some(TransportAction::Resume { cue }),
@@ -386,7 +396,9 @@ impl DocCx<'_> {
             OscControlAction::PlayheadPrevious => {
                 list.map(|list| TransportAction::PlayheadPrevious { list })
             }
-            OscControlAction::PlayheadNext => list.map(|list| TransportAction::PlayheadNext { list }),
+            OscControlAction::PlayheadNext => {
+                list.map(|list| TransportAction::PlayheadNext { list })
+            }
             OscControlAction::PanicAll => Some(TransportAction::Panic),
             OscControlAction::PauseAll => Some(TransportAction::PauseAll),
             OscControlAction::ResumeAll => Some(TransportAction::ResumeAll),
@@ -506,10 +518,7 @@ impl DocCx<'_> {
             return;
         }
         let Some(device) = patch.device.as_deref() else {
-            return self.midi_warning(
-                cue,
-                format!("MIDI patch {} has no device", patch.name),
-            );
+            return self.midi_warning(cue, format!("MIDI patch {} has no device", patch.name));
         };
         let text = logging.then(|| format!("{} to {}", describe(&bytes), patch.name));
         match self.eng.midi.io.send(self.doc.id, cue, device, bytes) {
@@ -519,7 +528,10 @@ impl DocCx<'_> {
                         .observe_midi(LogKind::MidiOut, format!("midi: {}", patch.name), text);
                 }
             }
-            Err(why) => self.midi_warning(cue, format!("MIDI message to {} not sent: {why}", patch.name)),
+            Err(why) => self.midi_warning(
+                cue,
+                format!("MIDI message to {} not sent: {why}", patch.name),
+            ),
         }
     }
 

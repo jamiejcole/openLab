@@ -23,12 +23,12 @@ use serde::{Deserialize, Serialize};
 
 use crate::command::{Command, CommandError, Inverse, Position};
 use crate::cue::{CueKind, Hotkey, MAX_CUE_OUTPUTS, MAX_DEVICE_OUTPUTS};
+use crate::midi::{MAX_MIDI_PATCHES, MidiPatch, midi_device_problem};
 use crate::model::{
     CueId, CueListId, DeviceOutputLevel, NetworkPatch, NetworkPatchId, NetworkProtocol,
     OutputPatch, PatchCrosspoint, PatchId, PatchOutput, RowSize, StageId, TransportHotkeys,
     Workspace, WorkspaceSettings, hotkey_field, is_reserved_key,
 };
-use crate::midi::{MAX_MIDI_PATCHES, MidiPatch, midi_device_problem};
 use crate::model::{MidiPatchId, RegionId, RouteId};
 use crate::osc_access::{MAX_OSC_PASSCODES, OscPasscode, OscRights, is_valid_new_passcode};
 use crate::validate::{
@@ -1345,9 +1345,13 @@ fn network_index(ws: &Workspace, id: NetworkPatchId) -> Result<usize, CommandErr
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum MidiPatchProperty {
-    Name { value: String },
+    Name {
+        value: String,
+    },
     /// The MIDI device it sends to, by the name the system lists; none: unset.
-    Device { value: Option<String> },
+    Device {
+        value: Option<String>,
+    },
 }
 
 impl MidiPatchProperty {
@@ -1395,7 +1399,9 @@ fn add_midi_patch(
     check_index(index, ws.midi_patches.len(), true)?;
     if !restoring {
         if ws.midi_patches.len() >= MAX_MIDI_PATCHES {
-            return Err(CommandError::InvalidValue("a workspace has at most 256 MIDI patches"));
+            return Err(CommandError::InvalidValue(
+                "a workspace has at most 256 MIDI patches",
+            ));
         }
         check_name(&patch.name)?;
         check_midi_device(patch.device.as_deref())?;

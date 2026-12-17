@@ -39,7 +39,10 @@ fn ws_with(cues: Vec<Cue>) -> Workspace {
 }
 
 fn midi_rig(cues: Vec<Cue>, lookahead: SampleTime) -> Rig {
-    let mut rig = Rig::on(ws_with(cues), EngineConfig::new(RATE, lookahead, 1).unwrap());
+    let mut rig = Rig::on(
+        ws_with(cues),
+        EngineConfig::new(RATE, lookahead, 1).unwrap(),
+    );
     rig.check_cache = true;
     rig
 }
@@ -169,7 +172,13 @@ fn a_device_unplugged_mid_show_breaks_its_cues_until_it_returns() {
         },
     );
     assert!(rig.problems(2).is_empty());
-    rig.at(41, Input::SetPlayhead { list: list(), cue: Some(id(2)) });
+    rig.at(
+        41,
+        Input::SetPlayhead {
+            list: list(),
+            cue: Some(id(2)),
+        },
+    );
     assert_eq!(sent(&rig.go(50)), vec![(50, vec![0x90, 60, 64])]);
 }
 
@@ -226,8 +235,14 @@ fn a_pitch_bend_fade_ends_on_its_value_and_no_duration_sends_once() {
     let mut rig = midi_rig(vec![midi(1, Some(1), bend)], 10);
     let mut all = sent(&rig.go(0));
     all.extend(sent_until(&mut rig, 0, 3_000));
-    assert_eq!(all.first().map(|(_, b)| b.clone()), Some(vec![0xE0, 0x00, 0x40]));
-    assert_eq!(all.last().map(|(_, b)| b.clone()), Some(vec![0xE0, 0x7F, 0x7F]));
+    assert_eq!(
+        all.first().map(|(_, b)| b.clone()),
+        Some(vec![0xE0, 0x00, 0x40])
+    );
+    assert_eq!(
+        all.last().map(|(_, b)| b.clone()),
+        Some(vec![0xE0, 0x7F, 0x7F])
+    );
 
     let once = MidiCue {
         duration: 0.0,

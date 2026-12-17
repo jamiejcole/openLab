@@ -285,7 +285,9 @@ impl From<&CueProblem> for WireProblem {
                 patch: *patch,
                 device: device.clone(),
             },
-            CueProblem::MidiSysexInvalid { problem } => Self::MidiSysexInvalid { problem: *problem },
+            CueProblem::MidiSysexInvalid { problem } => {
+                Self::MidiSysexInvalid { problem: *problem }
+            }
             CueProblem::SlicesUnplayable { reason } => Self::SlicesUnplayable {
                 reason: reason.clone(),
             },

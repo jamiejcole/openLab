@@ -8,12 +8,11 @@
 //! the control loop from its tick.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 #[cfg(feature = "test-support")]
 use std::sync::Weak;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
-
 
 use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, TrySendError};
 use openlab_core::protocol::LogLevel;
@@ -250,7 +249,9 @@ impl MidiIo {
 
     #[cfg(feature = "test-support")]
     pub(crate) fn rescanner(&self) -> Option<Rescanner> {
-        self.jobs.as_ref().map(|jobs| Rescanner(Arc::downgrade(jobs)))
+        self.jobs
+            .as_ref()
+            .map(|jobs| Rescanner(Arc::downgrade(jobs)))
     }
 
     /// Hands `bytes` to the MIDI thread for `device`. Never blocks: a full queue or no MIDI

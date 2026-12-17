@@ -165,7 +165,11 @@ fn workspace_controls_answer_on_their_channel_only() {
     };
     let go = voice(MidiCommand::NoteOn, 3, 60, 100);
     assert_eq!(controls.actions_for(&go), vec![OscControlAction::Go]);
-    assert!(controls.actions_for(&voice(MidiCommand::NoteOn, 4, 60, 100)).is_empty());
+    assert!(
+        controls
+            .actions_for(&voice(MidiCommand::NoteOn, 4, 60, 100))
+            .is_empty()
+    );
     assert_eq!(
         controls.actions_for(&voice(MidiCommand::ControlChange, 3, 7, 0)),
         vec![OscControlAction::PanicAll]
@@ -234,7 +238,9 @@ fn midi_cue_messages_are_framed_exactly() {
     let bytes = msc.single_message().unwrap();
     assert_eq!(
         bytes,
-        vec![0xF0, 0x7F, 3, 0x02, 0x01, 0x01, b'1', b'2', 0x00, b'2', 0xF7]
+        vec![
+            0xF0, 0x7F, 3, 0x02, 0x01, 0x01, b'1', b'2', 0x00, b'2', 0xF7
+        ]
     );
     assert_eq!(MscMessage::parse(&bytes), Some(msc.msc()));
 
@@ -276,7 +282,9 @@ fn controller_fade_values_rise_and_stay_in_range() {
     };
     assert!(cue.is_timed());
     let curve = cue.curve();
-    let values: Vec<u16> = (0..=60).map(|i| cue.value_at(&curve, f64::from(i) / 60.0)).collect();
+    let values: Vec<u16> = (0..=60)
+        .map(|i| cue.value_at(&curve, f64::from(i) / 60.0))
+        .collect();
     assert_eq!(values.first(), Some(&0));
     assert_eq!(values.last(), Some(&100));
     assert!(values.windows(2).all(|w| w[0] <= w[1]));

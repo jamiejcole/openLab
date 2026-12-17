@@ -924,15 +924,19 @@ impl CueEngine {
         let p = &mut self.problems;
         let now: BTreeSet<String> = devices.into_iter().collect();
         let before = p.midi_outputs.replace(now.clone());
-        let heard = |name: &str, set: Option<&BTreeSet<String>>| set.is_none_or(|s| s.contains(name));
+        let heard =
+            |name: &str, set: Option<&BTreeSet<String>>| set.is_none_or(|s| s.contains(name));
         let cues: BTreeSet<CueId> = p
             .model
             .facts
             .iter()
             .filter(|(_, f)| {
-                f.midi.as_ref().and_then(|m| m.device.as_ref()).is_some_and(|(_, name)| {
-                    heard(name, before.as_ref()) != heard(name, Some(&now))
-                })
+                f.midi
+                    .as_ref()
+                    .and_then(|m| m.device.as_ref())
+                    .is_some_and(|(_, name)| {
+                        heard(name, before.as_ref()) != heard(name, Some(&now))
+                    })
             })
             .map(|(cue, _)| *cue)
             .collect();
@@ -1142,7 +1146,9 @@ fn combine(cue: CueId, f: &Facts, p: &Problems) -> Vec<CueProblem> {
     if let Some(m) = &f.midi {
         found.extend(m.fixed.iter().cloned());
         if let Some((patch, name)) = &m.device
-            && p.midi_outputs.as_ref().is_some_and(|present| !present.contains(name))
+            && p.midi_outputs
+                .as_ref()
+                .is_some_and(|present| !present.contains(name))
         {
             found.push(CueProblem::MidiDeviceMissing {
                 patch: *patch,
