@@ -352,6 +352,7 @@ fn field_words(field: &str) -> (String, bool) {
         ),
         "fade_to_y" => ("fade end Y value (at most 1,000,000,000 either way)", false),
         "fade_shape" => ("built-in fade shape", false),
+        "rate" | "rate.to" => ("playback rate (0.03 to 33)", false),
         "slices.time" => ("slice markers", true),
         "triggers.hotkey" => ("hotkey", false),
         "triggers.wall_clock" => ("time-of-day trigger", false),
@@ -1716,8 +1717,10 @@ impl Checker {
                 slices,
                 last_slice_play_count,
                 levels,
+                rate,
                 ..
             } => {
+                self.rate(id, "rate", rate);
                 // A shape with a value it may not hold: none, so the fades follow their curves.
                 if fade_shape.as_ref().is_some_and(|s| !s.is_valid()) {
                     *fade_shape = None;
@@ -1751,8 +1754,10 @@ impl Checker {
                 path,
                 target_type,
                 patch_levels,
+                rate,
                 ..
             } => {
+                self.rate(id, "rate.to", &mut rate.to);
                 self.target_type(id, target_type);
                 self.patch_fade_levels(id, patch_levels);
                 self.time(id, "duration", duration);
@@ -1791,6 +1796,7 @@ impl Checker {
                     .and_then(|p| self.patch_outputs.get(&p).copied())
                     .unwrap_or(MAX_CUE_OUTPUTS as usize);
                 self.cue_levels(id, &mut sound.levels, outputs);
+                self.rate(id, "rate", &mut timing.rate);
                 // The same trims, slices and fades as an Audio cue's, checked the same way.
                 self.media_timing(
                     id,
@@ -1874,6 +1880,13 @@ impl Checker {
             | CueKind::Disarm { .. }
             | CueKind::Target { .. }
             | CueKind::Memo => {}
+        }
+    }
+
+    /// A playback rate beyond its range: at its end.
+    fn rate(&mut self, id: Option<CueId>, field: &'static str, rate: &mut f64) {
+        if crate::playback_rate::repair_rate(rate) {
+            self.warn(id, IssueKind::InvalidValue { field });
         }
     }
 

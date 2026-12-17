@@ -182,6 +182,7 @@ impl Workload {
                         media: Media::Preloaded(p.clone()),
                         info,
                         seeking: openlab_audio::Seeking::Direct,
+                        speed: openlab_audio::Speed::ONE,
                         slices,
                     })
                     .map_err(|e| format!("prepare: {e:?}"))?;

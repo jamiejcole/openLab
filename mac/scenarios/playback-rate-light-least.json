@@ -1,0 +1,18 @@
+{
+  "about": "Playback rate in a light window at the least size (#892): rate 0.5 typed (the Duration cell doubles) with the rate box and keep-pitch whole beside the built-in fades; 0 typed is refused with the reason and the rate put back.",
+  "show": "Demo",
+  "media": {"media/a.wav": 30},
+  "window": {"width": 800, "height": 500},
+  "appearance": "light",
+  "steps": [
+    {"select": "1"},
+    {"tab": "timeLoops"},
+    {"advance": 0.5},
+    {"type": "time-loops-rate", "text": "0.5"},
+    {"advance": 0.3},
+    {"shot": "rate-half"},
+    {"type": "time-loops-rate", "text": "0"},
+    {"advance": 0.3},
+    {"shot": "zero-refused"}
+  ]
+}

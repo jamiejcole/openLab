@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+use openlab_audio::Gliding;
+
 use super::*;
 
 impl Voices {
@@ -28,8 +30,11 @@ impl Voices {
                 self.try_start(id, env, fx);
                 continue;
             }
-            let own = r.source.clone();
-            match self.prepare(cue, from, own.as_deref(), None, env, fx) {
+            let reads = Reads {
+                kept: None,
+                ..r.reads()
+            };
+            match self.prepare(cue, from, &reads, env, fx) {
                 Ok(made) => {
                     if let Some(r) = self.recs.get_mut(&id)
                         && let Phase::Waiting { prepared, .. } = &mut r.phase
@@ -56,30 +61,34 @@ impl Voices {
 
     /// Prepares the stream of `cue` from `from` (no I/O: the disk worker opens the file), at
     /// the rate of its patch's device: planned in frames of the master clock, the table is
-    /// rescaled to that rate for the stream and the voice. It reads file `own` if given (a
+    /// rescaled to that rate for the stream and the voice. It reads file `reads.own` if given (a
     /// move or a seek goes on in the file its voice plays, whatever the cue names now), else
-    /// the cue's; planned from `kept` if given (the plan that file has played with since the
-    /// cue was relinked), else from the cue's trims and slices.
+    /// the cue's; planned from `reads.kept` if given (the plan that file has played with since the
+    /// cue was relinked), else from the cue's trims and slices; at speed `reads.speed` if
+    /// given (the one its run started at), else the plan's.
     pub(super) fn prepare(
         &self,
         cue: CueId,
         from: StartAt,
-        own: Option<&Source>,
-        kept: Option<&Planned>,
+        reads: &Reads,
         env: &mut Env<'_>,
         fx: &mut Effects,
     ) -> Result<Made, PrepError> {
         let Some(c) = super::cue_of(env, cue) else {
             return Err(PrepError::Failed);
         };
-        let (ready, source) = match own.and_then(Source::open) {
+        let (ready, source) = match reads.own.as_deref().and_then(Source::open) {
             Some(found) => found,
             None => cue_file(c, env)?,
         };
-        let spec = match kept {
+        let mut spec = match &reads.kept {
             Some(p) => p.spec(),
             None => plan_spec(&c.kind).ok_or(PrepError::Failed)?,
         };
+        if let Some(speed) = reads.speed {
+            spec.speed = speed;
+        }
+        let speed = spec.speed;
         let info = &ready.probed.info;
         let master = env.rate.get();
         let mut planned_at = master;
@@ -89,7 +98,9 @@ impl Voices {
             StartAt::Offset(offset) => {
                 cue_slices(&spec, info, env.rate, offset).map(|s| (s, offset))
             }
-            StartAt::File(frame) => cue_slices_from(&spec, info, env.rate, frame),
+            StartAt::File(frame) => {
+                cue_slices_from(&spec, info, env.rate, speed.played_frame(frame))
+            }
             StartAt::Table(table, rate) => {
                 planned_at = rate;
                 Ok((table, 0))
@@ -111,24 +122,41 @@ impl Voices {
         }
         let rate = rate_for(env, cue);
         // The table the voice plays, at its device's rate; the core's length is that table's.
-        let slices = openlab_audio::rescale(&slices, planned_at, rate, info.frames_at(rate));
+        let slices =
+            openlab_audio::rescale(&slices, planned_at, rate, info.frames_at_speed(rate, speed));
         let total = total_frames(&slices).map(|t| Scale::new(master, rate).master(t));
+        let scale = Scale::new(master, rate);
+        let total = match &reads.line {
+            None => total,
+            Some(l) => total_frames(&slices).map(|t| scale.master(rate::clock(Some(l), t, rate))),
+        };
+        let table = slices.clone();
         let own = Source::of(&ready, &source);
         let req = StreamRequest {
             media: source,
             info: ready.probed.info,
             seeking: ready.probed.seeking.clone(),
+            speed,
             slices,
         };
-        match env.streamer.prepare_at(req, rate) {
+        let stream = match &reads.line {
+            None => env.streamer.prepare_at(req, rate),
+            Some(line) => {
+                let gliding = gliding(line, reads.fades.as_ref(), &table, scale);
+                env.streamer.prepare_gliding(req, gliding, rate)
+            }
+        };
+        match stream {
             Ok(stream) => Ok(Made {
-                ready: Ready {
+                ready: Box::new(Ready {
                     stream,
+                    table,
                     total,
-                    scale: Scale::new(master, rate),
+                    scale,
+                    speed,
                     planned: from_cue.then(|| Box::new(Planned::of(&spec, ready.probed.info))),
                     source: own,
-                },
+                }),
                 shown,
             }),
             Err(e) => {
@@ -144,7 +172,12 @@ impl Voices {
 
     /// A primed stream for a start from the top of `cue`, if one is ready and still matches
     /// (the rate of its patch's device included).
-    pub(super) fn take_prime(&mut self, cue: CueId, offset: u64, env: &Env<'_>) -> Option<Ready> {
+    pub(super) fn take_prime(
+        &mut self,
+        cue: CueId,
+        offset: u64,
+        env: &Env<'_>,
+    ) -> Option<Box<Ready>> {
         let usable = offset == 0
             && self.primes.get(&cue).is_some_and(|p| {
                 sig_of(env, cue).as_ref() == Some(&p.sig)
@@ -215,7 +248,7 @@ impl Voices {
             // A prime that cannot be made now (probe pending or failed) is tried again later.
             let mut quiet = Effects::default();
             if let Ok(Made { ready, .. }) =
-                self.prepare(cue, StartAt::Offset(0), None, None, env, &mut quiet)
+                self.prepare(cue, StartAt::Offset(0), &Reads::default(), env, &mut quiet)
             {
                 made += 1;
                 self.primes.insert(cue, Prime { ready, sig });
@@ -282,6 +315,30 @@ impl Voices {
         // A prime whose stream failed is useless; the next priming pass makes it again.
         self.primes
             .retain(|_, p| p.ready.stream.handle.error().is_none());
+    }
+}
+
+/// How a stream of `table` glides along `line`, with its run's built-in `fades` as the mixer
+/// would make them.
+fn gliding(line: &RateLine, fades: Option<&Fades>, table: &[Slice], scale: Scale) -> Gliding {
+    let fade = |f: Fade| Fade::new(scale.local(f.frames), f.curve);
+    let none = Gliding {
+        line: line.clone(),
+        fade_in: Fade::NONE,
+        fade_out: Fade::NONE,
+        envelope: FadeEnvelope::default(),
+    };
+    let Some(f) = fades else { return none };
+    let first = table.first().map_or(0, |s| scale.master(s.start));
+    Gliding {
+        fade_in: fade(f.fade_in),
+        fade_out: fade(f.fade_out),
+        envelope: FadeEnvelope {
+            in_before: scale.local(first.saturating_sub(f.in_from)),
+            out_after: scale.local(f.envelope.out_after),
+            ..f.envelope
+        },
+        ..none
     }
 }
 

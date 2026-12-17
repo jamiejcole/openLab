@@ -128,25 +128,35 @@ struct PlanKey {
     end: Option<u64>,
     marks: Vec<(u64, PlayCount)>,
     last: PlayCount,
+    rate: u64,
 }
 
 impl PlanKey {
     fn of(kind: &CueKind) -> Option<Self> {
-        let (media, start_time, end_time, slices, last_slice_play_count) = match kind {
+        let (media, start_time, end_time, slices, last_slice_play_count, rate) = match kind {
             CueKind::Audio {
                 media,
                 start_time,
                 end_time,
                 slices,
                 last_slice_play_count,
+                rate,
                 ..
-            } => (media, start_time, end_time, slices, last_slice_play_count),
+            } => (
+                media,
+                start_time,
+                end_time,
+                slices,
+                last_slice_play_count,
+                rate,
+            ),
             CueKind::Video { media, timing, .. } => (
                 media,
                 &timing.start_time,
                 &timing.end_time,
                 &timing.slices,
                 &timing.last_slice_play_count,
+                &timing.rate,
             ),
             _ => return None,
         };
@@ -159,6 +169,7 @@ impl PlanKey {
                 .map(|m| (m.time.to_bits(), m.play_count))
                 .collect(),
             last: *last_slice_play_count,
+            rate: rate.to_bits(),
         })
     }
 }
@@ -1496,14 +1507,20 @@ fn facts_of<'w>(
             .and_then(&cue_of)
             .is_some_and(|t| matches!(t.kind, CueKind::Group { .. }))
     };
+    // So is a rate of an Audio or Video target: a Fade cue moves no other's.
+    let has_rate = |target: &Option<CueId>| {
+        (target.and_then(&cue_of))
+            .is_none_or(|t| matches!(t.kind, CueKind::Audio { .. } | CueKind::Video { .. }))
+    };
     let nothing_to_fade = match &cue.kind {
         CueKind::Fade { patch_levels, .. } if aimed_at_patch => patch_levels.is_empty(),
-        _ => matches!(&cue.kind, CueKind::Fade { levels, geometry, target, path, .. }
+        _ => matches!(&cue.kind, CueKind::Fade { levels, geometry, target, path, rate, .. }
         if levels.master_db.is_none()
             && levels.output_db.iter().all(Option::is_none)
             && levels.crosspoints.is_empty()
             && !(levels.input_db.iter().any(Option::is_some) && inputs_moved(target))
-            && !((geometry.any() || path.on) && pictured(target))),
+            && !((geometry.any() || path.on) && pictured(target))
+            && !(rate.on && has_rate(target))),
     };
     let path_too_short = !aimed_at_patch
         && matches!(&cue.kind, CueKind::Fade { path, target, .. }

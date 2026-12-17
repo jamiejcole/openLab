@@ -30,6 +30,8 @@ final class TimeLoopsTests: XCTestCase {
         "testAReadStillOutForAnotherCueDoesNotLandOnTheCueShown",
         "testOneReadIsOutAtATimeAndTheLatestAskIsMade", "testARefusedReadIsAskedAgain",
         "testTheBuiltInFadeShapeReadsAndWritesTheEnginesForm", "testFadePointsKeepTheirOrderAndLimit",
+        "testLoopPassTimesFollowTheRate", "testTheRateIsReadFromTheProgress",
+        "testARateIsTypedAndShownAsTheEngineHoldsIt",
     ]
 
     override func setUp() async throws {
@@ -1113,6 +1115,277 @@ final class TimeLoopsTests: XCTestCase {
         XCTAssertEqual(third.timeLoops.loopRadio.state, .on)
         XCTAssertFalse(third.timeLoops.countField.isEnabled)
         XCTAssertEqual(again.store.model?.cue(Self.intro)?.raw["kind"]?["last_slice_play_count"]?.doubleValue, 0)
+    }
+
+    // MARK: Rate and pitch (AUD-13)
+
+    private func rateEvent(_ type: NSEvent.EventType, dy: CGFloat) throws -> NSEvent {
+        let f = panel.rateField
+        let p = f.convert(NSPoint(x: f.bounds.midX, y: f.bounds.midY), to: nil)
+        return try XCTUnwrap(
+            NSEvent.mouseEvent(
+                with: type, location: NSPoint(x: p.x, y: p.y + dy), modifierFlags: [], timestamp: 0,
+                windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
+    }
+
+    /// Flow "Rate field and Preserve pitch are on the tab": the row under the timeline holds a rate field
+    /// reading 1 and an unticked keep-pitch box, before the built-in fades and level with them; an
+    /// Audio cue has no keep-last-frame box.
+    func testRateFieldAndPreservePitchAreOnTheTab() async {
+        await showIntro()
+        vc.view.layoutSubtreeIfNeeded()
+        XCTAssertEqual(panel.rateField.stringValue, "1")
+        XCTAssertEqual(panel.pitchCheck.state, .off)
+        XCTAssertTrue(panel.rateField.isEnabled)
+        XCTAssertTrue(panel.pitchCheck.isEnabled)
+        XCTAssertTrue(panel.holdCheck.isHidden)
+        let (rate, pitch, fades) = (frame(panel.rateField), frame(panel.pitchCheck), frame(panel.fadeCheck))
+        XCTAssertLessThanOrEqual(rate.maxX, pitch.minX, "the rate, then the pitch box")
+        XCTAssertLessThanOrEqual(pitch.maxX, fades.minX, "then the built-in fades")
+        XCTAssertEqual(rate.midY, fades.midY, accuracy: 3, "on one row")
+        XCTAssertLessThanOrEqual(rate.maxY, frame(wave).minY + 0.5, "under the timeline")
+        XCTAssertGreaterThanOrEqual(rate.minX, frame(wave).minX - 0.5, "in the timeline's column")
+        XCTAssertLessThanOrEqual(frame(panel.fadeCurvePopup).maxX, vc.view.bounds.maxX, "the row is whole")
+    }
+
+    /// Flow "Faster and slower, pitch follows" (the app's part): a typed rate goes to the engine and its
+    /// lengths come back at that rate, the Basics duration with them; a drag up the field raises the
+    /// rate live, one undo step for the drag; the keep-pitch box sends its setting.
+    func testFasterAndSlowerPitchFollows() async throws {
+        await showIntro()
+        for (typed, shown, long) in [("2", "2", 31.25), ("0.5", "0.5", 125.0), ("1", "1", 62.5)] {
+            type(panel.rateField, typed)
+            await assertEventually("rate \(typed) in the engine") {
+                PlaybackRate.of(self.modelKind?["rate"]) == Double(shown)
+                    && self.rig.store.mediaDurations[Self.intro]?.duration == long
+            }
+            await answered()
+            XCTAssertEqual(panel.rateField.stringValue, shown)
+            XCTAssertEqual(kinds.last?.objectValue?.keys.sorted(), ["rate"], "only the rate is sent")
+        }
+        vc.tabView.selectTabViewItem(withIdentifier: "basics")
+        type(panel.rateField, "2")
+        await assertEventually("the Basics duration is the time it takes") {
+            self.vc.durationField.stringValue == CueTime.precise(31.25)
+        }
+        vc.tabView.selectTabViewItem(withIdentifier: "timeLoops")
+        await answered()
+
+        // A drag up of 50 points: a rate of 2.5, sent as it moves and kept as one undo step.
+        let sentBefore = kinds.count
+        panel.rateField.mouseDown(with: try rateEvent(.leftMouseDown, dy: 0))
+        for dy in [10.0, 30.0, 50.0] { panel.rateField.mouseDragged(with: try rateEvent(.leftMouseDragged, dy: dy)) }
+        XCTAssertEqual(panel.rateField.stringValue, "2.5", "the field follows the drag")
+        panel.rateField.mouseUp(with: try rateEvent(.leftMouseUp, dy: 50))
+        await assertEventually("the dragged rate in the engine") { PlaybackRate.of(self.modelKind?["rate"]) == 2.5 }
+        await answered()
+        XCTAssertGreaterThan(kinds.count, sentBefore + 1, "sent as it moved")
+        _ = await rig.store.undo()
+        await assertEventually("one undo takes the whole drag back") {
+            PlaybackRate.of(self.modelKind?["rate"]) == 2 && self.panel.rateField.stringValue == "2"
+        }
+
+        panel.pitchCheck.state = .on
+        fire(panel.pitchCheck)
+        await assertEventually("kept pitch in the engine") { self.modelKind?["preserve_pitch"] == .bool(true) }
+        XCTAssertEqual(kinds.last?["preserve_pitch"], .bool(true))
+        XCTAssertEqual(panel.pitchCheck.state, .on)
+    }
+
+    /// Flow "A bad rate is refused": below 0.03 is held at 0.03 and above 33 at 33, as the engine holds them;
+    /// zero, a negative, a word or nothing put the cue's rate back with a line saying why, and send nothing.
+    func testABadRateIsRefused() async {
+        await showIntro()
+        type(panel.rateField, "0.01")
+        await assertEventually("held at the least") { PlaybackRate.of(self.modelKind?["rate"]) == 0.03 }
+        await answered()
+        XCTAssertEqual(panel.rateField.stringValue, "0.03")
+        type(panel.rateField, "40")
+        await assertEventually("held at the most") { PlaybackRate.of(self.modelKind?["rate"]) == 33 }
+        await answered()
+        XCTAssertEqual(panel.rateField.stringValue, "33")
+        let sent = kinds.count
+        for bad in ["0", "-2", "abc", "", "1e3", "inf", "nan", "1.2.3", "."] {
+            vc.messageLabel.stringValue = ""
+            type(panel.rateField, bad)
+            XCTAssertEqual(vc.messageLabel.stringValue, loc("timeLoops.invalid.rate"), "refused: '\(bad)'")
+            XCTAssertEqual(panel.rateField.stringValue, "33", "the rate stays after '\(bad)'")
+        }
+        XCTAssertEqual(kinds.count, sent, "nothing was sent for them")
+        // The engine holds a rate sent past the ends as the field does, and refuses one of 0.
+        _ = await rig.store.send(command: .setProperty(Self.intro, .kindFields(["rate": .double(0.001)])))
+        await assertEventually("held by the engine") { PlaybackRate.of(self.modelKind?["rate"]) == 0.03 }
+        guard case .failure = await rig.store.send(command: .setProperty(Self.intro, .kindFields(["rate": .double(0)])))
+        else { return XCTFail("a rate of 0 is refused") }
+        XCTAssertEqual(PlaybackRate.of(modelKind?["rate"]), 0.03)
+        await assertEventually("the field shows the engine's rate") { self.panel.rateField.stringValue == "0.03" }
+    }
+
+    /// Flow "The list shows how long the cue really takes": the cue list's Duration cell and the engine's
+    /// length follow the rate, with the play count and the trims; pre-wait is not scaled; undo and redo
+    /// bring rate and length back together.
+    func testTheListShowsHowLongTheCueReallyTakes() async throws {
+        let list = try await CueListHarness(rig: rig)
+        func cell() -> String? { list.cell("duration", Self.intro)?.label.stringValue }
+        await showIntro()
+        type(panel.rateField, "2")
+        await assertEventually("half as long") { cell() == CueTime.running(31.25) }
+        await answered()
+        type(panel.rateField, "0.5")
+        await assertEventually("twice as long") { cell() == CueTime.running(125) }
+        await answered()
+        type(panel.rateField, "2")
+        await answered()
+        type(panel.countField, "3")
+        await assertEventually("three plays at 2") { cell() == CueTime.running(93.75) }
+        await answered()
+        type(panel.countField, "1")
+        await answered()
+        type(panel.endField, "10")
+        await assertEventually("the cropped length over the rate") { cell() == CueTime.running(5) }
+        await answered()
+        XCTAssertEqual(list.cell("preWait", Self.intro)?.label.stringValue, CueTime.running(0), "pre-wait unscaled")
+        _ = await rig.store.undo()  // the end time
+        _ = await rig.store.undo()  // the count back to 1
+        _ = await rig.store.undo()  // the count of 3
+        _ = await rig.store.undo()  // the rate of 2
+        await assertEventually("rate and length back together") {
+            PlaybackRate.of(self.modelKind?["rate"]) == 0.5 && cell() == CueTime.running(125)
+        }
+        _ = await rig.store.redo()
+        await assertEventually("and redone together") {
+            PlaybackRate.of(self.modelKind?["rate"]) == 2 && cell() == CueTime.running(31.25)
+        }
+    }
+
+    /// Flow "Narrow window and Show Mode" (Show Mode): the rate field and the keep-pitch box are locked as the
+    /// trims are; typing, a drag or a click changes nothing; out of Show Mode they work again.
+    func testInShowModeTheRateAndPitchAreLocked() async throws {
+        await showIntro()
+        vc.isLocked = true
+        XCTAssertFalse(panel.rateField.isEnabled)
+        XCTAssertFalse(panel.pitchCheck.isEnabled)
+        type(panel.rateField, "2")
+        panel.pitchCheck.state = .on
+        fire(panel.pitchCheck)
+        panel.rateField.mouseDown(with: try rateEvent(.leftMouseDown, dy: 0))
+        panel.rateField.mouseDragged(with: try rateEvent(.leftMouseDragged, dy: 40))
+        panel.rateField.mouseUp(with: try rateEvent(.leftMouseUp, dy: 40))
+        XCTAssertTrue(kinds.isEmpty, "nothing sent in Show Mode")
+        XCTAssertEqual(PlaybackRate.of(modelKind?["rate"]), 1)
+        vc.isLocked = false
+        XCTAssertTrue(panel.rateField.isEnabled)
+        XCTAssertTrue(panel.pitchCheck.isEnabled)
+    }
+
+    /// Flow "Narrow window and Show Mode" (the narrow inspector): at the least window the rate field and the
+    /// keep-pitch box are whole inside the inspector, clear of the built-in fades.
+    func testAtTheLeastWindowTheRateAndPitchAreWhole() async {
+        await showIntro()
+        window.setContentSize(NSSize(width: 800, height: 180))
+        vc.view.layoutSubtreeIfNeeded()
+        let bounds = vc.view.bounds
+        for v in [panel.rateField, panel.pitchCheck, panel.fadeCheck, panel.fadeCurvePopup] as [NSView] {
+            XCTAssertTrue(bounds.contains(frame(v)), "\(v) inside \(bounds): \(frame(v))")
+            XCTAssertGreaterThanOrEqual(v.frame.width, v.fittingSize.width - 0.5, "\(v) is not squeezed")
+        }
+        XCTAssertLessThanOrEqual(frame(panel.pitchCheck).maxX, frame(panel.fadeCheck).minX)
+    }
+
+    /// Flow "Save, reopen, copy" (save and reopen): rate 1.5 with the pitch kept come back after a save and a
+    /// reopen, on the tab and in the engine.
+    func testSaveReopenCopyKeepsTheRateAndThePitch() async throws {
+        await showIntro()
+        type(panel.rateField, "1.5")
+        panel.pitchCheck.state = .on
+        fire(panel.pitchCheck)
+        await assertEventually { self.modelKind?["preserve_pitch"] == .bool(true) }
+        await answered()
+        guard case .success = await rig.store.save(), let path = rig.store.document?.path,
+            let doc = rig.client.workspace
+        else { return XCTFail("saved") }
+        _ = await rig.testEngine.app.send({ .close(id: $0, doc: doc, discardChanges: true) })
+        let reopened = Rig(engine: rig.testEngine, workspace: try await rig.testEngine.open(path: path))
+        guard await reopened.connect() else { return XCTFail("connect") }
+        defer { reopened.client.stop() }
+        let kind = reopened.store.model?.cue(Self.intro)?.raw["kind"]
+        XCTAssertEqual(kind?["rate"]?.doubleValue, 1.5)
+        XCTAssertEqual(kind?["preserve_pitch"], .bool(true))
+        let other = InspectorViewController(store: reopened.store)
+        other.setSelection([Self.intro])
+        other.tabView.selectTabViewItem(withIdentifier: "timeLoops")
+        XCTAssertEqual(other.timeLoops.rateField.stringValue, "1.5")
+        XCTAssertEqual(other.timeLoops.pitchCheck.state, .on)
+    }
+
+    /// A looping cue's pass times are the file's over the rate: at 2 a 10 s slice passes in 5 s, at 0.5 in
+    /// 20 s; the share of the pass gone is the same whatever the rate.
+    func testLoopPassTimesFollowTheRate() throws {
+        var kind = TestSnapshots.audioKind("a.wav")
+        kind.set("end_time", .double(10))
+        kind.set("last_slice_play_count", .int(0))
+        let looping = try Cue(json: TestSnapshots.cueJSON(id: Self.intro.raw, number: nil, name: "", kind: kind))
+        let p = ProgressItem(cue: Self.intro, elapsed: 14, remaining: nil, position: 4)
+        for (rate, gone, length) in [(1.0, 4.0, 10.0), (2.0, 2.0, 5.0), (0.5, 8.0, 20.0)] {
+            let pass = try XCTUnwrap(LoopPass.of(looping, p, fileDuration: 62.5, rate: rate))
+            XCTAssertEqual(pass.gone, gone, accuracy: 1e-9, "rate \(rate)")
+            XCTAssertEqual(pass.length, length, accuracy: 1e-9, "rate \(rate)")
+        }
+        let odd = try XCTUnwrap(LoopPass.of(looping, p, fileDuration: 62.5, rate: .nan))
+        XCTAssertEqual(odd.length, 10, "a rate that is no number counts as 1")
+    }
+
+    /// The rate read from a cue's progress: taken once two reports agree, held through a pause, a loop's seam,
+    /// a seek and a skipped slice (each moves the file's place by itself), and following a glide.
+    func testTheRateIsReadFromTheProgress() {
+        var g = RateGauge(seed: 0.5)
+        XCTAssertEqual(g.rate, 0.5, "the rate the run started with until it is read")
+        g.take(elapsed: 0, position: 0)
+        g.take(elapsed: 0.1, position: 0.2)
+        XCTAssertEqual(g.rate, 0.5, "one reading is not taken")
+        g.take(elapsed: 0.2, position: 0.4)
+        XCTAssertEqual(g.rate, 2, accuracy: 1e-9, "two that agree are")
+        g.take(elapsed: 0.2, position: 0.4)  // paused
+        g.take(elapsed: 0.3, position: 0.1)  // a loop's seam
+        g.take(elapsed: 0.4, position: 9.0)  // a seek forward
+        XCTAssertEqual(g.rate, 2, accuracy: 1e-9, "none of them moves it")
+        g.take(elapsed: 0.5, position: 9.2)
+        g.take(elapsed: 0.6, position: 9.4)
+        XCTAssertEqual(g.rate, 2, accuracy: 1e-9)
+        // A glide from 2 up: each report a little faster.
+        var (t, x, r) = (0.6, 9.4, 2.0)
+        for _ in 0..<30 {
+            r *= 1.02
+            t += 0.1
+            x += r * 0.1
+            g.take(elapsed: t, position: x)
+        }
+        XCTAssertEqual(g.rate, r, accuracy: r * 0.001, "the glide is followed")
+        XCTAssertEqual(g.elapsed ?? 0, t, accuracy: 1e-9)
+        g.take(elapsed: .nan, position: 1)
+        g.take(elapsed: t + 0.1, position: nil)
+        XCTAssertEqual(g.rate, r, accuracy: r * 0.001, "a report with no number or place changes nothing")
+    }
+
+    /// The rate as a field takes and shows it.
+    func testARateIsTypedAndShownAsTheEngineHoldsIt() {
+        XCTAssertEqual(PlaybackRate.typed("2"), 2)
+        XCTAssertEqual(PlaybackRate.typed(" 1.25 "), 1.25)
+        XCTAssertEqual(PlaybackRate.typed(".5"), 0.5)
+        XCTAssertEqual(PlaybackRate.typed("0.01"), 0.03)
+        XCTAssertEqual(PlaybackRate.typed("0.0001"), 0.03)
+        XCTAssertEqual(PlaybackRate.typed("40"), 33)
+        XCTAssertEqual(PlaybackRate.typed("1.23456"), 1.235)
+        for bad in ["", "0", "0.0", "-1", "abc", "1e2", "inf", "nan", "1,5", ".", "1.2.3", "+2"] {
+            XCTAssertNil(PlaybackRate.typed(bad), bad)
+        }
+        XCTAssertEqual(PlaybackRate.text(1), "1")
+        XCTAssertEqual(PlaybackRate.text(0.5), "0.5")
+        XCTAssertEqual(PlaybackRate.text(0.03), "0.03")
+        XCTAssertEqual(PlaybackRate.text(33), "33")
+        XCTAssertEqual(PlaybackRate.of(nil), 1)
+        XCTAssertEqual(PlaybackRate.of(.string("x")), 1)
+        XCTAssertEqual(PlaybackRate.of(.double(-2)), 1)
     }
 
     // MARK: When peaks are asked for

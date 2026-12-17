@@ -506,7 +506,7 @@ impl fmt::Display for CueProblem {
             Self::NewTargetUnnumbered { target } => {
                 write!(f, "new target {target} has no number")
             }
-            Self::NothingToFade => write!(f, "no levels or picture values set to fade"),
+            Self::NothingToFade => write!(f, "no levels, rate or picture values set to fade"),
             Self::PathTooShort => write!(f, "its path needs at least two points"),
             Self::NoMedia => write!(f, "no media file"),
             Self::MissingFont { font } => write!(f, "missing font {font}"),

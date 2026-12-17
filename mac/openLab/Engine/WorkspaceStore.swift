@@ -63,6 +63,9 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
     /// Each Playlist group's next child, by group: the list marks it on the group's box.
     @Published private(set) var playlistNext: [ModelID: ModelID] = [:]
     @Published private(set) var progress: [ModelID: ProgressItem] = [:]
+    /// The rate each Audio or Video cue reported running or previewing plays its file at, read from its
+    /// progress (`RateGauge`); a cue leaves when its reports stop.
+    private(set) var rateGauges: [ModelID: RateGauge] = [:]
     /// Where each loaded cue stands, as the engine's progress says: Load to Time or a Load cue's
     /// time into its action, a click in a timeline's point of its file. Only loaded cues are here;
     /// a cue leaving that state leaves.
@@ -192,6 +195,25 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
         progress[cue] ?? previews[cue]
     }
 
+    /// The rate `cue` plays its file at now: what its progress shows, or until that is read the rate it
+    /// had when its run was first reported; a cue not reported, its own rate (1 for one without).
+    func playRate(_ cue: ModelID) -> Double {
+        rateGauges[cue]?.rate ?? PlaybackRate.of(model?.cue(cue)?.raw["kind"]?["rate"])
+    }
+
+    /// Reads each reported cue's rate from where its file and its time have moved since the last report.
+    private func gaugeRates(_ items: [ProgressItem]) {
+        var next: [ModelID: RateGauge] = [:]
+        for item in items where item.position != nil {
+            // A time gone back is a new run (the gauge outlives the last report of the one before).
+            let kept = rateGauges[item.cue].flatMap { g in item.elapsed < (g.elapsed ?? 0) ? nil : g }
+            var gauge = kept ?? RateGauge(seed: PlaybackRate.of(model?.cue(item.cue)?.raw["kind"]?["rate"]))
+            gauge.take(elapsed: item.elapsed, position: item.position)
+            next[item.cue] = gauge
+        }
+        rateGauges = next
+    }
+
     /// A dropped connection leaves nothing known to be previewing (the next snapshot says what is).
     private func clearPreviewing() {
         let ticking = Set(previews.keys)
@@ -215,6 +237,7 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
         previewing = []
         progress = [:]
         previews = [:]
+        rateGauges = [:]
         waits = [:]
         if !live.isEmpty { changes.send(.runtime(cues: live, playheads: [])) }
         if !ticking.isEmpty { changes.send(.progress(ticking)) }
@@ -555,6 +578,7 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
             let previewed = items.filter { previewing.contains($0.cue) && !running($0.cue) }
             let shown = items.filter { !previewing.contains($0.cue) || running($0.cue) }
             previews = Dictionary(previewed.map { ($0.cue, $0) }, uniquingKeysWith: { $1 })
+            gaugeRates(items)
             // A voice fading out after its cue has ended (a panic) is still reported; the engine sends
             // nothing once all is quiet, so an item taken for an ended cue would never be cleared.
             let live = shown.filter { item in cueStates[item.cue].map { Self.keepsProgress($0.state) } ?? true }
@@ -640,6 +664,7 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
         warnings = s.warnings
         progress = [:]
         previews = [:]
+        rateGauges = [:]
         waits = [:]
         runtimeWarnings = []
         goProtected = false

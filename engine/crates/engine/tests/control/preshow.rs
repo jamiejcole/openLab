@@ -80,6 +80,7 @@ fn fade_to(n: u128, target: u128) -> Cue {
             geometry: Default::default(),
             path: Default::default(),
             patch_levels: Default::default(),
+            rate: Default::default(),
             target_patch: None,
             target_type: Default::default(),
         },

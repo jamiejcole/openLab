@@ -20,6 +20,8 @@ pub struct Planned {
     slices: Vec<SliceMarker>,
     last: PlayCount,
     info: openlab_audio::MediaInfo,
+    /// The speed it plays at: a rate edited since is for the cue's next start.
+    speed: Speed,
     /// An end edited since dropped entries a stream may already have written: the last entry
     /// can no longer grow.
     sealed: bool,
@@ -33,6 +35,7 @@ impl Planned {
             slices: spec.slices.to_vec(),
             last: spec.last_slice_play_count,
             info,
+            speed: spec.speed,
             sealed: false,
         }
     }
@@ -50,6 +53,7 @@ impl Planned {
             end_time: end,
             slices: &self.slices,
             last_slice_play_count: self.last,
+            speed: self.speed,
         };
         cue_slices(&spec, &self.info, rate, 0).ok()?.last().copied()
     }
@@ -57,20 +61,21 @@ impl Planned {
     /// `last` (planned at `from`) in frames at `to`, inside the file, as a table planned at
     /// `from` is rescaled for a voice at `to`.
     pub fn at_rate(&self, last: Slice, from: u32, to: u32) -> Option<Slice> {
-        openlab_audio::rescale(&[last], from, to, self.info.frames_at(to))
+        openlab_audio::rescale(&[last], from, to, self.frames_at(to))
             .first()
             .copied()
     }
 
     /// Whether `spec` cuts the file into the slices this was planned with and plays them as
-    /// this did (the trims are not compared: an end time edited is followed on its own, and a
-    /// start time edited is heard from the next start).
+    /// this did (the trims and the speed are not compared: an end time edited is followed on
+    /// its own, and a start time or a rate edited is heard from the next start).
     pub fn same_slices(&self, spec: &PlanSpec<'_>) -> bool {
         self.slices == spec.slices && self.last == spec.last_slice_play_count
     }
 
     /// What a table re-planned from `spec` (the cue's slices and counts, and its end time,
-    /// edited while it plays) is planned from: the start time this was planned with stays.
+    /// edited while it plays) is planned from: the start time and the speed this was planned
+    /// with stay.
     pub fn edited(&self, spec: &PlanSpec<'_>) -> Planned {
         Planned {
             start_time: self.start_time,
@@ -78,6 +83,7 @@ impl Planned {
             slices: spec.slices.to_vec(),
             last: spec.last_slice_play_count,
             info: self.info,
+            speed: self.speed,
             sealed: false,
         }
     }
@@ -94,12 +100,18 @@ impl Planned {
             end_time: self.end_time,
             slices: &self.slices,
             last_slice_play_count: self.last,
+            speed: self.speed,
         }
     }
 
-    /// The probe the table was planned against.
-    pub fn info(&self) -> &openlab_audio::MediaInfo {
-        &self.info
+    /// The file's length at its speed, in frames at `rate`: what its table's entries lie in.
+    pub fn frames_at(&self, rate: u32) -> u64 {
+        self.info.frames_at_speed(rate, self.speed)
+    }
+
+    /// The same plan for a file played at `speed`.
+    pub fn set_speed(&mut self, speed: Speed) {
+        self.speed = speed;
     }
 
     /// Whether a table planned from this may grow its last entry.
@@ -206,10 +218,7 @@ impl VoiceRec {
             Some(rest) => total_frames(&rest)?,
             None => 0,
         };
-        let rest = self
-            .scale
-            .master(left.saturating_add(rest))
-            .saturating_sub(self.scale.master(left));
+        let rest = self.between(left, left.saturating_add(rest));
         Some(pos.saturating_add(rest).saturating_add_signed(self.delay))
     }
 }
@@ -279,22 +288,32 @@ impl Voices {
                 // Not before its start or its latest resume: the mixer knows it by this id
                 // from then.
                 let at = env.now.max(r.start_at).max(r.resumed_at.unwrap_or(0));
-                fx.commands.push((
-                    at,
-                    CommandKind::EndAt {
-                        voice: id,
-                        entry: cut.entry,
-                        frames: cut.frames,
-                    },
-                ));
-                if let Some(h) = &r.stream {
-                    h.set_end(cut.entry, cut.frames);
-                }
                 if let Some(p) = r.planned.as_mut() {
                     p.ended(end, cut, r.table.len());
                 }
                 cut.cut(&mut r.table);
-                r.total = total_frames(&r.table).map(|t| r.scale.master(t));
+                let table = total_frames(&r.table);
+                let ends = table.map(|t| rate::clock(r.line.as_deref(), t, r.scale.local_rate()));
+                r.total = ends.map(|t| r.scale.master(t));
+                // What the mixer and the stream know of a gliding voice is one slice of the
+                // frames it plays: that ends there too. The new end's fade-out, and a later end
+                // than its stream was made for, are for the voice that replaces it.
+                let (entry, frames) = match (&r.line, ends) {
+                    (Some(_), Some(ends)) => (0, ends),
+                    _ => (cut.entry, cut.frames),
+                };
+                r.redo = r.line.is_some();
+                fx.commands.push((
+                    at,
+                    CommandKind::EndAt {
+                        voice: id,
+                        entry,
+                        frames,
+                    },
+                ));
+                if let Some(h) = &r.stream {
+                    h.set_end(entry, frames);
+                }
                 if !r.preview
                     && !r.retired
                     && let Some(frames) = r.length_from(at)
@@ -310,11 +329,12 @@ impl Voices {
                 prepared, paused, ..
             } => {
                 if let Some(p) = prepared.as_mut()
-                    && let Some(cut) = at_rate(p.scale.local_rate())
-                        .and_then(|last| new_end(&p.stream.slices, last, grow))
+                    && let Some(cut) =
+                        at_rate(p.scale.local_rate()).and_then(|last| new_end(&p.table, last, grow))
                 {
-                    if cut.frames == 0 {
-                        // Nothing of it plays: its start finds nothing to play.
+                    if cut.frames == 0 || r.line.is_some() {
+                        // Nothing of it plays: its start finds nothing to play. A gliding
+                        // stream is made again from its table, cut below.
                         *prepared = None;
                     } else {
                         p.stream.handle.set_end(cut.entry, cut.frames);
@@ -324,10 +344,11 @@ impl Voices {
                             None => r.planned.as_deref_mut(),
                         };
                         if let Some(pl) = of {
-                            pl.ended(end, cut, p.stream.slices.len());
+                            pl.ended(end, cut, p.table.len());
                         }
                         cut.cut(&mut p.stream.slices);
-                        p.total = total_frames(&p.stream.slices).map(|t| p.scale.master(t));
+                        cut.cut(&mut p.table);
+                        p.total = total_frames(&p.table).map(|t| p.scale.master(t));
                     }
                 }
                 // A table handed on (a move, a Video cue's seek) is planned again from it.
@@ -345,6 +366,7 @@ impl Voices {
                         && !r.preview
                         && let Some(rest) = total_frames(table)
                     {
+                        let rest = rate::clock(r.line.as_deref(), rest, *rate);
                         let rest = Scale::new(master.get(), *rate).master(rest);
                         fx.feedback.push(Input::ActionLength {
                             cue: r.cue,

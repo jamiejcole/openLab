@@ -9,7 +9,7 @@ use crate::cue::CueKind;
 use crate::fade_curve::RampCurve;
 use crate::model::CueId;
 
-use super::level::{self, Level};
+use super::level::{self, Level, LevelParam};
 use super::run::{DuckLevel, Loaded, Phase, Run, Slot, Voice};
 use super::time::SampleTime;
 use super::types::{Action, EngineWarning, RunId};
@@ -296,6 +296,11 @@ impl CueEngine {
 fn regive_levels(cue: CueId, run: &mut Run, at: SampleTime, cx: &mut Ctx) {
     let voice: RunId = run.run;
     for (&param, level) in &run.levels {
+        // The moved voice goes on at the rate of the one before it, and to where that was going:
+        // the binary hands it on.
+        if param == LevelParam::Rate {
+            continue;
+        }
         let now = level.value(at);
         let held = Action::Ramp {
             cue,

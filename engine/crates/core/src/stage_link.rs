@@ -14,6 +14,7 @@ use std::io::BufRead;
 use serde::{Deserialize, Serialize};
 
 use crate::model::{RouteId, StageId};
+use crate::rate_line::Glide;
 use crate::video::{
     MAX_REGIONS, MAX_ROUTES, MAX_STAGES, RouteScaling, rotation_ok, route_side_ok, side_ok,
 };
@@ -30,7 +31,7 @@ use crate::video_warp::{
 };
 
 /// The link version both ends speak; a stage host answering another version is not used.
-pub const LINK_VERSION: u32 = 22;
+pub const LINK_VERSION: u32 = 24;
 /// Longest line either end accepts, newline excluded: enough for a `stages` set of
 /// [`MAX_LINK_STAGES`] stages of [`MAX_REGIONS`] regions each whose monitor titles are all
 /// [`MAX_TEXT_BYTES`] long, and [`MAX_LINK_ROUTES`] routes whose display ids and guide names are
@@ -134,7 +135,9 @@ pub enum ToStage {
     /// action it is on `at`, which the integrated `fades` are counted in. `paced`: a movie on
     /// the video clock (QLab 5 manual p. 211): its plan moves on by its stage's display's clock,
     /// one refresh at a time, from where the engine's clock has it on `at`, and the stage host
-    /// tells the engine where that takes it (`paced`, `pace_lost`).
+    /// tells the engine where that takes it (`paced`, `pace_lost`). `glide`: a Fade cue moves
+    /// its rate, so `into` and the time since are its own time, which the glide turns into its
+    /// plan's (whose passes then play at 1).
     Play {
         picture: u64,
         at: u64,
@@ -145,6 +148,8 @@ pub enum ToStage {
         fades: PictureFades,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         paced: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        glide: Option<Glide>,
     },
     /// The picture holds the frame at `offset` seconds from sample `at`, `action` seconds into
     /// its cue's action (its fades held there).
@@ -965,8 +970,12 @@ fn check_to_stage(message: &ToStage) -> Result<(), LinkError> {
             plan,
             fades,
             into,
+            glide,
             ..
-        } if !picture_run_ok(plan, *action, fades) || !offset_ok(*into) => {
+        } if !picture_run_ok(plan, *action, fades)
+            || !offset_ok(*into)
+            || glide.as_ref().is_some_and(|g| !g.ok()) =>
+        {
             Err(LinkError::Invalid("picture plan or fades out of range"))
         }
         ToStage::Pause { action, .. } if !offset_ok(*action) => {
@@ -1985,11 +1994,13 @@ mod tests {
                 file: None,
             },
             paced: false,
+            glide: None,
         };
         let pass = |from, length, plays| PlanPass {
             from,
             length,
             plays,
+            speed: 1.0,
         };
         let good = play(vec![pass(1.0, 2.0, 0), pass(3.0, 1.0, 1)], 0.25, None);
         let line = encode(&good).unwrap();
@@ -2024,6 +2035,26 @@ mod tests {
             decode_to_stage(encode(&good).unwrap().as_bytes()).unwrap(),
             good
         );
+        // A Fade cue's rate glide reads back; one out of range is refused.
+        let glided = |lasts| {
+            let mut p = play(vec![pass(0.0, 4.0, 1)], 1.0, Some(4.0));
+            if let ToStage::Play { glide, .. } = &mut p {
+                *glide = Some(crate::Glide {
+                    own: 1.0,
+                    plan: 1.0,
+                    from: 1.0,
+                    to: 2.0,
+                    lasts,
+                    curve: crate::fade_curve::RampCurve::LINEAR,
+                });
+            }
+            p
+        };
+        let good = glided(3.0);
+        let line = encode(&good).unwrap();
+        assert!(line.contains("\"glide\""), "{line}");
+        assert_eq!(decode_to_stage(line.as_bytes()).unwrap(), good);
+        assert!(!encode(&in_file(0.5)).unwrap().contains("glide"));
         for bad in [
             play(vec![pass(-1.0, 2.0, 1)], 0.0, None),
             play(vec![pass(0.0, 0.0, 1)], 0.0, None),
@@ -2049,9 +2080,12 @@ mod tests {
                 into: -1.0,
                 fades: PictureFades::NONE,
                 paced: false,
+                glide: None,
             },
             in_file(-0.1),
             in_file(1e12),
+            glided(-1.0),
+            glided(1e12),
         ] {
             let line = encode(&bad).unwrap();
             assert!(
@@ -2497,6 +2531,7 @@ mod tests {
             into: 1.0,
             fades: PictureFades::NONE,
             paced: true,
+            glide: None,
         };
         let line = encode(&play).unwrap();
         assert!(line.contains("\"paced\":true"), "{line}");

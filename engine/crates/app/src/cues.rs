@@ -199,6 +199,8 @@ fn new_kind(kind: &str, workspace: &Workspace, network: Option<NetworkPatchId>) 
             last_slice_play_count: PlayCount::from_stored(1),
             levels: Box::new(levels(outputs)),
             preload: false,
+            rate: 1.0,
+            preserve_pitch: false,
         },
         "video" => CueKind::Video {
             media: None,
@@ -249,6 +251,7 @@ fn new_kind(kind: &str, workspace: &Workspace, network: Option<NetworkPatchId>) 
             target_type: TargetType::Cue,
             target_patch: None,
             patch_levels: Default::default(),
+            rate: Default::default(),
         },
         "start" => CueKind::Start { target },
         "stop" => CueKind::Stop { target },

@@ -373,13 +373,14 @@ extension VideoCueTests {
         }
         click(fadeID)
         await soon("the Fade has no Levels tab") {
-            inspector.cue?.id == fadeID && self.tabs() == ["basics", "triggers", "curve", "fadeGeometry"]
+            inspector.cue?.id == fadeID
+                && self.tabs() == ["basics", "triggers", "curve", "fadeGeometry", "fadeAudioFx"]
         }
 
         // With sound again: the levels come back.
         await wc.editor.replaceFile(of: Self.movie, with: withSound)
         await soon("the Fade's Levels tab follows its target's sound") {
-            self.tabs() == ["basics", "triggers", "curve", "fadeLevels", "fadeGeometry"]
+            self.tabs() == ["basics", "triggers", "curve", "fadeLevels", "fadeGeometry", "fadeAudioFx"]
         }
         try await show(Self.movie, tab: "levels")
         XCTAssertEqual(inspector.audioLevels.levels?.master, -7)
@@ -698,7 +699,8 @@ extension VideoCueTests {
         await soon { self.levels(Self.movie)?.master == -4 }
         try await show(down, tab: "fadeLevels")
         XCTAssertEqual(
-            tabs(), ["basics", "triggers", "curve", "fadeLevels", "fadeGeometry"], "Levels as for an Audio target")
+            tabs(), ["basics", "triggers", "curve", "fadeLevels", "fadeGeometry", "fadeAudioFx"],
+            "Levels as for an Audio target")
         let fadePanel = inspector.fadeLevels
         XCTAssertTrue(fadePanel.fromTargetButton.isEnabled)
         fire(fadePanel.fromTargetButton)
@@ -769,8 +771,91 @@ extension VideoCueTests {
         click(quiet)
         await soon("no Levels tab for a silent target") {
             inspector.cue?.id == quiet && self.kind(quiet)?["target"]?.stringValue == Self.long.raw
-                && self.tabs() == ["basics", "triggers", "curve", "fadeGeometry"]
+                && self.tabs() == ["basics", "triggers", "curve", "fadeGeometry", "fadeAudioFx"]
         }
+    }
+
+    /// Flow "Fade cues fade the rate", its Video cue part (QLab 5 manual p. 203): a Fade aimed at a playing
+    /// Video cue with sound has the Audio FX tab's rate row; ticked, set to 2 over 3 s and run, the cue's
+    /// rate rises from 1 through the values between to 2 and holds there, the picture then moving two
+    /// seconds of the file a second with the sound beside it; with stop target when done the movie ends
+    /// with the Fade, its picture gone.
+    func testFadeCuesFadeTheRateTheSameOnAVideoCue() async throws {
+        try await openSoundShow(seconds: 30)
+        click(Self.movie)
+        let made = await wc.editor.add(.fade)
+        let fade = try XCTUnwrap(made)
+        await soon("the Fade aims at the Video cue") { self.kind(fade)?["target"]?.stringValue == Self.movie.raw }
+        let inspector = try await show(fade, tab: "fadeAudioFx")
+        let rate = inspector.fadeRate
+        XCTAssertFalse(rate.rateCheck.isHiddenOrHasHiddenAncestor, "the rate row for a Video target")
+        XCTAssertEqual(rate.rateCheck.state, .off)
+        rate.rateCheck.performClick(nil)
+        XCTAssertEqual(rate.rateCheck.state, .on, "ticked as clicked")
+        await soon("the box in the engine") { self.kind(fade)?["rate"]?["on"] == .bool(true) }
+        try typeInto(rate.rateField, "2")
+        await soon("the rate to fade to") { self.kind(fade)?["rate"]?["to"]?.doubleValue == 2 }
+        guard case .success = await store.send(command: .setProperty(fade, .duration(3))) else {
+            return XCTFail("duration")
+        }
+
+        // The meters run only while one is on screen.
+        try await show(Self.movie, tab: "levels")
+        try await perform(.startSelected, on: Self.movie)
+        try await play(1)
+        await soon("read at 1") { abs(self.store.playRate(Self.movie) - 1) < 0.02 }
+        try await perform(.startSelected, on: fade)
+        var seen: [Double] = []
+        for _ in 0..<8 {
+            try await play(0.5)
+            seen.append(store.playRate(Self.movie))
+        }
+        XCTAssertEqual(seen.last ?? 0, 2, accuracy: 0.03, "at 2 once the Fade ends: \(seen)")
+        XCTAssertTrue(seen.contains { $0 > 1.15 && $0 < 1.85 }, "it rose through the values between: \(seen)")
+        XCTAssertTrue(zip(seen, seen.dropFirst()).allSatisfy { $1 >= $0 - 0.02 }, "it only rose: \(seen)")
+
+        // Held at 2: the frame on the stage moves two seconds of the file a second, the sound with it.
+        let shownBefore = await picturePosition()
+        let before = try XCTUnwrap(shownBefore, "a frame on the stage")
+        try await play(1)
+        let shownAfter = await picturePosition()
+        let after = try XCTUnwrap(shownAfter)
+        XCTAssertEqual(after - before, 2, accuracy: 0.1, "two seconds of the file in one")
+        XCTAssertEqual(store.playRate(Self.movie), 2, accuracy: 0.03, "held at 2")
+        try await expectSoundBesidePicture(Self.movie)
+        try await perform(.stopSelected, on: Self.movie)
+        await soon { self.status(Self.movie) == nil }
+
+        // Stop target when done: picture and sound end with the Fade.
+        try await show(fade, tab: "fadeAudioFx")
+        inspector.fadeSettings.fxStopCheck.performClick(nil)
+        await soon { self.kind(fade)?["stop_target_when_done"] == .bool(true) }
+        try await perform(.startSelected, on: Self.movie)
+        try await play(0.5)
+        try await perform(.startSelected, on: fade)
+        try await play(2.9)
+        XCTAssertEqual(status(Self.movie), loc("cue.state.running"), "still playing before the Fade ends")
+        try await play(0.3)
+        await soon("the Video cue ended with the Fade") { self.status(Self.movie) == nil }
+        let gone = await shownFrame()
+        XCTAssertNil(gone, "its picture left the stage")
+    }
+
+    /// The sound on `cue`'s meter is at the frame on the stage, at a rate of 2: read where the 0.1 s
+    /// the meter takes (0.2 s of the file) crosses no whole second of the file, tried a few times.
+    func expectSoundBesidePicture(_ cue: ModelID, line: UInt = #line) async throws {
+        for _ in 0..<8 {
+            let sound = try await soundPosition(cue, line: line)
+            let shown = await picturePosition()
+            let picture = try XCTUnwrap(shown, line: line)
+            let part = picture - picture.rounded(.down)
+            if part > 0.3 && part < 0.9 {
+                XCTAssertEqual(sound, picture, accuracy: 0.12, "the sound beside the picture", line: line)
+                return
+            }
+            try await play(0.07)
+        }
+        XCTFail("never read away from a whole second", line: line)
     }
 
     // MARK: Flow 7
