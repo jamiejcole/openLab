@@ -486,10 +486,7 @@ fn a_fade_handle_dragged_when_the_fades_outrun_the_end_trim_is_kept_inside_what_
     press(&mut s, Role::Button, "Time & Loops");
     press(&mut s, Role::CheckBox, "Fade in and out");
     let seen = timing(&s);
-    assert_eq!(
-        (seen.fade_in.duration, seen.fade_out.duration),
-        (0.5, 0.5)
-    );
+    assert_eq!((seen.fade_in.duration, seen.fade_out.duration), (0.5, 0.5));
     // The end trimmed short of both fades: they now overlap past what plays.
     fill(&mut s, "End time", "0.3");
     assert_eq!(timing(&s).end, Some(0.3));
@@ -501,10 +498,7 @@ fn a_fade_handle_dragged_when_the_fades_outrun_the_end_trim_is_kept_inside_what_
     s.drag(handle, handle + egui::vec2(wave.width() / 8.0, 0.0));
     // There is no room left beside the fade-out, so the fade-in goes to nothing.
     let seen = timing(&s);
-    assert_eq!(
-        (seen.fade_in.duration, seen.fade_out.duration),
-        (0.0, 0.5)
-    );
+    assert_eq!((seen.fade_in.duration, seen.fade_out.duration), (0.0, 0.5));
 }
 
 fn picture(s: &Screen) -> openlab_core::VideoGeometry {
