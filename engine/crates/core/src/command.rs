@@ -44,9 +44,9 @@ use crate::validate::{IssueKind, MAX_GROUP_DEPTH, ValidationIssue, visit};
 use crate::video::{OutputRoute, Region, RegionProperty, RouteProperty, Stage, StageProperty};
 pub use numbers::next_auto_number;
 
-use numbers::{next_number, renumber, set_numbers};
+use numbers::{next_number_between, renumber, set_numbers};
 use properties::{batch_set, set_property};
-use structure::{Taken, insert, position_of, relocate, remove};
+use structure::{Run, Taken, insert, position_of, relocate, remove};
 use templates::{set_template, set_template_property};
 
 /// What undoes a command. Applying it gives the command that redoes the original.
@@ -643,33 +643,49 @@ fn transaction_with(
     undo: impl FnMut(&mut Workspace, Command) -> Result<Inverse, CommandError>,
 ) -> Result<Inverse, CommandError> {
     let mut undo_steps = Vec::with_capacity(commands.len());
+    let last = commands.len().saturating_sub(1);
     // The show's ids and numbers, collected once for a run of adds and kept up to date by them;
     // any other command may change them, so it lets them go.
     let mut taken: Option<Taken> = None;
+    // Adds side by side, held back and put in together.
+    let mut run = Run::default();
     for (index, command) in commands.into_iter().enumerate() {
-        let applied = match command {
-            Command::AddCue { .. } | Command::Paste { .. } => {
-                let taken = taken.get_or_insert_with(|| Taken::of(ws));
-                add(ws, command, restoring, taken)
-            }
-            other => {
-                taken = None;
-                single(ws, other, restoring)
-            }
+        let adds = matches!(command, Command::AddCue { .. } | Command::Paste { .. });
+        // Anything but the next add of the run sees the workspace with the held-back cues in.
+        let flushed = if adds && run.continues(&command) {
+            Ok(())
+        } else {
+            flush(ws, &mut run, &mut undo_steps)
         };
-        match applied {
-            Ok(inverse) => undo_steps.push(inverse),
-            Err(error) => {
-                let source = Box::new(error);
-                roll_back(ws, undo_steps, undo).map_err(|rollback| {
-                    CommandError::RollbackFailed {
-                        index,
-                        source: source.clone(),
-                        rollback: Box::new(rollback),
-                    }
-                })?;
-                return Err(CommandError::InTransaction { index, source });
+        let applied = flushed.and_then(|()| {
+            if adds {
+                let taken = taken.get_or_insert_with(|| Taken::of(ws));
+                add(ws, command, restoring, taken, &mut run)
+            } else {
+                taken = None;
+                single(ws, command, restoring)
             }
+        });
+        // The last command puts the cues still held back in.
+        let applied = applied.and_then(|inverse| {
+            undo_steps.push(inverse);
+            if index == last {
+                flush(ws, &mut run, &mut undo_steps)
+            } else {
+                Ok(())
+            }
+        });
+        if let Err(error) = applied {
+            // Before the rollback, so the adds' inverses find their cues; any that cannot go
+            // in are dropped from the steps to undo.
+            let _ = flush(ws, &mut run, &mut undo_steps);
+            let source = Box::new(error);
+            roll_back(ws, undo_steps, undo).map_err(|rollback| CommandError::RollbackFailed {
+                index,
+                source: source.clone(),
+                rollback: Box::new(rollback),
+            })?;
+            return Err(CommandError::InTransaction { index, source });
         }
     }
     // Undo in reverse order. A step that is itself a transaction (batch edits) is spliced in,
@@ -683,6 +699,19 @@ fn transaction_with(
         })
         .collect();
     Ok(Command::Transaction { commands })
+}
+
+/// Puts the cues `run` holds back in. If they cannot be, the adds that held them are dropped
+/// from `undo_steps` (they changed nothing) and the transaction fails.
+fn flush(
+    ws: &mut Workspace,
+    run: &mut Run,
+    undo_steps: &mut Vec<Inverse>,
+) -> Result<(), CommandError> {
+    run.flush(ws).map_err(|lost| {
+        undo_steps.truncate(undo_steps.len().saturating_sub(lost));
+        CommandError::Internal
+    })
 }
 
 /// Applies `undo_steps` newest first; a step that is a transaction (the inverse of a paste or
@@ -714,6 +743,7 @@ fn add(
     command: Command,
     restoring: bool,
     taken: &mut Taken,
+    run: &mut Run,
 ) -> Result<Inverse, CommandError> {
     match command {
         Command::AddCue {
@@ -722,7 +752,8 @@ fn add(
             auto_number,
         } => {
             if auto_number && ws.settings.auto_number_new_cues {
-                cue.number = next_number(ws, &at, taken)?;
+                let (before, after) = run.neighbours(ws, &at);
+                cue.number = next_number_between(ws, before, after, taken)?;
             }
             if !restoring {
                 ws.clamp_new_cues(std::slice::from_mut(&mut cue));
@@ -733,7 +764,7 @@ fn add(
                 }
             }
             let id = cue.id;
-            insert(ws, &at, vec![cue], restoring, taken)?;
+            insert(ws, &at, vec![cue], restoring, taken, run)?;
             Ok(Command::RemoveCue { id })
         }
         Command::Paste { at, mut cues } => {
@@ -741,7 +772,7 @@ fn add(
                 ws.clamp_new_cues(&mut cues);
             }
             let ids: Vec<CueId> = cues.iter().map(|c| c.id).collect();
-            insert(ws, &at, cues, restoring, taken)?;
+            insert(ws, &at, cues, restoring, taken, run)?;
             Ok(Command::Transaction {
                 commands: ids
                     .into_iter()
@@ -758,7 +789,11 @@ fn single(ws: &mut Workspace, command: Command, restoring: bool) -> Result<Inver
     match command {
         Command::AddCue { .. } | Command::Paste { .. } => {
             let mut taken = Taken::of(ws);
-            add(ws, command, restoring, &mut taken)
+            let mut run = Run::default();
+            let inverse = add(ws, command, restoring, &mut taken, &mut run)?;
+            // Nothing is in yet if this fails: the add is refused whole.
+            run.flush(ws).map_err(|_| CommandError::Internal)?;
+            Ok(inverse)
         }
         Command::PasteClipboard { .. } => Err(CommandError::NotPrepared),
         Command::RemoveCue { id } => remove(ws, id),

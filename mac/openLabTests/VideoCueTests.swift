@@ -2199,7 +2199,7 @@ extension VideoCueTests {
         handle.mouseUp(with: try event(.leftMouseUp, to))
         await settledVideo(sc) { pane.shown?.first?.name == "Stage 2" }
         XCTAssertEqual(pane.nameFields.map(\.stringValue), ["Stage 2", "Stage 1", "Side screen"])
-        XCTAssertEqual(store.document?.undoName, "move_stage")
+        await assertUndoNames("move_stage", store)
         let v = try await movieIO()
         func stagesListed() -> [String] {
             v.stageChoices.compactMap { choice in
@@ -2232,7 +2232,7 @@ extension VideoCueTests {
         await settledVideo(sc) { pane.shown?.first?.name == "Main" }
         await soon("the editor's title") { editor.window?.title == String(format: loc("stageEditor.title"), "Main") }
         await soon("the cue's pop-up") { v.stagePopup.titleOfSelectedItem?.hasPrefix("Main (") == true }
-        XCTAssertEqual(store.document?.undoName, "rename_stage")
+        await assertUndoNames("rename_stage", store)
         _ = await store.undo()
         await settledVideo(sc) { pane.shown?.first?.name == "Stage 1" }
         await soon { v.stagePopup.titleOfSelectedItem?.hasPrefix("Stage 1 (") == true }
