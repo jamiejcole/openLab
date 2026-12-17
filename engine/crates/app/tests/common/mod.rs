@@ -20,7 +20,7 @@ use std::time::Duration;
 use eframe::egui::{self, Event, Key, Modifiers, OutputCommand, PointerButton, Pos2, Theme};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
-use openlab_app::client::{Answer, Call, Client, ClientEvent, DocKey};
+use openlab_app::client::{Answer, Call, Client, ClientEvent, DocKey, Failure};
 use openlab_app::cues::Field;
 use openlab_app::prefs::Prefs;
 use openlab_app::processes::EngineLaunch;
@@ -330,15 +330,50 @@ impl Screen {
         let frames = (seconds * RATE as f64) as u64;
         let client = &mut self.h.state_mut().client;
         let call = client.app_request(Request::Advance { frames });
+        let mut timed_out = false;
         self.until("device time moves", |_| match call.take() {
+            Some(Err(Failure::Timeout)) => {
+                timed_out = true;
+                true
+            }
             Some(answer) => {
                 answer.unwrap();
                 true
             }
             None => false,
         });
+        if timed_out {
+            self.slow_advance_done();
+        }
         // Runtime changes sent with the answer are behind it on their own connection.
         self.settle();
+    }
+
+    /// The app's client counts real time, and a slow machine can take it past its answer
+    /// deadline while the engine is still rendering the advance: that is the machine, not a
+    /// fault. The engine refuses a second advance until the first is done, so a zero advance it
+    /// accepts means the first has finished.
+    fn slow_advance_done(&mut self) {
+        let mut done = false;
+        let mut call: Option<Call> = None;
+        self.until("the slow advance finishes", |s| {
+            if let Some(c) = &call {
+                match c.take() {
+                    None => return false,
+                    Some(Ok(_)) => done = true,
+                    Some(Err(_)) => {}
+                }
+            }
+            if !done {
+                let frames = 0;
+                call = Some(
+                    s.h.state_mut()
+                        .client
+                        .app_request(Request::Advance { frames }),
+                );
+            }
+            done
+        });
     }
 
     /// Until the engine has answered everything asked so far, and it is drawn.
