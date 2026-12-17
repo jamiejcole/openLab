@@ -203,7 +203,7 @@ impl Field {
         if v < low || v > high || (self == Self::Layer && v.fract() != 0.0) {
             return Err(why);
         }
-        let mut new = g.clone();
+        let mut new = *g;
         self.set(&mut new, v);
         Ok((new != *g).then_some(new))
     }
@@ -358,14 +358,14 @@ pub fn fade_typed(
         if !v.is_finite() || v.abs() > MAX_ROTATION {
             return Err(strings::RANGE_ROTATION);
         }
-        let mut new = f.clone();
+        let mut new = *f;
         new.rotation = v;
         return Ok((new != *f).then_some(new));
     }
     let Some(picture) = field.typed(&as_picture(f), text)? else {
         return Ok(None);
     };
-    let mut new = f.clone();
+    let mut new = *f;
     new.opacity = picture.opacity;
     new.translation = picture.translation;
     new.scale = picture.scale;
@@ -392,7 +392,7 @@ pub fn applied(f: &FadeGeometry, from: &VideoGeometry, relative: bool) -> VideoG
             (a * b).clamp(-high, high)
         }
     };
-    let mut g = from.clone();
+    let mut g = *from;
     if f.fade_opacity {
         g.opacity = if relative {
             times(from.opacity, f.opacity, 1.0).max(0.0)
@@ -478,8 +478,10 @@ mod tests {
 
     #[test]
     fn a_fade_moves_only_its_ticked_values_and_a_single_axis_turn_takes_any_degrees() {
-        let mut f = FadeGeometry::default();
-        f.rotation_type = RotationType::Z;
+        let f = FadeGeometry {
+            rotation_type: RotationType::Z,
+            ..FadeGeometry::default()
+        };
         let f = fade_typed(Field::Turn(Axis::Z), &f, "720")
             .unwrap()
             .unwrap();

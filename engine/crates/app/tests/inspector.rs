@@ -599,7 +599,7 @@ fn a_fade_takes_its_targets_picture_and_moves_only_what_is_ticked() {
     );
     press(&mut s, Role::Button, "Geometry");
     let values = |s: &Screen| match &cue(s).kind {
-        CueKind::Fade { geometry, .. } => (**geometry).clone(),
+        CueKind::Fade { geometry, .. } => **geometry,
         _ => panic!("not a fade"),
     };
     press(&mut s, Role::Button, "Take Geometry from Target");

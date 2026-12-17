@@ -411,6 +411,8 @@ fn set_active(
     }
 }
 
+// The side column reads most of the tab's state; a struct for it would only rename them.
+#[allow(clippy::too_many_arguments)]
 fn left(
     ui: &mut Ui,
     view: &mut View<'_>,

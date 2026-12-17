@@ -279,7 +279,7 @@ fn edit(prop: Prop, source: &Cue, cue: &Cue) -> Option<Command> {
             value: source.fade_and_stop_others,
         }),
         Prop::DuckOthers => set(CueProperty::DuckOthers {
-            value: source.duck_others.clone(),
+            value: source.duck_others,
         }),
         Prop::SecondTrigger => set(CueProperty::SecondTrigger {
             value: source.second_trigger,

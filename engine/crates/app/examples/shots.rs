@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 
 use common::{Look, Screen, wav};
 use eframe::egui::{Key, Modifiers, Theme};
-use egui_kittest::kittest::{NodeT as _, Queryable as _};
+use egui_kittest::kittest::Queryable as _;
 use openlab_app::processes::{Processes as _, SystemProcesses, read_info};
 
 fn main() {

@@ -329,7 +329,7 @@ fn duck(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
         set(view, chosen, |cue| CueProperty::DuckOthers {
             value: DuckOthers {
                 enabled,
-                ..cue.duck_others.clone()
+                ..cue.duck_others
             },
         });
     }
@@ -355,7 +355,7 @@ fn duck(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
                     .ok_or(strings::BAD_LEVEL)?;
                 let value = DuckOthers {
                     db: number.clamp(openlab_core::SILENCE_DB, openlab_core::MAX_DB),
-                    ..cue.duck_others.clone()
+                    ..cue.duck_others
                 };
                 Ok(Some(cues::set(cue.id, CueProperty::DuckOthers { value })))
             },
@@ -371,7 +371,7 @@ fn duck(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
             |_, cue, text| {
                 let value = DuckOthers {
                     duration: seconds(text)?,
-                    ..cue.duck_others.clone()
+                    ..cue.duck_others
                 };
                 Ok(Some(cues::set(cue.id, CueProperty::DuckOthers { value })))
             },

@@ -99,7 +99,7 @@ fn field(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, f: Field, width: 
                 None => Ok(None),
                 Some(new) => Ok(crate::cues::change(cue, |kind| {
                     if let Some(g) = geometry::geometry_mut(kind) {
-                        *g = new.clone();
+                        *g = new;
                     }
                 })),
             }
@@ -320,7 +320,7 @@ fn preview(
     response.widget_info(|| WidgetInfo::labeled(Role::Image, movable, strings::STAGE_PREVIEW));
     // A drag shows where the picture goes until it is let go.
     let held = egui::Id::unique(("geometry-drag", cue.id.0));
-    let mut shown = g.clone();
+    let mut shown = *g;
     if movable {
         if response.dragged() {
             let delta = response.drag_delta() / fit;

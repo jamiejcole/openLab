@@ -22,7 +22,7 @@ const BOX: f32 = 62.0;
 
 fn values(cue: &Cue) -> FadeGeometry {
     match &cue.kind {
-        CueKind::Fade { geometry, .. } => (**geometry).clone(),
+        CueKind::Fade { geometry, .. } => **geometry,
         _ => FadeGeometry::default(),
     }
 }
@@ -72,7 +72,7 @@ fn field(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, f: Field, width: 
             };
             Ok(crate::cues::change(cue, |kind| {
                 if let CueKind::Fade { geometry, .. } = kind {
-                    **geometry = new.clone();
+                    **geometry = new;
                 }
             }))
         },
