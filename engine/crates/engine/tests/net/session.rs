@@ -483,6 +483,11 @@ impl App {
 
     /// An app connection to the engine at `port`, and how many workspaces its welcome lists.
     pub(crate) async fn connect_to(port: u16, token: &str) -> (Self, usize) {
+        Self::connect_for(port, token, None).await
+    }
+
+    /// An app connection that names the app's process `pid`, as the running app's does.
+    pub(crate) async fn connect_for(port: u16, token: &str, pid: Option<u32>) -> (Self, usize) {
         let (mut c, _) = connect_async(format!("ws://127.0.0.1:{port}"))
             .await
             .unwrap();
@@ -491,7 +496,7 @@ impl App {
             token: token.to_owned(),
             client_name: "app".into(),
             workspace: None,
-            pid: None,
+            pid,
         };
         c.send(Message::text(encode_client(&hello).unwrap()))
             .await

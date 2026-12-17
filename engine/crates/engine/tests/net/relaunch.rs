@@ -11,12 +11,7 @@ use std::sync::mpsc;
 
 use crate::common::{ENGINE, Engine, HANG};
 use crate::session::{App, VRATE, Ws, advance_by, elapsed, go, ok_call, open_show, three_cue_show};
-use futures_util::{SinkExt, StreamExt};
-use openlab_core::protocol::{
-    ClientMessage, Outcome, PROTOCOL_VERSION, RequestId, ServerMessage, WireCueState, encode_client,
-};
-use tokio_tungstenite::connect_async;
-use tokio_tungstenite::tungstenite::Message;
+use openlab_core::protocol::{Outcome, RequestId, WireCueState};
 
 /// The stand-in app (`examples/app_probe.rs`); `cargo test` builds examples beside the tests.
 fn probe() -> std::path::PathBuf {
@@ -57,32 +52,9 @@ async fn an_app_killed_while_a_show_plays_is_started_again_by_the_engine() {
         .stdin(Stdio::piped())
         .spawn()
         .unwrap();
-    let (mut socket, _) = connect_async(format!("ws://127.0.0.1:{}", info.port))
-        .await
-        .unwrap();
-    let hello = ClientMessage::Hello {
-        protocol_version: PROTOCOL_VERSION,
-        token: info.token.clone(),
-        client_name: "app".into(),
-        workspace: None,
-        pid: Some(app.id()),
-    };
-    socket
-        .send(Message::text(encode_client(&hello).unwrap()))
-        .await
-        .unwrap();
-    let Some(Ok(Message::Text(first))) = socket.next().await else {
-        panic!("no welcome");
-    };
-    let welcome = openlab_core::protocol::decode_server(&first).unwrap();
-    assert!(
-        matches!(welcome, ServerMessage::Welcome { .. }),
-        "{welcome:?}"
-    );
-
-    // The show: a second connection (not the app's) opens a workspace and plays its first cue on
-    // the stepped device, and keeps its connection through what follows.
-    let (mut tester, _) = App::connect_to(info.port, &info.token).await;
+    // Its app connection, the only one: an app connection still open would stand for the app, so
+    // the engine would have nothing to relaunch. It opens the show; a doc connection plays it.
+    let (mut tester, _) = App::connect_for(info.port, &info.token, Some(app.id())).await;
     let show = three_cue_show(support.path());
     let doc = open_show(&mut tester, 1, &show).await;
     let settled = tester.call(2, advance_by(0)(RequestId(2))).await;
@@ -107,7 +79,7 @@ async fn an_app_killed_while_a_show_plays_is_started_again_by_the_engine() {
     });
     app.kill().unwrap();
     app.wait().unwrap();
-    drop(socket);
+    drop(tester);
 
     let said = tokio::task::spawn_blocking(move || started.recv_timeout(HANG))
         .await
