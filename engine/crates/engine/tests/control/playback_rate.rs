@@ -11,6 +11,8 @@
 //! Rendered offline at 8 kHz; a ramp file's samples name their frame, so what is heard shows
 //! where in the file it comes from.
 
+use crate::devices::{DEV2_NAME, map_patch, on_both, two_device_show};
+use crate::show::device::DeviceShow;
 use crate::show::*;
 use openlab_core::protocol::{ClientMessage, Outcome, ServerMessage, TransportAction};
 use openlab_core::{Command, Cue, CueKind, CueProperty, CueState, DevampMode, FadeCurve, FadeSpec};
@@ -467,6 +469,49 @@ fn a_loop_is_left_at_the_end_of_its_pass_while_its_rate_fades_and_after() {
     assert_eq!(jumps, [1, 1, 2, 2, 2, 2, 2]);
     assert!((frame(ch[over - 40]) - 23_920.0).abs() < 80.0, "to the end");
     assert_eq!(state(&s, 1), CueState::Idle);
+}
+
+/// Moved to another device while a Fade cue glides its rate (its patch's device changed), the
+/// cue goes on there along the same fade at once: no step in its place or its speed, the rate
+/// the fade has come to and then the one it ends on, to the file's end.
+#[test]
+fn a_cue_moved_to_another_device_while_its_rate_fades_goes_on_along_the_fade() {
+    let path = wav(&ramp(10 * RATE as usize));
+    let mut s = two_device_show(vec![audio(1, &path, 0), rate_fade(2, 2.0, 2.0, false)]);
+    let start = |s: &mut DeviceShow, n: u128| {
+        let at = s.now() as usize;
+        s.transport(TransportAction::Start { cue: id(n) });
+        at
+    };
+    let at = start(&mut s, 1);
+    s.run(SEC / 2);
+    let fade = start(&mut s, 2);
+    s.run(SEC / 2);
+    let moved = s.now() as usize;
+    map_patch(&mut s, patch_id(), DEV2_NAME);
+    s.run(6 * SEC);
+    let both = on_both(&s);
+    // In step, the two devices add up to the file's sample through the move's crossfade.
+    let ch: Vec<f32> = both.iter().map(|(a, b)| a + b).collect();
+    assert!(both[moved + 2_000..].iter().all(|&(a, _)| a == 0.0), "left");
+    assert!(both[moved + 2_000..].iter().any(|&(_, b)| b != 0.0), "moved");
+    // 0.5 s at 1, 2 s rising (1.5 a second in the mean), then 6.5 s of file at 2.
+    let end = at + (0.5 * 8000.0 + 2.0 * 8000.0 + 6.5 * 4000.0) as usize;
+    let mut last = speed_at(&ch, at + 100);
+    for i in (at + 100..end - 1000).step_by(40) {
+        let v = speed_at(&ch, i);
+        assert!(v > last - 0.02 && v < last + 0.04, "at {i}: {last} to {v}");
+        last = v;
+    }
+    // As in the fade's own test, its line begins a lead (900 samples) after its GO.
+    for (t, want) in [(0.25, 1.125), (1.0, 1.5), (1.5, 1.75), (3.0, 2.0)] {
+        let v = speed_at(&ch, fade + (t * 8000.0) as usize + 900);
+        assert!((v - want).abs() < 0.02, "{t} s in: {v}");
+    }
+    let over = ch.iter().rposition(|&v| v != 0.0).unwrap();
+    assert!(over.abs_diff(end) < 1200, "over at {over}, about {end}");
+    assert!((frame(ch[over - 40]) - 79_920.0).abs() < 80.0);
+    assert_eq!(s.control().engine().state(id(1)), CueState::Idle);
 }
 
 /// Paused while its rate fades, the cue goes on from where it was, at the rate the fade has
