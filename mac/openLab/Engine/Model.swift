@@ -111,6 +111,8 @@ struct Cue: Hashable, Sendable, Decodable {
         }
         // A Timecode cue's is its start time, the hint in the name field.
         if name.isEmpty, kindType == "timecode", let spec = TimecodeSpec(kind: raw["kind"]) { return spec.startLabel }
+        // A MIDI cue reads what it sends ("MIDI note on"), as QLab's name hint does.
+        if name.isEmpty, kindType == "midi", let spec = MidiCueSpec(kind: raw["kind"]) { return spec.summary }
         if name.isEmpty, kindType == "network" {
             let address = raw["kind"]?["address"]?.stringValue ?? ""
             return address.isEmpty

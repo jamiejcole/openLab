@@ -330,6 +330,7 @@ final class WorkspaceWindowController: NSWindowController, NSWindowDelegate {
         inspector.onEditPatch = { [weak self] id in self?.editPatch(id) }
         inspector.onEditStage = { [weak self] id in self?.settingsWindow.openStageEditor(id) }
         inspector.onOpenVideoSettings = { [weak self] in _ = self?.showSettings(page: .video) }
+        inspector.onOpenMidiSettings = { [weak self] in _ = self?.showSettings(page: .midi) }
         cueList.onChooseFile = chooseFile
         cueList.onKindDrop = { [weak self] kind, parent, index in
             Task { await self?.editor.add(kind, after: self?.cueList.selectedIDs(), at: (parent, index)) }

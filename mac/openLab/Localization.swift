@@ -152,6 +152,8 @@ enum AX {
     static let logCueTick = "log-cue-tick"
     static let logOscInTick = "log-osc-in-tick"
     static let logOscOutTick = "log-osc-out-tick"
+    static let logMidiInTick = "log-midi-in-tick"
+    static let logMidiOutTick = "log-midi-out-tick"
     static let logSearch = "log-search"
     static let logClear = "log-clear"
     static let warningsPage = "warnings-window"

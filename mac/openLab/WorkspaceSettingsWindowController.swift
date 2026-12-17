@@ -156,6 +156,9 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
     let videoPane: VideoSettingsPane
     let videoRoutingPane: VideoSettingsPane
     let videoDevicesPane: VideoSettingsPane
+    /// The MIDI Outputs page and the Controls category's MIDI page.
+    let midiPane: MidiSettingsPane
+    let midiControlsPane: MidiSettingsPane
     /// The Cue Templates page: the cue types and the inspector of the picked one (CUE-10).
     let templatesPane: CueTemplatesPane
     /// Each stage's editor (one window per stage, as long as this window lives) and the one last
@@ -209,6 +212,8 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
         videoRoutingPane = VideoSettingsPane(store: store, section: .routing)
         videoDevicesPane = VideoSettingsPane(store: store, section: .devices)
         templatesPane = CueTemplatesPane(store: store)
+        midiPane = MidiSettingsPane(store: store, section: .outputs)
+        midiControlsPane = MidiSettingsPane(store: store, section: .controls)
         let window = PanicKeyWindow(
             // Wide enough by default for a device's whole name in the patch table, also as the
             // system output's choice names it.
@@ -227,6 +232,7 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
         templatesPane.inspector.onEditPatch = { [weak self] id in self?.openPatchEditor(id) }
         templatesPane.inspector.onEditStage = { [weak self] id in self?.openStageEditor(id) }
         templatesPane.inspector.onOpenVideoSettings = { [weak self] in self?.show(page: .video) }
+        templatesPane.inspector.onOpenMidiSettings = { [weak self] in self?.show(page: .midi) }
         videoRoutingPane.onEditRoute = { [weak self] route in self?.openRouteEditor(route) }
         for pane in [videoPane, videoRoutingPane] {
             pane.makeGrip = { [weak self] kind, id, n in
@@ -312,10 +318,12 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
     func tabView(_ tabView: NSTabView, didSelect tabViewItem: NSTabViewItem?) {
         endKeyCapture()
         endOscCapture()
+        midiControlsPane.endCapture()
         syncCategories()
         // A refusal that came while the window was closed is read at its next opening, on any page.
         if !returnsOnRefusal { edits.forgetRefusals() }
         for pane in [videoPane, videoRoutingPane] { pane.messageLabel.stringValue = "" }
+        for pane in [midiPane, midiControlsPane] { pane.messageLabel.stringValue = "" }
         model.keyRefusal = nil
         render()
     }
@@ -358,6 +366,7 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
         window?.makeFirstResponder(nil)
         endRouteEditor()
         endOscCapture()
+        midiControlsPane.endCapture()
         edits.forgetRefusals()
         returnsOnRefusal = true
         model.keyRefusal = nil
@@ -379,6 +388,8 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
         return Task {
             await model.refresh()
             await videoPane.refresh()
+            await midiPane.refresh()
+            midiControlsPane.render()
             render()
         }
     }
@@ -402,6 +413,7 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
         for (label, view, id) in [
             (loc(SettingsPage.general.titleKey), general, "general"),
             (loc(SettingsPage.keys.titleKey), buildKeysTab(), "keys"),
+            (loc(SettingsPage.midiControls.titleKey), midiControlsPane.view, "midiControls"),
             (loc(SettingsPage.oscControls.titleKey), buildOscControlsTab(), "oscControls"),
             (loc(SettingsPage.cueTemplates.titleKey), templatesPane.view, "cueTemplates"),
             (loc(SettingsPage.audio.titleKey), buildAudioTab(), "audio"),
@@ -410,6 +422,7 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
             (loc(SettingsPage.video.titleKey), videoPane.view, "video"),
             (loc(SettingsPage.videoRouting.titleKey), videoRoutingPane.view, "videoRouting"),
             (loc(SettingsPage.videoDevices.titleKey), videoDevicesPane.view, "videoDevices"),
+            (loc(SettingsPage.midi.titleKey), midiPane.view, "midi"),
         ] {
             let item = NSTabViewItem(identifier: id)
             item.label = label
@@ -425,12 +438,14 @@ final class WorkspaceSettingsWindowController: NSWindowController, NSTextFieldDe
             view.translatesAutoresizingMaskIntoConstraints = false
             holder.addSubview(view)
             // The tables take the pane's height.
-            if id == "osc" || id == "network" || id == "audio" || id == "cueTemplates" || id.hasPrefix("video") {
+            if id == "osc" || id == "network" || id == "audio" || id == "cueTemplates" || id.hasPrefix("video")
+                || id == "midi"
+            {
                 view.bottomAnchor.constraint(equalTo: holder.bottomAnchor, constant: -16).isActive = true
             }
             // The key map's two columns and the patch and stage tables share the pane's width, so a long name wraps or is cut in its own.
             if id == "keys" || id == "oscControls" || id == "audio" || id == "network" || id == "cueTemplates"
-                || id.hasPrefix("video")
+                || id.hasPrefix("video") || id.hasPrefix("midi")
             {
                 view.trailingAnchor.constraint(equalTo: holder.trailingAnchor, constant: -16).isActive = true
             }
