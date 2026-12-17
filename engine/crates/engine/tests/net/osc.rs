@@ -1959,9 +1959,18 @@ impl RealLoop {
 
     async fn recv(&self) -> OscMessage {
         let mut buf = vec![0u8; 70_000];
-        let (n, _) = guard("a UDP message", self.client.recv_from(&mut buf))
-            .await
-            .unwrap();
+        // Windows reports an earlier datagram's port-unreachable as a reset on the next read, as
+        // the engine's own listener allows: nothing is wrong with the socket.
+        let (n, _) = guard("a UDP message", async {
+            loop {
+                match self.client.recv_from(&mut buf).await {
+                    Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => {}
+                    other => return other,
+                }
+            }
+        })
+        .await
+        .unwrap();
         decode_packet(&buf[..n]).unwrap().remove(0)
     }
 
