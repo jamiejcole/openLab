@@ -35,6 +35,8 @@ pub enum Action {
     Cut,
     Copy,
     Paste,
+    /// Chosen properties of the copied cue onto the selected cues.
+    PasteProperties,
     Delete,
     SelectAll,
 
@@ -210,6 +212,7 @@ pub fn chord_text(action: Action, toolbox: &[&'static str]) -> String {
         Action::Cut => (CTRL, Key::X),
         Action::Copy => (CTRL, Key::C),
         Action::Paste => (CTRL, Key::V),
+        Action::PasteProperties => (CTRL_SHIFT, Key::V),
         Action::Panic => return "Esc".to_owned(),
         Action::Add(kind) => {
             let at = toolbox.iter().position(|k| *k == kind);
@@ -250,6 +253,7 @@ pub fn is_edit(action: Action) -> bool {
             | Action::Redo
             | Action::Cut
             | Action::Paste
+            | Action::PasteProperties
             | Action::Delete
             | Action::Add(_)
             | Action::Renumber

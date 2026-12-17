@@ -7,6 +7,7 @@
 pub mod actions;
 mod alarm;
 pub mod cue_list;
+mod curve;
 pub mod files;
 mod find;
 mod footer;
@@ -17,6 +18,7 @@ mod launcher;
 mod leave;
 mod log;
 mod masthead;
+mod matrix;
 mod menus;
 mod missing_files;
 mod open;
@@ -32,6 +34,7 @@ pub mod theme;
 mod toolbar;
 pub mod transport;
 mod warnings;
+mod waveform;
 pub mod window;
 
 use std::collections::VecDeque;
@@ -416,7 +419,7 @@ impl App {
             }
             let place = Place {
                 typing,
-                list: !question,
+                list: !question && !window.inspector.has_keys(&ctx),
                 question,
                 recording,
             };

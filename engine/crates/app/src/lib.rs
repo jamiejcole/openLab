@@ -18,12 +18,17 @@
 pub mod applog;
 pub mod client;
 pub mod cues;
+pub mod geometry;
 pub mod instance;
+pub mod levels;
+pub mod message;
+pub mod paste;
 pub mod prefs;
 pub mod processes;
 mod reattach;
 pub mod rows;
 pub mod session;
+pub mod slices;
 pub mod store;
 pub mod strings;
 pub mod supervisor;
