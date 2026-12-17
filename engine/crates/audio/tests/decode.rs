@@ -1056,6 +1056,7 @@ fn a_fifo_or_device_as_media_is_refused_without_blocking() {
                     duration: Duration::from_millis(2),
                 },
                 seeking: Seeking::Direct,
+                speed: openlab_audio::Speed::ONE,
                 slices: vec![Slice {
                     index: 0,
                     start: 0,

@@ -93,6 +93,7 @@ Shutdown lets it go; the OS drops it if the process dies. Elsewhere none is held
 ## Tests
 
 - `tests/cli.rs` runs the binary: `engine.json` private with this pid, `--open` of a missing file leaves the engine running, SIGTERM exits 0 and removes the file and marker. It skips with a note when the machine has no output device. `tests/diag_crash.rs` panics a child with the hook and reads the report; a child that aborts with its marker written is reported by the next start.
+- Windows only (`tests/net/relaunch.rs`, `examples/app_probe.rs`): the real engine is given the probe's path, an app connection names a live probe's pid, the process is killed and the connection dropped, and the engine starts the probe again (it reports back over a socket). Its example is built by `cargo test` of the whole package, not by one test binary.
 - Use child processes and injected clocks, not sleeps (CLAUDE.md). `host::stop`, `host::engine_file`, `run_marker`, `platform::signals`, `platform::exit` and `tests/net/ws.rs` (no relaunch once stopping; waiting relaunch gives up) cover the rules above.
 
 ## References

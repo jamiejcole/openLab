@@ -853,6 +853,7 @@ fn a_cue_its_lost_device_stopped_gets_no_meter_until_it_sounds_again() {
                 geometry: Default::default(),
                 path: Default::default(),
                 patch_levels: Default::default(),
+                rate: Default::default(),
                 target_patch: None,
                 target_type: Default::default(),
             },
@@ -962,6 +963,7 @@ fn each_state_on_a_lost_device_shows_as_qlab_shows_it() {
             geometry: Default::default(),
             path: Default::default(),
             patch_levels: Default::default(),
+            rate: Default::default(),
             target_patch: None,
             target_type: Default::default(),
         },
@@ -2305,7 +2307,7 @@ fn a_workspace_created_during_an_outage_is_mapped_when_the_device_is_back() {
 // AUD-02: a device per output patch, several devices at once.
 
 const DEV2: &str = "fake:2";
-const DEV2_NAME: &str = "Fake 2";
+pub(super) const DEV2_NAME: &str = "Fake 2";
 
 fn patch_b() -> openlab_core::PatchId {
     openlab_core::PatchId(uuid::Uuid::from_u128(902))
@@ -2360,7 +2362,7 @@ fn two_patch_show_with(
 }
 
 /// Patch A on "Fake 1", patch B on "Fake 2", both open and playing.
-fn two_device_show(cues: Vec<openlab_core::Cue>) -> DeviceShow {
+pub(super) fn two_device_show(cues: Vec<openlab_core::Cue>) -> DeviceShow {
     let mut s = two_patch_show(
         cues,
         DEV2_NAME,
@@ -4340,7 +4342,7 @@ fn notice_messages(msgs: &[ServerMessage], code: &str) -> Vec<String> {
 // owner 2026-11-14).
 
 /// Puts `patch` on `device`, outputs 1 and 2; the request must be accepted.
-fn map_patch(s: &mut DeviceShow, patch: openlab_core::PatchId, device: &str) {
+pub(super) fn map_patch(s: &mut DeviceShow, patch: openlab_core::PatchId, device: &str) {
     let rid = s.request_id();
     let replies = s.send(ClientMessage::Request {
         id: rid,
@@ -4367,7 +4369,7 @@ fn map_patch(s: &mut DeviceShow, patch: openlab_core::PatchId, device: &str) {
 
 /// What both devices played on channel 0, sample by sample on the master clock (the primary's
 /// count): the second device's capture is shifted by the samples it opened after the first.
-fn on_both(s: &DeviceShow) -> Vec<(f32, f32)> {
+pub(super) fn on_both(s: &DeviceShow) -> Vec<(f32, f32)> {
     let one = s.device_channel(DEV, 0);
     let two = s.device_channel(DEV2, 0);
     let shift = one.len() - two.len();
@@ -4781,6 +4783,7 @@ fn the_same_while_the_cue_is_fading_the_fade_carries_on_on_the_new_device() {
             geometry: Default::default(),
             path: Default::default(),
             patch_levels: Default::default(),
+            rate: Default::default(),
             target_patch: None,
             target_type: Default::default(),
         },
@@ -7315,6 +7318,7 @@ fn a_patch_fade_under_way_when_its_device_goes_fails_alone_and_runs_again_once_b
             mode: Default::default(),
             geometry: Default::default(),
             path: Default::default(),
+            rate: Default::default(),
             patch_levels: Box::new(openlab_core::PatchFadeLevels {
                 master_db: Some(-20.0),
                 ..Default::default()

@@ -22,7 +22,9 @@ mod plan;
 mod regular_file;
 mod resample;
 mod riff_check;
+mod speed;
 mod stream;
+mod varispeed;
 mod waveform;
 
 pub use controller::{BatchTooLarge, MixerController};
@@ -68,12 +70,14 @@ pub use plan::{
 #[cfg(unix)]
 pub use regular_file::O_NONBLOCK;
 pub use regular_file::{NotRegularFile, is_not_regular, open_regular};
+pub use speed::{MAX_RATE, MIN_RATE, Speed};
 pub use stream::{
     DEFAULT_BUFFER_MS, DEFAULT_CACHE_BUDGET_BYTES, DEFAULT_EXIT_BUDGET_BYTES, DEFAULT_EXIT_BYTES,
     DEFAULT_EXIT_MS, DEFAULT_LOOP_CACHE_BYTES, DEFAULT_MAX_STREAMS, DEFAULT_OPENERS,
     DEFAULT_STEP_FRAMES, DEFAULT_WORKERS, DiskStreamer, MAX_EXTRA_OPENERS, PreparedStream,
     StreamHandle, StreamRequest, StreamerConfig,
 };
+pub use varispeed::Gliding;
 
 pub use waveform::{
     BASE_FRAMES, Level, MAX_PARTIAL_BUCKETS, MAX_PARTIALS, MAX_RANGE_BUCKETS, MIN_PARTIAL_FRAMES,

@@ -102,6 +102,8 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
     let fadeLevels = LevelsPanel(isFade: true)
     let fadeSettings = FadeSettingsPanel()
     let fadeGeometry = FadeGeometryPanel()
+    /// A Fade's Audio FX tab: its rate fade.
+    let fadeRate = FadeRatePanel()
     var levelsItem: NSTabViewItem?
     var trimItem: NSTabViewItem?
     var curveItem: NSTabViewItem?
@@ -226,6 +228,8 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
     let messageLabel = NSTextField(labelWithString: "")
     /// The same for a Fade, on its Levels tab where its levels are set.
     let fadePreviewButton = NSButton(title: loc("inspector.preview"), target: nil, action: nil)
+    /// The same switch at the foot of a Fade's Audio FX tab.
+    let fadeFxPreviewButton = NSButton(title: loc("inspector.preview"), target: nil, action: nil)
     /// Choose... next to an Audio cue's file: opens the file chooser (set by the window controller).
     let chooseButton = NSButton(title: loc("inspector.target.choose"), target: nil, action: nil)
     var onChooseFile: ((ModelID) -> Void)?
@@ -649,10 +653,11 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         let midiItem = midiTab()
         let fadeGeometryItem = fadeGeometryTab()
         buildLevelsTabs()
+        let fadeAudioFxItem = fadeAudioFxTab()
         buildTimeLoopsTab()
         for i in [
             item, triggers, devamp, network, io, geometryItem, fadeGeometryItem, newTarget, textItem, videoFxItem,
-            timecodeItem, midiItem,
+            timecodeItem, midiItem, fadeAudioFxItem,
         ]
             + [modeItem, loadTimeItem, levelsItem, trimItem, curveItem, fadeLevelsItem, timeLoopsItem].compactMap({ $0 }
             )
@@ -1317,6 +1322,7 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         // A template is no cue to play.
         let on = (connected ?? (store.connectionState == .connected)) && templateKind == nil
         fadePreviewButton.isEnabled = cue?.kindType == "fade" && on
+        fadeFxPreviewButton.isEnabled = cue?.kindType == "fade" && on
         fadeGeometry.previewButton.isEnabled = cue?.kindType == "fade" && on
         timeLoops.showPreview(active: active, canPreview: ["audio", "video"].contains(cue?.kindType) && on)
     }
@@ -1330,7 +1336,7 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
     /// A Fade's Preview buttons stand for the workspace's live fade preview (QLab 5 manual pp. 199,
     /// 246): off they show a red outline and a cross, on they are plain.
     func showLiveFadePreview(_ on: Bool) {
-        for button in [fadePreviewButton, fadeGeometry.previewButton] {
+        for button in [fadePreviewButton, fadeGeometry.previewButton, fadeFxPreviewButton] {
             button.image = on ? nil : NSImage(systemSymbolName: "xmark", accessibilityDescription: nil)
             button.imagePosition = on ? .noImage : .imageLeading
             button.wantsLayer = true
@@ -1385,6 +1391,7 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         fadeLevels.isLocked = isLocked
         fadeSettings.isLocked = isLocked
         fadeGeometry.isLocked = isLocked
+        fadeRate.isLocked = isLocked
         timeLoops.isLocked = isLocked
         batchLoops.isLocked = isLocked
         geometry.isLocked = isLocked

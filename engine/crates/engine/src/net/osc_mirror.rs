@@ -680,6 +680,12 @@ impl OscShow for MirrorShow<'_> {
                     _ => json!(send.fps),
                 }
             }
+            CueField::Rate => json!(cue.kind.playback_rate()?),
+            CueField::PreservePitch => match &cue.kind {
+                CueKind::Audio { preserve_pitch, .. } => json!(preserve_pitch),
+                CueKind::Video { timing, .. } => json!(timing.preserve_pitch),
+                _ => return None,
+            },
             CueField::TargetMode => match cue.kind.target_type() {
                 _ if !matches!(cue.kind, CueKind::Fade { .. } | CueKind::Reset { .. }) => {
                     return None;
@@ -760,6 +766,7 @@ impl OscShow for MirrorShow<'_> {
             CueField::TargetMode | CueField::PatchTargetId => {
                 matches!(cue.kind, CueKind::Fade { .. } | CueKind::Reset { .. })
             }
+            CueField::Rate | CueField::PreservePitch => cue.kind.playback_rate().is_some(),
             _ => true,
         }
     }
@@ -1602,6 +1609,8 @@ mod tests {
                 output_trim_db: vec![],
             }),
             preload: false,
+            rate: 1.0,
+            preserve_pitch: false,
         };
         let base = mirror(2);
         let mut workspace = base.workspace.clone();

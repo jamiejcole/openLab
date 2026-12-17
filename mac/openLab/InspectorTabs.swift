@@ -42,6 +42,9 @@ enum InspectorTabs {
             // A picture's values for a Video target, or for none yet: QLab shows a Fade every tab it
             // can have until it has a target, then only the target's (p. 241).
             if target == nil || target?.hasPicture == true { ids.append("fadeGeometry") }
+            // The Audio FX tab, with its rate fade, for an Audio or a Video target or none yet (QLab 5
+            // p. 203, as `fadeGeometry`); after Geometry, as QLab orders them.
+            if target == nil || FadeRatePanel.fadesRate(of: target) { ids.append("fadeAudioFx") }
         default: break
         }
         return ids

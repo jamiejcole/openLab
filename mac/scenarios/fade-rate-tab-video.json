@@ -1,0 +1,37 @@
+{
+  "about": "A Fade's Audio FX tab aimed at a Video cue (#892): the change-rate box and its value as for an Audio target; ticked and set to 2; the movie playing and the Fade run, picture and sound gliding up together; a Fade aimed at a silent movie has the row too; the window at its least size.",
+  "show": "VideoSound",
+  "displays": "V1:1920x1080",
+  "media": {
+    "media/talk.mov": {"seconds": 20, "sound": "pcm:2:48000"},
+    "media/tracks.mov": {"seconds": 6, "sound": "pcm:2:48000+pcm:6:44100"},
+    "media/silent.mov": 4,
+    "media/still.png": 1,
+    "media/tone.wav": 10
+  },
+  "window": {"width": 1200, "height": 800},
+  "steps": [
+    {"advance": 0.2},
+    {"select": "5"},
+    {"tab": "fadeAudioFx"},
+    {"advance": 0.3},
+    {"shot": "video-target-audio-fx"},
+    {"click": "fade-rate"},
+    {"type": "fade-rate-to", "text": "2"},
+    {"advance": 0.3},
+    {"shot": "video-target-rate-2"},
+    {"select": "1"},
+    {"key": "space"},
+    {"advance": 1},
+    {"select": "5"},
+    {"key": "space"},
+    {"advance": 1},
+    {"shot": "video-fading"},
+    {"select": "6"},
+    {"tab": "fadeAudioFx"},
+    {"advance": 0.3},
+    {"shot": "silent-target-audio-fx"},
+    {"resize": [800, 500]},
+    {"shot": "least-window"}
+  ]
+}

@@ -39,6 +39,9 @@ pub enum LevelParam {
     /// mixer. Not a gain: no limits, no de-zipper (0 frames is at once), relative by its own
     /// rule ([`PictureParam::relative`]).
     Picture(PictureParam),
+    /// How fast an Audio or Video cue's file plays (AUD-13). Not a gain: a rate, carried out on
+    /// the voice's disk stream and the picture's plan.
+    Rate,
 }
 
 impl LevelParam {
@@ -48,6 +51,12 @@ impl LevelParam {
             Self::Picture(p) => Some(p),
             _ => None,
         }
+    }
+
+    /// Whether it is a gain of the mixer's: within the volume limits, and never changed in one
+    /// step.
+    pub(super) fn is_gain(self) -> bool {
+        !matches!(self, Self::Picture(_) | Self::Rate)
     }
 
     /// What a voice plays it at when its levels do not list it: an input level or a trim at
@@ -433,7 +442,7 @@ pub(super) fn model_gain(levels: &CueLevels, param: LevelParam, outputs: usize) 
             db_to_gain(db)
         }),
         // Not a Fade cue's to move.
-        LevelParam::Trim | LevelParam::OutputTrim(_) => None,
+        LevelParam::Trim | LevelParam::OutputTrim(_) | LevelParam::Rate => None,
         LevelParam::Picture(_) => None,
     }
 }

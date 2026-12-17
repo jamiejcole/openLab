@@ -128,9 +128,9 @@ Modifiers: `shift`, `control`, `option` (alt), `command`; `function`, `numericPa
 | `levels` (`AudioLevelMatrix` `entries`, keyed by number: `AudioLevelKnobs` `row`, `column`, `initialLevel`, `trimLevel`, `gang`) | row 0 column 0 `master_db`; row 0 column n `outputs[n-1]` (as many as the patch has outputs); row i column n a crosspoint from input i-1 to output n-1; row i column 0 `input_db[i-1]` (no cell: silent) | audio-levels 1 (−6 master, −3 out 1, −∞ out 2, input 1 at −1.5) |
 | `trimLevel` on the same knobs (QLab's Trim tab) | row 0 column 0 `trim_db`, row 0 column n `output_trim_db[n-1]` (trailing 0 dB left out); on an input or crosspoint it multiplies that cell's level (noted) | audio-levels 1 (0.5 on out 4); `an_audio_cues_trims_and_input_levels_import_as_its_own` |
 | `gang` on row 0 knobs (also listed in the matrix's `gangs`) | `gangs` of cue outputs; gangs of the master or crosspoints dropped | audio-levels 1 (outputs 1 and 3) |
-| `rate` not 1 | dropped | audio-levels 3 |
+| `rate`, `doPitchShift` | `rate` (out of 0.03 to 33: clamped, noted), `preserve_pitch` (none: off) | audio-levels 3; built-in test `a_playback_rate_preserve_pitch_and_a_rate_fade_import` |
 | `effects`, `doFade` (integrated fade), `audioMapID`, `audioObjects`, `muteChannels`, `soloChannels` | dropped | |
-| `doPitchShift`, `track`, `waveformVisibleChannel`, `lockFadeToCue`, `fade` (the integrated envelope) | not read | |
+| `track`, `waveformVisibleChannel`, `lockFadeToCue`, `fade` (the integrated envelope) | not read | |
 
 ## Fade cue
 | QLab | openLab | Fixture |
@@ -148,7 +148,7 @@ Modifiers: `shift`, `control`, `option` (alt), `command`; `function`, `numericPa
 | `doOpacity`/`opacity`, `doTranslation`/`translationX`/`translationY`, `doScale`/`scaleX`/`scaleY`, `preserveAspectRatio`, `doRotation`/`rotation` | `geometry` | fades F20 |
 | `rotationType` (OSC rotationType: 0 3D orientation, 1 X, 2 Y, 3 Z) with `quaternion` | 1 and 2: `rotation_type` x or y with `rotation`; 0 with no `quaternion`: `orientation` (upright); 0 with a `quaternion` set (its stored form is not known, none seen), 3, or none (a file without rotation types): z with `rotation`, a set `quaternion` noted | fades F20 (0, no quaternion); synthetic |
 | `fadeType` 2 on the cue or its `fade` (OSC fadeType: 1 curve, 2 path; the `fade` object's `path` is a `NetworkPath` with `easeInFraction`, `points`, `smoothPath`, and `loop` beside it; no point seen, so their form is not known) | noted, `path` left off: the Fade fades along its curve | synthetic |
-| `doRate` | dropped | |
+| `doRate`, `rate` | `rate { on, to }` (`to` clamped as a cue's rate, noted) | |
 
 What `v` means was settled in QLab's Curve tab: fades F11 (custom: rising (0.5, 0.8); falling (0.25, 0.3), (0.6, 0.1)) and F9 (linear: rising (0.3, 0.6); falling (0.7, 0.6)) draw each point at that time and height in both graphs, so `v` is the height in the graph, not the progress of the fade.
 
@@ -164,4 +164,5 @@ QLab draws a custom curve as a smooth curve near its points, not through them (a
 | `translationX/Y`, `scaleX/Y`, `preserveAspectRatio`, `cropTop/Bottom/Left/Right`, `originX/Y`, `opacity`, `layer`, `antialias` | `translation`, `scale`, `scale_locked`, `crop`, `anchor` (assumed pixels from the centre), `opacity`, `layer`, `smooth` | cue-types 16 |
 | `startTime`, `endTime`, `slices`, `lastSlice`, `playCount`, `infiniteLoop`, `holdLastFrame` | `timing` as an Audio cue's, `hold_at_end` | cue-types 16 |
 | `audioCue` (an embedded `AudioCue`): `audioOutputPatchID`, `levels` | `sound.patch`, `sound.levels` | cue-types 16 |
-| `quaternion` (set), `blendMode.index` not 0, `videoEffects.effectEntries`, `rate` not 1 | dropped | |
+| `rate`, `doPitchShift` (on the cue, else on its `audioCue`) | `timing.rate`, `timing.preserve_pitch`, as an Audio cue's | |
+| `quaternion` (set), `blendMode.index` not 0, `videoEffects.effectEntries` | dropped | |

@@ -1,0 +1,24 @@
+{
+  "about": "Playback rate on an Audio cue's Time & Loops tab (#892): the rate box reading 1 and keep-pitch unticked beside the built-in fades; rate 2 typed and keep-pitch ticked (the Duration cell halves); the cue playing at 2 counting down its pass; Show Mode with both controls locked.",
+  "show": "Demo",
+  "media": {"media/a.wav": 30},
+  "window": {"width": 1200, "height": 800},
+  "steps": [
+    {"select": "1"},
+    {"tab": "timeLoops"},
+    {"advance": 0.5},
+    {"shot": "rate-1"},
+    {"type": "time-loops-rate", "text": "2"},
+    {"click": "time-loops-preserve-pitch"},
+    {"advance": 0.3},
+    {"shot": "rate-2-pitch-kept"},
+    {"key": "space"},
+    {"advance": 6},
+    {"select": "1"},
+    {"tab": "timeLoops"},
+    {"shot": "playing-at-2"},
+    {"click": "mode-switch", "at": [0.75, 0.5]},
+    {"advance": 0.3},
+    {"shot": "show-mode-locked"}
+  ]
+}

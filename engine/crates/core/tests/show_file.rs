@@ -140,9 +140,19 @@ fn example_older() -> Workspace {
     ws
 }
 
-/// The example's Audio cue with a built-in fade shape had no fades before shapes existed.
+/// The example's Audio cue with a built-in fade shape had no fades before shapes existed, and
+/// none had a rate (nor a Fade cue one to fade to).
 fn without_fade_shapes(cues: &mut [Cue]) {
     for cue in cues {
+        match &mut cue.kind {
+            CueKind::Audio {
+                rate,
+                preserve_pitch,
+                ..
+            } => (*rate, *preserve_pitch) = (1.0, false),
+            CueKind::Fade { rate, .. } => **rate = Default::default(),
+            _ => {}
+        }
         match &mut cue.kind {
             CueKind::Audio {
                 fade_in,
@@ -1374,6 +1384,8 @@ fn audio_kind() -> impl Strategy<Value = CueKind> {
                     last_slice_play_count: last,
                     levels: Box::new(levels),
                     preload,
+                    rate: if preload { 1.5 } else { 1.0 },
+                    preserve_pitch: preload,
                 }
             },
         )
@@ -1422,6 +1434,10 @@ fn fade_kind() -> impl Strategy<Value = CueKind> {
                     geometry: Box::new(geometry),
                     path: Default::default(),
                     patch_levels: Default::default(),
+                    rate: Box::new(FadeRate {
+                        on: relative,
+                        to: if relative { 2.5 } else { 1.0 },
+                    }),
                     target_patch: None,
                     target_type: Default::default(),
                 }

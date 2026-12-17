@@ -281,6 +281,80 @@ fn level_box(s: &Screen, name: &str) -> String {
     node.accesskit_node().value().unwrap_or_default().to_owned()
 }
 
+/// How full an output's meter bar in the Levels tab is, from 0 (empty) to 1.
+fn meter(s: &Screen, output: u32) -> f64 {
+    let name = format!("Meter, output {output}");
+    let node =
+        s.h.query_all_by_label_contains(&name)
+            .next()
+            .expect("a meter");
+    node.accesskit_node().numeric_value().unwrap_or(-1.0)
+}
+
+/// How many meter bars the Levels tab draws.
+fn meters(s: &Screen) -> usize {
+    s.h.query_all_by_label_contains("Meter, output").count()
+}
+
+#[test]
+fn an_audio_cues_levels_tab_meters_the_sound_and_lets_it_fall_when_the_cue_stops() {
+    let mut s = Screen::workspace();
+    let second = s.dir.path().join("second.wav");
+    common::wav(&second, 2.0);
+    s.drop_files(&[second]);
+    s.until("its length", |s| !s.store().durations.is_empty());
+    audio_cue(&mut s);
+    press(&mut s, Role::Button, "Levels");
+    assert_eq!(meter(&s, 1), 0.0);
+    // GO plays the first cue and takes the selection on; the operator goes back to it.
+    s.key(PLAIN, Key::Space);
+    s.advance(0.5);
+    let first = s.row_names()[0].clone();
+    let at = s.row(&first).center();
+    s.click_at(at, PLAIN);
+    s.until("the meter moves", |s| meter(s, 1) > 0.0);
+    // A tone at full level is well up the scale, not a flicker.
+    assert!(meter(&s, 1) > 0.3, "{}", meter(&s, 1));
+
+    // A first Esc fades the cue out, a second stops it at once; the engine then reports nothing
+    // for it, and the bar runs down on the app's own clock.
+    s.key(PLAIN, Key::Escape);
+    s.advance(0.1);
+    s.key(PLAIN, Key::Escape);
+    s.advance(0.1);
+    let before = meter(&s, 1);
+    for _ in 0..30 {
+        s.frame();
+    }
+    let after = meter(&s, 1);
+    assert!(after < before, "{after} is not below {before}");
+    for _ in 0..150 {
+        s.frame();
+    }
+    assert_eq!(meter(&s, 1), 0.0);
+
+    // Sounding again and selected, then another cue is selected while it stops: coming back to
+    // it shows silence at once, not the level it last drew.
+    s.click_at(at, PLAIN);
+    s.key(PLAIN, Key::Space);
+    s.advance(0.5);
+    s.click_at(at, PLAIN);
+    s.until("the meter moves again", |s| meter(s, 1) > 0.0);
+    let other = s.row_names()[1].clone();
+    let elsewhere = s.row(&other).center();
+    s.click_at(elsewhere, PLAIN);
+    s.key(PLAIN, Key::Escape);
+    s.advance(0.1);
+    s.key(PLAIN, Key::Escape);
+    s.advance(0.5);
+    for _ in 0..200 {
+        s.frame();
+    }
+    s.click_at(at, PLAIN);
+    s.frame();
+    assert_eq!(meter(&s, 1), 0.0);
+}
+
 #[test]
 fn an_audio_cues_levels_are_typed_ganged_dragged_and_undone() {
     let mut s = Screen::workspace();
@@ -299,12 +373,15 @@ fn an_audio_cues_levels_are_typed_ganged_dragged_and_undone() {
             .any(|c| (c.input, c.output, c.db) == (1, 0, 3.0))
     );
 
+    assert!(meters(&s) > 0, "meters are drawn outside gang mode");
     press(&mut s, Role::Button, "Gangs");
+    assert_eq!(meters(&s), 0, "gang mode hides the meters");
     type_level(&mut s, "Output 1 level", "a");
     type_level(&mut s, "Output 2 level", "A");
     assert_eq!(levels(&s).gangs, [vec![0, 1]]);
     assert_eq!(level_box(&s, "Output 2 level"), "A");
     press(&mut s, Role::Button, "Gangs");
+    assert!(meters(&s) > 0, "the meters come back with gang mode off");
 
     // A drag on a fader is one undo step, and moves its gang by as much.
     let fader = widget(&s, Role::Slider, "Output 2 level fader");

@@ -56,6 +56,7 @@ fn start(
             media,
             info,
             seeking: Seeking::Direct,
+            speed: openlab_audio::Speed::ONE,
             slices,
         })
         .unwrap();
@@ -471,6 +472,7 @@ fn fade_out_follows_the_file_frame_when_a_devamp_inside_a_loop_exit_jumps() {
             media: Media::Path(path),
             info,
             seeking: Seeking::Direct,
+            speed: openlab_audio::Speed::ONE,
             slices,
         })
         .unwrap();

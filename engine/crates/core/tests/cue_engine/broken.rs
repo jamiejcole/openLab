@@ -1213,6 +1213,7 @@ fn fade_with(n: u128, levels: FadeLevels, stop: bool) -> Cue {
             geometry: Default::default(),
             path: Default::default(),
             patch_levels: Default::default(),
+            rate: Default::default(),
             target_patch: None,
             target_type: Default::default(),
         },
@@ -1229,6 +1230,54 @@ fn no_levels() -> FadeLevels {
     }
 }
 
+/// A rate alone is something to fade, of a target that plays a file (an Audio or a Video cue,
+/// QLab 5 manual p. 203); a Group has no rate.
+#[test]
+fn a_fade_of_a_rate_alone_works_on_a_cue_with_a_file_only() {
+    let rating = |n, target| {
+        let mut f = fade_with(n, no_levels(), false);
+        if let CueKind::Fade {
+            rate, target: t, ..
+        } = &mut f.kind
+        {
+            **rate = openlab_core::FadeRate { on: true, to: 2.0 };
+            *t = Some(id(target));
+        }
+        f
+    };
+    let group = cue(4, group(vec![sound(5)]));
+    let film = cue(6, video());
+    let cues = vec![
+        sound(1),
+        rating(2, 1),
+        rating(3, 4),
+        group,
+        film,
+        rating(7, 6),
+    ];
+    let mut ws = workspace(cues);
+    ws.stages = vec![Stage::new(stage_id(1), "Stage 1", 1920, 1080)];
+    let mut rig = Rig::on(ws, EngineConfig::new(RATE, 0, 1).unwrap());
+    assert_eq!(rig.problems(2), vec![]);
+    assert_eq!(rig.problems(3), vec![CueProblem::NothingToFade]);
+    assert_eq!(rig.problems(7), vec![]);
+    let rate = |a: &Action| match a {
+        Action::Ramp {
+            cue, param, gain, ..
+        } => Some((*cue, *param, *gain)),
+        _ => None,
+    };
+    rig.go(0);
+    let go = rig.go(100);
+    let ramps: Vec<_> = go.iter().filter_map(rate).collect();
+    assert_eq!(ramps, [(id(1), LevelParam::Rate, 2.0)]);
+    rig.set_playhead(150, 6);
+    rig.go(200);
+    let go = rig.go(300);
+    let ramps: Vec<_> = go.iter().filter_map(rate).collect();
+    assert_eq!(ramps, [(id(6), LevelParam::Rate, 2.0)]);
+}
+
 #[test]
 fn a_fade_that_sets_no_level_is_broken_and_go_skips_it_even_with_stop_target() {
     // QLab check F4: "No parameters set to fade". An all-`None` output list and no
@@ -1242,7 +1291,7 @@ fn a_fade_that_sets_no_level_is_broken_and_go_skips_it_even_with_stop_target() {
     assert_eq!(rig.state(2), CueState::Broken);
     assert_eq!(
         CueProblem::NothingToFade.to_string(),
-        "no levels or picture values set to fade"
+        "no levels, rate or picture values set to fade"
     );
     // Cue 1 plays; GO on the broken Fade does not stop it, even with "stop target when done".
     rig.go(0);

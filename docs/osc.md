@@ -269,6 +269,8 @@ needs View; changing needs Edit (notes: View).
 | `/cue/{number}/fadeTo` | number, within 1e9 either way | Its end value, as `fadeFrom` is the start value.
 | `/cue/{number}/fadeNumberType` | int | How a fade's values are written: `0` whole numbers, `1` floats. Another value is an `error`; a write on a cue set to no fade changes nothing. Network cues only |
 | `/cue/{number}/fps` | whole number, 1 to 120 | Messages a second a Network cue sends over its duration; another number is an `error`. Network cues only |
+| `/cue/{number}/rate` | number above 0 | An Audio or Video cue's playback rate. Below 0.03 is held at 0.03, above 33 at 33; 0, a negative or no number is an `error`. Takes effect from the cue's next GO. Audio and Video cues only |
+| `/cue/{number}/preservePitch` | 1 or 0, or true or false | Whether a rate other than 1 keeps the pitch. Audio and Video cues only |
 
 A value of the wrong type, out of range, or a property the cue does not have (a duration on an
 Audio cue, an opacity on anything but a Video cue) gets an `error` reply and changes nothing. A
