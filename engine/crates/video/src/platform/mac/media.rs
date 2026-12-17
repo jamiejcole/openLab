@@ -346,6 +346,36 @@ fn reader_error(reader: &AVAssetReader) -> String {
 mod tests {
     use super::*;
 
+    /// The movie index openLab reads itself (where the system hands over no HAP samples) says of
+    /// a movie this Mac's encoder wrote what AVFoundation says: codec, size, rate, length, and
+    /// the time of every frame (H.264 reorders its frames, and an edit list makes up for it).
+    #[cfg(feature = "test-support")]
+    #[test]
+    fn the_movie_index_agrees_with_avfoundation() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("clip.mov");
+        let file = path.to_str().unwrap();
+        let kind = "h264~still:7+aac:2:44100";
+        super::super::testmedia::make(&[kind.into(), file.into(), "40".into(), "25".into()])
+            .unwrap();
+        let t = crate::mov::read(&mut std::fs::File::open(&path).unwrap(), |_| true).unwrap();
+        let m = Movie::open(file).unwrap();
+        assert_eq!(&t.code.to_be_bytes(), b"avc1");
+        assert_eq!(t.size, m.size());
+        assert!((t.length - m.length()).abs() < 0.001, "{}", t.length);
+        assert!((1.0 / t.fps - m.frame_time()).abs() < 0.002, "{}", t.fps);
+        assert!(t.first.unwrap().abs() < 1e-6, "{:?}", t.first);
+        let reader = m.reader(0.0).unwrap();
+        let mut times = Vec::new();
+        while let Some((time, _)) = m.next(&reader).unwrap() {
+            times.push(time);
+        }
+        assert_eq!(times.len(), t.samples.len());
+        for (a, b) in times.iter().zip(&t.samples) {
+            assert!((a - b.time).abs() < 1e-6, "{a} {b:?}");
+        }
+    }
+
     /// Straight alpha to premultiplied: each colour times alpha / 255, rounded; opaque and
     /// fully transparent pixels by hand.
     #[test]

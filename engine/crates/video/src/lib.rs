@@ -11,6 +11,7 @@ pub mod hap;
 pub mod host;
 pub mod mask;
 pub mod monitor_layout;
+pub mod mov;
 mod platform;
 
 pub use platform::run;

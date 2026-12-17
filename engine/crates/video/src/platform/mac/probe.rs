@@ -21,6 +21,9 @@ use std::path::Path;
 use super::media;
 use crate::hap::Variant;
 use crate::platform::pictures;
+use crate::platform::probing::{
+    codec_of, fourcc_text, jpeg_ends, look, plays, too_big, unsupported,
+};
 use objc2::rc::Retained;
 use objc2_av_foundation::{AVAssetImageGenerator, AVMediaTypeVideo, AVURLAsset};
 use objc2_core_foundation::{CFRetained, CFURL};
@@ -28,34 +31,11 @@ use objc2_core_graphics::{CGDataProvider, CGImage};
 use objc2_core_media::CMTime;
 use objc2_foundation::{NSString, NSURL};
 use objc2_image_io::CGImageSource;
-use openlab_core::video_probe::{
-    MAX_PICTURE_PIXELS, MAX_VIDEO_PIXELS, ProbeReport, StillFormat, VideoCodec, picture_size_plays,
-};
+use openlab_core::video_probe::{ProbeReport, StillFormat, picture_size_plays};
 
 /// What the file at `path` is.
 pub fn probe(path: &Path) -> ProbeReport {
-    match std::fs::metadata(path) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return ProbeReport::Missing,
-        Err(e) => return unsupported(format!("the file cannot be read ({e})")),
-        Ok(m) if !m.is_file() => return unsupported("it is not a file".into()),
-        Ok(_) => {}
-    }
-    let Some(text) = path.to_str() else {
-        return unsupported("its path is not valid Unicode".into());
-    };
-    if let Some(report) = still(text) {
-        return report;
-    }
-    movie(text)
-}
-
-fn unsupported(reason: String) -> ProbeReport {
-    ProbeReport::Unsupported { reason }
-}
-
-fn side(n: f64) -> Option<u32> {
-    let n = n.round();
-    (n >= 1.0 && n <= f64::from(MAX_VIDEO_PIXELS)).then_some(n as u32)
+    look(path, still, movie)
 }
 
 /// A still image, or `None` when ImageIO does not take the file for an image at all.
@@ -108,13 +88,6 @@ fn still(path: &str) -> Option<ProbeReport> {
     })
 }
 
-fn too_big(w: usize, h: usize) -> ProbeReport {
-    unsupported(format!(
-        "the image is {w} x {h} pixels; at most {MAX_VIDEO_PIXELS} a side and \
-         {MAX_PICTURE_PIXELS} pixels in all play"
-    ))
-}
-
 /// Whether every pixel of `image` decodes: ImageIO decodes lazily, and copying the image's
 /// data decodes all of it (nothing comes back for a PNG or TIFF damaged past its header).
 fn decodes_whole(image: &CGImage) -> bool {
@@ -124,43 +97,6 @@ fn decodes_whole(image: &CGImage) -> bool {
     };
     let need = CGImage::bytes_per_row(Some(image)).saturating_mul(CGImage::height(Some(image)));
     usize::try_from(data.length()).is_ok_and(|n| n >= need)
-}
-
-/// Whether the JPEG at `path` has an end-of-image marker after its last start-of-scan: a file
-/// cut short in its picture data has none. Inside scan data a 0xFF byte is always followed by
-/// 0x00 or a restart marker, so the two markers cannot be mistaken for picture data.
-fn jpeg_ends(path: &Path) -> bool {
-    let Ok(bytes) = std::fs::read(path) else {
-        return false;
-    };
-    let last_scan = bytes.windows(2).rposition(|w| w == [0xFF, 0xDA]);
-    let Some(scan) = last_scan else {
-        return false;
-    };
-    bytes
-        .get(scan..)
-        .is_some_and(|rest| rest.windows(2).any(|w| w == [0xFF, 0xD9]))
-}
-
-/// The codec a movie track's four-character code names, if openLab plays it.
-fn codec_of(code: u32) -> Option<VideoCodec> {
-    match &code.to_be_bytes() {
-        b"avc1" | b"avc3" => Some(VideoCodec::H264),
-        b"hvc1" | b"hev1" => Some(VideoCodec::Hevc),
-        b"apco" | b"apcs" | b"apcn" | b"apch" | b"ap4h" | b"ap4x" => Some(VideoCodec::ProRes),
-        _ => match Variant::of_code(code)? {
-            Variant::Hap => Some(VideoCodec::Hap),
-            Variant::HapAlpha => Some(VideoCodec::HapAlpha),
-            Variant::HapQ => Some(VideoCodec::HapQ),
-        },
-    }
-}
-
-fn fourcc_text(code: u32) -> String {
-    code.to_be_bytes()
-        .iter()
-        .map(|&b| if b.is_ascii_graphic() { b as char } else { '?' })
-        .collect()
 }
 
 fn movie(path: &str) -> ProbeReport {
@@ -200,26 +136,11 @@ fn movie(path: &str) -> ProbeReport {
     };
     // SAFETY: CMTimeGetSeconds takes any CMTime (an invalid one gives NaN).
     let seconds = unsafe { length.seconds() };
-    let sides = (side(size.width), side(size.height));
-    let (Some(width), Some(height)) = sides else {
-        return unsupported(format!(
-            "the picture is {} x {} pixels; at least 1 and at most {MAX_VIDEO_PIXELS} a side plays",
-            size.width, size.height
-        ));
-    };
-    if !picture_size_plays(width, height) {
-        return unsupported(format!(
-            "the picture is {width} x {height} pixels; at most {MAX_PICTURE_PIXELS} pixels in all \
-             play"
-        ));
-    }
     let fps = f64::from(fps);
-    if !(fps.is_finite() && fps > 0.0 && fps <= openlab_core::video_probe::MAX_FRAME_RATE) {
-        return unsupported("its frame rate cannot be read".into());
-    }
-    if !(seconds.is_finite() && seconds > 0.0 && seconds <= openlab_core::MAX_TIME) {
-        return unsupported("its length cannot be read".into());
-    }
+    let (width, height) = match plays((size.width, size.height), fps, seconds) {
+        Ok(size) => size,
+        Err(why) => return unsupported(why),
+    };
     if Variant::of_code(code).is_some() {
         if let Err(why) = pictures::first_hap_frame::<media::Movie>(path) {
             return unsupported(format!("its first frame cannot be read: {why}"));

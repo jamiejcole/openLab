@@ -499,7 +499,7 @@ impl Gpu {
                     if let Some((blend, mask)) = effect {
                         let bytes = NonNull::from(&**blend).cast::<c_void>();
                         // SAFETY: `blend` is `BlendBytes`, plain `repr(C)` floats laid out as
-                        // the shader's `Blend` (560 bytes: 33 float4, two float2, four floats),
+                        // the shader's `Blend` (624 bytes: 37 float4, two float2, four floats),
                         // alive for the call (Metal copies inline bytes); buffer 1 is the
                         // shader's `Blend`, texture 1 its `mask`.
                         unsafe {

@@ -15,6 +15,10 @@ mod offscreen;
 mod paint;
 #[cfg(any(target_os = "macos", windows))]
 mod pictures;
+#[cfg(any(target_os = "macos", windows))]
+mod probing;
+#[cfg(all(any(target_os = "macos", windows), feature = "test-support"))]
+mod testspec;
 #[cfg(all(target_os = "macos", feature = "test-support"))]
 pub use mac::{ControlsReport, MonitorReport, Presentation, WindowReport, window_report};
 #[cfg(any(not(target_os = "macos"), test))]
