@@ -1,0 +1,22 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The openLab app for Windows: the workspace window, cue list, inspector and settings over the
+//! engine's local WebSocket. It also builds and runs on macOS, for developing and testing it.
+//!
+//! Layers, each using only those before it:
+//! - [`processes`]: finds, starts and ends the engine process. No UI, no sockets.
+//! - [`supervisor`]: decides when to do so, from what the app connection reports.
+//! - [`session`]: the sockets, the token and reconnecting, with the supervisor, on one thread.
+//! - [`store`]: one workspace as its snapshot and changes build it. Pure.
+//! - [`client`]: the open workspaces, requests and their answers, and taking workspaces up again
+//!   after an engine restart. What the UI reads and sends through.
+//! - `ui`: draws it.
+
+pub mod applog;
+pub mod client;
+pub mod processes;
+mod reattach;
+pub mod session;
+pub mod store;
+pub mod strings;
+pub mod supervisor;

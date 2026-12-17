@@ -1,0 +1,964 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The app's side of the engine: the open workspaces, what was asked and what was answered. The UI
+//! reads [`Client::docs`] and sends through the methods here; [`Client::pump`] takes in what the
+//! engine sent. No UI, and no waiting: an answer is looked for in its [`Call`] on a later frame.
+
+use std::cell::RefCell;
+use std::collections::{HashMap, HashSet, VecDeque};
+use std::rc::Rc;
+
+use openlab_core::Command;
+use openlab_core::protocol::{
+    ClientMessage, DocId, ErrorBody, ErrorCode, HotkeyPhase, MAX_BATCH_ACTIONS, OkBody, Outcome,
+    RecoveryChoice, Request, RequestId, ResultData, ServerMessage, TransportAction,
+    WaveformChannel, WorkspaceInfo,
+};
+
+use crate::applog;
+use crate::processes::EngineInfo;
+use crate::reattach::{Reattach, Reattached};
+use crate::session::{APP, ConnId, Event, Session, request_id};
+use crate::store::{Applied, Store};
+use crate::supervisor::{Alarm, Link, LinkFailure, Notice};
+
+/// How long a live request (transport, edit, a question the control thread answers at once) may
+/// wait: above the engine's 5 s hold of a GO on a file still being read.
+const REQUEST_WAIT: f64 = 10.0;
+/// Live requests in a row with no answer that mark a connection dead.
+const DEAD_AFTER: u32 = 2;
+/// The engine does one document request at a time; a refusal for that is tried again.
+const BUSY_RETRIES: u32 = 5;
+const BUSY_DELAY: f64 = 0.5;
+
+/// Why a request came to nothing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Failure {
+    Engine(ErrorBody),
+    /// There is no engine to ask right now.
+    NotConnected,
+    /// The connection went before the answer: it may or may not have been done.
+    Disconnected,
+    Timeout,
+    Unreadable(String),
+    /// The workspace is in Show Mode: the app, not the engine, keeps its cues from being edited.
+    ShowMode,
+}
+
+impl Failure {
+    pub fn code(&self) -> Option<ErrorCode> {
+        match self {
+            Self::Engine(body) => Some(body.code),
+            _ => None,
+        }
+    }
+}
+
+pub type Answer = Result<OkBody, Failure>;
+
+/// The columns of a waveform read so far.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PartialWaveform {
+    pub duration: f64,
+    pub start: f64,
+    pub end: f64,
+    pub buckets: u32,
+    pub channels: Vec<WaveformChannel>,
+}
+
+#[derive(Debug, Default)]
+struct CallState {
+    answer: Option<Answer>,
+    partial: Option<PartialWaveform>,
+}
+
+/// A request's answer to come. Cloning gives another handle on the same answer.
+#[derive(Clone, Debug, Default)]
+pub struct Call(Rc<RefCell<CallState>>);
+
+impl Call {
+    fn answered(answer: Answer) -> Self {
+        let call = Self::default();
+        call.answer(answer);
+        call
+    }
+
+    fn answer(&self, answer: Answer) {
+        self.0.borrow_mut().answer = Some(answer);
+    }
+
+    /// The answer, once it has come; only the first caller gets it.
+    pub fn take(&self) -> Option<Answer> {
+        self.0.borrow_mut().answer.take()
+    }
+
+    /// The newest part of a waveform still being read.
+    pub fn take_partial(&self) -> Option<PartialWaveform> {
+        self.0.borrow_mut().partial.take()
+    }
+}
+
+/// Names an open workspace for as long as its window lives, engine restarts included (the
+/// engine's own [`DocId`] is of one run).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct DocKey(pub u64);
+
+/// An open workspace.
+pub struct Doc {
+    pub key: DocKey,
+    pub store: Store,
+    /// Things that went wrong or were done, for the window's footer, oldest first.
+    pub notices: VecDeque<String>,
+    pub(crate) id: DocId,
+    pub(crate) conn: ConnId,
+    /// The engine it was open in is gone and it is not open in the new one yet.
+    pub(crate) detached: bool,
+    /// It was in Show Mode when its engine went: the new one is told.
+    pub(crate) restore_show_mode: bool,
+    /// Autosaves (by their time) the operator chose not to open.
+    pub(crate) turned_down: HashSet<i64>,
+    snapshot_asked: bool,
+}
+
+const MAX_NOTICES: usize = 100;
+
+impl Doc {
+    pub fn notice(&mut self, text: impl Into<String>) {
+        let text = text.into();
+        applog::log(&text);
+        self.notices.push_back(text);
+        if self.notices.len() > MAX_NOTICES {
+            self.notices.pop_front();
+        }
+    }
+
+    pub fn show_mode(&self) -> bool {
+        self.store.document.show_mode
+    }
+
+    /// The shown name: the file's without its extension, else the one stored in the show.
+    pub fn name(&self) -> &str {
+        match &self.store.document.path {
+            Some(path) => {
+                let file = path.rsplit(['/', '\\']).next().unwrap_or(path);
+                file.rsplit_once('.').map_or(file, |(stem, _)| stem)
+            }
+            None => &self.store.workspace().name,
+        }
+    }
+}
+
+/// What the app has to act on.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ClientEvent {
+    /// An engine answers. `offer_recovery`: the one before ended uncleanly.
+    Ready {
+        offer_recovery: bool,
+    },
+    Alarm(Alarm),
+    /// The windows are bound to the new engine run, or could not be.
+    Reattached(Reattached),
+    /// A request answered to nobody in particular was refused, with no workspace to show it in.
+    Failed(Failure),
+}
+
+/// What a failure is told as, when nothing waits for the answer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Report {
+    /// Somebody looks at the [`Call`].
+    No,
+    Footer,
+}
+
+struct Pending {
+    call: Call,
+    deadline: Option<f64>,
+    report: Report,
+    snapshot: bool,
+}
+
+#[derive(Default)]
+struct ConnState {
+    epoch: u64,
+    connected: bool,
+    timeouts: u32,
+}
+
+struct DocRequest {
+    request: Request,
+    call: Call,
+    tries: u32,
+}
+
+pub struct Client {
+    session: Session,
+    docs: Vec<Doc>,
+    /// Connections whose first `welcome` has not come.
+    opening: HashMap<ConnId, DocId>,
+    conns: HashMap<ConnId, ConnState>,
+    pending: HashMap<(ConnId, RequestId), Pending>,
+    events: Vec<ClientEvent>,
+    link: Link,
+    run: Option<EngineInfo>,
+    pub(crate) workspaces: Vec<WorkspaceInfo>,
+    pub(crate) reattach: Option<Reattach>,
+    queue: VecDeque<DocRequest>,
+    queue_call: Option<(Call, DocRequest)>,
+    queue_wait_until: f64,
+    /// Autosaves offered for a path, by the path asked for.
+    offered: HashMap<String, i64>,
+    turned_down: HashMap<DocId, i64>,
+    next_id: u64,
+    next_key: u64,
+    now: f64,
+}
+
+impl Client {
+    pub fn new(session: Session) -> Self {
+        Self {
+            session,
+            docs: Vec::new(),
+            opening: HashMap::new(),
+            conns: HashMap::new(),
+            pending: HashMap::new(),
+            events: Vec::new(),
+            link: Link::Connecting,
+            run: None,
+            workspaces: Vec::new(),
+            reattach: None,
+            queue: VecDeque::new(),
+            queue_call: None,
+            queue_wait_until: 0.0,
+            offered: HashMap::new(),
+            turned_down: HashMap::new(),
+            next_id: 0,
+            next_key: 0,
+            now: 0.0,
+        }
+    }
+
+    // Reading
+
+    /// The open workspaces, in the order they were opened.
+    pub fn docs(&self) -> &[Doc] {
+        &self.docs
+    }
+
+    pub fn doc(&self, key: DocKey) -> Option<&Doc> {
+        self.docs.iter().find(|d| d.key == key)
+    }
+
+    pub fn doc_mut(&mut self, key: DocKey) -> Option<&mut Doc> {
+        self.docs.iter_mut().find(|d| d.key == key)
+    }
+
+    /// How many workspaces the engine says are open.
+    pub fn listed(&self) -> usize {
+        self.workspaces.len()
+    }
+
+    /// The app connection's state.
+    pub fn link(&self) -> &Link {
+        &self.link
+    }
+
+    pub fn is_connected(&self) -> bool {
+        matches!(self.link, Link::Connected(_))
+    }
+
+    pub fn is_reattaching(&self) -> bool {
+        self.docs.iter().any(|d| d.detached)
+    }
+
+    /// Whether `doc`'s own connection is up, so that a command can reach the engine.
+    pub fn is_bound(&self, doc: DocKey) -> bool {
+        self.doc(doc)
+            .filter(|d| !d.detached)
+            .and_then(|d| self.conns.get(&d.conn))
+            .is_some_and(|c| c.connected)
+    }
+
+    /// What the app has to act on since the last call.
+    pub fn take_events(&mut self) -> Vec<ClientEvent> {
+        std::mem::take(&mut self.events)
+    }
+
+    // Asking
+
+    /// Opens an empty workspace.
+    pub fn new_workspace(&mut self) -> Call {
+        self.document_request(Request::New {})
+    }
+
+    /// Opens a show file; `recovery` answers an offer this made before for the same path.
+    pub fn open(&mut self, path: &str, recovery: Option<RecoveryChoice>) -> Call {
+        self.document_request(Request::Open {
+            path: path.to_owned(),
+            recovery,
+        })
+    }
+
+    /// One of the requests the engine works on one at a time (`new`, `open`, `open_recovery`,
+    /// `scan_recovery`, `discard_recovery`, `inspect_qlab`, `import_qlab`), in turn.
+    pub fn document_request(&mut self, request: Request) -> Call {
+        let call = Call::default();
+        self.queue.push_back(DocRequest {
+            request,
+            call: call.clone(),
+            tries: 0,
+        });
+        self.advance_queue();
+        call
+    }
+
+    /// An app-wide request (`list_devices`, `preferences`, ...).
+    pub fn app_request(&mut self, request: Request) -> Call {
+        self.ask(APP, Report::No, |id| ClientMessage::Request { id, request })
+    }
+
+    /// Every workspace panics; a second one while they fade stops at once.
+    pub fn panic(&mut self) {
+        self.ask(APP, Report::Footer, |id| ClientMessage::Panic { id });
+    }
+
+    /// A cue hotkey went down or up, for every workspace's cues.
+    pub fn hotkey(&mut self, hotkey: &openlab_core::Hotkey, phase: HotkeyPhase) {
+        let (key, modifiers) = (hotkey.key.clone(), hotkey.modifiers);
+        self.ask(APP, Report::Footer, |id| ClientMessage::Hotkey {
+            id,
+            key,
+            modifiers,
+            phase,
+        });
+    }
+
+    /// A model edit: one undo step, joined with the one before that has the same `coalesce` key.
+    /// A refusal goes to the window's footer.
+    /// In Show Mode nothing is sent: this is the one place that holds the lock, whatever key,
+    /// menu or field asked.
+    pub fn edit(&mut self, doc: DocKey, command: Command, coalesce: Option<String>) {
+        if self.locked(doc, Report::Footer) {
+            return;
+        }
+        self.edit_settings(doc, command, coalesce);
+    }
+
+    /// As [`Client::edit`] for the workspace's settings, which Show Mode does not lock.
+    pub fn edit_settings(&mut self, doc: DocKey, command: Command, coalesce: Option<String>) {
+        self.ask_doc(doc, Report::Footer, |id| ClientMessage::Command {
+            id,
+            command: Box::new(command),
+            coalesce,
+        });
+    }
+
+    /// As [`Client::edit`], for a caller that looks at the answer.
+    pub fn edit_call(&mut self, doc: DocKey, command: Command) -> Call {
+        if self.locked(doc, Report::No) {
+            return Call::answered(Err(Failure::ShowMode));
+        }
+        self.ask_doc(doc, Report::No, |id| ClientMessage::Command {
+            id,
+            command: Box::new(command),
+            coalesce: None,
+        })
+    }
+
+    pub fn undo(&mut self, doc: DocKey) {
+        if self.locked(doc, Report::Footer) {
+            return;
+        }
+        self.ask_doc(doc, Report::Footer, |id| ClientMessage::Undo { id });
+    }
+
+    pub fn redo(&mut self, doc: DocKey) {
+        if self.locked(doc, Report::Footer) {
+            return;
+        }
+        self.ask_doc(doc, Report::Footer, |id| ClientMessage::Redo { id });
+    }
+
+    fn locked(&mut self, doc: DocKey, report: Report) -> bool {
+        let Some(doc) = self.doc_mut(doc).filter(|d| d.show_mode()) else {
+            return false;
+        };
+        if report == Report::Footer {
+            doc.notice(crate::strings::failure(&Failure::ShowMode));
+        }
+        true
+    }
+
+    /// A refusal goes to the window's footer.
+    pub fn transport(&mut self, doc: DocKey, action: TransportAction) {
+        self.ask_doc(doc, Report::Footer, |id| ClientMessage::Transport {
+            id,
+            action,
+        });
+    }
+
+    /// Per-cue actions carried out at one moment, so cues started together start on one sample.
+    pub fn transport_all(&mut self, doc: DocKey, mut actions: Vec<TransportAction>) {
+        let mut seen = HashSet::new();
+        actions.retain(|a| a.batch_cue().is_none_or(|cue| seen.insert(cue)));
+        if actions.len() == 1 {
+            if let Some(only) = actions.pop() {
+                self.transport(doc, only);
+            }
+            return;
+        }
+        for chunk in actions.chunks(MAX_BATCH_ACTIONS) {
+            self.transport(
+                doc,
+                TransportAction::Batch {
+                    actions: chunk.to_vec(),
+                },
+            );
+        }
+    }
+
+    /// A request about one workspace.
+    pub fn request(&mut self, doc: DocKey, request: Request) -> Call {
+        self.ask_doc(doc, Report::No, |id| ClientMessage::Request { id, request })
+    }
+
+    /// As [`Client::request`], for a caller that does not look: a refusal goes to the footer.
+    pub fn tell(&mut self, doc: DocKey, request: Request) {
+        self.ask_doc(doc, Report::Footer, |id| ClientMessage::Request {
+            id,
+            request,
+        });
+    }
+
+    /// Closes a workspace: refused with `unsaved_changes` unless `discard`. Its [`Doc`] goes when
+    /// the engine says it is closed.
+    pub fn close(&mut self, doc: DocKey, discard: bool) -> Call {
+        let Some(d) = self.doc(doc) else {
+            return Call::answered(Err(Failure::NotConnected));
+        };
+        if d.detached {
+            // No engine has it: nothing to close but the window.
+            self.docs.retain(|d| d.key != doc);
+            return Call::answered(Ok(OkBody::default()));
+        }
+        let id = d.id;
+        self.ask(APP, Report::No, |request| ClientMessage::Close {
+            id: request,
+            doc: Some(id),
+            discard_changes: discard,
+        })
+    }
+
+    /// Ends the session. `shutdown`: the engine quits too; otherwise it plays on. Waits for the
+    /// goodbye to arrive, two seconds at most.
+    pub fn end(&mut self, shutdown: bool) {
+        self.session.end(shutdown);
+    }
+
+    fn ask_doc(
+        &mut self,
+        doc: DocKey,
+        report: Report,
+        message: impl FnOnce(RequestId) -> ClientMessage,
+    ) -> Call {
+        match self.doc(doc) {
+            Some(d) => {
+                let conn = d.conn;
+                self.ask(conn, report, message)
+            }
+            None => Call::answered(Err(Failure::NotConnected)),
+        }
+    }
+
+    fn ask(
+        &mut self,
+        conn: ConnId,
+        report: Report,
+        message: impl FnOnce(RequestId) -> ClientMessage,
+    ) -> Call {
+        self.next_id += 1;
+        let id = RequestId(self.next_id);
+        let message = message(id);
+        let snapshot = matches!(
+            message,
+            ClientMessage::Request {
+                request: Request::Snapshot,
+                ..
+            }
+        );
+        let epoch = match self.conns.get(&conn) {
+            Some(c) if c.connected => c.epoch,
+            _ => {
+                let failure = Failure::NotConnected;
+                self.report(conn, report, &failure);
+                return Call::answered(Err(failure));
+            }
+        };
+        let call = Call::default();
+        self.pending.insert(
+            (conn, id),
+            Pending {
+                call: call.clone(),
+                deadline: has_deadline(&message).then_some(self.now + REQUEST_WAIT),
+                report,
+                snapshot,
+            },
+        );
+        debug_assert_eq!(request_id(&message), Some(id));
+        self.session.send(conn, epoch, message);
+        call
+    }
+
+    fn report(&mut self, conn: ConnId, report: Report, failure: &Failure) {
+        if report == Report::No {
+            return;
+        }
+        let text = crate::strings::failure(failure);
+        if conn == APP {
+            // Meant for every workspace (a panic, a hotkey).
+            if self.docs.is_empty() {
+                self.events.push(ClientEvent::Failed(failure.clone()));
+            }
+            for doc in &mut self.docs {
+                doc.notice(text.clone());
+            }
+        } else if let Some(doc) = self.docs.iter_mut().find(|d| d.conn == conn) {
+            doc.notice(text);
+        }
+    }
+
+    // Taking in
+
+    /// Takes in what the engine sent since the last call. `now`: seconds on any steady clock.
+    /// Answers whether anything came.
+    pub fn pump(&mut self, now: f64) -> bool {
+        self.now = now;
+        let mut any = false;
+        while let Some(event) = self.session.poll() {
+            any = true;
+            self.take_in(event);
+        }
+        self.expire();
+        self.advance_queue();
+        self.advance_reattach();
+        any
+    }
+
+    /// When `pump` has something to do though no event comes: seconds from now.
+    pub fn next_wake(&self) -> Option<f64> {
+        let deadline = self.pending.values().filter_map(|p| p.deadline);
+        let retry =
+            (!self.queue.is_empty() && self.queue_call.is_none()).then_some(self.queue_wait_until);
+        deadline
+            .chain(retry)
+            .map(|at| (at - self.now).max(0.0))
+            .reduce(f64::min)
+    }
+
+    fn take_in(&mut self, event: Event) {
+        match event {
+            Event::Supervisor(Notice::Log(text)) => applog::log(&text),
+            Event::Supervisor(Notice::Alarm(alarm)) => {
+                applog::log(&format!("alarm: {alarm:?}"));
+                if matches!(alarm, Alarm::EngineStopped { .. }) {
+                    for doc in &mut self.docs {
+                        doc.store.clear_runtime();
+                    }
+                }
+                self.events.push(ClientEvent::Alarm(alarm));
+            }
+            Event::Supervisor(Notice::Ready { offer_recovery }) => {
+                self.events.push(ClientEvent::Ready { offer_recovery });
+            }
+            Event::Link { conn, epoch, link } => self.linked(conn, epoch, link),
+            Event::Message { conn, message } => self.received(conn, *message),
+            Event::Failed { conn, id, why } => {
+                self.answer(conn, id, Err(Failure::Unreadable(why)));
+            }
+            Event::Ended { conn, why } => {
+                applog::log(&format!("connection {} ended: {why:?}", conn.0));
+                self.conns.remove(&conn);
+                self.opening.remove(&conn);
+                if conn != APP && why == LinkFailure::NoWorkspace {
+                    // Closed, or of a run that is gone: the app connection then says which.
+                    let gone = self
+                        .docs
+                        .iter()
+                        .find(|d| d.conn == conn && !d.detached)
+                        .is_some_and(|d| !self.workspaces.iter().any(|w| w.doc == d.id));
+                    if gone && self.is_connected() {
+                        self.docs.retain(|d| d.conn != conn);
+                    }
+                }
+            }
+        }
+    }
+
+    fn linked(&mut self, conn: ConnId, epoch: u64, link: Link) {
+        let state = self.conns.entry(conn).or_default();
+        state.connected = matches!(link, Link::Connected(_));
+        state.epoch = epoch;
+        state.timeouts = 0;
+        if !matches!(link, Link::Connected(_)) {
+            self.fail_all(conn);
+            if let Some(doc) = self.docs.iter_mut().find(|d| d.conn == conn) {
+                doc.snapshot_asked = false;
+            }
+        }
+        if conn == APP {
+            if let Link::Connected(info) = &link {
+                self.connected_to(info.clone());
+            }
+            self.link = link;
+        } else if matches!(link, Link::Connected(_))
+            && let Some(doc) = self.docs.iter_mut().find(|d| d.conn == conn)
+            && std::mem::take(&mut doc.restore_show_mode)
+        {
+            let key = doc.key;
+            doc.store.document.show_mode = true;
+            self.tell(key, Request::SetShowMode { on: true });
+        }
+    }
+
+    fn connected_to(&mut self, info: EngineInfo) {
+        let new_run = self.run.as_ref().is_some_and(|r| r.token != info.token);
+        self.run = Some(info);
+        if new_run {
+            self.detach_all();
+        }
+        self.sync_docs();
+        self.begin_reattach();
+    }
+
+    /// The doc ids of the old run mean nothing in the new one: every window waits to be bound.
+    fn detach_all(&mut self) {
+        let conns: Vec<ConnId> = self
+            .docs
+            .iter()
+            .filter(|d| !d.detached)
+            .map(|d| d.conn)
+            .chain(self.opening.keys().copied())
+            .collect();
+        for conn in conns {
+            self.drop_conn(conn);
+        }
+        self.opening.clear();
+        self.offered.clear();
+        self.turned_down.clear();
+        for doc in &mut self.docs {
+            if !doc.detached {
+                doc.detached = true;
+                doc.restore_show_mode |= doc.store.document.show_mode;
+                doc.store.clear_runtime();
+            }
+        }
+        self.reattach = None;
+    }
+
+    fn drop_conn(&mut self, conn: ConnId) {
+        self.session.close(conn);
+        self.conns.remove(&conn);
+        self.fail_all(conn);
+    }
+
+    fn received(&mut self, conn: ConnId, message: ServerMessage) {
+        match message {
+            ServerMessage::Result { id, outcome } => {
+                if let Some(state) = self.conns.get_mut(&conn) {
+                    state.timeouts = 0;
+                }
+                let answer = match outcome {
+                    Outcome::Ok(body) => Ok(body),
+                    Outcome::Error(body) => Err(Failure::Engine(body)),
+                };
+                self.answer(conn, id, answer);
+            }
+            ServerMessage::WaveformPartial {
+                id,
+                duration,
+                start,
+                end,
+                buckets,
+                channels,
+                ..
+            } => {
+                if let Some(pending) = self.pending.get(&(conn, id)) {
+                    pending.call.0.borrow_mut().partial = Some(PartialWaveform {
+                        duration,
+                        start,
+                        end,
+                        buckets,
+                        channels,
+                    });
+                }
+            }
+            ServerMessage::Error { code, message, .. } => {
+                applog::log(&format!("engine error {code:?}: {message}"));
+            }
+            message if conn == APP => self.app_message(message),
+            message => self.doc_message(conn, message),
+        }
+    }
+
+    fn app_message(&mut self, message: ServerMessage) {
+        match message {
+            ServerMessage::Welcome { workspaces, .. } => {
+                // Docs are made once the link says which run this is.
+                self.workspaces = workspaces.unwrap_or_default();
+            }
+            ServerMessage::Workspaces { workspaces } => {
+                self.workspaces = workspaces;
+                self.sync_docs();
+            }
+            ServerMessage::Closed { doc } => self.closed(doc),
+            _ => {}
+        }
+    }
+
+    fn doc_message(&mut self, conn: ConnId, message: ServerMessage) {
+        if let Some(id) = self.opening.get(&conn).copied() {
+            if let ServerMessage::Welcome {
+                snapshot: Some(snapshot),
+                ..
+            } = message
+            {
+                self.opening.remove(&conn);
+                self.next_key += 1;
+                self.docs.push(Doc {
+                    key: DocKey(self.next_key),
+                    store: Store::new(*snapshot),
+                    notices: VecDeque::new(),
+                    id,
+                    conn,
+                    detached: false,
+                    restore_show_mode: false,
+                    turned_down: self.turned_down.remove(&id).into_iter().collect(),
+                    snapshot_asked: false,
+                });
+            }
+            return;
+        }
+        if let ServerMessage::Closed { doc } = message {
+            self.closed(doc);
+            return;
+        }
+        let Some(doc) = self.docs.iter_mut().find(|d| d.conn == conn) else {
+            return;
+        };
+        if doc.store.apply(message) == Applied::Gap {
+            self.resync(conn);
+        }
+    }
+
+    fn closed(&mut self, id: DocId) {
+        self.workspaces.retain(|w| w.doc != id);
+        if let Some(at) = self.docs.iter().position(|d| d.id == id && !d.detached) {
+            let doc = self.docs.remove(at);
+            self.drop_conn(doc.conn);
+        }
+    }
+
+    /// Asks for the whole state again: a change was missed. One at a time: while it is under way
+    /// the engine holds everything else back.
+    fn resync(&mut self, conn: ConnId) {
+        let Some(doc) = self.docs.iter_mut().find(|d| d.conn == conn) else {
+            return;
+        };
+        if !std::mem::replace(&mut doc.snapshot_asked, true) {
+            applog::log("a change was missed: asking for the workspace again");
+            self.ask(conn, Report::No, |id| ClientMessage::Request {
+                id,
+                request: Request::Snapshot,
+            });
+        }
+    }
+
+    /// Every listed workspace has a [`Doc`], or one on its way. Not while windows wait to be bound
+    /// to a new run: a listed one may be theirs, reopened.
+    pub(crate) fn sync_docs(&mut self) {
+        if self.is_reattaching() {
+            return;
+        }
+        let Some(token) = self.run.as_ref().map(|r| r.token.clone()) else {
+            return;
+        };
+        let known: HashSet<DocId> = self
+            .docs
+            .iter()
+            .map(|d| d.id)
+            .chain(self.opening.values().copied())
+            .collect();
+        let missing: Vec<DocId> = self
+            .workspaces
+            .iter()
+            .map(|w| w.doc)
+            .filter(|id| !known.contains(id))
+            .collect();
+        for id in missing {
+            let conn = self.session.open(id, &token);
+            self.opening.insert(conn, id);
+        }
+    }
+
+    /// Binds a detached window to workspace `id` of this run.
+    pub(crate) fn bind(&mut self, key: DocKey, id: DocId) {
+        let Some(token) = self.run.as_ref().map(|r| r.token.clone()) else {
+            return;
+        };
+        let conn = self.session.open(id, &token);
+        if let Some(doc) = self.doc_mut(key) {
+            doc.id = id;
+            doc.conn = conn;
+            doc.detached = false;
+            doc.snapshot_asked = false;
+        }
+    }
+
+    pub(crate) fn drop_doc(&mut self, key: DocKey) {
+        self.docs.retain(|d| d.key != key);
+    }
+
+    pub(crate) fn push_event(&mut self, event: ClientEvent) {
+        self.events.push(event);
+    }
+
+    fn answer(&mut self, conn: ConnId, id: RequestId, answer: Answer) {
+        let Some(pending) = self.pending.remove(&(conn, id)) else {
+            return;
+        };
+        if pending.snapshot
+            && let Some(doc) = self.docs.iter_mut().find(|d| d.conn == conn)
+        {
+            doc.snapshot_asked = false;
+        }
+        match &answer {
+            Ok(body) => {
+                // A change always comes before the answer that names its revision.
+                let behind = body.revision.is_some_and(|r| {
+                    self.docs
+                        .iter()
+                        .any(|d| d.conn == conn && d.store.revision() < r)
+                });
+                if behind {
+                    self.resync(conn);
+                }
+            }
+            Err(failure) => self.report(conn, pending.report, failure),
+        }
+        pending.call.answer(answer);
+    }
+
+    fn fail_all(&mut self, conn: ConnId) {
+        let ids: Vec<RequestId> = self
+            .pending
+            .keys()
+            .filter(|(c, _)| *c == conn)
+            .map(|(_, id)| *id)
+            .collect();
+        for id in ids {
+            self.answer(conn, id, Err(Failure::Disconnected));
+        }
+    }
+
+    fn expire(&mut self) {
+        let late: Vec<(ConnId, RequestId)> = self
+            .pending
+            .iter()
+            .filter(|(_, p)| p.deadline.is_some_and(|d| d <= self.now))
+            .map(|(key, _)| *key)
+            .collect();
+        for (conn, id) in late {
+            self.answer(conn, id, Err(Failure::Timeout));
+            if let Some(state) = self.conns.get_mut(&conn) {
+                state.timeouts += 1;
+                if state.timeouts >= DEAD_AFTER {
+                    state.timeouts = 0;
+                    applog::log("the engine stopped answering on an open connection");
+                    self.session.reset(conn);
+                }
+            }
+        }
+    }
+
+    fn advance_queue(&mut self) {
+        if let Some((call, mut request)) = self.queue_call.take() {
+            match call.take() {
+                None => {
+                    self.queue_call = Some((call, request));
+                    return;
+                }
+                Some(Err(Failure::Engine(body)))
+                    if request.tries < BUSY_RETRIES
+                        && body.code == ErrorCode::CommandRefused
+                        && body.message.contains("another document request") =>
+                {
+                    request.tries += 1;
+                    self.queue_wait_until = self.now + BUSY_DELAY;
+                    self.queue.push_front(request);
+                }
+                Some(answer) => {
+                    self.note_offer(&request.request, &answer);
+                    request.call.answer(answer);
+                }
+            }
+        }
+        if self.now < self.queue_wait_until {
+            return;
+        }
+        if let Some(next) = self.queue.pop_front() {
+            let call = self.app_request(next.request.clone());
+            self.queue_call = Some((call, next));
+        }
+    }
+
+    /// Remembers which autosave the operator turned down, so a window's later edits are not taken
+    /// for that autosave's if the engine goes.
+    fn note_offer(&mut self, request: &Request, answer: &Answer) {
+        let (Request::Open { path, recovery }, Ok(body)) = (request, answer) else {
+            return;
+        };
+        match &body.data {
+            Some(ResultData::RecoveryOffer { modified_ms, .. }) => {
+                self.offered.insert(path.clone(), *modified_ms);
+            }
+            Some(ResultData::Opened { doc }) => {
+                let offered = self.offered.remove(path);
+                if let (Some(ms), Some(RecoveryChoice::Ignore)) = (offered, recovery) {
+                    // The workspace list can have come first.
+                    match self.docs.iter_mut().find(|d| d.id == *doc && !d.detached) {
+                        Some(d) => {
+                            d.turned_down.insert(ms);
+                        }
+                        None => {
+                            self.turned_down.insert(*doc, ms);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Whether the engine answers at once: the others it bounds itself (disk work).
+fn has_deadline(message: &ClientMessage) -> bool {
+    match message {
+        ClientMessage::Hello { .. }
+        | ClientMessage::Goodbye { .. }
+        | ClientMessage::Close { .. } => false,
+        ClientMessage::Request { request, .. } => !matches!(
+            request,
+            Request::New {}
+                | Request::Open { .. }
+                | Request::OpenRecovery { .. }
+                | Request::ScanRecovery
+                | Request::DiscardRecovery { .. }
+                | Request::Save
+                | Request::SaveAs { .. }
+                | Request::Relink { .. }
+                | Request::Waveform { .. }
+                | Request::InspectQlab { .. }
+                | Request::ImportQlab { .. }
+        ),
+        _ => true,
+    }
+}

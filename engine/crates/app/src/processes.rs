@@ -1,0 +1,253 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The engine process: where its `engine.json` is, whether it runs, starting and ending it.
+
+use std::fs::{self, OpenOptions, TryLockError};
+use std::io;
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, Stdio};
+
+use serde::Deserialize;
+
+/// What the engine writes to `engine.json` (docs/protocol.md section 1); other fields are ignored.
+#[derive(Clone, Debug, PartialEq, Eq, Deserialize)]
+pub struct EngineInfo {
+    pub port: u16,
+    pub token: String,
+    pub pid: u32,
+    /// The engine is shutting down: it is not attached to; the app waits for it to exit.
+    #[serde(default)]
+    pub stopping: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum InfoError {
+    /// No file: no engine is up (or none has written it yet).
+    Missing,
+    Unreadable(String),
+}
+
+/// More than any `engine.json` holds: a junk file is not read into memory.
+const MAX_INFO_BYTES: u64 = 64 * 1024;
+
+pub fn read_info(path: &Path) -> Result<EngineInfo, InfoError> {
+    let meta = match fs::metadata(path) {
+        Ok(meta) => meta,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Err(InfoError::Missing),
+        Err(e) => return Err(InfoError::Unreadable(e.to_string())),
+    };
+    if !meta.is_file() || meta.len() > MAX_INFO_BYTES {
+        return Err(InfoError::Unreadable("not an engine file".to_owned()));
+    }
+    let text = match fs::read_to_string(path) {
+        Ok(text) => text,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Err(InfoError::Missing),
+        Err(e) => return Err(InfoError::Unreadable(e.to_string())),
+    };
+    serde_json::from_str(&text).map_err(|e| InfoError::Unreadable(e.to_string()))
+}
+
+/// Where the engine program is and how it is started.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EngineLaunch {
+    pub program: PathBuf,
+    /// The folder that holds `openLab/`.
+    pub app_support: PathBuf,
+    /// Further arguments (the test engine's virtual device).
+    pub arguments: Vec<String>,
+    /// The engine's stdin is kept open and it ends with this process (`--watch-stdin`): the test
+    /// engine only. The shipping engine plays on when the app goes away.
+    pub ends_with_app: bool,
+}
+
+/// Names the engine program for development: `OPENLAB_ENGINE=/path/to/openlab-engine`. Read in
+/// debug builds only, so nothing in the environment can give a shipping app another engine.
+pub const ENGINE_ENV: &str = "OPENLAB_ENGINE";
+
+impl EngineLaunch {
+    /// The shipping engine: the program beside this one, in the user's application folder.
+    /// `None` when the system names neither.
+    pub fn system() -> Option<Self> {
+        let name = format!("openlab-engine{}", std::env::consts::EXE_SUFFIX);
+        let beside = std::env::current_exe()
+            .ok()
+            .and_then(|exe| exe.parent().map(|dir| dir.join(&name)));
+        let named = if cfg!(debug_assertions) {
+            std::env::var_os(ENGINE_ENV).map(PathBuf::from)
+        } else {
+            None
+        };
+        Some(Self {
+            program: named.or(beside)?,
+            app_support: dirs::data_dir()?,
+            arguments: Vec::new(),
+            ends_with_app: false,
+        })
+    }
+
+    pub fn info_path(&self) -> PathBuf {
+        self.app_support.join("openLab").join("engine.json")
+    }
+}
+
+/// What the supervisor needs of the system; a double stands in for it in the supervisor's tests.
+pub trait Processes: Send {
+    fn read_info(&mut self) -> Result<EngineInfo, InfoError>;
+    /// Whether the engine with this process id still runs.
+    fn is_engine(&mut self, pid: u32) -> bool;
+    fn spawn(&mut self) -> io::Result<u32>;
+    /// Ends the process at once. Only for an engine no connection has reached.
+    fn end(&mut self, pid: u32);
+}
+
+pub struct SystemProcesses {
+    launch: EngineLaunch,
+    /// The engine this run started, while it lives. Dropping it does not end it.
+    child: Option<Child>,
+}
+
+impl SystemProcesses {
+    pub fn new(launch: EngineLaunch) -> Self {
+        Self {
+            launch,
+            child: None,
+        }
+    }
+
+    fn marker(&self, pid: u32) -> PathBuf {
+        self.launch
+            .app_support
+            .join("openLab")
+            .join("Running")
+            .join(format!("running-{pid}.json"))
+    }
+}
+
+impl Processes for SystemProcesses {
+    fn read_info(&mut self) -> Result<EngineInfo, InfoError> {
+        read_info(&self.launch.info_path())
+    }
+
+    /// The engine holds an exclusive lock on its run marker for its whole life, and the system
+    /// drops a lock when its process ends however it ends: so this needs no process list, and a
+    /// reused process id is never taken for an engine.
+    fn is_engine(&mut self, pid: u32) -> bool {
+        if let Some(child) = &mut self.child
+            && child.id() == pid
+        {
+            return match child.try_wait() {
+                Ok(None) => true,
+                _ => {
+                    self.child = None;
+                    false
+                }
+            };
+        }
+        is_locked(&self.marker(pid))
+    }
+
+    fn spawn(&mut self) -> io::Result<u32> {
+        let mut command = Command::new(&self.launch.program);
+        command
+            .arg("--app-support")
+            .arg(&self.launch.app_support)
+            .args(&self.launch.arguments)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        if self.launch.ends_with_app {
+            command.arg("--watch-stdin").stdin(Stdio::piped());
+        } else {
+            command.stdin(Stdio::null());
+        }
+        detach(&mut command);
+        let child = command.spawn()?;
+        let pid = child.id();
+        self.child = Some(child);
+        Ok(pid)
+    }
+
+    fn end(&mut self, pid: u32) {
+        if let Some(child) = &mut self.child
+            && child.id() == pid
+        {
+            let _ = child.kill();
+            return;
+        }
+        let mut command = if cfg!(windows) {
+            let mut c = Command::new("taskkill");
+            c.args(["/F", "/PID", &pid.to_string()]);
+            c
+        } else {
+            let mut c = Command::new("kill");
+            c.args(["-KILL", &pid.to_string()]);
+            c
+        };
+        detach(&mut command);
+        let _ = command
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+}
+
+/// The engine outlives the app and opens no console window.
+#[cfg(windows)]
+fn detach(command: &mut Command) {
+    use std::os::windows::process::CommandExt as _;
+    const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    command.creation_flags(CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW);
+}
+
+/// The engine is a group of its own, so a Ctrl-C in the app's terminal does not reach it.
+#[cfg(unix)]
+fn detach(command: &mut Command) {
+    use std::os::unix::process::CommandExt as _;
+    command.process_group(0);
+}
+
+fn is_locked(path: &Path) -> bool {
+    if !fs::symlink_metadata(path).is_ok_and(|m| m.is_file()) {
+        return false;
+    }
+    let Ok(file) = OpenOptions::new().read(true).write(true).open(path) else {
+        return false;
+    };
+    matches!(file.try_lock(), Err(TryLockError::WouldBlock))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_engine_file_is_read_and_junk_is_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("engine.json");
+        assert_eq!(read_info(&path), Err(InfoError::Missing));
+        fs::write(&path, r#"{"port":7,"token":"t","pid":9,"version":"x"}"#).unwrap();
+        let info = read_info(&path).unwrap();
+        assert_eq!((info.port, info.pid, info.stopping), (7, 9, false));
+        for junk in ["", "{", r#"{"port":70000,"token":"t","pid":1}"#, "[]"] {
+            fs::write(&path, junk).unwrap();
+            assert!(matches!(read_info(&path), Err(InfoError::Unreadable(_))));
+        }
+        fs::remove_file(&path).unwrap();
+        fs::create_dir(&path).unwrap();
+        assert!(matches!(read_info(&path), Err(InfoError::Unreadable(_))));
+    }
+
+    #[test]
+    fn an_engine_runs_while_its_marker_is_locked() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("running-1.json");
+        assert!(!is_locked(&path));
+        let held = fs::File::create(&path).unwrap();
+        assert!(!is_locked(&path));
+        held.lock().unwrap();
+        assert!(is_locked(&path));
+        drop(held);
+        assert!(!is_locked(&path));
+    }
+}
