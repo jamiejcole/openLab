@@ -511,7 +511,11 @@ impl Client {
                 snapshot,
             },
         );
-        debug_assert_eq!(request_id(&message), Some(id));
+        // A message built without the id it was given could never be matched to its answer, and
+        // the call would wait out its deadline; said in the log the same in every build.
+        if request_id(&message) != Some(id) {
+            applog::log(&format!("request {} was sent without its id", id.0));
+        }
         self.session.send(conn, epoch, message);
         call
     }

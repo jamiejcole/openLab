@@ -12,6 +12,53 @@ use super::actions::{self, Action};
 use crate::client::Doc;
 use crate::cues::Field;
 
+/// Cue hotkeys held down, over the whole app: a hotkey plays every workspace's cues, and its
+/// key-up is taken in whichever workspace window has the keys then.
+///
+/// So a key held while the keys move from one workspace window to another is let go when it
+/// comes up, not at the move; it is let go at once only in a frame where no workspace window has
+/// the keys (another program's or a settings window), since its key-up could then be lost.
+#[derive(Debug, Default)]
+pub struct Held {
+    keys: Vec<Hotkey>,
+    focused: bool,
+}
+
+impl Held {
+    pub fn down(&mut self, hotkey: Hotkey) {
+        self.keys.push(hotkey);
+    }
+
+    /// The held keys this key-up lets go of: those with its key, whatever the modifiers now.
+    pub fn up(&mut self, hotkey: &Hotkey) -> Vec<Hotkey> {
+        let (up, held) = std::mem::take(&mut self.keys)
+            .into_iter()
+            .partition(|h| h.key == hotkey.key);
+        self.keys = held;
+        up
+    }
+
+    /// Forgets the held keys without letting go of them: the engine they went to is gone.
+    pub fn clear(&mut self) {
+        self.keys.clear();
+    }
+
+    pub fn begin_frame(&mut self) {
+        self.focused = false;
+    }
+
+    /// A workspace window drawn this frame, and whether it has the keys.
+    pub fn window(&mut self, focused: bool) {
+        self.focused |= focused;
+    }
+
+    /// The keys to let go of now: all of them when no workspace window had the keys this frame,
+    /// `None` when one had.
+    pub fn end_frame(&mut self) -> Option<Vec<Hotkey>> {
+        (!self.focused).then(|| std::mem::take(&mut self.keys))
+    }
+}
+
 /// What a key asks for.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Press {
@@ -313,6 +360,35 @@ fn list_key(name: &str) -> Option<Action> {
 #[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_held_hotkey_is_let_go_only_when_no_workspace_window_has_the_keys() {
+        let f5 = hotkey(Key::F5, Modifiers::NONE).unwrap();
+        let mut held = Held::default();
+        // Window A has the keys and B, behind it, does not: the key stays down.
+        held.begin_frame();
+        held.window(true);
+        held.down(f5.clone());
+        held.window(false);
+        assert_eq!(held.end_frame(), None);
+        // The keys move to B while the key is down: still down, for B hears its key-up.
+        held.begin_frame();
+        held.window(false);
+        held.window(true);
+        assert_eq!(held.end_frame(), None);
+        // Up with Shift now held is the same key.
+        let shifted = hotkey(Key::F5, Modifiers::SHIFT).unwrap();
+        assert_eq!(held.up(&shifted), vec![f5.clone()]);
+        assert!(held.up(&f5).is_empty());
+        // Down again, then neither window has the keys: let go of at once, and only once.
+        held.down(f5.clone());
+        held.begin_frame();
+        held.window(false);
+        held.window(false);
+        assert_eq!(held.end_frame(), Some(vec![f5]));
+        held.begin_frame();
+        assert_eq!(held.end_frame(), Some(vec![]));
+    }
 
     #[test]
     fn keys_have_the_names_shows_store() {

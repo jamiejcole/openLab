@@ -46,7 +46,7 @@ use eframe::egui::{
     self, CentralPanel, Context, Frame, UserAttentionType, ViewportBuilder, ViewportCommand,
     ViewportId,
 };
-use openlab_core::{CueId, Hotkey};
+use openlab_core::CueId;
 
 use crate::client::{Answer, Call, Client, ClientEvent, Doc, DocKey};
 use crate::prefs::Prefs;
@@ -102,8 +102,8 @@ pub struct App {
     bring_forward: Option<DocKey>,
     /// Workspaces being opened.
     opening: usize,
-    /// Cue hotkeys held down, each let go again when its window loses the keys.
-    held: Vec<Hotkey>,
+    /// Cue hotkeys held down.
+    held: keys::Held,
     /// The GO key is down.
     go_down: bool,
     started: Instant,
@@ -138,7 +138,7 @@ impl App {
             handed: setup.handed,
             bring_forward: None,
             opening: 0,
-            held: Vec::new(),
+            held: keys::Held::default(),
             go_down: false,
             started: Instant::now(),
         }
@@ -398,9 +398,7 @@ impl App {
             .iter()
             .any(|(d, _)| *d == Some(key) || (d.is_none() && at == 0));
         let focused = ctx.input(|i| i.viewport().focused).unwrap_or(true);
-        if !focused {
-            self.let_go();
-        }
+        self.held.window(focused);
 
         let mut out = Vec::new();
         let presses = {
@@ -462,12 +460,14 @@ impl App {
         }
     }
 
-    /// Lets go of every held key: the window that would hear of it has lost the keys.
+    /// Lets go of every held key once no workspace window has the keys, so none hears its key-up.
     fn let_go(&mut self) {
-        self.go_down = false;
-        for hotkey in std::mem::take(&mut self.held) {
-            self.client
-                .hotkey(&hotkey, openlab_core::protocol::HotkeyPhase::Up);
+        if let Some(up) = self.held.end_frame() {
+            self.go_down = false;
+            for hotkey in up {
+                self.client
+                    .hotkey(&hotkey, openlab_core::protocol::HotkeyPhase::Up);
+            }
         }
     }
 
@@ -511,12 +511,14 @@ impl eframe::App for App {
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.held.begin_frame();
         if self.windows.is_empty() {
             let title = strings::APP_NAME.to_owned();
             if ui.input(|i| i.viewport().title.as_ref() != Some(&title)) {
                 ui.ctx().send_viewport_cmd(ViewportCommand::Title(title));
             }
             self.launcher(ui);
+            self.let_go();
             return;
         }
         self.workspace(ui, 0);
@@ -531,6 +533,7 @@ impl eframe::App for App {
             let ctx = ui.ctx().clone();
             ctx.show_viewport_immediate(self.viewport(at), builder, |ui, _| self.workspace(ui, at));
         }
+        self.let_go();
     }
 
     fn on_exit(&mut self) {

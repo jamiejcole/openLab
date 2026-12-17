@@ -88,16 +88,10 @@ impl App {
             Press::GoKeyUp => self.go_down = false,
             Press::HotkeyDown(hotkey) => {
                 self.client.hotkey(&hotkey, HotkeyPhase::Down);
-                self.held.push(hotkey);
+                self.held.down(hotkey);
             }
-            // Let go with other modifiers held than at the press, it is the same key.
             Press::HotkeyUp(hotkey) => {
-                let (up, held) = std::mem::take(&mut self.held)
-                    .into_iter()
-                    .partition(|h| h.key == hotkey.key);
-                self.held = held;
-                let up: Vec<_> = up;
-                for hotkey in up {
+                for hotkey in self.held.up(&hotkey) {
                     self.client.hotkey(&hotkey, HotkeyPhase::Up);
                 }
             }

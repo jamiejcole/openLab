@@ -47,6 +47,7 @@ Must not break: GO and Esc never depend on what has the focus; nothing the app d
 - `ui/keys.rs` takes key events before any widget sees them: Esc (panic) always; then, unless it types in a field, the workspace's key map, the list's keys, menu commands, and cue hotkeys.
 - While a hotkey or a key-map key is being captured, the next key is that, not a command; Esc is still panic and ends the capture. A key another action has is refused by the engine and said.
 - A held key is one GO. With the setting on, GO waits for the key to come up.
+- A held cue hotkey (`keys::Held`, app-wide like the hotkeys) is let go when its key comes up in any workspace window, and at once in a frame where no workspace window has the keys; a window behind another never lets it go.
 
 ## Playhead and selection
 - With the lock on, a choice of cues moves the playhead to the cue chosen last, and a playhead that moves by itself takes the selection with it.

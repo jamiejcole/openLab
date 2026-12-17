@@ -11,8 +11,8 @@ This file is the only copy of every rule below; other files link here instead of
 4. **Style and everything else:** proceed and say what you chose in your report.
 
 ## Layout and commands
-`engine/` Rust workspace (`crates/core` pure logic, `crates/audio` devices/decode/mixer/render, `crates/video` stage host `openlab-stage`, `crates/engine` binary). `mac/` Swift + AppKit app (XcodeGen from `mac/project.yml`; never commit `.xcodeproj`). `docs/` contracts. Machine setup: `docs/dev-setup.md`.
-`make lint`, `make test`, `make test-rust`, `make test-mac` (unit tests + the UI smoke set, `scripts/ui-smoke.txt`), `scripts/mac-local-gate.sh` (a PR's macOS app gate, run on the dev Mac: `make test-mac` and `make test-mac-local-only`, posted as the `mac-local` status), `make test-mac-ui-full` (every UI test; nightly in CI, which skips `scripts/ui-local-only.txt`), `make test-mac-local-only` (those tests, on a Mac), `make mac`, `make verify-bundle`, `make prepush` (the pre-push gate; prints `PREPUSH PASS <sha>` or `PREPUSH FAIL: <step>`).
+`engine/` Rust workspace (`crates/core` pure logic, `crates/audio` devices/decode/mixer/render, `crates/video` stage host `openlab-stage`, `crates/engine` binary, `crates/app` the Windows app `openlab-app`). `mac/` Swift + AppKit app (XcodeGen from `mac/project.yml`; never commit `.xcodeproj`). `docs/` contracts. Machine setup: `docs/dev-setup.md`.
+`make lint`, `make test`, `make test-rust`, `make test-mac` (unit tests + the UI smoke set, `scripts/ui-smoke.txt`), `scripts/mac-local-gate.sh` (a PR's macOS app gate, run on the dev Mac: `make test-mac` and `make test-mac-local-only`, posted as the `mac-local` status), `make test-mac-ui-full` (every UI test; nightly in CI, which skips `scripts/ui-local-only.txt`), `make test-mac-local-only` (those tests, on a Mac), `make mac`, `make verify-bundle`, `make run-app`, `make app-shots OUT=<dir>` (the Windows app, which also runs and draws on a Mac), `make prepush` (the pre-push gate; prints `PREPUSH PASS <sha>` or `PREPUSH FAIL: <step>`).
 
 ## Real-time audio thread (anything the audio callback calls)
 - No allocation/deallocation, locks, syscalls, logging, formatting or disk I/O. Preallocate; hand objects to the control thread to free.
@@ -48,6 +48,9 @@ This file is the only copy of every rule below; other files link here instead of
 - A behaviour change updates its skill in the same commit. Code comments never cite skills or doc paths other than `docs/protocol.md` and `docs/file-format.md`, so a skill's description must say when it applies. Skills hold no milestone or task IDs.
 - Docs describe what exists; plans are issues. A claim about CI, lints or tests is checked against `ci.yml` / `Cargo.toml` when written.
 - Every source file starts with `SPDX-License-Identifier: GPL-3.0-or-later`.
+
+## Windows app
+- Rust with eframe/egui, drawn with wgpu (DX12, WARP with no GPU); system fonts, none bundled. User-facing strings go through `strings.rs`. Views push `Do`s and never touch the client. Skill `windows-app`.
 
 ## macOS app
 - Swift 6, AppKit only, macOS 12.0 target: no SwiftUI, no Observation, no newer API without an `#available` fallback. No third-party Swift packages. Assets are original or SF Symbols.

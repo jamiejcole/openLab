@@ -428,6 +428,52 @@ fn the_inspector_edits_basics_triggers_and_an_audio_cues_file_and_times() {
     ));
 }
 
+// One window only: the test harness gives no viewport a focus of its own, so the case of two
+// workspace windows (one without focus) is proved by the unit tests of `keys::Held`.
+#[test]
+fn a_held_hotkey_plays_its_cue_until_the_key_is_let_go() {
+    let mut s = Screen::workspace();
+    s.add_waits(&[10.0]);
+    let id = s.window().rows.all()[0].cue;
+    let first = s.row_names()[0].clone();
+    s.click_at(s.row(&first).center(), NONE);
+    s.settle();
+    s.click("Triggers");
+    s.click(strings::HOTKEY_SET);
+    s.key(NONE, Key::F5);
+    let pick =
+        s.h.get_by_role_and_label(Role::ComboBox, strings::SECOND)
+            .rect();
+    s.click_at(pick.center(), NONE);
+    let stop = strings::second_trigger(openlab_core::SecondTrigger::Stop);
+    // The pop-up's item, not the toolbar's button of the same name: the pop-up is drawn last.
+    let item =
+        s.h.get_all_by_role_and_label(Role::Button, stop)
+            .last()
+            .unwrap()
+            .rect();
+    s.click_at(item.center(), NONE);
+    s.click(strings::SECOND_ON_RELEASE);
+    s.settle();
+    let cue = s.store().cue(id).unwrap();
+    assert_eq!(cue.second_trigger, openlab_core::SecondTrigger::Stop);
+    assert!(cue.second_trigger_on_release);
+
+    // Held: the cue plays, frame after frame, for as long as the key is down.
+    s.key_down(NONE, Key::F5, false);
+    s.settle();
+    for _ in 0..4 {
+        s.advance(0.5);
+        assert_eq!(s.store().state(id).state, WireCueState::Running);
+    }
+    // Let go: that is the second trigger, and the cue stops.
+    s.h.key_up(Key::F5);
+    s.frame();
+    s.settle();
+    s.advance(0.1);
+    assert_eq!(s.store().state(id).state, WireCueState::Idle);
+}
+
 #[test]
 fn a_workspace_is_saved_as_opened_handed_over_and_asked_about_before_it_closes() {
     let mut s = Screen::workspace();
