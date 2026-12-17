@@ -4,7 +4,7 @@ import AppKit
 
 /// A Fade cue's Audio FX tab (QLab 5 manual p. 203; UI map `inspector.fade-audio-target.audio-fx`):
 /// the left column holds the box that fades the target's playback rate with the rate to fade to
-/// (only while the target is an Audio cue: the engine fades no other cue's rate yet) and, at its foot,
+/// (only while the target is an Audio or a Video cue, the cues that play at a rate) and, at its foot,
 /// the stop flag and Preview, which the inspector places; the rest says there are no effects to
 /// fade, as openLab has no audio effects.
 @MainActor
@@ -72,8 +72,14 @@ final class FadeRatePanel: NSObject, NSTextFieldDelegate {
         }
     }
 
+    /// Whether a Fade aimed at `target` fades its rate: an Audio or a Video cue (a movie with no sound too,
+    /// whose picture plays at a rate).
+    nonisolated static func fadesRate(of target: Cue?) -> Bool {
+        target?.kindType == "audio" || target?.kindType == "video"
+    }
+
     /// The rate fade's box and value as `kind` (a Fade cue's) has them; `applies`: the target is an Audio
-    /// cue, whose rate the Fade can fade. A rate being typed keeps its text.
+    /// or a Video cue, whose rate the Fade can fade. A rate being typed keeps its text.
     func show(kind: JSONValue, applies: Bool) {
         self.kind = kind
         rateRow.isHidden = !applies
@@ -91,11 +97,12 @@ final class FadeRatePanel: NSObject, NSTextFieldDelegate {
         rateField.isEnabled = !isLocked
     }
 
+    /// The box keeps the state clicked until the engine's answer redraws the tab (a refusal draws the
+    /// stored one back), as the stop box does.
     @objc private func rateToggled() {
         guard !isLocked else { return }
         let want = rateCheck.state == .on
         if want != on { onChange?(want, nil) }
-        rateCheck.state = on ? .on : .off
     }
 
     func controlTextDidEndEditing(_ obj: Notification) {
@@ -146,7 +153,7 @@ extension InspectorViewController {
     func renderFadeRate(_ cue: Cue, model: WorkspaceModel) {
         guard cue.kindType == "fade" else { return }
         let target = cue.raw["kind"]?["target"]?.stringValue.flatMap { model.cue(ModelID($0)) }
-        fadeRate.show(kind: cue.raw["kind"] ?? .null, applies: target?.kindType == "audio")
+        fadeRate.show(kind: cue.raw["kind"] ?? .null, applies: FadeRatePanel.fadesRate(of: target))
         fadeRate.isLocked = isLocked
     }
 }

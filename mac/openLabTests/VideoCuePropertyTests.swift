@@ -271,13 +271,13 @@ final class VideoCuePropertyTests: XCTestCase {
             XCTAssertEqual(InspectorTabs.ids(for: cue, model: model, media: silent), video)
             XCTAssertEqual(
                 InspectorTabs.ids(for: fade, model: model, media: silent),
-                ["basics", "triggers", "curve", "fadeGeometry"])
+                ["basics", "triggers", "curve", "fadeGeometry", "fadeAudioFx"])
         }
         let heard = [v: sounding(v, tracks: [stereo])]
         XCTAssertEqual(InspectorTabs.ids(for: cue, model: model, media: heard), video + ["levels", "trim"])
         XCTAssertEqual(
             InspectorTabs.ids(for: fade, model: model, media: heard),
-            ["basics", "triggers", "curve", "fadeLevels", "fadeGeometry"])
+            ["basics", "triggers", "curve", "fadeLevels", "fadeGeometry", "fadeAudioFx"])
         XCTAssertEqual(
             InspectorViewController.batchTabs(forKinds: ["video"]), ["basics", "triggers", "io", "timeLoopsBatch"])
         XCTAssertEqual(

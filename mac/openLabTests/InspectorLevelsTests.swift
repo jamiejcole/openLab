@@ -2129,7 +2129,9 @@ final class InspectorLevelsTests: XCTestCase {
 
         p.rateCheck.state = .on
         fire(p.rateCheck)
+        XCTAssertEqual(p.rateCheck.state, .on, "ticked as clicked, before the engine answers")
         await assertEventually("the box in the engine") { self.modelKind(Self.fade)?["rate"]?["on"] == .bool(true) }
+        XCTAssertEqual(p.rateCheck.state, .on, "and after")
         p.rateField.stringValue = "2"
         endEditing(p.rateField, p)
         await assertEventually("the rate to fade to") { self.modelKind(Self.fade)?["rate"]?["to"]?.doubleValue == 2 }
@@ -2166,16 +2168,21 @@ final class InspectorLevelsTests: XCTestCase {
         XCTAssertTrue(p.rateField.isEnabled)
     }
 
-    /// A Fade aimed at no cue yet has the Audio FX tab with no rate row (only its target says it is a sound);
-    /// one aimed at a Video cue has none (the picture's rate is not faded).
-    func testAFadesAudioFxTabNamesNoRateUntilItsTargetIsAnAudioCue() async throws {
+    /// A Fade aimed at no cue yet has the Audio FX tab with no rate row (only its target says it plays at a
+    /// rate); aimed at an Audio cue again, the row is back. A Video target's row is in VideoSoundTests.
+    func testAFadesAudioFxTabNamesNoRateUntilItHasATarget() async throws {
         guard case .success = await store.send(command: .setProperty(Self.fade, .target(nil)))
         else { return XCTFail("untarget") }
         vc.setSelection([Self.fade])
         await assertEventually { self.tabs().contains("fadeAudioFx") && self.tabs().contains("fadeGeometry") }
         vc.tabView.selectTabViewItem(withIdentifier: "fadeAudioFx")
-        XCTAssertTrue(vc.fadeRate.rateCheck.isHiddenOrHasHiddenAncestor, "no rate without an Audio target")
+        XCTAssertTrue(vc.fadeRate.rateCheck.isHiddenOrHasHiddenAncestor, "no rate without a target")
         XCTAssertFalse(vc.fadeRate.note.isHiddenOrHasHiddenAncestor)
+        guard case .success = await store.send(command: .setProperty(Self.fade, .target(Self.intro)))
+        else { return XCTFail("retarget") }
+        await assertEventually("the rate row for an Audio target") {
+            !self.vc.fadeRate.rateCheck.isHiddenOrHasHiddenAncestor
+        }
     }
 
     /// An edit made before the engine answered the one before it keeps that one (the answer, arriving
