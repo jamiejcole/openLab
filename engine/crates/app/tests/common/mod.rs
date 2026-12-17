@@ -556,7 +556,9 @@ impl Screen {
         let info =
             openlab_app::processes::read_info(&self.dir.path().join("openLab").join("engine.json"))
                 .unwrap();
-        assert!(cfg!(unix), "stopping a process needs Unix signals");
+        if !cfg!(unix) {
+            panic!("stopping a process needs Unix signals");
+        }
         assert!(signal(info.pid, "STOP"), "the engine could not be stopped");
         PausedEngine(info.pid)
     }
