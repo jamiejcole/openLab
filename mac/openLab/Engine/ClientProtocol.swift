@@ -251,8 +251,14 @@ enum Request: Hashable, Sendable, Codable {
     case listPatchMappings
     case preshowCheck
     case logTail(max: UInt32? = nil)
-    /// PB-10: Network cues still run but send nothing. Engine-wide, in memory only.
-    case setOutputOverrides(networkDisabled: Bool, timecodeDisabled: Bool = false)
+    /// PB-10: Network cues still run but send nothing. Engine-wide, in memory only. `midi`: the
+    /// MIDI overrides, each kind of input and output on its own.
+    case setOutputOverrides(networkDisabled: Bool, timecodeDisabled: Bool = false, midi: MidiOverrides = MidiOverrides())
+    /// TRG-02: the MIDI input and output devices this machine has. App-scope.
+    case listMidiDevices
+    /// Starts or ends a wait for the next MIDI voice message on the workspace's MIDI channel
+    /// (Controls, MIDI, Capture); refused in Show Mode.
+    case setMidiCapture(on: Bool)
     /// SM-01/SM-07: the engine keeps Show Mode per workspace and holds off sleep while one is in it.
     case setShowMode(on: Bool)
     /// Live fade preview (QLab 5 Tools menu): per workspace, runtime only; an edit of a Fade is heard on its target.
@@ -382,8 +388,12 @@ enum Request: Hashable, Sendable, Codable {
             return ("log_tail", f)
         case .setBufferSize(let device, let frames):
             return ("set_buffer_size", [("device", device), ("frames", frames)])
-        case .setOutputOverrides(let network, let timecode):
-            return ("set_output_overrides", [("network_disabled", network), ("timecode_disabled", timecode)])
+        case .setOutputOverrides(let network, let timecode, let midi):
+            f = [("network_disabled", network), ("timecode_disabled", timecode)]
+            if !midi.isOff { f.append(("midi", midi)) }
+            return ("set_output_overrides", f)
+        case .listMidiDevices: return ("list_midi_devices", [])
+        case .setMidiCapture(let on): return ("set_midi_capture", [("on", on)])
         case .setShowMode(let on): return ("set_show_mode", [("on", on)])
         case .setLiveFadePreview(let on): return ("set_live_fade_preview", [("on", on)])
         case .setOscCapture(let on): return ("set_osc_capture", [("on", on)])
@@ -494,7 +504,10 @@ enum Request: Hashable, Sendable, Codable {
         case "set_output_overrides":
             self = .setOutputOverrides(
                 networkDisabled: try c.decode(Bool.self, forKey: "network_disabled"),
-                timecodeDisabled: try c.decodeIfPresent(Bool.self, forKey: "timecode_disabled") ?? false)
+                timecodeDisabled: try c.decodeIfPresent(Bool.self, forKey: "timecode_disabled") ?? false,
+                midi: try c.decodeIfPresent(MidiOverrides.self, forKey: "midi") ?? MidiOverrides())
+        case "list_midi_devices": self = .listMidiDevices
+        case "set_midi_capture": self = .setMidiCapture(on: try c.decode(Bool.self, forKey: "on"))
         case "set_show_mode": self = .setShowMode(on: try c.decode(Bool.self, forKey: "on"))
         case "set_live_fade_preview": self = .setLiveFadePreview(on: try c.decode(Bool.self, forKey: "on"))
         case "set_osc_capture": self = .setOscCapture(on: try c.decode(Bool.self, forKey: "on"))
@@ -730,4 +743,49 @@ enum ClientMessage: Hashable, Sendable, Codable {
         enc.outputFormatting = [.withoutEscapingSlashes]
         return String(decoding: try enc.encode(self), as: UTF8.self)
     }
+}
+
+/// PB-10: the MIDI overrides (`set_output_overrides` `midi`, the status's `midi_overrides`): each
+/// kind of MIDI input and output switched off on its own. A field left out is off.
+struct MidiOverrides: Hashable, Sendable, Codable {
+    var voiceInputDisabled = false
+    var mscInputDisabled = false
+    var sysexInputDisabled = false
+    var voiceOutputDisabled = false
+    var mscOutputDisabled = false
+    var sysexOutputDisabled = false
+
+    enum CodingKeys: String, CodingKey {
+        case voiceInputDisabled = "voice_input_disabled"
+        case mscInputDisabled = "msc_input_disabled"
+        case sysexInputDisabled = "sysex_input_disabled"
+        case voiceOutputDisabled = "voice_output_disabled"
+        case mscOutputDisabled = "msc_output_disabled"
+        case sysexOutputDisabled = "sysex_output_disabled"
+    }
+
+    init() {}
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        func flag(_ k: CodingKeys) throws -> Bool { try c.decodeIfPresent(Bool.self, forKey: k) ?? false }
+        voiceInputDisabled = try flag(.voiceInputDisabled)
+        mscInputDisabled = try flag(.mscInputDisabled)
+        sysexInputDisabled = try flag(.sysexInputDisabled)
+        voiceOutputDisabled = try flag(.voiceOutputDisabled)
+        mscOutputDisabled = try flag(.mscOutputDisabled)
+        sysexOutputDisabled = try flag(.sysexOutputDisabled)
+    }
+
+    /// No override on: MIDI in and out as set.
+    var isOff: Bool { self == MidiOverrides() }
+}
+
+/// A MIDI voice message as the engine names it (`midi_captured`): `command` a wire name
+/// (`note_on`, `control_change`, ...), `channel` 1 to 16.
+struct MidiVoiceMessage: Hashable, Sendable, Decodable {
+    let command: String
+    let channel: UInt8
+    let data1: UInt8
+    let data2: UInt8
 }

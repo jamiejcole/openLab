@@ -278,6 +278,8 @@ struct WorkspaceModel: Sendable, Decodable {
     var settings: JSONValue
     var patches: [ModelObject]
     var networkPatches: [ModelObject]
+    /// TRG-02 / CT-31: the MIDI patches (`{id, name, device}`); absent from a workspace with none.
+    var midiPatches: [ModelObject] = []
     /// VID-01: the video output routes (`{id, name, width, height, rotation, scaling}`); absent
     /// from a workspace with none.
     var routes: [ModelObject] = []
@@ -292,6 +294,7 @@ struct WorkspaceModel: Sendable, Decodable {
     enum CodingKeys: String, CodingKey {
         case id, name, settings, patches, routes, stages
         case networkPatches = "network_patches"
+        case midiPatches = "midi_patches"
         case cueLists = "cue_lists"
     }
 
@@ -334,6 +337,7 @@ extension WorkspaceModel {
         settings = try c.decode(JSONValue.self, forKey: .settings)
         patches = try c.decode([ModelObject].self, forKey: .patches)
         networkPatches = try c.decode([ModelObject].self, forKey: .networkPatches)
+        midiPatches = try c.decodeIfPresent([ModelObject].self, forKey: .midiPatches) ?? []
         routes = try c.decodeIfPresent([ModelObject].self, forKey: .routes) ?? []
         stages = try c.decodeIfPresent([ModelObject].self, forKey: .stages) ?? []
         cueLists = try c.decode([CueList].self, forKey: .cueLists)
@@ -356,6 +360,8 @@ struct DocumentState: Hashable, Sendable, Decodable {
     /// The workspace waits for one OSC message to capture its address (`set_osc_capture`): a number
     /// telling one wait from the next; nil: none.
     var oscCapture: UInt64?
+    /// The workspace waits for one MIDI message (`set_midi_capture`), as `oscCapture`.
+    var midiCapture: UInt64?
     enum CodingKeys: String, CodingKey {
         case path, dirty
         case canUndo = "can_undo"
@@ -365,6 +371,7 @@ struct DocumentState: Hashable, Sendable, Decodable {
         case showMode = "show_mode"
         case liveFadePreview = "live_fade_preview"
         case oscCapture = "osc_capture"
+        case midiCapture = "midi_capture"
     }
 
     init(from decoder: Decoder) throws {
@@ -378,6 +385,7 @@ struct DocumentState: Hashable, Sendable, Decodable {
         showMode = try c.decodeIfPresent(Bool.self, forKey: .showMode) ?? false
         liveFadePreview = try c.decodeIfPresent(Bool.self, forKey: .liveFadePreview) ?? false
         oscCapture = try c.decodeIfPresent(UInt64.self, forKey: .oscCapture)
+        midiCapture = try c.decodeIfPresent(UInt64.self, forKey: .midiCapture)
     }
 }
 
@@ -392,6 +400,7 @@ enum Upsert: Sendable, Decodable {
     case cueList(id: ModelID, name: String, number: String?, index: Int)
     case patch(index: Int, patch: ModelObject)
     case networkPatch(index: Int, patch: ModelObject)
+    case midiPatch(index: Int, patch: ModelObject)
     case stage(index: Int, stage: ModelObject)
     case route(index: Int, route: ModelObject)
     case settings(name: String, settings: JSONValue)
@@ -417,6 +426,9 @@ enum Upsert: Sendable, Decodable {
         case "network_patch":
             self = .networkPatch(
                 index: try c.decode(Int.self, forKey: "index"), patch: try c.decode(ModelObject.self, forKey: "patch"))
+        case "midi_patch":
+            self = .midiPatch(
+                index: try c.decode(Int.self, forKey: "index"), patch: try c.decode(ModelObject.self, forKey: "patch"))
         case "stage":
             self = .stage(
                 index: try c.decode(Int.self, forKey: "index"), stage: try c.decode(ModelObject.self, forKey: "stage"))
@@ -438,6 +450,7 @@ enum Delete: Sendable, Decodable {
     case cueList(ModelID)
     case patch(ModelID)
     case networkPatch(ModelID)
+    case midiPatch(ModelID)
     case stage(ModelID)
     case route(ModelID)
     case unknown(String)
@@ -450,6 +463,7 @@ enum Delete: Sendable, Decodable {
         case "cue_list": self = .cueList(id)
         case "patch": self = .patch(id)
         case "network_patch": self = .networkPatch(id)
+        case "midi_patch": self = .midiPatch(id)
         case "stage": self = .stage(id)
         case "route": self = .route(id)
         case let other: self = .unknown(other)

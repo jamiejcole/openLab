@@ -610,7 +610,7 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
         case .oscCaptured(let address):
             oscCaptureAsked = false
             oscCaptured.send(address)
-        case .result, .error, .appWelcome, .workspaces, .unknown, .waveformPartial:
+        case .result, .error, .appWelcome, .workspaces, .unknown, .waveformPartial, .midiCaptured, .midiDevices:
             // These belong to the client or session.
             break
         }
@@ -663,6 +663,7 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
             case .cueList(let id): m.cueLists.removeAll { $0.id == id }
             case .patch(let id): m.patches.removeAll { $0.id == id }
             case .networkPatch(let id): m.networkPatches.removeAll { $0.id == id }
+            case .midiPatch(let id): m.midiPatches.removeAll { $0.id == id }
             case .stage(let id):
                 if let name = m.stages.first(where: { $0.id == id })?.raw["name"]?.stringValue {
                     m.formerStageNames[id] = name
@@ -696,6 +697,9 @@ final class WorkspaceStore: ObservableObject, EngineClientDelegate {
             case .networkPatch(let index, let patch):
                 m.networkPatches.removeAll { $0.id == patch.id }
                 m.networkPatches.insert(patch, at: min(max(index, 0), m.networkPatches.count))
+            case .midiPatch(let index, let patch):
+                m.midiPatches.removeAll { $0.id == patch.id }
+                m.midiPatches.insert(patch, at: min(max(index, 0), m.midiPatches.count))
             case .stage(let index, let stage):
                 m.stages.removeAll { $0.id == stage.id }
                 m.stages.insert(stage, at: min(max(index, 0), m.stages.count))

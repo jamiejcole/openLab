@@ -494,7 +494,7 @@ extension ClientMessage {
             case .listDevices, .setOutputDevice, .oscState, .setStandBack, .preferences, .setPreferences,
                 .setBufferSize,
                 .listPatchMappings, .preshowCheck, .logTail,
-                .setOutputOverrides,
+                .setOutputOverrides, .listMidiDevices, .setMidiCapture,
                 .setShowMode, .setLiveFadePreview, .setOscCapture, .setPatchMapping, .storePatchMapping,
                 .storeRouteDisplay, .listDisplays, .listRouteDisplays,
                 .setRouteDisplay,
