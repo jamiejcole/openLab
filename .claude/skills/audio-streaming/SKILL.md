@@ -111,6 +111,15 @@ Leaving a loop early (devamp) is the one place the ring cannot be ahead: it is F
 **Fallback** (exit refused, put off for budget, or not yet built): the devamp is carried out the same way, but at the boundary the voice has nothing to play until the worker has cut and refilled the ring behind the stale frames. That is an underrun (silence, counted) of about one worker poll plus a seek and a chunk; playback then continues exactly where it was.
 - Whether the voice uses an exit is decided when the devamp is accepted and sent with the cut, so voice and worker always agree even if the exit appears in between.
 
+## Playback rate (AUD-13)
+- `Speed` (`speed.rs`) is a rate (0.03 to 33, held there) and whether the pitch is kept. **Rate 1 takes the old path untouched**, sample for sample, whatever the pitch switch says (test `speed.rs`); the mixer and the real-time thread never see a rate.
+- At another rate the slice table, the voice and every frame dated by the engine count **played** frames (device frames as heard): file frame `p` plays on played frame `p / rate`; `plan_at(..., speed)` plans in them, and the shortest loop is judged on file time.
+- `varispeed.rs` makes the played frames on the disk worker: a `Feed` reads the table's file frames in the order they play (loops unrolled, spliced at every boundary so a loop wraps without a seam, each pass a whole number of played frames so loops never drift), then either resamples them (own windowed-sinc resampler: the pitch follows the rate) or stretches them with `signalsmith-stretch` (the pitch is kept).
+  - The stretcher's input and output latency is read ahead and dropped, so a start is on its sample. Each step is bounded (`READ_FRAMES`, `HOP_FRAMES`, `STEP_WORK`).
+- A seek or loop exit starts a new run; with the pitch kept two runs that meet are crossfaded over `blend_frames` (5 ms), since the stretcher's phases differ.
+- **Gliding** (`prepare_gliding`, a Fade cue moving an Audio cue's rate): `req.speed` is rate 1 and the table is in file frames; `Gliding { line, fade_in, fade_out, envelope }` says how fast the run goes along the table from moment to moment (`RateLine`, core) and carries the built-in fades, which lie on the file and so are applied here, not by the mixer.
+  - The voice counts the frames played as one slice played once: loops, devamps and end edits of a gliding voice are worked out by the engine, which replaces the voice to play anything else.
+
 ## Slices, loops and devamp (AUD-11, AUD-12, CT-16)
 `plan(range, marks, plays, start)` builds a slice table in device frames: the in/out range cut at `marks`, `plays[i]` (`Times(n >= 1)` or `Infinite`) for slice `i` (empty = each once), starting at `start` inside the range.
 - A start inside a looping slice splits it into a one-play entry and an entry for the remaining plays, with the same `index`. Bad input is a `PlanError`. `total_frames` is `None` if anything loops forever.

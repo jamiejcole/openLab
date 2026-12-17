@@ -104,6 +104,9 @@ The mixer renders voices into the device buffer on the audio thread. The control
 - `source` is an `rtrb::Consumer<f32>` of interleaved device-rate frames; dropping the producer is the end-of-stream marker.
 - A fade-out needs `play_frames` or `slices`. `slices` replaces `play_frames` and `skip_frames` (the table carries its own start).
 - `skip_frames`/`play_frames` give mixer-side sample-exact in and out points (AUD-11); the disk thread normally seeks to the in point.
+- **A voice at a playback rate** (AUD-13) knows no rate: its source, table and every date are played frames (skill `audio-streaming`).
+  - With the pitch kept, a loop exit's buffer begins from a fresh stretcher run, so the voice crossfades from the loop it leaves into it over the link's `blend` (5 ms; `Blend` in `voice.rs`), reading the old loop on from the ring; 0 everywhere else, which keeps every other voice as it was.
+  - `fades_at` is the built-in fades' gain at a file frame, shared with the disk thread, which applies them to a gliding voice (one whose rate a Fade cue moves).
 
 **Rejection** (`Event::VoiceRejected`, box returned): `PoolFull`, `DuplicateId` (id already active), `BadChannelCount` (0 or above `max_voice_channels`), `BadRouting` (patch out of range, no cue outputs or more than `cue_outputs`, or crosspoints not `channels x` that), `BadFade` (fade-out without `play_frames`/`slices`), `BadSlices` (table with `play_frames`/`skip_frames`, an empty slice, `Times(0)`, or more than `MAX_SLICES`).
 

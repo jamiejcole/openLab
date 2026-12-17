@@ -126,16 +126,17 @@ fn example_older() -> Workspace {
 }
 
 /// The example's Audio cue with a built-in fade shape had no fades before shapes existed, and
-/// none had a rate.
+/// none had a rate (nor a Fade cue one to fade to).
 fn without_fade_shapes(cues: &mut [Cue]) {
     for cue in cues {
-        if let CueKind::Audio {
-            rate,
-            preserve_pitch,
-            ..
-        } = &mut cue.kind
-        {
-            (*rate, *preserve_pitch) = (1.0, false);
+        match &mut cue.kind {
+            CueKind::Audio {
+                rate,
+                preserve_pitch,
+                ..
+            } => (*rate, *preserve_pitch) = (1.0, false),
+            CueKind::Fade { rate, .. } => **rate = Default::default(),
+            _ => {}
         }
         match &mut cue.kind {
             CueKind::Audio {

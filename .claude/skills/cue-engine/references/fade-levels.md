@@ -42,6 +42,12 @@ QLab 5 manual pp. 119-121, 198-200, 681; source `patch_fade.rs`. A Fade or Reset
 - A live level stays where its Fade left it until: a **Reset aimed at the patch** (`reset_patch`: every live level back to saved at once, frames 0; a Fade still running on it lets go; nothing stops; the Reset is instant, like a cue-target Reset), **Reset All** (`reset_patches`), an **edit of that level's saved value** (`follow_patch_edits`: the edit takes it over, as a cue-level edit does; other live levels stay), or the **patch removed** (its live levels go).
 - Problems: no patch `no_target`; the patch missing `patch_missing { patch }`; a Fade with nothing in `patch_levels` `nothing_to_fade`; a Fade on a patch whose device is unavailable `device_unavailable` (the Reset is never broken by its device). The cue target's problems are not looked at while aimed at a patch. A Target cue cannot retarget a patch-aimed cue.
 
+### Playback rate (AUD-13)
+- A Fade whose own target is an Audio cue and whose `rate.on` is set moves that cue's rate as one more level of the run: `LevelParam::Rate`, its value the rate (not a gain: `LevelParam::is_gain` is false, so live levels, revert and `regive_levels` leave it alone).
+  - It starts from `Given::rate`, the rate the run plays at (from `CueKind::playback_rate`, set when the run starts and moved by each Rate ramp), and goes to `rate.to` in either mode (a rate is never relative, Q1354).
+  - Ownership, takeover, pause, stop and stop-target-when-done are the levels' own code. No de-zipper: the binary glides it along the stream. A Group's Fade and a Fade of a Video cue move no rate (Q1355).
+- `broken.rs`: a Fade whose only ticked thing is its rate is not `NothingToFade` when its target is an Audio cue or missing.
+
 ### Picture values (VID-05)
 - A Fade whose own target is a Video cue also moves the picture values its `geometry` ticks (opacity, position x and y, scale x and y; `FadeGeometry::targets`; and its turn, `FadeGeometry::turn_target`), as levels of the run: `LevelParam::Picture(PictureParam)`, one `Level` each in `Run::levels`, one `Ramp` action each (`gain` is the value).
   - The turn is the `Picture(Rotation)` level, its angle from 0 to the turn's degrees, with its `Turn` (base and axis) in `Level::turn`, sent as `Action::Picture { turn }` (skill `video`, Fade cues on pictures); a takeover begins a new turn from the orientation the old one has on `S`.

@@ -752,6 +752,10 @@
                 "device_output_db": [
                   -2.0
                 ]
+              },
+              "rate": {
+                "on": true,
+                "to": 2.0
               }
             }
           },

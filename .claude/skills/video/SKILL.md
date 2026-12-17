@@ -12,7 +12,7 @@ Design: decode and drawing live in a third process, the stage host; macOS decode
 Built so far: stages with regions, output routes and their per-machine display and alignment guides, the stage host with black output windows, its supervision by the engine, the test card read back in tests, and the Video cue's model, file format, commands and problems (`CueKind::Video { media, stage, duration, geometry, timing, sound }`; skills `cue-engine` (its kinds reference) and `edit-commands`).
 
 Probing Video cues' files and playing their pictures on stages in step with the engine's clock are built (below), and the app's Video cue (toolbar, drops, I/O tab; skill `mac-app`). Geometry is built (below), time and loops (below) and the sound of a movie's audio track through the mixer (below; the app's Levels tab, sound-format line, track and patch pop-ups: skill `mac-app`). Fade cues on pictures are built (below).
-HAP, HAP Alpha and HAP Q movies play (below). Monitor windows are built (below). Not built: HAP's other flavours (HAP Q Alpha and the rest), effects and blend modes, and fading the rate.
+HAP, HAP Alpha and HAP Q movies play (below). Monitor windows are built (below). Not built: HAP's other flavours (HAP Q Alpha and the rest), effects and blend modes, and a Fade cue fading a Video cue's rate (an Audio cue's fades).
 
 ## Text cues (CT-05)
 - A Text cue (`CueKind::Text { stage, geometry, style }`, `core/video_text.rs`) is a picture the stage host draws from text: `load` carries `text` (`TextPicture`) with an empty `file`, the host renders it with AppKit's string drawing into its own bitmap (`platform/mac/text.rs`, `Picture::drawn`) and from then it is a still: geometry, ramps, fades, stop and unload are the Video cue's.
