@@ -31,7 +31,7 @@ mod probe;
 mod refresh;
 mod stage_view;
 #[cfg(feature = "test-support")]
-mod testmedia;
+pub mod testmedia;
 mod text;
 
 use std::cell::RefCell;
@@ -53,17 +53,21 @@ use objc2_core_graphics::{
     CGMainDisplayID,
 };
 use objc2_foundation::{NSNumber, NSPoint, NSRect, NSString};
-use objc2_metal::{MTLCommandBuffer, MTLDevice, MTLDrawable, MTLPixelFormat};
+use objc2_metal::{MTLCommandBuffer, MTLDrawable, MTLPixelFormat};
 use objc2_quartz_core::{CAMetalDrawable, CAMetalLayer};
 use openlab_core::stage_link::{Display, FromStage, LinkLevel, ToStage};
 
 use self::displays::Found;
-use self::gpu::Gpu;
+pub use self::gpu::Gpu;
 use crate::host::{
     Flow, Guide, Host, Layer, MonitorEvent, MonitorKey, MonitorOpen, PictureEvent, Platform,
     Presented, Refresh, write_all,
 };
 use crate::monitor_layout::Frame;
+#[cfg(feature = "test-support")]
+use crate::platform::offscreen::{Offscreen, menu_bar_marked, offscreen_options, virtual_displays};
+use crate::platform::pacing::{FRAME_EVERY, frame_due};
+use crate::platform::pictures::{self, Drawable};
 use openlab_core::stage_link::{Line, read_line};
 
 pub fn run(args: Vec<String>) -> ExitCode {
@@ -104,7 +108,7 @@ pub fn run(args: Vec<String>) -> ExitCode {
                 (Some(displays), Some(mut options)) => {
                     options.menu_bar = options.menu_bar.or(starred);
                     if options.hand_clock {
-                        media::fault::use_hand_clock();
+                        pictures::fault::use_hand_clock();
                     }
                     offscreen(displays, options)
                 }
@@ -115,21 +119,37 @@ pub fn run(args: Vec<String>) -> ExitCode {
     }
 }
 
+/// A Video or Text cue's picture.
+type Picture = pictures::Picture<gpu::Device>;
+
+#[cfg(test)]
+pub use gpu::{Device, Texture};
+#[cfg(test)]
+pub use media::Movie as Reads;
+#[cfg(test)]
+pub use {
+    label::label,
+    text::{missing_fonts, render},
+};
+/// The kind of test movie the shared tests play.
+#[cfg(test)]
+pub const MOVIE_KIND: &str = "h264";
+
 /// The Mac platform: the GPU, and the output windows (none when offscreen).
 pub struct Mac {
     gpu: Result<Gpu, String>,
     windows: Option<Windows>,
     /// Video cues' pictures, by the engine's id.
-    media: HashMap<u64, media::Picture>,
+    media: HashMap<u64, Picture>,
     /// What became of pictures that failed while drawn, not yet reported.
     failed: Vec<PictureEvent>,
     /// Test support: the limits on the open and frames of a file a fault switch names
     /// (`limits_of`).
     #[cfg(feature = "test-support")]
-    fault_limits: media::Limits,
+    fault_limits: pictures::Limits,
     /// Test support: the limits on every other file's open and frames (`limits_of`).
     #[cfg(feature = "test-support")]
-    good_limits: media::Limits,
+    good_limits: pictures::Limits,
     /// The displays last read, with their CoreGraphics ids.
     found: Vec<Found>,
     /// The display whose window stands back under the app's windows (`Platform::stand_back`).
@@ -251,18 +271,18 @@ impl Platform for Mac {
         let Some(drawable) = w.layer.nextDrawable() else {
             return Ok(Presented::Skipped);
         };
-        let device = gpu.device_owned();
+        let device = gpu.device().clone();
         let (media, failed) = (&mut self.media, &mut self.failed);
         let mut drawn = Vec::new();
         let cb = gpu.draw(&drawable.texture(), layers, guides, overlay, &mut |c| {
             drawn.push(c.picture);
             // Shown at the next refresh: the frame due then.
-            let ahead = media::FRAME_AHEAD;
+            let ahead = pictures::FRAME_AHEAD;
             frame_of(&device, media, failed, c, ahead, false)
         })?;
         for picture in drawn {
             if let Some(p) = self.media.get_mut(&picture) {
-                p.drawn_with(&cb);
+                p.drawn_with(cb.clone());
             }
         }
         let d: &ProtocolObject<dyn MTLDrawable> = ProtocolObject::from_ref(&*drawable);
@@ -283,21 +303,13 @@ impl Platform for Mac {
 
     #[cfg(feature = "test-support")]
     fn advance_media_clock(&mut self, ms: u64) {
-        media::fault::advance(ms);
+        pictures::fault::advance(ms);
     }
 
     fn display_clock(&mut self, display: &str) -> Refresh {
         #[cfg(feature = "test-support")]
         if let Some(v) = &self.virtual_displays {
-            let fps = v.iter().find(|d| d.id == display).map_or(0, |d| d.fps);
-            return match self.hand_refreshes {
-                None => Refresh::Engine,
-                Some(_) if fps == 0 => Refresh::None,
-                Some(n) => Refresh::At {
-                    time: n as f64 / f64::from(fps),
-                    lead: 0.0,
-                },
-            };
+            return super::offscreen::display_clock(v, display, self.hand_refreshes);
         }
         match self.found.iter().find(|f| f.display.id == display) {
             Some(f) => self.clocks.read(display, f.cg),
@@ -339,7 +351,7 @@ impl Platform for Mac {
         points: &[[f32; 2]],
     ) -> Result<Vec<[u8; 4]>, String> {
         let gpu = self.gpu.as_mut().map_err(|e| e.clone())?;
-        let device = gpu.device_owned();
+        let device = gpu.device().clone();
         let (media, failed) = (&mut self.media, &mut self.failed);
         // Offscreen, a probe shows the frame at the clock exactly: it waits (within the
         // limits) for each picture's decode thread. Never on real displays.
@@ -371,7 +383,7 @@ impl Platform for Mac {
         offset: f64,
     ) -> Result<(), String> {
         self.gpu.as_ref().map_err(|e| e.clone())?;
-        let source = media::Picture::open(file, still, offset, self.limits_of(file))?;
+        let source = Picture::open::<media::Movie>(file, still, offset, self.limits_of(file))?;
         self.media.insert(picture, source);
         Ok(())
     }
@@ -383,8 +395,7 @@ impl Platform for Mac {
     ) -> Result<(), String> {
         self.gpu.as_ref().map_err(|e| e.clone())?;
         let (size, pixels) = text::render(spec)?;
-        self.media
-            .insert(picture, media::Picture::drawn(size, pixels));
+        self.media.insert(picture, Picture::drawn(size, pixels));
         Ok(())
     }
 
@@ -398,25 +409,13 @@ impl Platform for Mac {
 
     fn take_picture_events(&mut self) -> Vec<PictureEvent> {
         let mut events = std::mem::take(&mut self.failed);
-        let mut gone = Vec::new();
-        for (id, picture) in &mut self.media {
-            // Before a failure it may have led to: said even when the picture then goes.
-            if let Some(why) = picture.take_reopened() {
-                events.push(PictureEvent::Reopened(*id, why));
-            }
-            match picture.poll() {
-                Some(media::Polled::Opened) => events.push(PictureEvent::Opened(*id)),
-                Some(media::Polled::Failed(why)) => {
-                    gone.push(*id);
-                    events.push(PictureEvent::Failed(*id, why));
-                }
-                None => {}
-            }
-        }
-        // Let go: its decode thread ends (or, stuck, is left to end by itself).
-        for id in gone {
-            self.media.remove(&id);
-        }
+        // One that is over is let go: its decode thread ends (or, stuck, is left to end by
+        // itself).
+        self.media.retain(|id, picture| {
+            let (became, over) = picture.events(*id);
+            events.extend(became);
+            !over
+        });
         events
     }
 
@@ -459,7 +458,7 @@ impl Platform for Mac {
         let Some(drawable) = m.layer().nextDrawable() else {
             return Ok(());
         };
-        let device = gpu.device_owned();
+        let device = gpu.device().clone();
         let (media, failed) = (&mut self.media, &mut self.failed);
         let mut drawn = Vec::new();
         let cb = gpu.draw(
@@ -470,12 +469,12 @@ impl Platform for Mac {
             &mut |c| {
                 drawn.push(c.picture);
                 // The frame the displays show at the next refresh.
-                frame_of(&device, media, failed, c, media::FRAME_AHEAD, false)
+                frame_of(&device, media, failed, c, pictures::FRAME_AHEAD, false)
             },
         )?;
         for picture in drawn {
             if let Some(p) = self.media.get_mut(&picture) {
-                p.drawn_with(&cb);
+                p.drawn_with(cb.clone());
             }
         }
         m.drawn_with(&cb);
@@ -513,18 +512,7 @@ impl Platform for Mac {
     fn screen_areas(&self) -> Vec<Frame> {
         #[cfg(feature = "test-support")]
         if let Some(virtuals) = &self.virtual_displays {
-            // Side by side from the origin, the first one the main.
-            let mut x = 0i32;
-            return virtuals
-                .iter()
-                .map(|d| {
-                    let w = i32::try_from(d.width).unwrap_or(i32::MAX);
-                    let h = i32::try_from(d.height).unwrap_or(i32::MAX);
-                    let at = x;
-                    x = x.saturating_add(w);
-                    [at, 0, w, h]
-                })
-                .collect();
+            return super::offscreen::screen_areas(virtuals);
         }
         let Some(windows) = &self.windows else {
             return Vec::new();
@@ -625,8 +613,8 @@ impl Mac {
     /// fails quickly, and longer for every other file, so a good file is never failed by a slow
     /// machine (a CI virtual machine whose media framework stalls for seconds).
     #[cfg(feature = "test-support")]
-    fn limits_of(&self, file: &str) -> media::Limits {
-        if media::fault::named(file) {
+    fn limits_of(&self, file: &str) -> pictures::Limits {
+        if pictures::fault::named(file) {
             self.fault_limits
         } else {
             self.good_limits
@@ -635,8 +623,8 @@ impl Mac {
 
     /// The limits on a file's open and frames: the shipped ones.
     #[cfg(not(feature = "test-support"))]
-    fn limits_of(&self, _file: &str) -> media::Limits {
-        media::LIMITS
+    fn limits_of(&self, _file: &str) -> pictures::Limits {
+        pictures::LIMITS
     }
 }
 
@@ -645,30 +633,19 @@ impl Mac {
 /// ready; a failure is noted in `failed` (the host reports it and drops the picture) and
 /// nothing is drawn for it. With `wait`, waits for the frame (offscreen probes).
 fn frame_of(
-    device: &ProtocolObject<dyn MTLDevice>,
-    media: &mut HashMap<u64, media::Picture>,
+    device: &gpu::Device,
+    media: &mut HashMap<u64, Picture>,
     failed: &mut Vec<PictureEvent>,
     cue: &crate::host::CuePicture,
     ahead: f64,
     wait: bool,
-) -> Option<(gpu::Texture, (u32, u32), gpu::Colour)> {
+) -> Option<Drawable<gpu::Texture>> {
     let source = media.get_mut(&cue.picture)?;
-    // Already where it is when shown: nothing more ahead.
-    let ahead = if cue.at_refresh { 0.0 } else { ahead };
-    match source.frame(
-        device,
-        cue.position_after(ahead),
-        cue.pass_after(ahead),
-        cue.upcoming(),
-        wait,
-    ) {
+    match source.drawn_for(device, cue, ahead, wait) {
         Ok(frame) => frame,
-        Err(why) => {
-            if let Some(note) = source.take_reopened() {
-                failed.push(PictureEvent::Reopened(cue.picture, note));
-            }
+        Err(events) => {
             media.remove(&cue.picture);
-            failed.push(PictureEvent::Failed(cue.picture, why));
+            failed.extend(events);
             None
         }
     }
@@ -803,8 +780,8 @@ fn presented_on_main(mtm: MainThreadMarker) -> Option<Presentation> {
         }),
         media: HashMap::new(),
         failed: Vec::new(),
-        fault_limits: media::LIMITS,
-        good_limits: media::LIMITS,
+        fault_limits: pictures::LIMITS,
+        good_limits: pictures::LIMITS,
         found: Vec::new(),
         standing_back: None,
         clocks: refresh::DisplayClocks::default(),
@@ -1114,9 +1091,9 @@ fn windowed() -> ExitCode {
         media: HashMap::new(),
         failed: Vec::new(),
         #[cfg(feature = "test-support")]
-        fault_limits: media::LIMITS,
+        fault_limits: pictures::LIMITS,
         #[cfg(feature = "test-support")]
-        good_limits: media::LIMITS,
+        good_limits: pictures::LIMITS,
         found: Vec::new(),
         standing_back: None,
         // The display whose refreshes draw the frames asks for each.
@@ -1183,14 +1160,6 @@ fn read_engine() {
 #[cfg(feature = "test-support")]
 const SLOW_PROBE: std::time::Duration = std::time::Duration::from_secs(1);
 
-/// How often playing pictures are drawn again when no display's refreshes draw them.
-const FRAME_EVERY: std::time::Duration = std::time::Duration::from_millis(16);
-
-/// How long without a frame asked by a display's refresh before the timer draws again while a
-/// display drives the frames (its display asleep or gone: the picture plays on until its pace
-/// is lost).
-const REFRESH_GRACE: std::time::Duration = std::time::Duration::from_millis(50);
-
 /// One redraw queued on the main thread at a time.
 static REDRAW_QUEUED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -1243,14 +1212,6 @@ fn frame_on_main() {
         }
     });
     send(out);
-}
-
-/// Whether a frame queued now (`by_refresh`: by a display's refresh, else by the timer) is
-/// drawn: while a display's refreshes drive the frames (`driving`) and one asked for a frame
-/// within [`REFRESH_GRACE`] (the last `since_refresh` ago), only theirs are, so the cadence is
-/// the display's; otherwise the timer's.
-fn frame_due(by_refresh: bool, driving: bool, since_refresh: Option<std::time::Duration>) -> bool {
-    by_refresh || !driving || since_refresh.is_none_or(|t| t >= REFRESH_GRACE)
 }
 
 /// Lines read and not yet handled on the main thread.
@@ -1335,138 +1296,6 @@ fn read_displays_again() {
     send(out);
 }
 
-/// Test support: `ID:WxH,ID:WxH...` displays drawn offscreen, no windows, each refreshing 60
-/// times a second or as `@FPS` after its size says (`V1:1920x1080@50`; 0: no refresh rate).
-#[cfg(feature = "test-support")]
-fn virtual_displays(list: &str) -> Option<Vec<Display>> {
-    list.split(',')
-        .map(|item| {
-            let (id, size) = item.split_once(':')?;
-            let (size, fps) = match size.split_once('@') {
-                Some((size, fps)) => (
-                    size,
-                    fps.parse()
-                        .ok()
-                        .filter(|f| *f <= openlab_core::stage_link::MAX_DISPLAY_FPS)?,
-                ),
-                None => (size, 60),
-            };
-            let (w, h) = size.split_once('x')?;
-            Some(Display {
-                id: id.to_owned(),
-                name: format!("Virtual {id}"),
-                width: w.parse().ok()?,
-                height: h.parse().ok()?,
-                fps,
-                main: false,
-            })
-        })
-        .collect()
-}
-
-/// Test support: a `--virtual-displays` list with a `*` after one display's size (`V2:1280x720*`)
-/// names that display as the one with the menu bar (as `--menu-bar-display` does): the list
-/// without the mark, and the display marked.
-#[cfg(feature = "test-support")]
-fn menu_bar_marked(list: &str) -> (String, Option<String>) {
-    let mut marked = None;
-    let items: Vec<&str> = list
-        .split(',')
-        .map(|item| match item.strip_suffix('*') {
-            Some(plain) => {
-                marked = plain.split_once(':').map(|(id, _)| id.to_owned());
-                plain
-            }
-            None => item,
-        })
-        .collect();
-    (items.join(","), marked)
-}
-
-/// Test support: `OPEN_MS,FRAME_MS`, the limits on a picture's open and frames, each at most
-/// an hour (so a deadline counted from now never overflows).
-#[cfg(feature = "test-support")]
-fn media_limits(text: &str) -> Option<media::Limits> {
-    const MOST_MS: u64 = 3_600_000;
-    let ms = |t: &str| t.parse::<u64>().ok().filter(|ms| *ms <= MOST_MS);
-    let (open, frame) = text.split_once(',')?;
-    Some(media::Limits {
-        open: std::time::Duration::from_millis(ms(open)?),
-        frame: std::time::Duration::from_millis(ms(frame)?),
-    })
-}
-
-/// Test support: what follows `--virtual-displays LIST`, in any order, each at most once.
-#[cfg(feature = "test-support")]
-#[derive(Debug)]
-struct Offscreen {
-    /// `--media-limits OPEN_MS,FRAME_MS`: the limits on a file a fault switch names.
-    fault_limits: media::Limits,
-    /// `--good-media-limits OPEN_MS,FRAME_MS`: the limits on every other file.
-    good_limits: media::Limits,
-    /// `--media-clock-by-hand`: the limits run on a media clock only the test moves.
-    hand_clock: bool,
-    /// `--display-clock-by-hand`: the virtual displays refresh only when the test says.
-    display_clock: bool,
-    /// `--menu-bar-display ID`: the virtual display that stands for the one with the menu bar.
-    menu_bar: Option<String>,
-    /// `--engine-silence-ms MS`: how long the engine may be silent (shipped `ENGINE_SILENCE`).
-    engine_silence: Option<std::time::Duration>,
-}
-
-/// Test support: the offscreen options, or `None` for anything unknown, malformed or repeated.
-/// Without an option its shipped value stays.
-#[cfg(feature = "test-support")]
-fn offscreen_options(mut args: &[String]) -> Option<Offscreen> {
-    let (mut fault, mut good, mut hand_clock, mut display_clock) = (None, None, false, false);
-    let (mut menu_bar, mut engine_silence) = (None, None);
-    loop {
-        args = match args {
-            [] => {
-                return Some(Offscreen {
-                    fault_limits: fault.unwrap_or(media::LIMITS),
-                    good_limits: good.unwrap_or(media::LIMITS),
-                    hand_clock,
-                    display_clock,
-                    menu_bar,
-                    engine_silence,
-                });
-            }
-            [flag, value, rest @ ..] if flag == "--menu-bar-display" && menu_bar.is_none() => {
-                menu_bar = Some(value.clone());
-                rest
-            }
-            [flag, value, rest @ ..]
-                if flag == "--engine-silence-ms" && engine_silence.is_none() =>
-            {
-                let ms: u64 = value
-                    .parse()
-                    .ok()
-                    .filter(|ms| (1..=3_600_000).contains(ms))?;
-                engine_silence = Some(std::time::Duration::from_millis(ms));
-                rest
-            }
-            [flag, value, rest @ ..] if flag == "--media-limits" && fault.is_none() => {
-                fault = Some(media_limits(value)?);
-                rest
-            }
-            [flag, value, rest @ ..] if flag == "--good-media-limits" && good.is_none() => {
-                good = Some(media_limits(value)?);
-                rest
-            }
-            [flag, rest @ ..] if flag == "--media-clock-by-hand" && !hand_clock => {
-                hand_clock = true;
-                rest
-            }
-            [flag, rest @ ..] if flag == "--display-clock-by-hand" && !display_clock => {
-                display_clock = true;
-                rest
-            }
-            _ => return None,
-        };
-    }
-}
-
 /// Test support: the host on the main thread with no windows, its stages drawn offscreen for
 /// probes. A `hang` stops answering but still ends with the engine's pipe.
 #[cfg(feature = "test-support")]
@@ -1501,51 +1330,6 @@ fn offscreen(displays: Vec<Display>, options: Offscreen) -> ExitCode {
 mod tests {
     use super::*;
 
-    /// While a display's refreshes drive the frames, the timer draws none, so the cadence is
-    /// the display's; once they stop asking (a display asleep or gone) the timer draws again
-    /// within the grace, so the picture never freezes; with no driving display, the timer's.
-    #[test]
-    fn a_driving_displays_refreshes_draw_the_frames_and_the_timer_only_once_they_stop() {
-        let ms = |ms| Some(std::time::Duration::from_millis(ms));
-        assert!(frame_due(true, true, ms(0)));
-        assert!(!frame_due(false, true, ms(16)));
-        assert!(!frame_due(false, true, ms(49)));
-        assert!(frame_due(false, true, ms(50)));
-        assert!(frame_due(false, true, None));
-        assert!(frame_due(false, false, ms(1)));
-    }
-
-    #[test]
-    fn a_virtual_display_marked_with_a_star_has_the_menu_bar() {
-        assert_eq!(
-            menu_bar_marked("V1:1920x1080,V2:1280x720*"),
-            ("V1:1920x1080,V2:1280x720".to_owned(), Some("V2".to_owned()))
-        );
-        assert_eq!(menu_bar_marked("V1:64x36"), ("V1:64x36".to_owned(), None));
-    }
-
-    #[test]
-    fn virtual_displays_are_parsed_or_refused() {
-        let d = virtual_displays("A:1920x1080,B:640x480").unwrap();
-        assert_eq!(d.len(), 2);
-        assert_eq!((d[1].id.as_str(), d[1].width, d[1].height), ("B", 640, 480));
-        assert_eq!(d[1].fps, 60);
-        let d = virtual_displays("A:64x36@50,B:64x36@0").unwrap();
-        assert_eq!((d[0].fps, d[1].fps), (50, 0));
-        for bad in [
-            "",
-            "A",
-            "A:1920",
-            "A:x1080",
-            "A:1920x",
-            "A:64x36@",
-            "A:64x36@x",
-            "A:64x36@1001",
-        ] {
-            assert!(virtual_displays(bad).is_none(), "{bad}");
-        }
-    }
-
     /// A file a fault switch names gets the fault limits, every other file the good ones.
     #[test]
     fn fault_files_and_good_files_get_their_own_limits() {
@@ -1555,11 +1339,11 @@ mod tests {
             windows: None,
             media: HashMap::new(),
             failed: Vec::new(),
-            fault_limits: media::Limits {
+            fault_limits: pictures::Limits {
                 open: ms(1),
                 frame: ms(2),
             },
-            good_limits: media::Limits {
+            good_limits: pictures::Limits {
                 open: ms(3),
                 frame: ms(4),
             },
@@ -1575,45 +1359,5 @@ mod tests {
         assert_eq!((fault.open, fault.frame), (ms(1), ms(2)));
         let good = mac.limits_of("/shows/clip.mov");
         assert_eq!((good.open, good.frame), (ms(3), ms(4)));
-    }
-
-    fn options(args: &[&str]) -> Option<Offscreen> {
-        offscreen_options(&args.iter().map(|a| (*a).to_owned()).collect::<Vec<_>>())
-    }
-
-    #[test]
-    fn offscreen_options_are_parsed_in_any_order_or_refused() {
-        let none = options(&[]).unwrap();
-        assert_eq!(none.fault_limits.open, media::LIMITS.open);
-        assert_eq!(none.good_limits.frame, media::LIMITS.frame);
-        assert!(!none.hand_clock);
-        assert!(!none.display_clock);
-        let all = options(&[
-            "--good-media-limits",
-            "60000,30000",
-            "--media-clock-by-hand",
-            "--media-limits",
-            "400,500",
-            "--display-clock-by-hand",
-        ])
-        .unwrap();
-        assert_eq!(all.good_limits.open.as_millis(), 60_000);
-        assert_eq!(all.good_limits.frame.as_millis(), 30_000);
-        assert_eq!(all.fault_limits.open.as_millis(), 400);
-        assert_eq!(all.fault_limits.frame.as_millis(), 500);
-        assert!(all.hand_clock);
-        assert!(all.display_clock);
-        for bad in [
-            &["--media-limits"][..],
-            &["--media-limits", "400"],
-            &["--good-media-limits", "x,1"],
-            &["--good-media-limits", "3600001,1"],
-            &["--media-limits", "1,1", "--media-limits", "2,2"],
-            &["--media-clock-by-hand", "--media-clock-by-hand"],
-            &["--display-clock-by-hand", "--display-clock-by-hand"],
-            &["--other"],
-        ] {
-            assert!(options(bad).is_none(), "{bad:?}");
-        }
     }
 }

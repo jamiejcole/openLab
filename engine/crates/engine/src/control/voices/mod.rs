@@ -171,6 +171,9 @@ pub struct VoiceRec {
     /// The sample of the latest resume (a re-key).
     resumed_at: Option<SampleTime>,
     stream_failed: bool,
+    /// Its stream failed while it played and the file was asked to be probed again; the voice
+    /// plays out what the stream read, and its run fails at its end.
+    stream_probed: bool,
     /// The file its stream reads (the cue's file when the record was made, which a relink
     /// since does not change): probed again when the stream fails.
     media: Option<String>,
@@ -381,6 +384,9 @@ pub const MOVE_RETRY: f64 = SEEK_PRIME_WAIT;
 
 /// The notice code of a cue whose voice ran out of audio from the disk.
 pub const UNDERRUN: &str = "underrun";
+/// Code of the notice of a voice that ended as asked (stopped, or at its out point) after its
+/// stream failed and before the damage played: the cue did not break, so the operator is told.
+pub const STREAM_FAILED_AHEAD: &str = "stream_failed_ahead";
 /// Its English text (the same every time, so a client counts the repeats as one entry).
 pub const UNDERRUN_TEXT: &str = "the disk could not keep up with a cue; it plays late from here";
 
@@ -1115,6 +1121,7 @@ fn rec(cue: CueId, run: RunId, preview: bool) -> VoiceRec {
         paused_frames: 0,
         resumed_at: None,
         stream_failed: false,
+        stream_probed: false,
         media: None,
         source: None,
         keeps_plan: false,
@@ -2191,5 +2198,122 @@ mod tests {
         );
         assert_eq!(fx.notices.len(), 1);
         assert_eq!(fx.notices[0].0, "audio_fault");
+    }
+
+    /// A stream whose open failed (its file is not there).
+    fn failed_stream() -> StreamHandle {
+        let mut d = openlab_audio::DiskStreamer::new(openlab_audio::StreamerConfig::new(48_000))
+            .expect("a streamer");
+        let p = d
+            .prepare(openlab_audio::StreamRequest {
+                media: openlab_audio::Media::Path("/nonexistent/openlab-voices.wav".into()),
+                info: openlab_audio::MediaInfo {
+                    channels: 1,
+                    sample_rate: 48_000,
+                    frames: 100,
+                    duration: std::time::Duration::from_millis(2),
+                },
+                seeking: openlab_audio::Seeking::Direct,
+                speed: openlab_audio::Speed::ONE,
+                slices: vec![Slice {
+                    index: 0,
+                    start: 0,
+                    frames: 100,
+                    plays: Plays::Times(1),
+                }],
+            })
+            .expect("a prepared stream");
+        let waited = p.handle.wait_primed(std::time::Duration::from_secs(10));
+        assert!(waited.is_err(), "{waited:?}");
+        p.handle
+    }
+
+    /// A voice whose stream failed and that ran dry under its old id, while the resume that
+    /// re-keyed it was on its way: its run fails, told with the fresh run after the resume,
+    /// rather than ending.
+    #[test]
+    fn a_failed_stream_voice_ending_under_its_old_id_fails_its_run() {
+        let cue = CueId(uuid::Uuid::from_u128(1));
+        let mut v = Voices::new();
+        let mut r = rec(cue, RunId(8), false);
+        r.stream = Some(failed_stream());
+        r.resumed_at = Some(300);
+        r.media = Some("a.wav".to_owned());
+        v.insert(VoiceId(2), r);
+        v.aliases.insert(VoiceId(1), (VoiceId(2), RunId(7)));
+        let mut fx = Effects::default();
+        v.finished(
+            VoiceId(1),
+            200,
+            FinishReason::EndOfStream,
+            &|_, _| true,
+            &mut fx,
+        );
+        assert!(fx.feedback.is_empty(), "{:?}", fx.feedback);
+        assert!(
+            matches!(
+                fx.deferred.as_slice(),
+                [(
+                    300,
+                    Input::ActionFailed {
+                        run: RunId(8),
+                        reason: BrokenReason::StreamFailed,
+                        ..
+                    }
+                )]
+            ),
+            "{:?}",
+            fx.deferred
+        );
+        assert_eq!(fx.reprobe, vec!["a.wav".to_owned()]);
+        assert!(fx.notices.is_empty(), "the cue breaks: {:?}", fx.notices);
+    }
+
+    /// A voice stopped after its stream failed and before the damage played: its run ends as
+    /// stopped, so the operator is told with a notice naming the file, and the file is probed
+    /// again (once: not when the poll asked already).
+    #[test]
+    fn a_voice_stopped_after_its_stream_failed_is_told_and_probed_once() {
+        let cue = CueId(uuid::Uuid::from_u128(1));
+        for probed in [false, true] {
+            let mut v = Voices::new();
+            let mut r = rec(cue, RunId(8), false);
+            r.stream = Some(failed_stream());
+            r.media = Some("a.wav".to_owned());
+            r.stream_probed = probed;
+            v.insert(VoiceId(2), r);
+            let mut fx = Effects::default();
+            v.finished(
+                VoiceId(2),
+                200,
+                FinishReason::Stopped,
+                &|_, _| true,
+                &mut fx,
+            );
+            assert!(
+                matches!(
+                    fx.feedback.as_slice(),
+                    [Input::ActionEnded {
+                        run: RunId(8),
+                        at: 200,
+                        ..
+                    }]
+                ),
+                "{:?}",
+                fx.feedback
+            );
+            assert!(
+                matches!(fx.notices.as_slice(),
+                    [(STREAM_FAILED_AHEAD, m, Some(c))] if m.contains("a.wav") && *c == cue),
+                "{:?}",
+                fx.notices
+            );
+            let want = if probed {
+                vec![]
+            } else {
+                vec!["a.wav".to_owned()]
+            };
+            assert_eq!(fx.reprobe, want, "probed by the poll: {probed}");
+        }
     }
 }

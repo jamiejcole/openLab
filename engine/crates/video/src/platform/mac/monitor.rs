@@ -39,16 +39,8 @@ use super::gpu::Gpu;
 use crate::host::MonitorOpen;
 #[cfg(feature = "test-support")]
 use crate::monitor_layout::Frame;
+use crate::monitor_layout::{LEAST_SIDE, opening_size, pixels};
 
-/// The longer side of a new monitor window's content, in points: the stage's shape at this
-/// size, so it opens with no black bars.
-const OPENING_SIDE: f64 = 640.0;
-/// The least a monitor window's content may be made, in points, and the least side a new one
-/// opens with (a very wide stage still opens tall enough to see).
-const LEAST_SIDE: f64 = 90.0;
-/// The most pixels a side of a monitor's drawing has: a window stretched over a large display
-/// is drawn at this and scaled up, so a monitor never costs the GPU more than a display does.
-const MOST_PIXELS: f64 = 4096.0;
 /// How far each further monitor window opens from the last, so they do not hide each other.
 const CASCADE: f64 = 24.0;
 
@@ -60,33 +52,6 @@ pub fn style() -> NSWindowStyleMask {
         | NSWindowStyleMask::Resizable
         | NSWindowStyleMask::Miniaturizable
         | NSWindowStyleMask::NonactivatingPanel
-}
-
-/// A new monitor window's content size, in points: the stage's shape with its longer side
-/// [`OPENING_SIDE`], neither side under [`LEAST_SIDE`].
-pub fn opening_size((w, h): (u32, u32)) -> (f64, f64) {
-    let (w, h) = (f64::from(w.max(1)), f64::from(h.max(1)));
-    let scale = OPENING_SIDE / w.max(h);
-    ((w * scale).max(LEAST_SIDE), (h * scale).max(LEAST_SIDE))
-}
-
-/// A drawing size in pixels for content of `points` at `scale` pixels a point: at least 1,
-/// at most [`MOST_PIXELS`] a side.
-pub fn pixels((w, h): (f64, f64), scale: f64) -> (f64, f64) {
-    let scale = if scale.is_finite() && scale > 0.0 {
-        scale
-    } else {
-        1.0
-    };
-    let side = |v: f64| {
-        let p = (v * scale).round();
-        if p.is_finite() {
-            p.clamp(1.0, MOST_PIXELS)
-        } else {
-            1.0
-        }
-    };
-    (side(w), side(h))
 }
 
 define_class!(
@@ -224,7 +189,7 @@ fn panel_parts(
     window.setBecomesKeyOnlyIfNeeded(true);
     window.setHidesOnDeactivate(false);
     window.setFloatingPanel(false);
-    window.setContentMinSize(NSSize::new(LEAST_SIDE, LEAST_SIDE));
+    window.setContentMinSize(NSSize::new(f64::from(LEAST_SIDE), f64::from(LEAST_SIDE)));
     window.setBackgroundColor(Some(&NSColor::blackColor()));
     let target = CloneTarget::new(mtm);
     let (float_box, clone) = add_title_bar_controls(mtm, &window, &target);
@@ -461,28 +426,5 @@ impl Monitor {
         if self.window.title() != title {
             self.window.setTitle(&title);
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_monitor_opens_at_its_stages_shape() {
-        assert_eq!(opening_size((1920, 1080)), (640.0, 360.0));
-        assert_eq!(opening_size((1080, 1920)), (360.0, 640.0));
-        assert_eq!(opening_size((1000, 1000)), (640.0, 640.0));
-        // A panorama still opens tall enough to see.
-        assert_eq!(opening_size((16384, 16)), (640.0, LEAST_SIDE));
-        assert_eq!(opening_size((0, 0)), (640.0, 640.0));
-    }
-
-    #[test]
-    fn a_monitor_draws_at_most_its_pixel_limit() {
-        assert_eq!(pixels((640.0, 360.0), 2.0), (1280.0, 720.0));
-        assert_eq!(pixels((5000.0, 100.0), 2.0), (MOST_PIXELS, 200.0));
-        assert_eq!(pixels((0.0, 0.0), 1.0), (1.0, 1.0));
-        assert_eq!(pixels((f64::NAN, 10.0), f64::NAN), (1.0, 10.0));
     }
 }

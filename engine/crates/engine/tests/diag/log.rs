@@ -197,7 +197,7 @@ fn a_cue_that_fails_is_logged_as_an_error_with_its_reason() {
     // No prime, so the stream is opened at the GO, after the file changed.
     c.prime_cues = 0;
     let mut s = show_with(ws, c);
-    std::fs::write(&path, std::fs::read(wav(&dc(1500, 0.5))).unwrap()).unwrap();
+    changed_rate(&path);
     go(&mut s);
     s.run(1500);
     assert_eq!(s.control().engine().state(id(1)), CueState::Broken);

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-// The stage host draws with Metal on macOS only; elsewhere it has no video output (its own
-// unit tests cover that).
-#![cfg(target_os = "macos")]
+// The stage host draws on macOS and Windows; elsewhere it has no video output (its own unit
+// tests cover that).
+#![cfg(any(target_os = "macos", windows))]
 
 //! Stages on the real engine (VID-01, VID-02, VID-12): the engine's control loop on the offline
 //! driver runs the real stage host (`openlab-stage`, test-support build) offscreen on virtual
@@ -27,6 +27,7 @@ use openlab_core::{
 use openlab_engine::control::ControlConfig;
 use openlab_engine::control::offline::OfflineShow;
 use openlab_engine::stage::{BACKLOG_LINES, StageHostConfig, WriterGate};
+use show::process::{alive, child_named, kill, shell};
 use show::*;
 use uuid::Uuid;
 
@@ -480,11 +481,7 @@ fn a_killed_stage_host_is_replaced_and_the_sound_plays_on() {
     s.transport(TransportAction::Go { list: list_id() });
     s.run(BLOCK * 20);
     let first = s.control().stage_host_pid().expect("a running stage host");
-    let killed = std::process::Command::new("kill")
-        .args(["-9", &first.to_string()])
-        .status()
-        .unwrap();
-    assert!(killed.success());
+    kill(first);
     let before = s.channel(0).len();
     // Sound goes on while the engine notices and replaces the stage host.
     assert!(s.wait_for(|c| c.stage_host_pid().is_some_and(|p| p != first)));
@@ -728,11 +725,7 @@ fn set_stand_back_reaches_the_stage_host_and_a_relaunched_one() {
     };
     assert!(said(&mut s, "stands back for the app's question"));
     let first = s.control().stage_host_pid().expect("a stage host runs");
-    let killed = std::process::Command::new("kill")
-        .args(["-9", &first.to_string()])
-        .status()
-        .unwrap();
-    assert!(killed.success());
+    kill(first);
     assert!(s.wait_for(|c| c.stage_host_pid().is_some_and(|p| p != first)));
     s.settle_stages();
     assert!(
@@ -832,11 +825,7 @@ fn set_stand_back_waits_for_the_stage_host_when_nothing_changes_and_is_answered_
     assert_eq!(s.control().stand_back_answers_held(), 64);
     // Killed from outside before the answers' half-second limit (the supervisor's clock does
     // not move): the answers go as it stops.
-    let killed = std::process::Command::new("kill")
-        .args(["-9", &first.to_string()])
-        .status()
-        .unwrap();
-    assert!(killed.success());
+    kill(first);
     assert!(
         s.wait_for(|c| c.stage_host_pid().is_some_and(|p| p != first) && c.stages_settled()),
         "answered once the hung stage host was replaced"
@@ -1112,7 +1101,7 @@ fn a_stage_host_slow_to_start_is_not_killed_as_hung() {
     let script = format!("sleep 1; exec '{STAGE_HOST}' --virtual-displays V1:64x36");
     let hand = HandClock::new();
     let mut host = host_config(&["-c", &script]);
-    host.program = PathBuf::from("/bin/sh");
+    host.program = shell();
     // A ping's answer time the 6 s below goes past, so only hello's own limit spares it.
     host.answer_within = Duration::from_secs(5);
     host.max_restarts = 1;
@@ -1151,7 +1140,7 @@ fn the_stage_host_does_not_outlive_the_engine() {
 #[test]
 fn a_stage_host_sending_garbage_is_stopped_and_sound_plays_on() {
     let mut host = host_config(&["-c", "yes 'not a message'"]);
-    host.program = PathBuf::from("/bin/sh");
+    host.program = shell();
     host.max_restarts = 2;
     host.retry_after = Duration::from_secs(3600);
     let ws = with_stages(vec![tone_cue()], vec![stage(1)]);
@@ -1190,7 +1179,7 @@ fn a_stage_host_sending_garbage_is_stopped_and_sound_plays_on() {
 fn a_stage_host_logging_in_a_burst_is_rate_limited() {
     let script = r#"printf '{"type":"hello","version":LINK,"pid":1,"video":true}\n'; i=0; while [ $i -lt 500 ]; do printf '{"type":"log","level":"warn","message":"burst"}\n'; i=$((i+1)); done; cat > /dev/null"#.replace("LINK", &LINK_VERSION.to_string());
     let mut host = host_config(&["-c", &script]);
-    host.program = PathBuf::from("/bin/sh");
+    host.program = shell();
     let ws = with_stages(vec![], vec![stage(1)]);
     let mut c: ControlConfig = config(&ws);
     c.stage_host = Some(host);
@@ -1450,11 +1439,7 @@ fn show_mode_leaves_monitors_as_they_are_and_the_app_gone_takes_monitors_and_sta
     assert_eq!(probe(&mut s, 1), (Some(42), QUADRANTS.to_vec()));
     // A stage host relaunched while the app is gone keeps the stage down.
     let first = s.control().stage_host_pid().expect("a running stage host");
-    let killed = std::process::Command::new("kill")
-        .args(["-9", &first.to_string()])
-        .status()
-        .unwrap();
-    assert!(killed.success());
+    kill(first);
     assert!(s.wait_for(|c| c.stage_host_pid().is_some_and(|p| p != first)));
     s.settle_stages();
     assert_eq!(state(&mut s, 1), Some(RouteState::Hidden));
@@ -1662,7 +1647,7 @@ fn the_windowed_stage_host_exits_when_its_input_closes() {
     assert!(line.contains(r#""type":"hello""#), "{line}");
     let pid = child.id();
     drop(stdin);
-    // A counted wait (each check runs `kill -0`): one that does not exit fails, never hangs.
+    // A counted wait (each check runs a command): one that does not exit fails, never hangs.
     let status = (0..20_000).find_map(|_| {
         let done = child.try_wait().unwrap();
         if done.is_none() {
@@ -1693,7 +1678,8 @@ impl Drop for Reaped {
 /// refused when missing or older than the engine's sources (another crate's binary is not
 /// rebuilt for this crate's tests).
 fn test_engine() -> PathBuf {
-    let engine = std::path::Path::new(STAGE_HOST).with_file_name("openlab-engine");
+    let engine = std::path::Path::new(STAGE_HOST)
+        .with_file_name(format!("openlab-engine{}", std::env::consts::EXE_SUFFIX));
     let built = std::fs::metadata(&engine)
         .and_then(|m| m.modified())
         .unwrap_or_else(|_| {
@@ -1759,28 +1745,12 @@ fn a_killed_engine_leaves_no_stage_host_behind() {
             child_named(engine_pid, "openlab-stage")
         })
         .expect("the engine started no stage host");
-    let killed = Command::new("kill")
-        .args(["-9", &engine_pid.to_string()])
-        .status()
-        .unwrap();
-    assert!(killed.success());
+    kill(engine_pid);
     let _ = child.0.wait();
     assert!(
         gone_within(stage, 20_000),
         "stage host {stage} outlived its engine"
     );
-}
-
-/// The pid of a child of `parent` whose command is `name`, if there is one now.
-fn child_named(parent: u32, name: &str) -> Option<u32> {
-    let out = std::process::Command::new("pgrep")
-        .args(["-P", &parent.to_string(), name])
-        .output()
-        .ok()?;
-    String::from_utf8_lossy(&out.stdout)
-        .lines()
-        .next()
-        .and_then(|l| l.trim().parse().ok())
 }
 
 /// A stage host that sends a burst of state changes (under the kill threshold) and states for
@@ -1806,7 +1776,7 @@ printf '{{"type":"displays","displays":[{{"id":"END","name":"End","width":8,"hei
 cat > /dev/null"#
     );
     let mut host = host_config(&["-c", &script]);
-    host.program = PathBuf::from("/bin/sh");
+    host.program = shell();
     let ws = with_stages(vec![], vec![stage(1)]);
     let mut c: ControlConfig = config(&ws);
     c.stage_host = Some(host);
@@ -1860,7 +1830,7 @@ fn a_crash_after_a_long_healthy_run_is_relaunched_at_once() {
         c = count.display()
     );
     let mut host = host_config(&["-c", &script]);
-    host.program = PathBuf::from("/bin/sh");
+    host.program = shell();
     host.max_restarts = 5;
     host.restart_window = Duration::from_secs(60);
     host.retry_after = Duration::from_secs(3600);
@@ -1878,11 +1848,7 @@ fn a_crash_after_a_long_healthy_run_is_relaunched_at_once() {
     let first = s.control().stage_host_pid().unwrap();
     // Two minutes of healthy running, then it is killed.
     offset.store(120, Ordering::SeqCst);
-    let killed = std::process::Command::new("kill")
-        .args(["-9", &first.to_string()])
-        .status()
-        .unwrap();
-    assert!(killed.success());
+    kill(first);
     assert!(s.wait_for(|c| c.stage_host_pid().is_some_and(|p| p != first)));
 }
 
@@ -2006,7 +1972,7 @@ printf '{{"type":"displays","displays":[{{"id":"END","name":"End","width":8,"hei
 cat > /dev/null"#
     );
     let mut host = host_config(&["-c", &script]);
-    host.program = PathBuf::from("/bin/sh");
+    host.program = shell();
     let ws = with_stages(vec![], vec![stage(1)]);
     let mut c: ControlConfig = config(&ws);
     c.stage_host = Some(host);
@@ -2025,7 +1991,7 @@ cat > /dev/null"#
 #[test]
 fn a_silent_stage_host_is_killed_after_the_answer_time() {
     let mut host = host_config(&["-c", "cat > /dev/null"]);
-    host.program = PathBuf::from("/bin/sh");
+    host.program = shell();
     host.hello_within = Duration::from_millis(200);
     host.max_restarts = 1;
     host.retry_after = Duration::from_secs(3600);
@@ -2046,15 +2012,7 @@ fn a_silent_stage_host_is_killed_after_the_answer_time() {
     assert!(seen);
 }
 
-fn alive(pid: u32) -> bool {
-    std::process::Command::new("kill")
-        .args(["-0", &pid.to_string()])
-        .stderr(std::process::Stdio::null())
-        .status()
-        .is_ok_and(|s| s.success())
-}
-
-/// Whether `pid` is gone within `tries` checks (a hang guard: each check runs `kill -0`, so this
+/// Whether `pid` is gone within `tries` checks (a hang guard: each check runs a command, so this
 /// bounds the wait without reading a clock).
 fn gone_within(pid: u32, tries: usize) -> bool {
     (0..tries).any(|_| !alive(pid))
@@ -2067,12 +2025,14 @@ fn gone_within(pid: u32, tries: usize) -> bool {
 fn routine_clocks_never_get_a_busy_stage_host_stopped() {
     use openlab_core::stage_link::ToStage;
     use openlab_engine::stage::{StageEvent, StageHost};
-    // Answers hello, then never reads again.
+    // Answers hello, then never reads again. The shell itself waits, a second at a time, so
+    // the kill that stops it leaves nothing running: a long sleep it handed over to would outlive
+    // it on Windows, where killing a shell does not end what it started.
     let script =
-        r#"read line; echo '{"type":"hello","version":LINK,"pid":1,"video":true}'; exec sleep 600"#
+        r#"read line; echo '{"type":"hello","version":LINK,"pid":1,"video":true}'; while :; do sleep 1; done"#
             .replace("LINK", &LINK_VERSION.to_string());
     let mut config = host_config(&["-c", &script]);
-    config.program = PathBuf::from("/bin/sh");
+    config.program = shell();
     config.answer_within = Duration::from_secs(3600);
     config.max_restarts = 1;
     config.retry_after = Duration::from_secs(3600);

@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
-// The stage host reads video with AVFoundation on macOS only; elsewhere it says it has no video
-// (the engine's own tests cover that).
-#![cfg(target_os = "macos")]
+// The stage host reads video on macOS and Windows; elsewhere it says it has no video (the
+// engine's own tests cover that).
+#![cfg(any(target_os = "macos", windows))]
 
 //! Video cues (CT-03, VID-03) on the real engine with the real stage host: the first look at
 //! their files. Media is made at test time by the test-support stage host
-//! (`--make-test-media`: AVFoundation's encoders, ImageIO for stills), every frame the test card
+//! (`--make-test-media`: the system's encoders, openLab's own for HAP), every frame the test card
 //! for its own frame number. Nothing is checked in.
 
 #[path = "../../engine/tests/show/mod.rs"]
@@ -58,6 +58,8 @@ const PICTURE_PROBE_LIMIT: Duration = Duration::from_secs(120);
 const PROBE_WATCHDOG: Duration = Duration::from_secs(150);
 /// How long the stage host may take to make a test file or say which decoder a movie gets.
 const MEDIA_TOOL_LIMIT: Duration = Duration::from_secs(120);
+/// And how much longer it may take to make a movie for each of its frames.
+const MEDIA_TOOL_PER_FRAME: Duration = Duration::from_millis(5);
 /// The offline driver's waits: past a stage probe that waits for a picture's open and frame
 /// (90 s at most) and a probe process at its limit.
 const SETTLE: Duration = Duration::from_secs(180);
@@ -129,6 +131,11 @@ fn make(dir: &Path, name: &str, kind: &str, frames_fps: Option<(u16, u16)>) -> P
 /// The run's one copy of a test file, made on first use. Made one at a time, so tests running
 /// at once never encode together.
 fn fixture(kind: &str, frames_fps: Option<(u16, u16)>) -> PathBuf {
+    try_fixture(kind, frames_fps).unwrap_or_else(|why| panic!("{kind}: {why}"))
+}
+
+/// As [`fixture`], or why this machine cannot make it.
+fn try_fixture(kind: &str, frames_fps: Option<(u16, u16)>) -> Result<PathBuf, String> {
     static MADE: std::sync::OnceLock<std::sync::Mutex<(PathBuf, Vec<PathBuf>)>> =
         std::sync::OnceLock::new();
     let made = MADE.get_or_init(|| {
@@ -160,27 +167,31 @@ fn fixture(kind: &str, frames_fps: Option<(u16, u16)>) -> PathBuf {
     };
     let path = made.0.join(name);
     if made.1.contains(&path) {
-        return path;
+        return Ok(path);
     }
     let mut command = Command::new(STAGE_HOST);
     command.arg("--make-test-media").arg(kind).arg(&path);
     if let Some((frames, fps)) = frames_fps {
         command.arg(frames.to_string()).arg(fps.to_string());
     }
-    let out = spin::output_within(&mut command, MEDIA_TOOL_LIMIT);
-    assert!(
-        out.status.success(),
-        "{kind}: {}",
-        String::from_utf8_lossy(&out.stderr)
-    );
+    // A long movie takes its frames' time to encode, on top of the tool's own: a ten-minute
+    // one at 60 fps has outrun the flat limit on a slower CI runner with other tests encoding
+    // and decoding beside it.
+    let frames = frames_fps.map_or(0, |(frames, _)| u32::from(frames));
+    let limit = MEDIA_TOOL_LIMIT + MEDIA_TOOL_PER_FRAME * frames;
+    let out = spin::output_within(&mut command, limit);
+    if !out.status.success() {
+        return Err(String::from_utf8_lossy(&out.stderr).trim().to_owned());
+    }
     made.1.push(path.clone());
-    path
+    Ok(path)
 }
 
 /// Whether a movie of codec `kind` is decoded reliably here, so a test may count on its
 /// frames being drawn: by a software decoder (as the stage host's `--test-decoder` finds
-/// VideoToolbox picks for it), or by the video hardware of a machine that is not virtual. A
-/// virtual machine's paravirtual video decoder has failed and stalled good movies on CI.
+/// the system picks for it), or by the video hardware of a machine that is not virtual. A
+/// virtual machine's paravirtual video decoder has failed and stalled good movies on CI. A
+/// Windows without the codec's encoder makes no such movie: it is recorded, and not played.
 fn decodes_reliably(kind: &str) -> bool {
     static FOUND: std::sync::Mutex<Vec<(String, bool)>> = std::sync::Mutex::new(Vec::new());
     let mut found = FOUND
@@ -189,10 +200,16 @@ fn decodes_reliably(kind: &str) -> bool {
     if let Some((_, ok)) = found.iter().find(|(k, _)| k == kind) {
         return *ok;
     }
+    let movie = match try_fixture(kind, Some((10, 25))) {
+        Err(why) if cfg!(windows) => {
+            record(&format!("decoder {kind}: none ({why})"));
+            found.push((kind.to_owned(), false));
+            return false;
+        }
+        movie => movie.unwrap(),
+    };
     let out = spin::output_within(
-        Command::new(STAGE_HOST)
-            .arg("--test-decoder")
-            .arg(fixture(kind, Some((10, 25)))),
+        Command::new(STAGE_HOST).arg("--test-decoder").arg(movie),
         MEDIA_TOOL_LIMIT,
     );
     let said = String::from_utf8_lossy(&out.stdout).trim().to_owned();
@@ -211,8 +228,12 @@ fn decodes_reliably(kind: &str) -> bool {
     ok
 }
 
-/// Whether this Mac runs under a hypervisor.
+/// Whether this machine's video hardware is a virtual one that cannot be relied on: a Mac
+/// running under a hypervisor (a virtual Windows has none, or a real card passed through).
 fn virtual_machine() -> bool {
+    if cfg!(windows) {
+        return false;
+    }
     let out = Command::new("sysctl")
         .args(["-n", "kern.hv_vmm_present"])
         .output()
@@ -222,11 +243,31 @@ fn virtual_machine() -> bool {
 }
 
 /// The codec for a movie a test plays and draws: H.264 where it decodes reliably
-/// ([`decodes_reliably`]), else the first of ProRes and HEVC that does.
+/// ([`decodes_reliably`]), else the first of ProRes and HEVC that does, or on a Windows with
+/// neither (a bare server) HAP, which openLab reads itself.
 fn play_codec() -> Option<&'static str> {
-    ["h264", "prores", "hevc"]
-        .into_iter()
-        .find(|kind| decodes_reliably(kind))
+    let kinds: &[&str] = if cfg!(windows) {
+        &["h264", "hevc", "hap"]
+    } else {
+        &["h264", "prores", "hevc"]
+    };
+    (kinds.iter().copied()).find(|kind| decodes_reliably(kind))
+}
+
+/// `made!(dir, name, kind, frames_fps)` is [`make`], except that where Windows cannot make the
+/// file (no ProRes or HEVC encoder, no AAC test tracks) the test records a skip and ends.
+macro_rules! made {
+    ($dir:expr, $name:expr, $kind:expr, $frames_fps:expr) => {
+        match try_fixture($kind, $frames_fps) {
+            Ok(file) => {
+                let path = $dir.join($name);
+                std::fs::copy(file, &path).unwrap();
+                path
+            }
+            Err(why) if cfg!(windows) => return skipped(&format!("{}: {why}", $kind)),
+            Err(why) => panic!("{}: {why}", $kind),
+        }
+    };
 }
 
 /// `movie!(dir, name, (frames, fps))` makes a movie for a test to play in [`play_codec`];
@@ -246,7 +287,7 @@ macro_rules! movie {
         } else {
             return skipped(concat!(
                 $kind,
-                " decodes in this virtual machine's video hardware"
+                " is not made here, or decodes in a virtual machine's video hardware"
             ));
         }
     };
@@ -305,7 +346,16 @@ fn h264_hevc_and_prores_movies_and_png_jpeg_and_tiff_stills_are_read() {
         ("hevc", VideoCodec::Hevc),
         ("prores", VideoCodec::ProRes),
     ] {
-        let file = make(dir.path(), &format!("{kind}.mov"), kind, Some((50, 25)));
+        let file = match try_fixture(kind, Some((50, 25))) {
+            Ok(file) => file,
+            // Windows encodes neither (HEVC only with Microsoft's extension): their probes are
+            // proved where they are made.
+            Err(why) if cfg!(windows) => {
+                skipped(&format!("{kind}: {why}"));
+                continue;
+            }
+            Err(why) => panic!("{kind}: {why}"),
+        };
         assert_eq!(
             probe(&file).unwrap(),
             ProbeReport::Video {
@@ -729,7 +779,7 @@ fn a_video_cues_file_is_probed_and_a_bad_or_missing_one_breaks_it_with_a_reason(
     assert_eq!(problems(&s, 1), vec![]);
     let (_, report) = s
         .control()
-        .picture_probe(good.to_str().unwrap())
+        .picture_probe(MediaRef::new(good.to_str().unwrap()).as_str())
         .expect("probed");
     assert!(matches!(
         report,
@@ -2319,7 +2369,7 @@ fn a_stage_host_killed_mid_play_shows_the_picture_again_when_relaunched() {
 #[test]
 fn clients_are_told_a_video_cues_length_and_format() {
     let dir = tempfile::tempdir().unwrap();
-    let movie = make(dir.path(), "clip.mov", "prores", Some((50, 25)));
+    let movie = made!(dir.path(), "clip.mov", "prores", Some((50, 25)));
     let png = make(dir.path(), "card.png", "png", None);
     let gone = dir.path().join("gone.mov");
     let mut s = video_show(vec![
@@ -2675,11 +2725,7 @@ fn a_paused_picture_is_shown_again_when_the_stage_host_is_relaunched() {
 /// Kills the stage host with SIGKILL and waits until its replacement has its stages.
 fn kill_stage_host(s: &mut OfflineShow) {
     let pid = s.control().stage_host_pid().unwrap();
-    let killed = Command::new("kill")
-        .args(["-9", &pid.to_string()])
-        .status()
-        .unwrap();
-    assert!(killed.success());
+    process::kill(pid);
     assert!(s.wait_for(|c| c.stage_host_pid().is_some_and(|p| p != pid)));
     s.settle_stages();
 }
@@ -3003,11 +3049,7 @@ fn pictures_come_back_after_kills_and_after_the_pause_at_the_restart_limit() {
     };
     let kill = |s: &mut OfflineShow| {
         let pid = s.control().stage_host_pid().unwrap();
-        let killed = Command::new("kill")
-            .args(["-9", &pid.to_string()])
-            .status()
-            .unwrap();
-        assert!(killed.success());
+        process::kill(pid);
         pid
     };
     // Four stops: two kills from outside, two hangs the supervisor kills.
@@ -4667,7 +4709,7 @@ fn a_movies_sound_tracks_are_probed_with_their_format() {
     let silent = make(dir.path(), "silent.mov", "h264", Some((25, 25)));
     assert!(openlab_audio::probe_movie(&silent).unwrap().is_empty());
     let kind = "h264+aac:2:44100+pcm:6:48000";
-    let two = make(dir.path(), "two.mov", kind, Some((50, 25)));
+    let two = made!(dir.path(), "two.mov", kind, Some((50, 25)));
     let tracks = openlab_audio::probe_movie(&two).unwrap();
     let found: Vec<(&str, u16, u32)> = tracks
         .iter()
@@ -8221,20 +8263,54 @@ fn damage_met_mid_play_breaks_that_cue_and_the_others_play_on() {
     run_to(&mut s, at + samples(0.5));
     in_step(&mut s, RATE, 25.0, "before the damage");
     let length = std::fs::metadata(&cut).unwrap().len();
+    // The first frame shown, or sound played, whose data is not all left in the file: where
+    // the damage is met. The sound's reader reads the picture's data too, in time order, so the
+    // cue breaks there from either side.
+    let missing = |track: Result<openlab_video::mov::Track, String>| {
+        (track.unwrap().samples.iter())
+            .filter(|f| f.offset + u64::from(f.len) > length / 2)
+            .map(|f| f.time)
+            .fold(f64::INFINITY, f64::min)
+    };
+    let picture = missing(openlab_video::mov::read(
+        &mut std::fs::File::open(&cut).unwrap(),
+        |_| true,
+    ));
+    let sound = missing(openlab_video::mov::read_sound(
+        &mut std::fs::File::open(&cut).unwrap(),
+        |_| true,
+    ));
+    let damage = picture.min(sound);
+    assert!(damage > 2.0, "the damage is well ahead: at {damage} s");
     let file = std::fs::OpenOptions::new().write(true).open(&cut).unwrap();
     file.set_len(length / 2).unwrap();
     drop(file);
     let other = start(&mut s, 2);
-    // It plays on to the damage (the movie is ten seconds long), then breaks.
-    let mut played = 0;
-    while state(&s, 1) != CueState::Broken && played < 100 {
+    // It plays on to the damage (the movie is ten seconds long), then breaks, however far
+    // its picture's decoder or its sound's stream read ahead: no earlier than the frame read
+    // ahead of the one shown, or the sound short of the damage by its resampler's last chunk.
+    while state(&s, 1) != CueState::Broken && s.now() < at + samples(10.0) {
         s.run(samples(0.1));
-        played += 1;
     }
     expect_state(&s, 1, CueState::Broken, "the cut movie's cue breaks");
-    assert!(played > 5, "it played to the damage first");
+    let broke = (s.now() - at) as f64 / f64::from(RATE);
+    // Which side broke it: the sound's stream (`StreamFailed`) or the picture (`DecodeFailed`).
+    let reason = s.control().engine().broken_reason(id(1));
+    assert!(
+        broke > damage - 0.2 && broke < damage + 1.0,
+        "it played to the damage at {damage} s (picture {picture} s, sound {sound} s) first, \
+         and broke then: broke at {broke} s, {reason:?}\n{}",
+        seen(&s)
+    );
     s.run(samples(0.2));
     expect_state(&s, 2, CueState::Running, "the other cue plays on");
+    // Broken by its picture, its sound's stream having met the damage too: the break told why,
+    // so its sound's end adds no notice of damage ahead.
+    let texts = notice_texts(&mut s);
+    assert!(
+        texts.iter().all(|(code, _)| code != "stream_failed_ahead"),
+        "{texts:?}"
+    );
     assert_eq!(
         s.control().pictures_live(),
         1,
@@ -8453,7 +8529,7 @@ fn after_a_video_cue_ends_normally_nothing_of_it_stays_on_the_display() {
 fn mutated_movies_with_sound_give_the_audio_probe_an_answer() {
     let dir = tempfile::tempdir().unwrap();
     let kind = "h264+aac:2:44100+pcm:2:48000";
-    let good = std::fs::read(make(dir.path(), "good.mov", kind, Some((25, 25)))).unwrap();
+    let good = std::fs::read(made!(dir.path(), "good.mov", kind, Some((25, 25)))).unwrap();
     let mut seed: u64 = 0x50d5;
     let mut next = || {
         seed ^= seed << 13;

@@ -5,10 +5,10 @@
 
 use openlab_audio::{Event, VoiceId};
 use openlab_core::protocol::LogLevel;
-use openlab_core::{Input, SampleTime, seconds_to_samples};
+use openlab_core::{CueState, Input, SampleTime, seconds_to_samples};
 
 use super::devices::OutputKey;
-use super::voices::Effects;
+use super::voices::{Effects, STREAM_FAILED_AHEAD};
 use super::watch::WatchEvent;
 use super::{Control, DocCx, DocId, PROBE_HOLD_LIMIT, STREAM_START_LIMIT, media};
 
@@ -390,6 +390,12 @@ impl DocCx<'_> {
             self.doc.voices.event(e, &held, &mut fx);
         }
         self.doc.events = events;
+        // A cue broken meanwhile (its picture failed) was told why: its sound's end adds no
+        // notice.
+        let engine = self.doc.model.engine();
+        fx.notices.retain(|&(code, _, cue)| {
+            code != STREAM_FAILED_AHEAD || cue.is_none_or(|c| engine.state(c) != CueState::Broken)
+        });
         let start_limit = seconds_to_samples(STREAM_START_LIMIT.as_secs_f64(), self.eng.rate);
         self.doc.voices.poll_streams(now, start_limit, &mut fx);
         let hold = seconds_to_samples(PROBE_HOLD_LIMIT.as_secs_f64(), self.eng.rate);

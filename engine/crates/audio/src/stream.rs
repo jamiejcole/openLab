@@ -1359,12 +1359,16 @@ impl Task {
             }
             let buf = self.scratch.get_mut(..n * ch).ok_or(MediaError::Worker)?;
             let got = pipe.read(buf)?;
+            let nothing = (got == 0).then(|| pipe.short_read());
             self.note_warnings();
-            if got < n {
+            if let Some(e) = nothing {
                 // The slice table was checked against the probed length, so the file has
                 // changed.
-                return Err(MediaError::Changed);
+                return Err(e);
             }
+            // Cut short or unreadable after `got` frames (the next read fails): they are
+            // written, so the voice plays up to the damage before the stream fails.
+            n = got;
         } else {
             n = self.read_feed(n, ch)?;
             if n == 0 {
@@ -2008,7 +2012,7 @@ impl Task {
                 }
                 let buf = self.scratch.get_mut(..n * ch).ok_or(MediaError::Worker)?;
                 if pipe.read(buf)? < n {
-                    return Err(MediaError::Changed);
+                    return Err(pipe.short_read());
                 }
                 wip.samples.extend_from_slice(buf);
             }

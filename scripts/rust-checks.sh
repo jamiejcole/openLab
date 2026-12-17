@@ -14,6 +14,9 @@
 #   test             the workspace tests, every failure listed, then every test skipped (a test that
 #                    cannot run on this machine records why in $OPENLAB_TEST_SKIPS; without that
 #                    variable it fails instead) and what the machine reported, passing or not
+#   test-no-video    test without the openlab-video crate: what CI's Windows `rust` job runs
+#   test-video       the openlab-video crate's tests (builds the engine with test-support first: its stage
+#                    tests start it). CI runs it on Windows in a job of its own, `video-windows`
 #   test-release     the same, optimised (debug-only checks off)
 #   test-release-no-video  test-release without the openlab-video crate: what CI's `rust` job runs
 #   test-release-video  the openlab-video crate's tests, optimised (builds the engine with test-support first:
@@ -73,6 +76,11 @@ case "${1:-}" in
     lints --target x86_64-pc-windows-gnu --lib --bins
     ;;
   test) tests --workspace ;;
+  test-no-video) tests --workspace --exclude openlab-video ;;
+  test-video)
+    cargo build --locked -p openlab-engine --features test-support
+    tests -p openlab-video
+    ;;
   fuzz-lint)
     # The fuzz crate is outside the workspace, so the modes above never see it.
     cd fuzz
@@ -86,7 +94,7 @@ case "${1:-}" in
     tests --release -p openlab-video
     ;;
   *)
-    echo "usage: scripts/rust-checks.sh fmt|clippy|clippy-windows|fuzz-lint|test|test-release|test-release-no-video|test-release-video" >&2
+    echo "usage: scripts/rust-checks.sh fmt|clippy|clippy-windows|fuzz-lint|test|test-no-video|test-video|test-release|test-release-no-video|test-release-video" >&2
     exit 2
     ;;
 esac
