@@ -19,24 +19,32 @@ use crate::{cues, strings, times};
 const LABELS: f32 = 84.0;
 
 pub fn show(ui: &mut Ui, view: &mut View<'_>, cue: &Cue) {
-    let half = ((ui.available_width() - 24.0) / 2.0).max(300.0);
-    ui.horizontal_wrapped(|ui| {
-        ui.allocate_ui(vec2(half, 0.0), |ui| {
-            ui.vertical(|ui| {
-                hotkey(ui, view, cue);
-                clock(ui, view, cue);
-            })
+    let left = |ui: &mut Ui, view: &mut View<'_>| {
+        ui.vertical(|ui| {
+            hotkey(ui, view, cue);
+            clock(ui, view, cue);
         });
-        ui.allocate_ui(vec2(half, 0.0), |ui| {
-            ui.vertical(|ui| {
-                ui.label(RichText::new(strings::WHEN_STARTS).color(view.look.dim));
-                others(ui, view, cue);
-                duck(ui, view, cue);
-                ui.add_space(8.0);
-                second(ui, view, cue);
-            })
+    };
+    let right = |ui: &mut Ui, view: &mut View<'_>| {
+        ui.vertical(|ui| {
+            ui.label(RichText::new(strings::WHEN_STARTS).color(view.look.dim));
+            others(ui, view, cue);
+            duck(ui, view, cue);
+            ui.add_space(6.0);
+            second(ui, view, cue);
         });
-    });
+    };
+    if ui.available_width() < 780.0 {
+        left(ui, view);
+        ui.add_space(8.0);
+        right(ui, view);
+    } else {
+        ui.horizontal_top(|ui| {
+            left(ui, view);
+            ui.separator();
+            right(ui, view);
+        });
+    }
 }
 
 fn set_triggers(cue: &Cue, change: impl FnOnce(&mut Triggers)) -> Command {

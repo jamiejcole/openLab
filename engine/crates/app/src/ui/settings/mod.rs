@@ -10,7 +10,7 @@ mod general;
 use eframe::egui::{self, Ui};
 
 use super::actions::Action;
-use super::window::View;
+use super::window::{View, little};
 use crate::strings;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -34,25 +34,27 @@ pub fn window(ctx: &egui::Context, view: &mut View<'_>) {
         return;
     }
     let mut open = true;
-    egui::Window::new(strings::action(Action::Settings).trim_end_matches('.'))
-        .id(egui::Id::unique(("settings", view.win.key.0)))
-        .open(&mut open)
-        .default_size([560.0, 380.0])
-        .show(ctx, |ui| {
-            ui.horizontal_top(|ui| {
-                ui.vertical(|ui| {
-                    ui.set_width(120.0);
-                    for page in Page::ALL {
-                        let on = view.win.settings_page == page;
-                        if ui.selectable_label(on, page.name()).clicked() {
-                            view.win.settings_page = page;
-                        }
+    little(
+        view,
+        strings::action(Action::Settings).trim_end_matches('.'),
+        [560.0, 380.0],
+        &mut open,
+    )
+    .show(ctx, |ui| {
+        ui.horizontal_top(|ui| {
+            ui.vertical(|ui| {
+                ui.set_width(120.0);
+                for page in Page::ALL {
+                    let on = view.win.settings_page == page;
+                    if ui.selectable_label(on, page.name()).clicked() {
+                        view.win.settings_page = page;
                     }
-                });
-                ui.separator();
-                ui.vertical(|ui| show(ui, view));
+                }
             });
+            ui.separator();
+            ui.vertical(|ui| show(ui, view));
         });
+    });
     view.win.settings_open = open;
 }
 

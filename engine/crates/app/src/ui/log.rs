@@ -6,7 +6,7 @@ use eframe::egui::{self, RichText, ScrollArea, Ui};
 use openlab_core::protocol::{LogEntry, LogLevel, Request, ResultData};
 
 use super::actions::Action;
-use super::window::{Do, View};
+use super::window::{Do, View, little};
 use crate::strings;
 
 /// How many records a window starts with.
@@ -34,11 +34,13 @@ pub fn window(ctx: &egui::Context, view: &mut View<'_>) {
         ));
     }
     let mut open = true;
-    egui::Window::new(strings::action(Action::Log))
-        .id(egui::Id::unique(("log", view.win.key.0)))
-        .open(&mut open)
-        .default_size([640.0, 320.0])
-        .show(ctx, |ui| contents(ui, view));
+    little(
+        view,
+        strings::action(Action::Log),
+        [640.0, 320.0],
+        &mut open,
+    )
+    .show(ctx, |ui| contents(ui, view));
     view.win.log_open = open;
 }
 

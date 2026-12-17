@@ -7,7 +7,7 @@ use eframe::egui::{self, RichText, ScrollArea, Ui};
 use openlab_core::CueId;
 
 use super::actions::Action;
-use super::window::{Do, View};
+use super::window::{Do, View, little};
 use crate::store::Store;
 use crate::{cues, strings};
 
@@ -21,11 +21,13 @@ pub fn window(ctx: &egui::Context, view: &mut View<'_>) {
         return;
     }
     let mut open = true;
-    egui::Window::new(strings::action(Action::Warnings))
-        .id(egui::Id::unique(("warnings", view.win.key.0)))
-        .open(&mut open)
-        .default_size([520.0, 360.0])
-        .show(ctx, |ui| contents(ui, view));
+    little(
+        view,
+        strings::action(Action::Warnings),
+        [520.0, 360.0],
+        &mut open,
+    )
+    .show(ctx, |ui| contents(ui, view));
     view.win.warnings_open = open;
 }
 

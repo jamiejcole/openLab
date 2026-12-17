@@ -84,6 +84,9 @@ pub struct Window {
     pub scroll_to: Option<CueId>,
     /// How far down the list is scrolled.
     pub scrolled: f32,
+    /// The window under its top: where its own little windows stay, so none hides GO or the cue
+    /// standing by.
+    pub below_go: egui::Rect,
     pub drag: Option<Vec<CueId>>,
     /// Files dropped so far: the system hands them over one by one.
     pub dropped: Vec<std::path::PathBuf>,
@@ -131,6 +134,7 @@ impl Window {
             elapsed: [false; 3],
             scroll_to: None,
             scrolled: 0.0,
+            below_go: egui::Rect::NOTHING,
             drag: None,
             dropped: Vec::new(),
             warnings_open: false,
@@ -365,6 +369,7 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, alarm: Option<&alarm::Shown>) {
         .frame(plain.inner_margin(Margin::symmetric(8, 8)))
         .show_separator_line(false)
         .show(ui, |ui| masthead::show(ui, view));
+    view.win.below_go = ui.available_rect_before_wrap();
     if !show_mode && view.win.layout.toolbar {
         Panel::top("toolbar")
             .frame(plain.inner_margin(Margin {
@@ -382,7 +387,11 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, alarm: Option<&alarm::Shown>) {
             .default_size((room * 0.48).clamp(180.0, 330.0))
             .size_range(120.0..=(room - 110.0).max(130.0))
             .frame(plain)
-            .show(ui, |ui| inspector::show(ui, view));
+            .show(ui, |ui| {
+                // A panel is as high as what is in it: kept where it was dragged to.
+                ui.set_min_size(ui.available_size());
+                inspector::show(ui, view);
+            });
     }
     egui::CentralPanel::default()
         .frame(Frame::new().fill(look.row))
@@ -395,6 +404,23 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, alarm: Option<&alarm::Shown>) {
     if view.win.flash_until > view.now {
         ui.ctx().request_repaint_after(Duration::from_millis(60));
     }
+}
+
+/// A little window over the list, as the warnings are. `open`: false once it is closed.
+pub fn little<'o>(
+    view: &View<'_>,
+    name: &'static str,
+    size: [f32; 2],
+    open: &'o mut bool,
+) -> egui::Window<'o> {
+    let room = view.win.below_go;
+    egui::Window::new(name)
+        .id(egui::Id::unique((name, view.win.key.0)))
+        .open(open)
+        .collapsible(false)
+        .default_size(size)
+        .default_pos(room.min + (room.size() - size.into()).max(egui::Vec2::ZERO) / 2.0)
+        .constrain_to(room)
 }
 
 /// The window's title.

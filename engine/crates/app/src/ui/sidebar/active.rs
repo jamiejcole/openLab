@@ -3,7 +3,7 @@
 //! The cues that are playing, with a pause and a panic button for each.
 
 use eframe::egui::{
-    FontId, Rect, RichText, Role, ScrollArea, Sense, Stroke, Ui, WidgetInfo, pos2, vec2,
+    FontId, Rect, RichText, Role, ScrollArea, Sense, Stroke, Ui, UiBuilder, WidgetInfo, pos2, vec2,
 };
 use openlab_core::protocol::{TransportAction, WireCueState};
 use openlab_core::{Cue, CueId, CueKind};
@@ -146,10 +146,8 @@ fn row(ui: &mut Ui, view: &mut View<'_>, cue: &Cue) {
     };
     let press = |ui: &mut Ui, at: Rect, icon: Icon, name: &str| {
         let said = format!("{name}: {title}");
-        ui.scope_builder(eframe::egui::UiBuilder::new().max_rect(at), |ui| {
-            icons::button(ui, icon, at.size(), &said, false).clicked()
-        })
-        .inner
+        let mut over = ui.new_child(UiBuilder::new().max_rect(at));
+        icons::button(&mut over, icon, at.size(), &said, false).clicked()
     };
     // A group's own children are paused through it; a cue with nothing to pause has no button.
     let pausable = run.state != WireCueState::Stopping
