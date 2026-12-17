@@ -315,14 +315,10 @@ impl DocCx<'_> {
                 }
             }
             MidiEvent::SysEx { malformed_msc } => {
-                if *malformed_msc && controls.msc && !overrides.msc_input_disabled {
-                    self.record(
-                        LogKind::MidiIn,
-                        LogLevel::Warn,
-                        "a malformed MSC message was ignored".to_owned(),
-                        None,
-                        Some(source),
-                    );
+                let ours = malformed_msc.is_some_and(|id| controls.answers_msc_device(id));
+                if ours && !overrides.msc_input_disabled {
+                    let text = "a malformed MSC message was ignored".to_owned();
+                    self.msc_warning(text, &source);
                 } else if logging {
                     let text = format!("SysEx{}", note(overrides.sysex_input_disabled, "SysEx"));
                     self.eng.observe_midi(LogKind::MidiIn, source, text);
@@ -477,12 +473,15 @@ impl DocCx<'_> {
             (MscCommand::AllOff, _) => Some(TransportAction::Panic),
             (MscCommand::Reset, None) => Some(TransportAction::ResetAll),
             (MscCommand::Reset, Some(cue)) => Some(TransportAction::Reset { cue }),
-            (MscCommand::StandbyPlus | MscCommand::SequencePlus, _) => {
-                list.map(|list| TransportAction::PlayheadNext { list })
-            }
-            (MscCommand::StandbyMinus | MscCommand::SequenceMinus, _) => {
+            (MscCommand::StandbyPlus, _) => list.map(|list| TransportAction::PlayheadNext { list }),
+            (MscCommand::StandbyMinus, _) => {
                 list.map(|list| TransportAction::PlayheadPrevious { list })
             }
+            (MscCommand::SequencePlus | MscCommand::SequenceMinus, _) => list.and_then(|list| {
+                let down = message.command == MscCommand::SequencePlus;
+                let cue = self.doc.model.engine().sequence_step(ws, list, down)?;
+                Some(TransportAction::SetPlayhead { list, cue })
+            }),
         };
         if let Some(transport) = transport {
             let now = self.now();
@@ -490,14 +489,10 @@ impl DocCx<'_> {
         }
     }
 
+    /// Limited as the device's `midi_in` records are: a console can send these as fast as it
+    /// likes.
     fn msc_warning(&mut self, text: String, source: &str) {
-        self.record(
-            LogKind::MidiIn,
-            LogLevel::Warn,
-            text,
-            None,
-            Some(source.to_owned()),
-        );
+        self.observe_midi_warning(source.to_owned(), text);
     }
 
     /// A MIDI cue's turn (CT-31): its bytes handed to the MIDI thread for its patch's device,

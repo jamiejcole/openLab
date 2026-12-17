@@ -55,11 +55,26 @@ fn device_bytes_read_with_running_status_real_time_and_msc() {
             path: None,
         })]
     );
-    // MSC framing with a command openLab does not know: reported as malformed MSC.
+    // MSC framing with a command openLab does not know (0x06 SET): not for openLab, not
+    // malformed. A known command whose fields do not read is malformed, with its device ID.
     assert_eq!(
-        read(&[0xF0, 0x7F, 0x05, 0x02, 0x01, 0x55, 0xF7]),
+        read(&[
+            0xF0, 0x7F, 0x05, 0x02, 0x01, 0x06, 0x01, 0x00, 0x7F, 0x00, 0xF7
+        ]),
         vec![MidiEvent::SysEx {
-            malformed_msc: true
+            malformed_msc: None
+        }]
+    );
+    assert_eq!(
+        read(&[0xF0, 0x7F, 0x05, 0x02, 0x01, 0x01, 0x31, 0x2E, 0x7F, 0xF7]),
+        vec![MidiEvent::SysEx {
+            malformed_msc: Some(5)
+        }]
+    );
+    assert_eq!(
+        read(&[0xF0, 0x7F, 0x09, 0x02, 0xF7]),
+        vec![MidiEvent::SysEx {
+            malformed_msc: Some(9)
         }]
     );
 }

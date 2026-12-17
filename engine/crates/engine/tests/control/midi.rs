@@ -555,10 +555,66 @@ fn msc_go_stop_resume_and_the_playhead_answer_their_device_id() {
     play(&mut s, &midi, &msc(5, 0x08, &[]));
     s.run(u64::from(RATE) * 6);
     assert_eq!(state(&s, 2), CueState::Idle);
-    play(&mut s, &midi, &[0xF0, 0x7F, 0x05, 0x02, 0x01, 0x55, 0xF7]);
+    play(&mut s, &midi, &msc(5, 0x01, &[&[0x01]]));
     assert!(log(&s).iter().any(|e| e.level == LogLevel::Warn
         && e.kind == LogKind::MidiIn
         && e.message.contains("malformed MSC")));
+}
+
+/// QLab 5 manual p. 103: SEQUENCE+ and - move the playhead one cue sequence (a cue and the cues
+/// its auto-continue or auto-follow chain starts), not one cue.
+#[test]
+fn msc_sequence_moves_the_playhead_one_cue_sequence() {
+    let midi = devices();
+    let mut first = wait(1);
+    first.continue_mode = openlab_core::ContinueMode::AutoContinue;
+    let mut s = midi_show(vec![first, wait(2), wait(3), wait(4)], &midi, |ws| {
+        ws.settings.midi_controls.msc = true;
+    });
+    assert_eq!(playhead(&s), Some(id(1)));
+    play(&mut s, &midi, &msc(0, 0x13, &[]));
+    assert_eq!(playhead(&s), Some(id(3)));
+    play(&mut s, &midi, &msc(0, 0x13, &[]));
+    assert_eq!(playhead(&s), Some(id(4)));
+    play(&mut s, &midi, &msc(0, 0x14, &[]));
+    assert_eq!(playhead(&s), Some(id(3)));
+    play(&mut s, &midi, &msc(0, 0x14, &[]));
+    assert_eq!(playhead(&s), Some(id(1)));
+    // At the first sequence it stays; nothing was started.
+    play(&mut s, &midi, &msc(0, 0x14, &[]));
+    assert_eq!(playhead(&s), Some(id(1)));
+    assert_eq!(state(&s, 1), CueState::Idle);
+}
+
+/// A console sending MSC SET (its faders) to this device or to all, or malformed MSC to another
+/// device, is not openLab's business: no rows. Malformed MSC to this device warns, limited per
+/// device as its `midi_in` rows are.
+#[test]
+fn a_flood_of_msc_set_or_malformed_msc_gives_a_handful_of_log_rows() {
+    let midi = devices();
+    let mut s = midi_show(vec![wait(1)], &midi, |ws| {
+        ws.settings.midi_controls.msc = true;
+        ws.settings.midi_controls.msc_device_id = 5;
+    });
+    let rows = |s: &OfflineShow| log(s).iter().filter(|e| e.kind == LogKind::MidiIn).count();
+    for k in 0..1000 {
+        let device = if k % 2 == 0 { 5 } else { 127 };
+        play(
+            &mut s,
+            &midi,
+            &msc(device, 0x06, &[&[0x01, 0x00, 0x7F, 0x00]]),
+        );
+    }
+    for _ in 0..1000 {
+        play(&mut s, &midi, &msc(6, 0x01, &[&[0x01]]));
+    }
+    assert_eq!(rows(&s), 0);
+    for _ in 0..1000 {
+        play(&mut s, &midi, &msc(5, 0x01, &[&[0x01]]));
+    }
+    let warned = rows(&s);
+    assert!((1..=51).contains(&warned), "{warned} rows");
+    assert_eq!(state(&s, 1), CueState::Idle);
 }
 
 #[test]
@@ -567,7 +623,7 @@ fn msc_with_a_cue_list_finds_the_cue_there_and_an_unknown_number_warns() {
     let mut a = wait(1);
     a.number = Some("5".into());
     let mut b = wait(2);
-    b.number = Some("5".into());
+    b.number = Some("6".into());
     let mut s = midi_show(vec![a], &midi, |ws| {
         ws.settings.midi_controls.msc = true;
         ws.cue_lists.push(CueList {
@@ -577,7 +633,15 @@ fn msc_with_a_cue_list_finds_the_cue_there_and_an_unknown_number_warns() {
             cues: vec![b],
         });
     });
+    // Cue "5" is in the first list only: not found in list "2".
     play(&mut s, &midi, &msc(0, 0x01, &[b"5", b"2"]));
+    assert_eq!(state(&s, 1), CueState::Idle);
+    assert!(
+        log(&s)
+            .iter()
+            .any(|e| e.level == LogLevel::Warn && e.message.contains("no cue is numbered \"5\""))
+    );
+    play(&mut s, &midi, &msc(0, 0x01, &[b"6", b"2"]));
     assert_eq!(
         (state(&s, 1), state(&s, 2)),
         (CueState::Idle, CueState::Running)
@@ -816,34 +880,42 @@ fn the_child_that_is_a_midi_source() {
     }
 }
 
-/// H1: on the machine's own MIDI (CoreMIDI), a source that appears after the engine started is
-/// listed, leaves when it goes, and when it comes back its note fires the cue's trigger. The
-/// source is a virtual one in a child process; a machine whose CoreMIDI refuses one says skipped.
+/// The child process above, run by a test: [`Self::ask`] sends it a command and returns its
+/// answer.
 #[cfg(target_os = "macos")]
-#[test]
-fn a_system_midi_source_plugged_in_after_start_is_listed_and_one_that_returns_fires_its_trigger() {
-    use std::io::{BufRead, BufReader, Write};
-    use std::process::{Command, Stdio};
+struct SourceProcess {
+    child: std::process::Child,
+    to: Option<std::process::ChildStdin>,
+    from: std::io::Lines<std::io::BufReader<std::process::ChildStdout>>,
+}
 
-    let name = format!("openLab test source {}", std::process::id());
-    let mut child = Command::new(std::env::current_exe().unwrap())
-        .args([
-            "midi::the_child_that_is_a_midi_source",
-            "--exact",
-            "--nocapture",
-            "--test-threads=1",
-        ])
-        .env(MIDI_SOURCE, &name)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .spawn()
-        .unwrap();
-    let mut to_child = child.stdin.take().unwrap();
-    let mut from_child = BufReader::new(child.stdout.take().unwrap()).lines();
-    // Each command's answer; the harness's own lines are passed over (its first shares a line).
-    let mut ask = move |command: &str| -> String {
-        writeln!(to_child, "{command}").unwrap();
-        from_child
+#[cfg(target_os = "macos")]
+impl SourceProcess {
+    fn start(name: &str) -> Self {
+        use std::io::BufRead;
+        use std::process::{Command, Stdio};
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "midi::the_child_that_is_a_midi_source",
+                "--exact",
+                "--nocapture",
+                "--test-threads=1",
+            ])
+            .env(MIDI_SOURCE, name)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let to = child.stdin.take();
+        let from = std::io::BufReader::new(child.stdout.take().unwrap()).lines();
+        Self { child, to, from }
+    }
+
+    /// The harness's own lines are passed over (its first shares a line with an answer).
+    fn ask(&mut self, command: &str) -> String {
+        use std::io::Write;
+        writeln!(self.to.as_mut().unwrap(), "{command}").unwrap();
+        self.from
             .by_ref()
             .map(Result::unwrap)
             .find_map(|l| {
@@ -851,40 +923,59 @@ fn a_system_midi_source_plugged_in_after_start_is_listed_and_one_that_returns_fi
                 Some(l[at..].to_owned())
             })
             .unwrap_or_else(|| panic!("the source process ended at {command}"))
-    };
+    }
 
+    /// Its stdin closed, the child ends; its last lines are read so it can write them.
+    fn end(mut self) {
+        self.to = None;
+        self.from.by_ref().for_each(drop);
+        let _ = self.child.wait();
+    }
+}
+
+/// H1: on the machine's own MIDI (CoreMIDI), a source that appears after the engine started is
+/// listed, leaves when it goes, and when it comes back its note fires the cue's trigger. The
+/// source is a virtual one in a child process; a machine whose CoreMIDI refuses one says skipped.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_system_midi_source_plugged_in_after_start_is_listed_and_one_that_returns_fires_its_trigger() {
     let ws = workspace(vec![memo(1), triggered(wait(2), 1)]);
     let mut c = config(&ws);
     c.midi = MidiConfig::System;
     let mut s = show_with(ws, c);
     s.set_settle_timeout(std::time::Duration::from_secs(10));
-    assert!(s.wait_for(|c| c.midi_listed().is_some()));
+    if !s.wait_for(|c| c.midi_listed().is_some()) {
+        let off = log(&s).iter().any(|e| e.message.contains("MIDI is off"));
+        assert!(off, "the MIDI thread neither listed devices nor said why");
+        eprintln!("skipped: the machine's MIDI did not start here");
+        return;
+    }
     let listed = |c: &openlab_engine::control::Control, name: &str| {
         c.midi_listed()
             .is_some_and(|(i, _)| i.iter().any(|n| n == name))
     };
-    let made = ask("make");
+
+    let name = format!("openLab test source {}", std::process::id());
+    let mut source = SourceProcess::start(&name);
+    let made = source.ask("make");
     if made.starts_with("refused") {
-        drop(ask);
-        let _ = child.wait();
+        source.end();
         eprintln!("skipped: CoreMIDI makes no virtual source here ({made})");
         return;
     }
     assert!(s.wait_for(|c| listed(c, &name)), "a new source is listed");
-    assert_eq!(ask("drop"), "done drop");
+    assert_eq!(source.ask("drop"), "done drop");
     assert!(
         s.wait_for(|c| !listed(c, &name)),
         "a source that went is not"
     );
-    assert_eq!(ask("make"), "done make");
+    assert_eq!(source.ask("make"), "done make");
     assert!(
         s.wait_for(|c| listed(c, &name)),
         "a source that came back is"
     );
-    assert_eq!(ask("note"), "done note Some(Ok(()))");
+    assert_eq!(source.ask("note"), "done note Some(Ok(()))");
     assert!(s.wait_for(|c| c.engine().state(id(2)) == CueState::Running));
     assert_eq!(playhead(&s), Some(id(1)));
-    // Its stdin closed, the child ends.
-    drop(ask);
-    let _ = child.wait();
+    source.end();
 }

@@ -193,7 +193,14 @@ impl Engine {
             self.observe_osc(LogKind::OscIn, source.clone(), text);
         }
         if more > 0 {
-            self.limited_many(LogKind::OscIn, OSC_LOGGED_PER_WINDOW, source, None, more);
+            self.limited_many(
+                LogKind::OscIn,
+                LogLevel::Info,
+                OSC_LOGGED_PER_WINDOW,
+                source,
+                None,
+                more,
+            );
         }
     }
 
@@ -209,18 +216,32 @@ impl Engine {
         self.limited(kind, OSC_LOGGED_PER_WINDOW, source, text);
     }
 
+    /// A `warn` about a received MIDI message (`source` `midi <device>`), counted against the
+    /// same allowance as [`Self::observe_midi`]'s records from it: a device can flood it.
+    pub(super) fn observe_midi_warning(&mut self, source: String, text: String) {
+        self.limited_many(
+            LogKind::MidiIn,
+            LogLevel::Warn,
+            OSC_LOGGED_PER_WINDOW,
+            source,
+            Some(text),
+            1,
+        );
+    }
+
     /// Records `detail` as `kind` from `source` unless that source has used its `limit` for the
     /// current window; what is held back is counted and summarised when the window ends (or
     /// the next record of the source opens a new one).
     fn limited(&mut self, kind: LogKind, limit: u32, source: String, detail: String) {
-        self.limited_many(kind, limit, source, Some(detail), 1);
+        self.limited_many(kind, LogLevel::Info, limit, source, Some(detail), 1);
     }
 
-    /// `count` records of `kind` from `source`: the first is `detail` (none: only counted),
-    /// logged while the window has room; the rest are counted as held back.
+    /// `count` records of `kind` from `source`: the first is `detail` (none: only counted) at
+    /// `level`, logged while the window has room; the rest are counted as held back.
     fn limited_many(
         &mut self,
         kind: LogKind,
+        level: LogLevel,
         limit: u32,
         source: String,
         detail: Option<String>,
@@ -253,7 +274,7 @@ impl Engine {
             .saturating_add(count.saturating_sub(u64::from(log_it)));
         self.note_suppressed(kind, &key, summary);
         if let (true, Some(detail)) = (log_it, detail) {
-            self.record(kind, LogLevel::Info, detail, None, Some(key));
+            self.record(kind, level, detail, None, Some(key));
         }
     }
 
@@ -621,6 +642,12 @@ impl DocCx<'_> {
     pub(super) fn log_kind(&mut self, kind: LogKind, level: LogLevel, message: String) {
         let message = self.tagged(message);
         self.eng.log_kind(kind, level, message);
+    }
+
+    /// [`Engine::observe_midi_warning`], naming this workspace when several are open.
+    pub(super) fn observe_midi_warning(&mut self, source: String, text: String) {
+        let text = self.tagged(text);
+        self.eng.observe_midi_warning(source, text);
     }
 
     /// A doc's log line names its workspace while more than one is open (the show log and the

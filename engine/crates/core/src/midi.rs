@@ -405,11 +405,24 @@ pub fn msc_field_problem(field: &str) -> Option<&'static str> {
 pub enum MidiEvent {
     Voice(VoiceMessage),
     Msc(MscMessage),
-    /// A SysEx message that is not MSC openLab answers; `valid`: well-formed MSC framing was not
-    /// found but it started like MSC (`F0 7F`), so it is reported as a malformed MSC message.
+    /// A SysEx message that is not MSC openLab reads. `malformed_msc`: the device ID of one with
+    /// MSC's framing (`F0 7F <id> 02`) that does not read as a message; `None` for any other
+    /// SysEx, and for well-formed MSC with a command openLab does not answer (SET, for one).
     SysEx {
-        malformed_msc: bool,
+        malformed_msc: Option<u8>,
     },
+}
+
+/// See [`MidiEvent::SysEx`]: the device ID of a SysEx `raw` with MSC's framing that
+/// [`MscMessage::parse`] refused, unless its command is one openLab does not know.
+fn malformed_msc(raw: &[u8]) -> Option<u8> {
+    let [0xF0, 0x7F, device_id, 0x02, rest @ ..] = raw else {
+        return None;
+    };
+    match rest {
+        [_format, code, ..] if *code != 0xF7 && MscCommand::of_code(*code).is_none() => None,
+        _ => Some(*device_id),
+    }
 }
 
 /// Reads the messages in `bytes` (one packet from a device: whole messages, running status
@@ -449,7 +462,7 @@ pub fn parse_midi(bytes: &[u8], out: &mut Vec<MidiEvent>, max: usize) -> usize {
             let event = match MscMessage::parse(&raw) {
                 Some(m) => MidiEvent::Msc(m),
                 None => MidiEvent::SysEx {
-                    malformed_msc: raw.get(1) == Some(&0x7F) && raw.get(3) == Some(&0x02),
+                    malformed_msc: malformed_msc(&raw),
                 },
             };
             push(out, event);
@@ -785,9 +798,12 @@ impl MidiControls {
     /// Whether an MSC message is for this workspace: MSC on, its device ID or the all-call,
     /// and a format it answers.
     pub fn hears_msc(&self, message: &MscMessage) -> bool {
-        self.msc
-            && (message.device_id == self.msc_device_id || message.device_id == MSC_ALL_CALL)
-            && MSC_ANSWERED_FORMATS.contains(&message.format)
+        self.answers_msc_device(message.device_id) && MSC_ANSWERED_FORMATS.contains(&message.format)
+    }
+
+    /// Whether MSC is on and `device_id` is the workspace's or the all-call.
+    pub fn answers_msc_device(&self, device_id: u8) -> bool {
+        self.msc && (device_id == self.msc_device_id || device_id == MSC_ALL_CALL)
     }
 }
 
@@ -1250,50 +1266,4 @@ pub(crate) fn repair_controls(controls: &mut MidiControls) -> Vec<&'static str> 
         }
     }
     fixed
-}
-
-/// Why `controls` cannot be set as they are (the edit's refusal), or `None`.
-pub fn midi_controls_problem(controls: &MidiControls) -> Option<&'static str> {
-    let mut copy = controls.clone();
-    let fixed = repair_controls(&mut copy);
-    match fixed.first() {
-        None => None,
-        Some(&"channel") => Some("the MIDI channel is any or 1 to 16"),
-        Some(&"msc_device_id") => Some("the MSC device ID is 0 to 126"),
-        Some(_) => Some(
-            "each MIDI control is one action's, a note on, note off, program change or control change, with bytes of 0 to 127",
-        ),
-    }
-}
-
-/// Why `trigger` cannot be set as it is, or `None`.
-pub fn midi_trigger_problem(trigger: &MidiTrigger) -> Option<&'static str> {
-    let mut copy = *trigger;
-    match repair_trigger(&mut copy).first() {
-        None => None,
-        Some(&"command") => Some("a MIDI trigger cannot be a pitch bend"),
-        Some(&"channel") => Some("a MIDI trigger channel is the workspace's, any, or 1 to 16"),
-        Some(_) => Some("a MIDI trigger byte is any, or a value from 0 to 127"),
-    }
-}
-
-/// Why a MIDI cue's message cannot be set as it is (a value out of range), or `None`. A SysEx
-/// text that does not parse is accepted: it shows the cue broken.
-pub fn midi_cue_problem(cue: &MidiCue) -> Option<&'static str> {
-    let mut copy = cue.clone();
-    match copy.repair().first() {
-        None => None,
-        Some(&"channel") => Some("a MIDI channel is 1 to 16"),
-        Some(&("byte1" | "byte2")) => Some("a MIDI data byte is 0 to 127"),
-        Some(&"bend") => Some("a pitch bend is 0 to 16383"),
-        Some(&"fade_to") => Some("a fade's end value is within the command's range"),
-        Some(&"duration") => Some("a duration is a finite time from 0 to 24 hours"),
-        Some(&"fade_curve") => Some("the fade curve is not valid"),
-        Some(&"msc_format") => Some("an MSC command format is 1 to 127"),
-        Some(&"msc_device_id") => Some("an MSC device ID is 0 to 127"),
-        Some(&("q_number" | "q_list" | "q_path")) => {
-            Some("an MSC cue number, list or path holds at most 32 plain ASCII characters")
-        }
-        Some(_) => Some("the SysEx message is too long"),
-    }
 }

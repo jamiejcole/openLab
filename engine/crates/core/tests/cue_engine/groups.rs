@@ -2651,3 +2651,31 @@ fn load_past_a_looping_playlist_does_not_clamp() {
     rig.start(1000, 1);
     assert_eq!(rig.state(1), CueState::Running);
 }
+
+/// MSC SEQUENCE+ and - inside groups: a timeline group's children do not chain (each is its own
+/// sequence); the first sequence of a group steps up to the group; from past the end, up is the
+/// last sequence's first cue; down past the last sequence is past the end.
+#[test]
+fn sequence_steps_inside_groups_and_from_past_the_end() {
+    let mut a = memo(20);
+    a.continue_mode = AC;
+    let mut tail = memo(3);
+    tail.continue_mode = AF;
+    let rig_cues = vec![grp(1, TIMELINE, vec![a, memo(21)]), memo(2), tail, memo(4)];
+    let mut rig = Rig::new(rig_cues);
+    let set = |rig: &mut Rig, cue: Option<CueId>| {
+        rig.at(0, Input::SetPlayhead { list: list(), cue });
+    };
+    let step = |rig: &Rig, down: bool| rig.engine.sequence_step(&rig.ws, list(), down);
+    set(&mut rig, Some(id(21)));
+    assert_eq!(step(&rig, false), Some(Some(id(20))));
+    set(&mut rig, Some(id(20)));
+    assert_eq!(step(&rig, false), Some(Some(id(1))));
+    set(&mut rig, None);
+    assert_eq!(step(&rig, false), Some(Some(id(3))));
+    assert_eq!(step(&rig, true), None);
+    set(&mut rig, Some(id(3)));
+    assert_eq!(step(&rig, true), Some(None));
+    set(&mut rig, Some(id(1)));
+    assert_eq!(step(&rig, false), None);
+}
