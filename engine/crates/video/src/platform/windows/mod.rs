@@ -390,12 +390,21 @@ impl Win {
         w.chain(&device)?.present(false)?;
         let back = self.standing_back.as_deref() == Some(display.id.as_str()) && !overlay;
         w.show(back);
-        w.level(back);
         if let Some(w) = fresh {
             windows.open.insert(display.id.clone(), w);
         }
         windows.keep_awake();
         Ok(Presented::Drawn)
+    }
+
+    /// Every open output window at its level: over everything, or standing back.
+    fn keep_levels(&mut self) {
+        if let Some(windows) = &mut self.windows {
+            for (id, w) in &mut windows.open {
+                let back = self.standing_back.as_deref() == Some(id.as_str()) && !w.overlay;
+                w.level(back);
+            }
+        }
     }
 
     fn draw_monitor(&mut self, key: MonitorKey, layer: &Layer) -> Result<(), String> {
@@ -707,12 +716,7 @@ impl Platform for Win {
         self.standing_back = display.map(str::to_owned);
         // Every open window takes its level now, whether or not it is presented this poll (a
         // display with no room is not): the engine is told it is done right after.
-        if let Some(windows) = &mut self.windows {
-            for (id, w) in &mut windows.open {
-                let back = self.standing_back.as_deref() == Some(id.as_str()) && !w.overlay;
-                w.level(back);
-            }
-        }
+        self.keep_levels();
     }
 
     fn set_operator(&mut self, pid: Option<u32>) {
@@ -723,6 +727,8 @@ impl Platform for Win {
         if self.windows.is_some() {
             operator::keep_keys();
         }
+        // From every poll too: a stage showing black is not presented again.
+        self.keep_levels();
     }
 
     fn menu_bar_display(&self) -> Option<String> {

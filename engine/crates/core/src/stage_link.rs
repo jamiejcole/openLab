@@ -748,7 +748,8 @@ pub struct MonitorWindow {
 /// A display the stage host can show a stage on.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Display {
-    /// Stable across restarts and reconnection (on macOS the display's UUID).
+    /// Stable across restarts and reconnection (on macOS the display's UUID, on
+    /// Windows its monitor's device path).
     pub id: String,
     pub name: String,
     /// Pixel size (not points: QLab shows pixels, p. 212).

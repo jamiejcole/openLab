@@ -30,6 +30,7 @@ All dependencies must be GPLv3-compatible (`cargo deny` enforces licences). Ever
 | objc2-av-foundation, objc2-core-media | reading movies: the probe (codec, size, frame rate, length, first frame) and test-support test movies (`crates/video`, macOS only) | Zlib OR Apache-2.0 OR MIT |
 | objc2-core-video | pixel buffers of movie frames (`crates/video`, macOS only) | Zlib OR Apache-2.0 OR MIT |
 | objc2-image-io | still images: the probe, test-support test stills (`crates/video`, macOS only) | Zlib OR Apache-2.0 OR MIT |
+| windows | Win32 windows and displays, Direct3D 11, DXGI, DirectComposition, Media Foundation, the imaging component and DirectWrite for the stage host (`crates/video`, Windows only); already in the tree through cpal, only the features used are built | MIT OR Apache-2.0 |
 | snap | Snappy unpacking of HAP movie frames (`crates/video` `hap.rs`, every platform: pure Rust, no dependencies of its own); the format packs frames with Snappy, so there is no std alternative | BSD-3-Clause |
 | cargo-fuzz's LLVM harness binding crate (named in `engine/fuzz/Cargo.toml`; fuzz crate only) | fuzz harness; not in shipped binaries | MIT/Apache-2.0 (the LLVM library: Apache-2.0 WITH LLVM-exception) |
 
