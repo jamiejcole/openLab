@@ -271,8 +271,8 @@ pub struct StreamLink {
     resume_at: AtomicU64,
     /// The cut `resume_at` answers; written after it.
     resumed_for: AtomicU64,
-    /// Frames at a loop exit over which the voice fades the ring's stale frames (the loop going
-    /// on) into the exit buffer's first ones: the two do not join by themselves where a file's
+    /// Frames at a devamp over which the voice fades the loop going on into what follows (the
+    /// exit buffer, or the continuation): the two do not join by themselves where a file's
     /// pitch is kept at another rate.
     blend: usize,
     /// One slot per slice-table entry: the exit buffer for leaving a loop into that entry.
@@ -284,9 +284,22 @@ pub struct StreamLink {
 /// until it is freed (with the link, on the control thread).
 #[derive(Debug)]
 pub(crate) struct Exit {
+    /// Frames played from it: the start of `samples`.
     pub(crate) frames: usize,
+    /// The played frames, then (where two runs meet, at a rate with the pitch kept) the
+    /// [`StreamLink::blend`] frames the same run made after them: what the run after the
+    /// buffer fades in from, and what a voice leaving a loop at the buffer's end fades out of.
     pub(crate) samples: Box<[f32]>,
     pub(crate) _budget: Reservation,
+}
+
+impl Exit {
+    /// The frames after the played ones (see `samples`), of `ch` channels.
+    pub(crate) fn tail(&self, ch: usize) -> &[f32] {
+        self.samples
+            .get(self.frames.saturating_mul(ch)..)
+            .unwrap_or_default()
+    }
 }
 
 impl Default for StreamLink {

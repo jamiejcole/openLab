@@ -173,6 +173,7 @@ impl PreparedStream {
     pub fn into_voice(self, voice: VoiceId, cue_outputs: usize) -> (VoiceStart, StreamHandle) {
         let mut v = VoiceStart::new(voice, self.source, self.channels, cue_outputs);
         v.slices = self.slices;
+        v.held = vec![0.0; self.link.blend() * usize::from(self.channels)];
         v.link = Some(self.link);
         (v, self.handle)
     }
@@ -704,7 +705,6 @@ impl DiskStreamer {
             gliding,
             blend,
             feed: None,
-            tails: Vec::new(),
             join: None,
             slices: slices.clone(),
             pipe: None,
@@ -1204,11 +1204,9 @@ struct Task {
     blend: usize,
     /// At a speed other than 1: the run the ring is written from, going on from the cursor.
     feed: Option<Box<Feed>>,
-    /// Per exit built (by its entry): the `blend` frames that follow the exit buffer, for the
-    /// run that goes on after it.
-    tails: Vec<(usize, Vec<f32>)>,
-    /// The frames of such a tail still to be faded out of, into what is written next.
-    join: Option<(Vec<f32>, usize)>,
+    /// After an exit buffer: its entry, and the frames of its tail ([`Exit::tail`]) faded out
+    /// of so far, into what is written next.
+    join: Option<(usize, usize)>,
     slices: Vec<Slice>,
     pipe: Option<Pipeline>,
     /// Write cursor: slice-table entry, plays of it done, frames into the current play.
@@ -1437,7 +1435,8 @@ impl Task {
         let buf = self.scratch.get_mut(..n * ch).ok_or(MediaError::Worker)?;
         feed.take(buf);
         let changed = feed.cache_bytes() != held;
-        if let Some((tail, done)) = self.join.as_mut() {
+        if let Some((target, done)) = self.join.as_mut() {
+            let tail = self.link.exit(*target).map_or(&[][..], |e| e.tail(ch));
             let left = tail.get(*done * ch..).unwrap_or_default();
             for (x, t) in buf.chunks_exact_mut(ch).zip(left.chunks_exact(ch)) {
                 let g = (*done + 1) as f32 / (self.blend + 1) as f32;
@@ -1700,8 +1699,10 @@ impl Task {
             .unwrap_or(self.slices.len());
         // Ring position of the boundary: before what is written already when the voice cuts
         // out of frames it plays from an earlier exit buffer (or the ring is ahead of it).
-        // The voice fades the stale frames after the boundary into the exit's first ones.
-        let after = if uses_exit { self.blend as u64 } else { 0 };
+        // Where two runs meet the voice fades the loop going on (these stale frames, when it
+        // played the loop from the ring) into what follows: the exit's first frames, or with
+        // no exit the continuation's, so they are kept whether or not the voice uses one.
+        let after = self.blend as u64;
         match u64::try_from(dv.saturating_add(self.offset)).map(|r| r.saturating_add(after)) {
             Ok(ring) if self.written < ring => {
                 self.cut = Some(Cut {
@@ -1762,8 +1763,7 @@ impl Task {
         let feed = Feed::new(slices, place, e as u64, self.speed, None, pipe, rate);
         self.feed = Some(Box::new(feed));
         if e > 0 {
-            let tail = self.tails.iter().find(|(t, _)| *t == target);
-            self.join = tail.map(|(_, tail)| (tail.clone(), 0));
+            self.join = Some((target, 0));
         }
     }
 }
@@ -1981,7 +1981,7 @@ impl Task {
         let want = self.exit_frames * ch;
         let slice = self.slices.get(wip.entry).copied();
         let Some(s) = slice.filter(|_| wip.samples.len() < want) else {
-            self.publish_exit(wip, ch);
+            self.publish_exit(wip, ch, self.exit_frames);
             return Ok(Progress::Worked);
         };
         let n = CHUNK_FRAMES
@@ -2020,12 +2020,12 @@ impl Task {
     }
 
     /// Hands a complete exit buffer to the voice.
-    fn publish_exit(&mut self, wip: ExitWip, ch: usize) {
+    fn publish_exit(&mut self, wip: ExitWip, ch: usize, frames: usize) {
         let target = wip.target;
         self.link.set_exit(
             target,
             Exit {
-                frames: wip.samples.len() / ch,
+                frames: (wip.samples.len() / ch).min(frames),
                 samples: wip.samples.into_boxed_slice(),
                 _budget: wip.budget,
             },
@@ -2073,11 +2073,7 @@ impl Task {
             Self::exit_cursor(&mut wip, s);
         }
         if wip.samples.len() >= want + self.blend * ch || self.slices.get(wip.entry).is_none() {
-            if wip.samples.len() > want {
-                let tail = wip.samples.split_off(want);
-                self.tails.push((wip.target, tail));
-            }
-            self.publish_exit(wip, ch);
+            self.publish_exit(wip, ch, want / ch);
             return Ok(Progress::Worked);
         }
         let mut feed = wip.feed.take().unwrap_or_else(|| {
@@ -2325,6 +2321,16 @@ mod tests {
         pre: Arc<crate::decode::Preloaded>,
         slices: Vec<Slice>,
     ) -> (DiskStreamer, Box<Task>, PreparedStream) {
+        hand_task_at(cfg, pre, slices, Speed::ONE)
+    }
+
+    /// [`hand_task`] at `speed` (`slices` in played frames).
+    fn hand_task_at(
+        cfg: StreamerConfig,
+        pre: Arc<crate::decode::Preloaded>,
+        slices: Vec<Slice>,
+        speed: Speed,
+    ) -> (DiskStreamer, Box<Task>, PreparedStream) {
         let d = DiskStreamer::new(cfg).unwrap();
         let (tx, _rx) = mpsc::channel();
         let (t, p) = d
@@ -2333,7 +2339,7 @@ mod tests {
                     media: Media::Preloaded(pre.clone()),
                     info: pre.info(),
                     seeking: Seeking::Direct,
-                    speed: Speed::ONE,
+                    speed,
                     slices,
                 },
                 tx,
@@ -2703,6 +2709,84 @@ mod tests {
                 reason: crate::FinishReason::OutPoint
             }));
         }
+    }
+
+    /// Review H1: at a rate with the pitch kept, a devamp fades the loop going on into what
+    /// follows whichever comes first, the disk worker's cut or the voice's boundary. A 440 Hz
+    /// tone at 2 with the pitch kept, in passes of 12000 frames: three of A, B and C looping, D.
+    /// - No exit buffers (refused): the worker cuts first and the boundary is crossfaded; held
+    ///   over the boundary, the voice waits (counted) and then plays the very same frames.
+    /// - Exit buffers as long as a pass: leaving C on the last frame of its own exit buffer
+    ///   while the worker has not answered the cut out of B (and so has not refilled the ring)
+    ///   fades out of that exit's tail, the same as when it has.
+    #[test]
+    fn a_devamp_with_the_pitch_kept_crossfades_in_either_order() {
+        const SMOOTH: f32 = 0.03;
+        // C starts a quarter period of the tone on from B and D, so the loop going on and what
+        // follows it are a step of 0.5 apart where they meet.
+        let tone = (0..96_000)
+            .map(|i| {
+                let phase = std::f64::consts::TAU * 440.0 * f64::from(i) / 48_000.0;
+                let turn = if (48_000..72_000).contains(&i) { 1.0 } else { 0.0 };
+                (0.5 * (phase + turn * std::f64::consts::FRAC_PI_2).sin()) as f32
+            })
+            .collect();
+        let pre = crate::decode::Preloaded::from_samples(1, 48_000, tone);
+        let plays = [Plays::Times(3), Plays::Infinite, Plays::Infinite, Plays::Times(1)];
+        let slices = crate::plan(0..48_000, &[12_000, 24_000, 36_000], &plays, 0).unwrap();
+        let speed = Speed::new(2.0, true);
+        let bend = |x: &[f32]| {
+            x.windows(3)
+                .map(|w| (w[0] - 2.0 * w[1] + w[2]).abs())
+                .fold(0.0, f32::max)
+        };
+        // Devamps on `at` (voice frames); the worker is held from frame `held.0` until
+        // `held.1`, stepped until idle before every other 64-frame block.
+        let run = |exits: bool, at: &[u64], held: (usize, usize)| {
+            let mut cfg = StreamerConfig::new(48_000);
+            if !exits {
+                cfg.exit_bytes = 0;
+            }
+            let (_d, mut t, p) = hand_task_at(cfg, pre.clone(), slices.clone(), speed);
+            settle(&mut t);
+            let (mut ctl, mut r) = mixer();
+            let _h = play(&mut ctl, p);
+            let mut out = Vec::new();
+            while out.len() < 76_800 {
+                let n = out.len();
+                if !(held.0..held.1).contains(&n) {
+                    settle(&mut t);
+                }
+                if at.contains(&(n as u64)) {
+                    devamp(&mut ctl, n as u64);
+                }
+                render_to(&mut r, &mut out, n + 64, None);
+            }
+            (out, ctl.underrun_frames())
+        };
+
+        let (first, gap) = run(false, &[40_000], (0, 0));
+        assert_eq!(gap, 0);
+        let worst = bend(&first[47_000..50_000]);
+        assert!(worst < SMOOTH, "worker first: {worst}");
+        let (late, gap) = run(false, &[40_000], (39_936, 49_024));
+        assert!(gap > 0);
+        let gap = gap as usize;
+        assert_eq!(&late[..48_000], &first[..48_000]);
+        assert!(late[48_000..48_000 + gap].iter().all(|&x| x == 0.0));
+        assert_eq!(&late[48_000 + gap..], &first[48_000..76_800 - gap]);
+
+        let (settled, gap) = run(true, &[40_000, 52_032], (0, 0));
+        assert_eq!(gap, 0);
+        let (held, gap) = run(true, &[40_000, 52_032], (39_936, 61_056));
+        assert_eq!(gap, 0);
+        for (out, what) in [(&settled, "settled"), (&held, "held")] {
+            for b in [48_000, 60_000] {
+                let worst = bend(&out[b - 500..b + 500]);
+                assert!(worst < SMOOTH, "{what} at {b}: {worst}");
+            }
+        }
+        assert_eq!(settled, held);
     }
 
     /// Reference model: the frames a voice plays for `slices` (frame `i` of the source holds

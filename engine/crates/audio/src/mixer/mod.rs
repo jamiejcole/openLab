@@ -243,6 +243,9 @@ pub struct VoiceStart {
     pub slices: Vec<Slice>,
     /// Devamp link to the disk stream filling `source`; needed to devamp out of a loop and continue.
     pub link: Option<Arc<StreamLink>>,
+    /// Room for the link's [`StreamLink::blend`] frames of a loop going on past a devamp that
+    /// has no exit buffer, taken from the ring and faded out of into what follows.
+    pub(crate) held: Vec<f32>,
 }
 
 impl VoiceStart {
@@ -268,6 +271,7 @@ impl VoiceStart {
             crossfade: Fade::NONE,
             slices: Vec::new(),
             link: None,
+            held: Vec::new(),
         }
     }
 

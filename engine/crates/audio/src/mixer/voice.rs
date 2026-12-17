@@ -44,14 +44,22 @@ struct Deferred {
     passed: bool,
 }
 
-/// The loop going on past where a devamp left it, faded out of into the exit buffer
-/// ([`StreamLink::blend`]).
+/// The loop going on past where a devamp left it, faded out of into what follows: the exit
+/// buffer, or with none the continuation the ring brings ([`StreamLink::blend`]). Where it is
+/// is known on the boundary, whenever the disk stream gets to the cut.
 #[derive(Clone, Copy, Debug)]
 struct Blend {
-    /// The exit buffer (its entry, the frame in it) the loop was played from.
+    /// It is in the exit buffer the loop was played from (its entry, the frame in it), whose
+    /// tail goes on past the frames played from it.
     from: Option<(usize, usize)>,
-    /// The ring's next frames go on with it, after what `from` holds.
+    /// Else it is the ring's next frames (the loop was played from the ring): the disk stream
+    /// writes them before it cuts.
     ring: bool,
+    /// Those frames were taken out of the ring into the start's `held` while the voice waited
+    /// for the continuation behind them.
+    held: bool,
+    /// Faded into the exit buffer; else into the ring's continuation.
+    exit: bool,
     done: usize,
     len: usize,
 }
@@ -337,7 +345,7 @@ pub(super) struct Voice {
     /// Playing the start of a loop exit's continuation from its exit buffer (see
     /// [`StreamLink`]): entry it was made for, and frames of it played.
     exit: Option<(usize, usize)>,
-    /// See [`Blend`]; only while `exit` is.
+    /// See [`Blend`]: from a devamp's boundary until faded.
     blend: Option<Blend>,
     fade_in: Fade,
     fade_out: Fade,
@@ -1381,11 +1389,17 @@ impl Voice {
                 };
                 if cut {
                     let len = self.link().map_or(0, StreamLink::blend);
+                    let from = self.exit;
                     // The ring goes on with the loop unless it waits for an earlier cut.
-                    let ring = self.deferred.is_none() && self.skip == 0;
-                    self.blend = (exit && len > 0).then_some(Blend {
-                        from: self.exit,
+                    let ring = from.is_none()
+                        && self.awaiting.is_none()
+                        && self.deferred.is_none()
+                        && self.skip == 0;
+                    self.blend = (len > 0 && (from.is_some() || ring)).then_some(Blend {
+                        from,
                         ring,
+                        held: false,
+                        exit,
                         done: 0,
                         len,
                     });
@@ -1447,6 +1461,12 @@ impl Voice {
         let lay = self.lay();
         self.spans_from(self.file_pos());
         let outcome = loop {
+            if self
+                .awaiting
+                .is_some_and(|c| self.link().is_some_and(|l| l.resumed(c).is_some()))
+            {
+                self.hold_loop();
+            }
             // Stale ring frames are skipped once none of them is faded out of.
             let fading = self.blend.is_some_and(|b| b.ring);
             if let Some(c) = self.awaiting
@@ -1521,6 +1541,9 @@ impl Voice {
                 let (a, b) = chunk.as_slices();
                 deinterleave(a, b, ch, &mut self.input, block, got);
                 chunk.commit_all();
+                if self.blend.is_some_and(|b| !b.exit) {
+                    self.fade_loop_out(got, want, block);
+                }
                 got += want;
                 self.pos += want as u64;
                 self.ring_pos += want as u64;
@@ -1589,8 +1612,44 @@ impl Voice {
         n
     }
 
-    /// Crossfades the `n` frames just read from an exit buffer, at frame `got` of `input`, from
-    /// the loop they left, while that is to be done ([`Blend`]).
+    /// With no exit buffer to fade into, takes the loop going on out of the ring while the
+    /// voice waits for the continuation (the disk stream has cut, so the frames are there),
+    /// before the stale frames behind it are skipped ([`Blend`]).
+    fn hold_loop(&mut self) {
+        let ch = self.channels;
+        let Voice {
+            start,
+            blend,
+            ring_pos,
+            ..
+        } = self;
+        let (Some(b), Some(start)) = (blend.as_mut(), start.as_mut()) else {
+            return;
+        };
+        if b.exit || !b.ring {
+            return;
+        }
+        let n = b
+            .len
+            .min(start.source.slots() / ch.max(1))
+            .min(start.held.len() / ch.max(1));
+        if let Ok(chunk) = start.source.read_chunk(n * ch) {
+            let (x, y) = chunk.as_slices();
+            for (h, s) in start.held.iter_mut().zip(x.iter().chain(y)) {
+                *h = *s;
+            }
+            chunk.commit_all();
+            *ring_pos += n as u64;
+        }
+        (b.ring, b.held, b.len) = (false, true, n);
+        if n == 0 {
+            *blend = None;
+        }
+    }
+
+    /// Crossfades the `n` frames just read (from an exit buffer, or the ring's continuation),
+    /// at frame `got` of `input`, from the loop they left, while that is to be done
+    /// ([`Blend`]).
     fn fade_loop_out(&mut self, got: usize, n: usize, block: usize) {
         let ch = self.channels;
         let Voice {
@@ -1619,15 +1678,19 @@ impl Voice {
         let mut m = 0;
         if let Some((target, at)) = b.from {
             let exit = start.link.as_deref().and_then(|l| l.exit(target));
-            let left = exit.map_or(0, |e| e.frames.saturating_sub(at));
+            let left = exit.map_or(0, |e| (e.samples.len() / ch.max(1)).saturating_sub(at));
             let n = left.min(want);
             if let Some(x) = exit.and_then(|e| e.samples.get(at * ch..(at + n) * ch)) {
                 mix(0, x);
                 m = n;
             }
-            b.from = (left > n).then_some((target, at + n));
-        }
-        if m < want && b.ring {
+            b.from = Some((target, at + m));
+        } else if b.held {
+            if let Some(x) = start.held.get(first * ch..(first + want) * ch) {
+                mix(0, x);
+                m = want;
+            }
+        } else if b.ring {
             let n = (want - m).min(start.source.slots() / ch);
             if let Ok(chunk) = start.source.read_chunk(n * ch) {
                 // A ring of whole frames: each part holds whole frames too.
