@@ -392,10 +392,12 @@ impl Wave<'_> {
                 };
                 let span = (to - from).max(0.0);
                 let (fade_in, fade_out) = (seen.fade_in.duration, seen.fade_out.duration);
+                // Each fade gets at most the room the other leaves, and none when the stored
+                // fades already overrun what plays (an end trimmed short of them).
                 let (fade_in, fade_out) = if matches!(done, Drag::FadeIn(_)) {
-                    (round_ms((t - from).clamp(0.0, span - fade_out)), fade_out)
+                    (round_ms((t - from).min(span - fade_out).max(0.0)), fade_out)
                 } else {
-                    (fade_in, round_ms((to - t).clamp(0.0, span - fade_in)))
+                    (fade_in, round_ms((to - t).min(span - fade_in).max(0.0)))
                 };
                 Change::Fades {
                     fade_in: Some(fade_in),
@@ -649,8 +651,10 @@ impl Wave<'_> {
             return;
         };
         match drag {
-            Some(Drag::FadeIn(t)) => fade_in = t.clamp(from, fade_out),
-            Some(Drag::FadeOut(t)) => fade_out = t.clamp(fade_in, to),
+            // Drawn as it will be let go: with no room the fade-in shrinks to its start and the
+            // fade-out to its end.
+            Some(Drag::FadeIn(t)) => fade_in = t.min(fade_out).max(from),
+            Some(Drag::FadeOut(t)) => fade_out = t.max(fade_in).min(to),
             _ => {}
         }
         let mut shape = self.shape().map_or_else(
