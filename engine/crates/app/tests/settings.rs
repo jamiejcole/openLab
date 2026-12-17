@@ -588,9 +588,15 @@ const KEYS: &str = "Keys";
 
 /// Chooses an item of a pop-up by its name.
 fn pick(s: &mut Screen, popup: &str, item: &str) {
-    let at = s.h.get_by_role_and_label(Role::ComboBox, popup).rect().center();
+    let at =
+        s.h.get_by_role_and_label(Role::ComboBox, popup)
+            .rect()
+            .center();
     s.click_at(at, NONE);
-    let at = s.h.get_by_role_and_label(Role::Button, item).rect().center();
+    let at =
+        s.h.get_by_role_and_label(Role::Button, item)
+            .rect()
+            .center();
     s.click_at(at, NONE);
     s.settle();
 }
@@ -634,7 +640,9 @@ fn midi_devices_listed() {
         [("Desk Out".to_owned(), Some("Desk Out".to_owned()))]
     );
     // Its pop-up lists the device and says so when there is none.
-    let at = s.h.get_by_role_and_label(Role::ComboBox, "Output device 1").rect();
+    let at =
+        s.h.get_by_role_and_label(Role::ComboBox, "Output device 1")
+            .rect();
     s.click_at(at.center(), NONE);
     assert!(
         s.h.query_all_by_role_and_label(Role::Button, "Desk Out")
@@ -683,7 +691,10 @@ fn midi_new_workspace_gets_patches() {
 
 #[test]
 fn midi_patch_edits() {
-    let mut s = settings_after_plug(&[("Out A", true), ("Out B", true)], words::PAGE_MIDI_OUTPUTS);
+    let mut s = settings_after_plug(
+        &[("Out A", true), ("Out B", true)],
+        words::PAGE_MIDI_OUTPUTS,
+    );
     s.click(words::NEW_MIDI_PATCH);
     s.settle();
     s.click(words::NEW_MIDI_PATCH);
@@ -898,7 +909,11 @@ fn midi_log_rows() {
         s.advance(0.05);
         midi_rows(s) == 1
     });
-    let line = s.store().log.iter().find(|(_, e)| e.kind == openlab_core::protocol::LogKind::MidiIn);
+    let line = s
+        .store()
+        .log
+        .iter()
+        .find(|(_, e)| e.kind == openlab_core::protocol::LogKind::MidiIn);
     assert!(line.unwrap().1.message.contains("note on 61 64 channel 1"));
     // The log window lists it.
     assert!(s.shows("note on 61 64 channel 1"));
@@ -941,7 +956,13 @@ fn midi_overrides() {
         ..Default::default()
     };
     add_cue(&mut s, note);
-    add_cue(&mut s, CueKind::Midi { patch: Some(patch), message: Box::new(sysex) });
+    add_cue(
+        &mut s,
+        CueKind::Midi {
+            patch: Some(patch),
+            message: Box::new(sysex),
+        },
+    );
     s.add_waits(&[30.0]);
     // Cue 3 starts by a note on 61.
     let key = s.window().key;
@@ -954,7 +975,9 @@ fn midi_overrides() {
     let revision = s.store().revision();
 
     s.menu(words::MENU_TOOLS, strings::action(Action::Overrides));
-    override_switch(&mut s, words::OVERRIDE_VOICE_OUT, |m| m.voice_output_disabled);
+    override_switch(&mut s, words::OVERRIDE_VOICE_OUT, |m| {
+        m.voice_output_disabled
+    });
     // The note cue runs and sends nothing, with its mark; the SysEx cue is another kind.
     s.click_at(s.row("1 \u{b7} cue 1").center(), NONE);
     s.settle();
@@ -974,12 +997,20 @@ fn midi_overrides() {
     // The switch is the engine's memory only: the workspace is not edited.
     assert_eq!(s.store().revision(), revision);
     // Switched back on, the cue sends.
-    override_switch(&mut s, words::OVERRIDE_VOICE_OUT, |m| m.voice_output_disabled);
+    override_switch(&mut s, words::OVERRIDE_VOICE_OUT, |m| {
+        m.voice_output_disabled
+    });
     s.click_at(s.row("1 \u{b7} cue 1").center(), NONE);
     s.settle();
     s.key(NONE, Key::Space);
     s.advance(0.1);
-    assert_eq!(s.sent().iter().filter(|(_, b)| b == &[0x90, 60, 64]).count(), 1);
+    assert_eq!(
+        s.sent()
+            .iter()
+            .filter(|(_, b)| b == &[0x90, 60, 64])
+            .count(),
+        1
+    );
     // MIDI input off: a cue's trigger does nothing, and the footer says so.
     override_switch(&mut s, words::OVERRIDE_VOICE_IN, |m| m.voice_input_disabled);
     assert!(s.shows(strings::FOOTER_INPUT_OVERRIDE));

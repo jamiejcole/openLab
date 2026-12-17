@@ -28,12 +28,19 @@ Must not break: GO and Esc never depend on what has the focus; nothing the app d
 - Everything the settings window and the tool windows hold (drafts, a key or OSC address being captured, the open patch or stage editor, the engine's answers) is in `settings::State` on the window.
 - `settings::text` and `number` keep a draft and give the value when typing ends; a number out of range is said at the top and not sent. `ask` puts an answer in the state, `tell` asks again after a change, `set` is a settings edit. Closing the window closes its patch and stage editors.
 - Pages, as the Mac's: General, Keyboard, OSC (an address per action), Cue Templates, Audio Outputs (patches, a device each, the patch editor with its matrix and its cue outputs' meters), Video Outputs (stages and the stage editor: regions, blend, mask, a warp mesh whose corners are typed), Output Routing (routes and the display each is on), Network Outputs, OSC Access.
+- MIDI pages: MIDI Controls (channel, MSC and its device ID, the musical-keys box, a message per action) and MIDI Outputs (patches: add, rename, device, reorder, remove refused while a MIDI cue uses it).
 - Export and Import write and read the settings file of `docs/file-format.md`; an import is one undoable transaction of what was ticked.
 - Tool windows (Tools menu): Find Missing Files (search a folder, choose among several, relink as one edit), Copy Media, Pre-Show Check, Output Overrides; File: Preferences (this computer's), New from QLab Workspace (inspect, a question of choices, import).
 - Find (Edit menu, Ctrl+F): a bar in the place of the cue-type row over the shown list (`ui/find.rs`); Ctrl+F opens it, then goes to its field, then closes it; Return and Ctrl+G step on, wrapping; found rows are tinted; Show Mode closes it.
 - A little window over the list (warnings, log, settings): `window::little`, which keeps it off GO.
 - A question: a `Kind` in `ui/questions.rs`, its answer in `ui/perform.rs`. Questions are for what the operator asked for; what happens by itself is said in the footer or the alarm band.
 - A command: an `Action` in `ui/actions.rs` with its name in `strings.rs`, its key in `CHORDS`, and `is_edit` if Show Mode locks it.
+
+## MIDI
+- The store keeps the engine's device list (`midi_devices`, asked once per window by `ui/midi.rs`; the engine also pushes changes) and the last captured message. A Capture (a trigger's, or a controls row's) is one `Window.midi_wait`; `ui/midi.rs` arms it, takes the message, and ends it when its place leaves the screen (another cue selected, the page closed, the Triggers tab left), on Esc and in Show Mode.
+- The MIDI cue's tab is Settings (`inspector/midi.rs`): patch, message type, then voice, MSC or SysEx fields. Numbers out of range and MSC text are refused in words and the old value kept; SysEx text is accepted as typed and the engine's problem is shown under it. Send Now previews the cue. A MIDI trigger is one row on the Triggers tab; a captured message sets command, channel and both bytes as one edit.
+- Output Overrides has six MIDI switches; a held-back cue (network, timecode or MIDI) has a red dot and ", output switched off" in its row label, and the footer says an override is on.
+- The Log window carries the two MIDI log ticks.
 
 ## Inspector
 - `tabs()` in `ui/inspector/mod.rs` lists each kind's tabs in the Mac's order; a tab whose cue makes no sound (a Text cue, a Video cue with a silent movie or no file, a Fade aimed at either) has no Levels or Trim. Tabs that fill the pane (`Tab::fills`: Levels, Trim, Curve, Time & Loops, Geometry, Text Style) lay out their own columns, which keep their width and scroll when the pane is short; the rest scroll as one form.

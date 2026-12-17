@@ -341,9 +341,10 @@ impl Screen {
         self.request(asked).unwrap();
         self.until("the app lists the device", |s| {
             s.h.state().client.docs().iter().all(|d| {
-                d.store.midi_devices.as_ref().is_some_and(|l| {
-                    (if output { &l.outputs } else { &l.inputs }).contains(&name)
-                })
+                d.store
+                    .midi_devices
+                    .as_ref()
+                    .is_some_and(|l| (if output { &l.outputs } else { &l.inputs }).contains(&name))
             })
         });
     }
@@ -355,9 +356,10 @@ impl Screen {
         self.request(asked).unwrap();
         self.until("the app no longer lists the device", |s| {
             s.h.state().client.docs().iter().all(|d| {
-                d.store.midi_devices.as_ref().is_none_or(|l| {
-                    !l.outputs.iter().chain(&l.inputs).any(|n| n == name)
-                })
+                d.store
+                    .midi_devices
+                    .as_ref()
+                    .is_none_or(|l| !l.outputs.iter().chain(&l.inputs).any(|n| n == name))
             })
         });
     }
