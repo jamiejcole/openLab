@@ -103,7 +103,7 @@ final class CueToolbarView: NSView {
     /// The buttons shrink (down to `leastSegmentWidth`) when the row is narrower than they need, as it is
     /// beside the sidebar at the least window width, so every button stays reachable.
     static let mostSegmentWidth: CGFloat = 34
-    static let leastSegmentWidth: CGFloat = 14
+    static let leastSegmentWidth: CGFloat = 16
 
     override func layout() {
         let segments = segmentedControls.reduce(0) { $0 + $1.segmentCount }
