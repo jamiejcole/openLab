@@ -479,6 +479,34 @@ fn an_audio_cues_trims_slices_and_fades_are_typed_and_dragged_on_its_waveform() 
     );
 }
 
+#[test]
+fn a_fade_handle_dragged_when_the_fades_outrun_the_end_trim_is_kept_inside_what_plays() {
+    let mut s = Screen::workspace();
+    audio_cue(&mut s);
+    press(&mut s, Role::Button, "Time & Loops");
+    press(&mut s, Role::CheckBox, "Fade in and out");
+    let seen = timing(&s);
+    assert_eq!(
+        (seen.fade_in.duration, seen.fade_out.duration),
+        (0.5, 0.5)
+    );
+    // The end trimmed short of both fades: they now overlap past what plays.
+    fill(&mut s, "End time", "0.3");
+    assert_eq!(timing(&s).end, Some(0.3));
+
+    let wave = widget(&s, Role::Image, "Waveform");
+    let x = |t: f32| wave.left() + t / 2.0 * wave.width();
+    // The fade-in handle sits on the waveform's top edge, under the ruler.
+    let handle = egui::pos2(x(0.5), wave.top() + 16.0 + 8.0);
+    s.drag(handle, handle + egui::vec2(wave.width() / 8.0, 0.0));
+    // There is no room left beside the fade-out, so the fade-in goes to nothing.
+    let seen = timing(&s);
+    assert_eq!(
+        (seen.fade_in.duration, seen.fade_out.duration),
+        (0.0, 0.5)
+    );
+}
+
 fn picture(s: &Screen) -> openlab_core::VideoGeometry {
     openlab_app::geometry::geometry(&cue(s).kind)
         .cloned()

@@ -60,8 +60,15 @@ pub fn moving(i: usize, p: CurvePoint, points: &[CurvePoint]) -> Option<Vec<Curv
         .and_then(|b| points.get(b))
         .map_or(0.0, |q| q.t);
     let after = points.get(i + 1).map_or(1.0, |q| q.t);
+    // Neighbours stored closer than the gap leave no time to move to: the point keeps its own.
+    let (low, high) = (before + GAP, after - GAP);
+    let t = if low <= high {
+        p.t.clamp(low, high)
+    } else {
+        now.t
+    };
     let p = CurvePoint {
-        t: p.t.clamp(before + GAP, after - GAP),
+        t,
         v: p.v.clamp(0.0, 1.0),
     };
     if *now == p {
@@ -322,5 +329,14 @@ mod tests {
         assert_eq!(mirrored(&[p(0.25, 0.4)]), [p(0.75, 0.4)]);
         let full = vec![p(0.5, 0.5); MAX_CURVE_POINTS];
         assert!(adding(p(0.1, 0.1), &full).is_none());
+    }
+
+    #[test]
+    fn a_point_with_no_room_between_its_neighbours_keeps_its_time() {
+        let p = |t, v| CurvePoint { t, v };
+        // Closer than the gap allows (as a show file may hold): there is no time to move it to.
+        let points = [p(0.0005, 0.2), p(0.001, 0.4)];
+        let moved = moving(0, p(0.5, 0.9), &points).unwrap();
+        assert_eq!(moved[0], p(0.0005, 0.9));
     }
 }
