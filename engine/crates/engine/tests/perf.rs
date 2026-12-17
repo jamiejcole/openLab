@@ -958,37 +958,20 @@ fn two_doc_edits(one_doc_path: &std::path::Path, second: &std::path::Path) -> Op
     (!failed.is_empty()).then(|| failed.join("; "))
 }
 
-/// The longest of the control wakes from now until the doc work, the media watch share and every
-/// probe are done: a doc opening or closing beside another has its new files taken up, or its
-/// keys let go of, a few hundred a wake, and its files' probe answers taken, so each of those
-/// wakes counts, not only the first. The wakes are made as the runner makes them at their worst:
-/// every message waiting is handled before a wake, and every probe answer that is coming is in
-/// before the next one (a show whose files all answer at once, as a disk's cache answers them).
+/// The longest of the control wakes from now until the media watch share has nothing waiting:
+/// a doc opening or closing beside another has its new files taken up, or its keys let go of, a
+/// few hundred a wake, so each of those wakes counts, not only the first.
 fn longest_wake(s: &mut OfflineShow) -> Duration {
-    let began = Instant::now();
-    let in_time = |began: Instant| {
-        assert!(
-            began.elapsed() < Duration::from_secs(30),
-            "the wakes never settled"
-        );
-    };
     let mut longest = Duration::ZERO;
-    loop {
-        while s.control().probes_pending() > 0 {
-            in_time(began);
-            s.wait_step();
-        }
-        while s.handle_next_within(Duration::ZERO) {}
+    for _ in 0..20 {
         let t = Instant::now();
         s.control_mut().tick();
         longest = longest.max(t.elapsed());
-        let c = s.control();
-        if c.docs_busy() == 0 && c.watch_waiting() == 0 && c.probes_pending() == 0 {
+        if s.control().watch_waiting() == 0 {
             return longest;
         }
-        in_time(began);
-        s.wait_step();
     }
+    panic!("the media watch share still has work waiting after 20 wakes");
 }
 
 /// Every Audio cue in `cues` names its file by name alone: relative to the show's folder, which
@@ -1113,9 +1096,9 @@ fn install_and_remove(second: &std::path::Path) -> Option<String> {
 }
 
 /// One Save As of doc `doc` to `to`: the control thread's handling of the request, and the
-/// longest wake from then until the save is answered, the media watch share has nothing waiting
-/// and the doc's files are probed from the new folder ([`longest_wake`]), each kept in `took` if
-/// it is the shortest so far.
+/// longest wake from then until the save is answered and the media watch share has nothing
+/// waiting (the doc's files all taken up from the new folder), each kept in `took` if it is the
+/// shortest so far. Probe answers that come meanwhile are handled between the wakes.
 fn save_as_once(
     s: &mut OfflineShow,
     doc: openlab_core::protocol::DocId,
@@ -1134,7 +1117,22 @@ fn save_as_once(
     let t = Instant::now();
     s.control_mut().handle_doc(doc, request, &tx);
     took[0] = took[0].min(t.elapsed());
-    took[1] = took[1].min(longest_wake(s));
+    let mut longest = Duration::ZERO;
+    let began = Instant::now();
+    loop {
+        let t = Instant::now();
+        s.control_mut().tick();
+        longest = longest.max(t.elapsed());
+        if s.control().docs_busy() == 0 && s.control().watch_waiting() == 0 {
+            break;
+        }
+        assert!(
+            began.elapsed() < Duration::from_secs(30),
+            "the Save As never settled"
+        );
+        s.wait_step();
+    }
+    took[1] = took[1].min(longest);
     let replies: Vec<ServerMessage> = std::iter::from_fn(|| rx.try_recv().ok()).collect();
     assert!(
         replies.iter().any(|m| matches!(

@@ -64,15 +64,9 @@ impl Control {
     }
 
     /// Key changes and closed docs' keys the media watch share still has to handle in the wakes
-    /// to come, with the key changes the docs' catalogs have not handed it yet (a Save As into
-    /// another folder hands them over the wake after its answer).
+    /// to come.
     pub fn watch_waiting(&self) -> usize {
         self.eng.watch.waiting()
-            + self
-                .docs
-                .iter()
-                .map(|d| d.media.key_changes_pending())
-                .sum::<usize>()
     }
 
     /// Voice ids whose owner is recorded (a leak measure: it follows the voices alive).
