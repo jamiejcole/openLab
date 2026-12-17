@@ -858,6 +858,8 @@ fn an_endless_slice_at_rate_two_counts_its_pass_in_seconds_as_they_pass() {
     let x = |t: f32| wave.left() + t / 4.0 * wave.width();
     s.click_at(pos2(x(1.0), wave.center().y + 20.0), NONE);
     s.click("New Slice");
+    // The mark is drawn once the engine has taken the edit.
+    s.until("the slice", |s| s.shows("2 slices."));
     s.double_click_at(pos2(x(0.8), wave.top() + 22.0));
     type_in(&mut s, "Slice count", "inf");
     s.click("GO");
