@@ -54,6 +54,7 @@ use openlab_core::video_probe::{MAX_PICTURE_PIXELS, picture_size_plays};
 
 use super::paint::{Colour, Graphics, TextureFormat, hap_texture};
 use crate::hap::Variant;
+use crate::host::{CuePicture, PictureEvent};
 #[cfg(feature = "test-support")]
 use fault::media_call;
 
@@ -280,6 +281,9 @@ pub struct Picture<G: Graphics> {
     front: Option<usize>,
     /// The number of the last position posted, and the position.
     asked: (u64, Option<(f64, u64)>),
+    /// Where it was to be shown from.
+    #[cfg(windows)]
+    start: f64,
     /// The last jump passed on.
     told_upcoming: Option<f64>,
     /// How long its open and frames may take.
@@ -324,6 +328,8 @@ impl<G: Graphics> Picture<G> {
             slots: [None, None],
             front: None,
             asked: (0, None),
+            #[cfg(windows)]
+            start: 0.0,
             told_upcoming: None,
             limits: LIMITS,
             hangs: false,
@@ -379,6 +385,8 @@ impl<G: Graphics> Picture<G> {
             slots: [None, None],
             front: None,
             asked: (0, None),
+            #[cfg(windows)]
+            start: offset,
             told_upcoming: None,
             limits,
             hangs,
@@ -497,6 +505,67 @@ impl<G: Graphics> Picture<G> {
             .map(|(slot, size)| (slot.texture.clone(), size, slot.colour)))
     }
 
+    /// `cue`'s texture at its position (plus `ahead` seconds, unless its position is already the
+    /// one at the refresh it is shown at), if a frame is ready. With `wait`, waits for the frame
+    /// (offscreen probes). An error: the picture is over, and what to tell the host of it.
+    pub fn drawn_for(
+        &mut self,
+        device: &G,
+        cue: &CuePicture,
+        ahead: f64,
+        wait: bool,
+    ) -> Result<Option<Drawable<G::Texture>>, Vec<PictureEvent>> {
+        // Already where it is when shown: nothing more ahead.
+        let ahead = if cue.at_refresh { 0.0 } else { ahead };
+        self.frame(
+            device,
+            cue.position_after(ahead),
+            cue.pass_after(ahead),
+            cue.upcoming(),
+            wait,
+        )
+        .map_err(|why| {
+            let reopened = self.take_reopened();
+            (reopened.into_iter())
+                .map(|note| PictureEvent::Reopened(cue.picture, note))
+                .chain([PictureEvent::Failed(cue.picture, why)])
+                .collect()
+        })
+    }
+
+    /// What became of it since the last call, as the host is told of picture `id`, and whether
+    /// it is over.
+    pub fn events(&mut self, id: u64) -> (Vec<PictureEvent>, bool) {
+        // Before a failure it may have led to: said even when the picture then goes.
+        let mut events: Vec<PictureEvent> = (self.take_reopened().into_iter())
+            .map(|why| PictureEvent::Reopened(id, why))
+            .collect();
+        let mut over = false;
+        match self.poll() {
+            Some(Polled::Opened) => events.push(PictureEvent::Opened(id)),
+            Some(Polled::Failed(why)) => {
+                over = true;
+                events.push(PictureEvent::Failed(id, why));
+            }
+            None => {}
+        }
+        (events, over)
+    }
+
+    /// Where it is: the position last asked, or the one it was opened at.
+    #[cfg(windows)]
+    pub fn place(&self) -> f64 {
+        self.asked.1.map_or(self.start, |(at, _)| at)
+    }
+
+    /// It takes the place of `old`, read again since what it was drawn with is gone: what the
+    /// host was told of `old`, it is not told again.
+    #[cfg(windows)]
+    pub fn in_place_of(mut self, old: &Self) -> Self {
+        self.told_open = old.told_open;
+        self
+    }
+
     fn wait<'a>(&self, mail: MutexGuard<'a, Mail>, left: Duration) -> MutexGuard<'a, Mail> {
         self.shared
             .wake
@@ -534,6 +603,8 @@ impl<G: Graphics> Picture<G> {
     }
 
     /// The texture drawn from was drawn by `draw`: it is not written again until `draw` is done.
+    /// (Direct3D's driver keeps a texture being drawn from itself.)
+    #[cfg(target_os = "macos")]
     pub fn drawn_with(&mut self, draw: G::Fence) {
         if let Some(slot) = self
             .front
@@ -1091,6 +1162,7 @@ pub fn hap_variant(code: u32) -> Result<Option<Variant>, String> {
 
 /// Whether a HAP movie's first frame reads and unwraps as the stage host would read it: the
 /// probe's check that a HAP file plays (no platform decoder can say so).
+#[cfg(target_os = "macos")]
 pub fn first_hap_frame<S: Source>(file: &str) -> Result<(), String> {
     let mut movie = Movie::<S>::open(file)?;
     match movie.frame_at(0.0, 0, &|| {})? {

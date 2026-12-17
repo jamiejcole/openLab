@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The stage host's platforms: macOS draws with Metal in AppKit windows; elsewhere there is no
-//! video output yet.
+//! The stage host's platforms: macOS draws with Metal in AppKit windows, Windows with Direct3D
+//! in windows of its own; elsewhere there is no video output. What is drawn where, and how
+//! pictures are decoded and paced, is the same on both (`paint`, `pictures`, `pacing`).
 
 use std::process::ExitCode;
 
@@ -9,8 +10,14 @@ use std::process::ExitCode;
 mod mac;
 #[cfg(all(target_os = "macos", test))]
 use mac as native;
+#[cfg(windows)]
+mod windows;
+#[cfg(all(windows, test))]
+use self::windows as native;
 #[cfg(all(any(target_os = "macos", windows), feature = "test-support"))]
 mod offscreen;
+#[cfg(any(target_os = "macos", windows))]
+mod pacing;
 #[cfg(any(target_os = "macos", windows))]
 mod paint;
 #[cfg(any(target_os = "macos", windows))]
@@ -19,9 +26,12 @@ mod pictures;
 mod probing;
 #[cfg(all(any(target_os = "macos", windows), feature = "test-support"))]
 mod testspec;
+#[cfg(any(target_os = "macos", windows))]
+#[cfg(test)]
+mod text_tests;
 #[cfg(all(target_os = "macos", feature = "test-support"))]
 pub use mac::{ControlsReport, MonitorReport, Presentation, WindowReport, window_report};
-#[cfg(any(not(target_os = "macos"), test))]
+#[cfg(any(not(any(target_os = "macos", windows)), test))]
 mod none;
 
 /// The exit status of a bad command line.
@@ -45,7 +55,9 @@ fn print_probe(report: &openlab_core::video_probe::ProbeReport) -> ExitCode {
 pub fn run(args: Vec<String>) -> ExitCode {
     #[cfg(target_os = "macos")]
     return mac::run(args);
-    #[cfg(not(target_os = "macos"))]
+    #[cfg(windows)]
+    return windows::run(args);
+    #[cfg(not(any(target_os = "macos", windows)))]
     {
         if let [flag, _] = args.as_slice()
             && flag == "--probe"

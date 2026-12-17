@@ -72,38 +72,3 @@ pub fn label(text: &str, height: u32, colour: [u8; 3]) -> Result<((u32, u32), Ve
     );
     Ok((size, px))
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// A name is drawn at the height asked, in the colour asked where it covers, clear
-    /// elsewhere; a long one is held to the widest; an empty one has nothing to draw.
-    #[test]
-    fn a_name_is_drawn_in_its_colour_at_its_height() {
-        let ((w, h), px) = label("Output 1", 64, [0, 200, 255]).unwrap();
-        assert!((62..=66).contains(&h), "{h}");
-        assert!(w > h * 2, "{w} x {h}");
-        let covered: Vec<&[u8; 4]> = px
-            .as_chunks::<4>()
-            .0
-            .iter()
-            .filter(|p| p[3] == 255)
-            .collect();
-        assert!(covered.len() > 100, "{} solid pixels", covered.len());
-        assert!(
-            covered.iter().all(|p| **p == [255, 200, 0, 255]),
-            "BGRA of the colour"
-        );
-        assert!(
-            px.as_chunks::<4>().0.iter().any(|p| p[3] == 0),
-            "clear around the text"
-        );
-        let ((w, _), _) = label(&"W".repeat(512), 256, [255, 255, 255]).unwrap();
-        assert!(w <= MAX_LABEL_WIDTH);
-        assert!(label("", 64, [255, 255, 255]).is_err());
-        // Another script draws too.
-        let ((w, _), px) = label("\u{6295}\u{5f71}\u{6a5f}", 40, [255, 255, 255]).unwrap();
-        assert!(w > 0 && px.as_chunks::<4>().0.iter().any(|p| p[3] > 0));
-    }
-}

@@ -6,6 +6,8 @@
 use openlab_core::stage_link::Display;
 
 use super::pictures;
+use crate::host::Refresh;
+use crate::monitor_layout::Frame;
 
 /// `ID:WxH,ID:WxH...` displays drawn offscreen, no windows, each refreshing 60
 /// times a second or as `@FPS` after its size says (`V1:1920x1080@50`; 0: no refresh rate).
@@ -31,6 +33,36 @@ pub fn virtual_displays(list: &str) -> Option<Vec<Display>> {
                 fps,
                 main: false,
             })
+        })
+        .collect()
+}
+
+/// A virtual display's clock: the test moves it on (`refreshes` so far), or it keeps to the
+/// engine's.
+pub fn display_clock(displays: &[Display], display: &str, refreshes: Option<u64>) -> Refresh {
+    let fps = (displays.iter())
+        .find(|d| d.id == display)
+        .map_or(0, |d| d.fps);
+    match refreshes {
+        None => Refresh::Engine,
+        Some(_) if fps == 0 => Refresh::None,
+        Some(n) => Refresh::At {
+            time: n as f64 / f64::from(fps),
+            lead: 0.0,
+        },
+    }
+}
+
+/// Where the virtual displays are: side by side from the origin, the first one the main.
+pub fn screen_areas(displays: &[Display]) -> Vec<Frame> {
+    let mut x = 0i32;
+    (displays.iter())
+        .map(|d| {
+            let w = i32::try_from(d.width).unwrap_or(i32::MAX);
+            let h = i32::try_from(d.height).unwrap_or(i32::MAX);
+            let at = x;
+            x = x.saturating_add(w);
+            [at, 0, w, h]
         })
         .collect()
 }

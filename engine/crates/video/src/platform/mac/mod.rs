@@ -66,6 +66,7 @@ use crate::host::{
 use crate::monitor_layout::Frame;
 #[cfg(feature = "test-support")]
 use crate::platform::offscreen::{Offscreen, menu_bar_marked, offscreen_options, virtual_displays};
+use crate::platform::pacing::{FRAME_EVERY, frame_due};
 use crate::platform::pictures::{self, Drawable};
 use openlab_core::stage_link::{Line, read_line};
 
@@ -125,6 +126,11 @@ type Picture = pictures::Picture<gpu::Device>;
 pub use gpu::{Device, Texture};
 #[cfg(test)]
 pub use media::Movie as Reads;
+#[cfg(test)]
+pub use {
+    label::label,
+    text::{missing_fonts, render},
+};
 /// The kind of test movie the shared tests play.
 #[cfg(test)]
 pub const MOVIE_KIND: &str = "h264";
@@ -303,15 +309,7 @@ impl Platform for Mac {
     fn display_clock(&mut self, display: &str) -> Refresh {
         #[cfg(feature = "test-support")]
         if let Some(v) = &self.virtual_displays {
-            let fps = v.iter().find(|d| d.id == display).map_or(0, |d| d.fps);
-            return match self.hand_refreshes {
-                None => Refresh::Engine,
-                Some(_) if fps == 0 => Refresh::None,
-                Some(n) => Refresh::At {
-                    time: n as f64 / f64::from(fps),
-                    lead: 0.0,
-                },
-            };
+            return super::offscreen::display_clock(v, display, self.hand_refreshes);
         }
         match self.found.iter().find(|f| f.display.id == display) {
             Some(f) => self.clocks.read(display, f.cg),
@@ -396,25 +394,13 @@ impl Platform for Mac {
 
     fn take_picture_events(&mut self) -> Vec<PictureEvent> {
         let mut events = std::mem::take(&mut self.failed);
-        let mut gone = Vec::new();
-        for (id, picture) in &mut self.media {
-            // Before a failure it may have led to: said even when the picture then goes.
-            if let Some(why) = picture.take_reopened() {
-                events.push(PictureEvent::Reopened(*id, why));
-            }
-            match picture.poll() {
-                Some(pictures::Polled::Opened) => events.push(PictureEvent::Opened(*id)),
-                Some(pictures::Polled::Failed(why)) => {
-                    gone.push(*id);
-                    events.push(PictureEvent::Failed(*id, why));
-                }
-                None => {}
-            }
-        }
-        // Let go: its decode thread ends (or, stuck, is left to end by itself).
-        for id in gone {
-            self.media.remove(&id);
-        }
+        // One that is over is let go: its decode thread ends (or, stuck, is left to end by
+        // itself).
+        self.media.retain(|id, picture| {
+            let (became, over) = picture.events(*id);
+            events.extend(became);
+            !over
+        });
         events
     }
 
@@ -511,18 +497,7 @@ impl Platform for Mac {
     fn screen_areas(&self) -> Vec<Frame> {
         #[cfg(feature = "test-support")]
         if let Some(virtuals) = &self.virtual_displays {
-            // Side by side from the origin, the first one the main.
-            let mut x = 0i32;
-            return virtuals
-                .iter()
-                .map(|d| {
-                    let w = i32::try_from(d.width).unwrap_or(i32::MAX);
-                    let h = i32::try_from(d.height).unwrap_or(i32::MAX);
-                    let at = x;
-                    x = x.saturating_add(w);
-                    [at, 0, w, h]
-                })
-                .collect();
+            return super::offscreen::screen_areas(virtuals);
         }
         let Some(windows) = &self.windows else {
             return Vec::new();
@@ -651,22 +626,11 @@ fn frame_of(
     wait: bool,
 ) -> Option<Drawable<gpu::Texture>> {
     let source = media.get_mut(&cue.picture)?;
-    // Already where it is when shown: nothing more ahead.
-    let ahead = if cue.at_refresh { 0.0 } else { ahead };
-    match source.frame(
-        device,
-        cue.position_after(ahead),
-        cue.pass_after(ahead),
-        cue.upcoming(),
-        wait,
-    ) {
+    match source.drawn_for(device, cue, ahead, wait) {
         Ok(frame) => frame,
-        Err(why) => {
-            if let Some(note) = source.take_reopened() {
-                failed.push(PictureEvent::Reopened(cue.picture, note));
-            }
+        Err(events) => {
             media.remove(&cue.picture);
-            failed.push(PictureEvent::Failed(cue.picture, why));
+            failed.extend(events);
             None
         }
     }
@@ -1176,14 +1140,6 @@ fn read_engine() {
     }
 }
 
-/// How often playing pictures are drawn again when no display's refreshes draw them.
-const FRAME_EVERY: std::time::Duration = std::time::Duration::from_millis(16);
-
-/// How long without a frame asked by a display's refresh before the timer draws again while a
-/// display drives the frames (its display asleep or gone: the picture plays on until its pace
-/// is lost).
-const REFRESH_GRACE: std::time::Duration = std::time::Duration::from_millis(50);
-
 /// One redraw queued on the main thread at a time.
 static REDRAW_QUEUED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
@@ -1236,14 +1192,6 @@ fn frame_on_main() {
         }
     });
     send(out);
-}
-
-/// Whether a frame queued now (`by_refresh`: by a display's refresh, else by the timer) is
-/// drawn: while a display's refreshes drive the frames (`driving`) and one asked for a frame
-/// within [`REFRESH_GRACE`] (the last `since_refresh` ago), only theirs are, so the cadence is
-/// the display's; otherwise the timer's.
-fn frame_due(by_refresh: bool, driving: bool, since_refresh: Option<std::time::Duration>) -> bool {
-    by_refresh || !driving || since_refresh.is_none_or(|t| t >= REFRESH_GRACE)
 }
 
 /// Lines read and not yet handled on the main thread.
@@ -1361,20 +1309,6 @@ fn offscreen(displays: Vec<Display>, options: Offscreen) -> ExitCode {
 #[cfg(all(test, feature = "test-support"))]
 mod tests {
     use super::*;
-
-    /// While a display's refreshes drive the frames, the timer draws none, so the cadence is
-    /// the display's; once they stop asking (a display asleep or gone) the timer draws again
-    /// within the grace, so the picture never freezes; with no driving display, the timer's.
-    #[test]
-    fn a_driving_displays_refreshes_draw_the_frames_and_the_timer_only_once_they_stop() {
-        let ms = |ms| Some(std::time::Duration::from_millis(ms));
-        assert!(frame_due(true, true, ms(0)));
-        assert!(!frame_due(false, true, ms(16)));
-        assert!(!frame_due(false, true, ms(49)));
-        assert!(frame_due(false, true, ms(50)));
-        assert!(frame_due(false, true, None));
-        assert!(frame_due(false, false, ms(1)));
-    }
 
     /// A file a fault switch names gets the fault limits, every other file the good ones.
     #[test]

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The parts of a monitor window's remembered place that need no window: fitting a frame onto
-//! the screens connected now, and holding back the reports of a window being dragged.
+//! The parts of a monitor window's place that need no window: the size a new one opens at and
+//! is drawn at, fitting a frame onto the screens connected now, and holding back the reports of
+//! a window being dragged.
 
 use openlab_core::stage_link::{MONITOR_REPORT_MS, MonitorLayout};
 
@@ -10,8 +11,43 @@ pub type Frame = [i32; 4];
 
 /// How far each further window of a stage opens from the one it copies, in points.
 pub const CLONE_STEP: i32 = 24;
-/// The least a monitor window may be made, in points, when its remembered frame is fitted.
+/// The least a monitor window's content may be made, in points, the least side a new one opens
+/// with (a very wide stage still opens tall enough to see), and the least a remembered frame is
+/// fitted at.
 pub const LEAST_SIDE: i32 = 90;
+/// The longer side of a new monitor window's content, in points: the stage's shape at this
+/// size, so it opens with no black bars.
+const OPENING_SIDE: f64 = 640.0;
+/// The most pixels a side of a monitor's drawing has: a window stretched over a large display
+/// is drawn at this and scaled up, so a monitor never costs the GPU more than a display does.
+const MOST_PIXELS: f64 = 4096.0;
+
+/// A new monitor window's content size, in points: the stage's shape with its longer side
+/// [`OPENING_SIDE`], neither side under [`LEAST_SIDE`].
+pub fn opening_size((w, h): (u32, u32)) -> (f64, f64) {
+    let (w, h) = (f64::from(w.max(1)), f64::from(h.max(1)));
+    let (scale, least) = (OPENING_SIDE / w.max(h), f64::from(LEAST_SIDE));
+    ((w * scale).max(least), (h * scale).max(least))
+}
+
+/// A drawing size in pixels for content of `points` at `scale` pixels a point: at least 1,
+/// at most [`MOST_PIXELS`] a side.
+pub fn pixels((w, h): (f64, f64), scale: f64) -> (f64, f64) {
+    let scale = if scale.is_finite() && scale > 0.0 {
+        scale
+    } else {
+        1.0
+    };
+    let side = |v: f64| {
+        let p = (v * scale).round();
+        if p.is_finite() {
+            p.clamp(1.0, MOST_PIXELS)
+        } else {
+            1.0
+        }
+    };
+    (side(w), side(h))
+}
 
 fn area([x, y, w, h]: Frame, [sx, sy, sw, sh]: Frame) -> i64 {
     let across = (x.saturating_add(w).min(sx.saturating_add(sw)) as i64) - (x.max(sx) as i64);
@@ -198,5 +234,23 @@ mod tests {
         assert_eq!(r.due(t0, true), None);
         r.seen(layout(4));
         assert_eq!(r.due(t0, true), Some(layout(4)));
+    }
+
+    #[test]
+    fn a_monitor_opens_at_its_stages_shape() {
+        assert_eq!(opening_size((1920, 1080)), (640.0, 360.0));
+        assert_eq!(opening_size((1080, 1920)), (360.0, 640.0));
+        assert_eq!(opening_size((1000, 1000)), (640.0, 640.0));
+        // A panorama still opens tall enough to see.
+        assert_eq!(opening_size((16384, 16)), (640.0, f64::from(LEAST_SIDE)));
+        assert_eq!(opening_size((0, 0)), (640.0, 640.0));
+    }
+
+    #[test]
+    fn a_monitor_draws_at_most_its_pixel_limit() {
+        assert_eq!(pixels((640.0, 360.0), 2.0), (1280.0, 720.0));
+        assert_eq!(pixels((5000.0, 100.0), 2.0), (MOST_PIXELS, 200.0));
+        assert_eq!(pixels((0.0, 0.0), 1.0), (1.0, 1.0));
+        assert_eq!(pixels((f64::NAN, 10.0), f64::NAN), (1.0, 10.0));
     }
 }

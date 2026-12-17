@@ -27,6 +27,7 @@ use uuid::Uuid;
 pub mod device;
 #[path = "../../../audio/tests/common/media.rs"]
 pub mod media;
+pub mod process;
 #[path = "../../../audio/tests/common/spin.rs"]
 pub mod spin;
 

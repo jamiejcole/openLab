@@ -266,6 +266,15 @@ fn track(index: &[u8], handler: [u8; 4], samples: fn(u32) -> bool) -> Result<Tra
     Ok(track)
 }
 
+/// Whether a file that starts with `head` is a movie by its first box (a QuickTime or MP4 file,
+/// or an image kept in the same container).
+pub fn starts_a_movie(head: &[u8]) -> bool {
+    const STARTS: [&[u8]; 9] = [
+        b"ftyp", b"moov", b"mdat", b"wide", b"free", b"skip", b"pnot", b"uuid", b"styp",
+    ];
+    head.get(4..8).is_some_and(|kind| STARTS.contains(&kind))
+}
+
 /// The `moov` box's contents.
 fn index(input: &mut (impl Read + Seek)) -> Result<Vec<u8>, String> {
     let failed = |e: std::io::Error| format!("the file cannot be read ({e})");
@@ -282,11 +291,7 @@ fn index(input: &mut (impl Read + Seek)) -> Result<Vec<u8>, String> {
             .read_exact(head.get_mut(..there).unwrap_or_default())
             .map_err(failed)?;
         let kind = head.get(4..8).unwrap_or_default();
-        // What a movie file may start with; anything else is another kind of file.
-        const STARTS: [&[u8]; 9] = [
-            b"ftyp", b"moov", b"mdat", b"wide", b"free", b"skip", b"pnot", b"uuid", b"styp",
-        ];
-        if n == 0 && !STARTS.contains(&kind) {
+        if n == 0 && !starts_a_movie(&head) {
             return Err("it is not a movie file".into());
         }
         let (header, size) = match be32(&head, 0) {

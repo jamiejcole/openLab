@@ -1,0 +1,683 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Windows: how the pictures Video cues play are read (`platform::pictures` does the rest): a
+//! still with the imaging component (`still`), a movie with Media Foundation's source reader,
+//! on the graphics card's decoder where there is one. Windows has no HAP decoder and hands over
+//! no samples of a codec it does not know: a HAP movie's frames are read from the file by its
+//! own index (`mov`) and unwrapped here.
+//!
+//! Each frame is copied out to ordinary memory on its decode thread, whichever decoder made it,
+//! so the drawing has nothing to wait for and a decoder that fails takes no texture with it.
+
+use std::cell::{Cell, RefCell};
+use std::fs::File;
+use std::io::{Read, Seek, SeekFrom};
+use std::sync::{Mutex, OnceLock, PoisonError};
+
+use windows::Win32::Foundation::HMODULE;
+use windows::Win32::Graphics::Direct3D::{
+    D3D_DRIVER_TYPE_HARDWARE, D3D_FEATURE_LEVEL_10_0, D3D_FEATURE_LEVEL_10_1,
+    D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_11_1,
+};
+use windows::Win32::Graphics::Direct3D11::{
+    D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D11_CREATE_DEVICE_VIDEO_SUPPORT, D3D11_SDK_VERSION,
+    D3D11CreateDevice, ID3D11Device, ID3D11Multithread,
+};
+use windows::Win32::Graphics::Dxgi::IDXGIDevice;
+use windows::Win32::Media::MediaFoundation::{
+    IMF2DBuffer2, IMFAttributes, IMFByteStream, IMFDXGIDeviceManager, IMFMediaType, IMFSample,
+    IMFSourceReader, MF_ACCESSMODE_READ, MF_BYTESTREAM_CONTENT_TYPE, MF_FILE_ACCESSMODE,
+    MF_FILE_FLAGS, MF_FILE_OPENMODE, MF_FILEFLAGS_NONE, MF_MT_DEFAULT_STRIDE, MF_MT_FRAME_RATE,
+    MF_MT_FRAME_SIZE, MF_MT_MAJOR_TYPE, MF_MT_MINIMUM_DISPLAY_APERTURE, MF_MT_SUBTYPE,
+    MF_MT_VIDEO_ROTATION, MF_OPENMODE_FAIL_IF_NOT_EXIST, MF_PD_DURATION,
+    MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, MF_SOURCE_READER_ALL_STREAMS,
+    MF_SOURCE_READER_D3D_MANAGER, MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING,
+    MF_SOURCE_READER_FIRST_VIDEO_STREAM, MF_SOURCE_READER_MEDIASOURCE,
+    MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED, MF_SOURCE_READERF_ENDOFSTREAM,
+    MF_SOURCE_READERF_ERROR, MF_VERSION, MF2DBuffer_LockFlags_Read, MFMediaType_Video,
+    MFSTARTUP_LITE, MFVideoFormat_RGB32,
+};
+use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
+use windows::Win32::System::LibraryLoader::{
+    GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
+};
+use windows::core::{GUID, HRESULT, HSTRING, Interface, PCSTR, PCWSTR, s, w};
+
+use crate::hap::{self, Variant};
+use crate::mov;
+use crate::platform::pictures::{Frame, Source, hap_variant, picture_size};
+use crate::platform::probing::fourcc_text;
+
+type CreateFile = unsafe extern "system" fn(
+    MF_FILE_ACCESSMODE,
+    MF_FILE_OPENMODE,
+    MF_FILE_FLAGS,
+    PCWSTR,
+    *mut Option<IMFByteStream>,
+) -> HRESULT;
+type CreateReader = unsafe extern "system" fn(
+    *mut std::ffi::c_void,
+    *mut std::ffi::c_void,
+    *mut Option<IMFSourceReader>,
+) -> HRESULT;
+type CreateManager =
+    unsafe extern "system" fn(*mut u32, *mut Option<IMFDXGIDeviceManager>) -> HRESULT;
+
+/// Media Foundation's entry points. They are looked up at run time: some editions of Windows
+/// come without it (an N edition before its feature pack, a bare server), and there the stage
+/// host must still start and draw everything else.
+pub struct Mf {
+    startup: unsafe extern "system" fn(u32, u32) -> HRESULT,
+    attributes: unsafe extern "system" fn(*mut Option<IMFAttributes>, u32) -> HRESULT,
+    media_type: unsafe extern "system" fn(*mut Option<IMFMediaType>) -> HRESULT,
+    file: CreateFile,
+    manager: CreateManager,
+    reader: CreateReader,
+}
+
+/// The function `name` of a system library, as the type asked for.
+///
+/// # Safety
+/// `F` is the function pointer type the library documents for `name`.
+pub unsafe fn system_function<F: Copy>(library: PCWSTR, name: PCSTR) -> Option<F> {
+    const { assert!(size_of::<F>() == size_of::<usize>()) };
+    // SAFETY: a library of Windows' own folder, never unloaded; the function's type is the
+    // caller's word, and a function pointer is as large as `F` (checked above).
+    unsafe {
+        let library = LoadLibraryExW(library, None, LOAD_LIBRARY_SEARCH_SYSTEM32).ok()?;
+        let found = GetProcAddress(library, name)?;
+        Some(std::mem::transmute_copy::<_, F>(&found))
+    }
+}
+
+/// Media Foundation, started, or why there is none.
+pub fn mf() -> Result<&'static Mf, String> {
+    static MF: OnceLock<Result<Mf, String>> = OnceLock::new();
+    MF.get_or_init(|| {
+        super::com()?;
+        let (platform, reading) = (w!("mfplat.dll"), w!("mfreadwrite.dll"));
+        // SAFETY: each type is the function's documented signature.
+        let found = unsafe {
+            (|| {
+                Some(Mf {
+                    startup: system_function(platform, s!("MFStartup"))?,
+                    attributes: system_function(platform, s!("MFCreateAttributes"))?,
+                    media_type: system_function(platform, s!("MFCreateMediaType"))?,
+                    file: system_function(platform, s!("MFCreateFile"))?,
+                    manager: system_function(platform, s!("MFCreateDXGIDeviceManager"))?,
+                    reader: system_function(reading, s!("MFCreateSourceReaderFromByteStream"))?,
+                })
+            })()
+        };
+        let mf = found.ok_or(
+            "this Windows has no media playback (its Media Feature Pack is not installed)",
+        )?;
+        // SAFETY: the start call every user of it makes once, with its own version.
+        unsafe { (mf.startup)(MF_VERSION, MFSTARTUP_LITE) }
+            .ok()
+            .map_err(|e| format!("Windows' media playback did not start ({e})"))?;
+        Ok(mf)
+    })
+    .as_ref()
+    .map_err(Clone::clone)
+}
+
+/// What a call that fills an out parameter gave, or its error.
+pub fn given<T>(call: impl FnOnce(*mut Option<T>) -> HRESULT) -> Result<T, windows::core::Error> {
+    let mut out = None;
+    call(&mut out).ok()?;
+    out.ok_or_else(windows::core::Error::empty)
+}
+
+impl Mf {
+    pub fn attributes(&self) -> windows::core::Result<IMFAttributes> {
+        // SAFETY: the out parameter is a local alive for the call.
+        given(|out| unsafe { (self.attributes)(out, 4) })
+    }
+
+    pub fn media_type(&self) -> windows::core::Result<IMFMediaType> {
+        // SAFETY: the out parameter is a local alive for the call.
+        given(|out| unsafe { (self.media_type)(out) })
+    }
+
+    /// A reader of the movie at `file`, its first video track alone selected, decoding to RGB;
+    /// on the graphics card's decoder with `manager`.
+    fn open(
+        &self,
+        file: &str,
+        manager: Option<&IMFDXGIDeviceManager>,
+    ) -> windows::core::Result<IMFSourceReader> {
+        // SAFETY: plain calls on live COM objects with attributes of the types their keys hold;
+        // the path and every out parameter are alive for their calls.
+        unsafe {
+            // Opened as a stream, so no character of the path is taken for a URL's; what is in
+            // it is named, so no reader guesses by the file's ending.
+            let path = HSTRING::from(file);
+            let stream = given(|out| {
+                (self.file)(
+                    MF_ACCESSMODE_READ,
+                    MF_OPENMODE_FAIL_IF_NOT_EXIST,
+                    MF_FILEFLAGS_NONE,
+                    PCWSTR(path.as_ptr()),
+                    out,
+                )
+            })?;
+            if let Ok(attributes) = stream.cast::<IMFAttributes>() {
+                let _ = attributes.SetString(&MF_BYTESTREAM_CONTENT_TYPE, w!("video/mp4"));
+            }
+            let attributes = self.attributes()?;
+            attributes.SetUINT32(&MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING, 1)?;
+            if let Some(manager) = manager {
+                attributes.SetUnknown(&MF_SOURCE_READER_D3D_MANAGER, manager)?;
+                attributes.SetUINT32(&MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, 1)?;
+            }
+            let reader = given(|out| (self.reader)(stream.as_raw(), attributes.as_raw(), out))?;
+            reader.SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS.0 as u32, false)?;
+            reader.SetStreamSelection(VIDEO, true)?;
+            let wanted = self.media_type()?;
+            wanted.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
+            wanted.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_RGB32)?;
+            // Drawn as the file holds it: the same turn on both sides is no turn.
+            if let Ok(turn) = reader
+                .GetNativeMediaType(VIDEO, 0)
+                .and_then(|native| native.GetUINT32(&MF_MT_VIDEO_ROTATION))
+            {
+                wanted.SetUINT32(&MF_MT_VIDEO_ROTATION, turn)?;
+            }
+            reader.SetCurrentMediaType(VIDEO, None, &wanted)?;
+            Ok(reader)
+        }
+    }
+}
+
+const VIDEO: u32 = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
+/// Media Foundation counts time in these a second.
+const TICKS: f64 = 1e7;
+
+/// The graphics card's decoder, shared by every movie.
+struct Decoder {
+    device: ID3D11Device,
+    manager: IMFDXGIDeviceManager,
+}
+
+// SAFETY: a Direct3D 11 device (its context set thread-safe below) and Media Foundation's device
+// manager are made to be used from any thread, with no apartment of their own.
+unsafe impl Send for Decoder {}
+
+/// The manager movies decode with on the graphics card; `None` where there is no card, or it
+/// cannot: they decode in software. A card that was lost (its driver restarted) gets a new one.
+fn decoder(mf: &Mf) -> Option<IMFDXGIDeviceManager> {
+    static SHARED: Mutex<Option<Decoder>> = Mutex::new(None);
+    let mut shared = SHARED.lock().unwrap_or_else(PoisonError::into_inner);
+    // SAFETY: a plain query of a live device.
+    let there = |d: &Decoder| unsafe { d.device.GetDeviceRemovedReason() }.is_ok();
+    if !shared.as_ref().is_some_and(there) {
+        *shared = hardware(mf);
+    }
+    shared.as_ref().map(|d| d.manager.clone())
+}
+
+fn hardware(mf: &Mf) -> Option<Decoder> {
+    let levels = [
+        D3D_FEATURE_LEVEL_11_1,
+        D3D_FEATURE_LEVEL_11_0,
+        D3D_FEATURE_LEVEL_10_1,
+        D3D_FEATURE_LEVEL_10_0,
+    ];
+    let mut device = None;
+    // SAFETY: plain calls whose out parameters are locals alive for them; the device is made
+    // thread-safe before it is shared, as the manager requires.
+    unsafe {
+        D3D11CreateDevice(
+            None,
+            D3D_DRIVER_TYPE_HARDWARE,
+            HMODULE::default(),
+            D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
+            Some(&levels),
+            D3D11_SDK_VERSION,
+            Some(&mut device),
+            None,
+            None,
+        )
+        .ok()?;
+        let device: ID3D11Device = device?;
+        let card = device.cast::<IDXGIDevice>().ok()?.GetAdapter().ok()?;
+        // Microsoft's own software renderer stands in for a missing card: no decoder there.
+        let about = card.GetDesc().ok()?;
+        if about.VendorId == 0x1414 {
+            return None;
+        }
+        let _ = (device.cast::<ID3D11Multithread>().ok()?).SetMultithreadProtected(true);
+        let mut token = 0;
+        let manager = given(|out| (mf.manager)(&mut token, out)).ok()?;
+        manager.ResetDevice(&device, token).ok()?;
+        Some(Decoder { device, manager })
+    }
+}
+
+/// Whether movies are decoded by the graphics card here.
+#[cfg(feature = "test-support")]
+pub fn decodes_in_hardware() -> bool {
+    mf().is_ok_and(|mf| decoder(mf).is_some())
+}
+
+/// How a reader's frames lie in memory.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Layout {
+    /// The whole frame's pixels (a decoder's are whole blocks).
+    frame: (u32, u32),
+    /// The part of it that is picture: its left, top, width and height.
+    picture: [u32; 4],
+    /// Bytes from one row to the next in a plain buffer; negative: the bottom row comes first.
+    stride: i32,
+}
+
+impl Layout {
+    fn of(reader: &IMFSourceReader) -> windows::core::Result<Self> {
+        // SAFETY: plain queries of a live reader's media type; the aperture is read into a local
+        // of its size.
+        unsafe {
+            let now = reader.GetCurrentMediaType(VIDEO)?;
+            let size = now.GetUINT64(&MF_MT_FRAME_SIZE)?;
+            let (w, h) = ((size >> 32) as u32, size as u32);
+            let mut area = [0u8; 16];
+            let shown = now.GetBlob(&MF_MT_MINIMUM_DISPLAY_APERTURE, &mut area, None);
+            let picture = match (shown, area) {
+                // Two offsets (a fraction and a whole number of 16 bits each) and a size.
+                (Ok(()), [_, _, x0, x1, _, _, y0, y1, w0, w1, w2, w3, h0, h1, h2, h3]) => {
+                    let side = |b: [u8; 4]| i32::from_le_bytes(b).max(0).cast_unsigned();
+                    let offset = |b: [u8; 2]| i16::from_le_bytes(b).max(0).cast_unsigned();
+                    [
+                        u32::from(offset([x0, x1])),
+                        u32::from(offset([y0, y1])),
+                        side([w0, w1, w2, w3]),
+                        side([h0, h1, h2, h3]),
+                    ]
+                }
+                _ => [0, 0, w, h],
+            };
+            let [x, y, pw, ph] = picture;
+            let inside = pw > 0
+                && ph > 0
+                && x.checked_add(pw).is_some_and(|r| r <= w)
+                && y.checked_add(ph).is_some_and(|b| b <= h);
+            Ok(Self {
+                frame: (w, h),
+                picture: if inside { picture } else { [0, 0, w, h] },
+                stride: now
+                    .GetUINT32(&MF_MT_DEFAULT_STRIDE)
+                    .map_or(w.saturating_mul(4).cast_signed(), u32::cast_signed),
+            })
+        }
+    }
+
+    /// The picture's pixels out of `bytes`, a buffer of rows `stride` bytes apart whose top row
+    /// starts at `top`.
+    fn picture_of(&self, bytes: &[u8], top: usize, stride: isize) -> Option<Vec<u8>> {
+        let [x, y, w, h] = self.picture.map(|v| v as usize);
+        let mut out = Vec::with_capacity(w.checked_mul(h)?.checked_mul(4)?);
+        for row in y..y + h {
+            let start = top.checked_add_signed(stride.checked_mul(row.cast_signed())?)?;
+            let start = start.checked_add(x * 4)?;
+            out.extend_from_slice(bytes.get(start..start.checked_add(w * 4)?)?);
+        }
+        Some(out)
+    }
+}
+
+/// Reads a movie in order.
+pub enum Reader {
+    Decoded {
+        reader: IMFSourceReader,
+        layout: Cell<Layout>,
+    },
+    /// The next of a HAP movie's frames.
+    Stored(Cell<usize>),
+}
+
+/// A frame read, its pixels not yet copied out.
+pub enum Sample {
+    Decoded(IMFSample, Layout),
+    Stored(mov::Sample),
+}
+
+/// A movie's index, and the file itself for a HAP movie's frames.
+pub struct Movie {
+    path: String,
+    index: mov::Track,
+    file: RefCell<File>,
+    /// A HAP movie's flavour: its frames are read as stored and unwrapped here.
+    hap: Option<Variant>,
+    size: (u32, u32),
+    frame: f64,
+    length: f64,
+    /// What Media Foundation's times are short of the movie's by, in seconds (it may count from
+    /// the first frame decoded, where the movie's own list says when that is shown).
+    shift: f64,
+    /// The reader the open read its first frame with, for the first place asked.
+    first: RefCell<Option<(IMFSourceReader, Layout)>>,
+}
+
+/// The reader's next frame and its time in seconds as Media Foundation counts it.
+fn read_next(
+    reader: &IMFSourceReader,
+    layout: &Cell<Layout>,
+) -> Result<Option<(f64, IMFSample)>, String> {
+    let failed = |e: windows::core::Error| format!("the movie cannot be read on ({e})");
+    loop {
+        let (mut flags, mut time, mut sample) = (0u32, 0i64, None);
+        // SAFETY: the out parameters are locals alive for the call.
+        unsafe {
+            reader.ReadSample(
+                VIDEO,
+                0,
+                None,
+                Some(&mut flags),
+                Some(&mut time),
+                Some(&mut sample),
+            )
+        }
+        .map_err(failed)?;
+        if flags & MF_SOURCE_READERF_ERROR.0 as u32 != 0 {
+            return Err("the movie cannot be read on".into());
+        }
+        if flags & MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED.0 as u32 != 0 {
+            layout.set(Layout::of(reader).map_err(failed)?);
+        }
+        if let Some(sample) = sample {
+            return Ok(Some((time as f64 / TICKS, sample)));
+        }
+        if flags & MF_SOURCE_READERF_ENDOFSTREAM.0 as u32 != 0 {
+            return Ok(None);
+        }
+        // A read holding no frame (a gap the file marks) is passed over.
+    }
+}
+
+impl Movie {
+    /// The movie's length in seconds.
+    pub fn length(&self) -> f64 {
+        self.length
+    }
+
+    /// A movie Media Foundation decodes, by its index: its first frame is decoded here, on the
+    /// graphics card's decoder if that can, else in software.
+    fn decoded(path: &str, index: mov::Track, file: File) -> Result<Self, String> {
+        let mf = mf()?;
+        let start = |manager: Option<&IMFDXGIDeviceManager>| {
+            let reader = (mf.open(path, manager)).map_err(|e| {
+                format!(
+                    "Windows has no decoder for it ({}): {}",
+                    fourcc_text(index.code),
+                    e.message().trim()
+                )
+            })?;
+            let layout = Cell::new(Layout::of(&reader).map_err(|e| e.to_string())?);
+            let (time, sample) = read_next(&reader, &layout)?.ok_or("it holds no frames")?;
+            // A decoder that only fails once its picture is wanted is found out here.
+            pixels(&sample, &layout.get())?;
+            Ok::<_, String>((reader, layout.get(), time))
+        };
+        let (reader, layout, time) = match decoder(mf) {
+            Some(card) => start(Some(&card)).or_else(|_| start(None))?,
+            None => start(None)?,
+        };
+        let [_, _, w, h] = layout.picture;
+        // SAFETY: plain queries of a live reader.
+        let (rate, length) = unsafe {
+            (
+                reader
+                    .GetCurrentMediaType(VIDEO)
+                    .and_then(|t| t.GetUINT64(&MF_MT_FRAME_RATE)),
+                reader.GetPresentationAttribute(
+                    MF_SOURCE_READER_MEDIASOURCE.0 as u32,
+                    &MF_PD_DURATION,
+                ),
+            )
+        };
+        let fps = if index.fps > 0.0 {
+            index.fps
+        } else {
+            rate.map_or(0.0, |r| (r >> 32) as f64 / (r as u32).max(1) as f64)
+        };
+        let length = if index.length > 0.0 {
+            index.length
+        } else {
+            length
+                .and_then(|v| u64::try_from(&v))
+                .map_or(0.0, |n| n as f64 / TICKS)
+        };
+        Ok(Self {
+            path: path.into(),
+            shift: index.first.map_or(0.0, |first| first - time),
+            index,
+            file: RefCell::new(file),
+            hap: None,
+            size: picture_size(w as usize, h as usize)?,
+            frame: frame_time(fps)?,
+            length,
+            first: RefCell::new(Some((reader, layout))),
+        })
+    }
+
+    /// The HAP frame `sample` as the file holds it, unwrapped into its texture.
+    fn hap_frame(&self, sample: mov::Sample, variant: Variant, time: f64) -> Result<Frame, String> {
+        let (w, h) = self.size;
+        let most = variant.max_frame_len(w, h);
+        if most.is_none_or(|most| sample.len as usize > most) {
+            return Err("a HAP frame is damaged (it is larger than its picture allows)".into());
+        }
+        let mut bytes = vec![0; sample.len as usize];
+        let mut file = self.file.borrow_mut();
+        file.seek(SeekFrom::Start(sample.offset))
+            .and_then(|_| file.read_exact(&mut bytes))
+            .map_err(|e| match e.kind() {
+                std::io::ErrorKind::UnexpectedEof => "the movie is cut short".to_owned(),
+                _ => format!("the movie cannot be read ({e})"),
+            })?;
+        Ok(Frame {
+            time,
+            size: self.size,
+            pixels: hap::unwrap(&bytes, variant, w, h)?,
+            stride: variant.row_bytes(w),
+            opaque: false,
+            hap: Some(variant),
+        })
+    }
+}
+
+/// One frame's time at `fps`.
+fn frame_time(fps: f64) -> Result<f64, String> {
+    if fps.is_finite() && fps > 0.0 {
+        Ok(1.0 / fps)
+    } else {
+        Err("its frame rate cannot be read".into())
+    }
+}
+
+/// `sample`'s picture as BGRA pixels, rows of its width's bytes (their fourth byte means
+/// nothing).
+fn pixels(sample: &IMFSample, layout: &Layout) -> Result<Vec<u8>, String> {
+    let failed = |e: windows::core::Error| format!("a frame cannot be read ({e})");
+    let short = || "a frame is smaller than its picture".to_owned();
+    // SAFETY: plain calls on live COM objects. A locked buffer's memory is the length the lock
+    // gives from the start it gives, and is read before its unlock; `picture_of` reads only
+    // inside it.
+    unsafe {
+        let buffer = sample.GetBufferByIndex(0).map_err(failed)?;
+        // A decoder's own frame (on the graphics card, copied back by this lock): it says itself
+        // how its rows lie.
+        if let Ok(flat) = buffer.cast::<IMF2DBuffer2>() {
+            let (mut top, mut start) = (std::ptr::null_mut(), std::ptr::null_mut());
+            let (mut stride, mut len) = (0i32, 0u32);
+            flat.Lock2DSize(
+                MF2DBuffer_LockFlags_Read,
+                &mut top,
+                &mut stride,
+                &mut start,
+                &mut len,
+            )
+            .map_err(failed)?;
+            let out = if start.is_null() || top < start {
+                None
+            } else {
+                let bytes = std::slice::from_raw_parts(start, len as usize);
+                layout.picture_of(bytes, top.offset_from_unsigned(start), stride as isize)
+            };
+            let _ = flat.Unlock2D();
+            return out.ok_or_else(short);
+        }
+        let (mut start, mut len) = (std::ptr::null_mut(), 0u32);
+        buffer
+            .Lock(&mut start, None, Some(&mut len))
+            .map_err(failed)?;
+        let out = if start.is_null() {
+            None
+        } else {
+            let bytes = std::slice::from_raw_parts(start, len as usize);
+            let stride = layout.stride as isize;
+            let top = if stride < 0 {
+                stride.unsigned_abs() * (layout.frame.1 as usize).saturating_sub(1)
+            } else {
+                0
+            };
+            layout.picture_of(bytes, top, stride)
+        };
+        let _ = buffer.Unlock();
+        out.ok_or_else(short)
+    }
+}
+
+impl Source for Movie {
+    type Reader = Reader;
+    type Sample = Sample;
+
+    fn still(file: &str) -> Result<Frame, String> {
+        super::still::still(file)
+    }
+
+    fn open(path: &str) -> Result<Self, String> {
+        let mut file = File::open(path).map_err(|e| format!("the file cannot be read ({e})"))?;
+        let index = mov::read(&mut file, |code| Variant::of_code(code).is_some())?;
+        let Some(variant) = hap_variant(index.code)? else {
+            return Self::decoded(path, index, file);
+        };
+        Ok(Self {
+            path: path.into(),
+            hap: Some(variant),
+            size: picture_size(index.size.0 as usize, index.size.1 as usize)?,
+            frame: frame_time(index.fps)?,
+            length: index.length,
+            shift: 0.0,
+            first: RefCell::new(None),
+            file: RefCell::new(file),
+            index,
+        })
+    }
+
+    fn size(&self) -> (u32, u32) {
+        self.size
+    }
+
+    fn frame_time(&self) -> f64 {
+        self.frame
+    }
+
+    fn reader(&self, start: f64) -> Result<Reader, String> {
+        if self.hap.is_some() {
+            let from = (self.index.samples).partition_point(|s| s.time < start);
+            return Ok(Reader::Stored(Cell::new(from.saturating_sub(1))));
+        }
+        let (reader, layout) = match self.first.borrow_mut().take() {
+            Some(first) => first,
+            None => {
+                let mf = mf()?;
+                let card = decoder(mf);
+                let reader = card
+                    .as_ref()
+                    .map(|card| mf.open(&self.path, Some(card)))
+                    .and_then(Result::ok)
+                    .map_or_else(|| mf.open(&self.path, None), Ok)
+                    .map_err(|e| format!("the movie cannot be read ({e})"))?;
+                let layout = Layout::of(&reader).map_err(|e| e.to_string())?;
+                (reader, layout)
+            }
+        };
+        // The source goes to the frame before it that stands alone, and gives every frame from
+        // there.
+        let place = ((start - self.shift).max(0.0) * TICKS) as i64;
+        // SAFETY: a seek of a live reader, in its default time format (a null id).
+        unsafe { reader.SetCurrentPosition(&GUID::zeroed(), &PROPVARIANT::from(place)) }
+            .map_err(|e| format!("the movie cannot be read from there ({e})"))?;
+        Ok(Reader::Decoded {
+            reader,
+            layout: Cell::new(layout),
+        })
+    }
+
+    fn next(&self, reader: &Reader) -> Result<Option<(f64, Sample)>, String> {
+        match reader {
+            Reader::Decoded { reader, layout } => {
+                let next = read_next(reader, layout)?;
+                Ok(next.map(|(time, sample)| {
+                    (time + self.shift, Sample::Decoded(sample, layout.get()))
+                }))
+            }
+            Reader::Stored(at) => {
+                let next = self.index.samples.get(at.get()).copied();
+                at.set(at.get().saturating_add(1));
+                Ok(next.map(|s| (s.time, Sample::Stored(s))))
+            }
+        }
+    }
+
+    fn copy(&self, sample: Sample, time: f64) -> Result<Frame, String> {
+        match (sample, self.hap) {
+            (Sample::Stored(s), Some(variant)) => self.hap_frame(s, variant, time),
+            (Sample::Decoded(sample, layout), _) => {
+                let [_, _, w, h] = layout.picture;
+                if (w, h) != self.size {
+                    return Err("the picture changed size".into());
+                }
+                Ok(Frame {
+                    time,
+                    size: self.size,
+                    pixels: pixels(&sample, &layout)?,
+                    stride: w as usize * 4,
+                    opaque: true,
+                    hap: None,
+                })
+            }
+            (Sample::Stored(_), None) => Err("a frame has no codec".into()),
+        }
+    }
+
+    /// Nothing reads between the calls: dropping a reader stops it.
+    fn cancel(_: Reader) {}
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A decoder's frame is whole blocks: only the part that is picture is copied, whichever
+    /// way up its rows lie, and a buffer too short for it gives nothing.
+    #[test]
+    fn only_the_picture_is_copied_out_of_a_decoders_frame() {
+        let layout = Layout {
+            frame: (4, 3),
+            picture: [1, 0, 2, 2],
+            stride: 16,
+        };
+        let bytes: Vec<u8> = (0..48).collect();
+        let down = layout.picture_of(&bytes, 0, 16).unwrap();
+        assert_eq!(
+            down,
+            [4, 5, 6, 7, 8, 9, 10, 11, 20, 21, 22, 23, 24, 25, 26, 27]
+        );
+        let up = layout.picture_of(&bytes, 32, -16).unwrap();
+        assert_eq!(up[..8], bytes[36..44]);
+        assert_eq!(up[8..], bytes[20..28]);
+        assert!(layout.picture_of(&bytes[..20], 0, 16).is_none());
+    }
+}
