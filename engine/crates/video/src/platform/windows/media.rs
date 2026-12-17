@@ -426,6 +426,8 @@ impl Movie {
     /// A movie Media Foundation decodes, by its index: its first frame is decoded here, on the
     /// graphics card's decoder if that can, else in software.
     fn decoded(path: &str, index: mov::Track, file: File) -> Result<Self, String> {
+        // Refused by its stated size before any frame is decoded and copied.
+        picture_size(index.size.0 as usize, index.size.1 as usize)?;
         let mf = mf()?;
         let start = |manager: Option<&IMFDXGIDeviceManager>| {
             let reader = (mf.open(path, manager)).map_err(|e| {
@@ -710,6 +712,30 @@ mod movie_tests {
     use super::*;
     use crate::platform::native::testmedia;
     use windows::Win32::Media::MediaFoundation::MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING;
+
+    #[test]
+    fn a_movie_stated_too_large_is_refused_before_any_frame_is_decoded() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("big.mov");
+        std::fs::write(&path, b"not a movie").unwrap();
+        let index = mov::Track {
+            code: u32::from_be_bytes(*b"avc1"),
+            size: (16_384, 16_384),
+            fps: 25.0,
+            length: 1.0,
+            first: Some(0.0),
+            samples: Vec::new(),
+            entry: Vec::new(),
+            alone: Vec::new(),
+        };
+        let file = File::open(&path).unwrap();
+        let path = path.to_string_lossy();
+        // A file Media Foundation cannot read gives a decoder error: the size must come first.
+        let Err(e) = Movie::decoded(&path, index, file) else {
+            panic!("a 16384 x 16384 movie was opened")
+        };
+        assert!(e.contains("pixels"), "{e}");
+    }
 
     fn made(dir: &std::path::Path, kind: &str) -> Result<String, String> {
         let path = dir.join(format!("{}.mov", kind.replace([':', '~'], "-")));
