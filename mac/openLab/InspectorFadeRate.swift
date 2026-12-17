@@ -49,26 +49,18 @@ final class FadeRatePanel: NSObject, NSTextFieldDelegate {
         side.widthAnchor.constraint(equalToConstant: LevelsPanel.sideWidth).isActive = true
 
         // The area where effects would be, saying there are none.
-        let area = NSBox()
-        area.boxType = .custom
-        area.borderColor = .separatorColor
-        area.borderWidth = 1
-        area.cornerRadius = 4
-        area.fillColor = .clear
-        area.titlePosition = .noTitle
+        let area = OutlinedArea()
         note.textColor = .secondaryLabelColor
         note.translatesAutoresizingMaskIntoConstraints = false
         note.lineBreakMode = .byTruncatingTail
         note.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        area.contentView?.addSubview(note)
-        if let content = area.contentView {
-            NSLayoutConstraint.activate([
-                note.centerXAnchor.constraint(equalTo: content.centerXAnchor),
-                note.centerYAnchor.constraint(equalTo: content.centerYAnchor),
-                note.leadingAnchor.constraint(greaterThanOrEqualTo: content.leadingAnchor, constant: 8),
-                note.trailingAnchor.constraint(lessThanOrEqualTo: content.trailingAnchor, constant: -8),
-            ])
-        }
+        area.addSubview(note)
+        NSLayoutConstraint.activate([
+            note.centerXAnchor.constraint(equalTo: area.centerXAnchor),
+            note.centerYAnchor.constraint(equalTo: area.centerYAnchor),
+            note.leadingAnchor.constraint(greaterThanOrEqualTo: area.leadingAnchor, constant: 8),
+            note.trailingAnchor.constraint(lessThanOrEqualTo: area.trailingAnchor, constant: -8),
+        ])
         area.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .horizontal)
         view.orientation = .horizontal
         view.alignment = .top
@@ -156,5 +148,17 @@ extension InspectorViewController {
         let target = cue.raw["kind"]?["target"]?.stringValue.flatMap { model.cue(ModelID($0)) }
         fadeRate.show(kind: cue.raw["kind"] ?? .null, applies: target?.kindType == "audio")
         fadeRate.isLocked = isLocked
+    }
+}
+
+/// A plain area with a thin rounded outline in the separator colour, drawn each time so it follows the
+/// window's appearance (an `NSBox` lays extra views of its own over its content).
+final class OutlinedArea: NSView {
+    override func draw(_ dirtyRect: NSRect) {
+        NSBezierPath(rect: bounds).setClip()
+        NSColor.separatorColor.setStroke()
+        let outline = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 4, yRadius: 4)
+        outline.lineWidth = 1
+        outline.stroke()
     }
 }

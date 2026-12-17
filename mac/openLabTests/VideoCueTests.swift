@@ -1239,6 +1239,33 @@ final class VideoCueTests: XCTestCase {
     /// The movie's kind field `key` once the engine has it.
     func movieField(_ key: String) -> JSONValue? { store.model?.cue(Self.movie)?.raw["kind"]?[key] }
 
+    /// Flows "Rate field and Preserve pitch are on the tab" (a Video cue with no audio track) and "Video cues
+    /// speed up picture and sound together": the movie's tab has the rate and keep-pitch box with its
+    /// keep-last-frame box; at rate 2 its Duration cell is half the movie, its picture runs twice as fast
+    /// and it ends in half the time; a still has no rate to set.
+    func testVideoCuesSpeedUpPictureAndSoundTogether() async throws {
+        try await openVideoShow()
+        let panel = try await timeLoopsTab()
+        XCTAssertEqual(panel.rateField.stringValue, "1")
+        XCTAssertEqual(panel.pitchCheck.state, .off)
+        XCTAssertTrue(panel.rateField.isEnabled && panel.pitchCheck.isEnabled, "a movie with no sound has a rate")
+        XCTAssertFalse(panel.holdCheck.isHidden)
+        try typeInto(panel.rateField, "2")
+        await soon("rate 2") { PlaybackRate.of(self.movieField("rate")) == 2 }
+        await soon("the Duration cell is half the movie") { self.duration(Self.movie) == 2 }
+        try await go()
+        try await play(1.02)
+        let fast = await shownFrame()
+        XCTAssertEqual(Double(fast ?? 0), 51, accuracy: 1.5, "two seconds of the movie in one")
+        try await play(1.1)
+        await soon("ended in half the time") { self.status(Self.movie) == nil }
+
+        click(Self.still)
+        await soon { self.wc.inspector.cue?.id == Self.still }
+        XCTAssertFalse(panel.rateField.isEnabled, "a still has no rate")
+        XCTAssertFalse(panel.pitchCheck.isEnabled)
+    }
+
     /// Start and end trims → GO plays only that range, and the Duration cell shows its length.
     func testStartAndEndTrimsGOPlaysOnlyThatRangeAndTheDurationCellShowsItsLength() async throws {
         try await openVideoShow()
