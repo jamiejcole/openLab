@@ -990,6 +990,32 @@ final class MainWindowTests: XCTestCase {
         }
     }
 
+    /// The row is as narrow as 17-pt buttons plus whatever bezel the controls measure on this macOS: every
+    /// group still ends inside the row and no button is narrower than the least width.
+    func testTheCueToolbarFitsARowOfSeventeenPointButtonsOnAnyBezel() throws {
+        let toolbar = CueToolbarView(frame: NSRect(x: 0, y: 0, width: 2000, height: 40))
+        let window = NSWindow(
+            contentRect: toolbar.frame, styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.contentView = toolbar
+        toolbar.layoutSubtreeIfNeeded()
+        let controls = toolbar.segmentedControls
+        let bezels = controls.reduce(CGFloat(0)) { $0 + $1.fittingSize.width - CGFloat($1.segmentCount) * 34 }
+        let segments = controls.reduce(0) { $0 + $1.segmentCount }
+        let insets: CGFloat = 24  // 12 pt before the first group and as much after the last
+        let gaps: CGFloat = 10 * CGFloat(controls.count - 1)
+        let row = insets + bezels + gaps + CGFloat(segments) * 17
+        window.setContentSize(NSSize(width: row, height: 40))
+        toolbar.layoutSubtreeIfNeeded()
+        for control in controls {
+            XCTAssertLessThanOrEqual(control.frame.maxX, row, "the group ends inside the row")
+            for i in 0..<control.segmentCount {
+                XCTAssertGreaterThanOrEqual(control.width(forSegment: i), CueToolbarView.leastSegmentWidth)
+            }
+        }
+    }
+
     func testStandbyIsOneLineNumberDotName() async throws {
         let (wc, rig) = try await demoController()
         XCTAssertEqual(wc.masthead.standbyField.maximumNumberOfLines, 1)
