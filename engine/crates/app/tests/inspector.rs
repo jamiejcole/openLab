@@ -281,6 +281,51 @@ fn level_box(s: &Screen, name: &str) -> String {
     node.accesskit_node().value().unwrap_or_default().to_owned()
 }
 
+/// How full an output's meter bar in the Levels tab is, from 0 (empty) to 1.
+fn meter(s: &Screen, output: u32) -> f64 {
+    let name = format!("Meter, output {output}");
+    let node = s.h.query_all_by_label_contains(&name).next().expect("a meter");
+    node.accesskit_node().numeric_value().unwrap_or(-1.0)
+}
+
+#[test]
+fn an_audio_cues_levels_tab_meters_the_sound_and_lets_it_fall_when_the_cue_stops() {
+    let mut s = Screen::workspace();
+    let second = s.dir.path().join("second.wav");
+    common::wav(&second, 2.0);
+    s.drop_files(&[second]);
+    s.until("its length", |s| !s.store().durations.is_empty());
+    audio_cue(&mut s);
+    press(&mut s, Role::Button, "Levels");
+    assert_eq!(meter(&s, 1), 0.0);
+    // GO plays the first cue and takes the selection on; the operator goes back to it.
+    s.key(PLAIN, Key::Space);
+    s.advance(0.5);
+    let first = s.row_names()[0].clone();
+    let at = s.row(&first).center();
+    s.click_at(at, PLAIN);
+    s.until("the meter moves", |s| meter(s, 1) > 0.0);
+    // A tone at full level is well up the scale, not a flicker.
+    assert!(meter(&s, 1) > 0.3, "{}", meter(&s, 1));
+
+    // A first Esc fades the cue out, a second stops it at once; the engine then reports nothing
+    // for it, and the bar runs down on the app's own clock.
+    s.key(PLAIN, Key::Escape);
+    s.advance(0.1);
+    s.key(PLAIN, Key::Escape);
+    s.advance(0.1);
+    let before = meter(&s, 1);
+    for _ in 0..30 {
+        s.frame();
+    }
+    let after = meter(&s, 1);
+    assert!(after < before, "{after} is not below {before}");
+    for _ in 0..150 {
+        s.frame();
+    }
+    assert_eq!(meter(&s, 1), 0.0);
+}
+
 #[test]
 fn an_audio_cues_levels_are_typed_ganged_dragged_and_undone() {
     let mut s = Screen::workspace();

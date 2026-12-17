@@ -47,7 +47,12 @@ pub struct Board<'a> {
     /// The box being typed in: the field goes over it.
     pub typing: Option<Slot>,
     pub enabled: bool,
+    /// The level, in dB, each output's meter bar shows; none draws no meters.
+    pub meters: Option<&'a [f32]>,
 }
+
+/// The bottom of a meter: at or below it the bar is empty.
+pub const METER_FLOOR_DB: f32 = -60.0;
 
 pub enum Event {
     Select(Slot),
@@ -109,6 +114,9 @@ impl Board<'_> {
                     vec2(22.0, faders.height() - 8.0),
                 );
                 self.fader(ui, &look, *slot, track, &mut events);
+                if let (Slot::Output(o), Some(meters)) = (*slot, self.meters) {
+                    self.meter(ui, &look, o, track, meters.get(o as usize).copied());
+                }
             }
         }
         let mut y = faders.bottom() + 8.0;
@@ -192,6 +200,45 @@ impl Board<'_> {
             self.level_box(ui, &look, slot, at, &mut events);
         }
         events
+    }
+
+    /// A bar just right of an output's fader, from the floor to full scale.
+    fn meter(&self, ui: &mut Ui, look: &Look, output: u32, track: Rect, db: Option<f32>) {
+        let db = db.filter(|d| d.is_finite()).unwrap_or(METER_FLOOR_DB);
+        let part = ((db - METER_FLOOR_DB) / -METER_FLOOR_DB).clamp(0.0, 1.0);
+        let inner = track.shrink2(vec2(0.0, 6.0));
+        let groove = Rect::from_min_size(
+            pos2(track.right() + 2.0, inner.top()),
+            vec2(4.0, inner.height()),
+        );
+        let response = ui.interact(
+            groove,
+            self.id.with(("meter", output)),
+            Sense::focusable_noninteractive(),
+        );
+        response.widget_info(|| {
+            let mut info = WidgetInfo::labeled(
+                Role::ProgressIndicator,
+                self.enabled,
+                strings::meter_name(output),
+            );
+            info.value = Some(f64::from(part));
+            info
+        });
+        let painter = ui.painter_at(groove);
+        painter.rect_filled(groove, CornerRadius::same(2), look.well);
+        if part > 0.0 {
+            let colour = if db >= -0.5 {
+                look.red
+            } else if db >= -12.0 {
+                look.yellow
+            } else {
+                look.green
+            };
+            let mut bar = groove;
+            bar.set_top(groove.bottom() - groove.height() * part);
+            painter.rect_filled(bar, CornerRadius::same(2), colour);
+        }
     }
 
     fn fader(&self, ui: &mut Ui, look: &Look, slot: Slot, track: Rect, events: &mut Vec<Event>) {
