@@ -153,6 +153,7 @@ pub const NEW_PASSCODE: &str = "New passcode";
 pub const ADD_PASSCODE: &str = "Add";
 pub const PASSCODE_NOTE: &str =
     "A passcode is 1 to 32 digits. Edit and Control include View; at most 16 passcodes.";
+pub const OSC_NOT_RUNNING: &str = "OSC is not running in the engine";
 pub const OSC_LOG: &str = "Show log";
 pub const LOG_OSC_IN: &str = "Record OSC messages received";
 pub const LOG_OSC_OUT: &str = "Record OSC messages Network cues send";

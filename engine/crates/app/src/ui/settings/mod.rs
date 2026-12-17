@@ -237,14 +237,29 @@ fn ask_for(view: &mut View<'_>, page: Page) {
             mappings(view);
         }
         Page::Osc => {
-            ask(view, Request::OscState, |state, data| {
-                if let ResultData::Osc {
-                    port, open, error, ..
-                } = data
-                {
-                    state.osc_state = Some(OscState { port, open, error });
-                }
-            });
+            // An engine with no OSC listener refuses the question: that is said as the state.
+            let port = view.doc.store.workspace().settings.osc_port;
+            view.out.push(Do::Ask(
+                Request::OscState,
+                Box::new(move |app, key, answer: Answer| {
+                    let Some(window) = app.window_mut(key) else {
+                        return;
+                    };
+                    window.settings.osc_state = Some(match answer {
+                        Ok(body) => match body.data {
+                            Some(ResultData::Osc {
+                                port, open, error, ..
+                            }) => OscState { port, open, error },
+                            _ => return,
+                        },
+                        Err(_) => OscState {
+                            port,
+                            open: false,
+                            error: Some(words::OSC_NOT_RUNNING.to_owned()),
+                        },
+                    });
+                }),
+            ));
         }
         Page::Video | Page::VideoOutputs => {
             ask(view, Request::ListDisplays, |state, data| {
@@ -343,7 +358,9 @@ pub(super) fn text(
         Some((d, text)) if *d == id => text.clone(),
         _ => shown.to_owned(),
     };
-    let response = ui.add(TextEdit::singleline(&mut text).id(id).desired_width(width));
+    // Sized outright: a grid column would otherwise keep the narrow width of its first frame.
+    let size = egui::vec2(width, ui.spacing().interact_size.y);
+    let response = ui.add_sized(size, TextEdit::singleline(&mut text).id(id));
     named(&response, label, &text);
     if response.has_focus() || response.changed() {
         state.draft = Some((id, text));
