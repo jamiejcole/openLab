@@ -162,6 +162,21 @@ fn an_osc_address_is_typed_for_an_action_and_a_bad_one_is_refused() {
     assert!(s.shows("starts with a slash"));
     click_nth(&mut s, words::CLEAR, 0);
     assert_eq!(go(&s), None);
+
+    // A wait for an address would swallow the next OSC message: it ends with the page, and Esc.
+    let waiting = |s: &Screen| s.store().document.osc_capture.is_some();
+    click_nth(&mut s, words::CAPTURE, 0);
+    s.until("the wait", |s| waiting(s));
+    assert!(s.shows(words::WAITING_OSC));
+    s.key(CTRL, Key::Comma);
+    s.until("the wait ends", |s| !waiting(s));
+    s.key(CTRL, Key::Comma);
+    s.click(words::PAGE_OSC_CONTROLS);
+    click_nth(&mut s, words::CAPTURE, 0);
+    s.until("the wait", |s| waiting(s));
+    s.key(NONE, Key::Escape);
+    s.until("the wait ends", |s| !waiting(s));
+    assert!(!s.shows(words::WAITING_OSC));
 }
 
 #[test]

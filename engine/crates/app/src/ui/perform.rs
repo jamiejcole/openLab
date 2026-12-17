@@ -61,14 +61,19 @@ impl App {
     pub(super) fn press(&mut self, ctx: &Context, key: DocKey, press: Press) {
         match press {
             Press::Act(Action::Panic) => {
+                let mut osc_capture = false;
                 if let Some(window) = self.window_mut(key) {
                     window.editing = None;
                     window.drag = None;
                     window.inspector.cancel_typing();
                     window.inspector.recording = None;
                     window.settings.cancel();
+                    osc_capture = window.settings.osc_capture.take().is_some();
                 }
                 self.client.panic();
+                if osc_capture {
+                    self.client.tell(key, Request::SetOscCapture { on: false });
+                }
             }
             Press::Act(action) => self.act(ctx, Some(key), action),
             Press::GoKey => {

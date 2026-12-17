@@ -161,6 +161,12 @@ impl State {
 }
 
 pub fn window(ctx: &egui::Context, view: &mut View<'_>) {
+    // A wait for an OSC address swallows the next message the workspace gets, so it never
+    // outlasts the page that asked for it.
+    let capturing = view.win.settings_open && view.win.settings_page == Page::OscControls;
+    if !capturing && view.win.settings.osc_capture.take().is_some() {
+        view.out.push(Do::OscCapture(false));
+    }
     if !view.win.settings_open {
         view.win.settings.asked = None;
         view.win.settings.capture = None;
