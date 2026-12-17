@@ -522,3 +522,26 @@ pub fn box_name(slot: Slot) -> String {
 fn fader_name(slot: Slot) -> String {
     strings::fader(&box_name(slot))
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_meter_turns_red_from_minus_3_and_yellow_from_minus_12() {
+        let look = Look::of(true);
+        assert_eq!(meter_colour(&look, -3.0), look.red);
+        assert_eq!(meter_colour(&look, -3.01), look.yellow);
+        assert_eq!(meter_colour(&look, -12.0), look.yellow);
+        assert_eq!(meter_colour(&look, -12.01), look.green);
+        assert_eq!(meter_colour(&look, -0.5), look.red);
+        assert_eq!(meter_colour(&look, METER_FLOOR_DB), look.green);
+    }
+
+    #[test]
+    fn a_meter_bar_fills_from_the_floor_to_zero_db() {
+        assert_eq!(meter_fill(METER_FLOOR_DB), 0.0);
+        assert_eq!(meter_fill(-30.0), 0.5);
+        assert_eq!(meter_fill(6.0), 1.0);
+    }
+}

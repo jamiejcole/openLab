@@ -293,6 +293,14 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, side: Side) {
 /// How fast a meter falls once the sound under it has gone, in dB a second.
 const METER_FALL_DB: f32 = 20.0;
 
+/// Lets held meter levels fall for `seconds`, down to the floor.
+fn fall(db: &mut [f32], seconds: f32) {
+    let fall = METER_FALL_DB * seconds;
+    for db in db {
+        *db = (*db - fall).max(matrix::METER_FLOOR_DB);
+    }
+}
+
 /// What a meter held when it was last drawn, and when.
 #[derive(Clone, Default)]
 struct Held {
@@ -310,10 +318,7 @@ fn held_meters(ui: &Ui, store: &Store, chosen: Chosen<'_>, outputs: u32) -> Vec<
     let now = ui.input(|i| i.time);
     let mut held: Held = ui.data(|d| d.get_temp(id)).unwrap_or_default();
     held.db.resize(outputs as usize, floor);
-    let fall = METER_FALL_DB * (now - held.time).max(0.0) as f32;
-    for db in &mut held.db {
-        *db = (*db - fall).max(floor);
-    }
+    fall(&mut held.db, (now - held.time).max(0.0) as f32);
     let meters = &store.meters;
     if meters.count != held.count {
         for m in meters.cues.iter().filter(|m| ids.contains(&m.cue)) {
@@ -631,4 +636,19 @@ pub fn foot(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
             view.out.push(Do::Transport(previews.collect()));
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_held_meter_falls_20_db_a_second_to_the_floor() {
+        let mut db = vec![-10.0, -50.0];
+        for _ in 0..10 {
+            fall(&mut db, 0.1);
+        }
+        assert!((db[0] - -30.0).abs() < 1e-3, "{db:?}");
+        assert_eq!(db[1], matrix::METER_FLOOR_DB);
+    }
 }
