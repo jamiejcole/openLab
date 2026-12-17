@@ -8,6 +8,10 @@
 //! process's output keeps that output from ever ending for its reader. One holding the write
 //! end of the stage host's input keeps the stage host alive after the engine. Every process
 //! the engine starts, with pipes of its own or not, is therefore started here, one at a time.
+//!
+//! On Windows every child is also started with no console window (`CREATE_NO_WINDOW`): the
+//! stage host and the video probe are console programs, and each would otherwise open a window
+//! over the show. A program with windows of its own (the app, relaunched) is not affected.
 
 use std::process::{Child, Command};
 use std::sync::Mutex;
@@ -17,6 +21,13 @@ static SPAWNING: Mutex<()> = Mutex::new(());
 /// Starts `command`. Its pipes are made and the child started with no other [`spawn`] in
 /// between.
 pub fn spawn(command: &mut Command) -> std::io::Result<Child> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt as _;
+        /// `CREATE_NO_WINDOW`.
+        const NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(NO_WINDOW);
+    }
     let _one_at_a_time = crate::lock(&SPAWNING);
     command.spawn()
 }

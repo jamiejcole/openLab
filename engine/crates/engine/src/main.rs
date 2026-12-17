@@ -20,11 +20,11 @@ const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 #[cfg(not(feature = "test-support"))]
 const USAGE: &str = "usage: openlab-engine [--version] [--open SHOW_FILE]... \
-[--app-support DIR] [--watch-stdin] [--relaunch-app BUNDLE_ID]";
+[--app-support DIR] [--watch-stdin] [--relaunch-app APP]";
 /// A test-support build also takes `--virtual-device`.
 #[cfg(feature = "test-support")]
 const USAGE: &str = "usage: openlab-engine [--version] [--open SHOW_FILE]... \
-[--app-support DIR] [--watch-stdin] [--relaunch-app BUNDLE_ID] \
+[--app-support DIR] [--watch-stdin] [--relaunch-app APP] \
 [--virtual-device stepped|realtime] [--virtual-displays ID:WxH,...] [--virtual-osc]";
 
 /// The exit status of a usage error (the convention of `getopt` tools: 2, not 1, which is a
@@ -59,9 +59,7 @@ fn mode(args: &[String]) -> Mode {
             },
             "--watch-stdin" => options.watch_stdin = true,
             "--relaunch-app" => match rest.next() {
-                Some(id) if relaunch::valid_bundle_id(id) => {
-                    options.relaunch_app = Some(id.clone())
-                }
+                Some(id) if relaunch::valid_app(id) => options.relaunch_app = Some(id.clone()),
                 _ => return Mode::Usage,
             },
             // Test-support builds only: a release engine has no such option and refuses it as
@@ -130,6 +128,15 @@ mod tests {
         list.iter().map(|s| (*s).to_owned()).collect()
     }
 
+    /// The app as `--relaunch-app` names it here: its bundle id on macOS, its program elsewhere.
+    const APP: &str = if cfg!(target_os = "macos") {
+        "dev.openlab.openLab"
+    } else if cfg!(windows) {
+        r"C:\Program Files\openLab\openLab.exe"
+    } else {
+        "/opt/openLab/openLab"
+    };
+
     /// No positional show file any more; `--open` (repeatable) is the dev/test path.
     #[test]
     fn options_parse_and_anything_else_is_a_usage_error() {
@@ -142,7 +149,7 @@ mod tests {
             "/tmp/x",
             "--watch-stdin",
             "--relaunch-app",
-            "dev.openlab.openLab",
+            APP,
         ])) else {
             panic!("not run")
         };
@@ -152,6 +159,7 @@ mod tests {
         );
         assert_eq!(o.app_support, Some(PathBuf::from("/tmp/x")));
         assert!(o.watch_stdin);
+        assert_eq!(o.relaunch_app.as_deref(), Some(APP));
         for bad in [
             &["show.openlab"][..],
             &["--open"],

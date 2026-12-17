@@ -2,9 +2,11 @@
 name: CI
 
 on:
-  # PR branches are tested once, through pull_request; pushes are tested only on main.
+  # PR branches are tested once, through pull_request; pushes are tested only on main. A release tag
+  # runs everything and keeps the Windows packages as artifacts (publishing them is done by hand).
   push:
     branches: [main]
+    tags: ["v*"]
   pull_request:
   # The release perf, CPU-budget and soak gates run here and on main, not on every PR.
   schedule:
@@ -32,6 +34,7 @@ jobs:
       engine: ${{ steps.diff.outputs.engine }}
       mac: ${{ steps.diff.outputs.mac }}
       bundle: ${{ steps.diff.outputs.bundle }}
+      windows_package: ${{ steps.diff.outputs.windows_package }}
       mac_matrix: ${{ steps.matrix.outputs.mac_matrix }}
     steps:
       - uses: actions/checkout@v7
@@ -48,10 +51,18 @@ jobs:
             push) base="$PUSH_BEFORE" ;;
             *) base="" ;;
           esac
+          # The Windows packages: on a pull request when what they hold changed (below), on main, on demand
+          # and on a tag always, and on the nightly schedule once a week (Sunday's run).
+          case "$EVENT" in
+            schedule) if [ "$(date -u +%u)" = 7 ]; then package=true; else package=false; fi ;;
+            pull_request) package=false ;;
+            *) package=true ;;
+          esac
           if [ -z "$base" ] || ! git cat-file -e "$base^{commit}" 2>/dev/null; then
             echo "engine=true" >> "$GITHUB_OUTPUT"
             echo "mac=true" >> "$GITHUB_OUTPUT"
             echo "bundle=true" >> "$GITHUB_OUTPUT"
+            echo "windows_package=$( [ "$EVENT" = schedule ] && echo "$package" || echo true )" >> "$GITHUB_OUTPUT"
             exit 0
           fi
           files=$(git diff --name-only "$base" HEAD)
@@ -64,6 +75,7 @@ jobs:
           if [ "$EVENT" = pull_request ]; then mac_re="$PATHS_MAC_PR_RE"; else mac_re="$PATHS_MAC_MAIN_RE"; fi
           if [ "$all" = true ] || match "$mac_re" || match "$PATHS_APP_ENGINE_RE"; then echo "mac=true"; else echo "mac=false"; fi >> "$GITHUB_OUTPUT"
           if [ "$EVENT" != pull_request ] || [ "$all" = true ] || match "$PATHS_BUNDLE_RE"; then echo "bundle=true"; else echo "bundle=false"; fi >> "$GITHUB_OUTPUT"
+          if [ "$package" = true ] || { [ "$EVENT" = pull_request ] && { [ "$all" = true ] || match "$PATHS_WINDOWS_PACKAGE_RE"; }; }; then echo "windows_package=true"; else echo "windows_package=false"; fi >> "$GITHUB_OUTPUT"
 
       # The macOS app job's matrix. A pull request or push runs the format lint only (its app tests gate on
       # the dev Mac, `mac-local`); when the build changes (bundle), one more entry builds and checks the
@@ -400,11 +412,105 @@ jobs:
       - run: make test-bundle-rebuild
         if: matrix.shard == 'full'
 
+  # The Windows packages (windows/build.ps1): the portable zip and the installer, built in release and
+  # checked (windows/verify.ps1); then the installer is run silently, the installed app checks itself
+  # (a workspace, a sound, GO, a picture of its window, quit), the screen is pictured meanwhile, and it
+  # is uninstalled (windows/check-installed.ps1). The runner has no audio device, and the engine does not
+  # start without one, so the job first gives it a virtual one (below). The packages and pictures are kept.
+  windows-package:
+    name: Windows packages
+    needs: changes
+    if: needs.changes.outputs.windows_package == 'true'
+    runs-on: windows-2025
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install
+        working-directory: engine
+      - uses: Swatinem/rust-cache@v2
+        timeout-minutes: 10
+        continue-on-error: true
+        with:
+          workspaces: engine
+          key: windows-package
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      # The runner image has carried Inno Setup 6; installed here only if an image drops it.
+      - name: Inno Setup
+        run: |
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) {
+            choco install innosetup --no-progress -y
+            if ($LASTEXITCODE -ne 0) { exit 1 }
+          }
+      # A virtual output device for the installed run, CI only: nothing of it is shipped, and neither the
+      # installer nor the app refers to it. The Scream driver (licence MS-PL), the usual way to give a
+      # Windows runner audio, at a fixed release whose zip must have the hash below before anything is
+      # extracted. Its publisher is trusted so the signed driver installs without a prompt, and the audio
+      # service is started.
+      - name: Audio device
+        env:
+          SCREAM_URL: https://github.com/duncanthrax/scream/releases/download/3.6/Scream3.6.zip
+          SCREAM_SHA256: 25EA5E778B4E6995A98D448B9B5F6D321F681663F1AEEEC69D8E63183D008B19
+        run: |
+          $zip = Join-Path $env:RUNNER_TEMP "Scream3.6.zip"
+          Invoke-WebRequest $env:SCREAM_URL -OutFile $zip
+          $hash = (Get-FileHash -Algorithm SHA256 $zip).Hash
+          if ($hash -ne $env:SCREAM_SHA256) {
+            Write-Host "Scream3.6.zip has SHA-256 $hash, expected $env:SCREAM_SHA256"
+            exit 1
+          }
+          Set-Service -Name Audiosrv -StartupType Automatic
+          Start-Service -Name Audiosrv
+          $scream = Join-Path $env:RUNNER_TEMP "Scream"
+          Expand-Archive -Path $zip -DestinationPath $scream -Force
+          $sys = Get-ChildItem -Recurse $scream -Filter Scream.sys | Where-Object { $_.FullName -match 'x64' } | Select-Object -First 1
+          if (-not $sys) { $sys = Get-ChildItem -Recurse $scream -Filter Scream.sys | Select-Object -First 1 }
+          $cert = (Get-AuthenticodeSignature $sys.FullName).SignerCertificate
+          $store = [System.Security.Cryptography.X509Certificates.X509Store]::new("TrustedPublisher", "LocalMachine")
+          $store.Open("ReadWrite")
+          $store.Add($cert)
+          $store.Close()
+          $devcon = Get-ChildItem -Recurse $scream -Filter "devcon*.exe" | Where-Object { $_.Name -match 'x64' -or $_.FullName -match 'x64' } | Select-Object -First 1
+          if (-not $devcon) { $devcon = Get-ChildItem -Recurse $scream -Filter "devcon*.exe" | Select-Object -First 1 }
+          Push-Location $sys.DirectoryName
+          & $devcon.FullName install Scream.inf "*Scream"
+          $installed = $LASTEXITCODE
+          Pop-Location
+          if ($installed -ne 0) {
+            Write-Host "devcon install ended with $installed"
+            exit 1
+          }
+          Get-CimInstance Win32_SoundDevice | Format-Table Name, Status
+      - name: Build and check the packages
+        timeout-minutes: 40
+        run: ./windows/build.ps1 -Out "${{ runner.temp }}/package"
+      - name: Install, run the self-check, uninstall
+        timeout-minutes: 15
+        run: |
+          $setup = (Get-ChildItem "${{ runner.temp }}/package/openLab-*-windows-x64-setup.exe").FullName
+          ./windows/check-installed.ps1 -Setup $setup -Out "${{ runner.temp }}/installed"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-packages
+          path: |
+            ${{ runner.temp }}/package/openLab-*-windows-x64.zip
+            ${{ runner.temp }}/package/openLab-*-windows-x64-setup.exe
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-installed-run
+          path: ${{ runner.temp }}/installed
+          if-no-files-found: ignore
+
   # The one check branch protection requires: green when every job that ran passed.
   result:
     name: CI Result
     if: always()
-    needs: [changes, checks, rust, video-release, cargo-deny, fuzz, sanitizers, mac]
+    needs: [changes, checks, rust, video-release, cargo-deny, fuzz, sanitizers, mac, windows-package]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

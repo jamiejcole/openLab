@@ -23,3 +23,6 @@ PATHS_APP_ENGINE_RE='^(engine/|mac/openLab/Engine/|mac/TestShows/|mac/scripts/bu
 # The Release universal build and bundle check (`make mac`, `make verify-bundle`): on main always,
 # on a pull request only when the build itself changes.
 PATHS_BUNDLE_RE='^(mac/(project\.yml|scripts/)|engine/crates/video/|engine/crates/[^/]+/Cargo\.toml$|engine/Cargo\.(toml|lock)$|engine/rust-toolchain\.toml$)'
+# The Windows packages (the `windows-package` job): on a pull request when the programs, the package
+# scripts or what the packages hold besides change.
+PATHS_WINDOWS_PACKAGE_RE='^(engine/|windows/|LICENSE$|THIRD-PARTY-NOTICES\.txt$|scripts/third-party-notices\.py$)'

@@ -133,7 +133,7 @@ known_entries() {
 # 1. SPDX header on every source file (CLAUDE.md, "Contracts (same commit)").
 spdx() {
   local missing
-  missing=$(git ls-files -co --exclude-standard '*.rs' '*.swift' '*.sh' '*.py' '*.yml' '*.strings' 'scripts/hooks/*' Makefile |
+  missing=$(git ls-files -co --exclude-standard '*.rs' '*.swift' '*.sh' '*.py' '*.yml' '*.strings' '*.ps1' '*.iss' '*.manifest' 'scripts/hooks/*' Makefile |
     sort -u | xargs grep -L "SPDX-License-Identifier: GPL-3.0-or-later")
   if [ -n "$missing" ]; then
     fail spdx "missing 'SPDX-License-Identifier: GPL-3.0-or-later' in: $(echo $missing)"
