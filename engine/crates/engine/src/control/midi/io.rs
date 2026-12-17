@@ -66,6 +66,17 @@ pub(crate) trait Backend: Send {
     fn open_output(&mut self, name: &str) -> Result<Box<dyn OutputPort>, String>;
     /// How often to read the lists; `None`: only when asked (a virtual backend asks itself).
     fn poll_every(&self) -> Option<Duration>;
+    /// Names in the last lists whose device changed under the same name since the lists before
+    /// (one that left and came back between looks): their open ports are stale.
+    fn replaced(&mut self) -> Vec<String> {
+        Vec::new()
+    }
+    /// Lets the system's MIDI do its work on this thread (macOS: its run loop), without waiting.
+    fn pump(&mut self) {}
+    /// How long the thread may wait between [`Self::pump`]s; `None`: no pumping.
+    fn pump_every(&self) -> Option<Duration> {
+        None
+    }
 }
 
 /// Asks the MIDI thread to read the lists again; does not keep the thread alive.
@@ -318,10 +329,16 @@ struct Worker {
 impl Worker {
     fn run(mut self, mut backend: Box<dyn Backend>, jobs: &Receiver<Job>) {
         self.rescan(backend.as_mut());
+        let pump = backend.pump_every();
         let mut next = backend.poll_every().map(|d| Instant::now() + d);
         loop {
-            let job = match next {
-                Some(at) => jobs.recv_timeout(at.saturating_duration_since(Instant::now())),
+            let until_poll = next.map(|at| at.saturating_duration_since(Instant::now()));
+            let wait = match (until_poll, pump) {
+                (Some(poll), Some(pump)) => Some(poll.min(pump)),
+                (wait, None) | (None, wait) => wait,
+            };
+            let job = match wait {
+                Some(wait) => jobs.recv_timeout(wait),
                 None => jobs.recv().map_err(|_| RecvTimeoutError::Disconnected),
             };
             match job {
@@ -338,6 +355,7 @@ impl Worker {
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => return,
             }
+            backend.pump();
             if let Some(at) = next
                 && Instant::now() >= at
             {
@@ -355,7 +373,7 @@ impl Worker {
 
     /// Reads the lists; tells the control thread when they changed; closes the inputs that went
     /// and opens the ones that came. An output that went is closed, so it opens afresh when it
-    /// comes back.
+    /// comes back; a device replaced between looks is closed and opened afresh at once.
     fn rescan(&mut self, backend: &mut dyn Backend) {
         let (mut inputs, mut outputs) = match backend.ports() {
             Ok(lists) => {
@@ -372,6 +390,10 @@ impl Worker {
                 return;
             }
         };
+        for name in backend.replaced() {
+            self.inputs.remove(&name);
+            self.outputs.remove(&name);
+        }
         for list in [&mut inputs, &mut outputs] {
             let mut seen = std::collections::BTreeSet::new();
             list.retain(|name| seen.insert(name.clone()));

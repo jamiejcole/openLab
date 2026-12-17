@@ -6,6 +6,9 @@
 //! MIDI overrides.
 
 mod io;
+#[cfg(target_os = "macos")]
+mod mac;
+#[cfg(not(target_os = "macos"))]
 mod system;
 #[cfg(feature = "test-support")]
 mod virtual_midi;
@@ -56,14 +59,20 @@ pub(super) struct Midi {
     drops: Throttle,
 }
 
+/// The machine's MIDI, made on the MIDI thread.
+fn system_backend() -> Result<Box<dyn io::Backend>, String> {
+    #[cfg(target_os = "macos")]
+    let backend = mac::MacMidi::new()?;
+    #[cfg(not(target_os = "macos"))]
+    let backend = system::SystemMidi;
+    Ok(Box::new(backend))
+}
+
 impl Midi {
     pub(super) fn start(config: &MidiConfig, inbox: Sender<Inbox>) -> Self {
         let io = match config {
             MidiConfig::Off => MidiIo::off(),
-            MidiConfig::System => MidiIo::start(
-                || Ok(Box::new(system::SystemMidi) as Box<dyn io::Backend>),
-                inbox,
-            ),
+            MidiConfig::System => MidiIo::start(system_backend, inbox),
             #[cfg(feature = "test-support")]
             MidiConfig::Virtual(midi) => {
                 let backend = midi.clone();

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The machine's MIDI devices, through midir (CoreMIDI, WinMM, ALSA).
+//! The machine's MIDI devices on Windows (WinMM) and Linux (ALSA), through midir. macOS has its
+//! own backend.
 
 use std::time::Duration;
 
@@ -10,8 +11,9 @@ use super::io::{Backend, InputSink, OutputPort};
 
 const CLIENT: &str = "openLab";
 
-/// The lists are read with a new client each time: a client made once keeps the device list it
-/// saw at its start on some systems unless its thread runs a run loop, which this one does not.
+/// The lists are read through a new midir handle each time. On WinMM that holds nothing (the
+/// lists are read from the system as they stand); on ALSA it is a sequencer client closed when
+/// it drops. Neither keeps anything past the call.
 pub(crate) struct SystemMidi;
 
 impl Backend for SystemMidi {

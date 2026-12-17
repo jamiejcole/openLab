@@ -1096,6 +1096,7 @@ name = "openlab-engine"
 version = "0.1.0"
 dependencies = [
  "assert_no_alloc",
+ "coremidi",
  "crossbeam-channel",
  "dirs",
  "futures-util",

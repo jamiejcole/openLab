@@ -766,3 +766,125 @@ fn a_flood_of_midi_input_is_cut_off_counted_and_the_show_goes_on() {
     assert!(started(&s));
     assert!(!s.control().midi_input_waiting());
 }
+
+/// The name of the CoreMIDI source the child process below makes, set by the test that starts it.
+#[cfg(target_os = "macos")]
+const MIDI_SOURCE: &str = "OPENLAB_MIDI_TEST_SOURCE";
+
+/// Not a test on its own: does nothing unless a parent test started it with [`MIDI_SOURCE`] set.
+/// A CoreMIDI source in another process, as a plugged-in device is: one the engine's own process
+/// makes reaches its device list without the run loop the engine needs for real devices. Reads
+/// `make`, `drop` and `note` lines (a note on 1 at 127) and answers each on stdout.
+#[cfg(target_os = "macos")]
+#[test]
+fn the_child_that_is_a_midi_source() {
+    use coremidi::{Client, PacketBuffer};
+    use std::io::BufRead;
+
+    let Ok(name) = std::env::var(MIDI_SOURCE) else {
+        return;
+    };
+    let client = match Client::new("openLab test source") {
+        Ok(client) => client,
+        Err(status) => {
+            println!("refused {status}");
+            return;
+        }
+    };
+    let mut source = None;
+    for line in std::io::stdin().lock().lines() {
+        match line.unwrap().as_str() {
+            "make" => match client.virtual_source(&name) {
+                Ok(made) => {
+                    source = Some(made);
+                    println!("done make");
+                }
+                Err(status) => println!("refused {status}"),
+            },
+            "drop" => {
+                source = None;
+                println!("done drop");
+            }
+            "note" => {
+                let sent = source
+                    .as_ref()
+                    .map(|s| s.received(&PacketBuffer::new(0, &[0x90, 1, 127])));
+                println!("done note {sent:?}");
+            }
+            _ => return,
+        }
+    }
+}
+
+/// H1: on the machine's own MIDI (CoreMIDI), a source that appears after the engine started is
+/// listed, leaves when it goes, and when it comes back its note fires the cue's trigger. The
+/// source is a virtual one in a child process; a machine whose CoreMIDI refuses one says skipped.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_system_midi_source_plugged_in_after_start_is_listed_and_one_that_returns_fires_its_trigger() {
+    use std::io::{BufRead, BufReader, Write};
+    use std::process::{Command, Stdio};
+
+    let name = format!("openLab test source {}", std::process::id());
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "midi::the_child_that_is_a_midi_source",
+            "--exact",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env(MIDI_SOURCE, &name)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut to_child = child.stdin.take().unwrap();
+    let mut from_child = BufReader::new(child.stdout.take().unwrap()).lines();
+    // Each command's answer; the harness's own lines are passed over (its first shares a line).
+    let mut ask = move |command: &str| -> String {
+        writeln!(to_child, "{command}").unwrap();
+        from_child
+            .by_ref()
+            .map(Result::unwrap)
+            .find_map(|l| {
+                let at = l.find("done ").or_else(|| l.find("refused "))?;
+                Some(l[at..].to_owned())
+            })
+            .unwrap_or_else(|| panic!("the source process ended at {command}"))
+    };
+
+    let ws = workspace(vec![memo(1), triggered(wait(2), 1)]);
+    let mut c = config(&ws);
+    c.midi = MidiConfig::System;
+    let mut s = show_with(ws, c);
+    s.set_settle_timeout(std::time::Duration::from_secs(10));
+    assert!(s.wait_for(|c| c.midi_listed().is_some()));
+    let listed = |c: &openlab_engine::control::Control, name: &str| {
+        c.midi_listed()
+            .is_some_and(|(i, _)| i.iter().any(|n| n == name))
+    };
+    let made = ask("make");
+    if made.starts_with("refused") {
+        drop(ask);
+        let _ = child.wait();
+        eprintln!("skipped: CoreMIDI makes no virtual source here ({made})");
+        return;
+    }
+    assert!(s.wait_for(|c| listed(c, &name)), "a new source is listed");
+    assert_eq!(ask("drop"), "done drop");
+    assert!(
+        s.wait_for(|c| !listed(c, &name)),
+        "a source that went is not"
+    );
+    assert_eq!(ask("make"), "done make");
+    assert!(
+        s.wait_for(|c| listed(c, &name)),
+        "a source that came back is"
+    );
+    assert_eq!(ask("note"), "done note Some(Ok(()))");
+    assert!(s.wait_for(|c| c.engine().state(id(2)) == CueState::Running));
+    assert_eq!(playhead(&s), Some(id(1)));
+    // Its stdin closed, the child ends.
+    drop(ask);
+    let _ = child.wait();
+}

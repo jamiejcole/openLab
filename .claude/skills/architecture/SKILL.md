@@ -54,7 +54,7 @@ engine process
 | Network (tokio) | WebSocket sessions, OSC sockets | Async; forwards to the control inbox |
 | Writer | log file, atomic saves | Yes |
 | Helpers: media probe pool, media watch (`openlab-watch`), device open/list threads, document worker, net send (one per Network-cue destination), net look-up | blocking work of one kind | Yes |
-| MIDI (`openlab-midi`) and midir's input callbacks | MIDI device lists, open inputs and outputs, sends; callbacks only parse and queue (skill `midi`) | Yes |
+| MIDI (`openlab-midi`, running CoreMIDI's run loop on macOS) and the system's MIDI input callbacks | MIDI device lists, open inputs and outputs, sends; callbacks only parse and queue (skill `midi`) | Yes |
 - Every helper answers through the control inbox. A control-side watchdog abandons a stalled watch worker.
 - One document read runs at a time engine-wide; a second is `command_refused`.
 - The document worker builds an opened doc off-thread as `DocParts` (its catalog's entries and probe jobs included), so installing it on control is an insert plus the probe jobs' sends, within one audio block. A closed doc is dropped off the control thread; what the media watch shares for it is let go over the next few wakes.
