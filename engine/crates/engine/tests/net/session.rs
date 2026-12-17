@@ -267,11 +267,11 @@ impl Show {
 // ---------------------------------------------------------------------------------------------
 // A WebSocket client that checks the stream's invariants as it reads
 
-struct Ws {
+pub(crate) struct Ws {
     c: WebSocketStream<MaybeTlsStream<TcpStream>>,
     revision: u64,
     seq: u64,
-    next_id: u64,
+    pub(crate) next_id: u64,
     document: openlab_core::protocol::DocumentState,
     /// Non-idle cue states and the playhead, as a client folds them from `runtime`.
     states: HashMap<CueId, WireCueState>,
@@ -288,7 +288,7 @@ impl Ws {
     }
 
     /// A connection bound to doc `doc` of the engine at `port`.
-    async fn connect_to(port: u16, token: &str, doc: DocId) -> (Self, Snapshot) {
+    pub(crate) async fn connect_to(port: u16, token: &str, doc: DocId) -> (Self, Snapshot) {
         let (mut c, _) = connect_async(format!("ws://127.0.0.1:{port}"))
             .await
             .unwrap();
@@ -405,7 +405,7 @@ impl Ws {
     }
 
     /// Reads until `pred` holds for this client's folded state.
-    async fn wait(&mut self, what: &str, pred: impl Fn(&Ws) -> bool) {
+    pub(crate) async fn wait(&mut self, what: &str, pred: impl Fn(&Ws) -> bool) {
         let mut reads = 0;
         while !pred(self) {
             self.next().await;
@@ -445,7 +445,7 @@ impl Ws {
         .await
     }
 
-    async fn transport(&mut self, action: TransportAction) {
+    pub(crate) async fn transport(&mut self, action: TransportAction) {
         let o = self
             .call(|id| ClientMessage::Transport { id, action })
             .await;
@@ -462,13 +462,13 @@ impl Ws {
         assert!(matches!(o, Outcome::Ok(_)), "{o:?}");
     }
 
-    fn state(&self, n: u128) -> Option<WireCueState> {
+    pub(crate) fn state(&self, n: u128) -> Option<WireCueState> {
         self.states.get(&id(n)).copied()
     }
 }
 
 /// An app connection (`hello` without a workspace).
-struct App {
+pub(crate) struct App {
     c: WebSocketStream<MaybeTlsStream<TcpStream>>,
     /// Every message read, in order.
     seen: Vec<ServerMessage>,
@@ -482,7 +482,12 @@ impl App {
     }
 
     /// An app connection to the engine at `port`, and how many workspaces its welcome lists.
-    async fn connect_to(port: u16, token: &str) -> (Self, usize) {
+    pub(crate) async fn connect_to(port: u16, token: &str) -> (Self, usize) {
+        Self::connect_for(port, token, None).await
+    }
+
+    /// An app connection that names the app's process `pid`, as the running app's does.
+    pub(crate) async fn connect_for(port: u16, token: &str, pid: Option<u32>) -> (Self, usize) {
         let (mut c, _) = connect_async(format!("ws://127.0.0.1:{port}"))
             .await
             .unwrap();
@@ -491,7 +496,7 @@ impl App {
             token: token.to_owned(),
             client_name: "app".into(),
             workspace: None,
-            pid: None,
+            pid,
         };
         c.send(Message::text(encode_client(&hello).unwrap()))
             .await
@@ -527,7 +532,7 @@ impl App {
         m
     }
 
-    async fn call(&mut self, id: u64, message: ClientMessage) -> Outcome {
+    pub(crate) async fn call(&mut self, id: u64, message: ClientMessage) -> Outcome {
         self.c
             .send(Message::text(encode_client(&message).unwrap()))
             .await
@@ -549,7 +554,7 @@ fn rename(n: u128, name: &str) -> Command {
     }
 }
 
-fn go() -> TransportAction {
+pub(crate) fn go() -> TransportAction {
     TransportAction::Go { list: list_id() }
 }
 
@@ -1186,15 +1191,15 @@ fn request(id: RequestId, request: Request) -> ClientMessage {
     ClientMessage::Request { id, request }
 }
 
-fn advance_by(frames: u64) -> impl FnOnce(RequestId) -> ClientMessage {
+pub(crate) fn advance_by(frames: u64) -> impl FnOnce(RequestId) -> ClientMessage {
     move |id| request(id, Request::Advance { frames })
 }
 
 /// The virtual device's rate.
-const VRATE: u64 = 48_000;
+pub(crate) const VRATE: u64 = 48_000;
 
 /// Three audio cues on 2 s files, saved to `dir`.
-fn three_cue_show(dir: &std::path::Path) -> std::path::PathBuf {
+pub(crate) fn three_cue_show(dir: &std::path::Path) -> std::path::PathBuf {
     let files: Vec<_> = (0..3).map(|_| wav(&dc(16_000, 0.25))).collect();
     let ws = workspace(vec![
         audio(1, &files[0], 0),
@@ -1207,7 +1212,7 @@ fn three_cue_show(dir: &std::path::Path) -> std::path::PathBuf {
 }
 
 /// Opens `show` on the app connection; the doc it opened as.
-async fn open_show(app: &mut App, id: u64, show: &std::path::Path) -> DocId {
+pub(crate) async fn open_show(app: &mut App, id: u64, show: &std::path::Path) -> DocId {
     let opened = app
         .call(
             id,
@@ -1230,11 +1235,11 @@ async fn open_show(app: &mut App, id: u64, show: &std::path::Path) -> DocId {
 }
 
 /// The progress `elapsed` of cue `n`, as last reported.
-fn elapsed(ws: &Ws, n: u128) -> Option<f64> {
+pub(crate) fn elapsed(ws: &Ws, n: u128) -> Option<f64> {
     ws.progress.iter().find(|p| p.0 == id(n)).map(|p| p.1)
 }
 
-async fn ok_call(ws: &mut Ws, make: impl FnOnce(RequestId) -> ClientMessage) {
+pub(crate) async fn ok_call(ws: &mut Ws, make: impl FnOnce(RequestId) -> ClientMessage) {
     let o = ws.call(make).await;
     assert!(matches!(o, Outcome::Ok(_)), "{o:?}");
 }
