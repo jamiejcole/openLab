@@ -102,12 +102,7 @@ fn msc(ui: &mut Ui, view: &mut View<'_>, controls: &MidiControls) {
     note(ui, view, words::MIDI_MSC_NOTE);
 }
 
-fn row(
-    ui: &mut Ui,
-    view: &mut View<'_>,
-    controls: &MidiControls,
-    action: OscControlAction,
-) {
+fn row(ui: &mut Ui, view: &mut View<'_>, controls: &MidiControls, action: OscControlAction) {
     ui.label(action.words());
     let set = controls.get(action).copied();
     let waiting = midi::waiting_for(view, &Wait::Control(action));

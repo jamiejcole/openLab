@@ -502,27 +502,54 @@ fn the_pre_show_check_lists_what_is_wrong() {
 #[test]
 fn output_overrides_stop_network_cues_sending_until_switched_back() {
     let mut s = Screen::workspace();
+    for kind in ["network", "timecode"] {
+        s.menu(strings::MENU_CUES, strings::action(Action::Add(kind)));
+        s.settle();
+    }
+    let cues = &s.store().workspace().cue_lists[0].cues;
+    let (network, timecode) = (cues[0].id, cues[1].id);
+    let held = |s: &Screen, id| {
+        openlab_app::ui::cue_list::held_back(s.store(), s.store().cue(id).unwrap())
+    };
+    let marked = |s: &Screen| {
+        s.h.query_all_by_label_contains(", output switched off")
+            .count()
+    };
+    assert_eq!(marked(&s), 0);
+    assert!(!s.shows(strings::FOOTER_OUTPUT_OVERRIDE));
     s.menu(words::MENU_TOOLS, strings::action(Action::Overrides));
-    let at = s.h.get_by_label(words::OVERRIDE_NETWORK).rect();
-    s.click_at(at.center(), NONE);
-    s.settle();
-    let disabled = |s: &Screen| {
+    let status = |s: &Screen| {
         s.store()
             .status
             .as_ref()
-            .map(|st| st.network_output_disabled)
+            .map(|st| (st.network_output_disabled, st.timecode_output_disabled))
     };
-    s.until("the status", |s| {
-        s.advance(0.3);
-        disabled(s) == Some(true)
-    });
-    let at = s.h.get_by_label(words::OVERRIDE_NETWORK).rect();
-    s.click_at(at.center(), NONE);
-    s.settle();
-    s.until("the status", |s| {
-        s.advance(0.3);
-        disabled(s) == Some(false)
-    });
+    let switch = |s: &mut Screen, name: &str, want| {
+        let at = s.h.get_by_label(name).rect();
+        s.click_at(at.center(), NONE);
+        s.settle();
+        s.until("the status", |s| {
+            s.advance(0.3);
+            status(s) == Some(want)
+        });
+    };
+    // Network held back: its row is marked and said so, and the footer says an override is on.
+    switch(&mut s, words::OVERRIDE_NETWORK, (true, false));
+    assert!(held(&s, network) && !held(&s, timecode));
+    assert_eq!(marked(&s), 1);
+    assert!(s.shows(strings::FOOTER_OUTPUT_OVERRIDE));
+    // Timecode too.
+    switch(&mut s, words::OVERRIDE_TIMECODE, (true, true));
+    assert!(held(&s, network) && held(&s, timecode));
+    assert_eq!(marked(&s), 2);
+    // Network back on: only the Timecode cue stays marked, and the footer still says so.
+    switch(&mut s, words::OVERRIDE_NETWORK, (false, true));
+    assert!(!held(&s, network) && held(&s, timecode));
+    assert_eq!(marked(&s), 1);
+    assert!(s.shows(strings::FOOTER_OUTPUT_OVERRIDE));
+    switch(&mut s, words::OVERRIDE_TIMECODE, (false, false));
+    assert_eq!(marked(&s), 0);
+    assert!(!s.shows(strings::FOOTER_OUTPUT_OVERRIDE));
 }
 
 #[test]
@@ -902,7 +929,9 @@ fn midi_pages_are_locked_in_show_mode() {
     let before = midi_controls(&s);
     s.click(words::MIDI_MSC);
     s.settle();
-    let at = s.h.get_by_role_and_label(Role::TextInput, words::MIDI_MSC_DEVICE).rect();
+    let at =
+        s.h.get_by_role_and_label(Role::TextInput, words::MIDI_MSC_DEVICE)
+            .rect();
     s.click_at(at.center(), NONE);
     s.type_text("5");
     s.key(NONE, Key::Enter);
