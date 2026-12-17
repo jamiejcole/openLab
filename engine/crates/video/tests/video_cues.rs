@@ -5370,6 +5370,14 @@ fn a_hung_open_ahead_is_not_asked_again_while_it_has_not_answered() {
         seen(&s)
     );
     assert_eq!(s.control().picture_opens_ahead(), 2);
+    assert!(
+        (s.control().show_log().tail(30).iter()).any(|e| {
+            e.message.contains("openlab-test-hang-open")
+                && e.message.contains("could not be opened ahead")
+        }),
+        "the log says why it is not opened ahead\n{}",
+        seen(&s)
+    );
 }
 
 /// The volume a file is on is held back as stalled (two other files' probes are stuck on it):
