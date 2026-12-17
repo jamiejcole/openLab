@@ -2,68 +2,257 @@
   "about": "MIDI review fixes (#968): New Patch on an unpatched output, a long patch name at rest and while typed, removing a patch a cue uses, the controls page's sequence rows and a capture on another channel, a refused MSC cue number, a trigger capture ended by showing another cue, and malformed MSC and SysEx log rows.",
   "show": "Midi",
   "steps": [
-    {"midi": "plug", "name": "Desk Out", "output": true},
-    {"midi": "plug", "name": "Lighting Desk", "output": true},
-    {"midi": "plug", "name": "Keys"},
-    {"advance": 0.5},
-    {"focus": "settings"},
-    {"tab": "midi"},
-    {"shot": "outputs"},
-    {"click": "settings-midi-add"},
-    {"advance": 0.3},
-    {"shot": "new-patch"},
-    {"type": "settings-midi-name-2", "text": "Front of house left delay stack and the long cable run", "enter": false},
-    {"shot": "name-typing"},
-    {"key": "return"},
-    {"advance": 0.3},
-    {"shot": "name-long"},
-    {"click": "settings-midi-remove-2"},
-    {"advance": 0.3},
-    {"shot": "remove-refused"},
-    {"tab": "midiControls"},
-    {"shot": "controls"},
-    {"click": "settings-midi-capture-go"},
-    {"midi": "play", "name": "Keys", "bytes": [177, 21, 80]},
-    {"advance": 0.5},
-    {"shot": "capture-other-channel"},
-    {"midi": "play", "name": "Keys", "bytes": [178, 22, 81]},
-    {"advance": 0.5},
-    {"shot": "capture-filled"},
-    {"focus": "workspace"},
-    {"select": "3"},
-    {"tab": "midi"},
-    {"type": "inspector-midi-q-number", "text": "1.0.12 with a very long cue number that keeps going"},
-    {"advance": 0.3},
-    {"shot": "q-number-refused"},
-    {"type": "inspector-midi-q-number", "text": "1.0.12 with a long one", "enter": false},
-    {"shot": "q-number-typing"},
-    {"key": "return"},
-    {"select": "8"},
-    {"tab": "triggers"},
-    {"click": "inspector-midi-trigger-capture"},
-    {"advance": 0.3},
-    {"shot": "trigger-waiting"},
-    {"select": "1"},
-    {"tab": "triggers"},
-    {"advance": 0.3},
-    {"shot": "other-cue-not-waiting"},
-    {"midi": "play", "name": "Keys", "bytes": [148, 64, 100]},
-    {"advance": 0.3},
-    {"select": "8"},
-    {"tab": "triggers"},
-    {"shot": "first-cue-unchanged"},
-    {"focus": "status"},
-    {"tab": "logs"},
-    {"click": "log-midi-in-tick"},
-    {"advance": 0.3},
-    {"midi": "play", "name": "Keys", "bytes": [240, 127, 5, 2, 1, 99, 247]},
-    {"advance": 0.3},
-    {"midi": "play", "name": "Keys", "bytes": [240, 127, 5]},
-    {"advance": 0.3},
-    {"midi": "play", "name": "Keys", "bytes": [240, 67, 16, 62, 13, 247]},
-    {"advance": 0.3},
-    {"type": "log-search", "text": "MIDI"},
-    {"advance": 0.3},
-    {"shot": "logs"}
+    {
+      "midi": "plug",
+      "name": "Desk Out",
+      "output": true
+    },
+    {
+      "midi": "plug",
+      "name": "Lighting Desk",
+      "output": true
+    },
+    {
+      "midi": "plug",
+      "name": "Keys"
+    },
+    {
+      "advance": 0.5
+    },
+    {
+      "focus": "settings"
+    },
+    {
+      "tab": "midi"
+    },
+    {
+      "shot": "outputs"
+    },
+    {
+      "click": "settings-midi-add"
+    },
+    {
+      "advance": 0.3
+    },
+    {
+      "shot": "new-patch"
+    },
+    {
+      "type": "settings-midi-name-2",
+      "text": "Front of house left delay stack and the long cable run",
+      "enter": false
+    },
+    {
+      "shot": "name-typing"
+    },
+    {
+      "key": "return"
+    },
+    {
+      "advance": 0.3
+    },
+    {
+      "shot": "name-long"
+    },
+    {
+      "click": "settings-midi-remove-2"
+    },
+    {
+      "advance": 0.3
+    },
+    {
+      "shot": "remove-refused"
+    },
+    {
+      "tab": "midiControls"
+    },
+    {
+      "shot": "controls"
+    },
+    {
+      "click": "settings-midi-capture-go"
+    },
+    {
+      "midi": "play",
+      "name": "Keys",
+      "bytes": [
+        177,
+        21,
+        80
+      ]
+    },
+    {
+      "advance": 0.5
+    },
+    {
+      "shot": "capture-other-channel"
+    },
+    {
+      "midi": "play",
+      "name": "Keys",
+      "bytes": [
+        178,
+        22,
+        81
+      ]
+    },
+    {
+      "advance": 0.5
+    },
+    {
+      "shot": "capture-filled"
+    },
+    {
+      "focus": "workspace"
+    },
+    {
+      "select": "3"
+    },
+    {
+      "tab": "midi"
+    },
+    {
+      "type": "inspector-midi-q-number",
+      "text": "1.0.12 with a very long cue number that keeps going"
+    },
+    {
+      "advance": 0.3
+    },
+    {
+      "shot": "q-number-refused"
+    },
+    {
+      "type": "inspector-midi-q-number",
+      "text": "1.0.12 with a long one",
+      "enter": false
+    },
+    {
+      "shot": "q-number-typing"
+    },
+    {
+      "key": "return"
+    },
+    {
+      "select": "8"
+    },
+    {
+      "tab": "triggers"
+    },
+    {
+      "click": "inspector-midi-trigger-capture"
+    },
+    {
+      "advance": 0.3
+    },
+    {
+      "shot": "trigger-waiting"
+    },
+    {
+      "select": "1"
+    },
+    {
+      "tab": "triggers"
+    },
+    {
+      "advance": 0.3
+    },
+    {
+      "shot": "other-cue-not-waiting"
+    },
+    {
+      "midi": "play",
+      "name": "Keys",
+      "bytes": [
+        148,
+        64,
+        100
+      ]
+    },
+    {
+      "advance": 0.3
+    },
+    {
+      "select": "8"
+    },
+    {
+      "tab": "triggers"
+    },
+    {
+      "shot": "first-cue-unchanged"
+    },
+    {
+      "focus": "status"
+    },
+    {
+      "tab": "logs"
+    },
+    {
+      "click": "log-midi-in-tick"
+    },
+    {
+      "advance": 0.3
+    },
+    {
+      "midi": "play",
+      "name": "Keys",
+      "bytes": [
+        240,
+        127,
+        5,
+        2,
+        1,
+        99,
+        247
+      ]
+    },
+    {
+      "advance": 0.3
+    },
+    {
+      "midi": "play",
+      "name": "Keys",
+      "bytes": [
+        240,
+        127,
+        5
+      ]
+    },
+    {
+      "advance": 0.3
+    },
+    {
+      "midi": "play",
+      "name": "Keys",
+      "bytes": [
+        240,
+        67,
+        16,
+        62,
+        13,
+        247
+      ]
+    },
+    {
+      "advance": 0.3
+    },
+    {
+      "type": "log-search",
+      "text": "MIDI"
+    },
+    {
+      "advance": 0.3
+    },
+    {
+      "shot": "logs"
+    },
+    {
+      "focus": "settings"
+    },
+    {
+      "tab": "midi"
+    },
+    {
+      "shot": "name-at-rest"
+    }
   ]
 }
