@@ -103,6 +103,14 @@ impl DocCx<'_> {
         // A voice is made only for a movie with sound; one already there is seen through
         // whatever its cue was edited into since.
         let makes = matches!(action, Action::LoadVoice { .. } | Action::StartVoice { .. });
+        // A Fade cue moves an Audio cue's rate only: the sound keeps to its picture's.
+        if let Action::Ramp {
+            param: openlab_core::LevelParam::Rate,
+            ..
+        } = action
+        {
+            return;
+        }
         if makes && self.sound_info(cue).is_none() {
             return;
         }

@@ -4403,6 +4403,59 @@ async fn an_osc_client_sets_and_reads_a_video_cues_geometry_and_out_of_range_is_
     real.stop();
 }
 
+/// Flows "a bad rate is refused" and "save, reopen": an OSC client sets and reads an Audio or
+/// Video cue's rate and preserve pitch (QLab 5 manual p. 512); a rate above 0 out of range is
+/// held at 0.03 or 33, zero, a negative or no number gets an error, and so does a cue that has
+/// no rate.
+#[tokio::test]
+async fn an_osc_client_sets_and_reads_a_cues_rate_and_preserve_pitch() {
+    let video = CueKind::Video {
+        media: None,
+        stage: None,
+        duration: None,
+        geometry: Default::default(),
+        timing: Default::default(),
+        sound: Default::default(),
+    };
+    let sound = show::audio(1, std::path::Path::new("a.wav"), 0);
+    let ws = workspace(vec![sound, cue(2, video), cue(3, CueKind::Memo)]);
+    let real = RealLoop::start(ws.clone()).await;
+    real.send(msg("/updates", vec![OscType::Int(1)])).await;
+    for n in [1, 2] {
+        let updated = format!("/update/workspace/{}/cue_id/{}", ws_id(), id(n));
+        let number = n.to_string();
+        assert_eq!(real.read(&number, "rate").await["data"], json!(1.0));
+        for (field, arg, read) in [
+            ("rate", OscType::Float(1.5), json!(1.5)),
+            ("rate", OscType::Int(40), json!(33.0)),
+            ("rate", OscType::Double(0.001), json!(0.03)),
+            ("preservePitch", OscType::Bool(true), json!(true)),
+        ] {
+            real.send(msg(&format!("/cue/{number}/{field}"), vec![arg]))
+                .await;
+            real.recv_at(&updated).await;
+            assert_eq!(real.read(&number, field).await["data"], read, "{n} {field}");
+        }
+        for arg in [
+            OscType::Int(0),
+            OscType::Float(-2.0),
+            OscType::String("fast".into()),
+        ] {
+            real.send(msg(&format!("/cue/{number}/rate"), vec![arg.clone()]))
+                .await;
+            let reply = body(&real.recv_at(&format!("/reply/cue/{number}/rate")).await);
+            assert_eq!(reply["status"], json!("error"), "{n} {arg:?}");
+        }
+        assert_eq!(real.read(&number, "rate").await["data"], json!(0.03));
+    }
+    real.send(msg("/cue/3/rate", vec![OscType::Float(2.0)]))
+        .await;
+    let reply = body(&real.recv_at("/reply/cue/3/rate").await);
+    assert_eq!(reply["status"], json!("error"));
+    assert_eq!(real.read("3", "rate").await["status"], json!("error"));
+    real.stop();
+}
+
 /// #870 "Smooth and straight": an OSC client sets and reads a Fade cue's path smoothing
 /// (`pathSmooth`, QLab 5 manual p. 559), the same setting the Geometry tab's box shows; on a cue
 /// that is not a Fade, or with an argument that is no flag, it gets an error and nothing changes.
