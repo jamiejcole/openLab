@@ -19,9 +19,9 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
     let kinds = actions::toolbox(&workspace.settings.toolbox_order);
     let chosen = view.win.settings.template.unwrap_or("audio");
     ui.horizontal_top(|ui| {
-        ui.vertical(|ui| {
-            ui.set_width(110.0);
-            for kind in &kinds {
+        // Two columns, so every type is in sight beside the form.
+        Grid::new("template kinds").num_columns(2).show(ui, |ui| {
+            for (at, kind) in kinds.iter().enumerate() {
                 let custom = workspace.settings.cue_templates.contains_key(*kind);
                 let name = if custom {
                     format!("{} *", strings::kind(kind))
@@ -30,6 +30,9 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
                 };
                 if ui.selectable_label(*kind == chosen, name).clicked() {
                     view.win.settings.template = Some(kind);
+                }
+                if at % 2 == 1 {
+                    ui.end_row();
                 }
             }
         });

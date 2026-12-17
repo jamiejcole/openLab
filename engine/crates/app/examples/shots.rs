@@ -25,12 +25,91 @@ fn main() {
             .expect("the folder for the pictures"),
     );
     std::fs::create_dir_all(&folder).unwrap();
+    // A second argument, `settings`, draws only Workspace Settings and the tool windows.
+    let only_settings = std::env::args().nth(2).as_deref() == Some("settings");
     for (theme, name) in [(Theme::Dark, "dark"), (Theme::Light, "light")] {
-        for size in [[1280.0, 800.0], [1000.0, 650.0]] {
-            let name = format!("{name}-{}", size[0]);
-            scenes(&folder, &name, size, theme);
+        if !only_settings {
+            for size in [[1280.0, 800.0], [1000.0, 650.0]] {
+                let name = format!("{name}-{}", size[0]);
+                scenes(&folder, &name, size, theme);
+            }
         }
+        settings_scenes(&folder, name, theme);
     }
+}
+
+/// Workspace Settings' pages, the patch and stage editors, Preferences and the Tools windows.
+fn settings_scenes(folder: &Path, name: &str, theme: Theme) {
+    use openlab_app::strings::{self, settings as words};
+    use openlab_app::ui::actions::Action;
+    let look = Look {
+        size: [1280.0, 800.0],
+        theme,
+        pictures: true,
+    };
+    let mut s = Screen::with(look, tempfile::tempdir().unwrap());
+    let shot = |s: &mut Screen, scene: &str| {
+        s.frame();
+        let path = folder.join(format!("{name}-settings-{scene}.png"));
+        s.h.render().unwrap().save(&path).unwrap();
+    };
+    s.click("New Workspace");
+    s.until("the workspace", |s| !s.h.state().windows().is_empty());
+    let file = s.dir.path().join("Overture.wav");
+    wav(&file, 30.0);
+    s.drop_files(&[file]);
+    s.until("the length", |s| s.store().durations.len() == 1);
+    s.key(Modifiers::COMMAND, Key::Comma);
+    shot(&mut s, "general");
+    for (page, scene) in [
+        (words::PAGE_KEYS, "keys"),
+        (words::PAGE_OSC_CONTROLS, "osc-controls"),
+        (words::PAGE_TEMPLATES, "templates"),
+        (words::PAGE_VIDEO, "video"),
+        (words::PAGE_VIDEO_OUTPUTS, "routing"),
+        (words::PAGE_NETWORK, "network"),
+        (words::PAGE_OSC, "osc"),
+        (words::PAGE_AUDIO, "audio"),
+    ] {
+        s.click(page);
+        s.settle();
+        shot(&mut s, scene);
+    }
+    // The patch editor, metering a cue that plays.
+    s.until("the patches", |s| s.window().settings.mappings.is_some());
+    s.click(words::EDIT);
+    s.key(Modifiers::NONE, Key::Space);
+    s.advance(0.6);
+    shot(&mut s, "patch-editor");
+    s.click(words::TAB_CUE_OUTPUTS);
+    shot(&mut s, "patch-outputs");
+    s.click(words::TAB_DEVICE_OUTPUTS);
+    shot(&mut s, "patch-devices");
+    s.key(Modifiers::NONE, Key::Escape);
+    s.key(Modifiers::NONE, Key::Escape);
+    s.key(Modifiers::COMMAND, Key::Comma);
+    s.key(Modifiers::COMMAND, Key::Comma);
+    s.click(words::PAGE_VIDEO);
+    s.settle();
+    s.click(words::EDIT);
+    shot(&mut s, "stage-editor");
+    s.key(Modifiers::COMMAND, Key::Comma);
+    s.menu(strings::MENU_FILE, strings::action(Action::Preferences));
+    s.until("the preferences", |s| !s.shows(words::ASKING));
+    shot(&mut s, "preferences");
+    s.menu(words::MENU_TOOLS, strings::action(Action::PreshowCheck));
+    s.until("the report", |s| {
+        s.window()
+            .settings
+            .preshow
+            .as_ref()
+            .is_some_and(Option::is_some)
+    });
+    shot(&mut s, "preshow");
+    s.menu(words::MENU_TOOLS, strings::action(Action::FindMissing));
+    shot(&mut s, "missing");
+    s.menu(words::MENU_TOOLS, strings::action(Action::Overrides));
+    shot(&mut s, "overrides");
 }
 
 fn scenes(folder: &Path, name: &str, size: [f32; 2], theme: Theme) {

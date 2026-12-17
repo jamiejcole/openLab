@@ -25,24 +25,39 @@ pub fn window(ctx: &egui::Context, view: &mut View<'_>) {
         view.win.settings.stage = None;
         return;
     };
+    // The first region is chosen until another is.
+    let chosen = view.win.settings.region;
+    if !chosen.is_some_and(|r| stage.regions.iter().any(|x| x.id == r)) {
+        view.win.settings.region = stage.regions.first().map(|r| r.id);
+    }
     let mut open = true;
-    little(view, words::STAGE_EDITOR, [760.0, 520.0], &mut open).show(ctx, |ui| {
-        egui::ScrollArea::vertical()
-            .auto_shrink(false)
-            .show(ui, |ui| {
+    little(view, words::STAGE_EDITOR, [820.0, 560.0], &mut open).show(ctx, |ui| {
+        // The stage and its regions on the left, the chosen region's values beside them.
+        ui.horizontal_top(|ui| {
+            ui.vertical(|ui| {
+                ui.set_width(360.0);
                 ui.label(egui::RichText::new(&stage.name).strong());
                 canvas(ui, view, stage);
                 regions(ui, view, stage);
-                if let Some(region) = view
-                    .win
-                    .settings
-                    .region
-                    .and_then(|r| stage.regions.iter().find(|x| x.id == r))
-                {
-                    region_form(ui, view, stage, region);
-                }
                 stage_form(ui, view, stage);
             });
+            ui.separator();
+            egui::ScrollArea::vertical()
+                .id_salt("region form")
+                .auto_shrink(false)
+                .show(ui, |ui| {
+                    ui.vertical(|ui| {
+                        if let Some(region) = view
+                            .win
+                            .settings
+                            .region
+                            .and_then(|r| stage.regions.iter().find(|x| x.id == r))
+                        {
+                            region_form(ui, view, stage, region);
+                        }
+                    });
+                });
+        });
     });
     if !open {
         view.win.settings.stage = None;
@@ -51,9 +66,9 @@ pub fn window(ctx: &egui::Context, view: &mut View<'_>) {
 
 /// The stage to scale, each region an outline with its number; a click chooses a region.
 fn canvas(ui: &mut Ui, view: &mut View<'_>, stage: &Stage) {
-    let width = ui.available_width().min(520.0);
+    let width = ui.available_width().min(360.0);
     let scale = width / stage.width.max(1) as f32;
-    let height = (stage.height as f32 * scale).min(260.0);
+    let height = (stage.height as f32 * scale).min(240.0);
     let scale = scale.min(height / stage.height.max(1) as f32);
     let (rect, response) =
         ui.allocate_exact_size(vec2(stage.width as f32 * scale, height), Sense::click());
@@ -262,13 +277,11 @@ fn region_form(ui: &mut Ui, view: &mut View<'_>, stage: &Stage, region: &Region)
         });
     }
 
+    // An unwarped region is the flat 1 x 1 mesh: moving a corner warps it, and a mesh that is
+    // flat again is stored as no warp.
     heading(ui, words::WARP);
-    let mut warped = region.warp.is_some();
-    if ui.checkbox(&mut warped, words::WARP_ON).changed() {
-        let value = warped.then(|| Warp::identity(1, 1));
-        put(view, RegionProperty::Warp { value });
-    }
-    let Some(warp) = &region.warp else { return };
+    let flat = Warp::identity(1, 1);
+    let warp = region.warp.as_ref().unwrap_or(&flat);
     ui.horizontal(|ui| {
         let (mut columns, mut rows) = (warp.columns, warp.rows);
         for (name, value) in [
@@ -288,9 +301,11 @@ fn region_form(ui: &mut Ui, view: &mut View<'_>, stage: &Stage, region: &Region)
         if (columns, rows) != (warp.columns, warp.rows) {
             put(view, RegionProperty::MeshSplits { columns, rows });
         }
-        if ui.button(words::WARP_RESET).clicked() {
-            let value = Some(Warp::identity(warp.columns, warp.rows));
-            put(view, RegionProperty::Warp { value });
+        if ui
+            .add_enabled(region.warp.is_some(), egui::Button::new(words::WARP_RESET))
+            .clicked()
+        {
+            put(view, RegionProperty::Warp { value: None });
         }
     });
     corners(ui, view, stage_id, region, warp);

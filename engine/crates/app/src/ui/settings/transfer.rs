@@ -827,3 +827,34 @@ fn place_at_end(workspace: &Workspace, commands: Vec<Command>) -> Vec<Command> {
         })
         .collect()
 }
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_file_that_is_not_settings_is_refused_with_its_reason() {
+        let too_large = vec![b' '; MAX_BYTES as usize + 1];
+        assert_eq!(read(&too_large).err(), Some(words::FILE_TOO_LARGE));
+        assert_eq!(read(b"[1, 2]").err(), Some(words::FILE_DAMAGED));
+        assert_eq!(read(b"{\"settings\": {}}").err(), Some(words::FILE_DAMAGED));
+        let newer = format!("{{\"{TAG}\": {}}}", VERSION + 1);
+        assert_eq!(read(newer.as_bytes()).err(), Some(words::FILE_NEWER));
+        let empty = format!("{{\"{TAG}\": {VERSION}, \"settings\": {{\"nonsense\": 1}}}}");
+        assert_eq!(read(empty.as_bytes()).err(), Some(words::FILE_EMPTY));
+    }
+
+    #[test]
+    fn what_is_unusable_is_left_out_and_said_and_the_rest_is_kept() {
+        let text = format!(
+            "{{\"{TAG}\": {VERSION}, \"settings\": {{\"min_go_interval\": \"soon\", \
+             \"osc_port\": 53100}}, \"network_patches\": [{{\"bad\": true}}]}}"
+        );
+        let file = read(text.as_bytes()).unwrap();
+        assert!(file.settings.contains_key("osc_port"));
+        assert!(!file.settings.contains_key("min_go_interval"));
+        assert_eq!(file.network_patches.as_ref().map(Vec::len), Some(0));
+        assert_eq!(file.warnings.len(), 2);
+    }
+}

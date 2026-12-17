@@ -164,6 +164,9 @@ pub fn window(ctx: &egui::Context, view: &mut View<'_>) {
     if !view.win.settings_open {
         view.win.settings.asked = None;
         view.win.settings.capture = None;
+        // The patch and stage editors belong to the settings window.
+        view.win.settings.patch = None;
+        view.win.settings.stage = None;
         return;
     }
     let mut open = true;

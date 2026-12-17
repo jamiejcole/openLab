@@ -30,7 +30,7 @@ pub const PAGE_OSC: &str = "OSC Access";
 
 // Shared
 pub const ASKING: &str = "Asking the engine\u{2026}";
-pub const EDIT: &str = "Edit";
+pub const EDIT: &str = "Edit\u{2026}";
 pub const REMOVE: &str = "Remove";
 pub const CLEAR: &str = "Clear";
 pub const CAPTURE: &str = "Capture";
@@ -331,10 +331,9 @@ pub const RIGHT: &str = "Right";
 pub const TOP: &str = "Top";
 pub const BOTTOM: &str = "Bottom";
 pub const WARP: &str = "Warp";
-pub const WARP_ON: &str = "Warp this region";
 pub const MESH_ACROSS: &str = "Mesh across";
 pub const MESH_DOWN: &str = "down";
-pub const WARP_RESET: &str = "Straighten";
+pub const WARP_RESET: &str = "Flatten";
 pub const WARP_TOO_FINE: &str = "This mesh has too many points to list here.";
 pub const STAGE_LOOK: &str = "Stage";
 pub const BLEND_GAMMA: &str = "Blend gamma";
