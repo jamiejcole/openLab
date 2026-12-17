@@ -45,7 +45,7 @@ jobs:
         continue-on-error: true
         env:
           OPENLAB_PROBE_SHOTS: ${{ github.workspace }}/out/shots
-        run: cargo test --locked -p openlab-video --lib --no-fail-fast 2>&1 | tee ../out/unit.txt
+        run: cargo test --locked -p openlab-video -p openlab-engine --lib --no-fail-fast 2>&1 | tee ../out/unit.txt
       - name: Stages
         id: stages
         timeout-minutes: 15
