@@ -683,3 +683,61 @@ mod tests {
         assert!(layout.picture_of(&bytes[..20], 0, 16).is_none());
     }
 }
+
+#[cfg(all(test, feature = "test-support"))]
+mod movie_tests {
+    use super::*;
+    use crate::platform::native::testmedia;
+
+    fn made(dir: &std::path::Path, kind: &str) -> Result<String, String> {
+        let path = dir.join(format!("{}.mov", kind.replace([':', '~'], "-")));
+        let arg = path.to_string_lossy().into_owned();
+        testmedia::make(&[kind.into(), arg.clone(), "50".into(), "25".into()])?;
+        Ok(arg)
+    }
+
+    /// Every frame of a movie comes with the time its index gives it, a still tail or not.
+    #[test]
+    fn a_movies_frames_come_at_their_own_times_with_a_still_tail_or_not() {
+        let dir = tempfile::tempdir().unwrap();
+        for kind in ["h264", "h264~still:50"] {
+            let movie = Movie::open(&made(dir.path(), kind).unwrap()).unwrap();
+            let reader = movie.reader(0.0).unwrap();
+            let mut times = Vec::new();
+            while let Some((time, _)) = movie.next(&reader).unwrap() {
+                times.push(time);
+            }
+            let wrong: Vec<_> = (times.iter().enumerate())
+                .filter(|&(n, t)| (t - n as f64 / 25.0).abs() > 0.001)
+                .collect();
+            assert!(
+                times.len() == 50 && wrong.is_empty(),
+                "{kind}: {} frames, at the wrong times: {wrong:?}",
+                times.len()
+            );
+            assert!(
+                (movie.length() - if kind == "h264" { 2.0 } else { 4.0 }).abs() < 0.001,
+                "{kind}: {}",
+                movie.length()
+            );
+        }
+    }
+
+    /// A movie being read leaves its file open to others: it may be written, as an editor
+    /// saving over it does, and the reader then fails or reads on, never stops others.
+    #[test]
+    fn a_movie_being_read_leaves_its_file_open_to_others_writing_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = made(dir.path(), "h264").unwrap();
+        let movie = Movie::open(&path).unwrap();
+        let written = |step: &str| {
+            let file = std::fs::OpenOptions::new().write(true).open(&path);
+            assert!(file.is_ok(), "{step}: {file:?}");
+        };
+        written("opened");
+        let reader = movie.reader(0.0).unwrap();
+        written("reading");
+        let _ = movie.next(&reader).unwrap();
+        written("a frame read");
+    }
+}

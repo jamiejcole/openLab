@@ -119,3 +119,38 @@ fn movie(path: &str) -> ProbeReport {
         Err(why) => unsupported(why),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mov::write::{Samples, Track, movie as write_movie, picture_entry};
+
+    /// A movie of `code` frames this Windows cannot decode (ProRes, which it has no decoder
+    /// for; frames no HEVC decoder takes) is unsupported with a reason, its codec named where
+    /// there is no decoder at all: its cue is broken at once, never at GO.
+    #[test]
+    fn a_movie_this_windows_cannot_decode_is_refused_with_its_codec() {
+        let dir = tempfile::tempdir().unwrap();
+        for code in [*b"apcn", *b"hvc1"] {
+            let size = (64, 36);
+            let data = (0..5u8).map(|n| vec![n; 300]).collect();
+            let track = Track {
+                entry: picture_entry(u32::from_be_bytes(code), size),
+                size: Some(size),
+                ticks: 2500,
+                samples: Samples::Frames { each: 100, data },
+                hold: 0,
+                alone: Vec::new(),
+            };
+            let path = dir.path().join("clip.mov");
+            std::fs::write(&path, write_movie(&[track])).unwrap();
+            let ProbeReport::Unsupported { reason } = probe(&path) else {
+                panic!("{code:?} played");
+            };
+            if code == *b"apcn" {
+                assert!(reason.contains("apcn"), "{reason}");
+            }
+            assert!(reason.len() > 20, "{reason}");
+        }
+    }
+}

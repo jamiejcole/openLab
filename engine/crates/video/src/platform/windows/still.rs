@@ -64,7 +64,15 @@ impl Image {
                     GENERIC_READ,
                     WICDecodeMetadataCacheOnDemand,
                 )
-                .map_err(|_| Refused::NotAnImage)?;
+                .map_err(|e| {
+                    // A file that starts as a PNG, JPEG or TIFF but that no reader takes is one
+                    // cut short or damaged in its header, not something else.
+                    if image_by_its_start(path) {
+                        damaged(e)
+                    } else {
+                        Refused::NotAnImage
+                    }
+                })?;
             let container = decoder.GetContainerFormat().map_err(damaged)?;
             let format = [
                 (GUID_ContainerFormatPng, StillFormat::Png),
@@ -214,6 +222,18 @@ fn turned<const N: usize>(px: Vec<u8>, (w, h): (u32, u32), how: u16) -> Vec<u8> 
     out
 }
 
+/// Whether the file at `path` starts as a PNG, JPEG or TIFF does.
+fn image_by_its_start(path: &str) -> bool {
+    use std::io::Read;
+    let mut head = [0u8; 8];
+    let read = std::fs::File::open(path).and_then(|mut f| f.read_exact(&mut head));
+    read.is_ok()
+        && (head.starts_with(b"\x89PNG\r\n\x1a\n")
+            || head.starts_with(&[0xFF, 0xD8, 0xFF])
+            || head.starts_with(b"II*\0")
+            || head.starts_with(b"MM\0*"))
+}
+
 /// Decodes a still (PNG, JPEG, TIFF) into premultiplied BGRA pixels.
 pub fn still(file: &str) -> Result<Frame, String> {
     let image = match Image::open(file) {
@@ -278,6 +298,28 @@ mod tests {
             blue < red && red < green && green < yellow,
             "{red} {green} {blue} {yellow}"
         );
+    }
+
+    /// A still cut short in its header is damaged, not a file of another kind.
+    #[test]
+    fn a_still_cut_short_in_its_header_is_damaged() {
+        let dir = tempfile::tempdir().unwrap();
+        for kind in ["png", "jpeg", "tiff"] {
+            let whole = dir.path().join(format!("whole.{kind}"));
+            testmedia::still(kind, &whole).unwrap();
+            let cut = dir.path().join(format!("cut.{kind}"));
+            std::fs::write(&cut, &std::fs::read(&whole).unwrap()[..12]).unwrap();
+            assert!(
+                matches!(Image::open(cut.to_str().unwrap()), Err(Refused::Damaged(_))),
+                "{kind}"
+            );
+        }
+        let other = dir.path().join("other.bin");
+        std::fs::write(&other, b"not a picture at all").unwrap();
+        assert!(matches!(
+            Image::open(other.to_str().unwrap()),
+            Err(Refused::NotAnImage)
+        ));
     }
 
     /// Each orientation tag puts the same picture the right way up: a 2 x 3 picture whose pixels
