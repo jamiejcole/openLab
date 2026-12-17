@@ -510,6 +510,12 @@ impl Osc {
         self.start_call(docs);
         let may_ask = self.may_ask_any(peer, docs);
         for frame in self.read_frames(decoder, bytes, may_ask) {
+            // A frame begun while input was held was decoded at the full limit and may be
+            // finished here: a peer that may not ask yet still gets small frames only.
+            if !may_ask && frame.len() > MAX_UNAUTH_FRAME_BYTES {
+                self.stats.oversize_frames += 1;
+                continue;
+            }
             self.handle_packet(peer, now, arrived, &frame, docs, &mut out);
         }
         out
@@ -561,7 +567,14 @@ impl Osc {
     ) -> Outcome {
         let mut out = Outcome::default();
         self.start_call(docs);
+        // Frames that waited for a copy were taken at the full limit; a peer that may not ask
+        // gets small ones only, as from `read_frames`.
+        let may_ask = self.may_ask_any(peer, docs);
         for frame in frames {
+            if !may_ask && frame.len() > MAX_UNAUTH_FRAME_BYTES {
+                self.stats.oversize_frames += 1;
+                continue;
+            }
             self.handle_packet(peer, now, arrived, frame, docs, &mut out);
         }
         out

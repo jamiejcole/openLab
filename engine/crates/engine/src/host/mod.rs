@@ -95,8 +95,9 @@ pub struct Options {
     pub app_support: Option<PathBuf>,
     /// Shut down when stdin closes (a parent that ends takes the engine with it: tests).
     pub watch_stdin: bool,
-    /// The app to relaunch (its bundle identifier) when its connection ends without `goodbye`
-    /// (the app passes its own). `None`: only log it (dev and tests).
+    /// The app to relaunch (its bundle identifier on macOS, its program's whole path elsewhere)
+    /// when its connection ends without `goodbye` (the app passes its own). `None`: only log
+    /// it (dev and tests).
     pub relaunch_app: Option<String>,
     /// Play on the virtual device instead of the host's (`--virtual-device`; test-support
     /// builds only).
