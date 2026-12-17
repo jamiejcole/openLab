@@ -320,6 +320,76 @@ impl Screen {
         }
     }
 
+    /// An app-scope request, and its answer.
+    pub fn request(&mut self, request: Request) -> Answer {
+        let call = self.h.state_mut().client.app_request(request);
+        let mut answer = None;
+        self.until("the answer", |_| {
+            answer = call.take();
+            answer.is_some()
+        });
+        answer.unwrap()
+    }
+
+    /// A virtual MIDI device is plugged in, and the workspace has heard of it.
+    pub fn plug(&mut self, name: &str, output: bool) {
+        let name = name.to_owned();
+        let asked = Request::MidiPlug {
+            name: name.clone(),
+            output,
+        };
+        self.request(asked).unwrap();
+        self.until("the app lists the device", |s| {
+            s.h.state().client.docs().iter().all(|d| {
+                d.store.midi_devices.as_ref().is_some_and(|l| {
+                    (if output { &l.outputs } else { &l.inputs }).contains(&name)
+                })
+            })
+        });
+    }
+
+    pub fn unplug(&mut self, name: &str) {
+        let asked = Request::MidiUnplug {
+            name: name.to_owned(),
+        };
+        self.request(asked).unwrap();
+        self.until("the app no longer lists the device", |s| {
+            s.h.state().client.docs().iter().all(|d| {
+                d.store.midi_devices.as_ref().is_none_or(|l| {
+                    !l.outputs.iter().chain(&l.inputs).any(|n| n == name)
+                })
+            })
+        });
+    }
+
+    /// The input device `device` sends `bytes`, as soon as the engine has it open.
+    pub fn play(&mut self, device: &str, bytes: &[u8]) {
+        let mut tries = 0;
+        self.until("the engine took the message", |s| {
+            let asked = Request::MidiPlay {
+                device: device.to_owned(),
+                bytes: bytes.to_vec(),
+            };
+            if s.request(asked).is_ok() {
+                return true;
+            }
+            tries += 1;
+            assert!(tries < 400, "the input never opened");
+            false
+        });
+        self.settle();
+    }
+
+    /// What the virtual outputs were sent since the last look: device and bytes.
+    pub fn sent(&mut self) -> Vec<(String, Vec<u8>)> {
+        match self.request(Request::MidiSent).unwrap().data {
+            Some(ResultData::MidiSent { messages }) => {
+                messages.into_iter().map(|m| (m.device, m.bytes)).collect()
+            }
+            other => panic!("not a midi_sent answer: {other:?}"),
+        }
+    }
+
     /// Moves device time on, and takes in what came of it.
     pub fn advance(&mut self, seconds: f64) {
         // A zero advance `until` sent while waiting may still be under way, and the engine

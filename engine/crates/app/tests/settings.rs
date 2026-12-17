@@ -581,3 +581,150 @@ fn find_steps_through_the_cues_that_hold_the_text_and_selects_them_all() {
     s.key(CTRL, Key::F);
     assert!(!s.shows(strings::FIND_LABEL));
 }
+
+// MIDI: the Windows half of each flow of the MIDI issue, on the real engine's virtual devices.
+
+const KEYS: &str = "Keys";
+
+/// Chooses an item of a pop-up by its name.
+fn pick(s: &mut Screen, popup: &str, item: &str) {
+    let at = s.h.get_by_role_and_label(Role::ComboBox, popup).rect().center();
+    s.click_at(at, NONE);
+    let at = s.h.get_by_role_and_label(Role::Button, item).rect().center();
+    s.click_at(at, NONE);
+    s.settle();
+}
+
+fn popup_text(s: &Screen, popup: &str) -> String {
+    let node = s.h.get_by_role_and_label(Role::ComboBox, popup);
+    node.accesskit_node().value().unwrap_or_default()
+}
+
+fn midi_patches(s: &Screen) -> Vec<(String, Option<String>)> {
+    let patches = &s.store().workspace().midi_patches;
+    patches
+        .iter()
+        .map(|p| (p.name.clone(), p.device.clone()))
+        .collect()
+}
+
+fn state_of(s: &Screen, n: u128) -> WireCueState {
+    s.store().state(cue_id(n)).state
+}
+
+fn until_state(s: &mut Screen, n: u128, want: WireCueState) {
+    s.until("the cue reaches its state", |s| {
+        s.advance(0.05);
+        state_of(s, n) == want
+    });
+}
+
+fn midi_controls(s: &Screen) -> openlab_core::MidiControls {
+    s.store().workspace().settings.midi_controls.clone()
+}
+
+#[test]
+fn midi_devices_listed() {
+    let mut s = settings_after_plug(&[("Desk Out", true)], words::PAGE_MIDI_OUTPUTS);
+    s.click(words::NEW_MIDI_PATCH);
+    s.settle();
+    // A new patch takes the output present, named after it.
+    assert_eq!(
+        midi_patches(&s),
+        [("Desk Out".to_owned(), Some("Desk Out".to_owned()))]
+    );
+    // Its pop-up lists the device and says so when there is none.
+    let at = s.h.get_by_role_and_label(Role::ComboBox, "Output device 1").rect();
+    s.click_at(at.center(), NONE);
+    assert!(
+        s.h.query_all_by_role_and_label(Role::Button, "Desk Out")
+            .next()
+            .is_some()
+    );
+    s.key(NONE, Key::Escape);
+    pick(&mut s, "Output device 1", words::MIDI_NO_DEVICE);
+    assert_eq!(midi_patches(&s)[0].1, None);
+    assert_eq!(popup_text(&s, "Output device 1"), words::MIDI_NO_DEVICE);
+    typed(&mut s, "Name 1", "Front of house");
+    assert_eq!(midi_patches(&s)[0].0, "Front of house");
+}
+
+/// Plugs devices (name, output) into a new workspace and opens its settings on a page.
+fn settings_after_plug(devices: &[(&str, bool)], page: &str) -> Screen {
+    let mut s = Screen::workspace();
+    for (name, output) in devices {
+        s.plug(name, *output);
+    }
+    s.key(CTRL, Key::Comma);
+    s.click(page);
+    s.settle();
+    s
+}
+
+#[test]
+fn midi_new_workspace_gets_patches() {
+    let mut s = Screen::new();
+    s.plug("Out A", true);
+    s.plug("Out B", true);
+    s.click("New Workspace");
+    s.until("the new workspace", |s| !s.h.state().windows().is_empty());
+    assert_eq!(
+        midi_patches(&s),
+        [
+            ("Out A".to_owned(), Some("Out A".to_owned())),
+            ("Out B".to_owned(), Some("Out B".to_owned()))
+        ]
+    );
+    s.key(CTRL, Key::Comma);
+    s.click(words::PAGE_MIDI_OUTPUTS);
+    s.settle();
+    assert_eq!(popup_text(&s, "Output device 2"), "Out B");
+}
+
+#[test]
+fn midi_patch_edits() {
+    let mut s = settings_after_plug(&[("Out A", true), ("Out B", true)], words::PAGE_MIDI_OUTPUTS);
+    s.click(words::NEW_MIDI_PATCH);
+    s.settle();
+    s.click(words::NEW_MIDI_PATCH);
+    s.settle();
+    // Each takes an output no patch has.
+    let names = |s: &Screen| midi_patches(s).into_iter().map(|p| p.0).collect::<Vec<_>>();
+    assert_eq!(names(&s), ["Out A", "Out B"]);
+    click_nth(&mut s, words::MOVE_UP, 1);
+    assert_eq!(names(&s), ["Out B", "Out A"]);
+    // A patch a MIDI cue sends through stays, and the refusal names the cue.
+    let first = s.store().workspace().midi_patches[0].id;
+    let kind = CueKind::Midi {
+        patch: Some(first),
+        message: Box::default(),
+    };
+    add_cue(&mut s, kind);
+    click_nth(&mut s, words::REMOVE, 0);
+    assert_eq!(names(&s), ["Out B", "Out A"]);
+    assert!(s.shows("cannot be removed"));
+    click_nth(&mut s, words::REMOVE, 1);
+    assert_eq!(names(&s), ["Out B"]);
+    s.key(CTRL, Key::Z);
+    s.settle();
+    assert_eq!(names(&s), ["Out B", "Out A"]);
+}
+
+/// Adds a cue of `kind` to the list.
+fn add_cue(s: &mut Screen, kind: CueKind) {
+    let key = s.window().key;
+    let list = s.window().list;
+    let index = s.store().workspace().cue_lists[0].cues.len();
+    let n = (index + 1) as u128;
+    let add = Command::AddCue {
+        at: openlab_core::Position {
+            list,
+            parent: None,
+            index,
+        },
+        cue: common::cue(n, kind),
+        auto_number: true,
+    };
+    s.h.state_mut().client.edit(key, add, None);
+    s.settle();
+}
