@@ -349,6 +349,13 @@ fn settings_go_to_a_file_and_come_back_from_it() {
     s.picks.borrow_mut().push_back(file);
     s.click(words::IMPORT);
     s.until("the import sheet", |s| s.shows(words::IMPORT_TITLE));
+    // Nothing is brought in until a group is ticked.
+    s.click(words::IMPORT_GO);
+    s.settle();
+    assert!(s.shows(words::IMPORT_TITLE));
+    s.click(words::group(
+        openlab_app::ui::settings::transfer::Group::OscControls,
+    ));
     s.click(words::IMPORT_GO);
     s.settle();
     let go = |s: &Screen| {

@@ -8,3 +8,7 @@ Q1312 | File > Close of the last workspace shows the launcher; closing the last 
 Q1313 | Redo is Ctrl-Shift-Z, as on the Mac, and Ctrl-Y, as Windows apps have it | assumed 2026-12-17
 Q1314 | The continue cell steps through the three modes at a click (the Mac app opens a menu of them); the key and the inspector's menu are the same on both | assumed 2026-12-17
 Q1315 | A workspace file opened from Explorer while the app runs opens in the running app, which comes to the front; a second app never runs beside it | assumed 2026-12-17
+Q1399 | Workspace Settings is one window with a list of its pages under category headings (no second row of tabs), Export and Import under the list, and closing it with its X; the patch and stage editors open over it and close with it | assumed 2026-12-17 (searched: settings window pages tabs done; shots settings.*)
+Q1400 | The Mac's File and Window items for Find Missing Files, Copy Media, Pre-Show Check (Ctrl+Shift+W, as Q31) and Output Overrides sit in a Tools menu; Preferences sits in File, as Windows apps put it | assumed 2026-12-17 (searched: preferences menu, find missing files menu)
+Q1401 | A region with no warp shows its four corners at the region's edges; typing a corner's place warps it, and Flatten takes the warp off; there is no separate switch to turn a warp on | assumed 2026-12-17 (searched: warp region corner mesh)
+Q1402 | Copy Media in a workspace never saved opens its window with the engine's reason and copies nothing | assumed 2026-12-17 (searched: copy media show folder unsaved)

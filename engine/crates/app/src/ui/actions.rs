@@ -120,6 +120,7 @@ const CHORDS: &[(Action, Modifiers, Key)] = &[
     (Action::ToggleSidebar, CTRL, Key::L),
     (Action::Warnings, CTRL, Key::B),
     (Action::SelectCue, CTRL, Key::J),
+    (Action::PreshowCheck, CTRL_SHIFT, Key::W),
     (Action::Find, CTRL, Key::F),
     (Action::FindNext, CTRL, Key::G),
     (Action::FindPrevious, CTRL_SHIFT, Key::G),

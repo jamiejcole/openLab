@@ -174,7 +174,8 @@ fn poll(ctx: &egui::Context, state: &mut State) {
     match job {
         Job::Reading(receive) => match receive.try_recv() {
             Ok(Ok(file)) => {
-                let ticked = Group::ALL.into_iter().filter(|g| file.has(*g)).collect();
+                // Nothing is ticked at first, so a group is replaced only when chosen.
+                let ticked = HashSet::new();
                 state.import = Some(Import { file, ticked });
             }
             Ok(Err(why)) => state.problem = Some(why.to_owned()),
@@ -759,7 +760,15 @@ pub fn window(ctx: &egui::Context, view: &mut View<'_>) {
         }
         ui.add_space(8.0);
         ui.horizontal(|ui| {
-            go = ui.button(words::IMPORT_GO).clicked();
+            let any = view
+                .win
+                .settings
+                .import
+                .as_ref()
+                .is_some_and(|i| !i.ticked.is_empty());
+            go = ui
+                .add_enabled(any, egui::Button::new(words::IMPORT_GO))
+                .clicked();
             cancel = ui.button(words::CANCEL).clicked();
         });
     });

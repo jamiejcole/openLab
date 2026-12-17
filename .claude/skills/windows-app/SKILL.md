@@ -24,13 +24,17 @@ Must not break: GO and Esc never depend on what has the focus; nothing the app d
 
 ## Where things go
 - An inspector tab: one file in `ui/inspector/`, a `Tab`, and its place in `tabs()`. A field that is typed in uses `typed()`, which keeps the draft and commits on Enter, Tab or a click elsewhere.
-- A settings page: one file in `ui/settings/` and a `Page`.
+- A settings page: one file in `ui/settings/` and a `Page`; its words in `strings/settings.rs`. Everything the settings window and the tool windows hold (drafts, a key or OSC address being captured, the open patch or stage editor, the engine's answers) is in `settings::State` on the window. `settings::text` and `number` keep a draft and give the value when typing ends; a number out of range is said at the top and not sent. `ask` puts an answer in the state, `tell` asks again after a change, `set` is a settings edit. Closing the window closes its patch and stage editors.
+- Pages, as the Mac's: General, Keyboard, OSC (an address per action), Cue Templates, Audio Outputs (patches, a device each, the patch editor with its matrix and its cue outputs' meters), Video Outputs (stages and the stage editor: regions, blend, mask, a warp mesh whose corners are typed), Output Routing (routes and the display each is on), Network Outputs, OSC Access. Export and Import write and read the settings file of `docs/file-format.md`; an import is one undoable transaction of what was ticked.
+- Tool windows (Tools menu): Find Missing Files (search a folder, choose among several, relink as one edit), Copy Media, Pre-Show Check, Output Overrides; File: Preferences (this computer's), New from QLab Workspace (inspect, a question of choices, import).
+- Find (Edit menu, Ctrl+F): a bar in the place of the cue-type row over the shown list (`ui/find.rs`); Ctrl+F opens it, then goes to its field, then closes it; Return and Ctrl+G step on, wrapping; found rows are tinted; Show Mode closes it.
 - A little window over the list (warnings, log, settings): `window::little`, which keeps it off GO.
 - A question: a `Kind` in `ui/questions.rs`, its answer in `ui/perform.rs`. Questions are for what the operator asked for; what happens by itself is said in the footer or the alarm band.
 - A command: an `Action` in `ui/actions.rs` with its name in `strings.rs`, its key in `CHORDS`, and `is_edit` if Show Mode locks it.
 
 ## Keys
 - `ui/keys.rs` takes key events before any widget sees them: Esc (panic) always; then, unless it types in a field, the workspace's key map, the list's keys, menu commands, and cue hotkeys.
+- While a hotkey or a key-map key is being captured, the next key is that, not a command; Esc is still panic and ends the capture. A key another action has is refused by the engine and said.
 - A held key is one GO. With the setting on, GO waits for the key to come up.
 
 ## Playhead and selection
@@ -46,9 +50,9 @@ Must not break: GO and Esc never depend on what has the focus; nothing the app d
 - The engine is the program beside the app's own, as cargo builds it too; tests name theirs in `EngineLaunch`.
 
 ## Looking at it and testing it
-- `make app-shots OUT=<folder>` draws the window in both appearances at two sizes to PNGs, with no screen (`examples/shots.rs`). Read them after any change to what is drawn.
+- `make app-shots OUT=<folder>` draws the window in both appearances at two sizes to PNGs, with no screen (`examples/shots.rs`), then each settings page and tool window. Read them after any change to what is drawn. `cargo run -p openlab-app --example shots -- <folder> settings` draws only the settings ones.
 - `make run-app` builds the engine and runs the app on the machine's own devices.
 - `tests/common` has `Rig` (client on the real engine) and `Screen` (the whole app, pressed and typed into, headless). Device time moves only by `advance`; `settle` waits until the engine has answered all.
-- `tests/flows.rs` holds the operator's flows, `tests/store.rs` the store and the pure rules, `tests/engine_link.rs` the link and a killed engine.
+- `tests/flows.rs` holds the operator's flows, `tests/settings.rs` those of the settings pages, tool windows and Find, `tests/store.rs` the store and the pure rules, `tests/engine_link.rs` the link and a killed engine.
 - The tests start the engine beside them, built with its `test-support` feature: after changing the engine, `cargo build -p openlab-engine --features test-support`.
 - `Ctrl` in a test is `command` and `ctrl`, or `command` and `mac_cmd` on a Mac, as the system reports it.
