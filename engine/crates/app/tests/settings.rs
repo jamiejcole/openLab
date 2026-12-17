@@ -539,7 +539,7 @@ fn copy_media_brings_a_file_from_outside_the_show_folder_in_and_points_the_cue_a
     std::fs::create_dir(&outside).unwrap();
     let file = outside.join("storm.wav");
     wav(&file, 2.0);
-    s.drop_files(&[file.clone()]);
+    s.drop_files(std::slice::from_ref(&file));
     s.until("the length", |s| s.store().durations.len() == 1);
     let media = |s: &Screen| {
         let cue = &s.store().workspace().cue_lists[0].cues[0];

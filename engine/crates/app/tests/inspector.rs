@@ -284,7 +284,10 @@ fn level_box(s: &Screen, name: &str) -> String {
 /// How full an output's meter bar in the Levels tab is, from 0 (empty) to 1.
 fn meter(s: &Screen, output: u32) -> f64 {
     let name = format!("Meter, output {output}");
-    let node = s.h.query_all_by_label_contains(&name).next().expect("a meter");
+    let node =
+        s.h.query_all_by_label_contains(&name)
+            .next()
+            .expect("a meter");
     node.accesskit_node().numeric_value().unwrap_or(-1.0)
 }
 
