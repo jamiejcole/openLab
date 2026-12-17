@@ -16,6 +16,7 @@ mod launcher;
 mod leave;
 mod log;
 mod masthead;
+mod matrix;
 mod menus;
 mod open;
 mod perform;

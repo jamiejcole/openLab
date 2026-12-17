@@ -7,8 +7,8 @@ use openlab_core::protocol::{
     WireResolution, WireWarning,
 };
 use openlab_core::{
-    ContinueMode, CueColor, CueId, DevampMode, GroupMode, NetworkFadeType, OthersScope, RowSize,
-    SecondTrigger, StepName, TimecodeRate, Weekday,
+    ContinueMode, CueColor, CueId, DevampMode, FadeMode, GroupMode, NetworkFadeType, OthersScope,
+    RowSize, SecondTrigger, StepName, TimecodeRate, Weekday,
 };
 
 use crate::client::Failure;
@@ -547,6 +547,55 @@ pub fn devamp_mode(mode: DevampMode) -> &'static str {
     }
 }
 
+// Levels
+pub const SILENT: &str = "-inf";
+pub const LEVEL_MAIN: &str = "main";
+pub const LEVEL_MAIN_NAME: &str = "Main level";
+pub const LEVEL_INPUTS: &str = "inputs";
+pub const LEVEL_ROUTES: &str = "routing";
+pub const MUTE: &str = "Mute";
+pub const LEVEL_DEFAULTS: &str = "Set Default Levels";
+pub const LEVEL_SILENT: &str = "Set All Silent";
+pub const LEVEL_GANGS: &str = "Gangs";
+pub const LEVEL_FADE_GANGS: &str = "Set Gangs";
+pub const LEVEL_CLEAR_MUTES: &str = "Clear Mutes";
+pub const LEVEL_FROM_TARGET: &str = "Take Levels from Target";
+pub const LEVEL_ACTIVE: &str = "Fade this level";
+pub const TRIM_ABOUT: &str = "A trim raises or lowers the whole cue after its levels, to suit the room. No Fade cue moves it.";
+pub const LEVELS_NO_SOUND: &str = "This cue's file has no sound.";
+
+pub const TRIM_TOO_HIGH: &str = "A trim cannot be above the workspace's highest level.";
+pub const STOP_TARGET: &str = "Stop the target when done";
+pub const PREVIEW: &str = "Preview";
+pub const FADE_MODE: &str = "Levels are";
+
+pub fn fade_mode(mode: FadeMode) -> &'static str {
+    match mode {
+        FadeMode::Absolute => "Absolute",
+        FadeMode::Relative => "Relative",
+    }
+}
+
+pub fn level_output(output: u32) -> String {
+    format!("Output {output} level")
+}
+
+pub fn level_input(input: u32) -> String {
+    format!("Channel {input} input level")
+}
+
+pub fn level_route(input: u32, output: u32) -> String {
+    format!("Channel {input} to output {output}")
+}
+
+pub fn fader(level: &str) -> String {
+    format!("{level} fader")
+}
+
+pub fn trim_range(max: f64) -> String {
+    format!("A trim goes from -inf to {max:+.0} dB.")
+}
+
 // Network cues
 pub const DESTINATION: &str = "Destination";
 pub const DESTINATION_NONE: &str = "(no destination)";
@@ -606,6 +655,8 @@ pub fn tab(tab: Tab) -> &'static str {
         Tab::Mode => "Mode",
         Tab::LoadTime => "Load Time",
         Tab::NewTarget => "New Target",
+        Tab::Levels | Tab::FadeLevels => "Levels",
+        Tab::Trim => "Trim",
         Tab::Devamp | Tab::Network | Tab::Timecode => "Settings",
     }
 }

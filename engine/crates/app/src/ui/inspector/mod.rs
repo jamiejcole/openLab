@@ -8,6 +8,7 @@
 pub mod basics;
 mod controls;
 mod io;
+mod levels;
 mod network;
 mod time_loops;
 mod timecode;
@@ -40,6 +41,16 @@ pub enum Tab {
     Devamp,
     Network,
     Timecode,
+    Levels,
+    Trim,
+    FadeLevels,
+}
+
+impl Tab {
+    /// It lays itself out to the height of the inspector, and scrolls itself.
+    fn fills(self) -> bool {
+        matches!(self, Self::Levels | Self::Trim | Self::FadeLevels)
+    }
 }
 
 /// The cues a tab shows and edits: one, or all of those selected.
@@ -97,11 +108,26 @@ impl<'a> Chosen<'a> {
 }
 
 /// The tabs the chosen cues have, in order.
-pub fn tabs(_store: &Store, chosen: Chosen<'_>) -> Vec<Tab> {
+pub fn tabs(store: &Store, chosen: Chosen<'_>) -> Vec<Tab> {
     let mut tabs = vec![Tab::Basics, Tab::Triggers];
     match chosen.first().kind {
         _ if chosen.same(|c| c.kind.type_name()).is_none() => {}
-        CueKind::Audio { .. } => tabs.extend([Tab::Io, Tab::TimeLoops]),
+        CueKind::Audio { .. } if chosen.many() => tabs.extend([Tab::Io, Tab::Levels]),
+        CueKind::Audio { .. } => tabs.extend([Tab::Io, Tab::TimeLoops, Tab::Levels, Tab::Trim]),
+        CueKind::Fade { .. } => {
+            let sides = chosen.same(levels::fade_side);
+            let sounds = |c: &Cue| match c.kind {
+                CueKind::Fade {
+                    target: Some(id), ..
+                } => store.cue(id).is_none_or(|t| {
+                    !matches!(t.kind, CueKind::Video { .. }) || levels::sounds(store, t)
+                }),
+                _ => true,
+            };
+            if sides.is_some() && chosen.iter().all(sounds) {
+                tabs.push(Tab::FadeLevels);
+            }
+        }
         CueKind::Group { .. } => tabs.push(Tab::Mode),
         CueKind::Load { .. } => tabs.push(Tab::LoadTime),
         CueKind::Target { .. } => tabs.push(Tab::NewTarget),
@@ -138,6 +164,7 @@ pub struct State {
     draft: Option<Draft>,
     /// The drag under way: its moves are one undo step.
     gesture: Option<String>,
+    levels: levels::Picked,
     /// Put the caret in the notes.
     pub focus_notes: bool,
     /// The next key pressed becomes this cue's hotkey.
@@ -176,6 +203,15 @@ impl State {
             return None;
         };
         (draft.id == field_id(cue.0.as_u128(), name)).then_some(*cue)
+    }
+
+    /// A drag begins: its moves are one undo step.
+    fn new_gesture(&mut self) {
+        self.gesture = Some(uuid::Uuid::new_v4().to_string());
+    }
+
+    fn gesture_key(&self) -> Option<String> {
+        self.gesture.clone()
     }
 
     /// The name of the drag a response is part of, a new one where it begins.
@@ -431,6 +467,23 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
         });
         return;
     };
+    let tab = view.win.inspector.tab;
+    if tab.fills() {
+        Frame::new()
+            .inner_margin(Margin::symmetric(12, 8))
+            .show(ui, |ui| {
+                ui.set_min_size(ui.available_size());
+                match tab {
+                    Tab::Levels => levels::show(ui, view, chosen, crate::levels::Side::Cue),
+                    Tab::Trim => levels::show(ui, view, chosen, crate::levels::Side::Trim),
+                    _ => {
+                        let side = levels::fade_side(chosen.first());
+                        levels::show(ui, view, chosen, side);
+                    }
+                }
+            });
+        return;
+    }
     ScrollArea::vertical()
         .id_salt(("inspector", view.win.inspector.tab))
         .auto_shrink(false)
@@ -446,6 +499,7 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
             Tab::Devamp => controls::devamp(ui, view, chosen),
             Tab::Network => network::show(ui, view, chosen),
             Tab::Timecode => timecode::show(ui, view, chosen),
+            Tab::Levels | Tab::Trim | Tab::FadeLevels => {}
         });
 }
 

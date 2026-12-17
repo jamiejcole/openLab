@@ -1,0 +1,578 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The Levels and Trim tabs of a cue with sound, and the Levels tab of a Fade: buttons down the
+//! left, the board of faders and boxes on the right.
+
+use eframe::egui::{self, Align2, Layout, RichText, ScrollArea, TextEdit, Ui, vec2};
+use openlab_core::protocol::{PatchLiveLevel, TransportAction};
+use openlab_core::{
+    Cue, CueKind, FadeMode, LevelLimits, MAX_CHANNELS, MAX_DB, MAX_DEVICE_OUTPUTS, OutputPatch,
+    SILENCE_DB, TargetType,
+};
+
+use super::{Chosen, change, pick, tick, typed};
+use crate::cues;
+use crate::levels::{self, Levels, Side, Slot};
+use crate::store::Store;
+use crate::strings;
+use crate::ui::matrix::{self, Board, Event};
+use crate::ui::window::{Do, View};
+
+const SIDE: f32 = 170.0;
+
+/// What the board remembers between frames.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Picked {
+    pub selected: Option<Slot>,
+    pub typing: Option<Slot>,
+    /// The field has not had the caret yet.
+    pub fresh: bool,
+    pub gangs: bool,
+}
+
+/// The side of the levels a cue's Fade tab shows.
+pub fn fade_side(cue: &Cue) -> Side {
+    match cue.kind {
+        CueKind::Fade {
+            target_type: TargetType::Patch,
+            ..
+        } => Side::Patch,
+        _ => Side::Fade,
+    }
+}
+
+fn read(kind: &CueKind, side: Side) -> Option<Levels> {
+    let levels = match side {
+        Side::Trim => Levels::trims(kind)?,
+        _ => Levels::of(kind)?,
+    };
+    (levels.side == side).then_some(levels)
+}
+
+/// Changes the levels of a cue's kind, if it has that side.
+fn apply(kind: &mut CueKind, side: Side, edit: impl Fn(&mut Levels)) {
+    if let Some(mut levels) = read(kind, side) {
+        edit(&mut levels);
+        levels.write(kind);
+    }
+}
+
+/// Whether a cue makes sound: an Audio cue, or a Video cue whose movie has some.
+pub fn sounds(store: &Store, cue: &Cue) -> bool {
+    match cue.kind {
+        CueKind::Audio { .. } => true,
+        CueKind::Video { .. } => store
+            .durations
+            .get(&cue.id)
+            .is_some_and(|d| !d.audio_tracks.is_empty()),
+        _ => false,
+    }
+}
+
+fn patch_of<'a>(store: &'a Store, cue: &Cue) -> Option<&'a OutputPatch> {
+    let id = cue.kind.sound_patch()?;
+    store.workspace().patches.iter().find(|p| p.id == id)
+}
+
+/// The file channels a cue with sound has: its file's, or what its routing names.
+fn channels(store: &Store, cue: &Cue, levels: &Levels) -> u32 {
+    let probed = store.durations.get(&cue.id).and_then(|d| d.channels);
+    probed.map_or(levels.extent().0.max(2), u32::from)
+}
+
+/// The outputs a cue with sound shows: its patch's, or its own where it has none.
+fn outputs(store: &Store, cue: &Cue, levels: &Levels) -> u32 {
+    patch_of(store, cue).map_or(levels.outputs.len() as u32, |p| p.outputs.len() as u32)
+}
+
+/// The channels and outputs a cue with sound has, or the most any cue with sound in a Group has.
+fn extent(store: &Store, cue: &Cue) -> (u32, u32) {
+    let own = Levels::of(&cue.kind)
+        .filter(|l| l.side == Side::Cue && sounds(store, cue))
+        .map_or((0, 0), |l| {
+            (channels(store, cue, &l), outputs(store, cue, &l))
+        });
+    cue.children().iter().fold(own, |(rows, columns), child| {
+        let (r, c) = extent(store, child);
+        (rows.max(r), columns.max(c))
+    })
+}
+
+fn target<'a>(store: &'a Store, cue: &Cue) -> Option<&'a Cue> {
+    match cue.kind {
+        CueKind::Fade {
+            target: Some(id), ..
+        } => store.cue(id),
+        _ => None,
+    }
+}
+
+fn target_patch<'a>(store: &'a Store, cue: &Cue) -> Option<&'a OutputPatch> {
+    let CueKind::Fade {
+        target_patch: Some(id),
+        ..
+    } = cue.kind
+    else {
+        return None;
+    };
+    store.workspace().patches.iter().find(|p| p.id == id)
+}
+
+/// What the board shows for one cue: its rows, outputs, output names and whether it has inputs.
+struct Shape {
+    rows: u32,
+    outputs: u32,
+    names: Vec<String>,
+    inputs: bool,
+}
+
+fn names(patch: Option<&OutputPatch>) -> Vec<String> {
+    patch.map_or_else(Vec::new, |p| {
+        p.outputs.iter().map(|o| o.name.clone()).collect()
+    })
+}
+
+fn shape(store: &Store, cue: &Cue, side: Side, levels: &Levels) -> Shape {
+    let (rows, columns) = levels.extent();
+    match side {
+        Side::Cue | Side::Trim => Shape {
+            rows: channels(store, cue, levels),
+            outputs: outputs(store, cue, levels),
+            names: names(patch_of(store, cue)),
+            inputs: true,
+        },
+        Side::Fade => match target(store, cue) {
+            None => Shape {
+                rows: MAX_CHANNELS,
+                outputs: columns.max(2),
+                names: Vec::new(),
+                inputs: true,
+            },
+            Some(target) => {
+                let (inputs, outputs) = extent(store, target);
+                Shape {
+                    rows: rows.max(inputs).max(if inputs == 0 { 2 } else { 0 }),
+                    outputs: columns.max(outputs),
+                    names: names(patch_of(store, target)),
+                    inputs: sounds(store, target),
+                }
+            }
+        },
+        Side::Patch => {
+            let patch = target_patch(store, cue);
+            let cue_outputs = patch.map_or(0, |p| p.outputs.len() as u32);
+            let routed = patch
+                .and_then(|p| p.crosspoints.iter().map(|c| c.device_output + 1).max())
+                .unwrap_or(0);
+            Shape {
+                rows: rows.max(cue_outputs),
+                outputs: columns.max(cue_outputs).max(routed).min(MAX_DEVICE_OUTPUTS),
+                names: Vec::new(),
+                inputs: false,
+            }
+        }
+    }
+}
+
+/// The limits levels are held to. A Fade of a Group moves levels by its own, which the workspace's
+/// highest level does not limit.
+fn limits(store: &Store, cue: &Cue, side: Side) -> LevelLimits {
+    let limits = store.workspace().settings.limits();
+    let group = target(store, cue).is_some_and(|t| matches!(t.kind, CueKind::Group { .. }));
+    if side == Side::Fade && group {
+        LevelLimits {
+            max_db: MAX_DB,
+            ..limits
+        }
+    } else {
+        limits
+    }
+}
+
+/// Where a level a Fade did not move starts when it is turned on: an input at 0 dB, a patch's
+/// level where it is now, anything else silent.
+fn start_level(store: &Store, cue: &Cue, slot: Slot) -> f64 {
+    if matches!(slot, Slot::Input(_)) {
+        return 0.0;
+    }
+    let Some(patch) = target_patch(store, cue).filter(|_| fade_side(cue) == Side::Patch) else {
+        return SILENCE_DB;
+    };
+    let live = store.patch_levels.get(&patch.id).into_iter().flatten();
+    let moved = live.rev().find_map(|level| match (*level, slot) {
+        (PatchLiveLevel::Master { db }, Slot::Main) => Some(db),
+        (PatchLiveLevel::DeviceOutput { device_output, db }, Slot::Output(d))
+            if device_output == d =>
+        {
+            Some(db)
+        }
+        (
+            PatchLiveLevel::Crosspoint {
+                output,
+                device_output,
+                db,
+            },
+            Slot::Cross(o, d),
+        ) if (output, device_output) == (o, d) => Some(db),
+        _ => None,
+    });
+    moved.unwrap_or_else(|| match slot {
+        Slot::Main => patch.master_db,
+        Slot::Output(d) => patch.device_output(d).level_db,
+        Slot::Cross(o, d) => patch.crosspoint(o, d).unwrap_or_else(|| {
+            // A cue output with no routing of its own plays on the device output of its number.
+            let routed = patch.crosspoints.iter().any(|c| c.output == o);
+            if !routed && o == d { 0.0 } else { SILENCE_DB }
+        }),
+        Slot::Input(_) => 0.0,
+    })
+}
+
+fn side_button(ui: &mut Ui, enabled: bool, text: &str) -> bool {
+    let button = egui::Button::new(RichText::new(text).size(11.5)).min_size(vec2(SIDE, 20.0));
+    ui.add_enabled(enabled, button).clicked()
+}
+
+pub fn show(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, side: Side) {
+    let store = &view.doc.store;
+    let cue = chosen.first();
+    let shown: Vec<Levels> = chosen.iter().filter_map(|c| read(&c.kind, side)).collect();
+    let Some(first) = shown.first() else {
+        return;
+    };
+    let mut shape = shape(store, cue, side, first);
+    for (c, l) in chosen.iter().zip(&shown).skip(1) {
+        let more = self::shape(store, c, side, l);
+        shape.rows = shape.rows.max(more.rows);
+        shape.outputs = shape.outputs.max(more.outputs);
+    }
+    let limits = limits(store, cue, side);
+    let picked = view.win.inspector.levels;
+    let selected = picked.selected.unwrap_or(Slot::Main);
+    let locked = view.doc.show_mode();
+    let height = ui.available_height();
+    let mut events = Vec::new();
+    ui.horizontal_top(|ui| {
+        ui.vertical(|ui| {
+            ui.set_width(SIDE);
+            ui.set_min_height(height - 4.0);
+            left(ui, view, chosen, side, &shown, selected, limits);
+        });
+        ui.separator();
+        let board = Board {
+            id: egui::Id::unique(("levels", side as u8)),
+            shown: &shown,
+            rows: shape.rows,
+            outputs: shape.outputs,
+            names: &shape.names,
+            inputs: shape.inputs,
+            routes: side != Side::Trim,
+            limits,
+            gangs: picked.gangs,
+            selected,
+            typing: picked.typing,
+            enabled: !locked,
+        };
+        ScrollArea::both()
+            .id_salt(("levels board", side as u8))
+            .auto_shrink(false)
+            .show(ui, |ui| {
+                let fader = (height - board.size(0.0).y - 12.0).max(matrix::LEAST_FADER);
+                events = board.show(ui, fader, |ui, at| {
+                    if let Some(slot) = picked.typing {
+                        matrix::over(ui, at, |ui| field(ui, view, chosen, side, slot, limits));
+                    }
+                });
+            });
+    });
+    for event in events {
+        handle(view, chosen, side, limits, event);
+    }
+}
+
+/// The field a level is typed in, over its box.
+fn field(
+    ui: &mut Ui,
+    view: &mut View<'_>,
+    chosen: Chosen<'_>,
+    side: Side,
+    slot: Slot,
+    limits: LevelLimits,
+) {
+    let gangs = view.win.inspector.levels.gangs;
+    let name = matrix::box_name(slot);
+    let shown = move |cue: &Cue| {
+        let Some(levels) = read(&cue.kind, side) else {
+            return String::new();
+        };
+        match (gangs, slot) {
+            (true, Slot::Output(o)) => levels
+                .gang(o)
+                .map(|g| levels::gang_letter(g).to_string())
+                .unwrap_or_default(),
+            _ => levels.db(slot).map(levels::text).unwrap_or_default(),
+        }
+    };
+    let commit = move |_: &Store, cue: &Cue, text: &str| {
+        let Some(now) = read(&cue.kind, side) else {
+            return Ok(None);
+        };
+        if gangs {
+            return Ok(match slot {
+                Slot::Output(o) => {
+                    cues::change(cue, |kind| apply(kind, side, |l| l.set_gang(o, text)))
+                }
+                _ => None,
+            });
+        }
+        // Spaces alone change nothing, and nor does an empty level a Fade leaves alone.
+        if !text.is_empty() && text.trim().is_empty() || text.is_empty() && now.db(slot).is_none() {
+            return Ok(None);
+        }
+        let db = levels::number(text).unwrap_or(SILENCE_DB);
+        if side == Side::Trim && db > limits.max_db {
+            return Err(strings::TRIM_TOO_HIGH);
+        }
+        Ok(cues::change(cue, |kind| {
+            apply(kind, side, |l| l.set(slot, db, false, limits));
+        }))
+    };
+    let response = typed(ui, view, chosen, &name, shown, commit, |text| {
+        TextEdit::singleline(text)
+            .align(Align2::CENTER_CENTER)
+            .font(egui::FontId::proportional(11.5))
+            .margin(vec2(2.0, 1.0))
+            .desired_width(f32::INFINITY)
+    });
+    let state = &mut view.win.inspector.levels;
+    if state.fresh {
+        response.request_focus();
+        state.fresh = false;
+    } else if !response.has_focus() {
+        state.typing = None;
+    }
+}
+
+fn handle(view: &mut View<'_>, chosen: Chosen<'_>, side: Side, limits: LevelLimits, event: Event) {
+    let state = &mut view.win.inspector.levels;
+    match event {
+        Event::Select(slot) => state.selected = Some(slot),
+        Event::Type(slot) => {
+            state.selected = Some(slot);
+            state.typing = Some(slot);
+            state.fresh = true;
+        }
+        Event::Set { slot, db, first } => {
+            if first {
+                view.win.inspector.new_gesture();
+            }
+            let join = view.win.inspector.gesture_key();
+            change(view, chosen, join, |kind| {
+                apply(kind, side, |l| l.set(slot, db, true, limits));
+            });
+        }
+        Event::Mute(slot, on) => change(view, chosen, None, |kind| {
+            apply(kind, side, |l| l.set_mute(slot, on));
+        }),
+        Event::Click(slot) if matches!(side, Side::Fade | Side::Patch) => {
+            let on = chosen
+                .iter()
+                .any(|c| read(&c.kind, side).is_some_and(|l| l.db(slot).is_none()));
+            set_active(view, chosen, side, slot, on, limits);
+        }
+        Event::Click(_) => {}
+    }
+}
+
+/// A Fade starts or stops moving a level.
+fn set_active(
+    view: &mut View<'_>,
+    chosen: Chosen<'_>,
+    side: Side,
+    slot: Slot,
+    on: bool,
+    limits: LevelLimits,
+) {
+    let store = &view.doc.store;
+    let commands = chosen.iter().filter_map(|cue| {
+        let start = start_level(store, cue, slot);
+        cues::change(cue, |kind| {
+            apply(kind, side, |l| match (on, l.db(slot)) {
+                (true, None) => l.set(slot, start, false, limits),
+                (false, Some(_)) => l.leave(slot),
+                _ => {}
+            });
+        })
+    });
+    if let Some(command) = cues::all(commands.collect()) {
+        view.edit(command);
+    }
+}
+
+fn left(
+    ui: &mut Ui,
+    view: &mut View<'_>,
+    chosen: Chosen<'_>,
+    side: Side,
+    shown: &[Levels],
+    selected: Slot,
+    limits: LevelLimits,
+) {
+    let store = &view.doc.store;
+    let free = !view.doc.show_mode();
+    ui.spacing_mut().item_spacing.y = 8.0;
+    let all = |view: &mut View<'_>, edit: &dyn Fn(&mut Levels)| {
+        change(view, chosen, None, |kind| apply(kind, side, edit));
+    };
+    let gangs_differ = shown
+        .iter()
+        .any(|l| shown.first().is_some_and(|f| f.gangs != l.gangs));
+    let gang_button = |ui: &mut Ui, view: &mut View<'_>, text: &str| {
+        let state = &mut view.win.inspector.levels;
+        let on = state.gangs;
+        let button =
+            egui::Button::selectable(on, RichText::new(text).size(11.5)).min_size(vec2(SIDE, 20.0));
+        if ui.add_enabled(free && !gangs_differ, button).clicked() {
+            state.gangs = !on;
+            state.typing = None;
+        }
+    };
+    match side {
+        Side::Cue => {
+            if side_button(ui, free, strings::LEVEL_DEFAULTS) {
+                let template = levels::template(store.workspace());
+                let audio = matches!(chosen.first().kind, CueKind::Audio { .. });
+                let template = template.filter(|_| audio);
+                all(view, &|l| l.reset(template.as_ref()));
+            }
+            if side_button(ui, free, strings::LEVEL_SILENT) {
+                all(view, &Levels::silence);
+            }
+            gang_button(ui, view, strings::LEVEL_GANGS);
+        }
+        Side::Trim => {
+            ui.label(
+                RichText::new(strings::TRIM_ABOUT)
+                    .size(11.5)
+                    .color(view.look.dim),
+            );
+            ui.label(
+                RichText::new(strings::trim_range(limits.max_db))
+                    .size(11.5)
+                    .color(view.look.dim),
+            );
+            gang_button(ui, view, strings::LEVEL_GANGS);
+        }
+        Side::Fade | Side::Patch => {
+            let from = side == Side::Fade
+                && chosen
+                    .iter()
+                    .all(|c| target(store, c).is_some_and(|t| sounds(store, t)));
+            if side_button(ui, free && from, strings::LEVEL_FROM_TARGET) {
+                take_from_target(view, chosen, limits);
+            }
+            if side_button(ui, free, strings::LEVEL_SILENT) {
+                all(view, &Levels::silence);
+            }
+            if side == Side::Fade {
+                gang_button(ui, view, strings::LEVEL_FADE_GANGS);
+            }
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new(matrix::box_name(selected))
+                    .size(11.5)
+                    .strong(),
+            );
+            let active = |c: &Cue| read(&c.kind, side).is_some_and(|l| l.db(selected).is_some());
+            let on = ui.add_enabled_ui(free && !view.win.inspector.levels.gangs, |ui| {
+                tick(ui, chosen, strings::LEVEL_ACTIVE, active)
+            });
+            if let Some(on) = on.inner {
+                set_active(view, chosen, side, selected, on, limits);
+            }
+        }
+    }
+    ui.with_layout(Layout::bottom_up(egui::Align::Min), |ui| {
+        if matches!(side, Side::Fade | Side::Patch) {
+            foot(ui, view, chosen);
+        } else {
+            let muted = shown.iter().any(Levels::any_mute);
+            if side_button(ui, free && muted, strings::LEVEL_CLEAR_MUTES) {
+                all(view, &Levels::clear_mutes);
+            }
+        }
+    });
+}
+
+/// Every level of each Fade's target, as it is now.
+fn take_from_target(view: &mut View<'_>, chosen: Chosen<'_>, limits: LevelLimits) {
+    let store = &view.doc.store;
+    let commands = chosen.iter().filter_map(|cue| {
+        let target = target(store, cue)?;
+        let levels = Levels::of(&target.kind).filter(|l| l.side == Side::Cue)?;
+        let inputs = channels(store, target, &levels);
+        cues::change(cue, |kind| {
+            apply(kind, Side::Fade, |l| {
+                l.take(&levels, inputs);
+                l.main = l.main.map(|db| limits.apply(db));
+            });
+        })
+    });
+    if let Some(command) = cues::all(commands.collect()) {
+        view.edit(command);
+    }
+}
+
+/// A Fade's own settings at the foot of its tabs, read from the bottom up: Preview and how its
+/// levels are read, then whether its target stops when it is done.
+pub fn foot(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
+    let free = !view.doc.show_mode();
+    ui.horizontal(|ui| {
+        let modes =
+            [FadeMode::Absolute, FadeMode::Relative].map(|m| (m, strings::fade_mode(m).to_owned()));
+        let mode = |c: &Cue| match c.kind {
+            CueKind::Fade { mode, .. } => mode,
+            _ => FadeMode::Absolute,
+        };
+        let now = chosen.same(mode);
+        ui.add_enabled_ui(free, |ui| {
+            if let Some(to) = pick(ui, strings::FADE_MODE, 76.0, now.as_ref(), &modes) {
+                change(view, chosen, None, |kind| {
+                    if let CueKind::Fade { mode, .. } = kind {
+                        *mode = to;
+                    }
+                });
+            }
+        });
+        if ui
+            .button(RichText::new(strings::PREVIEW).size(11.5))
+            .clicked()
+        {
+            let previews = chosen
+                .iter()
+                .map(|c| TransportAction::Preview { cue: c.id });
+            view.out.push(Do::Transport(previews.collect()));
+        }
+    });
+    let stops = |c: &Cue| {
+        matches!(
+            c.kind,
+            CueKind::Fade {
+                stop_target_when_done: true,
+                ..
+            }
+        )
+    };
+    let ticked = ui.add_enabled_ui(free, |ui| tick(ui, chosen, strings::STOP_TARGET, stops));
+    if let Some(on) = ticked.inner {
+        change(view, chosen, None, |kind| {
+            if let CueKind::Fade {
+                stop_target_when_done,
+                ..
+            } = kind
+            {
+                *stop_target_when_done = on;
+            }
+        });
+    }
+}

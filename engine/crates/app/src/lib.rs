@@ -19,6 +19,7 @@ pub mod applog;
 pub mod client;
 pub mod cues;
 pub mod instance;
+pub mod levels;
 pub mod message;
 pub mod prefs;
 pub mod processes;
