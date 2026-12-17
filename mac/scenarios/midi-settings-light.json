@@ -1,6 +1,6 @@
 {
   "about": "Light: the MIDI Outputs and MIDI controls pages (#968): patches on a present device, an unplugged one and none; the device menu; the controls page with rows set, a capture waiting, and the least window size; Show Mode.",
-  "show": "midi-cues.openlab",
+  "show": "Midi",
   "appearance": "light",
   "steps": [
     {"midi": "plug", "name": "Desk Out", "output": true},

@@ -1,6 +1,6 @@
 {
   "about": "Light, at the least window size: a note, a controller fade, an MSC GO, SysEx (good and bad), a patch whose device is unplugged, no patch, a MIDI trigger on the Triggers tab, capture waiting, and Show Mode.",
-  "show": "midi-cues.openlab",
+  "show": "Midi",
   "appearance": "light",
   "window": {"width": 640, "height": 480},
   "steps": [

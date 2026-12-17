@@ -1,6 +1,6 @@
 {
   "about": "MIDI cues and triggers (#968): a note, a controller fade, an MSC GO, SysEx (good and bad), a patch whose device is unplugged, no patch, a MIDI trigger on the Triggers tab, capture waiting, and Show Mode.",
-  "show": "midi-cues.openlab",
+  "show": "Midi",
   "steps": [
     {"midi": "plug", "name": "Desk Out", "output": true},
     {"midi": "plug", "name": "Keys"},
