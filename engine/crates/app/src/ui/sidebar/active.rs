@@ -152,7 +152,7 @@ fn row(ui: &mut Ui, view: &mut View<'_>, cue: &Cue) {
     // A group's own children are paused through it; a cue with nothing to pause has no button.
     let pausable = run.state != WireCueState::Stopping
         && run.state != WireCueState::Loaded
-        && !matches!(cue.kind, CueKind::Memo { .. });
+        && !matches!(cue.kind, CueKind::Memo);
     if pausable && press(ui, button(48.0), icon, name) {
         view.out.push(Do::Transport(vec![action]));
     }

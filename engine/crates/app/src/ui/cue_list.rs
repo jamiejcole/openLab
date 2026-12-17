@@ -85,6 +85,12 @@ impl Columns {
     }
 }
 
+/// Where a column's cell is in a row.
+pub fn column(row: Rect, field: Field) -> Rect {
+    let (left, right) = Columns::new(row).of(field);
+    Rect::from_x_y_ranges(left..=right, row.y_range())
+}
+
 fn row_height(size: RowSize) -> f32 {
     match size {
         RowSize::Small => 20.0,
@@ -193,7 +199,7 @@ enum Drop {
         line: Option<(f32, f32)>,
     },
     /// The cue under the pointer becomes their target, or they its.
-    Target(Command),
+    Target(Box<Command>),
 }
 
 fn drag(ui: &mut Ui, view: &mut View<'_>, area: Rect, drop: Option<Drop>) {
@@ -228,7 +234,7 @@ fn drag(ui: &mut Ui, view: &mut View<'_>, area: Rect, drop: Option<Drop>) {
                     view.edit(command);
                 }
             }
-            Some(Drop::Target(command)) => view.edit(command),
+            Some(Drop::Target(command)) => view.edit(*command),
             None => {}
         }
     }
@@ -421,7 +427,11 @@ fn draw_row(
     response.widget_info(|| WidgetInfo::selected(Role::ListItem, true, selected, said.as_str()));
 
     // Background: the cue's colour over the stripe, the selection over both.
-    let stripe = if at % 2 == 0 { look.row } else { look.row_alt };
+    let stripe = if at.is_multiple_of(2) {
+        look.row
+    } else {
+        look.row_alt
+    };
     let colour = if store.played.contains(&cue.id) && cue.second_color != CueColor::None {
         cue.second_color
     } else {
@@ -785,15 +795,15 @@ fn press(
     if pressed && !on_disclosure && !on_file {
         let secondary = ui.input(|i| i.pointer.secondary_pressed());
         let selected = view.win.selection.contains(cue.id);
+        let Window {
+            selection, rows, ..
+        } = &mut *view.win;
         if modifiers.shift {
-            let Window {
-                selection, rows, ..
-            } = &mut *view.win;
             selection.extend_to(rows, cue.id);
         } else if modifiers.command {
-            view.win.selection.toggle(cue.id);
-        } else if !selected || (!secondary && view.win.selection.len() == 1) {
-            view.win.selection.set(cue.id);
+            selection.toggle(rows, cue.id);
+        } else if !selected || (!secondary && selection.len() == 1) {
+            selection.set(cue.id);
         }
         view.out.push(Do::Choose);
     } else if response.clicked()
@@ -805,10 +815,12 @@ fn press(
         view.win.selection.set(cue.id);
         view.out.push(Do::Choose);
     }
-    if response.double_clicked() && editable && !on_disclosure {
-        if let Some(field) = field {
-            view.win.edit_cell(view.doc, cue.id, field);
-        }
+    if response.double_clicked()
+        && editable
+        && !on_disclosure
+        && let Some(field) = field
+    {
+        view.win.edit_cell(view.doc, cue.id, field);
     }
     if response.drag_started_by(PointerButton::Primary) && editable && view.win.editing.is_none() {
         let ids = if view.win.selection.contains(cue.id) {
@@ -928,7 +940,7 @@ fn drop_on(
     if p.x >= columns.target.0 && p.x < columns.target.1 && !dragged.contains(&cue.id) {
         let command = target_drop(store, dragged, cue)?;
         outline();
-        return Some(Drop::Target(command));
+        return Some(Drop::Target(Box::new(command)));
     }
     let part = (p.y - rect.top()) / rect.height();
     let at = cues::place(store, cue.id)?;

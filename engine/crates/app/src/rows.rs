@@ -165,13 +165,16 @@ impl Selection {
         *self = Self::default();
     }
 
-    /// Ctrl-click: one more, or one less.
-    pub fn toggle(&mut self, cue: CueId) {
-        if !self.chosen.remove(&cue) {
+    /// Ctrl-click: one more, or one less. With one less, the last row still chosen leads.
+    pub fn toggle(&mut self, rows: &Rows, cue: CueId) {
+        self.lead = if self.chosen.remove(&cue) {
+            let mut left = rows.all().iter().rev().map(|r| r.cue);
+            left.find(|c| self.chosen.contains(c))
+        } else {
             self.chosen.insert(cue);
-        }
-        self.anchor = Some(cue);
-        self.lead = Some(cue);
+            Some(cue)
+        };
+        self.anchor = self.lead;
     }
 
     /// Shift-click: every row from the anchor to this one.

@@ -127,7 +127,13 @@ impl App {
         let to = self.with(key, |doc, window| {
             let locked = doc.store.workspace().settings.lock_playhead;
             let lead = window.selection.lead()?;
-            (locked && doc.store.playhead(window.list) != Some(lead)).then_some(lead)
+            // With one move on its way, the next is compared with it and not with where the
+            // playhead still shows: a choice, another and the first again must end on the first.
+            let now = match &window.playhead_asked {
+                Some((asked, _)) => Some(*asked),
+                None => doc.store.playhead(window.list),
+            };
+            (locked && now != Some(lead)).then_some(lead)
         });
         self.playhead(key, to);
     }
@@ -143,7 +149,7 @@ impl App {
         };
         let call = self.client.transport(key, action);
         if let Some(window) = self.window_mut(key) {
-            window.playhead_asked = Some(call);
+            window.playhead_asked = Some((cue, call));
         }
     }
 

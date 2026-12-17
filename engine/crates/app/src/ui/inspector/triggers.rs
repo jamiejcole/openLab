@@ -80,7 +80,12 @@ fn hotkey(ui: &mut Ui, view: &mut View<'_>, cue: &Cue) {
         let button = egui::Button::new(text).min_size(vec2(116.0, 22.0));
         let response = ui.add(button);
         response.widget_info(|| {
-            egui::WidgetInfo::labeled(egui::Role::Button, true, strings::HOTKEY_SET)
+            let said = if recording {
+                strings::HOTKEY_PRESS
+            } else {
+                strings::HOTKEY_SET
+            };
+            egui::WidgetInfo::labeled(egui::Role::Button, true, said)
         });
         if response.clicked() {
             // No widget keeps the caret, or the key would be typed there too.
@@ -277,7 +282,7 @@ fn seconds(text: &str) -> Result<f64, &'static str> {
 fn others(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
     let change = |view: &mut View<'_>, change: &dyn Fn(&mut FadeAndStopOthers)| {
         set(view, chosen, |cue| {
-            let mut value = cue.fade_and_stop_others.clone();
+            let mut value = cue.fade_and_stop_others;
             change(&mut value);
             CueProperty::FadeAndStopOthers { value }
         });
@@ -308,7 +313,7 @@ fn others(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
             |_, cue, text| {
                 let value = FadeAndStopOthers {
                     duration: seconds(text)?,
-                    ..cue.fade_and_stop_others.clone()
+                    ..cue.fade_and_stop_others
                 };
                 let property = CueProperty::FadeAndStopOthers { value };
                 Ok(Some(cues::set(cue.id, property)))

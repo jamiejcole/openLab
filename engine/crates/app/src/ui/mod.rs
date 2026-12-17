@@ -6,7 +6,7 @@
 
 pub mod actions;
 mod alarm;
-mod cue_list;
+pub mod cue_list;
 pub mod files;
 mod footer;
 mod icons;
@@ -388,7 +388,12 @@ impl App {
             let (Some(doc), Some(window)) = (self.client.doc(key), self.windows.get_mut(at)) else {
                 return;
             };
-            if window.sync(doc, typing, now) {
+            // A drag or an open menu works on the selected cues, as typing does.
+            let held = typing
+                || window.inspector.recording.is_some()
+                || ctx.input(|i| i.pointer.any_down())
+                || egui::Popup::is_any_open(&ctx);
+            if window.sync(doc, held, now) {
                 out.push(Do::Choose);
             }
             let place = Place {

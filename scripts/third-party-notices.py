@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Writes or checks THIRD-PARTY-NOTICES.txt: the licence notices for every third-party Rust crate
-linked into the shipped binaries (openlab-engine and openlab-stage, both Apple targets).
+linked into the shipped binaries (macOS: openlab-engine and openlab-stage; Windows: openlab-engine
+and openlab-app).
 
   third-party-notices.py generate   rewrite THIRD-PARTY-NOTICES.txt from `cargo metadata`
   third-party-notices.py self-test
@@ -20,8 +21,11 @@ import sys
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ENGINE = os.path.join(ROOT, "engine")
 OUT = os.path.join(ROOT, "THIRD-PARTY-NOTICES.txt")
-SHIPPED = ["openlab-engine", "openlab-stage"]
-TARGETS = ["aarch64-apple-darwin", "x86_64-apple-darwin"]
+SHIPPED = {
+    "aarch64-apple-darwin": ["openlab-engine", "openlab-stage"],
+    "x86_64-apple-darwin": ["openlab-engine", "openlab-stage"],
+    "x86_64-pc-windows-msvc": ["openlab-engine", "openlab-app"],
+}
 # A real licence file: top level, LICENSE / COPYING / NOTICE / UNLICENSE, optionally with a name suffix
 # (LICENSE-MIT) and .md or .txt. Never a source file such as src/copying.rs.
 LICENCE_NAME = re.compile(r"^(licen[cs]e|copying|notice|unlicense)([-_][A-Za-z0-9_-]+)?(\.(md|txt))?$", re.I)
@@ -43,11 +47,11 @@ def metadata(target):
 def shipped_crates():
     """{(name, version): package} of third-party crates the shipped binaries link (normal deps only)."""
     found = {}
-    for target in TARGETS:
+    for target, shipped in SHIPPED.items():
         md = metadata(target)
         pkgs = {p["id"]: p for p in md["packages"]}
         nodes = {n["id"]: n for n in md["resolve"]["nodes"]}
-        roots = [p["id"] for p in md["packages"] if p["name"] in SHIPPED and p["source"] is None]
+        roots = [p["id"] for p in md["packages"] if p["name"] in shipped and p["source"] is None]
         seen, stack = set(), list(roots)
         while stack:
             pid = stack.pop()

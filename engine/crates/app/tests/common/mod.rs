@@ -15,12 +15,13 @@ use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::{Arc, mpsc};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use eframe::egui::{self, Event, Key, Modifiers, OutputCommand, PointerButton, Pos2, Theme};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use openlab_app::client::{Answer, Call, Client, ClientEvent, DocKey};
+use openlab_app::cues::Field;
 use openlab_app::prefs::Prefs;
 use openlab_app::processes::EngineLaunch;
 use openlab_app::session::{Session, Waker};
@@ -30,11 +31,15 @@ use openlab_app::ui::window::Window;
 use openlab_app::ui::{self, App, Setup};
 use openlab_core::protocol::{Request, ResultData};
 use openlab_core::{
-    ContinueMode, Cue, CueColor, CueId, CueKind, CueListId, DuckOthers, FadeAndStopOthers,
-    SecondTrigger, Triggers,
+    Command, ContinueMode, Cue, CueColor, CueId, CueKind, CueListId, DuckOthers, FadeAndStopOthers,
+    Position, SecondTrigger, Triggers,
 };
 
 pub const RATE: u64 = 48_000;
+
+/// One wait for a message, and how many may pass with none before a test has hung.
+const WAIT: Duration = Duration::from_millis(20);
+const WAITS: u32 = 1_500;
 
 /// The test-support engine beside the test's own build.
 pub fn engine_program() -> PathBuf {
@@ -66,7 +71,8 @@ pub struct Rig {
     pub client: Client,
     pub events: Vec<ClientEvent>,
     woken: mpsc::Receiver<()>,
-    origin: Instant,
+    /// Waits that passed with no message: the client's clock.
+    waited: u32,
 }
 
 impl Rig {
@@ -95,28 +101,28 @@ impl Rig {
             client: Client::new(session),
             events: Vec::new(),
             woken,
-            origin: Instant::now(),
+            waited: 0,
         }
     }
 
     pub fn pump(&mut self) {
-        self.client.pump(self.origin.elapsed().as_secs_f64());
+        self.client
+            .pump(f64::from(self.waited) * WAIT.as_secs_f64());
         self.events.extend(self.client.take_events());
     }
 
     /// Takes in messages until `done`.
     pub fn until(&mut self, what: &str, mut done: impl FnMut(&mut Self) -> bool) {
-        let start = Instant::now();
+        let end = self.waited + WAITS;
         loop {
             self.pump();
             if done(self) {
                 return;
             }
-            assert!(
-                start.elapsed() < Duration::from_secs(30),
-                "never came: {what}"
-            );
-            let _ = self.woken.recv_timeout(Duration::from_millis(20));
+            assert!(self.waited < end, "never came: {what}");
+            if self.woken.recv_timeout(WAIT).is_err() {
+                self.waited += 1;
+            }
         }
     }
 
@@ -192,6 +198,7 @@ pub struct Screen {
     pub dir: tempfile::TempDir,
     /// What the file dialogs answer, in turn; a dialog with nothing here is cancelled.
     pub picks: Rc<RefCell<VecDeque<PathBuf>>>,
+    abandoned: bool,
     woken: mpsc::Receiver<()>,
     handed: mpsc::Sender<Vec<PathBuf>>,
     /// The clipboard, as the system keeps it.
@@ -244,6 +251,7 @@ impl Screen {
         let mut builder = Harness::builder()
             .with_size(look.size)
             .with_theme(look.theme)
+            .with_step_dt(1.0 / 60.0)
             .with_os(egui::os::OperatingSystem::Windows);
         if look.pictures {
             builder = builder.wgpu();
@@ -266,6 +274,7 @@ impl Screen {
             h,
             dir,
             picks,
+            abandoned: false,
             woken,
             handed,
             clipboard: String::new(),
@@ -286,7 +295,7 @@ impl Screen {
 
     /// Draws frames, taking in messages, until `done`.
     pub fn until(&mut self, what: &str, mut done: impl FnMut(&mut Self) -> bool) {
-        let start = Instant::now();
+        let mut waited = 0;
         loop {
             self.frame();
             if done(self) {
@@ -295,14 +304,13 @@ impl Screen {
                 self.frame();
                 return;
             }
-            assert!(
-                start.elapsed() < Duration::from_secs(30),
-                "never came: {what}"
-            );
+            assert!(waited < WAITS, "never came: {what}");
             // The document worker's answers are taken in only as device time is asked to move.
-            if self.woken.recv_timeout(Duration::from_millis(20)).is_err()
-                && self.h.state().client.is_connected()
-            {
+            if self.woken.recv_timeout(WAIT).is_ok() {
+                continue;
+            }
+            waited += 1;
+            if self.h.state().client.is_connected() {
                 let frames = 0;
                 self.h
                     .state_mut()
@@ -331,12 +339,9 @@ impl Screen {
     /// Until the engine has answered everything asked so far, and it is drawn.
     pub fn settle(&mut self) {
         self.frame();
-        let docs: Vec<DocKey> = self.h.state().windows().iter().map(|w| w.key).collect();
-        for doc in docs {
-            let client = &mut self.h.state_mut().client;
-            let call = client.request(doc, Request::LogTail { max: Some(1) });
-            self.until("the engine catches up", |_| call.take().is_some());
-        }
+        self.until("the engine's answers", |s| {
+            s.h.state().client.waiting() == 0
+        });
     }
 
     pub fn window(&self) -> &Window {
@@ -491,10 +496,67 @@ impl Screen {
         self.settle();
     }
 
+    /// Adds Wait cues `lengths` seconds long after the list's last cue.
+    pub fn add_waits(&mut self, lengths: &[f64]) {
+        let key = self.window().key;
+        let list = self.window().list;
+        let from = self.store().workspace().cue_lists[0].cues.len();
+        let commands = lengths.iter().enumerate().map(|(i, length)| {
+            let kind = CueKind::Wait { duration: *length };
+            Command::AddCue {
+                at: Position {
+                    list,
+                    parent: None,
+                    index: from + i,
+                },
+                cue: cue((from + i + 1) as u128, kind),
+                auto_number: true,
+            }
+        });
+        let commands = commands.collect();
+        let client = &mut self.h.state_mut().client;
+        client.edit(key, Command::Transaction { commands }, None);
+        self.settle();
+    }
+
+    /// The middle of a cell: the row of a title, under a column's heading.
+    pub fn cell(&self, title: &str, column: Field) -> Pos2 {
+        let row = self.row(title);
+        let x = openlab_app::ui::cue_list::column(row, column).center().x;
+        egui::pos2(x, row.center().y)
+    }
+
+    /// Chooses a menu's command with the pointer.
+    pub fn menu(&mut self, menu: &str, item: &str) {
+        self.click(menu);
+        let at = {
+            let mut found = self.h.query_all_by_label_contains(item);
+            let node = found.next();
+            node.unwrap_or_else(|| panic!("{menu} has no {item}"))
+                .rect()
+        };
+        self.click_at(at.center(), Modifiers::NONE);
+        self.settle();
+    }
+
+    /// The app goes away with no goodbye, as when it is killed. The engine's folder is left.
+    pub fn killed(mut self) -> tempfile::TempDir {
+        self.abandoned = true;
+        std::mem::replace(&mut self.dir, tempfile::tempdir().unwrap())
+    }
+
     /// Another instance of the app was started with these files.
     pub fn hand_over(&mut self, files: Vec<PathBuf>) {
         self.handed.send(files).unwrap();
         self.frame();
+    }
+}
+
+impl std::ops::Drop for Screen {
+    fn drop(&mut self) {
+        if !self.abandoned {
+            self.h.state_mut().client.end(true);
+        }
     }
 }
 
