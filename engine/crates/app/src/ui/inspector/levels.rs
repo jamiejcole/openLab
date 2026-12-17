@@ -242,6 +242,8 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, side: Side) {
     let locked = view.doc.show_mode();
     let height = ui.available_height();
     let mut events = Vec::new();
+    let meters = matches!(side, Side::Cue | Side::Trim)
+        .then(|| held_meters(ui, store, chosen, shape.outputs));
     ui.horizontal_top(|ui| {
         // Too short for all its controls, the column scrolls.
         let column = egui::Layout::top_down(egui::Align::Min);
@@ -269,6 +271,7 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, side: Side) {
             selected,
             typing: picked.typing,
             enabled: !locked,
+            meters: meters.as_deref(),
         };
         ScrollArea::both()
             .id_salt(("levels board", side as u8))
@@ -285,6 +288,55 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, side: Side) {
     for event in events {
         handle(view, chosen, side, limits, event);
     }
+}
+
+/// How fast a meter falls once the sound under it has gone, in dB a second.
+const METER_FALL_DB: f32 = 20.0;
+
+/// Lets held meter levels fall for `seconds`, down to the floor.
+fn fall(db: &mut [f32], seconds: f32) {
+    let fall = METER_FALL_DB * seconds;
+    for db in db {
+        *db = (*db - fall).max(matrix::METER_FLOOR_DB);
+    }
+}
+
+/// What a meter held when it was last drawn, and when.
+#[derive(Clone, Default)]
+struct Held {
+    db: Vec<f32>,
+    count: u64,
+    time: f64,
+}
+
+/// The level each output's meter shows for the chosen cues: a peak the engine sent holds, then
+/// falls on the app's own clock, so a stopped cue (which the engine stops reporting) runs down.
+fn held_meters(ui: &Ui, store: &Store, chosen: Chosen<'_>, outputs: u32) -> Vec<f32> {
+    let floor = matrix::METER_FLOOR_DB;
+    let ids: Vec<_> = chosen.iter().map(|c| c.id).collect();
+    let id = egui::Id::unique(("cue meter", ids.clone()));
+    let now = ui.input(|i| i.time);
+    let mut held: Held = ui.data(|d| d.get_temp(id)).unwrap_or_default();
+    held.db.resize(outputs as usize, floor);
+    fall(&mut held.db, (now - held.time).max(0.0) as f32);
+    let meters = &store.meters;
+    if meters.count != held.count {
+        for m in meters.cues.iter().filter(|m| ids.contains(&m.cue)) {
+            for (db, peak) in held.db.iter_mut().zip(&m.peaks) {
+                if peak.is_finite() && *peak > 0.0 {
+                    *db = db.max(20.0 * peak.log10());
+                }
+            }
+        }
+        held.count = meters.count;
+    }
+    held.time = now;
+    if held.db.iter().any(|db| *db > floor) {
+        ui.ctx().request_repaint();
+    }
+    let shown = held.db.clone();
+    ui.data_mut(|d| d.insert_temp(id, held));
+    shown
 }
 
 /// The field a level is typed in, over its box.
@@ -584,4 +636,19 @@ pub fn foot(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
             view.out.push(Do::Transport(previews.collect()));
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_held_meter_falls_20_db_a_second_to_the_floor() {
+        let mut db = vec![-10.0, -50.0];
+        for _ in 0..10 {
+            fall(&mut db, 0.1);
+        }
+        assert!((db[0] - -30.0).abs() < 1e-3, "{db:?}");
+        assert_eq!(db[1], matrix::METER_FLOOR_DB);
+    }
 }

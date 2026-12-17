@@ -34,6 +34,7 @@ fn main() {
                 let name = format!("{name}-{}", size[0]);
                 scenes(&folder, &name, size, theme);
                 inspector(&folder, &name, size, theme);
+                levels_playing(&folder, &name, size, theme);
             }
         }
         settings_scenes(&folder, name, theme);
@@ -265,4 +266,34 @@ fn inspector(folder: &Path, name: &str, size: [f32; 2], theme: Theme) {
     s.menu("Edit", "Paste Properties\u{2026}");
     s.paste();
     shot(&mut s, "paste-properties");
+}
+
+/// The Levels tab of a cue while it sounds, and again once it has stopped and the bars fall.
+fn levels_playing(folder: &Path, name: &str, size: [f32; 2], theme: Theme) {
+    let look = Look {
+        size,
+        theme,
+        pictures: true,
+    };
+    let mut s = Screen::with(look, tempfile::tempdir().unwrap());
+    s.click("New Workspace");
+    s.until("the workspace", |s| !s.h.state().windows().is_empty());
+    let file = s.dir.path().join("Storm.wav");
+    wav(&file, 20.0);
+    let next = s.dir.path().join("Rain.wav");
+    wav(&next, 20.0);
+    s.drop_files(&[file, next]);
+    s.until("the lengths", |s| s.store().durations.len() == 2);
+    let first = s.row("1 \u{b7} Storm.wav").center();
+    s.click_at(first, Modifiers::NONE);
+    s.click("Levels");
+    s.key(Modifiers::NONE, Key::Space);
+    s.advance(0.5);
+    s.click_at(first, Modifiers::NONE);
+    s.advance(0.2);
+    s.frame();
+    s.h.render()
+        .unwrap()
+        .save(folder.join(format!("{name}-tab-audio-levels-playing.png")))
+        .unwrap();
 }

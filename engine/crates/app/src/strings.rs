@@ -562,6 +562,9 @@ pub fn devamp_mode(mode: DevampMode) -> &'static str {
 // Levels
 pub const SILENT: &str = "-inf";
 pub const LEVEL_MAIN: &str = "main";
+pub fn meter_name(output: u32) -> String {
+    format!("Meter, output {}", output + 1)
+}
 pub const LEVEL_MAIN_NAME: &str = "Main level";
 pub const LEVEL_INPUTS: &str = "inputs";
 pub const LEVEL_ROUTES: &str = "routing";
