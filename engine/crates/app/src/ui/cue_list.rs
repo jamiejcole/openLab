@@ -377,7 +377,7 @@ fn duration_shown(view: &View<'_>, cue: &Cue) -> (Option<f64>, Option<f32>) {
 }
 
 /// How far into its slice an endless Audio cue is, and the slice's length.
-fn loop_pass(store: &Store, cue: &Cue, p: &ProgressItem) -> Option<(f64, f64)> {
+pub fn loop_pass(store: &Store, cue: &Cue, p: &ProgressItem) -> Option<(f64, f64)> {
     let position = p.position?;
     let CueKind::Audio {
         start_time,

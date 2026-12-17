@@ -11,14 +11,18 @@ use crate::store::Store;
 use crate::ui::window::View;
 use crate::{cues, slices, strings};
 
-/// Whether a Fade shows the tab: it aims at an Audio or a Video cue, or at none yet.
+/// Whether a Fade shows the tab: it aims at an Audio or a Video cue, or at none yet. A Fade aimed
+/// at an output patch has no rate to change.
 pub fn shown(store: &Store, cue: &Cue) -> bool {
     match &cue.kind {
-        CueKind::Fade { target, .. } => target.is_none_or(|id| {
-            store
-                .cue(id)
-                .is_none_or(|t| matches!(t.kind, CueKind::Audio { .. } | CueKind::Video { .. }))
-        }),
+        CueKind::Fade { target, .. } => {
+            cue.kind.target_type().is_cue()
+                && target.is_none_or(|id| {
+                    store.cue(id).is_none_or(|t| {
+                        matches!(t.kind, CueKind::Audio { .. } | CueKind::Video { .. })
+                    })
+                })
+        }
         _ => false,
     }
 }

@@ -783,6 +783,60 @@ fn a_fade_cue_fades_the_rate_of_its_target() {
 }
 
 #[test]
+fn a_fade_aimed_at_an_output_patch_has_no_audio_fx_tab() {
+    let mut s = Screen::workspace();
+    audio_cue(&mut s);
+    press(&mut s, Role::Button, "Fade");
+    s.settle();
+    assert!(
+        s.h.query_by_role_and_label(Role::Button, "Audio FX")
+            .is_some()
+    );
+    press(&mut s, Role::Button, "Basics");
+    choose(&mut s, "Target type", "Patch");
+    assert_eq!(cue(&s).kind.target_type(), openlab_core::TargetType::Patch);
+    assert!(
+        s.h.query_by_role_and_label(Role::Button, "Audio FX")
+            .is_none()
+    );
+}
+
+#[test]
+fn a_still_picture_has_no_rate_to_set() {
+    let mut s = Screen::workspace();
+    press(&mut s, Role::Button, "Video");
+    s.settle();
+    let id = cue(&s).id;
+    // The stage host that probes pictures does not run here: the engine's report is stood in
+    // for by the message it would send.
+    let key = s.h.state().windows()[0].key;
+    let store = &mut s.h.state_mut().client.doc_mut(key).unwrap().store;
+    store.durations.insert(
+        id,
+        openlab_core::protocol::CueMediaDuration {
+            cue: id,
+            file: None,
+            trimmed: None,
+            duration: None,
+            channels: None,
+            picture: Some(openlab_core::video_probe::ProbeReport::Still {
+                format: openlab_core::video_probe::StillFormat::Png,
+                width: 4,
+                height: 4,
+            }),
+            audio_file: None,
+            audio_tracks: Vec::new(),
+            audio_track: None,
+        },
+    );
+    press(&mut s, Role::Button, "Time & Loops");
+    let rate = s.h.get_by_role_and_label(Role::TextInput, "Playback rate");
+    assert!(rate.accesskit_node().is_disabled());
+    let keep = s.h.get_by_role_and_label(Role::CheckBox, "Keep pitch");
+    assert!(keep.accesskit_node().is_disabled());
+}
+
+#[test]
 fn a_rate_and_keep_pitch_are_copied_with_the_time_properties_between_audio_and_video() {
     let mut s = Screen::workspace();
     audio_cue(&mut s);

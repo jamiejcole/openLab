@@ -843,6 +843,38 @@ fn a_fade_cue_takes_a_playing_cues_rate_up_and_the_list_counts_in_seconds_as_the
 }
 
 #[test]
+fn an_endless_slice_at_rate_two_counts_its_pass_in_seconds_as_they_pass() {
+    let mut s = Screen::workspace();
+    let files = sounds(&s, &["a"], 4.0);
+    s.drop_files(&files);
+    s.until("the length", |s| s.store().durations.len() == 1);
+    let tone = s.window().rows.all()[0].cue;
+    s.click_at(s.row("1 \u{b7} a.wav").center(), NONE);
+    s.settle();
+    s.click("Time & Loops");
+    type_in(&mut s, "Playback rate", "2");
+    // A slice mark one second in, its first pass endless.
+    let wave = s.h.get_by_role_and_label(Role::Image, "Waveform").rect();
+    let x = |t: f32| wave.left() + t / 4.0 * wave.width();
+    s.click_at(pos2(x(1.0), wave.center().y + 20.0), NONE);
+    s.click("New Slice");
+    s.double_click_at(pos2(x(0.8), wave.top() + 22.0));
+    type_in(&mut s, "Slice count", "inf");
+    s.click("GO");
+    for _ in 0..4 {
+        s.advance(0.5);
+    }
+    assert!((s.store().play_rate(tone) - 2.0).abs() < 0.1);
+    let cue = s.store().cue(tone).unwrap();
+    let progress = &s.store().progress[&tone];
+    let (into, length) = openlab_app::ui::cue_list::loop_pass(s.store(), cue, progress)
+        .expect("an endless slice has a pass");
+    // The slice is one file second: half a second at twice the rate.
+    assert!((length - 0.5).abs() < 0.01, "{length}");
+    assert!((0.0..=0.5).contains(&into), "{into}");
+}
+
+#[test]
 fn a_rate_and_keep_pitch_come_back_when_the_workspace_is_saved_and_opened_again() {
     let mut s = Screen::workspace();
     let files = sounds(&s, &["a"], 2.0);
