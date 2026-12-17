@@ -6,9 +6,11 @@ on:
   push:
     branches: [main]
   pull_request:
-  # The release perf, CPU-budget and soak gates run here and on main, not on every PR.
+  # The release perf, CPU-budget and soak gates run here and on main, not on every PR. Weekly (Sunday, UTC):
+  # every push to main has its own run, so this one is for the sanitizers, Miri and the full app suite, and
+  # for what changes under a main nobody pushes to (runners, the advisory list).
   schedule:
-    - cron: "23 16 * * *"
+    - cron: "23 16 * * 0"
   workflow_dispatch:
 
 concurrency:
@@ -67,7 +69,7 @@ jobs:
 
       # The macOS app job's matrix. A pull request or push runs the format lint only (its app tests gate on
       # the dev Mac, `mac-local`); when the build changes (bundle), one more entry builds and checks the
-      # Release bundle. Nightly and on demand run the core flows, the whole UI suite (minus
+      # Release bundle. Weekly and on demand run the core flows, the whole UI suite (minus
       # scripts/ui-local-only.txt) and the bundle in one job. `lint` marks the one entry that runs the
       # format lint; `bundle` the one that builds the bundle.
       - id: matrix
@@ -81,7 +83,7 @@ jobs:
             *)
               # A PR or push runs no app tests here: they gate on the dev Mac (`mac-local` status,
               # scripts/mac-local-gate.sh). The hosted runners ran them several times slower than a Mac and
-              # stalled in the GPU driver; nightly still runs them all, a failure opening a ci-red issue.
+              # stalled in the GPU driver; weekly still runs them all, a failure opening a ci-red issue.
               m='[{"name":"macOS app (lint)","shard":"unit","target":"","lint":true,"bundle":false}'
               if [ "$BUNDLE" = true ]; then
                 m="$m"',{"name":"macOS app (bundle)","shard":"bundle","target":"","lint":false,"bundle":true}'
@@ -115,7 +117,7 @@ jobs:
     if: needs.changes.outputs.engine == 'true'
     strategy:
       fail-fast: false
-      # macOS Intel runs on main, nightly and on demand, never on a pull request: there it only repeated
+      # macOS Intel runs on main, weekly and on demand, never on a pull request: there it only repeated
       # arm64's debug tests (its perf gates run on main), Windows covers x86-64 code, the app job builds
       # and checks the universal bundle, and its hosted runner hung past every time limit twice.
       matrix:
@@ -179,8 +181,8 @@ jobs:
       # NFR-09/QA-05: the same show and operator for three minutes of wall clock against the real
       # control loop, with real timer wake-ups and a device stand-in rendering in real time
       # (jitter, xruns, late starts, counts); about four minutes with its final checkpoint.
-      # Nightly and on demand only: its bounds depend on a shared runner's timer, and a noisy
-      # night must not turn a push to main red. The test first measures the host and refuses to run
+      # Weekly and on demand only: its bounds depend on a shared runner's timer, and a noisy
+      # run must not turn a push to main red. The test first measures the host and refuses to run
       # when one-block (8 ms) sleeps overshoot by more than a block: both hosted macOS VMs do with
       # their CPUs idle (Intel 26-36 ms at p50, arm64 13-18 ms), so on a hosted runner it only ever
       # reports SKIPPED (tracked in #876). The step sets
@@ -269,7 +271,7 @@ jobs:
           path: engine/fuzz/artifacts/
 
   # QA-09: AddressSanitizer, ThreadSanitizer and Miri (the undefined-behaviour check; Rust has no UBSan) on a
-  # pinned nightly. Slow, so nightly and on demand only, never on a PR or push.
+  # pinned nightly. Slow, so weekly and on demand only, never on a PR or push.
   sanitizers:
     name: Sanitizers (${{ matrix.check }})
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
@@ -301,7 +303,7 @@ jobs:
       - run: make ${{ matrix.check }} SAN_TOOLCHAIN="$SAN_TOOLCHAIN" SAN_TARGET="$SAN_TARGET"
 
   # Pull request or push: the format lint, and the Release bundle when the build changed; the app tests gate
-  # on the dev Mac instead (`mac-local` status, scripts/mac-local-gate.sh). Nightly and on demand: every app
+  # on the dev Mac instead (`mac-local` status, scripts/mac-local-gate.sh). Weekly and on demand: every app
   # test in one job (see the `changes` job's matrix step).
   mac:
     name: ${{ matrix.name }}
@@ -316,7 +318,7 @@ jobs:
     # Backstop: a hung test fails the job (seen holding a runner past 75 min). Setup before the test step is
     # about 0.7 min; the app and engine build (about 5 min) is inside the test step. Job limit = setup + step
     # limits, with headroom, so the step is cancelled first: PR lint entry (shard `unit`, no test step) well
-    # inside 35; bundle entry 0.7 + about 11 for the three bundle steps (50); nightly and on
+    # inside 35; bundle entry 0.7 + about 11 for the three bundle steps (50); weekly and on
     # demand 0.7 + core flows 25 + tests 150 = 175.7, leaving 34 of the 210 for the bundle and rebuild
     # (about 16 on the 2026-12-06 run).
     timeout-minutes: ${{ matrix.shard == 'full' && 210 || (matrix.shard == 'unit' && 35 || 50) }}
@@ -357,12 +359,12 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: swift format lint --strict -r mac/
         if: matrix.lint
-      # The app tests run here only on the nightly schedule (and on demand): a PR or push gates them on the dev
+      # The app tests run here only on the weekly schedule (and on demand): a PR or push gates them on the dev
       # Mac (owner decision 2026-12-01). The full UI suite is slow and flaky on these runners,
-      # so a nightly failure turns the run red and the
+      # so a weekly failure turns the run red and the
       # `alert` job opens the ci-red issue, unless its spindump proves the runner's WindowServer wedged
       # and a retry passes (scripts/run-mac-tests.sh).
-      # Nightly the core flows run first, so a broken everyday flow is named by its own step. The full suite
+      # Weekly the core flows run first, so a broken everyday flow is named by its own step. The full suite
       # below runs after them even when they fail (the run stays red), and runs them again.
       # Green runs took 7.5-13 min (December 2026), so it has 25.
       - run: make test-mac-core-flows
@@ -370,7 +372,7 @@ jobs:
         if: matrix.shard == 'full'
       # A shard's step is about 5 min of building and 20-30 of tests on a slow runner (45 is a stop for a run
       # that stalls; 25 and then 35 cut off green runs with no test hung, owner decisions 2026-11-24, #808,
-      # and 2026-12-01). The nightly full run took 50-52 min when green by 2026-11-29 and passed 55 with the
+      # and 2026-12-01). The scheduled full run took 50-52 min when green by 2026-11-29 and passed 55 with the
       # 0.1.0 tests; the 0.1.0 beta 3 tests (twice the Playhead and Video settings tests) and a runner 1.3 times
       # slower than the one on 2026-12-06 (68 min whole) put it at about 100 (85 on a green run of 2026-12-16), so it has 150; the
       # engine-free run is shorter. A hung run is cancelled here and the step below still uploads its
@@ -396,7 +398,7 @@ jobs:
         if: matrix.bundle
       - run: make dmg
         if: matrix.bundle
-      # Rebuilds the universal engine twice, so nightly and on demand only (those events have bundle=true).
+      # Rebuilds the universal engine twice, so weekly and on demand only (those events have bundle=true).
       - run: make test-bundle-rebuild
         if: matrix.shard == 'full'
 
@@ -416,8 +418,8 @@ jobs:
             case "$r" in success|skipped) ;; *) exit 1 ;; esac
           done
 
-  # A failed run on main (or the nightly schedule) opens (or comments on) one `ci-red` issue, so a red main
-  # is never silent: some jobs (macOS Intel) run only on main, the sanitizers only nightly.
+  # A failed run on main (or the weekly schedule) opens (or comments on) one `ci-red` issue, so a red main
+  # is never silent: some jobs (macOS Intel) run only on main, the sanitizers only weekly.
   alert:
     name: Alert on red main
     needs: [result]
