@@ -7,6 +7,7 @@
 pub mod actions;
 mod alarm;
 pub mod cue_list;
+mod curve;
 pub mod files;
 mod footer;
 mod icons;
@@ -398,7 +399,7 @@ impl App {
             }
             let place = Place {
                 typing,
-                list: !question,
+                list: !question && !window.inspector.has_keys(&ctx),
                 question,
                 recording: window.inspector.recording.is_some(),
             };

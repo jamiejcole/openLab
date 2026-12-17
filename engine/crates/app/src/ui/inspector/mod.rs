@@ -7,6 +7,7 @@
 
 pub mod basics;
 mod controls;
+mod fade;
 mod io;
 mod levels;
 mod network;
@@ -43,13 +44,17 @@ pub enum Tab {
     Timecode,
     Levels,
     Trim,
+    Curve,
     FadeLevels,
 }
 
 impl Tab {
     /// It lays itself out to the height of the inspector, and scrolls itself.
     fn fills(self) -> bool {
-        matches!(self, Self::Levels | Self::Trim | Self::FadeLevels)
+        matches!(
+            self,
+            Self::Levels | Self::Trim | Self::FadeLevels | Self::Curve
+        )
     }
 }
 
@@ -124,6 +129,9 @@ pub fn tabs(store: &Store, chosen: Chosen<'_>) -> Vec<Tab> {
                 }),
                 _ => true,
             };
+            if !chosen.many() {
+                tabs.push(Tab::Curve);
+            }
             if sides.is_some() && chosen.iter().all(sounds) {
                 tabs.push(Tab::FadeLevels);
             }
@@ -165,6 +173,10 @@ pub struct State {
     /// The drag under way: its moves are one undo step.
     gesture: Option<String>,
     levels: levels::Picked,
+    /// An edit of one curve of a Fade is not made to the other.
+    curves_apart: bool,
+    /// The widgets drawn this frame that take keys of the list's while they have the focus.
+    keys: Vec<Id>,
     /// Put the caret in the notes.
     pub focus_notes: bool,
     /// The next key pressed becomes this cue's hotkey.
@@ -203,6 +215,16 @@ impl State {
             return None;
         };
         (draft.id == field_id(cue.0.as_u128(), name)).then_some(*cue)
+    }
+
+    fn take_keys(&mut self, id: Id) {
+        self.keys.push(id);
+    }
+
+    /// Whether a widget of the inspector has the keys the list would take, Delete and the arrows.
+    pub fn has_keys(&self, ctx: &egui::Context) -> bool {
+        ctx.memory(|m| m.focused())
+            .is_some_and(|focused| self.keys.contains(&focused))
     }
 
     /// A drag begins: its moves are one undo step.
@@ -409,6 +431,7 @@ pub fn pick<T: PartialEq + Clone>(
 }
 
 pub fn show(ui: &mut Ui, view: &mut View<'_>) {
+    view.win.inspector.keys.clear();
     let look = view.look;
     let doc = view.doc;
     let all = selected(doc, &view.win.selection);
@@ -476,6 +499,7 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
                 match tab {
                     Tab::Levels => levels::show(ui, view, chosen, crate::levels::Side::Cue),
                     Tab::Trim => levels::show(ui, view, chosen, crate::levels::Side::Trim),
+                    Tab::Curve => fade::show(ui, view, chosen),
                     _ => {
                         let side = levels::fade_side(chosen.first());
                         levels::show(ui, view, chosen, side);
@@ -499,7 +523,7 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
             Tab::Devamp => controls::devamp(ui, view, chosen),
             Tab::Network => network::show(ui, view, chosen),
             Tab::Timecode => timecode::show(ui, view, chosen),
-            Tab::Levels | Tab::Trim | Tab::FadeLevels => {}
+            Tab::Levels | Tab::Trim | Tab::FadeLevels | Tab::Curve => {}
         });
 }
 

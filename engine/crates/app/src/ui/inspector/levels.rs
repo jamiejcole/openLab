@@ -3,7 +3,7 @@
 //! The Levels and Trim tabs of a cue with sound, and the Levels tab of a Fade: buttons down the
 //! left, the board of faders and boxes on the right.
 
-use eframe::egui::{self, Align2, Layout, RichText, ScrollArea, TextEdit, Ui, vec2};
+use eframe::egui::{self, Align2, RichText, ScrollArea, TextEdit, Ui, vec2};
 use openlab_core::protocol::{PatchLiveLevel, TransportAction};
 use openlab_core::{
     Cue, CueKind, FadeMode, LevelLimits, MAX_CHANNELS, MAX_DB, MAX_DEVICE_OUTPUTS, OutputPatch,
@@ -253,11 +253,14 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, side: Side) {
     let height = ui.available_height();
     let mut events = Vec::new();
     ui.horizontal_top(|ui| {
-        ui.vertical(|ui| {
-            ui.set_width(SIDE);
-            ui.set_min_height(height - 4.0);
-            left(ui, view, chosen, side, &shown, selected, limits);
-        });
+        // Too short for all its controls, the column scrolls.
+        ScrollArea::vertical()
+            .id_salt(("levels side", side as u8))
+            .max_height(height)
+            .show(ui, |ui| {
+                ui.set_width(SIDE);
+                left(ui, view, chosen, side, &shown, selected, limits, height);
+            });
         ui.separator();
         let board = Board {
             id: egui::Id::unique(("levels", side as u8)),
@@ -422,8 +425,10 @@ fn left(
     shown: &[Levels],
     selected: Slot,
     limits: LevelLimits,
+    height: f32,
 ) {
     let store = &view.doc.store;
+    let top = ui.min_rect().top();
     let free = !view.doc.show_mode();
     ui.spacing_mut().item_spacing.y = 8.0;
     let all = |view: &mut View<'_>, edit: &dyn Fn(&mut Levels)| {
@@ -497,16 +502,19 @@ fn left(
             }
         }
     }
-    ui.with_layout(Layout::bottom_up(egui::Align::Min), |ui| {
-        if matches!(side, Side::Fade | Side::Patch) {
-            foot(ui, view, chosen);
-        } else {
-            let muted = shown.iter().any(Levels::any_mute);
-            if side_button(ui, free && muted, strings::LEVEL_CLEAR_MUTES) {
-                all(view, &Levels::clear_mutes);
-            }
+    let fade = matches!(side, Side::Fade | Side::Patch);
+    // The foot sits at the bottom of the tab.
+    let foot_height = if fade { 58.0 } else { 24.0 };
+    let used = ui.min_rect().bottom() - top;
+    ui.add_space((height - used - foot_height - 8.0).max(0.0));
+    if fade {
+        foot(ui, view, chosen);
+    } else {
+        let muted = shown.iter().any(Levels::any_mute);
+        if side_button(ui, free && muted, strings::LEVEL_CLEAR_MUTES) {
+            all(view, &Levels::clear_mutes);
         }
-    });
+    }
 }
 
 /// Every level of each Fade's target, as it is now.
@@ -528,10 +536,31 @@ fn take_from_target(view: &mut View<'_>, chosen: Chosen<'_>, limits: LevelLimits
     }
 }
 
-/// A Fade's own settings at the foot of its tabs, read from the bottom up: Preview and how its
-/// levels are read, then whether its target stops when it is done.
+/// A Fade's own settings at the foot of its tabs: whether its target stops when it is done, how
+/// its levels are read, and Preview.
 pub fn foot(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
     let free = !view.doc.show_mode();
+    let stops = |c: &Cue| {
+        matches!(
+            c.kind,
+            CueKind::Fade {
+                stop_target_when_done: true,
+                ..
+            }
+        )
+    };
+    let ticked = ui.add_enabled_ui(free, |ui| tick(ui, chosen, strings::STOP_TARGET, stops));
+    if let Some(on) = ticked.inner {
+        change(view, chosen, None, |kind| {
+            if let CueKind::Fade {
+                stop_target_when_done,
+                ..
+            } = kind
+            {
+                *stop_target_when_done = on;
+            }
+        });
+    }
     ui.horizontal(|ui| {
         let modes =
             [FadeMode::Absolute, FadeMode::Relative].map(|m| (m, strings::fade_mode(m).to_owned()));
@@ -559,25 +588,4 @@ pub fn foot(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
             view.out.push(Do::Transport(previews.collect()));
         }
     });
-    let stops = |c: &Cue| {
-        matches!(
-            c.kind,
-            CueKind::Fade {
-                stop_target_when_done: true,
-                ..
-            }
-        )
-    };
-    let ticked = ui.add_enabled_ui(free, |ui| tick(ui, chosen, strings::STOP_TARGET, stops));
-    if let Some(on) = ticked.inner {
-        change(view, chosen, None, |kind| {
-            if let CueKind::Fade {
-                stop_target_when_done,
-                ..
-            } = kind
-            {
-                *stop_target_when_done = on;
-            }
-        });
-    }
 }

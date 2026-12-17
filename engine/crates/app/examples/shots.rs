@@ -29,6 +29,7 @@ fn main() {
         for size in [[1280.0, 800.0], [1000.0, 650.0]] {
             let name = format!("{name}-{}", size[0]);
             scenes(&folder, &name, size, theme);
+            inspector(&folder, &name, size, theme);
         }
     }
 }
@@ -93,4 +94,51 @@ fn scenes(folder: &Path, name: &str, size: [f32; 2], theme: Theme) {
     SystemProcesses::new(launch).end(pid);
     s.until("the alarm", |s| s.shows("The engine crashed"));
     shot(&mut s, "alarm");
+}
+
+/// Each tab of the inspector, for each type of cue.
+fn inspector(folder: &Path, name: &str, size: [f32; 2], theme: Theme) {
+    let look = Look {
+        size,
+        theme,
+        pictures: true,
+    };
+    let mut s = Screen::with(look, tempfile::tempdir().unwrap());
+    let shot = |s: &mut Screen, scene: &str| {
+        s.settle();
+        s.frame();
+        let path = folder.join(format!("{name}-tab-{scene}.png"));
+        s.h.render().unwrap().save(&path).unwrap();
+    };
+    s.click("New Workspace");
+    s.until("the workspace", |s| !s.h.state().windows().is_empty());
+    let file = s.dir.path().join("Storm.wav");
+    wav(&file, 20.0);
+    s.drop_files(&[file]);
+    s.until("the length", |s| !s.store().durations.is_empty());
+    let first = s.row("1 \u{b7} Storm.wav").center();
+    s.click_at(first, Modifiers::NONE);
+    let tabs: &[(&str, &[(&str, &str)])] = &[
+        ("", &[("Levels", "audio-levels"), ("Trim", "audio-trim")]),
+        (
+            "Fade",
+            &[("Curve", "fade-curve"), ("Levels", "fade-levels")],
+        ),
+        ("Group", &[("Mode", "group-mode")]),
+        ("Load", &[("Load Time", "load")]),
+        ("Target", &[("New Target", "target")]),
+        ("Devamp", &[("Settings", "devamp")]),
+        ("Network", &[("Settings", "network")]),
+        ("Timecode", &[("Settings", "timecode")]),
+    ];
+    for (add, tabs) in tabs {
+        if !add.is_empty() {
+            s.click(add);
+            s.settle();
+        }
+        for (tab, scene) in *tabs {
+            s.click(tab);
+            shot(&mut s, scene);
+        }
+    }
 }

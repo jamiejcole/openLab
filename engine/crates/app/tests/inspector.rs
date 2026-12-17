@@ -369,3 +369,47 @@ fn a_fade_takes_its_targets_levels_and_a_click_turns_one_off() {
     undo(&mut s);
     assert_eq!(fade(&s).master_db, None);
 }
+
+fn fade_curve(s: &Screen) -> openlab_core::FadeCueCurve {
+    match &cue(s).kind {
+        CueKind::Fade { curve, .. } => curve.clone(),
+        _ => panic!("not a fade"),
+    }
+}
+
+#[test]
+fn a_fades_curve_is_drawn_by_hand_mirrored_and_its_points_removed() {
+    let mut s = Screen::workspace();
+    with_cue(&mut s, "Fade", "Curve");
+    choose(&mut s, "Curve shape", "Custom");
+    let graph = widget(&s, Role::Image, "Curve of a level going up");
+    // A drag from an empty place adds a point there and carries it: one undo step.
+    let from = graph.lerp_inside(egui::vec2(0.25, 0.5));
+    s.drag(from, graph.lerp_inside(egui::vec2(0.5, 0.25)));
+    let curve = fade_curve(&s);
+    let [point] = curve.rising.points.as_slice() else {
+        panic!("{curve:?}");
+    };
+    assert!(
+        (point.t - 0.5).abs() < 0.02 && (point.v - 0.75).abs() < 0.02,
+        "{point:?}"
+    );
+    assert!((curve.falling.points[0].t - 0.5).abs() < 0.02);
+    undo(&mut s);
+    assert!(fade_curve(&s).rising.points.is_empty());
+    s.click_at(from, PLAIN);
+    s.settle();
+    assert_eq!(fade_curve(&s).rising.points.len(), 1);
+    // Delete takes the point, and the Fade stays.
+    s.key(PLAIN, Key::Delete);
+    s.settle();
+    assert!(fade_curve(&s).rising.points.is_empty());
+    assert!(matches!(cue(&s).kind, CueKind::Fade { .. }));
+
+    choose(&mut s, "Curve shape", "Parametric");
+    fill(&mut s, "Strength", "500");
+    assert!(s.shows("Type a strength from 0.01 to 100."));
+    fill(&mut s, "Strength", "2,5");
+    assert_eq!(fade_curve(&s).falling.parameter, 2.5);
+    assert_eq!(field(&s, "Strength"), "2.5");
+}

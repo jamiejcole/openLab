@@ -7,8 +7,8 @@ use openlab_core::protocol::{
     WireResolution, WireWarning,
 };
 use openlab_core::{
-    ContinueMode, CueColor, CueId, DevampMode, FadeMode, GroupMode, NetworkFadeType, OthersScope,
-    RowSize, SecondTrigger, StepName, TimecodeRate, Weekday,
+    AudioDomain, ContinueMode, CueColor, CueId, CurveType, DevampMode, FadeMode, GroupMode,
+    NetworkFadeType, OthersScope, RowSize, SecondTrigger, StepName, TimecodeRate, Weekday,
 };
 
 use crate::client::Failure;
@@ -576,6 +576,37 @@ pub fn fade_mode(mode: FadeMode) -> &'static str {
     }
 }
 
+pub const CURVE_SHAPE: &str = "Curve shape";
+pub const CURVE_STRENGTH: &str = "Strength";
+pub const CURVE_DOMAIN: &str = "Level scale";
+pub const CURVE_RESET: &str = "Reset Curve";
+pub const CURVE_LOCK: &str = "Mirror the two curves";
+pub const LOCK_GLYPH: &str = "\u{21c4}";
+pub const CURVE_RISING: &str = "Curve of a level going up";
+pub const CURVE_FALLING: &str = "Curve of a level going down";
+pub const BAD_STRENGTH: &str = "Type a strength from 0.01 to 100.";
+
+pub fn curve_type(kind: CurveType) -> &'static str {
+    match kind {
+        CurveType::SCurve => "S-curve",
+        CurveType::Custom => "Custom",
+        CurveType::Parametric => "Parametric",
+        CurveType::Linear => "Straight lines",
+    }
+}
+
+pub fn audio_domain(domain: AudioDomain) -> &'static str {
+    match domain {
+        AudioDomain::Slider => "Fader",
+        AudioDomain::Decibel => "Decibels",
+        AudioDomain::Linear => "Amplitude",
+    }
+}
+
+pub fn curve_readout(percent: f64, at: &str) -> String {
+    format!("{percent:.1}% at {at}")
+}
+
 pub fn level_output(output: u32) -> String {
     format!("Output {output} level")
 }
@@ -657,6 +688,7 @@ pub fn tab(tab: Tab) -> &'static str {
         Tab::NewTarget => "New Target",
         Tab::Levels | Tab::FadeLevels => "Levels",
         Tab::Trim => "Trim",
+        Tab::Curve => "Curve",
         Tab::Devamp | Tab::Network | Tab::Timecode => "Settings",
     }
 }
