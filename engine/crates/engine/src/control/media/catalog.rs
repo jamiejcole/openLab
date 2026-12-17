@@ -502,12 +502,12 @@ impl MediaCatalog {
             std::mem::take(&mut self.index),
             std::mem::replace(&mut self.key_changes, vec![KeyChange::Reset]),
         );
-        lock(&self.pool.gate).reset_doc(self.pool.doc, show_dir.clone());
+        let claims = lock(&self.pool.gate).reset_doc(self.pool.doc, show_dir.clone());
         let all = self.reserved;
         give_back(&mut self.reserved, &self.pool.preloads, all);
         self.show_dir = show_dir;
         let rest = self.sync_indexed(indexed);
-        Box::new((forgotten, rest))
+        Box::new((forgotten, claims, rest))
     }
 
     /// Follows the whole workspace (a newly opened one; and the reference [`Self::sync_cues`]
