@@ -1134,6 +1134,69 @@ fn duck_level_typed_then_the_duck_box_clicked_keeps_both() {
 }
 
 #[test]
+#[cfg_attr(not(unix), ignore = "stopping the engine needs Unix signals")]
+fn midi_trigger_byte_typed_then_the_on_box_clicked_before_a_slow_engine_answers_keeps_both() {
+    let mut s = Screen::workspace();
+    s.add_waits(&[30.0]);
+    show_triggers(&mut s, "1 \u{b7} cue 1");
+    type_over(&mut s, strings::MIDI_TRIGGER_BYTE_1, "5");
+    let paused = s.pause_engine();
+    // Tab ends the typing in one frame and the box is clicked in a later one, both before the
+    // engine answers the byte: the tick is built on the byte sent, not on the one stored.
+    s.key_unanswered(PLAIN, Key::Tab);
+    let at = widget(&s, Role::CheckBox, strings::MIDI_TRIGGER_ON).center();
+    s.click_at(at, PLAIN);
+    assert_eq!(s.window().sent.len(), 2);
+    drop(paused);
+    s.settle();
+    let t = trigger(&s, 1);
+    assert_eq!(t.byte1, ByteMatch::Is(5));
+    assert!(t.enabled);
+    assert_eq!(field(&s, strings::MIDI_TRIGGER_BYTE_1), "5");
+    assert!(s.window().sent.is_empty());
+}
+
+#[test]
+#[cfg_attr(not(unix), ignore = "stopping the engine needs Unix signals")]
+fn a_trigger_edit_the_engine_refuses_is_not_built_on() {
+    let mut s = Screen::workspace();
+    s.add_waits(&[30.0]);
+    show_triggers(&mut s, "1 \u{b7} cue 1");
+    let stored = trigger(&s, 1);
+    let paused = s.pause_engine();
+    // The cue is deleted first, and the edits after it go on the same connection: the window
+    // does not know of the delete yet and sends them, and the engine refuses both.
+    let key = s.window().key;
+    let (delete, _) = openlab_app::cues::delete(s.store(), &[common::cue_id(1)]).unwrap();
+    s.h.state_mut().client.edit(key, delete, None);
+    let at = widget(&s, Role::TextInput, strings::MIDI_TRIGGER_BYTE_1).center();
+    s.click_at(at, PLAIN);
+    s.key_unanswered(CONTROL, Key::A);
+    s.type_text("5");
+    s.key_unanswered(PLAIN, Key::Tab);
+    let at = widget(&s, Role::CheckBox, strings::MIDI_TRIGGER_ON).center();
+    s.click_at(at, PLAIN);
+    assert_eq!(s.window().sent.len(), 2);
+    drop(paused);
+    s.settle();
+    assert!(s.store().cue(common::cue_id(1)).is_none());
+    assert!(s.window().sent.is_empty());
+    // Undo brings the cue back as it was stored: the field shows that, and the next tick starts
+    // from it and not from the refused byte.
+    undo(&mut s);
+    assert_eq!(trigger(&s, 1), stored);
+    show_triggers(&mut s, "1 \u{b7} cue 1");
+    assert_eq!(
+        field(&s, strings::MIDI_TRIGGER_BYTE_1),
+        stored.byte1.to_string()
+    );
+    press(&mut s, Role::CheckBox, strings::MIDI_TRIGGER_ON);
+    let t = trigger(&s, 1);
+    assert_eq!(t.byte1, stored.byte1);
+    assert!(t.enabled);
+}
+
+#[test]
 fn midi_capture_a_trigger() {
     let mut s = Screen::workspace();
     s.add_waits(&[30.0, 30.0]);

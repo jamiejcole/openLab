@@ -918,6 +918,31 @@ fn midi_msc_device_typed_then_the_msc_box_clicked_keeps_both() {
 }
 
 #[test]
+#[cfg_attr(not(unix), ignore = "stopping the engine needs Unix signals")]
+fn midi_msc_device_typed_then_the_msc_box_clicked_before_a_slow_engine_answers_keeps_both() {
+    let mut s = settings_after_plug(&[], words::PAGE_MIDI_CONTROLS);
+    let at =
+        s.h.get_by_role_and_label(Role::TextInput, words::MIDI_MSC_DEVICE)
+            .rect();
+    s.click_at(at.center(), NONE);
+    s.key_down(CTRL, Key::A, false);
+    s.type_text("5");
+    let paused = s.pause_engine();
+    // Tab ends the typing in one frame and the box is clicked in a later one, both before the
+    // engine answers the device ID: the tick is built on the controls sent.
+    s.key_unanswered(NONE, Key::Tab);
+    let at = s.at(words::MIDI_MSC).center();
+    s.click_at(at, NONE);
+    assert_eq!(s.window().sent.len(), 2);
+    drop(paused);
+    s.settle();
+    let controls = midi_controls(&s);
+    assert_eq!(controls.msc_device_id, 5);
+    assert!(controls.msc);
+    assert!(s.window().sent.is_empty());
+}
+
+#[test]
 fn midi_pages_are_locked_in_show_mode() {
     let mut s = Screen::workspace();
     s.plug("Synth", true);

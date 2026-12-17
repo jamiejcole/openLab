@@ -542,6 +542,25 @@ impl Screen {
         self.frame();
     }
 
+    /// As [`Screen::key`], without waiting for the engine to answer what the key sent.
+    pub fn key_unanswered(&mut self, modifiers: Modifiers, key: Key) {
+        self.key_down(modifiers, key, false);
+        self.h.key_up_modifiers(modifiers, key);
+        self.frame();
+    }
+
+    /// Stops the engine's process until the guard goes, as an engine too busy to answer looks to
+    /// the app: what the app sends meanwhile waits in the connection, in the order sent. Unix
+    /// only; a test that needs it is ignored elsewhere.
+    pub fn pause_engine(&self) -> PausedEngine {
+        let info =
+            openlab_app::processes::read_info(&self.dir.path().join("openLab").join("engine.json"))
+                .unwrap();
+        assert!(cfg!(unix), "stopping a process needs Unix signals");
+        assert!(signal(info.pid, "STOP"), "the engine could not be stopped");
+        PausedEngine(info.pid)
+    }
+
     /// Types text a character at a time.
     pub fn type_text(&mut self, text: &str) {
         for c in text.chars() {
@@ -627,6 +646,25 @@ impl Screen {
         self.handed.send(files).unwrap();
         self.frame();
     }
+}
+
+/// An engine stopped by [`Screen::pause_engine`]: it goes on when this goes, a failed test
+/// included, so no stopped engine is left behind.
+#[must_use]
+pub struct PausedEngine(u32);
+
+impl Drop for PausedEngine {
+    fn drop(&mut self) {
+        // Not checked: a panic here, while a failed test unwinds, would abort the run.
+        let _ = signal(self.0, "CONT");
+    }
+}
+
+fn signal(pid: u32, name: &str) -> bool {
+    std::process::Command::new("kill")
+        .args([format!("-{name}"), pid.to_string()])
+        .status()
+        .is_ok_and(|s| s.success())
 }
 
 impl std::ops::Drop for Screen {
