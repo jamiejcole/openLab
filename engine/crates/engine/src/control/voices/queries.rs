@@ -258,8 +258,8 @@ impl Voices {
                     && r.moved
                 {
                     let scale = p.scale;
-                    let at = (p.stream.slices.first())
-                        .map(|s| in_file(scale.master(s.start), Some(p.speed)));
+                    let at =
+                        (p.table.first()).map(|s| in_file(scale.master(s.start), Some(p.speed)));
                     return Some((r.cue, r.shown, p.total, at));
                 }
                 let pos = r.position(t)?;
@@ -289,8 +289,7 @@ impl Voices {
                     start: None,
                     ..
                 } => p
-                    .stream
-                    .slices
+                    .table
                     .first()
                     .map(|s| (r.cue, in_file(p.scale.master(s.start), Some(p.speed)))),
                 _ => None,

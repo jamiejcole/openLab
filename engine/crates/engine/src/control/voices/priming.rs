@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
+use openlab_audio::Gliding;
+
 use super::*;
 
 impl Voices {
@@ -123,6 +125,12 @@ impl Voices {
         let slices =
             openlab_audio::rescale(&slices, planned_at, rate, info.frames_at_speed(rate, speed));
         let total = total_frames(&slices).map(|t| Scale::new(master, rate).master(t));
+        let scale = Scale::new(master, rate);
+        let total = match &reads.line {
+            None => total,
+            Some(l) => total_frames(&slices).map(|t| scale.master(rate::clock(Some(l), t, rate))),
+        };
+        let table = slices.clone();
         let own = Source::of(&ready, &source);
         let req = StreamRequest {
             media: source,
@@ -131,16 +139,24 @@ impl Voices {
             speed,
             slices,
         };
-        match env.streamer.prepare_at(req, rate) {
+        let stream = match &reads.line {
+            None => env.streamer.prepare_at(req, rate),
+            Some(line) => {
+                let gliding = gliding(line, reads.fades.as_ref(), &table, scale);
+                env.streamer.prepare_gliding(req, gliding, rate)
+            }
+        };
+        match stream {
             Ok(stream) => Ok(Made {
-                ready: Ready {
+                ready: Box::new(Ready {
                     stream,
+                    table,
                     total,
-                    scale: Scale::new(master, rate),
+                    scale,
                     speed,
                     planned: from_cue.then(|| Box::new(Planned::of(&spec, ready.probed.info))),
                     source: own,
-                },
+                }),
                 shown,
             }),
             Err(e) => {
@@ -156,7 +172,12 @@ impl Voices {
 
     /// A primed stream for a start from the top of `cue`, if one is ready and still matches
     /// (the rate of its patch's device included).
-    pub(super) fn take_prime(&mut self, cue: CueId, offset: u64, env: &Env<'_>) -> Option<Ready> {
+    pub(super) fn take_prime(
+        &mut self,
+        cue: CueId,
+        offset: u64,
+        env: &Env<'_>,
+    ) -> Option<Box<Ready>> {
         let usable = offset == 0
             && self.primes.get(&cue).is_some_and(|p| {
                 sig_of(env, cue).as_ref() == Some(&p.sig)
@@ -294,6 +315,30 @@ impl Voices {
         // A prime whose stream failed is useless; the next priming pass makes it again.
         self.primes
             .retain(|_, p| p.ready.stream.handle.error().is_none());
+    }
+}
+
+/// How a stream of `table` glides along `line`, with its run's built-in `fades` as the mixer
+/// would make them.
+fn gliding(line: &RateLine, fades: Option<&Fades>, table: &[Slice], scale: Scale) -> Gliding {
+    let fade = |f: Fade| Fade::new(scale.local(f.frames), f.curve);
+    let none = Gliding {
+        line: line.clone(),
+        fade_in: Fade::NONE,
+        fade_out: Fade::NONE,
+        envelope: FadeEnvelope::default(),
+    };
+    let Some(f) = fades else { return none };
+    let first = table.first().map_or(0, |s| scale.master(s.start));
+    Gliding {
+        fade_in: fade(f.fade_in),
+        fade_out: fade(f.fade_out),
+        envelope: FadeEnvelope {
+            in_before: scale.local(first.saturating_sub(f.in_from)),
+            out_after: scale.local(f.envelope.out_after),
+            ..f.envelope
+        },
+        ..none
     }
 }
 

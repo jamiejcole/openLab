@@ -1507,14 +1507,19 @@ fn facts_of<'w>(
             .and_then(&cue_of)
             .is_some_and(|t| matches!(t.kind, CueKind::Group { .. }))
     };
+    // So is a rate of a target that plays a file: no other has one.
+    let has_rate = |target: &Option<CueId>| {
+        (target.and_then(&cue_of)).is_none_or(|t| t.kind.playback_rate().is_some())
+    };
     let nothing_to_fade = match &cue.kind {
         CueKind::Fade { patch_levels, .. } if aimed_at_patch => patch_levels.is_empty(),
-        _ => matches!(&cue.kind, CueKind::Fade { levels, geometry, target, path, .. }
+        _ => matches!(&cue.kind, CueKind::Fade { levels, geometry, target, path, rate, .. }
         if levels.master_db.is_none()
             && levels.output_db.iter().all(Option::is_none)
             && levels.crosspoints.is_empty()
             && !(levels.input_db.iter().any(Option::is_some) && inputs_moved(target))
-            && !((geometry.any() || path.on) && pictured(target))),
+            && !((geometry.any() || path.on) && pictured(target))
+            && !(rate.on && has_rate(target))),
     };
     let path_too_short = !aimed_at_patch
         && matches!(&cue.kind, CueKind::Fade { path, target, .. }

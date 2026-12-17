@@ -14,9 +14,12 @@
 use std::f64::consts::PI;
 use std::sync::{Arc, OnceLock};
 
+use openlab_core::RateLine;
 use signalsmith_stretch::Stretch;
 
 use crate::decode::MediaError;
+use crate::gain::Fade;
+use crate::mixer::{FadeEnvelope, fades_at};
 use crate::plan::{Plays, Slice};
 use crate::resample::Pipeline;
 use crate::speed::{Speed, round_frames};
@@ -101,6 +104,8 @@ struct Map {
     input: i64,
     takes: u64,
     ratio: f64,
+    /// The file frame the current pass starts on.
+    from: u64,
 }
 
 impl Map {
@@ -116,6 +121,7 @@ impl Map {
             input: 0,
             takes: u64::MAX,
             ratio: rate,
+            from: 0,
         };
         let from = map.pass(slices, entry, play);
         let into = ((off as f64 * map.ratio) as u64).min(map.takes);
@@ -128,7 +134,7 @@ impl Map {
     fn pass(&mut self, slices: &[Slice], entry: usize, play: u32) -> u64 {
         let Some(s) = slices.get(entry) else { return 0 };
         let (from, to) = span(s, self.rate, self.total);
-        (self.entry, self.play) = (entry, play);
+        (self.entry, self.play, self.from) = (entry, play, from);
         self.frames = s.frames;
         self.takes = to - from;
         // The last pass may have its end moved while it plays, so it keeps to the rate itself.
@@ -139,10 +145,10 @@ impl Map {
         from
     }
 
-    /// The input frame played frame `n` is on. Asked in rising order.
-    fn at(&mut self, slices: &[Slice], n: i64) -> f64 {
+    /// Goes on to the pass that plays frame `n` of the table; returns how far into it that is.
+    fn enter(&mut self, slices: &[Slice], n: f64) -> f64 {
         let frames = |m: &Self| i64::try_from(m.frames).unwrap_or(i64::MAX);
-        while n >= self.played.saturating_add(frames(self)) {
+        while n >= self.played.saturating_add(frames(self)) as f64 {
             let Some((entry, play)) = next_pass(slices, self.entry, self.play) else {
                 break;
             };
@@ -152,7 +158,59 @@ impl Map {
                 .saturating_add(i64::try_from(self.takes).unwrap_or(i64::MAX));
             self.pass(slices, entry, play);
         }
-        self.input as f64 + n.saturating_sub(self.played) as f64 * self.ratio
+        n - self.played as f64
+    }
+
+    /// The input frame that frame `n` of the table is on. Asked in rising order.
+    fn at(&mut self, slices: &[Slice], n: f64) -> f64 {
+        let into = self.enter(slices, n);
+        self.input as f64 + into * self.ratio
+    }
+
+    /// The file frame that frame `n` of the table is. Asked in rising order.
+    fn file(&mut self, slices: &[Slice], n: f64) -> u64 {
+        let into = self.enter(slices, n);
+        self.from.saturating_add((into * self.ratio) as u64)
+    }
+}
+
+/// How fast a run goes along its table as a Fade cue moves its rate, and the cue's built-in
+/// fades, which lie on the file and so cannot be the mixer's (it does not know where in the file
+/// such a voice is).
+#[derive(Debug)]
+pub struct Gliding {
+    /// From the run's first frame.
+    pub line: RateLine,
+    pub fade_in: Fade,
+    pub fade_out: Fade,
+    /// As a voice's, in frames of the table.
+    pub envelope: FadeEnvelope,
+}
+
+/// Which frame of its table a run plays when.
+#[derive(Clone)]
+struct Pace {
+    device_rate: f64,
+    gliding: Option<Arc<Gliding>>,
+}
+
+impl Pace {
+    /// The table frame played frame `n` is on.
+    fn table(&self, n: i64) -> f64 {
+        match &self.gliding {
+            None => n as f64,
+            // Before the run's start (what its filters look back on) at the rate it starts at.
+            Some(g) if n < 0 => n as f64 * g.line.rate_at(0.0),
+            Some(g) => g.line.plan_at(n as f64 / self.device_rate) * self.device_rate,
+        }
+    }
+
+    /// File frames to each played one on played frame `n`, of a run at `rate`.
+    fn rate(&self, n: i64, rate: f64) -> f64 {
+        match &self.gliding {
+            None => rate,
+            Some(g) => g.line.rate_at(n as f64 / self.device_rate),
+        }
     }
 }
 
@@ -298,7 +356,10 @@ enum Engine {
 /// One unbroken run of a table at a speed (see the module).
 pub(crate) struct Feed {
     channels: usize,
+    pace: Pace,
     map: Map,
+    /// While the rate glides: where what is made lies in the file, for the built-in fades.
+    heard: Map,
     walk: Walk,
     engine: Engine,
     /// Input read and not used up, interleaved, its first frame being input frame `first`.
@@ -321,11 +382,16 @@ impl Feed {
         place: Place,
         skip: u64,
         speed: Speed,
+        gliding: Option<&Arc<Gliding>>,
         pipe: &Pipeline,
         device_rate: u32,
     ) -> Self {
         let channels = pipe.channels().max(1);
         let (map, from) = Map::new(slices, place, speed.rate(), pipe.total());
+        let pace = Pace {
+            device_rate: f64::from(device_rate),
+            gliding: gliding.cloned(),
+        };
         let (engine, first, made) = if speed.preserve_pitch() {
             let stretch = Box::new(Stretch::preset_default(
                 u32::try_from(channels).unwrap_or(1),
@@ -344,7 +410,8 @@ impl Feed {
             // Every frame given has the whole overlap of the stretcher's windows behind it.
             (engine, 0, -2 * after)
         } else {
-            let half = (CROSSINGS as f64 / cutoff(speed.rate())).ceil() as usize;
+            let fastest = gliding.map_or(speed.rate(), |g| g.line.fastest());
+            let half = half(fastest);
             let weights = Vec::with_capacity(2 * half);
             let engine = Engine::Resample { half, weights };
             (engine, -as_frame(half as u64), 0)
@@ -352,7 +419,9 @@ impl Feed {
         let from = as_frame(from);
         Feed {
             channels,
+            pace,
             map,
+            heard: map,
             walk: Walk {
                 rate: speed.rate(),
                 total: pipe.total(),
@@ -395,14 +464,44 @@ impl Feed {
     }
 
     /// The input frame the stretcher works on up to when it makes played frame `n`.
-    fn reach(map: &mut Map, slices: &[Slice], n: i64, before: i64, after: i64) -> i64 {
+    fn reach(
+        (map, pace): (&mut Map, &Pace),
+        slices: &[Slice],
+        n: i64,
+        before: i64,
+        after: i64,
+    ) -> i64 {
         let centre = n.saturating_add(after);
         let at = if centre < 0 {
-            centre as f64 * map.rate.min(1.0)
+            centre as f64 * pace.rate(0, map.rate).min(1.0)
         } else {
-            map.at(slices, centre)
+            map.at(slices, pace.table(centre))
         };
         (at.floor() as i64).saturating_add(before)
+    }
+
+    /// The cue's built-in fades on the frames just made, the first of them played frame `first`,
+    /// while the rate glides.
+    fn fade(&mut self, slices: &[Slice], first: i64) {
+        let Some(g) = &self.pace.gliding else { return };
+        if g.fade_in.frames == 0 && g.fade_out.frames == 0 {
+            return;
+        }
+        let (Some(top), Some(last)) = (slices.first(), slices.last()) else {
+            return;
+        };
+        let end = Some(last.start.saturating_add(last.frames));
+        let fades = (g.fade_in, g.fade_out, &g.envelope);
+        for (n, out) in (first..).zip(self.ready.chunks_exact_mut(self.channels)) {
+            if n < 0 {
+                continue;
+            }
+            let file = self.heard.file(slices, self.pace.table(n));
+            let gain = fades_at(fades, file, top.start, end);
+            for x in out {
+                *x *= gain;
+            }
+        }
     }
 
     /// One bounded step towards more ready frames: reads some input, or makes a hop from it.
@@ -423,7 +522,9 @@ impl Feed {
         let mut ahead = self.map;
         let need = match &self.engine {
             Engine::Resample { half, .. } => {
-                ahead.at(src.slices, end - 1).floor() as i64 + as_frame(*half as u64) + 1
+                ahead.at(src.slices, self.pace.table(end - 1)).floor() as i64
+                    + as_frame(*half as u64)
+                    + 1
             }
             Engine::Stretch {
                 before,
@@ -432,7 +533,7 @@ impl Feed {
                 ..
             } => {
                 let n = if lead.is_none() { end } else { self.made };
-                Self::reach(&mut ahead, src.slices, n, *before, *after)
+                Self::reach((&mut ahead, &self.pace), src.slices, n, *before, *after)
             }
         };
         let least = match &self.engine {
@@ -452,10 +553,11 @@ impl Feed {
             Engine::Resample { half, weights } => {
                 let half_i = as_frame(*half as u64);
                 for (n, out) in (self.made..end).zip(self.ready.chunks_exact_mut(ch)) {
-                    let at = self.map.at(src.slices, n);
-                    let from = at.floor() as i64 - half_i + 1;
-                    let cut = cutoff(self.map.rate);
-                    fill_weights(weights, 2 * *half, from as f64 - at, cut);
+                    let at = self.map.at(src.slices, self.pace.table(n));
+                    let rate = self.pace.rate(n, self.map.rate);
+                    let side = self::half(rate).min(*half);
+                    let from = at.floor() as i64 - as_frame(side as u64) + 1;
+                    fill_weights(weights, 2 * side, from as f64 - at, cutoff(rate));
                     let from = usize::try_from(from - self.first).unwrap_or(0) * ch;
                     let frames = self.input.get(from..).unwrap_or_default();
                     for (x, w) in frames.chunks_exact(ch).zip(weights.iter()) {
@@ -465,7 +567,7 @@ impl Feed {
                     }
                 }
                 let mut next = self.map;
-                let keep = next.at(src.slices, end).floor() as i64 - half_i;
+                let keep = next.at(src.slices, self.pace.table(end)).floor() as i64 - half_i;
                 let drop = usize::try_from(keep - self.first).unwrap_or(0) * ch;
                 let drop = drop.min(self.input.len());
                 self.input.drain(..drop);
@@ -484,7 +586,7 @@ impl Feed {
                     let turned = self.input.get(ch..(lead + 1) * ch).unwrap_or_default();
                     sought.extend(turned.chunks_exact(ch).rev().flatten());
                     sought.extend(self.input.iter().take(used));
-                    stretch.seek(&sought, self.map.rate.min(1.0));
+                    stretch.seek(&sought, self.pace.rate(0, self.map.rate).min(1.0));
                     self.ready.clear();
                 } else {
                     stretch.process(input, &mut self.ready);
@@ -495,8 +597,9 @@ impl Feed {
                 self.first = need;
             }
         }
-        // Not given: what comes before the run's first wanted frame.
         let made = as_frame(self.ready() as u64);
+        self.fade(src.slices, self.made - made);
+        // Not given: what comes before the run's first wanted frame.
         let early = (self.wanted - (self.made - made)).clamp(0, made);
         self.read = usize::try_from(early).unwrap_or(0) * ch;
         if self.ready() > 0 {
@@ -504,6 +607,11 @@ impl Feed {
         }
         Ok(())
     }
+}
+
+/// Frames of input each side of a played one the resampler's filter takes at `rate`.
+fn half(rate: f64) -> usize {
+    (CROSSINGS as f64 / cutoff(rate)).ceil() as usize
 }
 
 fn cutoff(rate: f64) -> f64 {

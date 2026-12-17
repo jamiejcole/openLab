@@ -77,6 +77,7 @@ pub use stream::{
     DEFAULT_STEP_FRAMES, DEFAULT_WORKERS, DiskStreamer, MAX_EXTRA_OPENERS, PreparedStream,
     StreamHandle, StreamRequest, StreamerConfig,
 };
+pub use varispeed::Gliding;
 
 pub use waveform::{
     BASE_FRAMES, Level, MAX_PARTIAL_BUCKETS, MAX_PARTIALS, MAX_RANGE_BUCKETS, MIN_PARTIAL_FRAMES,

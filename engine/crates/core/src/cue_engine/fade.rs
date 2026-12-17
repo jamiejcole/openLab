@@ -37,6 +37,7 @@ impl CueEngine {
             mode,
             geometry: picture,
             path,
+            rate,
             ..
         }) = ws.find_cue(cue).map(|c| &c.kind)
         else {
@@ -238,6 +239,50 @@ impl CueEngine {
                     gain,
                     from,
                     // In action time: a load to time starts the action `offset` samples in.
+                    lead: start.saturating_sub(at).saturating_add(offset),
+                    frames,
+                });
+            }
+            // Its rate, from the one it plays at to the Fade's, in either mode; a Group's Fade has
+            // none. No de-zipper: the binary glides it along the stream.
+            if rate.on
+                && c.id == target
+                && let Some(given) = &run.given
+                && let Some(own) = given.rate
+            {
+                let param = LevelParam::Rate;
+                let from = run.levels.get(&param).map_or(own, |l| l.value(start));
+                let gain = rate.to as f32;
+                moved = true;
+                cx.out.push(Action::Ramp {
+                    cue: c.id,
+                    run: run.run,
+                    at: start,
+                    param,
+                    gain,
+                    frames,
+                    curve: picture_curve.clone(),
+                });
+                run.levels.insert(
+                    param,
+                    Level {
+                        owner: Some((cue, seq)),
+                        cause: Some((cue, seq)),
+                        from,
+                        to: gain,
+                        start,
+                        frames,
+                        curve: picture_curve.clone(),
+                        turn: None,
+                        path: None,
+                    },
+                );
+                fade.ramps.push(FadeRamp {
+                    cue: c.id,
+                    seq: run.seq,
+                    param,
+                    gain,
+                    from,
                     lead: start.saturating_sub(at).saturating_add(offset),
                     frames,
                 });
@@ -495,7 +540,7 @@ impl CueEngine {
                 Voice::Started { first, .. } => first,
                 Voice::None | Voice::Loaded => 0,
             };
-            let picture = r.param.picture().is_some();
+            let picture = !r.param.is_gain();
             let curve = if picture {
                 &fade.picture_curve
             } else {

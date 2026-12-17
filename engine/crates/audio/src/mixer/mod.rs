@@ -9,6 +9,8 @@ mod faults;
 mod render;
 mod voice;
 
+pub(crate) use voice::fades_at;
+
 use std::collections::BinaryHeap;
 use std::fmt;
 use std::sync::Arc;

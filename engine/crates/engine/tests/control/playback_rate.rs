@@ -314,3 +314,191 @@ fn progress_counts_time_and_shows_the_files_place() {
     let ch = s.channel(0);
     assert!(frame(ch[ch.len() - 1]) > 3.0 * SEC as f64);
 }
+
+/// Cue `n`, a Fade of cue 1's rate to `to` over `seconds`.
+fn rate_fade(n: u128, to: f64, seconds: f64, stop: bool) -> Cue {
+    let kind = CueKind::Fade {
+        target: Some(id(1)),
+        duration: seconds,
+        curve: openlab_core::FadeCueCurve::like(FadeCurve::Linear),
+        levels: openlab_core::FadeLevels {
+            gangs: Box::default(),
+            input_db: Box::default(),
+            master_db: None,
+            output_db: vec![None],
+            crosspoints: vec![],
+        },
+        stop_target_when_done: stop,
+        mode: Default::default(),
+        geometry: Default::default(),
+        path: Default::default(),
+        patch_levels: Default::default(),
+        rate: Box::new(openlab_core::FadeRate { on: true, to }),
+        target_patch: None,
+        target_type: Default::default(),
+    };
+    cue(n, kind)
+}
+
+/// Frames of the ramp file played per sample around sample `at`.
+fn speed_at(ch: &[f32], at: usize) -> f64 {
+    (frame(ch[at + 40]) - frame(ch[at - 40])) / 80.0
+}
+
+/// Flow "Fade cues fade the rate": the sound speeds up smoothly from 1 to 2, with no step in
+/// the place or the speed, and holds there to the file's end, the cue ending with it.
+#[test]
+fn a_fade_takes_the_rate_up_smoothly_and_it_holds() {
+    let path = wav(&ramp(12 * RATE as usize));
+    let mut s = show(workspace(vec![
+        audio(1, &path, 0),
+        rate_fade(2, 2.0, 3.0, false),
+    ]));
+    let at = start(&mut s, 1) as usize;
+    s.run(SEC);
+    let fade = start(&mut s, 2) as usize;
+    s.run(9 * SEC);
+    let ch = s.channel(0);
+    // 1 s at 1, 3 s rising and 1.5 of them a second in the mean, then 6.5 s of file at 2.
+    let end = at + (1.0 * 8000.0 + 3.0 * 8000.0 + 6.5 * 4000.0) as usize;
+    let mut last = speed_at(&ch, at + 100);
+    for i in (at + 100..end - 1000).step_by(40) {
+        let v = speed_at(&ch, i);
+        assert!(v > last - 0.02 && v < last + 0.04, "at {i}: {last} to {v}");
+        last = v;
+    }
+    for (t, want) in [(0.0, 1.0), (1.5, 1.5), (3.2, 2.0), (6.0, 2.0)] {
+        let v = speed_at(&ch, fade + (t * 8000.0) as usize + 900);
+        assert!((v - want).abs() < 0.02, "{t} s in: {v}");
+    }
+    let over = ch.iter().rposition(|&v| v != 0.0).unwrap();
+    assert!(over.abs_diff(end) < 1200, "over at {over}, about {end}");
+    assert!((frame(ch[over - 40]) - 95_920.0).abs() < 80.0);
+    assert_eq!(state(&s, 1), CueState::Idle);
+    assert_eq!(s.stalls(), 0);
+}
+
+/// Likewise with the pitch kept: the note stays through the fade and after it. "Stop target
+/// when done" stops the cue at the fade's end.
+#[test]
+fn a_rate_fade_keeps_the_note_and_stops_its_target_when_done() {
+    let path = tone(12.0);
+    let mut s = show(workspace(vec![
+        rated(audio(1, &path, 0), 1.0, true),
+        rate_fade(2, 2.0, 2.0, false),
+        rate_fade(3, 0.5, 1.0, true),
+    ]));
+    start(&mut s, 1);
+    s.run(SEC);
+    let fade = start(&mut s, 2) as usize;
+    s.run(3 * SEC);
+    let stop = start(&mut s, 3) as usize;
+    s.run(2 * SEC);
+    let ch = s.channel(0);
+    for t in [0.5, 1.0, 1.5, 2.3] {
+        let from = fade + (t * 8000.0) as usize;
+        let note = hz(&ch[from..from + 2000]);
+        assert!((note - 440.0).abs() < 6.0, "{t} s in: {note}");
+    }
+    assert!(ch[stop..stop + 7900].iter().any(|v| v.abs() > 0.3));
+    assert!(ch[stop + 8200..].iter().all(|&v| v == 0.0), "stopped");
+    assert_eq!(state(&s, 1), CueState::Idle);
+    // The next GO plays at the cue's own rate.
+    let at = start(&mut s, 1) as usize;
+    s.run(SEC);
+    let ch = s.channel(0);
+    assert!((hz(&ch[at + 2000..at + 6000]) - 440.0).abs() < 2.0);
+}
+
+/// A loop while its rate fades wraps at its markers, and a Devamp leaves it at the end of its
+/// pass, then and once the fade is over.
+#[test]
+fn a_loop_is_left_at_the_end_of_its_pass_while_its_rate_fades_and_after() {
+    let path = wav(&ramp(3 * RATE as usize));
+    let looped = with_counts(
+        audio(1, &path, 0),
+        &[
+            (1.0, openlab_core::PlayCount::Endless),
+            (2.0, openlab_core::PlayCount::Endless),
+        ],
+        openlab_core::PlayCount::ONCE,
+    );
+    let devamp = cue(
+        3,
+        CueKind::Devamp {
+            target: Some(id(1)),
+            start_next_cue: false,
+            stop_target_when_slice_ends: false,
+            devamp_mode: DevampMode::CurrentSlice,
+        },
+    );
+    let mut s = show(workspace(vec![
+        looped,
+        rate_fade(2, 2.0, 2.0, false),
+        devamp,
+    ]));
+    let at = start(&mut s, 1) as usize;
+    s.run(SEC / 2);
+    start(&mut s, 2);
+    s.run(SEC * 3 / 2);
+    start(&mut s, 3);
+    s.run(3 * SEC);
+    start(&mut s, 3);
+    s.run(3 * SEC);
+    let ch = s.channel(0);
+    let over = ch.iter().rposition(|&v| v != 0.0).unwrap();
+    // Each jump back of the place, from the end of a loop to its start, in slices; seen over 160
+    // samples, as the resampler smears the jump itself.
+    let place = |i: usize| frame(ch[i]) / 8000.0;
+    let mut jumps = Vec::new();
+    let mut i = at + 160;
+    while i < over {
+        if place(i) < place(i - 160) - 0.5 {
+            let (from, to) = (place(i - 160), place(i + 80));
+            let end = from.ceil();
+            assert!(end - from < 0.05 && to - (end - 1.0) < 0.05, "{from} {to}");
+            jumps.push(end as u32);
+            i += 160;
+        }
+        i += 1;
+    }
+    // Slice 0 ends twice before the first Devamp, 2 s in, which leaves it at its next end; slice
+    // 1 ends every half second and is left likewise.
+    assert_eq!(jumps, [1, 1, 2, 2, 2, 2, 2]);
+    assert!((frame(ch[over - 40]) - 23_920.0).abs() < 80.0, "to the end");
+    assert_eq!(state(&s, 1), CueState::Idle);
+}
+
+/// Paused while its rate fades, the cue goes on from where it was, at the rate the fade has
+/// come to; a click in its waveform moves it on at that rate.
+#[test]
+fn a_pause_and_a_seek_while_the_rate_fades_go_on_at_its_rate() {
+    let path = wav(&ramp(20 * RATE as usize));
+    let mut s = show(workspace(vec![
+        audio(1, &path, 0),
+        rate_fade(2, 3.0, 2.0, false),
+    ]));
+    start(&mut s, 1);
+    s.run(SEC / 2);
+    start(&mut s, 2);
+    s.run(SEC);
+    s.transport(TransportAction::Pause { cue: id(1) });
+    s.run(SEC);
+    let held = s.channel(0);
+    let at = held.iter().rposition(|&v| v != 0.0).unwrap();
+    s.transport(TransportAction::Resume { cue: id(1) });
+    s.run(SEC);
+    let ch = s.channel(0);
+    let on = held.len() + ch[held.len()..].iter().position(|&v| v != 0.0).unwrap();
+    assert!((frame(ch[on + 300]) - frame(ch[at - 200])).abs() < 1500.0);
+    assert!((speed_at(&ch, ch.len() - 100) - 3.0).abs() < 0.02);
+    s.transport(TransportAction::Seek {
+        cue: id(1),
+        position: 10.0,
+    });
+    s.run(SEC);
+    let ch = s.channel(0);
+    let v = speed_at(&ch, ch.len() - 100);
+    assert!((v - 3.0).abs() < 0.02, "{v}");
+    assert!(frame(ch[ch.len() - 1]) > 95_000.0);
+}

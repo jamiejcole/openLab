@@ -194,6 +194,9 @@ pub(super) fn replan_to(
         planned: Some(Box::new(edited)),
         edited: true,
         seam,
+        speed: o.speed,
+        line: None,
+        leaves: None,
     })
 }
 
@@ -259,6 +262,9 @@ fn replan_rest(r: &VoiceRec, env: &Env<'_>) -> Option<MovePlan> {
         planned: Some(Box::new(edited)),
         edited: true,
         seam,
+        speed: r.speed,
+        line: r.line.clone(),
+        leaves: None,
     })
 }
 
@@ -328,9 +334,7 @@ pub(super) fn clear_of_seams(
     else {
         return swap;
     };
-    let to_end = (o.scale)
-        .master(point.saturating_add(left))
-        .saturating_sub(o.scale.master(point));
+    let to_end = o.between(point, point.saturating_add(left));
     if to_end <= crossfade {
         swap.saturating_add(to_end)
     } else {
@@ -339,9 +343,11 @@ pub(super) fn clear_of_seams(
 }
 
 /// The plan of a move of voice `o` on sample `swap`: its cue's edited plan when there is one
-/// to follow ([`replan_plan`]), else what `o` still has to play ([`move_plan`]).
+/// to follow ([`replan_plan`]), else what `o` still has to play ([`move_plan`]); at the rate a
+/// Fade cue has its run at by then.
 pub(super) fn plan_move(o: &VoiceRec, swap: SampleTime, env: &Env<'_>) -> Option<MovePlan> {
-    replan_plan(o, swap, env).or_else(|| move_plan(o, swap))
+    let plan = replan_plan(o, swap, env).or_else(|| move_plan(o, swap))?;
+    Some(plan.at_its_rate(o, swap))
 }
 
 impl Voices {

@@ -1176,6 +1176,15 @@ impl CueKind {
         }
     }
 
+    /// How fast its file plays: an Audio or Video cue's rate.
+    pub fn playback_rate(&self) -> Option<f64> {
+        match self {
+            Self::Audio { rate, .. } => Some(*rate),
+            Self::Video { timing, .. } => Some(timing.rate),
+            _ => None,
+        }
+    }
+
     /// [`Self::levels`], to change.
     pub fn levels_mut(&mut self) -> Option<&mut CueLevels> {
         match self {

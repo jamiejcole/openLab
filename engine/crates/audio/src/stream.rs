@@ -25,13 +25,13 @@ use rtrb::{Consumer, Producer, RingBuffer};
 
 use crate::decode::{Media, MediaError, MediaInfo, MediaWarning, Seeking, contain, open_source};
 use crate::mixer::{VoiceId, VoiceStart};
-use crate::plan::{Exit, MAX_SLICES, Plays, Slice, StreamLink};
+use crate::plan::{Exit, MAX_SLICES, Plays, Slice, StreamLink, total_frames};
 
 /// Bytes per sample in the ring, the loop caches and the exit buffers.
 const SAMPLE_BYTES: usize = std::mem::size_of::<f32>();
 use crate::resample::Pipeline;
 use crate::speed::Speed;
-use crate::varispeed::{Feed, Source, blend_frames};
+use crate::varispeed::{Feed, Gliding, Source, blend_frames};
 
 pub const DEFAULT_WORKERS: usize = 2;
 /// Opener threads. Opens on a hung volume each hold one until the volume answers, but one
@@ -175,6 +175,26 @@ impl PreparedStream {
         v.slices = self.slices;
         v.link = Some(self.link);
         (v, self.handle)
+    }
+}
+
+/// Longer than any show: what a run that loops until something stops it plays.
+const FOR_EVER: u64 = 1 << 50;
+
+/// The frames a run along `table` by `gliding` plays, as one slice: up to the first one past the
+/// table's end.
+fn glided(table: &[Slice], gliding: &Gliding, device_rate: u32) -> Slice {
+    let rate = f64::from(device_rate);
+    let frames = total_frames(table).map_or(FOR_EVER, |total| {
+        // A hair less, so that rounding never gives the frame at the end itself.
+        let end = gliding.line.clock_at(total as f64 / rate) * rate;
+        ((end - 1e-6).ceil().max(1.0) as u64).min(FOR_EVER)
+    });
+    Slice {
+        index: 0,
+        start: 0,
+        frames,
+        plays: Plays::Times(1),
     }
 }
 
@@ -549,6 +569,32 @@ impl DiskStreamer {
         req: StreamRequest,
         device_rate: u32,
     ) -> Result<PreparedStream, MediaError> {
+        self.prepare_as(req, None, device_rate)
+    }
+
+    /// [`Self::prepare_at`] for a voice whose rate moves while it plays (a Fade cue of it):
+    /// `req.speed` has the rate 1 (it says whether the pitch is kept) and `req.slices` are
+    /// frames of the file, which `gliding` goes along. The voice and the stream's own table
+    /// then count the frames played as one slice played once, so nothing of the table (loops,
+    /// devamps, its fades) is the mixer's: to play anything else the voice is replaced.
+    pub fn prepare_gliding(
+        &mut self,
+        req: StreamRequest,
+        gliding: Gliding,
+        device_rate: u32,
+    ) -> Result<PreparedStream, MediaError> {
+        if !req.speed.is_one() {
+            return Err(MediaError::BadSlices);
+        }
+        self.prepare_as(req, Some(Arc::new(gliding)), device_rate)
+    }
+
+    fn prepare_as(
+        &mut self,
+        req: StreamRequest,
+        gliding: Option<Arc<Gliding>>,
+        device_rate: u32,
+    ) -> Result<PreparedStream, MediaError> {
         if device_rate == 0 {
             return Err(MediaError::Worker);
         }
@@ -558,7 +604,7 @@ impl DiskStreamer {
             .ok_or(MediaError::Worker)?;
         self.next = self.next.wrapping_add(1);
         let wake = worker.tx.clone();
-        let (task, prepared) = self.task_at(req, device_rate, wake)?;
+        let (task, prepared) = self.task_at(req, gliding, device_rate, wake)?;
         worker
             .tx
             .send(Msg::Add(task))
@@ -573,13 +619,14 @@ impl DiskStreamer {
         req: StreamRequest,
         wake: Sender<Msg>,
     ) -> Result<(Box<Task>, PreparedStream), MediaError> {
-        self.task_at(req, self.config.device_rate, wake)
+        self.task_at(req, None, self.config.device_rate, wake)
     }
 
     /// The task a worker runs for `req` at `device_rate`, and the stream it fills.
     fn task_at(
         &self,
         req: StreamRequest,
+        gliding: Option<Arc<Gliding>>,
         device_rate: u32,
         wake: Sender<Msg>,
     ) -> Result<(Box<Task>, PreparedStream), MediaError> {
@@ -597,6 +644,10 @@ impl DiskStreamer {
         if slices.is_empty() || slices.len() > MAX_SLICES || !slices.iter().all(fits) {
             return Err(MediaError::BadSlices);
         }
+        let (slices, gliding) = match gliding {
+            None => (slices, None),
+            Some(g) => (vec![glided(&slices, &g, device_rate)], Some((g, slices))),
+        };
         let max = self.config.max_streams;
         self.open
             .try_update(Ordering::AcqRel, Ordering::Acquire, |n| {
@@ -650,6 +701,7 @@ impl DiskStreamer {
             info,
             device_rate,
             speed,
+            gliding,
             blend,
             feed: None,
             tails: Vec::new(),
@@ -1145,6 +1197,9 @@ struct Task {
     info: MediaInfo,
     device_rate: u32,
     speed: Speed,
+    /// Its rate moves as it plays: how, and the table it goes along (`slices` is then the one
+    /// slice of [`glided`]).
+    gliding: Option<(Arc<Gliding>, Vec<Slice>)>,
     /// Frames over which two runs at `speed` are crossfaded where they meet.
     blend: usize,
     /// At a speed other than 1: the run the ring is written from, going on from the cursor.
@@ -1278,6 +1333,7 @@ impl Task {
         if self.cache.as_ref().is_some_and(|c| c.complete) {
             return self.write_cached(s);
         }
+        let direct = self.direct();
         let Some(pipe) = self.pipe.as_mut() else {
             return Err(MediaError::Worker);
         };
@@ -1294,7 +1350,7 @@ impl Task {
         if n == 0 || (free < worthwhile && n == free) {
             return self.idle();
         }
-        if self.speed.is_one() {
+        if direct {
             let at = s.start + self.off;
             if pipe.position() != at {
                 pipe.seek(at)?;
@@ -1323,13 +1379,18 @@ impl Task {
             .write_chunk_uninit(n * ch)
             .map_err(|_| MediaError::Worker)?;
         chunk.fill_from_iter(buf.iter().copied());
-        if self.speed.is_one() {
+        if direct {
             self.record(s, ch, n);
         }
         self.written += n as u64;
         self.advance_cursor(s, n as u64);
         self.after_write();
         Ok(Progress::Worked)
+    }
+
+    /// The ring is written from the decoder as it is: neither stretched nor resampled by rate.
+    fn direct(&self) -> bool {
+        self.speed.is_one() && self.gliding.is_none()
     }
 
     /// Passes on damage the decoder met since the last call.
@@ -1351,15 +1412,23 @@ impl Task {
     /// `n` of its frames into `scratch`; 0 while it has none yet.
     fn read_feed(&mut self, n: usize, ch: usize) -> Result<usize, MediaError> {
         let pipe = self.pipe.as_mut().ok_or(MediaError::Worker)?;
+        let (gliding, slices) = match &self.gliding {
+            None => (None, &self.slices),
+            Some((g, table)) => (Some(g), table),
+        };
         let feed = self.feed.get_or_insert_with(|| {
-            let place = (self.entry, self.play, self.off);
-            let (slices, rate) = (&self.slices, self.device_rate);
-            Box::new(Feed::new(slices, place, 0, self.speed, pipe, rate))
+            // A gliding run is never left and taken up again: it is written from its start.
+            let place = match gliding {
+                None => (self.entry, self.play, self.off),
+                Some(_) => (0, 0, 0),
+            };
+            let rate = self.device_rate;
+            Box::new(Feed::new(slices, place, 0, self.speed, gliding, pipe, rate))
         });
         let held = feed.cache_bytes();
         feed.step(&mut Source {
             pipe,
-            slices: &self.slices,
+            slices,
             step_frames: self.step_frames,
             budget: &self.budget,
             cache_cap: self.cache_cap,
@@ -1424,8 +1493,9 @@ impl Task {
             return false;
         };
         let grows = frames > cur.frames;
-        let inside = cur.start.saturating_add(frames)
-            <= self.info.frames_at_speed(self.device_rate, self.speed);
+        let inside = self.gliding.is_some()
+            || cur.start.saturating_add(frames)
+                <= self.info.frames_at_speed(self.device_rate, self.speed);
         if (frames != cur.frames && cur.plays != Plays::Times(1))
             || (grows && (k + 1 != len || self.sealed))
             || !inside
@@ -1689,7 +1759,7 @@ impl Task {
         };
         let (slices, rate) = (&self.slices, self.device_rate);
         let place = (target, 0, 0);
-        let feed = Feed::new(slices, place, e as u64, self.speed, pipe, rate);
+        let feed = Feed::new(slices, place, e as u64, self.speed, None, pipe, rate);
         self.feed = Some(Box::new(feed));
         if e > 0 {
             let tail = self.tails.iter().find(|(t, _)| *t == target);
@@ -2013,7 +2083,7 @@ impl Task {
         let mut feed = wip.feed.take().unwrap_or_else(|| {
             let place = (wip.target, 0, 0);
             let (slices, rate) = (&self.slices, self.device_rate);
-            Box::new(Feed::new(slices, place, 0, self.speed, pipe, rate))
+            Box::new(Feed::new(slices, place, 0, self.speed, None, pipe, rate))
         });
         feed.step(&mut Source {
             pipe,

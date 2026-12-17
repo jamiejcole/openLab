@@ -447,10 +447,12 @@ impl CueEngine {
         if let Some(Slot::Active(run)) = self.slots.get_mut(&cue)
             && run.run == run_id
             && let Some(d) = run.devamp.as_mut()
-            && d.at.is_none()
         {
-            d.at = Some(at);
-            self.move_held(cue, cx);
+            // Told again when the cue's rate has changed since: the same place in the file is
+            // another sample then.
+            if d.at.replace(at).is_none() {
+                self.move_held(cue, cx);
+            }
         }
     }
 

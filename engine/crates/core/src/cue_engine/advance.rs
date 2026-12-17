@@ -242,6 +242,7 @@ impl CueEngine {
                     run.given = Some(run::Given {
                         model: levels.clone(),
                         played: level::played(levels),
+                        rate: model.kind.playback_rate().map(|r| r as f32),
                     });
                 }
             }

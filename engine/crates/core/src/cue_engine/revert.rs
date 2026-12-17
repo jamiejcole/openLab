@@ -74,10 +74,10 @@ impl CueEngine {
                 continue;
             };
             let now = level.value(at);
-            let picture = param.picture().is_some();
-            // A picture has no volume limit and no de-zipper; a gain comes back within the limits
+            let gain = param.is_gain();
+            // A picture or a rate has no volume limit and no de-zipper; a gain comes back within the limits
             // in force now, as an edit, never in one step.
-            let (to, frames) = if picture {
+            let (to, frames) = if !gain {
                 (from, 0)
             } else {
                 (
@@ -85,7 +85,7 @@ impl CueEngine {
                     if at <= first { 0 } else { edit },
                 )
             };
-            let (heard_frames, heard_curve) = if picture {
+            let (heard_frames, heard_curve) = if !gain {
                 (frames, RampCurve::LINEAR)
             } else {
                 level::heard(at, frames, &RampCurve::LINEAR, first, rate)

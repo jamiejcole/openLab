@@ -1694,6 +1694,7 @@ impl DocCx<'_> {
             paused,
             planned: None,
             speed,
+            line: None,
             hand_over: None,
         };
         self.sound_seek(cue, (run, from), at, to, fx);
@@ -2831,6 +2832,7 @@ impl DocCx<'_> {
                     paused,
                     planned: Some(edited),
                     speed,
+                    line: None,
                     hand_over: Some(limit),
                 };
                 self.sound_seek(cue, (run, run), swap, to, fx);
@@ -2892,6 +2894,7 @@ impl DocCx<'_> {
                 paused,
                 planned: Some(edited),
                 speed,
+                line: None,
                 hand_over: None,
             };
             self.sound_seek(cue, (run, run), swap, to, fx);

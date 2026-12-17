@@ -21,10 +21,11 @@ use std::time::Duration;
 use common::media::*;
 use common::*;
 use openlab_audio::{
-    CommandKind, DiskStreamer, Event, Media, MixerController, OfflineRenderer, Plays, Preloaded,
-    Seeking, Slice, Speed, StreamHandle, StreamRequest, StreamerConfig, VoiceId, plan, preload,
-    total_frames,
+    CommandKind, Curve, DiskStreamer, Event, Fade, FadeEnvelope, Gliding, Media, MixerController,
+    OfflineRenderer, Plays, Preloaded, Seeking, Slice, Speed, StreamHandle, StreamRequest,
+    StreamerConfig, VoiceId, plan, preload, total_frames,
 };
+use openlab_core::RateLine;
 
 const SR: u32 = 48_000;
 const BLOCK: usize = 256;
@@ -52,20 +53,38 @@ impl Play {
         slices: Vec<Slice>,
         tune: impl FnOnce(&mut StreamerConfig),
     ) -> Self {
+        Self::of(pre, speed, slices, None, tune)
+    }
+
+    /// `slices` along a rate that moves.
+    fn gliding(pre: &Arc<Preloaded>, keep: bool, slices: Vec<Slice>, gliding: Gliding) -> Self {
+        Self::of(pre, Speed::new(1.0, keep), slices, Some(gliding), |_| {})
+    }
+
+    fn of(
+        pre: &Arc<Preloaded>,
+        speed: Speed,
+        slices: Vec<Slice>,
+        gliding: Option<Gliding>,
+        tune: impl FnOnce(&mut StreamerConfig),
+    ) -> Self {
         let mut cfg = StreamerConfig::new(SR);
         tune(&mut cfg);
         cfg.buffer_ms = 4_000;
         let mut d = DiskStreamer::new(cfg).unwrap();
         let (mut ctl, r) = setup(config(1));
-        let p = d
-            .prepare(StreamRequest {
-                media: Media::Preloaded(pre.clone()),
-                info: pre.info(),
-                seeking: Seeking::Direct,
-                speed,
-                slices,
-            })
-            .unwrap();
+        let req = StreamRequest {
+            media: Media::Preloaded(pre.clone()),
+            info: pre.info(),
+            seeking: Seeking::Direct,
+            speed,
+            slices,
+        };
+        let p = match gliding {
+            None => d.prepare(req),
+            Some(g) => d.prepare_gliding(req, g, SR),
+        };
+        let p = p.unwrap();
         assert!(p.handle.wait_primed(FAILSAFE).unwrap());
         let (mut v, h) = p.into_voice(ID, ctl.cue_outputs());
         v.set_crosspoint(0, 0, 1.0);
@@ -313,4 +332,78 @@ fn the_ends_of_the_range_play_to_the_files_end() {
             assert!(rms(&out) > least, "{}", rms(&out));
         }
     }
+}
+
+/// A rate that goes from 1 to 2 over a second and stays there.
+fn up() -> RateLine {
+    RateLine::ramp(1.0, |share| 1.0 + share)
+}
+
+fn unfaded(line: RateLine) -> Gliding {
+    Gliding {
+        line,
+        fade_in: Fade::NONE,
+        fade_out: Fade::NONE,
+        envelope: FadeEnvelope::default(),
+    }
+}
+
+/// "Fade cues fade the rate": the sound speeds up along the line and holds, each frame the file's
+/// at the place the line has reached, and it ends where the file does; with the pitch kept the
+/// note stays.
+#[test]
+fn a_gliding_rate_takes_the_sound_along_its_line() {
+    let pre = tone_of(144_000);
+    // 3 s of file: 1.5 s of it in the second the rate rises, the rest at 2.
+    let len = 48_000 + 36_000;
+    let (line, speed) = (up(), Speed::new(1.0, false));
+    let mut p = Play::gliding(&pre, false, whole(&pre, speed), unfaded(line.clone()));
+    let out = p.render(len + 1_000);
+    let ends = events(&mut p.ctl);
+    let ends = ends.iter().find_map(|e| match e {
+        Event::VoiceFinished { at, .. } => Some(*at),
+        _ => None,
+    });
+    assert_eq!(ends, Some(len as u64));
+    let want = |n: usize| {
+        let file = line.plan_at(n as f64 / f64::from(SR));
+        (0.5 * (std::f64::consts::TAU * 440.0 * file).sin()) as f32
+    };
+    let worst = (64..len - 64)
+        .map(|n| (out[n] - want(n)).abs())
+        .fold(0.0, f32::max);
+    assert!(worst < 2e-3, "{worst}");
+
+    let mut p = Play::gliding(&pre, true, whole(&pre, speed), unfaded(up()));
+    let out = p.render(len);
+    for part in [12_000..24_000, 36_000..48_000, 60_000..80_000] {
+        assert_near(frequency(&out[part], SR), 440.0, 4.0, "the note");
+    }
+    let worst = bend(&out[100..len - 100]);
+    assert!(worst < 6.0 * SMOOTH, "{worst}");
+}
+
+/// Loops wrap without a seam as the rate glides, and the built-in fades stay on the file frames
+/// they were on: the fade-out of the last second of the file falls twice as fast at 2.
+#[test]
+fn a_gliding_rate_plays_the_tables_loops_and_fades() {
+    let pre = tone_of(96_000);
+    // Two plays of the first second (whole periods), then the last.
+    let plays = [Plays::Times(2), Plays::Times(1)];
+    let slices = plan(0..96_000, &[48_000], &plays, 0).unwrap();
+    let mut g = unfaded(up());
+    g.fade_out = Fade::new(48_000, Curve::Linear);
+    let len = 84_000;
+    let out = Play::gliding(&pre, false, slices, g).render(len);
+    let worst = bend(&out[100..len - 100]);
+    assert!(worst < 20.0 * SMOOTH, "{worst}");
+    // The last second of the file takes the last half second.
+    assert_near(
+        rms(&out[50_000..59_000]),
+        0.3536,
+        0.01,
+        "before the fade-out",
+    );
+    assert_near(rms(&out[71_500..72_500]), 0.1768, 0.01, "half way down");
+    assert!(rms(&out[len - 400..]) < 0.01);
 }

@@ -30,8 +30,8 @@ use openlab_audio::{
 };
 use openlab_core::{
     Action, AudioDomain, BrokenReason, Cue, CueEngine, CueId, CueKind, CueLevels, CurveType,
-    FadeCurve, FadeSpec, Input, LevelParam, PatchId, RampCurve, RampShape, RunId, SampleTime,
-    ShapeEval, StopFade, Workspace, db_to_gain, seconds_to_samples,
+    FadeCurve, FadeSpec, Input, LevelParam, PatchId, RampCurve, RampShape, RateLine, RunId,
+    SampleTime, ShapeEval, StopFade, Workspace, db_to_gain, seconds_to_samples,
 };
 
 use super::media::{self, MediaCatalog, Probe};
@@ -143,7 +143,7 @@ enum Phase {
     /// Not in the mixer yet. `prepared` is `None` while the file's probe has not answered;
     /// `start` is set once the engine has started it; `paused` holds it.
     Waiting {
-        prepared: Option<Ready>,
+        prepared: Option<Box<Ready>>,
         start: Option<SampleTime>,
         paused: bool,
         queue: Vec<(SampleTime, Queued)>,
@@ -289,6 +289,18 @@ pub struct VoiceRec {
     /// The speed it plays its file at, once it started or took over from a voice: an edit of
     /// its cue's rate is for the cue's next start.
     speed: Option<Speed>,
+    /// The rate a Fade cue has moved its run to, or moves it to (see `rate.rs`).
+    wish: Option<rate::Wish>,
+    /// It glides: the rate it plays its table at (then in frames of the file) along the frames
+    /// it plays.
+    line: Option<Arc<RateLine>>,
+    /// It glides and its table or its cuts changed since its stream was made: it is replaced.
+    redo: bool,
+    /// Following its run's rate was given up for good: it plays on as it is.
+    rate_given_up: bool,
+    /// Taking over from a voice with a devamp answered: frames of its table to where it leaves
+    /// that loop, told again as it starts (at another rate that is another sample).
+    leaves: Option<u64>,
     /// The time and loops its table was planned from (`None`: not known, a table handed on
     /// from elsewhere without them), for an end time edited while it plays.
     planned: Option<Box<Planned>>,
@@ -381,6 +393,9 @@ struct Reads {
     kept: Option<Box<Planned>>,
     /// The speed its run plays at.
     speed: Option<Speed>,
+    /// Gliding: its rate along the frames it plays, and the fades its stream then makes.
+    line: Option<Arc<RateLine>>,
+    fades: Option<Fades>,
 }
 
 /// Where a voice's stream starts.
@@ -417,6 +432,9 @@ pub enum SeekTo {
         planned: Option<Planned>,
         /// The speed that plan plays at.
         speed: Speed,
+        /// It plays at a rate that moves, this one from the voice's start (`table` is then in
+        /// frames of the file, `speed`'s rate 1).
+        line: Option<Arc<RateLine>>,
         hand_over: Option<SampleTime>,
     },
 }
@@ -440,6 +458,11 @@ struct MovePlan {
     edited: bool,
     /// The new plan starts on a seam of its own at the swap (see [`VoiceRec::hard_swap`]).
     seam: bool,
+    /// The speed the table plays at, gliding along `line` if given.
+    speed: Option<Speed>,
+    line: Option<Arc<RateLine>>,
+    /// See [`VoiceRec::leaves`].
+    leaves: Option<u64>,
 }
 
 /// Plans the move of voice `o` to another device on sample `swap` from its own state there:
@@ -461,6 +484,9 @@ fn move_plan(o: &VoiceRec, swap: SampleTime) -> Option<MovePlan> {
         planned: o.planned.clone(),
         edited: false,
         seam: false,
+        speed: o.speed,
+        line: None,
+        leaves: None,
     })
 }
 
@@ -475,6 +501,9 @@ impl VoiceRec {
         self.carried_drift = plan.carried_drift;
         self.carried_slip = plan.carried_slip;
         self.planned = plan.planned;
+        self.fades = rate::fades_at(self.fades.take(), self.speed, plan.speed);
+        (self.speed, self.line) = (plan.speed, plan.line);
+        self.leaves = plan.leaves;
         // An edited plan: a length told for the run before (a device move's, the old voice's
         // after a devamp) is not this plan's. The voice tells its own as it starts.
         if plan.edited && !self.preview {
@@ -492,10 +521,8 @@ impl VoiceRec {
     /// Everything compared with its table (its devamp cuts, a move's plan, the file position,
     /// the rest after a loop) is counted so, or a move would replay (or skip) the difference.
     fn table_point(&self, played: u64) -> u64 {
-        let heard = i128::from(played) + i128::from(self.drift) - i128::from(self.late)
-            + i128::from(self.slipped);
-        self.scale
-            .local(u64::try_from(heard.max(0)).unwrap_or(u64::MAX))
+        let local = self.scale.local_rate();
+        rate::reached(self.line.as_deref(), self.heard(played), local)
     }
 }
 
@@ -503,6 +530,8 @@ impl VoiceRec {
 struct Ready {
     /// Its frames and slice table are at `rate`.
     stream: PreparedStream,
+    /// The slice table it plays (a gliding one's stream has one slice of the frames played).
+    table: Vec<Slice>,
     /// Frames its table plays, in master frames (`None`: it loops until devamped).
     total: Option<u64>,
     /// Its device's frames against the master clock's (`local`: the rate it was made for).
@@ -579,7 +608,7 @@ fn reopen(media: &Media) -> Option<Media> {
 
 /// A stream made for a voice.
 struct Made {
-    ready: Ready,
+    ready: Box<Ready>,
     /// The elapsed time it shows at its start (see [`VoiceRec::shown`]).
     shown: u64,
 }
@@ -618,6 +647,8 @@ impl VoiceRec {
             own: self.source.clone(),
             kept: self.planned.clone().filter(|_| self.keeps_plan),
             speed: self.speed,
+            line: self.line.clone(),
+            fades: self.fades.as_deref().copied(),
         }
     }
 
@@ -655,7 +686,7 @@ impl VoiceRec {
 
 /// A prepared stream kept ready for a cue near the playhead.
 struct Prime {
-    ready: Ready,
+    ready: Box<Ready>,
     sig: Sig,
 }
 
@@ -834,6 +865,7 @@ mod end_time;
 mod events;
 mod priming;
 mod queries;
+mod rate;
 mod replan;
 
 pub(super) use end_time::{Planned, new_end};
@@ -879,9 +911,7 @@ impl VoiceRec {
             let left = self.table_point(played);
             let rest = rest_after_loop(&self.table, left)?;
             // Counted as one stretch from the voice's start, so the rounding never adds up.
-            self.scale
-                .master(left.saturating_add(rest))
-                .saturating_sub(self.scale.master(left))
+            self.between(left, left.saturating_add(rest))
         };
         Some(
             self.offset
@@ -1124,6 +1154,11 @@ fn rec(cue: CueId, run: RunId, preview: bool) -> VoiceRec {
         carried_slip: 0,
         scale: Scale::new(1, 1),
         speed: None,
+        wish: None,
+        line: None,
+        redo: false,
+        rate_given_up: false,
+        leaves: None,
         planned: None,
         hard_swap: false,
         hands_over: false,
@@ -1337,7 +1372,8 @@ pub fn to_curve(c: FadeCurve) -> Curve {
     }
 }
 
-/// The mixer gain `p` names; `None` for a picture's value (VID-05), which no voice has.
+/// The mixer gain `p` names; `None` for a picture's value (VID-05), which no voice has, and for
+/// the rate, which is its stream's.
 fn target(p: LevelParam) -> Option<GainTarget> {
     let clamp = |n: u32| u16::try_from(n).unwrap_or(u16::MAX);
     Some(match p {
@@ -1350,7 +1386,7 @@ fn target(p: LevelParam) -> Option<GainTarget> {
         LevelParam::Input(i) => GainTarget::Input(clamp(i)),
         LevelParam::Trim => GainTarget::Trim,
         LevelParam::OutputTrim(o) => GainTarget::CueOutputTrim(clamp(o)),
-        LevelParam::Picture(_) => return None,
+        LevelParam::Picture(_) | LevelParam::Rate => return None,
     })
 }
 
@@ -1589,7 +1625,7 @@ impl Fades {
 /// The mixer start of `cue`'s voice `id` on `prepared`, routed and levelled as the model says
 /// now, with `fades` (the fade-in as far along at its table's first file frame, `first` master
 /// frames, as that is past the fade-in's start) and the `crossfade` it takes over on
-/// (`Fade::NONE` for a start).
+/// (`Fade::NONE` for a start). `gliding`: its stream glides and has made the fades.
 fn voice_start(
     muted: bool,
     env: &Env<'_>,
@@ -1597,7 +1633,7 @@ fn voice_start(
     prepared: PreparedStream,
     id: VoiceId,
     fades: &Fades,
-    (first, crossfade): (u64, Fade),
+    (first, crossfade, gliding): (u64, Fade, bool),
 ) -> Option<(Box<VoiceStart>, StreamHandle)> {
     let c = env.ws.find_cue(cue)?;
     let (patch, levels, _, _) = sound_of(&c.kind)?;
@@ -1649,13 +1685,17 @@ fn voice_start(
         .take(env.cue_outputs.max(1))
         .map(|db| db_to_gain(*db))
         .collect();
+    // A gliding voice's stream has made them: the mixer does not know where in the file it is.
+    vs.crossfade = crossfade;
+    if gliding {
+        return Some((Box::new(vs), handle));
+    }
     vs.fade_in = fades.fade_in;
     vs.fade_out = fades.fade_out;
     vs.envelope = FadeEnvelope {
         in_before: first.saturating_sub(fades.in_from),
         ..fades.envelope
     };
-    vs.crossfade = crossfade;
     Some((Box::new(vs), handle))
 }
 

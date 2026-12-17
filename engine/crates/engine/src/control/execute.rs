@@ -107,7 +107,8 @@ impl DocCx<'_> {
         }
     }
 
-    /// Swaps in the seeks whose streams are ready (each tick; see `Voices::start_seeks`).
+    /// Swaps in the seeks whose streams are ready, and has the voices a Fade cue moves the rate
+    /// of follow it (each tick; see `Voices::start_seeks` and `Voices::follow_rates`).
     pub(super) fn start_seeks(&mut self, now: SampleTime, fx: &mut Effects) {
         let floor = self.stop_floor();
         let mut env = Env {
@@ -125,6 +126,9 @@ impl DocCx<'_> {
             floor,
         };
         self.doc.voices.start_seeks(&mut env, fx);
+        let engine = self.doc.model.engine();
+        let runs = |cue, run| engine.runs_action(cue, run);
+        self.doc.voices.follow_rates(&runs, &env, fx);
     }
 
     pub(super) fn deliver_deferred(&mut self, now: SampleTime) {

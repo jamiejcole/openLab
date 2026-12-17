@@ -151,6 +151,7 @@ impl Voices {
             edited
                 .and_then(|(p, master)| replan::replan_to(o, p.clone(), master, swap))
                 .or_else(|| move_plan(o, swap))
+                .map(|p| p.at_its_rate(o, swap))
         });
         // The run's length as `voice` now plays it, in the core's count (the moved run goes on
         // with it), so the end and an auto-follow keep their sample; none while what follows

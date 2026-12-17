@@ -67,6 +67,10 @@ impl Voices {
                 ref curve,
                 ..
             } => {
+                if param == LevelParam::Rate {
+                    let to = (at, f64::from(gain), frames, curve);
+                    return self.fade_rate(run, to, env, fx);
+                }
                 // A picture's value is the stage host's: a voice has no such gain.
                 let Some(target) = target(param) else {
                     return;
@@ -110,6 +114,9 @@ impl Voices {
                 self.command(run, at, cmd, fx);
             }
             Action::DevampVoice { run, at, stop, .. } => {
+                if self.devamp_gliding(run, at, stop, env, fx) {
+                    return;
+                }
                 if let Some(r) = self.by_run.get(&run).and_then(|id| self.recs.get_mut(id)) {
                     r.devamp_stop = stop;
                 }
@@ -238,10 +245,11 @@ impl Voices {
         let cue_file = cue_media(env.ws, cue);
         let (mut media, mut source, mut keeps_plan) = (cue_file.clone(), None, false);
         let mut fades = None;
-        let mut speed = match to {
-            SeekTo::Plan { speed, .. } => Some(speed),
-            SeekTo::File(_) => None,
+        let (mut speed, line) = match &to {
+            SeekTo::Plan { speed, line, .. } => (Some(*speed), line.clone()),
+            SeekTo::File(_) => (None, None),
         };
+        let mut wish = None;
         if let Some(&old) = self.by_run.get(&from) {
             let stop_at = self.stop_date(old, at, env.floor);
             let mut drop_old = false;
@@ -257,8 +265,11 @@ impl Voices {
                     }
                     None => None,
                 };
-                // A run keeps the speed it started at.
-                speed = speed.or_else(|| r.speed_now());
+                // A run keeps the speed it started at, or a Fade cue moved it to; while one still
+                // moves it the moved voice starts at the rate of now, and then follows it.
+                speed = speed.or_else(|| r.speed_at(at));
+                wish = r.wish.clone();
+                fades = rate::fades_at(fades, r.speed_now(), speed);
                 // A table handed on (a Video cue's seek) is the old voice's plan going on; one
                 // planned at a point of the file is planned from the cue when it is prepared.
                 if handed_on && planned.is_none() {
@@ -275,6 +286,17 @@ impl Voices {
                         planned = r.planned_now().cloned().map(Box::new);
                         keeps_plan = planned.is_some();
                     }
+                }
+                // Planned at the old voice's speed.
+                if !matches!(
+                    to,
+                    SeekTo::Plan {
+                        planned: Some(_),
+                        ..
+                    }
+                ) && let (Some(p), Some(speed)) = (planned.as_mut(), speed)
+                {
+                    p.set_speed(speed);
                 }
                 swap_after = r.swap_after;
                 gave_up = r.gave_up;
@@ -353,6 +375,8 @@ impl Voices {
                 gave_up: if hand_over.is_some() { gave_up } else { 0 },
                 fades,
                 speed,
+                line,
+                wish,
                 ..rec(cue, run, preview)
             },
         );
@@ -457,6 +481,7 @@ impl Voices {
         let Some(mut plan) = replan::plan_move(r, swap, env) else {
             // Nothing left to play by then: it ends where it is, as the run's.
             r.run = run;
+            r.rate_given_up = true;
             self.by_run.remove(&from);
             self.by_run.insert(run, old);
             return;
@@ -474,8 +499,8 @@ impl Voices {
         // does not change: the cue's new file is for its next start. It plays the fades the run
         // started with.
         let (media, source) = (r.media.clone(), r.source.clone());
-        let fades = r.fades.clone();
-        let speed = r.speed_now();
+        let fades = rate::fades_at(r.fades.clone(), r.speed, plan.speed);
+        let wish = r.wish.clone();
         // A move following its cue's edited plan plays that plan.
         let replanning = plan.edited;
         let planned = plan.planned.take();
@@ -490,6 +515,7 @@ impl Voices {
             && !replanning
             && let Some(rest) = total_frames(&plan.table)
         {
+            let rest = rate::clock(plan.line.as_deref(), rest, plan.rate);
             let rest = Scale::new(env.rate.get(), plan.rate).master(rest);
             fx.feedback.push(Input::ActionLength {
                 cue,
@@ -546,7 +572,10 @@ impl Voices {
                 source,
                 planned,
                 fades,
-                speed,
+                speed: plan.speed,
+                line: plan.line,
+                leaves: plan.leaves,
+                wish,
                 ..rec(cue, run, false)
             },
         );
@@ -918,14 +947,13 @@ impl Voices {
         };
         let Ready {
             stream: prepared,
+            table,
             total,
             scale,
             speed,
             planned,
             source,
-        } = ready;
-        // What the mixer voice plays, at the device's rate.
-        let table = prepared.slices.clone();
+        } = *ready;
         // A start the probe held up plays as soon as it can, from its head (a cold start).
         let at = start.max(env.now);
         let crossfade = Fade::new(seconds_to_samples(SEEK_CROSSFADE, env.rate), Curve::Linear);
@@ -953,7 +981,8 @@ impl Voices {
         let handed_over = std::mem::take(&mut r.hands_over);
         let muted = self.timecode_muted;
         let started = fades.and_then(|f| {
-            let started = voice_start(muted, env, cue, prepared, id, &f, (first, hand_over))?;
+            let onto = (first, hand_over, r.line.is_some());
+            let started = voice_start(muted, env, cue, prepared, id, &f, onto)?;
             Some((started, f))
         });
         match started {
@@ -1026,6 +1055,10 @@ impl Voices {
                 // The engine owns the end of a finite action (`ActionLength`): it is the
                 // action's length counted from the start the engine dated, so a start held up
                 // by its probe counts the delay in.
+                if let Some(left) = r.leaves.take() {
+                    let at = at.saturating_add(r.between(0, left));
+                    fx.feedback.push(Input::DevampScheduled { cue, run, at });
+                }
                 if let Some(total) = total
                     && !preview
                 {
@@ -1163,8 +1196,11 @@ impl Voices {
             return;
         };
         // It was to follow an edit to its cue's slices (its plan is not the old voice's).
-        let replanning =
-            seek.is_none() && self.recs.get(&old).is_some_and(|o| o.planned != r.planned);
+        let replanning = seek.is_none()
+            && (self.recs.get(&old)).is_some_and(|o| {
+                o.planned != r.planned
+                    || (o.wish.is_some() && (r.line.is_some() || o.line.is_some()))
+            });
         // Give-ups of the run so far: a move's carries its voice's, a seek's is the voice's.
         let before = match seek {
             Some(_) => self.recs.get(&old).map_or(0, |o| o.gave_up),
@@ -1185,6 +1221,7 @@ impl Voices {
             if let Some(wait) = wait {
                 o.retry_at = Some(now.saturating_add(wait));
             }
+            o.rate_given_up = matches!(why, GiveUp::Ended | GiveUp::Lost { retry: false });
             if failed {
                 o.gave_up = before.saturating_add(1);
             }
@@ -1235,7 +1272,7 @@ impl Voices {
             };
             let again = match why {
                 GiveUp::Lost { retry: false } => "",
-                _ if replanning => " and the edit is tried again",
+                _ if replanning => " and the change is tried again",
                 _ => " and the move is tried again",
             };
             let (code, message) = if seek.is_some() {
@@ -1246,8 +1283,8 @@ impl Voices {
                 ("seek_refused", text)
             } else if replanning {
                 let text = format!(
-                    "cue {name}: {cause} to play the edit to its slices; it plays on as it \
-                     was{again}"
+                    "cue {name}: {cause} to follow the change to its slices or rate; it \
+                     plays on as it was{again}"
                 );
                 ("move_delayed", text)
             } else {

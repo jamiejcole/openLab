@@ -2266,11 +2266,11 @@ fn a_bad_fade_curve_in_a_file_loads_as_a_warning_with_the_default_curve() {
 /// every kind that has one.
 #[test]
 fn a_rate_out_of_range_in_a_file_is_clamped_with_a_warning() {
-    let ws = workspace(vec![
-        sound(1),
-        cue(2, common::video()),
-        cue(3, common::fade(1)),
-    ]);
+    let mut video = common::video();
+    if let CueKind::Video { stage, .. } = &mut video {
+        *stage = None;
+    }
+    let ws = workspace(vec![sound(1), cue(2, video), cue(3, common::fade(1))]);
     let mut doc: serde_json::Value = serde_json::from_str(&show_text(&ws)).unwrap();
     for (n, rate) in [(0, 0.001), (1, 1e9), (2, -4.0)] {
         let kind = doc

@@ -181,7 +181,6 @@ pub(super) enum Target {
 /// Position on the fade-in's ramp of file frame `f` (`None`: past it, full level). A frame
 /// before where the fade-in begins plays at full level: only a start whose `in_before` does
 /// not reach back to the fade's start could play one, and such a mistake must not silence it.
-#[cfg(test)]
 fn in_pos(fin: Fade, env: &FadeEnvelope, f: u64, first: u64) -> Option<u64> {
     if fin.frames == 0 {
         return None;
@@ -201,6 +200,23 @@ fn out_pos(fout: Fade, env: &FadeEnvelope, f: u64, end: Option<u64>) -> Option<u
     let pos =
         i128::from(f) + 1 + i128::from(fout.frames) - i128::from(end) - i128::from(env.out_after);
     u64::try_from(pos).ok()
+}
+
+/// What the integrated fades `fade_in` and `fade_out` with `env` make of file frame `f` of a play
+/// whose table starts on `first` and ends at `end`.
+pub(crate) fn fades_at(
+    (fade_in, fade_out, env): (Fade, Fade, &FadeEnvelope),
+    f: u64,
+    first: u64,
+    end: Option<u64>,
+) -> f32 {
+    let at = |from, to, pos, fade: Fade| match &env.shape {
+        Some(shape) => shape.value(from, to, pos, fade.frames),
+        None => ramp_value(from, to, pos, fade.frames, fade.curve),
+    };
+    let rise = in_pos(fade_in, env, f, first).map_or(1.0, |p| at(0.0, 1.0, p, fade_in));
+    let fall = out_pos(fade_out, env, f, end).map_or(1.0, |p| at(1.0, 0.0, p, fade_out));
+    rise * fall
 }
 
 /// The integrated fade-out's gain on file frame `f` of a play ending at `end`, on the fade-out's
