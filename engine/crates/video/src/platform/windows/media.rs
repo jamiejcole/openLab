@@ -14,7 +14,7 @@ use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::sync::{Mutex, OnceLock, PoisonError};
 
-use windows::Win32::Foundation::HMODULE;
+use windows::Win32::Foundation::{E_FAIL, HMODULE};
 use windows::Win32::Graphics::Direct3D::{
     D3D_DRIVER_TYPE_HARDWARE, D3D_FEATURE_LEVEL_10_0, D3D_FEATURE_LEVEL_10_1,
     D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_11_1,
@@ -26,35 +26,30 @@ use windows::Win32::Graphics::Direct3D11::{
 use windows::Win32::Graphics::Dxgi::IDXGIDevice;
 use windows::Win32::Media::MediaFoundation::{
     IMF2DBuffer2, IMFAttributes, IMFByteStream, IMFDXGIDeviceManager, IMFMediaType, IMFSample,
-    IMFSourceReader, MF_ACCESSMODE_READ, MF_BYTESTREAM_CONTENT_TYPE, MF_FILE_ACCESSMODE,
-    MF_FILE_FLAGS, MF_FILE_OPENMODE, MF_FILEFLAGS_ALLOW_WRITE_SHARING, MF_MT_DEFAULT_STRIDE,
+    IMFSourceReader, IMFSourceReaderEx, MF_BYTESTREAM_CONTENT_TYPE, MF_MT_DEFAULT_STRIDE,
     MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE, MF_MT_MAJOR_TYPE, MF_MT_MINIMUM_DISPLAY_APERTURE,
-    MF_MT_SUBTYPE, MF_MT_VIDEO_ROTATION, MF_OPENMODE_FAIL_IF_NOT_EXIST, MF_PD_DURATION,
-    MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS, MF_SOURCE_READER_ALL_STREAMS,
-    MF_SOURCE_READER_D3D_MANAGER, MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING,
-    MF_SOURCE_READER_FIRST_VIDEO_STREAM, MF_SOURCE_READER_MEDIASOURCE,
-    MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED, MF_SOURCE_READERF_ENDOFSTREAM,
-    MF_SOURCE_READERF_ERROR, MF_VERSION, MF2DBuffer_LockFlags_Read, MFMediaType_Video,
-    MFSTARTUP_LITE, MFVideoFormat_RGB32,
+    MF_MT_SUBTYPE, MF_MT_VIDEO_ROTATION, MF_PD_DURATION, MF_READWRITE_ENABLE_HARDWARE_TRANSFORMS,
+    MF_SOURCE_READER_ALL_STREAMS, MF_SOURCE_READER_D3D_MANAGER,
+    MF_SOURCE_READER_ENABLE_ADVANCED_VIDEO_PROCESSING, MF_SOURCE_READER_FIRST_VIDEO_STREAM,
+    MF_SOURCE_READER_MEDIASOURCE, MF_SOURCE_READERF_CURRENTMEDIATYPECHANGED,
+    MF_SOURCE_READERF_ENDOFSTREAM, MF_SOURCE_READERF_ERROR, MF_VERSION, MF_XVP_DISABLE_FRC,
+    MF2DBuffer_LockFlags_Read, MFMediaType_Video, MFSTARTUP_LITE, MFVideoFormat_RGB32,
 };
 use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
 use windows::Win32::System::LibraryLoader::{
     GetProcAddress, LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW,
 };
-use windows::core::{GUID, HRESULT, HSTRING, Interface, PCSTR, PCWSTR, s, w};
+use windows::core::{GUID, HRESULT, Interface, PCSTR, PCWSTR, s, w};
 
 use crate::hap::{self, Variant};
 use crate::mov;
 use crate::platform::pictures::{Frame, Source, hap_variant, picture_size};
 use crate::platform::probing::fourcc_text;
 
-type CreateFile = unsafe extern "system" fn(
-    MF_FILE_ACCESSMODE,
-    MF_FILE_OPENMODE,
-    MF_FILE_FLAGS,
-    PCWSTR,
-    *mut Option<IMFByteStream>,
-) -> HRESULT;
+use super::stream;
+
+type CreateByteStream =
+    unsafe extern "system" fn(*mut std::ffi::c_void, *mut Option<IMFByteStream>) -> HRESULT;
 type CreateReader = unsafe extern "system" fn(
     *mut std::ffi::c_void,
     *mut std::ffi::c_void,
@@ -70,7 +65,7 @@ pub struct Mf {
     startup: unsafe extern "system" fn(u32, u32) -> HRESULT,
     attributes: unsafe extern "system" fn(*mut Option<IMFAttributes>, u32) -> HRESULT,
     media_type: unsafe extern "system" fn(*mut Option<IMFMediaType>) -> HRESULT,
-    file: CreateFile,
+    byte_stream: CreateByteStream,
     manager: CreateManager,
     reader: CreateReader,
 }
@@ -103,7 +98,7 @@ pub fn mf() -> Result<&'static Mf, String> {
                     startup: system_function(platform, s!("MFStartup"))?,
                     attributes: system_function(platform, s!("MFCreateAttributes"))?,
                     media_type: system_function(platform, s!("MFCreateMediaType"))?,
-                    file: system_function(platform, s!("MFCreateFile"))?,
+                    byte_stream: system_function(platform, s!("MFCreateMFByteStreamOnStream"))?,
                     manager: system_function(platform, s!("MFCreateDXGIDeviceManager"))?,
                     reader: system_function(reading, s!("MFCreateSourceReaderFromByteStream"))?,
                 })
@@ -130,6 +125,16 @@ pub fn given<T>(call: impl FnOnce(*mut Option<T>) -> HRESULT) -> Result<T, windo
 }
 
 impl Mf {
+    /// The file at `file` as Media Foundation reads it, opened by openLab (`stream`).
+    pub fn byte_stream(&self, file: &str) -> windows::core::Result<IMFByteStream> {
+        let stream = stream::open(file).map_err(|e| {
+            let code = e.raw_os_error().and_then(|c| u32::try_from(c).ok());
+            windows::core::Error::from_hresult(code.map_or(E_FAIL, HRESULT::from_win32))
+        })?;
+        // SAFETY: a live stream, and a local out parameter alive for the call.
+        given(|out| unsafe { (self.byte_stream)(stream.as_raw(), out) })
+    }
+
     pub fn attributes(&self) -> windows::core::Result<IMFAttributes> {
         // SAFETY: the out parameter is a local alive for the call.
         given(|out| unsafe { (self.attributes)(out, 4) })
@@ -152,18 +157,7 @@ impl Mf {
         unsafe {
             // Opened as a stream, so no character of the path is taken for a URL's; what is in
             // it is named, so no reader guesses by the file's ending.
-            let path = HSTRING::from(file);
-            let stream = given(|out| {
-                (self.file)(
-                    MF_ACCESSMODE_READ,
-                    MF_OPENMODE_FAIL_IF_NOT_EXIST,
-                    // Others may write it meanwhile, as they may a file the engine reads: a
-                    // file replaced under a show is found by its media watch, not refused.
-                    MF_FILEFLAGS_ALLOW_WRITE_SHARING,
-                    PCWSTR(path.as_ptr()),
-                    out,
-                )
-            })?;
+            let stream = self.byte_stream(file)?;
             if let Ok(attributes) = stream.cast::<IMFAttributes>() {
                 let _ = attributes.SetString(&MF_BYTESTREAM_CONTENT_TYPE, w!("video/mp4"));
             }
@@ -187,7 +181,34 @@ impl Mf {
                 wanted.SetUINT32(&MF_MT_VIDEO_ROTATION, turn)?;
             }
             reader.SetCurrentMediaType(VIDEO, None, &wanted)?;
+            keep_frame_times(&reader);
             Ok(reader)
+        }
+    }
+}
+
+/// Turns off the frame rate conversion of the reader's video processor, if it has one: it
+/// gives each frame the time of an even rate (the movie's length over its frame count), so a
+/// movie whose last frame is held for seconds would play its frames too slowly. Each frame is
+/// to keep its own time; the stage paces them.
+fn keep_frame_times(reader: &IMFSourceReader) {
+    let Ok(reader) = reader.cast::<IMFSourceReaderEx>() else {
+        return;
+    };
+    for n in 0..8 {
+        let mut transform = None;
+        // SAFETY: a query of a live reader with a local out parameter alive for the call; the
+        // attribute set is the transform's own.
+        unsafe {
+            if reader
+                .GetTransformForStream(VIDEO, n, None, &mut transform)
+                .is_err()
+            {
+                return;
+            }
+            if let Some(attributes) = transform.and_then(|t| t.GetAttributes().ok()) {
+                let _ = attributes.SetUINT32(&MF_XVP_DISABLE_FRC, 1);
+            }
         }
     }
 }
@@ -688,6 +709,7 @@ mod tests {
 mod movie_tests {
     use super::*;
     use crate::platform::native::testmedia;
+    use windows::Win32::Media::MediaFoundation::MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING;
 
     fn made(dir: &std::path::Path, kind: &str) -> Result<String, String> {
         let path = dir.join(format!("{}.mov", kind.replace([':', '~'], "-")));
@@ -696,12 +718,48 @@ mod movie_tests {
         Ok(arg)
     }
 
+    /// The times of a movie's first frames as Media Foundation reads them: as stored, or
+    /// decoded with the plain video processing (no frame rate conversion).
+    fn times_read(path: &str, decoded: bool) -> Result<Vec<f64>, String> {
+        let mf = mf()?;
+        let stream = mf.byte_stream(path).map_err(|e| e.to_string())?;
+        let attributes = mf.attributes().map_err(|e| e.to_string())?;
+        // SAFETY: plain calls on live COM objects with local out parameters.
+        unsafe {
+            let read = || -> windows::core::Result<Vec<f64>> {
+                if decoded {
+                    attributes.SetUINT32(&MF_SOURCE_READER_ENABLE_VIDEO_PROCESSING, 1)?;
+                }
+                let reader = given(|out| (mf.reader)(stream.as_raw(), attributes.as_raw(), out))?;
+                reader.SetStreamSelection(MF_SOURCE_READER_ALL_STREAMS.0 as u32, false)?;
+                reader.SetStreamSelection(VIDEO, true)?;
+                if decoded {
+                    let wanted = mf.media_type()?;
+                    wanted.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video)?;
+                    wanted.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_RGB32)?;
+                    reader.SetCurrentMediaType(VIDEO, None, &wanted)?;
+                }
+                let layout = Cell::new(Layout::of(&reader)?);
+                let mut times = Vec::new();
+                while times.len() < 50 {
+                    match read_next(&reader, &layout) {
+                        Ok(Some((time, _))) => times.push((time * 1000.0).round() / 1000.0),
+                        _ => break,
+                    }
+                }
+                Ok(times)
+            };
+            read().map_err(|e| e.to_string())
+        }
+    }
+
     /// Every frame of a movie comes with the time its index gives it, a still tail or not.
     #[test]
     fn a_movies_frames_come_at_their_own_times_with_a_still_tail_or_not() {
         let dir = tempfile::tempdir().unwrap();
         for kind in ["h264", "h264~still:50"] {
-            let movie = Movie::open(&made(dir.path(), kind).unwrap()).unwrap();
+            let path = made(dir.path(), kind).unwrap();
+            let movie = Movie::open(&path).unwrap();
             let reader = movie.reader(0.0).unwrap();
             let mut times = Vec::new();
             while let Some((time, _)) = movie.next(&reader).unwrap() {
@@ -712,8 +770,11 @@ mod movie_tests {
                 .collect();
             assert!(
                 times.len() == 50 && wrong.is_empty(),
-                "{kind}: {} frames, at the wrong times: {wrong:?}",
-                times.len()
+                "{kind}: {} frames, at the wrong times: {wrong:?}; the file's own times: {:?}; \
+                 with the plain video processing: {:?}",
+                times.len(),
+                times_read(&path, false),
+                times_read(&path, true),
             );
             assert!(
                 (movie.length() - if kind == "h264" { 2.0 } else { 4.0 }).abs() < 0.001,

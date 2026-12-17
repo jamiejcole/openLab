@@ -29,6 +29,7 @@ mod output;
 mod probe;
 mod refresh;
 mod still;
+mod stream;
 #[cfg(feature = "test-support")]
 pub mod testmedia;
 mod text;
