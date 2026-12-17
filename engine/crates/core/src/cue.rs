@@ -412,6 +412,10 @@ pub struct Triggers {
     /// midnight, every day); absent in a file: that.
     #[serde(default, skip_serializing_if = "WallClockTrigger::is_default")]
     pub wall_clock: WallClockTrigger,
+    /// Starts the cue on a MIDI voice message (TRG-02; QLab 5 manual p. 129). Left out when it
+    /// is a new cue's (off); absent in a file: that.
+    #[serde(default, skip_serializing_if = "crate::midi::MidiTrigger::is_default")]
+    pub midi: crate::midi::MidiTrigger,
 }
 
 fn enabled() -> bool {
@@ -1111,12 +1115,22 @@ pub enum CueKind {
         /// `None`: it runs until it is stopped. Never before `start_frame`.
         end_frame: Option<u32>,
     },
+    /// Sends a MIDI voice message (a value faded over a duration for a fadeable command), a MIDI
+    /// Show Control message or a SysEx message through a MIDI patch (CT-31; QLab 5 manual pp.
+    /// 373-375).
+    Midi {
+        /// `None`: unpatched, and the cue is broken.
+        patch: Option<crate::model::MidiPatchId>,
+        /// Its message, stored as fields of the kind.
+        #[serde(flatten)]
+        message: Box<crate::midi::MidiCue>,
+    },
 }
 
 /// The cue types, by the `type` tag they carry in a file (the keys a workspace's cue templates may have).
-pub const CUE_TYPES: [&str; 19] = [
+pub const CUE_TYPES: [&str; 20] = [
     "audio", "video", "text", "timecode", "group", "memo", "wait", "fade", "start", "stop",
-    "pause", "load", "reset", "devamp", "go_to", "target", "arm", "disarm", "network",
+    "pause", "load", "reset", "devamp", "go_to", "target", "arm", "disarm", "network", "midi",
 ];
 
 impl CueKind {
@@ -1142,6 +1156,7 @@ impl CueKind {
             Self::Arm { .. } => "arm",
             Self::Disarm { .. } => "disarm",
             Self::Network { .. } => "network",
+            Self::Midi { .. } => "midi",
         }
     }
 
@@ -1212,6 +1227,7 @@ impl CueKind {
             | Self::Wait { .. }
             | Self::Memo
             | Self::Network { .. }
+            | Self::Midi { .. }
             | Self::Video { .. }
             | Self::Text { .. }
             | Self::Timecode { .. } => false,
@@ -1227,6 +1243,7 @@ impl CueKind {
                 | Self::Wait { .. }
                 | Self::Memo
                 | Self::Network { .. }
+                | Self::Midi { .. }
                 | Self::Video { .. }
                 | Self::Text { .. }
                 | Self::Timecode { .. }
@@ -1286,6 +1303,7 @@ impl CueKind {
             | Self::Wait { .. }
             | Self::Memo
             | Self::Network { .. }
+            | Self::Midi { .. }
             | Self::Video { .. }
             | Self::Text { .. }
             | Self::Timecode { .. } => None,

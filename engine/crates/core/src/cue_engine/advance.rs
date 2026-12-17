@@ -188,6 +188,10 @@ impl CueEngine {
                 Act::Resend(cx.secs(send.duration, &self.config))
             }
             CueKind::Network { .. } => Act::Send,
+            CueKind::Midi { message, .. } if message.is_timed() => {
+                Act::Resend(cx.secs(message.duration, &self.config))
+            }
+            CueKind::Midi { .. } => Act::Send,
         };
         // QLab: a Devamp cue's "start next cue" is its continue, fired when the loop is left
         // (see `devamp`), so its own continue mode does not also start the next cue. A broken
@@ -260,6 +264,20 @@ impl CueEngine {
                         destination: *destination,
                         address,
                         args,
+                    });
+                }
+                // A cue with a message that cannot be sent has a problem and does not get here.
+                if let CueKind::Midi {
+                    patch: Some(patch),
+                    message,
+                } = &model.kind
+                    && let Ok(bytes) = message.single_message()
+                {
+                    cx.out.push(Action::SendMidi {
+                        cue,
+                        at,
+                        patch: *patch,
+                        bytes,
                     });
                 }
                 if run.voice == Voice::Loaded {

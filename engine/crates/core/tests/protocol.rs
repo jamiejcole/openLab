@@ -1050,6 +1050,7 @@ fn fixtures() -> Vec<(String, Sample)> {
             "triggers",
             CueProperty::Triggers {
                 value: Triggers {
+                    midi: Default::default(),
                     hotkey: Some(Hotkey {
                         key: "j".into(),
                         modifiers: Modifiers::default(),
@@ -3761,7 +3762,7 @@ fn wire_warning_idx(w: &WireWarning) -> usize {
     }
 }
 
-const ENGINE_PROBLEM_COUNT: usize = 28;
+const ENGINE_PROBLEM_COUNT: usize = 32;
 fn engine_problem_idx(p: &CueProblem) -> usize {
     match p {
         CueProblem::NoTarget => 0,
@@ -3792,6 +3793,10 @@ fn engine_problem_idx(p: &CueProblem) -> usize {
         CueProblem::InvalidSize => 25,
         CueProblem::NoChannel => 26,
         CueProblem::ChannelMissing { .. } => 27,
+        CueProblem::MidiPatchUnset => 28,
+        CueProblem::MidiPatchMissing { .. } => 29,
+        CueProblem::MidiDeviceMissing { .. } => 30,
+        CueProblem::MidiSysExInvalid { .. } => 31,
     }
 }
 
@@ -3825,6 +3830,10 @@ fn wire_problem_idx(p: &WireProblem) -> usize {
         WireProblem::InvalidSize => 25,
         WireProblem::NoChannel => 26,
         WireProblem::ChannelMissing { .. } => 27,
+        WireProblem::MidiPatchUnset => 28,
+        WireProblem::MidiPatchMissing { .. } => 29,
+        WireProblem::MidiDeviceMissing { .. } => 30,
+        WireProblem::MidiSysExInvalid { .. } => 31,
     }
 }
 
@@ -4127,6 +4136,33 @@ fn problem_table() -> Vec<(CueProblem, WireProblem)> {
             },
         ),
         (CueProblem::InvalidSize, WireProblem::InvalidSize),
+        (CueProblem::MidiPatchUnset, WireProblem::MidiPatchUnset),
+        (
+            CueProblem::MidiPatchMissing {
+                patch: openlab_core::MidiPatchId(uuid::Uuid::from_u128(9)),
+            },
+            WireProblem::MidiPatchMissing {
+                patch: openlab_core::MidiPatchId(uuid::Uuid::from_u128(9)),
+            },
+        ),
+        (
+            CueProblem::MidiDeviceMissing {
+                patch: openlab_core::MidiPatchId(uuid::Uuid::from_u128(9)),
+                device: Some("Desk".into()),
+            },
+            WireProblem::MidiDeviceMissing {
+                patch: openlab_core::MidiPatchId(uuid::Uuid::from_u128(9)),
+                device: Some("Desk".into()),
+            },
+        ),
+        (
+            CueProblem::MidiSysExInvalid {
+                problem: openlab_core::SysExProblem::OddDigits,
+            },
+            WireProblem::MidiSysExInvalid {
+                problem: openlab_core::SysExProblem::OddDigits,
+            },
+        ),
         (CueProblem::NoChannel, WireProblem::NoChannel),
         (
             CueProblem::ChannelMissing {
@@ -4905,6 +4941,22 @@ fn property_commands() -> Vec<(String, Command)> {
             on: false,
             cue: None,
         },
+        WorkspaceSetting::MidiControls {
+            value: Box::new(openlab_core::MidiControls {
+                channel: Some(3),
+                musical: true,
+                controls: vec![openlab_core::MidiControl {
+                    action: OscControlAction::Go,
+                    command: openlab_core::MidiCommand::NoteOn,
+                    byte1: openlab_core::ByteMatch::Is(60),
+                    byte2: openlab_core::ByteMatch::Above(0),
+                }],
+                msc: true,
+                msc_device_id: 5,
+            }),
+        },
+        WorkspaceSetting::LogMidiIn { value: true },
+        WorkspaceSetting::LogMidiOut { value: true },
     ];
     let properties = [
         PatchProperty::Name {
@@ -5007,6 +5059,46 @@ fn property_commands() -> Vec<(String, Command)> {
             format!("set_network_patch_property_{}", tag(&property)),
             Command::SetNetworkPatchProperty {
                 id: net_id(4),
+                property,
+            },
+        ));
+    }
+    let midi_patch = openlab_core::MidiPatch {
+        id: openlab_core::MidiPatchId(uuid::Uuid::from_u128(0x51)),
+        name: "Desk".into(),
+        device: Some("IAC Driver Bus 1".into()),
+    };
+    out.push((
+        "add_midi_patch".into(),
+        Command::AddMidiPatch {
+            index: 0,
+            patch: midi_patch.clone(),
+        },
+    ));
+    out.push((
+        "remove_midi_patch".into(),
+        Command::RemoveMidiPatch {
+            id: midi_patch.id,
+            even_if_used: false,
+        },
+    ));
+    out.push((
+        "move_midi_patch".into(),
+        Command::MoveMidiPatch {
+            id: midi_patch.id,
+            index: 1,
+        },
+    ));
+    for property in [
+        openlab_core::MidiPatchProperty::Name {
+            value: "Desk 2".into(),
+        },
+        openlab_core::MidiPatchProperty::Device { value: None },
+    ] {
+        out.push((
+            format!("set_midi_patch_property_{}", tag(&property)),
+            Command::SetMidiPatchProperty {
+                id: midi_patch.id,
                 property,
             },
         ));
@@ -5160,7 +5252,7 @@ fn property_commands() -> Vec<(String, Command)> {
     out
 }
 
-const MODEL_COMMAND_COUNT: usize = 31;
+const MODEL_COMMAND_COUNT: usize = 35;
 /// Index of a model command; `None` for the cue-tree commands. Exhaustive, so a new command
 /// stops compiling here until it has an index and a sample in [`model_commands`].
 fn model_command_idx(c: &Command) -> Option<usize> {
@@ -5207,6 +5299,10 @@ fn model_command_idx(c: &Command) -> Option<usize> {
         Command::SetCueListNumber { .. } => 28,
         Command::SetCueTemplate { .. } => 29,
         Command::SetCueTemplateProperty { .. } => 30,
+        Command::AddMidiPatch { .. } => 31,
+        Command::RemoveMidiPatch { .. } => 32,
+        Command::MoveMidiPatch { .. } => 33,
+        Command::SetMidiPatchProperty { .. } => 34,
     })
 }
 

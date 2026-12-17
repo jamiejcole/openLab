@@ -16,6 +16,7 @@ mod groups;
 mod incremental;
 mod length;
 mod live_levels;
+mod midi;
 mod network;
 mod preview;
 mod preview_devamp_hotkey;

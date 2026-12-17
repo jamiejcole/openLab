@@ -313,6 +313,7 @@ fn property(ws: &Workspace, variant: u8, p: &Pick) -> CueProperty {
         },
         8 => CueProperty::Triggers {
             value: Triggers {
+                midi: Default::default(),
                 hotkey: ["a", "f5", "Bad Key", "", "space"]
                     .get(p.b as usize % 6)
                     .map(|key| Hotkey {

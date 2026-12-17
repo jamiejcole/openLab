@@ -229,6 +229,7 @@ impl Mirror {
                 Delete::CueList { .. } => root = true,
                 Delete::Patch { .. }
                 | Delete::NetworkPatch { .. }
+                | Delete::MidiPatch { .. }
                 | Delete::Stage { .. }
                 | Delete::Route { .. } => {}
             }
@@ -239,6 +240,7 @@ impl Mirror {
                 Upsert::CueList { .. } => root = true,
                 Upsert::Patch { .. }
                 | Upsert::NetworkPatch { .. }
+                | Upsert::MidiPatch { .. }
                 | Upsert::Stage { .. }
                 | Upsert::Route { .. }
                 | Upsert::Settings { .. } => {}
@@ -536,6 +538,12 @@ fn action_length(cue: &Cue, lengths: &HashMap<CueId, f64>) -> Option<f64> {
         CueKind::Wait { duration } | CueKind::Fade { duration, .. } => Some(*duration),
         // How long it resends or fades its message; 0 when it sends once.
         CueKind::Network { send, .. } => Some(send.duration),
+        // How long it fades its value; 0 when it sends once.
+        CueKind::Midi { message, .. } => Some(if message.is_timed() {
+            message.duration
+        } else {
+            0.0
+        }),
         // A Video cue's: its movie's length or its still's typed duration, as the engine
         // reports it (none while unknown, or for a still shown until stopped).
         CueKind::Audio { .. } | CueKind::Video { .. } | CueKind::Text { .. } => {
@@ -586,6 +594,7 @@ fn kind_name(kind: &CueKind) -> &'static str {
         CueKind::Video { .. } => "Video",
         CueKind::Text { .. } => "Text",
         CueKind::Timecode { .. } => "Timecode",
+        CueKind::Midi { .. } => "MIDI",
     }
 }
 
@@ -880,6 +889,7 @@ mod tests {
             post_wait: 0.0,
             continue_mode: ContinueMode::DoNotContinue,
             triggers: Triggers {
+                midi: Default::default(),
                 hotkey: None,
                 hotkey_enabled: true,
                 wall_clock: Default::default(),
@@ -903,9 +913,13 @@ mod tests {
 
     fn mirror(cues: u128) -> Mirror {
         let workspace = Workspace {
+            midi_patches: Vec::new(),
             id: WorkspaceId(Uuid::from_u128(1)),
             name: "t".into(),
             settings: WorkspaceSettings {
+                midi_controls: Default::default(),
+                log_midi_in: false,
+                log_midi_out: false,
                 min_go_interval: 0.0,
                 panic_duration: 0.1,
                 osc_access: OscAccess::default(),

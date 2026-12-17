@@ -122,6 +122,21 @@ fn example_older() -> Workspace {
     for list in &mut ws.cue_lists {
         without_fade_shapes(&mut list.cues);
     }
+    // MIDI (patches, controls, triggers and the MIDI cue) is only in the current example.
+    fn without_midi(cues: &mut Vec<Cue>) {
+        cues.retain(|c| !matches!(c.kind, CueKind::Midi { .. }));
+        for cue in cues {
+            cue.triggers.midi = Default::default();
+            if let CueKind::Group { children, .. } = &mut cue.kind {
+                without_midi(children);
+            }
+        }
+    }
+    for list in &mut ws.cue_lists {
+        without_midi(&mut list.cues);
+    }
+    ws.midi_patches.clear();
+    ws.settings.midi_controls = Default::default();
     ws
 }
 
@@ -166,6 +181,7 @@ fn kind_name(kind: &CueKind) -> &'static str {
         CueKind::Video { .. } => "video",
         CueKind::Text { .. } => "text",
         CueKind::Timecode { .. } => "timecode",
+        CueKind::Midi { .. } => "midi",
     }
 }
 
@@ -190,7 +206,7 @@ fn golden_fixture_loads_cleanly_and_covers_every_cue_kind_and_group_mode() {
             }
         });
     }
-    assert_eq!(kinds.len(), 19, "{kinds:?}");
+    assert_eq!(kinds.len(), 20, "{kinds:?}");
     modes.sort_by_key(|d| format!("{d:?}"));
     modes.dedup();
     assert_eq!(modes.len(), 5);
@@ -1538,6 +1554,7 @@ fn hotkey() -> impl Strategy<Value = Hotkey> {
 fn triggers() -> impl Strategy<Value = Triggers> {
     (option::of(hotkey()), any::<bool>(), wall_clock()).prop_map(
         |(hotkey, hotkey_enabled, wall_clock)| Triggers {
+            midi: Default::default(),
             hotkey,
             hotkey_enabled,
             wall_clock,
@@ -1798,6 +1815,9 @@ fn any_settings() -> impl Strategy<Value = WorkspaceSettings> {
                 ),
             )| {
                 WorkspaceSettings {
+                    midi_controls: Default::default(),
+                    log_midi_in: false,
+                    log_midi_out: false,
                     min_go_interval,
                     panic_duration,
                     osc_access,

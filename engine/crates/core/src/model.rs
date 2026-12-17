@@ -48,6 +48,10 @@ id_type!(
     NetworkPatchId
 );
 id_type!(
+    /// Stable MIDI output patch id.
+    MidiPatchId
+);
+id_type!(
     /// Stable video stage id.
     StageId
 );
@@ -68,6 +72,10 @@ pub struct Workspace {
     pub settings: WorkspaceSettings,
     pub patches: Vec<OutputPatch>,
     pub network_patches: Vec<NetworkPatch>,
+    /// MIDI output patches (CT-31; QLab 5 manual p. 114), in the settings page's order. Absent
+    /// from a file that has none.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub midi_patches: Vec<crate::midi::MidiPatch>,
     /// Video output routes (VID-01): where stages' regions go. Absent from a file that has none.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub routes: Vec<crate::video::OutputRoute>,
@@ -154,6 +162,9 @@ impl Workspace {
                 close_cue: None,
                 close_cue_on: false,
                 cue_templates: Default::default(),
+                midi_controls: crate::midi::MidiControls::default(),
+                log_midi_in: false,
+                log_midi_out: false,
             },
             patches: vec![OutputPatch {
                 id: patch,
@@ -171,6 +182,7 @@ impl Workspace {
                 protocol: NetworkProtocol::Udp,
                 interface: None,
             }],
+            midi_patches: Vec::new(),
             routes: Vec::new(),
             stages: Vec::new(),
             show_mode: false,
@@ -494,6 +506,19 @@ pub struct WorkspaceSettings {
     /// hotkey and no children; its id is its own and never in the cue tree. Absent in a file: none.
     #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
     pub cue_templates: std::collections::BTreeMap<String, Cue>,
+    /// The workspace's MIDI controls (QLab 5, Workspace Settings, Controls, MIDI; manual pp.
+    /// 354-355): its listening channel, the voice messages that run its actions and MIDI Show
+    /// Control. Absent in a file: off.
+    #[serde(default, skip_serializing_if = "crate::midi::MidiControls::is_off")]
+    pub midi_controls: crate::midi::MidiControls,
+    /// Whether the show log records each MIDI message received (QLab 5, Logs, MIDI input).
+    /// Absent in a file: off.
+    #[serde(default)]
+    pub log_midi_in: bool,
+    /// Whether the show log records each message this workspace's MIDI cues send (QLab 5,
+    /// Logs, MIDI output). Absent in a file: off.
+    #[serde(default)]
+    pub log_midi_out: bool,
 }
 
 /// The display size of a cue list's rows: small shows the most cues, large reads best at a distance.

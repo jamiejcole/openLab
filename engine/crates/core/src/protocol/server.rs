@@ -991,6 +991,11 @@ pub enum Upsert {
         index: u64,
         patch: NetworkPatch,
     },
+    /// A MIDI output patch (CT-31).
+    MidiPatch {
+        index: u64,
+        patch: crate::midi::MidiPatch,
+    },
     /// A video stage (VID-01), with its regions.
     Stage {
         index: u64,
@@ -1016,6 +1021,7 @@ pub enum Delete {
     CueList { id: CueListId },
     Patch { id: PatchId },
     NetworkPatch { id: NetworkPatchId },
+    MidiPatch { id: crate::model::MidiPatchId },
     Stage { id: crate::StageId },
     Route { id: crate::RouteId },
 }

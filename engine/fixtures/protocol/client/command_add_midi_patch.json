@@ -1,0 +1,13 @@
+{
+  "type": "command",
+  "id": 4,
+  "command": {
+    "type": "add_midi_patch",
+    "index": 0,
+    "patch": {
+      "id": "00000000-0000-0000-0000-000000000051",
+      "name": "Desk",
+      "device": "IAC Driver Bus 1"
+    }
+  }
+}

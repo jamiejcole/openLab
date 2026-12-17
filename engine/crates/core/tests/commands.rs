@@ -1610,6 +1610,7 @@ fn every_common_property_can_be_set_and_undone() {
         },
         CueProperty::Triggers {
             value: Triggers {
+                midi: Default::default(),
                 hotkey: Some(hotkey),
                 hotkey_enabled: false,
                 wall_clock: Default::default(),
@@ -1617,6 +1618,7 @@ fn every_common_property_can_be_set_and_undone() {
         },
         CueProperty::Triggers {
             value: Triggers {
+                midi: Default::default(),
                 hotkey: None,
                 hotkey_enabled: true,
                 wall_clock: WallClockTrigger {
@@ -1974,6 +1976,7 @@ fn set_property_refuses_non_finite_and_out_of_range_values() {
                 2,
                 CueProperty::Triggers {
                     value: Triggers {
+                        midi: Default::default(),
                         hotkey: Some(Hotkey {
                             key: "A".into(),
                             modifiers: Modifiers::default()
@@ -2009,6 +2012,7 @@ fn set_property_refuses_non_finite_and_out_of_range_values() {
                     2,
                     CueProperty::Triggers {
                         value: Triggers {
+                            midi: Default::default(),
                             hotkey: None,
                             hotkey_enabled: false,
                             wall_clock,

@@ -28,7 +28,8 @@ use crate::model::{
     OutputPatch, PatchCrosspoint, PatchId, PatchOutput, RowSize, StageId, TransportHotkeys,
     Workspace, WorkspaceSettings, hotkey_field, is_reserved_key,
 };
-use crate::model::{RegionId, RouteId};
+use crate::midi::{MAX_MIDI_PATCHES, MidiPatch, midi_device_problem};
+use crate::model::{MidiPatchId, RegionId, RouteId};
 use crate::osc_access::{MAX_OSC_PASSCODES, OscPasscode, OscRights, is_valid_new_passcode};
 use crate::validate::{
     host_problem, interface_problem, name_problem, patch_problems, settings_problems, visit,
@@ -175,6 +176,18 @@ pub enum WorkspaceSetting {
     },
     /// Whether the show log records the OSC messages this workspace's Network cues send.
     LogOscOut {
+        value: bool,
+    },
+    /// The workspace's MIDI controls, all of them (channel, voice-message rows, MSC).
+    MidiControls {
+        value: Box<crate::midi::MidiControls>,
+    },
+    /// Whether the show log records the MIDI messages received.
+    LogMidiIn {
+        value: bool,
+    },
+    /// Whether the show log records the MIDI messages this workspace's MIDI cues send.
+    LogMidiOut {
         value: bool,
     },
     /// How large a cue list's rows are drawn (QLab 5, Display).
@@ -343,6 +356,15 @@ impl WorkspaceSetting {
             Self::LogOscOut { .. } => Self::LogOscOut {
                 value: s.log_osc_out,
             },
+            Self::MidiControls { .. } => Self::MidiControls {
+                value: Box::new(s.midi_controls.clone()),
+            },
+            Self::LogMidiIn { .. } => Self::LogMidiIn {
+                value: s.log_midi_in,
+            },
+            Self::LogMidiOut { .. } => Self::LogMidiOut {
+                value: s.log_midi_out,
+            },
             Self::CueListRowSize { .. } => Self::CueListRowSize {
                 value: s.cue_list_row_size,
             },
@@ -387,6 +409,9 @@ impl WorkspaceSetting {
             Self::CopyMediaOnAdd { value } => s.copy_media_on_add = *value,
             Self::LogOscIn { value } => s.log_osc_in = *value,
             Self::LogOscOut { value } => s.log_osc_out = *value,
+            Self::MidiControls { value } => s.midi_controls.clone_from(&**value),
+            Self::LogMidiIn { value } => s.log_midi_in = *value,
+            Self::LogMidiOut { value } => s.log_midi_out = *value,
             Self::CueListRowSize { value } => s.cue_list_row_size = *value,
             Self::ToolboxOrder { value } => s.toolbox_order.clone_from(value),
             Self::OpenCue { on, cue } => (s.open_cue_on, s.open_cue) = (*on, *cue),
@@ -1314,6 +1339,122 @@ fn network_index(ws: &Workspace, id: NetworkPatchId) -> Result<usize, CommandErr
 }
 
 // ---------------------------------------------------------------------------------------------
+// MIDI patches
+
+/// One editable property of a MIDI output patch.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum MidiPatchProperty {
+    Name { value: String },
+    /// The MIDI device it sends to, by the name the system lists; none: unset.
+    Device { value: Option<String> },
+}
+
+impl MidiPatchProperty {
+    fn current(&self, patch: &MidiPatch) -> Self {
+        match self {
+            Self::Name { .. } => Self::Name {
+                value: patch.name.clone(),
+            },
+            Self::Device { .. } => Self::Device {
+                value: patch.device.clone(),
+            },
+        }
+    }
+
+    fn write(&self, patch: &mut MidiPatch) {
+        match self {
+            Self::Name { value } => patch.name.clone_from(value),
+            Self::Device { value } => patch.device.clone_from(value),
+        }
+    }
+
+    fn check(&self) -> Result<(), CommandError> {
+        match self {
+            Self::Name { value } => check_name(value),
+            Self::Device { value } => check_midi_device(value.as_deref()),
+        }
+    }
+}
+
+fn check_midi_device(device: Option<&str>) -> Result<(), CommandError> {
+    device
+        .and_then(midi_device_problem)
+        .map_or(Ok(()), |why| Err(CommandError::InvalidValue(why)))
+}
+
+fn add_midi_patch(
+    ws: &mut Workspace,
+    index: usize,
+    patch: &MidiPatch,
+    restoring: bool,
+) -> Result<Inverse, CommandError> {
+    if ws.midi_patches.iter().any(|p| p.id == patch.id) {
+        return Err(CommandError::DuplicateMidiPatchId(patch.id));
+    }
+    check_index(index, ws.midi_patches.len(), true)?;
+    if !restoring {
+        if ws.midi_patches.len() >= MAX_MIDI_PATCHES {
+            return Err(CommandError::InvalidValue("a workspace has at most 256 MIDI patches"));
+        }
+        check_name(&patch.name)?;
+        check_midi_device(patch.device.as_deref())?;
+    }
+    ws.midi_patches.insert(index, patch.clone());
+    Ok(Command::RemoveMidiPatch {
+        id: patch.id,
+        even_if_used: true,
+    })
+}
+
+fn remove_midi_patch(
+    ws: &mut Workspace,
+    id: MidiPatchId,
+    even_if_used: bool,
+) -> Result<Inverse, CommandError> {
+    let at = midi_index(ws, id)?;
+    if !even_if_used
+        && let Some(cue) = first_cue(
+            ws,
+            |k| matches!(k, CueKind::Midi { patch: Some(p), .. } if *p == id),
+        )
+    {
+        return Err(CommandError::MidiPatchInUse { patch: id, cue });
+    }
+    let patch = ws.midi_patches.remove(at);
+    Ok(Command::AddMidiPatch { index: at, patch })
+}
+
+fn set_midi_patch_property(
+    ws: &mut Workspace,
+    id: MidiPatchId,
+    property: &MidiPatchProperty,
+    restoring: bool,
+) -> Result<Inverse, CommandError> {
+    let patch = ws
+        .midi_patches
+        .iter_mut()
+        .find(|p| p.id == id)
+        .ok_or(CommandError::MidiPatchNotFound(id))?;
+    let old = property.current(patch);
+    if old == *property {
+        return Ok(no_change());
+    }
+    if !restoring {
+        property.check()?;
+    }
+    property.write(patch);
+    Ok(Command::SetMidiPatchProperty { id, property: old })
+}
+
+fn midi_index(ws: &Workspace, id: MidiPatchId) -> Result<usize, CommandError> {
+    ws.midi_patches
+        .iter()
+        .position(|p| p.id == id)
+        .ok_or(CommandError::MidiPatchNotFound(id))
+}
+
+// ---------------------------------------------------------------------------------------------
 // Stages
 
 fn add_stage(
@@ -1993,6 +2134,22 @@ pub(crate) fn apply_model(
         Command::SetNetworkPatchProperty { id, property } => {
             set_network_patch_property(ws, *id, property, restoring)
         }
+        Command::AddMidiPatch { index, patch } => add_midi_patch(ws, *index, patch, restoring),
+        Command::RemoveMidiPatch { id, even_if_used } => remove_midi_patch(ws, *id, *even_if_used),
+        Command::MoveMidiPatch { id, index } => midi_index(ws, *id).and_then(|from| {
+            let moved = reposition(&mut ws.midi_patches, from, *index)?;
+            Ok(if moved {
+                Command::MoveMidiPatch {
+                    id: *id,
+                    index: from,
+                }
+            } else {
+                no_change()
+            })
+        }),
+        Command::SetMidiPatchProperty { id, property } => {
+            set_midi_patch_property(ws, *id, property, restoring)
+        }
         Command::AddStage { index, stage } => add_stage(ws, *index, stage, restoring),
         Command::RemoveStage { id } => remove_stage(ws, *id),
         Command::MoveStage { id, index } => stage_index(ws, *id).and_then(|from| {
@@ -2123,6 +2280,9 @@ impl Command {
             Self::SetNetworkPatchProperty { id, property } => {
                 (3, id.0, hash(&|h| std::mem::discriminant(property).hash(h)))
             }
+            Self::SetMidiPatchProperty { id, property } => {
+                (9, id.0, hash(&|h| std::mem::discriminant(property).hash(h)))
+            }
             Self::RenameCueList { id, .. } => (4, id.0, 0),
             Self::SetCueListNumber { id, .. } => (4, id.0, 1),
             Self::SetStageProperty { id, property } => {
@@ -2159,6 +2319,11 @@ impl Command {
                 Self::SetNetworkPatchProperty { id: a, property: p },
                 Self::SetNetworkPatchProperty { id: b, property: q },
             ) => a == b && std::mem::discriminant(p) == std::mem::discriminant(q),
+            (
+                Self::SetMidiPatchProperty { id: a, property: p },
+                Self::SetMidiPatchProperty { id: b, property: q },
+            ) => a == b && std::mem::discriminant(p) == std::mem::discriminant(q),
+            (Self::MoveMidiPatch { id: a, .. }, Self::MoveMidiPatch { id: b, .. }) => a == b,
             (
                 Self::SetStageProperty { id: a, property: p },
                 Self::SetStageProperty { id: b, property: q },

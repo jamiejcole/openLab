@@ -116,6 +116,9 @@ impl CueProperty {
                 CueKind::Network { send, .. } => Self::Duration {
                     value: send.duration,
                 },
+                CueKind::Midi { message, .. } => Self::Duration {
+                    value: message.duration,
+                },
                 // Its duration is held as its end frame: the whole kind puts that back exactly.
                 CueKind::Timecode { .. } => Self::Kind {
                     value: cue.kind.clone(),
@@ -197,6 +200,7 @@ impl CueProperty {
                 // No fade with a duration is the resend (QLab 5 manual p. 366): nothing else
                 // changes.
                 CueKind::Network { send, .. } => send.duration = *value,
+                CueKind::Midi { message, .. } => message.duration = *value,
                 // The end moves to the frame that far after the start (QLab 5 manual p. 379).
                 CueKind::Timecode {
                     rate,
@@ -266,6 +270,7 @@ fn blank_cue(id: CueId) -> Cue {
             hotkey: None,
             hotkey_enabled: false,
             wall_clock: Default::default(),
+            midi: Default::default(),
         },
         second_trigger: SecondTrigger::Nothing,
         second_trigger_on_release: false,

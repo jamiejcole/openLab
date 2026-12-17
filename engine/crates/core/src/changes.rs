@@ -53,6 +53,7 @@ pub struct Footprint {
     pub lists: Touched<CueListId>,
     pub patches: Touched<PatchId>,
     pub network_patches: Touched<NetworkPatchId>,
+    pub midi_patches: Touched<crate::model::MidiPatchId>,
     /// Stages (VID-01), their regions included.
     pub stages: Touched<StageId>,
     /// Output routes (VID-01).
@@ -85,6 +86,7 @@ impl Footprint {
         !(self.lists.is_empty()
             && self.patches.is_empty()
             && self.network_patches.is_empty()
+            && self.midi_patches.is_empty()
             && self.stages.is_empty()
             && self.routes.is_empty()
             && !self.settings)
@@ -166,6 +168,19 @@ impl Command {
             }
             Self::SetNetworkPatchProperty { id, .. } => {
                 fp.network_patches.changed.insert(*id);
+            }
+            Self::AddMidiPatch { patch, .. } => {
+                fp.midi_patches.changed.insert(patch.id);
+            }
+            Self::RemoveMidiPatch { id, .. } => {
+                fp.midi_patches.removed.insert(*id);
+            }
+            Self::MoveMidiPatch { id, .. } => {
+                fp.midi_patches.changed.insert(*id);
+                fp.midi_patches.reordered = true;
+            }
+            Self::SetMidiPatchProperty { id, .. } => {
+                fp.midi_patches.changed.insert(*id);
             }
             Self::AddStage { stage, .. } => {
                 fp.stages.changed.insert(stage.id);
@@ -326,6 +341,18 @@ fn model_parts(
         deletes,
     );
     collection(
+        &workspace.midi_patches,
+        |p| p.id,
+        &footprint.midi_patches,
+        |id| Delete::MidiPatch { id },
+        |p, index| Upsert::MidiPatch {
+            index,
+            patch: p.clone(),
+        },
+        upserts,
+        deletes,
+    );
+    collection(
         &workspace.routes,
         |r| r.id,
         &footprint.routes,
@@ -478,6 +505,7 @@ impl Workspace {
                 Delete::CueList { id } => self.cue_lists.retain(|l| l.id != *id),
                 Delete::Patch { id } => self.patches.retain(|p| p.id != *id),
                 Delete::NetworkPatch { id } => self.network_patches.retain(|p| p.id != *id),
+                Delete::MidiPatch { id } => self.midi_patches.retain(|p| p.id != *id),
                 Delete::Stage { id } => self.stages.retain(|s| s.id != *id),
                 Delete::Route { id } => self.routes.retain(|r| r.id != *id),
             }
@@ -532,6 +560,10 @@ impl Workspace {
                 Upsert::Patch { index, patch } => {
                     self.patches.retain(|p| p.id != patch.id);
                     insert_at(&mut self.patches, *index, patch.clone())?;
+                }
+                Upsert::MidiPatch { index, patch } => {
+                    self.midi_patches.retain(|p| p.id != patch.id);
+                    insert_at(&mut self.midi_patches, *index, patch.clone())?;
                 }
                 Upsert::NetworkPatch { index, patch } => {
                     self.network_patches.retain(|p| p.id != patch.id);

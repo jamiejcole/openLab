@@ -1843,9 +1843,13 @@ mod tests {
 
     pub(super) fn memo_workspace(pre_wait: f64) -> Workspace {
         Workspace {
+            midi_patches: Vec::new(),
             id: openlab_core::WorkspaceId(uuid_zero()),
             name: String::new(),
             settings: openlab_core::WorkspaceSettings {
+                midi_controls: Default::default(),
+                log_midi_in: false,
+                log_midi_out: false,
                 min_go_interval: 0.0,
                 panic_duration: 1.0,
                 osc_access: openlab_core::OscAccess::default(),
@@ -1902,6 +1906,7 @@ mod tests {
                     post_wait: 0.0,
                     continue_mode: openlab_core::ContinueMode::DoNotContinue,
                     triggers: openlab_core::Triggers {
+                        midi: Default::default(),
                         hotkey: None,
                         hotkey_enabled: true,
                         wall_clock: Default::default(),

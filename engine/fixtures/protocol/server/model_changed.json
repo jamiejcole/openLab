@@ -434,7 +434,9 @@
         "open_cue": null,
         "open_cue_on": false,
         "close_cue": null,
-        "close_cue_on": false
+        "close_cue_on": false,
+        "log_midi_in": false,
+        "log_midi_out": false
       }
     }
   ],

@@ -67,6 +67,7 @@ pub fn cue(n: u128, kind: CueKind) -> Cue {
         post_wait: 0.0,
         continue_mode: ContinueMode::DoNotContinue,
         triggers: Triggers {
+            midi: Default::default(),
             hotkey: None,
             hotkey_enabled: true,
             wall_clock: Default::default(),
@@ -149,9 +150,13 @@ pub fn with_counts(mut c: Cue, markers: &[(f64, PlayCount)], last: PlayCount) ->
 
 pub fn workspace(cues: Vec<Cue>) -> Workspace {
     Workspace {
+        midi_patches: Vec::new(),
         id: WorkspaceId(Uuid::from_u128(1)),
         name: "test".into(),
         settings: WorkspaceSettings {
+            midi_controls: Default::default(),
+            log_midi_in: false,
+            log_midi_out: false,
             min_go_interval: 0.0,
             panic_duration: 0.1,
             osc_access: openlab_core::OscAccess::default(),

@@ -309,6 +309,25 @@ pub enum Command {
         id: NetworkPatchId,
         property: NetworkPatchProperty,
     },
+    /// Adds a MIDI output patch at `index` (at most `MAX_MIDI_PATCHES`).
+    AddMidiPatch {
+        index: usize,
+        patch: crate::midi::MidiPatch,
+    },
+    /// As [`Command::RemovePatch`], for the MIDI cues' patches.
+    RemoveMidiPatch {
+        id: crate::model::MidiPatchId,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        even_if_used: bool,
+    },
+    MoveMidiPatch {
+        id: crate::model::MidiPatchId,
+        index: usize,
+    },
+    SetMidiPatchProperty {
+        id: crate::model::MidiPatchId,
+        property: crate::command_model::MidiPatchProperty,
+    },
     /// Adds a stage at `index` (0 to the current count; at most `MAX_STAGES`).
     AddStage {
         index: usize,
@@ -486,6 +505,15 @@ pub enum CommandError {
     DuplicatePatchId(PatchId),
     #[error("network patch id {0} is already in use")]
     DuplicateNetworkPatchId(NetworkPatchId),
+    #[error("MIDI patch {0} does not exist")]
+    MidiPatchNotFound(crate::model::MidiPatchId),
+    #[error("MIDI patch id {0} is already in use")]
+    DuplicateMidiPatchId(crate::model::MidiPatchId),
+    #[error("MIDI patch {patch} is used by cue {cue}")]
+    MidiPatchInUse {
+        patch: crate::model::MidiPatchId,
+        cue: CueId,
+    },
     #[error("cue list id {0} is already in use")]
     DuplicateCueListId(CueListId),
     #[error("patch {patch} is used by cue {cue}")]

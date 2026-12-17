@@ -1,0 +1,12 @@
+{
+  "type": "command",
+  "id": 4,
+  "command": {
+    "type": "set_midi_patch_property",
+    "id": "00000000-0000-0000-0000-000000000051",
+    "property": {
+      "type": "name",
+      "value": "Desk 2"
+    }
+  }
+}
