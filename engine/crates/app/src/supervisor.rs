@@ -298,6 +298,8 @@ impl<P: Processes> Supervisor<P> {
             .filter(|info| self.processes.is_engine(info.pid));
 
         let Some(run) = self.last_run.clone() else {
+            // It was still there, or its end not yet seen, when the app started: its file is left.
+            self.recovery_pending |= info.is_some() && filed.is_none();
             self.evaluate_launch(filed, failure, now);
             return;
         };
@@ -559,6 +561,25 @@ mod tests {
             offer_recovery: true
         }));
         assert!(s.processes().ended.is_empty());
+    }
+
+    #[test]
+    fn an_engine_that_dies_as_the_app_starts_leaves_work_to_recover() {
+        let mut fake = Fake {
+            file: Some(info(9)),
+            next_pid: 9,
+            ..Fake::default()
+        };
+        fake.alive.insert(9);
+        let mut s = Supervisor::new(fake);
+        s.start(0.0);
+        s.processes().alive.clear();
+        s.observe(&refused(), 1.0);
+        s.processes().file = Some(info(10));
+        s.observe(&Link::Connected(info(10)), 2.0);
+        assert!(s.take_notices().contains(&Notice::Ready {
+            offer_recovery: true
+        }));
     }
 
     #[test]

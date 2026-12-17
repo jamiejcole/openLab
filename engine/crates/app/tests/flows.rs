@@ -239,6 +239,19 @@ fn cues_are_selected_moved_deleted_copied_and_undone() {
     s.menu(strings::MENU_EDIT, "Delete");
     assert_eq!(names(&s).len(), 3);
     s.key(CTRL, Key::Z);
+
+    // Cut from the top and pasted at the end.
+    s.click_at(s.row(&name(1)).center(), NONE);
+    s.h.event(Event::Cut);
+    s.frame();
+    s.frame();
+    s.settle();
+    assert_eq!(names(&s), ["cue 2", "cue 3", "cue 4"]);
+    s.click_at(s.row(&name(4)).center(), NONE);
+    s.settle();
+    s.paste();
+    s.until("pasted", |s| names(s).len() == 4);
+    assert_eq!(names(&s), ["cue 2", "cue 3", "cue 4", "cue 1"]);
 }
 
 #[test]
@@ -549,6 +562,40 @@ fn a_killed_app_leaves_the_show_playing_and_the_next_one_takes_it_up() {
     assert!(s.store().is_playing());
     assert!(s.store().progress[&cue_id(1)].elapsed > 1.5);
     assert!(s.shows("cue 1, playing"));
+}
+
+/// App and engine both gone, as after a power cut: the saved file is asked about, and its
+/// autosave has what was not saved.
+#[test]
+fn what_was_not_saved_is_recovered_from_the_autosave() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut launch = common::launch(dir.path());
+    launch.ends_with_app = false;
+    let mut s = Screen::starting(launch.clone(), Look::default(), dir);
+    s.click(strings::LAUNCH_NEW);
+    s.until("the window", |s| !s.h.state().windows().is_empty());
+    let file = s.dir.path().join("show.openlab");
+    s.picks.borrow_mut().push_back(file.clone());
+    s.key(CTRL, Key::S);
+    s.until("it is saved", |s| s.store().document.path.is_some());
+    s.add_waits(&[1.0]);
+    // Past the autosave's interval.
+    for _ in 0..4 {
+        s.advance(10.0);
+    }
+    let pid = read_info(&launch.info_path()).unwrap().pid;
+    let dir = s.killed();
+    SystemProcesses::new(launch.clone()).end(pid);
+
+    let mut s = Screen::starting(launch, Look::default(), dir);
+    s.until("the offer", |s| s.shows(strings::RECOVER_TEXT));
+    s.click(strings::OK);
+    s.picks.borrow_mut().push_back(file);
+    s.key(CTRL, Key::O);
+    s.until("the question", |s| s.shows(strings::RECOVERY_TITLE));
+    s.click(strings::RECOVERY_RESTORE);
+    s.until("it is open", |s| !s.h.state().windows().is_empty());
+    assert_eq!(s.row_names(), ["1 \u{b7} cue 1"]);
 }
 
 #[test]
