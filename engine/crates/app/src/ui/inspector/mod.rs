@@ -8,9 +8,11 @@
 pub mod basics;
 mod controls;
 mod fade;
+mod geometry;
 mod io;
 mod levels;
 mod network;
+mod text;
 mod time_loops;
 mod timecode;
 pub mod triggers;
@@ -36,6 +38,8 @@ pub enum Tab {
     Triggers,
     Io,
     TimeLoops,
+    Geometry,
+    Text,
     Mode,
     LoadTime,
     NewTarget,
@@ -53,7 +57,13 @@ impl Tab {
     fn fills(self) -> bool {
         matches!(
             self,
-            Self::Levels | Self::Trim | Self::FadeLevels | Self::Curve | Self::TimeLoops
+            Self::Levels
+                | Self::Trim
+                | Self::FadeLevels
+                | Self::Curve
+                | Self::TimeLoops
+                | Self::Geometry
+                | Self::Text
         )
     }
 }
@@ -138,6 +148,17 @@ pub fn tabs(store: &Store, chosen: Chosen<'_>) -> Vec<Tab> {
                 tabs.push(Tab::FadeLevels);
             }
         }
+        CueKind::Video { .. } => {
+            tabs.extend([Tab::Io, Tab::Geometry, Tab::TimeLoops]);
+            // A movie with sound has its levels too.
+            if chosen.iter().all(|c| levels::sounds(store, c)) {
+                tabs.push(Tab::Levels);
+                if !chosen.many() {
+                    tabs.push(Tab::Trim);
+                }
+            }
+        }
+        CueKind::Text { .. } => tabs.extend([Tab::Io, Tab::Geometry, Tab::Text]),
         CueKind::Group { .. } => tabs.push(Tab::Mode),
         CueKind::Load { .. } => tabs.push(Tab::LoadTime),
         CueKind::Target { .. } => tabs.push(Tab::NewTarget),
@@ -504,6 +525,8 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
                     Tab::Trim => levels::show(ui, view, chosen, crate::levels::Side::Trim),
                     Tab::Curve => fade::show(ui, view, chosen),
                     Tab::TimeLoops => time_loops::show(ui, view, chosen),
+                    Tab::Geometry => geometry::show(ui, view, chosen),
+                    Tab::Text => text::show(ui, view, chosen),
                     _ => {
                         let side = levels::fade_side(chosen.first());
                         levels::show(ui, view, chosen, side);
@@ -526,7 +549,13 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
             Tab::Devamp => controls::devamp(ui, view, chosen),
             Tab::Network => network::show(ui, view, chosen),
             Tab::Timecode => timecode::show(ui, view, chosen),
-            Tab::Levels | Tab::Trim | Tab::FadeLevels | Tab::Curve | Tab::TimeLoops => {}
+            Tab::Levels
+            | Tab::Trim
+            | Tab::FadeLevels
+            | Tab::Curve
+            | Tab::TimeLoops
+            | Tab::Geometry
+            | Tab::Text => {}
         });
 }
 

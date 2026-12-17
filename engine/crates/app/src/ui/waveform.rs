@@ -72,6 +72,8 @@ pub struct Wave<'a> {
     pub position: Option<f64>,
     pub editable: bool,
     pub dark: bool,
+    /// What the picture says while it has no length to show.
+    pub empty: &'a str,
 }
 
 pub fn count_text(count: PlayCount) -> String {
@@ -101,12 +103,15 @@ impl Wave<'_> {
     pub fn show(&self, ui: &mut Ui, rect: Rect) -> Vec<Event> {
         let mut events = Vec::new();
         let response = ui.interact(rect, self.id, Sense::click_and_drag());
-        response.widget_info(|| {
-            WidgetInfo::labeled(Role::Image, self.editable, crate::strings::WAVEFORM)
-        });
+        // While there is nothing to draw, a screen reader is told why.
+        let name = match self.view() {
+            Some(_) => crate::strings::WAVEFORM.to_owned(),
+            None => format!("{}: {}", crate::strings::WAVEFORM, self.empty),
+        };
+        response.widget_info(|| WidgetInfo::labeled(Role::Image, self.editable, &name));
         let Some((a, b)) = self.view() else {
             ui.painter().rect_filled(rect, 0, ground(self.dark));
-            let text = crate::strings::WAVEFORM_WAITING;
+            let text = self.empty;
             let colour = Color32::from_gray(160);
             ui.painter().text(
                 rect.center(),

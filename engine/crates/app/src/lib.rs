@@ -18,6 +18,7 @@
 pub mod applog;
 pub mod client;
 pub mod cues;
+pub mod geometry;
 pub mod instance;
 pub mod levels;
 pub mod message;

@@ -478,3 +478,106 @@ fn an_audio_cues_trims_slices_and_fades_are_typed_and_dragged_on_its_waveform() 
         Some(openlab_core::CurveType::Custom)
     );
 }
+
+fn picture(s: &Screen) -> openlab_core::VideoGeometry {
+    openlab_app::geometry::geometry(&cue(s).kind)
+        .cloned()
+        .expect("a cue with a picture")
+}
+
+#[test]
+fn a_text_cues_place_on_its_stage_is_typed_turned_dragged_and_reset() {
+    let mut s = Screen::workspace();
+    with_cue(&mut s, "Text", "I/O");
+    assert_eq!(popup(&s, "Stage"), "Stage 1");
+    assert!(s.shows("1920\u{d7}1080"));
+    choose(&mut s, "Stage", "No stage");
+    assert!(matches!(cue(&s).kind, CueKind::Text { stage: None, .. }));
+    undo(&mut s);
+    assert_eq!(popup(&s, "Stage"), "Stage 1");
+
+    press(&mut s, Role::Button, "Geometry");
+    choose(&mut s, "Placement", "Custom");
+    assert!(!picture(&s).fill_stage);
+    fill(&mut s, "Opacity, percent", "12.5");
+    assert_eq!(picture(&s).opacity, 0.13);
+    fill(&mut s, "Opacity, percent", "101");
+    assert!(s.shows("Opacity is from 0 to 100 %."));
+    assert_eq!(field(&s, "Opacity, percent"), "13");
+    // A turn typed past a whole one reads back within a half turn.
+    fill(&mut s, "Angle about Z", "400");
+    assert_eq!(field(&s, "Angle about Z"), "40");
+    fill(&mut s, "Scale up", "2");
+    assert_eq!((picture(&s).scale.x, picture(&s).scale.y), (2.0, 2.0));
+
+    // The picture dragged on its stage moves it, in one step.
+    let stage = widget(&s, Role::Image, "The picture on its stage; drag to move it");
+    let from = stage.center();
+    s.drag(from, from + egui::vec2(stage.width() / 4.0, 0.0));
+    let moved = picture(&s).translation;
+    assert!(
+        (moved.x - 480.0).abs() < 4.0 && moved.y.abs() < 4.0,
+        "{moved:?}"
+    );
+    undo(&mut s);
+    assert_eq!(picture(&s).translation.x, 0.0);
+    press(&mut s, Role::Button, "Reset the rotation");
+    assert_eq!(field(&s, "Angle about Z"), "0");
+}
+
+#[test]
+fn a_text_cues_words_size_and_alignment_are_typed_and_undone() {
+    let mut s = Screen::workspace();
+    with_cue(&mut s, "Text", "Text Style");
+    let at = widget(&s, Role::TextInput, "Text cue's text").center();
+    s.click_at(at, PLAIN);
+    s.key(CONTROL, Key::A);
+    s.type_text("Act One");
+    // Leaving the text sends it.
+    let size = widget(&s, Role::TextInput, "Font size").center();
+    s.click_at(size, PLAIN);
+    let style = |s: &Screen| match &cue(s).kind {
+        CueKind::Text { style, .. } => (**style).clone(),
+        _ => panic!("a Text cue"),
+    };
+    assert_eq!(style(&s).text, "Act One");
+    fill(&mut s, "Font size", "2000");
+    assert!(s.shows("A font size is from 1 to 1000 pixels."));
+    fill(&mut s, "Font size", "48");
+    assert_eq!(style(&s).font_size, 48.0);
+    press(&mut s, Role::Button, "Right");
+    assert_eq!(style(&s).align, openlab_core::TextAlign::Right);
+    fill(&mut s, "Width", "600");
+    assert_eq!(style(&s).width, Some(600.0));
+    fill(&mut s, "Width", "auto");
+    assert_eq!(field(&s, "Width"), "auto");
+    undo(&mut s);
+    assert_eq!(style(&s).width, Some(600.0));
+}
+
+#[test]
+fn a_video_cues_clock_stage_and_hold_are_chosen_and_its_trims_wait_for_its_file() {
+    let mut s = Screen::workspace();
+    with_cue(&mut s, "Video", "I/O");
+    assert_eq!(popup(&s, "Stage"), "Stage 1");
+    choose(&mut s, "Clock", "Audio device (in step with sound)");
+    let clock = |s: &Screen| match &cue(s).kind {
+        CueKind::Video { sound, .. } => sound.clock,
+        _ => panic!("a Video cue"),
+    };
+    assert_eq!(clock(&s), openlab_core::VideoClock::Audio);
+    undo(&mut s);
+    assert_eq!(clock(&s), openlab_core::VideoClock::Video);
+
+    press(&mut s, Role::Button, "Time & Loops");
+    assert!(s.shows("No file"));
+    // With no file there is no length to keep the start inside.
+    fill(&mut s, "Start time", "1");
+    assert!(s.shows("The file's length is not known yet."));
+    assert_eq!(timing(&s).start, 0.0);
+    press(&mut s, Role::CheckBox, "Hold the last frame");
+    assert_eq!(timing(&s).hold, Some(true));
+    press(&mut s, Role::Button, "Geometry");
+    choose(&mut s, "Style", "Stretch");
+    assert_eq!(picture(&s).fill_style, openlab_core::FillStyle::Stretch);
+}

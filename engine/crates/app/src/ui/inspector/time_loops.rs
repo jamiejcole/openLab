@@ -295,6 +295,11 @@ fn picture(
         position,
         editable: free,
         dark: view.look.dark,
+        empty: if cue.kind.media().is_none() {
+            strings::NO_FILE
+        } else {
+            strings::WAVEFORM_WAITING
+        },
     };
     // The peaks for the stretch shown at this width.
     let state = &view.win.inspector.wave;
@@ -387,6 +392,7 @@ fn bar(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, now: &Seen, mut eve
         position: None,
         editable: true,
         dark: true,
+        empty: "",
     };
     ui.horizontal(|ui| {
         ui.set_min_height(BAR - 4.0);

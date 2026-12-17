@@ -630,6 +630,140 @@ pub const ZOOM_OUT: &str = "\u{2212}";
 pub const ZOOM_IN_ABOUT: &str = "Zoom in";
 pub const ZOOM_OUT_ABOUT: &str = "Zoom out";
 
+// Geometry
+pub const GEOMETRY: &str = "Geometry";
+pub const PLACEMENT: &str = "Placement";
+pub const FULL_STAGE: &str = "Full stage";
+pub const CUSTOM_PLACE: &str = "Custom";
+pub const FILL_STYLE: &str = "Style";
+pub const LAYER: &str = "Layer";
+pub const LAYER_TOP: &str = "top";
+pub const LAYER_BOTTOM: &str = "bottom";
+pub const OPACITY: &str = "Opacity";
+pub const SMOOTH: &str = "Smooth scaling";
+pub const POSITION: &str = "Position";
+pub const SCALE: &str = "Scale";
+pub const SCALE_LOCK: &str = "Keep the scale's width and height equal";
+pub const ROTATION: &str = "Rotation";
+pub const CROP: &str = "Crop";
+pub const ANCHOR: &str = "Anchor";
+pub const STAGE_PREVIEW: &str = "The picture on its stage; drag to move it";
+pub const NOT_A_NUMBER: &str = "That is not a number.";
+pub const RANGE_POSITION: &str = "Position is from -65536 to 65536 pixels.";
+pub const RANGE_SCALE: &str = "Scale is from -100 to 100.";
+pub const RANGE_ROTATION: &str = "A turn about one axis is from -100000 to 100000 degrees.";
+pub const RANGE_CROP: &str = "Crop is from 0 to 16384 pixels.";
+pub const RANGE_ANCHOR: &str = "Anchor is from -65536 to 65536 pixels.";
+pub const RANGE_OPACITY: &str = "Opacity is from 0 to 100 %.";
+pub const RANGE_LAYER: &str = "Layer is a whole number from 0 (bottom) to 1000 (top).";
+pub const NO_STAGE: &str = "No stage";
+pub const NO_PICTURE: &str = "No picture to show";
+pub const RESET: &str = "Reset";
+
+pub fn fill_style(style: openlab_core::FillStyle) -> &'static str {
+    match style {
+        openlab_core::FillStyle::Fit => "Fit",
+        openlab_core::FillStyle::Fill => "Fill",
+        openlab_core::FillStyle::Stretch => "Stretch",
+    }
+}
+
+/// A geometry field's name, as a screen reader says it.
+pub fn geometry_field(field: crate::geometry::Field) -> String {
+    use crate::geometry::Field;
+    match field {
+        Field::Layer => LAYER.to_owned(),
+        Field::Opacity => "Opacity, percent".to_owned(),
+        Field::X => "Position across, pixels".to_owned(),
+        Field::Y => "Position up, pixels".to_owned(),
+        Field::ScaleX => "Scale across".to_owned(),
+        Field::ScaleY => "Scale up".to_owned(),
+        Field::AnchorX => "Anchor across, pixels".to_owned(),
+        Field::AnchorY => "Anchor up, pixels".to_owned(),
+        Field::Crop(edge) => {
+            let side = ["top", "bottom", "left", "right"]
+                .get(edge)
+                .copied()
+                .unwrap_or("right");
+            format!("Crop from the {side}, pixels")
+        }
+        Field::Turn(axis) => format!("Angle about {axis:?}"),
+    }
+}
+
+pub fn reset_what(what: crate::geometry::Reset) -> String {
+    format!("Reset the {}", format!("{what:?}").to_lowercase())
+}
+
+// Text
+pub const TEXT_TAB: &str = "Text Style";
+pub const TEXT_FIELD: &str = "Text cue's text";
+pub const FONT: &str = "Font";
+pub const FONT_SIZE: &str = "Font size";
+pub const TEXT_COLOUR: &str = "Colour";
+pub const BACKGROUND: &str = "Background";
+pub const TEXT_WIDTH: &str = "Width";
+pub const AUTO_WIDTH: &str = "auto";
+pub const LINE_SPACING: &str = "Line spacing";
+pub const RANGE_FONT_SIZE: &str = "A font size is from 1 to 1000 pixels.";
+pub const RANGE_TEXT_WIDTH: &str = "Type a width in pixels, or auto for as wide as the text.";
+pub const RANGE_LINE_SPACING: &str = "Line spacing is from 0.1 to 10.";
+
+pub fn text_align(align: openlab_core::TextAlign) -> &'static str {
+    match align {
+        openlab_core::TextAlign::Left => "Left",
+        openlab_core::TextAlign::Justified => "Justify",
+        openlab_core::TextAlign::Right => "Right",
+        openlab_core::TextAlign::Centre | openlab_core::TextAlign::Invalid => "Centre",
+    }
+}
+
+// I/O of Video and Text cues
+pub const STAGE: &str = "Stage";
+pub const VIDEO_CLOCK: &str = "Clock";
+pub const CLOCK_VIDEO: &str = "Display (smoothest picture)";
+pub const CLOCK_AUDIO: &str = "Audio device (in step with sound)";
+pub const SOUND_FORMAT: &str = "Sound";
+pub const FIRST_TRACK_PLAYS: &str = "The first track plays.";
+
+pub fn audio_track(n: usize, format: &str) -> String {
+    format!("Track {n}: {format}")
+}
+
+pub fn track_missing(n: usize) -> String {
+    format!("Track {n} (not in the file)")
+}
+
+pub fn pixel_size(width: u32, height: u32) -> String {
+    format!("{width}\u{d7}{height}")
+}
+
+/// A picture file as its probe read it.
+pub fn picture_format(report: &openlab_core::video_probe::ProbeReport) -> String {
+    use openlab_core::video_probe::ProbeReport;
+    match report {
+        ProbeReport::Video {
+            codec,
+            width,
+            height,
+            fps,
+            ..
+        } => {
+            format!(
+                "{codec:?}, {width}\u{d7}{height}, {} fps",
+                crate::geometry::number((fps * 100.0).round() / 100.0)
+            )
+        }
+        ProbeReport::Still {
+            format,
+            width,
+            height,
+        } => format!("{format:?}, {width}\u{d7}{height}"),
+        ProbeReport::Missing => "No file there".to_owned(),
+        ProbeReport::Unsupported { reason } => reason.clone(),
+    }
+}
+
 pub fn slice_plays(slice: usize) -> String {
     format!("Slice {slice} plays")
 }
@@ -716,6 +850,8 @@ pub fn tab(tab: Tab) -> &'static str {
         Tab::Levels | Tab::FadeLevels => "Levels",
         Tab::Trim => "Trim",
         Tab::Curve => "Curve",
+        Tab::Geometry => GEOMETRY,
+        Tab::Text => TEXT_TAB,
         Tab::Devamp | Tab::Network | Tab::Timecode => "Settings",
     }
 }

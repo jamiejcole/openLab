@@ -191,7 +191,7 @@ pub fn notes_command(_: &Store, cue: &Cue, text: &str) -> Result<Option<Command>
 
 /// The styled parts of a text after an edit: this app shows notes plain, and typing in them keeps
 /// the styles another app gave the parts not typed over.
-fn restyle(runs: &[TextRun], old: &str, new: &str) -> Vec<TextRun> {
+pub fn restyle(runs: &[TextRun], old: &str, new: &str) -> Vec<TextRun> {
     let (old, new): (Vec<u16>, Vec<u16>) =
         (old.encode_utf16().collect(), new.encode_utf16().collect());
     let same =
