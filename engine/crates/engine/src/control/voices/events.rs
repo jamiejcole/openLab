@@ -223,23 +223,50 @@ impl Voices {
         // The mixer dropped the voice because its render kept panicking: the cue breaks, also
         // when a resume that re-keyed it is still on its way.
         let faulted = reason == FinishReason::Faulted;
+        // A playing voice whose stream failed ends here, having played out what its stream
+        // read before failing: its run fails now. The file is probed again once per failure
+        // (`poll_streams` asks when it sees one first, before the end or not).
+        let errored = r.stream.as_ref().is_some_and(|h| h.error().is_some());
+        let asked = r.stream_failed || r.stream_probed;
+        if first_seen_at_end(reason, asked, errored)
+            && let Some(m) = r.media.clone()
+        {
+            fx.reprobe.push(m);
+        }
+        let ran_out = reason == FinishReason::EndOfStream && errored;
+        // Stopped (or ended at its out point) before the damage its stream met played: its cue
+        // ends as asked, so the operator is told here, once for the run (unless the cue broke
+        // meanwhile, its picture having failed: the tick drops the notice then).
+        if errored && !faulted && !ran_out && !r.stream_failed {
+            let file = r.media.as_deref().unwrap_or("its file");
+            fx.notices.push((
+                STREAM_FAILED_AHEAD,
+                format!(
+                    "the cue's audio file {file} could not be read past a point (it changed or \
+                     is damaged); the cue ended before it got there"
+                ),
+                Some(cue),
+            ));
+        }
         if !current && !faulted {
             // The voice ended before the resume that re-keyed it applied, so the mixer ignored
             // the resume: report the end with the fresh run (M2-E (a)), after the resume.
             if let Some(r) = self.remove(id) {
                 let at = at.max(r.resumed_at.unwrap_or(at));
-                fx.deferred.push((at, Input::ActionEnded { cue, run, at }));
+                let input = if ran_out {
+                    Input::ActionFailed {
+                        cue,
+                        run,
+                        reason: BrokenReason::StreamFailed,
+                    }
+                } else {
+                    Input::ActionEnded { cue, run, at }
+                };
+                fx.deferred.push((at, input));
             }
             return;
         }
-        // A stream error first seen here (the end came before the tick's poll): the file is
-        // probed again, once per failure (`poll_streams` asks when it sees one first).
-        let errored = r.stream.as_ref().is_some_and(|h| h.error().is_some());
-        let seen_now = first_seen_at_end(reason, r.stream_failed, errored);
-        if seen_now && let Some(m) = r.media.clone() {
-            fx.reprobe.push(m);
-        }
-        let failed = faulted || r.stream_failed || seen_now;
+        let failed = faulted || r.stream_failed || ran_out;
         // Ended after a pending pause: the engine ignores the report (a paused voice cannot
         // end), so keep the record for the resume to report the end afresh. An end on the pause
         // sample left nothing to pause: the engine takes it as the end and resumes
@@ -383,11 +410,11 @@ impl Voices {
     }
 }
 
-/// Whether a stream failure is first seen as the voice ends: the file is then probed again
-/// here. A failure the tick's poll already flagged asked for its probe; a fault is not the
-/// file's.
+/// Whether a stream failure is first seen as the voice ends (run dry, stopped or at its out
+/// point): the file is then probed again here. A failure the tick's poll already saw asked
+/// for its probe; a fault is not the file's.
 fn first_seen_at_end(reason: FinishReason, already_flagged: bool, errored: bool) -> bool {
-    reason == FinishReason::EndOfStream && !already_flagged && errored
+    reason != FinishReason::Faulted && !already_flagged && errored
 }
 
 #[cfg(test)]
@@ -404,6 +431,10 @@ mod tests {
         );
         assert!(!first_seen_at_end(end, false, false), "a clean end");
         assert!(!first_seen_at_end(FinishReason::Faulted, false, true));
-        assert!(!first_seen_at_end(FinishReason::Stopped, false, true));
+        assert!(
+            first_seen_at_end(FinishReason::Stopped, false, true),
+            "stopped before the poll saw the failure"
+        );
+        assert!(!first_seen_at_end(FinishReason::Stopped, true, true));
     }
 }

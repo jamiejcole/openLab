@@ -2858,6 +2858,8 @@ dependencies = [
  "tempfile",
  "tokio-tungstenite",
  "uuid",
+ "windows",
+ "windows-core",
 ]
 
 [[package]]

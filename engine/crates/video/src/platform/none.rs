@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! Platforms with no video output yet (Windows, Linux): the stage host answers the engine,
+//! Platforms with no video output (Linux): the stage host answers the engine,
 //! reports `video: false` and no displays, and every route fails with that reason. Compiled on
 //! every platform so its tests run everywhere; used where there is no other.
 

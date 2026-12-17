@@ -1960,9 +1960,18 @@ impl RealLoop {
 
     async fn recv(&self) -> OscMessage {
         let mut buf = vec![0u8; 70_000];
-        let (n, _) = guard("a UDP message", self.client.recv_from(&mut buf))
-            .await
-            .unwrap();
+        // Windows reports an earlier datagram's port-unreachable as a reset on the next read, as
+        // the engine's own listener allows: nothing is wrong with the socket.
+        let (n, _) = guard("a UDP message", async {
+            loop {
+                match self.client.recv_from(&mut buf).await {
+                    Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => {}
+                    other => return other,
+                }
+            }
+        })
+        .await
+        .unwrap();
         decode_packet(&buf[..n]).unwrap().remove(0)
     }
 
@@ -4433,8 +4442,18 @@ async fn an_osc_client_sets_and_reads_a_cues_rate_and_preserve_pitch() {
         ] {
             real.send(msg(&format!("/cue/{number}/{field}"), vec![arg]))
                 .await;
-            real.recv_at(&updated).await;
-            assert_eq!(real.read(&number, field).await["data"], read, "{n} {field}");
+            // Another update of this cue (its missing file's probe) can come first, so wait
+            // for updates until the read shows the change. The engine answers in order, so an
+            // update the read skipped already holds the new value.
+            let mut got = Value::Null;
+            for _ in 0..3 {
+                real.recv_at(&updated).await;
+                got = real.read(&number, field).await["data"].clone();
+                if got == read {
+                    break;
+                }
+            }
+            assert_eq!(got, read, "{n} {field}");
         }
         for arg in [
             OscType::Int(0),

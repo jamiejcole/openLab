@@ -247,6 +247,10 @@ struct Walk {
     /// Where the run starts, until it is reached.
     start: Option<i64>,
     cache: Option<LoopCache>,
+    /// The error a read met (the file cut short or unreadable): the frames before it were
+    /// given, and silence is given after them, never the file again (a loop would read its
+    /// good part on), so the run can be made up to the damage before it fails there.
+    failed: Option<MediaError>,
 }
 
 impl Walk {
@@ -258,6 +262,10 @@ impl Walk {
         want: usize,
     ) -> Result<(), MediaError> {
         let ch = self.channels;
+        if self.failed.is_some() {
+            out.resize(out.len() + want.min(READ_FRAMES) * ch, 0.0);
+            return Ok(());
+        }
         if self.start.is_some_and(|s| self.pos >= s) {
             self.start = None;
         }
@@ -310,10 +318,24 @@ impl Walk {
                 }
                 out.resize(before + n * ch, 0.0);
                 let buf = out.get_mut(before..).ok_or(MediaError::Worker)?;
-                if src.pipe.read(buf)? < n {
-                    return Err(MediaError::Changed);
+                let got = match src.pipe.read(buf) {
+                    Ok(got) => got,
+                    Err(e) => {
+                        self.failed = Some(e);
+                        0
+                    }
+                };
+                if got < n {
+                    // What was read before the damage is kept; the feed fails where it is
+                    // played up to.
+                    if self.failed.is_none() {
+                        self.failed = Some(src.pipe.short_read());
+                    }
+                    self.cache = None;
+                    n = got;
+                    out.truncate(before + n * ch);
                 }
-                for x in buf {
+                for x in out.get_mut(before..).unwrap_or_default() {
                     // One bad sample would stay in the stretcher's state for good.
                     *x = if x.is_finite() {
                         x.clamp(-1e6, 1e6)
@@ -323,6 +345,7 @@ impl Walk {
                 }
             }
             if self.start.is_none()
+                && self.failed.is_none()
                 && let Some((from, to)) = pass
             {
                 let frames = u64::try_from(to - from).unwrap_or(0);
@@ -392,6 +415,11 @@ pub(crate) struct Feed {
     /// Played frames made and not yet read: the last of them is `made - 1`.
     ready: Vec<f32>,
     read: usize,
+    /// The input frame the walk's read failed on, once it has: played frames up to it are
+    /// made (from silence after it), and the run fails on the first played frame on or past it.
+    damage: Option<i64>,
+    /// Where played frames lie in what is read, asked only to find the damage's played frame.
+    check: Map,
 }
 
 impl Feed {
@@ -451,6 +479,7 @@ impl Feed {
                 pos: from.saturating_add(first),
                 start: Some(from),
                 cache: None,
+                failed: None,
             },
             engine,
             input: Vec::new(),
@@ -459,6 +488,8 @@ impl Feed {
             wanted: as_frame(skip),
             ready: Vec::new(),
             read: 0,
+            damage: None,
+            check: map,
         }
     }
 
@@ -529,6 +560,11 @@ impl Feed {
         if self.ready() > 0 {
             return Ok(());
         }
+        if let Some(d) = self.damage
+            && self.check.at(src.slices, self.pace.table(self.made)) >= d as f64
+        {
+            return Err(self.walk.failed.clone().unwrap_or(MediaError::Changed));
+        }
         let ch = self.channels;
         let held = as_frame((self.input.len() / ch) as u64);
         let hop = match &self.engine {
@@ -564,7 +600,11 @@ impl Feed {
         if let Ok(short) = usize::try_from(short)
             && short > 0
         {
-            return self.walk.pull(src, &mut self.input, short);
+            self.walk.pull(src, &mut self.input, short)?;
+            if self.damage.is_none() && self.walk.failed.is_some() {
+                self.damage = Some(self.first + as_frame((self.input.len() / ch) as u64));
+            }
+            return Ok(());
         }
         self.ready.clear();
         self.read = 0;
@@ -622,6 +662,13 @@ impl Feed {
         // Not given: what comes before the run's first wanted frame.
         let early = (self.wanted - (self.made - made)).clamp(0, made);
         self.read = usize::try_from(early).unwrap_or(0) * ch;
+        if let Some(d) = self.damage {
+            // Only frames before the damage are given; those after it were made from silence.
+            let good = (self.made - made..self.made)
+                .take_while(|&n| self.check.at(src.slices, self.pace.table(n)) < d as f64)
+                .count();
+            self.ready.truncate((good * ch).max(self.read));
+        }
         if self.ready() > 0 {
             self.wanted = self.made;
         }

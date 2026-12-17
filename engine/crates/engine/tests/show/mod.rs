@@ -27,6 +27,7 @@ use uuid::Uuid;
 pub mod device;
 #[path = "../../../audio/tests/common/media.rs"]
 pub mod media;
+pub mod process;
 #[path = "../../../audio/tests/common/spin.rs"]
 pub mod spin;
 
@@ -371,6 +372,16 @@ pub fn wav(samples: &[f32]) -> PathBuf {
         v.extend_from_slice(&x.to_le_bytes());
     }
     file("wav", &v)
+}
+
+/// Rewrites `path` (a [`wav`] file) as if made at another rate, as a file changed after its
+/// probe: its stream refuses it at its open (`Changed`), before any frame plays.
+pub fn changed_rate(path: &Path) {
+    let mut bytes = std::fs::read(path).unwrap();
+    let (rate, per_second) = bytes.get_mut(24..32).unwrap().split_at_mut(4);
+    rate.copy_from_slice(&(RATE * 2).to_le_bytes());
+    per_second.copy_from_slice(&(RATE * 8).to_le_bytes());
+    std::fs::write(path, bytes).unwrap();
 }
 
 /// Writes `bytes` to a fresh file (tests run in parallel and must never share one). The file
