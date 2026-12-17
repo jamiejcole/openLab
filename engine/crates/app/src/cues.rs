@@ -14,6 +14,7 @@ use openlab_core::{
     NetworkProtocol, NumberAssignment, PatchId, PlayCount, Position, SecondTrigger, StageId,
     TargetType, TimecodeRate, Triggers, VideoSound, Workspace,
 };
+use serde_json::Value;
 use uuid::Uuid;
 
 use crate::store::Store;
@@ -499,7 +500,8 @@ pub fn add_files(
 
 // Where cues are and go
 
-fn all(mut commands: Vec<Command>) -> Option<Command> {
+/// Several edits as one undo step.
+pub fn all(mut commands: Vec<Command>) -> Option<Command> {
     match commands.len() {
         0 => None,
         1 => commands.pop(),
@@ -509,6 +511,77 @@ fn all(mut commands: Vec<Command>) -> Option<Command> {
 
 pub fn set(id: CueId, property: CueProperty) -> Command {
     Command::SetCueProperty { id, property }
+}
+
+/// Kind fields of which an edit may send only the parts that change, so that two edits of
+/// different parts, sent before either is answered, both hold.
+const IN_PARTS: [&str; 6] = ["translation", "scale", "anchor", "crop", "geometry", "path"];
+
+/// The edit that makes a cue's own settings what `edit` makes of them, sending only the fields
+/// that change. `None` when nothing does. Not for a Group, whose mode has a property of its own.
+pub fn change(cue: &Cue, edit: impl FnOnce(&mut CueKind)) -> Option<Command> {
+    let mut kind = cue.kind.clone();
+    edit(&mut kind);
+    let value = changed_fields(&cue.kind, &kind)?;
+    Some(set(cue.id, CueProperty::KindFields { value }))
+}
+
+fn changed_fields(old: &CueKind, new: &CueKind) -> Option<serde_json::Map<String, Value>> {
+    if old == new {
+        return None;
+    }
+    let (Value::Object(old), Value::Object(new)) = (
+        serde_json::to_value(old).ok()?,
+        serde_json::to_value(new).ok()?,
+    ) else {
+        return None;
+    };
+    let mut fields = serde_json::Map::new();
+    for (key, value) in &new {
+        let before = old.get(key);
+        if before == Some(value) {
+            continue;
+        }
+        let sent = match before.filter(|_| IN_PARTS.contains(&key.as_str())) {
+            Some(before) => changed_parts(before, value),
+            None => value.clone(),
+        };
+        fields.insert(key.clone(), sent);
+    }
+    // A field left out of the new kind is at its default again, which has to be said.
+    for key in old.keys().filter(|k| !new.contains_key(*k)) {
+        let value = match key.as_str() {
+            "target_type" => "cue".into(),
+            "patch_levels" => Value::Object(serde_json::Map::new()),
+            "runs" => Value::Array(Vec::new()),
+            _ => Value::Null,
+        };
+        fields.insert(key.clone(), value);
+    }
+    // New words sent without their styled parts would lose them.
+    if fields.contains_key("text")
+        && let Some(runs) = new.get("runs")
+    {
+        fields.insert("runs".to_owned(), runs.clone());
+    }
+    (!fields.is_empty()).then_some(fields)
+}
+
+fn changed_parts(old: &Value, new: &Value) -> Value {
+    match (old, new) {
+        (Value::Object(old), Value::Object(new)) => Value::Object(
+            new.iter()
+                .filter(|(key, value)| old.get(*key) != Some(value))
+                .map(|(key, value)| {
+                    let part = old
+                        .get(key)
+                        .map_or_else(|| value.clone(), |o| changed_parts(o, value));
+                    (key.clone(), part)
+                })
+                .collect(),
+        ),
+        _ => new.clone(),
+    }
 }
 
 /// One property on every cue, as one undo step.

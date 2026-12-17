@@ -1,16 +1,23 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-//! The inspector: one file per tab. A tab draws from the cue and pushes edits; it keeps nothing
-//! but what is being typed, which is here for all of them ([`typed`]).
+//! The inspector: one file per tab. A tab draws from the cues it is given and pushes edits; it
+//! keeps nothing but what is being typed, which is here for all of them ([`typed`]). With several
+//! cues selected a tab shows what they share, and an edit is made to each of them as one undo
+//! step.
 
 pub mod basics;
+mod controls;
 mod io;
+mod network;
 mod time_loops;
+mod timecode;
 pub mod triggers;
 
+use std::collections::HashMap;
+
 use eframe::egui::{
-    self, Align, Align2, Color32, Frame, Id, Layout, Margin, RichText, Role, ScrollArea, TextEdit,
-    Ui, WidgetInfo,
+    self, Align, Align2, Color32, ComboBox, Frame, Id, Layout, Margin, RichText, Role, ScrollArea,
+    TextEdit, Ui, WidgetInfo,
 };
 use openlab_core::{Command, Cue, CueId, CueKind};
 
@@ -27,36 +34,110 @@ pub enum Tab {
     Triggers,
     Io,
     TimeLoops,
+    Mode,
+    LoadTime,
+    NewTarget,
+    Devamp,
+    Network,
+    Timecode,
 }
 
-/// The tabs a cue has, in order.
-pub fn tabs(cue: &Cue) -> Vec<Tab> {
+/// The cues a tab shows and edits: one, or all of those selected.
+#[derive(Clone, Copy)]
+pub struct Chosen<'a> {
+    first: &'a Cue,
+    all: &'a [&'a Cue],
+    /// Tells one set of cues from another.
+    key: u128,
+}
+
+impl<'a> Chosen<'a> {
+    pub fn one(cue: &'a &'a Cue) -> Self {
+        Self {
+            first: cue,
+            all: std::slice::from_ref(cue),
+            key: cue.id.0.as_u128(),
+        }
+    }
+
+    /// `None` for no cues.
+    pub fn new(all: &'a [&'a Cue]) -> Option<Self> {
+        let first = *all.first()?;
+        let key = match all {
+            [one] => one.id.0.as_u128(),
+            _ => Id::unique(("cues", all.iter().map(|c| c.id.0).collect::<Vec<_>>()))
+                .value()
+                .into(),
+        };
+        Some(Self { first, all, key })
+    }
+
+    /// The cue to show where they differ.
+    pub fn first(self) -> &'a Cue {
+        self.first
+    }
+
+    pub fn iter(self) -> impl Iterator<Item = &'a Cue> {
+        self.all.iter().copied()
+    }
+
+    pub fn many(self) -> bool {
+        self.all.len() > 1
+    }
+
+    /// What `read` gives for every cue, if it is the same for all.
+    pub fn same<T: PartialEq>(self, read: impl Fn(&Cue) -> T) -> Option<T> {
+        let first = read(self.first);
+        self.all
+            .iter()
+            .skip(1)
+            .all(|c| read(c) == first)
+            .then_some(first)
+    }
+}
+
+/// The tabs the chosen cues have, in order.
+pub fn tabs(_store: &Store, chosen: Chosen<'_>) -> Vec<Tab> {
     let mut tabs = vec![Tab::Basics, Tab::Triggers];
-    match cue.kind {
+    match chosen.first().kind {
+        _ if chosen.same(|c| c.kind.type_name()).is_none() => {}
         CueKind::Audio { .. } => tabs.extend([Tab::Io, Tab::TimeLoops]),
-        // Each other type's own tabs go here.
+        CueKind::Group { .. } => tabs.push(Tab::Mode),
+        CueKind::Load { .. } => tabs.push(Tab::LoadTime),
+        CueKind::Target { .. } => tabs.push(Tab::NewTarget),
+        CueKind::Devamp { .. } => tabs.push(Tab::Devamp),
+        CueKind::Network { .. } => tabs.push(Tab::Network),
+        // Several keep their own times and channels.
+        CueKind::Timecode { .. } if !chosen.many() => tabs.push(Tab::Timecode),
         _ => {}
     }
     tabs
 }
 
-/// The edit typed text makes, as [`cues::Field::command`].
-pub type Commit = fn(&Store, &Cue, &str) -> Result<Option<Command>, &'static str>;
-
 /// What is being typed, until it is sent.
 struct Draft {
     id: Id,
-    cue: CueId,
+    cues: Vec<CueId>,
+    /// What the field held when typing began: text left as it was is not sent.
+    shown: String,
     text: String,
     commit: Commit,
     /// The pass it was last drawn in.
     pass: u64,
 }
 
+/// The edit typed text makes to one cue, as [`cues::Field::command`].
+type Commit = Box<dyn Fn(&Store, &Cue, &str) -> Result<Option<Command>, &'static str>>;
+
 #[derive(Default)]
 pub struct State {
-    pub tab: Tab,
+    /// The tab shown: the one last chosen for this type of cue, if the cue has it.
+    tab: Tab,
+    chosen: HashMap<&'static str, Tab>,
+    kind: &'static str,
     draft: Option<Draft>,
+    /// The drag under way: its moves are one undo step.
+    gesture: Option<String>,
     /// Put the caret in the notes.
     pub focus_notes: bool,
     /// The next key pressed becomes this cue's hotkey.
@@ -71,22 +152,49 @@ impl State {
 
     /// The tab beside the one shown, round the ends.
     pub fn step_tab(&mut self, doc: &Doc, selection: &Selection, next: bool) {
-        let Some(cue) = selection.one().and_then(|id| doc.store.cue(id)) else {
+        let all = selected(doc, selection);
+        let Some(chosen) = Chosen::new(&all) else {
             return;
         };
-        let tabs = tabs(cue);
+        let tabs = tabs(&doc.store, chosen);
         let now = tabs.iter().position(|t| *t == self.tab).unwrap_or(0);
         let step = if next { 1 } else { tabs.len() - 1 };
         if let Some(tab) = tabs.get((now + step) % tabs.len().max(1)) {
-            self.tab = *tab;
+            self.open(*tab);
         }
     }
 
-    /// The cue `name` is being typed for: its field stays on it until typing ends.
-    pub fn typing_for(&self, name: &'static str) -> Option<CueId> {
-        let draft = self.draft.as_ref()?;
-        (draft.id == field_id(draft.cue, name)).then_some(draft.cue)
+    pub fn open(&mut self, tab: Tab) {
+        self.tab = tab;
+        self.chosen.insert(self.kind, tab);
     }
+
+    /// The cue `name` is being typed for: its field stays on it until typing ends.
+    pub fn typing_for(&self, name: &str) -> Option<CueId> {
+        let draft = self.draft.as_ref()?;
+        let [cue] = draft.cues.as_slice() else {
+            return None;
+        };
+        (draft.id == field_id(cue.0.as_u128(), name)).then_some(*cue)
+    }
+
+    /// The name of the drag a response is part of, a new one where it begins.
+    pub fn gesture(&mut self, response: &egui::Response) -> String {
+        if response.drag_started() || response.clicked() {
+            self.gesture = None;
+        }
+        self.gesture
+            .get_or_insert_with(|| uuid::Uuid::new_v4().to_string())
+            .clone()
+    }
+}
+
+fn selected<'a>(doc: &'a Doc, selection: &Selection) -> Vec<&'a Cue> {
+    selection
+        .in_order(&doc.store)
+        .into_iter()
+        .filter_map(|id| doc.store.cue(id))
+        .collect()
 }
 
 /// Sends a draft whose field is gone from the window (another cue was chosen, the tab or the
@@ -108,56 +216,74 @@ pub fn commit_now(view: &mut View<'_>) {
     }
 }
 
+/// What is typed goes to every cue it was typed for, or, refused for one, to none.
 fn send(view: &mut View<'_>, draft: Draft) {
-    let Some(cue) = view.doc.store.cue(draft.cue) else {
+    if draft.text == draft.shown {
         return;
-    };
-    match (draft.commit)(&view.doc.store, cue, &draft.text) {
-        Ok(Some(command)) => view.edit(command),
-        Ok(None) => {}
+    }
+    let store = &view.doc.store;
+    let commands: Result<Vec<Option<Command>>, &'static str> = draft
+        .cues
+        .iter()
+        .filter_map(|id| store.cue(*id))
+        .map(|cue| (draft.commit)(store, cue, &draft.text))
+        .collect();
+    match commands {
+        Ok(commands) => {
+            if let Some(command) = cues::all(commands.into_iter().flatten().collect()) {
+                view.edit(command);
+            }
+        }
         Err(why) => view.out.push(Do::Say(why.to_owned())),
     }
 }
 
-fn field_id(cue: CueId, name: &'static str) -> Id {
-    Id::unique(("typed", cue.0, name))
+fn field_id(key: u128, name: &str) -> Id {
+    Id::unique(("typed", key, name))
 }
 
-/// A text field over a value of a cue: it shows `shown`, and what is typed is sent when typing
-/// ends (Enter, Tab, a click elsewhere). `name` tells its fields apart and names it to a screen
-/// reader.
+/// A text field over a value of the chosen cues: it shows what `text` reads, and what is typed is
+/// sent when typing ends (Enter, Tab, a click elsewhere). `name` tells its fields apart and names
+/// it to a screen reader.
 pub fn typed(
     ui: &mut Ui,
     view: &mut View<'_>,
-    cue: &Cue,
-    name: &'static str,
-    shown: &str,
-    commit: Commit,
+    chosen: Chosen<'_>,
+    name: &str,
+    text: impl Fn(&Cue) -> String,
+    commit: impl Fn(&Store, &Cue, &str) -> Result<Option<Command>, &'static str> + 'static,
     edit: impl for<'t> FnOnce(&'t mut String) -> TextEdit<'t>,
 ) -> egui::Response {
-    let id = field_id(cue.id, name);
+    let id = field_id(chosen.key, name);
     let pass = ui.ctx().cumulative_pass_nr();
-    let draft = view.win.inspector.draft.as_ref();
-    let mine = draft.is_some_and(|d| d.id == id);
-    let mut text = match draft.filter(|d| d.id == id) {
-        Some(draft) => draft.text.clone(),
-        None => shown.to_owned(),
+    let mine = view.win.inspector.draft.take_if(|d| d.id == id);
+    let same = chosen.same(text);
+    let mixed = same.is_none();
+    let now = same.unwrap_or_default();
+    let (shown, mut typing) = match &mine {
+        Some(draft) if draft.text != draft.shown => (draft.shown.clone(), draft.text.clone()),
+        _ => (now.clone(), now),
     };
-    let response = ui.add(edit(&mut text).id(id));
+    let mut field = edit(&mut typing).id(id);
+    if mixed {
+        field = field.hint_text(strings::MIXED);
+    }
+    let response = ui.add(field);
     response.widget_info(|| {
         let mut info = WidgetInfo::labeled(Role::TextInput, true, name);
-        info.current_text_value = Some(text.clone());
+        info.current_text_value = Some(typing.clone());
         info
     });
-    if response.has_focus() || response.changed() || mine {
+    if response.has_focus() || response.changed() || mine.is_some() {
         let old = view.win.inspector.draft.replace(Draft {
             id,
-            cue: cue.id,
-            text,
-            commit,
+            cues: chosen.iter().map(|c| c.id).collect(),
+            shown,
+            text: typing,
+            commit: Box::new(commit),
             pass,
         });
-        if let Some(old) = old.filter(|d| d.id != id) {
+        if let Some(old) = old {
             send(view, old);
         }
     }
@@ -169,13 +295,95 @@ pub fn typed(
     response
 }
 
+/// Makes the same change to the settings of each chosen cue, as one undo step; the moves of one
+/// drag (`join`) are one too.
+pub fn change(
+    view: &mut View<'_>,
+    chosen: Chosen<'_>,
+    join: Option<String>,
+    edit: impl Fn(&mut CueKind),
+) {
+    let commands = chosen.iter().filter_map(|cue| cues::change(cue, &edit));
+    if let Some(command) = cues::all(commands.collect()) {
+        view.out.push(Do::Edit(command, join));
+    }
+}
+
+/// Sets a property of each chosen cue, as one undo step.
+pub fn set(
+    view: &mut View<'_>,
+    chosen: Chosen<'_>,
+    property: impl Fn(&Cue) -> openlab_core::CueProperty,
+) {
+    let commands = chosen.iter().map(|cue| cues::set(cue.id, property(cue)));
+    if let Some(command) = cues::all(commands.collect()) {
+        view.edit(command);
+    }
+}
+
+/// A tick box over a setting of the chosen cues: what it was set to, when it is clicked. Cues
+/// that differ are all switched on.
+pub fn tick(
+    ui: &mut Ui,
+    chosen: Chosen<'_>,
+    name: &str,
+    read: impl Fn(&Cue) -> bool,
+) -> Option<bool> {
+    let now = chosen.same(read);
+    let mut on = now.unwrap_or(false);
+    let tick = egui::Checkbox::new(&mut on, name).indeterminate(now.is_none());
+    ui.add(tick).changed().then_some(on || now.is_none())
+}
+
+/// A pop-up over a setting of the chosen cues: the item picked, when it is another. `now`: `None`
+/// where the cues differ.
+pub fn pick<T: PartialEq + Clone>(
+    ui: &mut Ui,
+    name: &str,
+    width: f32,
+    now: Option<&T>,
+    items: &[(T, String)],
+) -> Option<T> {
+    let text = match now {
+        None => strings::MIXED,
+        Some(now) => items
+            .iter()
+            .find(|(item, _)| item == now)
+            .map_or(strings::PATCH_GONE, |(_, text)| text.as_str()),
+    };
+    let mut picked = None;
+    let response = ComboBox::from_id_salt(name)
+        .width(width)
+        .height(360.0)
+        .selected_text(text)
+        .show_ui(ui, |ui| {
+            for (item, text) in items {
+                if ui.selectable_label(now == Some(item), text).clicked() && now != Some(item) {
+                    picked = Some(item.clone());
+                }
+            }
+        })
+        .response;
+    response.widget_info(|| {
+        let mut info = WidgetInfo::labeled(Role::ComboBox, true, name);
+        info.current_text_value = Some(text.to_owned());
+        info
+    });
+    picked
+}
+
 pub fn show(ui: &mut Ui, view: &mut View<'_>) {
     let look = view.look;
     let doc = view.doc;
-    let cue = view.win.selection.one().and_then(|id| doc.store.cue(id));
-    let tabs = cue.map(tabs).unwrap_or_default();
-    if !tabs.contains(&view.win.inspector.tab) && cue.is_some() {
-        view.win.inspector.tab = Tab::Basics;
+    let all = selected(doc, &view.win.selection);
+    let chosen = Chosen::new(&all);
+    let tabs = chosen.map_or_else(Vec::new, |c| tabs(&doc.store, c));
+    if let Some(chosen) = chosen {
+        let kind = chosen.same(|c| c.kind.type_name()).unwrap_or_default();
+        let state = &mut view.win.inspector;
+        state.kind = kind;
+        let last = state.chosen.get(kind).copied();
+        state.tab = last.filter(|t| tabs.contains(t)).unwrap_or_default();
     }
     Frame::new()
         .fill(look.bar)
@@ -198,12 +406,16 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
                         .min_size(egui::vec2(56.0, 26.0))
                         .selected(false);
                     if ui.add(button).clicked() {
-                        view.win.inspector.tab = *tab;
+                        view.win.inspector.open(*tab);
                     }
                 }
-                if let Some(cue) = cue {
+                if let Some(chosen) = chosen {
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        let title = cues::title(&doc.store, cue);
+                        let title = if chosen.many() {
+                            strings::cues_selected(all.len())
+                        } else {
+                            cues::title(&doc.store, chosen.first())
+                        };
                         ui.add(
                             egui::Label::new(RichText::new(title).size(12.0).color(look.dim))
                                 .truncate(),
@@ -212,14 +424,11 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
                 }
             });
         });
-    let Some(cue) = cue else {
-        let text = if view.win.selection.is_empty() {
-            strings::INSPECT_NONE
-        } else {
-            strings::INSPECT_MANY
-        };
+    let Some(chosen) = chosen else {
         ui.add_space(24.0);
-        ui.vertical_centered(|ui| ui.label(RichText::new(text).color(look.dim)));
+        ui.vertical_centered(|ui| {
+            ui.label(RichText::new(strings::INSPECT_NONE).color(look.dim));
+        });
         return;
     };
     ScrollArea::vertical()
@@ -227,10 +436,16 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
         .auto_shrink(false)
         .content_margin(Margin::symmetric(12, 10))
         .show(ui, |ui| match view.win.inspector.tab {
-            Tab::Basics => basics::show(ui, view, cue),
-            Tab::Triggers => triggers::show(ui, view, cue),
-            Tab::Io => io::show(ui, view, cue),
-            Tab::TimeLoops => time_loops::show(ui, view, cue),
+            Tab::Basics => basics::show(ui, view, chosen),
+            Tab::Triggers => triggers::show(ui, view, chosen),
+            Tab::Io => io::show(ui, view, chosen),
+            Tab::TimeLoops => time_loops::show(ui, view, chosen),
+            Tab::Mode => controls::mode(ui, view, chosen),
+            Tab::LoadTime => controls::load_time(ui, view, chosen),
+            Tab::NewTarget => controls::new_target_tab(ui, view, chosen),
+            Tab::Devamp => controls::devamp(ui, view, chosen),
+            Tab::Network => network::show(ui, view, chosen),
+            Tab::Timecode => timecode::show(ui, view, chosen),
         });
 }
 

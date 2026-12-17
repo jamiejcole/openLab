@@ -7,7 +7,8 @@ use openlab_core::protocol::{
     WireResolution, WireWarning,
 };
 use openlab_core::{
-    ContinueMode, CueColor, CueId, OthersScope, RowSize, SecondTrigger, StepName, Weekday,
+    ContinueMode, CueColor, CueId, DevampMode, GroupMode, NetworkFadeType, OthersScope, RowSize,
+    SecondTrigger, StepName, TimecodeRate, Weekday,
 };
 
 use crate::client::Failure;
@@ -433,7 +434,7 @@ pub fn elapsed(elapsed: &str, remaining: Option<&str>) -> String {
 
 // The inspector
 pub const INSPECT_NONE: &str = "Select a cue to see its settings.";
-pub const INSPECT_MANY: &str = "Select one cue to see its settings.";
+pub const MIXED: &str = "Mixed";
 pub const NOTES: &str = "Notes";
 pub const COLOUR: &str = "Colour";
 pub const SECOND_COLOUR: &str = "Colour once played";
@@ -470,12 +471,14 @@ pub const HOTKEY_UNUSABLE: &str = "That key cannot be a hotkey.";
 pub const HOTKEY_TAKEN: &str = "Another cue already has that hotkey.";
 pub const CLOCK: &str = "Time of day";
 pub const CLOCK_ON: &str = "Time of day on";
+pub const CLOCK_FACE: &str = "Clock face";
 pub const CLOCK_24: &str = "24-hour";
 pub const CLOCK_AM: &str = "am";
 pub const CLOCK_PM: &str = "pm";
 pub const WHEN_STARTS: &str = "When this cue starts:";
 pub const FADE_OTHERS: &str = "Fade out and stop";
 pub const OVER: &str = "over";
+pub const FADE_OTHERS_SCOPE: &str = "Which cues it fades out";
 pub const FADE_OTHERS_TIME: &str = "Time to fade others out";
 pub const DUCK_OTHERS: &str = "Change the level of the list's other audio cues while it runs";
 pub const DUCK_BY: &str = "by";
@@ -484,12 +487,126 @@ pub const DUCK_TIME: &str = "Time to change it";
 pub const SECOND: &str = "Triggered again while playing:";
 pub const SECOND_ON_RELEASE: &str = "Letting go of the key counts as triggered again";
 
+pub fn cues_selected(count: usize) -> String {
+    format!("{count} cues selected")
+}
+
+// Targets
+pub const TARGET_TYPE: &str = "Target type";
+pub const TARGET_CUE: &str = "Cue";
+pub const TARGET_PATCH_KIND: &str = "Patch";
+pub const TARGET_PATCH: &str = "Target patch";
+pub const PATCH_NONE: &str = "(no patch)";
+
+// A Group's mode
+pub const MODE_ABOUT: &str = "What the group does when it is started:";
+pub const PLAYLIST_LOOP: &str = "Start again after the last cue";
+pub const PLAYLIST_SHUFFLE: &str = "Play in a random order";
+
+pub fn group_mode(mode: GroupMode) -> (&'static str, &'static str) {
+    match mode {
+        GroupMode::Timeline => (
+            "Timeline",
+            "Starts every cue in it at once, each after its own pre-wait.",
+        ),
+        GroupMode::Playlist { .. } => (
+            "Playlist",
+            "Plays the cues in it one after another, and the playhead goes past the group.",
+        ),
+        GroupMode::StartFirstAndEnter => (
+            "Start first and enter",
+            "Starts the first cue in it, and the playhead goes to the second.",
+        ),
+        GroupMode::StartFirstAndGoToNext => (
+            "Start first",
+            "Starts the first cue in it, and the playhead goes past the group.",
+        ),
+        GroupMode::StartRandom => (
+            "Start random",
+            "Starts one of the cues in it, chosen by chance.",
+        ),
+    }
+}
+
+// Load, Target and Devamp cues
+pub const LOAD_TO: &str = "Load the target to";
+pub const LOAD_TO_ABOUT: &str = "With a minus in front, that long before the target's end.";
+pub const NEW_TARGET: &str = "New target";
+pub const NEW_TARGET_ABOUT: &str =
+    "When this cue runs, its target acts on that cue instead, until it is reset.";
+pub const NEW_TARGET_IS_TARGET: &str =
+    "The new target cannot be the cue whose target this cue changes.";
+pub const DEVAMP_LEAVES: &str = "Leaves";
+pub const DEVAMP_START_NEXT: &str = "Start the next cue when the target reaches the slice's end";
+pub const DEVAMP_STOP: &str = "Stop the target when it reaches the slice's end";
+
+pub fn devamp_mode(mode: DevampMode) -> &'static str {
+    match mode {
+        DevampMode::CurrentSlice => "The slice now looping",
+        DevampMode::LoopingCue => "The cue's own loop",
+    }
+}
+
+// Network cues
+pub const DESTINATION: &str = "Destination";
+pub const DESTINATION_NONE: &str = "(no destination)";
+pub const NET_FADE: &str = "Fade";
+pub const NET_AT: &str = "at";
+pub const NET_RATE: &str = "Messages a second";
+pub const SEND: &str = "Send";
+pub const MESSAGE: &str = "Message";
+pub const MESSAGE_HINT: &str = r#"/address 1 2.5 "some words" \T"#;
+pub const BAD_MESSAGE: &str =
+    r#"Put words with spaces in double quotes, and write \T or \F for true or false."#;
+pub const TOKEN_1D: &str = "Put #v# in the message where the fade's value goes.";
+pub const TOKEN_2D: &str = "Put #x# and #y# in the message where the fade's two values go.";
+
+pub fn network_fade(fade: NetworkFadeType, timed: bool) -> &'static str {
+    match fade {
+        NetworkFadeType::None if timed => "Resend",
+        NetworkFadeType::None => "None",
+        NetworkFadeType::Fade1d => "1D fade",
+        NetworkFadeType::Fade2d => "2D fade",
+    }
+}
+
+pub fn per_second(rate: u32) -> String {
+    format!("{rate} fps")
+}
+
+// Timecode cues
+pub const TIMECODE_TYPE: &str = "Type";
+pub const TIMECODE_LTC: &str = "Linear timecode (LTC)";
+pub const CHANNEL: &str = "Channel";
+pub const FRAME_RATE: &str = "Frame rate";
+pub const BAD_CHANNEL: &str = "Type a whole number; 0 is no channel.";
+pub const BAD_TIMECODE: &str = "Type hours, minutes, seconds and frames, as 1:00:00:00.";
+pub const TIMECODE_ORDER: &str = "The end cannot come before the start.";
+pub const TIMECODE_ENDLESS: &str = "It runs until it is stopped.";
+
+pub fn frame_rate(rate: TimecodeRate) -> &'static str {
+    match rate {
+        TimecodeRate::Fps23_976 => "23.976 fps",
+        TimecodeRate::Fps24 => "24 fps",
+        TimecodeRate::Fps24_975 => "24.975 fps",
+        TimecodeRate::Fps25 => "25 fps",
+        TimecodeRate::Fps29_97Df => "29.97 fps drop-frame",
+        TimecodeRate::Fps29_97Nd => "29.97 fps non-drop",
+        TimecodeRate::Fps30Df => "30 fps drop-frame",
+        TimecodeRate::Fps30Nd => "30 fps non-drop",
+    }
+}
+
 pub fn tab(tab: Tab) -> &'static str {
     match tab {
         Tab::Basics => "Basics",
         Tab::Triggers => "Triggers",
         Tab::Io => "I/O",
         Tab::TimeLoops => "Time & Loops",
+        Tab::Mode => "Mode",
+        Tab::LoadTime => "Load Time",
+        Tab::NewTarget => "New Target",
+        Tab::Devamp | Tab::Network | Tab::Timecode => "Settings",
     }
 }
 

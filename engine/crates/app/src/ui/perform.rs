@@ -540,7 +540,7 @@ impl App {
                 }
                 Action::EditNotes => {
                     window.layout.inspector = true;
-                    window.inspector.tab = inspector::Tab::Basics;
+                    window.inspector.open(inspector::Tab::Basics);
                     window.inspector.focus_notes = true;
                 }
                 Action::JumpToTargets => {

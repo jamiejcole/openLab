@@ -7,14 +7,15 @@ use std::num::NonZeroU32;
 use eframe::egui::{RichText, Ui};
 use openlab_core::{Command, Cue, CueKind, CueProperty, PlayCount};
 
-use super::{label, short, typed};
+use super::{Chosen, label, short, typed};
 use crate::store::Store;
 use crate::ui::window::View;
 use crate::{cues, strings, times};
 
 const LABELS: f32 = 90.0;
 
-pub fn show(ui: &mut Ui, view: &mut View<'_>, cue: &Cue) {
+pub fn show(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
+    let cue = chosen.first();
     let CueKind::Audio {
         start_time,
         slices,
@@ -27,12 +28,28 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, cue: &Cue) {
     ui.horizontal(|ui| {
         label(ui, LABELS, strings::START_TIME);
         let shown = times::precise(*start_time);
-        typed(ui, view, cue, strings::START_TIME, &shown, start, short);
+        typed(
+            ui,
+            view,
+            chosen,
+            strings::START_TIME,
+            move |_| shown.clone(),
+            start,
+            short,
+        );
     });
     ui.horizontal(|ui| {
         label(ui, LABELS, strings::END_TIME);
         let shown = end_text(&view.doc.store, cue);
-        typed(ui, view, cue, strings::END_TIME, &shown, end, short);
+        typed(
+            ui,
+            view,
+            chosen,
+            strings::END_TIME,
+            move |_| shown.clone(),
+            end,
+            short,
+        );
     });
     let endless = *last_slice_play_count == PlayCount::Endless;
     ui.horizontal(|ui| {
@@ -42,9 +59,15 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, cue: &Cue) {
         }
         ui.add_enabled_ui(!endless, |ui| {
             let shown = count_text(*last_slice_play_count);
-            typed(ui, view, cue, strings::PLAY_TIMES, &shown, count, |text| {
-                short(text).desired_width(64.0)
-            });
+            typed(
+                ui,
+                view,
+                chosen,
+                strings::PLAY_TIMES,
+                move |_| shown.clone(),
+                count,
+                |text| short(text).desired_width(64.0),
+            );
         });
     });
     ui.horizontal(|ui| {

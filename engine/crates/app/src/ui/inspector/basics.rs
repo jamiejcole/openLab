@@ -2,10 +2,12 @@
 
 //! Basics: what every cue has.
 
-use eframe::egui::{self, Align, ComboBox, Layout, RichText, Sense, Stroke, TextEdit, Ui, vec2};
-use openlab_core::{Command, ContinueMode, Cue, CueColor, CueProperty, TextRun};
+use eframe::egui::{self, Align, Layout, RichText, Sense, Stroke, TextEdit, Ui, vec2};
+use openlab_core::{
+    Command, ContinueMode, Cue, CueColor, CueKind, CueProperty, PatchId, TargetType, TextRun,
+};
 
-use super::{Commit, label, short, typed};
+use super::{Chosen, change, label, pick, set, short, tick, typed};
 use crate::cues::{self, Field};
 use crate::store::Store;
 use crate::strings;
@@ -13,78 +15,79 @@ use crate::ui::icons::{self, Icon};
 use crate::ui::theme;
 use crate::ui::window::{Do, View};
 
-pub fn show(ui: &mut Ui, view: &mut View<'_>, cue: &Cue) {
+pub fn show(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
     let height = ui.available_height().max(170.0);
     ui.horizontal_top(|ui| {
-        ui.allocate_ui(vec2(190.0, height), |ui| left(ui, view, cue));
+        ui.allocate_ui(vec2(190.0, height), |ui| left(ui, view, chosen));
         ui.add_space(8.0);
         let middle = (ui.available_width() - 176.0).max(200.0);
-        ui.allocate_ui(vec2(middle, height), |ui| centre(ui, view, cue, height));
+        ui.allocate_ui(vec2(middle, height), |ui| centre(ui, view, chosen, height));
         ui.add_space(8.0);
-        ui.vertical(|ui| right(ui, view, cue));
+        ui.vertical(|ui| right(ui, view, chosen));
     });
 }
 
-fn field(ui: &mut Ui, view: &mut View<'_>, cue: &Cue, field: Field, commit: Commit) {
+fn field(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, field: Field) {
     let store = &view.doc.store;
-    let shown = field.text(store, cue);
-    let on = field.is_typed(store, cue);
+    // Two cues cannot have one number.
+    let on = chosen.iter().all(|c| field.is_typed(store, c))
+        && !(field == Field::Number && chosen.many());
     ui.horizontal(|ui| {
         label(ui, 76.0, strings::field(field));
         ui.add_enabled_ui(on, |ui| {
-            typed(ui, view, cue, strings::field(field), &shown, commit, short);
+            typed(
+                ui,
+                view,
+                chosen,
+                strings::field(field),
+                |cue| field.text(store, cue),
+                move |store, cue, text| field.command(store, cue, text),
+                short,
+            );
         });
     });
 }
 
-fn left(ui: &mut Ui, view: &mut View<'_>, cue: &Cue) {
+fn left(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
     ui.vertical(|ui| {
-        field(ui, view, cue, Field::Number, |s, c, t| {
-            Field::Number.command(s, c, t)
-        });
-        field(ui, view, cue, Field::Duration, |s, c, t| {
-            Field::Duration.command(s, c, t)
-        });
-        field(ui, view, cue, Field::PreWait, |s, c, t| {
-            Field::PreWait.command(s, c, t)
-        });
-        field(ui, view, cue, Field::PostWait, |s, c, t| {
-            Field::PostWait.command(s, c, t)
-        });
+        for f in [
+            Field::Number,
+            Field::Duration,
+            Field::PreWait,
+            Field::PostWait,
+        ] {
+            field(ui, view, chosen, f);
+        }
         ui.horizontal(|ui| {
             label(ui, 76.0, strings::CONTINUE);
-            let mut mode = cue.continue_mode;
-            ComboBox::from_id_salt("continue")
-                .width(100.0)
-                .selected_text(strings::continue_mode(mode))
-                .show_ui(ui, |ui| {
-                    for m in [
-                        ContinueMode::DoNotContinue,
-                        ContinueMode::AutoContinue,
-                        ContinueMode::AutoFollow,
-                    ] {
-                        ui.selectable_value(&mut mode, m, strings::continue_mode(m));
-                    }
-                });
-            if mode != cue.continue_mode {
-                view.edit(cues::set(cue.id, CueProperty::ContinueMode { value: mode }));
+            let modes = [
+                ContinueMode::DoNotContinue,
+                ContinueMode::AutoContinue,
+                ContinueMode::AutoFollow,
+            ]
+            .map(|m| (m, strings::continue_mode(m).to_owned()));
+            let now = chosen.same(|c| c.continue_mode);
+            if let Some(value) = pick(ui, strings::CONTINUE, 100.0, now.as_ref(), &modes) {
+                set(view, chosen, |_| CueProperty::ContinueMode { value });
             }
         });
     });
 }
 
-fn centre(ui: &mut Ui, view: &mut View<'_>, cue: &Cue, height: f32) {
+fn centre(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, height: f32) {
+    let cue = chosen.first();
+    let store = &view.doc.store;
     ui.vertical(|ui| {
         ui.horizontal(|ui| {
             label(ui, 46.0, strings::NAME);
             let width = ui.available_width() - 10.0;
-            let hint = cues::name(&view.doc.store, cue).into_owned();
+            let hint = cues::name(store, cue).into_owned();
             typed(
                 ui,
                 view,
-                cue,
+                chosen,
                 strings::NAME,
-                &cue.name,
+                |cue| cue.name.clone(),
                 name_command,
                 |text| {
                     TextEdit::singleline(text)
@@ -94,23 +97,25 @@ fn centre(ui: &mut Ui, view: &mut View<'_>, cue: &Cue, height: f32) {
                 },
             );
         });
-        if cue.kind.has_media() {
-            ui.horizontal(|ui| file(ui, view, cue, 46.0));
-        } else if cue.kind.has_target() && cue.kind.target_type().is_cue() {
-            ui.horizontal(|ui| target(ui, view, cue));
+        if chosen.iter().all(|c| c.kind.has_media()) {
+            ui.horizontal(|ui| file(ui, view, chosen, 46.0));
+        } else if chosen.iter().all(|c| c.kind.has_target()) {
+            ui.horizontal(|ui| target(ui, view, chosen));
         }
         ui.horizontal_top(|ui| {
             label(ui, 46.0, strings::NOTES);
             let width = ui.available_width() - 10.0;
             let used = ui.cursor().top() - ui.max_rect().top();
             let room = (height - used - 4.0).max(48.0);
-            let response = notes(ui, view, cue, width, room, strings::NOTES);
+            let response = notes(ui, view, chosen, width, room, strings::NOTES);
             if std::mem::take(&mut view.win.inspector.focus_notes) {
                 response.request_focus();
             }
         });
-        for problem in problems(view.doc.store.problems(cue.id), &view.doc.store) {
-            ui.label(RichText::new(problem).size(12.0).color(view.look.yellow));
+        if !chosen.many() {
+            for problem in problems(store.problems(cue.id), store) {
+                ui.label(RichText::new(problem).size(12.0).color(view.look.yellow));
+            }
         }
     });
 }
@@ -140,26 +145,34 @@ fn name_command(_: &Store, cue: &Cue, text: &str) -> Result<Option<Command>, &'s
     }))
 }
 
-/// The cue's notes in a field of the size given; the window's top has one too.
+/// The chosen cues' notes in a field of the size given; the window's top has one too.
 pub fn notes(
     ui: &mut Ui,
     view: &mut View<'_>,
-    cue: &Cue,
+    chosen: Chosen<'_>,
     width: f32,
     height: f32,
-    field: &'static str,
+    field: &str,
 ) -> egui::Response {
     egui::ScrollArea::vertical()
         .id_salt(("notes", ui.scope_id()))
         .max_height(height)
         .show(ui, |ui| {
-            typed(ui, view, cue, field, &cue.notes, notes_command, |text| {
-                TextEdit::multiline(text)
-                    .hint_text(strings::NOTES)
-                    .desired_width(width)
-                    .min_size(vec2(width, height))
-                    .desired_rows(1)
-            })
+            typed(
+                ui,
+                view,
+                chosen,
+                field,
+                |cue| cue.notes.clone(),
+                notes_command,
+                |text| {
+                    TextEdit::multiline(text)
+                        .hint_text(strings::NOTES)
+                        .desired_width(width)
+                        .min_size(vec2(width, height))
+                        .desired_rows(1)
+                },
+            )
         })
         .inner
 }
@@ -212,13 +225,17 @@ fn restyle(runs: &[TextRun], old: &str, new: &str) -> Vec<TextRun> {
         .collect()
 }
 
-/// The cue's file with its buttons, its label `width` wide; the I/O tab has it too.
-pub fn file(ui: &mut Ui, view: &mut View<'_>, cue: &Cue, width: f32) {
+/// The chosen cues' file with its buttons, its label `width` wide; the I/O tab has it too.
+pub fn file(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, width: f32) {
     label(ui, width, strings::FILE);
-    let path = cue.kind.media().map_or("", |m| m.as_str());
+    let path = chosen.same(|c| c.kind.media().map(|m| m.as_str().to_owned()));
+    let mixed = path.is_none();
+    let path = path.flatten().unwrap_or_default();
     let width = (ui.available_width() - 128.0).max(60.0);
-    let name = path.rsplit('/').next().unwrap_or(path);
-    let shown = if path.is_empty() {
+    let name = path.rsplit('/').next().unwrap_or(&path);
+    let shown = if mixed {
+        strings::MIXED
+    } else if path.is_empty() {
         strings::NO_FILE
     } else {
         name
@@ -245,10 +262,13 @@ pub fn file(ui: &mut Ui, view: &mut View<'_>, cue: &Cue, width: f32) {
         colour,
     );
     if !path.is_empty() {
-        response.on_hover_text(path);
+        response.on_hover_text(&path);
+    }
+    if chosen.many() {
+        return;
     }
     if ui.button(strings::CHOOSE).clicked() {
-        view.out.push(Do::ChooseFile(cue.id));
+        view.out.push(Do::ChooseFile(chosen.first().id));
     }
     if !path.is_empty()
         && icons::button(
@@ -260,26 +280,88 @@ pub fn file(ui: &mut Ui, view: &mut View<'_>, cue: &Cue, width: f32) {
         )
         .clicked()
     {
-        view.edit(cues::set(cue.id, CueProperty::Media { value: None }));
+        set(view, chosen, |_| CueProperty::Media { value: None });
     }
 }
 
-fn target(ui: &mut Ui, view: &mut View<'_>, cue: &Cue) {
+/// What a Fade or Reset cue acts on: a cue, or a patch of the workspace.
+fn target_type(kind: &CueKind) -> Option<TargetType> {
+    matches!(kind, CueKind::Fade { .. } | CueKind::Reset { .. }).then(|| kind.target_type())
+}
+
+fn target_patch(kind: &mut CueKind) -> Option<(&mut TargetType, &mut Option<PatchId>)> {
+    match kind {
+        CueKind::Fade {
+            target_type,
+            target_patch,
+            ..
+        }
+        | CueKind::Reset {
+            target_type,
+            target_patch,
+            ..
+        } => Some((target_type, target_patch)),
+        _ => None,
+    }
+}
+
+fn target(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
     label(ui, 46.0, strings::TARGET);
-    let doc = view.doc;
-    let shown = Field::Target.text(&doc.store, cue);
+    let store = &view.doc.store;
+    let now = chosen.same(|c| target_type(&c.kind));
+    if chosen.iter().all(|c| target_type(&c.kind).is_some()) {
+        let types = [
+            (TargetType::Cue, strings::TARGET_CUE.to_owned()),
+            (TargetType::Patch, strings::TARGET_PATCH_KIND.to_owned()),
+        ];
+        let now = now.flatten();
+        if let Some(to) = pick(ui, strings::TARGET_TYPE, 70.0, now.as_ref(), &types) {
+            let first = store.workspace().patches.first().map(|p| p.id);
+            change(view, chosen, None, |kind| {
+                if let Some((target_type, patch)) = target_patch(kind) {
+                    *target_type = to;
+                    if to == TargetType::Patch {
+                        *patch = patch.or(first);
+                    }
+                }
+            });
+        }
+        if now == Some(TargetType::Patch) {
+            let now = chosen.same(|c| c.kind.target_patch());
+            let items: Vec<_> = std::iter::once((None, strings::PATCH_NONE.to_owned()))
+                .chain(
+                    store
+                        .workspace()
+                        .patches
+                        .iter()
+                        .map(|p| (Some(p.id), p.name.clone())),
+                )
+                .collect();
+            if let Some(to) = pick(ui, strings::TARGET_PATCH, 200.0, now.as_ref(), &items) {
+                change(view, chosen, None, |kind| {
+                    if let Some((_, patch)) = target_patch(kind) {
+                        *patch = to;
+                    }
+                });
+            }
+            return;
+        }
+    }
+    if chosen.iter().any(|c| !c.kind.target_type().is_cue()) {
+        return;
+    }
     typed(
         ui,
         view,
-        cue,
+        chosen,
         strings::TARGET,
-        &shown,
-        |s, c, t| Field::Target.command(s, c, t),
+        |cue| Field::Target.text(store, cue),
+        |store, cue, text| Field::Target.command(store, cue, text),
         short,
     );
-    let target = cue.kind.cue_target().and_then(|id| doc.store.cue(id));
-    if let Some(target) = target {
-        let name = cues::label(&doc.store, target);
+    let target = chosen.same(|c| c.kind.cue_target()).flatten();
+    if let Some(target) = target.and_then(|id| store.cue(id)) {
+        let name = cues::label(store, target);
         let button = egui::Button::new(name.as_ref()).frame(false).truncate();
         if ui.add(button).on_hover_text(strings::SHOW_TARGET).clicked() {
             view.out.push(Do::Reveal(target.id));
@@ -287,56 +369,68 @@ fn target(ui: &mut Ui, view: &mut View<'_>, cue: &Cue) {
     }
 }
 
-fn right(ui: &mut Ui, view: &mut View<'_>, cue: &Cue) {
+fn right(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
     ui.horizontal(|ui| {
         ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
             ui.label(strings::COLOUR);
-            colour(ui, view, cue, cue.color, strings::COLOUR, |value| {
-                CueProperty::Color { value }
-            });
             colour(
                 ui,
                 view,
-                cue,
-                cue.second_color,
+                chosen,
+                chosen.same(|c| c.color),
+                strings::COLOUR,
+                |value| CueProperty::Color { value },
+            );
+            colour(
+                ui,
+                view,
+                chosen,
+                chosen.same(|c| c.second_color),
                 strings::SECOND_COLOUR,
                 |value| CueProperty::SecondColor { value },
             );
         });
     });
     ui.add_space(2.0);
-    let mut check = |on: bool, name: &str, property: fn(bool) -> CueProperty| {
-        let mut value = on;
-        if ui.checkbox(&mut value, name).changed() {
-            view.edit(cues::set(cue.id, property(value)));
+    let mut check = |name: &str, read: fn(&Cue) -> bool, property: fn(bool) -> CueProperty| {
+        if let Some(on) = tick(ui, chosen, name, read) {
+            set(view, chosen, |_| property(on));
         }
     };
-    check(cue.flagged, strings::FLAGGED, |value| {
-        CueProperty::Flagged { value }
-    });
-    check(cue.auto_load, strings::AUTO_LOAD, |value| {
-        CueProperty::AutoLoad { value }
-    });
-    check(cue.armed, strings::ARMED, |value| CueProperty::Armed {
-        value,
-    });
-    check(cue.skip_if_disarmed, strings::SKIP_DISARMED, |value| {
-        CueProperty::SkipIfDisarmed { value }
-    });
+    check(
+        strings::FLAGGED,
+        |c| c.flagged,
+        |value| CueProperty::Flagged { value },
+    );
+    check(
+        strings::AUTO_LOAD,
+        |c| c.auto_load,
+        |value| CueProperty::AutoLoad { value },
+    );
+    check(
+        strings::ARMED,
+        |c| c.armed,
+        |value| CueProperty::Armed { value },
+    );
+    check(
+        strings::SKIP_DISARMED,
+        |c| c.skip_if_disarmed,
+        |value| CueProperty::SkipIfDisarmed { value },
+    );
 }
 
 /// A colour well that opens the palette.
 fn colour(
     ui: &mut Ui,
     view: &mut View<'_>,
-    cue: &Cue,
-    now: CueColor,
+    chosen: Chosen<'_>,
+    now: Option<CueColor>,
     name: &str,
     property: fn(CueColor) -> CueProperty,
 ) {
     let (rect, response) = ui.allocate_exact_size(vec2(20.0, 20.0), Sense::click());
-    swatch(ui, rect, now, false);
-    let said = format!("{name}: {}", strings::colour(now));
+    swatch(ui, rect, now.unwrap_or(CueColor::None), false);
+    let said = format!("{name}: {}", now.map_or(strings::MIXED, strings::colour));
     response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &said));
     let response = response.on_hover_text(said);
     egui::Popup::menu(&response).show(|ui| {
@@ -345,12 +439,12 @@ fn colour(
             .show(ui, |ui| {
                 for (i, c) in CueColor::ALL.into_iter().enumerate() {
                     let (rect, response) = ui.allocate_exact_size(vec2(22.0, 22.0), Sense::click());
-                    swatch(ui, rect, c, c == now);
+                    swatch(ui, rect, c, Some(c) == now);
                     response.widget_info(|| {
                         egui::WidgetInfo::labeled(egui::Role::Button, true, strings::colour(c))
                     });
                     if response.on_hover_text(strings::colour(c)).clicked() {
-                        view.edit(cues::set(cue.id, property(c)));
+                        set(view, chosen, |_| property(c));
                         ui.close();
                     }
                     if i % 7 == 6 {

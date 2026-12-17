@@ -3,13 +3,13 @@
 //! Triggers: what else starts the cue, what starting it does to others, and what a second trigger
 //! does.
 
-use eframe::egui::{self, Align2, ComboBox, Key, Modifiers, RichText, TextEdit, Ui, vec2};
+use eframe::egui::{self, Align2, Key, Modifiers, RichText, TextEdit, Ui, vec2};
 use openlab_core::{
     Command, Cue, CueKind, CueProperty, DuckOthers, FadeAndStopOthers, GroupMode, Hotkey,
     OthersScope, SecondTrigger, Triggers, WallClockTrigger, Weekday, Weekdays,
 };
 
-use super::{label, short, typed};
+use super::{Chosen, label, pick, set, short, tick, typed};
 use crate::store::Store;
 use crate::ui::actions;
 use crate::ui::icons::{self, Icon};
@@ -18,20 +18,23 @@ use crate::{cues, strings, times};
 
 const LABELS: f32 = 84.0;
 
-pub fn show(ui: &mut Ui, view: &mut View<'_>, cue: &Cue) {
+pub fn show(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
     let left = |ui: &mut Ui, view: &mut View<'_>| {
         ui.vertical(|ui| {
-            hotkey(ui, view, cue);
-            clock(ui, view, cue);
+            // Two cues cannot have one hotkey.
+            if !chosen.many() {
+                hotkey(ui, view, chosen.first());
+            }
+            clock(ui, view, chosen);
         });
     };
     let right = |ui: &mut Ui, view: &mut View<'_>| {
         ui.vertical(|ui| {
             ui.label(RichText::new(strings::WHEN_STARTS).color(view.look.dim));
-            others(ui, view, cue);
-            duck(ui, view, cue);
+            others(ui, view, chosen);
+            duck(ui, view, chosen);
             ui.add_space(6.0);
-            second(ui, view, cue);
+            second(ui, view, chosen);
         });
     };
     if ui.available_width() < 780.0 {
@@ -47,10 +50,14 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, cue: &Cue) {
     }
 }
 
-fn set_triggers(cue: &Cue, change: impl FnOnce(&mut Triggers)) -> Command {
+fn triggers(cue: &Cue, change: impl FnOnce(&mut Triggers)) -> CueProperty {
     let mut value = cue.triggers.clone();
     change(&mut value);
-    cues::set(cue.id, CueProperty::Triggers { value })
+    CueProperty::Triggers { value }
+}
+
+fn set_triggers(cue: &Cue, change: impl FnOnce(&mut Triggers)) -> Command {
+    cues::set(cue.id, triggers(cue, change))
 }
 
 fn hotkey(ui: &mut Ui, view: &mut View<'_>, cue: &Cue) {
@@ -148,22 +155,30 @@ fn named_check(ui: &mut Ui, on: &mut bool, name: &str) -> bool {
     response.changed()
 }
 
-fn clock(ui: &mut Ui, view: &mut View<'_>, cue: &Cue) {
-    let now = &cue.triggers.wall_clock;
-    let set =
-        |change: &dyn Fn(&mut WallClockTrigger)| set_triggers(cue, |t| change(&mut t.wall_clock));
+/// Which face a time of day is shown on: 24 hours, or 12 with am or pm.
+fn face(clock: &WallClockTrigger) -> Option<bool> {
+    clock.twelve_hour.then_some(clock.hours >= 12)
+}
+
+fn clock(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
+    let change = |view: &mut View<'_>, change: &dyn Fn(&mut WallClockTrigger)| {
+        set(view, chosen, |cue| {
+            triggers(cue, |t| change(&mut t.wall_clock))
+        });
+    };
     ui.horizontal(|ui| {
         label(ui, LABELS, strings::CLOCK);
-        let mut on = now.enabled;
+        let now = chosen.same(|c| c.triggers.wall_clock.enabled);
+        let mut on = now.unwrap_or(false);
         if named_check(ui, &mut on, strings::CLOCK_ON) {
-            view.edit(set(&|c| c.enabled = on));
+            change(view, &|c| c.enabled = on);
         }
         typed(
             ui,
             view,
-            cue,
+            chosen,
             strings::CLOCK,
-            &clock_text(now),
+            |cue| clock_text(&cue.triggers.wall_clock),
             clock_command,
             |text| {
                 TextEdit::singleline(text)
@@ -173,51 +188,39 @@ fn clock(ui: &mut Ui, view: &mut View<'_>, cue: &Cue) {
             },
         );
         // The same time on a 12-hour clock, am or pm, or on 24 hours.
-        let half = |pm: bool| match (pm, now.hours) {
-            (true, h) if h < 12 => h + 12,
-            (false, h) if h >= 12 => h - 12,
-            (_, h) => h,
-        };
-        let face = if !now.twelve_hour {
-            strings::CLOCK_24
-        } else if now.hours < 12 {
-            strings::CLOCK_AM
-        } else {
-            strings::CLOCK_PM
-        };
-        ComboBox::from_id_salt("clock-face")
-            .width(72.0)
-            .selected_text(face)
-            .show_ui(ui, |ui| {
-                if ui
-                    .selectable_label(!now.twelve_hour, strings::CLOCK_24)
-                    .clicked()
-                {
-                    view.edit(set(&|c| c.twelve_hour = false));
-                }
-                for (pm, name) in [(false, strings::CLOCK_AM), (true, strings::CLOCK_PM)] {
-                    let on = now.twelve_hour && pm == (now.hours >= 12);
-                    if ui.selectable_label(on, name).clicked() {
-                        view.edit(set(&|c| {
-                            c.twelve_hour = true;
-                            c.hours = half(pm);
-                        }));
-                    }
-                }
+        let faces = [
+            (None, strings::CLOCK_24.to_owned()),
+            (Some(false), strings::CLOCK_AM.to_owned()),
+            (Some(true), strings::CLOCK_PM.to_owned()),
+        ];
+        let now = chosen.same(|c| face(&c.triggers.wall_clock));
+        if let Some(to) = pick(ui, strings::CLOCK_FACE, 72.0, now.as_ref(), &faces) {
+            change(view, &|c| {
+                c.twelve_hour = to.is_some();
+                c.hours = match to {
+                    Some(true) if c.hours < 12 => c.hours + 12,
+                    Some(false) if c.hours >= 12 => c.hours - 12,
+                    _ => c.hours,
+                };
             });
+        }
     });
     ui.horizontal(|ui| {
         ui.add_space(LABELS + 8.0);
         ui.spacing_mut().item_spacing.x = 3.0;
         for day in Weekday::ALL {
-            let on = now.days.contains(day);
+            let on = chosen
+                .iter()
+                .all(|c| c.triggers.wall_clock.days.contains(day));
             let text = RichText::new(strings::weekday(day)).size(11.5);
             if ui.selectable_label(on, text).clicked() {
-                let days = now.days.with(day, !on);
-                // With no day it could never start: the last one stays.
-                if days != Weekdays::NONE {
-                    view.edit(set(&|c| c.days = days));
-                }
+                change(view, &|c| {
+                    let days = c.days.with(day, !on);
+                    // With no day it could never start: the last one stays.
+                    if days != Weekdays::NONE {
+                        c.days = days;
+                    }
+                });
             }
         }
     });
@@ -237,9 +240,6 @@ fn clock_text(clock: &WallClockTrigger) -> String {
 
 fn clock_command(_: &Store, cue: &Cue, text: &str) -> Result<Option<Command>, &'static str> {
     let now = &cue.triggers.wall_clock;
-    if text == clock_text(now) {
-        return Ok(None);
-    }
     let parts: Option<Vec<u8>> = text
         .trim()
         .split([':', '.'])
@@ -274,83 +274,72 @@ fn seconds(text: &str) -> Result<f64, &'static str> {
     times::parse(text).ok_or(strings::BAD_TIME)
 }
 
-fn others(ui: &mut Ui, view: &mut View<'_>, cue: &Cue) {
-    let now = &cue.fade_and_stop_others;
-    ui.horizontal(|ui| {
-        let mut on = now.enabled;
-        let change = |change: &dyn Fn(&mut FadeAndStopOthers)| {
-            let mut value = now.clone();
+fn others(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
+    let change = |view: &mut View<'_>, change: &dyn Fn(&mut FadeAndStopOthers)| {
+        set(view, chosen, |cue| {
+            let mut value = cue.fade_and_stop_others.clone();
             change(&mut value);
-            cues::set(cue.id, CueProperty::FadeAndStopOthers { value })
-        };
-        if ui.checkbox(&mut on, strings::FADE_OTHERS).changed() {
-            view.edit(change(&|f| f.enabled = on));
+            CueProperty::FadeAndStopOthers { value }
+        });
+    };
+    ui.horizontal(|ui| {
+        let on = tick(ui, chosen, strings::FADE_OTHERS, |c| {
+            c.fade_and_stop_others.enabled
+        });
+        if let Some(on) = on {
+            change(view, &|f| f.enabled = on);
         }
-        ui.add_enabled_ui(now.enabled, |ui| {
-            let mut scope = now.scope;
-            ComboBox::from_id_salt("others")
-                .width(84.0)
-                .selected_text(strings::others(scope))
-                .show_ui(ui, |ui| {
-                    for s in [OthersScope::Peers, OthersScope::List, OthersScope::All] {
-                        ui.selectable_value(&mut scope, s, strings::others(s));
-                    }
-                });
-            if scope != now.scope {
-                view.edit(change(&|f| f.scope = scope));
+        let enabled = chosen.iter().any(|c| c.fade_and_stop_others.enabled);
+        ui.add_enabled_ui(enabled, |ui| {
+            let scopes = [OthersScope::Peers, OthersScope::List, OthersScope::All]
+                .map(|s| (s, strings::others(s).to_owned()));
+            let now = chosen.same(|c| c.fade_and_stop_others.scope);
+            if let Some(to) = pick(ui, strings::FADE_OTHERS_SCOPE, 84.0, now.as_ref(), &scopes) {
+                change(view, &|f| f.scope = to);
             }
         });
         ui.label(strings::OVER);
-        let shown = times::precise(now.duration);
         typed(
             ui,
             view,
-            cue,
+            chosen,
             strings::FADE_OTHERS_TIME,
-            &shown,
+            |cue| times::precise(cue.fade_and_stop_others.duration),
             |_, cue, text| {
-                let now = &cue.fade_and_stop_others;
-                if text == times::precise(now.duration) {
-                    return Ok(None);
-                }
                 let value = FadeAndStopOthers {
                     duration: seconds(text)?,
-                    ..now.clone()
+                    ..cue.fade_and_stop_others.clone()
                 };
-                Ok(Some(cues::set(
-                    cue.id,
-                    CueProperty::FadeAndStopOthers { value },
-                )))
+                let property = CueProperty::FadeAndStopOthers { value };
+                Ok(Some(cues::set(cue.id, property)))
             },
             short,
         );
     });
 }
 
-fn duck(ui: &mut Ui, view: &mut View<'_>, cue: &Cue) {
-    let now = &cue.duck_others;
-    let mut on = now.enabled;
-    if ui.checkbox(&mut on, strings::DUCK_OTHERS).changed() {
-        let value = DuckOthers {
-            enabled: on,
-            ..now.clone()
-        };
-        view.edit(cues::set(cue.id, CueProperty::DuckOthers { value }));
+fn duck(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
+    let on = tick(ui, chosen, strings::DUCK_OTHERS, |c| c.duck_others.enabled);
+    if let Some(enabled) = on {
+        set(view, chosen, |cue| CueProperty::DuckOthers {
+            value: DuckOthers {
+                enabled,
+                ..cue.duck_others.clone()
+            },
+        });
     }
     ui.horizontal(|ui| {
         ui.add_space(22.0);
         ui.label(strings::DUCK_BY);
-        let shown = format!("{} dB", now.db);
         typed(
             ui,
             view,
-            cue,
+            chosen,
             strings::DUCK_LEVEL,
-            &shown,
+            |cue| format!("{} dB", cue.duck_others.db),
             |_, cue, text| {
-                let now = &cue.duck_others;
-                let text = text.trim();
                 let number = text
+                    .trim()
                     .to_ascii_lowercase()
                     .trim_end_matches("db")
                     .trim()
@@ -359,32 +348,25 @@ fn duck(ui: &mut Ui, view: &mut View<'_>, cue: &Cue) {
                     .ok()
                     .filter(|db| db.is_finite())
                     .ok_or(strings::BAD_LEVEL)?;
-                let db = number.clamp(openlab_core::SILENCE_DB, openlab_core::MAX_DB);
-                #[allow(clippy::float_cmp)]
-                let same = db == now.db;
-                Ok((!same).then(|| {
-                    let value = DuckOthers { db, ..now.clone() };
-                    cues::set(cue.id, CueProperty::DuckOthers { value })
-                }))
+                let value = DuckOthers {
+                    db: number.clamp(openlab_core::SILENCE_DB, openlab_core::MAX_DB),
+                    ..cue.duck_others.clone()
+                };
+                Ok(Some(cues::set(cue.id, CueProperty::DuckOthers { value })))
             },
             |text| short(text).desired_width(64.0),
         );
         ui.label(strings::OVER);
-        let shown = times::precise(now.duration);
         typed(
             ui,
             view,
-            cue,
+            chosen,
             strings::DUCK_TIME,
-            &shown,
+            |cue| times::precise(cue.duck_others.duration),
             |_, cue, text| {
-                let now = &cue.duck_others;
-                if text == times::precise(now.duration) {
-                    return Ok(None);
-                }
                 let value = DuckOthers {
                     duration: seconds(text)?,
-                    ..now.clone()
+                    ..cue.duck_others.clone()
                 };
                 Ok(Some(cues::set(cue.id, CueProperty::DuckOthers { value })))
             },
@@ -393,48 +375,43 @@ fn duck(ui: &mut Ui, view: &mut View<'_>, cue: &Cue) {
     });
 }
 
-fn second(ui: &mut Ui, view: &mut View<'_>, cue: &Cue) {
-    let playlist = matches!(
-        &cue.kind,
-        CueKind::Group {
-            mode: GroupMode::Playlist { .. },
-            ..
-        }
-    );
+fn second(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>) {
+    let playlist = chosen.iter().all(|cue| {
+        matches!(
+            &cue.kind,
+            CueKind::Group {
+                mode: GroupMode::Playlist { .. },
+                ..
+            }
+        )
+    });
     ui.horizontal(|ui| {
         ui.label(strings::SECOND);
-        let mut now = cue.second_trigger;
-        ComboBox::from_id_salt("second-trigger")
-            .width(180.0)
-            .selected_text(strings::second_trigger(now))
-            .show_ui(ui, |ui| {
-                for s in [
-                    SecondTrigger::Nothing,
-                    SecondTrigger::Panic,
-                    SecondTrigger::Stop,
-                    SecondTrigger::HardStop,
-                    SecondTrigger::HardStopAndRestart,
-                    SecondTrigger::Devamp,
-                    SecondTrigger::PlayNext,
-                    SecondTrigger::PlayPrevious,
-                ] {
-                    if !s.playlist_only() || playlist || s == cue.second_trigger {
-                        ui.selectable_value(&mut now, s, strings::second_trigger(s));
-                    }
-                }
-            });
-        if now != cue.second_trigger {
-            view.edit(cues::set(cue.id, CueProperty::SecondTrigger { value: now }));
+        let now = chosen.same(|c| c.second_trigger);
+        let items: Vec<_> = [
+            SecondTrigger::Nothing,
+            SecondTrigger::Panic,
+            SecondTrigger::Stop,
+            SecondTrigger::HardStop,
+            SecondTrigger::HardStopAndRestart,
+            SecondTrigger::Devamp,
+            SecondTrigger::PlayNext,
+            SecondTrigger::PlayPrevious,
+        ]
+        .into_iter()
+        .filter(|s| !s.playlist_only() || playlist || Some(*s) == now)
+        .map(|s| (s, strings::second_trigger(s).to_owned()))
+        .collect();
+        if let Some(value) = pick(ui, strings::SECOND, 180.0, now.as_ref(), &items) {
+            set(view, chosen, |_| CueProperty::SecondTrigger { value });
         }
     });
-    let mut value = cue.second_trigger_on_release;
-    if ui
-        .checkbox(&mut value, strings::SECOND_ON_RELEASE)
-        .changed()
-    {
-        view.edit(cues::set(
-            cue.id,
-            CueProperty::SecondTriggerOnRelease { value },
-        ));
+    let on = tick(ui, chosen, strings::SECOND_ON_RELEASE, |c| {
+        c.second_trigger_on_release
+    });
+    if let Some(value) = on {
+        set(view, chosen, |_| CueProperty::SecondTriggerOnRelease {
+            value,
+        });
     }
 }

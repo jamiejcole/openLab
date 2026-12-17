@@ -9,7 +9,7 @@ use eframe::egui::{
 use openlab_core::Cue;
 
 use super::actions::Action;
-use super::inspector::basics;
+use super::inspector::{Chosen, basics};
 use super::window::View;
 use crate::{cues, strings};
 
@@ -138,6 +138,7 @@ fn notes(
     };
     match cue {
         Some(cue) if !show_mode => {
+            let cue = Chosen::one(&cue);
             basics::notes(ui, view, cue, width - 2.0, height, NOTES_FIELD);
         }
         _ => {
