@@ -128,6 +128,8 @@ fn overrides(ctx: &egui::Context, view: &mut View<'_>) {
     let status = view.doc.store.status.as_ref();
     let network = status.is_some_and(|s| s.network_output_disabled);
     let timecode = status.is_some_and(|s| s.timecode_output_disabled);
+    // This window has no MIDI switches yet; send the engine's own so a change here keeps them.
+    let midi = status.map(|s| s.midi_overrides).unwrap_or_default();
     let mut open = true;
     let mut change = None;
     little(view, words::OVERRIDES_TITLE, [360.0, 160.0], &mut open).show(ctx, |ui| {
@@ -149,6 +151,7 @@ fn overrides(ctx: &egui::Context, view: &mut View<'_>) {
             Request::SetOutputOverrides {
                 network_disabled,
                 timecode_disabled,
+                midi,
             },
         );
     }

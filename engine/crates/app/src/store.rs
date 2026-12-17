@@ -356,6 +356,11 @@ impl Store {
                 self.copied = Some(*report);
             }
             ServerMessage::OscCaptured { address } => self.osc_captured = Some(address),
+            // The window has no MIDI screens yet, so a captured message and the device list have
+            // nothing to show.
+            ServerMessage::MidiCaptured { .. } | ServerMessage::MidiDevices { .. } => {
+                return Applied::Ignored;
+            }
             // The client's own.
             ServerMessage::Log { .. }
             | ServerMessage::Workspaces { .. }

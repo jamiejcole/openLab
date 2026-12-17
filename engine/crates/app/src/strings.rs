@@ -8,7 +8,8 @@ use openlab_core::protocol::{
 };
 use openlab_core::{
     AudioDomain, ContinueMode, CueColor, CueId, CurveType, DevampMode, FadeMode, GroupMode,
-    NetworkFadeType, OthersScope, RowSize, SecondTrigger, StepName, TimecodeRate, Weekday,
+    NetworkFadeType, OthersScope, RowSize, SecondTrigger, StepName, SysExProblem, TimecodeRate,
+    Weekday,
 };
 
 use crate::client::Failure;
@@ -1229,6 +1230,34 @@ pub fn problem(problem: &WireProblem, name: &dyn Fn(CueId) -> String) -> String 
         WireProblem::NetworkMessageInvalid { .. } => {
             "Its message cannot be sent as written. Check the address and the values."
         }
+        WireProblem::MidiPatchUnset => "No MIDI patch is chosen. Choose one for it.",
+        WireProblem::MidiPatchMissing { .. } => {
+            "Its MIDI patch was deleted. Choose another patch for it."
+        }
+        WireProblem::MidiDeviceMissing { device: None, .. } => {
+            "Its MIDI patch has no output device. Choose one in Workspace Settings > MIDI."
+        }
+        WireProblem::MidiDeviceMissing {
+            device: Some(device),
+            ..
+        } => {
+            return format!(
+                "Its MIDI device, {device}, is not connected. It sends again once the device is back."
+            );
+        }
+        WireProblem::MidiSysexInvalid { problem } => match problem {
+            SysExProblem::Empty => "Its SysEx message is empty. Type its bytes.",
+            SysExProblem::InvalidCharacters => {
+                "Its SysEx message holds characters that are not hex digits."
+            }
+            SysExProblem::OddDigits => {
+                "Its SysEx message has a byte with one digit or split by a space. Each byte is two hex digits."
+            }
+            SysExProblem::StatusByte => {
+                "Its SysEx message holds a byte of 80 or above, which a SysEx body cannot carry (leave out F0 and F7)."
+            }
+            SysExProblem::TooLong => "Its SysEx message is longer than 1024 bytes.",
+        },
         WireProblem::SlicesUnplayable { .. } => {
             "Its slices cannot be played with this file. Check them on the Time & Loops tab."
         }
