@@ -4439,8 +4439,18 @@ async fn an_osc_client_sets_and_reads_a_cues_rate_and_preserve_pitch() {
         ] {
             real.send(msg(&format!("/cue/{number}/{field}"), vec![arg]))
                 .await;
-            real.recv_at(&updated).await;
-            assert_eq!(real.read(&number, field).await["data"], read, "{n} {field}");
+            // Another update of this cue (its missing file's probe) can come first, so wait
+            // for updates until the read shows the change. The engine answers in order, so an
+            // update the read skipped already holds the new value.
+            let mut got = Value::Null;
+            for _ in 0..3 {
+                real.recv_at(&updated).await;
+                got = real.read(&number, field).await["data"].clone();
+                if got == read {
+                    break;
+                }
+            }
+            assert_eq!(got, read, "{n} {field}");
         }
         for arg in [
             OscType::Int(0),
