@@ -3,7 +3,8 @@
 //! The index of a QuickTime or MP4 movie: which codec its first video track holds, its size,
 //! rate and length, when its first frame is shown, and where each frame's data is. A platform
 //! whose media framework hands over no samples of a codec it does not know (Windows, HAP) reads
-//! the frames with it. Platform-free.
+//! the frames with it, and Windows finds by it the frames a file cut short no longer holds.
+//! Platform-free.
 //!
 //! A movie file is a row of boxes (a 32-bit big-endian size, a four-character type, then what it
 //! holds, often more boxes). Every size and count is checked against the bytes there before

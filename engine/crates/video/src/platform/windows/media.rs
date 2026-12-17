@@ -8,6 +8,11 @@
 //!
 //! Each frame is copied out to ordinary memory on its decode thread, whichever decoder made it,
 //! so the drawing has nothing to wait for and a decoder that fails takes no texture with it.
+//!
+//! A movie cut short under its reader (damaged part-way while it plays) plays to the damage:
+//! Media Foundation reads well ahead of the frame it hands out and would fail at once on the
+//! missing data, so the stream reads it as zeros (`stream`) and the reader fails at the first
+//! frame whose data, by the movie's own index, the file no longer holds.
 
 use std::cell::{Cell, RefCell};
 use std::fs::File;
@@ -125,9 +130,10 @@ pub fn given<T>(call: impl FnOnce(*mut Option<T>) -> HRESULT) -> Result<T, windo
 }
 
 impl Mf {
-    /// The file at `file` as Media Foundation reads it, opened by openLab (`stream`).
-    pub fn byte_stream(&self, file: &str) -> windows::core::Result<IMFByteStream> {
-        let stream = stream::open(file).map_err(|e| {
+    /// The file at `file` as Media Foundation reads it, opened by openLab (`stream`), at least
+    /// `keep` bytes long.
+    pub fn byte_stream(&self, file: &str, keep: u64) -> windows::core::Result<IMFByteStream> {
+        let stream = stream::open(file, keep).map_err(|e| {
             let code = e.raw_os_error().and_then(|c| u32::try_from(c).ok());
             windows::core::Error::from_hresult(code.map_or(E_FAIL, HRESULT::from_win32))
         })?;
@@ -145,11 +151,13 @@ impl Mf {
         given(|out| unsafe { (self.media_type)(out) })
     }
 
-    /// A reader of the movie at `file`, its first video track alone selected, decoding to RGB;
-    /// on the graphics card's decoder with `manager`.
+    /// A reader of the movie at `file` (its frames' data reaching `keep` bytes into it), its
+    /// first video track alone selected, decoding to RGB; on the graphics card's decoder with
+    /// `manager`.
     fn open(
         &self,
         file: &str,
+        keep: u64,
         manager: Option<&IMFDXGIDeviceManager>,
     ) -> windows::core::Result<IMFSourceReader> {
         // SAFETY: plain calls on live COM objects with attributes of the types their keys hold;
@@ -157,7 +165,7 @@ impl Mf {
         unsafe {
             // Opened as a stream, so no character of the path is taken for a URL's; what is in
             // it is named, so no reader guesses by the file's ending.
-            let stream = self.byte_stream(file)?;
+            let stream = self.byte_stream(file, keep)?;
             if let Ok(attributes) = stream.cast::<IMFAttributes>() {
                 let _ = attributes.SetString(&MF_BYTESTREAM_CONTENT_TYPE, w!("video/mp4"));
             }
@@ -379,6 +387,9 @@ pub struct Movie {
     shift: f64,
     /// The reader the open read its first frame with, for the first place asked.
     first: RefCell<Option<(IMFSourceReader, Layout)>>,
+    /// The file's length last looked at, and the time of the first frame shown whose data it
+    /// no longer holds then (`None`: every frame's).
+    cut: Cell<Option<(u64, Option<f64>)>>,
 }
 
 /// The reader's next frame and its time in seconds as Media Foundation counts it.
@@ -423,14 +434,36 @@ impl Movie {
         self.length
     }
 
+    /// The time of the first frame shown whose data is not all in the file now, if there is
+    /// one: the file was cut short since its index was read. Worked out again only when the
+    /// file's length changed; a length that cannot be read is taken as unchanged.
+    fn cut_at(&self) -> Option<f64> {
+        let seen = self.cut.get();
+        let Ok(len) = self.file.borrow().metadata().map(|m| m.len()) else {
+            return seen.and_then(|(_, at)| at);
+        };
+        if let Some((was, at)) = seen
+            && was == len
+        {
+            return at;
+        }
+        let at = (self.index.samples.iter())
+            .filter(|s| s.offset.saturating_add(u64::from(s.len)) > len)
+            .map(|s| s.time)
+            .reduce(f64::min);
+        self.cut.set(Some((len, at)));
+        at
+    }
+
     /// A movie Media Foundation decodes, by its index: its first frame is decoded here, on the
     /// graphics card's decoder if that can, else in software.
     fn decoded(path: &str, index: mov::Track, file: File) -> Result<Self, String> {
         // Refused by its stated size before any frame is decoded and copied.
         picture_size(index.size.0 as usize, index.size.1 as usize)?;
         let mf = mf()?;
+        let keep = data_end(&index);
         let start = |manager: Option<&IMFDXGIDeviceManager>| {
-            let reader = (mf.open(path, manager)).map_err(|e| {
+            let reader = (mf.open(path, keep, manager)).map_err(|e| {
                 format!(
                     "Windows has no decoder for it ({}): {}",
                     fourcc_text(index.code),
@@ -472,7 +505,7 @@ impl Movie {
                 .and_then(|v| u64::try_from(&v))
                 .map_or(0.0, |n| n as f64 / TICKS)
         };
-        Ok(Self {
+        let movie = Self {
             path: path.into(),
             shift: index.first.map_or(0.0, |first| first - time),
             index,
@@ -482,7 +515,16 @@ impl Movie {
             frame: frame_time(fps)?,
             length,
             first: RefCell::new(Some((reader, layout))),
-        })
+            cut: Cell::new(None),
+        };
+        // Its first frame was decoded from zeros: nothing of it is in the file.
+        if movie
+            .cut_at()
+            .is_some_and(|cut| time + movie.shift + movie.frame / 2.0 >= cut)
+        {
+            return Err("the movie is cut short".into());
+        }
+        Ok(movie)
     }
 
     /// The HAP frame `sample` as the file holds it, unwrapped into its texture.
@@ -509,6 +551,15 @@ impl Movie {
             hap: Some(variant),
         })
     }
+}
+
+/// How far into the file a movie's frames' data reaches, by its index (0 where the index lists
+/// no frames: a movie in fragments).
+fn data_end(index: &mov::Track) -> u64 {
+    (index.samples.iter())
+        .map(|s| s.offset.saturating_add(u64::from(s.len)))
+        .max()
+        .unwrap_or(0)
 }
 
 /// One frame's time at `fps`.
@@ -583,7 +634,11 @@ impl Source for Movie {
 
     fn open(path: &str) -> Result<Self, String> {
         let mut file = File::open(path).map_err(|e| format!("the file cannot be read ({e})"))?;
-        let index = mov::read(&mut file, |code| Variant::of_code(code).is_some())?;
+        // Where every frame is, so a file cut short under its reader is found at the frame the
+        // cut reaches. A movie whose index lists no frames (one in fragments) is still played by
+        // Media Foundation, without that check; a HAP movie needs them.
+        let index = mov::read(&mut file, |_| true)
+            .or_else(|_| mov::read(&mut file, |code| Variant::of_code(code).is_some()))?;
         let Some(variant) = hap_variant(index.code)? else {
             return Self::decoded(path, index, file);
         };
@@ -595,6 +650,7 @@ impl Source for Movie {
             length: index.length,
             shift: 0.0,
             first: RefCell::new(None),
+            cut: Cell::new(None),
             file: RefCell::new(file),
             index,
         })
@@ -618,11 +674,12 @@ impl Source for Movie {
             None => {
                 let mf = mf()?;
                 let card = decoder(mf);
+                let keep = data_end(&self.index);
                 let reader = card
                     .as_ref()
-                    .map(|card| mf.open(&self.path, Some(card)))
+                    .map(|card| mf.open(&self.path, keep, Some(card)))
                     .and_then(Result::ok)
-                    .map_or_else(|| mf.open(&self.path, None), Ok)
+                    .map_or_else(|| mf.open(&self.path, keep, None), Ok)
                     .map_err(|e| format!("the movie cannot be read ({e})"))?;
                 let layout = Layout::of(&reader).map_err(|e| e.to_string())?;
                 (reader, layout)
@@ -644,9 +701,19 @@ impl Source for Movie {
         match reader {
             Reader::Decoded { reader, layout } => {
                 let next = read_next(reader, layout)?;
-                Ok(next.map(|(time, sample)| {
+                let next = next.map(|(time, sample)| {
                     (time + self.shift, Sample::Decoded(sample, layout.get()))
-                }))
+                });
+                // A frame at or past the cut was decoded from zeros (or the decoder gave up on
+                // them and ended): the movie's end is not reached, its file was cut short.
+                if let Some(cut) = self.cut_at()
+                    && next
+                        .as_ref()
+                        .is_none_or(|(time, _)| time + self.frame / 2.0 >= cut)
+                {
+                    return Err("the movie is cut short".into());
+                }
+                Ok(next)
             }
             Reader::Stored(at) => {
                 let next = self.index.samples.get(at.get()).copied();
@@ -748,7 +815,7 @@ mod movie_tests {
     /// decoded with the plain video processing (no frame rate conversion).
     fn times_read(path: &str, decoded: bool) -> Result<Vec<f64>, String> {
         let mf = mf()?;
-        let stream = mf.byte_stream(path).map_err(|e| e.to_string())?;
+        let stream = mf.byte_stream(path, 0).map_err(|e| e.to_string())?;
         let attributes = mf.attributes().map_err(|e| e.to_string())?;
         // SAFETY: plain calls on live COM objects with local out parameters.
         unsafe {
@@ -826,5 +893,42 @@ mod movie_tests {
         written("reading");
         let _ = movie.next(&reader).unwrap();
         written("a frame read");
+    }
+
+    /// A movie cut short under its reader gives every frame whose data the file still holds,
+    /// however far ahead Media Foundation reads, and then fails as cut short; a frame wholly
+    /// past the cut is never handed out.
+    #[test]
+    fn a_movie_cut_short_while_read_gives_every_frame_before_the_cut_then_fails() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = made(dir.path(), "h264").unwrap();
+        let length = std::fs::metadata(&path).unwrap().len();
+        let movie = Movie::open(&path).unwrap();
+        let reader = movie.reader(0.0).unwrap();
+        for _ in 0..3 {
+            movie.next(&reader).unwrap().unwrap();
+        }
+        let file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+        file.set_len(length / 2).unwrap();
+        drop(file);
+        let cut = movie.cut_at().expect("frames past the cut");
+        let good = (movie.index.samples.iter())
+            .filter(|s| s.time < cut)
+            .count();
+        assert!(good > 10, "{good} frames before the cut at {cut} s");
+        let mut times = Vec::new();
+        let why = loop {
+            match movie.next(&reader) {
+                Ok(Some((time, _))) => times.push(time),
+                Ok(None) => panic!("ended cleanly after {times:?}"),
+                Err(why) => break why,
+            }
+        };
+        assert!(why.contains("cut short"), "{why}");
+        assert_eq!(
+            times.len() + 3,
+            good,
+            "every frame before the cut at {cut} s, and none past it: {times:?}"
+        );
     }
 }

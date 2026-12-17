@@ -5,6 +5,12 @@
 //! an editor saving over a movie in a show would be refused; a file opened here leaves others
 //! free to write, rename and delete it, as every other file openLab reads does. What is then
 //! read is checked as it is decoded, so a file changed under a playing cue breaks that cue.
+//!
+//! A file cut short under a movie being read reads as zeros up to the length its index says
+//! (`keep`): Media Foundation reads a movie well ahead of the frame it hands out, and a read
+//! cut short there fails the whole reader at once, seconds before the play position meets the
+//! damage, losing the good frames before it. The movie's reader finds a frame whose data is
+//! not all in the file by the index and fails there instead (`media.rs`).
 
 use std::ffi::c_void;
 use std::fs::File;
@@ -26,13 +32,17 @@ use windows_core::implement;
 #[implement(IStream)]
 struct FileStream {
     file: Mutex<File>,
+    /// How long the stream is at least: the part of it the file no longer holds reads as zeros.
+    keep: u64,
 }
 
-/// The file at `path` as a stream for Media Foundation.
-pub fn open(path: &str) -> std::io::Result<IStream> {
+/// The file at `path` as a stream for Media Foundation, at least `keep` bytes long (0: the
+/// file's own length).
+pub fn open(path: &str, keep: u64) -> std::io::Result<IStream> {
     let file = File::open(path)?;
     Ok(FileStream {
         file: Mutex::new(file),
+        keep,
     }
     .into())
 }
@@ -65,6 +75,26 @@ impl ISequentialStream_Impl for FileStream_Impl {
                 Ok(n) => done += n,
                 Err(e) if e.kind() == ErrorKind::Interrupted => {}
                 Err(e) => return failed(&e),
+            }
+        }
+        // Past the file's end but short of `keep`: zeros, and the place moves on past them.
+        if done < buffer.len() {
+            let at = match file.stream_position() {
+                Ok(at) => at,
+                Err(e) => return failed(&e),
+            };
+            let zeros = usize::try_from(self.keep.saturating_sub(at))
+                .unwrap_or(usize::MAX)
+                .min(buffer.len() - done);
+            if zeros > 0 {
+                let by = i64::try_from(zeros).unwrap_or(i64::MAX);
+                if let Err(e) = file.seek(SeekFrom::Current(by)) {
+                    return failed(&e);
+                }
+                if let Some(rest) = buffer.get_mut(done..done + zeros) {
+                    rest.fill(0);
+                }
+                done += zeros;
             }
         }
         if !read.is_null() {
@@ -125,7 +155,7 @@ impl IStream_Impl for FileStream_Impl {
         if stat.is_null() {
             return Err(STG_E_INVALIDPOINTER.into());
         }
-        let size = self.file().metadata().map_err(|e| failed(&e))?.len();
+        let size = (self.file().metadata().map_err(|e| failed(&e))?.len()).max(self.keep);
         // SAFETY: a place the caller gave for the answer; no name is given, so there is nothing
         // for it to free.
         unsafe {
@@ -155,7 +185,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("file.bin");
         std::fs::write(&path, (0..100u8).collect::<Vec<_>>()).unwrap();
-        let stream = open(path.to_str().unwrap()).unwrap();
+        let stream = open(path.to_str().unwrap(), 0).unwrap();
         let mut buffer = [0u8; 10];
         let mut read = 0;
         // SAFETY: a live stream; the buffer, its length and the count are alive for each call.
@@ -180,5 +210,42 @@ mod tests {
         let file = std::fs::OpenOptions::new().write(true).open(&path);
         assert!(file.is_ok(), "{file:?}");
         file.unwrap().set_len(50).unwrap();
+    }
+
+    /// A file cut short under the stream reads as zeros up to the length it is kept at, which
+    /// it tells as its size; past that a read comes up short, as at any file's end.
+    #[test]
+    fn a_file_cut_short_reads_as_zeros_up_to_the_length_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("file.bin");
+        std::fs::write(&path, vec![7u8; 100]).unwrap();
+        let stream = open(path.to_str().unwrap(), 100).unwrap();
+        std::fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_len(50)
+            .unwrap();
+        let mut buffer = [1u8; 20];
+        let mut read = 0;
+        // SAFETY: a live stream; the buffer, its length and the count are alive for each call.
+        unsafe {
+            stream.Seek(40, STREAM_SEEK_SET, None).unwrap();
+            let across = stream.Read(buffer.as_mut_ptr().cast(), 20, Some(&mut read));
+            assert_eq!((across, read), (S_OK, 20));
+            assert_eq!(
+                (&buffer[..10], &buffer[10..]),
+                (&[7u8; 10][..], &[0u8; 10][..])
+            );
+            let mut at = 0;
+            stream.Seek(0, STREAM_SEEK_CUR, Some(&mut at)).unwrap();
+            assert_eq!(at, 60, "the place moved on past the zeros");
+            stream.Seek(90, STREAM_SEEK_SET, None).unwrap();
+            let end = stream.Read(buffer.as_mut_ptr().cast(), 20, Some(&mut read));
+            assert_eq!((end, read, &buffer[..10]), (S_FALSE, 10, &[0u8; 10][..]));
+            let mut stat = STATSTG::default();
+            stream.Stat(&mut stat, STATFLAG(1)).unwrap();
+            assert_eq!(stat.cbSize, 100);
+        }
     }
 }
