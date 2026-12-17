@@ -71,7 +71,7 @@ pub use osc_access::*;
 pub use osc_controls::*;
 pub use playback_rate::{FadeRate, MAX_PLAYBACK_RATE, MIN_PLAYBACK_RATE, rate_ok};
 pub use qlab::*;
-pub use rate_line::{MAX_RATE_POINTS, RateLine};
+pub use rate_line::RateLine;
 pub use recovery::*;
 pub use relink::*;
 pub use settings::*;

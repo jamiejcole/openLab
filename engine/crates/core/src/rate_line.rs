@@ -6,13 +6,9 @@
 //! Times are seconds of the run's clock (0 at its start), and *plan* times seconds of its slice
 //! plan as the file has them, loops unrolled: at rate 2 a run moves on 2 plan seconds a second.
 
-use serde::{Deserialize, Serialize};
-
 use crate::cue::MAX_TIME;
-use crate::playback_rate::{MAX_PLAYBACK_RATE, MIN_PLAYBACK_RATE, rate_ok};
+use crate::playback_rate::{MAX_PLAYBACK_RATE, MIN_PLAYBACK_RATE};
 
-/// Most points of a line.
-pub const MAX_RATE_POINTS: usize = 512;
 /// Pieces a ramp is drawn in: the rate runs straight across each.
 const RAMP_PIECES: u32 = 256;
 
@@ -24,37 +20,11 @@ struct Point {
     into: f64,
 }
 
-/// A rate over time: straight from point to point, the last one's from there on. Serialised as
-/// its `[seconds, rate]` points; one that cannot be such a line is refused.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(try_from = "Vec<[f64; 2]>", into = "Vec<[f64; 2]>")]
+/// A rate over time: straight from point to point, the last one's from there on.
+#[derive(Clone, Debug, PartialEq)]
 pub struct RateLine {
     /// Never empty; the first is at 0.
     points: Vec<Point>,
-}
-
-impl From<RateLine> for Vec<[f64; 2]> {
-    fn from(l: RateLine) -> Self {
-        l.points.iter().map(|p| [p.at, p.rate]).collect()
-    }
-}
-
-impl TryFrom<Vec<[f64; 2]>> for RateLine {
-    type Error = &'static str;
-
-    fn try_from(given: Vec<[f64; 2]>) -> Result<Self, Self::Error> {
-        if given.len() > MAX_RATE_POINTS {
-            return Err("too many points of a rate");
-        }
-        let in_order = given
-            .windows(2)
-            .all(|w| matches!(w, [[a, _], [b, _]] if a <= b));
-        let fine = |&[at, rate]: &[f64; 2]| (0.0..=MAX_TIME).contains(&at) && rate_ok(rate);
-        if !in_order || !given.iter().all(fine) || given.first().is_none_or(|p| p[0] != 0.0) {
-            return Err("not a rate over time");
-        }
-        Ok(Self::of(given.into_iter().map(|[at, rate]| (at, rate))))
-    }
 }
 
 impl RateLine {
@@ -88,23 +58,6 @@ impl RateLine {
             (lasts * share, hold(rate(share)))
         };
         Self::of((0..RAMP_PIECES).map(piece).chain([(lasts, end)]))
-    }
-
-    /// This line as far as `at`, then `next` (from its start): the plan time reached by `at` is
-    /// kept, how it was reached is not.
-    #[must_use]
-    pub fn then(&self, at: f64, next: &RateLine) -> Self {
-        let at = if at.is_finite() { at.max(0.0) } else { 0.0 };
-        if at == 0.0 {
-            return next.clone();
-        }
-        // The rates of a line are in range, so their mean is.
-        let mean = hold(self.plan_at(at) / at);
-        Self::of(
-            [(0.0, mean), (at, mean)]
-                .into_iter()
-                .chain(next.points.iter().map(|p| (at + p.at, p.rate))),
-        )
     }
 
     /// The line from `at` on, its clock 0 then.
@@ -165,12 +118,6 @@ impl RateLine {
         a.at + 2.0 * left / (a.rate + root)
     }
 
-    /// The rate from `t` on, if it does not change any more.
-    pub fn steady_from(&self, t: f64) -> Option<f64> {
-        let last = self.points.last()?;
-        (last.at <= t).then_some(last.rate)
-    }
-
     /// The fastest it gets from its start on.
     pub fn fastest(&self) -> f64 {
         self.points
@@ -205,8 +152,7 @@ mod tests {
             "2 a second after it"
         );
         assert!((line.rate_at(1.5) - 1.5).abs() < 1e-9);
-        assert_eq!(line.steady_from(3.0), Some(2.0));
-        assert_eq!(line.steady_from(2.9), None);
+        assert_eq!(line.ends_at(), 2.0);
         for i in 0..100 {
             let t = f64::from(i) * 0.05;
             assert!((line.clock_at(line.plan_at(t)) - t).abs() < 1e-9, "{t}");
@@ -214,41 +160,20 @@ mod tests {
     }
 
     #[test]
-    fn a_line_goes_on_into_another_and_can_be_taken_up_part_way() {
-        let first = RateLine::ramp(2.0, |s| 1.0 + s);
-        let line = first.then(1.0, &RateLine::ramp(1.0, |s| 1.5 - s));
-        assert!((line.plan_at(1.0) - first.plan_at(1.0)).abs() < 1e-9);
-        assert!((line.rate_at(1.0) - 1.5).abs() < 1e-9);
-        assert!((line.rate_at(5.0) - 0.5).abs() < 1e-9);
+    fn a_line_can_be_taken_up_part_way() {
+        let line = RateLine::ramp(2.0, |s| 1.0 + s);
         let rest = line.from(1.5);
+        assert!((rest.rate_at(0.0) - 1.75).abs() < 1e-9);
         assert!((rest.plan_at(2.0) - (line.plan_at(3.5) - line.plan_at(1.5))).abs() < 1e-6);
         // At once: a step.
-        let step = RateLine::steady(1.0).then(2.0, &RateLine::ramp(0.0, |_| 33.0));
-        assert!((step.plan_at(3.0) - 35.0).abs() < 1e-9);
-        assert!((step.clock_at(35.0) - 3.0).abs() < 1e-9);
+        let step = RateLine::ramp(0.0, |_| 33.0);
+        assert!((step.plan_at(1.0) - 33.0).abs() < 1e-9);
+        assert!((step.clock_at(33.0) - 1.0).abs() < 1e-9);
     }
 
     #[test]
-    fn only_points_that_make_a_rate_over_time_are_taken() {
-        let read = |s: &str| serde_json::from_str::<RateLine>(s);
-        let line = read("[[0,1],[2,3]]").unwrap();
-        assert_eq!(
-            serde_json::to_string(&line).unwrap(),
-            "[[0.0,1.0],[2.0,3.0]]"
-        );
-        for bad in [
-            "[]",
-            "[[1,1]]",
-            "[[0,1],[2,3],[1,3]]",
-            "[[0,0]]",
-            "[[0,-1]]",
-            "[[0,34]]",
-            "[[0,1],[1e300,1]]",
-        ] {
-            assert!(read(bad).is_err(), "{bad}");
-        }
-        let many = vec![[0.0, 1.0]; MAX_RATE_POINTS + 1];
-        assert!(RateLine::try_from(many).is_err());
+    fn a_rate_out_of_range_is_held_in_it() {
         assert_eq!(RateLine::ramp(f64::NAN, |_| f64::NAN).rate_at(0.0), 1.0);
+        assert_eq!(RateLine::ramp(1.0, |_| 50.0).fastest(), MAX_PLAYBACK_RATE);
     }
 }
