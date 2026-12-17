@@ -358,9 +358,6 @@ pub(super) fn first_present(
     }
 }
 
-/// The first cue of `level` after index `after` (from the start for `None`) that is there: a
-/// skipped cue (disarmed, as `armed` says, with "skip if disarmed") is passed over as if absent
-/// (QLab 5, manual p. 128).
 /// The first cue of the cue sequence before the cue at `path` (MSC SEQUENCE-): among its
 /// siblings, the last cue that starts a sequence (a cue no auto-continue or auto-follow before it
 /// starts) ahead of it. A cue in the first sequence of a group steps up to the group, as one step
@@ -401,6 +398,9 @@ pub(super) fn sequence_before(
     }
 }
 
+/// The first cue of `level` after index `after` (from the start for `None`) that is there: a
+/// skipped cue (disarmed, as `armed` says, with "skip if disarmed") is passed over as if absent
+/// (QLab 5, manual p. 128).
 fn next_present(
     level: &[Cue],
     after: Option<usize>,
