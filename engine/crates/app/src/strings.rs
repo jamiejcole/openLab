@@ -455,7 +455,7 @@ pub const END_TIME: &str = "End time";
 pub const PLAY_TIMES: &str = "Play";
 pub const PLAY_ENDLESS: &str = "Loop until stopped";
 pub const SLICES: &str = "Slices";
-pub const BAD_COUNT: &str = "Type a whole number of 1 or more.";
+pub const BAD_COUNT: &str = "Type a whole number of times, up to a million.";
 pub const BAD_LEVEL: &str = "Type a level in dB.";
 pub const BAD_CLOCK: &str = "Type a time of day, as 19:30 or 19:30:00.";
 pub const HOTKEY: &str = "Hotkey";
@@ -607,6 +607,33 @@ pub fn curve_readout(percent: f64, at: &str) -> String {
     format!("{percent:.1}% at {at}")
 }
 
+// Time & Loops
+pub const LENGTH_UNKNOWN: &str = "The file's length is not known yet.";
+pub const TRIM_ORDER: &str = "The start must be at least 0.05 s before the end.";
+pub const TRIM_SLICES: &str = "The trims must be at least 0.05 s outside the slices.";
+pub const SLICE_PLACE: &str = "A slice needs at least 0.05 s on each side, inside the trims.";
+pub const TOO_MANY_SLICES: &str = "A cue can have at most 254 slices.";
+
+pub const WAVEFORM: &str = "Waveform";
+pub const WAVEFORM_WAITING: &str = "Reading the file\u{2026}";
+pub const HOLD_AT_END: &str = "Hold the last frame";
+pub const SLICE_COUNT: &str = "Slice count";
+pub const DELETE_SLICES: &str = "Delete Slices";
+pub const NEW_SLICE: &str = "New Slice";
+pub const BUILT_IN_FADES: &str = "Fade in and out";
+pub const FADE_SHAPE: &str = "Fade shape";
+pub const STORED_CURVE: &str = "As stored";
+pub const FADES_TO_TRIMS: &str = "Keep to the trims";
+pub const STOP_PREVIEW: &str = "Stop";
+pub const ZOOM_IN: &str = "+";
+pub const ZOOM_OUT: &str = "\u{2212}";
+pub const ZOOM_IN_ABOUT: &str = "Zoom in";
+pub const ZOOM_OUT_ABOUT: &str = "Zoom out";
+
+pub fn slice_plays(slice: usize) -> String {
+    format!("Slice {slice} plays")
+}
+
 pub fn level_output(output: u32) -> String {
     format!("Output {output} level")
 }
@@ -748,7 +775,9 @@ pub fn patch_outputs(count: usize) -> String {
 
 pub fn slices(count: usize) -> String {
     let n = count + 1;
-    format!("{n} slices: the play count is the last one's")
+    format!(
+        "{n} slices. Each one's play count is over it in the picture: double-click it to change it."
+    )
 }
 
 // The launcher

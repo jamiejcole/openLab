@@ -26,6 +26,7 @@ pub mod processes;
 mod reattach;
 pub mod rows;
 pub mod session;
+pub mod slices;
 pub mod store;
 pub mod strings;
 pub mod supervisor;

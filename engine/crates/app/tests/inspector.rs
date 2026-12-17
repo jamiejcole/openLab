@@ -14,6 +14,7 @@ mod common;
 use common::Screen;
 use eframe::egui::{self, Key, Modifiers, Rect, Role};
 use egui_kittest::kittest::{NodeT, Queryable};
+use openlab_app::slices;
 use openlab_core::{Cue, CueKind, GroupMode};
 
 const PLAIN: Modifiers = Modifiers::NONE;
@@ -412,4 +413,68 @@ fn a_fades_curve_is_drawn_by_hand_mirrored_and_its_points_removed() {
     fill(&mut s, "Strength", "2,5");
     assert_eq!(fade_curve(&s).falling.parameter, 2.5);
     assert_eq!(field(&s, "Strength"), "2.5");
+}
+
+fn timing(s: &Screen) -> slices::Seen {
+    slices::seen(&cue(s).kind).expect("a cue with timing")
+}
+
+#[test]
+fn an_audio_cues_trims_slices_and_fades_are_typed_and_dragged_on_its_waveform() {
+    let mut s = Screen::workspace();
+    audio_cue(&mut s);
+    press(&mut s, Role::Button, "Time & Loops");
+    fill(&mut s, "Start time", "0.5");
+    assert_eq!(timing(&s).start, 0.5);
+    // At or past the file's end is no end trim.
+    fill(&mut s, "End time", "5");
+    assert_eq!(timing(&s).end, None);
+    fill(&mut s, "End time", "0.52");
+    assert!(s.shows("The start must be at least 0.05 s before the end."));
+    assert_eq!(field(&s, "End time"), "00:02.000");
+
+    let wave = widget(&s, Role::Image, "Waveform");
+    // The picture's stretch is the 2-second file, under a ruler.
+    let x = |t: f32| wave.left() + t / 2.0 * wave.width();
+    let y = wave.center().y + 20.0;
+    s.click_at(egui::pos2(x(1.0), y), PLAIN);
+    press(&mut s, Role::Button, "New Slice");
+    let marks = timing(&s).slices;
+    assert_eq!(marks.len(), 1);
+    assert!((marks[0].time - 1.0).abs() < 0.01, "{marks:?}");
+    assert!(s.shows("2 slices."));
+    // A double-click on a slice's count over it opens its count to type.
+    s.double_click_at(egui::pos2(x(0.8), wave.top() + 22.0));
+    fill(&mut s, "Slice count", "3");
+    let three = openlab_core::PlayCount::Times(3.try_into().unwrap());
+    assert_eq!(timing(&s).slices[0].play_count, three);
+
+    // A trim let go somewhere new: one edit.
+    s.drag(egui::pos2(x(0.5), y), egui::pos2(x(0.7), y));
+    assert!(
+        (timing(&s).start - 0.7).abs() < 0.01,
+        "{}",
+        timing(&s).start
+    );
+    undo(&mut s);
+    assert_eq!(timing(&s).start, 0.5);
+    // A marker dragged off the picture is gone.
+    let at = timing(&s).slices[0].time as f32;
+    s.drag(
+        egui::pos2(x(at), y),
+        egui::pos2(x(at), wave.bottom() + 80.0),
+    );
+    assert!(timing(&s).slices.is_empty());
+
+    press(&mut s, Role::CheckBox, "Fade in and out");
+    let seen = timing(&s);
+    assert_eq!(
+        (seen.fade_in.duration, seen.fade_out.duration),
+        (0.375, 0.375)
+    );
+    choose(&mut s, "Fade shape", "Custom");
+    assert_eq!(
+        timing(&s).shape.flatten().map(|s| s.rising.kind),
+        Some(openlab_core::CurveType::Custom)
+    );
 }

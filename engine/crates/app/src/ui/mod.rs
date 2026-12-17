@@ -28,6 +28,7 @@ pub mod theme;
 mod toolbar;
 pub mod transport;
 mod warnings;
+mod waveform;
 pub mod window;
 
 use std::collections::VecDeque;

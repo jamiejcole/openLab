@@ -1,0 +1,718 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The picture of an Audio or Video cue's sound on its Time & Loops tab: the peaks of each
+//! channel over a stretch of the file, a ruler of seconds, the trims, the slice markers with the
+//! count of each slice, the built-in fades and where the cue is playing. Handles are dragged and
+//! let go to change them; a click puts the position line there, a drag marks a section.
+
+use eframe::egui::{
+    self, Align2, Color32, FontId, Id, Key, Modifiers, Pos2, Rect, Response, Role, Sense, Shape,
+    Stroke, Ui, WidgetInfo, pos2, vec2,
+};
+use openlab_core::protocol::{WAVEFORM_PEAK_SCALE, WaveformData};
+use openlab_core::{
+    BuiltInFadeShape, CurvePoint, CurveShape, CurveType, FadeCueCurve, PlayCount, ShapeEval,
+};
+
+use super::curve;
+use crate::slices::{Change, MIN_LENGTH, Seen, round_ms};
+
+const RULER: f32 = 16.0;
+const GRAB: f32 = 5.0;
+/// How far up or down a marker is dragged to take it away.
+const TEAR: f32 = 40.0;
+/// The least stretch a zoom shows.
+const LEAST_VIEW: f64 = 0.05;
+
+/// Where the operator has put the position line and a section, and the stretch shown.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Marks {
+    pub insertion: Option<f64>,
+    pub section: Option<(f64, f64)>,
+    pub view: Option<(f64, f64)>,
+}
+
+/// A handle being dragged, and where it is now.
+#[derive(Clone, Debug, PartialEq)]
+enum Drag {
+    Start(f64),
+    End(f64),
+    Slice {
+        from: f64,
+        to: f64,
+        out: bool,
+    },
+    FadeIn(f64),
+    FadeOut(f64),
+    Point {
+        rising: bool,
+        points: Vec<CurvePoint>,
+        index: usize,
+    },
+    Section(f64, f64),
+}
+
+pub enum Event {
+    Change(Change),
+    Refused(&'static str),
+    Seek(f64),
+    /// A slice's count is to be typed: the time of the marker that ends it, or `None` for the last.
+    Count(Option<f64>),
+    Marks(Marks),
+}
+
+pub struct Wave<'a> {
+    pub id: Id,
+    pub seen: &'a Seen,
+    /// The file's length, once known.
+    pub file: Option<f64>,
+    pub peaks: Option<&'a WaveformData>,
+    pub marks: Marks,
+    /// Where the cue is playing.
+    pub position: Option<f64>,
+    pub editable: bool,
+    pub dark: bool,
+}
+
+pub fn count_text(count: PlayCount) -> String {
+    match count {
+        PlayCount::Times(n) => n.to_string(),
+        PlayCount::Skip => "0".to_owned(),
+        PlayCount::Endless => "\u{221e}".to_owned(),
+    }
+}
+
+impl Wave<'_> {
+    /// The stretch shown: what was zoomed to, or the whole file.
+    pub fn view(&self) -> Option<(f64, f64)> {
+        let whole = (0.0, self.file.or(self.seen.end)?.max(LEAST_VIEW));
+        Some(self.marks.view.unwrap_or(whole))
+    }
+
+    pub fn zoomed(&self, by: f64, anchor: f64) -> Option<(f64, f64)> {
+        let (a, b) = self.view()?;
+        let whole = self.file.unwrap_or(b);
+        let length = ((b - a) * by).clamp(LEAST_VIEW, whole.max(LEAST_VIEW));
+        let at = a + (b - a) * anchor;
+        let start = (at - length * anchor).clamp(0.0, (whole - length).max(0.0));
+        Some((start, start + length))
+    }
+
+    pub fn show(&self, ui: &mut Ui, rect: Rect) -> Vec<Event> {
+        let mut events = Vec::new();
+        let response = ui.interact(rect, self.id, Sense::click_and_drag());
+        response.widget_info(|| {
+            WidgetInfo::labeled(Role::Image, self.editable, crate::strings::WAVEFORM)
+        });
+        let Some((a, b)) = self.view() else {
+            ui.painter().rect_filled(rect, 0, ground(self.dark));
+            let text = crate::strings::WAVEFORM_WAITING;
+            let colour = Color32::from_gray(160);
+            ui.painter().text(
+                rect.center(),
+                Align2::CENTER_CENTER,
+                text,
+                FontId::proportional(12.0),
+                colour,
+            );
+            return events;
+        };
+        let waves = Rect::from_min_max(pos2(rect.left(), rect.top() + RULER), rect.max);
+        let x = |t: f64| rect.left() + ((t - a) / (b - a)) as f32 * rect.width();
+        let t_at = |px: f32| a + f64::from((px - rect.left()) / rect.width().max(1.0)) * (b - a);
+        let drag_id = self.id.with("drag");
+        let mut drag: Option<Drag> = ui.data(|d| d.get_temp(drag_id));
+        if self.editable {
+            self.input(ui, &response, waves, &x, &t_at, &mut drag, &mut events);
+        }
+        self.zoom_and_pan(ui, &response, &t_at, &mut events);
+        match &drag {
+            Some(d) => {
+                ui.data_mut(|m| m.insert_temp(drag_id, d.clone()));
+            }
+            None => ui.data_mut(|m| m.remove::<Drag>(drag_id)),
+        }
+        self.paint(ui, rect, waves, (a, b), drag.as_ref());
+        events
+    }
+
+    fn fade_ends(&self) -> Option<(f64, f64, f64, f64)> {
+        let (from, to) = self.seen.fade_span(self.file)?;
+        Some((
+            from,
+            from + self.seen.fade_in.duration,
+            to - self.seen.fade_out.duration,
+            to,
+        ))
+    }
+
+    fn shape(&self) -> Option<BuiltInFadeShape> {
+        self.seen.shape.clone().flatten()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn input(
+        &self,
+        ui: &mut Ui,
+        response: &Response,
+        waves: Rect,
+        x: &dyn Fn(f64) -> f32,
+        t_at: &dyn Fn(f32) -> f64,
+        drag: &mut Option<Drag>,
+        events: &mut Vec<Event>,
+    ) {
+        let seen = self.seen;
+        let end = seen.end_or(self.file);
+        let near = |px: f32, t: f64| (px - x(t)).abs() <= GRAB;
+        if response.drag_started()
+            && let Some(origin) = ui.input(|i| i.pointer.press_origin())
+        {
+            response.request_focus();
+            let fades = self.fade_ends();
+            let top = waves.top() + 8.0;
+            let handle = |t: f64| Pos2::new(x(t), top).distance(origin) <= GRAB + 2.0;
+            let top_band = origin.y < waves.top() + 20.0;
+            *drag = if let Some((_, fade_in, _, _)) = fades
+                && top_band
+                && handle(fade_in)
+            {
+                Some(Drag::FadeIn(fade_in))
+            } else if let Some((_, _, fade_out, _)) = fades
+                && top_band
+                && handle(fade_out)
+            {
+                Some(Drag::FadeOut(fade_out))
+            } else if let Some(point) = self.point_at(origin, waves, x) {
+                Some(point)
+            } else if near(origin.x, seen.start) {
+                Some(Drag::Start(seen.start))
+            } else if let Some(e) = end.filter(|e| near(origin.x, *e)) {
+                Some(Drag::End(e))
+            } else if let Some(m) = seen.slices.iter().find(|m| near(origin.x, m.time)) {
+                Some(Drag::Slice {
+                    from: m.time,
+                    to: m.time,
+                    out: false,
+                })
+            } else {
+                let t = t_at(origin.x).max(0.0);
+                Some(Drag::Section(t, t))
+            };
+        }
+        if let Some(pointer) = response
+            .interact_pointer_pos()
+            .filter(|_| response.dragged())
+        {
+            let t = round_ms(t_at(pointer.x).max(0.0));
+            let file = self.file.unwrap_or(f64::INFINITY);
+            match drag {
+                Some(Drag::Start(at)) => *at = t.min(file),
+                Some(Drag::End(at)) => *at = t.min(file),
+                Some(Drag::Slice { to, out, .. }) => {
+                    *to = t;
+                    *out = pointer.y < waves.top() - TEAR || pointer.y > waves.bottom() + TEAR;
+                }
+                Some(Drag::FadeIn(at)) => *at = t,
+                Some(Drag::FadeOut(at)) => *at = t,
+                Some(Drag::Section(_, b)) => *b = t.min(file),
+                Some(Drag::Point {
+                    rising,
+                    points,
+                    index,
+                }) => {
+                    if let Some((from, fade_in, fade_out, to)) = self.fade_ends() {
+                        let (left, right) = if *rising {
+                            (from, fade_in)
+                        } else {
+                            (fade_out, to)
+                        };
+                        let span = (right - left).max(1e-6);
+                        let p = CurvePoint {
+                            t: (t_at(pointer.x) - left) / span,
+                            v: f64::from((waves.bottom() - pointer.y) / waves.height().max(1.0)),
+                        };
+                        if let Some(moved) = curve::moving(*index, p, points) {
+                            *points = moved;
+                        }
+                    }
+                }
+                None => {}
+            }
+        }
+        if response.drag_stopped()
+            && let Some(done) = drag.take()
+        {
+            self.commit(done, events);
+        }
+        if response.clicked()
+            && let Some(pointer) = response.interact_pointer_pos()
+        {
+            response.request_focus();
+            let t = round_ms(t_at(pointer.x).max(0.0));
+            if (response.double_clicked() || response.triple_clicked())
+                && pointer.y < waves.top() + 22.0
+            {
+                events.push(Event::Count(self.slice_at(t)));
+            } else {
+                let marks = Marks {
+                    insertion: Some(t),
+                    section: None,
+                    ..self.marks
+                };
+                events.push(Event::Marks(marks));
+                events.push(Event::Seek(t));
+            }
+        }
+        if response.has_focus() {
+            let pressed = |key: Key, mods: Modifiers| ui.input_mut(|i| i.consume_key(mods, key));
+            let here_start = self
+                .marks
+                .section
+                .map(|s| s.0.min(s.1))
+                .or(self.marks.insertion);
+            let here_end = self
+                .marks
+                .section
+                .map(|s| s.0.max(s.1))
+                .or(self.marks.insertion);
+            if pressed(Key::I, Modifiers::SHIFT)
+                && let Some(t) = here_start
+            {
+                self.commit(Drag::Start(t), events);
+            }
+            if pressed(Key::O, Modifiers::SHIFT)
+                && let Some(t) = here_end
+            {
+                self.commit(Drag::End(t), events);
+            }
+            if pressed(Key::M, Modifiers::NONE) {
+                events.extend(self.new_slice());
+            }
+        }
+    }
+
+    /// The marker of the slice at `t`, `None` for the last slice.
+    fn slice_at(&self, t: f64) -> Option<f64> {
+        self.seen.slices.iter().find(|m| m.time > t).map(|m| m.time)
+    }
+
+    /// A point of a hand-drawn fade under the pointer.
+    fn point_at(&self, at: Pos2, waves: Rect, x: &dyn Fn(f64) -> f32) -> Option<Drag> {
+        let shape = self.shape().filter(|s| curve::has_points(s.rising.kind))?;
+        let (from, fade_in, fade_out, to) = self.fade_ends()?;
+        for (rising, side, left, right) in [
+            (true, &shape.rising, from, fade_in),
+            (false, &shape.falling, fade_out, to),
+        ] {
+            if right - left <= 0.0 {
+                continue;
+            }
+            let place = |p: &CurvePoint| {
+                pos2(
+                    x(left + p.t * (right - left)),
+                    waves.bottom() - p.v as f32 * waves.height(),
+                )
+            };
+            if let Some(index) = side
+                .points
+                .iter()
+                .position(|p| place(p).distance(at) <= GRAB + 1.0)
+            {
+                return Some(Drag::Point {
+                    rising,
+                    points: side.points.clone(),
+                    index,
+                });
+            }
+            // A press on a custom curve adds a point there.
+            let t = (f64::from(at.x - x(left)) / f64::from(x(right) - x(left))).clamp(0.0, 1.0);
+            let drawn = ShapeEval::rising(side).drawn(rising, t);
+            let y = waves.bottom() - drawn as f32 * waves.height();
+            let on_line = (y - at.y).abs() <= GRAB + 2.0 && at.x > x(left) && at.x < x(right);
+            if custom(side)
+                && on_line
+                && let Some((points, index)) =
+                    curve::adding(CurvePoint { t, v: drawn }, &side.points)
+            {
+                return Some(Drag::Point {
+                    rising,
+                    points,
+                    index,
+                });
+            }
+        }
+        None
+    }
+
+    /// What the New Slice button and M make: a marker at the position line, or one on each
+    /// edge of the section.
+    pub fn new_slice(&self) -> Option<Event> {
+        let wanted = match (self.marks.section, self.marks.insertion) {
+            (Some((a, b)), _) => vec![a.min(b), a.max(b)],
+            (None, Some(t)) => vec![t],
+            (None, None) => return None,
+        };
+        Some(match self.seen.new_slices(&wanted, self.file) {
+            Ok(times) => Event::Change(Change::AddSlices(times)),
+            Err(why) => Event::Refused(why),
+        })
+    }
+
+    fn commit(&self, done: Drag, events: &mut Vec<Event>) {
+        let seen = self.seen;
+        let change = match done {
+            Drag::Start(t) if t == seen.start => return,
+            Drag::Start(t) => match seen.start_refusal(t, self.file) {
+                Some(why) => return events.push(Event::Refused(why)),
+                None => Change::Start(t),
+            },
+            Drag::End(t) => match seen.end_refusal(t) {
+                Some(why) => return events.push(Event::Refused(why)),
+                None => {
+                    let to = Seen::end_value(t, self.file);
+                    if to == seen.end {
+                        return;
+                    }
+                    Change::End(to)
+                }
+            },
+            Drag::Slice {
+                from, out: true, ..
+            } => Change::RemoveSlice(from),
+            Drag::Slice { from, to, .. } if from == to => return,
+            Drag::Slice { from, to, .. } => Change::MoveSlice { from, to },
+            Drag::FadeIn(t) | Drag::FadeOut(t) => {
+                let Some((from, _, _, to)) = self.fade_ends() else {
+                    return;
+                };
+                let span = (to - from).max(0.0);
+                let (fade_in, fade_out) = (seen.fade_in.duration, seen.fade_out.duration);
+                let (fade_in, fade_out) = if matches!(done, Drag::FadeIn(_)) {
+                    (round_ms((t - from).clamp(0.0, span - fade_out)), fade_out)
+                } else {
+                    (fade_in, round_ms((to - t).clamp(0.0, span - fade_in)))
+                };
+                Change::Fades {
+                    fade_in: Some(fade_in),
+                    fade_out: Some(fade_out),
+                    curve: None,
+                }
+            }
+            Drag::Point { rising, points, .. } => Change::FadePoints { rising, points },
+            Drag::Section(a, b) => {
+                let marks = if (a - b).abs() < MIN_LENGTH / 2.0 {
+                    Marks {
+                        insertion: Some(a),
+                        section: None,
+                        ..self.marks
+                    }
+                } else {
+                    Marks {
+                        insertion: None,
+                        section: Some((a.min(b), a.max(b))),
+                        ..self.marks
+                    }
+                };
+                return events.push(Event::Marks(marks));
+            }
+        };
+        events.push(Event::Change(change));
+    }
+
+    fn zoom_and_pan(
+        &self,
+        ui: &Ui,
+        response: &Response,
+        t_at: &dyn Fn(f32) -> f64,
+        events: &mut Vec<Event>,
+    ) {
+        if !response.hovered() {
+            return;
+        }
+        let (scroll, zoom, pointer) =
+            ui.input(|i| (i.smooth_scroll_delta, i.zoom_delta(), i.pointer.hover_pos()));
+        let Some((a, b)) = self.view() else {
+            return;
+        };
+        if zoom != 1.0 {
+            // Ctrl and the wheel, or a pinch: about the pointer.
+            let anchor = pointer.map_or(0.5, |p| ((t_at(p.x) - a) / (b - a)).clamp(0.0, 1.0));
+            if let Some(view) = self.zoomed(1.0 / f64::from(zoom), anchor) {
+                events.push(Event::Marks(Marks {
+                    view: Some(view),
+                    ..self.marks
+                }));
+            }
+        } else if scroll.x != 0.0 {
+            let whole = self.file.unwrap_or(b);
+            let shift = -f64::from(scroll.x) / f64::from(400.0_f32) * (b - a);
+            let start = (a + shift).clamp(0.0, (whole - (b - a)).max(0.0));
+            events.push(Event::Marks(Marks {
+                view: Some((start, start + (b - a))),
+                ..self.marks
+            }));
+        }
+    }
+
+    fn paint(&self, ui: &Ui, rect: Rect, waves: Rect, (a, b): (f64, f64), drag: Option<&Drag>) {
+        let painter = ui.painter_at(rect);
+        let x = |t: f64| rect.left() + ((t - a) / (b - a)) as f32 * rect.width();
+        painter.rect_filled(waves, 0, ground(self.dark));
+        let ruler = Rect::from_min_max(rect.min, pos2(rect.right(), waves.top()));
+        painter.rect_filled(
+            ruler,
+            0,
+            if self.dark {
+                Color32::from_gray(38)
+            } else {
+                Color32::from_gray(225)
+            },
+        );
+        let ink = if self.dark {
+            Color32::from_gray(200)
+        } else {
+            Color32::from_gray(40)
+        };
+        // Ruler: a mark about every 80 points, at a round step.
+        let step = nice_step((b - a) * 80.0 / f64::from(rect.width().max(1.0)));
+        let mut t = (a / step).ceil() * step;
+        while t <= b {
+            let px = x(t);
+            painter.vline(px, ruler.y_range(), Stroke::new(1.0, ink));
+            painter.text(
+                pos2(px + 2.0, ruler.top() + 1.0),
+                Align2::LEFT_TOP,
+                format!("{t:.2}"),
+                FontId::monospace(9.0),
+                ink,
+            );
+            t += step;
+        }
+        if let Some(peaks) = self.peaks {
+            self.paint_peaks(&painter, waves, peaks, &x);
+        }
+        let seen = self.seen;
+        let start = match drag {
+            Some(Drag::Start(t)) => *t,
+            _ => seen.start,
+        };
+        let end = match drag {
+            Some(Drag::End(t)) => Some(*t),
+            _ => seen.end_or(self.file),
+        };
+        // What does not play is dimmed.
+        let dim = Color32::from_black_alpha(140);
+        painter.rect_filled(
+            Rect::from_x_y_ranges(waves.left()..=x(start), waves.y_range()),
+            0,
+            dim,
+        );
+        if let Some(end) = end {
+            painter.rect_filled(
+                Rect::from_x_y_ranges(x(end)..=waves.right(), waves.y_range()),
+                0,
+                dim,
+            );
+        }
+        if let Some((s, e)) = self.marks.section.or(match drag {
+            Some(Drag::Section(s, e)) => Some((s.min(*e), s.max(*e))),
+            _ => None,
+        }) {
+            let blue = Color32::from_rgba_unmultiplied(80, 130, 230, 60);
+            painter.rect_filled(Rect::from_x_y_ranges(x(s)..=x(e), waves.y_range()), 0, blue);
+        }
+        self.paint_fades(&painter, waves, &x, drag);
+        let trim = Stroke::new(1.5, Color32::from_rgb(250, 210, 60));
+        for (t, left) in [(Some(start), true), (end, false)] {
+            let Some(t) = t else { continue };
+            let px = x(t);
+            painter.vline(px, waves.y_range(), trim);
+            let tip = if left { px + 7.0 } else { px - 7.0 };
+            let corner = [
+                pos2(px, ruler.top()),
+                pos2(px, ruler.bottom()),
+                pos2(tip, ruler.top()),
+            ];
+            painter.add(Shape::convex_polygon(
+                corner.to_vec(),
+                trim.color,
+                Stroke::NONE,
+            ));
+        }
+        // Each slice's count over it; the marker that ends it.
+        let mut left = start;
+        let marker = Stroke::new(1.0, Color32::from_gray(235));
+        for (i, m) in seen.slices.iter().enumerate() {
+            let (time, gone) = match drag {
+                Some(Drag::Slice { from, to, out }) if (from - m.time).abs() < 1e-9 => (*to, *out),
+                _ => (m.time, false),
+            };
+            if !gone {
+                painter.vline(x(time), waves.y_range(), marker);
+            }
+            self.count_label(&painter, waves, x(left), x(time), m.play_count, i);
+            left = time;
+        }
+        if !seen.slices.is_empty()
+            && let Some(end) = end
+        {
+            self.count_label(
+                &painter,
+                waves,
+                x(left),
+                x(end),
+                seen.last,
+                seen.slices.len(),
+            );
+        }
+        if let Some(t) = self.marks.insertion {
+            painter.vline(
+                x(t),
+                waves.y_range(),
+                Stroke::new(1.0, Color32::from_rgb(90, 150, 255)),
+            );
+        }
+        if let Some(t) = self.position {
+            painter.vline(
+                x(t),
+                waves.y_range(),
+                Stroke::new(1.5, Color32::from_rgb(80, 220, 110)),
+            );
+        }
+    }
+
+    fn count_label(
+        &self,
+        painter: &egui::Painter,
+        waves: Rect,
+        left: f32,
+        right: f32,
+        count: PlayCount,
+        _i: usize,
+    ) {
+        let at = pos2((left + right) / 2.0, waves.top() + 3.0);
+        let text = format!("\u{d7}{}", count_text(count));
+        painter.text(
+            at,
+            Align2::CENTER_TOP,
+            text,
+            FontId::proportional(11.0),
+            Color32::from_gray(235),
+        );
+    }
+
+    fn paint_peaks(
+        &self,
+        painter: &egui::Painter,
+        waves: Rect,
+        peaks: &WaveformData,
+        x: &dyn Fn(f64) -> f32,
+    ) {
+        let lanes = peaks.channels.len().max(1);
+        let lane = waves.height() / lanes as f32;
+        let colour = Color32::from_rgb(110, 150, 230);
+        for (c, channel) in peaks.channels.iter().enumerate() {
+            let mid = waves.top() + lane * (c as f32 + 0.5);
+            painter.hline(
+                waves.x_range(),
+                mid,
+                Stroke::new(1.0, Color32::from_gray(70)),
+            );
+            let n = channel.min.len().min(channel.max.len()).max(1);
+            let width = (peaks.end - peaks.start) / n as f64;
+            for (i, (low, high)) in channel.min.iter().zip(&channel.max).enumerate() {
+                let px = x(peaks.start + width * (i as f64 + 0.5));
+                if px < waves.left() || px > waves.right() {
+                    continue;
+                }
+                let scale = lane / 2.0 / f32::from(WAVEFORM_PEAK_SCALE);
+                let top = mid - f32::from(*high) * scale;
+                let bottom = mid - f32::from(*low) * scale;
+                painter.vline(px, top.min(bottom - 0.5)..=bottom, Stroke::new(1.0, colour));
+            }
+        }
+    }
+
+    fn paint_fades(
+        &self,
+        painter: &egui::Painter,
+        waves: Rect,
+        x: &dyn Fn(f64) -> f32,
+        drag: Option<&Drag>,
+    ) {
+        let Some((from, mut fade_in, mut fade_out, to)) = self.fade_ends() else {
+            return;
+        };
+        match drag {
+            Some(Drag::FadeIn(t)) => fade_in = t.clamp(from, fade_out),
+            Some(Drag::FadeOut(t)) => fade_out = t.clamp(fade_in, to),
+            _ => {}
+        }
+        let mut shape = self.shape().map_or_else(
+            || {
+                let curve = FadeCueCurve::like(self.seen.fade_in.curve);
+                (
+                    curve.rising,
+                    FadeCueCurve::like(self.seen.fade_out.curve).falling,
+                )
+            },
+            |s| (s.rising, s.falling),
+        );
+        if let Some(Drag::Point { rising, points, .. }) = drag {
+            let side = if *rising { &mut shape.0 } else { &mut shape.1 };
+            side.points.clone_from(points);
+        }
+        let yellow = curve::YELLOW;
+        let at = |t: f64, v: f64| pos2(x(t), waves.bottom() - v as f32 * waves.height());
+        for (rising, side, left, right) in [
+            (true, &shape.0, from, fade_in),
+            (false, &shape.1, fade_out, to),
+        ] {
+            let handle = if rising { right } else { left };
+            painter.rect_filled(
+                Rect::from_center_size(pos2(x(handle), waves.top() + 8.0), vec2(7.0, 7.0)),
+                1,
+                yellow,
+            );
+            if right - left <= 0.0 {
+                continue;
+            }
+            let eval = ShapeEval::rising(side);
+            let steps = ((x(right) - x(left)).abs() as usize).clamp(2, 400);
+            let line: Vec<Pos2> = (0..=steps)
+                .map(|i| {
+                    let u = i as f64 / steps as f64;
+                    at(left + u * (right - left), eval.drawn(rising, u))
+                })
+                .collect();
+            painter.add(Shape::line(line, Stroke::new(1.2, yellow)));
+            if curve::has_points(side.kind) {
+                for p in &side.points {
+                    painter.circle_filled(at(left + p.t * (right - left), p.v), 3.5, yellow);
+                }
+            }
+        }
+    }
+}
+
+fn ground(dark: bool) -> Color32 {
+    if dark {
+        Color32::from_rgb(6, 8, 34)
+    } else {
+        Color32::from_rgb(16, 20, 52)
+    }
+}
+
+/// A round step of the ruler near `rough` seconds.
+fn nice_step(rough: f64) -> f64 {
+    let steps = [
+        0.01, 0.02, 0.05, 0.1, 0.25, 0.5, 1.0, 2.0, 5.0, 10.0, 15.0, 30.0, 60.0, 120.0, 300.0,
+        600.0, 1800.0, 3600.0,
+    ];
+    steps.into_iter().find(|s| *s >= rough).unwrap_or(3600.0)
+}
+
+/// A shape whose points are drawn near, not through.
+fn custom(shape: &CurveShape) -> bool {
+    shape.kind == CurveType::Custom
+}

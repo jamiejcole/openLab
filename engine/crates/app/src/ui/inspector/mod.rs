@@ -53,7 +53,7 @@ impl Tab {
     fn fills(self) -> bool {
         matches!(
             self,
-            Self::Levels | Self::Trim | Self::FadeLevels | Self::Curve
+            Self::Levels | Self::Trim | Self::FadeLevels | Self::Curve | Self::TimeLoops
         )
     }
 }
@@ -117,7 +117,9 @@ pub fn tabs(store: &Store, chosen: Chosen<'_>) -> Vec<Tab> {
     let mut tabs = vec![Tab::Basics, Tab::Triggers];
     match chosen.first().kind {
         _ if chosen.same(|c| c.kind.type_name()).is_none() => {}
-        CueKind::Audio { .. } if chosen.many() => tabs.extend([Tab::Io, Tab::Levels]),
+        CueKind::Audio { .. } if chosen.many() => {
+            tabs.extend([Tab::Io, Tab::TimeLoops, Tab::Levels]);
+        }
         CueKind::Audio { .. } => tabs.extend([Tab::Io, Tab::TimeLoops, Tab::Levels, Tab::Trim]),
         CueKind::Fade { .. } => {
             let sides = chosen.same(levels::fade_side);
@@ -173,6 +175,7 @@ pub struct State {
     /// The drag under way: its moves are one undo step.
     gesture: Option<String>,
     levels: levels::Picked,
+    wave: time_loops::WaveState,
     /// An edit of one curve of a Fade is not made to the other.
     curves_apart: bool,
     /// The widgets drawn this frame that take keys of the list's while they have the focus.
@@ -500,6 +503,7 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
                     Tab::Levels => levels::show(ui, view, chosen, crate::levels::Side::Cue),
                     Tab::Trim => levels::show(ui, view, chosen, crate::levels::Side::Trim),
                     Tab::Curve => fade::show(ui, view, chosen),
+                    Tab::TimeLoops => time_loops::show(ui, view, chosen),
                     _ => {
                         let side = levels::fade_side(chosen.first());
                         levels::show(ui, view, chosen, side);
@@ -516,14 +520,13 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
             Tab::Basics => basics::show(ui, view, chosen),
             Tab::Triggers => triggers::show(ui, view, chosen),
             Tab::Io => io::show(ui, view, chosen),
-            Tab::TimeLoops => time_loops::show(ui, view, chosen),
             Tab::Mode => controls::mode(ui, view, chosen),
             Tab::LoadTime => controls::load_time(ui, view, chosen),
             Tab::NewTarget => controls::new_target_tab(ui, view, chosen),
             Tab::Devamp => controls::devamp(ui, view, chosen),
             Tab::Network => network::show(ui, view, chosen),
             Tab::Timecode => timecode::show(ui, view, chosen),
-            Tab::Levels | Tab::Trim | Tab::FadeLevels | Tab::Curve => {}
+            Tab::Levels | Tab::Trim | Tab::FadeLevels | Tab::Curve | Tab::TimeLoops => {}
         });
 }
 
