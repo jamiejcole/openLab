@@ -317,8 +317,20 @@ mod tests {
         assert!(!glide(-1.0, 0.0, 1.0).ok());
         assert!(!glide(0.0, f64::NAN, 1.0).ok());
         assert!(!glide(0.0, 0.0, f64::INFINITY).ok());
-        assert!(!Glide { to: 40.0, ..glide(0.0, 0.0, 1.0) }.ok());
-        assert!(!Glide { from: 0.0, ..glide(0.0, 0.0, 1.0) }.ok());
+        assert!(
+            !Glide {
+                to: 40.0,
+                ..glide(0.0, 0.0, 1.0)
+            }
+            .ok()
+        );
+        assert!(
+            !Glide {
+                from: 0.0,
+                ..glide(0.0, 0.0, 1.0)
+            }
+            .ok()
+        );
         // At once: a step to the rate.
         let step = glide(1.0, 1.0, 0.0).warp();
         assert!((step.plan_at(2.0) - 3.0).abs() < 1e-9);

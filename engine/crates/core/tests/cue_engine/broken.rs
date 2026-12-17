@@ -1247,7 +1247,14 @@ fn a_fade_of_a_rate_alone_works_on_a_cue_with_a_file_only() {
     };
     let group = cue(4, group(vec![sound(5)]));
     let film = cue(6, video());
-    let cues = vec![sound(1), rating(2, 1), rating(3, 4), group, film, rating(7, 6)];
+    let cues = vec![
+        sound(1),
+        rating(2, 1),
+        rating(3, 4),
+        group,
+        film,
+        rating(7, 6),
+    ];
     let mut ws = workspace(cues);
     ws.stages = vec![Stage::new(stage_id(1), "Stage 1", 1920, 1080)];
     let mut rig = Rig::on(ws, EngineConfig::new(RATE, 0, 1).unwrap());

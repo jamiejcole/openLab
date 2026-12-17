@@ -1542,9 +1542,12 @@ impl DocCx<'_> {
                     let late = self.eng.pictures.live.get(&id).map_or(0, Live::late);
                     // The picture's own time: the action's less its lateness.
                     let own = seconds(less_late(offset, late), rate);
-                    let at_file = self.eng.pictures.live.get(&id).map_or(own, |l| {
-                        l.plan.as_ref().map_or(own, |p| p.position(own))
-                    });
+                    let at_file = self
+                        .eng
+                        .pictures
+                        .live
+                        .get(&id)
+                        .map_or(own, |l| l.plan.as_ref().map_or(own, |p| p.position(own)));
                     let message = ToStage::Pause {
                         picture: id,
                         at,
@@ -1739,10 +1742,7 @@ impl DocCx<'_> {
         live.still_late = 0;
         let own = seconds(position, rate);
         if paused {
-            let file = live
-                .plan
-                .as_ref()
-                .map_or(own, |p| p.position(own));
+            let file = live.plan.as_ref().map_or(own, |p| p.position(own));
             let message = ToStage::Pause {
                 picture: id,
                 at,
@@ -3036,7 +3036,13 @@ impl DocCx<'_> {
         };
         // A hand-over waiting gives way: an earlier glide's to this one, a slice edit's to be
         // planned again on the next tick from the plan this leaves.
-        let earlier = match self.eng.pictures.live.get_mut(&id).and_then(|l| l.hand_over.take()) {
+        let earlier = match self
+            .eng
+            .pictures
+            .live
+            .get_mut(&id)
+            .and_then(|l| l.hand_over.take())
+        {
             Some(h) => {
                 self.withdraw_sound_hand_over(run, h.ask.is_none(), fx);
                 Some(h.limit)
@@ -3046,12 +3052,13 @@ impl DocCx<'_> {
         if !self.doc.model.engine().runs_action(cue, run) {
             return;
         }
-        let hold = matches!(&self.plays(cue), Ok(Plays { movie: Some((_, t)), .. }) if t.hold_at_end);
+        let hold =
+            matches!(&self.plays(cue), Ok(Plays { movie: Some((_, t)), .. }) if t.hold_at_end);
         let sound = self.sound_info(cue).is_some();
         let hands_over = sound && self.sound_can_hand_over(run);
         let lead = seconds_to_samples(MOVE_LEAD, rate).max(self.eng.block);
-        let Some(l) = (self.eng.pictures.live.get_mut(&id))
-            .filter(|l| l.ends.is_none() && l.wait.is_none())
+        let Some(l) =
+            (self.eng.pictures.live.get_mut(&id)).filter(|l| l.ends.is_none() && l.wait.is_none())
         else {
             return;
         };
@@ -3089,7 +3096,10 @@ impl DocCx<'_> {
         };
         let glide = Glide {
             own,
-            plan: plan.warp.as_ref().map_or(own * plan.speed.rate(), |w| w.plan_at(own)),
+            plan: plan
+                .warp
+                .as_ref()
+                .map_or(own * plan.speed.rate(), |w| w.plan_at(own)),
             from: plan.rate_at(own),
             to: Speed::new(ask.to, keep).rate(),
             lasts: seconds(ask.frames, rate.get()),
@@ -3162,11 +3172,11 @@ impl DocCx<'_> {
         plan.planned = Some(planned.clone());
         plan.passes = passes(&plan.table, speed, rate.get());
         plan.fades = fades_for(&plan.fades, &plan.table, speed, rate.get());
-        let devamp = devamp_at.and_then(|point| {
+        let devamp = devamp_at.map(|point| {
             let leaves = plan.own_of(point, rate.get());
             let at = plan.at.saturating_add(leaves.saturating_sub(plan.into));
             plan.devamp = plan.devamp.map(|(stop, _)| (stop, at));
-            Some(at)
+            at
         });
         let total = plan.total_own(rate.get());
         l.length = total.map(|t| seconds(t, rate.get())).filter(|_| ends);
@@ -3687,8 +3697,7 @@ impl DocCx<'_> {
         l.run = run;
         let playing = matches!(l.motion, Some((Some(_), _)));
         let rate = self.eng.rate.get();
-        let total = (l.plan.as_ref())
-            .and_then(|p| p.total_own(rate).map(|t| plus_late(t, p.late)));
+        let total = (l.plan.as_ref()).and_then(|p| p.total_own(rate).map(|t| plus_late(t, p.late)));
         if let (true, Some(_), Some(frames)) = (playing, l.length, total) {
             let cue = l.cue;
             fx.picture_says(Input::ActionLength { cue, run, frames });
@@ -3877,6 +3886,7 @@ mod tests {
             fades: PictureFades::NONE,
             devamp: None,
             planned: None,
+            warp: None,
         }
     }
 

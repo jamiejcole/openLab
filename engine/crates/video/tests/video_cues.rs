@@ -4901,9 +4901,15 @@ fn together_gliding(s: &mut OfflineShow, what: &str) -> f64 {
     let reads: Vec<(u64, f64)> = (0..5).map(read).collect();
     let median = |mut v: Vec<f64>| {
         v.sort_by(f64::total_cmp);
-        v[v.len() / 2]
+        v.get(v.len() / 2).copied().unwrap_or(f64::NAN)
     };
-    let rate = median(reads.windows(2).map(|w| (w[0].1 - w[1].1) / 0.01).collect());
+    let rate = median(
+        reads
+            .iter()
+            .zip(reads.iter().skip(1))
+            .map(|(a, b)| (a.1 - b.1) / 0.01)
+            .collect(),
+    );
     let place = median(
         (reads.iter())
             .map(|&(at, sound)| sound + (s.now() - at) as f64 / f64::from(RATE) * rate)
@@ -4925,8 +4931,15 @@ fn together_gliding(s: &mut OfflineShow, what: &str) -> f64 {
 fn fade_cues_fade_the_rate_of_a_video_cue_picture_and_sound_together() {
     let dir = tempfile::tempdir().unwrap();
     let movie = sound_movie!(dir.path(), "clip.mov", (250, 25), "pcm:2:48000");
-    let mut s = video_show(vec![sounding_cue(1, &movie), rate_fade(2, 1, 2.0, 2.0, false)]);
-    assert_eq!(problems(&s, 2), vec![], "a Video cue's rate is the Fade's to move");
+    let mut s = video_show(vec![
+        sounding_cue(1, &movie),
+        rate_fade(2, 1, 2.0, 2.0, false),
+    ]);
+    assert_eq!(
+        problems(&s, 2),
+        vec![],
+        "a Video cue's rate is the Fade's to move"
+    );
     let at = start(&mut s, 1);
     run_to(&mut s, at + samples(0.5));
     together_gliding(&mut s, "before the Fade");
@@ -4935,13 +4948,23 @@ fn fade_cues_fade_the_rate_of_a_video_cue_picture_and_sound_together() {
     let mut places = Vec::new();
     for k in 1..=30 {
         run_to(&mut s, faded + samples(0.1 * f64::from(k)));
-        places.push(together_gliding(&mut s, &format!("{k} tenths into the Fade")));
+        places.push(together_gliding(
+            &mut s,
+            &format!("{k} tenths into the Fade"),
+        ));
     }
     // Speeds over a fifth of a second (each place is good to a few milliseconds).
     let speed = |k: usize| (places[k + 2] - places[k]) / 0.2;
-    assert!((speed(0) - 1.05).abs() < 0.05, "about 1 as it begins: {}", speed(0));
+    assert!(
+        (speed(0) - 1.05).abs() < 0.05,
+        "about 1 as it begins: {}",
+        speed(0)
+    );
     for k in 0..places.len() - 3 {
-        assert!(speed(k + 1) > speed(k) - 0.05, "never slower: {k} {places:?}");
+        assert!(
+            speed(k + 1) > speed(k) - 0.05,
+            "never slower: {k} {places:?}"
+        );
     }
     let mid = speed(10);
     assert!(mid > 1.3 && mid < 1.7, "half way up a second in: {mid}");
@@ -4995,15 +5018,26 @@ fn a_later_fade_takes_a_video_cues_rate_over_and_one_that_stops_it_ends_it() {
     let down = start(&mut s, 3);
     for k in 1..=15 {
         run_to(&mut s, down + samples(0.1 * f64::from(k)));
-        places.push(together_gliding(&mut s, &format!("{k} tenths into the takeover")));
+        places.push(together_gliding(
+            &mut s,
+            &format!("{k} tenths into the takeover"),
+        ));
     }
     let speed = |k: usize| (places[k + 2] - places[k]) / 0.2;
-    assert!(speed(0) > 1.3, "on from where the first had it: {}", speed(0));
+    assert!(
+        speed(0) > 1.3,
+        "on from where the first had it: {}",
+        speed(0)
+    );
     for k in 0..places.len() - 3 {
         assert!(speed(k + 1) < speed(k) + 0.05, "never faster: {places:?}");
     }
     let last = places.len() - 3;
-    assert!((speed(last) - 0.5).abs() < 0.03, "held at 0.5: {}", speed(last));
+    assert!(
+        (speed(last) - 0.5).abs() < 0.03,
+        "held at 0.5: {}",
+        speed(last)
+    );
     // Up to 2 in half a second, and the cue stops with it.
     let stop = start(&mut s, 4);
     run_to(&mut s, stop + samples(0.3));
@@ -5020,7 +5054,10 @@ fn a_later_fade_takes_a_video_cues_rate_over_and_one_that_stops_it_ends_it() {
     let a = on_stage(&mut s, "the silent movie gliding");
     run_to(&mut s, glide + samples(2.5));
     let b = on_stage(&mut s, "the silent movie at 3");
-    assert!((i32::from(b) - i32::from(a) - 75).abs() <= 1, "{a} then {b}");
+    assert!(
+        (i32::from(b) - i32::from(a) - 75).abs() <= 1,
+        "{a} then {b}"
+    );
     assert_eq!(s.stalls(), 0);
 }
 
