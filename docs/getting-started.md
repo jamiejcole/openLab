@@ -120,8 +120,9 @@ computers does not reach openLab until you allow it in the firewall's settings.
 
 - **Ctrl** stands where the guide says Command, and the menus are in the window, not at the top of the screen.
 - Video cues have no video output on Windows yet: they say so and are marked broken.
-- Sleep: while a workspace is in Show Mode or a cue plays, the computer, its display and the screen stay awake
-  (`powercfg /requests` lists openLab while it holds them).
+- Sleep: while a workspace is in Show Mode or a cue plays, the computer stays awake and its display stays on
+  (`powercfg /requests` lists openLab while it holds them). Windows does not promise to hold off the screen saver
+  as well: turn it off on a show computer.
 - If the app ends unexpectedly while the engine keeps playing, the engine starts it again. Windows lets only the
   app in front bring a window forward, so the new window may come up behind others and flash in the taskbar:
   click it before using the keyboard.
