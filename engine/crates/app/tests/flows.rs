@@ -439,11 +439,17 @@ fn a_held_hotkey_plays_its_cue_until_the_key_is_let_go() {
     s.click("Triggers");
     s.click(strings::HOTKEY_SET);
     s.key(NONE, Key::F5);
-    let pick = s.h.get_by_role_and_label(Role::ComboBox, strings::SECOND).rect();
+    let pick =
+        s.h.get_by_role_and_label(Role::ComboBox, strings::SECOND)
+            .rect();
     s.click_at(pick.center(), NONE);
     let stop = strings::second_trigger(openlab_core::SecondTrigger::Stop);
     // The pop-up's item, not the toolbar's button of the same name: the pop-up is drawn last.
-    let item = s.h.get_all_by_role_and_label(Role::Button, stop).last().unwrap().rect();
+    let item =
+        s.h.get_all_by_role_and_label(Role::Button, stop)
+            .last()
+            .unwrap()
+            .rect();
     s.click_at(item.center(), NONE);
     s.click(strings::SECOND_ON_RELEASE);
     s.settle();
