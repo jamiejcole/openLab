@@ -32,6 +32,12 @@ impl Sent {
         }
     }
 
+    /// Lets go of every held edit: an undo or redo is sent after them, so an edit made next must
+    /// not bring an undone value back.
+    pub fn clear(&mut self) {
+        self.0.clear();
+    }
+
     /// How many are held.
     pub fn len(&self) -> usize {
         self.0

@@ -551,8 +551,16 @@ impl App {
                     self.find_step(key, Some(action == Action::FindNext));
                 }
             }
-            Action::Undo => self.client.undo(key),
-            Action::Redo => self.client.redo(key),
+            Action::Undo | Action::Redo => {
+                if let Some(window) = self.window_mut(key) {
+                    window.sent.clear();
+                }
+                if action == Action::Undo {
+                    self.client.undo(key);
+                } else {
+                    self.client.redo(key);
+                }
+            }
             Action::Copy => {
                 self.copy(ctx, key);
             }

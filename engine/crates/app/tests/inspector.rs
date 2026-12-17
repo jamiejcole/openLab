@@ -1158,6 +1158,31 @@ fn midi_trigger_byte_typed_then_the_on_box_clicked_before_a_slow_engine_answers_
 
 #[test]
 #[cfg_attr(not(unix), ignore = "stopping the engine needs Unix signals")]
+fn a_trigger_tick_undone_before_a_slow_engine_answers_stays_undone() {
+    let mut s = Screen::workspace();
+    s.add_waits(&[30.0]);
+    show_triggers(&mut s, "1 \u{b7} cue 1");
+    let paused = s.pause_engine();
+    // The tick is held unanswered, then undone: the byte typed next is built on the stored
+    // trigger, not on the held tick, so the undo is not taken back by it.
+    let at = widget(&s, Role::CheckBox, strings::MIDI_TRIGGER_ON).center();
+    s.click_at(at, PLAIN);
+    s.key_unanswered(CONTROL, Key::Z);
+    assert!(s.window().sent.is_empty());
+    let at = widget(&s, Role::TextInput, strings::MIDI_TRIGGER_BYTE_1).center();
+    s.click_at(at, PLAIN);
+    s.key_unanswered(CONTROL, Key::A);
+    s.type_text("5");
+    s.key_unanswered(PLAIN, Key::Tab);
+    drop(paused);
+    s.settle();
+    let t = trigger(&s, 1);
+    assert_eq!(t.byte1, ByteMatch::Is(5));
+    assert!(!t.enabled);
+}
+
+#[test]
+#[cfg_attr(not(unix), ignore = "stopping the engine needs Unix signals")]
 fn a_trigger_edit_the_engine_refuses_is_not_built_on() {
     let mut s = Screen::workspace();
     s.add_waits(&[30.0]);
