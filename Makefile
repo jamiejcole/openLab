@@ -84,7 +84,9 @@ fuzz:
 #   ThreadSanitizer: long_start_chains_validate_in_linear_time builds a 200k-cue chain, and TSan's ~5-15x
 #   slowdown made it miss its old time bound. That bound is gone, so the skip may be unneeded; it stays until
 #   the sanitizer job has run without it. It passes under ASan, so only the thread leg skips it.
-SAN_TEST := $(CAPPED)cargo +$(SAN_TOOLCHAIN) test -Zbuild-std --target $(SAN_TARGET) --workspace --locked --lib --tests --no-fail-fast
+# The Windows app (openlab-app) is left out: its file dialogs have no Linux backend, so it does not build on the
+# Linux runner; it is checked on macOS and Windows.
+SAN_TEST := $(CAPPED)cargo +$(SAN_TOOLCHAIN) test -Zbuild-std --target $(SAN_TARGET) --workspace --exclude openlab-app --locked --lib --tests --no-fail-fast
 sanitize: sanitize-address sanitize-thread miri
 
 sanitize-address:
