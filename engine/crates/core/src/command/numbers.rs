@@ -35,9 +35,20 @@ pub(super) fn next_number(
     at: &Position,
     taken: &Taken,
 ) -> Result<Option<String>, CommandError> {
+    let (before, after) = neighbours(ws, at);
+    next_number_between(ws, before, after, taken)
+}
+
+/// [`next_number`] for a place whose numeric neighbours are `before` and `after` (as
+/// [`neighbours`] gives them).
+pub(super) fn next_number_between(
+    ws: &Workspace,
+    before: Option<f64>,
+    after: Option<f64>,
+    taken: &Taken,
+) -> Result<Option<String>, CommandError> {
     let increment = ws.settings.auto_number_increment;
     check_increment(increment)?;
-    let (before, after) = neighbours(ws, at);
     let before = before.unwrap_or(0.0);
     let after = after.map(round);
     let fits = |step: f64| after.is_none_or(|a| round(before + step) < a);
@@ -124,7 +135,7 @@ fn numeric(number: &str) -> Option<f64> {
 ///
 /// Read outwards from the place, so it costs the distance to the nearest numbered cues, not the
 /// size of the list: a drop of many files numbers each of them.
-fn neighbours(ws: &Workspace, at: &Position) -> (Option<f64>, Option<f64>) {
+pub(super) fn neighbours(ws: &Workspace, at: &Position) -> (Option<f64>, Option<f64>) {
     let Some((list_index, list)) = ws
         .cue_lists
         .iter()
@@ -178,7 +189,7 @@ fn first_numbered(cues: &[Cue]) -> Option<f64> {
 }
 
 /// The number of the last numbered cue among `cues`, in the order the list shows them.
-fn last_numbered(cues: &[Cue]) -> Option<f64> {
+pub(super) fn last_numbered(cues: &[Cue]) -> Option<f64> {
     cues.iter()
         .rev()
         .find_map(|c| last_numbered(c.children()).or_else(|| value(c)))

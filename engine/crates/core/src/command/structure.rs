@@ -10,6 +10,7 @@ use crate::model::{CueId, Workspace};
 use crate::tree::{CuePath, container, container_mut, cue_at, find_path, height, insert_all, take};
 use crate::validate::{MAX_GROUP_DEPTH, subtree_issues, visit};
 
+use super::numbers::{last_numbered, neighbours};
 use super::{Command, CommandError, Inverse, Position, refuse};
 
 // ---------------------------------------------------------------------------------------------
@@ -107,17 +108,95 @@ impl Taken {
     }
 }
 
+/// Adds that put their cues side by side in one container, one after another, held back and
+/// spliced in together when the run ends ([`Run::flush`]): each insert into a long list moves
+/// every cue after it, so a drop of many files into the middle of a show cost the square of
+/// its size. Held-back cues count for the next add's ids, numbers and checks as if they were
+/// in; anything else must see the workspace with them in, so it flushes the run first.
+#[derive(Default)]
+pub(super) struct Run {
+    held: Option<Held>,
+}
+
+struct Held {
+    at: Position,
+    dest: Container,
+    /// The numeric neighbours of `at` before the run: the cues after it stay after the run.
+    before: Option<f64>,
+    after: Option<f64>,
+    cues: Vec<Cue>,
+    /// The adds whose cues are held back.
+    steps: usize,
+}
+
+impl Run {
+    /// Whether `command` adds its cues straight after the ones held back.
+    pub(super) fn continues(&self, command: &Command) -> bool {
+        let (Command::AddCue { at, .. } | Command::Paste { at, .. }) = command else {
+            return false;
+        };
+        self.continues_at(at)
+    }
+
+    fn continues_at(&self, at: &Position) -> bool {
+        self.held.as_ref().is_some_and(|h| {
+            h.at.list == at.list
+                && h.at.parent == at.parent
+                && h.at.index.checked_add(h.cues.len()) == Some(at.index)
+        })
+    }
+
+    /// The numeric neighbours of `at` ([`neighbours`]), the cues held back counted as in when
+    /// `at` continues the run (otherwise the run must have been flushed).
+    pub(super) fn neighbours(&self, ws: &Workspace, at: &Position) -> (Option<f64>, Option<f64>) {
+        match &self.held {
+            Some(h) if self.continues_at(at) => (last_numbered(&h.cues).or(h.before), h.after),
+            _ => neighbours(ws, at),
+        }
+    }
+
+    /// Puts the cues held back in. `Err(n)`: they could not be (the container changed, which
+    /// only another command could do, and that flushes first), so the last `n` adds were not
+    /// made.
+    pub(super) fn flush(&mut self, ws: &mut Workspace) -> Result<(), usize> {
+        let Some(h) = self.held.take() else {
+            return Ok(());
+        };
+        let list = container_mut(ws, h.dest.list, &h.dest.parents).ok_or(h.steps)?;
+        insert_all(list, h.at.index, h.cues).map_err(|_| h.steps)
+    }
+}
+
 /// With `restoring` (undo, redo, rollback: the cues are ones the workspace held), values are
 /// not judged, as for a property set: a cue load kept with a warning must be able to come back.
 /// Ids, numbers, positions and nesting still are.
 /// `taken` holds the workspace's ids and numbers; once the cues are in, it holds theirs too.
+/// The cues are held back in `run` ([`Run`]). Unless `at` continues the run, the caller flushes
+/// it before this; it flushes it again when the cues have to be in the workspace.
 pub(super) fn insert(
-    ws: &mut Workspace,
+    ws: &Workspace,
     at: &Position,
     cues: Vec<Cue>,
     restoring: bool,
     taken: &mut Taken,
+    run: &mut Run,
 ) -> Result<(), CommandError> {
+    if run.continues_at(at)
+        && let Some(held) = run.held.as_mut()
+    {
+        let depth = held.dest.parents.len() + 1;
+        if depth - 1 + height(&cues, MAX_GROUP_DEPTH) > MAX_GROUP_DEPTH {
+            return Err(CommandError::NestingTooDeep);
+        }
+        let fresh = check_new_cues(ws, &cues, depth, restoring, taken)?;
+        held.cues.extend(cues);
+        held.steps += 1;
+        taken.take(fresh);
+        return Ok(());
+    }
+    if run.held.is_some() {
+        return Err(CommandError::Internal);
+    }
     let dest = resolve(ws, at)?;
     let len = container(ws, dest.list, &dest.parents)
         .ok_or(CommandError::Internal)?
@@ -134,8 +213,15 @@ pub(super) fn insert(
         return Err(CommandError::NestingTooDeep);
     }
     let fresh = check_new_cues(ws, &cues, depth, restoring, taken)?;
-    let list = container_mut(ws, dest.list, &dest.parents).ok_or(CommandError::Internal)?;
-    insert_all(list, at.index, cues).map_err(|_| CommandError::Internal)?;
+    let (before, after) = neighbours(ws, at);
+    run.held = Some(Held {
+        at: at.clone(),
+        dest,
+        before,
+        after,
+        cues,
+        steps: 1,
+    });
     taken.take(fresh);
     Ok(())
 }

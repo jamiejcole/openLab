@@ -1774,6 +1774,63 @@ proptest! {
         prop_assert!(!history.can_undo() && !history.can_redo());
     }
 
+    /// Adds and pastes put side by side in one transaction (a drop of many files), with other
+    /// edits between them, leave exactly what the same commands leave one at a time: places,
+    /// ids and automatic numbers. A refused one is refused in both. One undo takes it all back.
+    #[test]
+    fn a_run_of_adds_in_one_transaction_equals_them_one_at_a_time(
+        prefix in picks(20),
+        inner in picks(24),
+    ) {
+        let (ws, mut g) = after_prefix(&prefix);
+        let mut one_by_one = ws.clone();
+        let mut commands: Vec<Command> = Vec::new();
+        // Where the next cue of the run goes.
+        let mut next: Option<Position> = None;
+        for p in &inner {
+            // Three in four are adds or pastes; three in four of those go on from the last.
+            let op = if p.d % 4 < 3 { p.op % 3 } else { p.op };
+            let Some(mut command) = build(&one_by_one, &mut g, op, p) else { continue };
+            let mut place = None;
+            if let Command::AddCue { at, .. } | Command::Paste { at, .. } = &mut command {
+                if let Some(next) = next.take().filter(|_| p.a % 4 < 3) {
+                    *at = next;
+                }
+                place = Some(at.clone());
+            }
+            let added = match &command {
+                Command::Paste { cues, .. } => cues.len(),
+                _ => 1,
+            };
+            // A transaction cannot hold another: an edit that is one is spliced in.
+            let parts = match command {
+                Command::Transaction { commands } => commands,
+                other => vec![other],
+            };
+            for command in parts {
+                if one_by_one.apply(command.clone()).is_ok() {
+                    next = place.take().map(|at| Position { index: at.index + added, ..at });
+                    commands.push(command);
+                } else {
+                    let mut refused = commands.clone();
+                    refused.push(command);
+                    let mut work = ws.clone();
+                    let refusal = work.apply(Command::Transaction { commands: refused });
+                    prop_assert!(refusal.is_err());
+                    prop_assert_eq!(bytes(&work), bytes(&ws));
+                }
+            }
+        }
+        let mut work = ws.clone();
+        let mut history = History::new();
+        let changed = history.execute(&mut work, Command::Transaction { commands }).unwrap();
+        prop_assert_eq!(bytes(&work), bytes(&one_by_one));
+        prop_assert_eq!(history.undo(&mut work).unwrap(), changed);
+        prop_assert_eq!(bytes(&work), bytes(&ws));
+        prop_assert_eq!(history.redo(&mut work).unwrap(), changed);
+        prop_assert_eq!(bytes(&work), bytes(&one_by_one));
+    }
+
     /// An undo step is a transaction applied as a restore. A random edit made behind the
     /// history's back may make it refused partway; then it is rolled back like any
     /// transaction: the workspace is exactly as before the undo and the step stays. Without
