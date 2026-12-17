@@ -22,6 +22,7 @@ pub mod geometry;
 pub mod instance;
 pub mod levels;
 pub mod message;
+pub mod paste;
 pub mod prefs;
 pub mod processes;
 mod reattach;

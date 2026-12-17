@@ -103,6 +103,8 @@ pub struct Window {
     pub select_when_made: Vec<CueId>,
     /// Where cues were pasted and how many: they are selected once they are there.
     pub select_pasted: Option<(Call, Position, usize)>,
+    /// The clipboard asked for is for Paste Properties.
+    pub paste_properties: bool,
     /// The playhead the selection was last brought to.
     followed: Option<CueId>,
     /// A playhead move asked for: until it is answered the selection waits for it.
@@ -146,6 +148,7 @@ impl Window {
             show_list_when_made: None,
             select_when_made: Vec::new(),
             select_pasted: None,
+            paste_properties: false,
             followed: None,
             playhead_asked: None,
             blocked_seen: doc.store.go_blocked,

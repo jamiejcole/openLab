@@ -617,3 +617,42 @@ fn a_fade_takes_its_targets_picture_and_moves_only_what_is_ticked() {
     press(&mut s, Role::Button, "Reset the position");
     assert_eq!(values(&s).translation.x, 0.0);
 }
+
+#[test]
+fn the_properties_ticked_go_from_the_copied_cue_onto_the_selected_ones_in_one_step() {
+    let mut s = Screen::workspace();
+    with_cue(&mut s, "Text", "Basics");
+    fill(&mut s, "Pre-Wait", "2");
+    press(&mut s, Role::Button, "Geometry");
+    fill(&mut s, "Opacity, percent", "30");
+    s.until("the opacity is in", |s| picture(s).opacity == 0.3);
+    let first = cue(&s).id;
+    s.copy();
+    press(&mut s, Role::Button, "Text");
+    s.settle();
+    let second = cue(&s).id;
+    assert_ne!(first, second);
+    s.menu("Edit", "Paste Properties\u{2026}");
+    s.paste();
+    assert!(s.shows("Paste properties of"));
+    // Only what both can take is offered: no Audio levels for a Text cue.
+    assert!(!s.shows("Main, output and routing levels"));
+    press(&mut s, Role::CheckBox, "Pre-wait");
+    press(
+        &mut s,
+        Role::CheckBox,
+        "Placement, size, turn, crop and opacity",
+    );
+    press(&mut s, Role::Button, "Paste");
+    let pasted = |s: &Screen| {
+        let c = s.store().cue(second).unwrap();
+        (
+            c.pre_wait,
+            openlab_app::geometry::geometry(&c.kind).unwrap().opacity,
+        )
+    };
+    s.until("pasted", |s| pasted(s).0 == 2.0);
+    assert_eq!(pasted(&s), (2.0, 0.3));
+    undo(&mut s);
+    assert_eq!(pasted(&s), (0.0, 1.0));
+}

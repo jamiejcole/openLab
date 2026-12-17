@@ -4,11 +4,11 @@
 //! working under them.
 
 use eframe::egui::{self, Key, RichText, ScrollArea, TextEdit, Ui};
-use openlab_core::CueListId;
 use openlab_core::protocol::RecoveryEntryInfo;
+use openlab_core::{Cue, CueListId};
 
 use super::theme::Look;
-use crate::strings;
+use crate::{paste, strings};
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum Kind {
@@ -42,6 +42,13 @@ pub enum Kind {
         list: CueListId,
         name: String,
         cues: usize,
+    },
+    /// Which properties of the copied cue go onto the selected cues.
+    PasteProperties {
+        source: Box<Cue>,
+        count: usize,
+        offered: Vec<(paste::Category, Vec<paste::Prop>)>,
+        ticked: Vec<paste::Prop>,
     },
 }
 
@@ -91,7 +98,8 @@ pub enum Reply {
 pub fn show(ctx: &egui::Context, question: &mut Question) -> Option<Reply> {
     let mut reply = None;
     let modal = egui::Modal::new(egui::Id::unique("question")).show(ctx, |ui| {
-        ui.set_width(380.0);
+        let wide = matches!(question.kind, Kind::PasteProperties { .. });
+        ui.set_width(if wide { 620.0 } else { 380.0 });
         ui.spacing_mut().item_spacing.y = 8.0;
         reply = contents(ui, question);
     });
@@ -113,6 +121,7 @@ fn title(kind: &Kind) -> String {
         Kind::SelectCue => strings::SELECT_TITLE.to_owned(),
         Kind::RenameList { .. } => strings::RENAME_TITLE.to_owned(),
         Kind::DeleteList { name, .. } => strings::delete_list_title(name),
+        Kind::PasteProperties { source, count, .. } => strings::paste_title(&source.name, *count),
     }
 }
 
@@ -204,8 +213,80 @@ fn contents(ui: &mut Ui, question: &mut Question) -> Option<Reply> {
                 ],
             );
         }
+        Kind::PasteProperties { .. } => paste_properties(ui, question, &mut reply, enter),
     }
     reply
+}
+
+/// A tick per property, under its category, with ticks for all and none.
+fn paste_properties(ui: &mut Ui, question: &mut Question, reply: &mut Option<Reply>, enter: bool) {
+    let Kind::PasteProperties {
+        offered, ticked, ..
+    } = &mut question.kind
+    else {
+        return;
+    };
+    ui.horizontal(|ui| {
+        if ui.button(strings::TICK_ALL).clicked() {
+            *ticked = offered
+                .iter()
+                .flat_map(|(_, props)| props.iter().copied())
+                .collect();
+        }
+        if ui.button(strings::TICK_NONE).clicked() {
+            ticked.clear();
+        }
+    });
+    // Two columns, as tall as the window lets them be, so most lists need no scrolling.
+    let tall = (ui.ctx().content_rect().height() * 0.6).max(160.0);
+    let rows: usize = offered.iter().map(|(_, props)| props.len() + 1).sum();
+    let mut left = 0;
+    let split = offered
+        .iter()
+        .position(|(_, props)| {
+            left += props.len() + 1;
+            left * 2 >= rows
+        })
+        .map_or(offered.len(), |i| i + 1);
+    ScrollArea::vertical().max_height(tall).show(ui, |ui| {
+        ui.spacing_mut().item_spacing.y = 2.0;
+        let (first, second) = offered.split_at(split);
+        ui.columns(2, |columns| {
+            for (column, part) in columns.iter_mut().zip([first, second]) {
+                for (category, props) in part {
+                    column.add_space(4.0);
+                    column.label(RichText::new(strings::paste_category(*category)).strong());
+                    for prop in props {
+                        let mut on = ticked.contains(prop);
+                        if column
+                            .checkbox(&mut on, strings::paste_property(*prop))
+                            .changed()
+                        {
+                            ticked.retain(|p| p != prop);
+                            if on {
+                                ticked.push(*prop);
+                            }
+                        }
+                    }
+                }
+            }
+        });
+    });
+    let any = !ticked.is_empty();
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        let paste = egui::Button::new(strings::PASTE_APPLY).min_size(egui::vec2(76.0, 26.0));
+        if ui.add_enabled(any, paste).clicked() {
+            *reply = Some(Reply::Yes);
+        }
+        let cancel = egui::Button::new(strings::CANCEL).min_size(egui::vec2(76.0, 26.0));
+        if ui.add(cancel).clicked() {
+            *reply = Some(Reply::No);
+        }
+    });
+    if enter && any {
+        *reply = Some(Reply::Yes);
+    }
 }
 
 fn buttons(ui: &mut Ui, reply: &mut Option<Reply>, all: &[(&str, Reply)]) {

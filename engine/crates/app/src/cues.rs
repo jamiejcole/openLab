@@ -840,6 +840,28 @@ pub fn paste(
     Some((command, at, count))
 }
 
+/// The cues clipboard text holds, in the order copied; `None` when it is not cues.
+pub fn clipboard_cues(text: &str) -> Option<Vec<Cue>> {
+    if text.len() > MAX_CLIPBOARD {
+        return None;
+    }
+    let clipboard: Clipboard = serde_json::from_str(text).ok()?;
+    (clipboard.openlab_cues == CLIPBOARD_VERSION && !clipboard.cues.is_empty())
+        .then_some(clipboard.cues)
+}
+
+/// Whether a cue makes sound: an Audio cue, or a Video cue whose movie has some.
+pub fn sounds(store: &Store, cue: &Cue) -> bool {
+    match cue.kind {
+        CueKind::Audio { .. } => true,
+        CueKind::Video { .. } => store
+            .durations
+            .get(&cue.id)
+            .is_some_and(|d| !d.audio_tracks.is_empty()),
+        _ => false,
+    }
+}
+
 /// Whether text is cues another list copied.
 pub fn is_clipboard(text: &str) -> bool {
     text.len() <= MAX_CLIPBOARD && text.starts_with("{\"openlab_cues\":")

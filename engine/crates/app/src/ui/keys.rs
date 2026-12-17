@@ -32,6 +32,8 @@ pub enum Press {
     },
     /// Text pasted with no field open: cues, or nothing.
     Paste(String),
+    /// Text pasted with Shift held: Paste Properties.
+    PasteProperties(String),
     /// The key for the cue whose hotkey is being set; `None`: one that has no name.
     Record(Option<Hotkey>),
 }
@@ -93,6 +95,7 @@ pub fn take(ctx: &egui::Context, doc: Option<&Doc>, place: Place) -> Vec<Press> 
         let events = std::mem::take(&mut input.events);
         // The text a taken key would type goes with it.
         let mut drop_text = false;
+        let shift = input.modifiers.shift;
         for event in events {
             let keep = match &event {
                 Event::Key {
@@ -129,7 +132,11 @@ pub fn take(ctx: &egui::Context, doc: Option<&Doc>, place: Place) -> Vec<Press> 
                     false
                 }
                 Event::Paste(text) if !place.typing && place.list => {
-                    out.push(Press::Paste(text.clone()));
+                    out.push(if shift {
+                        Press::PasteProperties(text.clone())
+                    } else {
+                        Press::Paste(text.clone())
+                    });
                     false
                 }
                 _ => true,

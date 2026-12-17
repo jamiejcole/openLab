@@ -274,6 +274,7 @@ pub fn action(action: Action) -> &'static str {
         Action::Cut => "Cut",
         Action::Copy => "Copy",
         Action::Paste => "Paste",
+        Action::PasteProperties => "Paste Properties\u{2026}",
         Action::Delete => "Delete",
         Action::SelectAll => "Select All",
         Action::Add(kind) => self::kind(kind),
@@ -794,6 +795,82 @@ pub fn rotation_type(t: openlab_core::RotationType) -> &'static str {
         openlab_core::RotationType::X => "Turn about X",
         openlab_core::RotationType::Y => "Turn about Y",
         openlab_core::RotationType::Z => "Turn about Z",
+    }
+}
+
+// Paste Properties
+pub const NOTHING_SELECTED: &str = "Select the cues to paste the properties onto.";
+pub const NO_PROPERTIES: &str = "The selected cues can take none of the copied cue's properties.";
+pub const PASTE_APPLY: &str = "Paste";
+pub const TICK_ALL: &str = "Tick All";
+pub const TICK_NONE: &str = "Untick All";
+
+pub fn paste_title(name: &str, count: usize) -> String {
+    let name = if name.is_empty() {
+        "the copied cue"
+    } else {
+        name
+    };
+    match count {
+        1 => format!("Paste properties of {name} onto the selected cue"),
+        n => format!("Paste properties of {name} onto {n} selected cues"),
+    }
+}
+
+pub fn paste_category(category: crate::paste::Category) -> &'static str {
+    use crate::paste::Category;
+    match category {
+        Category::Basics => "Basics",
+        Category::Triggers => "Triggers",
+        Category::Io => "Output",
+        Category::Levels => "Levels",
+        Category::Geometry => "Video geometry",
+        Category::Text => "Text",
+        Category::Fade => "Fade curve",
+        Category::Mode => "Group mode",
+        Category::LoadTime => "Load time",
+        Category::Devamp => "Devamp",
+        Category::Network => "Network message",
+    }
+}
+
+pub fn paste_property(prop: crate::paste::Prop) -> &'static str {
+    use crate::paste::Prop;
+    match prop {
+        Prop::Name => "Name",
+        Prop::Notes => "Notes",
+        Prop::PreWait => "Pre-wait",
+        Prop::PostWait => "Post-wait",
+        Prop::Duration => "Duration",
+        Prop::ContinueMode => "Continue mode",
+        Prop::Colour => "Colour",
+        Prop::SecondColour => "Second colour",
+        Prop::Flagged => "Flagged",
+        Prop::AutoLoad => "Load ahead",
+        Prop::Armed => "Armed",
+        Prop::SkipIfDisarmed => "Skip when disarmed",
+        Prop::FadeAndStopOthers => "Fade out and stop others",
+        Prop::DuckOthers => "Duck or boost others",
+        Prop::SecondTrigger => "When triggered again",
+        Prop::SecondTriggerOnRelease => "Second trigger on release",
+        Prop::WallClock => "Time-of-day trigger",
+        Prop::OutputPatch => "Output patch",
+        Prop::Stage => "Stage",
+        Prop::Levels => "Main, output and routing levels",
+        Prop::VideoGeometry => "Placement, size, turn, crop and opacity",
+        Prop::FadeGeometry => "Picture values to fade, and the path",
+        Prop::TextStyle => "Text, font, colours, alignment, width and line spacing",
+        Prop::FadeCurve => "Curve shape",
+        Prop::FadeMode => "Absolute or relative",
+        Prop::FadeStopTarget => "Stop target when done",
+        Prop::BuiltInFades => "Fade in and out",
+        Prop::GroupMode => "Mode, loop and shuffle",
+        Prop::LoadTime => "Time to load to",
+        Prop::DevampMode => "What it leaves",
+        Prop::DevampStartNext => "Start next cue",
+        Prop::DevampStopTarget => "Stop target when its slice ends",
+        Prop::NetworkDestination => "Destination",
+        Prop::NetworkMessage => "Address and arguments",
     }
 }
 

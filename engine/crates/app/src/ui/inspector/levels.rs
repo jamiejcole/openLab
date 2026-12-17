@@ -57,17 +57,7 @@ fn apply(kind: &mut CueKind, side: Side, edit: impl Fn(&mut Levels)) {
     }
 }
 
-/// Whether a cue makes sound: an Audio cue, or a Video cue whose movie has some.
-pub fn sounds(store: &Store, cue: &Cue) -> bool {
-    match cue.kind {
-        CueKind::Audio { .. } => true,
-        CueKind::Video { .. } => store
-            .durations
-            .get(&cue.id)
-            .is_some_and(|d| !d.audio_tracks.is_empty()),
-        _ => false,
-    }
-}
+pub use crate::cues::sounds;
 
 fn patch_of<'a>(store: &'a Store, cue: &Cue) -> Option<&'a OutputPatch> {
     let id = cue.kind.sound_patch()?;
@@ -254,13 +244,17 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, chosen: Chosen<'_>, side: Side) {
     let mut events = Vec::new();
     ui.horizontal_top(|ui| {
         // Too short for all its controls, the column scrolls.
-        ScrollArea::vertical()
-            .id_salt(("levels side", side as u8))
-            .max_height(height)
-            .show(ui, |ui| {
-                ui.set_width(SIDE);
-                left(ui, view, chosen, side, &shown, selected, limits, height);
-            });
+        let column = egui::Layout::top_down(egui::Align::Min);
+        ui.allocate_ui_with_layout(vec2(SIDE, height), column, |ui| {
+            ScrollArea::vertical()
+                .id_salt(("levels side", side as u8))
+                .max_width(SIDE)
+                .max_height(height)
+                .show(ui, |ui| {
+                    ui.set_width(SIDE);
+                    left(ui, view, chosen, side, &shown, selected, limits, height);
+                });
+        });
         ui.separator();
         let board = Board {
             id: egui::Id::unique(("levels", side as u8)),

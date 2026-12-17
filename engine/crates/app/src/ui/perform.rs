@@ -15,7 +15,7 @@ use super::theme::Look;
 use super::window::{Do, SidebarTab, View};
 use super::{App, Purpose, transport};
 use crate::client::{DocKey, Failure};
-use crate::{cues, strings, times};
+use crate::{cues, paste, strings, times};
 
 impl App {
     pub(super) fn carry_out(&mut self, ctx: &Context, key: DocKey, all: Vec<Do>) {
@@ -91,7 +91,17 @@ impl App {
                 });
                 self.playhead(key, to);
             }
-            Press::Paste(text) => self.paste(key, &text),
+            Press::Paste(text) => {
+                let properties = self
+                    .window_mut(key)
+                    .is_some_and(|w| std::mem::take(&mut w.paste_properties));
+                if properties {
+                    self.paste_properties(key, &text);
+                } else {
+                    self.paste(key, &text);
+                }
+            }
+            Press::PasteProperties(text) => self.paste_properties(key, &text),
             Press::Record(hotkey) => {
                 let edit = self.with(key, |doc, window| {
                     let cue = doc.store.cue(window.inspector.recording.take()?)?;
@@ -261,6 +271,37 @@ impl App {
         }
     }
 
+    /// Asks which properties of the copied cue go onto the selected cues.
+    fn paste_properties(&mut self, key: DocKey, text: &str) {
+        if self.locked(key) {
+            return;
+        }
+        let asked = self.with(key, |doc, window| {
+            let source = paste::source(text)?;
+            let selected: Vec<_> = window
+                .selected(doc)
+                .iter()
+                .filter_map(|id| doc.store.cue(*id))
+                .collect();
+            let offered = paste::offered(&doc.store, &source, &selected);
+            Some((source, selected.len(), offered))
+        });
+        match asked {
+            None => self.say(key, strings::NOTHING_TO_PASTE),
+            Some((_, 0, _)) => self.say(key, strings::NOTHING_SELECTED),
+            Some((_, _, offered)) if offered.is_empty() => self.say(key, strings::NO_PROPERTIES),
+            Some((source, count, offered)) => {
+                let kind = Kind::PasteProperties {
+                    source: Box::new(source),
+                    count,
+                    offered,
+                    ticked: Vec::new(),
+                };
+                self.questions.push_back((Some(key), Question::new(kind)));
+            }
+        }
+    }
+
     fn copy(&mut self, ctx: &Context, key: DocKey) -> bool {
         let selected = self.selected(key);
         let text = self
@@ -402,6 +443,12 @@ impl App {
                 }
             }
             Action::Paste => ctx.send_viewport_cmd(ViewportCommand::RequestPaste),
+            Action::PasteProperties => {
+                if let Some(window) = self.window_mut(key) {
+                    window.paste_properties = true;
+                }
+                ctx.send_viewport_cmd(ViewportCommand::RequestPaste);
+            }
             Action::Delete => self.delete(key),
             Action::Add(kind) => self.add(key, kind),
             Action::EditMode | Action::ShowMode => {
@@ -654,6 +701,24 @@ impl App {
             Kind::DeleteList { list, .. } => {
                 if let Some(key) = doc {
                     let command = Command::RemoveCueList { id: *list };
+                    self.client.edit(key, command, None);
+                }
+            }
+            Kind::PasteProperties { source, ticked, .. } => {
+                let command = doc.and_then(|key| {
+                    let doc_ref = self.doc(key)?;
+                    let window = self.windows.iter().find(|w| w.key == key)?;
+                    let selected: Vec<_> = window
+                        .selected(doc_ref)
+                        .iter()
+                        .filter_map(|id| doc_ref.store.cue(*id))
+                        .collect();
+                    Some((
+                        key,
+                        paste::command(&doc_ref.store, ticked, source, &selected)?,
+                    ))
+                });
+                if let Some((key, command)) = command {
                     self.client.edit(key, command, None);
                 }
             }

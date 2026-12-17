@@ -91,7 +91,13 @@ fn edit(ui: &mut Ui, items: &mut Items<'_, '_>) {
     items.named(ui, Action::Undo, &undo, can_undo);
     items.named(ui, Action::Redo, &redo, can_redo);
     ui.separator();
-    for action in [Action::Cut, Action::Copy, Action::Paste, Action::Delete] {
+    for action in [
+        Action::Cut,
+        Action::Copy,
+        Action::Paste,
+        Action::PasteProperties,
+        Action::Delete,
+    ] {
         items.item(ui, action);
     }
     ui.separator();
