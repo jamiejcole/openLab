@@ -52,6 +52,9 @@ Must not break: GO and Esc never depend on what has the focus; nothing the app d
 - The Levels and Trim tabs of an Audio cue meter each output: a bar just right of its fader (`matrix::Board::meters`), hidden in gang mode and absent from a Fade's tab. The bar holds the engine's peak for the cue and falls 20 dB a second (red from -3 dB, yellow from -12, as the Mac) on the app's own clock (`levels::held_meters`), so a cue the engine has stopped reporting runs down; each bar is a `ProgressIndicator` named `Meter, output N` whose value is its fill.
 - Shared drawing is a widget under `ui/`: `matrix.rs` (levels), `curve.rs` (a fade's shape), `waveform.rs` (trims, slices with their play counts, built-in fades; it asks the engine for peaks at its own width).
 - The Geometry preview draws the picture's corners from `openlab_core::video_geometry::quad`, so it matches what the stage host shows; a drag moves the picture and is one edit on release.
+- Playback rate (AUD-13): Time & Loops of an Audio or Video cue has a Rate field and a Keep pitch box (`slices.rs` `Change::Rate`, `KeepPitch`; `parse_rate` holds 0.03 to 33 and refuses 0, negatives and non-numbers). A Video cue on a still has them disabled.
+- A Fade aimed at an Audio or Video cue, or at none, has an Audio FX tab (`inspector/fade_rate.rs`) with the rate fade box and its target rate.
+- The list's duration is the engine's rate-scaled length; a looping cue's pass time divides by the rate its progress shows (`Store::play_rate`). Rate and Keep pitch are Paste Properties items. The Mac's drag up and down on the Rate field is not built here.
 - Paste Properties (Ctrl-Shift-V) asks which of the copied cue's properties go onto the selected cues (`paste.rs`: what each kind takes, as the Mac's sheet), then sends one transaction. Levels go across as they are, not fitted to the other cue's outputs.
 
 ## Keys

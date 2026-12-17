@@ -9,6 +9,7 @@ pub mod basics;
 mod controls;
 mod fade;
 mod fade_geometry;
+mod fade_rate;
 mod geometry;
 mod io;
 mod levels;
@@ -54,6 +55,7 @@ pub enum Tab {
     Trim,
     Curve,
     FadeLevels,
+    AudioFx,
 }
 
 impl Tab {
@@ -156,6 +158,9 @@ pub fn tabs(store: &Store, chosen: Chosen<'_>) -> Vec<Tab> {
             }
             if chosen.iter().all(|c| fade_geometry::shown(store, c)) {
                 tabs.push(Tab::FadeGeometry);
+            }
+            if chosen.iter().all(|c| fade_rate::shown(store, c)) {
+                tabs.push(Tab::AudioFx);
             }
         }
         CueKind::Video { .. } => {
@@ -569,6 +574,7 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
             Tab::Network => network::show(ui, view, chosen),
             Tab::Midi => midi::show(ui, view, chosen),
             Tab::Timecode => timecode::show(ui, view, chosen),
+            Tab::AudioFx => fade_rate::show(ui, view, chosen),
             Tab::Levels
             | Tab::Trim
             | Tab::FadeLevels

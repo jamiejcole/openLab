@@ -641,6 +641,14 @@ pub const TOO_MANY_SLICES: &str = "A cue can have at most 254 slices.";
 pub const WAVEFORM: &str = "Waveform";
 pub const WAVEFORM_WAITING: &str = "Reading the file\u{2026}";
 pub const HOLD_AT_END: &str = "Hold the last frame";
+pub const RATE: &str = "Rate";
+pub const PLAYBACK_RATE: &str = "Playback rate";
+pub const KEEP_PITCH: &str = "Keep pitch";
+pub const BAD_RATE: &str =
+    "Type a rate above 0, from 0.03 (slowest) to 33 (fastest). 1 plays the file as it is.";
+pub const FADE_RATE: &str = "Change rate to";
+pub const FADE_RATE_TO: &str = "Rate to fade to";
+pub const NO_EFFECTS: &str = "There are no sound effects to fade.";
 pub const SLICE_COUNT: &str = "Slice count";
 pub const DELETE_SLICES: &str = "Delete Slices";
 pub const NEW_SLICE: &str = "New Slice";
@@ -854,6 +862,7 @@ pub fn paste_category(category: crate::paste::Category) -> &'static str {
         Category::Basics => "Basics",
         Category::Triggers => "Triggers",
         Category::Io => "Output",
+        Category::TimeLoops => "Timing & loops",
         Category::Levels => "Levels",
         Category::Geometry => "Video geometry",
         Category::Text => "Text",
@@ -887,6 +896,8 @@ pub fn paste_property(prop: crate::paste::Prop) -> &'static str {
         Prop::WallClock => "Time-of-day trigger",
         Prop::OutputPatch => "Output patch",
         Prop::Stage => "Stage",
+        Prop::Rate => "Playback rate",
+        Prop::KeepPitch => "Keep pitch",
         Prop::Levels => "Main, output and routing levels",
         Prop::VideoGeometry => "Placement, size, turn, crop and opacity",
         Prop::FadeGeometry => "Picture values to fade, and the path",
@@ -991,6 +1002,7 @@ pub fn tab(tab: Tab) -> &'static str {
         Tab::Levels | Tab::FadeLevels => "Levels",
         Tab::Trim => "Trim",
         Tab::Curve => "Curve",
+        Tab::AudioFx => "Audio FX",
         Tab::Geometry => GEOMETRY,
         Tab::Text => TEXT_TAB,
         Tab::FadeGeometry => GEOMETRY,

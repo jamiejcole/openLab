@@ -1459,3 +1459,184 @@ fn midi_save_and_load() {
     s.settle();
     assert!(s.shows("is not connected"));
 }
+
+/// The rate and pitch of the one cue selected.
+fn rate_of(s: &Screen) -> (f64, bool) {
+    let seen = timing(s);
+    (seen.rate, seen.keep_pitch)
+}
+
+#[test]
+fn the_rate_field_and_keep_pitch_are_on_the_time_and_loops_tab() {
+    let mut s = Screen::workspace();
+    audio_cue(&mut s);
+    press(&mut s, Role::Button, "Time & Loops");
+    assert_eq!(field(&s, "Playback rate"), "1");
+    assert!(!ticked(&s, Role::CheckBox, "Keep pitch"));
+    // A Video cue with no file has them too, beside its hold box.
+    press(&mut s, Role::Button, "Video");
+    s.settle();
+    press(&mut s, Role::Button, "Time & Loops");
+    assert_eq!(field(&s, "Playback rate"), "1");
+    assert!(!ticked(&s, Role::CheckBox, "Keep pitch"));
+    assert!(s.shows("Hold the last frame"));
+}
+
+#[test]
+fn faster_and_slower_set_the_rate_and_the_lists_length_follows_it() {
+    let mut s = Screen::workspace();
+    audio_cue(&mut s);
+    press(&mut s, Role::Button, "Time & Loops");
+    let id = cue(&s).id;
+    let length = |s: &Screen| s.store().durations[&id].duration.unwrap();
+    assert!((length(&s) - 2.0).abs() < 0.01);
+    fill(&mut s, "Playback rate", "2");
+    assert_eq!(rate_of(&s), (2.0, false));
+    s.until("the halved length", |s| (length(s) - 1.0).abs() < 0.01);
+    fill(&mut s, "Playback rate", "0.5");
+    s.until("the doubled length", |s| (length(s) - 4.0).abs() < 0.01);
+    assert_eq!(field(&s, "Playback rate"), "0.5");
+    press(&mut s, Role::CheckBox, "Keep pitch");
+    assert_eq!(rate_of(&s), (0.5, true));
+    // Rate and length come back together.
+    undo(&mut s);
+    undo(&mut s);
+    s.until("the length back", |s| (length(s) - 1.0).abs() < 0.01);
+    assert_eq!(rate_of(&s), (2.0, false));
+}
+
+#[test]
+fn a_bad_rate_is_refused_and_one_out_of_range_is_held() {
+    let mut s = Screen::workspace();
+    audio_cue(&mut s);
+    press(&mut s, Role::Button, "Time & Loops");
+    fill(&mut s, "Playback rate", "2");
+    for bad in ["0", "-1", "abc", "1e2", ""] {
+        fill(&mut s, "Playback rate", bad);
+        assert!(s.shows(openlab_app::strings::BAD_RATE), "{bad:?}");
+        assert_eq!(rate_of(&s).0, 2.0, "{bad:?}");
+        assert_eq!(field(&s, "Playback rate"), "2", "{bad:?}");
+    }
+    fill(&mut s, "Playback rate", "0.01");
+    assert_eq!(rate_of(&s).0, 0.03);
+    fill(&mut s, "Playback rate", "40");
+    assert_eq!(rate_of(&s).0, 33.0);
+    assert_eq!(field(&s, "Playback rate"), "33");
+}
+
+#[test]
+fn a_fade_cue_fades_the_rate_of_its_target() {
+    let mut s = Screen::workspace();
+    audio_cue(&mut s);
+    press(&mut s, Role::Button, "Fade");
+    s.settle();
+    press(&mut s, Role::Button, "Audio FX");
+    let fade = |s: &Screen| match &cue(s).kind {
+        CueKind::Fade { rate, .. } => **rate,
+        _ => panic!("not a fade"),
+    };
+    assert_eq!(field(&s, "Rate to fade to"), "1");
+    press(&mut s, Role::CheckBox, "Change rate to");
+    fill(&mut s, "Rate to fade to", "2");
+    assert_eq!((fade(&s).on, fade(&s).to), (true, 2.0));
+    fill(&mut s, "Rate to fade to", "0");
+    assert!(s.shows(openlab_app::strings::BAD_RATE));
+    assert_eq!(fade(&s).to, 2.0);
+    fill(&mut s, "Rate to fade to", "99");
+    assert_eq!(fade(&s).to, 33.0);
+    fill(&mut s, "Rate to fade to", "2");
+    // A Fade aimed at a Text cue has no such tab.
+    press(&mut s, Role::Button, "Text");
+    s.settle();
+    let text = cue(&s).id;
+    press(&mut s, Role::Button, "Fade");
+    s.settle();
+    assert!(matches!(
+        &cue(&s).kind,
+        CueKind::Fade { target: Some(t), .. } if *t == text
+    ));
+    assert!(
+        s.h.query_by_role_and_label(Role::Button, "Audio FX")
+            .is_none()
+    );
+}
+
+#[test]
+fn a_fade_aimed_at_an_output_patch_has_no_audio_fx_tab() {
+    let mut s = Screen::workspace();
+    audio_cue(&mut s);
+    press(&mut s, Role::Button, "Fade");
+    s.settle();
+    assert!(
+        s.h.query_by_role_and_label(Role::Button, "Audio FX")
+            .is_some()
+    );
+    press(&mut s, Role::Button, "Basics");
+    choose(&mut s, "Target type", "Patch");
+    assert_eq!(cue(&s).kind.target_type(), openlab_core::TargetType::Patch);
+    assert!(
+        s.h.query_by_role_and_label(Role::Button, "Audio FX")
+            .is_none()
+    );
+}
+
+#[test]
+fn a_still_picture_has_no_rate_to_set() {
+    let mut s = Screen::workspace();
+    press(&mut s, Role::Button, "Video");
+    s.settle();
+    let id = cue(&s).id;
+    // The stage host that probes pictures does not run here: the engine's report is stood in
+    // for by the message it would send.
+    let key = s.h.state().windows()[0].key;
+    let store = &mut s.h.state_mut().client.doc_mut(key).unwrap().store;
+    store.durations.insert(
+        id,
+        openlab_core::protocol::CueMediaDuration {
+            cue: id,
+            file: None,
+            trimmed: None,
+            duration: None,
+            channels: None,
+            picture: Some(openlab_core::video_probe::ProbeReport::Still {
+                format: openlab_core::video_probe::StillFormat::Png,
+                width: 4,
+                height: 4,
+            }),
+            audio_file: None,
+            audio_tracks: Vec::new(),
+            audio_track: None,
+        },
+    );
+    press(&mut s, Role::Button, "Time & Loops");
+    let rate = s.h.get_by_role_and_label(Role::TextInput, "Playback rate");
+    assert!(rate.accesskit_node().is_disabled());
+    let keep = s.h.get_by_role_and_label(Role::CheckBox, "Keep pitch");
+    assert!(keep.accesskit_node().is_disabled());
+}
+
+#[test]
+fn a_rate_and_keep_pitch_are_copied_with_the_time_properties_between_audio_and_video() {
+    let mut s = Screen::workspace();
+    audio_cue(&mut s);
+    press(&mut s, Role::Button, "Time & Loops");
+    fill(&mut s, "Playback rate", "1.5");
+    press(&mut s, Role::CheckBox, "Keep pitch");
+    s.copy();
+    press(&mut s, Role::Button, "Video");
+    s.settle();
+    let video = cue(&s).id;
+    s.menu("Edit", "Paste Properties\u{2026}");
+    s.paste();
+    press(&mut s, Role::CheckBox, "Playback rate");
+    press(&mut s, Role::CheckBox, "Keep pitch");
+    press(&mut s, Role::Button, "Paste");
+    let rated = |s: &Screen| match &s.store().cue(video).unwrap().kind {
+        CueKind::Video { timing, .. } => (timing.rate, timing.preserve_pitch),
+        _ => panic!("a Video cue"),
+    };
+    s.until("pasted", |s| rated(s).0 == 1.5);
+    assert_eq!(rated(&s), (1.5, true));
+    undo(&mut s);
+    assert_eq!(rated(&s), (1.0, false));
+}

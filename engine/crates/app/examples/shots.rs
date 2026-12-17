@@ -238,7 +238,11 @@ fn inspector(folder: &Path, name: &str, size: [f32; 2], theme: Theme) {
         ),
         (
             "Fade",
-            &[("Curve", "fade-curve"), ("Levels", "fade-levels")],
+            &[
+                ("Curve", "fade-curve"),
+                ("Levels", "fade-levels"),
+                ("Audio FX", "fade-audio-fx"),
+            ],
         ),
         ("Group", &[("Mode", "group-mode")]),
         ("Load", &[("Load Time", "load")]),

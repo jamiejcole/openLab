@@ -16,7 +16,7 @@ use std::path::PathBuf;
 
 use common::{Look, Screen, cue_id, wav};
 use eframe::egui::{Event, Key, Modifiers, Role, pos2};
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use openlab_app::cues::Field;
 use openlab_app::processes::{Processes as _, SystemProcesses, read_info};
 use openlab_app::strings;
@@ -790,4 +790,122 @@ fn a_question_fails_the_self_check_and_ends_the_app() {
     assert!(s.h.state().has_ended());
     let report = std::fs::read_to_string(folder.join(REPORT)).unwrap();
     assert!(report.starts_with("FAIL a question was asked"), "{report}");
+}
+
+/// The text of a field.
+fn field_text(s: &Screen, name: &str) -> String {
+    let node = s.h.get_by_role_and_label(Role::TextInput, name);
+    node.accesskit_node().value().unwrap_or_default()
+}
+
+fn type_in(s: &mut Screen, name: &str, text: &str) {
+    let at = s.h.get_by_role_and_label(Role::TextInput, name).rect();
+    s.click_at(at.center(), NONE);
+    s.key_down(CTRL, Key::A, false);
+    s.type_text(text);
+    s.key(NONE, Key::Enter);
+    s.settle();
+}
+
+#[test]
+fn a_fade_cue_takes_a_playing_cues_rate_up_and_the_list_counts_in_seconds_as_they_pass() {
+    let mut s = Screen::workspace();
+    let files = sounds(&s, &["a"], 60.0);
+    s.drop_files(&files);
+    s.until("the length", |s| s.store().durations.len() == 1);
+    let tone = s.window().rows.all()[0].cue;
+    s.click_at(s.row("1 \u{b7} a.wav").center(), NONE);
+    s.settle();
+    s.click("GO");
+    s.advance(2.0);
+    // Steady at rate 1.
+    assert!(s.store().progress[&tone].position.unwrap() > 1.9);
+    s.click_at(s.row("1 \u{b7} a.wav").center(), NONE);
+    s.settle();
+    s.click("Fade");
+    s.settle();
+    s.click("Audio FX");
+    s.click("Change rate to");
+    type_in(&mut s, "Rate to fade to", "2");
+    s.click("Curve");
+    type_in(&mut s, strings::DURATION, "1");
+    s.click("GO");
+    s.advance(1.5);
+    s.advance(1.0);
+    s.advance(1.0);
+    let rate = s.store().play_rate(tone);
+    assert!((rate - 2.0).abs() < 0.1, "{rate}");
+    // At rate 2 the file moves two seconds a second.
+    let before = s.store().progress[&tone].position.unwrap();
+    s.advance(2.0);
+    let moved = s.store().progress[&tone].position.unwrap() - before;
+    assert!((moved - 4.0).abs() < 0.2, "{moved}");
+}
+
+#[test]
+fn an_endless_slice_at_rate_two_counts_its_pass_in_seconds_as_they_pass() {
+    let mut s = Screen::workspace();
+    let files = sounds(&s, &["a"], 4.0);
+    s.drop_files(&files);
+    s.until("the length", |s| s.store().durations.len() == 1);
+    let tone = s.window().rows.all()[0].cue;
+    s.click_at(s.row("1 \u{b7} a.wav").center(), NONE);
+    s.settle();
+    s.click("Time & Loops");
+    type_in(&mut s, "Playback rate", "2");
+    // A slice mark one second in, its first pass endless.
+    let wave = s.h.get_by_role_and_label(Role::Image, "Waveform").rect();
+    let x = |t: f32| wave.left() + t / 4.0 * wave.width();
+    s.click_at(pos2(x(1.0), wave.center().y + 20.0), NONE);
+    s.click("New Slice");
+    s.double_click_at(pos2(x(0.8), wave.top() + 22.0));
+    type_in(&mut s, "Slice count", "inf");
+    s.click("GO");
+    for _ in 0..4 {
+        s.advance(0.5);
+    }
+    assert!((s.store().play_rate(tone) - 2.0).abs() < 0.1);
+    let cue = s.store().cue(tone).unwrap();
+    let progress = &s.store().progress[&tone];
+    let (into, length) = openlab_app::ui::cue_list::loop_pass(s.store(), cue, progress)
+        .expect("an endless slice has a pass");
+    // The slice is one file second: half a second at twice the rate.
+    assert!((length - 0.5).abs() < 0.01, "{length}");
+    assert!((0.0..=0.5).contains(&into), "{into}");
+}
+
+#[test]
+fn a_rate_and_keep_pitch_come_back_when_the_workspace_is_saved_and_opened_again() {
+    let mut s = Screen::workspace();
+    let files = sounds(&s, &["a"], 2.0);
+    s.drop_files(&files);
+    s.until("the length", |s| s.store().durations.len() == 1);
+    s.click_at(s.row("1 \u{b7} a.wav").center(), NONE);
+    s.settle();
+    s.click("Time & Loops");
+    type_in(&mut s, "Playback rate", "1.5");
+    s.click("Keep pitch");
+    s.settle();
+    let file = s.dir.path().join("rated.openlab");
+    s.picks.borrow_mut().push_back(file.clone());
+    s.key(CTRL, Key::S);
+    s.until("it is saved", |s| s.store().document.path.is_some());
+    s.key(CTRL, Key::W);
+    s.until("the launcher", |s| s.h.state().windows().is_empty());
+    s.click("rated.openlab");
+    s.until("it is open again", |s| !s.h.state().windows().is_empty());
+    s.until("the cue", |s| !s.window().rows.all().is_empty());
+    let id = s.window().rows.all()[0].cue;
+    match &s.store().cue(id).unwrap().kind {
+        CueKind::Audio {
+            rate,
+            preserve_pitch,
+            ..
+        } => assert_eq!((*rate, *preserve_pitch), (1.5, true)),
+        other => panic!("{other:?}"),
+    }
+    s.click_at(s.row("1 \u{b7} a.wav").center(), NONE);
+    s.settle();
+    s.click("Time & Loops");
+    assert_eq!(field_text(&s, "Playback rate"), "1.5");
 }
