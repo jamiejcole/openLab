@@ -41,7 +41,8 @@ MARK = "== Crates =="
 def metadata(target):
     out = subprocess.run(
         ["cargo", "metadata", "--format-version", "1", "--locked", "--offline", "--filter-platform", target],
-        cwd=ENGINE, capture_output=True, text=True,
+        # cargo writes UTF-8; Windows would otherwise read it in its legacy code page.
+        cwd=ENGINE, capture_output=True, text=True, encoding="utf-8",
     )
     if out.returncode != 0:
         raise RuntimeError(out.stderr.strip() or "cargo metadata failed")
