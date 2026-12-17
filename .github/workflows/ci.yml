@@ -149,7 +149,9 @@ jobs:
       # Step limits fail a hung test well before the job's backstop (a hung video test once held
       # the Intel job 33+ min). Green debug runs took at most 13 min (Intel) with the build; about
       # twice that leaves room for a cold cache.
-      - run: ../scripts/rust-checks.sh test
+      # On Windows the video crate's tests run in `video-windows` instead, beside this job: they need
+      # Media Foundation installed and take about 12 minutes of their own.
+      - run: ../scripts/rust-checks.sh ${{ matrix.os == 'windows-2025' && 'test-no-video' || 'test' }}
         timeout-minutes: 25
       # Release builds skip debug-only checks (the cue engine's full model check on every call,
       # debug_assert!s) and optimise differently, so the suite also runs as shipped. In this job
@@ -212,6 +214,36 @@ jobs:
       # restored here. A cold build takes about 5 minutes.
       - run: ../scripts/rust-checks.sh test-release-video
         timeout-minutes: 20
+
+  # The video crate's tests on Windows: the stage host drawn with the software renderer (the hosted runner
+  # has no graphics card), stills and HAP read by openLab, H.264 made and played through Media Foundation
+  # (a feature the server image leaves out until installed here). HEVC, ProRes and AAC are not made on
+  # this image: the tests that need them record a skip, listed after the run.
+  video-windows:
+    name: Video (Windows x64)
+    needs: changes
+    if: needs.changes.outputs.engine == 'true'
+    runs-on: windows-2025
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: engine
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        timeout-minutes: 10
+        continue-on-error: true
+        with:
+          workspaces: engine
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - name: Install Media Foundation
+        shell: pwsh
+        timeout-minutes: 10
+        run: Install-WindowsFeature Server-Media-Foundation
+      - run: ../scripts/rust-checks.sh test-video
+        timeout-minutes: 30
 
   cargo-deny:
     needs: changes
@@ -402,7 +434,7 @@ jobs:
   result:
     name: CI Result
     if: always()
-    needs: [changes, checks, rust, video-release, cargo-deny, fuzz, sanitizers, mac]
+    needs: [changes, checks, rust, video-release, video-windows, cargo-deny, fuzz, sanitizers, mac]
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:

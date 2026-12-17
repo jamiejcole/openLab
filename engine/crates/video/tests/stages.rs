@@ -2012,9 +2012,11 @@ fn gone_within(pid: u32, tries: usize) -> bool {
 fn routine_clocks_never_get_a_busy_stage_host_stopped() {
     use openlab_core::stage_link::ToStage;
     use openlab_engine::stage::{StageEvent, StageHost};
-    // Answers hello, then never reads again.
+    // Answers hello, then never reads again. The shell itself waits, a second at a time, so
+    // the kill that stops it leaves nothing running: a long sleep it handed over to would outlive
+    // it on Windows, where killing a shell does not end what it started.
     let script =
-        r#"read line; echo '{"type":"hello","version":LINK,"pid":1,"video":true}'; exec sleep 600"#
+        r#"read line; echo '{"type":"hello","version":LINK,"pid":1,"video":true}'; while :; do sleep 1; done"#
             .replace("LINK", &LINK_VERSION.to_string());
     let mut config = host_config(&["-c", &script]);
     config.program = shell();
