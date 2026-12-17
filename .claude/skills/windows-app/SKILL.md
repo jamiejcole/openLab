@@ -56,6 +56,7 @@ Must not break: GO and Esc never depend on what has the focus; nothing the app d
 
 ## Alarm, start and end
 - The alarm is a band over every window (`ui/alarm.rs`), not a dialog: it takes no keys. It can be dismissed only once it is over.
+- A window asks for 1180 x 760 (`window::DEFAULT_SIZE`). Where that does not fit its monitor less a frame-and-taskbar reserve (`window::fit`; the system gives the monitor's size, not its work area), the first window is made the largest that fits, never under `MIN_SIZE`, and centred once the monitor is known; a new window without a size of its own is made that size, as the Mac fits a new window to the visible frame.
 - A second instance hands its files to the first through a lock file and a local port with a token (`instance.rs`), then exits.
 - File > Close of the last workspace shows the launcher; closing the last window ends the app. Both ask first while cues play, then about unsaved changes (`ui/leave.rs`).
 - The app ends with a goodbye that stops the engine. Killed, it says none, and the engine plays on for the next start.

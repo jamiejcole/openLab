@@ -95,6 +95,8 @@ pub struct App {
     leaving: Option<Leaving>,
     /// The session is over: the windows close.
     ended: bool,
+    /// The first window has been fitted to its monitor, once the system said how large it is.
+    fitted: bool,
     /// Files to open once an engine answers: from the command line or a second instance.
     to_open: Vec<PathBuf>,
     handed: Option<mpsc::Receiver<Vec<PathBuf>>>,
@@ -134,6 +136,7 @@ impl App {
             alarm: None,
             leaving: None,
             ended: false,
+            fitted: false,
             to_open: setup.open,
             handed: setup.handed,
             bring_forward: None,
@@ -155,6 +158,26 @@ impl App {
     /// The question a window, or the launcher, waits with.
     pub fn question(&self) -> Option<&Question> {
         self.questions.front().map(|(_, q)| q)
+    }
+
+    /// The first window, made at the default size before the monitor is known, is made smaller
+    /// and centred when that size does not fit on it (a 1024 x 768 screen).
+    fn fit_first_window(&mut self, ctx: &Context) {
+        if self.fitted {
+            return;
+        }
+        let (monitor, inner) = ctx.input_for(ViewportId::ROOT, |i| {
+            let v = i.viewport();
+            (v.monitor_size, v.inner_rect.map(|r| r.size()))
+        });
+        let (Some(monitor), Some(inner)) = (monitor, inner) else {
+            return;
+        };
+        self.fitted = true;
+        if let Some((size, corner)) = window::fit(inner, Some(monitor)) {
+            ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::InnerSize(size));
+            ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::OuterPosition(corner));
+        }
     }
 
     pub fn has_ended(&self) -> bool {
@@ -504,6 +527,7 @@ fn take_dropped(ctx: &Context, view: &mut View<'_>) {
 
 impl eframe::App for App {
     fn logic(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
+        self.fit_first_window(ctx);
         self.take_in(ctx);
         if self.ended {
             ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Close);
@@ -526,9 +550,18 @@ impl eframe::App for App {
             let Some(size) = self.windows.get(at).map(|w| w.layout.size) else {
                 break;
             };
-            let [w, h] = size.unwrap_or([1180.0, 760.0]);
+            // A window of its own size keeps it; a new one fits on the first one's monitor.
+            let size = size.map_or_else(
+                || {
+                    let monitor = ui
+                        .ctx()
+                        .input_for(ViewportId::ROOT, |i| i.viewport().monitor_size);
+                    window::fit(window::DEFAULT_SIZE, monitor).map_or(window::DEFAULT_SIZE, |f| f.0)
+                },
+                egui::Vec2::from,
+            );
             let builder = ViewportBuilder::default()
-                .with_inner_size([w, h])
+                .with_inner_size(size)
                 .with_min_inner_size(MIN_SIZE);
             let ctx = ui.ctx().clone();
             ctx.show_viewport_immediate(self.viewport(at), builder, |ui, _| self.workspace(ui, at));

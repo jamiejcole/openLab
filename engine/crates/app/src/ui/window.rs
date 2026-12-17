@@ -459,3 +459,54 @@ pub fn title(doc: &Doc, win: &Window) -> String {
 }
 
 pub const MIN_SIZE: egui::Vec2 = vec2(760.0, 480.0);
+/// The inner size a workspace window asks for when it has none of its own.
+pub const DEFAULT_SIZE: egui::Vec2 = vec2(1180.0, 760.0);
+/// What a monitor keeps around a window's inside: the window's frame and title bar, and the
+/// taskbar. The system does not tell the app its work area, so this is the usual one's.
+const SCREEN_RESERVE: egui::Vec2 = vec2(16.0, 96.0);
+
+/// Where a new window of inner size `wanted` goes on a monitor of `monitor` points, when it
+/// does not fit there: the largest inner size that does, never under [`MIN_SIZE`], and the
+/// window's top-left corner that centres it. `None` when it fits as it is or the monitor is not
+/// known: the system places it.
+pub fn fit(wanted: egui::Vec2, monitor: Option<egui::Vec2>) -> Option<(egui::Vec2, egui::Pos2)> {
+    let monitor = monitor.filter(|m| m.is_finite() && m.x > 1.0 && m.y > 1.0)?;
+    let room = monitor - SCREEN_RESERVE;
+    if wanted.x <= room.x && wanted.y <= room.y {
+        return None;
+    }
+    let size = wanted.min(room).max(MIN_SIZE);
+    let corner = ((room - size) * 0.5).max(egui::Vec2::ZERO);
+    Some((size, corner.to_pos2()))
+}
+
+#[cfg(test)]
+mod fit_tests {
+    use super::*;
+
+    /// A window too large for its monitor is made the largest that fits there, and centred; one
+    /// that fits, or on a monitor not known, is left to the system.
+    #[test]
+    fn a_new_window_fits_on_a_small_monitor_and_is_left_alone_on_a_large_one() {
+        let (size, corner) = fit(DEFAULT_SIZE, Some(vec2(1024.0, 768.0))).unwrap();
+        assert_eq!(size, vec2(1008.0, 672.0));
+        assert_eq!(corner, egui::Pos2::ZERO);
+        // Only the side that does not fit is made smaller, and the window is centred on it.
+        let (size, corner) = fit(DEFAULT_SIZE, Some(vec2(1100.0, 1080.0))).unwrap();
+        assert_eq!(size, vec2(1084.0, 760.0));
+        assert_eq!(corner, egui::pos2(0.0, 112.0));
+        assert_eq!(fit(DEFAULT_SIZE, Some(vec2(1920.0, 1080.0))), None);
+        assert_eq!(fit(DEFAULT_SIZE, None), None);
+        // A monitor smaller than the least window: the least window, from the corner.
+        let (size, corner) = fit(DEFAULT_SIZE, Some(vec2(640.0, 480.0))).unwrap();
+        assert_eq!((size, corner), (MIN_SIZE, egui::Pos2::ZERO));
+        // Nonsense from the system changes nothing.
+        for odd in [
+            vec2(f32::NAN, 768.0),
+            vec2(0.0, 0.0),
+            vec2(f32::INFINITY, 900.0),
+        ] {
+            assert_eq!(fit(DEFAULT_SIZE, Some(odd)), None);
+        }
+    }
+}

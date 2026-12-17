@@ -61,7 +61,7 @@ fn main() -> ExitCode {
     let options = eframe::NativeOptions {
         viewport: ViewportBuilder::default()
             .with_title(strings::APP_NAME)
-            .with_inner_size([1180.0, 760.0])
+            .with_inner_size(ui::window::DEFAULT_SIZE)
             .with_min_inner_size(ui::window::MIN_SIZE),
         renderer: eframe::Renderer::Wgpu,
         ..Default::default()
