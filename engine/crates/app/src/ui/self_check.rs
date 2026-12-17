@@ -3,8 +3,8 @@
 //! The installed app checking itself (`openLab.exe --self-check <folder>`), so a packaging run
 //! can prove the program it ships starts and plays, with what a release build has: it makes a
 //! workspace, adds a sound it writes, GOes, waits for the cue's time to move, takes a picture of
-//! its own window, stops, saves and quits as the operator would. On a computer with no output
-//! device GO is refused as broken, as it is for an operator there; that is said, not failed.
+//! its own window, stops, saves and quits as the operator would. When the engine's output device
+//! is gone GO is refused, as it is for an operator then; that is said, not failed.
 //!
 //! Everything it leaves is in the folder: the sound, the workspace, `window.png` and
 //! `self-check.txt`, which ends with `PASS` or `FAIL` and why. A question or the alarm is a
