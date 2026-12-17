@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Writes or checks THIRD-PARTY-NOTICES.txt: the licence notices for every third-party Rust crate
-linked into the shipped binaries (macOS: openlab-engine and openlab-stage; Windows: openlab-engine
-and openlab-app).
+linked into the shipped binaries (macOS: openlab-engine and openlab-stage; Windows: openlab-engine,
+openlab-stage and openlab-app).
 
   third-party-notices.py generate   rewrite THIRD-PARTY-NOTICES.txt from `cargo metadata`
   third-party-notices.py self-test
@@ -24,7 +24,7 @@ OUT = os.path.join(ROOT, "THIRD-PARTY-NOTICES.txt")
 SHIPPED = {
     "aarch64-apple-darwin": ["openlab-engine", "openlab-stage"],
     "x86_64-apple-darwin": ["openlab-engine", "openlab-stage"],
-    "x86_64-pc-windows-msvc": ["openlab-engine", "openlab-app"],
+    "x86_64-pc-windows-msvc": ["openlab-engine", "openlab-stage", "openlab-app"],
 }
 # A real licence file: top level, LICENSE / COPYING / NOTICE / UNLICENSE, optionally with a name suffix
 # (LICENSE-MIT) and .md or .txt. Never a source file such as src/copying.rs.

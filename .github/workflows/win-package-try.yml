@@ -1,0 +1,60 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Temporary: runs the Windows packaging job on pushes to the win-package branch while it is built.
+# Removed before the branch is merged; ci.yml's windows-package job is the real one.
+name: Windows packages (branch)
+
+on:
+  push:
+    branches: [win-package]
+
+permissions:
+  contents: read
+
+jobs:
+  windows-package:
+    name: Windows packages
+    runs-on: windows-2025
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install
+        working-directory: engine
+      - uses: Swatinem/rust-cache@v2
+        timeout-minutes: 10
+        continue-on-error: true
+        with:
+          workspaces: engine
+          key: windows-package
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      # The runner image has carried Inno Setup 6; installed here only if an image drops it.
+      - name: Inno Setup
+        run: |
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) {
+            choco install innosetup --no-progress -y
+            if ($LASTEXITCODE -ne 0) { exit 1 }
+          }
+      - name: Build and check the packages
+        timeout-minutes: 40
+        run: ./windows/build.ps1 -Out "${{ runner.temp }}/package"
+      - name: Install, run the self-check, uninstall
+        timeout-minutes: 15
+        run: |
+          $setup = (Get-ChildItem "${{ runner.temp }}/package/openLab-*-windows-x64-setup.exe").FullName
+          ./windows/check-installed.ps1 -Setup $setup -Out "${{ runner.temp }}/installed"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-packages
+          path: |
+            ${{ runner.temp }}/package/openLab-*-windows-x64.zip
+            ${{ runner.temp }}/package/openLab-*-windows-x64-setup.exe
+          if-no-files-found: ignore
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: windows-installed-run
+          path: ${{ runner.temp }}/installed
+          if-no-files-found: ignore
