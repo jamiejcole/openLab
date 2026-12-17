@@ -86,7 +86,7 @@ const OPEN_WAIT_LIMIT_S: f64 = 15.0;
 
 /// A start waiting for its picture's open: the action is `offset` into its time on sample `at`
 /// (as the cue engine dates it), and the picture starts `from` into it.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct Wait {
     at: SampleTime,
     offset: SampleTime,
@@ -96,6 +96,8 @@ struct Wait {
     paused: bool,
     /// A devamp asked meanwhile (its stop), carried out once the picture plays.
     devamp: Option<bool>,
+    /// A rate Fade asked meanwhile (the latest), glided once the picture plays.
+    glide: Option<RateAsk>,
     /// The cues started with it (one GO's sequence), which start together once every picture
     /// among them is open (`sequence.rs`).
     group: Option<u64>,
@@ -1137,7 +1139,7 @@ impl Engine {
     /// Starts waiting for their picture's open, not paused (tests).
     pub(super) fn pictures_waiting(&self) -> usize {
         (self.pictures.live.values())
-            .filter(|l| l.wait.is_some_and(|w| !w.paused))
+            .filter(|l| l.wait.as_ref().is_some_and(|w| !w.paused))
             .count()
     }
 
@@ -1494,13 +1496,7 @@ impl DocCx<'_> {
                     // Paused before its picture opened: it waits again, from where its action
                     // is now, its sound loaded under the new run.
                     if let Some(w) = l.wait.as_mut() {
-                        *w = Wait {
-                            at,
-                            offset,
-                            since: now,
-                            paused: false,
-                            ..*w
-                        };
+                        (w.at, w.offset, w.since, w.paused) = (at, offset, now, false);
                         waits = true;
                     }
                 }
@@ -1521,8 +1517,9 @@ impl DocCx<'_> {
             Action::PauseVoice {
                 run, at, offset, ..
             } => {
-                // An edit waiting for its sound is followed from where the pause holds both.
-                self.hand_back_run(run, true, fx);
+                // An edit waiting for its sound is followed from where the pause holds both, a
+                // glide planned from there for the resume.
+                let glide = self.hand_back_run(run, true, fx);
                 if let Some(h) = self.eng.pictures.held_mut(doc, run) {
                     h.paused = true;
                     h.offset = offset;
@@ -1561,6 +1558,9 @@ impl DocCx<'_> {
                     }
                     self.eng.picture(message);
                     self.sound_action(action, fx);
+                    if let Some(ask) = glide {
+                        self.glide_picture(run, ask, false, fx);
+                    }
                 }
             }
             Action::SeekVoice {
@@ -1570,9 +1570,13 @@ impl DocCx<'_> {
                 at,
                 position,
             } => {
-                // An edit waiting for its sound is followed from the point after the seek.
-                self.hand_back_run(from, true, fx);
-                self.seek_picture(cue, run, from, at, position, fx)
+                // An edit waiting for its sound is followed from the point after the seek, a glide
+                // from there.
+                let glide = self.hand_back_run(from, true, fx);
+                self.seek_picture(cue, run, from, at, position, fx);
+                if let Some(ask) = glide {
+                    self.glide_picture(run, ask, false, fx);
+                }
             }
             Action::StopVoice {
                 cue, run, at, fade, ..
@@ -1602,8 +1606,9 @@ impl DocCx<'_> {
             }
             Action::DevampVoice { cue, run, at, stop } => {
                 // The voice that sounds leaves its loop with the picture; an edit waiting for
-                // that sound is followed after the devamp, from the devamped plan.
-                self.hand_back_run(run, true, fx);
+                // that sound is followed after the devamp, from the devamped plan, a glide
+                // planned again from it.
+                let glide = self.hand_back_run(run, true, fx);
                 // A start waiting for its open is devamped once it plays.
                 let waiting = (self.eng.pictures.find(doc, run))
                     .and_then(|id| self.eng.pictures.live.get_mut(&id))
@@ -1620,6 +1625,9 @@ impl DocCx<'_> {
                     .is_some_and(|p| matches!(p.devamp, Some((s, _)) if s == stop));
                 if carried {
                     self.sound_action(action, fx);
+                }
+                if let Some(ask) = glide {
+                    self.glide_picture(run, ask, false, fx);
                 }
             }
             Action::Ramp {
@@ -1829,6 +1837,7 @@ impl DocCx<'_> {
                 since,
                 paused: false,
                 devamp: None,
+                glide: None,
                 group,
             });
         }
@@ -1838,20 +1847,19 @@ impl DocCx<'_> {
         }
     }
 
-    /// Plays the run's picture and sound from `from` into its action on sample `on` (not before
-    /// `at`): the action was `offset` into its time on `at`, so what it has run past `from` by
-    /// then is late, counted into its length. A devamp asked while it waited follows.
-    #[allow(clippy::too_many_arguments)]
-    fn play_from(
-        &mut self,
-        cue: CueId,
-        run: RunId,
-        (at, offset): (SampleTime, SampleTime),
-        from: SampleTime,
-        on: SampleTime,
-        devamp: Option<bool>,
-        fx: &mut Effects,
-    ) {
+    /// Plays the run's picture and sound from `wait.from` into its action on sample `on` (not
+    /// before `wait.at`): the action was `wait.offset` into its time on `wait.at`, so what it has
+    /// run past `from` by then is late, counted into its length. A devamp and a rate Fade asked
+    /// while it waited follow.
+    fn play_from(&mut self, cue: CueId, run: RunId, wait: Wait, on: SampleTime, fx: &mut Effects) {
+        let Wait {
+            at,
+            offset,
+            from,
+            devamp,
+            glide,
+            ..
+        } = wait;
         let on = on.max(at);
         let late = offset.saturating_add(on - at).saturating_sub(from);
         self.play_picture(cue, run, on, from, late, true, fx);
@@ -1873,6 +1881,11 @@ impl DocCx<'_> {
             };
             self.picture_action(&devamp, fx);
         }
+        if let Some(ask) = glide
+            && self.eng.pictures.find(self.doc.id, run).is_some()
+        {
+            self.glide_picture(run, ask, true, fx);
+        }
     }
 
     /// Loads the sound of a start that waits for its picture's open, so its stream fills
@@ -1892,7 +1905,7 @@ impl DocCx<'_> {
     }
 
     fn picture_wait(&self, id: u64) -> Option<Wait> {
-        self.eng.pictures.live.get(&id).and_then(|l| l.wait)
+        self.eng.pictures.live.get(&id).and_then(|l| l.wait.clone())
     }
 
     /// A seek of a start still waiting for its picture's open: the picture is loaded again at
@@ -1949,13 +1962,19 @@ impl DocCx<'_> {
             return;
         }
         self.start_or_wait(cue, run, (at, position), position, true, fx);
-        let Some(stop) = wait.devamp else { return };
+        // What was asked while it waited goes with it: kept while it waits on, else done now.
         let waiting = (self.eng.pictures.find(doc, run))
             .and_then(|id| self.eng.pictures.live.get_mut(&id))
             .and_then(|l| l.wait.as_mut());
-        match waiting {
-            Some(w) => w.devamp = Some(stop),
-            None => self.picture_action(&Action::DevampVoice { cue, run, at, stop }, fx),
+        if let Some(w) = waiting {
+            (w.devamp, w.glide) = (wait.devamp, wait.glide);
+            return;
+        }
+        if let Some(stop) = wait.devamp {
+            self.picture_action(&Action::DevampVoice { cue, run, at, stop }, fx);
+        }
+        if let Some(ask) = wait.glide {
+            self.glide_picture(run, ask, true, fx);
         }
     }
 
@@ -1970,7 +1989,7 @@ impl DocCx<'_> {
         let limit = seconds_to_samples(OPEN_WAIT_LIMIT_S, self.eng.rate);
         let waiting: Vec<(u64, SampleTime)> = (self.eng.pictures.live.iter())
             .filter(|(_, l)| l.doc == doc)
-            .filter_map(|(id, l)| Some((*id, l.wait.filter(|w| !w.paused)?.since)))
+            .filter_map(|(id, l)| Some((*id, l.wait.as_ref().filter(|w| !w.paused)?.since)))
             .collect();
         for (id, since) in waiting {
             // Gone, or started with its sequence by another's open since the list was made.
@@ -2012,19 +2031,21 @@ impl DocCx<'_> {
             return false;
         };
         let go = l.opened || l.held_back || !opens;
-        let Some(w) = l.wait.filter(|w| !w.paused) else {
+        let Some(group) = l.wait.as_ref().filter(|w| !w.paused).map(|w| w.group) else {
             return false;
         };
-        if let Some(group) = w.group {
+        if let Some(group) = group {
             return self.start_sequence_if_open(group, fx);
         }
         if !go {
             return false;
         }
-        l.wait = None;
+        let Some(w) = l.wait.take() else {
+            return false;
+        };
         let (cue, run) = (l.cue, l.run);
         let on = w.at.max(self.now());
-        self.play_from(cue, run, (w.at, w.offset), w.from, on, w.devamp, fx);
+        self.play_from(cue, run, w, on, fx);
         true
     }
 
@@ -2086,6 +2107,7 @@ impl DocCx<'_> {
                         since: now,
                         paused: true,
                         devamp: None,
+                        glide: None,
                         group: None,
                     });
                 }
@@ -3022,9 +3044,11 @@ impl DocCx<'_> {
     /// resume, its sound with it.
     ///
     /// Its tables go to frames at 1 and its own time is turned into theirs by the glide, so a
-    /// devamp, an edit, a pause, a seek, a late sound and its length all go on from there. A
-    /// run whose picture is not up and playing a movie's plan (a still, a start waiting for its
-    /// open, a stopping picture) keeps its rate.
+    /// devamp, an edit, a pause, a seek, a late sound and its length all go on from there; one
+    /// of those before the sound has taken the glide over plans it again from where the run is
+    /// after it. A start waiting for its open keeps the latest asked and glides once it plays
+    /// (`play_from`). A run whose picture is not up and playing a movie's plan otherwise (a
+    /// still, a stopping picture) keeps its rate.
     fn glide_picture(&mut self, run: RunId, ask: RateAsk, fresh: bool, fx: &mut Effects) {
         let rate = self.eng.rate;
         let now = self.now();
@@ -3050,6 +3074,14 @@ impl DocCx<'_> {
             None => None,
         };
         if !self.doc.model.engine().runs_action(cue, run) {
+            return;
+        }
+        // A start waiting for its open glides once it plays: the latest Fade asked is the one.
+        if let Some(w) = (self.eng.pictures.live.get_mut(&id))
+            .filter(|l| l.ends.is_none())
+            .and_then(|l| l.wait.as_mut())
+        {
+            w.glide = Some(ask);
             return;
         }
         let hold =
@@ -3246,11 +3278,15 @@ impl DocCx<'_> {
     }
 
     /// Lets go of the hand-over waiting for run `run`'s sound, if it has one
-    /// ([`Self::picture_hand_back`]).
-    fn hand_back_run(&mut self, run: RunId, retry: bool, fx: &mut Effects) {
-        if let Some(id) = self.eng.pictures.find(self.doc.id, run) {
-            self.picture_hand_back(id, retry, fx);
-        }
+    /// ([`Self::picture_hand_back`]). Returns a rate glide's request, for the caller to plan
+    /// again from where the run is after what made it let go: a retry follows only a slice edit.
+    fn hand_back_run(&mut self, run: RunId, retry: bool, fx: &mut Effects) -> Option<RateAsk> {
+        let id = self.eng.pictures.find(self.doc.id, run)?;
+        let ask = (self.eng.pictures.live.get(&id))
+            .and_then(|l| l.hand_over.as_ref())
+            .and_then(|h| h.ask.clone());
+        self.picture_hand_back(id, retry && ask.is_none(), fx);
+        ask
     }
 
     /// Lets go of picture `id`'s hand-over waiting for its sound, if it has one: the sound's

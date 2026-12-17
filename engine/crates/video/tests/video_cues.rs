@@ -5061,6 +5061,147 @@ fn a_later_fade_takes_a_video_cues_rate_over_and_one_that_stops_it_ends_it() {
     assert_eq!(s.stalls(), 0);
 }
 
+/// Picture and sound move on together at `rate` over the half second from `from`: returns the
+/// place in the file they reach.
+fn gliding_at(s: &mut OfflineShow, from: u64, rate: f64, what: &str) -> f64 {
+    run_to(s, from);
+    let a = together_gliding(s, what);
+    run_to(s, from + samples(0.5));
+    let b = together_gliding(s, what);
+    let speed = (b - a) / 0.5;
+    assert!(
+        (speed - rate).abs() < 0.03,
+        "{what}: at {speed}, not {rate} ({a} s then {b} s)"
+    );
+    b
+}
+
+/// A rate Fade fired while its Video cue's file still opens (a cue not opened ahead, started by
+/// a Start cue, a hotkey or OSC away from the playhead): once the file is open, picture and
+/// sound glide to the Fade's rate together and hold it.
+#[test]
+fn a_rate_fade_of_a_video_cue_still_opening_glides_it_once_it_plays() {
+    let dir = tempfile::tempdir().unwrap();
+    let good = sound_movie!(dir.path(), "good.mov", (250, 25), "pcm:2:48000");
+    let slow = slow_to_open(dir.path(), &good);
+    let ws = workspace(vec![
+        sounding_cue(1, &slow),
+        rate_fade(2, 1, 0.5, 2.0, false),
+        rate_fade(3, 1, 0.5, 0.5, false),
+    ]);
+    let mut s = video_show_config(ws, &HAND_LIMITS, |_| {}, |c| c.prime_cues = 0);
+    s.wait_for_pictures(false);
+    s.take_outbound();
+    let at = start(&mut s, 1);
+    // A Fade to 0.5 and, in the same tick, one to 2: the later one is the rate it takes.
+    start(&mut s, 3);
+    start(&mut s, 2);
+    run_to(&mut s, at + samples(0.7));
+    assert_eq!(
+        s.control().pictures_waiting(),
+        1,
+        "still opening\n{}",
+        seen(&s)
+    );
+    expect_state(
+        &s,
+        2,
+        CueState::Idle,
+        "the Fade is done before the file opens",
+    );
+    s.control().advance_stage_media_clock(SLOW_OPEN_MS);
+    assert!(
+        s.wait_for(|c| c.pictures_waiting() == 0),
+        "the open is answered\n{}",
+        seen(&s)
+    );
+    s.wait_for_pictures(true);
+    let started = s.now();
+    // Up to 2 over the Fade's time from a lead after it plays, then held there.
+    let place = gliding_at(&mut s, started + samples(1.0), 2.0, "once open");
+    assert!(place > 2.0, "on at 2 from its start: {place} s");
+    expect_state(&s, 1, CueState::Running, "plays on");
+    assert_eq!(s.stalls(), 0);
+}
+
+/// A pause of a Video cue in the block a rate Fade's glide waits for its sound to take it over:
+/// the glide goes on from where the cue paused once it is resumed, picture and sound together,
+/// to the Fade's rate.
+#[test]
+fn a_pause_as_a_rate_fade_begins_keeps_the_glide_of_picture_and_sound() {
+    let dir = tempfile::tempdir().unwrap();
+    let movie = sound_movie!(dir.path(), "clip.mov", (250, 25), "pcm:2:48000");
+    let mut s = video_show(vec![
+        sounding_cue(1, &movie),
+        rate_fade(2, 1, 0.5, 2.0, false),
+    ]);
+    // GO on the Fade, then a pause before its glide is taken over; resumed 0.3 s later.
+    let at = start(&mut s, 1);
+    run_to(&mut s, at + samples(0.5));
+    together_gliding(&mut s, "before the Fade");
+    start(&mut s, 2);
+    s.transport(TransportAction::Pause { cue: id(1) });
+    s.run(samples(0.3));
+    expect_state(&s, 1, CueState::Paused, "paused");
+    s.transport(TransportAction::Resume { cue: id(1) });
+    let resumed = s.now();
+    let place = gliding_at(&mut s, resumed + samples(1.0), 2.0, "after the resume");
+    // From 0.5 s in: the glide moves on 0.75 s of the file, then 2 a second.
+    assert!(place > 2.5, "glided from where it paused: {place} s");
+    expect_state(&s, 1, CueState::Running, "plays on after the resume");
+    assert_eq!(s.stalls(), 0);
+}
+
+/// A seek of a Video cue in the block a rate Fade's glide waits for its sound to take it over:
+/// the glide goes on from the point, picture and sound together, to the Fade's rate.
+#[test]
+fn a_seek_as_a_rate_fade_begins_keeps_the_glide_of_picture_and_sound() {
+    let dir = tempfile::tempdir().unwrap();
+    let movie = sound_movie!(dir.path(), "clip.mov", (250, 25), "pcm:2:48000");
+    let mut s = video_show(vec![
+        sounding_cue(1, &movie),
+        rate_fade(2, 1, 0.5, 2.0, false),
+    ]);
+    // The Fade's GO and a seek to 3 s in the same block.
+    let at = start(&mut s, 1);
+    run_to(&mut s, at + samples(0.5));
+    start(&mut s, 2);
+    seek(&mut s, 1, 3.0);
+    let moved = s.now();
+    let place = gliding_at(&mut s, moved + samples(1.0), 2.0, "after the seek");
+    assert!(place > 5.0, "glided on from the point: {place} s");
+    assert_eq!(s.stalls(), 0);
+}
+
+/// A Devamp cue and a rate Fade of the same looping Video cue fired together: the cue leaves its
+/// loop at the end of the pass and picture and sound glide to the Fade's rate together.
+#[test]
+fn a_devamp_fired_with_a_rate_fade_keeps_the_glide_of_picture_and_sound() {
+    let dir = tempfile::tempdir().unwrap();
+    let movie = sound_movie!(dir.path(), "clip.mov", (250, 25), "pcm:2:48000");
+    // File 0 to 2 s for ever, then the rest once.
+    let looping = timed_sounding_cue(1, &movie, |t| {
+        t.slices = vec![openlab_core::SliceMarker {
+            time: 2.0,
+            play_count: 0.into(),
+        }];
+        t.last_slice_play_count = 1.into();
+    });
+    let mut s = video_show(vec![
+        looping,
+        rate_fade(2, 1, 0.5, 2.0, false),
+        devamp_cue(3),
+    ]);
+    let at = start(&mut s, 1);
+    run_to(&mut s, at + samples(0.5));
+    start(&mut s, 2);
+    start(&mut s, 3);
+    // The loop is left at 2 s in the file, a little before 1.5 s: read well past it.
+    let place = gliding_at(&mut s, at + samples(2.0), 2.0, "past the loop");
+    assert!(place > 3.5, "left the loop at 2: {place} s");
+    assert_eq!(s.stalls(), 0);
+}
+
 /// Flow: the re-opened movie fails again → only that cue breaks with its notice; other cues on
 /// the stage and the sound keep playing. Cue 2's movie fails at 1 s and, opened again, at the
 /// next frame drawn; cue 1, a movie with sound on the same stage, is seen and heard throughout.
