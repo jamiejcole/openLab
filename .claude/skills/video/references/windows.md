@@ -17,7 +17,9 @@ Read with the skill's platform-neutral parts: `host.rs`, `platform/paint.rs` (wh
 - A monitor's Float box and clone button are in a strip over the picture, drawn by us (a system control would take the keys). Its frame crosses the link as on macOS: the bottom left corner, up from the bottom of the main display.
 
 ## Media
-- `media.rs`: H.264 and HEVC through Media Foundation's source reader, on the graphics card's decoder with a fall back to software; every frame is copied to memory on its decode thread. Media Foundation is looked up at run time: a Windows without it (an N edition, a bare server) starts and plays everything else, and such a movie's cue is broken with that reason.
+- `media.rs`: H.264 and HEVC through Media Foundation's source reader, on the graphics card's decoder with a fall back to software; every frame is copied to memory on its decode thread.
+  - The file is opened by openLab (`stream.rs`, an `IStream` over a std file) and handed over as a stream: Media Foundation's own file opening keeps others from writing it, so a file saved over under a show would be refused.
+  - The reader's video processor has its frame rate conversion turned off (`MF_XVP_DISABLE_FRC`): it gave frames the times of an even rate, so a still tail slowed every frame. Media Foundation is looked up at run time: a Windows without it (an N edition, a bare server) starts and plays everything else, and such a movie's cue is broken with that reason.
 - HEVC needs Microsoft's extension from its store; without it the cue is broken and the reason names the codec. ProRes is refused: Windows has no decoder.
 - `mov.rs` reads a movie's index (codec, size, rate, length, edits, HAP's frames): Media Foundation hands over no samples of a codec it does not know, and starts some movies' times elsewhere than AVFoundation does.
 - Stills: the imaging component, premultiplied, turned as a photo's orientation tag says.
