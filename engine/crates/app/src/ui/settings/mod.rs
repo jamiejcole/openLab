@@ -246,8 +246,13 @@ fn show(ui: &mut Ui, view: &mut View<'_>) {
         Page::VideoOutputs => video::outputs(ui, view),
         Page::Network => network::show(ui, view),
         Page::Osc => osc::show(ui, view),
-        Page::MidiControls => midi_controls::show(ui, view),
-        Page::MidiOutputs => midi::show(ui, view),
+        // Show Mode locks MIDI controls and patches, as the Mac does.
+        Page::MidiControls => {
+            ui.add_enabled_ui(!view.doc.show_mode(), |ui| midi_controls::show(ui, view));
+        }
+        Page::MidiOutputs => {
+            ui.add_enabled_ui(!view.doc.show_mode(), |ui| midi::show(ui, view));
+        }
     }
 }
 

@@ -891,6 +891,32 @@ fn midi_msc_device_typed_then_the_msc_box_clicked_keeps_both() {
 }
 
 #[test]
+fn midi_pages_are_locked_in_show_mode() {
+    let mut s = Screen::workspace();
+    s.plug("Synth", true);
+    s.key(CTRL | Modifiers::SHIFT, Key::CloseBracket);
+    assert!(s.h.state().client.docs()[0].show_mode());
+    s.key(CTRL, Key::Comma);
+    s.click(words::PAGE_MIDI_CONTROLS);
+    s.settle();
+    let before = midi_controls(&s);
+    s.click(words::MIDI_MSC);
+    s.settle();
+    let at = s.h.get_by_role_and_label(Role::TextInput, words::MIDI_MSC_DEVICE).rect();
+    s.click_at(at.center(), NONE);
+    s.type_text("5");
+    s.key(NONE, Key::Enter);
+    s.settle();
+    assert_eq!(midi_controls(&s), before);
+    s.click(words::PAGE_MIDI_OUTPUTS);
+    s.settle();
+    let patches = midi_patches(&s);
+    s.click(words::NEW_MIDI_PATCH);
+    s.settle();
+    assert_eq!(midi_patches(&s), patches);
+}
+
+#[test]
 fn midi_capture_a_control_row() {
     let mut s = settings_after_plug(&[(KEYS, false)], words::PAGE_MIDI_CONTROLS);
     pick(&mut s, words::MIDI_CHANNEL, "Channel 3");

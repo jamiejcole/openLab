@@ -29,7 +29,6 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
     if ui.checkbox(&mut musical, words::MIDI_MUSICAL).changed() {
         midi::put(view, &controls, |c| c.musical = musical);
     }
-    let show_mode = view.doc.show_mode();
     Grid::new("midi controls")
         .num_columns(5)
         .striped(true)
@@ -40,7 +39,7 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
             }
             ui.end_row();
             for action in OscControlAction::ALL {
-                row(ui, view, &controls, action, show_mode);
+                row(ui, view, &controls, action);
                 ui.end_row();
             }
         });
@@ -108,7 +107,6 @@ fn row(
     view: &mut View<'_>,
     controls: &MidiControls,
     action: OscControlAction,
-    show_mode: bool,
 ) {
     ui.label(action.words());
     let set = controls.get(action).copied();
@@ -148,7 +146,7 @@ fn row(
         }
     }
     let capture = Button::selectable(waiting, words::CAPTURE);
-    if ui.add_enabled(!show_mode, capture).clicked() {
+    if ui.add(capture).clicked() {
         if waiting {
             midi::end(view);
         } else {
