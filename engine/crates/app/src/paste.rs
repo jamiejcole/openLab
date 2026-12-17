@@ -15,6 +15,7 @@ pub enum Category {
     Basics,
     Triggers,
     Io,
+    TimeLoops,
     Levels,
     Geometry,
     Text,
@@ -46,6 +47,8 @@ pub enum Prop {
     WallClock,
     OutputPatch,
     Stage,
+    Rate,
+    KeepPitch,
     Levels,
     VideoGeometry,
     FadeGeometry,
@@ -64,7 +67,7 @@ pub enum Prop {
 }
 
 impl Prop {
-    pub const ALL: [Self; 34] = [
+    pub const ALL: [Self; 36] = [
         Self::Name,
         Self::Notes,
         Self::PreWait,
@@ -84,6 +87,8 @@ impl Prop {
         Self::WallClock,
         Self::OutputPatch,
         Self::Stage,
+        Self::Rate,
+        Self::KeepPitch,
         Self::Levels,
         Self::VideoGeometry,
         Self::FadeGeometry,
@@ -110,6 +115,7 @@ impl Prop {
                 Category::Triggers
             }
             OutputPatch | Stage => Category::Io,
+            Rate | KeepPitch => Category::TimeLoops,
             Levels => Category::Levels,
             VideoGeometry | FadeGeometry => Category::Geometry,
             TextStyle => Category::Text,
@@ -129,7 +135,7 @@ impl Prop {
         match self.category() {
             Category::Basics | Category::Triggers => true,
             Category::Io if self == Self::Stage => picture(from) && picture(to),
-            Category::Io => sound(from) && sound(to),
+            Category::Io | Category::TimeLoops => sound(from) && sound(to),
             Category::Levels => same("fade") || sound(from) && sound(to),
             Category::Geometry if self == Self::FadeGeometry => same("fade"),
             Category::Geometry => picture(from) && picture(to),
@@ -294,6 +300,8 @@ fn edit(prop: Prop, source: &Cue, cue: &Cue) -> Option<Command> {
             set(CueProperty::Triggers { value: triggers })
         }
         Prop::OutputPatch => kind_fields(&["patch"]),
+        Prop::Rate => kind_fields(&["rate"]),
+        Prop::KeepPitch => kind_fields(&["preserve_pitch"]),
         Prop::Stage => match &source.kind {
             CueKind::Video { stage, .. } | CueKind::Text { stage, .. } => {
                 set(CueProperty::Stage { value: *stage })

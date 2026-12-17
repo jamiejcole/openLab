@@ -400,7 +400,14 @@ fn loop_pass(store: &Store, cue: &Cue, p: &ProgressItem) -> Option<(f64, f64)> {
         .map(|s| s.time)
         .filter(|t| *t > position)
         .fold(end, f64::min);
-    (to > from).then(|| ((position - from).clamp(0.0, to - from), to - from))
+    // Seconds as they pass: the file's over the rate it plays at.
+    let rate = store.play_rate(cue.id);
+    (to > from).then(|| {
+        (
+            (position - from).clamp(0.0, to - from) / rate,
+            (to - from) / rate,
+        )
+    })
 }
 
 #[allow(clippy::too_many_lines)]

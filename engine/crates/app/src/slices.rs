@@ -7,7 +7,7 @@ use std::num::NonZeroU32;
 
 use openlab_core::{
     BuiltInFadeShape, CueKind, CurvePoint, CurveShape, CurveType, FadeCurve, FadeSpec,
-    MAX_SLICE_MARKERS, PlayCount, SliceMarker,
+    MAX_PLAYBACK_RATE, MAX_SLICE_MARKERS, MIN_PLAYBACK_RATE, PlayCount, SliceMarker,
 };
 
 use crate::strings;
@@ -33,6 +33,9 @@ pub struct Timing<'a> {
     pub shape: Option<&'a mut Option<Box<BuiltInFadeShape>>>,
     /// A Video cue's last frame stays up.
     pub hold: Option<&'a mut bool>,
+    /// How fast the file plays, and whether the pitch stays at it.
+    pub rate: &'a mut f64,
+    pub keep_pitch: &'a mut bool,
 }
 
 pub fn timing(kind: &mut CueKind) -> Option<Timing<'_>> {
@@ -45,6 +48,8 @@ pub fn timing(kind: &mut CueKind) -> Option<Timing<'_>> {
             fade_shape,
             slices,
             last_slice_play_count,
+            rate,
+            preserve_pitch,
             ..
         } => Some(Timing {
             start: start_time,
@@ -55,6 +60,8 @@ pub fn timing(kind: &mut CueKind) -> Option<Timing<'_>> {
             last: last_slice_play_count,
             shape: Some(fade_shape),
             hold: None,
+            rate,
+            keep_pitch: preserve_pitch,
         }),
         CueKind::Video { timing, .. } => {
             let t = &mut **timing;
@@ -67,6 +74,8 @@ pub fn timing(kind: &mut CueKind) -> Option<Timing<'_>> {
                 last: &mut t.last_slice_play_count,
                 shape: None,
                 hold: Some(&mut t.hold_at_end),
+                rate: &mut t.rate,
+                keep_pitch: &mut t.preserve_pitch,
             })
         }
         _ => None,
@@ -84,6 +93,8 @@ pub struct Seen {
     pub last: PlayCount,
     pub shape: Option<Option<BuiltInFadeShape>>,
     pub hold: Option<bool>,
+    pub rate: f64,
+    pub keep_pitch: bool,
 }
 
 pub fn seen(kind: &CueKind) -> Option<Seen> {
@@ -98,6 +109,8 @@ pub fn seen(kind: &CueKind) -> Option<Seen> {
         last: *t.last,
         shape: t.shape.map(|s| s.as_deref().cloned()),
         hold: t.hold.map(|h| *h),
+        rate: *t.rate,
+        keep_pitch: *t.keep_pitch,
     })
 }
 
@@ -134,6 +147,9 @@ pub enum Change {
     /// The fades kept to the trims, or to the file's start and end.
     FadeLock(bool),
     Hold(bool),
+    /// How fast the file plays (already within the limits).
+    Rate(f64),
+    KeepPitch(bool),
 }
 
 /// A shape of its own for an Audio cue's fades: straight, kept to the trims.
@@ -167,6 +183,8 @@ pub fn apply(change: &Change, kind: &mut CueKind) {
         Change::Start(at) => *t.start = *at,
         Change::End(at) => *t.end = *at,
         Change::PlayCount(n) => *t.last = *n,
+        Change::Rate(rate) => *t.rate = *rate,
+        Change::KeepPitch(on) => *t.keep_pitch = *on,
         Change::Hold(on) => {
             if let Some(hold) = t.hold {
                 *hold = *on;
@@ -374,6 +392,27 @@ pub fn play_count(text: &str) -> Result<PlayCount, &'static str> {
 
 pub fn round_ms(seconds: f64) -> f64 {
     (seconds * 1000.0).round() / 1000.0
+}
+
+/// The rate a typed text stands for, held within the limits and kept to thousandths: a plain
+/// decimal number above 0. Anything else is no rate.
+pub fn parse_rate(text: &str) -> Result<f64, &'static str> {
+    let t = text.trim().replace(',', ".");
+    let plain = !t.is_empty()
+        && t != "."
+        && t.matches('.').count() <= 1
+        && t.chars().all(|c| c == '.' || c.is_ascii_digit());
+    let value: f64 = t.parse().ok().filter(|_| plain).ok_or(strings::BAD_RATE)?;
+    if !value.is_finite() || value <= 0.0 {
+        return Err(strings::BAD_RATE);
+    }
+    Ok(((value * 1000.0).round() / 1000.0).clamp(MIN_PLAYBACK_RATE, MAX_PLAYBACK_RATE))
+}
+
+/// A rate as a field shows it: up to three decimals, no trailing zeros.
+pub fn rate_text(rate: f64) -> String {
+    let text = format!("{rate:.3}");
+    text.trim_end_matches('0').trim_end_matches('.').to_owned()
 }
 
 #[cfg(test)]
