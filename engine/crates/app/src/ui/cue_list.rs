@@ -292,6 +292,21 @@ fn draw_header(ui: &mut Ui, view: &mut View<'_>, rect: Rect) {
     );
 }
 
+/// Whether an output override holds back what the cue sends.
+pub fn held_back(store: &Store, cue: &Cue) -> bool {
+    let Some(status) = store.status.as_ref() else {
+        return false;
+    };
+    match &cue.kind {
+        CueKind::Network { .. } => status.network_output_disabled,
+        CueKind::Timecode { .. } => status.timecode_output_disabled,
+        CueKind::Midi { message, .. } => {
+            status.midi_overrides.output_disabled(message.message_type)
+        }
+        _ => false,
+    }
+}
+
 /// How a cue's state is drawn and said.
 pub fn state_mark(state: WireCueState, look: &Look) -> Option<(Icon, Color32)> {
     Some(match state {
@@ -423,7 +438,8 @@ fn draw_row(
     let name = cues::name(store, cue);
 
     let title = cues::title(store, cue);
-    let said = strings::row(&title, run.state, playhead);
+    let held_back = held_back(store, cue);
+    let said = strings::row(&title, run.state, playhead, held_back);
     response.widget_info(|| WidgetInfo::selected(Role::ListItem, true, selected, said.as_str()));
 
     // Background: the cue's colour over the stripe, the selection over both.
@@ -528,6 +544,15 @@ fn draw_row(
         icons::draw(&painter, small, Icon::Flag, look.orange);
     }
 
+    if held_back {
+        // A red dot on the corner of the type's icon: the cue runs and sends nothing.
+        painter.circle_filled(
+            pos2(columns.status.0 + 59.0, rect.bottom() - 6.0),
+            3.5,
+            look.red,
+        );
+    }
+
     let big = FontId::proportional(13.5);
     let cell = |column: (f32, f32)| {
         Rect::from_x_y_ranges((column.0 + 4.0)..=(column.1 - 4.0), rect.y_range())
@@ -626,7 +651,8 @@ fn draw_row(
     if let Some(p) = response.hover_pos()
         && p.x < columns.status.1
         && view.win.drag.is_none()
-        && let Some(detail) = state_detail(store, cue.id)
+        && let Some(detail) =
+            state_detail(store, cue.id).or(held_back.then(|| strings::HELD_BACK.to_owned()))
     {
         response.clone().on_hover_text_at_pointer(detail);
     }

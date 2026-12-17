@@ -44,6 +44,7 @@ fn name_at<'s>(store: &'s Store, cue: &'s Cue, depth: u8) -> Cow<'s, str> {
             return strings::wait_name(&times::running(*duration)).into();
         }
         CueKind::Network { address, .. } => return address.as_str().into(),
+        CueKind::Midi { message, .. } => return strings::midi_cue_name(message).into(),
         _ => {}
     }
     let target = cue.kind.cue_target().and_then(|id| store.cue(id));
@@ -107,6 +108,8 @@ pub fn duration(cue: &Cue, media: Option<&CueMediaDuration>) -> Option<f64> {
     match &cue.kind {
         CueKind::Fade { duration, .. } | CueKind::Wait { duration } => Some(*duration),
         CueKind::Network { send, .. } => Some(send.duration),
+        // A message sent once has no length; a fade has its own.
+        CueKind::Midi { message, .. } => fades(message).then_some(message.duration),
         // One pass, for a cue that loops until it is devamped.
         CueKind::Audio { .. } => media.and_then(|m| m.duration.or(m.trimmed)),
         CueKind::Video { duration, .. } => {
@@ -126,6 +129,13 @@ pub fn duration(cue: &Cue, media: Option<&CueMediaDuration>) -> Option<f64> {
     }
 }
 
+/// Whether a MIDI cue fades a value over a duration.
+fn fades(message: &openlab_core::MidiCue) -> bool {
+    message.message_type == openlab_core::MidiMessageType::Voice
+        && message.command.fades()
+        && message.fade
+}
+
 fn is_movie(media: Option<&CueMediaDuration>) -> bool {
     matches!(
         media.and_then(|m| m.picture.as_ref()),
@@ -135,7 +145,8 @@ fn is_movie(media: Option<&CueMediaDuration>) -> bool {
 
 /// Whether the cue's length is the operator's to type.
 pub fn duration_is_typed(cue: &Cue, media: Option<&CueMediaDuration>) -> bool {
-    match cue.kind {
+    match &cue.kind {
+        CueKind::Midi { message, .. } => fades(message),
         CueKind::Wait { .. }
         | CueKind::Fade { .. }
         | CueKind::Network { .. }
@@ -282,6 +293,12 @@ fn new_kind(kind: &str, workspace: &Workspace, network: Option<NetworkPatchId>) 
             args: Vec::new(),
             send: Default::default(),
         },
+        "midi" => CueKind::Midi {
+            // A note on to the first MIDI patch; with none the cue shows broken until one is
+            // chosen.
+            patch: workspace.midi_patches.first().map(|p| p.id),
+            message: Box::default(),
+        },
         _ => return None,
     })
 }
@@ -345,6 +362,11 @@ fn mend(kind: &mut CueKind, workspace: &Workspace, network: Option<NetworkPatchI
             }
         }
         CueKind::Text { stage, .. } if stage_gone(stage) => *stage = first_stage,
+        CueKind::Midi { patch, .. }
+            if patch.is_some_and(|p| !workspace.midi_patches.iter().any(|m| m.id == p)) =>
+        {
+            *patch = workspace.midi_patches.first().map(|p| p.id);
+        }
         CueKind::Network { destination, .. }
             if !workspace
                 .network_patches

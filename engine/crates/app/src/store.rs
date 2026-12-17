@@ -13,7 +13,8 @@ use openlab_core::protocol::{
     WireWait, WireWarning,
 };
 use openlab_core::{
-    Cue, CueContainer, CueId, CueIndex, CueKind, CueList, CueListId, PatchId, Workspace,
+    Cue, CueContainer, CueId, CueIndex, CueKind, CueList, CueListId, PatchId, VoiceMessage,
+    Workspace,
 };
 
 /// Warnings kept for the window; older ones are in the show log.
@@ -100,8 +101,19 @@ pub struct Store {
     pub copied: Option<MediaCopyReport>,
     /// The address a `set_osc_capture` wait took, for the settings page to take.
     pub osc_captured: Option<String>,
+    /// The MIDI devices this machine lists, as the engine last said (`None` until it has).
+    pub midi_devices: Option<MidiDevices>,
+    /// The voice message a `set_midi_capture` wait took, for the window to take.
+    pub midi_captured: Option<VoiceMessage>,
     pub routes: Vec<RouteEntry>,
     pub stages: Vec<StageEntry>,
+}
+
+/// The MIDI input and output devices by name.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct MidiDevices {
+    pub inputs: Vec<String>,
+    pub outputs: Vec<String>,
 }
 
 /// Whether the cue has a run the engine reports progress for.
@@ -154,6 +166,8 @@ impl Store {
             copying: Copying::default(),
             copied: None,
             osc_captured: None,
+            midi_devices: None,
+            midi_captured: None,
             routes: Vec::new(),
             stages: Vec::new(),
         };
@@ -205,6 +219,8 @@ impl Store {
         new.copying = std::mem::take(&mut self.copying);
         new.copied = self.copied.take();
         new.osc_captured = self.osc_captured.take();
+        new.midi_devices = self.midi_devices.take();
+        new.midi_captured = self.midi_captured.take();
         new.routes = std::mem::take(&mut self.routes);
         new.stages = std::mem::take(&mut self.stages);
         *self = new;
@@ -356,10 +372,9 @@ impl Store {
                 self.copied = Some(*report);
             }
             ServerMessage::OscCaptured { address } => self.osc_captured = Some(address),
-            // The window has no MIDI screens yet, so a captured message and the device list have
-            // nothing to show.
-            ServerMessage::MidiCaptured { .. } | ServerMessage::MidiDevices { .. } => {
-                return Applied::Ignored;
+            ServerMessage::MidiCaptured { message } => self.midi_captured = Some(message),
+            ServerMessage::MidiDevices { inputs, outputs } => {
+                self.midi_devices = Some(MidiDevices { inputs, outputs });
             }
             // The client's own.
             ServerMessage::Log { .. }

@@ -10,6 +10,8 @@
 mod audio;
 mod general;
 mod keys;
+mod midi;
+mod midi_controls;
 mod network;
 mod osc;
 mod osc_controls;
@@ -45,19 +47,23 @@ pub enum Page {
     VideoOutputs,
     Network,
     Osc,
+    MidiControls,
+    MidiOutputs,
 }
 
 impl Page {
-    pub const ALL: [Self; 9] = [
+    pub const ALL: [Self; 11] = [
         Self::General,
         Self::Keys,
         Self::OscControls,
+        Self::MidiControls,
         Self::Templates,
         Self::Audio,
         Self::Video,
         Self::VideoOutputs,
         Self::Network,
         Self::Osc,
+        Self::MidiOutputs,
     ];
 
     pub fn name(self) -> &'static str {
@@ -71,6 +77,8 @@ impl Page {
             Self::VideoOutputs => words::PAGE_VIDEO_OUTPUTS,
             Self::Network => words::PAGE_NETWORK,
             Self::Osc => words::PAGE_OSC,
+            Self::MidiControls => words::PAGE_MIDI_CONTROLS,
+            Self::MidiOutputs => words::PAGE_MIDI_OUTPUTS,
         }
     }
 
@@ -83,6 +91,7 @@ impl Page {
             Self::Audio => Some(words::GROUP_AUDIO),
             Self::Video => Some(words::GROUP_VIDEO),
             Self::Network => Some(words::GROUP_NETWORK),
+            Self::MidiOutputs => Some(words::GROUP_MIDI),
             _ => None,
         }
     }
@@ -147,6 +156,11 @@ impl State {
     pub fn cancel(&mut self) {
         self.draft = None;
         self.capture = None;
+    }
+
+    /// Says something at the top of the page, as a refusal is said.
+    pub fn say(&mut self, text: String) {
+        self.problem = Some(text);
     }
 
     /// Whether text is being typed in one of its fields.
@@ -232,6 +246,8 @@ fn show(ui: &mut Ui, view: &mut View<'_>) {
         Page::VideoOutputs => video::outputs(ui, view),
         Page::Network => network::show(ui, view),
         Page::Osc => osc::show(ui, view),
+        Page::MidiControls => midi_controls::show(ui, view),
+        Page::MidiOutputs => midi::show(ui, view),
     }
 }
 

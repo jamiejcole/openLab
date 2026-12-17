@@ -329,6 +329,19 @@ fn draw_kind(pen: &Pen, kind: &str) {
                 pen.dot(x, y, 0.13);
             }
         }
+        "midi" => {
+            // A five-pin DIN socket seen from the front.
+            pen.circle(0.5, 0.5, 0.4);
+            for (x, y) in [
+                (0.22, 0.52),
+                (0.3, 0.3),
+                (0.5, 0.22),
+                (0.7, 0.3),
+                (0.78, 0.52),
+            ] {
+                pen.dot(x, y, 0.06);
+            }
+        }
         _ => pen.frame(0.14, 0.14, 0.86, 0.86),
     }
 }

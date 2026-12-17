@@ -47,6 +47,8 @@ pub enum Do {
     Pick(super::files::Wanted, PathThen),
     /// Starts or ends a wait for the next OSC message's address.
     OscCapture(bool),
+    /// Starts or ends a wait for the next MIDI voice message.
+    MidiCapture(bool),
     /// Selects the next (`Some(true)`) or previous found cue, or (`None`) every found cue.
     Find(Option<bool>),
     /// Puts a question to the operator. Not in Show Mode, unless the operator asked for it there.
@@ -108,6 +110,10 @@ pub struct Window {
     pub settings_page: settings::Page,
     /// The settings window's pages and the little windows of its tools.
     pub settings: settings::State,
+    /// The wait for a MIDI message that is going on, for a trigger or a control row.
+    pub midi_wait: Option<super::midi::Waiting>,
+    /// The MIDI devices were asked for.
+    pub midi_asked: bool,
     pub find: super::find::State,
     /// A list to show as soon as the engine has made it.
     pub show_list_when_made: Option<CueListId>,
@@ -158,6 +164,8 @@ impl Window {
             settings_open: false,
             settings_page: settings::Page::default(),
             settings: settings::State::default(),
+            midi_wait: None,
+            midi_asked: false,
             find: super::find::State::default(),
             show_list_when_made: None,
             select_when_made: Vec::new(),
@@ -430,6 +438,7 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, alarm: Option<&alarm::Shown>) {
     super::missing_files::window(ui.ctx(), view);
     super::show_tools::windows(ui.ctx(), view);
     inspector::settle(ui.ctx(), view);
+    super::midi::frame(view);
     if view.win.flash_until > view.now {
         ui.ctx().request_repaint_after(Duration::from_millis(60));
     }

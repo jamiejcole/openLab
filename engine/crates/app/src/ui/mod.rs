@@ -20,6 +20,7 @@ mod log;
 mod masthead;
 mod matrix;
 mod menus;
+mod midi;
 mod missing_files;
 mod open;
 mod perform;

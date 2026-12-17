@@ -45,6 +45,12 @@ impl App {
                     }
                     self.client.tell(key, Request::SetOscCapture { on });
                 }
+                Do::MidiCapture(on) => {
+                    if let Some(doc) = self.client.doc_mut(key) {
+                        doc.store.midi_captured = None;
+                    }
+                    self.client.tell(key, Request::SetMidiCapture { on });
+                }
                 Do::Files(files) => self.files(key, &files),
                 Do::Question(question) => self.questions.push_back((Some(key), question)),
                 Do::DismissAlarm => self.alarm = None,
@@ -62,7 +68,9 @@ impl App {
         match press {
             Press::Act(Action::Panic) => {
                 let mut osc_capture = false;
+                let mut midi_capture = false;
                 if let Some(window) = self.window_mut(key) {
+                    midi_capture = window.midi_wait.take().is_some();
                     window.editing = None;
                     window.drag = None;
                     window.inspector.cancel_typing();
@@ -73,6 +81,9 @@ impl App {
                 self.client.panic();
                 if osc_capture {
                     self.client.tell(key, Request::SetOscCapture { on: false });
+                }
+                if midi_capture {
+                    self.client.tell(key, Request::SetMidiCapture { on: false });
                 }
             }
             Press::Act(action) => self.act(ctx, Some(key), action),

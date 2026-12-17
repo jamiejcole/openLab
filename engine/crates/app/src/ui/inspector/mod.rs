@@ -12,6 +12,7 @@ mod fade_geometry;
 mod geometry;
 mod io;
 mod levels;
+mod midi;
 mod network;
 mod text;
 mod time_loops;
@@ -47,6 +48,7 @@ pub enum Tab {
     NewTarget,
     Devamp,
     Network,
+    Midi,
     Timecode,
     Levels,
     Trim,
@@ -172,6 +174,7 @@ pub fn tabs(store: &Store, chosen: Chosen<'_>) -> Vec<Tab> {
         CueKind::Target { .. } => tabs.push(Tab::NewTarget),
         CueKind::Devamp { .. } => tabs.push(Tab::Devamp),
         CueKind::Network { .. } => tabs.push(Tab::Network),
+        CueKind::Midi { .. } => tabs.push(Tab::Midi),
         // Several keep their own times and channels.
         CueKind::Timecode { .. } if !chosen.many() => tabs.push(Tab::Timecode),
         _ => {}
@@ -216,6 +219,11 @@ pub struct State {
 }
 
 impl State {
+    /// Whether the Triggers tab is the one shown.
+    pub fn on_triggers(&self) -> bool {
+        self.tab == Tab::Triggers
+    }
+
     /// Esc: what was typed is thrown away.
     pub fn cancel_typing(&mut self) {
         self.draft = None;
@@ -557,6 +565,7 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>) {
             Tab::NewTarget => controls::new_target_tab(ui, view, chosen),
             Tab::Devamp => controls::devamp(ui, view, chosen),
             Tab::Network => network::show(ui, view, chosen),
+            Tab::Midi => midi::show(ui, view, chosen),
             Tab::Timecode => timecode::show(ui, view, chosen),
             Tab::Levels
             | Tab::Trim

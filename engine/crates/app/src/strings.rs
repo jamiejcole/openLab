@@ -65,6 +65,7 @@ pub fn kind(kind: &str) -> &'static str {
         "arm" => "Arm",
         "disarm" => "Disarm",
         "network" => "Network",
+        "midi" => "MIDI",
         _ => "Cue",
     }
 }
@@ -172,7 +173,7 @@ pub const BROKEN_INSIDE: &str = "A cue in this group has a problem.";
 pub const EDIT_CUES: &str = "Set";
 
 /// A list row for a screen reader.
-pub fn row(title: &str, state: WireCueState, playhead: bool) -> String {
+pub fn row(title: &str, state: WireCueState, playhead: bool, held_back: bool) -> String {
     let mut out = title.to_owned();
     if state != WireCueState::Idle {
         out.push_str(", ");
@@ -181,8 +182,16 @@ pub fn row(title: &str, state: WireCueState, playhead: bool) -> String {
     if playhead {
         out.push_str(", standing by");
     }
+    if held_back {
+        out.push_str(", output switched off");
+    }
     out
 }
+
+pub const HELD_BACK: &str =
+    "Its output is switched off in Output Overrides: it runs and sends nothing.";
+pub const FOOTER_OUTPUT_OVERRIDE: &str = "Output override on";
+pub const FOOTER_INPUT_OVERRIDE: &str = "MIDI input override on";
 
 pub fn state(state: WireCueState) -> &'static str {
     match state {
@@ -982,7 +991,7 @@ pub fn tab(tab: Tab) -> &'static str {
         Tab::Geometry => GEOMETRY,
         Tab::Text => TEXT_TAB,
         Tab::FadeGeometry => GEOMETRY,
-        Tab::Devamp | Tab::Network | Tab::Timecode => "Settings",
+        Tab::Devamp | Tab::Network | Tab::Timecode | Tab::Midi => "Settings",
     }
 }
 
@@ -1466,4 +1475,144 @@ pub fn find_of(at: usize, of: usize) -> String {
 
 pub fn find_found(count: usize) -> String {
     format!("{count} found")
+}
+
+// The MIDI cue and the MIDI trigger
+pub const MIDI_PATCH: &str = "Patch";
+pub const MIDI_NO_PATCH: &str = "No patch";
+pub const MIDI_EDIT_PATCHES: &str = "Edit MIDI Patches\u{2026}";
+pub const MIDI_NEW_PATCH: &str = "Add Patch for Device";
+pub const MIDI_MESSAGE: &str = "Message";
+pub const MIDI_COMMAND: &str = "Command";
+pub const MIDI_CHANNEL: &str = "Channel";
+pub const MIDI_BYTE_1: &str = "First byte";
+pub const MIDI_BYTE_2: &str = "Second byte";
+pub const MIDI_FADE: &str = "Fade over the duration";
+pub const MIDI_FADE_TIME: &str = "Fade duration";
+pub const MIDI_BEND: &str = "Bend value";
+pub const MIDI_NO_OUTPUTS: &str = "No MIDI outputs";
+pub const MIDI_REFUSED_CHANNEL: &str = "Type a whole number from 1 to 16.";
+pub const MIDI_REFUSED_DATA: &str = "Type a whole number from 0 to 127.";
+pub const MIDI_REFUSED_BEND: &str = "Type a whole number from 0 to 16383.";
+pub const MIDI_REFUSED_DEVICE: &str = "Type a whole number from 0 to 127.";
+pub const MIDI_FADE_TO: &str = "to";
+pub const MIDI_FORMAT: &str = "Format";
+pub const MIDI_DEVICE: &str = "Device";
+pub const MIDI_Q_NUMBER: &str = "Cue number";
+pub const MIDI_Q_LIST: &str = "list";
+pub const MIDI_Q_PATH: &str = "path";
+pub const MIDI_SYSEX: &str = "SysEx message";
+pub const MIDI_SYSEX_HINT: &str = "For example: 43 10 3E 0D";
+pub const MIDI_SYSEX_NOTE: &str =
+    "Hex bytes, spaces between them optional. Leave out F0 and F7: they are added.";
+pub const MIDI_SEND: &str = "Send Now";
+pub const MIDI_REFUSED: &str = "The MIDI cue was not changed";
+pub const MIDI_TRIGGER: &str = "MIDI";
+pub const MIDI_TRIGGER_ON: &str = "Start this cue by a MIDI message";
+pub const MIDI_TRIGGER_MESSAGE: &str = "MIDI trigger message";
+pub const MIDI_TRIGGER_BYTE_1: &str = "MIDI trigger first byte";
+pub const MIDI_TRIGGER_BYTE_2: &str = "MIDI trigger second byte";
+pub const MIDI_TRIGGER_CHANNEL: &str = "MIDI trigger channel";
+pub const MIDI_CAPTURE: &str = "Capture";
+pub const MIDI_WAITING: &str = "Waiting\u{2026}";
+pub const MIDI_ANY: &str = "any";
+pub const MIDI_ANY_CHANNEL: &str = "Any channel";
+pub const MIDI_BYTE_REFUSED: &str =
+    "Type a number from 0 to 127, the same after > or <, or leave it empty for any.";
+pub const MIDI_TRIGGER_UNUSABLE: &str =
+    "That message cannot start a cue: send a note, controller, program or pressure message.";
+pub const MIDI_MSC_FIELD_LONG: &str =
+    "An MSC cue number, list or path holds at most 32 characters.";
+pub const MIDI_MSC_FIELD_CHARACTERS: &str =
+    "An MSC cue number, list or path holds only plain letters, digits and signs.";
+
+pub fn midi_workspace_channel(channel: Option<u8>) -> String {
+    match channel {
+        Some(n) => format!("Workspace's channel ({n})"),
+        None => "Workspace's channel (any)".to_owned(),
+    }
+}
+
+pub fn midi_command(command: openlab_core::MidiCommand) -> &'static str {
+    use openlab_core::MidiCommand as C;
+    match command {
+        C::NoteOn => "Note on",
+        C::NoteOff => "Note off",
+        C::ProgramChange => "Program change",
+        C::ControlChange => "Control change",
+        C::KeyPressure => "Key pressure",
+        C::ChannelPressure => "Channel pressure",
+        C::PitchBend => "Pitch bend",
+    }
+}
+
+/// What the first byte of a voice command is called.
+pub fn midi_byte_1(command: openlab_core::MidiCommand) -> &'static str {
+    use openlab_core::MidiCommand as C;
+    match command {
+        C::NoteOn | C::NoteOff | C::KeyPressure => "Note",
+        C::ControlChange => "Controller",
+        C::ProgramChange => "Program",
+        C::ChannelPressure => "Pressure",
+        C::PitchBend => "Bend",
+    }
+}
+
+/// What the second byte is called, for a command that has one.
+pub fn midi_byte_2(command: openlab_core::MidiCommand) -> Option<&'static str> {
+    use openlab_core::MidiCommand as C;
+    match command {
+        C::NoteOn | C::NoteOff => Some("Velocity"),
+        C::ControlChange => Some("Value"),
+        C::KeyPressure => Some("Pressure"),
+        C::ProgramChange | C::ChannelPressure | C::PitchBend => None,
+    }
+}
+
+pub fn midi_message_type(kind: openlab_core::MidiMessageType) -> &'static str {
+    match kind {
+        openlab_core::MidiMessageType::Voice => "Voice message",
+        openlab_core::MidiMessageType::Msc => "Show Control (MSC)",
+        openlab_core::MidiMessageType::Sysex => "System exclusive (SysEx)",
+    }
+}
+
+pub fn midi_msc_format(format: u8) -> String {
+    match format {
+        0x01 => "Lighting".to_owned(),
+        0x10 => "Sound".to_owned(),
+        0x20 => "Machinery".to_owned(),
+        0x30 => "Video".to_owned(),
+        0x40 => "Projection".to_owned(),
+        0x50 => "Process control".to_owned(),
+        0x60 => "Pyrotechnics".to_owned(),
+        0x7F => "All types".to_owned(),
+        other => format!("Format {other}"),
+    }
+}
+
+pub fn midi_msc_command(command: openlab_core::MscCommand) -> &'static str {
+    use openlab_core::MscCommand as C;
+    match command {
+        C::Go => "GO",
+        C::Stop => "STOP",
+        C::Resume => "RESUME",
+        C::Load => "LOAD",
+        C::AllOff => "ALL_OFF",
+        C::Reset => "RESET",
+        C::StandbyPlus => "STANDBY+",
+        C::StandbyMinus => "STANDBY-",
+        C::SequencePlus => "SEQUENCE+",
+        C::SequenceMinus => "SEQUENCE-",
+    }
+}
+
+/// What a MIDI cue is named when it has no name of its own.
+pub fn midi_cue_name(message: &openlab_core::MidiCue) -> String {
+    use openlab_core::MidiMessageType as T;
+    match message.message_type {
+        T::Voice => format!("MIDI {}", midi_command(message.command).to_lowercase()),
+        T::Msc => format!("MSC {}", midi_msc_command(message.msc_command)),
+        T::Sysex => "MIDI SysEx".to_owned(),
+    }
 }

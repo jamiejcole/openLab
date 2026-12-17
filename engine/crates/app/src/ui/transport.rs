@@ -61,7 +61,9 @@ pub fn messages(
 
 fn preview(store: &Store, id: CueId, selected: &[CueId]) -> Option<TransportAction> {
     match store.cue(id)?.kind {
-        CueKind::Network { .. } => Some(TransportAction::Preview { cue: id }),
+        CueKind::Network { .. } | CueKind::Midi { .. } => {
+            Some(TransportAction::Preview { cue: id })
+        }
         // Run on its target now, the playhead left where it is.
         CueKind::Fade { .. } => Some(TransportAction::Start { cue: id }),
         CueKind::Audio { .. } | CueKind::Video { .. } | CueKind::Group { .. } => {

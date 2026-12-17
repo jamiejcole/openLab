@@ -155,8 +155,8 @@ const DIGITS: [Key; 10] = [
 /// The order cue types are offered in: the workspace's own, what it leaves out after it.
 pub fn toolbox(order: &[String]) -> Vec<&'static str> {
     let all = [
-        "group", "audio", "video", "text", "fade", "network", "timecode", "start", "stop", "pause",
-        "load", "reset", "devamp", "go_to", "target", "arm", "disarm", "wait", "memo",
+        "group", "audio", "video", "text", "fade", "network", "midi", "timecode", "start", "stop",
+        "pause", "load", "reset", "devamp", "go_to", "target", "arm", "disarm", "wait", "memo",
     ];
     let mut out: Vec<&'static str> = Vec::with_capacity(all.len());
     for name in order {
