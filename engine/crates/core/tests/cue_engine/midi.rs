@@ -122,7 +122,7 @@ fn an_unset_patch_or_a_bad_sysex_breaks_the_cue() {
     let mut rig = midi_rig(vec![midi(1, Some(1), sysex)], 0);
     assert_eq!(
         rig.problems(1),
-        vec![CueProblem::MidiSysExInvalid {
+        vec![CueProblem::MidiSysexInvalid {
             problem: SysExProblem::OddDigits
         }]
     );

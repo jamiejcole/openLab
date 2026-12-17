@@ -89,7 +89,7 @@ Modifiers: `shift`, `control`, `option` (alt), `command`; `function`, `numericPa
 | `secondTriggerOnRelease` | same | groups-triggers T3 |
 | `duckOthers`, `duckLevel` (linear), `duckTime` | `duck_others` (dB) | groups-triggers D1 (−8 dB), D2 (+6 dB) |
 | `fadeAndStopOthers` (false when off; 1 peers, 2 list or cart, 3 all), `fadeAndStopOthersTime` | `fade_and_stop_others` | groups-triggers F1-F3 |
-| `useMIDITrigger`, `useTimecode` | dropped | |
+| `useMIDITrigger`, `useTimecode` | dropped (openLab has cue MIDI triggers; carrying QLab's is not built) | |
 | `midiTrigger`, `timecode`, `showAsTimecode`, `color` (NSColor), `buildNumber` | not read | |
 
 ## Cue kinds
@@ -114,7 +114,7 @@ Modifiers: `shift`, `control`, `option` (alt), `command`; `function`, `numericPa
 | `OSCCue` with no OSC text, or on a non-OSC patch | unsupported, `network_message` | assumed |
 | `OSCCue` `allParameterValues` `com.figure53.oscmessage` `f53.custom.fadeEnabled` | dropped (parameter fades) | |
 | `OSCCue` `duration`, `fadeType` 0 / 1 / 2, `fps`, `startValue`, `endValue`, `fadingFloats`, `fade` `shapes` `upShape` | Network `duration`, `fade_type` none / 1D / 2D, `fps`, `fade_from`, `fade_to`, `number_type`, `fade_curve` (Linear or Custom; another shape: straight, noted). A 2D fade keeps its X values; its path is noted as not kept. A fade whose message lacks its token becomes a resend, noted. Ranges are clamped, noted (Q1493) | synthetic archive tests |
-| `LightCue`, `MIDICue`, `MIDIFileCue`, `TimecodeCue`, `ScriptCue`, `CameraCue`, `MicCue`, `TitlesCue` (Text), any other class | unsupported, `cue_type` | cue-types 20-27, 30 |
+| `LightCue`, `MIDICue` (openLab has MIDI cues; converting QLab's is not built), `MIDIFileCue`, `TimecodeCue`, `ScriptCue`, `CameraCue`, `MicCue`, `TitlesCue` (Text), any other class | unsupported, `cue_type` | cue-types 20-27, 30 |
 
 ## Audio cue
 | QLab | openLab | Fixture |

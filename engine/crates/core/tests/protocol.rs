@@ -3839,7 +3839,7 @@ fn engine_problem_idx(p: &CueProblem) -> usize {
         CueProblem::MidiPatchUnset => 28,
         CueProblem::MidiPatchMissing { .. } => 29,
         CueProblem::MidiDeviceMissing { .. } => 30,
-        CueProblem::MidiSysExInvalid { .. } => 31,
+        CueProblem::MidiSysexInvalid { .. } => 31,
     }
 }
 
@@ -3876,7 +3876,7 @@ fn wire_problem_idx(p: &WireProblem) -> usize {
         WireProblem::MidiPatchUnset => 28,
         WireProblem::MidiPatchMissing { .. } => 29,
         WireProblem::MidiDeviceMissing { .. } => 30,
-        WireProblem::MidiSysExInvalid { .. } => 31,
+        WireProblem::MidiSysexInvalid { .. } => 31,
     }
 }
 
@@ -4199,10 +4199,10 @@ fn problem_table() -> Vec<(CueProblem, WireProblem)> {
             },
         ),
         (
-            CueProblem::MidiSysExInvalid {
+            CueProblem::MidiSysexInvalid {
                 problem: openlab_core::SysExProblem::OddDigits,
             },
-            WireProblem::MidiSysExInvalid {
+            WireProblem::MidiSysexInvalid {
                 problem: openlab_core::SysExProblem::OddDigits,
             },
         ),

@@ -187,7 +187,7 @@ pub enum WireProblem {
         device: Option<String>,
     },
     /// A MIDI cue's SysEx message cannot be sent.
-    MidiSysExInvalid {
+    MidiSysexInvalid {
         problem: crate::midi::SysExProblem,
     },
     SlicesUnplayable {
@@ -285,7 +285,7 @@ impl From<&CueProblem> for WireProblem {
                 patch: *patch,
                 device: device.clone(),
             },
-            CueProblem::MidiSysExInvalid { problem } => Self::MidiSysExInvalid { problem: *problem },
+            CueProblem::MidiSysexInvalid { problem } => Self::MidiSysexInvalid { problem: *problem },
             CueProblem::SlicesUnplayable { reason } => Self::SlicesUnplayable {
                 reason: reason.clone(),
             },

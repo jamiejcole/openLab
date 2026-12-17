@@ -472,7 +472,7 @@ pub enum CueProblem {
         device: Option<String>,
     },
     /// A MIDI cue's SysEx message cannot be sent (manual p. 375).
-    MidiSysExInvalid {
+    MidiSysexInvalid {
         problem: crate::midi::SysExProblem,
     },
     /// An Audio cue's trims, slice markers and play counts cannot be played with its file (a
@@ -597,7 +597,7 @@ impl fmt::Display for CueProblem {
                 patch,
                 device: None,
             } => write!(f, "MIDI patch {patch} has no MIDI device chosen"),
-            Self::MidiSysExInvalid { problem } => write!(f, "{problem}"),
+            Self::MidiSysexInvalid { problem } => write!(f, "{problem}"),
             Self::SlicesUnplayable { reason } => {
                 write!(f, "its slices cannot be played: {reason}")
             }

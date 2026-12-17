@@ -7,7 +7,7 @@
       "cue": "00000000-0000-0000-0000-000000000001",
       "problems": [
         {
-          "type": "midi_sys_ex_invalid",
+          "type": "midi_sysex_invalid",
           "problem": "odd_digits"
         }
       ]

@@ -54,11 +54,12 @@ engine process
 | Network (tokio) | WebSocket sessions, OSC sockets | Async; forwards to the control inbox |
 | Writer | log file, atomic saves | Yes |
 | Helpers: media probe pool, media watch (`openlab-watch`), device open/list threads, document worker, net send (one per Network-cue destination), net look-up | blocking work of one kind | Yes |
+| MIDI (`openlab-midi`) and midir's input callbacks | MIDI device lists, open inputs and outputs, sends; callbacks only parse and queue (skill `midi`) | Yes |
 - Every helper answers through the control inbox. A control-side watchdog abandons a stalled watch worker.
 - One document read runs at a time engine-wide; a second is `command_refused`.
 - The document worker builds an opened doc off-thread as `DocParts` (its catalog's entries and probe jobs included), so installing it on control is an insert plus the probe jobs' sends, within one audio block. A closed doc is dropped off the control thread; what the media watch shares for it is let go over the next few wakes.
 - Saves: control only clones the workspace and polls; the writer thread writes.
-- The control loop ticks every doc and wakes on an inbox message, the earliest `wait_hint`, or a 5 ms tick. Subsystem detail: skills `engine-control`, `audio-mixer`, `audio-streaming`, `devices`, `media-files`, `persistence`, `engine-ws-server`, `osc`.
+- The control loop ticks every doc and wakes on an inbox message, the earliest `wait_hint`, or a 5 ms tick. Subsystem detail: skills `engine-control`, `audio-mixer`, `audio-streaming`, `devices`, `media-files`, `persistence`, `engine-ws-server`, `osc`, `midi`.
 
 ## Clock and scheduling (NFR-20/21/22)
 - Show files store seconds (f64). At runtime all timing (waits, fades, loop points) is sample time at the device rate; conversion happens when scheduling.

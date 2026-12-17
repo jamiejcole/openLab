@@ -1508,7 +1508,7 @@ fn facts_of<'w>(
                 },
             }
             if let Some(crate::midi::MidiCueProblem::SysEx(problem)) = message.problem() {
-                fixed.push(CueProblem::MidiSysExInvalid { problem });
+                fixed.push(CueProblem::MidiSysexInvalid { problem });
             }
             Some(MidiFacts { fixed, device })
         }

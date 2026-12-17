@@ -1,0 +1,43 @@
+---
+name: midi
+description: "Load when changing or reviewing MIDI: devices and the MIDI thread (engine control/midi/), cue MIDI triggers, workspace MIDI controls and MSC, MIDI capture, MIDI overrides, MIDI patches, the MIDI cue and its fades (core midi.rs), or MIDI log rows."
+---
+
+# MIDI (TRG-02, CT-31, PB-10)
+
+MIDI in openLab follows QLab 5's manual pp. 102-104 (workspace MIDI controls, MSC receive), 129 (cue MIDI triggers), 162 (override controls), 353-355 and 373-375 (MIDI cue).
+
+Wire shapes: `docs/protocol.md` (`list_midi_devices`, `set_midi_capture`, `midi_captured`, `midi_devices`, `set_output_overrides` `midi`, `midi_in`/`midi_out` log records).
+File shapes: `docs/file-format.md` (§4.10 MIDI patches, `settings.midi_controls`, `log_midi_in`/`log_midi_out`, `triggers.midi`, the `midi` cue kind). Assumed behaviour: skill `qlab-behaviour` rows Q1520 to Q1530.
+
+## Must not break
+- MIDI never blocks the control thread. Device listing, opening, receiving and sending run on the MIDI thread (`openlab-midi`, `control/midi/io.rs`); midir's own input callbacks only parse and queue. The control thread only `try_send`s.
+- Everything is bounded: at most 512 received packets wait for the control thread (`MAX_MIDI_WAITING`, a ticket per packet; more are dropped and counted, logged at most once a second), 64 events read from one packet, 64 devices a list, 1024 sends waiting (`MAX_SENDS_WAITING`; more fail as a `midi_send_failed` notice). Garbage bytes never panic (`parse_midi` is total: running status, real-time bytes inside messages, cut-off and over-long SysEx all handled).
+- A device that leaves breaks only the MIDI cues on its patch (`midi_device_missing`, the device named), never anything else; the show goes on. Its return clears the mark at the next list (every second). An input that returns is reopened by the MIDI thread; nothing in the workspace changes.
+- A failed send is a warning (`midi_send_failed`, paced per cue), never a broken cue: the cue completes as if it had sent, as a Network cue does.
+- An override is engine memory only (never saved, not an edit, no dirty mark); it holds a kind of input or output back, and an overridden cue still runs and completes.
+- Every path that makes MIDI data validates it the same way: show-file load repairs with warnings (core `validate.rs`), commands and paste refuse (`midi_cue_problem`, `midi_trigger_problem`, `midi_controls_problem`, `midi_device_problem`). A SysEx text that does not parse is accepted and shows the cue broken (`midi_sysex_invalid`), as QLab keeps it.
+
+## Shape
+- Core (`openlab-core`, pure): `midi.rs` has the byte reader (`parse_midi` into `MidiEvent::Voice`, `Msc` or `SysEx { malformed_msc }`), `VoiceMessage`, `MscMessage` (bytes and parse; formats answered 01 lighting, 10 sound, 30 video, 7F all), `ByteMatch` (`any`, `n`, `>n`, `<n`), `MidiTrigger::fires` / `released_by`, `MidiControls::actions_for` / `hears_msc`, `MidiPatch`, `MidiCue` (`single_message`, `value_at` for fades, `repair`, `problem`), `MidiOverrides`.
+- Cue engine: a MIDI cue's message is `Action::SendMidi { cue, at, patch, bytes }` (on start; a preview sends too, without moving the playhead). A fade runs as the Network cue's resend does (`cue_engine/send.rs`, `Payload::Midi`): at most `MIDI_FADE_RATE` (30) messages a second, a value only when it changed, the end value always; pause holds it, stop, panic and reset end it. `Input::MidiOutputs { devices }` tells it the output devices; until the first, no cue reads `midi_device_missing`.
+- Engine (`control/midi/`): `io.rs` the MIDI thread and its `Backend` trait; `system.rs` the midir backend (new midir clients per poll, since CoreMIDI may not refresh a long-lived client's list without a run loop; an input opens every port of its name); `virtual_midi.rs` (test-support only) devices a test plugs, unplugs, plays into and reads; `mod.rs` the control side.
+- `MidiConfig`: `Off` (the offline driver, unless a test sets one), `System` (the real host), `Virtual` (a test-support engine on its virtual device, so no test touches this machine's MIDI).
+
+## Received messages (control side, `Control::midi_news`)
+Each event goes to every open doc, in open order (`DocCx::midi_event`):
+1. Log: a `midi_in` record while the doc's `log_midi_in` is on, marked when that input kind is overridden (rate-limited as OSC).
+2. Overrides: an overridden kind stops here.
+3. Voice: a capture wait (`set_midi_capture`) takes the message if it is on the workspace's MIDI channel (any when none) and it does nothing else.
+   Otherwise the workspace's MIDI controls (`musical` on, on the channel) run their actions as the OSC controls do (selected = the active list's playhead; the active list is the one whose playhead moved last, else the first), and each cue whose trigger fires starts as a `start` would (the playhead stays); a note-on trigger's release (`released_by`) is `TriggerReleased`. Anything acted on is a `trigger` record.
+4. MSC: answered when `msc` is on and the device ID is the workspace's or 127. GO/STOP/RESUME/LOAD/RESET with a number act on that cue, else on all (GO: the active list's GO; LOAD: the standing-by cue); ALL_OFF is Panic; STANDBY± and SEQUENCE± move the playhead. A Q List limits the number to that list. A list or number that names nothing is a `warn` row, nothing else. A malformed MSC (to a doc that answers MSC) is a `warn` row.
+
+## Sends (`DocCx::send_midi`)
+The patch's device by name, through the MIDI thread, which opens the output on first use and drops it on a failed send. A `midi_out` record while `log_midi_out` is on. An overridden kind is logged as not sent and goes nowhere.
+
+## Devices
+The MIDI thread lists every second (and when a virtual device is plugged); a changed list goes to the control thread, which logs each device that came or went (`device` records, a gone one `warn`), sends `midi_devices` to every connection and `Input::MidiOutputs` to each doc. A new workspace gets one patch per output listed, named after it (`docs.rs` `fresh_workspace`).
+
+## Tests
+- Core: `tests/midi.rs` (bytes, matching, framing, SysEx, validation per path, save and load) and `tests/cue_engine/midi.rs` (sends, broken cues, device loss, fade timing on the virtual clock).
+- Engine: `tests/control/midi.rs` drives the real control loop with `VirtualMidi`: one test per issue flow the engine owns, the flood bound, unplug and replug of inputs and outputs.
