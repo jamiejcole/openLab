@@ -115,9 +115,15 @@ fn a_killed_engine_is_replaced_and_its_workspaces_taken_up_again() {
             .contains(&ClientEvent::Alarm(Alarm::EngineStopped { crashed: true }))
     });
     assert!(!rig.store(doc).is_playing());
-    // A GO now goes nowhere, and says so.
+    // A request now goes nowhere, and says so. The supervisor's alarm can come before the
+    // connection's end is read: sent in that gap, it fails as the connection ends instead of at
+    // once. The operator is told the same either way.
     let call = rig.client.request(doc, Request::Save);
-    assert_eq!(rig.answer(&call), Err(Failure::NotConnected));
+    let answer = rig.answer(&call);
+    assert!(
+        matches!(answer, Err(Failure::NotConnected | Failure::Disconnected)),
+        "{answer:?}"
+    );
 
     rig.until("a new engine", |r| r.client.is_connected());
     for _ in 0..50 {
