@@ -540,7 +540,7 @@ fn a_text_cues_words_size_and_alignment_are_typed_and_undone() {
         CueKind::Text { style, .. } => (**style).clone(),
         _ => panic!("a Text cue"),
     };
-    assert_eq!(style(&s).text, "Act One");
+    s.until("the words are in", |s| style(s).text == "Act One");
     fill(&mut s, "Font size", "2000");
     assert!(s.shows("A font size is from 1 to 1000 pixels."));
     fill(&mut s, "Font size", "48");
