@@ -51,6 +51,8 @@ pub(crate) struct Pipeline {
     src_frames: u64,
     src_pos: u64,
     src_eof: bool,
+    /// The error a read met after frames it returned: every read gives it until a seek.
+    failed: Option<MediaError>,
 }
 
 impl Pipeline {
@@ -110,6 +112,7 @@ impl Pipeline {
             src_frames: frames,
             src_pos: 0,
             src_eof: false,
+            failed: None,
         })
     }
 
@@ -130,6 +133,7 @@ impl Pipeline {
     pub(crate) fn seek(&mut self, p: u64) -> Result<(), MediaError> {
         let p = p.min(self.total);
         self.src_eof = false;
+        self.failed = None;
         match &mut self.rs {
             None => {
                 self.src.seek(p)?;
@@ -150,14 +154,39 @@ impl Pipeline {
     }
 
     /// Fills `out` (interleaved, a whole number of frames) up to the end of the stream. Returns
-    /// the frames written; fewer than requested only at the end.
+    /// the frames written; fewer than requested only at the end, or where the source failed
+    /// (cut short or unreadable): the frames before that are returned, and the next read gives
+    /// the error ([`Self::short_read`]), so a stream plays up to the damage.
     pub(crate) fn read(&mut self, out: &mut [f32]) -> Result<usize, MediaError> {
+        if let Some(e) = &self.failed {
+            return Err(e.clone());
+        }
+        let mut got = 0;
+        let read = self.read_into(out, &mut got);
+        self.pos += got as u64;
+        match read {
+            Err(e) if got > 0 => {
+                self.failed = Some(e);
+                Ok(got)
+            }
+            Err(e) => Err(e),
+            Ok(()) => Ok(got),
+        }
+    }
+
+    /// Why the last read gave fewer frames than asked: the error it met, or, at the end of
+    /// the stream, that the file no longer has the frames its probe found.
+    pub(crate) fn short_read(&self) -> MediaError {
+        self.failed.clone().unwrap_or(MediaError::Changed)
+    }
+
+    /// [`Self::read`]'s work: `got` counts the frames written, also when it fails.
+    fn read_into(&mut self, out: &mut [f32], got: &mut usize) -> Result<(), MediaError> {
         let ch = self.ch;
         let left = usize::try_from(self.total - self.pos).unwrap_or(usize::MAX);
         let want = (out.len() / ch).min(left);
-        let mut got = 0;
-        while got < want {
-            let Some(dst) = out.get_mut(got * ch..want * ch) else {
+        while *got < want {
+            let Some(dst) = out.get_mut(*got * ch..want * ch) else {
                 break;
             };
             let n = match &mut self.rs {
@@ -189,10 +218,9 @@ impl Pipeline {
                     n
                 }
             };
-            got += n;
+            *got += n;
         }
-        self.pos += got as u64;
-        Ok(got)
+        Ok(())
     }
 
     /// Does at most about `budget` source frames of a pending seek's decoding; true once the
@@ -425,7 +453,9 @@ mod tests {
         }
     }
 
-    /// A source that ends before its probed length (the file shrank) is an error, not padding.
+    /// A source that ends before its probed length (the file shrank) is an error, not padding,
+    /// given once the frames before the cut have been read (resampled: but for the chunk the
+    /// cut falls in, and the resampler's delay).
     #[test]
     fn a_source_shorter_than_probed_is_truncated() {
         for (rate, device) in [(48_000, 48_000), (44_100, 48_000)] {
@@ -437,13 +467,23 @@ mod tests {
             )
             .unwrap();
             let mut buf = vec![0.0; 777];
+            let mut read = 0;
             let r = loop {
                 match pipe.read(&mut buf) {
                     Ok(0) => break Ok(0),
-                    Ok(_) => continue,
+                    Ok(n) => read += n,
                     Err(e) => break Err(e),
                 }
             };
+            let before = 10_000 * u64::from(device) / u64::from(rate);
+            // The chunk the cut falls in is not resampled, and the one before it is still owed
+            // the resampler's delay.
+            let chunk = (pipe.rs.as_ref()).map_or(0, |rs| rs.chunk_out as u64 + rs.delay);
+            assert!(
+                read as u64 <= before && read as u64 + chunk >= before,
+                "{rate}->{device}: {read} frames read before the cut at {before}"
+            );
+            assert_eq!(pipe.read(&mut buf), r, "the error stands");
             assert!(
                 matches!(
                     r,

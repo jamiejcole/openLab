@@ -10,7 +10,7 @@ Mixer events, stream state and probe answers become cue-engine inputs. `StartFai
 | `VoiceFinished` dated on the pause sample | nothing left to pause: handled as an end |
 | `VoiceFinished` under an old id after a resume was sent | the voice ended before the resume applied: `ActionEnded` with the fresh run, dated no earlier than the resume |
 | `VoiceRejected` | `StartFailed { voice_rejected }` when it is the id the start was sent with (also if a pause/resume were sent meanwhile); `ActionFailed { voice_rejected }` for a refused resume, which also stops the voice still paused under its old id |
-| `StreamHandle::error` (polled each tick) | once per run, and the file is probed again: `StartFailed { stream_failed }` if the voice never played (not yet in the mixer, or no frame written), else `ActionFailed`; a loaded unstarted voice reports `ActionFailed` |
+| `StreamHandle::error` (polled each tick) | the file is probed again, once per failure. A playing voice is not failed then: it plays out what its stream read and its run fails at its end (`VoiceFinished` above, `EndOfStream` with the error), so a cue plays on to damage its stream met early (`Voices::poll_streams`). A loaded unstarted voice reports `ActionFailed` at once |
 | start whose stream cannot be prepared (file gone/changed, failed probe, unbuildable plan) or the mixer cannot take at once | `StartFailed` |
 | `DevampScheduled` / `DevampIgnored` | `Input::DevampScheduled { at }` / `DevampIgnored` for the run the id stands for (an old id is stale); after `DevampScheduled` for the current id send the new `ActionLength` |
 | `MoveEnded { moves }` | no feedback; when `moves` equals the `MoveVoice`s sent, the slots the voice moved off are free to reclaim |

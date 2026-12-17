@@ -141,7 +141,7 @@ fn a_stream_that_fails_breaks_its_cue_with_stream_failed() {
     config.prime_cues = 0;
     let mut s = show_with(ws, config);
     // The file changes after its probe: the disk worker refuses it (`Changed`).
-    std::fs::write(&path, std::fs::read(wav(&dc(1500, 0.5))).unwrap()).unwrap();
+    changed_rate(&path);
     go(&mut s);
     s.run(1500);
     assert_eq!(s.control().engine().state(id(1)), CueState::Broken);
@@ -169,7 +169,7 @@ fn a_stream_failing_at_its_end_probes_the_file_once() {
     let mut config = config(&ws);
     config.prime_cues = 0;
     let mut s = show_with(ws, config);
-    std::fs::write(&path, std::fs::read(wav(&dc(1500, 0.5))).unwrap()).unwrap();
+    changed_rate(&path);
     let before = s.control().media_tickets();
     go(&mut s);
     s.run(1500);
@@ -288,6 +288,42 @@ fn stale_probe(p: &std::path::Path) -> Result<openlab_audio::Probed, openlab_aud
             probed
         }
     }
+}
+
+/// A file cut short under a playing cue: the cue plays on to the cut, everything its stream
+/// read before it heard, and breaks there (`stream_failed`), not when the stream's reading
+/// ahead first meets the cut, up to its buffer earlier.
+#[test]
+fn a_file_cut_short_under_a_playing_cue_plays_to_the_cut_then_breaks() {
+    let rate = u64::from(RATE);
+    let path = wav(&dc(5 * RATE as usize, 0.5));
+    let mut s = show(workspace(vec![audio(1, &path, 0)]));
+    go(&mut s);
+    s.run(rate / 4);
+    // The stream has read well ahead of the voice; the cut is past all it can have read, so
+    // its next reads meet it seconds before the voice does.
+    let now = s.now();
+    s.control()
+        .wait_playing_streams(now + rate * 3 / 2, std::time::Duration::from_secs(10));
+    let cut = rate * 7 / 2;
+    let file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+    file.set_len(44 + cut * 4).unwrap();
+    drop(file);
+    while s.control().engine().state(id(1)) == CueState::Running && s.now() < now + 5 * rate {
+        s.run(BLOCK);
+    }
+    let started = first_nonzero(&s.channel(0)).unwrap() as u64;
+    let broke = s.now() - started;
+    let heard = last_nonzero(&s.channel(0)).unwrap() as u64 + 1 - started;
+    assert_eq!(heard, cut, "heard to the cut");
+    assert!(
+        broke >= heard && broke <= heard + 2 * BLOCK,
+        "broke at {broke}, heard to {heard}"
+    );
+    assert_eq!(
+        states(&s.take_outbound(), id(1)).last(),
+        Some(&(WireCueState::Broken, Some(WireBrokenReason::StreamFailed)))
+    );
 }
 
 /// The disk worker is held between publishing a stream's failure and letting go of its ring.
@@ -473,7 +509,7 @@ fn a_preview_that_cannot_open_its_stream_fails_without_breaking_the_show_cue() {
     let mut s = show_with(ws, config);
     s.take_outbound();
     // The file changes after its probe: the disk worker refuses it (`Changed`).
-    std::fs::write(&path, std::fs::read(wav(&dc(1500, 0.5))).unwrap()).unwrap();
+    changed_rate(&path);
     s.transport(TransportAction::Preview { cue: id(1) });
     s.run(BLOCK * 8);
     let msgs = s.take_outbound();
@@ -916,15 +952,18 @@ fn a_stuck_reprobe_of_a_ready_file_is_logged_and_changes_no_cue() {
 
     // The disk worker refuses the changed file, and the read of the re-probe never returns.
     gate(&path);
-    std::fs::write(&path, std::fs::read(wav(&dc(1500, 0.5))).unwrap()).unwrap();
+    changed_rate(&path);
     go(&mut s);
     go(&mut s);
     // Ticks with nothing rendered: the stream's failure is seen by the tick's poll, which asks
-    // for the re-probe (a failure first seen at the voice's end asks too, once).
+    // for the re-probe (a failure first seen at the voice's end asks too, once). The cue
+    // breaks as its voice ends, having played what its stream read: nothing (a block to start
+    // it, one to end it).
     spin::spin_until("the stream to fail", || {
         s.tick();
         s.control().probes_pending() == 1
     });
+    s.run_unsettled(BLOCK * 2);
     assert_eq!(s.control().engine().state(id(2)), CueState::Broken);
     wait_probed(&paths, 2);
     s.take_outbound();
@@ -962,6 +1001,7 @@ fn a_stuck_reprobe_of_a_ready_file_is_logged_and_changes_no_cue() {
         s.tick();
         s.control().probes_pending() == 1
     });
+    s.run_unsettled(BLOCK * 2);
     assert_eq!(s.control().engine().state(id(3)), CueState::Broken);
     wait_probed(&paths, 3);
     release(&path);
@@ -1834,7 +1874,7 @@ fn a_playlist_child_whose_stream_fails_before_it_plays_is_skipped() {
     // No prime, so c2's stream is opened when it starts, after the file changed.
     config.prime_cues = 0;
     let mut s = show_with(ws, config);
-    std::fs::write(&two, std::fs::read(wav(&dc(200, 0.5))).unwrap()).unwrap();
+    changed_rate(&two);
     let at = go(&mut s) as usize;
     s.run(3000);
     assert_eq!(s.control().engine().state(id(2)), CueState::Broken);

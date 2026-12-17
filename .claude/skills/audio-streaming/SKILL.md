@@ -69,6 +69,8 @@ Everything here runs on disk, opener or I/O threads, never on the audio thread. 
 - Loops are unrolled into the ring ahead of time, so a loop's own seam never waits on the disk. Trims and start offsets are seeks.
 - **Underrun** from a slow disk gives the mixer's underrun behaviour (silence, counted, resumes where it left off). The operator sees an `underrun` notice on the cue and a `disk_behind` workspace warning (skill `engine-lifecycle`, diagnostics).
 - **Failures.** A stream that cannot continue (read error, file shorter than or no longer matching its probe, worker panic) sets `StreamHandle::error` and lets go of its ring. Publication order is the invariant (see Must not break).
+  - A read that meets the failure after some frames gives those frames (`Pipeline::read`; resampled: up to the chunk the failure falls in, less the resampler's delay) and the stream writes them; the next read gives the error (`Pipeline::short_read`). So the voice plays up to the damage, and the engine fails a playing cue only where its voice ends (skill `engine-control`), not when the stream, reading up to `DEFAULT_BUFFER_MS` ahead, first meets it.
+  - A movie's sound track is read by symphonia's MP4 reader, which reads every track's samples in time order: missing picture data stops the sound's stream at that time too.
 - Dropping the `DiskStreamer` tells workers and openers to stop and does not wait, so a worker or opener blocked on a stalled disk cannot hang the caller.
 
 ### Opener pool: isolating hung volumes

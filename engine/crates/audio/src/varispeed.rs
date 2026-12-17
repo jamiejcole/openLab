@@ -311,7 +311,7 @@ impl Walk {
                 out.resize(before + n * ch, 0.0);
                 let buf = out.get_mut(before..).ok_or(MediaError::Worker)?;
                 if src.pipe.read(buf)? < n {
-                    return Err(MediaError::Changed);
+                    return Err(src.pipe.short_read());
                 }
                 for x in buf {
                     // One bad sample would stay in the stretcher's state for good.

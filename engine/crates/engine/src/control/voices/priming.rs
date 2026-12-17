@@ -257,9 +257,10 @@ impl Voices {
         false
     }
 
-    /// Checks the streams of live voices for failures: each failed run is reported once. A
-    /// started voice whose stream is still not primed `limit` samples after its start (an open
-    /// hung on a dead volume) is stopped now; its cue breaks when the mixer reports the end.
+    /// Checks the streams of live voices for failures: each failed run is reported once, a
+    /// playing voice's where it ends (`finished`), and its file probed again. A started voice
+    /// whose stream is still not primed `limit` samples after its start (an open hung on a
+    /// dead volume) is stopped now; its cue breaks when the mixer reports the end.
     pub fn poll_streams(&mut self, now: SampleTime, limit: SampleTime, fx: &mut Effects) {
         for (&id, r) in &mut self.recs {
             if r.stream_failed || !matches!(r.phase, Phase::Playing) || r.paused_at.is_some() {
@@ -297,8 +298,20 @@ impl Voices {
             if r.stream_failed {
                 continue;
             }
+            // A playing voice's stream that fails only has its file probed again here: the
+            // stream stops reading ahead of the voice, which plays out what was read and then
+            // ends, and its run fails at that end (`finished`). So a cue plays on to the data
+            // that could not be read instead of breaking as far before it as the stream reads
+            // ahead. A movie's sound reads its picture's data too, in time order, so it meets
+            // damage to the picture as early.
+            if matches!(r.phase, Phase::Playing)
+                && !r.stream_probed
+                && r.stream.as_ref().is_some_and(|h| h.error().is_some())
+            {
+                r.stream_probed = true;
+                fx.reprobe.extend(r.media.clone());
+            }
             let failed = match &r.phase {
-                Phase::Playing => r.stream.as_ref().is_some_and(|h| h.error().is_some()),
                 Phase::Waiting {
                     prepared: Some(p), ..
                 } if !r.reads_kept() => p.stream.handle.error().is_some(),

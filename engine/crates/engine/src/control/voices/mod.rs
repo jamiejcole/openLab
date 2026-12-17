@@ -171,6 +171,9 @@ pub struct VoiceRec {
     /// The sample of the latest resume (a re-key).
     resumed_at: Option<SampleTime>,
     stream_failed: bool,
+    /// Its stream failed while it played and the file was asked to be probed again; the voice
+    /// plays out what the stream read, and its run fails at its end.
+    stream_probed: bool,
     /// The file its stream reads (the cue's file when the record was made, which a relink
     /// since does not change): probed again when the stream fails.
     media: Option<String>,
@@ -1115,6 +1118,7 @@ fn rec(cue: CueId, run: RunId, preview: bool) -> VoiceRec {
         paused_frames: 0,
         resumed_at: None,
         stream_failed: false,
+        stream_probed: false,
         media: None,
         source: None,
         keeps_plan: false,

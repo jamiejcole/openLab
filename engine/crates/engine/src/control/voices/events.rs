@@ -232,14 +232,17 @@ impl Voices {
             }
             return;
         }
-        // A stream error first seen here (the end came before the tick's poll): the file is
-        // probed again, once per failure (`poll_streams` asks when it sees one first).
+        // A playing voice whose stream failed ends here, having played out what its stream
+        // read before failing: its run fails now. The file is probed again once per failure
+        // (`poll_streams` asks when it sees one first, before the end or not).
         let errored = r.stream.as_ref().is_some_and(|h| h.error().is_some());
-        let seen_now = first_seen_at_end(reason, r.stream_failed, errored);
-        if seen_now && let Some(m) = r.media.clone() {
+        let asked = r.stream_failed || r.stream_probed;
+        if first_seen_at_end(reason, asked, errored)
+            && let Some(m) = r.media.clone()
+        {
             fx.reprobe.push(m);
         }
-        let failed = faulted || r.stream_failed || seen_now;
+        let failed = faulted || r.stream_failed || (reason == FinishReason::EndOfStream && errored);
         // Ended after a pending pause: the engine ignores the report (a paused voice cannot
         // end), so keep the record for the resume to report the end afresh. An end on the pause
         // sample left nothing to pause: the engine takes it as the end and resumes
@@ -384,7 +387,7 @@ impl Voices {
 }
 
 /// Whether a stream failure is first seen as the voice ends: the file is then probed again
-/// here. A failure the tick's poll already flagged asked for its probe; a fault is not the
+/// here. A failure the tick's poll already saw asked for its probe; a fault is not the
 /// file's.
 fn first_seen_at_end(reason: FinishReason, already_flagged: bool, errored: bool) -> bool {
     reason == FinishReason::EndOfStream && !already_flagged && errored
