@@ -19,14 +19,13 @@ mod time_loops;
 mod timecode;
 pub mod triggers;
 
-use std::borrow::Cow;
 use std::collections::HashMap;
 
 use eframe::egui::{
     self, Align, Align2, Color32, ComboBox, Frame, Id, Layout, Margin, RichText, Role, ScrollArea,
     TextEdit, Ui, WidgetInfo,
 };
-use openlab_core::{Command, Cue, CueId, CueKind, CueProperty};
+use openlab_core::{Command, Cue, CueId, CueKind};
 
 use super::window::{Do, View};
 use crate::client::Doc;
@@ -325,7 +324,7 @@ fn send(view: &mut View<'_>, draft: Draft) {
         .cues
         .iter()
         .filter_map(|id| store.cue(*id))
-        .map(|cue| (draft.commit)(store, &as_sent(view.out, cue), &draft.text))
+        .map(|cue| (draft.commit)(store, &view.win.sent.cue(view.out, cue), &draft.text))
         .collect();
     match commands {
         Ok(commands) => {
@@ -416,40 +415,9 @@ pub fn set(
 ) {
     let commands = chosen
         .iter()
-        .map(|cue| cues::set(cue.id, property(&as_sent(view.out, cue))));
+        .map(|cue| cues::set(cue.id, property(&view.win.sent.cue(view.out, cue))));
     if let Some(command) = cues::all(commands.collect()) {
         view.edit(command);
-    }
-}
-
-/// The cue as the edits already made this frame leave it, for the settings one value holds
-/// (triggers, fade and stop others, duck others). A click that ends typing makes two edits in one
-/// frame, both built before the engine answers either: the later one has to start from the
-/// earlier, or sending the whole value again would undo it.
-pub(super) fn as_sent<'c>(out: &[Do], cue: &'c Cue) -> Cow<'c, Cue> {
-    let mut sent = Cow::Borrowed(cue);
-    for one in out {
-        if let Do::Edit(command, _) = one {
-            apply_sent(command, &mut sent);
-        }
-    }
-    sent
-}
-
-fn apply_sent(command: &Command, cue: &mut Cow<'_, Cue>) {
-    match command {
-        Command::SetCueProperty { id, property } if *id == cue.id => match property {
-            CueProperty::Triggers { value } => cue.to_mut().triggers = value.clone(),
-            CueProperty::FadeAndStopOthers { value } => cue.to_mut().fade_and_stop_others = *value,
-            CueProperty::DuckOthers { value } => cue.to_mut().duck_others = *value,
-            _ => {}
-        },
-        Command::Transaction { commands } => {
-            for command in commands {
-                apply_sent(command, cue);
-            }
-        }
-        _ => {}
     }
 }
 

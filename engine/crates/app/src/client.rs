@@ -87,6 +87,11 @@ impl Call {
         self.0.borrow_mut().answer = Some(answer);
     }
 
+    /// Whether the answer has come and was not taken yet.
+    pub fn is_answered(&self) -> bool {
+        self.0.borrow().answer.is_some()
+    }
+
     /// The answer, once it has come; only the first caller gets it.
     pub fn take(&self) -> Option<Answer> {
         self.0.borrow_mut().answer.take()
@@ -344,20 +349,26 @@ impl Client {
     /// A refusal goes to the window's footer.
     /// In Show Mode nothing is sent: this is the one place that holds the lock, whatever key,
     /// menu or field asked.
-    pub fn edit(&mut self, doc: DocKey, command: Command, coalesce: Option<String>) {
+    /// The call is answered when the engine has answered, or at once when nothing was sent.
+    pub fn edit(&mut self, doc: DocKey, command: Command, coalesce: Option<String>) -> Call {
         if self.locked(doc, Report::Footer) {
-            return;
+            return Call::answered(Err(Failure::ShowMode));
         }
-        self.edit_settings(doc, command, coalesce);
+        self.edit_settings(doc, command, coalesce)
     }
 
     /// As [`Client::edit`] for the workspace's settings, which Show Mode does not lock.
-    pub fn edit_settings(&mut self, doc: DocKey, command: Command, coalesce: Option<String>) {
+    pub fn edit_settings(
+        &mut self,
+        doc: DocKey,
+        command: Command,
+        coalesce: Option<String>,
+    ) -> Call {
         self.ask_doc(doc, Report::Footer, |id| ClientMessage::Command {
             id,
             command: Box::new(command),
             coalesce,
-        });
+        })
     }
 
     /// As [`Client::edit`], for a caller that looks at the answer.

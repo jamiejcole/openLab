@@ -13,7 +13,7 @@ use super::keys::Press;
 use super::questions::{Kind, Question, Reply};
 use super::theme::Look;
 use super::window::{Do, SidebarTab, View};
-use super::{App, Purpose, transport};
+use super::{App, Purpose, sent, transport};
 use crate::client::{DocKey, Failure};
 use crate::{cues, paste, strings, times};
 
@@ -22,8 +22,12 @@ impl App {
         for one in all {
             match one {
                 Do::Act(action) => self.act(ctx, Some(key), action),
-                Do::Edit(command, coalesce) => self.client.edit(key, command, coalesce),
-                Do::Settings(command) => self.client.edit_settings(key, command, None),
+                Do::Edit(command, coalesce) => self.edit(key, command, coalesce),
+                Do::Settings(command) => {
+                    let held = sent::whole(&command).then(|| command.clone());
+                    let call = self.client.edit_settings(key, command, None);
+                    self.hold(key, held, call);
+                }
                 Do::Transport(actions) => self.client.transport_all(key, actions),
                 Do::Choose => self.choose(key),
                 Do::Tell(request) => self.client.tell(key, request),
@@ -55,6 +59,20 @@ impl App {
                 Do::Question(question) => self.questions.push_back((Some(key), question)),
                 Do::DismissAlarm => self.alarm = None,
             }
+        }
+    }
+
+    /// Sends an edit of the show. One that sends a whole value is held until it is answered, so
+    /// the next edit of that value builds on it.
+    fn edit(&mut self, key: DocKey, command: Command, coalesce: Option<String>) {
+        let held = sent::whole(&command).then(|| command.clone());
+        let call = self.client.edit(key, command, coalesce);
+        self.hold(key, held, call);
+    }
+
+    fn hold(&mut self, key: DocKey, held: Option<Command>, call: crate::client::Call) {
+        if let (Some(command), Some(window)) = (held, self.window_mut(key)) {
+            window.sent.hold(command, call);
         }
     }
 
@@ -130,7 +148,9 @@ impl App {
                     Some(super::settings::record_key(slot, hotkey))
                 });
                 match edit {
-                    Some(Ok(command)) => self.client.edit_settings(key, command, None),
+                    Some(Ok(command)) => {
+                        self.client.edit_settings(key, command, None);
+                    }
                     Some(Err(why)) => self.say(key, why),
                     None => {}
                 }
@@ -138,10 +158,11 @@ impl App {
             Press::Record(hotkey) => {
                 let edit = self.with(key, |doc, window| {
                     let cue = doc.store.cue(window.inspector.recording.take()?)?;
-                    Some(inspector::triggers::record(&doc.store, cue, hotkey))
+                    let cue = window.sent.cue(&[], cue);
+                    Some(inspector::triggers::record(&doc.store, &cue, hotkey))
                 });
                 match edit {
-                    Some(Ok(command)) => self.client.edit(key, command, None),
+                    Some(Ok(command)) => self.edit(key, command, None),
                     Some(Err(why)) => self.say(key, why),
                     None => {}
                 }
@@ -320,7 +341,7 @@ impl App {
         });
         match made {
             Some(Ok((command, ids, left_out))) => {
-                self.client.edit(key, command, None);
+                self.edit(key, command, None);
                 if let Some(window) = self.window_mut(key) {
                     window.select_when_made = ids;
                 }
@@ -403,7 +424,7 @@ impl App {
         else {
             return;
         };
-        self.client.edit(key, command, None);
+        self.edit(key, command, None);
         if let Some(next) = next {
             self.with(key, |doc, window| {
                 window.select(doc, &[next]);
@@ -420,7 +441,7 @@ impl App {
         });
         match made {
             Some(Ok((command, id))) => {
-                self.client.edit(key, command, None);
+                self.edit(key, command, None);
                 if let Some(window) = self.window_mut(key) {
                     window.select_when_made = vec![id];
                 }
@@ -442,7 +463,7 @@ impl App {
             cues::set_all(&selected, property(first))
         });
         if let Some(command) = command {
-            self.client.edit(key, command, None);
+            self.edit(key, command, None);
         }
     }
 
@@ -591,7 +612,7 @@ impl App {
                     .doc(key)
                     .and_then(|d| cues::clear_numbers(&d.store, &selected));
                 if let Some(command) = command {
-                    self.client.edit(key, command, None);
+                    self.edit(key, command, None);
                 }
             }
             Action::LoadToTime | Action::SelectCue => {
@@ -611,7 +632,7 @@ impl App {
                     .doc(key)
                     .and_then(|d| cues::nudge(&d.store, &selected, down));
                 if let Some(command) = command {
-                    self.client.edit(key, command, None);
+                    self.edit(key, command, None);
                 }
             }
             Action::CycleContinue => self.set_selected(key, |cue| CueProperty::ContinueMode {
@@ -630,7 +651,7 @@ impl App {
                     .doc(key)
                     .and_then(|d| cues::cycle_target_type(&d.store, &selected));
                 match command {
-                    Some(command) => self.client.edit(key, command, None),
+                    Some(command) => self.edit(key, command, None),
                     None => self.say(key, strings::NO_TARGET_TYPE),
                 }
             }
@@ -800,7 +821,7 @@ impl App {
                                 prefix: String::new(),
                                 suffix: String::new(),
                             };
-                            self.client.edit(key, command, None);
+                            self.edit(key, command, None);
                         }
                     }
                     _ => again = Some(strings::RENUMBER_BAD),
@@ -829,13 +850,13 @@ impl App {
                 if let Some(key) = doc {
                     let name = question.text.trim().to_owned();
                     let command = Command::RenameCueList { id: *list, name };
-                    self.client.edit(key, command, None);
+                    self.edit(key, command, None);
                 }
             }
             Kind::DeleteList { list, .. } => {
                 if let Some(key) = doc {
                     let command = Command::RemoveCueList { id: *list };
-                    self.client.edit(key, command, None);
+                    self.edit(key, command, None);
                 }
             }
             Kind::PasteProperties { source, ticked, .. } => {
@@ -853,7 +874,7 @@ impl App {
                     ))
                 });
                 if let Some((key, command)) = command {
-                    self.client.edit(key, command, None);
+                    self.edit(key, command, None);
                 }
             }
         }

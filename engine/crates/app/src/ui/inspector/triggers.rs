@@ -10,7 +10,7 @@ use openlab_core::{
     VoiceMessage, WallClockTrigger, Weekday, Weekdays,
 };
 
-use super::{Chosen, as_sent, label, pick, set, short, tick, typed};
+use super::{Chosen, label, pick, set, short, tick, typed};
 use crate::store::Store;
 use crate::ui::actions;
 use crate::ui::icons::{self, Icon};
@@ -68,7 +68,8 @@ fn hotkey(ui: &mut Ui, view: &mut View<'_>, cue: &Cue) {
         label(ui, LABELS, strings::HOTKEY);
         let mut on = cue.triggers.hotkey_enabled;
         if named_check(ui, &mut on, strings::HOTKEY_ON) {
-            let command = set_triggers(&as_sent(view.out, cue), |t| t.hotkey_enabled = on);
+            let command =
+                set_triggers(&view.win.sent.cue(view.out, cue), |t| t.hotkey_enabled = on);
             view.edit(command);
         }
         let recording = view.win.inspector.recording == Some(cue.id);
@@ -108,7 +109,7 @@ fn hotkey(ui: &mut Ui, view: &mut View<'_>, cue: &Cue) {
             )
             .clicked()
         {
-            let command = set_triggers(&as_sent(view.out, cue), |t| {
+            let command = set_triggers(&view.win.sent.cue(view.out, cue), |t| {
                 t.hotkey = None;
                 t.hotkey_enabled = false;
             });
@@ -563,7 +564,7 @@ pub fn captured(view: &mut View<'_>, cues_for: &[CueId], message: VoiceMessage) 
         .iter()
         .filter_map(|id| view.doc.store.cue(*id))
         .map(|cue| {
-            set_triggers(cue, |t| {
+            set_triggers(&view.win.sent.cue(view.out, cue), |t| {
                 t.midi.command = message.command;
                 t.midi.channel = TriggerChannel::Channel(message.channel);
                 t.midi.byte1 = ByteMatch::Is(message.data1);

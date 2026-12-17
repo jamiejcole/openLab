@@ -165,16 +165,9 @@ fn take_control(view: &mut View<'_>, action: OscControlAction, message: VoiceMes
 }
 
 /// Sets the workspace's MIDI controls, all of them, as one edit of its settings. The edit starts
-/// from the last one sent this frame, if any: a click that ends typing makes two in one frame, both
-/// before the engine answers, and the later would otherwise undo the earlier.
+/// from the last one sent and not answered yet, if any, or a later edit would undo it.
 pub fn put(view: &mut View<'_>, now: &MidiControls, change: impl FnOnce(&mut MidiControls)) {
-    let sent = view.out.iter().rev().find_map(|one| match one {
-        Do::Settings(Command::SetWorkspaceSetting {
-            setting: WorkspaceSetting::MidiControls { value },
-        }) => Some(value.as_ref()),
-        _ => None,
-    });
-    let base = sent.unwrap_or(now).clone();
+    let base = view.win.sent.midi_controls(view.out).unwrap_or(now).clone();
     let mut value = base.clone();
     change(&mut value);
     value

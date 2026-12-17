@@ -28,6 +28,7 @@ mod preferences;
 mod qlab_import;
 pub mod questions;
 pub mod self_check;
+pub mod sent;
 pub mod settings;
 mod show_tools;
 mod sidebar;

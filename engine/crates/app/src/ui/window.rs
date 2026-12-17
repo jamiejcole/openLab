@@ -88,6 +88,8 @@ pub struct Window {
     pub layout: Layout,
     pub sidebar_tab: SidebarTab,
     pub inspector: inspector::State,
+    /// Whole-value edits sent and not answered yet: later edits build on them.
+    pub sent: super::sent::Sent,
     /// Time columns that show the time gone instead of the time left: pre-wait, duration,
     /// post-wait.
     pub elapsed: [bool; 3],
@@ -151,6 +153,7 @@ impl Window {
             layout,
             sidebar_tab: SidebarTab::default(),
             inspector: inspector::State::default(),
+            sent: super::sent::Sent::default(),
             elapsed: [false; 3],
             scroll_to: None,
             scrolled: 0.0,
