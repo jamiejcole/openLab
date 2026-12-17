@@ -287,7 +287,7 @@ fn new_kind(kind: &str, workspace: &Workspace, network: Option<NetworkPatchId>) 
 
 /// A new cue: from the workspace's template for its type if it has one, what of it is gone from
 /// the workspace replaced.
-fn new_cue(kind: &str, workspace: &Workspace, network: Option<NetworkPatchId>) -> Option<Cue> {
+pub fn new_cue(kind: &str, workspace: &Workspace, network: Option<NetworkPatchId>) -> Option<Cue> {
     let id = CueId(Uuid::new_v4());
     if let Some(template) = workspace.settings.cue_templates.get(kind) {
         let mut cue = template.clone();

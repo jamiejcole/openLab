@@ -50,11 +50,13 @@ pub fn bar(ui: &mut Ui, view: &mut View<'_>) {
         ui.menu_button(strings::MENU_CUES, |ui| cue_types(ui, &mut items));
         ui.menu_button(strings::MENU_TRANSPORT, |ui| transport(ui, &mut items));
         ui.menu_button(strings::MENU_VIEW, |ui| shown(ui, &mut items));
+        ui.menu_button(strings::settings::MENU_TOOLS, |ui| tools(ui, &mut items));
     });
 }
 
 fn file(ui: &mut Ui, items: &mut Items<'_, '_>) {
     items.item(ui, Action::New);
+    items.item(ui, Action::NewFromQlab);
     items.item(ui, Action::Open);
     let recent = items.view.recent;
     ui.add_enabled_ui(!recent.is_empty(), |ui| {
@@ -76,6 +78,7 @@ fn file(ui: &mut Ui, items: &mut Items<'_, '_>) {
     items.item(ui, Action::SaveAs);
     ui.separator();
     items.item(ui, Action::Settings);
+    items.item(ui, Action::Preferences);
     ui.separator();
     items.item(ui, Action::Close);
     items.item(ui, Action::Quit);
@@ -144,6 +147,15 @@ fn transport(ui: &mut Ui, items: &mut Items<'_, '_>) {
     items.item(ui, Action::PlayheadNext);
     items.item(ui, Action::PlayheadPrevious);
     items.item(ui, Action::JumpToTargets);
+}
+
+fn tools(ui: &mut Ui, items: &mut Items<'_, '_>) {
+    items.item(ui, Action::FindMissing);
+    items.item(ui, Action::CopyMedia);
+    ui.separator();
+    items.item(ui, Action::PreshowCheck);
+    let overrides = items.view.win.settings.overrides_open;
+    items.ticked(ui, Action::Overrides, overrides);
 }
 
 fn shown(ui: &mut Ui, items: &mut Items<'_, '_>) {

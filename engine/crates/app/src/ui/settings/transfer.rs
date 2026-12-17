@@ -1,0 +1,829 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Workspace settings to and from a file (docs/file-format.md, section 4.9): Export writes every
+//! group; Import reads a file, offers the groups it holds and brings the ticked ones in as one
+//! undo step, then where patches play and routes are shown on the machine it came from. The file
+//! is read and written off the window's thread, so a slow disk never holds up GO.
+
+use std::collections::{BTreeMap, HashSet};
+use std::path::PathBuf;
+use std::sync::mpsc;
+
+use eframe::egui::{self, Ui};
+use openlab_core::protocol::Request;
+use openlab_core::{
+    Command, CueKind, NetworkPatch, NetworkPatchProperty, OscControlAction, OscRights,
+    OscRightsTarget, OutputPatch, OutputRoute, PatchProperty, RouteProperty, Stage, StageProperty,
+    Workspace, WorkspaceSetting,
+};
+use openlab_core::{DisplayChoice, PatchMapping};
+use serde_json::{Map, Value};
+
+use super::{State, heading};
+use crate::client::Doc;
+use crate::strings::settings as words;
+use crate::ui::files::Wanted;
+use crate::ui::window::{Do, View, little};
+
+pub const VERSION: u64 = 1;
+pub const TAG: &str = "openlab_settings";
+pub const EXTENSION: &str = "openlabsettings";
+const MAX_BYTES: u64 = 2 * 1024 * 1024;
+const MAX_PATCHES: usize = 256;
+const MAX_ROWS: usize = 64;
+
+const GENERAL: [&str; 14] = [
+    "panic_duration",
+    "min_go_interval",
+    "auto_number_increment",
+    "new_cues_auto_load",
+    "auto_number_new_cues",
+    "lock_playhead",
+    "go_needs_key_up",
+    "copy_media_on_add",
+    "cue_list_row_size",
+    "autosave",
+    "backup_automatically",
+    "backup_before_saving",
+    "rotate_backups",
+    "active_cues_newest_top",
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Group {
+    General,
+    Keys,
+    OscControls,
+    Templates,
+    Audio,
+    Network,
+    Video,
+    Osc,
+}
+
+impl Group {
+    pub const ALL: [Self; 8] = [
+        Self::General,
+        Self::Keys,
+        Self::OscControls,
+        Self::Templates,
+        Self::Audio,
+        Self::Network,
+        Self::Video,
+        Self::Osc,
+    ];
+}
+
+/// A settings file as read: what each group holds, and what was left out.
+#[derive(Clone, Debug, Default)]
+pub struct File {
+    pub settings: Map<String, Value>,
+    pub patches: Option<Vec<OutputPatch>>,
+    pub network_patches: Option<Vec<NetworkPatch>>,
+    pub routes: Option<Vec<OutputRoute>>,
+    pub stages: Option<Vec<Stage>>,
+    pub patch_mappings: BTreeMap<String, PatchMapping>,
+    pub route_displays: BTreeMap<String, DisplayChoice>,
+    pub warnings: Vec<String>,
+}
+
+impl File {
+    pub fn has(&self, group: Group) -> bool {
+        let any = |keys: &[&str]| keys.iter().any(|k| self.settings.contains_key(*k));
+        match group {
+            Group::General => any(&GENERAL),
+            Group::Keys => any(&["hotkeys"]),
+            Group::OscControls => any(&["osc_controls"]),
+            Group::Templates => any(&["cue_templates"]),
+            Group::Audio => self.patches.is_some() || any(&["output_max_db", "output_min_db"]),
+            Group::Network => self.network_patches.is_some(),
+            Group::Video => self.routes.is_some() || self.stages.is_some(),
+            Group::Osc => any(&["osc_enabled", "osc_port", "osc_text_port", "osc_access"]),
+        }
+    }
+}
+
+/// An import being chosen: the file and the groups ticked.
+pub struct Import {
+    pub file: File,
+    pub ticked: HashSet<Group>,
+}
+
+/// A file being read or written beside the window.
+pub enum Job {
+    Reading(mpsc::Receiver<Result<File, &'static str>>),
+    Writing(mpsc::Receiver<Result<(), String>>),
+}
+
+pub fn buttons(ui: &mut Ui, view: &mut View<'_>) {
+    if ui.button(words::EXPORT).clicked() {
+        let file = export(view.doc, &view.win.settings);
+        let name = format!("{}.{EXTENSION}", view.doc.name());
+        view.out.push(Do::Pick(
+            Wanted::Settings { save: Some(name) },
+            Box::new(move |app, key, path| {
+                let (send, receive) = mpsc::channel();
+                let _ = std::thread::Builder::new()
+                    .name("settings file".into())
+                    .spawn(move || {
+                        let written = serde_json::to_vec_pretty(&file)
+                            .map_err(|e| e.to_string())
+                            .and_then(|bytes| {
+                                std::fs::write(path, bytes).map_err(|e| e.to_string())
+                            });
+                        let _ = send.send(written);
+                    });
+                if let Some(window) = app.window_mut(key) {
+                    window.settings.job = Some(Job::Writing(receive));
+                }
+            }),
+        ));
+    }
+    if ui.button(words::IMPORT).clicked() {
+        view.out.push(Do::Pick(
+            Wanted::Settings { save: None },
+            Box::new(move |app, key, path| {
+                let (send, receive) = mpsc::channel();
+                let _ = std::thread::Builder::new()
+                    .name("settings file".into())
+                    .spawn(move || {
+                        let _ = send.send(read_file(&path));
+                    });
+                if let Some(window) = app.window_mut(key) {
+                    window.settings.job = Some(Job::Reading(receive));
+                }
+            }),
+        ));
+    }
+}
+
+fn read_file(path: &PathBuf) -> Result<File, &'static str> {
+    let size = std::fs::metadata(path)
+        .map_err(|_| words::FILE_UNREADABLE)?
+        .len();
+    if size > MAX_BYTES {
+        return Err(words::FILE_TOO_LARGE);
+    }
+    let bytes = std::fs::read(path).map_err(|_| words::FILE_UNREADABLE)?;
+    read(&bytes)
+}
+
+/// Takes in a file read or written beside the window.
+fn poll(ctx: &egui::Context, state: &mut State) {
+    let Some(job) = state.job.take() else { return };
+    match job {
+        Job::Reading(receive) => match receive.try_recv() {
+            Ok(Ok(file)) => {
+                let ticked = Group::ALL.into_iter().filter(|g| file.has(*g)).collect();
+                state.import = Some(Import { file, ticked });
+            }
+            Ok(Err(why)) => state.problem = Some(why.to_owned()),
+            Err(mpsc::TryRecvError::Empty) => state.job = Some(Job::Reading(receive)),
+            Err(mpsc::TryRecvError::Disconnected) => {
+                state.problem = Some(words::FILE_UNREADABLE.to_owned());
+            }
+        },
+        Job::Writing(receive) => match receive.try_recv() {
+            Ok(Ok(())) => state.problem = Some(words::EXPORTED.to_owned()),
+            Ok(Err(why)) => state.problem = Some(words::not_written(&why)),
+            Err(mpsc::TryRecvError::Empty) => state.job = Some(Job::Writing(receive)),
+            Err(mpsc::TryRecvError::Disconnected) => {
+                state.problem = Some(words::not_written("-"));
+            }
+        },
+    }
+    if state.job.is_some() {
+        ctx.request_repaint_after(std::time::Duration::from_millis(50));
+    }
+}
+
+/// The settings file of a workspace.
+pub fn export(doc: &Doc, state: &State) -> Value {
+    let workspace = doc.store.workspace();
+    let mut file = Map::new();
+    file.insert(TAG.into(), Value::from(VERSION));
+    let all = serde_json::to_value(&workspace.settings).unwrap_or_default();
+    let mut settings = Map::new();
+    let keys = GENERAL.iter().chain(&[
+        "hotkeys",
+        "osc_controls",
+        "cue_templates",
+        "output_max_db",
+        "output_min_db",
+        "osc_enabled",
+        "osc_port",
+        "osc_text_port",
+        "osc_access",
+    ]);
+    for key in keys {
+        let value = all.get(*key).cloned().unwrap_or_else(|| match *key {
+            "osc_controls" | "cue_templates" => Value::Object(Map::new()),
+            _ => Value::Null,
+        });
+        if !value.is_null() {
+            settings.insert((*key).to_owned(), value);
+        }
+    }
+    file.insert("settings".into(), Value::Object(settings));
+    file.insert("patches".into(), json(&workspace.patches));
+    file.insert("network_patches".into(), json(&workspace.network_patches));
+    file.insert("routes".into(), json(&workspace.routes));
+    let stages: Vec<Stage> = workspace
+        .stages
+        .iter()
+        .cloned()
+        .map(|mut s| {
+            s.mask = None;
+            s
+        })
+        .collect();
+    file.insert("stages".into(), json(&stages));
+    let mappings: Map<String, Value> = state
+        .mappings
+        .iter()
+        .flatten()
+        .filter_map(|e| Some((e.patch.0.to_string(), json(e.mapping.as_ref()?))))
+        .collect();
+    file.insert("patch_mappings".into(), Value::Object(mappings));
+    let displays: Map<String, Value> = state
+        .route_displays
+        .iter()
+        .flat_map(|(routes, _)| routes)
+        .filter_map(|e| Some((e.route.0.to_string(), json(e.mapping.as_ref()?))))
+        .collect();
+    file.insert("route_displays".into(), Value::Object(displays));
+    Value::Object(file)
+}
+
+/// Reads a settings file: what is of the wrong form is left out and named.
+pub fn read(bytes: &[u8]) -> Result<File, &'static str> {
+    if bytes.len() as u64 > MAX_BYTES {
+        return Err(words::FILE_TOO_LARGE);
+    }
+    let value: Value = serde_json::from_slice(bytes).map_err(|_| words::FILE_DAMAGED)?;
+    let object = value.as_object().ok_or(words::FILE_DAMAGED)?;
+    match object.get(TAG).and_then(Value::as_u64) {
+        Some(v) if v > VERSION => return Err(words::FILE_NEWER),
+        Some(_) => {}
+        None => return Err(words::FILE_DAMAGED),
+    }
+    let mut file = File::default();
+    if let Some(settings) = object.get("settings").and_then(Value::as_object) {
+        for (key, value) in settings {
+            let known = GENERAL.contains(&key.as_str())
+                || [
+                    "hotkeys",
+                    "osc_controls",
+                    "cue_templates",
+                    "output_max_db",
+                    "output_min_db",
+                    "osc_enabled",
+                    "osc_port",
+                    "osc_text_port",
+                    "osc_access",
+                ]
+                .contains(&key.as_str());
+            if known && setting(key, value).is_some_and(|s| !s.is_empty()) {
+                file.settings.insert(key.clone(), value.clone());
+            } else {
+                file.warnings.push(words::left_out(key));
+            }
+        }
+    }
+    file.patches = list(object, "patches", MAX_PATCHES, &mut file.warnings);
+    file.network_patches = list(object, "network_patches", MAX_PATCHES, &mut file.warnings);
+    file.routes = list(object, "routes", MAX_ROWS, &mut file.warnings);
+    file.stages = list::<Stage>(object, "stages", MAX_ROWS, &mut file.warnings).map(|stages| {
+        stages
+            .into_iter()
+            .map(|mut s| {
+                s.mask = None;
+                s
+            })
+            .collect()
+    });
+    file.patch_mappings = table(object, "patch_mappings", &mut file.warnings);
+    file.route_displays = table(object, "route_displays", &mut file.warnings);
+    if !Group::ALL.iter().any(|g| file.has(*g)) {
+        return Err(words::FILE_EMPTY);
+    }
+    Ok(file)
+}
+
+fn list<T: serde::de::DeserializeOwned>(
+    object: &Map<String, Value>,
+    key: &str,
+    most: usize,
+    warnings: &mut Vec<String>,
+) -> Option<Vec<T>> {
+    let items = object.get(key)?.as_array()?;
+    let mut out = Vec::new();
+    for (at, item) in items.iter().enumerate() {
+        match serde_json::from_value(item.clone()) {
+            Ok(one) if out.len() < most => out.push(one),
+            _ => warnings.push(words::left_out(&format!("{key} {}", at + 1))),
+        }
+    }
+    Some(out)
+}
+
+fn table<T: serde::de::DeserializeOwned>(
+    object: &Map<String, Value>,
+    key: &str,
+    warnings: &mut Vec<String>,
+) -> BTreeMap<String, T> {
+    let mut out = BTreeMap::new();
+    for (id, item) in object
+        .get(key)
+        .and_then(Value::as_object)
+        .into_iter()
+        .flatten()
+    {
+        match serde_json::from_value(item.clone()) {
+            Ok(one) if out.len() < MAX_PATCHES => {
+                out.insert(id.clone(), one);
+            }
+            _ => warnings.push(words::left_out(&format!("{key} {id}"))),
+        }
+    }
+    out
+}
+
+/// The workspace edits a `settings` entry makes, or `None` when it is of the wrong form.
+fn setting(key: &str, value: &Value) -> Option<Vec<Command>> {
+    let put = |setting: WorkspaceSetting| Command::SetWorkspaceSetting { setting };
+    let typed = |key: &str, value: &Value| -> Option<WorkspaceSetting> {
+        let mut object = Map::new();
+        object.insert("type".into(), Value::from(key));
+        object.insert("value".into(), value.clone());
+        serde_json::from_value(Value::Object(object)).ok()
+    };
+    match key {
+        "osc_controls" => {
+            let controls: openlab_core::OscControls = serde_json::from_value(value.clone()).ok()?;
+            Some(
+                OscControlAction::ALL
+                    .into_iter()
+                    .map(|action| {
+                        put(WorkspaceSetting::OscControl {
+                            action,
+                            address: controls.get(action).map(str::to_owned),
+                        })
+                    })
+                    .collect(),
+            )
+        }
+        "cue_templates" => {
+            let templates: BTreeMap<String, openlab_core::Cue> =
+                serde_json::from_value(value.clone()).ok()?;
+            let kinds = crate::ui::actions::toolbox(&[]);
+            Some(
+                kinds
+                    .into_iter()
+                    .map(|kind| Command::SetCueTemplate {
+                        kind: kind.to_owned(),
+                        template: templates.get(kind).cloned().map(Box::new),
+                    })
+                    .collect(),
+            )
+        }
+        "osc_access" => {
+            let access: openlab_core::OscAccess = serde_json::from_value(value.clone()).ok()?;
+            (access.passcodes.len() <= 16).then_some(())?;
+            // Taken apart when applied: it replaces the table.
+            Some(vec![Command::SetOscRights {
+                target: OscRightsTarget::NoPasscode,
+                rights: access.no_passcode,
+            }])
+        }
+        _ => typed(key, value).map(|s| vec![put(s)]),
+    }
+}
+
+/// The edits importing these groups of the file makes to the workspace, in one step, and the
+/// requests for this machine after it.
+pub fn commands(
+    workspace: &Workspace,
+    file: &File,
+    ticked: &HashSet<Group>,
+) -> (Vec<Command>, Vec<Request>) {
+    let mut out = Vec::new();
+    let mut after = Vec::new();
+    let take = |out: &mut Vec<Command>, keys: &[&str]| {
+        for key in keys {
+            if let Some(value) = file.settings.get(*key) {
+                out.extend(setting(key, value).unwrap_or_default());
+            }
+        }
+    };
+    if ticked.contains(&Group::General) {
+        take(&mut out, &GENERAL);
+    }
+    if ticked.contains(&Group::Keys) {
+        take(&mut out, &["hotkeys"]);
+    }
+    if ticked.contains(&Group::OscControls) {
+        take(&mut out, &["osc_controls"]);
+    }
+    if ticked.contains(&Group::Templates) {
+        take(&mut out, &["cue_templates"]);
+    }
+    if ticked.contains(&Group::Audio) {
+        take(&mut out, &["output_max_db", "output_min_db"]);
+        if let Some(patches) = &file.patches {
+            audio(workspace, patches, &mut out);
+            for patch in patches {
+                if let Some(mapping) = file.patch_mappings.get(&patch.id.0.to_string()) {
+                    after.push(Request::StorePatchMapping {
+                        patch: patch.id,
+                        mapping: mapping.clone(),
+                    });
+                }
+            }
+        }
+    }
+    if ticked.contains(&Group::Network)
+        && let Some(patches) = &file.network_patches
+    {
+        network(workspace, patches, &mut out);
+    }
+    if ticked.contains(&Group::Video) {
+        video(workspace, file, &mut out);
+        for route in file.routes.iter().flatten() {
+            if let Some(choice) = file.route_displays.get(&route.id.0.to_string()) {
+                after.push(Request::StoreRouteDisplay {
+                    route: route.id,
+                    choice: choice.clone(),
+                });
+            }
+        }
+    }
+    if ticked.contains(&Group::Osc) {
+        osc(workspace, file, &mut out);
+    }
+    (out, after)
+}
+
+fn kinds(workspace: &Workspace) -> Vec<&CueKind> {
+    let mut out = Vec::new();
+    fn walk<'w>(cues: &'w [openlab_core::Cue], out: &mut Vec<&'w CueKind>) {
+        for cue in cues {
+            out.push(&cue.kind);
+            if let CueKind::Group { children, .. } = &cue.kind {
+                walk(children, out);
+            }
+        }
+    }
+    for list in &workspace.cue_lists {
+        walk(&list.cues, &mut out);
+    }
+    out
+}
+
+fn audio(workspace: &Workspace, patches: &[OutputPatch], out: &mut Vec<Command>) {
+    let used: Vec<_> = kinds(workspace)
+        .iter()
+        .filter_map(|k| k.sound_patch())
+        .collect();
+    for old in &workspace.patches {
+        if !patches.iter().any(|p| p.id == old.id) && !used.contains(&old.id) {
+            out.push(Command::RemovePatch {
+                id: old.id,
+                even_if_used: false,
+            });
+        }
+    }
+    for patch in patches {
+        if !workspace.patches.iter().any(|p| p.id == patch.id) {
+            out.push(Command::AddPatch {
+                index: usize::MAX,
+                patch: patch.clone(),
+            });
+            continue;
+        }
+        let id = patch.id;
+        let mut put = |property| out.push(Command::SetPatchProperty { id, property });
+        put(PatchProperty::Name {
+            value: patch.name.clone(),
+        });
+        put(PatchProperty::MasterDb {
+            value: patch.master_db,
+        });
+        put(PatchProperty::Outputs {
+            value: patch.outputs.clone(),
+        });
+        put(PatchProperty::Crosspoints {
+            value: patch.crosspoints.clone(),
+        });
+        let old = workspace.patches.iter().find(|p| p.id == id);
+        let mut device_outputs: Vec<u32> = patch
+            .device_outputs
+            .iter()
+            .map(|d| d.device_output)
+            .collect();
+        device_outputs.extend(
+            old.iter()
+                .flat_map(|o| o.device_outputs.iter().map(|d| d.device_output)),
+        );
+        device_outputs.sort_unstable();
+        device_outputs.dedup();
+        for d in device_outputs {
+            let level = patch.device_output(d);
+            put(PatchProperty::DeviceOutputLevel {
+                device_output: d,
+                value: level.level_db,
+            });
+            put(PatchProperty::DeviceOutputMute {
+                device_output: d,
+                value: level.mute,
+            });
+            put(PatchProperty::DeviceOutputSolo {
+                device_output: d,
+                value: level.solo,
+            });
+        }
+    }
+}
+
+fn network(workspace: &Workspace, patches: &[NetworkPatch], out: &mut Vec<Command>) {
+    let used: Vec<_> = kinds(workspace)
+        .iter()
+        .filter_map(|k| match k {
+            CueKind::Network { destination, .. } => Some(*destination),
+            _ => None,
+        })
+        .collect();
+    for old in &workspace.network_patches {
+        if !patches.iter().any(|p| p.id == old.id) && !used.contains(&old.id) {
+            out.push(Command::RemoveNetworkPatch {
+                id: old.id,
+                even_if_used: false,
+            });
+        }
+    }
+    for patch in patches {
+        if !workspace.network_patches.iter().any(|p| p.id == patch.id) {
+            out.push(Command::AddNetworkPatch {
+                index: usize::MAX,
+                patch: patch.clone(),
+            });
+            continue;
+        }
+        let id = patch.id;
+        for property in [
+            NetworkPatchProperty::Name {
+                value: patch.name.clone(),
+            },
+            NetworkPatchProperty::Host {
+                value: patch.host.clone(),
+            },
+            NetworkPatchProperty::Port { value: patch.port },
+            NetworkPatchProperty::Protocol {
+                value: patch.protocol,
+            },
+            NetworkPatchProperty::Interface {
+                value: patch.interface.clone(),
+            },
+        ] {
+            out.push(Command::SetNetworkPatchProperty { id, property });
+        }
+    }
+}
+
+fn video(workspace: &Workspace, file: &File, out: &mut Vec<Command>) {
+    if let Some(routes) = &file.routes {
+        for old in &workspace.routes {
+            if !routes.iter().any(|r| r.id == old.id) {
+                out.push(Command::RemoveRoute { id: old.id });
+            }
+        }
+        for route in routes {
+            if !workspace.routes.iter().any(|r| r.id == route.id) {
+                out.push(Command::AddRoute {
+                    index: usize::MAX,
+                    route: route.clone(),
+                    regions: Vec::new(),
+                });
+                continue;
+            }
+            let id = route.id;
+            for property in [
+                RouteProperty::Name {
+                    value: route.name.clone(),
+                },
+                RouteProperty::Size {
+                    width: route.width,
+                    height: route.height,
+                },
+                RouteProperty::Rotation {
+                    value: route.rotation,
+                },
+                RouteProperty::Scaling {
+                    value: route.scaling,
+                },
+                RouteProperty::RearProjection {
+                    value: route.rear_projection,
+                },
+                RouteProperty::GuideColour {
+                    value: route.guide_colour,
+                },
+                RouteProperty::WarpKind { value: route.warp },
+            ] {
+                out.push(Command::SetRouteProperty { id, property });
+            }
+        }
+    }
+    let Some(stages) = &file.stages else { return };
+    let used: Vec<_> = kinds(workspace)
+        .iter()
+        .filter_map(|k| match k {
+            CueKind::Video { stage, .. } | CueKind::Text { stage, .. } => *stage,
+            _ => None,
+        })
+        .collect();
+    for old in &workspace.stages {
+        if !stages.iter().any(|s| s.id == old.id) && !used.contains(&old.id) {
+            out.push(Command::RemoveStage { id: old.id });
+        }
+    }
+    for stage in stages {
+        if !workspace.stages.iter().any(|s| s.id == stage.id) {
+            out.push(Command::AddStage {
+                index: usize::MAX,
+                stage: stage.clone(),
+            });
+            continue;
+        }
+        let id = stage.id;
+        for property in [
+            StageProperty::Name {
+                value: stage.name.clone(),
+            },
+            StageProperty::Size {
+                width: stage.width,
+                height: stage.height,
+                regions: Some(stage.regions.clone()),
+            },
+            StageProperty::KeepBlack {
+                value: stage.keep_black,
+            },
+            StageProperty::Layer { value: stage.layer },
+            StageProperty::BlendGamma {
+                value: stage.blend_gamma,
+            },
+        ] {
+            out.push(Command::SetStageProperty { id, property });
+        }
+    }
+}
+
+fn osc(workspace: &Workspace, file: &File, out: &mut Vec<Command>) {
+    let put = |out: &mut Vec<Command>, setting| out.push(Command::SetWorkspaceSetting { setting });
+    let get = |key: &str| file.settings.get(key);
+    if let Some(value) = get("osc_enabled").and_then(Value::as_bool) {
+        put(out, WorkspaceSetting::OscEnabled { value });
+    }
+    let port = get("osc_port")
+        .and_then(Value::as_u64)
+        .and_then(|p| u16::try_from(p).ok());
+    let text = get("osc_text_port")
+        .and_then(Value::as_u64)
+        .and_then(|p| u16::try_from(p).ok());
+    // The plain-text port moves first when the new OSC port is the one it has now.
+    let text_first = port == Some(workspace.settings.osc_text_port);
+    if text_first && let Some(value) = text {
+        put(out, WorkspaceSetting::OscTextPort { value });
+    }
+    if let Some(value) = port {
+        put(out, WorkspaceSetting::OscPort { value });
+    }
+    if !text_first && let Some(value) = text {
+        put(out, WorkspaceSetting::OscTextPort { value });
+    }
+    let access: Option<openlab_core::OscAccess> =
+        get("osc_access").and_then(|v| serde_json::from_value(v.clone()).ok());
+    if let Some(access) = access {
+        for old in &workspace.settings.osc_access.passcodes {
+            out.push(Command::RemoveOscPasscode {
+                passcode: old.passcode.clone(),
+            });
+        }
+        for (index, row) in access.passcodes.iter().enumerate() {
+            out.push(Command::AddOscPasscode {
+                index,
+                passcode: row.passcode.clone(),
+                rights: row.rights.consistent(),
+            });
+        }
+        out.push(Command::SetOscRights {
+            target: OscRightsTarget::NoPasscode,
+            rights: access.no_passcode.consistent(),
+        });
+    }
+    let _ = OscRights::NONE;
+}
+
+/// The Import sheet: the groups the file holds, ticked, and what was left out of it.
+pub fn window(ctx: &egui::Context, view: &mut View<'_>) {
+    poll(ctx, &mut view.win.settings);
+    let Some(import) = view.win.settings.import.as_mut() else {
+        return;
+    };
+    let mut open = true;
+    let mut go = false;
+    let mut cancel = false;
+    let warnings = import.file.warnings.clone();
+    little(view, words::IMPORT_TITLE, [420.0, 360.0], &mut open).show(ctx, |ui| {
+        let Some(import) = view.win.settings.import.as_mut() else {
+            return;
+        };
+        note_plain(ui, words::IMPORT_NOTE);
+        for group in Group::ALL {
+            if !import.file.has(group) {
+                continue;
+            }
+            let mut on = import.ticked.contains(&group);
+            if ui.checkbox(&mut on, words::group(group)).changed() {
+                if on {
+                    import.ticked.insert(group);
+                } else {
+                    import.ticked.remove(&group);
+                }
+            }
+        }
+        if !warnings.is_empty() {
+            heading(ui, words::LEFT_OUT);
+            for warning in &warnings {
+                ui.label(warning);
+            }
+        }
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            go = ui.button(words::IMPORT_GO).clicked();
+            cancel = ui.button(words::CANCEL).clicked();
+        });
+    });
+    if go && let Some(import) = view.win.settings.import.take() {
+        let workspace = view.doc.store.workspace();
+        let (commands, after) = commands(workspace, &import.file, &import.ticked);
+        let commands = place_at_end(workspace, commands);
+        if !commands.is_empty() {
+            super::set(view, Command::Transaction { commands });
+        }
+        for request in after {
+            super::tell(view, request);
+        }
+        view.win.settings.refresh();
+        return;
+    }
+    if !open || cancel {
+        view.win.settings.import = None;
+    }
+}
+
+fn json<T: serde::Serialize>(value: &T) -> Value {
+    serde_json::to_value(value).unwrap_or_default()
+}
+
+fn note_plain(ui: &mut Ui, text: &str) {
+    ui.label(egui::RichText::new(text).small());
+}
+
+/// Adds land after what is there: the indices are worked out in order.
+fn place_at_end(workspace: &Workspace, commands: Vec<Command>) -> Vec<Command> {
+    let mut counts = [
+        workspace.patches.len(),
+        workspace.network_patches.len(),
+        workspace.routes.len(),
+        workspace.stages.len(),
+    ];
+    commands
+        .into_iter()
+        .map(|mut command| {
+            match &mut command {
+                Command::RemovePatch { .. } => counts[0] = counts[0].saturating_sub(1),
+                Command::RemoveNetworkPatch { .. } => counts[1] = counts[1].saturating_sub(1),
+                Command::RemoveRoute { .. } => counts[2] = counts[2].saturating_sub(1),
+                Command::RemoveStage { .. } => counts[3] = counts[3].saturating_sub(1),
+                Command::AddPatch { index, .. } => {
+                    *index = counts[0];
+                    counts[0] += 1;
+                }
+                Command::AddNetworkPatch { index, .. } => {
+                    *index = counts[1];
+                    counts[1] += 1;
+                }
+                Command::AddRoute { index, .. } => {
+                    *index = counts[2];
+                    counts[2] += 1;
+                }
+                Command::AddStage { index, .. } => {
+                    *index = counts[3];
+                    counts[3] += 1;
+                }
+                _ => {}
+            }
+            command
+        })
+        .collect()
+}

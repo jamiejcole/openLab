@@ -43,6 +43,8 @@ pub enum Kind {
         name: String,
         cues: usize,
     },
+    /// What becomes of a QLab workspace's parts in the new workspace.
+    QlabImport(Box<super::qlab_import::Choices>),
 }
 
 #[derive(Clone, Debug)]
@@ -91,7 +93,11 @@ pub enum Reply {
 pub fn show(ctx: &egui::Context, question: &mut Question) -> Option<Reply> {
     let mut reply = None;
     let modal = egui::Modal::new(egui::Id::unique("question")).show(ctx, |ui| {
-        ui.set_width(380.0);
+        ui.set_width(if matches!(question.kind, Kind::QlabImport(_)) {
+            560.0
+        } else {
+            380.0
+        });
         ui.spacing_mut().item_spacing.y = 8.0;
         reply = contents(ui, question);
     });
@@ -113,11 +119,15 @@ fn title(kind: &Kind) -> String {
         Kind::SelectCue => strings::SELECT_TITLE.to_owned(),
         Kind::RenameList { .. } => strings::RENAME_TITLE.to_owned(),
         Kind::DeleteList { name, .. } => strings::delete_list_title(name),
+        Kind::QlabImport(_) => strings::settings::QLAB_TITLE.to_owned(),
     }
 }
 
 fn contents(ui: &mut Ui, question: &mut Question) -> Option<Reply> {
     ui.label(RichText::new(title(&question.kind)).size(17.0).strong());
+    if let Kind::QlabImport(choices) = &mut question.kind {
+        return super::qlab_import::contents(ui, choices);
+    }
     let enter = ui.input(|i| i.key_pressed(Key::Enter));
     let mut reply = None;
     let kind = question.kind.clone();
@@ -204,6 +214,7 @@ fn contents(ui: &mut Ui, question: &mut Question) -> Option<Reply> {
                 ],
             );
         }
+        Kind::QlabImport(_) => {}
     }
     reply
 }

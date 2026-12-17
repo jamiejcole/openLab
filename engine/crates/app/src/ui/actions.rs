@@ -14,6 +14,12 @@ pub enum Action {
     OpenRecent(usize),
     ClearRecent,
     Recover,
+    NewFromQlab,
+    CopyMedia,
+    FindMissing,
+    PreshowCheck,
+    Preferences,
+    Overrides,
     Close,
     CloseAll,
     Save,
@@ -248,5 +254,6 @@ pub fn is_edit(action: Action) -> bool {
             | Action::CycleContinue
             | Action::ToggleFlag
             | Action::CycleTargetType
+            | Action::FindMissing
     )
 }

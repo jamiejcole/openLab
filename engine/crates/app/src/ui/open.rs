@@ -182,6 +182,7 @@ impl App {
                     app.saved(doc, Some(&path), answer, leaving);
                 });
             }
+            Purpose::Then(then) => then(self, path),
             Purpose::Media { doc, cue } => {
                 let Some(path) = path.to_str() else {
                     if let Some(doc) = self.client.doc_mut(doc) {

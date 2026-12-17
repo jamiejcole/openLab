@@ -21,6 +21,7 @@ pub fn show(ui: &mut Ui, recent: &[String], ready: bool, busy: bool) -> Option<A
             for (name, action) in [
                 (strings::LAUNCH_NEW, Action::New),
                 (strings::LAUNCH_OPEN, Action::Open),
+                (strings::settings::LAUNCH_QLAB, Action::NewFromQlab),
             ] {
                 let button =
                     egui::Button::new(RichText::new(name).size(15.0)).min_size(vec2(280.0, 38.0));

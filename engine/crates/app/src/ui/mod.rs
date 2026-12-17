@@ -17,10 +17,14 @@ mod leave;
 mod log;
 mod masthead;
 mod menus;
+mod missing_files;
 mod open;
 mod perform;
+mod preferences;
+mod qlab_import;
 pub mod questions;
 pub mod settings;
+mod show_tools;
 mod sidebar;
 pub mod theme;
 mod toolbar;
@@ -54,11 +58,22 @@ use window::{Do, MIN_SIZE, View, Window};
 /// What to do with an answer that belongs to no window, or to one.
 type AppThen = Box<dyn FnOnce(&mut App, Answer)>;
 
+/// What is done with a path chosen in a dialog.
+type PathThen = Box<dyn FnOnce(&mut App, PathBuf)>;
+
 /// What a file dialog is for.
 enum Purpose {
     Open,
-    SaveAs { doc: DocKey, leaving: bool },
-    Media { doc: DocKey, cue: CueId },
+    SaveAs {
+        doc: DocKey,
+        leaving: bool,
+    },
+    Media {
+        doc: DocKey,
+        cue: CueId,
+    },
+    /// What is done with the path is the asker's.
+    Then(PathThen),
 }
 
 pub struct App {
@@ -388,8 +403,10 @@ impl App {
                 return;
             };
             // A drag or an open menu works on the selected cues, as typing does.
+            let recording =
+                window.inspector.recording.is_some() || window.settings.capture.is_some();
             let held = typing
-                || window.inspector.recording.is_some()
+                || recording
                 || ctx.input(|i| i.pointer.any_down())
                 || egui::Popup::is_any_open(&ctx);
             if window.sync(doc, held, now) {
@@ -399,7 +416,7 @@ impl App {
                 typing,
                 list: !question,
                 question,
-                recording: window.inspector.recording.is_some(),
+                recording,
             };
             keys::take(&ctx, Some(doc), place)
         };

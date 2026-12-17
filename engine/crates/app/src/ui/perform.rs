@@ -34,6 +34,16 @@ impl App {
                 Do::Say(text) => self.say(key, text),
                 Do::Reveal(cue) => self.reveal(key, cue),
                 Do::ChooseFile(cue) => self.choose_file(key, cue),
+                Do::Pick(wanted, then) => {
+                    let then = Box::new(move |app: &mut App, path| then(app, key, path));
+                    self.pick(wanted, Purpose::Then(then));
+                }
+                Do::OscCapture(on) => {
+                    if let Some(doc) = self.client.doc_mut(key) {
+                        doc.store.osc_captured = None;
+                    }
+                    self.client.tell(key, Request::SetOscCapture { on });
+                }
                 Do::Files(files) => self.files(key, &files),
                 Do::Question(question) => self.questions.push_back((Some(key), question)),
                 Do::DismissAlarm => self.alarm = None,
@@ -55,6 +65,7 @@ impl App {
                     window.drag = None;
                     window.inspector.cancel_typing();
                     window.inspector.recording = None;
+                    window.settings.cancel();
                 }
                 self.client.panic();
             }
@@ -92,6 +103,17 @@ impl App {
                 self.playhead(key, to);
             }
             Press::Paste(text) => self.paste(key, &text),
+            Press::Record(hotkey) if self.capturing(key) => {
+                let edit = self.with(key, |_, window| {
+                    let slot = window.settings.capture.take()?;
+                    Some(super::settings::record_key(slot, hotkey))
+                });
+                match edit {
+                    Some(Ok(command)) => self.client.edit_settings(key, command, None),
+                    Some(Err(why)) => self.say(key, why),
+                    None => {}
+                }
+            }
             Press::Record(hotkey) => {
                 let edit = self.with(key, |doc, window| {
                     let cue = doc.store.cue(window.inspector.recording.take()?)?;
@@ -104,6 +126,12 @@ impl App {
                 }
             }
         }
+    }
+
+    /// A key for the key map is being waited for.
+    fn capturing(&mut self, key: DocKey) -> bool {
+        self.with(key, |_, window| Some(window.settings.capture.is_some()))
+            .unwrap_or(false)
     }
 
     /// Reads a workspace and its window together.
@@ -368,6 +396,7 @@ impl App {
             }
             Action::ClearRecent => return self.prefs.clear_recent(),
             Action::Recover => return self.recover(false),
+            Action::NewFromQlab => return self.new_from_qlab(),
             Action::Panic => return self.client.panic(),
             Action::Quit | Action::CloseAll => {
                 let keys: Vec<DocKey> = self.windows.iter().map(|w| w.key).collect();
@@ -408,6 +437,29 @@ impl App {
                 let on = action == Action::ShowMode;
                 self.finish_typing(ctx, key);
                 self.client.tell(key, Request::SetShowMode { on });
+            }
+            Action::CopyMedia | Action::PreshowCheck => {
+                let mut out = Vec::new();
+                if let (Some(doc), Some(window)) = (
+                    self.client.doc(key),
+                    self.windows.iter_mut().find(|w| w.key == key),
+                ) {
+                    let mut view = View {
+                        doc,
+                        win: window,
+                        out: &mut out,
+                        look: Look::of(ctx.theme() == eframe::egui::Theme::Dark),
+                        bound: self.client.is_bound(key),
+                        recent: &[],
+                        now: 0.0,
+                    };
+                    if action == Action::CopyMedia {
+                        super::show_tools::start_copy(&mut view);
+                    } else {
+                        super::show_tools::check(&mut view);
+                    }
+                }
+                self.carry_out(ctx, key, out);
             }
             Action::Renumber => {
                 let mut question = Question::with(Kind::Renumber, "1".to_owned());
@@ -523,6 +575,13 @@ impl App {
                 Action::Warnings => window.warnings_open = !window.warnings_open,
                 Action::Log => window.log_open = !window.log_open,
                 Action::Settings => window.settings_open = !window.settings_open,
+                Action::Preferences => window.settings.preferences_open = true,
+                Action::Overrides => {
+                    window.settings.overrides_open = !window.settings.overrides_open
+                }
+                Action::FindMissing => {
+                    window.settings.missing = Some(super::missing_files::State::default());
+                }
                 Action::NextTab | Action::PreviousTab => {
                     window
                         .inspector
@@ -588,6 +647,12 @@ impl App {
                     _ => return,
                 };
                 self.open(path.into(), Some(choice));
+            }
+            Kind::QlabImport(choices) => {
+                if yes {
+                    let choices = choices.clone();
+                    self.import_qlab(&choices);
+                }
             }
             Kind::Recover { entries } => match reply {
                 Reply::OpenAutosave(at) => {

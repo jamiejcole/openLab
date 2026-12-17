@@ -22,6 +22,14 @@ pub enum Wanted {
     Media {
         video: bool,
     },
+    /// A workspace settings file: to write, with its name, or to read.
+    Settings {
+        save: Option<String>,
+    },
+    /// A QLab 5 workspace file.
+    Qlab,
+    /// A folder.
+    Folder,
 }
 
 /// Shows a dialog and sends what was chosen: nothing when it was cancelled.
@@ -74,6 +82,23 @@ fn ask(wanted: &Wanted) -> Option<PathBuf> {
                 .add_filter(strings::FILES_ALL, &["*"])
                 .pick_file()
         }
+        Wanted::Settings { save: Some(name) } => dialog
+            .add_filter(
+                strings::settings::FILES_SETTINGS,
+                &[super::settings::transfer::EXTENSION],
+            )
+            .set_file_name(name)
+            .save_file(),
+        Wanted::Settings { save: None } => dialog
+            .add_filter(
+                strings::settings::FILES_SETTINGS,
+                &[super::settings::transfer::EXTENSION],
+            )
+            .pick_file(),
+        Wanted::Qlab => dialog
+            .add_filter(strings::settings::FILES_QLAB, &["qlab5"])
+            .pick_file(),
+        Wanted::Folder => dialog.pick_folder(),
     }
 }
 

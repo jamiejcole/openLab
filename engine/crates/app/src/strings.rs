@@ -17,6 +17,8 @@ use crate::supervisor::{Alarm, CannotStart};
 use crate::ui::actions::Action;
 use crate::ui::inspector::Tab;
 
+pub mod settings;
+
 pub const APP_NAME: &str = "openLab";
 
 // Taking workspaces up again after the engine went
@@ -262,6 +264,12 @@ pub fn action(action: Action) -> &'static str {
         Action::OpenRecent(_) => OPEN_RECENT,
         Action::ClearRecent => "Clear List",
         Action::Recover => "Recover Autosaves...",
+        Action::NewFromQlab => "New from QLab Workspace...",
+        Action::CopyMedia => "Copy Media into Show Folder",
+        Action::FindMissing => "Find Missing Files...",
+        Action::PreshowCheck => "Pre-Show Check...",
+        Action::Preferences => "Preferences...",
+        Action::Overrides => "Output Overrides",
         Action::Close => "Close Workspace",
         Action::CloseAll => "Close All",
         Action::Save => "Save",

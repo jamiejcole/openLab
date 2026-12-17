@@ -43,6 +43,10 @@ pub enum Do {
     Reveal(CueId),
     /// Asks for a file for an Audio or Video cue.
     ChooseFile(CueId),
+    /// Asks for a file or folder, and what to do with it.
+    Pick(super::files::Wanted, PathThen),
+    /// Starts or ends a wait for the next OSC message's address.
+    OscCapture(bool),
     /// Puts a question to the operator. Not in Show Mode, unless the operator asked for it there.
     Question(Question),
     DismissAlarm,
@@ -50,6 +54,9 @@ pub enum Do {
 
 /// What to do with the answer to a request of a window.
 pub type Then = Box<dyn FnOnce(&mut App, DocKey, Answer)>;
+
+/// What to do with a file or folder chosen for a window.
+pub type PathThen = Box<dyn FnOnce(&mut App, DocKey, std::path::PathBuf)>;
 
 /// Text being typed in a cell of the list.
 #[derive(Clone, Debug)]
@@ -97,6 +104,8 @@ pub struct Window {
     pub log_asked: bool,
     pub settings_open: bool,
     pub settings_page: settings::Page,
+    /// The settings window's pages and the little windows of its tools.
+    pub settings: settings::State,
     /// A list to show as soon as the engine has made it.
     pub show_list_when_made: Option<CueListId>,
     /// Cues to select as soon as the engine has made them.
@@ -143,6 +152,7 @@ impl Window {
             log_asked: false,
             settings_open: false,
             settings_page: settings::Page::default(),
+            settings: settings::State::default(),
             show_list_when_made: None,
             select_when_made: Vec::new(),
             select_pasted: None,
@@ -397,6 +407,9 @@ pub fn show(ui: &mut Ui, view: &mut View<'_>, alarm: Option<&alarm::Shown>) {
     super::warnings::window(ui.ctx(), view);
     super::log::window(ui.ctx(), view);
     settings::window(ui.ctx(), view);
+    super::preferences::window(ui.ctx(), view);
+    super::missing_files::window(ui.ctx(), view);
+    super::show_tools::windows(ui.ctx(), view);
     inspector::settle(ui.ctx(), view);
     if view.win.flash_until > view.now {
         ui.ctx().request_repaint_after(Duration::from_millis(60));
