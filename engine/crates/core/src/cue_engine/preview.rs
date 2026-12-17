@@ -110,6 +110,25 @@ impl CueEngine {
                 };
                 return cx.out.push(action);
             }
+            // As a Network cue's Send: the MIDI cue's message once, now (a fade's first value).
+            CueKind::Midi { patch, message } => {
+                if !self.is_armed(model) {
+                    return cx.warn(ignored(PreviewIgnoredReason::Disarmed));
+                }
+                if self.refuses(cue, cx) {
+                    return cx.warn(EngineWarning::CueBroken { cue });
+                }
+                let (Some(patch), Ok(bytes)) = (patch, message.single_message()) else {
+                    return cx.warn(EngineWarning::CueBroken { cue });
+                };
+                let action = Action::SendMidi {
+                    cue,
+                    at: cx.now,
+                    patch: *patch,
+                    bytes,
+                };
+                return cx.out.push(action);
+            }
             CueKind::Audio { .. } | CueKind::Video { .. } | CueKind::Text { .. } => false,
             CueKind::Group { .. } => true,
             _ => return cx.warn(ignored(PreviewIgnoredReason::NotAudio)),

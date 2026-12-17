@@ -198,9 +198,13 @@ impl DocCx<'_> {
         // syncing every doc must not refit a mapping another doc of the same workspace id has
         // just fitted to its own count.
         self.fit_mappings_to_patches();
-        let inputs = self.sync_patches(all);
+        let mut inputs = self.sync_patches(all);
         let now = self.now();
         self.doc.net.sync(&self.doc.model.ws().network_patches, now);
+        // A workspace opening learns which MIDI devices are here (none listed yet: all are).
+        if all && let Some(devices) = self.eng.midi.listed_outputs() {
+            inputs.push(Input::MidiOutputs { devices });
+        }
         inputs
     }
 

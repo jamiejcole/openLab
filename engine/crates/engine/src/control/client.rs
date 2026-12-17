@@ -121,6 +121,7 @@ impl Control {
                     cx.osc_captured(capture, address);
                 }
             }
+            Inbox::Midi(news) => self.midi_news(news),
             Inbox::Stage(event) => self.stage_event(event),
             Inbox::AppConnected { pid } => self.eng.set_app(true, pid),
             Inbox::AppsGone => {
@@ -391,9 +392,11 @@ impl Control {
                 Request::SetOutputOverrides {
                     network_disabled,
                     timecode_disabled,
+                    midi,
                 } => {
                     self.set_network_disabled(network_disabled);
                     self.eng.set_timecode_disabled(timecode_disabled);
+                    self.eng.set_midi_overrides(midi);
                     reply(to, ok(id, None));
                 }
                 Request::New {} => self.open_doc(DocSource::New, id, to),
@@ -446,6 +449,19 @@ impl Control {
                 } => self.discard_recovery(workspace_id, path_hash, modified_ms, id, to),
                 Request::ListDisplays => self.list_displays(id, to),
                 Request::SetStandBack { on } => self.eng.set_stand_back(on, Some((id, to.clone()))),
+                Request::ListMidiDevices => reply(
+                    to,
+                    ServerMessage::Result {
+                        id,
+                        outcome: Outcome::Ok(OkBody {
+                            revision: None,
+                            data: Some(ResultData::MidiDevices {
+                                inputs: self.eng.midi.inputs().to_vec(),
+                                outputs: self.eng.midi.outputs().to_vec(),
+                            }),
+                        }),
+                    },
+                ),
                 Request::ListDevices => reply(
                     to,
                     ServerMessage::Result {
@@ -546,6 +562,18 @@ impl Control {
                 Request::SetDefaultDevice { device } => {
                     return Ok(self.set_default_device(id, &device, to));
                 }
+                #[cfg(feature = "test-support")]
+                Request::MidiPlug { name, output } => {
+                    return Ok(self.midi_plug(id, &name, output, to));
+                }
+                #[cfg(feature = "test-support")]
+                Request::MidiUnplug { name } => return Ok(self.midi_unplug(id, &name, to)),
+                #[cfg(feature = "test-support")]
+                Request::MidiPlay { device, bytes } => {
+                    return Ok(self.midi_play(id, &device, &bytes, to));
+                }
+                #[cfg(feature = "test-support")]
+                Request::MidiSent => return Ok(self.midi_sent(id, to)),
                 #[cfg(feature = "test-support")]
                 Request::DisplayProbe { display, points } => {
                     self.display_probe(id, display, points, to);
@@ -815,6 +843,7 @@ impl DocCx<'_> {
                         if on {
                             self.eng.copies.stop_doc(self.doc.id);
                             self.doc.osc_capture = None;
+                            self.doc.midi_capture = None;
                         }
                         self.document();
                     }
@@ -825,6 +854,19 @@ impl DocCx<'_> {
                         self.doc.model.set_live_fade_preview(on);
                         self.document();
                     }
+                    reply(to, ok(id, None));
+                }
+                Request::SetMidiCapture { on: true } if self.doc.show_mode => {
+                    // A wait in a running show would swallow the next GO a desk sends.
+                    let message = "a MIDI message cannot be captured in Show Mode";
+                    fail(to, id, ErrorCode::CommandRefused, message);
+                }
+                Request::SetMidiCapture { on } => {
+                    self.doc.midi_capture = on.then(|| {
+                        self.doc.midi_capture_serial = self.doc.midi_capture_serial.wrapping_add(1);
+                        self.doc.midi_capture_serial
+                    });
+                    self.document();
                     reply(to, ok(id, None));
                 }
                 Request::SetOscCapture { on: true } if self.doc.show_mode => {

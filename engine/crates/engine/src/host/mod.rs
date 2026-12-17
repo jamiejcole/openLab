@@ -473,6 +473,7 @@ fn run_with(
     // Further devices a patch maps to play with mixers like the primary's.
     config.output_mixer = Some(mixer_config);
     config.show_log = show_log;
+    config.midi = crate::control::midi::MidiConfig::System;
     config.status = Some(StatusConfig::default());
     config.push_log = true;
     match crate::control::wall_clock::LocalZone::system() {
@@ -512,6 +513,8 @@ fn run_with(
             config.local_zone = crate::control::wall_clock::LocalZone::fixed(0);
         }
         config.seed = VIRTUAL_SEED;
+        // Test engines run side by side: none touches this machine's MIDI devices.
+        config.midi = crate::control::midi::MidiConfig::Virtual(Default::default());
         if vd.mode() == VirtualMode::Stepped {
             config.cpu_probe = no_cpu;
         }

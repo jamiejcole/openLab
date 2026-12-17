@@ -304,6 +304,7 @@ fn two_docs_are_isolated_and_the_app_connection_follows_the_list() {
         let overrides = request(
             7,
             Request::SetOutputOverrides {
+                midi: Default::default(),
                 network_disabled: true,
                 timecode_disabled: false,
             },

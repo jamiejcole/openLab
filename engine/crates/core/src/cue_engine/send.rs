@@ -2,12 +2,15 @@
 
 //! A Network cue with a duration (CT-30; QLab 5 manual pp. 366-368): in its action it sends its
 //! message at its rate, each message dated on the sample clock, as it is (resend) or with its
-//! fade's values put in. The messages are deadlines of its run, so a pause stops them and the
-//! countdown together, a resume carries on from the same message, and a stop or panic ends them.
+//! fade's values put in. A MIDI cue fading a value over its duration (CT-31; manual p. 373) is
+//! the same run sending MIDI at [`MIDI_FADE_RATE`], each value once. The messages are deadlines
+//! of its run, so a pause stops them and the countdown together, a resume carries on from the
+//! same message, and a stop or panic ends them.
 
 use crate::cue::{CueKind, OscArg};
 use crate::fade_curve::ShapeEval;
-use crate::model::{CueId, NetworkPatchId};
+use crate::midi::{MIDI_FADE_RATE, MidiCue};
+use crate::model::{CueId, MidiPatchId, NetworkPatchId};
 use crate::network_send::{NetworkSend, send_curve};
 
 use super::run::{Phase, Slot};
@@ -15,14 +18,30 @@ use super::time::SampleTime;
 use super::types::Action;
 use super::{Ctx, CueEngine};
 
-/// What a Network cue sends over its duration and which message is next. Taken from the model
-/// at its action start: an edit while it runs applies from its next run.
+/// What a cue sending over its duration sends.
+#[derive(Clone, Debug)]
+enum Payload {
+    Osc {
+        destination: NetworkPatchId,
+        address: String,
+        args: Vec<OscArg>,
+        send: NetworkSend,
+    },
+    Midi {
+        patch: MidiPatchId,
+        message: MidiCue,
+        /// The value last sent: one that has not changed is not sent again (but the last).
+        sent: Option<u16>,
+    },
+}
+
+/// What a Network or MIDI cue sends over its duration and which message is next. Taken from the
+/// model at its action start: an edit while it runs applies from its next run.
 #[derive(Clone, Debug)]
 pub(super) struct NetRun {
-    destination: NetworkPatchId,
-    address: String,
-    args: Vec<OscArg>,
-    send: NetworkSend,
+    payload: Payload,
+    /// Messages a second.
+    fps: u32,
     curve: ShapeEval,
     /// The action's length, samples.
     length: SampleTime,
@@ -38,25 +57,44 @@ impl NetRun {
     /// The run of `kind` (a Network cue) over an action `length` samples long at `rate`, its
     /// first message the first one at or after `offset` samples into the action (a load to time).
     pub fn new(kind: &CueKind, length: SampleTime, rate: u64, offset: SampleTime) -> Option<Self> {
-        let CueKind::Network {
-            destination,
-            address,
-            args,
-            send,
-        } = kind
-        else {
-            return None;
+        let (payload, per_second, curve) = match kind {
+            CueKind::Network {
+                destination,
+                address,
+                args,
+                send,
+            } => (
+                Payload::Osc {
+                    destination: *destination,
+                    address: address.clone(),
+                    args: args.clone(),
+                    send: (**send).clone(),
+                },
+                send.fps,
+                send_curve(&send.fade_curve),
+            ),
+            CueKind::Midi {
+                patch: Some(patch),
+                message,
+            } if message.is_timed() => (
+                Payload::Midi {
+                    patch: *patch,
+                    message: (**message).clone(),
+                    sent: None,
+                },
+                MIDI_FADE_RATE,
+                message.curve(),
+            ),
+            _ => return None,
         };
-        let fps = u128::from(send.fps.max(1));
+        let fps = u128::from(per_second.max(1));
         let rate = rate.max(1);
         // The first message at or past the end: ceil(length · fps / rate).
         let last = (u128::from(length) * fps).div_ceil(u128::from(rate));
         let mut run = Self {
-            destination: *destination,
-            address: address.clone(),
-            args: args.clone(),
-            send: (**send).clone(),
-            curve: send_curve(&send.fade_curve),
+            payload,
+            fps: per_second.max(1),
+            curve,
             length,
             rate,
             frame: 0,
@@ -76,7 +114,7 @@ impl NetRun {
     /// Samples into the action message `k` goes out on: `k / fps` seconds, rounded to the
     /// nearest sample, the last on the action's end.
     fn offset(&self, k: u64) -> SampleTime {
-        let fps = u128::from(self.send.fps.max(1));
+        let fps = u128::from(self.fps);
         let at = (u128::from(k) * u128::from(self.rate) * 2 + fps) / (2 * fps);
         u64::try_from(at).unwrap_or(u64::MAX).min(self.length)
     }
@@ -109,7 +147,7 @@ impl CueEngine {
             // The last late message, found from the time passed and set right by a step or two
             // (a long hold-up must not cost a step per message it missed).
             let passed = cx.now.saturating_sub(start).saturating_add(skipped);
-            let guess = u128::from(passed) * u128::from(net.send.fps.max(1)) / u128::from(net.rate);
+            let guess = u128::from(passed) * u128::from(net.fps) / u128::from(net.rate);
             k = u64::try_from(guess)
                 .unwrap_or(u64::MAX)
                 .clamp(k + 1, net.last);
@@ -129,15 +167,40 @@ impl CueEngine {
         } else {
             net.offset(k) as f64 / net.length as f64
         };
-        let (address, args) = net
-            .send
-            .message_at(&net.address, &net.args, &net.curve, share);
-        cx.out.push(Action::SendOsc {
-            cue,
-            at,
-            destination: net.destination,
-            address,
-            args,
-        });
+        let final_message = k >= net.last;
+        match &mut net.payload {
+            Payload::Osc {
+                destination,
+                address,
+                args,
+                send,
+            } => {
+                let (address, args) = send.message_at(address, args, &net.curve, share);
+                cx.out.push(Action::SendOsc {
+                    cue,
+                    at,
+                    destination: *destination,
+                    address,
+                    args,
+                });
+            }
+            Payload::Midi {
+                patch,
+                message,
+                sent,
+            } => {
+                let value = message.value_at(&net.curve, share);
+                if *sent == Some(value) && !final_message {
+                    return;
+                }
+                *sent = Some(value);
+                cx.out.push(Action::SendMidi {
+                    cue,
+                    at,
+                    patch: *patch,
+                    bytes: message.voice_with(value).bytes(),
+                });
+            }
+        }
     }
 }

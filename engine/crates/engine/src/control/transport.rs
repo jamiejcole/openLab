@@ -186,6 +186,12 @@ pub fn transport_input(action: TransportAction) -> Option<Input> {
         }
         TransportAction::PlayheadNext { list } => Input::PlayheadNext { list },
         TransportAction::PlayheadPrevious { list } => Input::PlayheadPrevious { list },
+        TransportAction::PlayheadNextSequence { list } => {
+            Input::PlayheadSequence { list, down: true }
+        }
+        TransportAction::PlayheadPreviousSequence { list } => {
+            Input::PlayheadSequence { list, down: false }
+        }
         TransportAction::Start { cue } => Input::Start { cue },
         TransportAction::Stop { cue, fade_out } => Input::Stop { cue, fade_out },
         TransportAction::HardStop { cue } => Input::Stop {

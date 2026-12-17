@@ -1,0 +1,33 @@
+{
+  "about": "Light: the MIDI Outputs and MIDI controls pages (#968): patches on a present device, an unplugged one and none; the device menu; the controls page with rows set, a capture waiting, and the least window size; Show Mode.",
+  "show": "Midi",
+  "appearance": "light",
+  "steps": [
+    {"midi": "plug", "name": "Desk Out", "output": true},
+    {"midi": "plug", "name": "Lighting Desk", "output": true},
+    {"midi": "plug", "name": "Keys"},
+    {"advance": 0.5},
+    {"focus": "settings"},
+    {"tab": "midi"},
+    {"shot": "outputs"},
+    {"open_menu": "settings-midi-device-1"},
+    {"shot": "outputs-device-menu"},
+    {"tab": "midiControls"},
+    {"shot": "controls"},
+    {"click": "settings-midi-capture-go"},
+    {"shot": "controls-capturing"},
+    {"midi": "play", "name": "Keys", "bytes": [177, 20, 90]},
+    {"advance": 0.3},
+    {"shot": "controls-captured"},
+    {"resize": [100, 100]},
+    {"shot": "controls-least"},
+    {"tab": "midi"},
+    {"shot": "outputs-least"},
+    {"focus": "workspace"},
+    {"click": "mode-switch", "at": [0.75, 0.5]},
+    {"advance": 0.3},
+    {"focus": "settings"},
+    {"tab": "midiControls"},
+    {"shot": "controls-show-mode"}
+  ]
+}

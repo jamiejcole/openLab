@@ -603,6 +603,8 @@ struct LogKind: Hashable, Sendable, Decodable, ExpressibleByStringLiteral {
     static let cueFail: LogKind = "cue_fail"
     static let oscIn: LogKind = "osc_in"
     static let oscOut: LogKind = "osc_out"
+    static let midiIn: LogKind = "midi_in"
+    static let midiOut: LogKind = "midi_out"
     static let device: LogKind = "device"
     static let document: LogKind = "document"
     static let engine: LogKind = "engine"
@@ -678,6 +680,8 @@ struct SystemStatus: Hashable, Sendable, Decodable {
     let networkOutputDisabled: Bool
     /// The timecode output override is on: Timecode cues run but send no LTC.
     let timecodeOutputDisabled: Bool
+    /// The MIDI overrides on (all off when absent).
+    let midiOverrides: MidiOverrides
     enum CodingKeys: String, CodingKey {
         case xruns, disk, device, outputs
         case cpuPercent = "cpu_percent"
@@ -686,6 +690,7 @@ struct SystemStatus: Hashable, Sendable, Decodable {
         case logSeq = "log_seq"
         case networkOutputDisabled = "network_output_disabled"
         case timecodeOutputDisabled = "timecode_output_disabled"
+        case midiOverrides = "midi_overrides"
     }
 
     init(from decoder: Decoder) throws {
@@ -700,6 +705,7 @@ struct SystemStatus: Hashable, Sendable, Decodable {
         logSeq = try c.decodeIfPresent(UInt64.self, forKey: .logSeq) ?? 0
         networkOutputDisabled = try c.decodeIfPresent(Bool.self, forKey: .networkOutputDisabled) ?? false
         timecodeOutputDisabled = try c.decodeIfPresent(Bool.self, forKey: .timecodeOutputDisabled) ?? false
+        midiOverrides = try c.decodeIfPresent(MidiOverrides.self, forKey: .midiOverrides) ?? MidiOverrides()
     }
 }
 
@@ -983,6 +989,8 @@ enum ResultData: Sendable, Equatable, Decodable {
     /// `selected`: the device chosen for the next engine start (nil: none chosen). The device
     /// playing now is the status message's `device`.
     case devices([DeviceEntry], selected: String?)
+    /// `listMidiDevices`: the MIDI input and output devices by name.
+    case midiDevices(inputs: [String], outputs: [String])
     case patchMappings([PatchMappingEntry])
     /// `osc_state`: the workspace's OSC listening port (the one in use while open), whether its
     /// sockets are open, and why the last start or change failed; `text` is its plain-text UDP port
@@ -1013,6 +1021,8 @@ enum ResultData: Sendable, Equatable, Decodable {
     #if DEBUG
         /// Test support: the test card's frame number the stage shows, and the RGBA colour at each point.
         case stageProbe(frame: UInt16?, colours: [[UInt8]])
+        /// Test support: what the virtual MIDI outputs were sent, in order: the device and the bytes.
+        case midiSent([MidiSentMessage])
     #endif
     /// A data type this client does not know; the raw object is kept.
     case other(type: String, json: JSONValue)
@@ -1021,6 +1031,10 @@ enum ResultData: Sendable, Equatable, Decodable {
         let c = try decoder.container(keyedBy: Key.self)
         let type = try c.decode(String.self, forKey: "type")
         switch type {
+        case "midi_devices":
+            self = .midiDevices(
+                inputs: try c.decode([String].self, forKey: "inputs"),
+                outputs: try c.decode([String].self, forKey: "outputs"))
         case "devices":
             self = .devices(
                 try c.decode([DeviceEntry].self, forKey: "devices"),
@@ -1077,6 +1091,7 @@ enum ResultData: Sendable, Equatable, Decodable {
                 self = .stageProbe(
                     frame: try c.decodeIfPresent(UInt16.self, forKey: "frame"),
                     colours: try c.decode([[UInt8]].self, forKey: "colours"))
+            case "midi_sent": self = .midiSent(try c.decode([MidiSentMessage].self, forKey: "messages"))
         #endif
         default: self = .other(type: type, json: try JSONValue(from: decoder))
         }
@@ -1225,6 +1240,10 @@ enum ServerMessage: Sendable, Decodable {
     case mediaCopied(MediaCopyReport)
     /// The address of the OSC message a capture wait took (Workspace Settings, Controls, OSC).
     case oscCaptured(address: String)
+    /// The MIDI voice message a capture wait took (`setMidiCapture`).
+    case midiCaptured(MidiVoiceMessage)
+    /// TRG-02: the MIDI devices, whenever the list changes.
+    case midiDevices(inputs: [String], outputs: [String])
     /// AUD-14: the start of a `waveform` answer, sent while its file is still being read.
     case waveformPartial(WaveformPartial)
     /// A `type` this client does not know: logged and dropped by the client.
@@ -1274,6 +1293,8 @@ enum ServerMessage: Sendable, Decodable {
         case "media_copy_progress": self = .mediaCopyProgress(try MediaCopyProgress(from: decoder))
         case "media_copied": self = .mediaCopied(try d("report"))
         case "osc_captured": self = .oscCaptured(address: try d("address"))
+        case "midi_captured": self = .midiCaptured(try d("message"))
+        case "midi_devices": self = .midiDevices(inputs: try d("inputs"), outputs: try d("outputs"))
         case "waveform_partial": self = .waveformPartial(try WaveformPartial(from: decoder))
         default: self = .unknown(type: type)
         }
@@ -1285,3 +1306,11 @@ enum ServerMessage: Sendable, Decodable {
         try JSONDecoder().decode(ServerMessage.self, from: Data(text.utf8))
     }
 }
+
+#if DEBUG
+    /// Test support: one message a virtual MIDI output was sent (`midi_sent`).
+    struct MidiSentMessage: Hashable, Sendable, Decodable {
+        let device: String
+        let bytes: [UInt8]
+    }
+#endif

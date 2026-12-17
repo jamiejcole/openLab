@@ -1,6 +1,6 @@
 {
   "type": "request",
-  "id": 54,
+  "id": 56,
   "request": {
     "type": "set_show_mode",
     "on": true

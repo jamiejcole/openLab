@@ -1,0 +1,13 @@
+{
+  "type": "request",
+  "id": 87,
+  "request": {
+    "type": "midi_play",
+    "device": "Keys",
+    "bytes": [
+      144,
+      60,
+      127
+    ]
+  }
+}

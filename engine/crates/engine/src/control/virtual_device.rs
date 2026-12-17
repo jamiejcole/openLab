@@ -31,7 +31,7 @@ use openlab_audio::{
     BufferRange, ConfigRange, DeviceError, DeviceMonitor, ErrorReporter, HostError, HostLink,
     Mixer, OpenErrorKind, OpenRequest, OutputHost, SampleFormat,
 };
-use openlab_core::protocol::{ErrorCode, RequestId};
+use openlab_core::protocol::{ErrorCode, OkBody, Outcome, RequestId, ResultData, ServerMessage};
 
 use super::devices::{
     DeviceLayer, DeviceLister, ListedDevice, MixerBack, OpenFailure, OpenStream, SleepClock,
@@ -701,6 +701,134 @@ impl Control {
         Flow::Continue
     }
 
+    /// `midi_plug`: a virtual MIDI device is listed; answered once the MIDI thread's list of it
+    /// has reached the control loop (devices told to every connection and doc).
+    pub(super) fn midi_plug(
+        &mut self,
+        id: RequestId,
+        name: &str,
+        output: bool,
+        to: &ReplyTx,
+    ) -> Flow {
+        let Some(midi) = self.eng.midi.virtual_midi.clone() else {
+            return not_virtual(id, "midi_plug", to);
+        };
+        if output {
+            midi.plug_output(name);
+        } else {
+            midi.plug_input(name);
+        }
+        let result = self.wait_midi(|c| {
+            c.midi_listed().is_some_and(|(inputs, outputs)| {
+                if output {
+                    outputs.iter().any(|n| n == name)
+                } else {
+                    inputs.iter().any(|n| n == name)
+                }
+            })
+        });
+        self.stepped_outcome(id, result, to)
+    }
+
+    /// `midi_unplug`: the virtual MIDI devices of that name leave; answered once the control
+    /// loop's list has lost them.
+    pub(super) fn midi_unplug(&mut self, id: RequestId, name: &str, to: &ReplyTx) -> Flow {
+        let Some(midi) = self.eng.midi.virtual_midi.clone() else {
+            return not_virtual(id, "midi_unplug", to);
+        };
+        midi.unplug(name);
+        let result = self.wait_midi(|c| {
+            c.midi_listed()
+                .is_some_and(|(inputs, outputs)| !inputs.iter().chain(&outputs).any(|n| n == name))
+        });
+        self.stepped_outcome(id, result, to)
+    }
+
+    /// `midi_play`: one packet from the virtual input `device`, acted on before the answer.
+    pub(super) fn midi_play(
+        &mut self,
+        id: RequestId,
+        device: &str,
+        bytes: &[u8],
+        to: &ReplyTx,
+    ) -> Flow {
+        let Some(midi) = self.eng.midi.virtual_midi.clone() else {
+            return not_virtual(id, "midi_play", to);
+        };
+        if !midi.receive(device, bytes) {
+            fail(
+                to,
+                id,
+                ErrorCode::NotFound,
+                format!("no virtual MIDI input {device:?} is open"),
+            );
+            return Flow::Continue;
+        }
+        let result = self.wait_midi(|c| !c.midi_waiting());
+        self.stepped_outcome(id, result, to)
+    }
+
+    /// `midi_sent`: what the virtual outputs were sent, once the MIDI thread has sent all it holds.
+    pub(super) fn midi_sent(&mut self, id: RequestId, to: &ReplyTx) -> Flow {
+        let Some(midi) = self.eng.midi.virtual_midi.clone() else {
+            return not_virtual(id, "midi_sent", to);
+        };
+        if let Err(stop) = self.wait_midi(|c| c.midi_busy() == 0) {
+            return self.stepped_outcome(id, Err(stop), to);
+        }
+        let messages = midi
+            .take_sent()
+            .into_iter()
+            .map(|(device, bytes)| openlab_core::protocol::MidiSentEntry { device, bytes })
+            .collect();
+        reply(
+            to,
+            ServerMessage::Result {
+                id,
+                outcome: Outcome::Ok(OkBody {
+                    revision: None,
+                    data: Some(ResultData::MidiSent { messages }),
+                }),
+            },
+        );
+        Flow::Continue
+    }
+
+    /// Handles what reaches the inbox (and ticks, for received MIDI a turn left waiting) until
+    /// `done`, for at most [`SETTLE_TIMEOUT`]: the MIDI thread works in real time.
+    fn wait_midi(&mut self, done: impl Fn(&Self) -> bool) -> Result<(), Stop> {
+        let Some(inbox) = self.virtual_device().and_then(|vd| vd.inbox.clone()) else {
+            return Err(Stop::Failed("the virtual device has no inbox".to_owned()));
+        };
+        let deadline = Instant::now() + SETTLE_TIMEOUT;
+        loop {
+            if self.pump(&inbox) == Flow::Shutdown {
+                return Err(Stop::Shutdown);
+            }
+            if self.midi_waiting() {
+                self.tick();
+            }
+            if done(self) {
+                return Ok(());
+            }
+            if Instant::now() >= deadline {
+                return Err(Stop::Failed(format!(
+                    "the MIDI thread did not answer within {} s",
+                    SETTLE_TIMEOUT.as_secs()
+                )));
+            }
+            match inbox.recv_timeout(SETTLE_POLL) {
+                Ok(msg) => {
+                    if self.handle(msg) == Flow::Shutdown {
+                        return Err(Stop::Shutdown);
+                    }
+                }
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => return Err(Stop::Shutdown),
+            }
+        }
+    }
+
     fn stepped_outcome(&self, id: RequestId, result: Result<(), Stop>, to: &ReplyTx) -> Flow {
         match result {
             Ok(()) => {
@@ -905,6 +1033,10 @@ mod tests {
     }
 
     fn rig(mode: VirtualMode) -> Rig {
+        rig_with(mode, crate::control::midi::MidiConfig::Off)
+    }
+
+    fn rig_with(mode: VirtualMode, midi: crate::control::midi::MidiConfig) -> Rig {
         let vd = VirtualDevice::new(mode);
         let (ctl, mixer) = Mixer::new(MixerConfig {
             sample_rate: VIRTUAL_RATE,
@@ -930,6 +1062,7 @@ mod tests {
         let mut config = ControlConfig::new(VIRTUAL_RATE, u64::from(BLOCK));
         config.clock = vd.epoch_clock();
         config.virtual_device = Some(vd.clone().with_inbox(rx));
+        config.midi = midi;
         let (out, outbound) = outbound_channel(4096);
         let control = Control::empty(
             ctl,
@@ -980,6 +1113,87 @@ mod tests {
         match o {
             Outcome::Error(e) => Some(e.code),
             Outcome::Ok(_) => None,
+        }
+    }
+
+    /// The virtual MIDI requests an app test drives: each answers once the control loop has the
+    /// change, a packet for an input that is not open is `not_found`, and an engine without
+    /// virtual MIDI refuses them all.
+    #[test]
+    fn midi_requests_plug_play_read_and_unplug_the_virtual_devices() {
+        use crate::control::midi::{MidiConfig, VirtualMidi};
+        let mut r = rig_with(
+            VirtualMode::Stepped,
+            MidiConfig::Virtual(VirtualMidi::default()),
+        );
+        for request in [
+            Request::MidiPlug {
+                name: "Keys".into(),
+                output: false,
+            },
+            Request::MidiPlug {
+                name: "Desk".into(),
+                output: true,
+            },
+        ] {
+            let (_, o) = ask(&mut r, request);
+            assert_eq!(code(&o), None, "{o:?}");
+        }
+        assert_eq!(
+            r.control.midi_listed(),
+            Some((vec!["Keys".to_owned()], vec!["Desk".to_owned()]))
+        );
+        let (_, o) = ask(
+            &mut r,
+            Request::MidiPlay {
+                device: "Nope".into(),
+                bytes: vec![0x90, 1, 2],
+            },
+        );
+        assert_eq!(code(&o), Some(ErrorCode::NotFound), "{o:?}");
+        let (_, o) = ask(
+            &mut r,
+            Request::MidiPlay {
+                device: "Keys".into(),
+                bytes: vec![0x90, 1, 2],
+            },
+        );
+        assert_eq!(code(&o), None, "{o:?}");
+        assert!(!r.control.midi_input_waiting());
+        let (_, o) = ask(&mut r, Request::MidiSent);
+        assert!(
+            matches!(&o, Outcome::Ok(b) if b.data == Some(ResultData::MidiSent { messages: vec![] })),
+            "{o:?}"
+        );
+        let (_, o) = ask(
+            &mut r,
+            Request::MidiUnplug {
+                name: "Desk".into(),
+            },
+        );
+        assert_eq!(code(&o), None, "{o:?}");
+        assert_eq!(
+            r.control.midi_listed(),
+            Some((vec!["Keys".to_owned()], vec![]))
+        );
+
+        let mut off = rig(VirtualMode::Stepped);
+        for request in [
+            Request::MidiPlug {
+                name: "Keys".into(),
+                output: false,
+            },
+            Request::MidiUnplug {
+                name: "Keys".into(),
+            },
+            Request::MidiPlay {
+                device: "Keys".into(),
+                bytes: vec![0xF8],
+            },
+            Request::MidiSent,
+        ] {
+            let (_, o) = ask(&mut off, request);
+            assert_eq!(code(&o), Some(ErrorCode::Unsupported), "{o:?}");
         }
     }
 

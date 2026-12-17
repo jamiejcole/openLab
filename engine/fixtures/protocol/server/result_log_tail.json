@@ -9,6 +9,22 @@
           "time_ms": 1700000000123,
           "show_time": 12.5,
           "level": "info",
+          "kind": "midi_in",
+          "message": "message",
+          "source": "midi Keys"
+        },
+        {
+          "time_ms": 1700000000123,
+          "show_time": 12.5,
+          "level": "info",
+          "kind": "midi_out",
+          "message": "message",
+          "source": "midi: Desk"
+        },
+        {
+          "time_ms": 1700000000123,
+          "show_time": 12.5,
+          "level": "info",
           "kind": "go",
           "message": "message",
           "cue": "00000000-0000-0000-0000-00000000000a"

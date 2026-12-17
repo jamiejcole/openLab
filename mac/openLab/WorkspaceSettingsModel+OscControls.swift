@@ -12,6 +12,8 @@ enum OscControlAction: String, CaseIterable, Sendable {
     case pauseResumeSelected = "pause_resume_selected"
     case playheadPrevious = "playhead_previous"
     case playheadNext = "playhead_next"
+    case playheadPreviousSequence = "playhead_previous_sequence"
+    case playheadNextSequence = "playhead_next_sequence"
     case panicAll = "panic_all"
     case pauseAll = "pause_all"
     case resumeAll = "resume_all"

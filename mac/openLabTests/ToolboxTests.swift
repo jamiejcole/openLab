@@ -143,12 +143,12 @@ final class ToolboxTests: XCTestCase {
         XCTAssertGreaterThan(try accentPixels(button), 10, "open: the picture is drawn in the accent colour")
 
         // Every cue type is a row, in the Cues menu's order, with its icon and name, and the first rows
-        // with their keys (QLab's: Group 0, Audio 1, Video 3, Text 5, Fade 7, Network 8).
+        // with their keys (QLab's: Group 0, Audio 1, Video 3, Text 5, Fade 7, Network 8, MIDI 9).
         let table = wc.toolbox.table
         XCTAssertEqual(table.numberOfRows, NewCueKind.allCases.count)
         XCTAssertEqual(Set(wc.toolbox.kinds), Set(NewCueKind.allCases))
         XCTAssertEqual(Array(wc.toolbox.kinds.prefix(3)), [.group, .audio, .video])
-        let keys = ["0", "1", "3", "5", "7", "8"]
+        let keys = ["0", "1", "3", "5", "7", "8", "9"]
         for (i, kind) in wc.toolbox.kinds.enumerated() {
             let row = try cell(i)
             XCTAssertEqual(row.name.stringValue, loc(kind.titleKey))

@@ -108,6 +108,7 @@ fn snapshot(revision: u64) -> Snapshot {
         revision,
         runtime_seq: 0,
         document: DocumentState {
+            midi_capture: None,
             path: None,
             dirty: false,
             can_undo: false,

@@ -109,6 +109,37 @@ impl CueEngine {
         }
     }
 
+    /// Where MSC SEQUENCE+ (`down`) or SEQUENCE- puts the list's playhead (QLab 5 manual p. 103:
+    /// one cue sequence down or up; a sequence is a cue and the cues its auto-continue and
+    /// auto-follow chain starts). Down: where a GO on the playhead's cue would put it. Up: the
+    /// first cue of the sequence before the playhead's cue. `None`: the playhead stays.
+    pub fn sequence_step(
+        &self,
+        ws: &Workspace,
+        list: CueListId,
+        down: bool,
+    ) -> Option<Option<CueId>> {
+        let cues = &ws.cue_lists.iter().find(|l| l.id == list)?.cues;
+        let armed = |c: &Cue| self.is_armed(c);
+        let broken = |c: &Cue| self.has_problems(c.id);
+        match (self.playhead(list), down) {
+            (None, true) => None,
+            (Some(cue), true) => {
+                let path = playhead::locate(cues, cue)?;
+                Some(playhead::after_go(&path, armed, broken, |c| {
+                    self.busy(c.id) || self.continued.contains(&c.id)
+                }))
+            }
+            (cue, false) => {
+                let path = match cue {
+                    Some(cue) => playhead::locate(cues, cue)?,
+                    None => vec![(cues.as_slice(), cues.len())],
+                };
+                playhead::sequence_before(&path, &armed, &broken).map(Some)
+            }
+        }
+    }
+
     pub(super) fn set_playhead(&mut self, list: CueListId, cue: Option<CueId>, cx: &mut Ctx) {
         let Some(cues) = cx
             .ws

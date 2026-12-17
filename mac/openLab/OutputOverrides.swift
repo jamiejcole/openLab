@@ -2,11 +2,13 @@
 
 import AppKit
 
-/// The Override Controls panel (PB-10): one small floating panel for every workspace, with the
-/// network output switch (on: Network cues send) and the timecode output switch (on: Timecode cues
-/// send their LTC). Each switch shows the engine's own state, never a state the app holds: a click sends the
-/// request and the next `status` redraws the box. The panel never becomes key on its own, so GO and
-/// Esc keep working in the workspace window behind it, and it is never modal.
+/// The Override Controls panel (PB-10; QLab 5 manual p. 162, UI map `window.override-controls`): one small
+/// floating panel for every workspace, with MIDI's six switches (voice messages, MSC and SysEx, each in and
+/// out: an input switch off ignores that kind from every device, an output switch off has MIDI cues of that
+/// kind run and send nothing), the network output switch (on: Network cues send) and the timecode output
+/// switch (on: Timecode cues send their LTC). Each switch shows the engine's own state, never a state the
+/// app holds: a click sends the request and the next `status` redraws the box. The panel never becomes key
+/// on its own, so GO and Esc keep working in the workspace window behind it, and it is never modal.
 @MainActor
 final class OutputOverridesPanel: NSObject {
     private(set) var panel: NSPanel?
@@ -14,9 +16,14 @@ final class OutputOverridesPanel: NSObject {
     let networkSwitch = NSButton(checkboxWithTitle: loc("overrides.network"), target: nil, action: nil)
     /// Checked means Timecode cues send their LTC.
     let timecodeSwitch = NSButton(checkboxWithTitle: loc("overrides.timecode"), target: nil, action: nil)
+    /// MIDI's switches, checked meaning that kind goes in or out.
+    let midiSwitches: [MidiOverrideSwitch: NSButton] = Dictionary(
+        uniqueKeysWithValues: MidiOverrideSwitch.allCases.map {
+            ($0, NSButton(checkboxWithTitle: loc($0.titleKey), target: nil, action: nil))
+        })
     let note = NSTextField(wrappingLabelWithString: loc("overrides.note"))
-    /// The user flipped a switch: the new `network_disabled` and `timecode_disabled` pair.
-    var onChange: ((Bool, Bool) -> Void)?
+    /// The user flipped a switch: the new `network_disabled`, `timecode_disabled` and MIDI overrides.
+    var onChange: ((Bool, Bool, MidiOverrides) -> Void)?
 
     var isVisible: Bool { panel?.isVisible == true }
 
@@ -30,6 +37,12 @@ final class OutputOverridesPanel: NSObject {
         timecodeSwitch.action = #selector(switched)
         timecodeSwitch.setAX(AX.overrideTimecode, label: loc("overrides.timecode"))
         timecodeSwitch.state = .on
+        for (key, button) in midiSwitches {
+            button.target = self
+            button.action = #selector(switched)
+            button.setAX("override-midi-\(key.rawValue)", label: loc(key.titleKey))
+            button.state = .on
+        }
         note.isSelectable = false  // a click on selectable text would make the panel key and GO would go dead
         note.font = .systemFont(ofSize: 11)
         note.textColor = .secondaryLabelColor
@@ -43,7 +56,11 @@ final class OutputOverridesPanel: NSObject {
 
     /// Draws the engine's state. nil: no workspace is open, so the engine's state cannot be seen
     /// and the switch is not offered.
-    func sync(networkDisabled: Bool?, timecodeDisabled: Bool?) {
+    func sync(networkDisabled: Bool?, timecodeDisabled: Bool?, midi: MidiOverrides? = nil) {
+        for (key, button) in midiSwitches {
+            button.isEnabled = midi != nil
+            button.state = midi.map { key.isDisabled(in: $0) } == true ? .off : .on
+        }
         networkSwitch.isEnabled = networkDisabled != nil
         networkSwitch.state = networkDisabled == true ? .off : .on
         timecodeSwitch.isEnabled = timecodeDisabled != nil
@@ -51,11 +68,20 @@ final class OutputOverridesPanel: NSObject {
         note.stringValue = loc(networkDisabled == nil ? "overrides.noWorkspace" : "overrides.note")
     }
 
-    @objc private func switched() { onChange?(networkSwitch.state == .off, timecodeSwitch.state == .off) }
+    /// The MIDI overrides the switches show.
+    var midiShown: MidiOverrides {
+        var midi = MidiOverrides()
+        for (key, button) in midiSwitches { key.set(&midi, disabled: button.state == .off) }
+        return midi
+    }
+
+    @objc private func switched() {
+        onChange?(networkSwitch.state == .off, timecodeSwitch.state == .off, midiShown)
+    }
 
     private func makePanel() -> NSPanel {
         let panel = NonKeyPanel(
-            contentRect: NSRect(x: 0, y: 0, width: 280, height: 116),
+            contentRect: NSRect(x: 0, y: 0, width: 320, height: 220),
             styleMask: [.titled, .closable, .utilityWindow, .nonactivatingPanel], backing: .buffered, defer: false)
         panel.title = loc("overrides.window")
         panel.identifier = NSUserInterfaceItemIdentifier(AX.overridePanel)
@@ -64,7 +90,23 @@ final class OutputOverridesPanel: NSObject {
         panel.becomesKeyOnlyIfNeeded = true
         panel.hidesOnDeactivate = false
         panel.isReleasedWhenClosed = false
-        let column = NSStackView(views: [networkSwitch, timecodeSwitch, note])
+        func header(_ key: String) -> NSTextField {
+            let l = NSTextField(labelWithString: loc(key))
+            l.font = .systemFont(ofSize: 11, weight: .semibold)
+            l.textColor = .secondaryLabelColor
+            return l
+        }
+        let midi = NSGridView(views: [
+            [header("overrides.midi.in"), header("overrides.midi.out")],
+            [midiSwitches[.voiceIn], midiSwitches[.voiceOut]].compactMap { $0 },
+            [midiSwitches[.mscIn], midiSwitches[.mscOut]].compactMap { $0 },
+            [midiSwitches[.sysexIn], midiSwitches[.sysexOut]].compactMap { $0 },
+        ])
+        midi.rowSpacing = 6
+        midi.columnSpacing = 18
+        let column = NSStackView(views: [
+            header("overrides.midi"), midi, header("overrides.outputs"), networkSwitch, timecodeSwitch, note,
+        ])
         column.orientation = .vertical
         column.alignment = .leading
         column.spacing = 8
@@ -74,4 +116,44 @@ final class OutputOverridesPanel: NSObject {
         self.panel = panel
         return panel
     }
+}
+
+/// One of the MIDI override switches: a kind of MIDI message, in or out.
+enum MidiOverrideSwitch: String, CaseIterable {
+    case voiceIn = "voice-in"
+    case voiceOut = "voice-out"
+    case mscIn = "msc-in"
+    case mscOut = "msc-out"
+    case sysexIn = "sysex-in"
+    case sysexOut = "sysex-out"
+
+    var titleKey: String { "overrides.midi.\(rawValue)" }
+
+    private var path: WritableKeyPath<MidiOverrides, Bool> {
+        switch self {
+        case .voiceIn: return \.voiceInputDisabled
+        case .voiceOut: return \.voiceOutputDisabled
+        case .mscIn: return \.mscInputDisabled
+        case .mscOut: return \.mscOutputDisabled
+        case .sysexIn: return \.sysexInputDisabled
+        case .sysexOut: return \.sysexOutputDisabled
+        }
+    }
+
+    func isDisabled(in overrides: MidiOverrides) -> Bool { overrides[keyPath: path] }
+    func set(_ overrides: inout MidiOverrides, disabled: Bool) { overrides[keyPath: path] = disabled }
+}
+
+extension MidiOverrides {
+    /// A MIDI cue sending `messageType` (`voice`, `msc`, `sysex`) sends nothing.
+    func holdsBack(messageType: String) -> Bool {
+        switch messageType {
+        case "msc": return mscOutputDisabled
+        case "sysex": return sysexOutputDisabled
+        default: return voiceOutputDisabled
+        }
+    }
+
+    var anyInputDisabled: Bool { voiceInputDisabled || mscInputDisabled || sysexInputDisabled }
+    var anyOutputDisabled: Bool { voiceOutputDisabled || mscOutputDisabled || sysexOutputDisabled }
 }

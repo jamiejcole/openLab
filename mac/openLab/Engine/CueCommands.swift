@@ -8,6 +8,7 @@ enum NewCueKind: String, CaseIterable, Sendable {
     case audio, video, text, timecode, group, memo, wait, fade, start, stop, pause, load, reset, devamp, goto, target,
         arm, disarm
     case network
+    case midi
 
     var titleKey: String { "cue.type.\(rawValue)" }
 
@@ -25,7 +26,9 @@ enum NewCueKind: String, CaseIterable, Sendable {
     /// For its movie's sound it takes `patch` and that patch's default levels as an Audio cue does;
     /// with no patch it has none, which only matters once its file has sound. It follows the video clock,
     /// QLab's default (manual p. 211).
-    func kindJSON(patch: ModelObject?, networkPatch: ModelObject? = nil, stage: ModelID? = nil) -> JSONValue? {
+    func kindJSON(
+        patch: ModelObject?, networkPatch: ModelObject? = nil, stage: ModelID? = nil, midiPatch: ModelObject? = nil
+    ) -> JSONValue? {
         let fade = JSONValue.object(["duration": .double(0), "curve": .string("linear")])
         var fields: [String: JSONValue] = ["type": .string(wireType)]
         switch self {
@@ -84,6 +87,9 @@ enum NewCueKind: String, CaseIterable, Sendable {
             fields.merge(["destination": .string(networkPatch.id.raw), "address": .string(""), "args": .array([])]) {
                 a, _ in a
             }
+        // A note on to the first MIDI patch; with none the cue shows broken until one is chosen. The rest of the
+        // message is the engine's default (QLab 5 manual p. 373: note on, channel 1, note 60, velocity 64).
+        case .midi: fields["patch"] = midiPatch.map { .string($0.id.raw) } ?? .null
         case .start, .stop, .pause, .reset, .arm, .disarm: fields["target"] = .null
         }
         return .object(fields)
@@ -124,7 +130,10 @@ enum NewCueKind: String, CaseIterable, Sendable {
             }
             return cue
         }
-        guard var kind = kindJSON(patch: patch, networkPatch: networkPatch, stage: stage) else { return nil }
+        guard
+            var kind = kindJSON(
+                patch: patch, networkPatch: networkPatch, stage: stage, midiPatch: model?.midiPatches.first)
+        else { return nil }
         if let target, case .object(var fields) = kind, fields["target"] != nil {
             fields["target"] = .string(target.raw)
             kind = .object(fields)
@@ -173,6 +182,39 @@ extension Command {
             .object([
                 "type": .string("set_network_patch_property"), "id": .string(id.raw),
                 "property": .object(["type": .string(property), "value": value]),
+            ]))
+    }
+
+    /// `AddMidiPatch` at `index`: `{id, name, device}`, `device` a MIDI output's name or null.
+    static func addMidiPatch(_ patch: JSONValue, index: Int) -> Command {
+        Command(.object(["type": .string("add_midi_patch"), "index": .int(Int64(index)), "patch": patch]))
+    }
+
+    /// `RemoveMidiPatch`: refused while a MIDI cue still sends to it.
+    static func removeMidiPatch(_ id: ModelID) -> Command {
+        Command(.object(["type": .string("remove_midi_patch"), "id": .string(id.raw)]))
+    }
+
+    /// `MoveMidiPatch` to `index` among the MIDI patches.
+    static func moveMidiPatch(_ id: ModelID, to index: Int) -> Command {
+        Command(.object(["type": .string("move_midi_patch"), "id": .string(id.raw), "index": .int(Int64(index))]))
+    }
+
+    /// `SetMidiPatchProperty`: `property` is `name` or `device` (null: none).
+    static func setMidiPatch(_ id: ModelID, _ property: String, _ value: JSONValue) -> Command {
+        Command(
+            .object([
+                "type": .string("set_midi_patch_property"), "id": .string(id.raw),
+                "property": .object(["type": .string(property), "value": value]),
+            ]))
+    }
+
+    /// `SetWorkspaceSetting { midi_controls }`: the whole of the workspace's MIDI controls.
+    static func setMidiControls(_ controls: MidiControlsSpec) -> Command {
+        Command(
+            .object([
+                "type": .string("set_workspace_setting"),
+                "setting": .object(["type": .string("midi_controls"), "value": controls.json]),
             ]))
     }
 

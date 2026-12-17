@@ -39,6 +39,7 @@ pub struct Counters {
     pub log_seq: u64,
     pub network_output_disabled: bool,
     pub timecode_output_disabled: bool,
+    pub midi_overrides: openlab_core::MidiOverrides,
     pub device: DeviceStatus,
     /// Every open output device, the primary first.
     pub outputs: Vec<OutputStatus>,
@@ -62,6 +63,7 @@ pub struct Peek<'a> {
     pub outputs: u64,
     pub network_output_disabled: bool,
     pub timecode_output_disabled: bool,
+    pub midi_overrides: openlab_core::MidiOverrides,
 }
 
 /// The number of outputs and each one's state in a few bits each: two fingerprints differ when
@@ -102,6 +104,7 @@ impl<'a> Peek<'a> {
             outputs: outputs_fingerprint(c.outputs.iter().map(|o| o.state)),
             network_output_disabled: c.network_output_disabled,
             timecode_output_disabled: c.timecode_output_disabled,
+            midi_overrides: c.midi_overrides,
         }
     }
 }
@@ -116,6 +119,7 @@ struct Discrete {
     outputs: u64,
     network_output_disabled: bool,
     timecode_output_disabled: bool,
+    midi_overrides: openlab_core::MidiOverrides,
 }
 
 impl Discrete {
@@ -128,6 +132,7 @@ impl Discrete {
             outputs: p.outputs,
             network_output_disabled: p.network_output_disabled,
             timecode_output_disabled: p.timecode_output_disabled,
+            midi_overrides: p.midi_overrides,
         }
     }
 
@@ -140,6 +145,7 @@ impl Discrete {
             && self.device.1 == p.device_state
             && self.outputs == p.outputs
             && self.network_output_disabled == p.network_output_disabled
+            && self.midi_overrides == p.midi_overrides
     }
 }
 
@@ -212,6 +218,7 @@ impl StatusReporter {
             log_seq: counters.log_seq,
             network_output_disabled: counters.network_output_disabled,
             timecode_output_disabled: counters.timecode_output_disabled,
+            midi_overrides: counters.midi_overrides,
         })
     }
 }
@@ -237,6 +244,7 @@ mod tests {
             log_seq: 0,
             network_output_disabled: false,
             timecode_output_disabled: false,
+            midi_overrides: Default::default(),
             device: DeviceStatus {
                 name: Some("Dev".into()),
                 state: DeviceState::Ok,

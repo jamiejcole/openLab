@@ -886,6 +886,7 @@ fn setting_a_workspace_key_as_a_cue_hotkey_is_not_refused() {
         id: id(1),
         property: CueProperty::Triggers {
             value: Triggers {
+                midi: Default::default(),
                 hotkey: Some(hotkey("space")),
                 hotkey_enabled: true,
                 wall_clock: Default::default(),

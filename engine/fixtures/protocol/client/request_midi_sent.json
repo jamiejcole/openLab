@@ -1,0 +1,7 @@
+{
+  "type": "request",
+  "id": 88,
+  "request": {
+    "type": "midi_sent"
+  }
+}

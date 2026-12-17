@@ -713,6 +713,10 @@ impl CueEngine {
                     cx.secs(*duration, &self.config)
                 }
                 CueKind::Network { send, .. } => cx.secs(send.duration, &self.config),
+                CueKind::Midi { message, .. } if message.is_timed() => {
+                    cx.secs(message.duration, &self.config)
+                }
+                CueKind::Midi { .. } => 0,
                 CueKind::Timecode {
                     rate,
                     start_frame,

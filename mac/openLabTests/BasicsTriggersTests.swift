@@ -766,6 +766,7 @@ extension PlayheadFlowTests {
             Set(fields(tab).map { $0.accessibilityIdentifier() }),
             [
                 AX.inspectorHotkey, AX.inspectorWallClockTime, "inspector-fade-others-time",
+                "inspector-midi-trigger-byte1", "inspector-midi-trigger-byte2",
                 "inspector-duck-others-db", "inspector-duck-others-time",
             ])
     }

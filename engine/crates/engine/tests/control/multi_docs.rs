@@ -741,6 +741,7 @@ fn the_network_output_override_applies_to_every_doc() {
         ClientMessage::Request {
             id: rid,
             request: Request::SetOutputOverrides {
+                midi: Default::default(),
                 network_disabled: true,
                 timecode_disabled: false,
             },
@@ -768,6 +769,7 @@ fn the_network_output_override_applies_to_every_doc() {
         ClientMessage::Request {
             id: rid,
             request: Request::SetOutputOverrides {
+                midi: Default::default(),
                 network_disabled: false,
                 timecode_disabled: false,
             },
@@ -1366,6 +1368,7 @@ fn the_output_override_needs_no_open_doc() {
     let replies = s.send(ClientMessage::Request {
         id: rid,
         request: Request::SetOutputOverrides {
+            midi: Default::default(),
             network_disabled: true,
             timecode_disabled: false,
         },

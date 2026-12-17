@@ -1,6 +1,6 @@
 {
   "type": "request",
-  "id": 61,
+  "id": 63,
   "request": {
     "type": "set_buffer_size",
     "device": "Scarlett 2i2",

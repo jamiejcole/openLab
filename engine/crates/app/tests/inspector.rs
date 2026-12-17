@@ -15,7 +15,7 @@ use common::Screen;
 use eframe::egui::{self, Key, Modifiers, Rect, Role};
 use egui_kittest::kittest::{NodeT, Queryable};
 use openlab_app::slices;
-use openlab_core::{Cue, CueKind, GroupMode};
+use openlab_core::{Command, Cue, CueKind, GroupMode, Position};
 
 const PLAIN: Modifiers = Modifiers::NONE;
 const CONTROL: Modifiers = Modifiers::COMMAND;
@@ -756,4 +756,35 @@ fn the_properties_ticked_go_from_the_copied_cue_onto_the_selected_ones_in_one_st
     assert_eq!(pasted(&s), (2.0, 0.3));
     undo(&mut s);
     assert_eq!(pasted(&s), (0.0, 1.0));
+}
+
+#[test]
+fn a_midi_cue_is_listed_selected_and_its_missing_patch_told() {
+    let mut s = Screen::workspace();
+    let key = s.window().key;
+    let list = s.window().list;
+    let kind = CueKind::Midi {
+        patch: None,
+        message: Box::default(),
+    };
+    s.h.state_mut().client.edit(
+        key,
+        Command::AddCue {
+            at: Position {
+                list,
+                parent: None,
+                index: 0,
+            },
+            cue: common::cue(1, kind),
+            auto_number: true,
+        },
+        None,
+    );
+    s.settle();
+    assert_eq!(s.row_names(), ["1 · cue 1"]);
+    select(&mut s, &[0]);
+    s.settle();
+    assert_eq!(s.selected(), ["1 · cue 1"]);
+    assert!(matches!(cue(&s).kind, CueKind::Midi { .. }));
+    assert!(s.shows("No MIDI patch is chosen"));
 }

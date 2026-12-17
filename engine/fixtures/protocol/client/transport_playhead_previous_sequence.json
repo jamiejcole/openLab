@@ -1,0 +1,8 @@
+{
+  "type": "transport",
+  "id": 37,
+  "action": {
+    "type": "playhead_previous_sequence",
+    "list": "00000000-0000-0000-0000-000000000001"
+  }
+}

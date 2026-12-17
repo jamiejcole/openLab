@@ -358,6 +358,46 @@ pub(super) fn first_present(
     }
 }
 
+/// The first cue of the cue sequence before the cue at `path` (MSC SEQUENCE-): among its
+/// siblings, the last cue that starts a sequence (a cue no auto-continue or auto-follow before it
+/// starts) ahead of it. A cue in the first sequence of a group steps up to the group, as one step
+/// up does; in the list's first, `None`. `path` may end one past its level's last cue (the
+/// playhead past the end).
+pub(super) fn sequence_before(
+    path: &[(&[Cue], usize)],
+    armed: &impl Fn(&Cue) -> bool,
+    broken: &impl Fn(&Cue) -> bool,
+) -> Option<CueId> {
+    let &(level, index) = path.last()?;
+    let group = path
+        .len()
+        .checked_sub(2)
+        .and_then(|d| path.get(d))
+        .and_then(|&(outer, i)| outer.get(i));
+    let chains = !matches!(
+        group.map(|g| &g.kind),
+        Some(CueKind::Group {
+            mode: GroupMode::Timeline | GroupMode::Playlist { .. },
+            ..
+        })
+    );
+    let mut head = next_present(level, None, armed);
+    let mut found = None;
+    // Each turn moves past a whole sequence, so this ends within the level's length.
+    while let Some(h) = head.filter(|&h| h < index) {
+        found = Some(h);
+        head = next_present(
+            level,
+            Some(chain_end(level, h, chains, armed, broken)),
+            armed,
+        );
+    }
+    match found {
+        Some(i) => level.get(i).map(|c| c.id),
+        None => group.map(|g| g.id),
+    }
+}
+
 /// The first cue of `level` after index `after` (from the start for `None`) that is there: a
 /// skipped cue (disarmed, as `armed` says, with "skip if disarmed") is passed over as if absent
 /// (QLab 5, manual p. 128).

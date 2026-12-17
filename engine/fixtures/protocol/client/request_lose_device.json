@@ -1,6 +1,6 @@
 {
   "type": "request",
-  "id": 58,
+  "id": 60,
   "request": {
     "type": "lose_device"
   }

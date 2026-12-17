@@ -19,6 +19,10 @@ use crate::settings::PatchMapping;
 /// Longest `coalesce` key of a `command`, bytes.
 pub const MAX_COALESCE_KEY: usize = 128;
 
+/// Test support: the most bytes one `midi_play` plays into a virtual MIDI input.
+#[cfg(feature = "test-support")]
+pub const MAX_MIDI_PLAY_BYTES: usize = 4096;
+
 /// Longest key name of a `hotkey` message, bytes (key names are short: `"a"`, `"f5"`, `"space"`).
 pub const MAX_HOTKEY_KEY: usize = 64;
 
@@ -166,6 +170,15 @@ pub enum TransportAction {
     PlayheadPrevious {
         list: CueListId,
     },
+    /// The playhead one cue sequence down: where a GO on its cue would put it (QLab 5 manual
+    /// p. 103: a sequence is a cue and the cues its auto-continue and auto-follow chain starts).
+    PlayheadNextSequence {
+        list: CueListId,
+    },
+    /// The playhead on the first cue of the sequence before its cue's.
+    PlayheadPreviousSequence {
+        list: CueListId,
+    },
     /// Starts the cue without moving the playhead.
     Start {
         cue: CueId,
@@ -261,6 +274,8 @@ impl TransportAction {
             | Self::SetPlayheadByNumber { .. }
             | Self::PlayheadNext { .. }
             | Self::PlayheadPrevious { .. }
+            | Self::PlayheadNextSequence { .. }
+            | Self::PlayheadPreviousSequence { .. }
             | Self::TriggerReleased { .. }
             | Self::RevertFade { .. }
             | Self::StopPreview { cue: None }
@@ -447,7 +462,15 @@ pub enum Request {
         /// Timecode cues still run and keep their clock, but send no LTC. Absent: off.
         #[serde(default)]
         timecode_disabled: bool,
+        /// MIDI input and output, each kind on its own (QLab's Override Controls): an input
+        /// kind off is not acted on (triggers, controls, MSC); an output kind off sends nothing,
+        /// the cue still runs. Absent: all off.
+        #[serde(default, skip_serializing_if = "crate::midi::MidiOverrides::is_off")]
+        midi: crate::midi::MidiOverrides,
     },
+    /// The MIDI input and output devices this machine lists (TRG-02, CT-31): answers
+    /// `midi_devices`. App-scope.
+    ListMidiDevices,
     /// Copies every file the connection's workspace's cues target that is not inside its show
     /// folder into the folder's `audio` or `video` folder, and points those cues at the copies
     /// as one undo step when every file is done (WS-04; QLab 5's on-demand copy). Runs off the
@@ -477,6 +500,14 @@ pub enum Request {
     /// not saved); reported in `document.osc_capture`. Answers `ok` with no data.
     /// Workspace-bound.
     SetOscCapture {
+        on: bool,
+    },
+    /// Starts (`on`) or ends a wait for the next MIDI voice message on any channel, from any
+    /// input device (a cue's MIDI trigger, a workspace MIDI control: Capture):
+    /// it goes to the workspace's connections as `midi_captured` and the wait ends; that message
+    /// does nothing else in the workspace. Refused (`command_refused`) in Show Mode. Runtime
+    /// only; reported in `document.midi_capture`. Answers `ok` with no data. Workspace-bound.
+    SetMidiCapture {
         on: bool,
     },
     /// Sets (`mapping`) or clears (`mapping` null or absent) where the connection's workspace's
@@ -647,6 +678,32 @@ pub enum Request {
     SetDefaultDevice {
         device: String,
     },
+    /// Test support only: a virtual MIDI device named `name` is plugged in (`output` false: an
+    /// input), as a device a system lists. Answers `ok` once the engine's MIDI list has it.
+    /// An engine started with `--virtual-device` only. App-scope.
+    #[cfg(feature = "test-support")]
+    MidiPlug {
+        name: String,
+        output: bool,
+    },
+    /// Test support only: the virtual MIDI devices named `name` (input and output) are
+    /// unplugged. Answers `ok` once the engine's MIDI list has lost them. App-scope.
+    #[cfg(feature = "test-support")]
+    MidiUnplug {
+        name: String,
+    },
+    /// Test support only: `bytes` (one packet, 1 to [`MAX_MIDI_PLAY_BYTES`]) arrive from the
+    /// open virtual MIDI input `device`. Answers `ok` once the engine has acted on them, or
+    /// `not_found` when no input of that name is open. App-scope.
+    #[cfg(feature = "test-support")]
+    MidiPlay {
+        device: String,
+        bytes: Vec<u8>,
+    },
+    /// Test support only: what the virtual MIDI outputs were sent since the last `midi_sent`,
+    /// once every send handed to the MIDI thread is done: answers `midi_sent`. App-scope.
+    #[cfg(feature = "test-support")]
+    MidiSent,
     /// Test support only: the stage host draws its test card for `frame` on the connection's
     /// workspace's `stage` (docs/protocol.md section 5). Answers `ok` once sent. Workspace-bound.
     #[cfg(feature = "test-support")]
@@ -820,6 +877,36 @@ impl ClientMessage {
             {
                 Err(ProtocolError::OutOfRange {
                     field: "request.points",
+                })
+            }
+            #[cfg(feature = "test-support")]
+            Self::Request {
+                request: Request::MidiPlug { name, .. } | Request::MidiUnplug { name },
+                ..
+            } if name.is_empty() || name.len() > 255 || name.chars().any(char::is_control) => {
+                Err(ProtocolError::OutOfRange {
+                    field: "request.name",
+                })
+            }
+            #[cfg(feature = "test-support")]
+            Self::Request {
+                request: Request::MidiPlay { device, .. },
+                ..
+            } if device.is_empty()
+                || device.len() > 255
+                || device.chars().any(char::is_control) =>
+            {
+                Err(ProtocolError::OutOfRange {
+                    field: "request.device",
+                })
+            }
+            #[cfg(feature = "test-support")]
+            Self::Request {
+                request: Request::MidiPlay { bytes, .. },
+                ..
+            } if bytes.is_empty() || bytes.len() > MAX_MIDI_PLAY_BYTES => {
+                Err(ProtocolError::OutOfRange {
+                    field: "request.bytes",
                 })
             }
             #[cfg(feature = "test-support")]

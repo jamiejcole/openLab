@@ -597,6 +597,8 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
     private(set) var networkOutputDisabled = false
     /// The timecode output override: Timecode cues show the same mark.
     private(set) var timecodeOutputDisabled = false
+    /// The MIDI output overrides: a MIDI cue of a held-back kind shows the same mark.
+    private(set) var midiOverrides = MidiOverrides()
     private var overrideSub: AnyCancellable?
     /// While `applyModel` runs: every cue it touched (their targeters refresh), the groups it created
     /// (shown expanded, like QLab) and the existing groups that were collapsed (they stay so).
@@ -646,17 +648,23 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
         (outlineView as? CueOutlineView)?.onStatusPress = { [weak self] row in self?.statusPressed(row) }
         // Published before it changes: use the delivered value.
         overrideSub = store.$status
-            .map { [$0?.networkOutputDisabled ?? false, $0?.timecodeOutputDisabled ?? false] }
-            .removeDuplicates().sink { [weak self] flags in
-                MainActor.assumeIsolated { self?.outputOverrideChanged(network: flags[0], timecode: flags[1]) }
+            .map { OverrideState(status: $0) }
+            .removeDuplicates().sink { [weak self] state in
+                MainActor.assumeIsolated {
+                    self?.outputOverrideChanged(
+                        network: state.network ?? false, timecode: state.timecode ?? false,
+                        midi: state.midi ?? MidiOverrides())
+                }
             }
         rebuild()
     }
 
-    private func outputOverrideChanged(network disabled: Bool, timecode: Bool) {
+    private func outputOverrideChanged(network disabled: Bool, timecode: Bool, midi: MidiOverrides) {
         networkOutputDisabled = disabled
         timecodeOutputDisabled = timecode
-        let affected = Set(nodes.values.filter { ["network", "timecode"].contains($0.cue.kindType) }.map(\.id))
+        midiOverrides = midi
+        let affected = Set(
+            nodes.values.filter { ["network", "timecode", "midi"].contains($0.cue.kindType) }.map(\.id))
         if !affected.isEmpty { refresh(affected, columns: ["status"]) }
     }
 
@@ -2385,6 +2393,9 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
                 cell.setImage(2, icon: .preview, label: loc("cue.previewing"), tint: .systemBlue)
             } else if (cue.kindType == "network" && networkOutputDisabled)
                 || (cue.kindType == "timecode" && timecodeOutputDisabled)
+                || (cue.kindType == "midi"
+                    && midiOverrides.holdsBack(
+                        messageType: cue.raw["kind"]?["message_type"]?.stringValue ?? "voice"))
             {
                 // A Network cue's preview holds no state, so it never takes that slot for a preview mark.
                 cell.images[2].setAccessibilityIdentifier("cue-override")

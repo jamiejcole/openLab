@@ -107,6 +107,7 @@ pub(super) fn set_template_property(
         settings,
         patches: ws.patches.clone(),
         network_patches: ws.network_patches.clone(),
+        midi_patches: ws.midi_patches.clone(),
         routes: Vec::new(),
         stages: Vec::new(),
         show_mode: false,

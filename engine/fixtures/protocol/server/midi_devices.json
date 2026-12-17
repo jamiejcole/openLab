@@ -1,0 +1,10 @@
+{
+  "type": "midi_devices",
+  "inputs": [
+    "Keys"
+  ],
+  "outputs": [
+    "Desk",
+    "IAC Driver Bus 1"
+  ]
+}

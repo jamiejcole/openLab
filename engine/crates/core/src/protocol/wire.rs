@@ -174,6 +174,22 @@ pub enum WireProblem {
     NetworkMessageInvalid {
         reason: String,
     },
+    /// A MIDI cue with no MIDI patch.
+    MidiPatchUnset,
+    /// A MIDI cue's patch is not in the workspace.
+    MidiPatchMissing {
+        patch: crate::model::MidiPatchId,
+    },
+    /// A MIDI cue's patch has no device (`device` absent) or its device is not connected.
+    MidiDeviceMissing {
+        patch: crate::model::MidiPatchId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        device: Option<String>,
+    },
+    /// A MIDI cue's SysEx message cannot be sent.
+    MidiSysexInvalid {
+        problem: crate::midi::SysExProblem,
+    },
     SlicesUnplayable {
         reason: String,
     },
@@ -263,6 +279,15 @@ impl From<&CueProblem> for WireProblem {
             CueProblem::NetworkMessageInvalid { reason } => Self::NetworkMessageInvalid {
                 reason: reason.clone(),
             },
+            CueProblem::MidiPatchUnset => Self::MidiPatchUnset,
+            CueProblem::MidiPatchMissing { patch } => Self::MidiPatchMissing { patch: *patch },
+            CueProblem::MidiDeviceMissing { patch, device } => Self::MidiDeviceMissing {
+                patch: *patch,
+                device: device.clone(),
+            },
+            CueProblem::MidiSysexInvalid { problem } => {
+                Self::MidiSysexInvalid { problem: *problem }
+            }
             CueProblem::SlicesUnplayable { reason } => Self::SlicesUnplayable {
                 reason: reason.clone(),
             },
@@ -656,7 +681,8 @@ impl RuntimeChange {
             | Action::SetArmed { .. }
             | Action::PreviewStart { .. }
             | Action::PreviewStop { .. }
-            | Action::SendOsc { .. } => return None,
+            | Action::SendOsc { .. }
+            | Action::SendMidi { .. } => return None,
         })
     }
 }
