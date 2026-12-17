@@ -253,7 +253,8 @@ enum Request: Hashable, Sendable, Codable {
     case logTail(max: UInt32? = nil)
     /// PB-10: Network cues still run but send nothing. Engine-wide, in memory only. `midi`: the
     /// MIDI overrides, each kind of input and output on its own.
-    case setOutputOverrides(networkDisabled: Bool, timecodeDisabled: Bool = false, midi: MidiOverrides = MidiOverrides())
+    case setOutputOverrides(
+        networkDisabled: Bool, timecodeDisabled: Bool = false, midi: MidiOverrides = MidiOverrides())
     /// TRG-02: the MIDI input and output devices this machine has. App-scope.
     case listMidiDevices
     /// Starts or ends a wait for the next MIDI voice message on the workspace's MIDI channel
@@ -589,10 +590,13 @@ enum Request: Hashable, Sendable, Codable {
                     display: try c.decode(String.self, forKey: "display"),
                     points: try c.decode([[Double]].self, forKey: "points"))
             case "midi_plug":
-                self = .midiPlug(name: try c.decode(String.self, forKey: "name"), output: try c.decode(Bool.self, forKey: "output"))
+                self = .midiPlug(
+                    name: try c.decode(String.self, forKey: "name"), output: try c.decode(Bool.self, forKey: "output"))
             case "midi_unplug": self = .midiUnplug(name: try c.decode(String.self, forKey: "name"))
             case "midi_play":
-                self = .midiPlay(device: try c.decode(String.self, forKey: "device"), bytes: try c.decode([UInt8].self, forKey: "bytes"))
+                self = .midiPlay(
+                    device: try c.decode(String.self, forKey: "device"),
+                    bytes: try c.decode([UInt8].self, forKey: "bytes"))
             case "midi_sent": self = .midiSent
             case "monitor_probe":
                 self = .monitorProbe(

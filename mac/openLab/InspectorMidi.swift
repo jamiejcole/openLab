@@ -80,8 +80,10 @@ final class MidiTriggerRow: NSObject, NSTextFieldDelegate {
             return s
         }
         return WrappingRow(
-            head: [label, check, commandPopup, stacked(byte1Field, byte1Label), stacked(byte2Field, byte2Label),
-                captureButton],
+            head: [
+                label, check, commandPopup, stacked(byte1Field, byte1Label), stacked(byte2Field, byte2Label),
+                captureButton,
+            ],
             tail: [channelPopup], indent: indent)
     }
 
@@ -367,7 +369,8 @@ final class MidiCuePanel: NSObject, NSTextFieldDelegate {
             f.alignment = .left
         }
         let q = NSStackView(views: [
-            qNumberField, Self.label("inspector.midi.qList"), qListField, Self.label("inspector.midi.qPath"), qPathField,
+            qNumberField, Self.label("inspector.midi.qList"), qListField, Self.label("inspector.midi.qPath"),
+            qPathField,
         ])
         q.spacing = 8
         q.alignment = .firstBaseline
@@ -419,8 +422,10 @@ final class MidiCuePanel: NSObject, NSTextFieldDelegate {
     }
 
     private var fields: [NSTextField] {
-        [channelField, byte1Field, byte2Field, bendField, durationField, fadeToField, mscDeviceField, qNumberField,
-            qListField, qPathField, sysexField]
+        [
+            channelField, byte1Field, byte2Field, bendField, durationField, fadeToField, mscDeviceField, qNumberField,
+            qListField, qPathField, sysexField,
+        ]
     }
 
     private func applyLock() {
@@ -483,7 +488,9 @@ final class MidiCuePanel: NSObject, NSTextFieldDelegate {
         patchIDs = model.midiPatches.map(\.id)
         for p in model.midiPatches {
             let name = p.raw["name"]?.stringValue ?? ""
-            menu.addItem(NSMenuItem(title: name.isEmpty ? loc("inspector.midi.untitledPatch") : name, action: nil, keyEquivalent: ""))
+            menu.addItem(
+                NSMenuItem(
+                    title: name.isEmpty ? loc("inspector.midi.untitledPatch") : name, action: nil, keyEquivalent: ""))
         }
         var selected = spec.patch.flatMap { id in patchIDs.firstIndex(of: id).map { $0 + 1 } } ?? 0
         if let id = spec.patch, !patchIDs.contains(id) {
@@ -510,8 +517,9 @@ final class MidiCuePanel: NSObject, NSTextFieldDelegate {
         new.submenu = devices
         new.tag = Self.newPatchTag
         menu.addItem(new)
-        if patchPopup.itemTitles != menu.items.map(\.title) || patchPopup.lastItem?.submenu?.items.map(\.title)
-            != devices.items.map(\.title)
+        if patchPopup.itemTitles != menu.items.map(\.title)
+            || patchPopup.lastItem?.submenu?.items.map(\.title)
+                != devices.items.map(\.title)
         {
             patchPopup.menu = menu
         }
@@ -683,7 +691,8 @@ extension InspectorViewController {
         midiPanel.isLocked = isLocked
         let label = WarningRows.labeler(model)
         let problems = store.problems[cue.id] ?? []
-        let text = problems.isEmpty
+        let text =
+            problems.isEmpty
             ? nil : problems.map { ProblemText.problem($0, label: label, kind: "midi") }.joined(separator: "\n")
         midiPanel.render(kind: cue.raw["kind"], model: model, outputs: store.midiDevices?.outputs, problem: text)
     }

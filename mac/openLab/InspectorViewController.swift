@@ -863,7 +863,8 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         let order: [NSView] = [
             hotkeyEnableCheck, hotkeyField, hotkeyClear, midiTrigger.check, midiTrigger.commandPopup,
             midiTrigger.byte1Field, midiTrigger.byte2Field, midiTrigger.captureButton, midiTrigger.channelPopup,
-            wallClockCheck, wallClockField, wallClockFormatPopup, wallClockDaysPopup, fadeOthersCheck, fadeOthersScopePopup, fadeOthersTimeField, duckCheck, duckDbField,
+            wallClockCheck, wallClockField, wallClockFormatPopup, wallClockDaysPopup, fadeOthersCheck,
+            fadeOthersScopePopup, fadeOthersTimeField, duckCheck, duckDbField,
             duckTimeField, secondTriggerPopup, onReleaseCheck,
         ]
         for (view, next) in zip(order, order.dropFirst() + order.prefix(1)) { view.nextKeyView = next }

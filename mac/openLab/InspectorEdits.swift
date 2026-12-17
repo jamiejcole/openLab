@@ -343,7 +343,9 @@ extension InspectorEdit {
                 return .success(abs(had - seconds) < 0.0005 ? nil : .setProperty(cue.id, .duration(seconds)))
             }
             if seconds == (cue.raw["kind"]?["duration"]?.doubleValue ?? 0) { return .success(nil) }
-            if cue.kindType == "midi" { return .success(.setProperty(cue.id, .kindFields(["duration": .double(seconds)]))) }
+            if cue.kindType == "midi" {
+                return .success(.setProperty(cue.id, .kindFields(["duration": .double(seconds)])))
+            }
             return .success(.setProperty(cue.id, .duration(seconds)))
         }
     }

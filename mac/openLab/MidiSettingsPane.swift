@@ -256,7 +256,8 @@ final class MidiSettingsPane: NSObject, NSTextFieldDelegate {
             (popup.cell as? NSPopUpButtonCell)?.lineBreakMode = .byTruncatingMiddle
             let mark = NSImageView()
             mark.image = NSImage(
-                systemSymbolName: "exclamationmark.triangle.fill", accessibilityDescription: loc("settings.midi.broken"))
+                systemSymbolName: "exclamationmark.triangle.fill", accessibilityDescription: loc("settings.midi.broken")
+            )
             mark.contentTintColor = .systemRed
             mark.setAX("\(Self.id)-missing-\(n)", label: loc("settings.midi.broken"))
             mark.isHidden = true
@@ -301,7 +302,9 @@ final class MidiSettingsPane: NSObject, NSTextFieldDelegate {
         guard !locked else { return }
         let rows = rows
         let device = store.midiDevices?.outputs.first
-        send(.addMidiPatch(Self.patchJSON(name: Self.newName(device: device, among: rows), device: device), index: rows.count))
+        send(
+            .addMidiPatch(
+                Self.patchJSON(name: Self.newName(device: device, among: rows), device: device), index: rows.count))
     }
 
     /// A new patch's name: its device's, else "MIDI Patch N", made distinct from the others.
@@ -375,7 +378,9 @@ final class MidiSettingsPane: NSObject, NSTextFieldDelegate {
         let index = insertionIndex(at: point)
         let field = index < nameFields.count ? nameFields[index] : last
         let rect = field.convert(field.bounds, to: holder)
-        let y = index < nameFields.count ? (holder.isFlipped ? rect.minY - 3 : rect.maxY + 3)
+        let y =
+            index < nameFields.count
+            ? (holder.isFlipped ? rect.minY - 3 : rect.maxY + 3)
             : (holder.isFlipped ? rect.maxY + 3 : rect.minY - 3)
         insertionLine.frame = NSRect(x: grid.frame.minX, y: y - 1, width: grid.frame.width, height: 2)
         insertionLine.isHidden = false
@@ -499,7 +504,8 @@ final class MidiSettingsPane: NSObject, NSTextFieldDelegate {
         popup.target = self
         popup.action = #selector(commandChosen(_:))
         popup.identifier = NSUserInterfaceItemIdentifier(action.rawValue)
-        popup.setAX("\(Self.id)-command-\(action.rawValue)", label: "\(title), \(loc("settings.midiControls.col.message"))")
+        popup.setAX(
+            "\(Self.id)-command-\(action.rawValue)", label: "\(title), \(loc("settings.midiControls.col.message"))")
         popup.controlSize = .small
         popup.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
         popup.widthAnchor.constraint(equalToConstant: 128).isActive = true
@@ -519,7 +525,8 @@ final class MidiSettingsPane: NSObject, NSTextFieldDelegate {
         }
         byte1Fields[action] = field(1)
         byte2Fields[action] = field(2)
-        let capture = NSButton(title: loc("settings.oscControls.capture"), target: self, action: #selector(captureClicked(_:)))
+        let capture = NSButton(
+            title: loc("settings.oscControls.capture"), target: self, action: #selector(captureClicked(_:)))
         capture.bezelStyle = .roundRect
         capture.controlSize = .small
         capture.font = .systemFont(ofSize: 11)
@@ -550,7 +557,8 @@ final class MidiSettingsPane: NSObject, NSTextFieldDelegate {
             let row = spec.controls[action]
             let waiting = captureAction == action
             if let popup = commandPopups[action] {
-                popup.selectItem(at: row.flatMap { r in Self.controlCommands.firstIndex(of: r.command) }.map { $0 + 1 } ?? 0)
+                popup.selectItem(
+                    at: row.flatMap { r in Self.controlCommands.firstIndex(of: r.command) }.map { $0 + 1 } ?? 0)
                 popup.isEnabled = editable
             }
             for (which, field) in [(1, byte1Fields[action]), (2, byte2Fields[action])] {
@@ -736,8 +744,9 @@ final class MidiPatchGrip: NSView {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     override func draw(_ dirty: NSRect) {
-        guard let image = NSImage(systemSymbolName: "line.3.horizontal", accessibilityDescription: nil)?
-            .withSymbolConfiguration(.init(pointSize: 10, weight: .regular))
+        guard
+            let image = NSImage(systemSymbolName: "line.3.horizontal", accessibilityDescription: nil)?
+                .withSymbolConfiguration(.init(pointSize: 10, weight: .regular))
         else { return }
         let side = min(bounds.width, 12)
         let rect = NSRect(x: (bounds.width - side) / 2, y: (bounds.height - side) / 2, width: side, height: side)

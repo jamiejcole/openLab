@@ -262,7 +262,7 @@ final class ProtocolFixtureTests: XCTestCase {
     /// AUD-14: the `waveform` request is sent as the fixture has it and its answer decodes.
     func testWaveformRequestAndResultMatchTheFixtures() throws {
         let sent = ClientMessage.request(
-            id: 56, .waveform(cue: "00000000-0000-0000-0000-00000000000a", start: 0, end: 62.5, buckets: 800))
+            id: 58, .waveform(cue: "00000000-0000-0000-0000-00000000000a", start: 0, end: 62.5, buckets: 800))
         let golden = try JSONDecoder().decode(
             ClientMessage.self, from: Data(try Fixtures.text("client", "request_waveform").utf8))
         XCTAssertEqual(sent, golden)

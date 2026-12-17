@@ -120,7 +120,11 @@ final class OutputOverridesPanel: NSObject {
 
 /// One of the MIDI override switches: a kind of MIDI message, in or out.
 enum MidiOverrideSwitch: String, CaseIterable {
-    case voiceIn = "voice-in", voiceOut = "voice-out", mscIn = "msc-in", mscOut = "msc-out", sysexIn = "sysex-in"
+    case voiceIn = "voice-in"
+    case voiceOut = "voice-out"
+    case mscIn = "msc-in"
+    case mscOut = "msc-out"
+    case sysexIn = "sysex-in"
     case sysexOut = "sysex-out"
 
     var titleKey: String { "overrides.midi.\(rawValue)" }

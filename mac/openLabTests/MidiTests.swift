@@ -245,7 +245,9 @@ final class MidiTests: XCTestCase {
         sc.close()
         let id = try await add(.midi)
         await show(id, tab: "midi")
-        await soon("the cue sends to the patch") { self.wc.inspector.midiPanel.patchPopup.titleOfSelectedItem == device }
+        await soon("the cue sends to the patch") {
+            self.wc.inspector.midiPanel.patchPopup.titleOfSelectedItem == device
+        }
         return id
     }
 
@@ -394,6 +396,11 @@ final class MidiTests: XCTestCase {
         await unplug("Synth")
         await soon("the cue is broken naming the device") { self.brokenTip(cue)?.contains("Synth") == true }
         await show(cue, tab: "midi")
+        let log = wc.logWindow
+        await soon("a warning row names the device") {
+            await log.refresh()
+            return log.rows.contains { $0.level == .warn && $0.message.contains("Synth") }
+        }
         XCTAssertTrue(panel.problemLabel.stringValue.contains("Synth"), panel.problemLabel.stringValue)
         let sc = await settings(.midi)
         XCTAssertFalse(sc.midiPane.missingMarks[0].isHidden, "the patch row is marked")
@@ -477,7 +484,8 @@ final class MidiTests: XCTestCase {
         await soon("the fields filled") { self.trigger.byte1Field.stringValue == "64" }
         XCTAssertEqual(trigger.byte2Field.stringValue, "100")
         XCTAssertEqual(trigger.commandPopup.titleOfSelectedItem, loc("midi.command.note_on"))
-        XCTAssertEqual(trigger.channelPopup.titleOfSelectedItem, String(format: loc("settings.midiControls.channelN"), 2))
+        XCTAssertEqual(
+            trigger.channelPopup.titleOfSelectedItem, String(format: loc("settings.midiControls.channelN"), 2))
         XCTAssertEqual(trigger.captureButton.state, .off, "capturing ended")
         // Capture again, then again: cancelled, nothing changes.
         let before = store.model?.cue(cue)?.raw["triggers"]
@@ -660,7 +668,9 @@ final class MidiTests: XCTestCase {
         _ = await sent()
         XCTAssertEqual(panel.commandPopup.titleOfSelectedItem, loc("midi.command.note_on"))
         XCTAssertEqual([panel.channelField, panel.byte1Field, panel.byte2Field].map(\.stringValue), ["1", "60", "64"])
-        XCTAssertEqual(cueCell(cue, "name")?.label.stringValue, String(format: loc("midi.summary.voice"), loc("midi.command.note_on")))
+        XCTAssertEqual(
+            cueCell(cue, "name")?.label.stringValue,
+            String(format: loc("midi.summary.voice"), loc("midi.command.note_on")))
         // Send Now: sent once, the playhead and the cue's state stay.
         let head = playhead
         panel.sendButton.performClick(nil)
@@ -741,7 +751,8 @@ final class MidiTests: XCTestCase {
         await soon("MSC") { self.store.model?.cue(cue)?.raw["kind"]?["message_type"] == .string("msc") }
         XCTAssertEqual(panel.formatPopup.titleOfSelectedItem, loc("midi.msc.format.lighting"))
         XCTAssertEqual(
-            panel.mscCommandPopup.itemTitles, MscCommand.allCases.map { loc($0.titleKey) }, "every command QLab answers")
+            panel.mscCommandPopup.itemTitles, MscCommand.allCases.map { loc($0.titleKey) }, "every command QLab answers"
+        )
         try type("3", in: panel.mscDeviceField)
         try type("12", in: panel.qNumberField)
         try type("2", in: panel.qListField)
@@ -755,7 +766,8 @@ final class MidiTests: XCTestCase {
         try type("127", in: panel.mscDeviceField)
         await soon("127 taken") { self.store.model?.cue(cue)?.raw["kind"]?["msc_device_id"]?.doubleValue == 127 }
         try type("128", in: panel.mscDeviceField)
-        XCTAssertEqual(wc.inspector.messageLabel.stringValue, String(format: loc("inspector.midi.numberRefused"), 0, 127))
+        XCTAssertEqual(
+            wc.inspector.messageLabel.stringValue, String(format: loc("inspector.midi.numberRefused"), 0, 127))
         XCTAssertEqual(panel.mscDeviceField.stringValue, "127")
     }
 
@@ -890,7 +902,9 @@ final class MidiTests: XCTestCase {
         XCTAssertEqual(trigger.check.state, .on)
         XCTAssertEqual(trigger.byte2Field.stringValue, "<20")
         let again = await settings(.midiControls)
-        XCTAssertEqual(again.midiControlsPane.channelPopup.titleOfSelectedItem, String(format: loc("settings.midiControls.channelN"), 9))
+        XCTAssertEqual(
+            again.midiControlsPane.channelPopup.titleOfSelectedItem,
+            String(format: loc("settings.midiControls.channelN"), 9))
         XCTAssertEqual(again.midiControlsPane.mscCheck.state, .on)
         again.show(page: .midi)
         again.midiPane.render()

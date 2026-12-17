@@ -199,7 +199,7 @@ final class ScenarioRunner {
         "select", "click", "double_click", "drag", "type", "key", "scroll", "magnify", "advance", "resize", "tab",
         "focus", "paste_properties", "cue_prompt", "shot", "inside", "device", "set_media", "find_missing_files",
         "choose", "hover", "open_menu", "menu_command", "tool", "list", "list_menu", "row_menu", "delete_list",
-        "remove_stage",
+        "remove_stage", "midi",
     ]
 
     /// The Edit menu's commands a `menu_command` step sends, by name.
@@ -319,7 +319,7 @@ final class ScenarioRunner {
             "shot": ["display", "monitor", "monitor_size"],
             "type": ["text", "enter"], "key": ["modifiers"], "scroll": ["dx", "dy", "precise", "modifiers", "at"],
             "magnify": ["by", "at"], "paste_properties": ["tick"], "inside": ["of"], "set_media": ["file"],
-            "choose": ["item"], "device": ["output"], "open_menu": ["submenu"],
+            "choose": ["item"], "device": ["output"], "midi": ["name", "output", "bytes"], "open_menu": ["submenu"],
             "find_missing_files": ["folder"], "list_menu": ["path"], "row_menu": ["path"],
             "delete_list": ["answer"], "remove_stage": ["answer"],
             "focus": ["recents", "state", "size", "notice"],
