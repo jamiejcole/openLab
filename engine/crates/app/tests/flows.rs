@@ -428,6 +428,8 @@ fn the_inspector_edits_basics_triggers_and_an_audio_cues_file_and_times() {
     ));
 }
 
+// One window only: the test harness gives no viewport a focus of its own, so the case of two
+// workspace windows (one without focus) is proved by the unit tests of `keys::Held`.
 #[test]
 fn a_held_hotkey_plays_its_cue_until_the_key_is_let_go() {
     let mut s = Screen::workspace();
