@@ -103,13 +103,17 @@ final class CueToolbarView: NSView {
     /// The buttons shrink (down to `leastSegmentWidth`) when the row is narrower than they need, as it is
     /// beside the sidebar at the least window width, so every button stays reachable.
     static let mostSegmentWidth: CGFloat = 34
-    static let leastSegmentWidth: CGFloat = 20
+    static let leastSegmentWidth: CGFloat = 14
 
     override func layout() {
         let segments = segmentedControls.reduce(0) { $0 + $1.segmentCount }
         if segments > 0 {
-            // What a control adds to its segments (its own bezel) and the gaps between controls.
-            let chrome = CGFloat(segmentedControls.count) * 8 + stack.spacing * CGFloat(segmentedControls.count - 1)
+            // What the controls add to their segments (bezel and separators, which differ by macOS version),
+            // measured from the controls as they are now, and the gaps between them.
+            let bezels = segmentedControls.reduce(CGFloat(0)) {
+                $0 + max(0, $1.fittingSize.width - CGFloat($1.segmentCount) * segmentWidth)
+            }
+            let chrome = bezels + stack.spacing * CGFloat(segmentedControls.count - 1)
             let room = bounds.width - 24 - chrome
             let fit = min(Self.mostSegmentWidth, max(Self.leastSegmentWidth, (room / CGFloat(segments)).rounded(.down)))
             if fit != segmentWidth {
