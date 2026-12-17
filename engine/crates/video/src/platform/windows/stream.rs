@@ -10,12 +10,15 @@
 //! (`keep`): Media Foundation reads a movie well ahead of the frame it hands out, and a read
 //! cut short there fails the whole reader at once, seconds before the play position meets the
 //! damage, losing the good frames before it. The movie's reader finds a frame whose data is
-//! not all in the file by the index and fails there instead (`media.rs`).
+//! not all in the file by the index and fails there instead (`media.rs`). Where zeros were
+//! read is kept (`Zeroed`): a frame decoded from them is refused even once the file is whole
+//! again (a movie saved over itself in place while it plays is cut, then written back).
 
 use std::ffi::c_void;
 use std::fs::File;
 use std::io::{ErrorKind, Read, Seek, SeekFrom};
-use std::sync::{Mutex, PoisonError};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use windows::Win32::Foundation::{
     E_FAIL, E_NOTIMPL, S_FALSE, S_OK, STG_E_ACCESSDENIED, STG_E_INVALIDFUNCTION,
@@ -34,15 +37,40 @@ struct FileStream {
     file: Mutex<File>,
     /// How long the stream is at least: the part of it the file no longer holds reads as zeros.
     keep: u64,
+    zeroed: Zeroed,
+}
+
+/// The lowest place in a file any of its streams has read as zeros, shared by every stream
+/// opened for one movie and by that movie's reader. Only ever lowered: data read from there on
+/// may have been zeros, whatever the file holds now.
+#[derive(Clone, Debug)]
+pub struct Zeroed(Arc<AtomicU64>);
+
+impl Default for Zeroed {
+    fn default() -> Self {
+        Self(Arc::new(AtomicU64::new(u64::MAX)))
+    }
+}
+
+impl Zeroed {
+    /// Where zeros were first read in the file, if they ever were.
+    pub fn from(&self) -> Option<u64> {
+        Some(self.0.load(Ordering::Acquire)).filter(|&at| at != u64::MAX)
+    }
+
+    fn mark(&self, at: u64) {
+        self.0.fetch_min(at, Ordering::AcqRel);
+    }
 }
 
 /// The file at `path` as a stream for Media Foundation, at least `keep` bytes long (0: the
-/// file's own length).
-pub fn open(path: &str, keep: u64) -> std::io::Result<IStream> {
+/// file's own length); where it reads zeros is marked in `zeroed`.
+pub fn open(path: &str, keep: u64, zeroed: Zeroed) -> std::io::Result<IStream> {
     let file = File::open(path)?;
     Ok(FileStream {
         file: Mutex::new(file),
         keep,
+        zeroed,
     }
     .into())
 }
@@ -87,6 +115,7 @@ impl ISequentialStream_Impl for FileStream_Impl {
                 .unwrap_or(usize::MAX)
                 .min(buffer.len() - done);
             if zeros > 0 {
+                self.zeroed.mark(at);
                 let by = i64::try_from(zeros).unwrap_or(i64::MAX);
                 if let Err(e) = file.seek(SeekFrom::Current(by)) {
                     return failed(&e);
@@ -185,7 +214,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("file.bin");
         std::fs::write(&path, (0..100u8).collect::<Vec<_>>()).unwrap();
-        let stream = open(path.to_str().unwrap(), 0).unwrap();
+        let stream = open(path.to_str().unwrap(), 0, Zeroed::default()).unwrap();
         let mut buffer = [0u8; 10];
         let mut read = 0;
         // SAFETY: a live stream; the buffer, its length and the count are alive for each call.
@@ -219,7 +248,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("file.bin");
         std::fs::write(&path, vec![7u8; 100]).unwrap();
-        let stream = open(path.to_str().unwrap(), 100).unwrap();
+        let zeroed = Zeroed::default();
+        let stream = open(path.to_str().unwrap(), 100, zeroed.clone()).unwrap();
         std::fs::OpenOptions::new()
             .write(true)
             .open(&path)
@@ -231,6 +261,9 @@ mod tests {
         // SAFETY: a live stream; the buffer, its length and the count are alive for each call.
         unsafe {
             stream.Seek(40, STREAM_SEEK_SET, None).unwrap();
+            let whole = stream.Read(buffer.as_mut_ptr().cast(), 10, Some(&mut read));
+            assert_eq!((whole, read, zeroed.from()), (S_OK, 10, None));
+            stream.Seek(40, STREAM_SEEK_SET, None).unwrap();
             let across = stream.Read(buffer.as_mut_ptr().cast(), 20, Some(&mut read));
             assert_eq!((across, read), (S_OK, 20));
             assert_eq!(
@@ -240,6 +273,7 @@ mod tests {
             let mut at = 0;
             stream.Seek(0, STREAM_SEEK_CUR, Some(&mut at)).unwrap();
             assert_eq!(at, 60, "the place moved on past the zeros");
+            assert_eq!(zeroed.from(), Some(50), "where the zeros were read from");
             stream.Seek(90, STREAM_SEEK_SET, None).unwrap();
             let end = stream.Read(buffer.as_mut_ptr().cast(), 20, Some(&mut read));
             assert_eq!((end, read, &buffer[..10]), (S_FALSE, 10, &[0u8; 10][..]));
@@ -247,5 +281,40 @@ mod tests {
             stream.Stat(&mut stat, STATFLAG(1)).unwrap();
             assert_eq!(stat.cbSize, 100);
         }
+    }
+
+    /// Where a stream read zeros stays marked once the file is whole again: a movie saved over
+    /// itself in place is cut, then written back, under Media Foundation's reading ahead. Data
+    /// read later from below the mark does not lift it.
+    #[test]
+    fn where_zeros_were_read_stays_marked_after_the_file_grows_back() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("file.bin");
+        std::fs::write(&path, vec![7u8; 100]).unwrap();
+        let zeroed = Zeroed::default();
+        let stream = open(path.to_str().unwrap(), 100, zeroed.clone()).unwrap();
+        let other = open(path.to_str().unwrap(), 100, zeroed.clone()).unwrap();
+        let writer = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
+        writer.set_len(70).unwrap();
+        let mut buffer = [1u8; 20];
+        let mut read = 0;
+        // SAFETY: live streams; the buffer, its length and the count are alive for each call.
+        unsafe {
+            stream.Seek(80, STREAM_SEEK_SET, None).unwrap();
+            let past = stream.Read(buffer.as_mut_ptr().cast(), 10, Some(&mut read));
+            assert_eq!((past, read, zeroed.from()), (S_OK, 10, Some(80)));
+            other.Seek(60, STREAM_SEEK_SET, None).unwrap();
+            let across = other.Read(buffer.as_mut_ptr().cast(), 20, Some(&mut read));
+            assert_eq!((across, read, zeroed.from()), (S_OK, 20, Some(70)));
+            writer.set_len(100).unwrap();
+            stream.Seek(60, STREAM_SEEK_SET, None).unwrap();
+            let whole = stream.Read(buffer.as_mut_ptr().cast(), 20, Some(&mut read));
+            assert_eq!((whole, read), (S_OK, 20));
+        }
+        assert_eq!(
+            zeroed.from(),
+            Some(70),
+            "the lowest place zeros were read from"
+        );
     }
 }
