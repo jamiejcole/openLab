@@ -30,6 +30,7 @@ fn fade_to(
             geometry: Default::default(),
             path: Default::default(),
             patch_levels: Default::default(),
+            rate: Default::default(),
             target_patch: None,
             target_type: Default::default(),
         },
@@ -191,6 +192,7 @@ fn curved_fade(n: u128, db: f64, curve: FadeCueCurve) -> Cue {
             geometry: Default::default(),
             path: Default::default(),
             patch_levels: Default::default(),
+            rate: Default::default(),
             target_patch: None,
             target_type: Default::default(),
         },
@@ -682,6 +684,7 @@ fn fade_with_missing_or_wrong_targets_is_broken() {
                 geometry: Default::default(),
                 path: Default::default(),
                 patch_levels: Default::default(),
+                rate: Default::default(),
                 target_patch: None,
                 target_type: Default::default(),
             },
@@ -1125,6 +1128,7 @@ fn patch_fade(n: u128, seconds: f64, levels: PatchFadeLevels) -> Cue {
             target_type: TargetType::Patch,
             target_patch: Some(patch_id(1)),
             patch_levels: Box::new(levels),
+            rate: Default::default(),
         },
     )
 }

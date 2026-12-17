@@ -5572,7 +5572,9 @@ final class CueListDrawingTests: XCTestCase {
     }
 
     /// Audio cue 1 (10 s), Audio cue 2 (5 s), Memo cue 3: the Demo show with its cues replaced.
-    private func timingRig(loopsForever: Bool = false, loopingGroup: Bool = false) async throws -> Rig {
+    private func timingRig(loopsForever: Bool = false, loopingGroup: Bool = false, rate: Double = 1) async throws
+        -> Rig
+    {
         let (five, memo, loopGroup) = (self.five, self.memo, self.loopGroup)
         return try await Rig.open(
             "Demo",
@@ -5587,7 +5589,9 @@ final class CueListDrawingTests: XCTestCase {
                     kind.set("media", .string("media/ten.wav"))
                     // The Demo loops until devamped (no duration); `loopsForever` keeps that for cue 1 only.
                     kind.set("last_slice_play_count", .int(loopsForever ? 0 : 1))
-                    one.set("kind", kind)
+                    var oneKind = kind
+                    if rate != 1 { oneKind.set("rate", .double(rate)) }
+                    one.set("kind", oneKind)
                     var two = one
                     two.set("id", .string(five.raw))
                     two.set("number", .string("2"))
@@ -6643,6 +6647,32 @@ final class CueListDrawingTests: XCTestCase {
         try await rig.advance(1)
         await assertEventually { rig.store.cueStates[self.ten]?.state != .running }
         XCTAssertEqual(h.cell("duration", ten)?.label.stringValue, "00:10.00", "after a stop")
+    }
+
+    /// Flows "Slices and loops run at the rate" and "Narrow window and Show Mode" (a looping cue shows the rate it
+    /// started with): a 10 s file looping at rate 2 reads one 5 s pass before GO; counting down, the cell shows
+    /// what is left of the pass in seconds as they pass, and a rate edited while it plays changes neither the
+    /// sound nor the count.
+    func testALoopingCueAtARateCountsItsPassAsItPlaysAndKeepsTheRateItStartedWith() async throws {
+        let rig = try await timingRig(loopsForever: true, rate: 2)
+        let h = try await harness(rig)
+        await assertEventually("one pass at the rate") { h.cell("duration", self.ten)?.label.stringValue == "00:05.00" }
+        try pressHeader(h, at: headerRect(h, "duration").midX)
+        XCTAssertEqual(h.vc.timeShown["duration"], .remaining)
+        try await go(rig)
+        for _ in 0..<3 { try await rig.advance(0.5) }
+        await assertEventually { (rig.store.progress[self.ten]?.elapsed ?? 0) >= 1.4 }
+        let left = try XCTUnwrap(CueTime.parse(h.cell("duration", ten)?.label.stringValue ?? ""))
+        XCTAssertEqual(left, 3.5, accuracy: 0.1, "1.5 s into a 5 s pass")
+        let bar = try XCTUnwrap(try pixels(h, "duration", ten).fillExtent(Self.greenish), "the bar is drawn")
+        XCTAssertEqual(bar.upperBound, 0.3, accuracy: 0.06)
+        _ = await rig.store.send(command: .setProperty(ten, .kindFields(["rate": .double(0.5)])))
+        await assertEventually { PlaybackRate.of(rig.store.model?.cue(self.ten)?.raw["kind"]?["rate"]) == 0.5 }
+        for _ in 0..<4 { try await rig.advance(0.5) }  // 3.5 s: into the second pass at the rate it started with
+        await assertEventually { (rig.store.progress[self.ten]?.elapsed ?? 0) >= 3.4 }
+        XCTAssertEqual(rig.store.playRate(ten), 2, accuracy: 1e-6, "still plays at 2")
+        let second = try XCTUnwrap(CueTime.parse(h.cell("duration", ten)?.label.stringValue ?? ""))
+        XCTAssertEqual(second, 1.5, accuracy: 0.1, "3.5 s gone: 1.5 s left of the first pass")
     }
 
     /// The cue list at 520 pt wide, where the time columns are squeezed to their least.

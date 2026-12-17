@@ -2,12 +2,14 @@
 
 //! An Audio cue's playback plan: its trims, slice markers and play counts as the slice table the
 //! disk stream and the mixer voice share, started
-//! `offset` device frames into the cue's action. Pure: the probe's `MediaInfo` comes in.
+//! `offset` device frames into the cue's action. A table counts played frames: a cue at another
+//! speed than the file's own has its file squeezed or stretched to what is heard, and its trims
+//! and markers (file time) with it. Pure: the probe's `MediaInfo` comes in.
 
 use std::num::NonZeroU32;
 use std::ops::Range;
 
-use openlab_audio::{MediaInfo, PlanError, Plays, Slice, plan_at_rate};
+use openlab_audio::{MediaInfo, PlanError, Plays, Slice, Speed, plan_at_rate};
 use openlab_core::{PlayCount, SliceMarker, SliceProblem, seconds_to_samples};
 
 /// The parts of an Audio cue the plan depends on.
@@ -17,6 +19,8 @@ pub struct PlanSpec<'a> {
     pub end_time: Option<f64>,
     pub slices: &'a [SliceMarker],
     pub last_slice_play_count: PlayCount,
+    /// The speed the file plays at.
+    pub speed: Speed,
 }
 
 /// A movie of `seconds` (a Video cue's file, from its probe) as media at `rate`, so its trims,
@@ -78,7 +82,8 @@ pub fn cue_slices(
     Ok(skip(&table, offset))
 }
 
-/// The slice table for `spec` starting at `position`, a frame of the file at `rate` (a seek):
+/// The slice table for `spec` starting at `position`, a frame of the file at `rate` as
+/// the cue's speed plays it (a seek; [`Speed::played`]):
 /// the slices as they play from there, so the rest of a looping slice still loops, the rest of
 /// a slice played `n` times plays once and then its `n - 1` plays, and a point past a slice that
 /// loops for ever is reached. A point before the in point starts there. One at or past the out
@@ -132,20 +137,19 @@ struct Parts {
     marks: Vec<u64>,
     /// One per slice: how it plays, `None` for a skipped slice.
     plays: Vec<Option<Plays>>,
+    speed: Speed,
 }
 
 impl Parts {
     fn of(spec: &PlanSpec<'_>, info: &MediaInfo, rate: NonZeroU32) -> Self {
-        let total = info.frames_at(rate.get());
-        let start = seconds_to_samples(spec.start_time, rate).min(total);
-        let end = spec
-            .end_time
-            .map_or(total, |t| seconds_to_samples(t, rate))
-            .min(total);
+        let total = info.frames_at_speed(rate.get(), spec.speed);
+        let at = |t: f64| seconds_to_samples(spec.speed.played(t), rate);
+        let start = at(spec.start_time).min(total);
+        let end = spec.end_time.map_or(total, at).min(total);
         let mut markers: Vec<(u64, PlayCount)> = spec
             .slices
             .iter()
-            .map(|m| (seconds_to_samples(m.time, rate), m.play_count))
+            .map(|m| (at(m.time), m.play_count))
             .collect();
         markers.sort_by_key(|&(at, _)| at);
         let mut marks = Vec::new();
@@ -168,6 +172,7 @@ impl Parts {
             range: start..end,
             marks,
             plays,
+            speed: spec.speed,
         }
     }
 
@@ -181,8 +186,15 @@ impl Parts {
         let once: Vec<Plays> = (self.plays.iter())
             .map(|p| p.unwrap_or(Plays::Times(1)))
             .collect();
-        let mut table = plan_at_rate(self.range.clone(), &self.marks, &once, start, rate.get())
-            .map_err(PlanFailure::Plan)?;
+        let mut table = plan_at_rate(
+            self.range.clone(),
+            &self.marks,
+            &once,
+            start,
+            rate.get(),
+            self.speed,
+        )
+        .map_err(PlanFailure::Plan)?;
         table.retain(|s| {
             usize::try_from(s.index)
                 .ok()
@@ -308,6 +320,7 @@ mod tests {
             end_time: None,
             slices: markers,
             last_slice_play_count: last.into(),
+            speed: Speed::ONE,
         }
     }
 
@@ -339,6 +352,7 @@ mod tests {
             end_time: Some(0.5),
             slices: &[],
             last_slice_play_count: 1.into(),
+            speed: Speed::ONE,
         };
         let t = cue_slices(&s, &info(1000), rate(), 0).unwrap();
         assert_eq!(
@@ -502,6 +516,7 @@ mod tests {
             // Looping until devamped: it loops on from the last slice's start.
             let looped = PlanSpec {
                 last_slice_play_count: 0.into(),
+                speed: Speed::ONE,
                 ..trimmed.clone()
             };
             let (t, _) = cue_slices_from(&looped, &info(1000), rate(), pos).unwrap();
@@ -509,6 +524,7 @@ mod tests {
             // Played three times: two passes are left.
             let thrice = PlanSpec {
                 last_slice_play_count: 3.into(),
+                speed: Speed::ONE,
                 ..trimmed.clone()
             };
             let (t, shown) = cue_slices_from(&thrice, &info(1000), rate(), pos).unwrap();
@@ -524,6 +540,7 @@ mod tests {
             let sliced = PlanSpec {
                 slices: &m,
                 last_slice_play_count: 0.into(),
+                speed: Speed::ONE,
                 ..trimmed.clone()
             };
             let (t, _) = cue_slices_from(&sliced, &info(1000), rate(), pos).unwrap();
@@ -582,6 +599,7 @@ mod tests {
     fn with_last(markers: &[SliceMarker], last: PlayCount) -> PlanSpec<'_> {
         PlanSpec {
             last_slice_play_count: last,
+            speed: Speed::ONE,
             ..spec(markers, 1)
         }
     }

@@ -1,0 +1,6 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Windows (MSVC): the C runtime is linked in, so the engine needs no Visual C++ runtime DLLs on
+# the machine. It also builds the stretcher's C++ (cc reads this target feature) with the static
+# runtime and standard library, which would otherwise need msvcp140.dll.
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]

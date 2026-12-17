@@ -2542,7 +2542,7 @@ final class CueListViewController: NSViewController, NSOutlineViewDataSource, NS
     }
 
     private func loopPass(_ node: CueNode, _ p: ProgressItem) -> (gone: Double, length: Double)? {
-        LoopPass.of(node.cue, p, fileDuration: store.mediaDurations[node.id]?.file)
+        LoopPass.of(node.cue, p, fileDuration: store.mediaDurations[node.id]?.file, rate: store.playRate(node.id))
     }
 
     func restingDuration(_ node: CueNode) -> Double? {

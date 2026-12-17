@@ -10,6 +10,41 @@ import AppKit
 /// read (every movie until sound from video files is built) shows the time ruler alone, its
 /// trims, slices and fades over it. Edits are reported as `Change`s; the inspector turns them into
 /// model commands. Peaks come from the engine (`waveform` request) and are kept per file and zoom.
+/// An Audio or Video cue's playback rate (AUD-13, QLab 5 manual pp. 179-180), and a Fade cue's
+/// rate to fade to (p. 203): 1 plays the file as it is, 2 in half the time. As the engine holds it:
+/// a value above 0 outside `range` is held at the nearest end; 0, a negative or no number is refused.
+enum PlaybackRate {
+    static let range = 0.03...33.0
+
+    /// The value a field's `text` stands for, held in `range` and kept to thousandths, or nil when
+    /// the text is no rate (empty, not a plain decimal number, 0 or below).
+    static func typed(_ text: String) -> Double? {
+        let t = text.trimmingCharacters(in: .whitespaces)
+        let plain =
+            !t.isEmpty && t.filter { $0 == "." }.count <= 1 && t != "."
+            && t.allSatisfy { $0 == "." || ("0"..."9").contains($0) }
+        guard plain, let v = Double(t), v.isFinite, v > 0 else { return nil }
+        return held((v * 1000).rounded() / 1000)
+    }
+
+    /// `value` held in `range`.
+    static func held(_ value: Double) -> Double { min(max(value, range.lowerBound), range.upperBound) }
+
+    /// A stored rate (absent or not a number: 1).
+    static func of(_ json: JSONValue?) -> Double {
+        guard let v = json?.doubleValue, v.isFinite, v > 0 else { return 1 }
+        return v
+    }
+
+    /// As a field shows it: up to three decimals, no trailing zeros (`1`, `0.5`, `1.25`).
+    static func text(_ value: Double) -> String {
+        var s = String(format: "%.3f", value)
+        while s.hasSuffix("0") { s.removeLast() }
+        if s.hasSuffix(".") { s.removeLast() }
+        return s
+    }
+}
+
 /// How a slice plays (QLab 5 manual p. 179): a number of times, until devamped, or not at all.
 enum SlicePlay: Equatable, ExpressibleByIntegerLiteral {
     case times(Int)
@@ -107,6 +142,11 @@ final class TimeLoopsPanel: NSObject, NSTextFieldDelegate {
         case fadeLock(Bool)
         /// A Video cue's last frame stays up (and the cue active) until it is stopped.
         case holdAtEnd(Bool)
+        /// How fast the file plays (`PlaybackRate`); `gesture` names the drag on the field it belongs
+        /// to (nil: typed).
+        case rate(Double, gesture: Int?)
+        /// The pitch kept at a rate other than 1, or moving with it.
+        case preservePitch(Bool)
     }
 
     /// A slice marker: where it is in the file, and how the slice it ends plays.
@@ -143,6 +183,12 @@ final class TimeLoopsPanel: NSObject, NSTextFieldDelegate {
             return kind
         case .holdAtEnd(let on):
             kind.set("hold_at_end", .bool(on))
+            return kind
+        case .rate(let r, _):
+            kind.set("rate", .double(PlaybackRate.held(r)))
+            return kind
+        case .preservePitch(let on):
+            kind.set("preserve_pitch", .bool(on))
             return kind
         case .addSlice(let t): return apply(.addSlices([t]), to: kind)
         case .addSlices(let times):
@@ -247,6 +293,13 @@ final class TimeLoopsPanel: NSObject, NSTextFieldDelegate {
     /// A Video cue's hold at end; hidden for an Audio cue.
     let holdCheck = NSButton(checkboxWithTitle: loc("timeLoops.holdAtEnd"), target: nil, action: nil)
     let fadeCurvePopup = NSPopUpButton()
+    /// The rate the file plays at, typed or dragged up and down (QLab 5 manual p. 179), and whether
+    /// the pitch is kept at it; beside the built-in fades, as QLab's row has them.
+    let rateField = GeometryField()
+    let pitchCheck = NSButton(checkboxWithTitle: loc("timeLoops.preservePitch"), target: nil, action: nil)
+    private let rateLabel = NSTextField(labelWithString: loc("timeLoops.rate"))
+    /// The drag on the rate field under way, whose edits share an undo step.
+    private(set) var rateGesture: Int?
     /// A still's fade lengths, typed (it has no timeline to drag them on); shown only for a still.
     let fadeInField = NSTextField()
     let fadeOutField = NSTextField()
@@ -338,7 +391,10 @@ final class TimeLoopsPanel: NSObject, NSTextFieldDelegate {
         fadeInField.setAX(AX.timeLoopsFadeIn)
         fadeOutField.setAX(AX.timeLoopsFadeOut)
         sliceCountField.setAX(AX.timeLoopsSliceCount)
-        for f in [startField, endField, countField, sliceCountField, fadeInField, fadeOutField] {
+        rateField.setAX(AX.timeLoopsRate, label: loc("timeLoops.rate.label"))
+        pitchCheck.setAX(AX.timeLoopsPreservePitch)
+        pitchCheck.toolTip = loc("timeLoops.preservePitch.tip")
+        for f in [startField, endField, countField, sliceCountField, fadeInField, fadeOutField, rateField] {
             f.delegate = self
             f.usesSingleLineMode = true
             f.alignment = .right
@@ -348,6 +404,26 @@ final class TimeLoopsPanel: NSObject, NSTextFieldDelegate {
         countField.widthAnchor.constraint(equalToConstant: 50).isActive = true
         fadeInField.widthAnchor.constraint(equalToConstant: 80).isActive = true
         fadeOutField.widthAnchor.constraint(equalToConstant: 80).isActive = true
+        rateField.widthAnchor.constraint(equalToConstant: 50).isActive = true
+        rateField.alignment = .center
+        rateField.scrub = GeometryField.Scrub(
+            step: Self.rateStep, range: PlaybackRate.range, whole: false,
+            start: { [weak self] in
+                guard let self, !isLocked, !still, shownCue != nil else { return nil }
+                return PlaybackRate.of(kind["rate"])
+            },
+            moved: { [weak self] v in self?.rateDragged(to: v) },
+            ended: { [weak self] in
+                guard let self, rateGesture != nil else { return }
+                rateGesture = nil
+                onHold?(false)
+            },
+            began: { [weak self] in
+                guard let self else { return }
+                Self.fadeGestures += 1
+                rateGesture = Self.fadeGestures
+                onHold?(true)
+            })
         for r in [playRadio, loopRadio] {
             r.target = self
             r.action = #selector(radioChanged(_:))
@@ -355,6 +431,7 @@ final class TimeLoopsPanel: NSObject, NSTextFieldDelegate {
         for (b, action) in [
             (deleteSlicesButton, #selector(deleteSlices)), (addSliceButton, #selector(addSlice)),
             (fadeCheck, #selector(fadeToggled)), (holdCheck, #selector(holdToggled)),
+            (pitchCheck, #selector(pitchToggled)),
         ] {
             b.target = self
             b.action = action
@@ -485,8 +562,13 @@ final class TimeLoopsPanel: NSObject, NSTextFieldDelegate {
         // slice and zoom buttons, then the built-in fades.
         let strip = NSStackView(views: [spacer, zoomOutButton, zoomInButton, resetButton, previewButton])
         strip.spacing = 4
-        let fadeStrip = NSStackView(views: [fadeCheck, fadeCurvePopup])
+        rateLabel.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        rateLabel.textColor = .secondaryLabelColor
+        // The rate and its pitch box lead the row, then the built-in fades (QLab's order).
+        let fadeStrip = NSStackView(views: [rateLabel, rateField, pitchCheck, fadeCheck, fadeCurvePopup])
         fadeStrip.spacing = 6
+        fadeStrip.setCustomSpacing(4, after: rateLabel)
+        fadeStrip.setCustomSpacing(14, after: pitchCheck)
         waveform.translatesAutoresizingMaskIntoConstraints = false
         waveform.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .horizontal)
         waveform.setContentHuggingPriority(NSLayoutConstraint.Priority(1), for: .vertical)
@@ -577,6 +659,11 @@ final class TimeLoopsPanel: NSObject, NSTextFieldDelegate {
     /// The built-in fades are on while either has a length.
     var hasFades: Bool { fadeIn > 0 || fadeOut > 0 }
     var holdsAtEnd: Bool { kind["hold_at_end"] == .bool(true) }
+    /// The cue's playback rate (absent: 1) and whether it keeps its pitch at it.
+    var rate: Double { PlaybackRate.of(kind["rate"]) }
+    var preservesPitch: Bool { kind["preserve_pitch"] == .bool(true) }
+    /// How much a point of drag up the rate field raises the rate.
+    static let rateStep = 0.01
 
     /// What the shown cue's file is, for its timeline: a sound file (a waveform), a movie (the
     /// hold-at-end box; the waveform of the audio track it plays, or with no sound the ruler alone),
@@ -607,6 +694,9 @@ final class TimeLoopsPanel: NSObject, NSTextFieldDelegate {
         // A still keeps the built-in fades box with its curve pop-up, as a movie has; its lengths are typed below.
         stillFadeRow.isHidden = !still
         holdCheck.state = holdsAtEnd ? .on : .off
+        // A field typed in or dragged keeps what it shows until the edit ends.
+        if rateField.currentEditor() == nil, !rateField.isScrubbing { rateField.stringValue = PlaybackRate.text(rate) }
+        pitchCheck.state = preservesPitch ? .on : .off
         waveform.silent = silent
         // A movie's waveform is its audio track's: another track is another drawing.
         let media = (kind["media"]?.stringValue ?? "") + (track.map { "\u{0}\($0)" } ?? "")
@@ -745,7 +835,12 @@ final class TimeLoopsPanel: NSObject, NSTextFieldDelegate {
         fadeCheck.isEnabled = !isLocked
         fadeCurvePopup.isEnabled = !isLocked && hasFades
         holdCheck.isEnabled = !off
+        // A still has no rate (docs/file-format.md); Show Mode locks both as it does the trims.
+        rateField.isEnabled = !off
+        pitchCheck.isEnabled = !off
+        rateLabel.textColor = off ? .disabledControlTextColor : .secondaryLabelColor
         if isLocked {
+            rateField.endScrub()
             endSliceCountEdit()
             waveform.forgetFadePoint()
         }
@@ -966,6 +1061,22 @@ final class TimeLoopsPanel: NSObject, NSTextFieldDelegate {
         fadeCheck.state = hasFades ? .on : .off
     }
 
+    /// Preserve pitch, on or off.
+    @objc private func pitchToggled() {
+        guard !isLocked, !still else { return }
+        let on = pitchCheck.state == .on
+        if on != preservesPitch { onChange?(.preservePitch(on)) }
+        pitchCheck.state = preservesPitch ? .on : .off
+    }
+
+    /// A drag on the rate field moved it to `value` (already held in range): shown and sent at once,
+    /// every step of the drag one undo step.
+    private func rateDragged(to value: Double) {
+        guard !isLocked, !still else { return }
+        rateField.stringValue = PlaybackRate.text(value)
+        if value != rate { onChange?(.rate(value, gesture: rateGesture)) }
+    }
+
     /// A Video cue's hold at end, on or off.
     @objc private func holdToggled() {
         guard !isLocked else { return }
@@ -1118,6 +1229,18 @@ final class TimeLoopsPanel: NSObject, NSTextFieldDelegate {
                 onChange?(.fades(fadeIn: isIn ? t : nil, fadeOut: isIn ? nil : t, curve: nil))
             }
             field.stringValue = CueTime.precise(t)
+            return
+        }
+        if field === rateField {
+            guard !still else { return }
+            // Above 0 is held in range, as the engine holds it; 0, a negative or no number is refused.
+            guard let r = PlaybackRate.typed(text) else {
+                onInvalid?("timeLoops.invalid.rate")
+                field.stringValue = PlaybackRate.text(rate)
+                return
+            }
+            if r != rate { onChange?(.rate(r, gesture: nil)) }
+            field.stringValue = PlaybackRate.text(r)
             return
         }
         if field === countField {
