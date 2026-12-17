@@ -86,6 +86,16 @@ func assertEventually(
     XCTAssertTrue(ok, message, file: file, line: line)
 }
 
+/// Waits for Undo to name `step`. An edit's change reaches the app before the document state that names it,
+/// so the edit being shown does not mean its undo step is.
+@MainActor
+func assertUndoNames(
+    _ step: String, _ store: WorkspaceStore, file: StaticString = #filePath, line: UInt = #line
+) async {
+    _ = await eventually { store.document?.undoName == step }
+    XCTAssertEqual(store.document?.undoName, step, file: file, line: line)
+}
+
 /// Lets queued work run; for asserting that something did NOT happen.
 @MainActor
 func settle() async {

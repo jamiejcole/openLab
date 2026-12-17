@@ -802,7 +802,7 @@ final class VideoSettingsTests: XCTestCase {
         XCTAssertEqual(editor.messageLabel.stringValue, "")
         XCTAssertEqual(editor.regions.map(\.bounds), [RegionBounds(x: 0, y: 0, width: 1080, height: 1080)])
         XCTAssertEqual(editor.canvas.regionFrames, [editor.canvas.stageFrame], "the region still covers the stage")
-        XCTAssertEqual(rig.store.document?.undoName, "resize_stage")
+        await assertUndoNames("resize_stage", rig.store)
         await assertEventually("the square stage's region still fills V1") {
             await self.displayColours("V1", points + [[0.5, 0.05]]) == [red, red, black]
         }
@@ -879,7 +879,7 @@ final class VideoSettingsTests: XCTestCase {
             editor.regions.map(\.bounds),
             [RegionBounds(x: 0, y: 0, width: 640, height: 720), RegionBounds(x: 1180, y: 0, width: 100, height: 720)])
         XCTAssertEqual(editor.regions.map(\.route), [ModelID(route1), nil], "routes kept")
-        XCTAssertEqual(rig.store.document?.undoName, "resize_stage")
+        await assertUndoNames("resize_stage", rig.store)
         _ = await rig.store.undo()
         await editorSettled(sc, editor) { editor.sizeLabel.stringValue == "1920 × 1080" }
         XCTAssertEqual(editor.regions, before, "one undo restores the size and the regions exactly")
@@ -1174,7 +1174,7 @@ final class VideoSettingsTests: XCTestCase {
         XCTAssertEqual(routing.displayPopups.last?.titleOfSelectedItem, "Virtual V2 (1280 × 720)")
         XCTAssertEqual(routing.shown?.last?.scaling, "fill")
         XCTAssertEqual(rig.store.model?.routes.last?.raw["rotation"]?.doubleValue ?? 0, 0)
-        XCTAssertEqual(rig.store.document?.undoName, "add_route")
+        await assertUndoNames("add_route", rig.store)
         _ = await rig.store.undo()
         await settled(sc) { routing.shown?.count == 1 }
         _ = await rig.store.redo()
@@ -1260,7 +1260,7 @@ final class VideoSettingsTests: XCTestCase {
         editor.okButton.performClick(nil)
         await editor.saving?.value
         XCTAssertEqual(rig.store.model?.routes.first?.raw["rear_projection"], .bool(true))
-        XCTAssertEqual(rig.store.document?.undoName, "route_rear_projection")
+        await assertUndoNames("route_rear_projection", rig.store)
         let again = try XCTUnwrap(sc.openRouteEditor(try XCTUnwrap(rig.store.model?.routes.first?.id)))
         XCTAssertEqual(again.rearCheck.state, .on, "shown ticked when it is saved")
         again.cancelButton.performClick(nil)
@@ -1286,7 +1286,7 @@ final class VideoSettingsTests: XCTestCase {
             titles(editor.regionRoutePopups[0]),
             [loc("stageEditor.noRoute"), "Output 1 (Virtual V1)", "Projector (Virtual V2)"])
         XCTAssertEqual(editor.canvas.regions.map(StageCanvasView.label), ["A → Output 1", "B → Projector"])
-        XCTAssertEqual(rig.store.document?.undoName, "rename_route")
+        await assertUndoNames("rename_route", rig.store)
         // Empty: refused, the old name back.
         type("  ", into: routing.nameFields[1], routing)
         XCTAssertEqual(routing.messageLabel.stringValue, loc("settings.video.badRouteName"))
@@ -1331,7 +1331,7 @@ final class VideoSettingsTests: XCTestCase {
         XCTAssertTrue(routing.dropLine.isHidden)
         await settled(sc) { routing.shown?.first?.name == "Output 2" }
         XCTAssertEqual(routing.nameFields.map(\.stringValue), ["Output 2", "Output 1"])
-        XCTAssertEqual(rig.store.document?.undoName, "move_route")
+        await assertUndoNames("move_route", rig.store)
         await editorSettled(sc, editor) {
             self.titles(editor.regionRoutePopups[0]).dropFirst().first == "Output 2 (Virtual V2)"
         }
@@ -1410,7 +1410,7 @@ final class VideoSettingsTests: XCTestCase {
         routing.removeButtons[1].performClick(nil)
         await settled(sc) { routing.shown?.count == 1 }
         XCTAssertEqual(routing.nameFields.map(\.stringValue), ["Output 1"])
-        XCTAssertEqual(rig.store.document?.undoName, "remove_route")
+        await assertUndoNames("remove_route", rig.store)
         await editorSettled(sc, editor) {
             editor.regionRoutePopups.last?.titleOfSelectedItem == loc("stageEditor.noRoute")
         }
@@ -1489,7 +1489,7 @@ final class VideoSettingsTests: XCTestCase {
         choose(loc("stageEditor.noRoute"), in: editor.regionRoutePopups[1])
         await editorSettled(sc, editor) { editor.canvas.regions[1].route == nil }
         XCTAssertEqual(editor.regionRoutePopups[1].titleOfSelectedItem, loc("stageEditor.noRoute"))
-        XCTAssertEqual(rig.store.document?.undoName, "region_route")
+        await assertUndoNames("region_route", rig.store)
         await settled(sc) { pane.deviceCells.first?.stringValue == "Virtual V1" }
         await assertEventually("V2 freed, V1 plays on") { await self.lowerMiddles() == [self.blue, self.black] }
         _ = await rig.store.undo()
@@ -1506,7 +1506,7 @@ final class VideoSettingsTests: XCTestCase {
         editor.regionRemoveButtons[1].performClick(nil)
         await editorSettled(sc, editor) { editor.regionChips.count == 1 }
         XCTAssertEqual(editor.canvas.regions.count, 1)
-        XCTAssertEqual(rig.store.document?.undoName, "remove_region")
+        await assertUndoNames("remove_region", rig.store)
         _ = await rig.store.undo()
         await editorSettled(sc, editor) { editor.regionChips.count == 2 }
         XCTAssertEqual(editor.regionRoutePopups[1].titleOfSelectedItem, "Output 2 (Virtual V2)")
@@ -1791,7 +1791,7 @@ extension VideoSettingsTests {
         let routing = sc.videoRoutingPane
         type("Cyc", into: routing.nameFields[0], routing)
         await settled(sc) { routing.shown?.first?.name == "Cyc" }
-        XCTAssertEqual(rig.store.document?.undoName, "rename_route")
+        await assertUndoNames("rename_route", rig.store)
         await clickGuides(sc, 0)
         await pickGuideColour(sc, 0, Self.orange)
         await showsGuides("V1", [Self.orange, Self.orange, black], "guides in the colour picked")
@@ -2458,7 +2458,7 @@ extension VideoSettingsTests {
             [editor.upperRightXLabel.stringValue, editor.upperRightYLabel.stringValue],
             [StageEditorWindowController.dash, StageEditorWindowController.dash])
         XCTAssertEqual(rig.store.model?.stages.last?.raw["layer"]?.doubleValue, 1000, "a new stage is on top")
-        XCTAssertEqual(rig.store.document?.undoName, "add_stage")
+        await assertUndoNames("add_stage", rig.store)
     }
 
     /// A7: the stage on Output 1 picked → a row sized as Output 1, selected, naming its display; no
@@ -2656,7 +2656,7 @@ extension VideoSettingsTests {
         editor.blackCheck.performClick(nil)
         await editorSettled(sc, editor) { rig.store.model?.stages.last?.raw["keep_black"] == .bool(false) }
         XCTAssertEqual(editor.blackCheck.state, .off)
-        XCTAssertEqual(rig.store.document?.undoName, "stage_keep_black")
+        await assertUndoNames("stage_keep_black", rig.store)
         editor.blackCheck.performClick(nil)
         await editorSettled(sc, editor) { rig.store.model?.stages.last?.raw["keep_black"] == .bool(true) }
         XCTAssertEqual(editor.blackCheck.state, .on)
@@ -2731,7 +2731,7 @@ extension VideoSettingsTests {
         choose("Output 2 (Virtual V2, 90°)", in: popup)
         await editorSettled(sc, editor) { editor.canvas.regions[0].route == "Output 2" }
         XCTAssertEqual(StageCanvasView.label(editor.canvas.regions[0]), "A → Output 2")
-        XCTAssertEqual(rig.store.document?.undoName, "region_route")
+        await assertUndoNames("region_route", rig.store)
         _ = await rig.store.undo()
         await editorSettled(sc, editor) { editor.canvas.regions[0].route == "Output 1" }
         XCTAssertEqual(editor.regionRoutePopups[0].titleOfSelectedItem, "Output 1 (Virtual V1)")
@@ -2758,7 +2758,7 @@ extension VideoSettingsTests {
         XCTAssertEqual(editor.regionRoutePopups.last?.titleOfSelectedItem, "Output 2 (Virtual V2)")
         XCTAssertEqual(editor.regions.last?.bounds, RegionBounds(x: 0, y: 0, width: 1920, height: 1080))
         XCTAssertEqual(editor.canvas.selected, 1, "B selected")
-        XCTAssertEqual(rig.store.document?.undoName, "add_region")
+        await assertUndoNames("add_region", rig.store)
         _ = await rig.store.undo()
         await editorSettled(sc, editor) { editor.regionRows.count == 1 }
         // A stage with no route at all still takes a region on none.
@@ -2807,7 +2807,7 @@ extension VideoSettingsTests {
         XCTAssertEqual([editor.lowerLeftXField.stringValue, editor.lowerLeftYField.stringValue], ["-960", "-540"])
         XCTAssertEqual([editor.upperRightXLabel.stringValue, editor.upperRightYLabel.stringValue], ["0", "540"])
         XCTAssertEqual(editor.canvas.blendAreas, [], "B inside A blends neither: nothing hatched")
-        XCTAssertEqual(rig.store.document?.undoName, "resize_region")
+        await assertUndoNames("resize_region", rig.store)
         type("540", into: editor.regionHeightField, editor)
         await editorSettled(sc, editor) { editor.regions[1].bounds.height == 540 }
         XCTAssertEqual(editor.regions[1].bounds, RegionBounds(x: 0, y: 540, width: 960, height: 540))
@@ -2870,7 +2870,7 @@ extension VideoSettingsTests {
         type("-1920", into: editor.lowerLeftXField, editor)
         await editorSettled(sc, editor) { editor.regions[1].bounds.x == 0 }
         XCTAssertEqual(editor.messageLabel.stringValue, "")
-        XCTAssertEqual(rig.store.document?.undoName, "move_region")
+        await assertUndoNames("move_region", rig.store)
     }
 
     /// B16: no region selected (its last region removed) → every region field a dash and off, the
@@ -3276,7 +3276,7 @@ extension VideoSettingsTests {
         XCTAssertEqual(raw["height"]?.doubleValue, 1920)
         XCTAssertEqual(raw["rotation"]?.doubleValue, 90)
         XCTAssertEqual(raw["scaling"]?.stringValue, "fit")
-        XCTAssertEqual(rig.store.document?.undoName, "edit_route")
+        await assertUndoNames("edit_route", rig.store)
         _ = await rig.store.undo()
         await settled(sc) { routing.shown?.first?.name == "Output 1" }
         let back = try XCTUnwrap(rig.store.model?.routes.first?.raw)
@@ -3347,7 +3347,7 @@ extension VideoSettingsTests {
         XCTAssertEqual(editor.canvas.regions.map(StageCanvasView.label), ["A", "B"])
         XCTAssertTrue(editor.canvas.regions.allSatisfy { $0.route == nil }, "dashed")
         XCTAssertFalse(editor.guidesCheck.isEnabled)
-        XCTAssertEqual(rig.store.document?.undoName, "remove_route")
+        await assertUndoNames("remove_route", rig.store)
     }
 
     /// E2: undo after the removal → the route is back on its display and both regions on it.
@@ -3747,7 +3747,7 @@ extension VideoSettingsTests {
         await editorSettled(sc, editor) { editor.regions[0].bounds.x == 950 }
         XCTAssertEqual(editor.regions[0].bounds, RegionBounds(x: 950, y: 0, width: 960, height: 1080))
         XCTAssertEqual(editor.lowerLeftXField.stringValue, "-970", "the fields follow")
-        XCTAssertEqual(rig.store.document?.undoName, "move_region")
+        await assertUndoNames("move_region", rig.store)
         _ = await rig.store.undo()
         await editorSettled(sc, editor) { editor.regions[0].bounds == original }
         _ = await rig.store.redo()
@@ -3820,7 +3820,7 @@ extension VideoSettingsTests {
         XCTAssertEqual(editor.regionLetters.map(\.stringValue), ["A", "B", "C"])
         XCTAssertEqual(editor.canvas.selected, 2)
         XCTAssertEqual(StageCanvasView.label(editor.canvas.regions[2]), "C")
-        XCTAssertEqual(rig.store.document?.undoName, "add_region")
+        await assertUndoNames("add_region", rig.store)
         // Out of the stage: cut to it.
         dragCanvas(editor, from: (3700, 900), to: (9000, 5000))
         await editorSettled(sc, editor) { editor.regionRows.count == 4 }
@@ -4231,7 +4231,7 @@ extension VideoSettingsTests {
         let before = await displayColours("V1", warpProbes)
         dragWarp(editor, from: (1920, 0), to: (1500, 300))
         await editorSettled(sc, editor) { self.warp(editor, 0).points[3] == CGPoint(x: 0.78125, y: 0.277778) }
-        XCTAssertEqual(rig.store.document?.undoName, "warp_region")
+        await assertUndoNames("warp_region", rig.store)
         XCTAssertEqual([tab.pointXField.stringValue, tab.pointYField.stringValue], ["540", "240"])
         let pinned = await displayColours("V1", warpProbes)
         XCTAssertEqual(Array(pinned[1].prefix(3)), [0, 0, 0], "beyond the pinned corner: black")
@@ -4356,7 +4356,7 @@ extension VideoSettingsTests {
             }
         }
         XCTAssertEqual(tab.columnsStepper.integerValue, Int(tab.columnsStepper.maxValue), "stops at 32")
-        XCTAssertEqual(rig.store.document?.undoName, "warp_region")
+        await assertUndoNames("warp_region", rig.store)
         // Back to 2 x 2, an inner point moved: the far corner's part is as it was.
         tab.columnsStepper.integerValue = 1
         tab.rowsStepper.integerValue = 1
@@ -4393,7 +4393,7 @@ extension VideoSettingsTests {
         let perspective = await displayColours("V1", warpProbes)
         choose(loc("stageEditor.warp.kind.linear"), in: tab.kindPopup)
         await editorSettled(sc, editor) { tab.kind == .linear }
-        XCTAssertEqual(rig.store.document?.undoName, "route_warp")
+        await assertUndoNames("route_warp", rig.store)
         XCTAssertEqual(tab.canvas.kind, .linear, "both regions on the route")
         await assertEventually("redrawn linear") { await self.displayColours("V1", self.warpProbes) != perspective }
         choose(loc("stageEditor.warp.kind.bezier"), in: tab.kindPopup)
@@ -4699,8 +4699,7 @@ extension VideoSettingsTests {
             let s = await shares()
             return s.0 < straight.0 && s.1 < straight.1
         }
-        let undoName = rig.store.document?.undoName
-        XCTAssertEqual(undoName, "stage_blend_gamma")
+        await assertUndoNames("stage_blend_gamma", rig.store)
         for bad in ["x", "0", "5.5", "-1", "0.05"] {
             type(bad, into: editor.gammaField, editor)
             XCTAssertEqual(
@@ -4729,7 +4728,7 @@ extension VideoSettingsTests {
         await editorSettled(sc, editor) { !self.modelBlend(editor, 0).auto }
         XCTAssertEqual(modelBlend(editor, 0), EdgeBlend(auto: false, right: 440))
         XCTAssertTrue(editor.blendFields.allSatisfy(\.isEnabled))
-        XCTAssertEqual(rig.store.document?.undoName, "region_blend")
+        await assertUndoNames("region_blend", rig.store)
         let before = await shownAt(1780, on: regionA)
         type("200", into: editor.blendFields[2], editor)
         await editorSettled(sc, editor) { self.modelBlend(editor, 0).right == 200 }
@@ -4859,7 +4858,7 @@ extension VideoSettingsTests {
         editor.loadMask(url)
         await editorSettled(sc, editor) { editor.maskText.stringValue == "left half.png" }
         XCTAssertFalse(editor.clearMaskButton.isHidden)
-        XCTAssertEqual(rig.store.document?.undoName, "stage_mask")
+        await assertUndoNames("stage_mask", rig.store)
         await assertEventually("masked: black beyond the white") {
             let a = await self.shownAt(1200, on: self.regionA)
             let b = await self.shownAt(3000, on: self.regionB)
