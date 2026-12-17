@@ -101,6 +101,10 @@ fn edit(ui: &mut Ui, items: &mut Items<'_, '_>) {
     items.item(ui, Action::SelectAll);
     items.item(ui, Action::SelectCue);
     ui.separator();
+    items.item(ui, Action::Find);
+    items.item(ui, Action::FindNext);
+    items.item(ui, Action::FindPrevious);
+    ui.separator();
     items.item(ui, Action::MoveUp);
     items.item(ui, Action::MoveDown);
     items.item(ui, Action::Renumber);

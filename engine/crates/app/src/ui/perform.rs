@@ -38,6 +38,7 @@ impl App {
                     let then = Box::new(move |app: &mut App, path| then(app, key, path));
                     self.pick(wanted, Purpose::Then(then));
                 }
+                Do::Find(forward) => self.find_step(key, forward),
                 Do::OscCapture(on) => {
                     if let Some(doc) = self.client.doc_mut(key) {
                         doc.store.osc_captured = None;
@@ -230,6 +231,48 @@ impl App {
         }
     }
 
+    /// Find's Next and Previous (`Some`) select a found cue as a click would, and Select Found
+    /// (`None`) all of them; the playhead follows as it does a click.
+    fn find_step(&mut self, key: DocKey, forward: Option<bool>) {
+        if self.locked(key) {
+            return;
+        }
+        let chosen = self.with(key, |doc, window| {
+            let cues = doc.store.list(window.list)?.cues.as_slice();
+            let matches = super::find::matches(&doc.store, cues, &window.find.query);
+            let chosen = match forward {
+                None => matches.clone(),
+                Some(forward) => {
+                    // A click elsewhere ends the walk: the next step starts from the selection.
+                    let current = window
+                        .find
+                        .current
+                        .filter(|c| window.selection.one() == Some(*c))
+                        .and_then(|c| matches.iter().position(|m| *m == c));
+                    let order = super::find::order(cues);
+                    let at = super::find::step(
+                        &matches,
+                        current,
+                        forward,
+                        window.selection.lead(),
+                        &order,
+                    )?;
+                    let cue = *matches.get(at)?;
+                    window.find.current = Some(cue);
+                    vec![cue]
+                }
+            };
+            window.find.matches = matches;
+            (!chosen.is_empty()).then(|| {
+                window.select(doc, &chosen);
+                chosen
+            })
+        });
+        if chosen.is_some() {
+            self.choose(key);
+        }
+    }
+
     /// Whether Show Mode keeps this workspace from being edited; says so.
     fn locked(&mut self, key: DocKey) -> bool {
         let locked = self.doc(key).is_some_and(|d| d.show_mode());
@@ -419,6 +462,22 @@ impl App {
             Action::Save | Action::SaveAs => {
                 self.finish_typing(ctx, key);
                 self.save(key, action == Action::SaveAs, false);
+            }
+            Action::Find | Action::FindNext | Action::FindPrevious => {
+                if self.locked(key) {
+                    return;
+                }
+                let typing_here = ctx.memory(|m| m.has_focus(super::find::field_id()));
+                let open = self.with(key, |_, window| {
+                    let open = window.find.open;
+                    if action == Action::Find || !open {
+                        window.find.toggle(typing_here);
+                    }
+                    Some(open)
+                });
+                if action != Action::Find && open == Some(true) {
+                    self.find_step(key, Some(action == Action::FindNext));
+                }
             }
             Action::Undo => self.client.undo(key),
             Action::Redo => self.client.redo(key),

@@ -110,6 +110,10 @@ fn settings_scenes(folder: &Path, name: &str, theme: Theme) {
     shot(&mut s, "missing");
     s.menu(words::MENU_TOOLS, strings::action(Action::Overrides));
     shot(&mut s, "overrides");
+    s.key(Modifiers::COMMAND, Key::F);
+    s.type_text("over");
+    s.key(Modifiers::NONE, Key::Enter);
+    shot(&mut s, "find");
 }
 
 fn scenes(folder: &Path, name: &str, size: [f32; 2], theme: Theme) {

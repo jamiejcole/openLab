@@ -264,6 +264,9 @@ pub fn action(action: Action) -> &'static str {
         Action::OpenRecent(_) => OPEN_RECENT,
         Action::ClearRecent => "Clear List",
         Action::Recover => "Recover Autosaves...",
+        Action::Find => "Find...",
+        Action::FindNext => "Find Next",
+        Action::FindPrevious => "Find Previous",
         Action::NewFromQlab => "New from QLab Workspace...",
         Action::CopyMedia => "Copy Media into Show Folder",
         Action::FindMissing => "Find Missing Files...",
@@ -935,4 +938,20 @@ pub const NO_HOME: &str = "openLab cannot find the folder for its own files on t
 
 pub fn cannot_run(error: &dyn std::fmt::Display) -> String {
     format!("openLab cannot start: {error}.")
+}
+
+// Find
+pub const FIND_LABEL: &str = "Find:";
+pub const FIND_HINT: &str = "Number, name, notes, file or message";
+pub const FIND_PREVIOUS: &str = "Go to the found cue before";
+pub const FIND_NEXT: &str = "Go to the next found cue";
+pub const FIND_SELECT_FOUND: &str = "Select All Found";
+pub const FIND_DONE: &str = "Done";
+
+pub fn find_of(at: usize, of: usize) -> String {
+    format!("{at} of {of}")
+}
+
+pub fn find_found(count: usize) -> String {
+    format!("{count} found")
 }

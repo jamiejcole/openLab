@@ -8,6 +8,7 @@ pub mod actions;
 mod alarm;
 pub mod cue_list;
 pub mod files;
+mod find;
 mod footer;
 mod icons;
 pub mod inspector;

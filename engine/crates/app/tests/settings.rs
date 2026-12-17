@@ -7,8 +7,8 @@
     clippy::float_cmp
 )]
 
-//! Workspace Settings, Preferences and the little windows of the Tools menu: what the operator
-//! does on each page and then sees, over the real engine.
+//! Workspace Settings, Preferences, the little windows of the Tools menu and the Find bar: what
+//! the operator does in each and then sees, over the real engine.
 
 mod common;
 
@@ -508,4 +508,54 @@ fn copy_media_says_why_a_never_saved_workspace_cannot() {
     s.menu(words::MENU_TOOLS, strings::action(Action::CopyMedia));
     s.until("the refusal", |s| s.window().settings.problem.is_some());
     assert!(s.shows(words::COPY_TITLE));
+}
+
+#[test]
+fn find_steps_through_the_cues_that_hold_the_text_and_selects_them_all() {
+    let mut s = Screen::workspace();
+    let files: Vec<PathBuf> = ["rain", "thunder", "more rain"]
+        .iter()
+        .map(|n| s.dir.path().join(format!("{n}.wav")))
+        .collect();
+    for file in &files {
+        wav(file, 3.0);
+    }
+    s.drop_files(&files);
+    s.until("the cues", |s| s.store().durations.len() == 3);
+    let ids: Vec<_> = s.window().rows.all().iter().map(|r| r.cue).collect();
+    s.click_at(s.row("2 \u{b7} thunder.wav").center(), NONE);
+    s.settle();
+
+    s.key(CTRL, Key::F);
+    assert!(s.shows(strings::FIND_LABEL));
+    s.type_text("RAIN");
+    s.settle();
+    assert!(s.shows(&strings::find_found(2)));
+    assert_eq!(s.window().find.matches, [ids[0], ids[2]]);
+    // Next starts after the selected cue; Return steps on, wrapping round.
+    s.key(NONE, Key::Enter);
+    assert_eq!(s.selected(), ["3 \u{b7} more rain.wav"]);
+    assert!(s.shows(&strings::find_of(2, 2)));
+    s.key(NONE, Key::Enter);
+    assert_eq!(s.selected(), ["1 \u{b7} rain.wav"]);
+    s.key(CTRL | Modifiers::SHIFT, Key::G);
+    assert_eq!(s.selected(), ["3 \u{b7} more rain.wav"]);
+    s.click(strings::FIND_SELECT_FOUND);
+    s.settle();
+    assert_eq!(s.selected().len(), 2);
+    // Typing in the bar is text, not GO.
+    assert_eq!(s.store().state(ids[0]).state, WireCueState::Idle);
+
+    // Esc panics and closes the bar; Show Mode keeps it shut.
+    let at =
+        s.h.get_by_role_and_label(Role::TextInput, strings::FIND_LABEL)
+            .rect();
+    s.click_at(at.center(), NONE);
+    s.key(NONE, Key::Escape);
+    assert!(!s.shows(strings::FIND_LABEL));
+    assert!(!s.window().find.open);
+    s.click(strings::action(Action::ShowMode));
+    s.settle();
+    s.key(CTRL, Key::F);
+    assert!(!s.shows(strings::FIND_LABEL));
 }

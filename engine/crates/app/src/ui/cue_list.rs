@@ -443,6 +443,11 @@ fn draw_row(
         Some(tint) => mix(stripe, tint, if look.dark { 0.42 } else { 0.5 }),
         None => stripe,
     };
+    let back = if view.win.find.found(cue.id) {
+        mix(back, look.yellow, 0.35)
+    } else {
+        back
+    };
     painter.rect_filled(rect, 0.0, if selected { look.selection } else { back });
     if selected && let Some(tint) = tint {
         painter.rect_filled(
