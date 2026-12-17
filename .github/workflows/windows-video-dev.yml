@@ -50,12 +50,12 @@ jobs:
         id: stages
         timeout-minutes: 15
         continue-on-error: true
-        run: echo 'not run this time' | tee ../out/stages.txt
+        run: cargo test --locked -p openlab-video --test stages --test output_window --no-fail-fast 2>&1 | tee ../out/stages.txt
       - name: Video cues
         id: cues
         timeout-minutes: 25
         continue-on-error: true
-        run: cargo test --locked -p openlab-video --test video_cues --no-fail-fast -- damaged_or_unsupported damage_met_mid_play a_movie_whose_last_frame_is_shown 2>&1 | tee ../out/cues.txt
+        run: cargo test --locked -p openlab-video --test video_cues --no-fail-fast 2>&1 | tee ../out/cues.txt
       - uses: actions/upload-artifact@v4
         if: always()
         with:
