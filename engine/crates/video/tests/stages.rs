@@ -873,6 +873,13 @@ fn hold_writer(s: &mut OfflineShow, gate: &WriterGate) {
     );
 }
 
+/// Whether the writer (`gate`) has written the `TestCard` of frame `frame`.
+fn writes_card(gate: &WriterGate, frame: u16) -> bool {
+    (gate.written().iter()).any(|l| {
+        matches!(decode_to_stage(l.as_bytes()), Ok(ToStage::TestCard { frame: f, .. }) if f == frame)
+    })
+}
+
 /// Lines a held writer wrote (`gate`), decoded, from the first `TestCard` of frame `from` on.
 fn written_from(gate: &WriterGate, from: u16) -> Vec<ToStage> {
     let mut all: Vec<ToStage> = (gate.written().iter())
@@ -922,6 +929,12 @@ fn a_burst_while_the_engine_writer_is_held_reaches_a_healthy_stage_host_in_order
     assert!(
         s.wait_for(|c| c.stand_back_answers_held() == 0 && c.stages_settled()),
         "the held answers went on the stage host's word"
+    );
+    // The newest stand-back goes before the last two pictures, so its answer may be in before the
+    // writer thread has written those.
+    assert!(
+        s.wait_for(|_| writes_card(&gate, BURST)),
+        "the last picture was written"
     );
     assert_eq!(s.control().stage_host_pid(), Some(pid), "not stopped");
     assert!(!log_says(s.control(), "video output stopped"));
