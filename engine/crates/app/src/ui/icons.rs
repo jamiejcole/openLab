@@ -36,6 +36,11 @@ pub enum Icon {
     Closed,
     Stop,
     Close,
+    /// A value put back as it was: a turning arrow.
+    Reset,
+    /// Two values kept equal: a padlock, shut or open.
+    Locked,
+    Unlocked,
 }
 
 struct Pen<'a> {
@@ -129,6 +134,19 @@ pub fn draw(painter: &Painter, rect: Rect, icon: Icon, colour: Color32) {
         Icon::Stopping => {
             for x in [0.18, 0.5, 0.82] {
                 pen.dot(x, 0.5, 0.1);
+            }
+        }
+        Icon::Reset => {
+            pen.arc(0.5, 0.5, 0.34, 0.1, 0.85);
+            pen.fill(&[(0.38, 0.06), (0.62, 0.17), (0.4, 0.3)]);
+        }
+        Icon::Locked | Icon::Unlocked => {
+            pen.solid(0.22, 0.46, 0.78, 0.9);
+            let lift = if icon == Icon::Locked { 0.0 } else { 0.12 };
+            pen.arc(0.5, 0.42 - lift, 0.2, -0.25, 0.25);
+            pen.line(&[(0.3, 0.42 - lift), (0.3, 0.48 - lift)]);
+            if icon == Icon::Locked {
+                pen.line(&[(0.7, 0.42), (0.7, 0.48)]);
             }
         }
         Icon::Broken | Icon::Close => {

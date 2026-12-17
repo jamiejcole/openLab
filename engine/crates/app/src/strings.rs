@@ -7,7 +7,8 @@ use openlab_core::protocol::{
     WireResolution, WireWarning,
 };
 use openlab_core::{
-    ContinueMode, CueColor, CueId, OthersScope, RowSize, SecondTrigger, StepName, Weekday,
+    AudioDomain, ContinueMode, CueColor, CueId, CurveType, DevampMode, FadeMode, GroupMode,
+    NetworkFadeType, OthersScope, RowSize, SecondTrigger, StepName, TimecodeRate, Weekday,
 };
 
 use crate::client::Failure;
@@ -284,6 +285,7 @@ pub fn action(action: Action) -> &'static str {
         Action::Cut => "Cut",
         Action::Copy => "Copy",
         Action::Paste => "Paste",
+        Action::PasteProperties => "Paste Properties\u{2026}",
         Action::Delete => "Delete",
         Action::SelectAll => "Select All",
         Action::Add(kind) => self::kind(kind),
@@ -444,7 +446,7 @@ pub fn elapsed(elapsed: &str, remaining: Option<&str>) -> String {
 
 // The inspector
 pub const INSPECT_NONE: &str = "Select a cue to see its settings.";
-pub const INSPECT_MANY: &str = "Select one cue to see its settings.";
+pub const MIXED: &str = "Mixed";
 pub const NOTES: &str = "Notes";
 pub const COLOUR: &str = "Colour";
 pub const SECOND_COLOUR: &str = "Colour once played";
@@ -465,7 +467,7 @@ pub const END_TIME: &str = "End time";
 pub const PLAY_TIMES: &str = "Play";
 pub const PLAY_ENDLESS: &str = "Loop until stopped";
 pub const SLICES: &str = "Slices";
-pub const BAD_COUNT: &str = "Type a whole number of 1 or more.";
+pub const BAD_COUNT: &str = "Type a whole number of times, up to a million.";
 pub const BAD_LEVEL: &str = "Type a level in dB.";
 pub const BAD_CLOCK: &str = "Type a time of day, as 19:30 or 19:30:00.";
 pub const HOTKEY: &str = "Hotkey";
@@ -481,12 +483,14 @@ pub const HOTKEY_UNUSABLE: &str = "That key cannot be a hotkey.";
 pub const HOTKEY_TAKEN: &str = "Another cue already has that hotkey.";
 pub const CLOCK: &str = "Time of day";
 pub const CLOCK_ON: &str = "Time of day on";
+pub const CLOCK_FACE: &str = "Clock face";
 pub const CLOCK_24: &str = "24-hour";
 pub const CLOCK_AM: &str = "am";
 pub const CLOCK_PM: &str = "pm";
 pub const WHEN_STARTS: &str = "When this cue starts:";
 pub const FADE_OTHERS: &str = "Fade out and stop";
 pub const OVER: &str = "over";
+pub const FADE_OTHERS_SCOPE: &str = "Which cues it fades out";
 pub const FADE_OTHERS_TIME: &str = "Time to fade others out";
 pub const DUCK_OTHERS: &str = "Change the level of the list's other audio cues while it runs";
 pub const DUCK_BY: &str = "by";
@@ -495,12 +499,489 @@ pub const DUCK_TIME: &str = "Time to change it";
 pub const SECOND: &str = "Triggered again while playing:";
 pub const SECOND_ON_RELEASE: &str = "Letting go of the key counts as triggered again";
 
+pub fn cues_selected(count: usize) -> String {
+    format!("{count} cues selected")
+}
+
+// Targets
+pub const TARGET_TYPE: &str = "Target type";
+pub const TARGET_CUE: &str = "Cue";
+pub const TARGET_PATCH_KIND: &str = "Patch";
+pub const TARGET_PATCH: &str = "Target patch";
+pub const PATCH_NONE: &str = "(no patch)";
+
+// A Group's mode
+pub const MODE_ABOUT: &str = "What the group does when it is started:";
+pub const PLAYLIST_LOOP: &str = "Start again after the last cue";
+pub const PLAYLIST_SHUFFLE: &str = "Play in a random order";
+
+pub fn group_mode(mode: GroupMode) -> (&'static str, &'static str) {
+    match mode {
+        GroupMode::Timeline => (
+            "Timeline",
+            "Starts every cue in it at once, each after its own pre-wait.",
+        ),
+        GroupMode::Playlist { .. } => (
+            "Playlist",
+            "Plays the cues in it one after another, and the playhead goes past the group.",
+        ),
+        GroupMode::StartFirstAndEnter => (
+            "Start first and enter",
+            "Starts the first cue in it, and the playhead goes to the second.",
+        ),
+        GroupMode::StartFirstAndGoToNext => (
+            "Start first",
+            "Starts the first cue in it, and the playhead goes past the group.",
+        ),
+        GroupMode::StartRandom => (
+            "Start random",
+            "Starts one of the cues in it, chosen by chance.",
+        ),
+    }
+}
+
+// Load, Target and Devamp cues
+pub const LOAD_TO: &str = "Load the target to";
+pub const LOAD_TO_ABOUT: &str = "With a minus in front, that long before the target's end.";
+pub const NEW_TARGET: &str = "New target";
+pub const NEW_TARGET_ABOUT: &str =
+    "When this cue runs, its target acts on that cue instead, until it is reset.";
+pub const NEW_TARGET_IS_TARGET: &str =
+    "The new target cannot be the cue whose target this cue changes.";
+pub const DEVAMP_LEAVES: &str = "Leaves";
+pub const DEVAMP_START_NEXT: &str = "Start the next cue when the target reaches the slice's end";
+pub const DEVAMP_STOP: &str = "Stop the target when it reaches the slice's end";
+
+pub fn devamp_mode(mode: DevampMode) -> &'static str {
+    match mode {
+        DevampMode::CurrentSlice => "The slice now looping",
+        DevampMode::LoopingCue => "The cue's own loop",
+    }
+}
+
+// Levels
+pub const SILENT: &str = "-inf";
+pub const LEVEL_MAIN: &str = "main";
+pub const LEVEL_MAIN_NAME: &str = "Main level";
+pub const LEVEL_INPUTS: &str = "inputs";
+pub const LEVEL_ROUTES: &str = "routing";
+pub const MUTE: &str = "Mute";
+pub const LEVEL_DEFAULTS: &str = "Set Default Levels";
+pub const LEVEL_SILENT: &str = "Set All Silent";
+pub const LEVEL_GANGS: &str = "Gangs";
+pub const LEVEL_FADE_GANGS: &str = "Set Gangs";
+pub const LEVEL_CLEAR_MUTES: &str = "Clear Mutes";
+pub const LEVEL_FROM_TARGET: &str = "Take Levels from Target";
+pub const LEVEL_ACTIVE: &str = "Fade this level";
+pub const TRIM_ABOUT: &str = "A trim raises or lowers the whole cue after its levels, to suit the room. No Fade cue moves it.";
+pub const LEVELS_NO_SOUND: &str = "This cue's file has no sound.";
+
+pub const TRIM_TOO_HIGH: &str = "A trim cannot be above the workspace's highest level.";
+pub const STOP_TARGET: &str = "Stop the target when done";
+pub const PREVIEW: &str = "Preview";
+pub const FADE_MODE: &str = "Levels are";
+
+pub fn fade_mode(mode: FadeMode) -> &'static str {
+    match mode {
+        FadeMode::Absolute => "Absolute",
+        FadeMode::Relative => "Relative",
+    }
+}
+
+pub const CURVE_SHAPE: &str = "Curve shape";
+pub const CURVE_STRENGTH: &str = "Strength";
+pub const CURVE_DOMAIN: &str = "Level scale";
+pub const CURVE_RESET: &str = "Reset Curve";
+pub const CURVE_LOCK: &str = "Mirror the two curves";
+pub const LOCK_GLYPH: &str = "\u{21c4}";
+pub const CURVE_RISING: &str = "Curve of a level going up";
+pub const CURVE_FALLING: &str = "Curve of a level going down";
+pub const BAD_STRENGTH: &str = "Type a strength from 0.01 to 100.";
+
+pub fn curve_type(kind: CurveType) -> &'static str {
+    match kind {
+        CurveType::SCurve => "S-curve",
+        CurveType::Custom => "Custom",
+        CurveType::Parametric => "Parametric",
+        CurveType::Linear => "Straight lines",
+    }
+}
+
+pub fn audio_domain(domain: AudioDomain) -> &'static str {
+    match domain {
+        AudioDomain::Slider => "Fader",
+        AudioDomain::Decibel => "Decibels",
+        AudioDomain::Linear => "Amplitude",
+    }
+}
+
+pub fn curve_readout(percent: f64, at: &str) -> String {
+    format!("{percent:.1}% at {at}")
+}
+
+// Time & Loops
+pub const TRIM_ORDER: &str = "The start must be at least 0.05 s before the end.";
+pub const TRIM_SLICES: &str = "The trims must be at least 0.05 s outside the slices.";
+pub const SLICE_PLACE: &str = "A slice needs at least 0.05 s on each side, inside the trims.";
+pub const TOO_MANY_SLICES: &str = "A cue can have at most 254 slices.";
+
+pub const WAVEFORM: &str = "Waveform";
+pub const WAVEFORM_WAITING: &str = "Reading the file\u{2026}";
+pub const HOLD_AT_END: &str = "Hold the last frame";
+pub const SLICE_COUNT: &str = "Slice count";
+pub const DELETE_SLICES: &str = "Delete Slices";
+pub const NEW_SLICE: &str = "New Slice";
+pub const BUILT_IN_FADES: &str = "Fade in and out";
+pub const FADE_SHAPE: &str = "Fade shape";
+pub const STORED_CURVE: &str = "As stored";
+pub const FADES_TO_TRIMS: &str = "Fades keep to the trims";
+pub const STOP_PREVIEW: &str = "Stop";
+pub const ZOOM_IN: &str = "+";
+pub const ZOOM_OUT: &str = "\u{2212}";
+pub const ZOOM_IN_ABOUT: &str = "Zoom in";
+pub const ZOOM_OUT_ABOUT: &str = "Zoom out";
+
+// Geometry
+pub const GEOMETRY: &str = "Geometry";
+pub const PLACEMENT: &str = "Placement";
+pub const FULL_STAGE: &str = "Full stage";
+pub const CUSTOM_PLACE: &str = "Custom";
+pub const FILL_STYLE: &str = "Style";
+pub const LAYER: &str = "Layer";
+pub const LAYER_TOP: &str = "top";
+pub const LAYER_BOTTOM: &str = "bottom";
+pub const OPACITY: &str = "Opacity";
+pub const SMOOTH: &str = "Smooth scaling";
+pub const POSITION: &str = "Position";
+pub const SCALE: &str = "Scale";
+pub const SCALE_LOCK: &str = "Keep the scale's width and height equal";
+pub const ROTATION: &str = "Rotation";
+pub const CROP: &str = "Crop";
+pub const ANCHOR: &str = "Anchor";
+pub const STAGE_PREVIEW: &str = "The picture on its stage; drag to move it";
+pub const NOT_A_NUMBER: &str = "That is not a number.";
+pub const RANGE_POSITION: &str = "Position is from -65536 to 65536 pixels.";
+pub const RANGE_SCALE: &str = "Scale is from -100 to 100.";
+pub const RANGE_ROTATION: &str = "A turn about one axis is from -100000 to 100000 degrees.";
+pub const RANGE_CROP: &str = "Crop is from 0 to 16384 pixels.";
+pub const RANGE_ANCHOR: &str = "Anchor is from -65536 to 65536 pixels.";
+pub const RANGE_OPACITY: &str = "Opacity is from 0 to 100 %.";
+pub const RANGE_LAYER: &str = "Layer is a whole number from 0 (bottom) to 1000 (top).";
+pub const NO_STAGE: &str = "No stage";
+pub const NO_PICTURE: &str = "No picture to show";
+pub const RESET: &str = "Reset";
+
+pub fn fill_style(style: openlab_core::FillStyle) -> &'static str {
+    match style {
+        openlab_core::FillStyle::Fit => "Fit",
+        openlab_core::FillStyle::Fill => "Fill",
+        openlab_core::FillStyle::Stretch => "Stretch",
+    }
+}
+
+/// A geometry field's name, as a screen reader says it.
+pub fn geometry_field(field: crate::geometry::Field) -> String {
+    use crate::geometry::Field;
+    match field {
+        Field::Layer => LAYER.to_owned(),
+        Field::Opacity => "Opacity, percent".to_owned(),
+        Field::X => "Position across, pixels".to_owned(),
+        Field::Y => "Position up, pixels".to_owned(),
+        Field::ScaleX => "Scale across".to_owned(),
+        Field::ScaleY => "Scale up".to_owned(),
+        Field::AnchorX => "Anchor across, pixels".to_owned(),
+        Field::AnchorY => "Anchor up, pixels".to_owned(),
+        Field::Crop(edge) => {
+            let side = ["top", "bottom", "left", "right"]
+                .get(edge)
+                .copied()
+                .unwrap_or("right");
+            format!("Crop from the {side}, pixels")
+        }
+        Field::Turn(axis) => format!("Angle about {axis:?}"),
+    }
+}
+
+pub fn axis(axis: openlab_core::Axis) -> &'static str {
+    match axis {
+        openlab_core::Axis::X => "X",
+        openlab_core::Axis::Y => "Y",
+        openlab_core::Axis::Z => "Z",
+    }
+}
+
+pub fn reset_what(what: crate::geometry::Reset) -> String {
+    format!("Reset the {}", format!("{what:?}").to_lowercase())
+}
+
+// Text
+pub const TEXT_TAB: &str = "Text Style";
+pub const TEXT_FIELD: &str = "Text cue's text";
+pub const FONT: &str = "Font";
+pub const FONT_SIZE: &str = "Font size";
+pub const TEXT_COLOUR: &str = "Colour";
+pub const BACKGROUND: &str = "Background";
+pub const TEXT_WIDTH: &str = "Width";
+pub const AUTO_WIDTH: &str = "auto";
+pub const LINE_SPACING: &str = "Line spacing";
+pub const RANGE_FONT_SIZE: &str = "A font size is from 1 to 1000 pixels.";
+pub const RANGE_TEXT_WIDTH: &str = "Type a width in pixels, or auto for as wide as the text.";
+pub const RANGE_LINE_SPACING: &str = "Line spacing is from 0.1 to 10.";
+
+pub fn text_align(align: openlab_core::TextAlign) -> &'static str {
+    match align {
+        openlab_core::TextAlign::Left => "Left",
+        openlab_core::TextAlign::Justified => "Justify",
+        openlab_core::TextAlign::Right => "Right",
+        openlab_core::TextAlign::Centre | openlab_core::TextAlign::Invalid => "Centre",
+    }
+}
+
+// I/O of Video and Text cues
+pub const STAGE: &str = "Stage";
+pub const VIDEO_CLOCK: &str = "Clock";
+pub const CLOCK_VIDEO: &str = "Display (smoothest picture)";
+pub const CLOCK_AUDIO: &str = "Audio device (in step with sound)";
+pub const SOUND_FORMAT: &str = "Sound";
+pub const FIRST_TRACK_PLAYS: &str = "The first track plays.";
+
+pub fn audio_track(n: usize, format: &str) -> String {
+    format!("Track {n}: {format}")
+}
+
+pub fn track_missing(n: usize) -> String {
+    format!("Track {n} (not in the file)")
+}
+
+pub fn pixel_size(width: u32, height: u32) -> String {
+    format!("{width}\u{d7}{height}")
+}
+
+/// A picture file as its probe read it.
+pub fn picture_format(report: &openlab_core::video_probe::ProbeReport) -> String {
+    use openlab_core::video_probe::ProbeReport;
+    match report {
+        ProbeReport::Video {
+            codec,
+            width,
+            height,
+            fps,
+            ..
+        } => {
+            format!(
+                "{codec:?}, {width}\u{d7}{height}, {} fps",
+                crate::geometry::number((fps * 100.0).round() / 100.0)
+            )
+        }
+        ProbeReport::Still {
+            format,
+            width,
+            height,
+        } => format!("{format:?}, {width}\u{d7}{height}"),
+        ProbeReport::Missing => "No file there".to_owned(),
+        ProbeReport::Unsupported { reason } => reason.clone(),
+    }
+}
+
+// A Fade's geometry
+pub const TAKE_GEOMETRY: &str = "Take Geometry from Target";
+pub const FADE_PREVIEW: &str = "The target's picture on its stage as the fade leaves it";
+pub const TURN_DEGREES: &str = "Degrees to turn about the axis";
+pub const ROTATION_TYPE: &str = "How the rotation turns the picture";
+
+pub fn fade_value(which: crate::geometry::Fade) -> String {
+    format!("Fade the {}", fade_value_short(which).to_lowercase())
+}
+
+pub fn fade_value_short(which: crate::geometry::Fade) -> &'static str {
+    use crate::geometry::Fade;
+    match which {
+        Fade::Opacity => OPACITY,
+        Fade::Position => POSITION,
+        Fade::Scale => SCALE,
+        Fade::Rotation => ROTATION,
+    }
+}
+
+pub fn fade_reset(which: crate::geometry::Fade) -> String {
+    format!("Reset the {}", fade_value_short(which).to_lowercase())
+}
+
+pub fn rotation_type(t: openlab_core::RotationType) -> &'static str {
+    match t {
+        openlab_core::RotationType::Orientation => "3D turn",
+        openlab_core::RotationType::X => "Turn about X",
+        openlab_core::RotationType::Y => "Turn about Y",
+        openlab_core::RotationType::Z => "Turn about Z",
+    }
+}
+
+// Paste Properties
+pub const NOTHING_SELECTED: &str = "Select the cues to paste the properties onto.";
+pub const NO_PROPERTIES: &str = "The selected cues can take none of the copied cue's properties.";
+pub const PASTE_APPLY: &str = "Paste";
+pub const TICK_ALL: &str = "Tick All";
+pub const TICK_NONE: &str = "Untick All";
+
+pub fn paste_title(name: &str, count: usize) -> String {
+    let name = if name.is_empty() {
+        "the copied cue"
+    } else {
+        name
+    };
+    match count {
+        1 => format!("Paste properties of {name} onto the selected cue"),
+        n => format!("Paste properties of {name} onto {n} selected cues"),
+    }
+}
+
+pub fn paste_category(category: crate::paste::Category) -> &'static str {
+    use crate::paste::Category;
+    match category {
+        Category::Basics => "Basics",
+        Category::Triggers => "Triggers",
+        Category::Io => "Output",
+        Category::Levels => "Levels",
+        Category::Geometry => "Video geometry",
+        Category::Text => "Text",
+        Category::Fade => "Fade curve",
+        Category::Mode => "Group mode",
+        Category::LoadTime => "Load time",
+        Category::Devamp => "Devamp",
+        Category::Network => "Network message",
+    }
+}
+
+pub fn paste_property(prop: crate::paste::Prop) -> &'static str {
+    use crate::paste::Prop;
+    match prop {
+        Prop::Name => "Name",
+        Prop::Notes => "Notes",
+        Prop::PreWait => "Pre-wait",
+        Prop::PostWait => "Post-wait",
+        Prop::Duration => "Duration",
+        Prop::ContinueMode => "Continue mode",
+        Prop::Colour => "Colour",
+        Prop::SecondColour => "Second colour",
+        Prop::Flagged => "Flagged",
+        Prop::AutoLoad => "Load ahead",
+        Prop::Armed => "Armed",
+        Prop::SkipIfDisarmed => "Skip when disarmed",
+        Prop::FadeAndStopOthers => "Fade out and stop others",
+        Prop::DuckOthers => "Duck or boost others",
+        Prop::SecondTrigger => "When triggered again",
+        Prop::SecondTriggerOnRelease => "Second trigger on release",
+        Prop::WallClock => "Time-of-day trigger",
+        Prop::OutputPatch => "Output patch",
+        Prop::Stage => "Stage",
+        Prop::Levels => "Main, output and routing levels",
+        Prop::VideoGeometry => "Placement, size, turn, crop and opacity",
+        Prop::FadeGeometry => "Picture values to fade, and the path",
+        Prop::TextStyle => "Text, font, colours, alignment, width and line spacing",
+        Prop::FadeCurve => "Curve shape",
+        Prop::FadeMode => "Absolute or relative",
+        Prop::FadeStopTarget => "Stop target when done",
+        Prop::BuiltInFades => "Fade in and out",
+        Prop::GroupMode => "Mode, loop and shuffle",
+        Prop::LoadTime => "Time to load to",
+        Prop::DevampMode => "What it leaves",
+        Prop::DevampStartNext => "Start next cue",
+        Prop::DevampStopTarget => "Stop target when its slice ends",
+        Prop::NetworkDestination => "Destination",
+        Prop::NetworkMessage => "Address and arguments",
+    }
+}
+
+pub fn slice_plays(slice: usize) -> String {
+    format!("Slice {slice} plays")
+}
+
+pub fn level_output(output: u32) -> String {
+    format!("Output {output} level")
+}
+
+pub fn level_input(input: u32) -> String {
+    format!("Channel {input} input level")
+}
+
+pub fn level_route(input: u32, output: u32) -> String {
+    format!("Channel {input} to output {output}")
+}
+
+pub fn fader(level: &str) -> String {
+    format!("{level} fader")
+}
+
+pub fn trim_range(max: f64) -> String {
+    format!("A trim goes from -inf to {max:+.0} dB.")
+}
+
+// Network cues
+pub const DESTINATION: &str = "Destination";
+pub const DESTINATION_NONE: &str = "(no destination)";
+pub const NET_FADE: &str = "Fade";
+pub const NET_AT: &str = "at";
+pub const NET_RATE: &str = "Messages a second";
+pub const SEND: &str = "Send";
+pub const MESSAGE: &str = "Message";
+pub const MESSAGE_HINT: &str = r#"/address 1 2.5 "some words" \T"#;
+pub const BAD_MESSAGE: &str =
+    r#"Put words with spaces in double quotes, and write \T or \F for true or false."#;
+pub const TOKEN_1D: &str = "Put #v# in the message where the fade's value goes.";
+pub const TOKEN_2D: &str = "Put #x# and #y# in the message where the fade's two values go.";
+
+pub fn network_fade(fade: NetworkFadeType, timed: bool) -> &'static str {
+    match fade {
+        NetworkFadeType::None if timed => "Resend",
+        NetworkFadeType::None => "None",
+        NetworkFadeType::Fade1d => "1D fade",
+        NetworkFadeType::Fade2d => "2D fade",
+    }
+}
+
+pub fn per_second(rate: u32) -> String {
+    format!("{rate} fps")
+}
+
+// Timecode cues
+pub const TIMECODE_TYPE: &str = "Type";
+pub const TIMECODE_LTC: &str = "Linear timecode (LTC)";
+pub const CHANNEL: &str = "Channel";
+pub const FRAME_RATE: &str = "Frame rate";
+pub const BAD_CHANNEL: &str = "Type a whole number; 0 is no channel.";
+pub const BAD_TIMECODE: &str = "Type hours, minutes, seconds and frames, as 1:00:00:00.";
+pub const TIMECODE_ORDER: &str = "The end cannot come before the start.";
+pub const TIMECODE_ENDLESS: &str = "It runs until it is stopped.";
+
+pub fn frame_rate(rate: TimecodeRate) -> &'static str {
+    match rate {
+        TimecodeRate::Fps23_976 => "23.976 fps",
+        TimecodeRate::Fps24 => "24 fps",
+        TimecodeRate::Fps24_975 => "24.975 fps",
+        TimecodeRate::Fps25 => "25 fps",
+        TimecodeRate::Fps29_97Df => "29.97 fps drop-frame",
+        TimecodeRate::Fps29_97Nd => "29.97 fps non-drop",
+        TimecodeRate::Fps30Df => "30 fps drop-frame",
+        TimecodeRate::Fps30Nd => "30 fps non-drop",
+    }
+}
+
 pub fn tab(tab: Tab) -> &'static str {
     match tab {
         Tab::Basics => "Basics",
         Tab::Triggers => "Triggers",
         Tab::Io => "I/O",
         Tab::TimeLoops => "Time & Loops",
+        Tab::Mode => "Mode",
+        Tab::LoadTime => "Load Time",
+        Tab::NewTarget => "New Target",
+        Tab::Levels | Tab::FadeLevels => "Levels",
+        Tab::Trim => "Trim",
+        Tab::Curve => "Curve",
+        Tab::Geometry => GEOMETRY,
+        Tab::Text => TEXT_TAB,
+        Tab::FadeGeometry => GEOMETRY,
+        Tab::Devamp | Tab::Network | Tab::Timecode => "Settings",
     }
 }
 
@@ -559,7 +1040,9 @@ pub fn patch_outputs(count: usize) -> String {
 
 pub fn slices(count: usize) -> String {
     let n = count + 1;
-    format!("{n} slices: the play count is the last one's")
+    format!(
+        "{n} slices. Each one's play count is over it in the picture: double-click it to change it."
+    )
 }
 
 // The launcher

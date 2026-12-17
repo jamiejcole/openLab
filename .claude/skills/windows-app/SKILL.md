@@ -35,6 +35,14 @@ Must not break: GO and Esc never depend on what has the focus; nothing the app d
 - A question: a `Kind` in `ui/questions.rs`, its answer in `ui/perform.rs`. Questions are for what the operator asked for; what happens by itself is said in the footer or the alarm band.
 - A command: an `Action` in `ui/actions.rs` with its name in `strings.rs`, its key in `CHORDS`, and `is_edit` if Show Mode locks it.
 
+## Inspector
+- `tabs()` in `ui/inspector/mod.rs` lists each kind's tabs in the Mac's order; a tab whose cue makes no sound (a Text cue, a Video cue with a silent movie or no file, a Fade aimed at either) has no Levels or Trim. Tabs that fill the pane (`Tab::fills`: Levels, Trim, Curve, Time & Loops, Geometry, Text Style) lay out their own columns, which keep their width and scroll when the pane is short; the rest scroll as one form.
+- Several selected cues: a tab shows a value only where they all agree and an edit goes to each as one undo step (`change`, `set`, `cues::all`). Tabs that read one cue's file or picture (Trim, Time & Loops of mixed kinds) are left out.
+- A value the engine refuses is said in the footer and the field goes back to the stored value; the app checks only what it needs to draw (`slices.rs`, `geometry.rs`), and the engine stays the judge.
+- Shared drawing is a widget under `ui/`: `matrix.rs` (levels), `curve.rs` (a fade's shape), `waveform.rs` (trims, slices with their play counts, built-in fades; it asks the engine for peaks at its own width).
+- The Geometry preview draws the picture's corners from `openlab_core::video_geometry::quad`, so it matches what the stage host shows; a drag moves the picture and is one edit on release.
+- Paste Properties (Ctrl-Shift-V) asks which of the copied cue's properties go onto the selected cues (`paste.rs`: what each kind takes, as the Mac's sheet), then sends one transaction. Levels go across as they are, not fitted to the other cue's outputs.
+
 ## Keys
 - `ui/keys.rs` takes key events before any widget sees them: Esc (panic) always; then, unless it types in a field, the workspace's key map, the list's keys, menu commands, and cue hotkeys.
 - While a hotkey or a key-map key is being captured, the next key is that, not a command; Esc is still panic and ends the capture. A key another action has is refused by the engine and said.
