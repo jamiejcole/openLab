@@ -420,7 +420,12 @@ fn a_cue_stopped_before_the_cut_its_stream_met_is_told_and_listed_damaged() {
     let before = s.control().media_tickets();
     cut_once_read(&mut s, &path, rate * 7 / 2);
     // The stream meets the cut: the tick's poll asks for the file to be probed again.
+    // Each block waits for the disk worker's read-ahead, in real time, so the stream meets the
+    // cut by the same played time on a slow machine too.
     while s.control().media_tickets() == before && s.now() < t0 + 3 * rate {
+        let ahead = s.now() + rate * 3 / 2;
+        s.control()
+            .wait_playing_streams(ahead, std::time::Duration::from_secs(10));
         s.run(BLOCK);
     }
     assert_eq!(s.control().media_tickets(), before + 1);
