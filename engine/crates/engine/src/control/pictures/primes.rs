@@ -19,6 +19,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use super::{DocCx, DocId, Engine, ToStage};
+use openlab_core::protocol::LogLevel;
 use openlab_core::{CueId, SampleTime};
 
 /// The most pictures one doc keeps open ahead: each holds a decoder and a few frames on the
@@ -171,12 +172,23 @@ impl Engine {
     }
 
     /// Prime `picture` failed on the stage host: it goes, and its file is not opened ahead again
-    /// (the cue's GO opens it and reports what fails then). `false` if it is no prime.
-    pub(in crate::control) fn prime_failed(&mut self, picture: u64) -> bool {
+    /// (the cue's GO opens it and reports what fails then). `reason` is logged: from now on that
+    /// file's cues open it at their GO, which nothing else tells. `false` if it is no prime.
+    pub(in crate::control) fn prime_failed(&mut self, picture: u64, reason: &str) -> bool {
         let Some(p) = self.pictures.primes.by_id.remove(&picture) else {
             return false;
         };
         self.pictures.primes.bar(&p.load);
+        let what = match &p.load {
+            ToStage::Load {
+                file, text: None, ..
+            } => file.as_str(),
+            _ => "a Text cue's text",
+        };
+        self.log(
+            LogLevel::Info,
+            format!("{what} could not be opened ahead, so it is opened at its GO: {reason}"),
+        );
         true
     }
 
