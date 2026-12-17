@@ -205,6 +205,8 @@ final class MidiSettingsPane: NSObject, NSTextFieldDelegate {
         addButton.isEnabled = !locked
         let rows = rows
         let outputs = store.midiDevices?.outputs
+        // A refusal is about the patches as they were: one changed since (an undo, a rename) makes it stale.
+        if let shown = shownRows, shown != rows { messageLabel.stringValue = "" }
         // Rows are built again only when the patches or their order changed; else drawn in place.
         if rows.map(\.id) != shownRows?.map(\.id) || nameFields.count != rows.count { buildRows(rows) }
         shownRows = rows
@@ -242,6 +244,11 @@ final class MidiSettingsPane: NSObject, NSTextFieldDelegate {
             grip.onDrop = { [weak self] grip, point, copy in self?.dropped(grip, at: point, copy: copy) }
             let name = NSTextField()
             name.isBezeled = true
+            // One line: a long name ends in an ellipsis, and scrolls while it is typed.
+            name.cell?.wraps = false
+            name.cell?.isScrollable = true
+            name.lineBreakMode = .byTruncatingTail
+            name.cell?.usesSingleLineMode = true
             name.delegate = self
             name.stringValue = row.name
             name.identifier = NSUserInterfaceItemIdentifier(row.id.raw)
@@ -301,10 +308,16 @@ final class MidiSettingsPane: NSObject, NSTextFieldDelegate {
     @objc func addClicked() {
         guard !locked else { return }
         let rows = rows
-        let device = store.midiDevices?.outputs.first
+        let device = Self.newDevice(outputs: store.midiDevices?.outputs ?? [], among: rows)
         send(
             .addMidiPatch(
                 Self.patchJSON(name: Self.newName(device: device, among: rows), device: device), index: rows.count))
+    }
+
+    /// A new patch's device: the first output no patch sends to yet, else the first output (nil: none listed).
+    static func newDevice(outputs: [String], among rows: [MidiPatchRow]) -> String? {
+        let patched = Set(rows.compactMap(\.device))
+        return outputs.first { !patched.contains($0) } ?? outputs.first
     }
 
     /// A new patch's name: its device's, else "MIDI Patch N", made distinct from the others.
@@ -329,7 +342,28 @@ final class MidiSettingsPane: NSObject, NSTextFieldDelegate {
 
     @objc private func removeClicked(_ sender: NSButton) {
         guard !locked, let id = patchID(sender) else { return }
+        // A patch a MIDI cue sends through is kept (the engine refuses it too); said here in words, naming
+        // the cue the operator has to move.
+        if let model = store.model, let cue = Self.firstCue(in: model.cueLists.flatMap(\.cues), on: id) {
+            let name = rows.first { $0.id == id }?.name ?? ""
+            let title = [cue.number, model.listName(cue)].compactMap { $0 }.filter { !$0.isEmpty }
+                .joined(separator: " ")
+            messageLabel.stringValue = String(
+                format: loc("settings.midi.patchInUse"),
+                WorkspaceSettingsModel.middleCut(name.isEmpty ? loc("inspector.midi.untitledPatch") : name),
+                WorkspaceSettingsModel.middleCut(title))
+            return
+        }
         send(.removeMidiPatch(id))
+    }
+
+    /// The first MIDI cue, in list order, that sends through `patch`.
+    private static func firstCue(in cues: [Cue], on patch: ModelID) -> Cue? {
+        for cue in cues {
+            if cue.kindType == "midi", cue.raw["kind"]?["patch"]?.stringValue == patch.raw { return cue }
+            if let hit = firstCue(in: cue.children, on: patch) { return hit }
+        }
+        return nil
     }
 
     @objc private func deviceChosen(_ sender: NSPopUpButton) {

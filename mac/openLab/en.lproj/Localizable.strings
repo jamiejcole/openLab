@@ -910,6 +910,7 @@
 "settings.midi.gripTip" = "Drag to move; hold Option as you let go to make a copy there";
 "settings.midi.newName" = "MIDI Patch %d";
 "settings.midi.copyName" = "%@ copy";
+"settings.midi.patchInUse" = "%1$@ cannot be removed: MIDI cue %2$@ sends through it. Put that cue on another patch first.";
 "settings.midiControls.intro" = "MIDI from any input device can run the workspace: GO and the other actions by a note, controller or program change, and cues by MIDI Show Control.";
 "settings.midiControls.channel" = "Listen on";
 "settings.midiControls.anyChannel" = "Any channel";
@@ -1427,9 +1428,11 @@
 "inspector.midi.qList" = "list";
 "inspector.midi.qPath" = "path";
 "inspector.midi.sysex" = "SysEx message";
-"inspector.midi.sysexPlaceholder" = "43 10 3E 0D";
+"inspector.midi.sysexPlaceholder" = "For example: 43 10 3E 0D";
 "inspector.midi.sysexNote" = "Hex bytes, spaces between them optional. Leave out F0 and F7: they are added.";
 "inspector.midi.numberRefused" = "Type a whole number from %d to %d.";
+"inspector.midi.mscFieldLong" = "An MSC cue number, list or path holds at most %d characters.";
+"inspector.midi.mscFieldCharacters" = "An MSC cue number, list or path holds only plain letters, digits and signs.";
 "inspector.midi.refused" = "The MIDI cue was not changed";
 "inspector.midiTrigger" = "MIDI:";
 "inspector.midiTrigger.enabled" = "Start this cue by a MIDI message";

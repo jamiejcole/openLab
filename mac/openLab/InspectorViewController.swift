@@ -1194,6 +1194,9 @@ final class InspectorViewController: NSViewController, NSTextFieldDelegate, NSTe
         shownCueList = nil
         // A click on a Fade's level box waiting out the double-click time belongs to the cue it was on.
         fadeLevels.matrix.cancelPendingClick()
+        // A trigger capture belongs to the cues it started on: the next message must not set them
+        // while another cue is shown, nor set the cue shown now.
+        endMidiCapture()
         selection = ids
         secondColourUnlocked = false
         if !(byFollow && refusalOutlivesFollow) { messageLabel.stringValue = "" }

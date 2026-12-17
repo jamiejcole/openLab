@@ -334,6 +334,18 @@ final class MidiTests: XCTestCase {
         let sc = await settings(.midi)
         await soon("one patch per output") { sc.midiPane.nameFields.map(\.stringValue) == ["Out A", "Out B"] }
         XCTAssertEqual(sc.midiPane.devicePopups.map(\.titleOfSelectedItem), ["Out A", "Out B"])
+        // New Patch takes the first output no patch has yet; with every output patched, the first.
+        await plug("Out C")
+        sc.midiPane.addButton.performClick(nil)
+        await soon("a patch on the new output") {
+            sc.midiPane.devicePopups.map(\.titleOfSelectedItem) == ["Out A", "Out B", "Out C"]
+        }
+        XCTAssertEqual(sc.midiPane.nameFields.last?.stringValue, "Out C")
+        sc.midiPane.addButton.performClick(nil)
+        await soon("all patched: the first output") {
+            sc.midiPane.devicePopups.map(\.titleOfSelectedItem) == ["Out A", "Out B", "Out C", "Out A"]
+        }
+        XCTAssertEqual(sc.midiPane.nameFields.last?.stringValue, "Out A 2")
     }
 
     // MARK: F3 output patch edits
@@ -384,6 +396,24 @@ final class MidiTests: XCTestCase {
         await soon("the copy gone") { names() == ["B", "A", "C"] }
         _ = await store.undo()
         await soon("the first order") { names() == ["A", "B", "C"] }
+        // A patch a MIDI cue sends through is kept, the refusal naming both in words.
+        let cue = try await add(.midi)
+        await soon("the cue sends to A") {
+            self.store.model?.cue(cue)?.raw["kind"]?["patch"]?.stringValue
+                == self.store.model?.midiPatches.first?.id.raw
+        }
+        let model = try XCTUnwrap(store.model)
+        let shown = try XCTUnwrap(model.cue(cue))
+        let title = [shown.number, model.listName(shown)].compactMap { $0 }.filter { !$0.isEmpty }.joined(
+            separator: " ")
+        pane.removeButtons[0].performClick(nil)
+        XCTAssertEqual(pane.messageLabel.stringValue, String(format: loc("settings.midi.patchInUse"), "A", title))
+        try await play(0.1)
+        XCTAssertEqual(names(), ["A", "B", "C"], "A is kept")
+        // The refusal goes once the patches change.
+        pane.move(try XCTUnwrap(store.model?.midiPatches[1].id), to: 0, copy: false)
+        await soon("B first") { names() == ["B", "A", "C"] }
+        XCTAssertEqual(pane.messageLabel.stringValue, "")
     }
 
     // MARK: F4 device unplugged while a show runs
@@ -504,6 +534,32 @@ final class MidiTests: XCTestCase {
         await soon("the row filled") { pane.byte1Fields[.go]?.stringValue == "7" }
         XCTAssertEqual(pane.commandPopups[.go]?.titleOfSelectedItem, loc("midi.command.control_change"))
         XCTAssertEqual(pane.byte2Fields[.go]?.stringValue, "127")
+    }
+
+    /// A capture started on one cue ends when another cue is shown: the next message sets neither cue, and
+    /// the cue shown now is not waiting.
+    func testCaptureEndsWhenAnotherCueIsShown() async throws {
+        try await newWorkspace()
+        let first = try await add(.wait)
+        let second = try await add(.wait)
+        await plug("Keys", output: false)
+        for cue in [first, second] {
+            await show(cue, tab: "triggers")
+            trigger.check.performClick(nil)
+            await soon("on") { self.store.model?.cue(cue)?.raw["triggers"]?["midi"]?["enabled"] == .bool(true) }
+        }
+        await show(first, tab: "triggers")
+        let before = [first, second].map { store.model?.cue($0)?.raw["triggers"] }
+        trigger.captureButton.performClick(nil)
+        await soon("the engine waits") { self.store.document?.midiCapture != nil }
+        await show(second, tab: "triggers")
+        XCTAssertEqual(trigger.captureButton.state, .off, "the cue shown now is not waiting")
+        XCTAssertNotEqual(trigger.byte1Field.stringValue, loc("midi.capture.waiting"))
+        await soon("the engine's wait ended") { self.store.document?.midiCapture == nil }
+        await receive([0x91, 64, 100])
+        try await play(0.1)
+        XCTAssertEqual([first, second].map { store.model?.cue($0)?.raw["triggers"] }, before, "neither cue changed")
+        XCTAssertNotEqual(trigger.byte1Field.stringValue, "64")
     }
 
     // MARK: F10 trigger in Show Mode and while playing
@@ -769,6 +825,17 @@ final class MidiTests: XCTestCase {
         XCTAssertEqual(
             wc.inspector.messageLabel.stringValue, String(format: loc("inspector.midi.numberRefused"), 0, 127))
         XCTAssertEqual(panel.mscDeviceField.stringValue, "127")
+        // A cue number core would refuse: the field shows the cue's again and the reason is given.
+        try type(String(repeating: "1", count: MscField.maxLength + 1), in: panel.qNumberField)
+        XCTAssertEqual(
+            wc.inspector.messageLabel.stringValue,
+            String(format: loc("inspector.midi.mscFieldLong"), MscField.maxLength))
+        XCTAssertEqual(panel.qNumberField.stringValue, "12")
+        try type("1é", in: panel.qListField)
+        XCTAssertEqual(wc.inspector.messageLabel.stringValue, loc("inspector.midi.mscFieldCharacters"))
+        XCTAssertEqual(panel.qListField.stringValue, "2")
+        try await play(0.1)
+        XCTAssertEqual(store.model?.cue(cue)?.raw["kind"]?["q_number"], .string("12"))
     }
 
     // MARK: F18 SysEx text checked
@@ -841,6 +908,47 @@ final class MidiTests: XCTestCase {
         wc.cueList.selectAsUser([cue])
         try await go()
         await soon("sent again") { await self.sent().count == 1 }
+        // MSC and SysEx out: each switch holds back its own kind, and the other still sends.
+        let msc = try await add(.midi)
+        await show(msc, tab: "midi")
+        choose(panel.typePopup, loc("inspector.midi.type.msc"))
+        await soon("MSC") { self.store.model?.cue(msc)?.raw["kind"]?["message_type"] == .string("msc") }
+        let sysex = try await add(.midi)
+        await show(sysex, tab: "midi")
+        choose(panel.typePopup, loc("inspector.midi.type.sysex"))
+        try type("43 10", in: panel.sysexField)
+        await soon("SysEx set") { self.store.model?.cue(sysex)?.raw["kind"]?["sysex"] == .string("43 10") }
+        let mscBytes: [UInt8] = [0xF0, 0x7F, 0, 0x02, 0x01, 0x01, 0xF7]
+        let sysexBytes: [UInt8] = [0xF0, 0x43, 0x10, 0xF7]
+        func goSends(_ id: ModelID) async throws -> [[UInt8]] {
+            _ = await sent()
+            wc.cueList.selectAsUser([id])
+            await soon("standing by") { self.playhead == id }
+            try await go()
+            try await play(0.1)
+            return await sent().map(\.bytes)
+        }
+        for (key, held, other, otherBytes) in [
+            (MidiOverrideSwitch.mscOut, msc, sysex, sysexBytes), (.sysexOut, sysex, msc, mscBytes),
+        ] {
+            try XCTUnwrap(app.overrides.midiSwitches[key]).performClick(nil)
+            await soon("\(key) marked") {
+                try? await self.play(0.3)
+                return self.overrideMark(held)
+            }
+            XCTAssertFalse(overrideMark(other), "\(key) leaves the other kind alone")
+            let none = try await goSends(held)
+            XCTAssertEqual(none, [], "\(key) off: nothing sent")
+            let still = try await goSends(other)
+            XCTAssertEqual(still, [otherBytes], "\(key) off: the other kind sends")
+            try XCTUnwrap(app.overrides.midiSwitches[key]).performClick(nil)
+            await soon("\(key) mark gone") {
+                try? await self.play(0.3)
+                return !self.overrideMark(held)
+            }
+            let again = try await goSends(held)
+            XCTAssertEqual(again, [held == msc ? mscBytes : sysexBytes], "\(key) on: sent")
+        }
         // Voice in off: a trigger does nothing and the footer says so.
         try XCTUnwrap(app.overrides.midiSwitches[.voiceIn]).performClick(nil)
         await soon("the footer says it") {

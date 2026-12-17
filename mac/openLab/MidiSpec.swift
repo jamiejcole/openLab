@@ -316,3 +316,18 @@ enum MidiNumberField {
         return n
     }
 }
+
+/// An MSC cue's number, list and path, as core checks them on every path: at most `maxLength`
+/// characters, each printable ASCII.
+enum MscField {
+    static let maxLength = 32
+
+    /// The localized reason `text` cannot be sent, or nil.
+    static func problem(_ text: String) -> String? {
+        if text.count > maxLength { return String(format: loc("inspector.midi.mscFieldLong"), maxLength) }
+        if !text.unicodeScalars.allSatisfy({ (0x20..<0x7F).contains($0.value) }) {
+            return loc("inspector.midi.mscFieldCharacters")
+        }
+        return nil
+    }
+}

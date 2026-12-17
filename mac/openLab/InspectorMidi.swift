@@ -367,6 +367,11 @@ final class MidiCuePanel: NSObject, NSTextFieldDelegate {
         ] {
             numberField(f, id, key, width: 90)
             f.alignment = .left
+            // One line: a long entry scrolls while it is typed and ends in an ellipsis after.
+            f.cell?.wraps = false
+            f.cell?.isScrollable = true
+            f.lineBreakMode = .byTruncatingTail
+            f.cell?.usesSingleLineMode = true
         }
         let q = NSStackView(views: [
             qNumberField, Self.label("inspector.midi.qList"), qListField, Self.label("inspector.midi.qPath"),
@@ -662,9 +667,16 @@ final class MidiCuePanel: NSObject, NSTextFieldDelegate {
             }
             field.stringValue = CueTime.precise(seconds)
             if abs(seconds - spec.duration) > 0.0005 { onEdit?(["duration": .double(seconds)]) }
-        case qNumberField: if text != spec.qNumber { onEdit?(["q_number": .string(text)]) }
-        case qListField: if text != spec.qList { onEdit?(["q_list": .string(text)]) }
-        case qPathField: if text != spec.qPath { onEdit?(["q_path": .string(text)]) }
+        case qNumberField, qListField, qPathField:
+            let (key, now) =
+                field === qNumberField
+                ? ("q_number", spec.qNumber) : field === qListField ? ("q_list", spec.qList) : ("q_path", spec.qPath)
+            if let problem = MscField.problem(text) {
+                render(spec: spec, field: field)
+                onRefuse?(problem)
+                return
+            }
+            if text != now { onEdit?([key: .string(text)]) }
         case sysexField: if text != spec.sysex { onEdit?(["sysex": .string(text)]) }
         default: break
         }
