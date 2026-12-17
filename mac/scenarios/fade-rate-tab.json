@@ -1,0 +1,23 @@
+{
+  "about": "A Fade's Audio FX tab (#892): aimed at an Audio cue, the change-rate box and its value with the stop box and preview at the foot, the effects area saying there are none; ticked and set to 2; then the cue playing and the Fade run, its rate gliding up.",
+  "show": "Demo",
+  "media": {"media/a.wav": 30},
+  "window": {"width": 1200, "height": 800},
+  "steps": [
+    {"select": "1"},
+    {"key": "down"},
+    {"tab": "fadeAudioFx"},
+    {"advance": 0.3},
+    {"shot": "fade-audio-fx"},
+    {"click": "fade-rate"},
+    {"type": "fade-rate-to", "text": "2"},
+    {"advance": 0.3},
+    {"shot": "fade-rate-2"},
+    {"select": "1"},
+    {"key": "space"},
+    {"advance": 1},
+    {"key": "space"},
+    {"advance": 2.5},
+    {"shot": "fading"}
+  ]
+}
