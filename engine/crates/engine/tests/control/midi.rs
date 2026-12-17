@@ -1,0 +1,602 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+//! MIDI through the control loop and the MIDI thread (TRG-02, CT-31, PB-10), on virtual MIDI
+//! devices: what reaches an output device, what a message from an input device does, devices
+//! that leave and come back, the overrides, capture and the log. Sample time is virtual; the
+//! only real-time waits are the offline driver's bounded ones for the MIDI thread.
+
+use crate::show::*;
+use openlab_core::protocol::{
+    ClientMessage, ErrorCode, LogEntry, LogKind, LogLevel, OkBody, Outcome, Request, ResultData,
+    ServerMessage, TransportAction,
+};
+use openlab_core::{
+    ByteMatch, Cue, CueKind, CueList, CueListId, CueProblem, CueState, MidiCommand, MidiControl,
+    MidiControls, MidiCue, MidiMessageType, MidiOverrides, MidiPatch, MidiPatchId, MidiTrigger,
+    MscCommand, OscControlAction, TriggerChannel, VoiceMessage, Workspace,
+};
+use openlab_engine::control::midi::{MAX_MIDI_WAITING, MidiConfig, VirtualMidi};
+use openlab_engine::control::offline::OfflineShow;
+use uuid::Uuid;
+
+fn desk() -> MidiPatchId {
+    MidiPatchId(Uuid::from_u128(0xD5))
+}
+
+fn midi_cue(n: u128, message: MidiCue) -> Cue {
+    cue(
+        n,
+        CueKind::Midi {
+            patch: Some(desk()),
+            message: Box::new(message),
+        },
+    )
+}
+
+fn note_on() -> MidiCue {
+    MidiCue::default()
+}
+
+/// A trigger on note on `note` at velocity 127, any channel.
+fn triggered(mut c: Cue, note: u8) -> Cue {
+    c.triggers.midi = MidiTrigger {
+        enabled: true,
+        command: MidiCommand::NoteOn,
+        channel: TriggerChannel::Any,
+        byte1: ByteMatch::Is(note),
+        byte2: ByteMatch::Is(127),
+    };
+    c
+}
+
+fn memo(n: u128) -> Cue {
+    cue(n, CueKind::Memo)
+}
+
+fn wait(n: u128) -> Cue {
+    cue(n, CueKind::Wait { duration: 10.0 })
+}
+
+/// A show of `cues` with the MIDI patch "Desk" on the output "Desk", on `midi`'s devices, after
+/// `setup`; the MIDI thread's first lists are in.
+fn midi_show(cues: Vec<Cue>, midi: &VirtualMidi, setup: impl FnOnce(&mut Workspace)) -> OfflineShow {
+    let mut ws = workspace(cues);
+    ws.midi_patches = vec![MidiPatch {
+        id: desk(),
+        name: "Desk".into(),
+        device: Some("Desk".into()),
+    }];
+    setup(&mut ws);
+    let mut c = config(&ws);
+    c.midi = MidiConfig::Virtual(midi.clone());
+    let mut s = show_with(ws, c);
+    assert!(s.wait_for(|c| c.midi_listed().is_some()));
+    s.take_outbound();
+    s
+}
+
+fn devices() -> VirtualMidi {
+    VirtualMidi::with(&["Keys"], &["Desk"])
+}
+
+/// What the outputs were sent once the MIDI thread is done.
+fn sent(s: &mut OfflineShow, midi: &VirtualMidi) -> Vec<(String, Vec<u8>)> {
+    assert!(s.wait_for(|c| c.midi_busy() == 0));
+    midi.take_sent()
+}
+
+/// `bytes` played into the input "Keys" and handled.
+fn play(s: &mut OfflineShow, midi: &VirtualMidi, bytes: &[u8]) {
+    assert!(midi.receive("Keys", bytes));
+    s.tick();
+}
+
+fn request(s: &mut OfflineShow, request: Request) -> Vec<ServerMessage> {
+    let id = s.request_id();
+    s.send(ClientMessage::Request { id, request })
+}
+
+fn overrides(s: &mut OfflineShow, midi: MidiOverrides) {
+    request(
+        s,
+        Request::SetOutputOverrides {
+            network_disabled: false,
+            timecode_disabled: false,
+            midi,
+        },
+    );
+}
+
+fn log(s: &OfflineShow) -> Vec<LogEntry> {
+    s.control().show_log().tail(500)
+}
+
+fn state(s: &OfflineShow, n: u128) -> CueState {
+    s.control().engine().state(id(n))
+}
+
+fn playhead(s: &OfflineShow) -> Option<openlab_core::CueId> {
+    s.control().engine().playhead(list_id())
+}
+
+#[test]
+fn midi_devices_are_listed_and_a_change_is_told_to_every_client() {
+    let midi = devices();
+    let mut s = midi_show(vec![], &midi, |_| {});
+    let replies = request(&mut s, Request::ListMidiDevices);
+    assert!(replies.iter().any(|m| matches!(
+        m,
+        ServerMessage::Result {
+            outcome: Outcome::Ok(OkBody {
+                data: Some(ResultData::MidiDevices { inputs, outputs }),
+                ..
+            }),
+            ..
+        } if *inputs == ["Keys"] && *outputs == ["Desk"]
+    )));
+    midi.plug_output("Synth");
+    assert!(s.wait_for(|c| c
+        .midi_listed()
+        .is_some_and(|(_, o)| o.contains(&"Synth".to_owned()))));
+    assert!(s.take_outbound().iter().any(|m| matches!(
+        m,
+        ServerMessage::MidiDevices { outputs, .. } if *outputs == ["Desk", "Synth"]
+    )));
+}
+
+#[test]
+fn a_new_workspace_gets_one_midi_patch_per_output() {
+    let midi = VirtualMidi::with(&[], &["Desk", "IAC Bus 1"]);
+    let mut s = midi_show(vec![], &midi, |_| {});
+    let doc = s
+        .open_doc(openlab_engine::control::DocSource::New)
+        .unwrap();
+    let ws = s.control().doc(doc).unwrap().workspace();
+    let patches: Vec<(&str, Option<&str>)> = ws
+        .midi_patches
+        .iter()
+        .map(|p| (p.name.as_str(), p.device.as_deref()))
+        .collect();
+    assert_eq!(patches, [("Desk", Some("Desk")), ("IAC Bus 1", Some("IAC Bus 1"))]);
+}
+
+#[test]
+fn go_sends_the_exact_bytes_once_and_send_message_leaves_the_playhead() {
+    let midi = devices();
+    let mut s = midi_show(vec![midi_cue(1, note_on()), memo(2)], &midi, |_| {});
+    s.transport(TransportAction::Preview { cue: id(1) });
+    assert_eq!(sent(&mut s, &midi), [("Desk".to_owned(), vec![0x90, 60, 64])]);
+    assert_eq!(playhead(&s), Some(id(1)));
+    go(&mut s);
+    s.run(BLOCK);
+    assert_eq!(sent(&mut s, &midi), [("Desk".to_owned(), vec![0x90, 60, 64])]);
+    assert_eq!(playhead(&s), Some(id(2)));
+}
+
+#[test]
+fn an_output_unplugged_mid_show_breaks_its_cues_until_it_comes_back() {
+    let midi = devices();
+    let mut s = midi_show(
+        vec![wait(1), midi_cue(2, note_on()), midi_cue(3, note_on())],
+        &midi,
+        |_| {},
+    );
+    go(&mut s);
+    s.run(BLOCK);
+    midi.unplug("Desk");
+    assert!(s.wait_for(|c| !c.engine().problems(id(2)).is_empty()));
+    assert_eq!(
+        s.control().engine().problems(id(2)),
+        [CueProblem::MidiDeviceMissing {
+            patch: desk(),
+            device: Some("Desk".into())
+        }]
+    );
+    assert!(
+        log(&s)
+            .iter()
+            .any(|e| e.level == LogLevel::Warn && e.message.contains("MIDI output \"Desk\" is gone"))
+    );
+    // The show goes on: the Wait still runs, GO on the broken cue sends nothing.
+    assert_eq!(state(&s, 1), CueState::Running);
+    go(&mut s);
+    s.run(BLOCK);
+    assert!(sent(&mut s, &midi).is_empty());
+    midi.plug_output("Desk");
+    assert!(s.wait_for(|c| c.engine().problems(id(3)).is_empty()));
+    s.transport(TransportAction::Start { cue: id(3) });
+    s.run(BLOCK);
+    assert_eq!(sent(&mut s, &midi), [("Desk".to_owned(), vec![0x90, 60, 64])]);
+}
+
+#[test]
+fn a_cue_trigger_fires_its_cue_once_and_leaves_the_playhead() {
+    let midi = devices();
+    let mut s = midi_show(vec![memo(1), triggered(wait(2), 1)], &midi, |_| {});
+    play(&mut s, &midi, &[0x93, 1, 127]);
+    assert_eq!(state(&s, 2), CueState::Running);
+    assert_eq!(playhead(&s), Some(id(1)));
+    // Another note, another velocity: nothing.
+    play(&mut s, &midi, &[0x90, 2, 127, 0x90, 1, 100]);
+    assert!(
+        log(&s)
+            .iter()
+            .filter(|e| e.kind == LogKind::Trigger)
+            .count()
+            == 1
+    );
+}
+
+#[test]
+fn an_input_that_comes_back_fires_its_trigger_again_without_a_reopen() {
+    let midi = devices();
+    let mut s = midi_show(vec![memo(1), triggered(memo(2), 1)], &midi, |_| {});
+    midi.unplug("Keys");
+    assert!(s.wait_for(|c| c.midi_listed().is_some_and(|(i, _)| i.is_empty())));
+    assert!(!midi.receive("Keys", &[0x90, 1, 127]));
+    midi.plug_input("Keys");
+    assert!(s.wait_for(|_| midi.input_open("Keys")));
+    play(&mut s, &midi, &[0x90, 1, 127]);
+    let starts = log(&s)
+        .iter()
+        .filter(|e| e.kind == LogKind::CueStart && e.cue == Some(id(2)))
+        .count();
+    assert_eq!(starts, 1);
+}
+
+#[test]
+fn a_trigger_on_the_workspace_channel_hears_that_channel_only() {
+    let midi = devices();
+    let mut c = wait(2);
+    c.triggers.midi = MidiTrigger {
+        enabled: true,
+        command: MidiCommand::ControlChange,
+        channel: TriggerChannel::Workspace,
+        byte1: ByteMatch::Is(7),
+        byte2: ByteMatch::Above(0),
+    };
+    let mut s = midi_show(vec![memo(1), c], &midi, |ws| {
+        ws.settings.midi_controls.channel = Some(2);
+    });
+    play(&mut s, &midi, &[0xB2, 7, 100]);
+    assert_eq!(state(&s, 2), CueState::Idle, "channel 3 is not the workspace's");
+    play(&mut s, &midi, &[0xB1, 7, 100]);
+    assert_eq!(state(&s, 2), CueState::Running);
+}
+
+#[test]
+fn capture_takes_the_next_message_and_is_refused_in_show_mode() {
+    let midi = devices();
+    let mut s = midi_show(vec![memo(1), triggered(wait(2), 1)], &midi, |_| {});
+    request(&mut s, Request::SetMidiCapture { on: true });
+    s.take_outbound();
+    play(&mut s, &midi, &[0x90, 1, 127]);
+    let out = s.take_outbound();
+    assert!(out.iter().any(|m| matches!(
+        m,
+        ServerMessage::MidiCaptured { message } if *message == VoiceMessage {
+            command: MidiCommand::NoteOn, channel: 1, data1: 1, data2: 127
+        }
+    )));
+    // Taken by the capture: the trigger did not fire. The wait is over: the next one fires.
+    assert_eq!(state(&s, 2), CueState::Idle);
+    play(&mut s, &midi, &[0x90, 1, 127]);
+    assert_eq!(state(&s, 2), CueState::Running);
+    // A second click cancels.
+    request(&mut s, Request::SetMidiCapture { on: true });
+    request(&mut s, Request::SetMidiCapture { on: false });
+    assert_eq!(s.control().snapshot().document.midi_capture, None);
+    request(&mut s, Request::SetShowMode { on: true });
+    let refused = request(&mut s, Request::SetMidiCapture { on: true });
+    assert!(refused.iter().any(|m| matches!(
+        m,
+        ServerMessage::Result { outcome: Outcome::Error(e), .. } if e.code == ErrorCode::CommandRefused
+    )));
+}
+
+#[test]
+fn triggers_fire_in_show_mode_and_while_the_cue_plays() {
+    let midi = devices();
+    let mut target = triggered(wait(2), 1);
+    target.second_trigger = openlab_core::SecondTrigger::Stop;
+    let mut s = midi_show(vec![memo(1), target], &midi, |_| {});
+    request(&mut s, Request::SetShowMode { on: true });
+    play(&mut s, &midi, &[0x90, 1, 127]);
+    assert_eq!(state(&s, 2), CueState::Running);
+    play(&mut s, &midi, &[0x90, 1, 127]);
+    s.run(BLOCK * 4);
+    assert_eq!(state(&s, 2), CueState::Idle, "the second trigger stops it");
+}
+
+fn control(action: OscControlAction, command: MidiCommand, byte1: u8) -> MidiControl {
+    MidiControl {
+        action,
+        command,
+        byte1: ByteMatch::Is(byte1),
+        byte2: ByteMatch::Any,
+    }
+}
+
+#[test]
+fn workspace_controls_run_by_note_controller_and_program_on_their_channel() {
+    let midi = devices();
+    let mut s = midi_show(vec![wait(1), wait(2), wait(3)], &midi, |ws| {
+        ws.settings.midi_controls = MidiControls {
+            channel: Some(3),
+            musical: true,
+            controls: vec![
+                control(OscControlAction::Go, MidiCommand::NoteOn, 60),
+                control(OscControlAction::PlayheadNext, MidiCommand::ControlChange, 20),
+                control(OscControlAction::PanicAll, MidiCommand::ProgramChange, 9),
+                control(OscControlAction::PauseAll, MidiCommand::NoteOff, 61),
+                control(OscControlAction::ResumeAll, MidiCommand::NoteOff, 62),
+            ],
+            msc: false,
+            msc_device_id: 0,
+        };
+    });
+    // Status 0x92 is channel 3.
+    play(&mut s, &midi, &[0x92, 4, 1]); // nothing set for it
+    play(&mut s, &midi, &[0x92, 60, 100]);
+    assert_eq!(state(&s, 1), CueState::Running);
+    // Channel 4 is not the workspace's channel 3.
+    play(&mut s, &midi, &[0x93, 60, 100]);
+    assert_eq!(state(&s, 2), CueState::Idle);
+    play(&mut s, &midi, &[0xB2, 20, 127]);
+    assert_eq!(playhead(&s), Some(id(3)));
+    play(&mut s, &midi, &[0x82, 61, 0]);
+    assert_eq!(state(&s, 1), CueState::Paused);
+    play(&mut s, &midi, &[0x82, 62, 0]);
+    assert_eq!(state(&s, 1), CueState::Running);
+    play(&mut s, &midi, &[0xC2, 9]);
+    s.run(u64::from(RATE) * 6);
+    assert_eq!(state(&s, 1), CueState::Idle, "panicked");
+    // The box off silences them all.
+    let mut controls = s.control().workspace().settings.midi_controls.clone();
+    controls.musical = false;
+    let id = s.request_id();
+    s.send(ClientMessage::Command {
+        id,
+        command: Box::new(openlab_core::Command::SetWorkspaceSetting {
+            setting: openlab_core::WorkspaceSetting::MidiControls {
+                value: Box::new(controls),
+            },
+        }),
+        coalesce: None,
+    });
+    play(&mut s, &midi, &[0x92, 60, 100]);
+    assert_eq!(state(&s, 3), CueState::Idle);
+}
+
+fn msc(device: u8, command: u8, fields: &[&[u8]]) -> Vec<u8> {
+    let mut b = vec![0xF0, 0x7F, device, 0x02, 0x01, command];
+    for (i, f) in fields.iter().enumerate() {
+        if i > 0 {
+            b.push(0);
+        }
+        b.extend_from_slice(f);
+    }
+    b.push(0xF7);
+    b
+}
+
+#[test]
+fn msc_go_stop_resume_and_the_playhead_answer_their_device_id() {
+    let midi = devices();
+    let numbered = |n: u128, number: &str| {
+        let mut c = wait(n);
+        c.number = Some(number.into());
+        c
+    };
+    let cues = vec![numbered(1, "1"), numbered(2, "2"), numbered(3, "1.0")];
+    let mut s = midi_show(cues, &midi, |ws| {
+        ws.settings.midi_controls.msc = true;
+        ws.settings.midi_controls.msc_device_id = 5;
+    });
+    // Another device ID: nothing.
+    play(&mut s, &midi, &msc(6, 0x01, &[]));
+    assert_eq!(state(&s, 1), CueState::Idle);
+    // GO "2": that cue only, the playhead stays.
+    play(&mut s, &midi, &msc(5, 0x01, &[b"2"]));
+    assert_eq!(state(&s, 2), CueState::Running);
+    assert_eq!(playhead(&s), Some(id(1)));
+    // "1" is not "1.0".
+    play(&mut s, &midi, &msc(127, 0x01, &[b"1.0"]));
+    assert_eq!((state(&s, 1), state(&s, 3)), (CueState::Idle, CueState::Running));
+    // STOP with no number pauses all; RESUME "2" resumes that one.
+    play(&mut s, &midi, &msc(5, 0x02, &[]));
+    assert_eq!((state(&s, 2), state(&s, 3)), (CueState::Paused, CueState::Paused));
+    play(&mut s, &midi, &msc(5, 0x03, &[b"2"]));
+    assert_eq!((state(&s, 2), state(&s, 3)), (CueState::Running, CueState::Paused));
+    // GO: the playhead's cue.
+    play(&mut s, &midi, &msc(5, 0x01, &[]));
+    assert_eq!(state(&s, 1), CueState::Running);
+    // STANDBY+ and -.
+    play(&mut s, &midi, &msc(5, 0x11, &[]));
+    let after_go = playhead(&s);
+    play(&mut s, &midi, &msc(5, 0x12, &[]));
+    assert_ne!(playhead(&s), after_go);
+    // ALL_OFF panics; malformed MSC is a warning, nothing else.
+    play(&mut s, &midi, &msc(5, 0x08, &[]));
+    s.run(u64::from(RATE) * 6);
+    assert_eq!(state(&s, 2), CueState::Idle);
+    play(&mut s, &midi, &[0xF0, 0x7F, 0x05, 0x02, 0x01, 0x55, 0xF7]);
+    assert!(log(&s).iter().any(|e| e.level == LogLevel::Warn
+        && e.kind == LogKind::MidiIn
+        && e.message.contains("malformed MSC")));
+}
+
+#[test]
+fn msc_with_a_cue_list_finds_the_cue_there_and_an_unknown_number_warns() {
+    let midi = devices();
+    let mut a = wait(1);
+    a.number = Some("5".into());
+    let mut b = wait(2);
+    b.number = Some("5".into());
+    let mut s = midi_show(vec![a], &midi, |ws| {
+        ws.settings.midi_controls.msc = true;
+        ws.cue_lists.push(CueList {
+            id: CueListId(Uuid::from_u128(0x77)),
+            name: "Second".into(),
+            number: Some("2".into()),
+            cues: vec![b],
+        });
+    });
+    play(&mut s, &midi, &msc(0, 0x01, &[b"5", b"2"]));
+    assert_eq!((state(&s, 1), state(&s, 2)), (CueState::Idle, CueState::Running));
+    play(&mut s, &midi, &msc(0, 0x01, &[b"9"]));
+    assert!(log(&s).iter().any(|e| e.level == LogLevel::Warn
+        && e.message.contains("no cue is numbered \"9\"")));
+}
+
+#[test]
+fn a_controller_fade_reaches_the_device_rising_and_ends_on_its_value() {
+    let midi = devices();
+    let fader = MidiCue {
+        command: MidiCommand::ControlChange,
+        byte1: 7,
+        byte2: 0,
+        fade: true,
+        duration: 2.0,
+        fade_to: 100,
+        ..MidiCue::default()
+    };
+    let mut s = midi_show(vec![midi_cue(1, fader)], &midi, |_| {});
+    go(&mut s);
+    s.run(u64::from(RATE) * 3);
+    let values: Vec<u8> = sent(&mut s, &midi).iter().map(|(_, b)| b[2]).collect();
+    assert_eq!(values.first(), Some(&0));
+    assert_eq!(values.last(), Some(&100));
+    assert!(values.windows(2).all(|w| w[0] < w[1]), "{values:?}");
+    assert!(values.len() > 40, "{}", values.len());
+}
+
+#[test]
+fn msc_and_sysex_cues_reach_the_device_framed_and_a_bad_sysex_is_broken() {
+    let midi = devices();
+    let msc_cue = MidiCue {
+        message_type: MidiMessageType::Msc,
+        msc_command: MscCommand::Go,
+        msc_device_id: 3,
+        q_number: "12".into(),
+        q_list: "2".into(),
+        ..MidiCue::default()
+    };
+    let sysex = |text: &str| MidiCue {
+        message_type: MidiMessageType::Sysex,
+        sysex: text.into(),
+        ..MidiCue::default()
+    };
+    let mut s = midi_show(
+        vec![
+            midi_cue(1, msc_cue),
+            midi_cue(2, sysex("43 10 3E 0D")),
+            midi_cue(3, sysex("4G")),
+        ],
+        &midi,
+        |_| {},
+    );
+    go(&mut s);
+    go(&mut s);
+    s.run(BLOCK);
+    let bytes: Vec<Vec<u8>> = sent(&mut s, &midi).into_iter().map(|(_, b)| b).collect();
+    assert_eq!(
+        bytes,
+        [
+            vec![0xF0, 0x7F, 3, 0x02, 0x01, 0x01, b'1', b'2', 0x00, b'2', 0xF7],
+            vec![0xF0, 0x43, 0x10, 0x3E, 0x0D, 0xF7],
+        ]
+    );
+    assert_eq!(state(&s, 3), CueState::Broken);
+}
+
+#[test]
+fn the_midi_overrides_hold_back_each_kind_and_the_file_is_unchanged() {
+    let midi = devices();
+    let sysex = MidiCue {
+        message_type: MidiMessageType::Sysex,
+        sysex: "01".into(),
+        ..MidiCue::default()
+    };
+    let mut s = midi_show(
+        vec![midi_cue(1, note_on()), midi_cue(2, sysex), triggered(wait(3), 1)],
+        &midi,
+        |_| {},
+    );
+    let revision = s.control().revision();
+    overrides(
+        &mut s,
+        MidiOverrides {
+            voice_output_disabled: true,
+            voice_input_disabled: true,
+            ..MidiOverrides::default()
+        },
+    );
+    assert!(s.control().midi_overrides().voice_output_disabled);
+    go(&mut s);
+    go(&mut s);
+    s.run(BLOCK);
+    // Voice held back, SysEx sent: each kind on its own.
+    assert_eq!(sent(&mut s, &midi), [("Desk".to_owned(), vec![0xF0, 0x01, 0xF7])]);
+    assert_eq!(state(&s, 1), CueState::Idle, "the cue still ran");
+    play(&mut s, &midi, &[0x90, 1, 127]);
+    assert_eq!(state(&s, 3), CueState::Idle, "voice input is off");
+    assert_eq!(s.control().revision(), revision, "not an edit");
+    overrides(&mut s, MidiOverrides::default());
+    play(&mut s, &midi, &[0x90, 1, 127]);
+    assert_eq!(state(&s, 3), CueState::Running);
+}
+
+#[test]
+fn midi_log_rows_come_only_while_the_workspace_logs_midi() {
+    let midi = devices();
+    let mut s = midi_show(vec![midi_cue(1, note_on())], &midi, |_| {});
+    play(&mut s, &midi, &[0x90, 5, 5]);
+    go(&mut s);
+    s.run(BLOCK);
+    sent(&mut s, &midi);
+    assert!(
+        !log(&s)
+            .iter()
+            .any(|e| matches!(e.kind, LogKind::MidiIn | LogKind::MidiOut))
+    );
+    let mut s = midi_show(vec![midi_cue(1, note_on())], &midi, |ws| {
+        ws.settings.log_midi_in = true;
+        ws.settings.log_midi_out = true;
+    });
+    play(&mut s, &midi, &[0x90, 5, 5]);
+    go(&mut s);
+    s.run(BLOCK);
+    sent(&mut s, &midi);
+    let rows: Vec<(LogKind, String, Option<String>)> = log(&s)
+        .into_iter()
+        .filter(|e| matches!(e.kind, LogKind::MidiIn | LogKind::MidiOut))
+        .map(|e| (e.kind, e.message, e.source))
+        .collect();
+    assert_eq!(rows.len(), 2, "{rows:#?}");
+    assert_eq!(rows[0].0, LogKind::MidiIn);
+    assert_eq!(rows[0].2.as_deref(), Some("midi Keys"));
+    assert_eq!(rows[1].0, LogKind::MidiOut);
+    assert!(rows[1].1.ends_with("to Desk"), "{}", rows[1].1);
+}
+
+#[test]
+fn a_flood_of_midi_input_is_cut_off_counted_and_the_show_goes_on() {
+    let midi = devices();
+    let mut s = midi_show(vec![memo(1), triggered(memo(2), 1)], &midi, |_| {});
+    // Far more packets than may wait, none handled meanwhile.
+    for _ in 0..(MAX_MIDI_WAITING * 3) {
+        midi.receive("Keys", &[0x90, 9, 9]);
+    }
+    s.tick();
+    assert!(log(&s).iter().any(|e| e.level == LogLevel::Warn
+        && e.message.contains("MIDI message(s) dropped")));
+    // Room again: the trigger fires.
+    play(&mut s, &midi, &[0x90, 1, 127]);
+    assert!(
+        log(&s)
+            .iter()
+            .any(|e| e.kind == LogKind::CueStart && e.cue == Some(id(2)))
+    );
+}

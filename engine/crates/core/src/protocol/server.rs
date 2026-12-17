@@ -38,6 +38,8 @@ pub const SERVER_TYPES: &[&str] = &[
     "media_copy_progress",
     "media_copied",
     "osc_captured",
+    "midi_captured",
+    "midi_devices",
     "waveform_partial",
     "result",
     "error",
@@ -164,6 +166,18 @@ pub enum ServerMessage {
     OscCaptured {
         address: String,
     },
+    /// To the connections bound to a workspace: the MIDI voice message a `set_midi_capture`
+    /// wait took (on the workspace's MIDI channel, from any input device). The wait has ended;
+    /// the `document` saying so comes first.
+    MidiCaptured {
+        message: crate::midi::VoiceMessage,
+    },
+    /// To every connection, when the MIDI devices this machine lists change (TRG-02, CT-31):
+    /// input and output device names, as `list_midi_devices` answers.
+    MidiDevices {
+        inputs: Vec<String>,
+        outputs: Vec<String>,
+    },
     /// To the connection that sent a `waveform` request still waiting for its file to be read
     /// (AUD-14): the start of the answer, drawn from what is read so far. `id` is the request's;
     /// at most 32 come before its `result`, each with more columns than the last, and none after
@@ -238,6 +252,12 @@ pub struct WorkspaceInfo {
 pub enum ResultData {
     /// `new`, `open` or `open_recovery` opened this workspace; bind a connection to it.
     Opened { doc: DocId },
+    /// `list_midi_devices`: the MIDI devices this machine lists, by name; empty until the
+    /// engine's MIDI thread has looked.
+    MidiDevices {
+        inputs: Vec<String>,
+        outputs: Vec<String>,
+    },
     Devices {
         devices: Vec<DeviceEntry>,
         /// The device chosen with `set_output_device` (opened at the next engine start); absent
@@ -599,6 +619,12 @@ pub enum LogKind {
     OscIn,
     /// An OSC message a Network cue sent; `source` names the destination. Rate-limited.
     OscOut,
+    /// A MIDI message arrived from an input device (while the workspace logs MIDI input);
+    /// `source` is `midi <device>`. Rate-limited per device.
+    MidiIn,
+    /// A MIDI message a MIDI cue sent (while the workspace logs MIDI output); `source` names
+    /// the patch. Rate-limited.
+    MidiOut,
     /// Audio device events.
     Device,
     /// Open, save, close.
@@ -642,6 +668,10 @@ pub struct SystemStatus {
     /// send no LTC. The UI must show this plainly while it is true.
     #[serde(default)]
     pub timecode_output_disabled: bool,
+    /// The MIDI input and output overrides on (each kind switches on its own); absent: all
+    /// off. The UI must show these plainly while any is on.
+    #[serde(default, skip_serializing_if = "crate::midi::MidiOverrides::is_off")]
+    pub midi_overrides: crate::midi::MidiOverrides,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -960,6 +990,9 @@ pub struct DocumentState {
     /// saved. Absent: no wait.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub osc_capture: Option<u64>,
+    /// As `osc_capture`, for a MIDI voice message (`set_midi_capture`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub midi_capture: Option<u64>,
 }
 
 /// An entity that was added, changed or moved. A group's upsert carries its whole subtree and
@@ -1261,6 +1294,8 @@ impl ServerMessage {
             Self::MediaCopyProgress { .. } => "media_copy_progress",
             Self::MediaCopied { .. } => "media_copied",
             Self::OscCaptured { .. } => "osc_captured",
+            Self::MidiCaptured { .. } => "midi_captured",
+            Self::MidiDevices { .. } => "midi_devices",
             Self::WaveformPartial { .. } => "waveform_partial",
             Self::Result { .. } => "result",
             Self::Error { .. } => "error",

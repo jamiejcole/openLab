@@ -447,7 +447,15 @@ pub enum Request {
         /// Timecode cues still run and keep their clock, but send no LTC. Absent: off.
         #[serde(default)]
         timecode_disabled: bool,
+        /// MIDI input and output, each kind on its own (QLab's Override Controls): an input
+        /// kind off is not acted on (triggers, controls, MSC); an output kind off sends nothing,
+        /// the cue still runs. Absent: all off.
+        #[serde(default, skip_serializing_if = "crate::midi::MidiOverrides::is_off")]
+        midi: crate::midi::MidiOverrides,
     },
+    /// The MIDI input and output devices this machine lists (TRG-02, CT-31): answers
+    /// `midi_devices`. App-scope.
+    ListMidiDevices,
     /// Copies every file the connection's workspace's cues target that is not inside its show
     /// folder into the folder's `audio` or `video` folder, and points those cues at the copies
     /// as one undo step when every file is done (WS-04; QLab 5's on-demand copy). Runs off the
@@ -477,6 +485,14 @@ pub enum Request {
     /// not saved); reported in `document.osc_capture`. Answers `ok` with no data.
     /// Workspace-bound.
     SetOscCapture {
+        on: bool,
+    },
+    /// Starts (`on`) or ends a wait for the next MIDI voice message on the workspace's MIDI
+    /// channel, from any input device (a cue's MIDI trigger, a workspace MIDI control: Capture):
+    /// it goes to the workspace's connections as `midi_captured` and the wait ends; that message
+    /// does nothing else in the workspace. Refused (`command_refused`) in Show Mode. Runtime
+    /// only; reported in `document.midi_capture`. Answers `ok` with no data. Workspace-bound.
+    SetMidiCapture {
         on: bool,
     },
     /// Sets (`mapping`) or clears (`mapping` null or absent) where the connection's workspace's

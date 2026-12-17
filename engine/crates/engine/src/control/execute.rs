@@ -252,6 +252,10 @@ impl DocCx<'_> {
                     args,
                     ..
                 } => self.send_osc(*cue, *destination, address, args),
+                Action::SendMidi {
+                    cue, patch, bytes, ..
+                } => self.send_midi(*cue, *patch, bytes.clone()),
+                Action::PlayheadChanged { list, .. } => self.doc.active_list = Some(*list),
                 _ => {}
             }
         }

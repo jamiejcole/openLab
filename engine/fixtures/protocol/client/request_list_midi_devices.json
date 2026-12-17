@@ -1,0 +1,7 @@
+{
+  "type": "request",
+  "id": 51,
+  "request": {
+    "type": "list_midi_devices"
+  }
+}

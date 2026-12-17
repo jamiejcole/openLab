@@ -1,0 +1,13 @@
+{
+  "type": "result",
+  "id": 48,
+  "ok": {
+    "data": {
+      "type": "midi_devices",
+      "inputs": [
+        "Keys"
+      ],
+      "outputs": []
+    }
+  }
+}

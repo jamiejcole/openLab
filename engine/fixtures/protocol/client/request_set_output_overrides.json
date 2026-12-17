@@ -4,6 +4,14 @@
   "request": {
     "type": "set_output_overrides",
     "network_disabled": true,
-    "timecode_disabled": false
+    "timecode_disabled": false,
+    "midi": {
+      "voice_input_disabled": true,
+      "msc_input_disabled": false,
+      "sysex_input_disabled": false,
+      "voice_output_disabled": false,
+      "msc_output_disabled": true,
+      "sysex_output_disabled": false
+    }
   }
 }

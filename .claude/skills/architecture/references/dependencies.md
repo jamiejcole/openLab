@@ -11,6 +11,7 @@ All dependencies must be GPLv3-compatible (`cargo deny` enforces licences). Ever
 | crossbeam-channel | control-thread inbox | MIT/Apache-2.0 |
 | assert_no_alloc | RT allocation guard in debug/test (a normal dependency of openlab-audio for the callback guard and of openlab-engine for the debug global allocator) | BSD-1-Clause |
 | rosc | OSC encode/decode | MIT/Apache-2.0 |
+| midir | MIDI device lists, input and output (TRG-02, CT-31; `engine` crate only): CoreMIDI through coremidi on macOS, WinMM through windows on Windows, ALSA on Linux (the alsa version cpal already uses). Std has no MIDI; writing the three back ends by hand would be far more unsafe code. Brings coremidi, coremidi-sys and core-foundation (macOS) and parking_lot (Windows) | MIT (coremidi: MIT; core-foundation, parking_lot: MIT/Apache-2.0) |
 | tokio, tokio-tungstenite | async networking, WebSocket | MIT |
 | socket2 | OSC UDP socket buffer sizes (macOS refuses a reply larger than its default send buffer); network output sockets bound to a chosen interface (feature `all`) | MIT/Apache-2.0 |
 | futures-util (`sink` only) | `StreamExt`/`SinkExt` on the WebSocket stream | MIT/Apache-2.0 |

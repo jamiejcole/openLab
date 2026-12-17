@@ -967,6 +967,7 @@ mod tests {
             revision: 0,
             runtime_seq: 0,
             document: DocumentState {
+                midi_capture: None,
                 path: None,
                 dirty: false,
                 can_undo: false,
@@ -1250,6 +1251,7 @@ mod tests {
     fn a_document_with_another_path_is_a_resync() {
         let mut m = mirror(1);
         let doc = |path: Option<&str>, dirty| DocumentState {
+            midi_capture: None,
             path: path.map(Into::into),
             dirty,
             can_undo: false,

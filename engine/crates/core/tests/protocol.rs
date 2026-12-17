@@ -81,6 +81,7 @@ fn snapshot() -> Snapshot {
         revision: 7,
         runtime_seq: 42,
         document: DocumentState {
+            midi_capture: None,
             path: Some("/Users/sam/Shows/Hamlet.openlab".into()),
             dirty: true,
             can_undo: true,
@@ -269,10 +270,17 @@ fn all_requests() -> Vec<(&'static str, Request)> {
         (
             "set_output_overrides",
             Request::SetOutputOverrides {
+                midi: openlab_core::MidiOverrides {
+                    voice_input_disabled: true,
+                    msc_output_disabled: true,
+                    ..Default::default()
+                },
                 network_disabled: true,
                 timecode_disabled: false,
             },
         ),
+        ("list_midi_devices", Request::ListMidiDevices),
+        ("set_midi_capture", Request::SetMidiCapture { on: true }),
         (
             "set_output_device",
             Request::SetOutputDevice {
@@ -1459,6 +1467,7 @@ fn fixtures() -> Vec<(String, Sample)> {
         "document",
         server(ServerMessage::Document {
             document: DocumentState {
+                midi_capture: None,
                 path: None,
                 dirty: false,
                 can_undo: false,
@@ -1475,6 +1484,7 @@ fn fixtures() -> Vec<(String, Sample)> {
         "document_live_fade_preview",
         server(ServerMessage::Document {
             document: DocumentState {
+                midi_capture: None,
                 path: None,
                 dirty: false,
                 can_undo: false,
@@ -1491,6 +1501,7 @@ fn fixtures() -> Vec<(String, Sample)> {
         "document_osc_capture",
         server(ServerMessage::Document {
             document: DocumentState {
+                midi_capture: None,
                 path: None,
                 dirty: false,
                 can_undo: false,
@@ -1510,9 +1521,41 @@ fn fixtures() -> Vec<(String, Sample)> {
         }),
     );
     add(
+        "midi_captured",
+        server(ServerMessage::MidiCaptured {
+            message: openlab_core::VoiceMessage {
+                command: openlab_core::MidiCommand::NoteOn,
+                channel: 1,
+                data1: 60,
+                data2: 127,
+            },
+        }),
+    );
+    add(
+        "midi_devices",
+        server(ServerMessage::MidiDevices {
+            inputs: vec!["Keys".into()],
+            outputs: vec!["Desk".into(), "IAC Driver Bus 1".into()],
+        }),
+    );
+    add(
+        "result_midi_devices",
+        server(ServerMessage::Result {
+            id: rid(48),
+            outcome: Outcome::Ok(OkBody {
+                revision: None,
+                data: Some(ResultData::MidiDevices {
+                    inputs: vec!["Keys".into()],
+                    outputs: Vec::new(),
+                }),
+            }),
+        }),
+    );
+    add(
         "document_show_mode",
         server(ServerMessage::Document {
             document: DocumentState {
+                midi_capture: None,
                 path: Some("/Users/sam/Shows/Hamlet.openlab".into()),
                 dirty: false,
                 can_undo: true,
@@ -2814,7 +2857,7 @@ fn every_message_type_and_variant_has_a_fixture() {
         }
     }
     assert_eq!(all_actions().len(), 26);
-    assert_eq!(all_requests().len(), 43);
+    assert_eq!(all_requests().len(), 45);
 }
 
 #[test]
@@ -4333,8 +4376,10 @@ fn all_error_codes() -> Vec<ErrorCode> {
     ]
 }
 
-fn all_log_kinds() -> [LogKind; 11] {
+fn all_log_kinds() -> [LogKind; 13] {
     [
+        LogKind::MidiIn,
+        LogKind::MidiOut,
         LogKind::Go,
         LogKind::Transport,
         LogKind::Trigger,
@@ -4349,7 +4394,7 @@ fn all_log_kinds() -> [LogKind; 11] {
     ]
 }
 
-const LOG_KIND_COUNT: usize = 11;
+const LOG_KIND_COUNT: usize = 13;
 fn log_kind_idx(k: LogKind) -> usize {
     match k {
         LogKind::Go => 0,
@@ -4363,6 +4408,8 @@ fn log_kind_idx(k: LogKind) -> usize {
         LogKind::Engine => 8,
         LogKind::OscIn => 9,
         LogKind::OscOut => 10,
+        LogKind::MidiIn => 11,
+        LogKind::MidiOut => 12,
     }
 }
 
@@ -4503,6 +4550,8 @@ fn log_entry_sample(kind: LogKind) -> LogEntry {
         source: match kind {
             LogKind::Trigger | LogKind::OscIn => Some("osc 192.0.2.7".to_owned()),
             LogKind::OscOut => Some("network: Desk".to_owned()),
+            LogKind::MidiIn => Some("midi Keys".to_owned()),
+            LogKind::MidiOut => Some("midi: Desk".to_owned()),
             _ => None,
         },
     }
@@ -4510,6 +4559,10 @@ fn log_entry_sample(kind: LogKind) -> LogEntry {
 
 fn status_sample() -> SystemStatus {
     SystemStatus {
+        midi_overrides: openlab_core::MidiOverrides {
+            sysex_output_disabled: true,
+            ..Default::default()
+        },
         cpu_percent: Some(7.5),
         engine_load: Some(0.12),
         xruns: 1,
@@ -5728,7 +5781,10 @@ fn arb_request() -> impl Strategy<Value = Request> {
             preview: false
         }),
         Just(Request::ListDevices),
+        Just(Request::ListMidiDevices),
+        any::<bool>().prop_map(|on| Request::SetMidiCapture { on }),
         any::<bool>().prop_map(|network_disabled| Request::SetOutputOverrides {
+            midi: Default::default(),
             network_disabled,
             timecode_disabled: !network_disabled,
         }),

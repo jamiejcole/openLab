@@ -203,6 +203,12 @@ impl Engine {
         self.limited(kind, OSC_LOGGED_PER_WINDOW, source, text);
     }
 
+    /// A MIDI message arrived (`MidiIn`, `source` `midi <device>`) or a MIDI cue sent one
+    /// (`MidiOut`, `source` names the patch): limited per source as OSC is.
+    pub(super) fn observe_midi(&mut self, kind: LogKind, source: String, text: String) {
+        self.limited(kind, OSC_LOGGED_PER_WINDOW, source, text);
+    }
+
     /// Records `detail` as `kind` from `source` unless that source has used its `limit` for the
     /// current window; what is held back is counted and summarised when the window ends (or
     /// the next record of the source opens a new one).
@@ -253,10 +259,10 @@ impl Engine {
 
     fn note_suppressed(&mut self, kind: LogKind, source: &str, suppressed: u64) {
         if suppressed > 0 {
-            let noun = if kind == LogKind::Trigger {
-                "input(s)"
-            } else {
-                "OSC message(s)"
+            let noun = match kind {
+                LogKind::Trigger => "input(s)",
+                LogKind::MidiIn | LogKind::MidiOut => "MIDI message(s)",
+                _ => "OSC message(s)",
             };
             self.record(
                 kind,
@@ -388,6 +394,7 @@ impl Engine {
             outputs: outputs_fingerprint(self.outputs.iter().map(|(_, o)| o.state())),
             network_output_disabled: self.network_disabled(),
             timecode_output_disabled: self.timecode_disabled(),
+            midi_overrides: self.midi.overrides,
         }
     }
 
@@ -463,6 +470,7 @@ impl Engine {
             log_seq: self.config.show_log.seq(),
             network_output_disabled: self.network_disabled(),
             timecode_output_disabled: self.timecode_disabled(),
+            midi_overrides: self.midi.overrides,
             device,
             outputs: self.output_statuses(),
             cpu_seconds: (self.config.cpu_probe)(),

@@ -1,6 +1,6 @@
 {
   "type": "request",
-  "id": 65,
+  "id": 67,
   "request": {
     "type": "stage_test_card",
     "stage": "00000000-0000-0000-0000-000000000080",

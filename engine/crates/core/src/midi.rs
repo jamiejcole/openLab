@@ -136,7 +136,7 @@ impl MidiCommand {
 }
 
 /// One received voice message. A pitch bend's `data1` is its low 7 bits, `data2` its high.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VoiceMessage {
     pub command: MidiCommand,
     /// 1 to 16.
@@ -777,6 +777,50 @@ impl MidiControls {
         self.msc
             && (message.device_id == self.msc_device_id || message.device_id == MSC_ALL_CALL)
             && MSC_ANSWERED_FORMATS.contains(&message.format)
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Overrides
+
+/// The MIDI overrides (QLab 5 Override Controls, manual p. 162): each kind of MIDI input and
+/// output can be switched off on its own, for every open workspace; engine memory only, never
+/// saved. `true`: that kind is off.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MidiOverrides {
+    /// "Musical" voice messages received: cue triggers and workspace MIDI controls.
+    pub voice_input_disabled: bool,
+    /// MSC received.
+    pub msc_input_disabled: bool,
+    /// SysEx received (other than MSC): openLab does not act on it, so only the log notes it.
+    pub sysex_input_disabled: bool,
+    /// Voice messages MIDI cues send.
+    pub voice_output_disabled: bool,
+    /// MSC MIDI cues send.
+    pub msc_output_disabled: bool,
+    /// SysEx MIDI cues send.
+    pub sysex_output_disabled: bool,
+}
+
+impl MidiOverrides {
+    /// None of them on.
+    pub fn is_off(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// Whether a MIDI cue's `kind` of message is not sent.
+    pub fn output_disabled(&self, kind: MidiMessageType) -> bool {
+        match kind {
+            MidiMessageType::Voice => self.voice_output_disabled,
+            MidiMessageType::Msc => self.msc_output_disabled,
+            MidiMessageType::Sysex => self.sysex_output_disabled,
+        }
+    }
+
+    /// Whether any input kind is off (the workspace footer's red message).
+    pub fn any_input_disabled(&self) -> bool {
+        self.voice_input_disabled || self.msc_input_disabled || self.sysex_input_disabled
     }
 }
 

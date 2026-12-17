@@ -308,6 +308,7 @@ impl Ws {
             seq: 0,
             next_id: 0,
             document: openlab_core::protocol::DocumentState {
+                midi_capture: None,
                 path: None,
                 dirty: false,
                 can_undo: false,

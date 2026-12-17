@@ -1,0 +1,391 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The MIDI thread: lists the machine's MIDI devices, keeps every input open, and sends what MIDI
+//! cues send. Device calls never run on the control thread: it hands sends over a bounded queue
+//! and hears back through its inbox (device lists, received messages, failed sends). Received
+//! bytes are read on the device's own thread and wait in the inbox counted, so a flood of input
+//! is cut off, counted and reported instead of growing without bound.
+
+use std::collections::BTreeMap;
+#[cfg(feature = "test-support")]
+use std::sync::Weak;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
+
+
+use crossbeam_channel::{Receiver, RecvTimeoutError, Sender, TrySendError};
+use openlab_core::protocol::LogLevel;
+use openlab_core::{CueId, MidiEvent, parse_midi};
+
+use super::super::DocId;
+use super::super::inbox::{Inbox, OscLogTicket};
+
+/// Packets of received MIDI that may wait in the control thread's inbox; more are dropped and
+/// counted. At a few hundred a second from a fader bank, this is about a second of input.
+pub const MAX_MIDI_WAITING: usize = 512;
+/// Messages read from one packet; the rest of a packet holding more are dropped and counted.
+pub const MAX_EVENTS_PER_PACKET: usize = 64;
+/// Devices listed in each direction; a machine with more has the rest left out (and logged).
+pub const MAX_MIDI_DEVICES: usize = 64;
+/// Sends that may wait for the MIDI thread; more are refused (the cue warns).
+pub const MAX_SENDS_WAITING: usize = 1024;
+
+/// What the MIDI thread tells the control thread.
+#[derive(Debug)]
+pub enum MidiNews {
+    /// The device lists changed (and the first lists, once read).
+    Devices {
+        inputs: Vec<String>,
+        outputs: Vec<String>,
+    },
+    /// Messages read from one packet from `device`; `skipped` were left out of it. The ticket
+    /// bounds how many of these wait in the inbox.
+    Input {
+        device: Arc<str>,
+        events: Vec<MidiEvent>,
+        skipped: usize,
+        ticket: OscLogTicket,
+    },
+    /// A MIDI cue's message did not reach its device.
+    SendFailed {
+        doc: DocId,
+        cue: CueId,
+        device: String,
+        reason: String,
+    },
+    /// Something for the log: a device that cannot be opened, lists that cannot be read.
+    Note { level: LogLevel, message: String },
+}
+
+/// Where the system's MIDI calls are made: the real devices, or (tests) virtual ones.
+pub(crate) trait Backend: Send {
+    /// The input and output device names, in the system's order.
+    fn ports(&mut self) -> Result<(Vec<String>, Vec<String>), String>;
+    /// Opens every input named `name`; what it returns closes them when dropped.
+    fn open_input(&mut self, name: &str, sink: InputSink) -> Result<Box<dyn Send>, String>;
+    fn open_output(&mut self, name: &str) -> Result<Box<dyn OutputPort>, String>;
+    /// How often to read the lists; `None`: only when asked (a virtual backend asks itself).
+    fn poll_every(&self) -> Option<Duration>;
+}
+
+/// Asks the MIDI thread to read the lists again; does not keep the thread alive.
+#[cfg(feature = "test-support")]
+pub(crate) struct Rescanner(Weak<Sender<Job>>);
+
+#[cfg(feature = "test-support")]
+impl Rescanner {
+    pub(crate) fn rescan(&self) {
+        if let Some(jobs) = self.0.upgrade() {
+            let _ = jobs.try_send(Job::Rescan);
+        }
+    }
+}
+
+pub(crate) trait OutputPort: Send {
+    fn send(&mut self, bytes: &[u8]) -> Result<(), String>;
+}
+
+/// Where an input device's bytes go: read into messages on the device's thread and handed to
+/// the control thread, or dropped and counted when too many wait.
+#[derive(Clone)]
+pub struct InputSink {
+    device: Arc<str>,
+    inbox: Sender<Inbox>,
+    waiting: Arc<AtomicUsize>,
+    dropped: Arc<AtomicU64>,
+}
+
+impl InputSink {
+    /// One packet of bytes from the device.
+    pub fn receive(&self, bytes: &[u8]) {
+        let Some(ticket) = OscLogTicket::take(&self.waiting, MAX_MIDI_WAITING) else {
+            self.dropped.fetch_add(1, Ordering::Relaxed);
+            return;
+        };
+        let mut events = Vec::new();
+        let skipped = parse_midi(bytes, &mut events, MAX_EVENTS_PER_PACKET);
+        if events.is_empty() && skipped == 0 {
+            return;
+        }
+        let news = MidiNews::Input {
+            device: Arc::clone(&self.device),
+            events,
+            skipped,
+            ticket,
+        };
+        // The control loop gone: the engine is stopping, nothing to tell.
+        let _ = self.inbox.send(Inbox::Midi(news));
+    }
+}
+
+pub(crate) enum Job {
+    Send {
+        doc: DocId,
+        cue: CueId,
+        device: String,
+        bytes: Vec<u8>,
+    },
+    Rescan,
+}
+
+/// The control thread's handle on the MIDI thread. Dropping it ends the thread (after the job
+/// it is on); nothing waits for it.
+pub struct MidiIo {
+    jobs: Option<Arc<Sender<Job>>>,
+    dropped: Arc<AtomicU64>,
+    sends_waiting: Arc<AtomicUsize>,
+}
+
+impl MidiIo {
+    /// No MIDI at all (the offline renderer, tests that do not use it): every send is refused
+    /// and no device is ever listed.
+    pub fn off() -> Self {
+        Self {
+            jobs: None,
+            dropped: Arc::default(),
+            sends_waiting: Arc::default(),
+        }
+    }
+
+    /// Starts the MIDI thread on `backend`, made on that thread (a system MIDI client belongs to
+    /// the thread that made it). A thread that cannot start is logged and MIDI is off.
+    pub(crate) fn start(
+        backend: impl FnOnce() -> Result<Box<dyn Backend>, String> + Send + 'static,
+        inbox: Sender<Inbox>,
+    ) -> Self {
+        let (tx, rx) = crossbeam_channel::bounded(MAX_SENDS_WAITING);
+        let dropped = Arc::new(AtomicU64::new(0));
+        let sends_waiting = Arc::new(AtomicUsize::new(0));
+        let worker = Worker {
+            inbox: inbox.clone(),
+            waiting: Arc::new(AtomicUsize::new(0)),
+            dropped: Arc::clone(&dropped),
+            sends_waiting: Arc::clone(&sends_waiting),
+            inputs: BTreeMap::new(),
+            outputs: BTreeMap::new(),
+            listed: None,
+            unopened: BTreeMap::new(),
+            list_failed: false,
+        };
+        let started = std::thread::Builder::new()
+            .name("openlab-midi".into())
+            .spawn(move || match backend() {
+                Ok(backend) => worker.run(backend, &rx),
+                Err(e) => {
+                    let _ = worker.inbox.send(Inbox::Midi(MidiNews::Note {
+                        level: LogLevel::Warn,
+                        message: format!("MIDI is off: the system's MIDI did not start: {e}"),
+                    }));
+                }
+            });
+        if let Err(e) = started {
+            let _ = inbox.send(Inbox::Midi(MidiNews::Note {
+                level: LogLevel::Warn,
+                message: format!("MIDI is off: its thread did not start: {e}"),
+            }));
+            return Self::off();
+        }
+        Self {
+            jobs: Some(Arc::new(tx)),
+            dropped,
+            sends_waiting,
+        }
+    }
+
+    #[cfg(feature = "test-support")]
+    pub(crate) fn rescanner(&self) -> Option<Rescanner> {
+        self.jobs.as_ref().map(|jobs| Rescanner(Arc::downgrade(jobs)))
+    }
+
+    /// Hands `bytes` to the MIDI thread for `device`. Never blocks: a full queue or no MIDI
+    /// thread is an error to report.
+    pub fn send(
+        &self,
+        doc: DocId,
+        cue: CueId,
+        device: &str,
+        bytes: Vec<u8>,
+    ) -> Result<(), &'static str> {
+        let Some(jobs) = &self.jobs else {
+            return Err("MIDI is off on this machine");
+        };
+        self.sends_waiting.fetch_add(1, Ordering::AcqRel);
+        let job = Job::Send {
+            doc,
+            cue,
+            device: device.to_owned(),
+            bytes,
+        };
+        match jobs.try_send(job) {
+            Ok(()) => Ok(()),
+            Err(e) => {
+                self.sends_waiting.fetch_sub(1, Ordering::AcqRel);
+                Err(match e {
+                    TrySendError::Full(_) => "too many MIDI messages are waiting to be sent",
+                    TrySendError::Disconnected(_) => "the MIDI thread has stopped",
+                })
+            }
+        }
+    }
+
+    /// Asks the MIDI thread to read the device lists now.
+    pub fn rescan(&self) {
+        if let Some(jobs) = &self.jobs {
+            let _ = jobs.try_send(Job::Rescan);
+        }
+    }
+
+    /// Received packets dropped because too many waited, since start.
+    pub fn dropped(&self) -> u64 {
+        self.dropped.load(Ordering::Relaxed)
+    }
+
+    /// Sends handed over and not yet done (tests wait for 0).
+    pub fn busy(&self) -> usize {
+        self.sends_waiting.load(Ordering::Acquire)
+    }
+}
+
+struct Worker {
+    inbox: Sender<Inbox>,
+    waiting: Arc<AtomicUsize>,
+    dropped: Arc<AtomicU64>,
+    sends_waiting: Arc<AtomicUsize>,
+    inputs: BTreeMap<String, Box<dyn Send>>,
+    outputs: BTreeMap<String, Box<dyn OutputPort>>,
+    listed: Option<(Vec<String>, Vec<String>)>,
+    /// Inputs that could not be opened, and why: told once, tried again at each look.
+    unopened: BTreeMap<String, String>,
+    list_failed: bool,
+}
+
+impl Worker {
+    fn run(mut self, mut backend: Box<dyn Backend>, jobs: &Receiver<Job>) {
+        self.rescan(backend.as_mut());
+        let mut next = backend.poll_every().map(|d| Instant::now() + d);
+        loop {
+            let job = match next {
+                Some(at) => jobs.recv_timeout(at.saturating_duration_since(Instant::now())),
+                None => jobs.recv().map_err(|_| RecvTimeoutError::Disconnected),
+            };
+            match job {
+                Ok(Job::Send {
+                    doc,
+                    cue,
+                    device,
+                    bytes,
+                }) => {
+                    self.send(backend.as_mut(), doc, cue, device, &bytes);
+                    self.sends_waiting.fetch_sub(1, Ordering::AcqRel);
+                }
+                Ok(Job::Rescan) => self.rescan(backend.as_mut()),
+                Err(RecvTimeoutError::Timeout) => {}
+                Err(RecvTimeoutError::Disconnected) => return,
+            }
+            if let Some(at) = next
+                && Instant::now() >= at
+            {
+                self.rescan(backend.as_mut());
+                next = backend.poll_every().map(|d| Instant::now() + d);
+            }
+        }
+    }
+
+    fn note(&self, level: LogLevel, message: String) {
+        let _ = self
+            .inbox
+            .send(Inbox::Midi(MidiNews::Note { level, message }));
+    }
+
+    /// Reads the lists; tells the control thread when they changed; closes the inputs that went
+    /// and opens the ones that came. An output that went is closed, so it opens afresh when it
+    /// comes back.
+    fn rescan(&mut self, backend: &mut dyn Backend) {
+        let (mut inputs, mut outputs) = match backend.ports() {
+            Ok(lists) => {
+                self.list_failed = false;
+                lists
+            }
+            Err(e) => {
+                if !std::mem::replace(&mut self.list_failed, true) {
+                    self.note(
+                        LogLevel::Warn,
+                        format!("the MIDI devices cannot be listed: {e}"),
+                    );
+                }
+                return;
+            }
+        };
+        for list in [&mut inputs, &mut outputs] {
+            let mut seen = std::collections::BTreeSet::new();
+            list.retain(|name| seen.insert(name.clone()));
+            list.truncate(MAX_MIDI_DEVICES);
+        }
+        self.outputs.retain(|name, _| outputs.contains(name));
+        self.inputs.retain(|name, _| inputs.contains(name));
+        self.unopened.retain(|name, _| inputs.contains(name));
+        for name in &inputs {
+            if self.inputs.contains_key(name) {
+                continue;
+            }
+            let sink = InputSink {
+                device: Arc::from(name.as_str()),
+                inbox: self.inbox.clone(),
+                waiting: Arc::clone(&self.waiting),
+                dropped: Arc::clone(&self.dropped),
+            };
+            match backend.open_input(name, sink) {
+                Ok(port) => {
+                    self.unopened.remove(name);
+                    self.inputs.insert(name.clone(), port);
+                }
+                Err(e) => {
+                    if self.unopened.get(name) != Some(&e) {
+                        self.note(
+                            LogLevel::Warn,
+                            format!("MIDI input \"{name}\" cannot be opened: {e}"),
+                        );
+                        self.unopened.insert(name.clone(), e);
+                    }
+                }
+            }
+        }
+        let lists = (inputs, outputs);
+        if self.listed.as_ref() != Some(&lists) {
+            let (inputs, outputs) = lists.clone();
+            self.listed = Some(lists);
+            let _ = self
+                .inbox
+                .send(Inbox::Midi(MidiNews::Devices { inputs, outputs }));
+        }
+    }
+
+    fn send(
+        &mut self,
+        backend: &mut dyn Backend,
+        doc: DocId,
+        cue: CueId,
+        device: String,
+        bytes: &[u8],
+    ) {
+        let result = match self.outputs.get_mut(&device) {
+            Some(port) => port.send(bytes),
+            None => backend.open_output(&device).and_then(|mut port| {
+                let sent = port.send(bytes);
+                self.outputs.insert(device.clone(), port);
+                sent
+            }),
+        };
+        if let Err(reason) = result {
+            // Opened afresh next time: a port that failed may be stale.
+            self.outputs.remove(&device);
+            let _ = self.inbox.send(Inbox::Midi(MidiNews::SendFailed {
+                doc,
+                cue,
+                device,
+                reason,
+            }));
+        }
+    }
+}
