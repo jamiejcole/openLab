@@ -122,8 +122,8 @@ jobs:
         include: ${{ fromJSON(github.event_name == 'pull_request' && '[{"name":"macOS arm64","os":"macos-26"},{"name":"Windows x64","os":"windows-2025"}]' || '[{"name":"macOS arm64","os":"macos-26"},{"name":"macOS Intel","os":"macos-26-intel"},{"name":"Windows x64","os":"windows-2025"}]') }}
     runs-on: ${{ matrix.os }}
     # Backstop: a hung test fails the job instead of holding the runner for hours (arm64 also
-    # builds and runs the release suite).
-    timeout-minutes: 45
+    # builds and runs the release suite). More than its longest two step limits and the cache's together.
+    timeout-minutes: 90
     defaults:
       run:
         working-directory: engine
@@ -147,10 +147,11 @@ jobs:
       - run: ../scripts/rust-checks.sh fmt
       - run: ../scripts/rust-checks.sh clippy
       # Step limits fail a hung test well before the job's backstop (a hung video test once held
-      # the Intel job 33+ min). Green debug runs took at most 13 min (Intel) with the build; about
-      # twice that leaves room for a cold cache.
+      # the Intel job 33+ min). The same commit took 16 min on one Intel VM and 23 on another, and
+      # two slower ones were cut off at 25 with the video tests still passing one by one (December
+      # 2026); twice the slow time, so a slow VM is not a red run.
       - run: ../scripts/rust-checks.sh test
-        timeout-minutes: 25
+        timeout-minutes: 45
       # Release builds skip debug-only checks (the cue engine's full model check on every call,
       # debug_assert!s) and optimise differently, so the suite also runs as shipped. In this job
       # rather than a separate one: it reuses the job's checkout, toolchain and cache, and runs on
@@ -193,15 +194,15 @@ jobs:
         run: ../scripts/soak-rt-ci.sh
 
   # The video crate's tests, optimised, on a fresh hosted arm64 VM. On the VM that has just run the rest
-  # of the tests, every movie open waits 30 s and the suite runs past any limit; on a fresh one it takes
-  # about 4 minutes (dispatch run 44418588009, #751). Not on pull requests (they run the video tests in
+  # of the tests, every movie open waits 30 s and the suite runs past any limit; on a fresh one the build
+  # and the tests take 18-19 minutes (December 2026, #751). Not on pull requests (they run the video tests in
   # debug in `rust`), to spare a macOS runner per push (owner decision 2026-11-18).
   video-release:
     name: Video (release, macOS arm64)
     needs: changes
     if: github.event_name != 'pull_request' && needs.changes.outputs.engine == 'true'
     runs-on: macos-26
-    timeout-minutes: 30
+    timeout-minutes: 45
     defaults:
       run:
         working-directory: engine
@@ -211,7 +212,7 @@ jobs:
       # No rust-cache: its key carries the job id and only main's `rust` job saves, so nothing would be
       # restored here. A cold build takes about 5 minutes.
       - run: ../scripts/rust-checks.sh test-release-video
-        timeout-minutes: 20
+        timeout-minutes: 35
 
   cargo-deny:
     needs: changes
@@ -273,7 +274,8 @@ jobs:
     name: Sanitizers (${{ matrix.check }})
     if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-24.04
-    # TSan took ~20 min on an M-series Mac; a hung test must not hold a runner for the 6 h default.
+    # TSan takes 32-39 min here and ASan 18 (December 2026); Miri took 95-115 and was cut off on slow VMs until
+    # its slowest tests were left out (MIRI_SKIP in the Makefile). A hung test must not hold a runner for the 6 h default.
     timeout-minutes: 120
     strategy:
       fail-fast: false
@@ -315,9 +317,9 @@ jobs:
     # about 0.7 min; the app and engine build (about 5 min) is inside the test step. Job limit = setup + step
     # limits, with headroom, so the step is cancelled first: PR lint entry (shard `unit`, no test step) well
     # inside 35; bundle entry 0.7 + about 11 for the three bundle steps (50); nightly and on
-    # demand 0.7 + core flows 18 + tests 120 = 138.7, leaving 26 of the 165 for the bundle and rebuild
+    # demand 0.7 + core flows 25 + tests 150 = 175.7, leaving 34 of the 210 for the bundle and rebuild
     # (about 16 on the 2026-12-06 run).
-    timeout-minutes: ${{ matrix.shard == 'full' && 165 || (matrix.shard == 'unit' && 35 || 50) }}
+    timeout-minutes: ${{ matrix.shard == 'full' && 210 || (matrix.shard == 'unit' && 35 || 50) }}
     steps:
       - uses: actions/checkout@v7
       - name: Select Xcode
@@ -362,21 +364,21 @@ jobs:
       # and a retry passes (scripts/run-mac-tests.sh).
       # Nightly the core flows run first, so a broken everyday flow is named by its own step. The full suite
       # below runs after them even when they fail (the run stays red), and runs them again.
-      # Green runs took 7.5-11 min and one 11.7 (2026-12-01), so it has 18.
+      # Green runs took 7.5-13 min (December 2026), so it has 25.
       - run: make test-mac-core-flows
-        timeout-minutes: 18
+        timeout-minutes: 25
         if: matrix.shard == 'full'
       # A shard's step is about 5 min of building and 20-30 of tests on a slow runner (45 is a stop for a run
       # that stalls; 25 and then 35 cut off green runs with no test hung, owner decisions 2026-11-24, #808,
       # and 2026-12-01). The nightly full run took 50-52 min when green by 2026-11-29 and passed 55 with the
       # 0.1.0 tests; the 0.1.0 beta 3 tests (twice the Playhead and Video settings tests) and a runner 1.3 times
-      # slower than the one on 2026-12-06 (68 min whole) put it at about 100, so it has 120; the
+      # slower than the one on 2026-12-06 (68 min whole) put it at about 100 (85 on a green run of 2026-12-16), so it has 150; the
       # engine-free run is shorter. A hung run is cancelled here and the step below still uploads its
       # results. A hung test does not get that far: the wrapper ends the run (exit 76) and no second
       # process starts (scripts/run-mac-tests.sh). Exit 75 is a proven runner stall: when it is a run's only
       # failure, rerun-stall.yml re-runs the failed jobs once (first attempt only, scripts/ci-rerun-stall.sh);
       # a stall on the re-run stays red and is investigated. On main the `alert` job has already reported it.
-      - timeout-minutes: ${{ matrix.shard == 'full' && 120 || (matrix.shard == 'unit' && 30 || 45) }}
+      - timeout-minutes: ${{ matrix.shard == 'full' && 150 || (matrix.shard == 'unit' && 30 || 45) }}
         if: ${{ !cancelled() && matrix.target != '' }}
         run: make ${{ matrix.target }}
       # A hung or crashed test run leaves its result bundle (stacks, per-test logs) here; keep it a few days.
