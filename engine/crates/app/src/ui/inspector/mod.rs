@@ -32,10 +32,9 @@ pub enum Tab {
 /// The tabs a cue has, in order.
 pub fn tabs(cue: &Cue) -> Vec<Tab> {
     let mut tabs = vec![Tab::Basics, Tab::Triggers];
-    match cue.kind {
-        CueKind::Audio { .. } => tabs.extend([Tab::Io, Tab::TimeLoops]),
-        // Each other type's own tabs go here.
-        _ => {}
+    // Each other type's own tabs go here.
+    if let CueKind::Audio { .. } = cue.kind {
+        tabs.extend([Tab::Io, Tab::TimeLoops]);
     }
     tabs
 }

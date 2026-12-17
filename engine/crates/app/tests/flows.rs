@@ -15,7 +15,7 @@ mod common;
 use std::path::PathBuf;
 
 use common::{Look, Screen, cue_id, wav};
-use eframe::egui::{Event, Key, Modifiers, PointerButton, Role, pos2};
+use eframe::egui::{Event, Key, Modifiers, Role, pos2};
 use egui_kittest::kittest::Queryable;
 use openlab_app::cues::Field;
 use openlab_app::processes::{Processes as _, SystemProcesses, read_info};
@@ -175,23 +175,22 @@ fn go_and_panic_work_wherever_the_focus_is_but_a_space_typed_is_text() {
 fn a_choice_changed_back_before_the_engine_answers_stands_by() {
     let mut s = Screen::workspace();
     s.add_waits(&[30.0, 30.0]);
-    let (one, two) = (s.row("1 \u{b7} cue 1"), s.row("2 \u{b7} cue 2"));
-    s.click_at(one.center(), NONE);
+    s.click_at(s.row("1 \u{b7} cue 1").center(), NONE);
     s.settle();
-    // Faster than the engine answers.
-    for at in [two.center(), one.center()] {
+    // Both in one frame: no answer comes between.
+    for key in [Key::ArrowDown, Key::ArrowUp] {
         for pressed in [true, false] {
-            let events = &mut s.h.input_mut().events;
-            events.push(Event::PointerMoved(at));
-            events.push(Event::PointerButton {
-                pos: at,
-                button: PointerButton::Primary,
+            s.h.input_mut().events.push(Event::Key {
+                key,
+                physical_key: None,
                 pressed,
+                repeat: false,
                 modifiers: NONE,
             });
-            s.h.step();
         }
     }
+    s.frame();
+    assert_eq!(s.selected(), ["1 \u{b7} cue 1"]);
     s.key(NONE, Key::Space);
     assert_eq!(s.store().state(cue_id(1)).state, WireCueState::Running);
     assert_eq!(s.store().state(cue_id(2)).state, WireCueState::Idle);

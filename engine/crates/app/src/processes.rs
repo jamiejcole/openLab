@@ -60,10 +60,6 @@ pub struct EngineLaunch {
     pub ends_with_app: bool,
 }
 
-/// Names the engine program for development: `OPENLAB_ENGINE=/path/to/openlab-engine`. Read in
-/// debug builds only, so nothing in the environment can give a shipping app another engine.
-pub const ENGINE_ENV: &str = "OPENLAB_ENGINE";
-
 impl EngineLaunch {
     /// The shipping engine: the program beside this one, in the user's application folder.
     /// `None` when the system names neither.
@@ -72,13 +68,8 @@ impl EngineLaunch {
         let beside = std::env::current_exe()
             .ok()
             .and_then(|exe| exe.parent().map(|dir| dir.join(&name)));
-        let named = if cfg!(debug_assertions) {
-            std::env::var_os(ENGINE_ENV).map(PathBuf::from)
-        } else {
-            None
-        };
         Some(Self {
-            program: named.or(beside)?,
+            program: beside?,
             app_support: dirs::data_dir()?,
             arguments: Vec::new(),
             ends_with_app: false,

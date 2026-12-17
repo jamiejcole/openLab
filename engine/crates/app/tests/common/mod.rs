@@ -15,7 +15,7 @@ use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::{Arc, mpsc};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use eframe::egui::{self, Event, Key, Modifiers, OutputCommand, PointerButton, Pos2, Theme};
 use egui_kittest::Harness;
@@ -36,6 +36,10 @@ use openlab_core::{
 };
 
 pub const RATE: u64 = 48_000;
+
+/// One wait for a message, and how many may pass with none before a test has hung.
+const WAIT: Duration = Duration::from_millis(20);
+const WAITS: u32 = 1_500;
 
 /// The test-support engine beside the test's own build.
 pub fn engine_program() -> PathBuf {
@@ -67,7 +71,8 @@ pub struct Rig {
     pub client: Client,
     pub events: Vec<ClientEvent>,
     woken: mpsc::Receiver<()>,
-    origin: Instant,
+    /// Waits that passed with no message: the client's clock.
+    waited: u32,
 }
 
 impl Rig {
@@ -96,28 +101,28 @@ impl Rig {
             client: Client::new(session),
             events: Vec::new(),
             woken,
-            origin: Instant::now(),
+            waited: 0,
         }
     }
 
     pub fn pump(&mut self) {
-        self.client.pump(self.origin.elapsed().as_secs_f64());
+        self.client
+            .pump(f64::from(self.waited) * WAIT.as_secs_f64());
         self.events.extend(self.client.take_events());
     }
 
     /// Takes in messages until `done`.
     pub fn until(&mut self, what: &str, mut done: impl FnMut(&mut Self) -> bool) {
-        let start = Instant::now();
+        let end = self.waited + WAITS;
         loop {
             self.pump();
             if done(self) {
                 return;
             }
-            assert!(
-                start.elapsed() < Duration::from_secs(30),
-                "never came: {what}"
-            );
-            let _ = self.woken.recv_timeout(Duration::from_millis(20));
+            assert!(self.waited < end, "never came: {what}");
+            if self.woken.recv_timeout(WAIT).is_err() {
+                self.waited += 1;
+            }
         }
     }
 
@@ -290,7 +295,7 @@ impl Screen {
 
     /// Draws frames, taking in messages, until `done`.
     pub fn until(&mut self, what: &str, mut done: impl FnMut(&mut Self) -> bool) {
-        let start = Instant::now();
+        let mut waited = 0;
         loop {
             self.frame();
             if done(self) {
@@ -299,14 +304,13 @@ impl Screen {
                 self.frame();
                 return;
             }
-            assert!(
-                start.elapsed() < Duration::from_secs(30),
-                "never came: {what}"
-            );
+            assert!(waited < WAITS, "never came: {what}");
             // The document worker's answers are taken in only as device time is asked to move.
-            if self.woken.recv_timeout(Duration::from_millis(20)).is_err()
-                && self.h.state().client.is_connected()
-            {
+            if self.woken.recv_timeout(WAIT).is_ok() {
+                continue;
+            }
+            waited += 1;
+            if self.h.state().client.is_connected() {
                 let frames = 0;
                 self.h
                     .state_mut()

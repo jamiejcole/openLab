@@ -31,6 +31,9 @@ All dependencies must be GPLv3-compatible (`cargo deny` enforces licences). Ever
 | objc2-core-video | pixel buffers of movie frames (`crates/video`, macOS only) | Zlib OR Apache-2.0 OR MIT |
 | objc2-image-io | still images: the probe, test-support test stills (`crates/video`, macOS only) | Zlib OR Apache-2.0 OR MIT |
 | snap | Snappy unpacking of HAP movie frames (`crates/video` `hap.rs`, every platform: pure Rust, no dependencies of its own); the format packs frames with Snappy, so there is no std alternative | BSD-3-Clause |
+| eframe (with egui, egui-wgpu, winit and wgpu) | the Windows app's window, input and drawing (`crates/app`). Default features off: no bundled fonts (the system's are used), no OpenGL, no Linux window systems; accesskit, clipboard and wgpu on. wgpu and not OpenGL: DirectX 12 with its software adapter is on every Windows 10 machine, OpenGL drivers are not | MIT/Apache-2.0 (its clipboard-win and error-code: BSL-1.0) |
+| rfd | the system's open and save dialogs (`crates/app`); default features off | MIT |
+| egui_kittest (dev) | drives and draws the Windows app without a screen in its tests and pictures (`crates/app`) | MIT/Apache-2.0 |
 | cargo-fuzz's LLVM harness binding crate (named in `engine/fuzz/Cargo.toml`; fuzz crate only) | fuzz harness; not in shipped binaries | MIT/Apache-2.0 (the LLVM library: Apache-2.0 WITH LLVM-exception) |
 
 Video crates approved by the user (2026-11-13) and added with the code that uses them: objc2-av-foundation, objc2-core-media, objc2-core-video, objc2-image-io and snap (in the table above). Each is used with default features off and only the headers it needs; the stage host is the only crate that links them.

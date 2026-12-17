@@ -12,14 +12,18 @@
 mod common;
 
 use common::{cue, cue_id};
+use openlab_app::cues;
+use openlab_app::rows::Rows;
 use openlab_app::store::{Applied, Store};
+use openlab_app::ui::actions::Action;
+use openlab_app::ui::transport;
 use openlab_core::protocol::{
-    DocumentState, RuntimeChange, ServerMessage, Snapshot, WireCueState, WireGoIgnored,
-    WireProblem, WireWarning, decode_server,
+    DocumentState, RuntimeChange, ServerMessage, Snapshot, TransportAction, WireCueState,
+    WireGoIgnored, WireProblem, WireWarning, decode_server,
 };
 use openlab_core::{
-    Command, CueIndex, CueKind, CueListId, CueProperty, GroupMode, NetworkPatchId, PatchId,
-    Position, Workspace, WorkspaceId, model_changes,
+    Command, ContinueMode, CueIndex, CueKind, CueListId, CueProperty, GroupMode, NetworkPatchId,
+    PatchId, Position, Workspace, WorkspaceId, model_changes,
 };
 use uuid::Uuid;
 
@@ -218,4 +222,98 @@ fn run_states_problems_and_refusals_show_as_they_are() {
     held.clear_runtime();
     assert!(!held.is_playing());
     assert_eq!(held.state(c).state, WireCueState::Idle);
+}
+
+/// Five cues, the second a group of two: 1, 2 [3, 4], 5.
+fn small_show() -> (Store, Workspace, CueListId) {
+    let mut engine = workspace();
+    let mut held = store(&engine);
+    let list = engine.cue_lists[0].id;
+    let group = CueKind::Group {
+        mode: GroupMode::StartFirstAndEnter,
+        children: Vec::new(),
+    };
+    for command in [
+        add(list, None, 0, 1, CueKind::Wait { duration: 1.0 }),
+        add(list, None, 1, 2, group),
+        add(list, Some(2), 0, 3, CueKind::Wait { duration: 1.0 }),
+        add(list, Some(2), 1, 4, CueKind::Wait { duration: 1.0 }),
+        add(list, None, 2, 5, CueKind::Wait { duration: 1.0 }),
+    ] {
+        edit(&mut held, &mut engine, command);
+    }
+    (held, engine, list)
+}
+
+#[test]
+fn cues_move_together_and_never_into_themselves() {
+    let (mut held, mut engine, list) = small_show();
+    let order = |held: &Store| -> Vec<u128> {
+        let order = held.index().list_order(list);
+        order.into_iter().map(|id| id.0.as_u128()).collect()
+    };
+    let into = Position {
+        list,
+        parent: Some(cue_id(2)),
+        index: 0,
+    };
+    assert_eq!(cues::moves(&held, &[cue_id(2)], into.clone()), None);
+    let command = cues::moves(&held, &[cue_id(1), cue_id(5)], into).unwrap();
+    edit(&mut held, &mut engine, command);
+    assert_eq!(order(&held), [2, 1, 5, 3, 4]);
+    // One place up, the first stays and holds the one behind it.
+    assert_eq!(cues::nudge(&held, &[cue_id(1), cue_id(5)], false), None);
+    let command = cues::nudge(&held, &[cue_id(1), cue_id(5)], true).unwrap();
+    edit(&mut held, &mut engine, command);
+    assert_eq!(order(&held), [2, 3, 1, 5, 4]);
+
+    // Deleted with one of its own: once. The last of a group leaves the choice on the group.
+    let (_, next) = cues::delete(&held, &[cue_id(1), cue_id(5)]).unwrap();
+    assert_eq!(next, Some(cue_id(4)));
+    let all = [cue_id(3), cue_id(1), cue_id(5), cue_id(4)];
+    let (command, next) = cues::delete(&held, &all).unwrap();
+    assert_eq!(next, Some(cue_id(2)));
+    edit(&mut held, &mut engine, command);
+    let (command, next) = cues::delete(&held, &[cue_id(2)]).unwrap();
+    assert_eq!(next, None);
+    edit(&mut held, &mut engine, command);
+    assert_eq!(order(&held), []);
+}
+
+#[test]
+fn a_selected_groups_own_cues_are_not_panicked_twice_and_the_playhead_steps_by_sequence() {
+    let (mut held, mut engine, list) = small_show();
+    let chosen = [cue_id(2), cue_id(3), cue_id(5)];
+    assert_eq!(
+        transport::messages(&held, list, &chosen, Action::PanicSelected),
+        [
+            TransportAction::PanicCue { cue: cue_id(2) },
+            TransportAction::PanicCue { cue: cue_id(5) }
+        ]
+    );
+
+    // 1 goes on into the group, so the next sequence starts at 5.
+    let value = ContinueMode::AutoFollow;
+    let follow = cues::set(cue_id(1), CueProperty::ContinueMode { value });
+    edit(&mut held, &mut engine, follow);
+    let playhead = |cue| RuntimeChange::Playhead {
+        list,
+        cue: Some(cue_id(cue)),
+    };
+    runtime(&mut held, vec![playhead(1)]);
+    let by = |held: &Store, next| transport::playhead_by_sequence(held, list, next);
+    assert_eq!(by(&held, true), Some(cue_id(5)));
+    runtime(&mut held, vec![playhead(5)]);
+    assert_eq!(by(&held, true), None);
+    assert_eq!(by(&held, false), Some(cue_id(1)));
+
+    // By row it enters an open group, and passes a closed one.
+    let mut rows = Rows::default();
+    rows.update(&held, list);
+    runtime(&mut held, vec![playhead(2)]);
+    let down = |held: &Store, rows: &Rows| transport::playhead_by_row(held, list, rows, true);
+    assert_eq!(down(&held, &rows), Some(cue_id(3)));
+    rows.set_open(cue_id(2), false);
+    rows.update(&held, list);
+    assert_eq!(down(&held, &rows), Some(cue_id(5)));
 }

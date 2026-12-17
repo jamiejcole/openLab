@@ -284,7 +284,7 @@ fn others(ui: &mut Ui, view: &mut View<'_>, cue: &Cue) {
     ui.horizontal(|ui| {
         let mut on = now.enabled;
         let change = |change: &dyn Fn(&mut FadeAndStopOthers)| {
-            let mut value = now.clone();
+            let mut value = *now;
             change(&mut value);
             cues::set(cue.id, CueProperty::FadeAndStopOthers { value })
         };
@@ -320,7 +320,7 @@ fn others(ui: &mut Ui, view: &mut View<'_>, cue: &Cue) {
                 }
                 let value = FadeAndStopOthers {
                     duration: seconds(text)?,
-                    ..now.clone()
+                    ..*now
                 };
                 Ok(Some(cues::set(
                     cue.id,
@@ -338,7 +338,7 @@ fn duck(ui: &mut Ui, view: &mut View<'_>, cue: &Cue) {
     if ui.checkbox(&mut on, strings::DUCK_OTHERS).changed() {
         let value = DuckOthers {
             enabled: on,
-            ..now.clone()
+            ..*now
         };
         view.edit(cues::set(cue.id, CueProperty::DuckOthers { value }));
     }
@@ -368,7 +368,7 @@ fn duck(ui: &mut Ui, view: &mut View<'_>, cue: &Cue) {
                 #[allow(clippy::float_cmp)]
                 let same = db == now.db;
                 Ok((!same).then(|| {
-                    let value = DuckOthers { db, ..now.clone() };
+                    let value = DuckOthers { db, ..*now };
                     cues::set(cue.id, CueProperty::DuckOthers { value })
                 }))
             },
@@ -389,7 +389,7 @@ fn duck(ui: &mut Ui, view: &mut View<'_>, cue: &Cue) {
                 }
                 let value = DuckOthers {
                     duration: seconds(text)?,
-                    ..now.clone()
+                    ..*now
                 };
                 Ok(Some(cues::set(cue.id, CueProperty::DuckOthers { value })))
             },

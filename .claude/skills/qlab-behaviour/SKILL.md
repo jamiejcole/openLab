@@ -36,4 +36,5 @@ This skill is the only store of QLab decisions. Every user answer is here: **nev
 - `references/osc-workspaces.md`: OSC addressing and replies, several open workspaces, `/updates`, Network cues and patches, output override. Read for `osc` or Network-cue work.
 - `references/levels-patches.md`: level limits, global master, level boxes, patch changes and clearing, routing matrix, loop/trim floors, video stages and clock. Read for levels, patches, Audio-cue routing and video outputs.
 - `references/files-modes.md`: name limits, Show Mode saving, autosave and recovery, restore at launch, file references, missing/hung media, device unplug. Read for persistence, media and launch work.
+- `references/windows-app.md`: where the Windows app cannot or need not do as the Mac app does. Read for `engine/crates/app`.
 - `references/mac-ui.md`: keys and hotkeys, playhead/selection/typing focus policy, cue list columns, inspector and notes, Show Mode layout, window frames. Read for any `mac/` change.

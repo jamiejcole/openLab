@@ -16,6 +16,7 @@ use std::path::{Path, PathBuf};
 
 use common::{Look, Screen, wav};
 use eframe::egui::{Key, Modifiers, Theme};
+use openlab_app::processes::{Processes as _, SystemProcesses, read_info};
 
 fn main() {
     let folder = PathBuf::from(
@@ -43,7 +44,6 @@ fn scenes(folder: &Path, name: &str, size: [f32; 2], theme: Theme) {
         s.frame();
         let path = folder.join(format!("{name}-{scene}.png"));
         s.h.render().unwrap().save(&path).unwrap();
-        println!("{}", path.display());
     };
     shot(&mut s, "launcher");
     s.click("New Workspace");
@@ -85,4 +85,12 @@ fn scenes(folder: &Path, name: &str, size: [f32; 2], theme: Theme) {
     s.settle();
     s.click("Warnings");
     shot(&mut s, "warnings");
+    s.key(Modifiers::COMMAND, Key::W);
+    shot(&mut s, "question");
+    s.click("Cancel");
+    let launch = common::launch(s.dir.path());
+    let pid = read_info(&launch.info_path()).unwrap().pid;
+    SystemProcesses::new(launch).end(pid);
+    s.until("the alarm", |s| s.shows("The engine crashed"));
+    shot(&mut s, "alarm");
 }

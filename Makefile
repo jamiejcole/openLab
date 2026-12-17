@@ -22,7 +22,7 @@ FUZZ_TOOLCHAIN ?= nightly
 SAN_TOOLCHAIN ?= nightly-2026-10-15
 SAN_TARGET ?= $(shell rustc -vV | sed -n 's/^host: //p')
 
-.PHONY: ui-shots lint test test-rust test-mac test-mac-shard test-mac-unit test-mac-core-flows test-mac-ui-full test-mac-local-only mac verify-bundle test-bundle-rebuild dmg project fuzz sanitize sanitize-address sanitize-thread miri prepush hooks
+.PHONY: run-app app-shots ui-shots lint test test-rust test-mac test-mac-shard test-mac-unit test-mac-core-flows test-mac-ui-full test-mac-local-only mac verify-bundle test-bundle-rebuild dmg project fuzz sanitize sanitize-address sanitize-thread miri prepush hooks
 
 lint:
 	scripts/check-repo.sh
@@ -179,6 +179,15 @@ ui-shots:
 mac: project
 	$(XCODEBUILD) -configuration Release build ONLY_ACTIVE_ARCH=NO ARCHS="arm64 x86_64"
 	@echo "Built build/Build/Products/Release/openLab.app"
+
+# The Windows app (skill `windows-app`), here for developing it: on this machine's devices, or drawn to
+# PNGs in OUT with no screen, over the test engine.
+run-app:
+	cd engine && cargo build --locked -p openlab-engine && cargo run --locked -p openlab-app
+
+app-shots:
+	@test -n "$(OUT)" || { echo "usage: make app-shots OUT=<folder>"; exit 1; }
+	cd engine && cargo build --locked -p openlab-engine --features test-support && cargo run --locked -p openlab-app --example shots -- "$(abspath $(OUT))"
 
 verify-bundle:
 	mac/scripts/verify-bundle.sh build/Build/Products/Release/openLab.app
