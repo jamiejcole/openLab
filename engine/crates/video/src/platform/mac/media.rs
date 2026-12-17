@@ -107,7 +107,13 @@ fn still_frame(file: &str) -> Result<Frame, String> {
         if orientation(&source) == 1 {
             stored
         } else {
-            let side = CGImage::width(Some(&stored)).max(CGImage::height(Some(&stored)));
+            // Turning decodes the whole picture, so its stored size is checked first.
+            let (w, h) = (
+                CGImage::width(Some(&stored)),
+                CGImage::height(Some(&stored)),
+            );
+            picture_size(w, h)?;
+            let side = w.max(h);
             upright(&source, side).ok_or("the image cannot be decoded")?
         }
     };
@@ -453,6 +459,20 @@ mod tests {
 
     /// A still tagged on its side is probed with its sides changed over and drawn upright, a
     /// mirrored one drawn mirrored, an untagged one as stored; PNG, JPEG and TIFF alike.
+    #[cfg(feature = "test-support")]
+    #[test]
+    fn a_tagged_still_too_large_is_refused_before_it_is_turned() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("huge.png");
+        super::super::testmedia::make(&["huge-png-6".into(), path.to_str().unwrap().into()])
+            .unwrap();
+        let Err(refused) = still_frame(path.to_str().unwrap()) else {
+            panic!("a picture over the limit was decoded");
+        };
+        // The stored size, not the turned one: nothing was decoded to turn it.
+        assert!(refused.contains("16384 x 8192"), "{refused}");
+    }
+
     #[cfg(feature = "test-support")]
     #[test]
     fn a_tagged_still_is_probed_and_drawn_the_way_up_its_tag_says() {

@@ -467,7 +467,11 @@ fn pixel_buffer(bgra: &[u8]) -> Result<CFRetained<CVPixelBuffer>, String> {
 
 pub(super) fn still(kind: &str, path: &Path) -> Result<(), String> {
     if kind == "huge-png" {
-        return huge_png(path);
+        return huge_png(path, None);
+    }
+    // `huge-png-6`: the same, with orientation tag 6.
+    if kind == "huge-png-6" {
+        return huge_png(path, Some(6));
     }
     // `tagged-jpeg-6`: four bands left to right (400 x 100 as stored) with orientation tag 6.
     let tagged = kind.strip_prefix("tagged-").and_then(|r| {
@@ -525,8 +529,8 @@ pub(super) fn still(kind: &str, path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// A black one-bit grey PNG of 16384 x 8192 pixels.
-pub(super) fn huge_png(path: &Path) -> Result<(), String> {
+/// A black one-bit grey PNG of 16384 x 8192 pixels, with an orientation tag if one is given.
+pub(super) fn huge_png(path: &Path, tag: Option<i64>) -> Result<(), String> {
     const W: usize = 16384;
     const H: usize = 8192;
     let text = path.to_str().ok_or("path is not Unicode")?;
@@ -554,7 +558,16 @@ pub(super) fn huge_png(path: &Path) -> Result<(), String> {
         let destination =
             CGImageDestination::with_url(&url, &CFString::from_str("public.png"), 1, None)
                 .ok_or("no image destination")?;
-        destination.add_image(&image, None);
+        match tag {
+            Some(tag) => {
+                let tag = CFNumber::new_i64(tag);
+                let keys: [&CFString; 1] = [kCGImagePropertyOrientation];
+                let values: [&CFType; 1] = [&tag];
+                let properties = CFDictionary::from_slices(&keys, &values);
+                destination.add_image(&image, Some(properties.as_opaque()));
+            }
+            None => destination.add_image(&image, None),
+        }
         if !destination.finalize() {
             return Err("the image was not written".into());
         }
