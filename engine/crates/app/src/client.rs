@@ -109,6 +109,8 @@ pub struct Doc {
     pub store: Store,
     /// Things that went wrong or were done, for the window's footer, oldest first.
     pub notices: VecDeque<String>,
+    /// How many there have been: a window shows each as it comes.
+    pub notice_count: u64,
     pub(crate) id: DocId,
     pub(crate) conn: ConnId,
     /// The engine it was open in is gone and it is not open in the new one yet.
@@ -127,6 +129,7 @@ impl Doc {
         let text = text.into();
         applog::log(&text);
         self.notices.push_back(text);
+        self.notice_count += 1;
         if self.notices.len() > MAX_NOTICES {
             self.notices.pop_front();
         }
@@ -389,11 +392,11 @@ impl Client {
     }
 
     /// A refusal goes to the window's footer.
-    pub fn transport(&mut self, doc: DocKey, action: TransportAction) {
+    pub fn transport(&mut self, doc: DocKey, action: TransportAction) -> Call {
         self.ask_doc(doc, Report::Footer, |id| ClientMessage::Transport {
             id,
             action,
-        });
+        })
     }
 
     /// Per-cue actions carried out at one moment, so cues started together start on one sample.
@@ -727,6 +730,7 @@ impl Client {
                     key: DocKey(self.next_key),
                     store: Store::new(*snapshot),
                     notices: VecDeque::new(),
+                    notice_count: 0,
                     id,
                     conn,
                     detached: false,

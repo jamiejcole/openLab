@@ -2,10 +2,20 @@
 
 //! Every word the app shows, in one place. Our own words: names are like the macOS app's.
 
-use openlab_core::protocol::ErrorCode;
+use openlab_core::protocol::{
+    ErrorCode, WireBrokenReason, WireCueState, WireGoIgnored, WirePreviewIgnored, WireProblem,
+    WireResolution, WireWarning,
+};
+use openlab_core::{
+    ContinueMode, CueColor, CueId, OthersScope, RowSize, SecondTrigger, StepName, Weekday,
+};
 
 use crate::client::Failure;
+use crate::cues::Field;
+use crate::reattach::Reattached;
 use crate::supervisor::{Alarm, CannotStart};
+use crate::ui::actions::Action;
+use crate::ui::inspector::Tab;
 
 pub const APP_NAME: &str = "openLab";
 
@@ -14,6 +24,59 @@ pub const REATTACH_NO_AUTOSAVE: &str =
     "It was never saved and has no autosave, so there is nothing to reopen.";
 pub const REATTACH_NOT_OPENED: &str =
     "The engine did not open it. Try opening it again with File > Open.";
+
+// Cues
+pub const NEW_NETWORK_PATCH: &str = "Network 1";
+pub const NO_PATCH: &str =
+    "The workspace has no audio patch to play it on. Add one in Workspace Settings > Audio.";
+pub const NOT_MEDIA: &str = "openLab cannot play that. Drop audio, movie or picture files.";
+pub const NO_TARGET_KIND: &str = "This kind of cue has no target.";
+pub const SELF_TARGET: &str = "A cue cannot target itself.";
+pub const WRONG_TARGET: &str = "This cue cannot act on that kind of cue.";
+pub const UNKNOWN_TARGET: &str = "No cue has that number.";
+pub const NUMBER_TAKEN: &str = "Another cue has that number.";
+pub const BAD_TIME: &str = "Type a time as seconds, or as 1:30 or 1:02:03.5.";
+pub const DECIMAL_COMMA: &str = "Use a point for parts of a second, not a comma.";
+pub const FIXED_DURATION: &str = "The length of this cue comes from its file.";
+
+/// A cue type's name, from its wire name.
+pub fn kind(kind: &str) -> &'static str {
+    match kind {
+        "audio" => "Audio",
+        "video" => "Video",
+        "text" => "Text",
+        "timecode" => "Timecode",
+        "group" => "Group",
+        "memo" => "Memo",
+        "wait" => "Wait",
+        "fade" => "Fade",
+        "start" => "Start",
+        "stop" => "Stop",
+        "pause" => "Pause",
+        "load" => "Load",
+        "reset" => "Reset",
+        "devamp" => "Devamp",
+        "go_to" => "Go To",
+        "target" => "Target",
+        "arm" => "Arm",
+        "disarm" => "Disarm",
+        "network" => "Network",
+        _ => "Cue",
+    }
+}
+
+pub fn wait_name(length: &str) -> String {
+    format!("wait {length}")
+}
+
+/// The name an unnamed cue takes from the cue it acts on.
+pub fn name_after_target(kind: &str, stops: bool, target: &str) -> String {
+    if stops {
+        format!("fade and stop {target}")
+    } else {
+        format!("{} {target}", self::kind(kind).to_lowercase())
+    }
+}
 
 /// Why something did not work, as a sentence.
 pub fn failure(failure: &Failure) -> String {
@@ -86,4 +149,782 @@ pub fn alarm(alarm: &Alarm) -> (&'static str, String) {
             },
         ),
     }
+}
+
+// The cue list
+pub const NUMBER: &str = "Number";
+pub const NAME: &str = "Name";
+pub const TARGET: &str = "Target";
+pub const PRE_WAIT: &str = "Pre-Wait";
+pub const DURATION: &str = "Duration";
+pub const POST_WAIT: &str = "Post-Wait";
+pub const CONTINUE: &str = "Continue";
+pub const NO_TARGET: &str = "?";
+pub const SHOW_LEFT: &str = "Show the time left";
+pub const SHOW_GONE: &str = "Show the time gone";
+pub const LIST_EMPTY: &str = "No cues yet. Drop audio files here, or choose a cue type above.";
+pub const CUE_GONE: &str = "a deleted cue";
+pub const BROKEN_INSIDE: &str = "A cue in this group has a problem.";
+pub const EDIT_CUES: &str = "Set";
+
+/// A list row for a screen reader.
+pub fn row(title: &str, state: WireCueState, playhead: bool) -> String {
+    let mut out = title.to_owned();
+    if state != WireCueState::Idle {
+        out.push_str(", ");
+        out.push_str(self::state(state));
+    }
+    if playhead {
+        out.push_str(", standing by");
+    }
+    out
+}
+
+pub fn state(state: WireCueState) -> &'static str {
+    match state {
+        WireCueState::Idle => "not playing",
+        WireCueState::Loaded => "loaded",
+        WireCueState::PreWaiting => "in its pre-wait",
+        WireCueState::Running => "playing",
+        WireCueState::PostWaiting => "in its post-wait",
+        WireCueState::Paused => "paused",
+        WireCueState::Fading => "fading",
+        WireCueState::Stopping => "stopping",
+        WireCueState::Broken => "broken",
+    }
+}
+
+pub fn field(field: Field) -> &'static str {
+    match field {
+        Field::Number => NUMBER,
+        Field::Name => NAME,
+        Field::Target => TARGET,
+        Field::PreWait => PRE_WAIT,
+        Field::Duration => DURATION,
+        Field::PostWait => POST_WAIT,
+    }
+}
+
+pub fn continue_mode(mode: ContinueMode) -> &'static str {
+    match mode {
+        ContinueMode::DoNotContinue => "Do not continue",
+        ContinueMode::AutoContinue => "Auto-continue",
+        ContinueMode::AutoFollow => "Auto-follow",
+    }
+}
+
+pub fn colour(colour: CueColor) -> &'static str {
+    match colour {
+        CueColor::None => "No colour",
+        CueColor::Red => "Red",
+        CueColor::Orange => "Orange",
+        CueColor::Yellow => "Yellow",
+        CueColor::Green => "Green",
+        CueColor::Cyan => "Cyan",
+        CueColor::Blue => "Blue",
+        CueColor::Purple => "Purple",
+        CueColor::Magenta => "Magenta",
+        CueColor::DarkRed => "Dark red",
+        CueColor::Apricot => "Apricot",
+        CueColor::Olive => "Olive",
+        CueColor::DarkGreen => "Dark green",
+        CueColor::LightBlue => "Light blue",
+        CueColor::Navy => "Navy",
+        CueColor::Indigo => "Indigo",
+        CueColor::Lilac => "Lilac",
+        CueColor::Plum => "Plum",
+        CueColor::Raspberry => "Raspberry",
+        CueColor::Pink => "Pink",
+        CueColor::Grey => "Grey",
+    }
+}
+
+pub fn row_size(size: RowSize) -> &'static str {
+    match size {
+        RowSize::Small => "Small",
+        RowSize::Medium => "Medium",
+        RowSize::Large => "Large",
+    }
+}
+
+// Menus
+pub const MENU_FILE: &str = "File";
+pub const MENU_EDIT: &str = "Edit";
+pub const MENU_CUES: &str = "Cues";
+pub const MENU_TRANSPORT: &str = "Transport";
+pub const MENU_VIEW: &str = "View";
+pub const OPEN_RECENT: &str = "Open Recent";
+
+pub fn action(action: Action) -> &'static str {
+    match action {
+        Action::New => "New Workspace",
+        Action::Open => "Open...",
+        Action::OpenRecent(_) => OPEN_RECENT,
+        Action::ClearRecent => "Clear List",
+        Action::Recover => "Recover Autosaves...",
+        Action::Close => "Close Workspace",
+        Action::CloseAll => "Close All",
+        Action::Save => "Save",
+        Action::SaveAs => "Save As...",
+        Action::Settings => "Workspace Settings...",
+        Action::Quit => "Exit",
+        Action::Undo => "Undo",
+        Action::Redo => "Redo",
+        Action::Cut => "Cut",
+        Action::Copy => "Copy",
+        Action::Paste => "Paste",
+        Action::Delete => "Delete",
+        Action::SelectAll => "Select All",
+        Action::Add(kind) => self::kind(kind),
+        Action::Go => "GO",
+        Action::PauseAll => "Pause All",
+        Action::ResumeAll => "Resume All",
+        Action::ResetAll => "Reset All",
+        Action::StopAll => "Stop All",
+        Action::Panic => "Panic",
+        Action::StartSelected => "Start Selected",
+        Action::PauseResumeSelected => "Pause or Resume Selected",
+        Action::StopSelected => "Stop Selected",
+        Action::PanicSelected => "Panic Selected",
+        Action::LoadSelected => "Load Selected",
+        Action::ResetSelected => "Reset Selected",
+        Action::PreviewSelected => "Preview Selected",
+        Action::LoadToTime => "Load to Time...",
+        Action::Renumber => "Renumber Selected...",
+        Action::DeleteNumbers => "Remove Numbers of Selected",
+        Action::JumpToTargets => "Go to Target",
+        Action::ToggleInspector => "Inspector",
+        Action::ToggleToolbar => "Cue Types",
+        Action::ToggleSidebar => "Lists and Active Cues",
+        Action::ShowLists => "Cue Lists",
+        Action::ShowActive => "Active Cues",
+        Action::Warnings => "Warnings",
+        Action::Log => "Log",
+        Action::SelectCue => "Select Cue...",
+        Action::SelectNext => "Select Next",
+        Action::SelectPrevious => "Select Previous",
+        Action::PlayheadNext => "Playhead Down",
+        Action::PlayheadPrevious => "Playhead Up",
+        Action::MoveUp => "Move Up",
+        Action::MoveDown => "Move Down",
+        Action::NextTab => "Next Inspector Tab",
+        Action::PreviousTab => "Previous Inspector Tab",
+        Action::EditMode => "Edit Mode",
+        Action::ShowMode => "Show Mode",
+        Action::OpenGroups => "Open All Groups",
+        Action::CloseGroups => "Close All Groups",
+        Action::Edit(field) => self::field(field),
+        Action::EditNotes => NOTES,
+        Action::CycleContinue => CONTINUE,
+        Action::ToggleFlag => FLAGGED,
+        Action::CycleTargetType => TARGET,
+    }
+}
+
+/// Undo or Redo with what it would take back.
+pub fn undo(action: Action, step: Option<StepName>) -> String {
+    let name = self::action(action);
+    match step.and_then(|s| serde_json::to_value(s).ok()) {
+        Some(serde_json::Value::String(step)) => format!("{name} {}", step.replace('_', " ")),
+        _ => name.to_owned(),
+    }
+}
+
+pub fn chord(ctrl: bool, alt: bool, shift: bool, key: &str) -> String {
+    let mut out = String::new();
+    for (on, name) in [(ctrl, "Ctrl+"), (alt, "Alt+"), (shift, "Shift+")] {
+        if on {
+            out.push_str(name);
+        }
+    }
+    out.push_str(key);
+    out
+}
+
+/// A hotkey as the inspector shows it.
+pub fn hotkey(hotkey: &openlab_core::Hotkey) -> String {
+    let m = hotkey.modifiers;
+    let mut key = hotkey.key.clone();
+    if let Some(first) = key.get_mut(0..1) {
+        first.make_ascii_uppercase();
+    }
+    let mac = if m.control { "Control+" } else { "" };
+    format!("{mac}{}", chord(m.command, m.alt, m.shift, &key))
+}
+
+// The window
+pub const NOTHING_STANDING_BY: &str = "Nothing standing by";
+pub const MODE_EDIT: &str = "Edit";
+pub const MODE_SHOW: &str = "Show";
+pub const OUTPUT_LEVEL: &str = "Output level";
+pub const SKIPPED_GO: &str = "Too soon after the last GO";
+
+pub fn window_title(name: &str, list: &str, dirty: bool, show: bool) -> String {
+    let mark = if dirty { "*" } else { "" };
+    let mode = if show { " (Show Mode)" } else { "" };
+    format!("{mark}{name} - {list}{mode} - {APP_NAME}")
+}
+
+pub fn cue_count(cues: usize, lists: usize) -> String {
+    let cue = if cues == 1 { "cue" } else { "cues" };
+    let list = if lists == 1 { "list" } else { "lists" };
+    format!("{cues} {cue} in {lists} {list}")
+}
+
+pub fn left_out(count: usize) -> String {
+    if count == 1 {
+        "1 file was left out: openLab cannot play it.".to_owned()
+    } else {
+        format!("{count} files were left out: openLab cannot play them.")
+    }
+}
+
+pub const NO_TARGET_TYPE: &str =
+    "Only Fade and Reset cues can act on a patch, and only where the workspace has one.";
+pub const SAVED: &str = "Saved.";
+pub const NOTHING_TO_PASTE: &str = "The clipboard holds no cues.";
+pub const NO_SUCH_CUE: &str = "No cue has that number or name.";
+
+pub fn copied(copied: u64, failed: u64) -> String {
+    let files = |n: u64| {
+        if n == 1 {
+            "1 file".to_owned()
+        } else {
+            format!("{n} files")
+        }
+    };
+    if failed > 0 {
+        format!(
+            "{} could not be copied into the show folder; the cues use them where they are.",
+            files(failed)
+        )
+    } else {
+        format!("{} copied into the show folder.", files(copied))
+    }
+}
+
+// The sidebar
+pub const NEW_LIST: &str = "New List";
+pub const RENAME: &str = "Rename...";
+pub const DELETE_LIST: &str = "Delete List...";
+pub const NO_ACTIVE: &str = "No cue is playing.";
+pub const PAUSE: &str = "Pause";
+pub const RESUME: &str = "Resume";
+pub const PANIC_CUE: &str = "Fade out and stop";
+
+pub fn list_name(number: usize) -> String {
+    format!("Cue List {number}")
+}
+
+pub fn active_tab(count: usize) -> String {
+    if count == 0 {
+        "Active Cues".to_owned()
+    } else {
+        format!("Active Cues ({count})")
+    }
+}
+
+pub fn elapsed(elapsed: &str, remaining: Option<&str>) -> String {
+    match remaining {
+        Some(left) => format!("{elapsed} gone, {left} left"),
+        None => format!("{elapsed} gone"),
+    }
+}
+
+// The inspector
+pub const INSPECT_NONE: &str = "Select a cue to see its settings.";
+pub const INSPECT_MANY: &str = "Select one cue to see its settings.";
+pub const NOTES: &str = "Notes";
+pub const COLOUR: &str = "Colour";
+pub const SECOND_COLOUR: &str = "Colour once played";
+pub const FLAGGED: &str = "Flagged";
+pub const AUTO_LOAD: &str = "Load with the cue before";
+pub const ARMED: &str = "Armed";
+pub const SKIP_DISARMED: &str = "Pass over when disarmed";
+pub const FILE: &str = "File";
+pub const NO_FILE: &str = "No file";
+pub const CHOOSE: &str = "Choose...";
+pub const CLEAR_FILE: &str = "Remove the file";
+pub const SHOW_TARGET: &str = "Show this cue in the list";
+pub const FORMAT: &str = "Format";
+pub const OUTPUT_PATCH: &str = "Output patch";
+pub const PATCH_GONE: &str = "(deleted)";
+pub const START_TIME: &str = "Start time";
+pub const END_TIME: &str = "End time";
+pub const PLAY_TIMES: &str = "Play";
+pub const PLAY_ENDLESS: &str = "Loop until stopped";
+pub const SLICES: &str = "Slices";
+pub const BAD_COUNT: &str = "Type a whole number of 1 or more.";
+pub const BAD_LEVEL: &str = "Type a level in dB.";
+pub const BAD_CLOCK: &str = "Type a time of day, as 19:30 or 19:30:00.";
+pub const HOTKEY: &str = "Hotkey";
+pub const HOTKEY_ON: &str = "Hotkey on";
+pub const HOTKEY_SET: &str = "Set hotkey";
+pub const HOTKEY_CLEAR: &str = "Remove the hotkey";
+pub const HOTKEY_PRESS: &str = "Press a key";
+pub const HOTKEY_NONE: &str = "Click to set";
+pub const HOTKEY_RESERVED: &str = "Esc and the arrow keys cannot be hotkeys.";
+pub const HOTKEY_WORKSPACE: &str = "That key already has a use in this workspace.";
+pub const HOTKEY_MENU: &str = "That key belongs to a menu command.";
+pub const HOTKEY_UNUSABLE: &str = "That key cannot be a hotkey.";
+pub const HOTKEY_TAKEN: &str = "Another cue already has that hotkey.";
+pub const CLOCK: &str = "Time of day";
+pub const CLOCK_ON: &str = "Time of day on";
+pub const CLOCK_24: &str = "24-hour";
+pub const CLOCK_AM: &str = "am";
+pub const CLOCK_PM: &str = "pm";
+pub const WHEN_STARTS: &str = "When this cue starts:";
+pub const FADE_OTHERS: &str = "Fade out and stop";
+pub const OVER: &str = "over";
+pub const FADE_OTHERS_TIME: &str = "Time to fade others out";
+pub const DUCK_OTHERS: &str = "Change the level of the list's other audio cues while it runs";
+pub const DUCK_BY: &str = "by";
+pub const DUCK_LEVEL: &str = "Change in dB";
+pub const DUCK_TIME: &str = "Time to change it";
+pub const SECOND: &str = "Triggered again while playing:";
+pub const SECOND_ON_RELEASE: &str = "Letting go of the key counts as triggered again";
+
+pub fn tab(tab: Tab) -> &'static str {
+    match tab {
+        Tab::Basics => "Basics",
+        Tab::Triggers => "Triggers",
+        Tab::Io => "I/O",
+        Tab::TimeLoops => "Time & Loops",
+    }
+}
+
+pub fn others(scope: OthersScope) -> &'static str {
+    match scope {
+        OthersScope::Peers => "its peers",
+        OthersScope::List => "its list",
+        OthersScope::All => "every list",
+    }
+}
+
+pub fn second_trigger(second: SecondTrigger) -> &'static str {
+    match second {
+        SecondTrigger::Nothing => "Do nothing",
+        SecondTrigger::Panic => "Fade out and stop",
+        SecondTrigger::Stop => "Stop",
+        SecondTrigger::HardStop => "Stop at once",
+        SecondTrigger::HardStopAndRestart => "Start again from the top",
+        SecondTrigger::Devamp => "Leave the loop (devamp)",
+        SecondTrigger::PlayNext => "Play the next in the playlist",
+        SecondTrigger::PlayPrevious => "Play the previous in the playlist",
+    }
+}
+
+pub fn weekday(day: Weekday) -> &'static str {
+    match day {
+        Weekday::Sunday => "Sun",
+        Weekday::Monday => "Mon",
+        Weekday::Tuesday => "Tue",
+        Weekday::Wednesday => "Wed",
+        Weekday::Thursday => "Thu",
+        Weekday::Friday => "Fri",
+        Weekday::Saturday => "Sat",
+    }
+}
+
+pub fn sound_format(codec: &str, channels: u16, sample_rate: u32) -> String {
+    let codec = match codec {
+        "mp4a" => "AAC",
+        "alac" => "Apple Lossless",
+        "lpcm" | "sowt" | "twos" => "PCM",
+        other => other,
+    };
+    let channel = if channels == 1 { "channel" } else { "channels" };
+    let khz = f64::from(sample_rate) / 1000.0;
+    format!("{codec}, {channels} {channel}, {khz} kHz")
+}
+
+pub fn patch_outputs(count: usize) -> String {
+    if count == 1 {
+        "1 output".to_owned()
+    } else {
+        format!("{count} outputs")
+    }
+}
+
+pub fn slices(count: usize) -> String {
+    let n = count + 1;
+    format!("{n} slices: the play count is the last one's")
+}
+
+// The launcher
+pub const LAUNCH_NEW: &str = "New Workspace";
+pub const LAUNCH_OPEN: &str = "Open Workspace...";
+pub const RECENT: &str = "Recent";
+pub const NO_RECENT: &str = "Workspaces you open or save are listed here.";
+pub const STARTING: &str = "Starting the engine...";
+pub const OPENING: &str = "Opening...";
+
+// Files
+pub const FILES_WORKSPACE: &str = "openLab workspace";
+pub const FILES_AUDIO: &str = "Audio";
+pub const FILES_VIDEO: &str = "Movies and pictures";
+pub const FILES_ALL: &str = "All files";
+pub const ALREADY_RUNNING: &str = "openLab is already running but is not answering. Look for its window, or end it in Task Manager, then try again.";
+pub const NO_FONT: &str =
+    "openLab found no font to draw its window with. Restore the Windows font Segoe UI.";
+pub const NOT_A_PATH: &str = "That file's name cannot be used.";
+
+// Questions
+pub const OK: &str = "OK";
+pub const CANCEL: &str = "Cancel";
+pub const SAVE: &str = "Save";
+pub const DONT_SAVE: &str = "Don't Save";
+pub const DISMISS: &str = "Dismiss";
+pub const PLAYING_TITLE: &str = "Cues are playing";
+pub const QUIT_PLAYING: &str = "Closing openLab stops them.";
+pub const CLOSE_PLAYING: &str = "Closing the workspace stops them.";
+pub const STOP_AND_CLOSE: &str = "Stop and Close";
+pub const UNSAVED_TEXT: &str = "Your changes are lost if you don't save them.";
+pub const RECOVERY_TITLE: &str = "Open the autosave?";
+pub const RECOVERY_RESTORE: &str = "Open the Autosave";
+pub const RECOVERY_IGNORE: &str = "Open as Last Saved";
+pub const RECOVER_TITLE: &str = "Autosaved workspaces";
+pub const RECOVER_TEXT: &str =
+    "These were autosaved but not saved to a file. File > Recover Autosaves shows them again.";
+pub const RECOVER_NONE: &str = "There are no autosaves to recover.";
+pub const RECOVER_OPEN: &str = "Open";
+pub const RECOVER_DELETE: &str = "Delete";
+pub const RECOVER_DELETE_SURE: &str = "Delete for good?";
+pub const UNTITLED: &str = "Untitled workspace";
+pub const NOT_OPENED: &str = "The workspace was not opened";
+pub const NOT_SAVED: &str = "The workspace was not saved";
+pub const NOT_CLOSED: &str = "The workspace was not closed";
+pub const RENUMBER_TITLE: &str = "Renumber the selected cues";
+pub const RENUMBER_START: &str = "First number";
+pub const RENUMBER_STEP: &str = "Step";
+pub const RENUMBER_BAD: &str = "The first number is 0 or more, the step above 0.";
+pub const LOAD_TITLE: &str = "Load the selected cue to a time";
+pub const LOAD_TIME: &str = "Time from its start";
+pub const SELECT_TITLE: &str = "Select a cue";
+pub const SELECT_PROMPT: &str = "Number or name";
+pub const RENAME_TITLE: &str = "Rename the cue list";
+pub const LIST_NAME: &str = "List name";
+pub const LAST_LIST: &str = "A workspace keeps at least one cue list.";
+
+pub fn unsaved_title(name: &str) -> String {
+    format!("Save the changes to \u{201c}{name}\u{201d}?")
+}
+
+pub fn recovery_text(name: &str) -> String {
+    format!(
+        "\u{201c}{name}\u{201d} has an autosave newer than the saved file: edits that were never saved."
+    )
+}
+
+pub fn delete_list_title(name: &str) -> String {
+    format!("Delete \u{201c}{name}\u{201d}?")
+}
+
+pub fn delete_list_text(cues: usize) -> String {
+    match cues {
+        0 => "It has no cues.".to_owned(),
+        1 => "Its cue is deleted with it.".to_owned(),
+        n => format!("Its {n} cues are deleted with it."),
+    }
+}
+
+/// How long ago something was saved.
+pub fn ago(now_ms: i64, then_ms: i64) -> String {
+    let minutes = now_ms.saturating_sub(then_ms).max(0) / 60_000;
+    let (n, unit) = match minutes {
+        0 => return "just now".to_owned(),
+        m if m < 60 => (m, "minute"),
+        m if m < 48 * 60 => (m / 60, "hour"),
+        m => (m / (24 * 60), "day"),
+    };
+    let s = if n == 1 { "" } else { "s" };
+    format!("{n} {unit}{s} ago")
+}
+
+// The alarm
+pub const RESTARTED: &str = "The engine was restarted";
+pub const RESTARTED_TEXT: &str = "A new engine is running and your workspaces are open again. The cues that were playing have stopped. Check the cue list before the next GO.";
+
+pub fn reattached(found: &Reattached) -> String {
+    let mut out = RESTARTED_TEXT.to_owned();
+    for name in &found.restored {
+        out.push_str(&format!(
+            "\n\u{201c}{name}\u{201d} was opened from its autosave: edits after it are lost."
+        ));
+    }
+    for name in &found.edits_lost {
+        out.push_str(&format!(
+            "\n\u{201c}{name}\u{201d} was opened from its file: its unsaved edits are lost. File > Recover Autosaves may have an earlier copy."
+        ));
+    }
+    for (name, why) in &found.failed {
+        out.push_str(&format!(
+            "\n\u{201c}{name}\u{201d} could not be opened. {why}"
+        ));
+    }
+    out
+}
+
+// Warnings
+pub const WARNINGS_NONE: &str = "Nothing is wrong.";
+pub const WARNINGS_CUES: &str = "Cues with a problem";
+pub const WARNINGS_WORKSPACE: &str = "Workspace and computer";
+pub const WARNINGS_RUNNING: &str = "While running";
+pub const CLEAR: &str = "Clear";
+pub const LOG_EMPTY: &str = "Nothing has been logged yet.";
+pub const LOG_ERRORS: &str = "Only problems";
+
+/// Why a cue broke while it played, or was made silent while paused.
+pub fn reason(reason: WireBrokenReason, state: WireCueState) -> &'static str {
+    match reason {
+        WireBrokenReason::VoiceRejected => {
+            "openLab could not start its sound. Try the cue again; if it keeps failing, check the output device."
+        }
+        WireBrokenReason::StreamFailed => {
+            "The sound stopped because its file could not be read. Check that the drive is connected, then GO again."
+        }
+        WireBrokenReason::DeviceLost if state == WireCueState::Paused => {
+            "Its audio device was unplugged while it was paused, so it cannot go on from there. With the device connected, GO plays it from the beginning."
+        }
+        WireBrokenReason::DeviceLost => {
+            "Its audio device was unplugged while it played. With the device connected, GO plays it again."
+        }
+        WireBrokenReason::DecodeFailed => {
+            "The picture stopped because its file could not be read. Try a different copy of the file."
+        }
+    }
+}
+
+/// What is wrong with a cue and what to do. `name`: a cue, as the operator knows it.
+pub fn problem(problem: &WireProblem, name: &dyn Fn(CueId) -> String) -> String {
+    let words = match problem {
+        WireProblem::NoTarget => "No target is set. Choose one on the Basics tab.",
+        WireProblem::TargetMissing { .. } => {
+            "Its target was deleted. Choose another on the Basics tab."
+        }
+        WireProblem::TargetSelf => "It targets itself. Choose another cue on the Basics tab.",
+        WireProblem::TargetWrongKind { target } => {
+            return format!(
+                "It cannot act on {}. Choose another target on the Basics tab.",
+                name(*target)
+            );
+        }
+        WireProblem::NothingToFade => "It fades nothing. Tick a level or a picture setting.",
+        WireProblem::PathTooShort => "Its path has fewer than two points.",
+        WireProblem::NoMedia => "No file is chosen. Choose one on the Basics tab.",
+        WireProblem::MediaMissing { media } => {
+            return format!(
+                "The file \u{201c}{}\u{201d} cannot be found. Put it back, or choose it again on the Basics tab.",
+                file_name(media.as_str())
+            );
+        }
+        WireProblem::MediaUnsupported { media, .. } => {
+            return format!(
+                "openLab cannot play \u{201c}{}\u{201d}. Choose another file, or convert it first.",
+                file_name(media.as_str())
+            );
+        }
+        WireProblem::PatchMissing { .. } => "Its audio patch was deleted. Choose another.",
+        WireProblem::DeviceUnavailable { resolution, .. } => return device(resolution),
+        WireProblem::NetworkPatchMissing { .. } => {
+            "It has no network destination. Choose one for it."
+        }
+        WireProblem::NetworkHostInvalid { .. } => {
+            "The address of its network destination cannot be used. Correct it in Workspace Settings > Network."
+        }
+        WireProblem::NetworkMessageInvalid { .. } => {
+            "Its message cannot be sent as written. Check the address and the values."
+        }
+        WireProblem::SlicesUnplayable { .. } => {
+            "Its slices cannot be played with this file. Check them on the Time & Loops tab."
+        }
+        WireProblem::NothingPlays => {
+            "Every slice is skipped, so nothing plays. Give a slice a play count of 1 or more."
+        }
+        WireProblem::StartedBroken => {
+            "It was started while broken and has been put right since. It plays normally next time."
+        }
+        WireProblem::MissingFont { font } => {
+            return format!("Its font, {font}, is not installed on this computer.");
+        }
+        WireProblem::InvalidSize => {
+            "The picture its text makes is too large. Make the font smaller."
+        }
+        WireProblem::NoStage => "No stage is chosen. Choose one on the I/O tab.",
+        WireProblem::StageMissing { .. } => "Its stage was deleted. Choose another.",
+        WireProblem::NoPatch => "Its file has sound but no output patch is chosen.",
+        WireProblem::NoChannel => "No output channel is chosen.",
+        WireProblem::ChannelMissing { channel, .. } => {
+            return format!("Its patch has no output {channel}. Choose another.");
+        }
+        WireProblem::NoNewTarget => "No new target is set.",
+        WireProblem::NewTargetMissing { .. } => "Its new target was deleted. Choose another.",
+        WireProblem::NewTargetWrongKind { target } => {
+            return format!("Its target cannot act on {}.", name(*target));
+        }
+        WireProblem::NewTargetUnnumbered { target } => {
+            return format!(
+                "Its new target, {}, has no number. Give it one.",
+                name(*target)
+            );
+        }
+    };
+    words.to_owned()
+}
+
+fn file_name(path: &str) -> &str {
+    path.rsplit(['/', '\\']).next().unwrap_or(path)
+}
+
+fn device(resolution: &WireResolution) -> String {
+    match resolution {
+        WireResolution::Mapped { device, .. } => format!(
+            "Its patch is still being set up on \u{201c}{device}\u{201d}. If this stays, check Workspace Settings > Audio."
+        ),
+        WireResolution::Unmapped => {
+            "Its patch has no audio device. Choose one in Workspace Settings > Audio.".to_owned()
+        }
+        WireResolution::DeviceMissing { device, .. } => format!(
+            "\u{201c}{device}\u{201d} is not connected. Connect it, or choose another device in Workspace Settings > Audio."
+        ),
+        WireResolution::ChannelsMissing {
+            device,
+            needed,
+            available,
+        } => format!(
+            "\u{201c}{device}\u{201d} has {available} outputs and its patch needs {needed}. Choose another device in Workspace Settings > Audio."
+        ),
+        WireResolution::OutputCountMismatch { mapped, outputs } => format!(
+            "Its patch has {outputs} outputs but its device setting covers {mapped}. Choose the device again in Workspace Settings > Audio."
+        ),
+    }
+}
+
+/// A warning and the cue it is about. `name`: a cue, as the operator knows it.
+pub fn warning(warning: &WireWarning, name: &dyn Fn(CueId) -> String) -> (String, Option<CueId>) {
+    let (cue, words) = match warning {
+        WireWarning::UnknownList { .. } => {
+            return (
+                "A message named a cue list that is not in this workspace.".to_owned(),
+                None,
+            );
+        }
+        WireWarning::UnknownCue { .. } => {
+            return (
+                "A message named a cue that is not in this workspace.".to_owned(),
+                None,
+            );
+        }
+        WireWarning::NumberNotFound { number, .. } => {
+            return (format!("No cue in the list is numbered {number}."), None);
+        }
+        WireWarning::GoIgnored { reason, .. } => {
+            let words = match reason {
+                WireGoIgnored::DoubleGo => "A GO was ignored: too soon after the last one.",
+                WireGoIgnored::NoCue => "A GO was ignored: no cue was standing by.",
+                WireGoIgnored::UnknownList => {
+                    "A GO was ignored: its list is not in this workspace."
+                }
+                WireGoIgnored::ChainLimit => "A GO was ignored: its chain of cues was too long.",
+            };
+            return (words.to_owned(), None);
+        }
+        WireWarning::NotInList { cue, .. } => {
+            (cue, "It is not in that cue list, so it was not started.")
+        }
+        WireWarning::CueBroken { cue, .. } => (cue, "It has a problem, so it was not started."),
+        WireWarning::TriggerIgnored { cue, state } => {
+            return (
+                format!(
+                    "A trigger did nothing: it was already {}.",
+                    self::state(*state)
+                ),
+                Some(*cue),
+            );
+        }
+        WireWarning::LoadIgnored { cue, .. } => (cue, "It could not be loaded."),
+        WireWarning::LateStart { cue, late_ms } => {
+            return (format!("It started {late_ms} ms late."), Some(*cue));
+        }
+        WireWarning::ChainLimit { cue, limit } => {
+            return (
+                format!(
+                    "A chain of cues was stopped here after {limit} steps. Check whether cues start each other in a loop."
+                ),
+                Some(*cue),
+            );
+        }
+        WireWarning::NoTarget { cue, .. } => (cue, "It has no target."),
+        WireWarning::TargetMissing { cue, .. } => (cue, "Its target was deleted."),
+        WireWarning::TargetWrongKind { cue, target } => {
+            return (format!("It cannot act on {}.", name(*target)), Some(*cue));
+        }
+        WireWarning::TargetNotRunning { cue, target } => {
+            return (format!("{} was not playing.", name(*target)), Some(*cue));
+        }
+        WireWarning::PreviewIgnored { cue, reason } => (
+            cue,
+            match reason {
+                WirePreviewIgnored::NotAudio => "This kind of cue cannot be previewed.",
+                WirePreviewIgnored::AlreadyPreviewing => "It is already being previewed.",
+                WirePreviewIgnored::Disarmed => "It is disarmed, so it cannot be previewed.",
+                WirePreviewIgnored::NothingToPreview => "It has no armed cue to preview.",
+            },
+        ),
+        WireWarning::PreviewFailed { cue, .. } => (cue, "Its preview failed."),
+        WireWarning::DevampIgnored { cue, .. } => (cue, "A Devamp had nothing to do on it."),
+        WireWarning::Notice {
+            code, message, cue, ..
+        } => return (notice(code, message), *cue),
+    };
+    (words.to_owned(), Some(*cue))
+}
+
+fn notice(code: &str, message: &str) -> String {
+    let words = match code {
+        "underrun" => "The disk could not keep up: it went silent for a moment and goes on late.",
+        "disk_behind" => "Disk reads are falling behind: cues may drop out or play late.",
+        "damaged_media" => {
+            "A file is damaged: it plays with gaps or ends early. Replace it with a good copy."
+        }
+        "network_send_failed" => {
+            "Its message was not sent. Check the network and Workspace Settings > Network."
+        }
+        "patch_no_device" => {
+            "A patch has no audio device, so its cues cannot play. Choose one in Workspace Settings > Audio."
+        }
+        "wall_clock_missed" => {
+            "Its time of day passed while the computer slept or its clock was set, so it was not started."
+        }
+        "media_volume_not_responding" => {
+            "A drive with media files is not answering. Check its connection."
+        }
+        "recovery_untitled" => {
+            "It was opened from an autosave as a new workspace. Save it to keep it."
+        }
+        "recovery_other_copies" => {
+            "Other copies of this workspace have autosaves. File > Recover Autosaves lists them."
+        }
+        "recovery_unusable" => {
+            "An autosave could not be used. The workspace was opened as last saved."
+        }
+        // The engine's own words say more than a general line would.
+        _ => return message.to_owned(),
+    };
+    words.to_owned()
+}
+
+// Workspace Settings
+pub const PAGE_GENERAL: &str = "General";
+pub const SET_MIN_GO: &str = "Shortest time between two GOs";
+pub const SET_PANIC: &str = "Panic fade";
+pub const SET_ROWS: &str = "Cue list rows";
+pub const SET_LOCK: &str = "The playhead follows the selected cue";
+pub const SET_KEY_UP: &str = "The GO key must be let go before the next GO";
+
+// Starting
+pub const NO_HOME: &str = "openLab cannot find the folder for its own files on this computer.";
+
+pub fn cannot_run(error: &dyn std::fmt::Display) -> String {
+    format!("openLab cannot start: {error}.")
 }

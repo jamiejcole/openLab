@@ -1,0 +1,513 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The app's windows. Every frame reads the workspaces from the [`Client`] and draws them; what
+//! the operator asks for is collected while drawing ([`window::Do`]) and carried out after it.
+//! Nothing is drawn before the engine says it is so.
+
+pub mod actions;
+mod alarm;
+mod cue_list;
+pub mod files;
+mod footer;
+mod icons;
+pub mod inspector;
+pub mod keys;
+mod launcher;
+mod leave;
+mod log;
+mod masthead;
+mod menus;
+mod open;
+mod perform;
+pub mod questions;
+pub mod settings;
+mod sidebar;
+pub mod theme;
+mod toolbar;
+pub mod transport;
+mod warnings;
+pub mod window;
+
+use std::collections::VecDeque;
+use std::path::PathBuf;
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+
+use eframe::egui::{
+    self, CentralPanel, Context, Frame, UserAttentionType, ViewportBuilder, ViewportCommand,
+    ViewportId,
+};
+use openlab_core::{CueId, Hotkey};
+
+use crate::client::{Answer, Call, Client, ClientEvent, Doc, DocKey};
+use crate::prefs::Prefs;
+use crate::session::Waker;
+use crate::strings;
+use actions::Action;
+use files::{Picker, Wanted};
+use keys::{Place, Press};
+use leave::Leaving;
+use questions::{Kind, Question};
+use theme::Look;
+use window::{Do, MIN_SIZE, View, Window};
+
+/// What to do with an answer that belongs to no window, or to one.
+type AppThen = Box<dyn FnOnce(&mut App, Answer)>;
+
+/// What a file dialog is for.
+enum Purpose {
+    Open,
+    SaveAs { doc: DocKey, leaving: bool },
+    Media { doc: DocKey, cue: CueId },
+}
+
+pub struct App {
+    pub client: Client,
+    prefs: Prefs,
+    picker: Picker,
+    wake: Waker,
+    windows: Vec<Window>,
+    pending: Vec<(Call, AppThen)>,
+    dialog: Option<(mpsc::Receiver<Option<PathBuf>>, Purpose)>,
+    /// Asked one at a time per window; with no window, over the first.
+    questions: VecDeque<(Option<DocKey>, Question)>,
+    alarm: Option<alarm::Shown>,
+    leaving: Option<Leaving>,
+    /// The session is over: the windows close.
+    ended: bool,
+    /// Files to open once an engine answers: from the command line or a second instance.
+    to_open: Vec<PathBuf>,
+    handed: Option<mpsc::Receiver<Vec<PathBuf>>>,
+    /// The window to show in front: its workspace was asked for again.
+    bring_forward: Option<DocKey>,
+    /// Workspaces being opened.
+    opening: usize,
+    /// Cue hotkeys held down, each let go again when its window loses the keys.
+    held: Vec<Hotkey>,
+    /// The GO key is down.
+    go_down: bool,
+    started: Instant,
+}
+
+/// What [`App::new`] is given.
+pub struct Setup {
+    pub client: Client,
+    pub prefs: Prefs,
+    pub picker: Picker,
+    pub wake: Waker,
+    pub open: Vec<PathBuf>,
+    /// Paths from instances started after this one.
+    pub handed: Option<mpsc::Receiver<Vec<PathBuf>>>,
+}
+
+impl App {
+    pub fn new(setup: Setup) -> Self {
+        Self {
+            client: setup.client,
+            prefs: setup.prefs,
+            picker: setup.picker,
+            wake: setup.wake,
+            windows: Vec::new(),
+            pending: Vec::new(),
+            dialog: None,
+            questions: VecDeque::new(),
+            alarm: None,
+            leaving: None,
+            ended: false,
+            to_open: setup.open,
+            handed: setup.handed,
+            bring_forward: None,
+            opening: 0,
+            held: Vec::new(),
+            go_down: false,
+            started: Instant::now(),
+        }
+    }
+
+    pub fn windows(&self) -> &[Window] {
+        &self.windows
+    }
+
+    pub fn window_mut(&mut self, key: DocKey) -> Option<&mut Window> {
+        self.windows.iter_mut().find(|w| w.key == key)
+    }
+
+    /// The question a window, or the launcher, waits with.
+    pub fn question(&self) -> Option<&Question> {
+        self.questions.front().map(|(_, q)| q)
+    }
+
+    pub fn has_ended(&self) -> bool {
+        self.ended
+    }
+
+    fn now(&self) -> f64 {
+        self.started.elapsed().as_secs_f64()
+    }
+
+    fn then(&mut self, call: Call, then: impl FnOnce(&mut Self, Answer) + 'static) {
+        self.pending.push((call, Box::new(then)));
+    }
+
+    /// Tells of something that went wrong: by a dialog, unless a show may be running, then in
+    /// every window's footer.
+    fn problem(&mut self, doc: Option<DocKey>, title: &'static str, text: String) {
+        let showing: Vec<DocKey> = self
+            .client
+            .docs()
+            .iter()
+            .filter(|d| d.show_mode())
+            .map(|d| d.key)
+            .collect();
+        if showing.is_empty() {
+            let question = Question::new(Kind::Problem { title, text });
+            self.questions.push_back((doc, question));
+        } else {
+            for key in showing {
+                if let Some(doc) = self.client.doc_mut(key) {
+                    doc.notice(format!("{title}. {text}"));
+                }
+            }
+        }
+    }
+
+    /// Takes in what came from the engine, the dialogs and other instances.
+    fn take_in(&mut self, ctx: &Context) {
+        let now = self.now();
+        self.client.pump(now);
+        for event in self.client.take_events() {
+            self.event(ctx, event);
+        }
+        let (answered, waiting): (Vec<_>, Vec<_>) = std::mem::take(&mut self.pending)
+            .into_iter()
+            .map(|(call, then)| (call.take(), call, then))
+            .partition(|(answer, ..)| answer.is_some());
+        self.pending = waiting.into_iter().map(|(_, c, t)| (c, t)).collect();
+        for (answer, _, then) in answered {
+            if let Some(answer) = answer {
+                then(self, answer);
+            }
+        }
+        if let Some((dialog, purpose)) = self.dialog.take() {
+            match dialog.try_recv() {
+                Ok(Some(path)) => self.chosen(path, purpose),
+                Err(mpsc::TryRecvError::Empty) => self.dialog = Some((dialog, purpose)),
+                Ok(None) | Err(mpsc::TryRecvError::Disconnected) => {
+                    if matches!(purpose, Purpose::SaveAs { leaving: true, .. }) {
+                        self.leaving = None;
+                    }
+                }
+            }
+        }
+        let handed: Vec<PathBuf> = self
+            .handed
+            .as_ref()
+            .map(|h| h.try_iter().flatten().collect())
+            .unwrap_or_default();
+        if !handed.is_empty() {
+            self.to_open.extend(handed);
+            ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Focus);
+        }
+        if self.client.is_connected() && !self.client.is_reattaching() {
+            for path in std::mem::take(&mut self.to_open) {
+                self.open(path, None);
+            }
+        }
+
+        for doc in self.client.docs() {
+            if !self.windows.iter().any(|w| w.key == doc.key) {
+                let layout = self.prefs.layout(doc.store.document.path.as_deref());
+                self.windows.push(Window::new(doc, layout));
+            }
+        }
+        let client = &self.client;
+        self.windows.retain(|w| client.doc(w.key).is_some());
+        self.questions
+            .retain(|(doc, _)| doc.is_none_or(|key| client.doc(key).is_some()));
+        if let Some(key) = self.bring_forward.take() {
+            self.focus(ctx, key);
+        }
+        self.leave_next(ctx);
+
+        if let Some(wait) = self.client.next_wake() {
+            ctx.request_repaint_after(Duration::from_secs_f64(wait.clamp(0.01, 60.0)));
+        }
+    }
+
+    fn event(&mut self, ctx: &Context, event: ClientEvent) {
+        match event {
+            ClientEvent::Ready { offer_recovery } => {
+                if self.client.docs().is_empty() {
+                    self.alarm = None;
+                    if offer_recovery {
+                        self.recover(true);
+                    }
+                }
+            }
+            ClientEvent::Alarm(alarm) => {
+                let (headline, text) = strings::alarm(&alarm);
+                self.alarm = Some(alarm::Shown {
+                    headline: headline.to_owned(),
+                    text,
+                    lasting: true,
+                });
+                // Cue hotkeys held for the engine that is gone mean nothing to the next.
+                self.held.clear();
+                self.call_attention(ctx);
+            }
+            ClientEvent::Reattached(found) => {
+                self.alarm = Some(alarm::Shown {
+                    headline: strings::RESTARTED.to_owned(),
+                    text: strings::reattached(&found),
+                    lasting: false,
+                });
+                self.call_attention(ctx);
+            }
+            ClientEvent::Failed(failure) => {
+                self.problem(None, strings::NOT_OPENED, strings::failure(&failure));
+            }
+        }
+    }
+
+    /// The alarm is seen even when the app is behind another, or minimised.
+    fn call_attention(&self, ctx: &Context) {
+        for window in 0..self.windows.len().max(1) {
+            let id = self.viewport(window);
+            ctx.send_viewport_cmd_to(id, ViewportCommand::Minimized(false));
+            ctx.send_viewport_cmd_to(
+                id,
+                ViewportCommand::RequestUserAttention(UserAttentionType::Critical),
+            );
+        }
+    }
+
+    /// The system's window that shows the workspace at this place.
+    fn viewport(&self, at: usize) -> ViewportId {
+        match self.windows.get(at) {
+            Some(window) if at > 0 => ViewportId::from_hash_of(("workspace", window.key.0)),
+            _ => ViewportId::ROOT,
+        }
+    }
+
+    fn focus(&self, ctx: &Context, key: DocKey) {
+        if let Some(at) = self.windows.iter().position(|w| w.key == key) {
+            ctx.send_viewport_cmd_to(self.viewport(at), ViewportCommand::Focus);
+        }
+    }
+
+    fn pick(&mut self, wanted: Wanted, purpose: Purpose) {
+        if self.dialog.is_none() {
+            let dialog = (self.picker)(wanted, self.wake.clone());
+            self.dialog = Some((dialog, purpose));
+        }
+    }
+
+    fn launcher(&mut self, ui: &mut egui::Ui) {
+        let presses = keys::take(
+            ui.ctx(),
+            None,
+            Place {
+                typing: ui.ctx().text_edit_focused(),
+                list: false,
+                question: !self.questions.is_empty(),
+                recording: false,
+            },
+        );
+        let look = Look::from(ui);
+        if let Some(alarm) = &self.alarm
+            && alarm::draw(ui, alarm)
+        {
+            self.alarm = None;
+        }
+        let ready = self.client.is_connected();
+        let busy = self.opening > 0;
+        let recent = self.prefs.recent();
+        let chosen = CentralPanel::default()
+            .frame(Frame::new().fill(look.window).inner_margin(16.0))
+            .show(ui, |ui| launcher::show(ui, recent, ready, busy))
+            .inner;
+        self.ask(ui.ctx(), None);
+        let dropped: Vec<PathBuf> = ui.ctx().input(|i| {
+            let files = i.raw.dropped_files.iter();
+            files.map(|f| f.path().to_owned()).collect()
+        });
+        for path in dropped {
+            self.open(path, None);
+        }
+        for press in presses {
+            if let Press::Act(action) = press {
+                self.act(ui.ctx(), None, action);
+            }
+        }
+        if let Some(action) = chosen {
+            self.act(ui.ctx(), None, action);
+        }
+        if ui.input(|i| i.viewport().close_requested()) && !self.ended {
+            ui.ctx().send_viewport_cmd(ViewportCommand::CancelClose);
+            self.act(ui.ctx(), None, Action::Quit);
+        }
+    }
+
+    /// Draws the question over a window and carries out its answer.
+    fn ask(&mut self, ctx: &Context, doc: Option<DocKey>) {
+        let first = self.windows.first().map(|w| w.key);
+        let at = self
+            .questions
+            .iter()
+            .position(|(d, _)| *d == doc || (d.is_none() && doc == first));
+        let Some((_, question)) = at.and_then(|i| self.questions.get_mut(i)) else {
+            return;
+        };
+        if let Some(reply) = questions::show(ctx, question)
+            && let Some((doc, question)) = at.and_then(|i| self.questions.remove(i))
+        {
+            self.reply(ctx, doc, question, reply);
+        }
+    }
+
+    /// One workspace's window, in its own viewport.
+    fn workspace(&mut self, ui: &mut egui::Ui, at: usize) {
+        let ctx = ui.ctx().clone();
+        let Some(key) = self.windows.get(at).map(|w| w.key) else {
+            return;
+        };
+        let now = self.now();
+        let typing = ctx.text_edit_focused();
+        let question = self
+            .questions
+            .iter()
+            .any(|(d, _)| *d == Some(key) || (d.is_none() && at == 0));
+        let focused = ctx.input(|i| i.viewport().focused).unwrap_or(true);
+        if !focused {
+            self.let_go();
+        }
+
+        let mut out = Vec::new();
+        let presses = {
+            let (Some(doc), Some(window)) = (self.client.doc(key), self.windows.get_mut(at)) else {
+                return;
+            };
+            if window.sync(doc, typing, now) {
+                out.push(Do::Choose);
+            }
+            let place = Place {
+                typing,
+                list: !question,
+                question,
+                recording: window.inspector.recording.is_some(),
+            };
+            keys::take(&ctx, Some(doc), place)
+        };
+        self.carry_out(&ctx, key, out);
+        for press in presses {
+            self.press(&ctx, key, press);
+        }
+
+        let mut out = Vec::new();
+        if let (Some(doc), Some(window)) = (self.client.doc(key), self.windows.get_mut(at)) {
+            let mut view = View {
+                doc,
+                win: window,
+                out: &mut out,
+                look: Look::from(ui),
+                bound: self.client.is_bound(key),
+                recent: self.prefs.recent(),
+                now,
+            };
+            window::show(ui, &mut view, self.alarm.as_ref());
+            take_dropped(&ctx, &mut view);
+            let title = window::title(doc, view.win);
+            if ctx.input(|i| i.viewport().title.as_deref() != Some(title.as_str())) {
+                ctx.send_viewport_cmd(ViewportCommand::Title(title));
+            }
+        }
+        self.carry_out(&ctx, key, out);
+        self.ask(&ctx, Some(key));
+
+        if ctx.input(|i| i.viewport().close_requested()) && !self.ended {
+            ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            let last = self.windows.len() == 1;
+            self.act(
+                &ctx,
+                Some(key),
+                if last { Action::Quit } else { Action::Close },
+            );
+        }
+    }
+
+    /// Lets go of every held key: the window that would hear of it has lost the keys.
+    fn let_go(&mut self) {
+        self.go_down = false;
+        for hotkey in std::mem::take(&mut self.held) {
+            self.client
+                .hotkey(&hotkey, openlab_core::protocol::HotkeyPhase::Up);
+        }
+    }
+
+    fn doc(&self, key: DocKey) -> Option<&Doc> {
+        self.client.doc(key)
+    }
+}
+
+/// Files the system dropped on the window: they come one by one, and are taken once no more do.
+fn take_dropped(ctx: &Context, view: &mut View<'_>) {
+    let new: Vec<PathBuf> = ctx.input(|i| {
+        let files = i.raw.dropped_files.iter();
+        files.map(|f| f.path().to_owned()).collect()
+    });
+    if !new.is_empty() {
+        view.win.dropped.extend(new);
+        ctx.request_repaint();
+    } else if !view.win.dropped.is_empty() {
+        let files = std::mem::take(&mut view.win.dropped);
+        view.out.push(Do::Files(files));
+    } else if ctx.input(|i| !i.raw.hovered_files.is_empty()) {
+        let painter = ctx.layer_painter(egui::LayerId::new(
+            egui::Order::Foreground,
+            egui::Id::unique("files over the window"),
+        ));
+        painter.rect_stroke(
+            ctx.content_rect().shrink(2.0),
+            4.0,
+            egui::Stroke::new(3.0, view.look.blue),
+            egui::StrokeKind::Inside,
+        );
+    }
+}
+
+impl eframe::App for App {
+    fn logic(&mut self, ctx: &Context, _frame: &mut eframe::Frame) {
+        self.take_in(ctx);
+        if self.ended {
+            ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Close);
+        }
+    }
+
+    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        if self.windows.is_empty() {
+            let title = strings::APP_NAME.to_owned();
+            if ui.input(|i| i.viewport().title.as_ref() != Some(&title)) {
+                ui.ctx().send_viewport_cmd(ViewportCommand::Title(title));
+            }
+            self.launcher(ui);
+            return;
+        }
+        self.workspace(ui, 0);
+        for at in 1..self.windows.len() {
+            let Some(size) = self.windows.get(at).map(|w| w.layout.size) else {
+                break;
+            };
+            let [w, h] = size.unwrap_or([1180.0, 760.0]);
+            let builder = ViewportBuilder::default()
+                .with_inner_size([w, h])
+                .with_min_inner_size(MIN_SIZE);
+            let ctx = ui.ctx().clone();
+            ctx.show_viewport_immediate(self.viewport(at), builder, |ui, _| self.workspace(ui, at));
+        }
+    }
+
+    fn on_exit(&mut self) {
+        // The system is ending the app, or it has ended itself: `end` twice is once.
+        self.client.end(self.ended);
+    }
+}

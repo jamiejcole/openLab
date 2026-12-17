@@ -1,0 +1,92 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The system's file dialogs. They run beside the window, so it goes on drawing and the engine's
+//! messages go on coming in.
+
+use std::path::PathBuf;
+use std::sync::mpsc;
+
+use crate::session::Waker;
+use crate::strings;
+
+/// The file type's extension, without the dot.
+pub const EXTENSION: &str = "openlab";
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Wanted {
+    Workspace,
+    SaveAs {
+        name: String,
+        folder: Option<PathBuf>,
+    },
+    Media {
+        video: bool,
+    },
+}
+
+/// Shows a dialog and sends what was chosen: nothing when it was cancelled.
+pub type Picker = Box<dyn Fn(Wanted, Waker) -> mpsc::Receiver<Option<PathBuf>>>;
+
+pub fn system() -> Picker {
+    Box::new(|wanted, wake| {
+        let (send, receive) = mpsc::channel();
+        let work = move || {
+            let chosen = ask(&wanted);
+            let _ = send.send(chosen);
+            wake();
+        };
+        // macOS shows dialogs on the main thread only; there this app is for development.
+        if cfg!(target_os = "macos") {
+            work();
+        } else {
+            // A failed spawn drops the sender: the dialog counts as cancelled.
+            let _ = std::thread::Builder::new()
+                .name("file dialog".into())
+                .spawn(work);
+        }
+        receive
+    })
+}
+
+fn ask(wanted: &Wanted) -> Option<PathBuf> {
+    let dialog = rfd::FileDialog::new();
+    match wanted {
+        Wanted::Workspace => dialog
+            .add_filter(strings::FILES_WORKSPACE, &[EXTENSION])
+            .pick_file(),
+        Wanted::SaveAs { name, folder } => {
+            let mut dialog = dialog
+                .add_filter(strings::FILES_WORKSPACE, &[EXTENSION])
+                .set_file_name(format!("{name}.{EXTENSION}"));
+            if let Some(folder) = folder {
+                dialog = dialog.set_directory(folder);
+            }
+            dialog.save_file().map(with_extension)
+        }
+        Wanted::Media { video } => {
+            let (name, extensions) = if *video {
+                (strings::FILES_VIDEO, crate::cues::VIDEO_FILES)
+            } else {
+                (strings::FILES_AUDIO, crate::cues::AUDIO_FILES)
+            };
+            dialog
+                .add_filter(name, &extensions)
+                .add_filter(strings::FILES_ALL, &["*"])
+                .pick_file()
+        }
+    }
+}
+
+/// A name typed without the extension gets it, whatever dots it has.
+pub fn with_extension(path: PathBuf) -> PathBuf {
+    if path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case(EXTENSION))
+    {
+        return path;
+    }
+    let mut name = path.into_os_string();
+    name.push(".");
+    name.push(EXTENSION);
+    name.into()
+}

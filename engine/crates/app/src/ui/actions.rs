@@ -1,0 +1,252 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Everything the operator can ask for by a menu, a key or a button, with its name and its key.
+
+use eframe::egui::{Key, Modifiers};
+
+use crate::cues::Field;
+use crate::strings;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Action {
+    New,
+    Open,
+    OpenRecent(usize),
+    ClearRecent,
+    Recover,
+    Close,
+    CloseAll,
+    Save,
+    SaveAs,
+    Settings,
+    Quit,
+
+    Undo,
+    Redo,
+    Cut,
+    Copy,
+    Paste,
+    Delete,
+    SelectAll,
+
+    /// A new cue of a type, by its wire name.
+    Add(&'static str),
+
+    Go,
+    PauseAll,
+    ResumeAll,
+    ResetAll,
+    StopAll,
+    Panic,
+    StartSelected,
+    PauseResumeSelected,
+    StopSelected,
+    PanicSelected,
+    LoadSelected,
+    ResetSelected,
+    PreviewSelected,
+
+    LoadToTime,
+    Renumber,
+    DeleteNumbers,
+    JumpToTargets,
+
+    ToggleInspector,
+    ToggleToolbar,
+    ToggleSidebar,
+    ShowLists,
+    ShowActive,
+    Warnings,
+    Log,
+    SelectCue,
+    SelectNext,
+    SelectPrevious,
+    PlayheadNext,
+    PlayheadPrevious,
+    MoveUp,
+    MoveDown,
+    NextTab,
+    PreviousTab,
+    EditMode,
+    ShowMode,
+    OpenGroups,
+    CloseGroups,
+
+    Edit(Field),
+    EditNotes,
+    CycleContinue,
+    ToggleFlag,
+    CycleTargetType,
+}
+
+const CTRL: Modifiers = Modifiers::COMMAND;
+const CTRL_SHIFT: Modifiers = Modifiers {
+    shift: true,
+    ..Modifiers::COMMAND
+};
+const CTRL_ALT: Modifiers = Modifiers {
+    alt: true,
+    ..Modifiers::COMMAND
+};
+
+/// The menu commands' keys. Cut, copy and paste come from the system as events of their own.
+const CHORDS: &[(Action, Modifiers, Key)] = &[
+    (Action::New, CTRL, Key::N),
+    (Action::Open, CTRL, Key::O),
+    (Action::Close, CTRL, Key::W),
+    (Action::Save, CTRL, Key::S),
+    (Action::SaveAs, CTRL_SHIFT, Key::S),
+    (Action::Settings, CTRL, Key::Comma),
+    (Action::Quit, CTRL, Key::Q),
+    (Action::Undo, CTRL, Key::Z),
+    (Action::Redo, CTRL_SHIFT, Key::Z),
+    (Action::Redo, CTRL, Key::Y),
+    (Action::Delete, CTRL, Key::Backspace),
+    (Action::SelectAll, CTRL, Key::A),
+    (Action::LoadToTime, CTRL, Key::T),
+    (Action::Renumber, CTRL, Key::R),
+    (Action::DeleteNumbers, CTRL, Key::D),
+    (Action::ToggleInspector, CTRL, Key::I),
+    (Action::ToggleToolbar, CTRL, Key::K),
+    (Action::ToggleSidebar, CTRL, Key::L),
+    (Action::Warnings, CTRL, Key::B),
+    (Action::SelectCue, CTRL, Key::J),
+    (Action::SelectNext, CTRL, Key::ArrowDown),
+    (Action::SelectPrevious, CTRL, Key::ArrowUp),
+    (Action::PlayheadNext, CTRL_SHIFT, Key::ArrowDown),
+    (Action::PlayheadPrevious, CTRL_SHIFT, Key::ArrowUp),
+    (Action::MoveDown, CTRL_ALT, Key::ArrowDown),
+    (Action::MoveUp, CTRL_ALT, Key::ArrowUp),
+    (Action::NextTab, CTRL, Key::ArrowRight),
+    (Action::PreviousTab, CTRL, Key::ArrowLeft),
+    (Action::EditMode, CTRL_SHIFT, Key::OpenBracket),
+    (Action::ShowMode, CTRL_SHIFT, Key::CloseBracket),
+];
+
+/// The keys of the first ten cue types in the toolbox's order.
+const DIGITS: [Key; 10] = [
+    Key::Num1,
+    Key::Num2,
+    Key::Num3,
+    Key::Num4,
+    Key::Num5,
+    Key::Num6,
+    Key::Num7,
+    Key::Num8,
+    Key::Num9,
+    Key::Num0,
+];
+
+/// The order cue types are offered in: the workspace's own, what it leaves out after it.
+pub fn toolbox(order: &[String]) -> Vec<&'static str> {
+    let all = [
+        "group", "audio", "video", "text", "fade", "network", "timecode", "start", "stop", "pause",
+        "load", "reset", "devamp", "go_to", "target", "arm", "disarm", "wait", "memo",
+    ];
+    let mut out: Vec<&'static str> = Vec::with_capacity(all.len());
+    for name in order {
+        if let Some(kind) = all.iter().find(|k| *k == name)
+            && !out.contains(kind)
+        {
+            out.push(kind);
+        }
+    }
+    out.extend(all.iter().filter(|k| !order.iter().any(|o| o == *k)));
+    out
+}
+
+/// Shift and the bracket keys: a layout gives the shifted character.
+fn plain(key: Key) -> Key {
+    match key {
+        Key::OpenCurlyBracket => Key::OpenBracket,
+        Key::CloseCurlyBracket => Key::CloseBracket,
+        key => key,
+    }
+}
+
+/// The menu command a key press is. `logical` or `physical` may match a digit: some layouts give
+/// digits only with Shift.
+pub fn of_key(
+    modifiers: Modifiers,
+    logical: Key,
+    physical: Option<Key>,
+    toolbox: &[&'static str],
+) -> Option<Action> {
+    if !modifiers.command {
+        return None;
+    }
+    let key = plain(logical);
+    let chord = CHORDS
+        .iter()
+        .find(|(_, m, k)| *k == key && m.shift == modifiers.shift && m.alt == modifiers.alt);
+    if let Some((action, ..)) = chord {
+        return Some(*action);
+    }
+    if modifiers.shift || modifiers.alt {
+        return None;
+    }
+    let digit = DIGITS
+        .iter()
+        .position(|d| *d == key || Some(*d) == physical)?;
+    toolbox.get(digit).copied().map(Action::Add)
+}
+
+/// The key's text beside a menu item.
+pub fn chord_text(action: Action, toolbox: &[&'static str]) -> String {
+    let (modifiers, key) = match action {
+        Action::Cut => (CTRL, Key::X),
+        Action::Copy => (CTRL, Key::C),
+        Action::Paste => (CTRL, Key::V),
+        Action::Panic => return "Esc".to_owned(),
+        Action::Add(kind) => {
+            let at = toolbox.iter().position(|k| *k == kind);
+            match at.and_then(|i| DIGITS.get(i)) {
+                Some(key) => (CTRL, *key),
+                None => return String::new(),
+            }
+        }
+        _ => match CHORDS.iter().find(|(a, ..)| *a == action) {
+            Some((_, m, k)) => (*m, *k),
+            None => return String::new(),
+        },
+    };
+    strings::chord(
+        modifiers.command,
+        modifiers.alt,
+        modifiers.shift,
+        key_text(key),
+    )
+}
+
+pub fn key_text(key: Key) -> &'static str {
+    match key {
+        Key::ArrowUp => "Up",
+        Key::ArrowDown => "Down",
+        Key::ArrowLeft => "Left",
+        Key::ArrowRight => "Right",
+        Key::Minus => "-",
+        key => key.symbol_or_name(),
+    }
+}
+
+/// Whether the command edits the show, so Show Mode locks it.
+pub fn is_edit(action: Action) -> bool {
+    matches!(
+        action,
+        Action::Undo
+            | Action::Redo
+            | Action::Cut
+            | Action::Paste
+            | Action::Delete
+            | Action::Add(_)
+            | Action::Renumber
+            | Action::DeleteNumbers
+            | Action::MoveUp
+            | Action::MoveDown
+            | Action::Edit(_)
+            | Action::EditNotes
+            | Action::CycleContinue
+            | Action::ToggleFlag
+            | Action::CycleTargetType
+    )
+}

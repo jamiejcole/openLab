@@ -10,13 +10,22 @@
 //! - [`store`]: one workspace as its snapshot and changes build it. Pure.
 //! - [`client`]: the open workspaces, requests and their answers, and taking workspaces up again
 //!   after an engine restart. What the UI reads and sends through.
-//! - `ui`: draws it.
+//! - [`ui`]: draws it.
+//!
+//! Beside them: [`cues`], [`rows`] and [`times`] (what the list shows and what edits it makes,
+//! pure), [`prefs`] (what this computer remembers) and [`instance`] (one app at a time).
 
 pub mod applog;
 pub mod client;
+pub mod cues;
+pub mod instance;
+pub mod prefs;
 pub mod processes;
 mod reattach;
+pub mod rows;
 pub mod session;
 pub mod store;
 pub mod strings;
 pub mod supervisor;
+pub mod times;
+pub mod ui;

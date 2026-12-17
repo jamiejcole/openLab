@@ -1,0 +1,88 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::indexing_slicing
+)]
+
+//! Pictures of the window, to look at: `cargo run -p openlab-app --example shots -- <folder>`.
+//! Drawn without a screen, over the test engine, in dark and light at two sizes.
+
+#[path = "../tests/common/mod.rs"]
+mod common;
+
+use std::path::{Path, PathBuf};
+
+use common::{Look, Screen, wav};
+use eframe::egui::{Key, Modifiers, Theme};
+
+fn main() {
+    let folder = PathBuf::from(
+        std::env::args()
+            .nth(1)
+            .expect("the folder for the pictures"),
+    );
+    std::fs::create_dir_all(&folder).unwrap();
+    for (theme, name) in [(Theme::Dark, "dark"), (Theme::Light, "light")] {
+        for size in [[1280.0, 800.0], [1000.0, 650.0]] {
+            let name = format!("{name}-{}", size[0]);
+            scenes(&folder, &name, size, theme);
+        }
+    }
+}
+
+fn scenes(folder: &Path, name: &str, size: [f32; 2], theme: Theme) {
+    let look = Look {
+        size,
+        theme,
+        pictures: true,
+    };
+    let mut s = Screen::with(look, tempfile::tempdir().unwrap());
+    let shot = |s: &mut Screen, scene: &str| {
+        s.frame();
+        let path = folder.join(format!("{name}-{scene}.png"));
+        s.h.render().unwrap().save(&path).unwrap();
+        println!("{}", path.display());
+    };
+    shot(&mut s, "launcher");
+    s.click("New Workspace");
+    s.until("the workspace", |s| !s.h.state().windows().is_empty());
+    shot(&mut s, "empty");
+
+    let files: Vec<PathBuf> = ["Rain loop", "Thunder", "Act One walk-in"]
+        .iter()
+        .map(|n| s.dir.path().join(format!("{n}.wav")))
+        .collect();
+    for file in &files {
+        wav(file, 20.0);
+    }
+    s.drop_files(&files);
+    s.until("the lengths", |s| s.store().durations.len() == 3);
+    for key in [Key::Num5, Key::Num1, Key::Num2, Key::Num8] {
+        s.key(Modifiers::COMMAND, key);
+    }
+    let first = s.row("1 \u{b7} Rain loop.wav").center();
+    s.click_at(first, Modifiers::NONE);
+    s.settle();
+    shot(&mut s, "list");
+    s.click("Triggers");
+    shot(&mut s, "triggers");
+    s.click("I/O");
+    shot(&mut s, "io");
+    s.click("Time & Loops");
+    shot(&mut s, "time-loops");
+    s.key(Modifiers::NONE, Key::Space);
+    s.advance(0.8);
+    s.key(Modifiers::NONE, Key::Space);
+    s.advance(3.0);
+    s.click("Active Cues (2)");
+    shot(&mut s, "playing");
+    s.click("Show Mode");
+    s.settle();
+    shot(&mut s, "show-mode");
+    s.click("Edit Mode");
+    s.settle();
+    s.click("Warnings");
+    shot(&mut s, "warnings");
+}

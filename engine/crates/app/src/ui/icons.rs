@@ -1,0 +1,346 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Every icon, drawn as shapes: our own, and sharp at any scale. Each fills the unit square of the
+//! rectangle it is given.
+
+use std::f32::consts::TAU;
+
+use eframe::egui::{
+    Color32, Painter, Pos2, Rect, Response, Role, Sense, Shape, Stroke, StrokeKind, Ui, Vec2,
+    WidgetInfo, pos2, vec2,
+};
+
+use super::theme::Look;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Icon {
+    /// A cue type, by its wire name.
+    Kind(&'static str),
+    Running,
+    Paused,
+    Loaded,
+    Stopping,
+    Broken,
+    Warning,
+    Flag,
+    Preview,
+    Continue,
+    Follow,
+    File,
+    FileMissing,
+    Inspector,
+    Sidebar,
+    Toolbar,
+    Settings,
+    Open,
+    Closed,
+    Stop,
+    Close,
+}
+
+struct Pen<'a> {
+    painter: &'a Painter,
+    rect: Rect,
+    colour: Color32,
+    stroke: Stroke,
+}
+
+impl Pen<'_> {
+    fn at(&self, x: f32, y: f32) -> Pos2 {
+        pos2(
+            self.rect.left() + x * self.rect.width(),
+            self.rect.top() + y * self.rect.height(),
+        )
+    }
+
+    fn line(&self, points: &[(f32, f32)]) {
+        let points = points.iter().map(|(x, y)| self.at(*x, *y)).collect();
+        self.painter.add(Shape::line(points, self.stroke));
+    }
+
+    fn fill(&self, points: &[(f32, f32)]) {
+        let points = points.iter().map(|(x, y)| self.at(*x, *y)).collect();
+        self.painter
+            .add(Shape::convex_polygon(points, self.colour, Stroke::NONE));
+    }
+
+    fn circle(&self, x: f32, y: f32, r: f32) {
+        self.painter
+            .circle_stroke(self.at(x, y), r * self.rect.width(), self.stroke);
+    }
+
+    fn dot(&self, x: f32, y: f32, r: f32) {
+        self.painter
+            .circle_filled(self.at(x, y), r * self.rect.width(), self.colour);
+    }
+
+    fn frame(&self, x0: f32, y0: f32, x1: f32, y1: f32) {
+        self.painter.rect_stroke(
+            Rect::from_min_max(self.at(x0, y0), self.at(x1, y1)),
+            1.5,
+            self.stroke,
+            StrokeKind::Middle,
+        );
+    }
+
+    fn solid(&self, x0: f32, y0: f32, x1: f32, y1: f32) {
+        self.painter.rect_filled(
+            Rect::from_min_max(self.at(x0, y0), self.at(x1, y1)),
+            0.5,
+            self.colour,
+        );
+    }
+
+    /// Part of a circle, in turns clockwise from the top.
+    fn arc(&self, x: f32, y: f32, r: f32, from: f32, to: f32) {
+        let steps = 20;
+        let points = (0..=steps)
+            .map(|i| {
+                #[allow(clippy::cast_precision_loss)]
+                let turn = from + (to - from) * i as f32 / steps as f32;
+                let angle = (turn - 0.25) * TAU;
+                (x + r * angle.cos(), y + r * angle.sin())
+            })
+            .collect::<Vec<_>>();
+        self.line(&points);
+    }
+}
+
+pub fn draw(painter: &Painter, rect: Rect, icon: Icon, colour: Color32) {
+    let side = rect.width().min(rect.height());
+    let rect = Rect::from_center_size(rect.center(), Vec2::splat(side));
+    let pen = Pen {
+        painter,
+        rect,
+        colour,
+        stroke: Stroke::new((side * 0.09).max(1.1), colour),
+    };
+    match icon {
+        Icon::Kind(kind) => draw_kind(&pen, kind),
+        Icon::Running => pen.fill(&[(0.2, 0.1), (0.9, 0.5), (0.2, 0.9)]),
+        Icon::Paused => {
+            pen.solid(0.2, 0.14, 0.42, 0.86);
+            pen.solid(0.58, 0.14, 0.8, 0.86);
+        }
+        Icon::Loaded => {
+            pen.circle(0.5, 0.5, 0.36);
+            pen.dot(0.5, 0.5, 0.17);
+        }
+        Icon::Stopping => {
+            for x in [0.18, 0.5, 0.82] {
+                pen.dot(x, 0.5, 0.1);
+            }
+        }
+        Icon::Broken | Icon::Close => {
+            pen.line(&[(0.18, 0.18), (0.82, 0.82)]);
+            pen.line(&[(0.82, 0.18), (0.18, 0.82)]);
+        }
+        Icon::Warning => {
+            pen.line(&[
+                (0.5, 0.12),
+                (0.94, 0.88),
+                (0.06, 0.88),
+                (0.5, 0.12),
+                (0.94, 0.88),
+            ]);
+            pen.line(&[(0.5, 0.4), (0.5, 0.63)]);
+            pen.dot(0.5, 0.76, 0.055);
+        }
+        Icon::Flag => {
+            pen.line(&[(0.25, 0.1), (0.25, 0.92)]);
+            pen.fill(&[(0.25, 0.12), (0.85, 0.34), (0.25, 0.56)]);
+        }
+        Icon::Preview => {
+            pen.arc(0.5, 0.55, 0.36, -0.25, 0.25);
+            pen.solid(0.06, 0.52, 0.26, 0.86);
+            pen.solid(0.74, 0.52, 0.94, 0.86);
+        }
+        Icon::Continue => {
+            pen.line(&[(0.5, 0.1), (0.5, 0.86)]);
+            pen.line(&[(0.24, 0.6), (0.5, 0.88), (0.76, 0.6)]);
+        }
+        Icon::Follow => {
+            pen.circle(0.5, 0.24, 0.14);
+            pen.line(&[(0.5, 0.38), (0.5, 0.88)]);
+            pen.line(&[(0.26, 0.64), (0.5, 0.9), (0.74, 0.64)]);
+        }
+        Icon::File | Icon::FileMissing => {
+            pen.line(&[
+                (0.24, 0.08),
+                (0.6, 0.08),
+                (0.78, 0.28),
+                (0.78, 0.92),
+                (0.24, 0.92),
+                (0.24, 0.08),
+                (0.6, 0.08),
+            ]);
+            if icon == Icon::File {
+                pen.line(&[(0.36, 0.5), (0.66, 0.5)]);
+                pen.line(&[(0.36, 0.7), (0.66, 0.7)]);
+            } else {
+                pen.line(&[(0.38, 0.46), (0.64, 0.76)]);
+                pen.line(&[(0.64, 0.46), (0.38, 0.76)]);
+            }
+        }
+        Icon::Inspector => {
+            pen.frame(0.08, 0.14, 0.92, 0.86);
+            pen.solid(0.08, 0.58, 0.92, 0.86);
+        }
+        Icon::Sidebar => {
+            pen.frame(0.08, 0.14, 0.92, 0.86);
+            pen.solid(0.64, 0.14, 0.92, 0.86);
+        }
+        Icon::Toolbar => {
+            pen.frame(0.08, 0.14, 0.92, 0.86);
+            pen.solid(0.08, 0.14, 0.92, 0.38);
+        }
+        Icon::Settings => {
+            // Three sliders.
+            for (y, x) in [(0.22, 0.68), (0.5, 0.3), (0.78, 0.58)] {
+                pen.line(&[(0.08, y), (0.92, y)]);
+                pen.dot(x, y, 0.12);
+            }
+        }
+        Icon::Open => pen.fill(&[(0.15, 0.3), (0.85, 0.3), (0.5, 0.78)]),
+        Icon::Closed => pen.fill(&[(0.3, 0.15), (0.78, 0.5), (0.3, 0.85)]),
+        Icon::Stop => pen.solid(0.2, 0.2, 0.8, 0.8),
+    }
+}
+
+fn draw_kind(pen: &Pen, kind: &str) {
+    match kind {
+        "audio" => {
+            // Level bars, as a sound's envelope.
+            for (x, h) in [
+                (0.1, 0.12),
+                (0.3, 0.3),
+                (0.5, 0.42),
+                (0.7, 0.24),
+                (0.9, 0.1),
+            ] {
+                pen.line(&[(x, 0.5 - h), (x, 0.5 + h)]);
+            }
+        }
+        "video" => {
+            pen.frame(0.06, 0.2, 0.94, 0.8);
+            pen.fill(&[(0.4, 0.35), (0.66, 0.5), (0.4, 0.65)]);
+        }
+        "text" => {
+            pen.line(&[(0.16, 0.3), (0.16, 0.16), (0.84, 0.16), (0.84, 0.3)]);
+            pen.line(&[(0.5, 0.16), (0.5, 0.86)]);
+            pen.line(&[(0.36, 0.86), (0.64, 0.86)]);
+        }
+        "timecode" => {
+            pen.frame(0.06, 0.24, 0.94, 0.76);
+            for x in [0.28, 0.5, 0.72] {
+                pen.dot(x, 0.4, 0.05);
+                pen.dot(x, 0.6, 0.05);
+            }
+        }
+        "group" => {
+            pen.line(&[(0.3, 0.1), (0.1, 0.1), (0.1, 0.9), (0.3, 0.9)]);
+            pen.line(&[(0.7, 0.1), (0.9, 0.1), (0.9, 0.9), (0.7, 0.9)]);
+            pen.line(&[(0.32, 0.36), (0.68, 0.36)]);
+            pen.line(&[(0.32, 0.64), (0.68, 0.64)]);
+        }
+        "memo" => {
+            pen.frame(0.14, 0.1, 0.86, 0.9);
+            for y in [0.34, 0.52, 0.7] {
+                pen.line(&[(0.3, y), (0.7, y)]);
+            }
+        }
+        "wait" => {
+            pen.line(&[(0.22, 0.1), (0.78, 0.1)]);
+            pen.line(&[(0.22, 0.9), (0.78, 0.9)]);
+            pen.line(&[(0.28, 0.1), (0.72, 0.9)]);
+            pen.line(&[(0.72, 0.1), (0.28, 0.9)]);
+        }
+        "fade" => {
+            pen.line(&[(0.08, 0.14), (0.34, 0.14), (0.66, 0.84), (0.92, 0.84)]);
+            pen.dot(0.5, 0.49, 0.11);
+        }
+        "start" => {
+            pen.circle(0.5, 0.5, 0.42);
+            pen.fill(&[(0.4, 0.3), (0.72, 0.5), (0.4, 0.7)]);
+        }
+        "stop" => {
+            pen.circle(0.5, 0.5, 0.42);
+            pen.solid(0.35, 0.35, 0.65, 0.65);
+        }
+        "pause" => {
+            pen.circle(0.5, 0.5, 0.42);
+            pen.solid(0.35, 0.32, 0.45, 0.68);
+            pen.solid(0.55, 0.32, 0.65, 0.68);
+        }
+        "load" => {
+            pen.line(&[(0.5, 0.08), (0.5, 0.6)]);
+            pen.line(&[(0.28, 0.4), (0.5, 0.62), (0.72, 0.4)]);
+            pen.line(&[(0.12, 0.62), (0.12, 0.9), (0.88, 0.9), (0.88, 0.62)]);
+        }
+        "reset" => {
+            pen.solid(0.12, 0.16, 0.22, 0.84);
+            pen.fill(&[(0.86, 0.16), (0.86, 0.84), (0.32, 0.5)]);
+        }
+        "devamp" => {
+            pen.arc(0.4, 0.5, 0.32, 0.12, 0.86);
+            pen.line(&[(0.5, 0.5), (0.94, 0.5)]);
+            pen.line(&[(0.78, 0.34), (0.95, 0.5), (0.78, 0.66)]);
+        }
+        "go_to" => {
+            pen.line(&[(0.06, 0.5), (0.72, 0.5)]);
+            pen.line(&[(0.5, 0.26), (0.74, 0.5), (0.5, 0.74)]);
+            pen.line(&[(0.9, 0.12), (0.9, 0.88)]);
+        }
+        "target" => {
+            pen.circle(0.5, 0.5, 0.4);
+            pen.circle(0.5, 0.5, 0.18);
+            pen.dot(0.5, 0.5, 0.05);
+        }
+        "arm" | "disarm" => {
+            pen.circle(0.5, 0.5, 0.4);
+            if kind == "arm" {
+                pen.dot(0.5, 0.5, 0.22);
+            } else {
+                pen.line(&[(0.22, 0.78), (0.78, 0.22)]);
+            }
+        }
+        "network" => {
+            pen.line(&[(0.5, 0.26), (0.2, 0.76)]);
+            pen.line(&[(0.5, 0.26), (0.8, 0.76)]);
+            for (x, y) in [(0.5, 0.2), (0.17, 0.78), (0.83, 0.78)] {
+                pen.dot(x, y, 0.13);
+            }
+        }
+        _ => pen.frame(0.14, 0.14, 0.86, 0.86),
+    }
+}
+
+/// A button that is only an icon, with its name for the tooltip and for screen readers.
+pub fn button(ui: &mut Ui, icon: Icon, size: Vec2, label: &str, on: bool) -> Response {
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    let enabled = ui.is_enabled();
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, label));
+    if ui.is_rect_visible(rect) {
+        let look = Look::from(ui);
+        let style = ui.style().interact(&response);
+        let lit = on || response.hovered() || response.is_pointer_button_down_on();
+        if lit {
+            ui.painter().rect_filled(rect, 4.0, style.bg_fill);
+        }
+        let colour = if !enabled {
+            look.dim.gamma_multiply(0.5)
+        } else if on {
+            look.blue
+        } else {
+            look.text
+        };
+        let side = (rect.height() * 0.62).min(rect.width() * 0.62);
+        draw(
+            ui.painter(),
+            Rect::from_center_size(rect.center(), vec2(side, side)),
+            icon,
+            colour,
+        );
+    }
+    response.on_hover_text(label)
+}

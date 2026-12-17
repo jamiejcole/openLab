@@ -10,14 +10,24 @@
 //! The real engine on its stepped virtual device, and the app's client on it. Device time moves
 //! only by [`Rig::advance`]; waiting is for messages, never for a clock.
 
+use std::cell::RefCell;
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
-use std::sync::mpsc;
+use std::rc::Rc;
+use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
+use eframe::egui::{self, Event, Key, Modifiers, OutputCommand, PointerButton, Pos2, Theme};
+use egui_kittest::Harness;
+use egui_kittest::kittest::{NodeT, Queryable};
 use openlab_app::client::{Answer, Call, Client, ClientEvent, DocKey};
+use openlab_app::prefs::Prefs;
 use openlab_app::processes::EngineLaunch;
-use openlab_app::session::Session;
+use openlab_app::session::{Session, Waker};
 use openlab_app::store::Store;
+use openlab_app::ui::files::{Picker, Wanted};
+use openlab_app::ui::window::Window;
+use openlab_app::ui::{self, App, Setup};
 use openlab_core::protocol::{Request, ResultData};
 use openlab_core::{
     ContinueMode, Cue, CueColor, CueId, CueKind, CueListId, DuckOthers, FadeAndStopOthers,
@@ -28,8 +38,12 @@ pub const RATE: u64 = 48_000;
 
 /// The test-support engine beside the test's own build.
 pub fn engine_program() -> PathBuf {
-    let engine = Path::new(env!("CARGO_BIN_EXE_openlab-app"))
-        .with_file_name(format!("openlab-engine{}", std::env::consts::EXE_SUFFIX));
+    let test = std::env::current_exe().unwrap();
+    let engine = test
+        .ancestors()
+        .nth(2)
+        .unwrap()
+        .join(format!("openlab-engine{}", std::env::consts::EXE_SUFFIX));
     assert!(
         engine.exists(),
         "{} is missing: run `cargo build -p openlab-engine --features test-support`",
@@ -168,6 +182,342 @@ impl Drop for Rig {
     fn drop(&mut self) {
         self.client.end(true);
     }
+}
+
+/// The app as its user has it: its window drawn headless, pressed and typed into, over the real
+/// engine. Nothing in it waits for a clock: [`Screen::until`] for messages, [`Screen::advance`]
+/// for device time.
+pub struct Screen {
+    pub h: Harness<'static, App>,
+    pub dir: tempfile::TempDir,
+    /// What the file dialogs answer, in turn; a dialog with nothing here is cancelled.
+    pub picks: Rc<RefCell<VecDeque<PathBuf>>>,
+    woken: mpsc::Receiver<()>,
+    handed: mpsc::Sender<Vec<PathBuf>>,
+    /// The clipboard, as the system keeps it.
+    pub clipboard: String,
+}
+
+pub struct Look {
+    pub size: [f32; 2],
+    pub theme: Theme,
+    /// Draw with the graphics processor, for pictures of the window.
+    pub pictures: bool,
+}
+
+impl Default for Look {
+    fn default() -> Self {
+        Self {
+            size: [1280.0, 800.0],
+            theme: Theme::Dark,
+            pictures: false,
+        }
+    }
+}
+
+impl Screen {
+    /// The app with its engine answering and no workspace open.
+    pub fn new() -> Self {
+        Self::with(Look::default(), tempfile::tempdir().unwrap())
+    }
+
+    /// The app with a new workspace open.
+    pub fn workspace() -> Self {
+        let mut screen = Self::new();
+        screen.click("New Workspace");
+        screen.until("the new workspace", |s| !s.h.state().windows().is_empty());
+        screen
+    }
+
+    pub fn with(look: Look, dir: tempfile::TempDir) -> Self {
+        Self::starting(launch(dir.path()), look, dir)
+    }
+
+    pub fn starting(launch: EngineLaunch, look: Look, dir: tempfile::TempDir) -> Self {
+        let (wake, woken) = mpsc::channel();
+        let wake = Arc::new(move || {
+            let _ = wake.send(());
+        });
+        let session = Session::start(launch, wake.clone()).unwrap();
+        let picks: Rc<RefCell<VecDeque<PathBuf>>> = Rc::default();
+        let (handed, from_others) = mpsc::channel();
+        let mut builder = Harness::builder()
+            .with_size(look.size)
+            .with_theme(look.theme)
+            .with_os(egui::os::OperatingSystem::Windows);
+        if look.pictures {
+            builder = builder.wgpu();
+        }
+        let prefs = Prefs::load(dir.path());
+        let chosen = picks.clone();
+        let h = builder.build_eframe(move |cc| {
+            assert!(ui::theme::install(&cc.egui_ctx), "no font on this machine");
+            cc.egui_ctx.set_theme(look.theme);
+            App::new(Setup {
+                client: Client::new(session),
+                prefs,
+                picker: picker(chosen),
+                wake,
+                open: Vec::new(),
+                handed: Some(from_others),
+            })
+        });
+        let mut screen = Self {
+            h,
+            dir,
+            picks,
+            woken,
+            handed,
+            clipboard: String::new(),
+        };
+        screen.until("the engine answers", |s| s.h.state().client.is_connected());
+        screen
+    }
+
+    /// One frame, with what the system does for the app after it.
+    pub fn frame(&mut self) {
+        self.h.step();
+        for command in &self.h.output().platform_output.commands {
+            if let OutputCommand::CopyText(text) = command {
+                self.clipboard.clone_from(text);
+            }
+        }
+    }
+
+    /// Draws frames, taking in messages, until `done`.
+    pub fn until(&mut self, what: &str, mut done: impl FnMut(&mut Self) -> bool) {
+        let start = Instant::now();
+        loop {
+            self.frame();
+            if done(self) {
+                // What was drawn is what is now so.
+                self.frame();
+                self.frame();
+                return;
+            }
+            assert!(
+                start.elapsed() < Duration::from_secs(30),
+                "never came: {what}"
+            );
+            // The document worker's answers are taken in only as device time is asked to move.
+            if self.woken.recv_timeout(Duration::from_millis(20)).is_err()
+                && self.h.state().client.is_connected()
+            {
+                let frames = 0;
+                self.h
+                    .state_mut()
+                    .client
+                    .app_request(Request::Advance { frames });
+            }
+        }
+    }
+
+    /// Moves device time on, and takes in what came of it.
+    pub fn advance(&mut self, seconds: f64) {
+        let frames = (seconds * RATE as f64) as u64;
+        let client = &mut self.h.state_mut().client;
+        let call = client.app_request(Request::Advance { frames });
+        self.until("device time moves", |_| match call.take() {
+            Some(answer) => {
+                answer.unwrap();
+                true
+            }
+            None => false,
+        });
+        // Runtime changes sent with the answer are behind it on their own connection.
+        self.settle();
+    }
+
+    /// Until the engine has answered everything asked so far, and it is drawn.
+    pub fn settle(&mut self) {
+        self.frame();
+        let docs: Vec<DocKey> = self.h.state().windows().iter().map(|w| w.key).collect();
+        for doc in docs {
+            let client = &mut self.h.state_mut().client;
+            let call = client.request(doc, Request::LogTail { max: Some(1) });
+            self.until("the engine catches up", |_| call.take().is_some());
+        }
+    }
+
+    pub fn window(&self) -> &Window {
+        &self.h.state().windows()[0]
+    }
+
+    pub fn store(&self) -> &Store {
+        let app = self.h.state();
+        &app.client.doc(app.windows()[0].key).unwrap().store
+    }
+
+    /// The names of the list's rows, as drawn, in order.
+    pub fn row_names(&self) -> Vec<String> {
+        let store = self.store();
+        let rows = self.window().rows.all().iter();
+        rows.map(|r| openlab_app::cues::title(store, store.cue(r.cue).unwrap()))
+            .collect()
+    }
+
+    /// The titles of the selected cues, in the list's order.
+    pub fn selected(&self) -> Vec<String> {
+        let store = self.store();
+        let cues = self.window().selection.in_order(store).into_iter();
+        cues.map(|id| openlab_app::cues::title(store, store.cue(id).unwrap()))
+            .collect()
+    }
+
+    /// The title of the cue standing by.
+    pub fn standby(&self) -> Option<String> {
+        let store = self.store();
+        let cue = store.cue(store.playhead(self.window().list)?)?;
+        Some(openlab_app::cues::title(store, cue))
+    }
+
+    /// Whether something with this name is drawn.
+    pub fn shows(&self, name: &str) -> bool {
+        self.h.query_all_by_label_contains(name).next().is_some()
+    }
+
+    /// Where something is drawn, by its whole name.
+    pub fn at(&self, name: &str) -> egui::Rect {
+        self.h.get_by_label(name).rect()
+    }
+
+    /// Where a cue's row is drawn: its name is the title, then its state.
+    pub fn row(&self, title: &str) -> egui::Rect {
+        let state = format!("{title}, ");
+        let mut rows = self.h.query_all_by_label_contains(title).filter(|n| {
+            let node = n.accesskit_node();
+            let named = node
+                .label()
+                .is_some_and(|l| l == title || l.starts_with(&state));
+            named && node.role() == egui::Role::ListItem
+        });
+        let row = rows.next();
+        row.unwrap_or_else(|| panic!("no row is drawn for {title}"))
+            .rect()
+    }
+
+    pub fn click(&mut self, name: &str) {
+        let at = self.at(name).center();
+        self.click_at(at, Modifiers::NONE);
+    }
+
+    pub fn click_at(&mut self, at: Pos2, modifiers: Modifiers) {
+        self.h.event(Event::PointerMoved(at));
+        for pressed in [true, false] {
+            self.h.event_modifiers(
+                Event::PointerButton {
+                    pos: at,
+                    button: PointerButton::Primary,
+                    pressed,
+                    modifiers,
+                },
+                modifiers,
+            );
+        }
+        self.frame();
+        self.frame();
+    }
+
+    pub fn double_click_at(&mut self, at: Pos2) {
+        self.click_at(at, Modifiers::NONE);
+        self.click_at(at, Modifiers::NONE);
+    }
+
+    /// Picks something up, carries it and lets it go.
+    pub fn drag(&mut self, from: Pos2, to: Pos2) {
+        self.h.event(Event::PointerMoved(from));
+        self.h.drag_at(from);
+        self.frame();
+        for part in [0.3, 0.6, 1.0] {
+            self.h.hover_at(from + (to - from) * part);
+            self.frame();
+        }
+        self.frame();
+        self.h.drop_at(to);
+        self.frame();
+        self.settle();
+    }
+
+    /// Presses and lets go of a key, with the text the system makes of it.
+    pub fn key(&mut self, modifiers: Modifiers, key: Key) {
+        self.key_down(modifiers, key, false);
+        self.h.key_up_modifiers(modifiers, key);
+        self.frame();
+        self.settle();
+    }
+
+    pub fn key_down(&mut self, modifiers: Modifiers, key: Key, repeat: bool) {
+        self.h.event_modifiers(
+            Event::Key {
+                key,
+                physical_key: None,
+                pressed: true,
+                repeat,
+                modifiers,
+            },
+            modifiers,
+        );
+        self.frame();
+    }
+
+    /// Types text a character at a time.
+    pub fn type_text(&mut self, text: &str) {
+        for c in text.chars() {
+            self.h.event(Event::Text(c.to_string()));
+        }
+        self.frame();
+    }
+
+    pub fn copy(&mut self) {
+        self.h.event(Event::Copy);
+        self.frame();
+    }
+
+    pub fn paste(&mut self) {
+        let text = self.clipboard.clone();
+        self.h.event(Event::Paste(text));
+        self.frame();
+        self.settle();
+    }
+
+    /// Drops files on the window, one by one as the system does.
+    pub fn drop_files(&mut self, files: &[PathBuf]) {
+        for file in files {
+            let file = Arc::new(Dropped(file.clone()));
+            self.h.input_mut().dropped_files.push(file);
+            self.frame();
+        }
+        self.frame();
+        self.settle();
+    }
+
+    /// Another instance of the app was started with these files.
+    pub fn hand_over(&mut self, files: Vec<PathBuf>) {
+        self.handed.send(files).unwrap();
+        self.frame();
+    }
+}
+
+#[derive(Debug)]
+struct Dropped(PathBuf);
+
+impl egui::DroppedFile for Dropped {
+    fn path(&self) -> &Path {
+        &self.0
+    }
+
+    fn bytes(&self) -> Result<Vec<u8>, String> {
+        Err("not read".to_owned())
+    }
+}
+
+fn picker(picks: Rc<RefCell<VecDeque<PathBuf>>>) -> Picker {
+    Box::new(move |_: Wanted, wake: Waker| {
+        let (send, receive) = mpsc::channel();
+        send.send(picks.borrow_mut().pop_front()).unwrap();
+        wake();
+        receive
+    })
 }
 
 pub fn cue_id(n: u128) -> CueId {

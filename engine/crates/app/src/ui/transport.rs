@@ -1,0 +1,143 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! What the transport commands send for the selected cues. Pure: from the store to messages.
+
+use openlab_core::protocol::{TransportAction, WireCueState};
+use openlab_core::{ContinueMode, CueContainer, CueId, CueKind, CueListId};
+
+use super::actions::Action;
+use crate::cues;
+use crate::rows::Rows;
+use crate::store::Store;
+
+/// The messages of a transport command. `selected` in the order of the list.
+pub fn messages(
+    store: &Store,
+    list: CueListId,
+    selected: &[CueId],
+    action: Action,
+) -> Vec<TransportAction> {
+    // A preview is a playing cue to the operator: stopping the selection ends it too.
+    let previews = || {
+        selected
+            .iter()
+            .filter(|id| store.previewing.contains(id))
+            .map(|id| TransportAction::StopPreview { cue: Some(*id) })
+    };
+    let each = |make: fn(CueId) -> TransportAction| selected.iter().copied().map(make);
+    match action {
+        Action::Go => vec![TransportAction::Go { list }],
+        Action::PauseAll => vec![TransportAction::PauseAll],
+        Action::ResumeAll => vec![TransportAction::ResumeAll],
+        Action::ResetAll => vec![TransportAction::ResetAll],
+        Action::StopAll => vec![TransportAction::StopAll],
+        Action::StartSelected => each(|cue| TransportAction::Start { cue }).collect(),
+        Action::ResetSelected => each(|cue| TransportAction::Reset { cue }).collect(),
+        Action::LoadSelected => selected
+            .last()
+            .map(|cue| TransportAction::Load { cue: *cue, at: 0.0 })
+            .into_iter()
+            .collect(),
+        Action::StopSelected => previews()
+            .chain(each(|cue| TransportAction::HardStop { cue }))
+            .collect(),
+        // A group's panic fades all in it: a cue in a selected group is left out, or its own panic
+        // would read as a second press and cut it off.
+        Action::PanicSelected => previews()
+            .chain(
+                cues::top_level(store, selected)
+                    .into_iter()
+                    .map(|cue| TransportAction::PanicCue { cue }),
+            )
+            .collect(),
+        Action::PauseResumeSelected => super::cue_list::pause_resume(store, selected),
+        Action::PreviewSelected => selected
+            .iter()
+            .filter_map(|id| preview(store, *id, selected))
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
+fn preview(store: &Store, id: CueId, selected: &[CueId]) -> Option<TransportAction> {
+    match store.cue(id)?.kind {
+        CueKind::Network { .. } => Some(TransportAction::Preview { cue: id }),
+        // Run on its target now, the playhead left where it is.
+        CueKind::Fade { .. } => Some(TransportAction::Start { cue: id }),
+        CueKind::Audio { .. } | CueKind::Video { .. } | CueKind::Group { .. } => {
+            let already = store.previewing.contains(&id) || in_previewed_group(store, id, selected);
+            (!already).then_some(TransportAction::Preview { cue: id })
+        }
+        _ => None,
+    }
+}
+
+/// Whether a selected group's own preview starts this cue.
+fn in_previewed_group(store: &Store, id: CueId, selected: &[CueId]) -> bool {
+    let mut armed = store.cue(id).is_some_and(|c| c.armed);
+    for group in store.index().ancestors(id) {
+        let group_armed = store.cue(group).is_some_and(|c| c.armed);
+        if armed && group_armed && selected.contains(&group) && !store.previewing.contains(&group) {
+            return true;
+        }
+        armed &= group_armed;
+    }
+    false
+}
+
+/// Where the playhead goes by one row.
+pub fn playhead_by_row(store: &Store, list: CueListId, rows: &Rows, down: bool) -> Option<CueId> {
+    let count = rows.all().len();
+    let now = store
+        .playhead(list)
+        .and_then(|cue| rows.shown(store, cue))
+        .and_then(|cue| rows.index(cue));
+    let to = match (now, down) {
+        (Some(at), true) => at + 1,
+        (Some(at), false) => at.checked_sub(1)?,
+        (None, true) => 0,
+        (None, false) => count.checked_sub(1)?,
+    };
+    rows.all().get(to).map(|r| r.cue)
+}
+
+/// Where the playhead goes by one sequence: to the top of the next or previous run of top-level
+/// cues joined by auto-continue or auto-follow.
+pub fn playhead_by_sequence(store: &Store, list: CueListId, next: bool) -> Option<CueId> {
+    let top = store.index().kids(CueContainer::List(list));
+    let now = store.playhead(list).and_then(|cue| {
+        let outer = store.index().ancestors(cue).last().unwrap_or(cue);
+        top.iter().position(|id| *id == outer)
+    });
+    let continues = |id: &CueId| {
+        store
+            .cue(*id)
+            .is_some_and(|c| c.continue_mode != ContinueMode::DoNotContinue)
+    };
+    let mut heads = Vec::new();
+    let mut joined = false;
+    for (i, id) in top.iter().enumerate() {
+        if !joined {
+            heads.push(i);
+        }
+        joined = continues(id);
+    }
+    let to = if next {
+        heads.into_iter().find(|h| now.is_none_or(|n| *h > n))
+    } else {
+        let own = match now {
+            Some(n) => heads.iter().copied().rfind(|h| *h <= n)?,
+            None => top.len(),
+        };
+        heads.into_iter().rfind(|h| *h < own)
+    };
+    top.get(to?).copied()
+}
+
+/// Whether any cue of the workspace plays or waits, so that closing it would cut it off.
+pub fn is_playing(store: &Store) -> bool {
+    store.is_playing()
+        || store
+            .active()
+            .any(|(_, run)| run.state == WireCueState::Paused)
+}

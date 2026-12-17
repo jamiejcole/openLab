@@ -1,0 +1,406 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! A workspace's window: what it remembers between frames and how its parts are laid out. It
+//! reads the workspace and leaves what the operator asked for in [`View::out`].
+
+use std::time::Duration;
+
+use eframe::egui::{self, Frame, Margin, Panel, Ui, vec2};
+use openlab_core::protocol::Request;
+use openlab_core::{Command, CueId, CueListId, Position};
+
+use super::actions::Action;
+use super::questions::Question;
+use super::theme::Look;
+use super::{App, alarm, cue_list, footer, inspector, masthead, menus, settings, sidebar, toolbar};
+use crate::client::{Answer, Call, Doc, DocKey};
+use crate::cues::Field;
+use crate::prefs::Layout;
+use crate::rows::{Rows, Selection};
+use crate::strings;
+use openlab_core::protocol::TransportAction;
+
+/// What a part of the window asks for. Carried out after the frame is drawn, in order.
+pub enum Do {
+    Act(Action),
+    /// An edit of the show: refused in Show Mode. The text joins edits of one gesture into one
+    /// undo step.
+    Edit(Command, Option<String>),
+    /// An edit of the workspace's settings, which Show Mode does not lock.
+    Settings(Command),
+    Transport(Vec<TransportAction>),
+    /// Files were dropped on the window.
+    Files(Vec<std::path::PathBuf>),
+    /// The operator chose cues: the playhead goes with them when it is locked to them.
+    Choose,
+    /// A request with nothing to do but tell of a failure.
+    Tell(Request),
+    /// A request, and what to do with its answer.
+    Ask(Request, Then),
+    /// A line for the footer.
+    Say(String),
+    /// Takes the operator to a cue.
+    Reveal(CueId),
+    /// Asks for a file for an Audio or Video cue.
+    ChooseFile(CueId),
+    /// Puts a question to the operator. Not in Show Mode, unless the operator asked for it there.
+    Question(Question),
+    DismissAlarm,
+}
+
+/// What to do with the answer to a request of a window.
+pub type Then = Box<dyn FnOnce(&mut App, DocKey, Answer)>;
+
+/// Text being typed in a cell of the list.
+#[derive(Clone, Debug)]
+pub struct CellEdit {
+    pub cue: CueId,
+    pub field: Field,
+    pub text: String,
+    /// The caret is not in it yet.
+    pub new: bool,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SidebarTab {
+    #[default]
+    Lists,
+    Active,
+}
+
+pub struct Window {
+    pub key: DocKey,
+    pub list: CueListId,
+    pub rows: Rows,
+    pub selection: Selection,
+    pub editing: Option<CellEdit>,
+    pub layout: Layout,
+    pub sidebar_tab: SidebarTab,
+    pub inspector: inspector::State,
+    /// Time columns that show the time gone instead of the time left: pre-wait, duration,
+    /// post-wait.
+    pub elapsed: [bool; 3],
+    /// Bring this cue's row into view.
+    pub scroll_to: Option<CueId>,
+    /// How far down the list is scrolled.
+    pub scrolled: f32,
+    pub drag: Option<Vec<CueId>>,
+    /// Files dropped so far: the system hands them over one by one.
+    pub dropped: Vec<std::path::PathBuf>,
+    pub warnings_open: bool,
+    pub log_open: bool,
+    pub log_problems_only: bool,
+    /// The log's newest records are on their way.
+    pub log_asked: bool,
+    pub settings_open: bool,
+    pub settings_page: settings::Page,
+    /// A list to show as soon as the engine has made it.
+    pub show_list_when_made: Option<CueListId>,
+    /// Cues to select as soon as the engine has made them.
+    pub select_when_made: Vec<CueId>,
+    /// Where cues were pasted and how many: they are selected once they are there.
+    pub select_pasted: Option<(Call, Position, usize)>,
+    /// The playhead the selection was last brought to.
+    followed: Option<CueId>,
+    /// A playhead move asked for: until it is answered the selection waits for it.
+    pub playhead_asked: Option<Call>,
+    /// GOs refused by the double-GO protection when last looked, and until when the button shows it.
+    blocked_seen: u64,
+    pub flash_until: f64,
+    /// The playhead's cue was selected when the list was shown.
+    placed: bool,
+    /// Notices seen, and when the newest of them came.
+    pub notices_seen: u64,
+    pub notice_at: f64,
+}
+
+impl Window {
+    pub fn new(doc: &Doc, layout: Layout) -> Self {
+        let lists = &doc.store.workspace().cue_lists;
+        Self {
+            key: doc.key,
+            list: lists
+                .first()
+                .map_or(CueListId(uuid::Uuid::nil()), |list| list.id),
+            rows: Rows::default(),
+            selection: Selection::default(),
+            editing: None,
+            layout,
+            sidebar_tab: SidebarTab::default(),
+            inspector: inspector::State::default(),
+            elapsed: [false; 3],
+            scroll_to: None,
+            scrolled: 0.0,
+            drag: None,
+            dropped: Vec::new(),
+            warnings_open: false,
+            log_open: false,
+            log_problems_only: false,
+            log_asked: false,
+            settings_open: false,
+            settings_page: settings::Page::default(),
+            show_list_when_made: None,
+            select_when_made: Vec::new(),
+            select_pasted: None,
+            followed: None,
+            playhead_asked: None,
+            blocked_seen: doc.store.go_blocked,
+            flash_until: 0.0,
+            placed: false,
+            notices_seen: 0,
+            notice_at: 0.0,
+        }
+    }
+
+    /// Brings the window's own state in line with the workspace's. `typing`: text is being edited,
+    /// so the selection stays where it is. True when it selected cues the operator just made: the
+    /// playhead goes with them.
+    pub fn sync(&mut self, doc: &Doc, typing: bool, now: f64) -> bool {
+        let mut chose = false;
+        let store = &doc.store;
+        if let Some(made) = self
+            .show_list_when_made
+            .take_if(|id| store.list(*id).is_some())
+        {
+            self.show_list(made);
+        }
+        if store.list(self.list).is_none()
+            && let Some(first) = store.workspace().cue_lists.first()
+        {
+            self.show_list(first.id);
+        }
+        self.rows.update(store, self.list);
+        self.selection.keep_existing(store);
+        let editing_gone = self
+            .editing
+            .as_ref()
+            .is_some_and(|e| store.cue(e.cue).is_none() || doc.show_mode());
+        if editing_gone {
+            self.editing = None;
+        }
+
+        if !self.select_when_made.is_empty()
+            && self
+                .select_when_made
+                .iter()
+                .all(|id| store.cue(*id).is_some())
+        {
+            let made = std::mem::take(&mut self.select_when_made);
+            self.select(doc, &made);
+            chose = true;
+        }
+        if let Some((call, at, count)) = self.select_pasted.take() {
+            match call.take() {
+                None => self.select_pasted = Some((call, at, count)),
+                Some(Ok(_)) => {
+                    let container = at.parent.map_or(
+                        openlab_core::CueContainer::List(at.list),
+                        openlab_core::CueContainer::Group,
+                    );
+                    let kids = store.index().kids(container);
+                    let pasted: Vec<CueId> =
+                        kids.iter().skip(at.index).take(count).copied().collect();
+                    self.select(doc, &pasted);
+                    chose = true;
+                }
+                Some(Err(_)) => {}
+            }
+        }
+
+        if let Some(call) = self.playhead_asked.take()
+            && call.take().is_none()
+        {
+            self.playhead_asked = Some(call);
+        }
+        let playhead = store.playhead(self.list);
+        let locked = store.workspace().settings.lock_playhead;
+        if !self.placed {
+            self.placed = true;
+            self.follow(doc, playhead);
+        } else if self.playhead_asked.is_none() && !typing && playhead != self.followed {
+            if locked {
+                self.follow(doc, playhead);
+            } else {
+                self.followed = playhead;
+                self.scroll_to = playhead;
+            }
+        }
+
+        if store.go_blocked != self.blocked_seen {
+            self.blocked_seen = store.go_blocked;
+            self.flash_until = now + 0.25;
+        }
+        if doc.notice_count != self.notices_seen {
+            self.notices_seen = doc.notice_count;
+            self.notice_at = now;
+        }
+        chose
+    }
+
+    fn follow(&mut self, doc: &Doc, playhead: Option<CueId>) {
+        self.followed = playhead;
+        match playhead {
+            Some(cue) => {
+                if !self.selection.contains(cue) {
+                    self.selection.set(cue);
+                }
+                self.rows.reveal(&doc.store, cue);
+                self.rows.update(&doc.store, self.list);
+                self.scroll_to = Some(cue);
+            }
+            None => self.selection.clear(),
+        }
+    }
+
+    pub fn show_list(&mut self, list: CueListId) {
+        if list != self.list {
+            self.list = list;
+            self.selection.clear();
+            self.editing = None;
+            // The next sync selects its playhead's cue.
+            self.placed = false;
+        }
+    }
+
+    /// The list just shown keeps the selection it is given, not its playhead's cue.
+    pub fn keep_selection(&mut self, doc: &Doc) {
+        self.placed = true;
+        self.followed = doc.store.playhead(self.list);
+        self.rows.update(&doc.store, self.list);
+    }
+
+    /// Selects cues of the shown list and brings the last into view. The caller moves the
+    /// playhead ([`Do::Choose`]).
+    pub fn select(&mut self, doc: &Doc, ids: &[CueId]) {
+        for id in ids {
+            self.rows.reveal(&doc.store, *id);
+        }
+        self.rows.update(&doc.store, self.list);
+        self.selection.set_all(ids);
+        self.scroll_to = ids.last().copied();
+    }
+
+    /// Opens the editor on a cell, if that cell takes typing.
+    pub fn edit_cell(&mut self, doc: &Doc, cue: CueId, field: Field) {
+        let Some(c) = doc.store.cue(cue) else { return };
+        if doc.show_mode() || !field.is_typed(&doc.store, c) {
+            return;
+        }
+        self.editing = Some(CellEdit {
+            cue,
+            field,
+            text: field.text(&doc.store, c),
+            new: true,
+        });
+        self.scroll_to = Some(cue);
+    }
+
+    pub fn selected(&self, doc: &Doc) -> Vec<CueId> {
+        self.selection.in_order(&doc.store)
+    }
+}
+
+/// What every part of the window is given.
+pub struct View<'a> {
+    pub doc: &'a Doc,
+    pub win: &'a mut Window,
+    pub out: &'a mut Vec<Do>,
+    pub look: Look,
+    /// Whether the engine can be reached through this window.
+    pub bound: bool,
+    pub recent: &'a [String],
+    pub now: f64,
+}
+
+impl View<'_> {
+    pub fn act(&mut self, action: Action) {
+        self.out.push(Do::Act(action));
+    }
+
+    pub fn edit(&mut self, command: Command) {
+        self.out.push(Do::Edit(command, None));
+    }
+
+    /// Carries out what a typed value makes, or says why it cannot be.
+    pub fn commit(&mut self, cue: CueId, field: Field, text: &str) {
+        let Some(c) = self.doc.store.cue(cue) else {
+            return;
+        };
+        match field.command(&self.doc.store, c, text) {
+            Ok(Some(command)) => self.edit(command),
+            Ok(None) => {}
+            Err(why) => self.out.push(Do::Say(why.to_owned())),
+        }
+    }
+}
+
+/// Draws the whole window.
+pub fn show(ui: &mut Ui, view: &mut View<'_>, alarm: Option<&alarm::Shown>) {
+    let look = view.look;
+    let show_mode = view.doc.show_mode();
+    let bar = Frame::new()
+        .fill(look.bar)
+        .inner_margin(Margin::symmetric(8, 2));
+    let plain = Frame::new().fill(look.window);
+
+    if let Some(alarm) = alarm {
+        alarm::banner(ui, view, alarm);
+    }
+    Panel::top("menu")
+        .frame(bar)
+        .show(ui, |ui| menus::bar(ui, view));
+    Panel::bottom("footer")
+        .frame(bar.inner_margin(Margin::symmetric(8, 4)))
+        .show(ui, |ui| footer::show(ui, view));
+
+    if view.win.layout.sidebar {
+        Panel::right("sidebar")
+            .resizable(true)
+            .default_size(250.0)
+            .size_range(200.0..=420.0)
+            .frame(plain)
+            .show(ui, |ui| sidebar::show(ui, view));
+    }
+    Panel::top("masthead")
+        .frame(plain.inner_margin(Margin::symmetric(8, 8)))
+        .show_separator_line(false)
+        .show(ui, |ui| masthead::show(ui, view));
+    if !show_mode && view.win.layout.toolbar {
+        Panel::top("toolbar")
+            .frame(plain.inner_margin(Margin {
+                left: 8,
+                right: 8,
+                top: 0,
+                bottom: 8,
+            }))
+            .show(ui, |ui| toolbar::show(ui, view));
+    }
+    if !show_mode && view.win.layout.inspector {
+        let room = ui.available_height();
+        Panel::bottom("inspector")
+            .resizable(true)
+            .default_size((room * 0.48).clamp(180.0, 330.0))
+            .size_range(120.0..=(room - 110.0).max(130.0))
+            .frame(plain)
+            .show(ui, |ui| inspector::show(ui, view));
+    }
+    egui::CentralPanel::default()
+        .frame(Frame::new().fill(look.row))
+        .show(ui, |ui| cue_list::show(ui, view));
+
+    super::warnings::window(ui.ctx(), view);
+    super::log::window(ui.ctx(), view);
+    settings::window(ui.ctx(), view);
+    inspector::settle(ui.ctx(), view);
+    if view.win.flash_until > view.now {
+        ui.ctx().request_repaint_after(Duration::from_millis(60));
+    }
+}
+
+/// The window's title.
+pub fn title(doc: &Doc, win: &Window) -> String {
+    let list = doc.store.list(win.list).map_or("", |l| l.name.as_str());
+    strings::window_title(doc.name(), list, doc.store.document.dirty, doc.show_mode())
+}
+
+pub const MIN_SIZE: egui::Vec2 = vec2(760.0, 480.0);
