@@ -1230,7 +1230,8 @@ fn no_levels() -> FadeLevels {
     }
 }
 
-/// A rate alone is something to fade, of a target that plays a file; a Group has no rate.
+/// A rate alone is something to fade, of a target that plays a file (an Audio or a Video cue,
+/// QLab 5 manual p. 203); a Group has no rate.
 #[test]
 fn a_fade_of_a_rate_alone_works_on_a_cue_with_a_file_only() {
     let rating = |n, target| {
@@ -1245,19 +1246,29 @@ fn a_fade_of_a_rate_alone_works_on_a_cue_with_a_file_only() {
         f
     };
     let group = cue(4, group(vec![sound(5)]));
-    let mut rig = Rig::new(vec![sound(1), rating(2, 1), rating(3, 4), group]);
+    let film = cue(6, video());
+    let cues = vec![sound(1), rating(2, 1), rating(3, 4), group, film, rating(7, 6)];
+    let mut ws = workspace(cues);
+    ws.stages = vec![Stage::new(stage_id(1), "Stage 1", 1920, 1080)];
+    let mut rig = Rig::on(ws, EngineConfig::new(RATE, 0, 1).unwrap());
     assert_eq!(rig.problems(2), vec![]);
     assert_eq!(rig.problems(3), vec![CueProblem::NothingToFade]);
-    rig.go(0);
-    let go = rig.go(100);
+    assert_eq!(rig.problems(7), vec![]);
     let rate = |a: &Action| match a {
         Action::Ramp {
             cue, param, gain, ..
         } => Some((*cue, *param, *gain)),
         _ => None,
     };
+    rig.go(0);
+    let go = rig.go(100);
     let ramps: Vec<_> = go.iter().filter_map(rate).collect();
     assert_eq!(ramps, [(id(1), LevelParam::Rate, 2.0)]);
+    rig.set_playhead(150, 6);
+    rig.go(200);
+    let go = rig.go(300);
+    let ramps: Vec<_> = go.iter().filter_map(rate).collect();
+    assert_eq!(ramps, [(id(6), LevelParam::Rate, 2.0)]);
 }
 
 #[test]

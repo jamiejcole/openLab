@@ -41,6 +41,7 @@ mod primes;
 mod sequence;
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use openlab_core::protocol::LogLevel;
 use openlab_core::stage_link::{PACE_MOST_DRIFT, PACE_SLACK, TextPicture, ToStage};
@@ -49,16 +50,17 @@ use openlab_core::video_probe::ProbeReport;
 use super::media::Probe;
 use openlab_audio::{MediaInfo, Plays as Passes, Slice, Speed, VoiceId, total_frames};
 use openlab_core::{
-    Action, BrokenReason, CueId, CueKind, CueState, FileFades, Input, LevelParam, MAX_PLAN_PASSES,
-    PREVIEW_RUN_BASE, PictureFades, PictureParam, PictureRamp, PlanPass, RampCurve, RunId,
-    SampleTime, StageId, VideoClock, VideoGeometry, VideoTiming, plan_point, seconds_to_samples,
+    Action, BrokenReason, CueId, CueKind, CueState, FileFades, Glide, Input, LevelParam,
+    MAX_PLAN_PASSES, PREVIEW_RUN_BASE, PictureFades, PictureParam, PictureRamp, PlanPass,
+    RampCurve, RateWarp, RunId, SampleTime, StageId, VideoClock, VideoGeometry, VideoTiming,
+    plan_point, seconds_to_samples,
 };
 
 use super::plan::{PlanSpec, cue_slices, picture_info};
 
 use super::voices::{
     Effects, HandOver, MOVE_LEAD, Planned, SEEK_CROSSFADE, SEEK_PRIME_WAIT, SeekTo, new_end,
-    replanned, rest_of_table,
+    replanned, respeed, rest_of_table,
 };
 use super::{DocCx, DocId, Engine};
 
@@ -186,11 +188,17 @@ fn on_display_clock(paced: &Option<Paced>) -> bool {
     paced.as_ref().is_some_and(|p| !p.lost)
 }
 
-/// A slice edit a playing movie run's picture takes once its sound has (`follow_run_plan`):
-/// the plan it takes on sample `swap`, `played` samples into its table then.
+/// A slice edit or a rate glide a playing movie run's picture takes once its sound has
+/// (`follow_run_plan`, `glide_picture`): the plan it takes on sample `swap`, `played` samples
+/// into its own time then.
 struct HandOverPlan {
     swap: SampleTime,
     played: SampleTime,
+    /// The speed its tables are at, and the glide that goes with them.
+    speed: Speed,
+    warp: Option<RateWarp>,
+    /// A rate glide's: what the Fade cue asked, to plan it again if its sound is late.
+    ask: Option<RateAsk>,
     /// The new plan from the top, and the table it plays now (a devamp under way cut in).
     top: Vec<Slice>,
     table: Vec<Slice>,
@@ -228,6 +236,23 @@ struct RunPlan {
     devamp: Option<(bool, SampleTime)>,
     /// The time and loops `top` was planned from, for an end time edited while it plays.
     planned: Option<Planned>,
+    /// A Fade cue glides its rate (AUD-13): its own time (`at`, `into`, `late`, the devamp's
+    /// sample) is turned into its tables' by the warp, and they and `speed` are at 1.
+    warp: Option<RateWarp>,
+}
+
+/// A Fade cue's rate fade of a Video cue's run (`Action::Ramp` of `LevelParam::Rate`): from
+/// sample `at`, to `to` over `frames`, along `curve`.
+#[derive(Clone, Debug)]
+struct RateAsk {
+    at: SampleTime,
+    to: f64,
+    frames: u64,
+    curve: RampCurve,
+}
+
+fn frames_of(secs: f64, rate: u32) -> SampleTime {
+    (secs.max(0.0) * f64::from(rate.max(1))).round() as SampleTime
 }
 
 impl Live {
@@ -285,6 +310,45 @@ impl RunPlan {
             .devamp
             .map(|(stop, leaves)| (stop, plus_late(leaves, frames)));
         into
+    }
+
+    /// Frames of its tables reached `own` frames into its own time: the same unless it glides.
+    fn plan_of(&self, own: SampleTime, rate: u32) -> SampleTime {
+        match &self.warp {
+            None => own,
+            Some(w) => frames_of(w.plan_at(seconds(own, rate)), rate),
+        }
+    }
+
+    /// Its own time when its tables reach frame `plan`: [`Self::plan_of`] the other way.
+    fn own_of(&self, plan: SampleTime, rate: u32) -> SampleTime {
+        match &self.warp {
+            None => plan,
+            Some(w) => frames_of(w.own_at(seconds(plan, rate)), rate),
+        }
+    }
+
+    /// Where in its file it is `own` seconds into its own time.
+    fn position(&self, own: f64) -> f64 {
+        let t = self.warp.as_ref().map_or(own, |w| w.plan_at(own));
+        position_in(&self.passes, t)
+    }
+
+    /// Its table's end in its own time; none while it loops for ever.
+    fn total_own(&self, rate: u32) -> Option<SampleTime> {
+        total_frames(&self.table).map(|t| self.own_of(t, rate))
+    }
+
+    /// What the stage host is told of its glide.
+    fn glide(&self) -> Option<Glide> {
+        self.warp.as_ref().map(|w| w.glide().clone())
+    }
+
+    /// The rate it plays at `own` seconds into its own time.
+    fn rate_at(&self, own: f64) -> f64 {
+        self.warp
+            .as_ref()
+            .map_or(self.speed.rate(), |w| w.rate_at(own))
     }
 
     /// The run's plan with no devamp pending, `elapsed` samples into the table: a devamp whose
@@ -1034,7 +1098,7 @@ impl Engine {
                 // A movie's place in its file: where its plan is (inside a loop, the loop's
                 // pass), held on its last frame once the plan is over.
                 let position = match &l.plan {
-                    Some(p) => Some(position_in(&p.passes, elapsed)),
+                    Some(p) => Some(p.position(elapsed)),
                     None => (!l.still).then_some(elapsed),
                 };
                 Some((l.cue, elapsed, remaining, position))
@@ -1479,7 +1543,7 @@ impl DocCx<'_> {
                     // The picture's own time: the action's less its lateness.
                     let own = seconds(less_late(offset, late), rate);
                     let at_file = self.eng.pictures.live.get(&id).map_or(own, |l| {
-                        l.plan.as_ref().map_or(own, |p| position_in(&p.passes, own))
+                        l.plan.as_ref().map_or(own, |p| p.position(own))
                     });
                     let message = ToStage::Pause {
                         picture: id,
@@ -1590,6 +1654,24 @@ impl DocCx<'_> {
                 curve.clone(),
                 (turn, path.clone()),
             ),
+            // A Fade cue's rate fade moves picture and sound together.
+            Action::Ramp {
+                run,
+                at,
+                param: LevelParam::Rate,
+                gain,
+                frames,
+                ref curve,
+                ..
+            } => {
+                let ask = RateAsk {
+                    at,
+                    to: f64::from(gain),
+                    frames,
+                    curve: curve.clone(),
+                };
+                self.glide_picture(run, ask, true, fx);
+            }
             // Levels and ducks act on its sound.
             _ => self.sound_action(action, fx),
         }
@@ -1660,7 +1742,7 @@ impl DocCx<'_> {
             let file = live
                 .plan
                 .as_ref()
-                .map_or(own, |p| position_in(&p.passes, own));
+                .map_or(own, |p| p.position(own));
             let message = ToStage::Pause {
                 picture: id,
                 at,
@@ -1684,9 +1766,11 @@ impl DocCx<'_> {
                 } else {
                     (p.table.as_slice(), p.into)
                 };
-                Some((rest_of_table(table, &[], false, into)?, p.speed))
+                let point = p.plan_of(into, rate);
+                let line = (p.warp.as_ref()).map(|w| Arc::new(w.line_from(seconds(into, rate))));
+                Some((rest_of_table(table, &[], false, point)?, p.speed, line))
             });
-        let (rest, speed) = rest.unwrap_or((Vec::new(), Speed::ONE));
+        let (rest, speed, line) = rest.unwrap_or((Vec::new(), Speed::ONE, None));
         let to = SeekTo::Plan {
             table: rest,
             rate,
@@ -1694,7 +1778,7 @@ impl DocCx<'_> {
             paused,
             planned: None,
             speed,
-            line: None,
+            line,
             hand_over: None,
         };
         self.sound_seek(cue, (run, from), at, to, fx);
@@ -2310,14 +2394,15 @@ impl DocCx<'_> {
                 };
                 // A resume keeps a devamp already carried out; one still pending is dropped,
                 // for the cue engine to ask again.
-                let (top, late, followed, planned, speed) = match kept {
+                let (top, late, followed, planned, speed, warp) = match kept {
                     Some(p) => (
                         p.settled(less_late(offset, p.late)).to_vec(),
                         p.late,
                         p.followed,
                         p.planned.clone(),
-                        // A run keeps the speed it started at.
+                        // A run keeps the speed it started at, or a Fade cue's glide of it.
                         p.speed,
+                        p.warp.clone(),
                     ),
                     None => match movie_table(file, timing, self.eng.rate) {
                         Ok((top, _)) => (
@@ -2326,11 +2411,11 @@ impl DocCx<'_> {
                             0,
                             Some(Planned::of(&movie_spec(timing), *file)),
                             speed_of(timing),
+                            None,
                         ),
                         Err(why) => return self.picture_refused(cue, run, why, fresh, fx),
                     },
                 };
-                let total = total_frames(&top);
                 // A fresh start plays from its head at `offset`; a resume is dated in the
                 // action's time, which runs `late` ahead of the picture's.
                 let into = if fresh {
@@ -2339,8 +2424,6 @@ impl DocCx<'_> {
                     less_late(offset, late)
                 };
                 let sent = passes(&top, speed, rate);
-                let position = position_in(&sent, seconds(into, rate));
-                let end = total.map(|t| seconds(t, rate));
                 // The fades lie in the file, as its sound's: from the start time to the end of
                 // what the plan plays.
                 let file = FileFades {
@@ -2370,7 +2453,10 @@ impl DocCx<'_> {
                     fades,
                     devamp: None,
                     planned,
+                    warp,
                 };
+                let position = plan.position(seconds(into, rate));
+                let end = plan.total_own(rate).map(|t| seconds(t, rate));
                 let ends = !timing.hold_at_end;
                 (position, Some(plan), fades, end, ends)
             }
@@ -2388,6 +2474,7 @@ impl DocCx<'_> {
             into: into.min(openlab_core::MAX_TIME),
             fades,
             paced,
+            glide: plan.as_ref().and_then(RunPlan::glide),
         };
         let late = plan
             .as_ref()
@@ -2477,16 +2564,17 @@ impl DocCx<'_> {
             Some(_) => return fx.picture_says(ignored),
             None => {}
         }
-        let Some((table, leaves)) = devamped(&plan.table, elapsed, stop) else {
+        let point = plan.plan_of(elapsed, rate);
+        let Some((table, leaves)) = devamped(&plan.table, point, stop) else {
             return fx.picture_says(ignored);
         };
+        let leaves = plan.own_of(leaves, rate);
         let leaves_at = plan.at.saturating_add(leaves.saturating_sub(plan.into));
         plan.devamp = Some((stop, leaves_at));
         plan.passes = passes(&table, plan.speed, rate);
-        // The picture's end, in its own time and in the action's (a late start counted in).
-        let end = total_frames(&table);
-        let total = end.map(|t| plus_late(t, plan.late));
         plan.table = table;
+        // The picture's end, in its own time and in the action's (a late start counted in).
+        let total = plan.total_own(rate).map(|t| plus_late(t, plan.late));
         let Some(ToStage::Play {
             offset,
             action,
@@ -2509,6 +2597,7 @@ impl DocCx<'_> {
             into,
             fades,
             paced: on_display_clock(&l.paced),
+            glide: plan.glide(),
         };
         let ends = stop || !hold;
         l.length = total.map(|t| seconds(t, rate)).filter(|_| ends);
@@ -2591,7 +2680,7 @@ impl DocCx<'_> {
                 top_cut.cut(&mut plan.top);
             }
             plan.passes = passes(&plan.table, plan.speed, rate.get());
-            let total = total_frames(&plan.table);
+            let total = plan.total_own(rate.get());
             let playing = matches!(l.motion, Some((Some(_), _)));
             // Where the picture is in its own time now, and in the action's.
             let elapsed = plan.into.saturating_add(now.saturating_sub(plan.at));
@@ -2621,6 +2710,7 @@ impl DocCx<'_> {
                 into,
                 fades: plan.fades,
                 paced: on_display_clock(&l.paced),
+                glide: plan.glide(),
             };
             l.now = Some(message.clone());
             if l.first
@@ -2662,12 +2752,18 @@ impl DocCx<'_> {
     /// now (each tick, before the seeks are moved on).
     pub(super) fn follow_late_hand_overs(&mut self, now: SampleTime, fx: &mut Effects) {
         let doc = self.doc.id;
-        let ids: Vec<u64> = (self.eng.pictures.live.iter())
-            .filter(|(_, l)| l.doc == doc && l.hand_over.as_ref().is_some_and(|h| h.late))
-            .map(|(id, _)| *id)
+        let late: Vec<(u64, RunId, Option<RateAsk>)> = (self.eng.pictures.live.iter())
+            .filter(|(_, l)| l.doc == doc)
+            .filter_map(|(id, l)| {
+                let h = l.hand_over.as_ref().filter(|h| h.late)?;
+                Some((*id, l.run, h.ask.clone()))
+            })
             .collect();
-        for id in ids {
-            self.follow_run_plan(id, now, false, fx);
+        for (id, run, ask) in late {
+            match ask {
+                Some(ask) => self.glide_picture(run, ask, false, fx),
+                None => self.follow_run_plan(id, now, false, fx),
+            }
         }
     }
 
@@ -2776,37 +2872,43 @@ impl DocCx<'_> {
         } else {
             let swap = now.saturating_add(lead).max(plan.at);
             let played = plan.into.saturating_add(swap - plan.at);
-            match to_pass_end(&plan.table, played) {
+            // A pass's end is found in the tables, and its time back in the run's own.
+            let point = plan.plan_of(played, rate.get());
+            match to_pass_end(&plan.table, point) {
                 Some(left) if left <= crossfade => {
+                    let ends = plan.own_of(point.saturating_add(left), rate.get());
+                    let left = ends.saturating_sub(played);
                     (swap.saturating_add(left), played.saturating_add(left))
                 }
                 _ => (swap, played),
             }
         };
+        let point = plan.plan_of(played, rate.get());
         // A devamp not reached yet leaves the loop at the end of its pass still; a paused
         // picture's resume drops one, for the cue engine to ask again.
         let pending = plan.devamp.filter(|&(_, leaves)| !paused && swap < leaves);
         let cut = pending.map(|(stop, leaves)| {
             let at = plan.into.saturating_add(leaves.saturating_sub(plan.at));
-            (at, stop)
+            (plan.plan_of(at, rate.get()), stop)
         });
         let base = match cut {
             Some(_) => &plan.top,
             None if paused => plan.settled(played),
             None => &plan.table,
         };
-        let edit = (played, Some(old), new_top.as_slice(), rate);
+        let edit = (point, Some(old), new_top.as_slice(), rate);
         let Some((top, table)) = edited_plans(base, cut, edit) else {
             return;
         };
         // Its sound plays the same plan from the point.
-        let rest = match rest_of_table(&table, &[], false, played) {
+        let rest = match rest_of_table(&table, &[], false, point) {
             Some(rest) if rest.len() <= openlab_audio::MAX_SLICES => Some(rest),
             _ if sound => return,
             _ => None,
         };
         let ends = !timing.hold_at_end || pending.is_some_and(|(stop, _)| stop);
-        let (late, speed) = (plan.late, plan.speed);
+        let (late, speed, warp) = (plan.late, plan.speed, plan.warp.clone());
+        let line = (warp.as_ref()).map(|w| Arc::new(w.line_from(seconds(played, rate.get()))));
         if hands_over && !paused {
             let fresh_limit = swap.saturating_add(seconds_to_samples(SEEK_PRIME_WAIT, rate));
             let limit = match (fresh, earlier) {
@@ -2817,6 +2919,9 @@ impl DocCx<'_> {
             l.hand_over = Some(Box::new(HandOverPlan {
                 swap,
                 played,
+                speed,
+                warp,
+                ask: None,
                 top,
                 table,
                 planned: edited.clone(),
@@ -2832,18 +2937,18 @@ impl DocCx<'_> {
                     paused,
                     planned: Some(edited),
                     speed,
-                    line: None,
+                    line,
                     hand_over: Some(limit),
                 };
                 self.sound_seek(cue, (run, run), swap, to, fx);
             }
             return;
         }
-        let total = total_frames(&table);
         plan.passes = passes(&table, plan.speed, rate.get());
         plan.top = top;
         plan.table = table;
         plan.planned = Some(edited.clone());
+        let total = plan.total_own(rate.get());
         // Its fades stay where they are in the file, as its sound's do.
         plan.fades = fades_for(&plan.fades, &plan.table, plan.speed, rate.get());
         if sound {
@@ -2853,7 +2958,7 @@ impl DocCx<'_> {
                 p.pictured = 0;
             }
         }
-        let (at, passes, fades) = (plan.at, plan.passes.clone(), plan.fades);
+        let (at, passes, fades, glide) = (plan.at, plan.passes.clone(), plan.fades, plan.glide());
         l.length = total.map(|t| seconds(t, rate.get())).filter(|_| ends);
         if !paused
             && let Some(ToStage::Play {
@@ -2872,6 +2977,7 @@ impl DocCx<'_> {
                 into,
                 fades,
                 paced: on_display_clock(&l.paced),
+                glide,
             };
             l.now = Some(message.clone());
             if (l.first.as_ref())
@@ -2894,7 +3000,210 @@ impl DocCx<'_> {
                 paused,
                 planned: Some(edited),
                 speed,
-                line: None,
+                line,
+                hand_over: None,
+            };
+            self.sound_seek(cue, (run, run), swap, to, fx);
+        }
+    }
+
+    /// A Fade cue moves the rate of Video cue run `run` (AUD-13, QLab 5 manual p. 203): its
+    /// picture and its sound go along one line ([`Glide`]) from where they are, from the rate
+    /// it plays at to the Fade's over the Fade's time along its curve, then hold that rate. A
+    /// later Fade takes over from where the rate stands.
+    ///
+    /// Playing, the glide begins [`MOVE_LEAD`] from now (or on the Fade's own sample, if later),
+    /// as an Audio cue's does, and lasts the Fade's whole time. With a sound playing it is a
+    /// hand-over as a slice edit's ([`Self::follow_run_plan`]): the sound is handed the rest of
+    /// the plan, at 1 along the line, for that sample, and the picture takes the glide when the
+    /// sound has swapped, never apart from it; a stream late for it plans both again a lead later
+    /// (`ask`), and one given up leaves both at the rate they play. Without a sound to wait for
+    /// the picture takes it at once; paused, it is planned from where the picture froze for its
+    /// resume, its sound with it.
+    ///
+    /// Its tables go to frames at 1 and its own time is turned into theirs by the glide, so a
+    /// devamp, an edit, a pause, a seek, a late sound and its length all go on from there. A
+    /// run whose picture is not up and playing a movie's plan (a still, a start waiting for its
+    /// open, a stopping picture) keeps its rate.
+    fn glide_picture(&mut self, run: RunId, ask: RateAsk, fresh: bool, fx: &mut Effects) {
+        let rate = self.eng.rate;
+        let now = self.now();
+        let Some(id) = self.eng.pictures.find(self.doc.id, run) else {
+            return;
+        };
+        let Some(cue) = self.eng.pictures.live.get(&id).map(|l| l.cue) else {
+            return;
+        };
+        // A hand-over waiting gives way: an earlier glide's to this one, a slice edit's to be
+        // planned again on the next tick from the plan this leaves.
+        let earlier = match self.eng.pictures.live.get_mut(&id).and_then(|l| l.hand_over.take()) {
+            Some(h) => {
+                self.withdraw_sound_hand_over(run, h.ask.is_none(), fx);
+                Some(h.limit)
+            }
+            None => None,
+        };
+        if !self.doc.model.engine().runs_action(cue, run) {
+            return;
+        }
+        let hold = matches!(&self.plays(cue), Ok(Plays { movie: Some((_, t)), .. }) if t.hold_at_end);
+        let sound = self.sound_info(cue).is_some();
+        let hands_over = sound && self.sound_can_hand_over(run);
+        let lead = seconds_to_samples(MOVE_LEAD, rate).max(self.eng.block);
+        let Some(l) = (self.eng.pictures.live.get_mut(&id))
+            .filter(|l| l.ends.is_none() && l.wait.is_none())
+        else {
+            return;
+        };
+        let Some((moving, held)) = l.motion else {
+            return;
+        };
+        let paused = moving.is_none();
+        let Some(plan) = l.plan.as_mut() else {
+            return;
+        };
+        let Some(mut planned) = plan.planned.clone() else {
+            return;
+        };
+        // Where it takes the glide: the sample, and how far into its own time that is.
+        let (swap, played) = if paused {
+            (now, seconds_to_samples(held, rate))
+        } else {
+            let swap = ask.at.max(now.saturating_add(lead)).max(plan.at);
+            (swap, plan.into.saturating_add(swap - plan.at))
+        };
+        let own = seconds(played, rate.get());
+        let keep = plan.speed.preserve_pitch();
+        let speed = Speed::new(1.0, keep);
+        // Its tables at 1: as they are while it glides already.
+        let (top, table) = if plan.warp.is_some() {
+            (plan.top.clone(), plan.table.clone())
+        } else {
+            let was = plan.speed.rate();
+            planned.set_speed(speed);
+            let total = planned.frames_at(rate.get());
+            (
+                respeed(&plan.top, was, 1.0, total),
+                respeed(&plan.table, was, 1.0, total),
+            )
+        };
+        let glide = Glide {
+            own,
+            plan: plan.warp.as_ref().map_or(own * plan.speed.rate(), |w| w.plan_at(own)),
+            from: plan.rate_at(own),
+            to: Speed::new(ask.to, keep).rate(),
+            lasts: seconds(ask.frames, rate.get()),
+            curve: ask.curve.clone(),
+        };
+        if !glide.ok() {
+            return;
+        }
+        let warp = glide.warp();
+        let point = frames_of(glide.plan, rate.get());
+        // Its sound goes on from the point, at 1 along the line from there.
+        let rest = match rest_of_table(&table, &[], false, point) {
+            Some(rest) if rest.len() <= openlab_audio::MAX_SLICES => Some(rest),
+            _ if sound => return,
+            _ => None,
+        };
+        let line = Some(Arc::new(warp.line_from(own)));
+        // A devamp not reached yet still leaves its loop where it did in the file, now reached
+        // along the glide.
+        let pending = plan.devamp.filter(|&(_, leaves)| !paused && swap < leaves);
+        let ends = !hold || pending.is_some_and(|(stop, _)| stop);
+        let late = plan.late;
+        if hands_over && !paused {
+            let fresh_limit = swap.saturating_add(seconds_to_samples(SEEK_PRIME_WAIT, rate));
+            let limit = match (fresh, earlier) {
+                (true, Some(e)) => e.max(fresh_limit),
+                (false, Some(e)) => e,
+                (_, None) => fresh_limit,
+            };
+            l.hand_over = Some(Box::new(HandOverPlan {
+                swap,
+                played,
+                speed,
+                warp: Some(warp),
+                ask: Some(ask),
+                top,
+                table,
+                planned: planned.clone(),
+                ends,
+                limit,
+                late: false,
+            }));
+            if let Some(rest) = rest {
+                let to = SeekTo::Plan {
+                    table: rest,
+                    rate: rate.get(),
+                    offset: plus_late(played, late),
+                    paused,
+                    planned: Some(planned),
+                    speed,
+                    line,
+                    hand_over: Some(limit),
+                };
+                self.sound_seek(cue, (run, run), swap, to, fx);
+            }
+            return;
+        }
+        // Taken at once, from the swap on: what played before it stays as it was.
+        let devamp_at = pending.map(|(_, leaves)| {
+            let at = plan.into.saturating_add(leaves.saturating_sub(plan.at));
+            plan.plan_of(at, rate.get())
+        });
+        if !paused {
+            plan.shift(swap, 0);
+        }
+        plan.speed = speed;
+        plan.warp = Some(warp);
+        plan.top = top;
+        plan.table = table;
+        plan.planned = Some(planned.clone());
+        plan.passes = passes(&plan.table, speed, rate.get());
+        plan.fades = fades_for(&plan.fades, &plan.table, speed, rate.get());
+        let devamp = devamp_at.and_then(|point| {
+            let leaves = plan.own_of(point, rate.get());
+            let at = plan.at.saturating_add(leaves.saturating_sub(plan.into));
+            plan.devamp = plan.devamp.map(|(stop, _)| (stop, at));
+            Some(at)
+        });
+        let total = plan.total_own(rate.get());
+        l.length = total.map(|t| seconds(t, rate.get())).filter(|_| ends);
+        if !paused {
+            let message = ToStage::Play {
+                picture: id,
+                at: swap,
+                offset: plan.position(own).min(openlab_core::MAX_TIME),
+                action: own.min(openlab_core::MAX_TIME),
+                plan: plan.passes.clone(),
+                into: own.min(openlab_core::MAX_TIME),
+                fades: plan.fades,
+                paced: on_display_clock(&l.paced),
+                glide: plan.glide(),
+            };
+            l.now = Some(message.clone());
+            l.motion = Some((Some(swap), own));
+            if !l.held_back {
+                self.eng.picture_clock(true);
+                self.eng.picture(message);
+            }
+        }
+        if let Some(at) = devamp {
+            fx.picture_says(Input::DevampScheduled { cue, run, at });
+        }
+        if ends {
+            fx.picture_says(length_input(cue, run, total, late));
+        }
+        if let (true, Some(rest)) = (sound, rest) {
+            let to = SeekTo::Plan {
+                table: rest,
+                rate: rate.get(),
+                offset: plus_late(played, late),
+                paused,
+                planned: Some(planned),
+                speed,
+                line,
                 hand_over: None,
             };
             self.sound_seek(cue, (run, run), swap, to, fx);
@@ -3005,13 +3314,33 @@ impl DocCx<'_> {
         let Some(plan) = l.plan.as_mut() else {
             return;
         };
+        // A devamp not reached yet leaves its loop at the same place in the tables, which a
+        // glide reaches at another time.
+        let glides = h.ask.is_some();
+        let devamp = (plan.devamp)
+            .filter(|&(_, leaves)| glides && at < leaves)
+            .map(|(_, leaves)| {
+                let own = plan.into.saturating_add(leaves.saturating_sub(plan.at));
+                plan.plan_of(own, rate)
+            });
         let stands = plan.shift(at, 0);
         plan.shift(at, signed(stands, h.played));
-        let total = total_frames(&h.table);
+        (plan.speed, plan.warp) = (h.speed, h.warp);
+        if let Some(point) = devamp {
+            let leaves = plan.own_of(point, rate);
+            let leaves = plan.at.saturating_add(leaves.saturating_sub(plan.into));
+            plan.devamp = plan.devamp.map(|(stop, _)| (stop, leaves));
+            feedback.push(Input::DevampScheduled {
+                cue,
+                run,
+                at: leaves,
+            });
+        }
         plan.passes = passes(&h.table, plan.speed, rate);
         plan.top = h.top;
         plan.table = h.table;
         plan.planned = Some(h.planned);
+        let total = plan.total_own(rate);
         // The moved sound's drift is counted afresh from its start, and its slips.
         plan.followed = 0;
         if let Some(p) = l.paced.as_mut() {
@@ -3022,12 +3351,13 @@ impl DocCx<'_> {
         let message = ToStage::Play {
             picture: id,
             at,
-            offset: position_in(&plan.passes, own).min(openlab_core::MAX_TIME),
+            offset: plan.position(own).min(openlab_core::MAX_TIME),
             action: own,
             plan: plan.passes.clone(),
             into: own,
             fades: plan.fades,
             paced: on_display_clock(&l.paced),
+            glide: plan.glide(),
         };
         let late = plan.late;
         l.length = total.map(|t| seconds(t, rate)).filter(|_| h.ends);
@@ -3085,7 +3415,7 @@ impl DocCx<'_> {
             let message = ToStage::Pause {
                 picture: id,
                 at: since,
-                offset: position_in(&plan.passes, own).min(openlab_core::MAX_TIME),
+                offset: plan.position(own).min(openlab_core::MAX_TIME),
                 action: own,
             };
             l.now = Some(message.clone());
@@ -3104,14 +3434,15 @@ impl DocCx<'_> {
         let message = ToStage::Play {
             picture: id,
             at,
-            offset: position_in(&plan.passes, own).min(openlab_core::MAX_TIME),
+            offset: plan.position(own).min(openlab_core::MAX_TIME),
             action: own,
             plan: plan.passes.clone(),
             into: own,
             fades,
             paced: on_display_clock(&l.paced),
+            glide: plan.glide(),
         };
-        let total = total_frames(&plan.table).map(|t| plus_late(t, plan.late));
+        let total = plan.total_own(rate).map(|t| plus_late(t, plan.late));
         let ends = l.length.is_some();
         l.now = Some(message.clone());
         l.motion = Some((Some(at), own));
@@ -3355,8 +3686,9 @@ impl DocCx<'_> {
         };
         l.run = run;
         let playing = matches!(l.motion, Some((Some(_), _)));
-        let total =
-            (l.plan.as_ref()).and_then(|p| total_frames(&p.table).map(|t| plus_late(t, p.late)));
+        let rate = self.eng.rate.get();
+        let total = (l.plan.as_ref())
+            .and_then(|p| p.total_own(rate).map(|t| plus_late(t, p.late)));
         if let (true, Some(_), Some(frames)) = (playing, l.length, total) {
             let cue = l.cue;
             fx.picture_says(Input::ActionLength { cue, run, frames });
@@ -3370,6 +3702,7 @@ impl DocCx<'_> {
     /// frame would be the action's end drawn on. A stop made by a call that starts pictures, or
     /// while a start waits to show one on its stage, is held with them (`hold_stop`).
     fn stop_picture(&mut self, id: u64, at: SampleTime, frames: SampleTime) -> SampleTime {
+        let rate = self.eng.rate.get();
         let mut end = at.saturating_add(frames);
         let mut cut = None;
         let mut shown = true;
@@ -3382,7 +3715,7 @@ impl DocCx<'_> {
             let plan_end = (l.plan.as_ref())
                 .filter(|_| playing && l.length.is_some())
                 .and_then(|p| {
-                    let total = total_frames(&p.table)?;
+                    let total = p.total_own(rate)?;
                     Some(p.at.saturating_add(total.saturating_sub(p.into)))
                 });
             if let Some(plan_end) = plan_end

@@ -4859,6 +4859,171 @@ fn a_video_cue_at_a_rate_keeps_picture_and_sound_together_to_its_end() {
     }
 }
 
+/// How long after a Fade's GO a playing cue's rate starts to move (the engine's lead for a voice
+/// to take over).
+const MOVE_LEAD_S: f64 = 0.1;
+
+/// A Fade of cue `target`'s rate to `to` over `seconds`, straight (AUD-13, QLab 5 manual p. 203).
+fn rate_fade(n: u128, target: u128, seconds: f64, to: f64, stop: bool) -> Cue {
+    let mut c = picture_fade(
+        n,
+        target,
+        seconds,
+        openlab_core::FadeCurve::Linear,
+        openlab_core::FadeMode::default(),
+        |_| {},
+    );
+    if let CueKind::Fade {
+        rate,
+        stop_target_when_done,
+        ..
+    } = &mut c.kind
+    {
+        **rate = openlab_core::FadeRate { on: true, to };
+        *stop_target_when_done = stop;
+    }
+    c
+}
+
+/// Picture and sound are at one place in the file now (a 25 fps movie): the sound as heard over
+/// the last few hundredths of a second, moved on to the sample the stage draws by the rate it was
+/// heard moving at, and the frame on the stage the one it has reached. Returns that place. Medians,
+/// so a reading across a whole second of the test track (its two channels smeared by the
+/// resampler at a rate other than 1) is passed over.
+fn together_gliding(s: &mut OfflineShow, what: &str) -> f64 {
+    let heard = s.rendered() - 1;
+    let back = samples(0.01);
+    let read = |j: u64| {
+        let at = heard - j * back;
+        let sound = sound_at(s, at).unwrap_or_else(|| panic!("{what}: silence\n{}", seen(s)));
+        (at, sound)
+    };
+    let reads: Vec<(u64, f64)> = (0..5).map(read).collect();
+    let median = |mut v: Vec<f64>| {
+        v.sort_by(f64::total_cmp);
+        v[v.len() / 2]
+    };
+    let rate = median(reads.windows(2).map(|w| (w[0].1 - w[1].1) / 0.01).collect());
+    let place = median(
+        (reads.iter())
+            .map(|&(at, sound)| sound + (s.now() - at) as f64 / f64::from(RATE) * rate)
+            .collect(),
+    );
+    let frame = f64::from(on_stage(s, what));
+    let apart = place - frame / 25.0;
+    assert!(
+        (-0.006..0.046).contains(&apart),
+        "{what}: frame {frame} with the sound at {place} s ({apart} s apart, rate {rate})"
+    );
+    place
+}
+
+/// Flow "Fade cues fade the rate", on a Video cue: a Fade from 1 to 2 over 2 s speeds picture and
+/// sound up together, smoothly from 1 to 2 over its time (begun a lead after its GO, as an Audio
+/// cue's), and both hold 2 after it; the cue's end comes as much sooner.
+#[test]
+fn fade_cues_fade_the_rate_of_a_video_cue_picture_and_sound_together() {
+    let dir = tempfile::tempdir().unwrap();
+    let movie = sound_movie!(dir.path(), "clip.mov", (250, 25), "pcm:2:48000");
+    let mut s = video_show(vec![sounding_cue(1, &movie), rate_fade(2, 1, 2.0, 2.0, false)]);
+    assert_eq!(problems(&s, 2), vec![], "a Video cue's rate is the Fade's to move");
+    let at = start(&mut s, 1);
+    run_to(&mut s, at + samples(0.5));
+    together_gliding(&mut s, "before the Fade");
+    let faded = start(&mut s, 2);
+    // Every tenth of a second from the Fade's GO to well after its end.
+    let mut places = Vec::new();
+    for k in 1..=30 {
+        run_to(&mut s, faded + samples(0.1 * f64::from(k)));
+        places.push(together_gliding(&mut s, &format!("{k} tenths into the Fade")));
+    }
+    // Speeds over a fifth of a second (each place is good to a few milliseconds).
+    let speed = |k: usize| (places[k + 2] - places[k]) / 0.2;
+    assert!((speed(0) - 1.05).abs() < 0.05, "about 1 as it begins: {}", speed(0));
+    for k in 0..places.len() - 3 {
+        assert!(speed(k + 1) > speed(k) - 0.05, "never slower: {k} {places:?}");
+    }
+    let mid = speed(10);
+    assert!(mid > 1.3 && mid < 1.7, "half way up a second in: {mid}");
+    for k in 23..places.len() - 2 {
+        assert!((speed(k) - 2.0).abs() < 0.03, "held at 2: {}", speed(k));
+    }
+    // A straight glide from 1 to 2 over 2 s moves on 3 s of the file: the place reached is the
+    // one before it, plus 3, plus 2 a second after it.
+    let before = places[0] - 0.1;
+    let want = before + MOVE_LEAD_S + 3.0 + 2.0 * (3.0 - (MOVE_LEAD_S + 2.0));
+    assert!(
+        (places[29] - want).abs() < 0.03,
+        "{} s into the file, not {want}",
+        places[29]
+    );
+    // Its end comes at 2, picture and sound together.
+    let left = (10.0 - places[29]) / 2.0;
+    let ends = s.now() + samples(left);
+    run_to(&mut s, ends - samples(0.1));
+    expect_state(&s, 1, CueState::Running, "before its end at 2");
+    together_gliding(&mut s, "near its end");
+    run_to(&mut s, ends + 4 * BLOCK);
+    expect_state(&s, 1, CueState::Idle, "at its end at 2");
+    assert_eq!(shown(&mut s), None);
+    assert_eq!(s.control().live_voices(), 0);
+    assert_eq!(s.stalls(), 0);
+}
+
+/// Flow "Fade cues fade the rate", on a Video cue: a second Fade takes the rate over from where
+/// the first has it, picture and sound together; a Fade with "stop target when done" ends the
+/// cue with it. A movie with no sound glides its picture alone.
+#[test]
+fn a_later_fade_takes_a_video_cues_rate_over_and_one_that_stops_it_ends_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let movie = sound_movie!(dir.path(), "clip.mov", (250, 25), "pcm:2:48000");
+    let quiet = movie!(dir.path(), "quiet.mov", (250, 25));
+    let mut s = video_show(vec![
+        sounding_cue(1, &movie),
+        rate_fade(2, 1, 2.0, 2.0, false),
+        rate_fade(3, 1, 1.0, 0.5, false),
+        rate_fade(4, 1, 0.5, 2.0, true),
+        video_cue(5, Some(&quiet)),
+        rate_fade(6, 5, 1.0, 3.0, false),
+    ]);
+    let at = start(&mut s, 1);
+    run_to(&mut s, at + samples(0.5));
+    let up = start(&mut s, 2);
+    run_to(&mut s, up + samples(1.0));
+    let mut places = vec![together_gliding(&mut s, "half way up")];
+    // Taken over a second in: from about 1.45 down to 0.5 over 1 s.
+    let down = start(&mut s, 3);
+    for k in 1..=15 {
+        run_to(&mut s, down + samples(0.1 * f64::from(k)));
+        places.push(together_gliding(&mut s, &format!("{k} tenths into the takeover")));
+    }
+    let speed = |k: usize| (places[k + 2] - places[k]) / 0.2;
+    assert!(speed(0) > 1.3, "on from where the first had it: {}", speed(0));
+    for k in 0..places.len() - 3 {
+        assert!(speed(k + 1) < speed(k) + 0.05, "never faster: {places:?}");
+    }
+    let last = places.len() - 3;
+    assert!((speed(last) - 0.5).abs() < 0.03, "held at 0.5: {}", speed(last));
+    // Up to 2 in half a second, and the cue stops with it.
+    let stop = start(&mut s, 4);
+    run_to(&mut s, stop + samples(0.3));
+    together_gliding(&mut s, "speeding up to stop");
+    run_to(&mut s, stop + samples(0.5 + MOVE_LEAD_S) + 4 * BLOCK);
+    expect_state(&s, 1, CueState::Idle, "stopped by the Fade");
+    assert_eq!(shown(&mut s), None);
+    assert_eq!(s.control().live_voices(), 0);
+    // A movie with nothing to hear glides its picture: 3 s at 3 a second, once the Fade is done.
+    let quiet_at = start(&mut s, 5);
+    run_to(&mut s, quiet_at + samples(0.5));
+    let glide = start(&mut s, 6);
+    run_to(&mut s, glide + samples(1.5));
+    let a = on_stage(&mut s, "the silent movie gliding");
+    run_to(&mut s, glide + samples(2.5));
+    let b = on_stage(&mut s, "the silent movie at 3");
+    assert!((i32::from(b) - i32::from(a) - 75).abs() <= 1, "{a} then {b}");
+    assert_eq!(s.stalls(), 0);
+}
+
 /// Flow: the re-opened movie fails again → only that cue breaks with its notice; other cues on
 /// the stage and the sound keep playing. Cue 2's movie fails at 1 s and, opened again, at the
 /// next frame drawn; cue 1, a movie with sound on the same stage, is seen and heard throughout.

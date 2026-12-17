@@ -1507,9 +1507,10 @@ fn facts_of<'w>(
             .and_then(&cue_of)
             .is_some_and(|t| matches!(t.kind, CueKind::Group { .. }))
     };
-    // So is a rate of an Audio target: a Fade cue moves no other's.
+    // So is a rate of an Audio or Video target: a Fade cue moves no other's.
     let has_rate = |target: &Option<CueId>| {
-        (target.and_then(&cue_of)).is_none_or(|t| matches!(t.kind, CueKind::Audio { .. }))
+        (target.and_then(&cue_of))
+            .is_none_or(|t| matches!(t.kind, CueKind::Audio { .. } | CueKind::Video { .. }))
     };
     let nothing_to_fade = match &cue.kind {
         CueKind::Fade { patch_levels, .. } if aimed_at_patch => patch_levels.is_empty(),

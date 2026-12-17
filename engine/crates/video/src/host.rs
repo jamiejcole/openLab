@@ -18,8 +18,8 @@ use std::sync::Arc;
 use crate::monitor_layout::{CLONE_STEP, Frame, Report, fit_frame};
 
 use openlab_core::{
-    BlendRect, HOLD_BEFORE_END, PictureFades, PictureParam, PictureRamp, PlanPass, RouteId,
-    RouteScaling, StageId, VideoGeometry, WarpVertex, fade_factor, plan_point,
+    BlendRect, HOLD_BEFORE_END, PictureFades, PictureParam, PictureRamp, PlanPass, RateWarp,
+    RouteId, RouteScaling, StageId, VideoGeometry, WarpVertex, fade_factor, plan_point,
 };
 
 /// What a stage shows.
@@ -494,13 +494,16 @@ enum Run {
     /// Loaded at `offset`, not playing yet.
     Held { offset: f64 },
     /// Playing from sample `at`, `offset` seconds into the file, `action` seconds into its
-    /// cue's action and `into` seconds into `plan` then; held at `offset` without a plan.
+    /// cue's action and `into` seconds into `plan` then; held at `offset` without a plan. With
+    /// `warp` (a Fade cue moving its rate) `into` is its own time, which the warp turns into the
+    /// plan's.
     Playing {
         at: u64,
         offset: f64,
         action: f64,
         plan: Vec<PlanPass>,
         into: f64,
+        warp: Option<Arc<RateWarp>>,
     },
     /// Holding the frame at `offset` from sample `at`, `action` seconds into its cue's action,
     /// in pass `pass` of the plan it was playing (so its decoder sees no seam at the pause).
@@ -710,16 +713,26 @@ impl Pic {
                 action,
                 plan,
                 into,
+                warp,
             } => {
                 // Signed: a picture on the video clock may be behind its play's sample (its
                 // display's clock behind the engine's when it was told where it was).
                 let elapsed = (clock as f64 - *at as f64) / f64::from(rate.max(1));
                 let action = (action + elapsed).max(0.0);
-                match plan_point(plan, (into + elapsed).max(0.0)) {
+                let own = (into + elapsed).max(0.0);
+                let (t, rate_now) = match warp {
+                    Some(w) => (w.plan_at(own), w.rate_at(own)),
+                    None => (own, 1.0),
+                };
+                match plan_point(plan, t) {
                     Some(p) => Place {
                         position: p.position,
-                        left: p.left,
-                        speed: p.speed,
+                        // In the clock's seconds, as the glide reaches the pass's end.
+                        left: match warp {
+                            Some(w) => (w.own_at(t + p.left) - own).max(0.0),
+                            None => p.left,
+                        },
+                        speed: p.speed * rate_now,
                         next: p.next,
                         held: p.ended,
                         last: p.last,
@@ -1350,6 +1363,7 @@ impl<P: Platform> Host<P> {
                 into,
                 fades,
                 paced,
+                glide,
             } => {
                 self.plays += 1;
                 let plays = self.plays;
@@ -1361,6 +1375,7 @@ impl<P: Platform> Host<P> {
                         action,
                         plan,
                         into,
+                        warp: glide.map(|g| Arc::new(g.warp())),
                     };
                     let was = std::mem::replace(&mut p.run, run);
                     p.before = p.since.is_some().then_some(was);
@@ -3352,6 +3367,7 @@ pub(crate) mod tests {
             into: 0.0,
             fades: PictureFades::NONE,
             paced: false,
+            glide: None,
         }
     }
 
@@ -3408,6 +3424,7 @@ pub(crate) mod tests {
             into,
             fades: PictureFades::NONE,
             paced: true,
+            glide: None,
         }
     }
 
@@ -4010,6 +4027,7 @@ pub(crate) mod tests {
                     file: None,
                 },
                 paced: false,
+                glide: None,
             },
         );
         let at = |h: &mut Host<Fake>, sample| {
@@ -4054,6 +4072,48 @@ pub(crate) mod tests {
         assert_eq!((p.position, p.opacity), (1.5, 0.25));
     }
 
+    /// A Fade cue's rate glide (AUD-13): the picture's own time is turned into its plan's, so
+    /// it moves on at 1, faster along the glide and at the rate it ends on after, and says its
+    /// speed and the clock's time left in the pass as the glide has them.
+    #[test]
+    fn a_glided_play_moves_through_its_plan_at_the_rate_the_glide_has() {
+        let mut h = host(&["D"]);
+        send(&mut h, stages_msg(vec![stage(1, Some("D"), false)]));
+        clock(&mut h, 0);
+        load(&mut h, 7, 1);
+        let mut play = plain_play(7, 0, 0.0);
+        if let ToStage::Play { glide, .. } = &mut play {
+            // From 1 s of its own time, 1 to 2 over 2 s, straight.
+            *glide = Some(openlab_core::Glide {
+                own: 1.0,
+                plan: 1.0,
+                from: 1.0,
+                to: 2.0,
+                lasts: 2.0,
+                curve: openlab_core::RampCurve::LINEAR,
+            });
+        }
+        send(&mut h, play);
+        let at = |h: &mut Host<Fake>, sample| {
+            clock(h, sample);
+            drawn(h, 1)[0]
+        };
+        let p = at(&mut h, 500);
+        assert!((p.position - 0.5).abs() < 1e-9 && (p.speed - 1.0).abs() < 1e-9);
+        let p = at(&mut h, 2000);
+        assert!((p.position - 2.25).abs() < 1e-6, "{}", p.position);
+        assert!((p.speed - 1.5).abs() < 1e-3, "{}", p.speed);
+        // 1 + 3 by the glide's end, then 2 a second.
+        let p = at(&mut h, 4000);
+        assert!((p.position - 6.0).abs() < 1e-6, "{}", p.position);
+        assert!((p.speed - 2.0).abs() < 1e-9);
+        assert!((p.left - (3600.0 - 6.0) / 2.0).abs() < 1e-6, "{}", p.left);
+        // A pause holds where the engine says; a play without the glide runs at 1 again.
+        send(&mut h, plain_play(7, 4000, 6.0));
+        let p = at(&mut h, 5000);
+        assert!((p.position - 7.0).abs() < 1e-9, "{}", p.position);
+    }
+
     /// A play with no plan holds at its offset: whatever sends one, a movie never runs on into
     /// its file past the range it was given; one `into` its plan follows the plan from there.
     #[test]
@@ -4085,6 +4145,7 @@ pub(crate) mod tests {
                 into: 2.5,
                 fades: PictureFades::NONE,
                 paced: false,
+                glide: None,
             },
         );
         clock(&mut h, 3200);

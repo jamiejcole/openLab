@@ -243,11 +243,12 @@ impl CueEngine {
                     frames,
                 });
             }
-            // An Audio cue's rate, from the one it plays at to the Fade's, in either mode; a
-            // Group's Fade moves none. No de-zipper: the binary glides it along the stream.
+            // An Audio or Video cue's rate, from the one it plays at to the Fade's, in either
+            // mode; a Group's Fade moves none. No de-zipper: the binary glides it along the
+            // stream (a Video cue's picture with it).
             if rate.on
                 && c.id == target
-                && matches!(c.kind, CueKind::Audio { .. })
+                && matches!(c.kind, CueKind::Audio { .. } | CueKind::Video { .. })
                 && let Some(given) = &run.given
                 && let Some(own) = given.rate
             {

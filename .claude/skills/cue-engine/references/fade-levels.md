@@ -43,10 +43,10 @@ QLab 5 manual pp. 119-121, 198-200, 681; source `patch_fade.rs`. A Fade or Reset
 - Problems: no patch `no_target`; the patch missing `patch_missing { patch }`; a Fade with nothing in `patch_levels` `nothing_to_fade`; a Fade on a patch whose device is unavailable `device_unavailable` (the Reset is never broken by its device). The cue target's problems are not looked at while aimed at a patch. A Target cue cannot retarget a patch-aimed cue.
 
 ### Playback rate (AUD-13)
-- A Fade whose own target is an Audio cue and whose `rate.on` is set moves that cue's rate as one more level of the run: `LevelParam::Rate`, its value the rate (not a gain: `LevelParam::is_gain` is false, so live levels, revert and `regive_levels` leave it alone).
+- A Fade whose own target is an Audio or a Video cue and whose `rate.on` is set moves that cue's rate as one more level of the run: `LevelParam::Rate`, its value the rate (not a gain: `LevelParam::is_gain` is false, so live levels, revert and `regive_levels` leave it alone).
   - It starts from `Given::rate`, the rate the run plays at (from `CueKind::playback_rate`, set when the run starts and moved by each Rate ramp), and goes to `rate.to` in either mode (a rate is never relative, Q1354).
-  - Ownership, takeover, pause, stop and stop-target-when-done are the levels' own code. No de-zipper: the binary glides it along the stream. A Group's Fade and a Fade of a Video cue move no rate (Q1355).
-- `broken.rs`: a Fade whose only ticked thing is its rate is not `NothingToFade` when its target is an Audio cue or missing.
+  - Ownership, takeover, pause, stop and stop-target-when-done are the levels' own code. No de-zipper: the binary glides it along the stream, a Video cue's picture with its sound (skill `video`, Q1355). A Group's Fade moves no rate.
+- `broken.rs`: a Fade whose only ticked thing is its rate is not `NothingToFade` when its target is an Audio or a Video cue (one with no sound too: its picture has a rate) or missing.
 
 ### Picture values (VID-05)
 - A Fade whose own target is a Video cue also moves the picture values its `geometry` ticks (opacity, position x and y, scale x and y; `FadeGeometry::targets`; and its turn, `FadeGeometry::turn_target`), as levels of the run: `LevelParam::Picture(PictureParam)`, one `Level` each in `Run::levels`, one `Ramp` action each (`gain` is the value).
