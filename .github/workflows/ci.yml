@@ -474,7 +474,12 @@ jobs:
           if (-not $devcon) { $devcon = Get-ChildItem -Recurse $scream -Filter "devcon*.exe" | Select-Object -First 1 }
           Push-Location $sys.DirectoryName
           & $devcon.FullName install Scream.inf "*Scream"
+          $installed = $LASTEXITCODE
           Pop-Location
+          if ($installed -ne 0) {
+            Write-Host "devcon install ended with $installed"
+            exit 1
+          }
           Get-CimInstance Win32_SoundDevice | Format-Table Name, Status
       - name: Build and check the packages
         timeout-minutes: 40

@@ -73,6 +73,17 @@ Root: HKA; Subkey: "Software\Classes\openLab.Workspace\shell\open\command"; Valu
 Filename: "{app}\openLab.exe"; Description: "{cm:LaunchProgram,openLab}"; Flags: nowait postinstall skipifsilent
 
 ; The engine plays on when the app goes away: one still running from this folder is ended, or its
-; program could not be removed.
+; program could not be removed. The app goes first, so the engine has no app to start again and no
+; new engine is started for the app.
 [UninstallRun]
-Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -NonInteractive -Command ""Get-Process openLab,openlab-engine,openlab-stage -ErrorAction SilentlyContinue | Where-Object {{ $_.Path -and $_.Path.StartsWith('{app}\', [StringComparison]::OrdinalIgnoreCase) } | Stop-Process -Force"""; Flags: runhidden waituntilterminated; RunOnceId: "EndOpenLab"
+Filename: "{sys}\WindowsPowerShell\v1.0\powershell.exe"; Parameters: "-NoProfile -NonInteractive -Command ""foreach ($n in 'openLab','openlab-engine','openlab-stage') {{ Get-Process $n -ErrorAction SilentlyContinue | Where-Object {{ $_.Path -and $_.Path.StartsWith('{code:QuotedApp}\', [StringComparison]::OrdinalIgnoreCase) } | Stop-Process -Force }"""; Flags: runhidden waituntilterminated; RunOnceId: "EndOpenLab"
+
+[Code]
+// The install folder for a single-quoted PowerShell string, where a quote is written twice: a
+// folder such as C:\Users\O'Brien\... would otherwise end the string early. (A folder name cannot
+// hold a double quote.)
+function QuotedApp(Param: String): String;
+begin
+  Result := ExpandConstant('{app}');
+  StringChangeEx(Result, '''', '''''', True);
+end;
