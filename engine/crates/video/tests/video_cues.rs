@@ -58,6 +58,8 @@ const PICTURE_PROBE_LIMIT: Duration = Duration::from_secs(120);
 const PROBE_WATCHDOG: Duration = Duration::from_secs(150);
 /// How long the stage host may take to make a test file or say which decoder a movie gets.
 const MEDIA_TOOL_LIMIT: Duration = Duration::from_secs(120);
+/// And how much longer it may take to make a movie for each of its frames.
+const MEDIA_TOOL_PER_FRAME: Duration = Duration::from_millis(5);
 /// The offline driver's waits: past a stage probe that waits for a picture's open and frame
 /// (90 s at most) and a probe process at its limit.
 const SETTLE: Duration = Duration::from_secs(180);
@@ -172,7 +174,12 @@ fn try_fixture(kind: &str, frames_fps: Option<(u16, u16)>) -> Result<PathBuf, St
     if let Some((frames, fps)) = frames_fps {
         command.arg(frames.to_string()).arg(fps.to_string());
     }
-    let out = spin::output_within(&mut command, MEDIA_TOOL_LIMIT);
+    // A long movie takes its frames' time to encode, on top of the tool's own: a ten-minute
+    // one at 60 fps has outrun the flat limit on a slower CI runner with other tests encoding
+    // and decoding beside it.
+    let frames = frames_fps.map_or(0, |(frames, _)| u32::from(frames));
+    let limit = MEDIA_TOOL_LIMIT + MEDIA_TOOL_PER_FRAME * frames;
+    let out = spin::output_within(&mut command, limit);
     if !out.status.success() {
         return Err(String::from_utf8_lossy(&out.stderr).trim().to_owned());
     }

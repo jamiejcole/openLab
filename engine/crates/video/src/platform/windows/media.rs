@@ -981,6 +981,16 @@ mod movie_tests {
         written("a frame read");
     }
 
+    /// Halfway through the data of the frame stored in the middle of the movie: a cut there
+    /// leaves half its frames whole. Half the file's bytes would not: an encoder spends most of
+    /// a short movie's bytes on its first frames.
+    fn middle_frame(index: &mov::Track) -> Option<u64> {
+        let mut stored: Vec<_> = index.samples.iter().collect();
+        stored.sort_by_key(|s| s.offset);
+        let middle = stored.get(stored.len() / 2)?;
+        Some(middle.offset + u64::from(middle.len / 2))
+    }
+
     /// A movie cut short under its reader gives every frame whose data the file still holds,
     /// however far ahead Media Foundation reads, and then fails as cut short; a frame wholly
     /// past the cut is never handed out.
@@ -988,14 +998,13 @@ mod movie_tests {
     fn a_movie_cut_short_while_read_gives_every_frame_before_the_cut_then_fails() {
         let dir = tempfile::tempdir().unwrap();
         let path = made(dir.path(), "h264").unwrap();
-        let length = std::fs::metadata(&path).unwrap().len();
         let movie = Movie::open(&path).unwrap();
         let reader = movie.reader(0.0).unwrap();
         for _ in 0..3 {
             movie.next(&reader).unwrap().unwrap();
         }
         let file = std::fs::OpenOptions::new().write(true).open(&path).unwrap();
-        file.set_len(length / 2).unwrap();
+        file.set_len(middle_frame(&movie.index).unwrap()).unwrap();
         drop(file);
         let cut = movie.cut_at().expect("frames past the cut");
         let good = (movie.index.samples.iter())
@@ -1058,7 +1067,7 @@ mod movie_tests {
         for _ in 0..3 {
             movie.next(&reader).unwrap().unwrap();
         }
-        let half = length / 2;
+        let half = middle_frame(&movie.index).unwrap();
         assert!(
             movie.keep > half + 32,
             "{} of {length} bytes kept",
